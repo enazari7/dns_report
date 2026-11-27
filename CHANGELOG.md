@@ -4,6 +4,26 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.2.1]
+
+### Fixed
+- **`deploy/install.sh` still carried a hard-coded table of the original two
+  servers**, and none of the installer fixes from 1.1.0 onward: it trusted a
+  half-built virtualenv, missed the Ubuntu `ensurepip` split, wrote a fixed
+  port without checking it against the DNS stack, and skipped `doctor`. It is
+  now a thin wrapper that builds `install.py` from the checkout and runs it, so
+  the git and single-file installs share one implementation and cannot drift
+  apart again. It takes the same flags.
+
+### Added
+- **Runs on any systemd distribution, not just Debian/Ubuntu.** The installer
+  detects apt, dnf, yum, zypper or pacman for the venv package and gives the
+  right command for each when it cannot install it itself.
+- **Picks the newest Python 3.10+ on `PATH`** automatically, so on
+  distributions whose default `python3` is older (Debian 11, Ubuntu 20.04,
+  RHEL 9) you install one package alongside and re-run.
+- A supported-platforms table in `docs/DEPLOYMENT.md`.
+
 ## [1.2.0]
 
 ### Added

@@ -94,6 +94,15 @@ cd dns_report
 sudo bash deploy/install.sh
 ```
 
+Runs on any systemd Linux with Python 3.10+ — Ubuntu, Debian, RHEL/Alma/Rocky,
+Fedora, openSUSE, Arch. On a distribution whose default `python3` is older,
+install a newer one alongside and re-run; the installer finds it by itself. See
+the table in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#step-0--prerequisites).
+
+`deploy/install.sh` builds `install.py` from the checkout and runs it, so a git
+install and a single-file install go through exactly the same steps and take
+the same flags (`--yes`, `--name`, `--peer-host`, `--allow-ips`, …).
+
 Or as a normal Python package, if you would rather manage the environment
 yourself:
 

@@ -77,6 +77,14 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: The git-checkout installer is a valid wrapper
+        run: |
+          bash -n deploy/install.sh
+          # It must never regain a hard-coded server table: no IPv4 literal
+          # other than loopback in either installer.
+          ! grep -nE '([0-9]{1,3}\.){3}[0-9]{1,3}' deploy/install.sh tools/installer_template.py \
+            | grep -v '127\.0\.0\.1'
+
       - name: Build the single-file installer
         run: python tools/build_installer.py
 

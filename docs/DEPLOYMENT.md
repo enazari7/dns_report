@@ -12,7 +12,30 @@ root on the box. Steps 5 and 6 are not optional decoration.
 
 ## Step 0 — Prerequisites
 
-On the target server:
+### Where it runs
+
+Any Linux with **systemd** and **Python 3.10+**. Nothing about a particular
+server is baked in, so the same checkout installs unchanged on any of them.
+
+| Distribution | Default python3 | Notes |
+|---|---|---|
+| Ubuntu 22.04, 24.04 | 3.10, 3.12 | works as is; the venv package is installed automatically |
+| Debian 12 | 3.11 | works as is |
+| Debian 11, Ubuntu 20.04 | 3.9, 3.8 | install a newer Python alongside, e.g. `apt-get install python3.11 python3.11-venv` — the installer finds it |
+| RHEL / Alma / Rocky 9 | 3.9 | `dnf install python3.11` — the installer finds it |
+| Fedora 38+ | 3.11+ | works as is |
+| openSUSE Leap 15.5+ | 3.6 | `zypper install python311` |
+| Arch | current | works as is |
+
+The installer picks the newest `python3.X` ≥ 3.10 on `PATH` by itself, so on
+the older distributions you install one package and re-run; you do not have to
+tell it which interpreter to use.
+
+What it **observes** is a dnsdist + sniproxy deployment. On a box without
+those, it installs and starts, `doctor` reports what is missing, and the panels
+that depend on them explain why they are empty.
+
+### On the target server
 
 | Need | Why | Check |
 |---|---|---|

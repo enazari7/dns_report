@@ -140,17 +140,69 @@ def check_tools():
             warn("%s not found - %s" % (tool, why))
 
 
+def pkg_manager():
+    """The system package manager, or None.
+
+    Only Debian/Ubuntu split `ensurepip` into a separate package; on Fedora,
+    RHEL, openSUSE and Arch it ships with python3 itself. So this mostly matters
+    for apt, but the others are handled for the rare minimal image that strips
+    it out.
+    """
+    for name in ("apt-get", "dnf", "yum", "zypper", "pacman"):
+        if shutil.which(name):
+            return name
+    return None
+
+
 def venv_packages():
-    """Candidate apt packages that provide a working `python3 -m venv`."""
-    minor = "python3.%d-venv" % sys.version_info[1]
-    return [minor, "python3-venv"]
+    """Candidate packages that provide a working `python3 -m venv`."""
+    minor = sys.version_info[1]
+    pm = pkg_manager()
+    if pm == "apt-get":
+        return ["python3.%d-venv" % minor, "python3-venv"]
+    if pm in ("dnf", "yum"):
+        return ["python3.%d" % minor, "python3"]
+    if pm == "zypper":
+        return ["python3%d" % minor, "python3"]
+    if pm == "pacman":
+        return ["python"]
+    return []
+
+
+def install_hint():
+    """The command a human should run if automatic installation fails."""
+    pkgs = venv_packages()
+    pkg = pkgs[0] if pkgs else "your distribution's python venv package"
+    return {
+        "apt-get": "apt-get update && apt-get install -y %s" % pkg,
+        "dnf": "dnf install -y %s" % pkg,
+        "yum": "yum install -y %s" % pkg,
+        "zypper": "zypper --non-interactive install %s" % pkg,
+        "pacman": "pacman -S --noconfirm %s" % pkg,
+    }.get(pkg_manager(), "install %s" % pkg)
 
 
 def apt_install(packages):
-    """Try each package in turn; return the first that installs."""
-    run(["apt-get", "update", "-qq"])
+    """Try each package in turn with whatever package manager this box has.
+    Returns the first package that installed, or None.
+
+    (Kept under its old name so the call sites read the same.)
+    """
+    pm = pkg_manager()
+    if pm is None:
+        return None
+    if pm == "apt-get":
+        run(["apt-get", "update", "-qq"])
     for pkg in packages:
-        r = run(["apt-get", "install", "-y", "-qq", pkg])
+        if pm == "apt-get":
+            cmd = ["apt-get", "install", "-y", "-qq", pkg]
+        elif pm in ("dnf", "yum"):
+            cmd = [pm, "install", "-y", "-q", pkg]
+        elif pm == "zypper":
+            cmd = ["zypper", "--non-interactive", "install", pkg]
+        else:
+            cmd = ["pacman", "-S", "--noconfirm", "--needed", pkg]
+        r = run(cmd)
         if r.returncode == 0:
             ok("installed %s" % pkg)
             return pkg
@@ -176,9 +228,9 @@ def ensure_venv_module():
     if apt_install(venv_packages()) is None:
         die("could not install a venv package (%s).\n"
             "      Install it by hand and re-run:\n"
-            "        apt-get update && apt-get install -y %s\n"
+            "        %s\n"
             "        python3 install.py"
-            % (", ".join(venv_packages()), venv_packages()[0]))
+            % (", ".join(venv_packages()) or "none known", install_hint()))
     return True
 
 
@@ -223,9 +275,9 @@ def create_venv(venv_dir):
         "      Most often this means the venv apt package is missing and this\n"
         "      box cannot reach the apt mirrors. Fix it by hand, then re-run\n"
         "      `python3 install.py`:\n\n"
-        "        apt-get update && apt-get install -y %s"
+        "        %s"
         % (out.replace("\n", "\n      ") or "(no output from python -m venv)",
-           venv_packages()[0]))
+           install_hint()))
 
 
 def local_ips():
@@ -516,9 +568,9 @@ def main(argv):
         die("the virtualenv at %s has no working pip even after ensurepip.\n"
             "      Remove it and re-run:\n"
             "        rm -rf %s\n"
-            "        apt-get install -y %s\n"
+            "        %s\n"
             "        python3 install.py"
-            % (venv_dir, venv_dir, venv_packages()[0]))
+            % (venv_dir, venv_dir, install_hint()))
     ok("virtualenv at %s" % venv_dir)
 
     run([venv_py, "-m", "pip", "install", "--quiet", "--upgrade", "pip"])
