@@ -86,6 +86,10 @@ window.
 
 ## 2. Install
 
+To look at it first, without a server: `make demo` in a checkout on Linux or
+WSL runs the real app against simulated traffic. See
+[CONTRIBUTING.md](CONTRIBUTING.md#running-it-locally).
+
 ### From a git checkout
 
 ```bash
@@ -672,10 +676,12 @@ smartdns-dashboard/
 │   ├── test_features.py        roles, groups, charts, probe, metrics, triage
 │   ├── test_probe_decide.py    probe verdicts from canned measurements
 │   ├── test_report.py          the `report` command
+│   ├── test_demo.py            the demo feeds the app and cleans up
 │   └── test_installer.py       install.py integrity and non-interactive flags
 └── src/smartdns_dash/
     ├── __main__.py             run / doctor / check / reconfigure /
-    │                           make-cert / selftest / report / hash-password
+    │                           make-cert / selftest / report / hash-password / demo
+    ├── demo/                   simulated server for `demo`; unknown to the app
     ├── report.py               read-only traffic report from the history
     ├── config.py               INI + env parsing, identity auto-detection
     ├── preflight.py            port safety and environment checks
@@ -705,6 +711,7 @@ wrong, that is the one file to change.
 
 ```bash
 make dev        # venv + editable install with dev extras
+make demo       # run locally against a simulated server, no root needed
 make test       # pytest
 make lint       # ruff + JS syntax + translation catalog completeness
 make installer  # build and verify install.py

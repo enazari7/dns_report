@@ -63,7 +63,7 @@ why the write path is built the way it is (§5) and why the probe (§6) exists.
 ```
 src/smartdns_dash/
 ├── __main__.py      CLI: run / doctor / check / reconfigure / make-cert /
-│                    selftest / hash-password / secret
+│                    selftest / hash-password / secret / demo
 ├── config.py        INI parsing, env-file parsing, identity auto-detection
 ├── preflight.py     port safety and environment checks
 ├── i18n.py          bilingual server-generated messages
@@ -80,6 +80,8 @@ src/smartdns_dash/
 │   ├── sysinfo.py        service state, config-staleness check
 │   ├── peer.py           two-server diff and mirrored write
 │   └── portwatch.py      tcpdump SYN watcher
+├── demo/            simulated deployment for `demo`. Replaces the app's
+│                    inputs only; nothing in the app imports or checks for it
 ├── templates/       index.html, login.html, triage.html
 └── static/          app.js, style.css, sw.js, manifest, icon
 ```

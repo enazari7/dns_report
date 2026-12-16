@@ -7,6 +7,7 @@
     smartdns-dashboard doctor         # port safety + environment check
     smartdns-dashboard make-cert      # self-signed TLS, no proxy needed
     smartdns-dashboard reconfigure    # re-point a clone at new addresses
+    smartdns-dashboard demo           # try it locally with simulated data
 """
 
 from __future__ import annotations
@@ -102,8 +103,24 @@ def main(argv: list[str] | None = None) -> int:
     st.add_argument("--seconds", type=int, default=15,
                     help="portwatch capture duration")
 
+    dm = sub.add_parser("demo",
+                        help="run locally against a simulated server: no "
+                             "dnsdist, sniproxy or root needed")
+    dm.add_argument("--port", type=int, default=None,
+                    help="default: the first safe free port")
+    dm.add_argument("--clients", type=int, default=12,
+                    help="simulated client addresses (default 12)")
+    dm.add_argument("--rate", type=float, default=8,
+                    help="proxied connections per second (default 8)")
+    dm.add_argument("--trouble", action="store_true",
+                    help="make many connections fail, to see an open incident")
+
     args = p.parse_args(argv)
     cmd = args.cmd or "run"
+
+    if cmd == "demo":
+        from .demo import runner
+        return runner.run(args.port, args.clients, args.rate, args.trouble)
 
     if cmd == "hash-password":
         pw = args.password

@@ -1,0 +1,277 @@
+"""Build a throwaway deployment, start the world, run the normal app."""
+
+from __future__ import annotations
+
+import os
+import secrets
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+from .. import auth
+from ..sources import domains as dom
+from .stubs import PROGRAMS
+from .world import (
+    DOMAINS_TXT,
+    LOCAL_IP,
+    SPOOF_IP,
+    UPSTREAMS,
+    World,
+    read_generated,
+    seed_history,
+)
+
+USER, PASSWORD = "admin", "demo-password"
+VIEWER, VIEWER_PASSWORD = "viewer", "demo-viewer"
+
+# Stands in for update-smartdns.sh: regenerate from domains.txt, then have the
+# proxy restarted. The loop at the end mirrors `systemctl restart`, which
+# returns only once the service is back.
+UPDATE_SH = """\
+#!/bin/sh
+set -eu
+root=@ROOT@
+sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' "$root/etc/domains.txt" \\
+  | tr 'A-Z' 'a-z' | sort -u > "$root/etc/domains.proxy.tmp"
+mv "$root/etc/domains.proxy.tmp" "$root/etc/domains.proxy"
+n=$(wc -l < "$root/etc/domains.proxy")
+echo "$(date '+%F %T') demo: generated $n entries" | tee -a "$root/log/update.log"
+# /proc start times are only good to about a second; stay clear of that.
+sleep 1.1
+touch "$root/run/restart"
+i=0
+while [ -e "$root/run/restart" ]; do
+  i=$((i + 1))
+  if [ "$i" -gt 100 ]; then echo "demo: restart timed out" >&2; exit 1; fi
+  sleep 0.1
+done
+echo "demo: sniproxy restarted"
+"""
+
+DNSDIST_CONF = f"""\
+-- demo stub, never executed
+setLocal("{LOCAL_IP}:53")
+newServer({{address="{UPSTREAMS[0]}:53", name="resolver-1"}})
+newServer({{address="{UPSTREAMS[1]}:53", name="resolver-2"}})
+addAction(SuffixMatchNodeRule(proxyNames), SpoofAction("{SPOOF_IP}"))
+"""
+
+CONFIG_INI = """\
+; Written by `smartdns-dashboard demo`. Deleted when the demo stops.
+[server]
+name = DEMO-DNS-01
+public_ip = auto
+local_ip = {local_ip}
+bind = 127.0.0.1
+port = {port}
+
+[auth]
+username = {user}
+password_hash = {password_hash}
+viewer_username = {viewer}
+viewer_password_hash = {viewer_hash}
+secret_key = {secret}
+
+[paths]
+domains = {root}/etc/domains.txt
+generated_proxy = {root}/etc/domains.proxy
+dnsdist_conf = {root}/etc/dnsdist.conf
+sniproxy_conf = {root}/etc/sniproxy.conf
+env_file = {root}/etc/smartdns.env
+update_script = {root}/bin/update-smartdns.sh
+backup_dir = {root}/backups
+https_log = {root}/log/https_access.log
+http_log = {root}/log/http_access.log
+error_log = {root}/log/error.log
+update_log = {root}/log/update.log
+
+[dnsdist]
+api_url =
+
+[services]
+; The fake update script restarts the fake proxy itself.
+restart = none
+staleness_unit = sniproxy
+
+[peer]
+enabled = false
+
+[poll]
+status_ms = 5000
+
+[history]
+enabled = true
+path = {root}/history.db
+
+[alerts]
+enabled = true
+log = false
+"""
+
+
+class Demo:
+    """Everything the demo owns. Usable on its own, without the web server."""
+
+    def __init__(self, port: int, clients: int = 12, rate: float = 8.0,
+                 trouble: bool = False, days: int = 14):
+        self.root = os.path.realpath(tempfile.mkdtemp(prefix="smartdns-demo-"))
+        self.config = self.path("config.ini")
+        self.bin = self.path("bin")
+        self.clients, self.rate = clients, rate
+        self.trouble, self.days = trouble, days
+        self._proxy: subprocess.Popen | None = None
+        self._halt = threading.Event()
+        self._supervisor = threading.Thread(
+            target=self._supervise, name="demo-supervisor", daemon=True)
+        try:
+            self._write_files(port)
+            self.world = World(
+                {"https": self.path("log/https_access.log"),
+                 "http": self.path("log/http_access.log"),
+                 "ring": self.path("run/ring.jsonl"),
+                 "generated": self.path("etc/domains.proxy")},
+                clients=clients, rate=rate, trouble=trouble)
+        except BaseException:
+            shutil.rmtree(self.root, ignore_errors=True)
+            raise
+
+    def path(self, rel: str) -> str:
+        return os.path.join(self.root, rel)
+
+    def _put(self, rel: str, text: str, mode: int = 0o600) -> None:
+        with open(self.path(rel), "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        os.chmod(self.path(rel), mode)
+
+    def _write_files(self, port: int) -> None:
+        for d in ("etc", "log", "run", "bin", "backups"):
+            os.mkdir(self.path(d), 0o700)
+        self._put("etc/domains.txt", DOMAINS_TXT)
+        self._put("etc/domains.proxy", "\n".join(
+            dom.parse(self.path("etc/domains.txt")).normalized()) + "\n")
+        self._put("etc/dnsdist.conf", DNSDIST_CONF)
+        self._put("etc/smartdns.env",
+                  f"export SMARTDNS_DNSDIST_KEY={secrets.token_hex(16)}\n")
+        for name in ("https_access", "http_access", "error", "update"):
+            self._put(f"log/{name}.log", "")
+        self._put("bin/update-smartdns.sh",
+                  UPDATE_SH.replace("@ROOT@", shlex.quote(self.root)), 0o700)
+
+        # .../smartdns_dash/demo/runner.py -> the directory to import it from
+        importable = os.path.abspath(__file__)
+        for _ in range(3):
+            importable = os.path.dirname(importable)
+        for name in PROGRAMS:
+            self._put(f"bin/{name}",
+                      "#!/bin/sh\n"
+                      f"PYTHONPATH={shlex.quote(importable)} "
+                      f"exec {shlex.quote(sys.executable)} "
+                      f"-m smartdns_dash.demo.stubs {shlex.quote(self.root)} "
+                      f'{name} "$@"\n', 0o700)
+
+        self._put("config.ini", CONFIG_INI.format(
+            root=self.root, port=port, local_ip=LOCAL_IP,
+            user=USER, password_hash=auth.hash_password(PASSWORD),
+            viewer=VIEWER, viewer_hash=auth.hash_password(VIEWER_PASSWORD),
+            secret=auth.new_secret_key()))
+
+        # The files predate the running proxy, so its config is not stale.
+        old = time.time() - 7200
+        for rel in ("etc/domains.txt", "etc/domains.proxy"):
+            os.utime(self.path(rel), (old, old))
+
+    # -- the pretend sniproxy ------------------------------------------
+    def _start_proxy(self) -> None:
+        """A real process, because the app reads its start time from /proc.
+
+        `cat` on a pipe we hold open exits by itself when the demo goes away,
+        however the demo goes away.
+        """
+        self._proxy = subprocess.Popen(["cat"], stdin=subprocess.PIPE,
+                                       stdout=subprocess.DEVNULL)
+        self._put("run/sniproxy.pid", f"{self._proxy.pid}\n")
+
+    def _stop_proxy(self) -> None:
+        if self._proxy is not None:
+            self._proxy.stdin.close()
+            self._proxy.wait(timeout=5)
+            self._proxy = None
+
+    def _supervise(self) -> None:
+        flag = self.path("run/restart")
+        while not self._halt.wait(0.05):
+            if os.path.exists(flag):
+                self._stop_proxy()
+                self._start_proxy()
+                self.world.reload()
+                os.unlink(flag)
+
+    # ------------------------------------------------------------------
+    def start(self) -> None:
+        seed_history(self.path("history.db"),
+                     read_generated(self.path("etc/domains.proxy")),
+                     self.clients, self.rate, days=self.days,
+                     trouble=self.trouble)
+        now = time.time()
+        self.world.burst(200, now - 600, now)     # the feed opens populated
+        self._start_proxy()
+        self._supervisor.start()
+        self.world.start()
+
+    def stop(self) -> None:
+        self._halt.set()
+        if self._supervisor.is_alive():
+            self._supervisor.join(timeout=10)
+        self.world.stop()
+        self._stop_proxy()
+        shutil.rmtree(self.root, ignore_errors=True)
+
+
+def run(port: int | None = None, clients: int = 12, rate: float = 8.0,
+        trouble: bool = False) -> int:
+    from .. import preflight
+    from ..__main__ import main
+
+    if not os.path.isdir("/proc/self"):
+        print("the demo needs Linux (on Windows, run it inside WSL)",
+              file=sys.stderr)
+        return 1
+    if port is None:
+        port = preflight.pick_free_port("127.0.0.1")
+        if port is None:
+            print("no free port found - pass --port", file=sys.stderr)
+            return 3
+    verdict = preflight.check_port(port, "127.0.0.1")
+    if verdict["fatal"]:
+        print(f"cannot start the demo: {verdict['fatal']}", file=sys.stderr)
+        return 3
+
+    # SIGTERM must reach the cleanup below, not end the process outright.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    demo = Demo(port, clients, rate, trouble)
+    try:
+        demo.start()
+        # Only this process and its children see the stand-in programs.
+        os.environ["PATH"] = demo.bin + os.pathsep + os.environ.get("PATH", "")
+        print(f"""
+  Smart DNS dashboard - DEMO. Simulated data; nothing real is touched.
+
+    open        http://127.0.0.1:{port}/
+    operator    {USER} / {PASSWORD}
+    read-only   {VIEWER} / {VIEWER_PASSWORD}
+
+    traffic     {rate:g} connections/s from {clients} clients
+    files       {demo.root}  (deleted on exit)
+    report      smartdns-dashboard -c {demo.config} report
+    stop        Ctrl+C, and once more if the page is still open in a browser
+""", flush=True)
+        return main(["--config", demo.config, "run"])
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        demo.stop()

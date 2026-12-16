@@ -1,5 +1,5 @@
 # Convenience targets. Nothing here is required - every step is a plain command.
-.PHONY: help venv install dev test lint fmt installer clean doctor run
+.PHONY: help venv install dev test lint fmt installer clean doctor run demo
 
 PY ?= python3
 VENV ?= .venv
@@ -10,6 +10,7 @@ help:
 	@echo "make test       - pytest"
 	@echo "make lint       - ruff + JS syntax + translation catalog"
 	@echo "make installer  - build the single-file install.py"
+	@echo "make demo       - run locally against simulated data"
 	@echo "make run        - run against ./config.ini (make one from config.example.ini)"
 	@echo "make doctor     - environment and port-safety check"
 	@echo "make clean      - remove build and cache artefacts"
@@ -41,6 +42,9 @@ fmt: dev
 installer:
 	$(PY) tools/build_installer.py
 	$(PY) install.py --check-only
+
+demo: dev
+	$(BIN)/smartdns-dashboard demo
 
 run: dev
 	SMARTDNS_DASH_CONFIG=./config.ini $(BIN)/smartdns-dashboard run
