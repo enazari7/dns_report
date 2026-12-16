@@ -34,6 +34,9 @@ from .sources import sysinfo
 from .state import AppState
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# Seconds to stall a failed login before answering. Slows password guessing;
+# the per-source rate limit is the real defence. Tests set this to 0.
+FAILED_LOGIN_DELAY = 0.5
 
 
 def create_app(cfg: Config) -> FastAPI:
@@ -43,6 +46,15 @@ def create_app(cfg: Config) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
+        # A backup is taken before every change; if it cannot be written, every
+        # apply will be refused. Say so at startup rather than at the first
+        # apply. (The usual cause is systemd's ProtectHome without a matching
+        # ReadWritePaths - see deploy/smartdns-dashboard.service.)
+        if not (os.path.isdir(cfg.backup_dir)
+                and os.access(cfg.backup_dir, os.W_OK)):
+            print(f"WARNING: backup_dir {cfg.backup_dir} is not a writable "
+                  "directory - changes from the dashboard will be refused "
+                  "until it is.", flush=True)
         await state.start()
         try:
             yield
@@ -185,7 +197,7 @@ def create_app(cfg: Config) -> FastAPI:
         ok = role is not None
         if not ok:
             throttle.record_failure(ip)
-            await asyncio.sleep(0.5)  # blunt the guessing rate
+            await asyncio.sleep(FAILED_LOGIN_DELAY)  # blunt the guessing rate
             return RedirectResponse(
                 cfg.root_path + "/login?error=Invalid+credentials",
                 status_code=302)
@@ -394,8 +406,7 @@ def create_app(cfg: Config) -> FastAPI:
         })
 
     @app.get("/api/triage")
-    async def api_triage(request: Request, client_ip: str = "",
-                         sess: dict | None = None):
+    async def api_triage(request: Request, client_ip: str = ""):
         """Same data as the triage page. Operators may ask about any address;
         an anonymous caller only ever gets their own."""
         s = session_of(request)
@@ -733,12 +744,7 @@ def create_app(cfg: Config) -> FastAPI:
             detail=i18n.pick(result.get("error")) if result.get("error") else "",
             diff=plan.diff, backup=result.get("backup") or "")
         result["plan"] = plan.to_dict()
-
-        # Mirror to the peer when asked. Peer first, local second, so a peer
-        # failure leaves a matched pair rather than the divergence this exists
-        # to prevent - see the note in peer.py.
-        if body.get("mirror") and result["ok"]:
-            result["peer"] = {"ok": False, "error": "not attempted"}
+        # Applying to both servers is /api/domains/apply-both, not a flag here.
         state.status_cache = await asyncio.to_thread(state._status_once)
         return result
 

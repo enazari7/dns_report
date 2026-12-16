@@ -181,6 +181,19 @@ anything fatal.
 against your real data, and prints what it got. If a parser is wrong, this is
 where it shows up — and it names the one file to fix.
 
+### What carried the traffic
+
+```bash
+venv/bin/python -m smartdns_dash report            # last 14 days, top 30
+venv/bin/python -m smartdns_dash report --days 3 --all
+```
+
+Read-only, from the history database: games and vendors (a name-based
+heuristic), hostnames by connections and by volume, which allow-list line
+carries how much, your `@group` totals, and hostnames the current list no
+longer matches. Connections are sniproxy TCP connections, not requests, and
+client addresses change — this is diagnostics, not accounting.
+
 ---
 
 ## 3. Opening it — SSH tunnel (safest)
@@ -649,17 +662,21 @@ smartdns-dashboard/
 ├── tools/
 │   ├── build_installer.py      builds the single-file install.py
 │   └── installer_template.py
-├── tests/                      pytest suite (~290 cases)
+├── tests/                      pytest suite (~300 cases, offline)
 │   ├── conftest.py             a throwaway deployment per test
 │   ├── test_parsers.py         reference inputs for every text format
 │   ├── test_guards.py          the write path, one test per guard
 │   ├── test_app.py             HTTP surface, auth, CSRF, i18n
 │   ├── test_config_and_ports.py  port safety, proxy handling, allow-list
 │   ├── test_store_and_alerts.py  history, retention, rules, notifiers
-│   └── test_features.py        roles, groups, charts, probe, metrics, triage
+│   ├── test_features.py        roles, groups, charts, probe, metrics, triage
+│   ├── test_probe_decide.py    probe verdicts from canned measurements
+│   ├── test_report.py          the `report` command
+│   └── test_installer.py       install.py integrity and non-interactive flags
 └── src/smartdns_dash/
     ├── __main__.py             run / doctor / check / reconfigure /
-    │                           make-cert / selftest / hash-password
+    │                           make-cert / selftest / report / hash-password
+    ├── report.py               read-only traffic report from the history
     ├── config.py               INI + env parsing, identity auto-detection
     ├── preflight.py            port safety and environment checks
     ├── i18n.py                 bilingual server messages

@@ -27,6 +27,7 @@ token to act. Choosing what to add stays a human decision.
 from __future__ import annotations
 
 import difflib
+import hashlib
 import os
 import re
 import secrets
@@ -122,6 +123,7 @@ class ParsedFile:
     # re-enabled, and so the UI can show what is switched off rather than gone.
     disabled: list[Entry] = field(default_factory=list)
     mtime: float = 0.0
+    sha256: str = ""
     error: str | None = None
 
     @property
@@ -226,6 +228,10 @@ def is_bare_root(name: str) -> bool:
     return registrable_depth(name) <= 1
 
 
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
+
+
 def parse(path: str) -> ParsedFile:
     pf = ParsedFile(path=path)
     try:
@@ -235,6 +241,7 @@ def parse(path: str) -> ParsedFile:
     except OSError as exc:
         pf.error = f"{path}: {exc.strerror or exc}"
         return pf
+    pf.sha256 = _sha256(content)
 
     pf.lines = content.split("\n")
     if pf.lines and pf.lines[-1] == "":
@@ -330,6 +337,10 @@ class Plan:
     would_capture: list[str] = field(default_factory=list)
     created: float = field(default_factory=time.time)
     file_mtime: float = 0.0
+    # Content hash at preview time. mtime alone is not enough: two writes in
+    # the same timestamp tick (fast disks, coarse-mtime filesystems, tools that
+    # preserve mtime) would look unchanged.
+    file_sha256: str = ""
     # Exact file content the preview was generated from. Applied verbatim so
     # what you confirmed is byte-for-byte what gets written.
     rendered: str = ""
@@ -389,6 +400,7 @@ def build_add_plan(path: str, candidate: str,
         plan.blockers.append(i18n.plain(pf.error))
         return plan
     plan.file_mtime = pf.mtime
+    plan.file_sha256 = pf.sha256
 
     # Guard 1: already covered.
     cover = match_suffix(target, pf)
@@ -449,6 +461,7 @@ def build_disable_plan(path: str, target: str, reason: str = "") -> Plan:
         plan.blockers.append(i18n.plain(pf.error))
         return plan
     plan.file_mtime = pf.mtime
+    plan.file_sha256 = pf.sha256
 
     hits = [e for e in pf.entries if e.suffix == target]
     if not hits:
@@ -490,6 +503,7 @@ def build_enable_plan(path: str, target: str, reason: str = "") -> Plan:
         plan.blockers.append(i18n.plain(pf.error))
         return plan
     plan.file_mtime = pf.mtime
+    plan.file_sha256 = pf.sha256
 
     hits = [e for e in pf.disabled if e.suffix == target]
     if not hits:
@@ -541,6 +555,7 @@ def build_group_plan(path: str, group: str, action: str,
         plan.blockers.append(i18n.plain(pf.error))
         return plan
     plan.file_mtime = pf.mtime
+    plan.file_sha256 = pf.sha256
 
     active, disabled = pf.group_entries(group)
     if not active and not disabled:
@@ -607,6 +622,7 @@ def build_tag_plan(path: str, target: str, group: str) -> Plan:
         plan.blockers.append(i18n.plain(pf.error))
         return plan
     plan.file_mtime = pf.mtime
+    plan.file_sha256 = pf.sha256
 
     hits = [e for e in pf.entries if e.suffix == target]
     if not hits:
@@ -711,6 +727,16 @@ def apply_plan(plan: Plan, path: str, backup_dir: str,
     if plan.file_mtime and abs(current_mtime - plan.file_mtime) > 0.001:
         result["error"] = i18n.file_changed()
         return result
+    if plan.file_sha256:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                current_sha = _sha256(fh.read())
+        except OSError as exc:
+            result["error"] = i18n.plain(f"cannot read {path}: {exc}")
+            return result
+        if current_sha != plan.file_sha256:
+            result["error"] = i18n.file_changed()
+            return result
 
     try:
         bak = backup(path, backup_dir)

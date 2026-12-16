@@ -85,6 +85,14 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("secret", help="generate a secret_key value")
 
+    rp = sub.add_parser("report",
+                        help="top games, hostnames and allow-list entries "
+                             "from the history (read-only)")
+    rp.add_argument("--days", type=float, default=14,
+                    help="window in days (default 14)")
+    rp.add_argument("--all", action="store_true",
+                    help="list every row instead of the top 30")
+
     st = sub.add_parser("selftest", help="exercise one data source")
     st.add_argument("what", nargs="?", default="all",
                     choices=["all", "logs", "dnsdist", "domains", "status",
@@ -165,6 +173,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if cmd == "reconfigure":
         return _reconfigure(cfg, args)
+
+    if cmd == "report":
+        from . import report
+        return report.run(cfg, args.days, args.all)
 
     if cmd == "selftest":
         return _selftest(cfg, args.what, args.client_ip, args.seconds)

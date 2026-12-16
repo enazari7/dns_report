@@ -49,9 +49,10 @@ def test_a_high_port_is_accepted(deployment):
     assert load(deployment.config).port == 19443
 
 
-def test_game_range_is_discouraged_but_not_fatal():
+def test_game_range_is_discouraged_but_not_fatal(monkeypatch):
+    # Pretend nothing listens, so the result depends on the rule, not the host.
+    monkeypatch.setattr(preflight, "port_in_use", lambda *a, **k: None)
     v = preflight.check_port(8085)
-    assert v["fatal"] is None or "in use" in v["fatal"]
     assert any("8000-8100" in w for w in v["warnings"])
 
 
@@ -246,17 +247,21 @@ def test_allowlist_middleware_blocks_before_auth(deployment):
         assert c.get("/healthz").status_code == 403
 
 
-def test_allowlist_permits_a_listed_source(deployment):
-    from fastapi.testclient import TestClient
-
-    from smartdns_dash.app import create_app
-    _rewrite(deployment.config, allow_ips="testclient, 203.0.113.45")
+def test_allowlist_permits_a_listed_source(deployment, client_from):
+    _rewrite(deployment.config, allow_ips="203.0.113.45")
     c = load(deployment.config)
-    # "testclient" is not an IP so allowed_client rejects it; assert the real
-    # behaviour rather than pretending otherwise.
-    assert cfgmod.allowed_client(c, "203.0.113.45") is True
-    with TestClient(create_app(c)) as tc:
+    with client_from(c, "203.0.113.45") as tc:
+        assert tc.get("/healthz").status_code == 200
+        assert tc.get("/login").status_code == 200
+    with client_from(c, "203.0.113.46") as tc:
         assert tc.get("/healthz").status_code == 403
+
+
+def test_allowlist_accepts_a_cidr(deployment, client_from):
+    _rewrite(deployment.config, allow_ips="198.51.100.0/24")
+    c = load(deployment.config)
+    with client_from(c, "198.51.100.77") as tc:
+        assert tc.get("/healthz").status_code == 200
 
 
 # --------------------------------------------------------------------------

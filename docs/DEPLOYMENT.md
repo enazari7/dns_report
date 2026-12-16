@@ -123,8 +123,8 @@ Non-interactive, for a provisioning script:
 sudo python3 install.py --yes \
   --name DNS-01 --language fa \
   --peer-host 10.0.0.2 --peer-name DNS-02 \
-  --password "$(cat /root/.dash-pw)" \
-  --viewer-password "$(cat /root/.dash-viewer-pw)" \
+  --password-file /root/.dash-pw \
+  --viewer-password-file /root/.dash-viewer-pw \
   --allow-ips 10.8.0.0/24
 ```
 
@@ -402,8 +402,19 @@ sudo bash deploy/install.sh
 # or: copy a fresh install.py and run it
 ```
 
-The config is left alone. Read `CHANGELOG.md` for anything that needs an
-action.
+The config is left alone; the systemd unit is replaced. Read `CHANGELOG.md`
+for anything that needs an action.
+
+After upgrading, prove the write path works under systemd — not just from
+your shell, where the service's sandboxing does not apply:
+
+```bash
+journalctl -u smartdns-dashboard -n 50 | grep -i "backup_dir" \
+  && echo "PROBLEM: backups are not writable" || echo "backups writable"
+```
+
+The in-app **Doctor** panel runs inside the service and shows the same check
+under "backup dir".
 
 ---
 
@@ -438,5 +449,6 @@ The dashboard never modified anything in the DNS deployment except
 | "spoof target unknown" chip | `[server] public_ip`, or `dnsdist_conf` path |
 | DNS works but no proxy connections for a client | the router's `Permited` address-list |
 | Traffic panel empty | `[history] enabled`, and note the backfill rule |
+| Every apply fails with "backup failed … read-only file system" | the unit's `ReadWritePaths` must include `backup_dir` (fixed in 1.2.2 — re-run the installer) |
 
 Full explanations in the README's troubleshooting section.

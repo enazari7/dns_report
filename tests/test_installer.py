@@ -1,0 +1,79 @@
+"""The single-file installer: it builds, verifies itself, survives a
+text-mode transfer, and refuses a damaged payload.
+
+These used to be shell steps in CI. As tests they also run locally.
+"""
+
+from __future__ import annotations
+
+import pathlib
+import subprocess
+import sys
+
+import pytest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(scope="module")
+def installer(tmp_path_factory) -> pathlib.Path:
+    out = tmp_path_factory.mktemp("installer") / "install.py"
+    subprocess.run([sys.executable, str(ROOT / "tools" / "build_installer.py"),
+                    "--out", str(out)], check=True, cwd=ROOT,
+                   capture_output=True)
+    return out
+
+
+def _check(path: pathlib.Path) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, str(path), "--check-only"],
+                          capture_output=True, text=True, timeout=60)
+
+
+def test_payload_verifies(installer):
+    r = _check(installer)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_payload_survives_crlf_conversion(installer, tmp_path):
+    crlf = tmp_path / "crlf.py"
+    crlf.write_bytes(installer.read_bytes().replace(b"\n", b"\r\n"))
+    r = _check(crlf)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_a_damaged_payload_is_refused(installer, tmp_path):
+    s = installer.read_text(encoding="utf-8")
+    i = s.index("PAYLOAD = ") + 400
+    bad = tmp_path / "bad.py"
+    bad.write_text(s[:i] + ("A" if s[i] != "A" else "B") + s[i + 1:],
+                   encoding="utf-8")
+    assert _check(bad).returncode != 0
+
+
+def _run(path: pathlib.Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, str(path), *args],
+                          capture_output=True, text=True, timeout=60)
+
+
+@pytest.mark.skipif(pathlib.Path("/etc/smartdns-dashboard/config.ini").exists(),
+                    reason="a real install exists on this machine")
+def test_yes_without_a_password_fails_fast_instead_of_prompting(installer):
+    r = _run(installer, "--yes")
+    assert r.returncode != 0
+    assert "--password-file" in r.stdout + r.stderr
+
+
+def test_an_empty_password_file_is_refused(installer, tmp_path):
+    empty = tmp_path / "pw"
+    empty.write_text("\n")
+    r = _run(installer, "--yes", "--password-file", str(empty))
+    assert r.returncode != 0
+    assert "is empty" in r.stdout + r.stderr
+
+
+def test_a_short_password_is_refused(installer, tmp_path):
+    pw = tmp_path / "pw"
+    pw.write_text("short\n")
+    r = _run(installer, "--yes", "--password-file", str(pw))
+    assert r.returncode != 0
+    assert "at least 8" in r.stdout + r.stderr

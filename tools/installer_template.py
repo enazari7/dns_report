@@ -14,19 +14,23 @@ VM with different addresses. To re-point an existing install instead, use
 Options:
     --check-only     verify the payload and print what would happen
     --extract-only   unpack to /opt/smartdns-dashboard, do nothing else
-    --password PW    non-interactive password (careful: shell history)
+    --password-file F  read the dashboard password from file F (first line)
+    --password PW    non-interactive password (visible in shell history and
+                     the process list - prefer --password-file)
     --name NAME      server label shown in the UI (default: hostname)
     --language en|fa default interface language
     --peer-host IP   the other server, for the two-server diff
     --peer-name NAME its label
     --behind-proxy   configure for nginx/Caddy in front (bind stays loopback)
     --viewer-password PW  also create a read-only account named "viewer"
+    --viewer-password-file F  the same, read from file F
     --allow-ips A,B  only these addresses/CIDRs may reach the dashboard
     --bind ADDR      listen address (default 127.0.0.1)
     --port N         listen port (default 9443)
     --no-start       install but do not enable/start the service
     --force-config   overwrite an existing config.ini
-    --yes            never prompt; accept every default
+    --yes            never prompt; accept every default. A new config then
+                     needs --password-file or --password.
 
 Re-running upgrades the code in place and leaves your config alone.
 """
@@ -39,10 +43,10 @@ import io
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
-import socket
 import zipfile
 
 APP_DIR = "/opt/smartdns-dashboard"
@@ -53,7 +57,7 @@ BACKUP_DIR = "/root/smartdns-backups"
 HISTORY_DIR = "/var/lib/smartdns-dashboard"
 
 PAYLOAD_SHA256 = "@@PAYLOAD_SHA256@@"
-PAYLOAD_SIZE = @@PAYLOAD_SIZE@@
+PAYLOAD_SIZE = int("@@PAYLOAD_SIZE@@")
 
 
 
@@ -412,7 +416,6 @@ def write_config(app_dir, opts):
 
     peer_host = opts["peer_host"]
     if peer_host is None and not opts["yes"]:
-        other = [a for a in ips]
         hint = ("e.g. the other DNS server's internal address; blank for a "
                 "single-server setup")
         print("    Two-server diff (optional). %s" % hint)
@@ -476,8 +479,21 @@ def main(argv):
                 return argv[i + 1]
         return default
 
+    def secret(flag, file_flag):
+        path = opt(file_flag)
+        if path is None:
+            return opt(flag)
+        try:
+            with open(path, encoding="utf-8") as fh:
+                value = fh.readline().rstrip("\r\n")
+        except OSError as exc:
+            die("cannot read %s %s: %s" % (file_flag, path, exc))
+        if not value:
+            die("%s %s is empty" % (file_flag, path))
+        return value
+
     opts = {
-        "password": opt("--password"),
+        "password": secret("--password", "--password-file"),
         "name": opt("--name"),
         "language": opt("--language"),
         "peer_host": opt("--peer-host"),
@@ -486,13 +502,27 @@ def main(argv):
         "port": opt("--port"),
         "behind_proxy": "--behind-proxy" in args,
         "allow_ips": opt("--allow-ips"),
-        "viewer_password": opt("--viewer-password"),
+        "viewer_password": secret("--viewer-password",
+                                  "--viewer-password-file"),
         "force_config": force_config,
         "yes": "--yes" in args,
     }
 
     print(__doc__.split("\n")[0])
     print("-" * 66)
+
+    # --yes means nobody is at the keyboard. If a new config would need a
+    # password, fail now - not after the venv is built, and not by hanging on
+    # a prompt nobody will answer.
+    writes_config = force_config or not os.path.exists(CFG)
+    if (opts["yes"] and writes_config and opts["password"] is None
+            and not check_only and not extract_only):
+        die("--yes needs --password-file (or --password) when writing a new "
+            "config.\n      Example:  install.py --yes --password-file "
+            "/root/.dash-pw")
+    for key in ("password", "viewer_password"):
+        if opts[key] is not None and len(opts[key]) < 8:
+            die("the %s must be at least 8 characters" % key.replace("_", " "))
 
     say("Verifying the embedded payload")
     blob = payload_bytes()

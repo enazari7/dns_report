@@ -4,6 +4,49 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.2.2]
+
+### Fixed
+- **CI had never run a single test.** `tests/test_features.py` imported
+  helpers with `from tests.conftest import ...`, which fails at collection
+  under plain `pytest` (the repo root is not on `sys.path`). Every CI run
+  failed in about a second, before any test ran. Helpers are now fixtures.
+- **Every apply from the dashboard failed on a real server.** The systemd
+  unit sets `ProtectHome=read-only`, which makes `/root` read-only for the
+  service - including `backup_dir` (`/root/smartdns-backups`). The backup step
+  failed, so nothing was ever written. The unit now has
+  `ReadWritePaths=-/root/smartdns-backups -/root/.ssh`, and the service logs a
+  warning at startup if `backup_dir` is not writable. **Re-run the installer
+  to replace the unit.**
+- **The replay guard on the write path checked only the file's mtime.** Two
+  writes inside one timestamp tick (or a tool that preserves mtime) looked
+  unchanged. A plan now also pins the file's SHA-256.
+- `install.py --yes` with no password no longer hangs on a prompt nobody will
+  answer; it fails immediately and says what to pass.
+- The Traffic window offers 14 days, matching the default retention.
+- Removed a stray parameter on `/api/triage` and dead code in
+  `/api/domains/apply`.
+
+### Added
+- `smartdns-dashboard report [--days N] [--all]`: games/vendors, hostnames,
+  allow-list entries, `@group` totals and unmatched hostnames from the
+  history. Read-only.
+- `install.py --password-file F` and `--viewer-password-file F`, so a
+  password stays out of shell history and the process list.
+- `tools/build_installer.py --out PATH`.
+
+### Changed
+- **CI is one job of about a minute** on Python 3.10 with the exact versions
+  in `requirements.txt`: lint, plain `pytest`, frontend checks, shell
+  installer checks. No matrix, no coverage. Installer integrity checks moved
+  into the test suite (`tests/test_installer.py`).
+- **The test suite cannot reach the network.** `conftest.py` blocks
+  non-loopback sockets and DNS lookups and stubs `dig`; passwords are hashed
+  once per session; the failed-login delay is zero in tests. Misleading or
+  tautological tests were rewritten - the IP allow-list is now tested from an
+  allowed address, not just a refused one.
+- Dependabot: pip only, monthly, one grouped PR.
+
 ## [1.2.1]
 
 ### Fixed

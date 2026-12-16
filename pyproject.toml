@@ -1,14 +1,15 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "smartdns-dashboard"
-version = "1.2.1"
+version = "1.2.2"
 description = "Observability dashboard for a Smart DNS / SNI-proxy deployment"
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "erfan", email = "777erfan7@gmail.com" }]
 keywords = ["dns", "dnsdist", "sniproxy", "smartdns", "observability",
             "dashboard"]
@@ -17,7 +18,6 @@ classifiers = [
   "Environment :: Web Environment",
   "Framework :: FastAPI",
   "Intended Audience :: System Administrators",
-  "License :: OSI Approved :: MIT License",
   "Operating System :: POSIX :: Linux",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.10",
@@ -65,9 +65,11 @@ smartdns_dash = ["templates/*.html", "static/*"]
 minversion = "8.0"
 testpaths = ["tests"]
 addopts = "-q --strict-markers"
-markers = [
-  "needs_root: requires root (writes /etc, restarts services)",
-  "needs_network: requires outbound network access",
+# Tests never touch the network or the host's services; see tests/conftest.py.
+filterwarnings = [
+  # Deprecations inside third-party packages are theirs to fix, not ours.
+  "ignore::DeprecationWarning:fastapi.*",
+  "ignore::DeprecationWarning:starlette.*",
 ]
 
 [tool.coverage.run]

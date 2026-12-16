@@ -14,10 +14,23 @@ Or without make:
 
 ```bash
 python3 -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt     # the versions servers run
 pip install -e ".[dev]"
-pytest -q
+pytest -q                           # plain pytest - exactly what CI runs
 ruff check src tests
 ```
+
+### Rules for tests
+
+- **No network, no host services.** `tests/conftest.py` blocks every
+  non-loopback connection and DNS lookup and stubs `dig`. A test that needs an
+  outside answer gets a stub. This keeps the suite identical on a laptop, in
+  CI and on a server, and fast.
+- **Never `from tests.conftest import ...`.** Plain `pytest` does not put the
+  repo root on `sys.path`, so that import fails at collection - it silently
+  broke CI for every release up to 1.2.1. Expose helpers as fixtures.
+- **A test's name says what it asserts.** No hedged assertions that pass
+  either way.
 
 ## Running it locally
 

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-from tests.conftest import access_log_line, wait_for
 
 # --------------------------------------------------------------------------
 # read-only role
@@ -174,12 +173,12 @@ def test_unknown_action_is_rejected(client):
 # traffic rollups over HTTP
 # --------------------------------------------------------------------------
 
-def test_traffic_rollups_from_live_log_lines(client, deployment):
+def test_traffic_rollups_from_live_log_lines(client, deployment, log_line, wait_for):
     with open(deployment.https_log, "a", encoding="utf-8") as fh:
-        fh.write(access_log_line(30, "sg.msdkfaas.com", 4363, 1628))
-        fh.write(access_log_line(20, "live.test.com", 500, 200))
-        fh.write(access_log_line(10, "", 0, 0))
-        fh.write(access_log_line(5, "live.test.com", 900, 300, "10.0.0.9"))
+        fh.write(log_line(30, "sg.msdkfaas.com", 4363, 1628))
+        fh.write(log_line(20, "live.test.com", 500, 200))
+        fh.write(log_line(10, "", 0, 0))
+        fh.write(log_line(5, "live.test.com", 900, 300, "10.0.0.9"))
 
     def all_four_bucketed():
         d = client.get("/api/traffic", params={"hours": 1}).json()
@@ -198,9 +197,10 @@ def test_traffic_rollups_from_live_log_lines(client, deployment):
     assert "fa" in d["disclaimer"]
 
 
-def test_traffic_can_be_filtered_to_one_client(client, deployment):
+def test_traffic_can_be_filtered_to_one_client(client, deployment, log_line,
+                                               wait_for):
     with open(deployment.https_log, "a", encoding="utf-8") as fh:
-        fh.write(access_log_line(5, "x.test", 900, 300, "10.0.0.9"))
+        fh.write(log_line(5, "x.test", 900, 300, "10.0.0.9"))
 
     d = wait_for(lambda: (lambda r: r if r["series"] else None)(
         client.get("/api/traffic",

@@ -62,13 +62,6 @@ def _split_hostport(s: str) -> tuple[str, int | None]:
     return (host, int(port) if port.isdigit() else None)
 
 
-def _first_num(field: str) -> int:
-    """'4363/4363' -> 4363. Uses the first value; they are normally equal and
-    a divergence means a truncated transfer, which we surface separately."""
-    head = field.split("/", 1)[0]
-    return int(head) if head.isdigit() else 0
-
-
 def _both_nums(field: str) -> tuple[int, int]:
     parts = field.split("/", 1)
     a = int(parts[0]) if parts[0].isdigit() else 0

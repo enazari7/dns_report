@@ -67,7 +67,12 @@ def build_zip() -> bytes:
     return buf.getvalue()
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+    ap = argparse.ArgumentParser(description="Build install.py")
+    ap.add_argument("--out", default=OUT,
+                    help="where to write the installer (default: repo root)")
+    out_path = ap.parse_args(argv).out
     if not os.path.isdir(PACKAGE_SRC):
         print(f"package not found: {PACKAGE_SRC}", file=sys.stderr)
         return 1
@@ -87,12 +92,12 @@ def main() -> int:
            .replace("@@PAYLOAD_SIZE@@", str(len(blob)))
            .replace("@@PAYLOAD@@", wrapped))
 
-    with open(OUT, "w", encoding="utf-8", newline="\n") as fh:
+    with open(out_path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(out)
-    os.chmod(OUT, 0o755)
+    os.chmod(out_path, 0o755)
     print(f"  zip      {len(blob):,} bytes")
     print(f"  sha256   {digest}")
-    print(f"  wrote    {OUT} ({os.path.getsize(OUT):,} bytes)")
+    print(f"  wrote    {out_path} ({os.path.getsize(out_path):,} bytes)")
     return 0
 
 

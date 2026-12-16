@@ -26,6 +26,13 @@ RestartSec=5s
 NoNewPrivileges=false
 PrivateTmp=true
 ProtectHome=read-only
+# ...except the two places under /root this service must write: the
+# domains.txt backups taken before every change (config: [paths] backup_dir)
+# and ssh's known_hosts for the optional peer diff. Without this line every
+# apply from the dashboard fails at the backup step. If you move backup_dir
+# somewhere else under /root or /home, add it here too. The leading "-" means
+# "skip if it does not exist".
+ReadWritePaths=-/root/smartdns-backups -/root/.ssh
 ProtectKernelTunables=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true

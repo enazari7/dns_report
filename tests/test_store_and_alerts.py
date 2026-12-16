@@ -49,8 +49,9 @@ def test_only_aggregates_are_stored_never_connections(store):
     assert "connections" not in tables
 
 
-def test_retention_is_short_by_default(store):
-    assert store.retention_days <= 30
+def test_retention_defaults_to_14_days_and_never_below_one(tmp_path):
+    assert Store(str(tmp_path / "a.db")).retention_days == 14
+    assert Store(str(tmp_path / "b.db"), retention_days=0).retention_days == 1
 
 
 def test_prune_drops_old_traffic(store):

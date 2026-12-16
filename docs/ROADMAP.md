@@ -60,6 +60,26 @@ These are decisions, not gaps. Changing one is a design change.
 - **No multi-tenant model.** Two roles — operator and read-only viewer — and
   that is the whole of it.
 
+## Planned by the owner (next phase)
+
+Decided, not started. Keep current changes compatible with these.
+
+- **Machine API for other programs.** A token-authenticated, versioned JSON
+  API (e.g. `/api/v1/...`) separate from the browser session + CSRF flow, so a
+  billing panel, a bot or another server can read status/traffic and, with a
+  separate scope, request changes through the same guarded write path.
+- **Viewing without SSH, from a web page or a proxy on another server.**
+  Today: SSH tunnel, or `behind_proxy` + `allow_ips` (README §4). Next: a
+  documented remote-proxy setup and possibly a central page that aggregates
+  several servers through the machine API. Note FastAPI has deprecated the
+  `root_path=` constructor argument used for sub-path proxying; move to the
+  server-level setting when upgrading FastAPI.
+- **Easy install on any server with the same DNS layout, straight from git.**
+  `deploy/install.sh` already works on any systemd distribution; the goal is a
+  one-liner (`git clone … && sudo bash deploy/install.sh --yes
+  --password-file …`) plus auto-detection of non-default paths.
+- **A visual redesign** of the web UI.
+
 ## Candidate next work
 
 Roughly in the order that would pay off.
