@@ -12,12 +12,45 @@ fit this server, its config came along from another one: check the list, then ru
 `smartdns-dashboard reconfigure --name auto --public-ip auto --local-ip auto` and
 restart the dashboard. Counting restarts starts with this version.
 
+The installer now exits with an error when the dashboard does not come up, and
+refuses options it does not know. A script that calls it may have relied on
+either. Changes made to the systemd unit file are moved to the backup directory;
+keep them in `systemctl edit smartdns-dashboard` instead.
+
 ### Fixed
 - **The sidebar scrolled away** after the first screen on every long panel.
 - **"dnsdist is not running, clients are failing right now" while it was
   serving.** systemd calls a unit "activating" until its `ExecStartPost` scripts
   have finished. Such a unit is now shown as "up, still starting" and raises no
   event.
+- **"Apply to both servers" damaged the other server's allow-list**: it arrived
+  empty or cut off. The other server now checks that it received the whole list
+  before it replaces anything. It also refuses if the two files differ in
+  comments or groups, which it used to overwrite, and this server's file is
+  checked before the other one is written. If it fails, the message says which
+  list the other server has.
+- **Disabling a name that is in the list twice left it proxied.** Every copy is
+  switched off now, for a group too. If a broader suffix still covers the name,
+  the preview says so.
+- **Lookup** takes only valid host names, and a read-only account can only ask
+  the server's own resolver.
+- **`doctor` called the dashboard's own port a fatal conflict** while it was
+  running, after every healthy upgrade.
+- **Installer:**
+  - `--allow-ips` without `--expose` locked everyone out, the SSH tunnel
+    included. Invalid networks are refused.
+  - `--bind` with a VPN address made a config that could not start. It now needs
+    `--allow-ips` and works. A config that does not load is never saved.
+  - An unknown option, even `--help`, ran a full install.
+  - It said "Installed." when the dashboard had not started.
+  - A failed upgrade could break the dashboard that was still running: a config
+    the new version cannot load now stops it before anything is replaced, files
+    of the old version go last, and a virtualenv that cannot be rebuilt comes
+    back.
+  - `--force-config` keeps the old config as a `.bak` file and the port the
+    dashboard already has.
+  - Options that an existing config makes useless, and local changes to the
+    systemd unit, are named at the end instead of being dropped silently.
 
 ### Added
 - **Services are asked, not just looked up.** With every status poll dnsdist gets

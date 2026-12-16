@@ -199,9 +199,18 @@ Nothing to do. `bind = 127.0.0.1`, no port exposed.
 
 ### 5b — A VPN address
 
+```bash
+sudo python3 install.py --bind 10.8.0.1 --allow-ips 10.8.0.0/24
+```
+
+`--bind` is the WireGuard address, `--allow-ips` the network that may connect.
+On an existing install, set these in `config.ini` and restart the dashboard:
+
 ```ini
 [server]
-bind = 10.8.0.1        ; the WireGuard address
+bind = 10.8.0.1
+exposed = true
+allow_ips = 10.8.0.0/24
 ```
 
 Any device already on the tunnel reaches it, phone included, with no port open
@@ -454,6 +463,6 @@ The dashboard never modified anything in the DNS deployment except
 | "Cloned server" warning | [CLONING.md](CLONING.md#the-clone-warning) |
 | DNS works but no proxy connections for a client | the router's `Permited` address-list |
 | Traffic panel empty | `[history] enabled`, and note the backfill rule |
-| Every apply fails with "backup failed … read-only file system" | the unit's `ReadWritePaths` must include `backup_dir` (fixed in 1.2.2 — re-run the installer) |
+| Every apply fails with "backup failed … read-only file system" | the unit's `ReadWritePaths` must include `backup_dir` (fixed in 1.2.2 — re-run the installer). For a `backup_dir` of your own, add it with `systemctl edit smartdns-dashboard`; an upgrade replaces the unit file itself |
 
 Full explanations in the README's troubleshooting section.

@@ -221,8 +221,9 @@ ssh -N -L 9444:127.0.0.1:9443 root@<server-2>
 Then open `http://127.0.0.1:9443` and `http://127.0.0.1:9444` — both servers in
 two tabs, nothing exposed, no firewall change.
 
-Over an existing WireGuard interface instead, set `bind` to the tunnel address.
-Any device already on the tunnel, phone included, reaches it directly.
+Over an existing WireGuard interface instead, install with the tunnel address
+and the tunnel's network: `--bind 10.8.0.1 --allow-ips 10.8.0.0/24`. Any device
+already on the tunnel, phone included, reaches it directly.
 
 ---
 
@@ -535,8 +536,9 @@ put its hostnames in a group and switch the group off in one change.
 With two servers, **Apply to both** does the change on the peer and here in one
 action. The peer goes first on purpose: if it fails, this server is left
 untouched and the pair stays matched rather than diverging — which is the state
-this feature exists to prevent. It refuses outright if the two lists already
-differ.
+this feature exists to prevent. The peer replaces its file only once the whole
+new list has arrived, and puts the old one back if its update script fails. It
+refuses outright if the two files already differ, comments and groups included.
 
 ---
 
@@ -720,6 +722,8 @@ smartdns-dashboard/
 │   ├── test_demo.py            the demo feeds the app and cleans up
 │   ├── test_expose.py          outside access: every refusal, on and off
 │   ├── test_identity.py        public address, clones, the fleet line
+│   ├── test_services.py        service states, restarts, the DNS check
+│   ├── test_mirror.py          one change on both servers, duplicate names
 │   ├── installer_sandbox.sh    the real installer, as root, in a throwaway box
 │   └── test_installer.py       install.py integrity and non-interactive flags
 └── src/smartdns_dash/

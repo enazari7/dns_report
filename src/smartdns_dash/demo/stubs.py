@@ -122,8 +122,7 @@ def dig(root: str, args: list[str]) -> int:
     from .world import LOCAL_IP, SPOOF_IP, origin_ip, read_generated
 
     server = next((a[1:] for a in args if a.startswith("@")), "")
-    words = [a for a in args if not a.startswith(("@", "+"))]
-    name, qtype = words[0], (words[1] if len(words) > 1 else "A")
+    name, qtype = _option(args, "-q") or "", _option(args, "-t") or "A"
     allowed = read_generated(os.path.join(root, "etc", "domains.proxy"))
     ours = server == LOCAL_IP and any(matches(name, s) for s in allowed)
     if qtype == "A":

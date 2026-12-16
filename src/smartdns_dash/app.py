@@ -7,6 +7,7 @@ CSRF token and a single-use plan token. Everything else is read-only.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import time
@@ -542,13 +543,16 @@ def create_app(cfg: Config) -> FastAPI:
     async def api_lookup(name: str, sess: dict = Depends(require_session),
                          resolver: str = ""):
         target = dom.normalize(name)
-        if not target:
-            raise HTTPException(400, "empty name")
+        if not dom.valid_hostname(target):
+            raise HTTPException(400, i18n.invalid_hostname(target))
         pf = dom.parse(cfg.domains)
         matched = dom.match_suffix(target, pf)
-        server = resolver.strip() or cfg.resolved_local_ip or "127.0.0.1"
+        own = cfg.resolved_local_ip or "127.0.0.1"
+        server = resolver.strip() or own
         if not _plausible_ip(server):
             raise HTTPException(400, "resolver must be an IP address")
+        if server != own and sess.get("r") == "viewer":
+            raise HTTPException(403, i18n.LOOKUP_RESOLVER)
 
         results = {}
         for qtype in ("A", "AAAA", "HTTPS"):
@@ -825,6 +829,14 @@ def create_app(cfg: Config) -> FastAPI:
         if not state.write_lock.acquire(blocking=False):
             raise HTTPException(409, "another change is already running")
         try:
+            # Everything that can refuse the change here comes first. Once
+            # the peer is written, a refusal leaves the two different.
+            out["error"] = dom.not_applicable(plan, cfg.domains)
+            if out["error"]:
+                return out
+            with open(cfg.domains, "rb") as fh:
+                old_sha256 = hashlib.sha256(fh.read()).hexdigest()
+
             # Refuse if the two files already differ: a mirrored write assumes
             # a common starting point, and silently overwriting a peer that
             # someone else edited would destroy their change.
@@ -841,9 +853,15 @@ def create_app(cfg: Config) -> FastAPI:
                 peermod.apply_remote, cfg.peer_host, cfg.peer_ssh_user,
                 cfg.peer_ssh_port, cfg.peer_ssh_key, cfg.peer_ssh_timeout,
                 cfg.domains, cfg.backup_dir, cfg.update_script, cfg.restart,
-                plan.rendered)
+                plan.rendered, old_sha256)
+            if out["peer"]["differs"]:
+                out["error"] = i18n.MIRROR_FILES_DIFFER
+                return out
             if not out["peer"]["ok"]:
-                out["error"] = i18n.MIRROR_PEER_FAILED
+                out["error"] = {
+                    "changed": i18n.MIRROR_PEER_CHANGED,
+                    "unknown": i18n.MIRROR_PEER_UNKNOWN,
+                }.get(out["peer"]["state"], i18n.MIRROR_PEER_FAILED)
                 state.store.audit(
                     who, f"mirror:{plan.action}", "peer-failed", plan.target,
                     actor_ip=ip, detail=str(out["peer"].get("error"))[:2000])
@@ -855,7 +873,7 @@ def create_app(cfg: Config) -> FastAPI:
             out["ok"] = bool(out["local"]["ok"])
             if not out["ok"]:
                 out["error"] = i18n.MIRROR_LOCAL_FAILED
-        except peermod.PeerError as exc:
+        except (peermod.PeerError, OSError) as exc:
             out["error"] = i18n.plain(str(exc))
         finally:
             state.write_lock.release()

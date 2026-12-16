@@ -36,6 +36,8 @@ import time
 import urllib.error
 import urllib.request
 
+from .domains import valid_hostname
+
 IPPORT_RE = re.compile(
     r"^(?:\d{1,3}(?:\.\d{1,3}){3}|\[[0-9A-Fa-f:.]+\]|[0-9A-Fa-f:]+):\d{1,5}$")
 
@@ -367,11 +369,18 @@ def answers(name: str, servers: list[str], port: int = 53,
 def dig(name: str, server: str, qtype: str = "A",
         timeout: float = 4.0) -> dict:
     """Run dig against a specific resolver. Falls back gracefully if dig is
-    not installed (apt install dnsutils)."""
+    not installed (apt install dnsutils).
+
+    The name must be a host name: dig reads its arguments for options first.
+    """
+    if not valid_hostname(name):
+        return {"error": "not a host name", "answers": [], "qtype": qtype,
+                "server": server}
     if shutil.which("dig") is None:
         return {"error": "dig not installed (apt install dnsutils)",
                 "answers": [], "qtype": qtype, "server": server}
-    cmd = ["dig", "+time=2", "+tries=1", "+short", f"@{server}", name, qtype]
+    cmd = ["dig", "+time=2", "+tries=1", "+short", f"@{server}",
+           "-q", name, "-t", qtype]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True,
                               timeout=timeout)

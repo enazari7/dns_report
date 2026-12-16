@@ -136,6 +136,9 @@ def test_an_upgraded_app_runs_from_any_directory_and_on_the_path(
     installer_module.install_app(str(tree), str(venv))
     installer_module.link_command(str(venv))
 
+    # The old dashboard may still be running from it at this point.
+    assert (app_dir / "smartdns_dash").exists()
+    installer_module.remove_leftovers()
     # The leftover copy would win over the installed one when run from there.
     assert not (app_dir / "smartdns_dash").exists()
     for cmd in ([str(venv / "bin" / "python"), "-m", "smartdns_dash"],
@@ -249,3 +252,144 @@ def test_a_refused_expose_stops_the_installer(installer_module, monkeypatch):
     with pytest.raises(SystemExit):
         installer_module.expose("python", {}, {
             "expose": "9443", "allow_ips": "198.51.100.7"})
+
+
+# --------------------------------------------------------------------------
+# options
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("flag", ["--help", "-h"])
+def test_help_is_only_help(installer, flag):
+    r = _run(installer, flag, "--yes")
+    assert r.returncode == 0
+    assert "--allow-ips" in r.stdout and "payload" not in r.stderr
+    assert "Verifying" not in r.stdout
+
+
+@pytest.mark.parametrize("args, complaint", [
+    (["--prot", "9443"], "unknown option: --prot"),
+    (["extra"], "unknown option: extra"),
+    (["--yes=1"], "unknown option: --yes=1"),
+    (["--allow-ips", ""], "--allow-ips needs"),
+    (["--name", "--yes"], "--name needs"),
+    (["--port", "94x"], "--port needs a port number"),
+    (["--port=70000"], "--port needs a port number"),
+    (["--language", "de"], "--language needs"),
+])
+def test_an_option_that_is_not_understood_stops_everything(
+        installer, args, complaint):
+    r = _run(installer, *args)
+    assert r.returncode == 2
+    assert complaint in r.stderr and "Verifying" not in r.stdout
+
+
+def test_both_ways_to_give_a_value(installer_module):
+    assert installer_module.parse_args(
+        ["--port=9444", "--name", "A B", "--peer-host", "", "--yes"]) == {
+            "--port": "9444", "--name": "A B", "--peer-host": "",
+            "--yes": True}
+
+
+def _opts(**kw) -> dict:
+    return {"allow_ips": None, "bind": None, "behind_proxy": False, **kw}
+
+
+def test_an_allow_list_keeps_the_ssh_tunnel_open(installer_module, tmp_path):
+    installer_module.extract(str(tmp_path))
+    o = _opts(allow_ips="10.8.0.0/24")
+    installer_module.check_access(str(tmp_path), o)
+    assert o["allow_ips"] == "10.8.0.0/24, 127.0.0.1"
+
+
+@pytest.mark.parametrize("opts, complaint", [
+    ({"allow_ips": "10.8.0.0/24,10.9.0.300"}, "10.9.0.300"),
+    ({"bind": "127.0.0.2"}, "needs --allow-ips"),
+    ({"bind": "0.0.0.0", "allow_ips": "10.8.0.0/24"}, "Use --expose"),
+    ({"bind": "8.8.8.8", "allow_ips": "10.8.0.0/24"}, "Use --expose"),
+    ({"bind": "wg0", "allow_ips": "10.8.0.0/24"}, "not an IP address"),
+    ({"bind": "192.0.2.77", "allow_ips": "10.8.0.0/24"}, "Is the VPN up?"),
+])
+def test_an_address_that_cannot_work_is_refused_first(
+        installer_module, tmp_path, capsys, opts, complaint):
+    installer_module.extract(str(tmp_path))
+    with pytest.raises(SystemExit):
+        installer_module.check_access(str(tmp_path), _opts(**opts))
+    assert complaint in capsys.readouterr().err
+
+
+@pytest.fixture
+def new_config(installer_module, tmp_path, monkeypatch):
+    """Writes a config the way a fresh install does. Returns its path."""
+    tree = tmp_path / "tree"
+    installer_module.extract(str(tree))
+    path = tmp_path / "etc" / "config.ini"
+    monkeypatch.setattr(installer_module, "CFG_DIR", str(path.parent))
+    monkeypatch.setattr(installer_module, "CFG", str(path))
+
+    def write(**kw):
+        opts = _opts(name="dns-01", language=None, port=None, peer_host=None,
+                     peer_name=None, password="a-long-demo-password",
+                     viewer_password=None, yes=True, force_config=False)
+        opts.update(kw)
+        installer_module.check_access(str(tree), opts)
+        installer_module.write_config(str(tree), opts)
+    write.path = path
+    return write
+
+
+def test_a_vpn_address_makes_a_config_that_loads(new_config):
+    from smartdns_dash.config import load
+    new_config(bind="127.0.0.2", allow_ips="127.0.0.0/8")
+    c = load(str(new_config.path))
+    assert c.bind == ["127.0.0.2"] and c.exposed is True
+    assert c.allow_ips == ["127.0.0.0/8"]
+
+
+def test_a_config_that_does_not_load_is_not_saved(new_config, capsys):
+    with pytest.raises(SystemExit):
+        new_config(name="DNS 50%")
+    assert "none was saved" in capsys.readouterr().err
+    assert list(new_config.path.parent.iterdir()) == []
+
+
+def test_replacing_the_config_keeps_the_old_one(new_config):
+    new_config()
+    first = new_config.path.read_text()
+    new_config(name="dns-02", force_config=True)
+    kept, = new_config.path.parent.glob("config.ini.*.bak")
+    assert kept.read_text() == first != new_config.path.read_text()
+    assert kept.stat().st_mode & 0o077 == 0
+
+
+# --------------------------------------------------------------------------
+# what a failed run must not take away
+# --------------------------------------------------------------------------
+
+def test_a_rebuild_that_fails_puts_the_virtualenv_back(
+        installer_module, app_dir, monkeypatch):
+    venv = app_dir / "venv"
+    (venv / "lib").mkdir(parents=True)          # no pip in it
+
+    def fill(tree, venv_dir, venv_py):
+        pathlib.Path(venv_dir).mkdir()
+        raise SystemExit(1)                     # what die() does
+    monkeypatch.setattr(installer_module, "fill_venv", fill)
+    for _ in range(2):
+        with pytest.raises(SystemExit):
+            installer_module.install_venv("tree", str(venv))
+        assert (venv / "lib").is_dir()
+        assert not (app_dir / "venv.old").exists()
+
+
+def test_an_edited_unit_is_kept_and_an_untouched_one_is_not(
+        installer_module, app_dir, tmp_path, monkeypatch):
+    live = tmp_path / "live.service"
+    monkeypatch.setattr(installer_module, "UNIT", str(live))
+    monkeypatch.setattr(installer_module, "BACKUP_DIR", str(tmp_path / "bak"))
+    assert installer_module.save_edited_unit() is None      # fresh install
+    live.write_text("[Service]\n")
+    (app_dir / "smartdns-dashboard.service").write_text("[Service]\n")
+    assert installer_module.save_edited_unit() is None
+    live.write_text("[Service]\nReadWritePaths=-/root/elsewhere\n")
+    kept = installer_module.save_edited_unit()
+    assert "elsewhere" in pathlib.Path(kept).read_text()

@@ -175,10 +175,11 @@ def check_port(port: int, bind: str = "127.0.0.1",
 
 
 def pick_free_port(bind: str = "127.0.0.1",
-                   preferred: list[int] | None = None) -> int | None:
+                   preferred: list[int] | None = None,
+                   ignore_pid: int = 0) -> int | None:
     """First port from the preferred list that is safe and free."""
     for p in (preferred or PREFERRED):
-        v = check_port(p, bind)
+        v = check_port(p, bind, ignore_pid)
         if not v["fatal"]:
             return p
     return None
@@ -260,9 +261,12 @@ def tool_checks() -> list[dict]:
 
 def run(cfg) -> dict:
     """Everything doctor reports, as data."""
+    from .expose import own_pid  # it imports this module
+
     bind = cfg.bind[0]
     return {
-        "port": check_port(cfg.port, bind),
+        # The running dashboard holds its own port; that is not a conflict.
+        "port": check_port(cfg.port, bind, own_pid() or os.getpid()),
         "dns_stack": dns_stack_intact(),
         "listeners": sorted(listeners(), key=lambda l: l["port"]),
         "paths": path_checks(cfg),
@@ -296,8 +300,11 @@ def report(cfg) -> int:
             print(f"                   smartdns-dashboard reconfigure "
                   f"--port {alt}")
         fatal += 1
-    else:
+    elif p["bindable"]:
         print("  ok             free, bindable, and clear of the DNS stack")
+    else:
+        print("  ok             held by the running dashboard, and clear of "
+              "the DNS stack")
     for w in p["warnings"]:
         print(f"  warning        {w}")
         warn += 1

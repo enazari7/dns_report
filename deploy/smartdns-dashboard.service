@@ -30,8 +30,10 @@ ProtectHome=read-only
 # domains.txt backups taken before every change (config: [paths] backup_dir)
 # and ssh's known_hosts for the optional peer diff. Without this line every
 # apply from the dashboard fails at the backup step. If you move backup_dir
-# somewhere else under /root or /home, add it here too. The leading "-" means
-# "skip if it does not exist".
+# somewhere else under /root or /home, allow that too, but not in this file:
+# an upgrade replaces it. Run `systemctl edit smartdns-dashboard` and put
+# ReadWritePaths=-/the/new/directory under a Service heading there.
+# The leading "-" means "skip if it does not exist".
 ReadWritePaths=-/root/smartdns-backups -/root/.ssh
 ProtectKernelTunables=true
 ProtectControlGroups=true

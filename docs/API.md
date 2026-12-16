@@ -204,8 +204,10 @@ as one unit. Returns `{ok, steps: [{name, ok, detail}], backup, error, plan}`.
 ### `POST /api/domains/apply-both` — operator, CSRF
 
 Same body. Applies to the peer **first**, then here. Requires a configured
-peer. Refused if the two lists already differ. Returns
-`{ok, peer: {...}, local: {...}, error}`.
+peer. Refused, with nothing written, if this file changed since the preview or
+the two files differ in any byte. Returns `{ok, peer: {...}, local: {...},
+error}`. `peer.state` is the list the peer has afterwards: `changed`,
+`unchanged`, or `unknown` when the connection ended before it answered.
 
 ### `GET /api/changes` — session
 
@@ -218,6 +220,8 @@ In-memory change log for this process. The durable one is `/api/audit`.
 ### `GET /api/lookup?name=&resolver=` — session
 
 Does the name match an active suffix, which one, and what does `dig` return now.
+`name` must be a host name (400 otherwise). Only an operator may name a
+`resolver` other than the server's own (403 otherwise).
 Returns `matched_suffix`, `is_proxied`, `is_bare_root`, `spoofed_now`,
 `spoofed_to`, `spoof_ip`, per-type `dig` results, a bilingual `verdict`, and
 bilingual `warnings` for the inconsistent cases (matched but not spoofed;

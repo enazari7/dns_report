@@ -1162,6 +1162,7 @@ function renderChanges() {
 /* ================= lookup ================= */
 let LAST_LOOKUP = null;
 $('lkResolver').value = LOCAL_IP;
+$('lkResolver').disabled = READONLY;   // the server refuses another one
 $('lkGo').addEventListener('click', doLookup);
 $('lkName').addEventListener('keydown', (e) => { if (e.key === 'Enter') doLookup(); });
 

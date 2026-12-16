@@ -19,6 +19,7 @@ nothing else, with BatchMode so it can never hang on a password prompt.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import subprocess
@@ -161,42 +162,61 @@ def selftest(host: str, user: str, port: int, key: str, timeout: int,
 
 REMOTE_APPLY = r"""
 set -eu
-DOMAINS="$1"; BACKUP_DIR="$2"; UPDATE="$3"; RESTART="$4"
+DOMAINS="$1"; BACKUP_DIR="$2"; UPDATE="$3"; RESTART="$4"; OLD="$5"; NEW="$6"
+TMP="$DOMAINS.dash.tmp"
+trap 'rm -f "$TMP"' EXIT
+sum() { sha256sum < "$1" | cut -d' ' -f1; }
+# In a subshell, so that a lost connection cannot stop the rest half-way.
+say() { (echo "$1") 2>/dev/null || :; }
+
+cat > "$TMP"
+if [ "$(sum "$TMP")" != "$NEW" ]; then say "RECEIVED=incomplete"; exit 5; fi
+if [ "$(sum "$DOMAINS")" != "$OLD" ]; then say "SAME_FILE=no"; exit 6; fi
 STAMP=$(date +%Y%m%d-%H%M%S)
 mkdir -p "$BACKUP_DIR"; chmod 700 "$BACKUP_DIR" 2>/dev/null || true
 BAK="$BACKUP_DIR/$(basename "$DOMAINS").$STAMP.peer"
 cp -p "$DOMAINS" "$BAK"
-echo "BACKUP=$BAK"
-cat > "$DOMAINS.dash.tmp"
-chmod --reference="$DOMAINS" "$DOMAINS.dash.tmp" 2>/dev/null || true
-mv "$DOMAINS.dash.tmp" "$DOMAINS"
-echo "WROTE=ok"
-if ! "$UPDATE"; then
-  echo "UPDATE=failed"
-  cp -p "$BAK" "$DOMAINS"; "$UPDATE" >/dev/null 2>&1 || true
-  echo "ROLLED_BACK=1"; exit 3
+say "BACKUP=$BAK"
+chmod --reference="$DOMAINS" "$TMP" 2>/dev/null || true
+chown --reference="$DOMAINS" "$TMP" 2>/dev/null || true
+mv "$TMP" "$DOMAINS"
+say "WROTE=ok"
+if ! OUT=$("$UPDATE" 2>&1 </dev/null); then
+  say "UPDATE=failed"
+  cp -p "$BAK" "$DOMAINS"; "$UPDATE" >/dev/null 2>&1 </dev/null || true
+  say "ROLLED_BACK=1"; (echo "$OUT" | tail -n 5 >&2) || :; exit 3
 fi
-echo "UPDATE=ok"
+say "UPDATE=ok"
 for unit in $RESTART; do
-  if systemctl restart "$unit"; then echo "RESTART_$unit=ok";
-  else echo "RESTART_$unit=failed"; exit 4; fi
+  if systemctl restart "$unit" >/dev/null 2>&1; then say "RESTART_$unit=ok";
+  else say "RESTART_$unit=failed"; exit 4; fi
 done
-echo "DONE=1"
+say "DONE=1"
 """
 
 
 def apply_remote(host: str, user: str, port: int, key: str, timeout: int,
                  domains_path: str, backup_dir: str, update_script: str,
-                 restart_units: Sequence[str], content: str) -> dict:
+                 restart_units: Sequence[str], content: str,
+                 old_sha256: str) -> dict:
     """Write `content` to the peer's allow-list, regenerate and restart there.
 
-    The whole operation is one shell script piped over SSH with the new file on
-    stdin: a single round trip, and the remote side does its own backup and its
-    own rollback if the generator fails. Splitting it into several SSH calls
-    would leave windows where the peer is half-changed.
+    One shell script in a single round trip, and the remote side does its own
+    backup and its own rollback if the generator fails. Splitting it into
+    several SSH calls would leave windows where the peer is half-changed.
+
+    The script is the ssh command and only the list is on stdin. Both on stdin
+    does not work: the shell reads ahead and swallows part of the list. The
+    peer replaces its file only if it got the whole list, and only if its
+    current file still has the checksum `old_sha256`.
+
+    `state` says which list the peer has afterwards: `changed`, `unchanged`,
+    or `unknown` when the connection ended first. `differs` is True when the
+    peer refused because its file is not the expected one.
     """
     result = {"ok": False, "host": host, "steps": [], "backup": None,
-              "error": None, "raw": ""}
+              "error": None, "raw": "", "state": "unchanged",
+              "differs": False}
     if shutil.which("ssh") is None:
         result["error"] = "ssh client not installed"
         return result
@@ -204,44 +224,58 @@ def apply_remote(host: str, user: str, port: int, key: str, timeout: int,
         result["error"] = "no peer host configured"
         return result
 
+    data = content.encode("utf-8")
+    words = [REMOTE_APPLY, "sh", domains_path, backup_dir, update_script,
+             " ".join(restart_units), old_sha256,
+             hashlib.sha256(data).hexdigest()]
     cmd = ssh_command(host, user, port, key, timeout,
-                      "sh -s -- "
-                      f"{_shquote(domains_path)} {_shquote(backup_dir)} "
-                      f"{_shquote(update_script)} "
-                      f"{_shquote(' '.join(restart_units))}")
-    script = REMOTE_APPLY + "\n"
+                      "sh -c " + " ".join(_shquote(w) for w in words))
     try:
-        proc = subprocess.run(cmd, input=script + content,
-                              capture_output=True, text=True,
+        proc = subprocess.run(cmd, input=data, capture_output=True,
                               timeout=max(timeout, 20) + 120)
     except subprocess.TimeoutExpired:
         result["error"] = f"ssh to {host} timed out during apply"
+        result["state"] = "unknown"
         return result
 
-    out = (proc.stdout or "")
-    result["raw"] = (out + (proc.stderr or ""))[-4000:]
+    out = proc.stdout.decode("utf-8", "replace")
+    stderr = proc.stderr.decode("utf-8", "replace")
+    result["raw"] = (out + stderr)[-4000:]
+    said = {}
     for line in out.splitlines():
-        if "=" not in line:
+        k, sep, v = line.partition("=")
+        if not sep:
             continue
-        k, _, v = line.partition("=")
+        said[k] = v
         if k == "BACKUP":
             result["backup"] = v
         else:
             result["steps"].append({"name": k.lower().replace("_", " "),
                                     "ok": v == "ok" or v == "1",
                                     "detail": v})
-    if proc.returncode == 0 and "DONE=1" in out:
-        result["ok"] = True
+    if proc.returncode == 0 and "DONE" in said:
+        result["ok"], result["state"] = True, "changed"
+        return result
+
+    result["differs"] = "SAME_FILE" in said
+    if proc.returncode == 255 or proc.returncode < 0:    # ssh's own failure
+        result["state"] = "unknown"
+    elif "WROTE" in said and "ROLLED_BACK" not in said:
+        result["state"] = "changed"
+    err = stderr.strip().splitlines()
+    hint = ""
+    joined = " ".join(err).lower()
+    if "permission denied" in joined or "publickey" in joined:
+        hint = " - key auth to the peer is not set up (README section 5)"
+    elif "ROLLED_BACK" in said:
+        hint = " - the peer rolled its own change back, so it is unchanged"
+    if "RECEIVED" in said:
+        result["error"] = "the list did not arrive completely"
+    elif result["differs"]:
+        result["error"] = "the peer's file is not the one expected"
     else:
-        err = (proc.stderr or "").strip().splitlines()
-        hint = ""
-        joined = " ".join(err).lower()
-        if "permission denied" in joined or "publickey" in joined:
-            hint = " - key auth to the peer is not set up (README section 5)"
-        elif "ROLLED_BACK=1" in out:
-            hint = " - the peer rolled its own change back, so it is unchanged"
-        result["error"] = ((err[-1] if err else f"ssh exited {proc.returncode}")
-                           + hint)
+        result["error"] = ((err[-1] if err
+                            else f"ssh exited {proc.returncode}") + hint)
     return result
 
 
