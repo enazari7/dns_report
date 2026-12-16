@@ -83,6 +83,10 @@ def dnsdist(root: str, args: list[str]) -> int:
                   f"{counts[ip + ':53']:<8} {18 + 5 * i}.4")
         return 0
 
+    if lua == "showVersion()":
+        print("dnsdist demo")
+        return 0
+
     print(f"demo dnsdist: not simulated: {lua}", file=sys.stderr)
     return 1
 
@@ -92,16 +96,21 @@ def systemctl(root: str, args: list[str]) -> int:
     if not args or args[0] != "show":
         print(f"demo systemctl: refusing {' '.join(args)}", file=sys.stderr)
         return 1
-    try:
-        with open(os.path.join(root, "run", "sniproxy.pid"),
-                  encoding="ascii") as fh:
-            pid = fh.read().strip() or "0"
-    except OSError:
-        pid = "0"
+    def note(name: str) -> str:
+        try:
+            with open(os.path.join(root, "run", name),
+                      encoding="ascii") as fh:
+                return fh.read().strip() or "0"
+        except OSError:
+            return "0"
+
+    pid, stopped = note("sniproxy.pid"), note("sniproxy.stopped")
     up = pid != "0"
     props = {"ActiveState": "active" if up else "inactive",
              "SubState": "running" if up else "dead", "MainPID": pid,
-             "NRestarts": "0", "Result": "success", "ExecMainStatus": "0"}
+             "NRestarts": "0", "Result": "success", "ExecMainStatus": "0",
+             "ActiveExitTimestampMonotonic": stopped,
+             "InactiveEnterTimestampMonotonic": stopped}
     for name in _option(args, "-p").split(","):
         if name in props:
             print(f"{name}={props[name]}")

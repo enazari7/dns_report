@@ -824,6 +824,10 @@ def install(tree, names, opts, extract_only, no_start):
     else:
         ok("no fatal problems")
 
+    section = out.partition("=== values from another server ===")[2]
+    copied = [l.strip() for l in section.splitlines()
+              if l.strip().startswith(("warning ", "fix "))]
+
     say("Running read-only selftests")
     for what in ("logs", "domains", "status"):
         r = run([venv_py, "-m", "smartdns_dash", "selftest", what],
@@ -893,6 +897,13 @@ Before trusting the data, run:
   smartdns-dashboard selftest all --client-ip <a client IP>
 ------------------------------------------------------------------
 """ % (CFG, APP_DIR, bind, port, port, port, scheme, port, outside))
+    if copied:
+        # Last, so that it is what stays on the screen. Nothing was changed.
+        print("!! config.ini has values that do not fit this server. If it is "
+              "a clone,\n!! they are the original's:\n")
+        for line in copied:
+            print("  " + line)
+        print()
     return 0
 
 

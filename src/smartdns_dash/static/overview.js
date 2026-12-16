@@ -103,18 +103,39 @@ function ovAnswers() {
   return all;
 }
 
+/** What sysinfo.unit_state found, as [level, word]. */
+const OV_STATES = {
+  up: ['ok', () => t('ov.running')],
+  post_start: ['idle', () => t('ov.postStart')],
+  changing: ['idle', () => t('ov.answering')],
+  mute: ['bad', () => t('ov.noAnswer')],
+  unmanaged: ['warn', () => t('ov.unmanaged')],
+  down: ['bad', () => t('ov.down')],
+};
+
+function ovService(sv) {
+  const [level, word] = OV_STATES[sv.state] || OV_STATES.down;
+  const note = [];
+  if (sv.state !== 'up') note.push(`${sv.active_state}/${sv.sub_state}`);
+  if (sv.last_start) note.push(t('ov.lastStart', { w: dateTime(sv.last_start) }));
+  note.push(t('ov.restarts', { h: num(sv.restarts_1h || 0), d: num(sv.restarts_24h || 0) }));
+  return {
+    level, name: sv.unit, state: word(), note: note.join(' · '), wrap: true,
+    // Who asked for a stop is in the journal, if it is recent enough to matter.
+    lastStop: sv.restarts_24h && !READONLY ? sv.unit : '',
+  };
+}
+
 /** The parts of this server, in the order a request meets them. */
 function ovComponents(s) {
   if (!s) return [];
   const rows = [];
   const add = (level, name, state, note) => rows.push({ level, name, state, note: note || '' });
-  const dns = s.dnsdist || {};
-  add(dns.problem ? 'warn' : 'ok', t('ov.dnsdist'), dns.problem ? t('ov.noAnswer') : t('ov.answering'),
-    dns.problem || dns.console);
-  (s.services || []).forEach((sv) => add(sv.healthy ? 'ok' : 'bad', sv.unit,
-    sv.healthy ? t('ov.running') : t('ov.down'),
-    sv.healthy && sv.uptime_s ? t('ov.uptime', { t: span(sv.uptime_s) })
-      : sv.healthy ? '' : `${sv.active_state}/${sv.sub_state}`));
+  const dns = s.dnsdist || {}, mute = dns.dns_answers === false;
+  add(mute && dns.problem ? 'bad' : mute || dns.problem ? 'warn' : 'ok', t('ov.dnsdist'),
+    mute || (dns.problem && !dns.dns_answers) ? t('ov.noAnswer') : t('ov.answering'),
+    dns.problem || (mute ? t('ov.noDns', { a: (dns.dns_asked || []).join(', ') }) : dns.console));
+  (s.services || []).forEach((sv) => rows.push(ovService(sv)));
   const d = s.domains || {}, st = s.staleness || {};
   add(d.error ? 'bad' : st.stale ? 'warn' : 'ok', t('ov.list'),
     d.error ? t('ov.unreadable') : st.stale ? t('ov.outdated') : t('ov.inEffect'),
@@ -219,7 +240,10 @@ function drawComponents() {
     <div class="comp lv-${level(c)}">${icon(level(c))}
       <span class="comp-name"><bdi>${esc(c.name)}</bdi></span>
       <span class="comp-state"><bdi>${esc(c.state)}</bdi></span>
-      <span class="comp-note"><bdi>${esc(c.note)}</bdi></span></div>`).join('');
+      <span class="comp-note${c.wrap ? ' wrap' : ''}"><bdi>${esc(c.note)}</bdi>${c.lastStop
+        ? ` <button class="link" data-laststop="${esc(c.lastStop)}">${t('ov.whyStopped')}</button>` : ''}</span></div>`).join('');
+  $('ovComp').querySelectorAll('[data-laststop]').forEach((b) =>
+    b.addEventListener('click', () => showLastStop(b.dataset.laststop)));
 }
 
 function drawOvTraffic() {

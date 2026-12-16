@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 # --------------------------------------------------------------------------
@@ -450,3 +452,19 @@ def test_remote_apply_script_has_its_own_rollback():
     assert "cp -p \"$BAK\" \"$DOMAINS\"" in peer.REMOTE_APPLY
     # And a restart failure must be a non-zero exit, not a silent success.
     assert "exit 4" in peer.REMOTE_APPLY
+
+
+def test_the_page_may_grow_so_that_the_sidebar_can_stay():
+    """A fixed height on html or body ends the sticky sidebar's box after the
+    first screen, and it scrolls away from there on."""
+    import pathlib
+
+    import smartdns_dash
+
+    css = (pathlib.Path(smartdns_dash.__file__).parent / "static"
+           / "style.css").read_text(encoding="utf-8")
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    for selectors, rules in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
+        if re.search(r"(^|,)\s*(html|body)\b[^ ,]*\s*(,|$)", selectors.strip()):
+            assert not re.search(r"(^|[;\s])height\s*:", rules), selectors
+    assert re.search(r"\.side\s*\{[^}]*position:\s*sticky", css)

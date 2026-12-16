@@ -25,6 +25,7 @@ from . import __version__, auth, expose, i18n, identity
 from .config import (
     DEFAULT_CONFIG_PATH,
     ConfigError,
+    copied_values,
     load,
     local_addresses,
 )
@@ -206,12 +207,17 @@ def main(argv: list[str] | None = None) -> int:
                  else "disabled (single server / paste mode)"))
         print("  portwatch      "
               + ("enabled" if cfg.pw_enabled else "disabled"))
+        copied = copied_values(cfg)
         warns = i18n.pick_all(cfg_warnings(cfg) + [
+            c["detail"] for c in copied if c["detail"] not in cfg.public.notes
+        ] + [
             m for m in (cfg.public.mismatch, identity.clone_warning(cfg)) if m])
         if warns:
             print()
             for w in warns:
                 print("  WARNING: " + w.replace("\n", "\n           "))
+        for fix in dict.fromkeys(c["fix"] for c in copied):
+            print("  fix:     " + fix)
         return 0
 
     if cmd == "doctor":
@@ -311,6 +317,9 @@ def _status(cfg, as_json: bool) -> int:
           + ("   exposed" if s["exposed"] else ""))
     if s["clone_warning"]:
         print(f"  WARNING        {s['clone_warning']}")
+    for c in s["copied_values"]:
+        print(f"  WARNING        {c['detail']}\n                 fix: "
+              f"{c['fix']}")
     return 0
 
 

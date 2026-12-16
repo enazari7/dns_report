@@ -406,6 +406,27 @@ def group_enable_warning(group: str, count: int) -> Msg:
         "کردند غیرفعال شده بودند.")
 
 
+NO_DUPLICATES = M("The list has no duplicate lines.",
+                  "لیست هیچ خط تکراری ندارد.")
+
+
+def dedupe_note(lines: int, names: int) -> Msg:
+    return M(
+        f"{lines} repeated line(s) are commented out, not deleted. The first "
+        f"line of each name stays, with its comment and group. The same "
+        f"{names} names stay proxied.",
+        f"{fa(lines)} خط تکراری به توضیح تبدیل می‌شود و حذف نمی‌شود. خط اول هر "
+        f"نام با توضیح و گروهش می‌ماند. همان {fa(names)} نام همچنان پروکسی "
+        "می‌شوند.")
+
+
+DEDUPE_ONE_SERVER = M(
+    "The other server's file may have different duplicates. Remove them "
+    "there, in its own dashboard.",
+    "فایل سرور دیگر ممکن است تکراری‌های دیگری داشته باشد. همان‌جا، در داشبورد "
+    "خودش، حذفشان کن.")
+
+
 def tag_note(target: str, group: str) -> Msg:
     if group:
         return M(

@@ -48,19 +48,93 @@ class Finding:
 # ---------------------------------------------------------------------------
 
 def rule_services_down(status: dict) -> list[Finding]:
+    """Clients of a service are failing - or only systemd thinks so.
+
+    See sysinfo.unit_state for the states. One that is up, or is still running
+    its post-start scripts, is no finding at all.
+    """
     out = []
     for sv in status.get("services") or []:
         unit = sv.get("unit", "?")
-        if sv.get("healthy"):
-            continue
+        what = sv.get("state") or ("up" if sv.get("healthy") else "down")
         state = f"{sv.get('active_state', '?')}/{sv.get('sub_state', '')}"
+        if what == "down":
+            out.append(Finding(
+                fingerprint=f"service:{unit}:down",
+                kind="service", severity="critical", subject=unit,
+                detail=M(f"{unit} is not running ({state}). Clients depending "
+                         "on it are failing right now.",
+                         f"سرویس {unit} در حال اجرا نیست ({state}). "
+                         "کلاینت‌هایی که به آن وابسته‌اند همین حالا خطا "
+                         "می‌گیرند.")))
+        elif what == "mute":
+            out.append(Finding(
+                fingerprint=f"service:{unit}:down",
+                kind="service", severity="critical", subject=unit,
+                detail=M(f"{unit} has a running process ({state}) but does "
+                         "not answer. Clients depending on it are failing "
+                         "right now.",
+                         f"پردازش {unit} در حال اجراست ({state}) ولی جواب "
+                         "نمی‌دهد. کلاینت‌هایی که به آن وابسته‌اند همین حالا "
+                         "خطا می‌گیرند.")))
+        elif what == "unmanaged":
+            out.append(Finding(
+                fingerprint=f"service:{unit}:unmanaged",
+                kind="service", severity="warning", subject=unit,
+                detail=M(f"{unit} answers clients, but systemd says it is not "
+                         f"running ({state}). It was probably started by "
+                         "hand: systemd will not restart it if it stops.",
+                         f"{unit} به کلاینت‌ها جواب می‌دهد، ولی systemd می‌گوید "
+                         f"در حال اجرا نیست ({state}). احتمالاً دستی اجرا شده: "
+                         "اگر متوقف شود، systemd دوباره اجرایش نمی‌کند.")))
+    return out
+
+
+def rule_dns_unanswered(status: dict) -> list[Finding]:
+    """dnsdist is alive, its console says so, but our query got no answer.
+
+    A warning, not "clients are failing": an ACL that leaves this server
+    itself out looks exactly the same from here.
+    """
+    d = status.get("dnsdist") or {}
+    if d.get("dns_answers") is not False or d.get("problem"):
+        return []
+    asked = ", ".join(d.get("dns_asked") or [])
+    return [Finding(
+        fingerprint="dnsdist:dns", kind="service", severity="warning",
+        subject="dnsdist",
+        detail=M(f"dnsdist is running and its console answers, but a DNS "
+                 f"query from this server to {asked} got no answer. Check "
+                 "from a client: either DNS is failing for everybody, or "
+                 "dnsdist's ACL does not include this server.",
+                 f"dnsdist در حال اجراست و کنسولش جواب می‌دهد، ولی پرس‌وجوی DNS "
+                 f"از همین سرور به {asked} بی‌جواب ماند. از یک کلاینت امتحان "
+                 "کن: یا DNS برای همه خراب است، یا ACL در dnsdist شامل خود "
+                 "این سرور نیست."))]
+
+
+def rule_restarts(status: dict, per_hour: int = 3) -> list[Finding]:
+    """A service that somebody or something keeps restarting. systemd calls
+    each restart a success, so nothing else would mention it."""
+    out = []
+    for sv in status.get("services") or []:
+        unit, n = sv.get("unit", "?"), sv.get("restarts_1h") or 0
+        if per_hour <= 0 or n < per_hour:
+            continue
+        shown = [time.strftime("%H:%M", time.localtime(t))
+                 for t in sv["restart_times"][-12:]]
+        more = "… " if n > len(shown) else ""
+        cache = unit.startswith("dnsdist")
         out.append(Finding(
-            fingerprint=f"service:{unit}:down",
-            kind="service", severity="critical", subject=unit,
-            detail=M(f"{unit} is not running ({state}). Clients depending on it "
-                     "are failing right now.",
-                     f"سرویس {unit} در حال اجرا نیست ({state}). کلاینت‌هایی که به "
-                     "آن وابسته‌اند همین حالا خطا می‌گیرند.")))
+            fingerprint=f"service:{unit}:restarts",
+            kind="service", severity="warning", subject=unit,
+            detail=M(f"{unit} restarted {n} times in the last hour: {more}"
+                     + ", ".join(shown) + "."
+                     + (" Each restart empties its cache." if cache else ""),
+                     f"سرویس {unit} در یک ساعت گذشته {i18n.fa(n)} بار "
+                     f"ری‌استارت شده: {more}" + "، ".join(shown) + "."
+                     + (" هر ری‌استارت کش آن را خالی می‌کند."
+                        if cache else ""))))
     return out
 
 
@@ -86,6 +160,10 @@ def rule_console_unreachable(status: dict) -> list[Finding]:
     problem = (status.get("dnsdist") or {}).get("problem")
     if not problem:
         return []
+    if any(sv.get("unit", "").startswith("dnsdist")
+           and sv.get("state") in ("down", "mute")
+           for sv in status.get("services") or []):
+        return []              # that says it already, and better
     return [Finding(
         fingerprint="dnsdist:console",
         kind="datasource", severity="warning", subject="dnsdist console",
@@ -187,10 +265,13 @@ def rule_identity(status: dict) -> list[Finding]:
 
 def evaluate(status: dict, rate_info: dict,
              peer_diff: dict | None = None,
-             problem_threshold: float = 0.25) -> list[Finding]:
+             problem_threshold: float = 0.25,
+             restarts_per_hour: int = 3) -> list[Finding]:
     """Run every rule. Returns all currently-true conditions."""
     findings: list[Finding] = []
     findings += rule_services_down(status)
+    findings += rule_dns_unanswered(status)
+    findings += rule_restarts(status, restarts_per_hour)
     findings += rule_config_stale(status)
     findings += rule_console_unreachable(status)
     findings += rule_allowlist_issues(status)

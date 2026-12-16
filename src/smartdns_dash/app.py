@@ -631,6 +631,14 @@ def create_app(cfg: Config) -> FastAPI:
             return await asyncio.to_thread(sysinfo.journal, which, lines)
         raise HTTPException(404, "unknown log")
 
+    @app.get("/api/services/{unit}/last-stop")
+    async def api_last_stop(unit: str,
+                            sess: dict = Depends(require_operator)):
+        # Operators only: these are lines of the whole system's journal.
+        if unit not in {*cfg.restart, cfg.staleness_unit}:
+            raise HTTPException(404, "not a watched unit")
+        return await asyncio.to_thread(sysinfo.before_last_stop, unit)
+
     # -- two-server diff -----------------------------------------------
     @app.get("/api/peer/probe")
     async def api_peer_probe(sess: dict = Depends(require_session)):
@@ -708,10 +716,13 @@ def create_app(cfg: Config) -> FastAPI:
             plan = await asyncio.to_thread(
                 dom.build_tag_plan, cfg.domains, target,
                 (body.get("group") or "").strip())
+        elif action == "dedupe":
+            plan = await asyncio.to_thread(dom.build_dedupe_plan, cfg.domains)
+            target = plan.target
         else:
             raise HTTPException(
                 400, "action must be add, disable, enable, tag, "
-                     "group-disable or group-enable")
+                     "group-disable, group-enable or dedupe")
 
         who, ip = actor(sess, request)
         if plan.ok:
@@ -728,6 +739,11 @@ def create_app(cfg: Config) -> FastAPI:
         payload["backup_dir"] = cfg.backup_dir
         payload["peer_reminder"] = (i18n.peer_reminder(cfg.peer_name)
                                     if cfg.peer_enabled else None)
+        # A change made to one list is made to both. Tidying up is not one:
+        # the names stay the same, and the peer's lines are its own.
+        payload["both"] = cfg.peer_enabled and action != "dedupe"
+        if cfg.peer_enabled and action == "dedupe":
+            payload["peer_reminder"] = i18n.DEDUPE_ONE_SERVER
         return payload
 
     @app.post("/api/domains/apply")
@@ -798,6 +814,9 @@ def create_app(cfg: Config) -> FastAPI:
         if confirm != plan.target:
             state.plans.put(plan)
             raise HTTPException(400, f"type {plan.target!r} exactly to confirm")
+        if plan.action == "dedupe":
+            state.plans.put(plan)
+            raise HTTPException(400, i18n.pick(i18n.DEDUPE_ONE_SERVER))
 
         who, ip = actor(sess, request)
         out: dict = {"ok": False, "peer": None, "local": None,
@@ -1010,7 +1029,8 @@ def _render_metrics(cfg, state) -> str:
            [({"server": server}, 1)])
 
     metric("smartdns_service_healthy", "gauge",
-           "1 when a managed unit is active and running.",
+           "1 when a managed unit runs and, where that can be checked, "
+           "answers.",
            [({"server": server, "unit": sv.get("unit", "?")},
              1 if sv.get("healthy") else 0)
             for sv in st.get("services") or []])

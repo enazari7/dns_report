@@ -247,3 +247,128 @@ def test_plans_expire():
     p.created = time.time() - 10
     store.put(p)
     assert store.take("tok") is None
+
+
+# --------------------------------------------------------------------------
+# removing duplicates
+# --------------------------------------------------------------------------
+
+REPEATED = """\
+# allow-list
+a.example.com   # the first, with its comment
+# @group clash
+b.example.com
+A.Example.com.  # a later copy
+# @endgroup
+b.example.com
+a.example.com
+"""
+
+
+def _dedupe(deployment):
+    deployment.domains.write_text(REPEATED)
+    return dom.build_dedupe_plan(str(deployment.domains))
+
+
+def test_dedupe_keeps_the_first_and_comments_out_the_rest(deployment):
+    p = _dedupe(deployment)
+    assert p.ok is True
+    old, new = REPEATED.splitlines(), p.rendered.splitlines()
+    assert len(new) == len(old)
+    for i, line in enumerate(old):
+        if i in (4, 6, 7):
+            assert new[i].startswith(dom.DISABLED_PREFIX)
+            assert new[i].endswith(" | " + line)        # nothing is lost
+        else:
+            assert new[i] == line
+    assert p.diff.count("\n-") - p.diff.count("\n---") == 3
+
+
+def test_dedupe_does_not_change_what_is_proxied(deployment):
+    p = _dedupe(deployment)
+    before = dom.parse(str(deployment.domains))
+    r = dom.apply_plan(p, str(deployment.domains), str(deployment.backups),
+                       str(deployment.update_script), [])
+    assert r["ok"] is True
+    after = dom.parse(str(deployment.domains))
+    assert after.normalized() == before.normalized()
+    assert after.duplicates == []
+    assert after.groups() == before.groups()
+    assert len(list(deployment.backups.iterdir())) == 1
+
+
+def test_a_removed_duplicate_is_not_a_switched_off_name(deployment):
+    """...or the panel would offer to enable 40 names that are on."""
+    path = str(deployment.domains)
+    deployment.domains.write_text(_dedupe(deployment).rendered)
+    assert dom.parse(path).disabled == []
+    deployment.domains.write_text(
+        dom.build_disable_plan(path, "a.example.com").rendered)
+    assert [e.lineno for e in dom.parse(path).disabled] == [2]
+    deployment.domains.write_text(
+        dom.build_enable_plan(path, "a.example.com").rendered)
+    assert dom.parse(path).duplicates == []
+
+
+def test_dedupe_refuses_when_there_is_nothing_to_do(deployment):
+    p = dom.build_dedupe_plan(str(deployment.domains))
+    assert p.ok is False
+    assert "no duplicate" in _en(p.blockers)
+
+
+def test_dedupe_goes_through_every_guard(client, deployment):
+    deployment.domains.write_text(REPEATED)
+    body = {"action": "dedupe"}
+    assert client.post("/api/domains/preview", json=body).status_code == 403
+    p = client.post("/api/domains/preview", headers=client.h, json=body).json()
+    assert p["diff"] and p["target"] == "remove-duplicates"
+    assert deployment.domains.read_text() == REPEATED   # a preview only
+
+    def apply(confirm):
+        return client.post("/api/domains/apply", headers=client.h, json={
+            "token": p["token"], "confirm": confirm})
+    assert apply("yes").status_code == 400
+    assert deployment.domains.read_text() == REPEATED
+    r = apply("remove-duplicates").json()
+    assert [s["name"] for s in r["steps"]][:3] == [
+        "backup", "write", "update-script"]
+    assert dom.parse(str(deployment.domains)).duplicates == []
+    assert apply("remove-duplicates").status_code == 400   # single use
+
+
+def test_dedupe_is_refused_when_the_file_changed_after_the_preview(deployment):
+    p = _dedupe(deployment)
+    deployment.domains.write_text(REPEATED + "c.example.com\n")
+    r = dom.apply_plan(p, str(deployment.domains), str(deployment.backups),
+                       str(deployment.update_script), [])
+    assert r["ok"] is False
+    assert "c.example.com" in deployment.domains.read_text()
+
+
+def test_dedupe_is_never_written_to_the_peer(cfg, deployment):
+    from fastapi.testclient import TestClient
+
+    from smartdns_dash.app import create_app
+
+    cfg.peer_enabled, cfg.peer_host = True, "198.51.100.20"
+    deployment.domains.write_text(REPEATED)
+    with TestClient(create_app(cfg)) as c:
+        c.post("/login", data={"username": "admin",
+                               "password": deployment.password})
+        h = {"X-CSRF-Token": c.get("/").text.split('data-csrf="')[1]
+             .split('"')[0]}
+        p = c.post("/api/domains/preview", headers=h,
+                   json={"action": "dedupe"}).json()
+        assert p["ok"] is True and p["both"] is False
+        r = c.post("/api/domains/apply-both", headers=h, json={
+            "token": p["token"], "confirm": p["target"]})
+        assert r.status_code == 400
+        assert "other server" in r.json()["detail"]
+    assert deployment.domains.read_text() == REPEATED
+
+
+def test_a_viewer_cannot_remove_duplicates(viewer_client, deployment):
+    deployment.domains.write_text(REPEATED)
+    assert viewer_client.post(
+        "/api/domains/preview", headers=viewer_client.h,
+        json={"action": "dedupe"}).status_code == 403

@@ -4,6 +4,49 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.3.2]
+
+**Upgrading:** re-run the installer (`git pull && sudo bash deploy/install.sh`).
+The config is left alone. If the installer ends with a list of values that do not
+fit this server, its config came along from another one: check the list, then run
+`smartdns-dashboard reconfigure --name auto --public-ip auto --local-ip auto` and
+restart the dashboard. Counting restarts starts with this version.
+
+### Fixed
+- **The sidebar scrolled away** after the first screen on every long panel.
+- **"dnsdist is not running, clients are failing right now" while it was
+  serving.** systemd calls a unit "activating" until its `ExecStartPost` scripts
+  have finished. Such a unit is now shown as "up, still starting" and raises no
+  event.
+
+### Added
+- **Services are asked, not just looked up.** With every status poll dnsdist gets
+  one small DNS query on its own address, and its console is asked once a minute,
+  or at once when something is wrong. sniproxy is checked for a listening socket,
+  without connecting. A process that runs but answers nothing is now a critical
+  event, which systemd's state alone never showed. `[dnsdist] dns_check` changes
+  the address or switches the query off.
+- **A warning when a service keeps being restarted**: "dnsdist restarted 7 times
+  in the last hour", with the times, from 3 an hour
+  (`[alerts] restarts_per_hour`). The Overview shows each service's last start
+  and its restarts in the last hour and day.
+- **Log before the last stop**: up to 10 lines of the system journal from just
+  before a service was last stopped, where whatever asked for it shows up. For
+  operators only, and only read on request.
+- **Config values copied from another server** are named, with the command that
+  fixes them, by the installer, `doctor`, `check` and `status`: a `name`,
+  `public_ip` or `local_ip` that does not fit this machine, and a `[peer] host`
+  that is this machine. Nothing is changed by itself.
+- **Remove duplicates** in the allow-list, through the same preview, typed
+  confirmation, backup and restart as every change. The first line of a name
+  stays; later ones are commented out, not deleted.
+
+### Changed
+- A commented-out copy of a name that is still listed no longer counts as
+  switched off.
+- `smartdns_service_healthy` in `/metrics` is 1 only for a service that also
+  answers, where that can be checked.
+
 ## [1.3.1]
 
 **Upgrading:** re-run the installer (`git pull && sudo bash deploy/install.sh`),

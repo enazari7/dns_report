@@ -23,6 +23,7 @@ import socket
 import subprocess
 
 from . import i18n, identity
+from .config import copied_values
 
 # Ports the DNS/proxy stack owns. Taking one of these would break the service
 # this dashboard exists to observe, so it is a refusal, not a warning.
@@ -274,6 +275,7 @@ def run(cfg) -> dict:
         "public_ip_mismatch": cfg.public.mismatch,
         "local_ip": cfg.resolved_local_ip,
         "clone_warning": identity.clone_warning(cfg),
+        "copied_values": copied_values(cfg),
     }
 
 
@@ -368,11 +370,22 @@ def report(cfg) -> int:
               + (f"   ({c['note']})" if c["note"] else ""))
     if not d["public_ip_candidates"]:
         print("       (none found)")
+    copied = d["copied_values"]
+    told_below = [c["detail"] for c in copied]
     for m in [*d["public_ip_notes"], d["public_ip_mismatch"],
               d["clone_warning"]]:
-        if m:
+        if m and m not in told_below:
             print(f"  warning        {i18n.pick(m)}")
             warn += 1
+
+    print("\n=== values from another server ===")
+    if not copied:
+        print("  ok             name, addresses and peer fit this machine")
+    for c in copied:
+        print(f"  warning        {i18n.pick(c['detail'])}")
+        warn += 1
+    for fix in dict.fromkeys(c["fix"] for c in copied):
+        print(f"  fix            {fix}")
 
     print(f"\n{'=' * 60}")
     print(f"  {fatal} fatal, {warn} warning(s)")

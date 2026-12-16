@@ -213,6 +213,8 @@ class PublicIP:
     candidates: list[dict] = field(default_factory=list)
     # Things to fix that do not stop anything from working.
     notes: list[Msg] = field(default_factory=list)
+    # The one of them about a `public_ip` that contradicts smartdns.env.
+    pinned: Msg | None = None
     # dnsdist is configured to send clients somewhere else.
     mismatch: Msg | None = None
 
@@ -264,13 +266,14 @@ def resolve_public_ip(configured: str, env_path: str, env: dict[str, str],
                   note="private: not reachable from outside" if private else "")
 
     if env_ip and pinned and pinned != env_ip:
-        out.notes.append(M(
+        out.pinned = M(
             f"[server] public_ip is pinned to {pinned}, but {env_var} in "
             f"{env_name} is {env_ip}. If this server was cloned or moved, set "
             "public_ip = auto.",
             f"مقدار [server] public_ip روی {pinned} ثابت شده، ولی {env_var} در "
             f"{env_name} برابر {env_ip} است. اگر این سرور کلون یا جابه‌جا شده، "
-            "public_ip = auto بگذار."))
+            "public_ip = auto بگذار.")
+        out.notes.append(out.pinned)
     if env_ip and _disagrees(scan, env_ip):
         out.mismatch = _mismatch(env_ip, env_var, scan,
                                  os.path.basename(dnsdist_conf))

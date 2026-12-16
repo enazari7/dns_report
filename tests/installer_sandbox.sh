@@ -127,6 +127,15 @@ systemctl stop; hostname dns-02
 sed -i 's/203.0.113.50/203.0.113.60/' /etc/smartdns/smartdns.env
 systemctl start
 has "the clone is noticed" "$(json 'd["clone_warning"]')" "dns-01 / 203.0.113.50 and is now dns-02 / 203.0.113.60"
+sed -i '/^\[server\]/,/^\[auth\]/s/^name = .*/name = dns-01/; s/^public_ip = .*/public_ip = 203.0.113.50/' $CFG
+install "$W/install.py" --yes
+FIX="smartdns-dashboard reconfigure --name auto --public-ip auto --local-ip auto"
+has "an upgrade names the copied values" "$(tail -9 "$W/out")" "name is dns-01, but this machine is called dns-02"
+has "and the fix" "$(tail -4 "$W/out")" "$FIX"
+is "and changes nothing" "$(conf name | head -1) $(conf public_ip)" "dns-01 203.0.113.50"
+is "status has them" "$(json '[c["option"] for c in d["copied_values"]]')" "['name', 'public_ip']"
+$FIX >/dev/null
+is "the fix works" "$(json 'd["copied_values"]')" "[]"
 secret="$(conf secret_key)"; hash="$(conf password_hash)"
 echo "another-long-password" > /root/.dash-pw2
 install "$W/install.py" --yes --new-identity --password-file /root/.dash-pw2

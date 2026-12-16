@@ -17,7 +17,7 @@ from typing import Any
 
 from . import __version__, health, i18n, identity
 from . import alerts as alertmod
-from .config import Config
+from .config import Config, copied_values
 from .config import warnings as cfgwarnings
 from .sources import dnsdist as dd
 from .sources import domains as dom
@@ -82,7 +82,53 @@ class Broadcaster:
         return len(self._subs)
 
 
+class RestartLog:
+    """How often each watched service was started, and when.
+
+    Kept in the history, so that a restart of the dashboard does not forget
+    it, and in memory, so that a status poll normally costs nothing and it
+    still works with the history switched off.
+    """
+
+    DAY = 86400
+
+    def __init__(self, store: Store, read_only: bool = False):
+        self.store, self.read_only = store, read_only
+        self._starts: dict[str, dict[str, tuple[float, bool]]] = {}
+        # An applied change refreshes the status while a poll may be running.
+        self._lock = threading.Lock()
+
+    def note(self, sv: dict, now: float | None = None) -> None:
+        """Remember this start if it is new, and add the counts to `sv`."""
+        with self._lock:
+            self._note(sv, now or time.time())
+
+    def _note(self, sv: dict, now: float) -> None:
+        unit = sv["unit"]
+        if unit not in self._starts:
+            self._starts[unit] = {
+                r["start_key"]: (r["started_at"], bool(r["restart"]))
+                for r in self.store.service_starts(unit, now - self.DAY)}
+        starts = self._starts[unit]
+        key, at = sv.get("start_key"), sv.get("last_start")
+        if key and at and key not in starts:
+            restart = bool(starts)
+            starts[key] = (at, restart)
+            if not self.read_only:
+                self.store.note_start(unit, key, at, restart)
+        newest = max((t for t, _ in starts.values()), default=0)
+        for k in [k for k, (t, _) in starts.items()
+                  if t < now - self.DAY and t < newest]:
+            del starts[k]
+        times = sorted(t for t, restart in starts.values() if restart)
+        sv["restart_times"] = [t for t in times if t >= now - 3600]
+        sv["restarts_1h"] = len(sv["restart_times"])
+        sv["restarts_24h"] = len([t for t in times if t >= now - self.DAY])
+
+
 class AppState:
+    CONSOLE_RECHECK_S = 60
+
     def __init__(self, cfg: Config, read_only: bool = False):
         """`read_only` is for a command that looks at the same things while
         the service runs: nothing is written and nothing is started."""
@@ -121,6 +167,8 @@ class AppState:
                       if cfg.history_enabled else NullStore())
         self.notifiers = (alertmod.build_notifiers(cfg)
                           if cfg.alerts_enabled else [])
+        self.restarts = RestartLog(self.store, read_only)
+        self._console_ok_until = 0.0
         self.last_peer_diff: dict | None = None
         self.alert_summary: dict = {"open": 0, "closed": 0}
 
@@ -309,14 +357,17 @@ class AppState:
         watch = [cfg.domains]
         if cfg.generated_proxy:
             watch.append(cfg.generated_proxy)
-        stale = sysinfo.staleness(cfg.staleness_unit, watch)
-        services = [sysinfo.service_status(u) for u in cfg.restart]
-        if cfg.staleness_unit not in cfg.restart:
-            services.append(sysinfo.service_status(cfg.staleness_unit))
-
         pf = dom.parse(cfg.domains)
+        units = dict.fromkeys([*cfg.restart, cfg.staleness_unit])
+        services = [sysinfo.service_status(u) for u in units]
+        dns, console_problem = self._ask_services(
+            services, pf.entries[0].suffix if pf.entries else "localhost")
+        for sv in services:
+            self.restarts.note(sv)
+        stale = sysinfo.staleness(
+            cfg.staleness_unit, watch,
+            next(s for s in services if s["unit"] == cfg.staleness_unit))
         stats = dd.fetch_stats(cfg.api_url, cfg.dnsdist_api_key())
-        console_problem = self.console.available()
 
         return {
             "ts": time.time(),
@@ -358,6 +409,9 @@ class AppState:
             "dnsdist": {
                 "console": cfg.console,
                 "problem": console_problem,
+                # True, False, or None if it was not asked
+                "dns_answers": dns,
+                "dns_asked": cfg.dns_targets(),
                 "stats": stats,
             },
             "logs": self.tailer.stats(),
@@ -366,6 +420,43 @@ class AppState:
             "watch_client": self.watch_client,
             "uptime_s": time.time() - self.started,
         }
+
+    def _ask_services(self, services: list[dict],
+                      name: str) -> tuple[bool | None, str | None]:
+        """Find out who really answers, and put that into each service.
+
+        Returns whether dnsdist answers a DNS query, and what is wrong with
+        its console. The query is one UDP packet, so it is sent on every poll.
+        The console costs a process: while all is well, once a minute.
+        """
+        cfg = self.cfg
+        dnsdist = next((s for s in services
+                        if s["unit"].startswith("dnsdist")), None)
+        targets = cfg.dns_targets() if dnsdist else []
+        dns = dd.answers(name, targets) if targets else None
+        now = time.monotonic()
+        sure = dns is not False and (dnsdist is None or dnsdist["healthy"])
+        if sure and now < self._console_ok_until:
+            problem = self.console.available()
+        else:
+            problem = self.console.problem()
+            self._console_ok_until = (0.0 if problem
+                                      else now + self.CONSOLE_RECHECK_S)
+        for sv in services:
+            # Somebody else may hold the port of a service that is not
+            # running, so an answer only counts with its process alive or, for
+            # dnsdist, with its console answering too.
+            answering = None
+            if sv is dnsdist:
+                if dns and (sv["pid"] or not problem):
+                    answering = True
+                elif dns is False and problem:
+                    answering = False
+            elif sv["unit"] == cfg.staleness_unit and sv["pid"]:
+                answering = sysinfo.accepts_connections(sv["pid"])
+            sv.update(sysinfo.judged(sv["active_state"], sv["sub_state"],
+                                     sv["pid"], answering))
+        return dns, problem
 
     def overview(self) -> dict:
         """Healthy? Proxy working? What is failing? See health.py."""
@@ -380,7 +471,8 @@ class AppState:
             rate, failing = self._recent_failures(minutes)
         findings = alertmod.evaluate(
             status, rate, self.last_peer_diff,
-            problem_threshold=self.cfg.alerts_problem_threshold)
+            problem_threshold=self.cfg.alerts_problem_threshold,
+            restarts_per_hour=self.cfg.alerts_restarts)
         if self.read_only:
             findings += alertmod.carried(self.store)
         return {
@@ -406,6 +498,8 @@ class AppState:
             "exposed": cfg.exposed,
             "port": cfg.port,
             "clone_warning": i18n.pick(clone) if clone else None,
+            "copied_values": [{**c, "detail": i18n.pick(c["detail"])}
+                              for c in copied_values(cfg)],
         }
 
     def _recent_failures(self, minutes: float) -> tuple[dict, list[dict]]:
@@ -437,7 +531,8 @@ class AppState:
             rate = self.store.problem_rate(minutes=15)
             findings = alertmod.evaluate(
                 status, rate, self.last_peer_diff,
-                problem_threshold=self.cfg.alerts_problem_threshold)
+                problem_threshold=self.cfg.alerts_problem_threshold,
+                restarts_per_hour=self.cfg.alerts_restarts)
             self.alert_summary = alertmod.reconcile(self.store, findings)
             if self.notifiers:
                 self.alert_summary.update(alertmod.dispatch(

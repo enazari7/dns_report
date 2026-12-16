@@ -110,6 +110,16 @@ CREATE TABLE IF NOT EXISTS domain_registry (
 );
 CREATE INDEX IF NOT EXISTS domain_last ON domain_registry(last_seen DESC);
 
+-- One row per start of a watched service's main process. `restart` is 0 for
+-- the first one we ever saw: nothing is known to have run before it.
+CREATE TABLE IF NOT EXISTS service_starts (
+    unit       TEXT NOT NULL,
+    start_key  TEXT NOT NULL,
+    started_at REAL NOT NULL,
+    restart    INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY (unit, start_key)
+);
+
 -- Aggregated traffic. NOT per-connection: buckets only.
 CREATE TABLE IF NOT EXISTS traffic (
     bucket      INTEGER NOT NULL,
@@ -289,6 +299,27 @@ class Store:
     def mark_notified(self, event_id: int, now: float | None = None) -> None:
         self._exec("UPDATE events SET notified_at = ? WHERE id = ?",
                    (now or time.time(), int(event_id)))
+
+    # -- service starts ------------------------------------------------
+    def note_start(self, unit: str, key: str, started_at: float,
+                   restart: bool) -> None:
+        self._exec(
+            "INSERT OR IGNORE INTO service_starts(unit, start_key, started_at,"
+            " restart) VALUES (?, ?, ?, ?)",
+            (unit, key, started_at, int(restart)))
+
+    def service_starts(self, unit: str, since: float) -> list[dict]:
+        """Starts since then, and always the newest one, oldest first."""
+        # `status` opens the file read-only, maybe before the new version has
+        # run once and added this table.
+        if not self._query("SELECT 1 FROM sqlite_master WHERE name = "
+                           "'service_starts'"):
+            return []
+        return self._query(
+            "SELECT start_key, started_at, restart FROM service_starts "
+            "WHERE unit = ? AND (started_at >= ? OR started_at = (SELECT "
+            "MAX(started_at) FROM service_starts WHERE unit = ?)) "
+            "ORDER BY started_at", (unit, since, unit))
 
     # -- audit ---------------------------------------------------------
     def audit(self, actor: str, action: str, outcome: str, target: str = "",
@@ -522,6 +553,12 @@ class Store:
         ):
             cur = self._exec(f"DELETE FROM {table} WHERE {col} < ?", (val,))
             out[table] = cur.rowcount if cur is not None else 0
+        # The newest start of each unit stays: without it the next one would not
+        # be recognised as a restart.
+        self._exec(
+            "DELETE FROM service_starts WHERE started_at < ? AND started_at < "
+            "(SELECT MAX(started_at) FROM service_starts AS s "
+            "WHERE s.unit = service_starts.unit)", (cutoff,))
         # Resolved events are kept longer - they are the thing you look back at.
         cur = self._exec(
             "DELETE FROM events WHERE resolved_at IS NOT NULL AND started_at < ?",

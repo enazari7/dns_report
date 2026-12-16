@@ -300,6 +300,14 @@ def parse(path: str) -> ParsedFile:
         pf.entries.append(Entry(lineno=i, suffix=suffix, raw=raw,
                                 comment=(comment.strip() if sep else ""),
                                 group=group))
+    # "Remove duplicates" leaves commented-out copies behind. One of a name
+    # that is listed is not a name that is switched off; and of several, only
+    # the first counts, so that switching it on brings back one line.
+    off: dict[str, Entry] = {}
+    for e in pf.disabled:
+        if e.suffix not in seen:
+            off.setdefault(e.suffix, e)
+    pf.disabled = list(off.values())
     return pf
 
 
@@ -324,7 +332,7 @@ def normalize_text(text: str) -> list[str]:
 @dataclass
 class Plan:
     token: str
-    action: str                       # "add" | "disable"
+    action: str                       # see _rebuild for the list
     target: str
     ok: bool
     # Each entry is an i18n message dict: {"en": ..., "fa": ...}
@@ -603,6 +611,50 @@ def build_group_plan(path: str, group: str, action: str,
     return plan
 
 
+# What the operator types to confirm: there is no single name to repeat.
+DEDUPE_TARGET = "remove-duplicates"
+
+
+def build_dedupe_plan(path: str) -> Plan:
+    """Comment out every repeated line and keep the first of each name.
+
+    Commented out like a disabled entry rather than deleted, so nothing is
+    lost and the diff shows exactly what goes. The names that are proxied do
+    not change, which is checked here and not just assumed.
+    """
+    plan = Plan(token=secrets.token_urlsafe(18), action="dedupe",
+                target=DEDUPE_TARGET, ok=False)
+    pf = parse(path)
+    if pf.error:
+        plan.blockers.append(i18n.plain(pf.error))
+        return plan
+    plan.file_mtime = pf.mtime
+    plan.file_sha256 = pf.sha256
+    if not pf.duplicates:
+        plan.blockers.append(i18n.NO_DUPLICATES)
+        return plan
+
+    new_lines = list(pf.lines)
+    tag = (f"{DISABLED_PREFIX} {time.strftime('%Y-%m-%d %H:%M:%S')}"
+           " - duplicate")
+    for lineno, _ in pf.duplicates:
+        new_lines[lineno - 1] = (
+            f"{tag}{DISABLED_DELIM}{pf.lines[lineno - 1]}")
+
+    plan.rendered = "\n".join(new_lines) + "\n"
+    if normalize_text(plan.rendered) != pf.normalized():
+        plan.blockers.append(i18n.plain("this would change which names are "
+                                        "listed - not doing it"))
+        return plan
+    plan.diff = "".join(difflib.unified_diff(
+        [line + "\n" for line in pf.lines],
+        [line + "\n" for line in new_lines],
+        fromfile=f"a{path}", tofile=f"b{path}", n=3))
+    plan.notes.append(i18n.dedupe_note(len(pf.duplicates), len(pf.entries)))
+    plan.ok = True
+    return plan
+
+
 def build_tag_plan(path: str, target: str, group: str) -> Plan:
     """Move an existing entry into a group by adding an inline marker.
 
@@ -796,7 +848,7 @@ def _rebuild(plan: Plan, path: str) -> str:
     if not plan.rendered:
         raise ValueError("plan carries no rendered content - re-run preview")
     if plan.action not in ("add", "disable", "enable", "tag",
-                           "group-disable", "group-enable"):
+                           "group-disable", "group-enable", "dedupe"):
         raise ValueError(f"unknown action {plan.action!r}")
     return plan.rendered
 

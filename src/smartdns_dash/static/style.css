@@ -53,7 +53,6 @@ html[data-theme="light"] {
 
 /* ================= base ================= */
 * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--surface-3) transparent; }
-html, body { height: 100%; }
 body {
   margin: 0; background: var(--bg); color: var(--fg);
   font: 13px/1.6 var(--font); -webkit-font-smoothing: antialiased;
@@ -221,6 +220,8 @@ input:placeholder-shown { unicode-bidi: plaintext; }
 .empty { padding: 20px; text-align: center; color: var(--fg-dim); font-size: 12.5px; }
 
 /* ================= the shell ================= */
+/* Never a fixed height on html or body: a sticky sidebar can only stay as long
+   as the box it sits in, so it would leave after the first screen. */
 body:not(.login-body) {
   display: grid; grid-template-columns: 212px minmax(0, 1fr); min-height: 100vh;
 }
@@ -319,6 +320,8 @@ html[dir="rtl"] .side-head .mono { text-align: right; }
   grid-column: 2 / 4; font-size: 11.5px; color: var(--fg-dim);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+.comp-note.wrap { white-space: normal; }
+.comp-note .link { font-size: inherit; }
 .comp-note:has(bdi:empty) { display: none; }
 
 .meter-cell { width: 110px; }

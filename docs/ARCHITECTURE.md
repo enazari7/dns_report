@@ -228,8 +228,10 @@ them, is the one change this project should refuse.**
 
 ### Actions
 
-`add`, `disable`, `enable`, `tag`, `group-disable`, `group-enable`. All of them
-produce a `Plan` and go through the same apply path. `restore_backup` is
+`add`, `disable`, `enable`, `tag`, `group-disable`, `group-enable`, `dedupe`.
+All of them produce a `Plan` and go through the same apply path. `dedupe` is the
+only one that cannot be applied to both servers: each file has its own
+duplicates. `restore_backup` is
 separate but equally guarded.
 
 ---
