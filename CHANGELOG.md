@@ -4,6 +4,46 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.3.1]
+
+**Upgrading:** re-run the installer (`git pull && sudo bash deploy/install.sh`),
+then run `smartdns-dashboard doctor`. The config is left alone. On a server that
+was cloned from another one, also run
+`smartdns-dashboard reconfigure --new-identity` once.
+
+### Fixed
+- **The wrong public IP on a cloned server.** The address was read from
+  `dnsdist.conf` only, which on a clone can still name the original. With
+  `public_ip = auto` the order is now `SMARTDNS_PUBLIC_IP` in `smartdns.env`,
+  then `dnsdist.conf`, then the interfaces. Existing configs need no edit; the
+  variable's name is `[server] public_ip_var`.
+- An old address in a comment in `dnsdist.conf` was taken for the live one.
+- **`No module named smartdns_dash`** outside `/opt/smartdns-dashboard`. The app
+  is now installed into its virtualenv, without needing more from PyPI than the
+  dependencies.
+
+### Added
+- **The `smartdns-dashboard` command**, linked in `/usr/local/bin`. All
+  documented commands use it.
+- A warning in `doctor` and the interface when `dnsdist.conf` sends clients to
+  another address than `SMARTDNS_PUBLIC_IP`. `dnsdist.conf` is never changed.
+- `doctor` lists every public address it found and where; `check` and the
+  Overview name the source of the one in use.
+- `SMARTDNS_BIND_IPS`, when set, gives this server's own addresses, including
+  the default resolver of the Lookup panel.
+- **`--new-identity`** for a cloned VM, in the installer and in `reconfigure`: a
+  new session key and password, and the history deleted.
+- A warning when the hostname or public IP is no longer the recorded one, which
+  is what a clone looks like. `reconfigure --accept-identity` ends it on a
+  server that was only renamed or moved.
+- **`smartdns-dashboard status --json`**: version, health, address and clone
+  warning in one line, for checking many servers. See `docs/FLEET.md`.
+- `reconfigure --password-file`.
+
+### Maintenance
+- The release workflow uses `action-gh-release` v3 (Node 24).
+- CI runs the real installer in a sandbox: over 1.3.0, fresh, and as a clone.
+
 ## [1.3.0]
 
 **Upgrading:** re-run the installer, which also replaces the systemd unit. The

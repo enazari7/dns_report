@@ -105,7 +105,8 @@ Either one:
 
 1. checks prerequisites and reports what is missing;
 2. creates a virtualenv at `/opt/smartdns-dashboard/venv`;
-3. installs the dependencies from `requirements.txt`;
+3. installs the dependencies from `requirements.txt` and the app into it, and
+   links `/usr/local/bin/smartdns-dashboard`;
 4. writes `/etc/smartdns-dashboard/config.ini`, mode 600, with a generated
    `secret_key`;
 5. asks for the dashboard password (and a label, and the peer, if interactive);
@@ -142,8 +143,7 @@ journalctl -u smartdns-dashboard -n 20
 `doctor` first. It exits non-zero on anything fatal.
 
 ```bash
-cd /opt/smartdns-dashboard
-venv/bin/python -m smartdns_dash doctor
+smartdns-dashboard doctor
 ```
 
 It reports the listen port's safety, everything else listening on the host,
@@ -154,7 +154,7 @@ spoof target resolved.
 Then the parsers, against your real data:
 
 ```bash
-venv/bin/python -m smartdns_dash selftest all --client-ip <an active client>
+smartdns-dashboard selftest all --client-ip <an active client>
 ```
 
 Each one prints the documented reference sample first. If the reference passes
@@ -243,8 +243,7 @@ who may connect. It refuses to run without `--allow-ips`.
 sudo bash deploy/install.sh --expose 9443 --allow-ips 203.0.113.0/24,198.51.100.7
 
 # or on a server that already has it
-cd /opt/smartdns-dashboard
-venv/bin/python -m smartdns_dash reconfigure --expose 9443 \
+smartdns-dashboard reconfigure --expose 9443 \
     --allow-ips 203.0.113.0/24,198.51.100.7
 systemctl restart smartdns-dashboard
 ```
@@ -298,7 +297,7 @@ ss -tlnp | grep -E '9443|8083|9100|:53'
 
 ```bash
 systemctl restart smartdns-dashboard
-venv/bin/python -m smartdns_dash check
+smartdns-dashboard check
 ```
 
 `check` prints the effective configuration and any non-fatal warnings. Read the
@@ -405,7 +404,10 @@ sudo bash deploy/install.sh
 ```
 
 The config is left alone; the systemd unit is replaced. Read `CHANGELOG.md`
-for anything that needs an action.
+for anything that needs an action, then run `smartdns-dashboard doctor`.
+
+Several servers at once: [FLEET.md](FLEET.md). A cloned VM:
+[CLONING.md](CLONING.md).
 
 After upgrading, prove the write path works under systemd — not just from
 your shell, where the service's sandboxing does not apply:
@@ -424,7 +426,7 @@ under "backup dir".
 
 ```bash
 systemctl disable --now smartdns-dashboard
-rm /etc/systemd/system/smartdns-dashboard.service
+rm /etc/systemd/system/smartdns-dashboard.service /usr/local/bin/smartdns-dashboard
 systemctl daemon-reload
 rm -rf /opt/smartdns-dashboard
 # keep these if you want the history and the backups:
@@ -448,7 +450,8 @@ The dashboard never modified anything in the DNS deployment except
 | Everyone locked out of login at once | `behind_proxy` false behind a proxy |
 | A panel is empty | the matching `selftest`, then DATA-FORMATS.md |
 | "dnsdist console" chip red | `check` — console key readable? |
-| "spoof target unknown" chip | `[server] public_ip`, or `dnsdist_conf` path |
+| Wrong or unknown public address | `doctor` lists every candidate; normally `SMARTDNS_PUBLIC_IP` in `smartdns.env` |
+| "Cloned server" warning | [CLONING.md](CLONING.md#the-clone-warning) |
 | DNS works but no proxy connections for a client | the router's `Permited` address-list |
 | Traffic panel empty | `[history] enabled`, and note the backfill rule |
 | Every apply fails with "backup failed … read-only file system" | the unit's `ReadWritePaths` must include `backup_dir` (fixed in 1.2.2 — re-run the installer) |

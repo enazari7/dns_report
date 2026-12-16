@@ -29,6 +29,7 @@ server, two, or a cloned VM at a new address. See section 6.
 | [docs/DATA-FORMATS.md](docs/DATA-FORMATS.md) | Every external text format parsed, with reference samples. The file that goes stale first |
 | [docs/API.md](docs/API.md) | Every HTTP route, its role requirement and its response shape |
 | [docs/CLONING.md](docs/CLONING.md) | Moving it, cloning a VM, changing addresses |
+| [docs/FLEET.md](docs/FLEET.md) | Checking and upgrading many servers over SSH |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Known limitations, deliberate non-goals, candidate next work |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Development setup, and the one rule that matters |
 | [SECURITY.md](SECURITY.md) | Threat model — it runs as root — and the hardening checklist |
@@ -155,12 +156,13 @@ sudo python3 install.py
 Build it yourself with `python3 tools/build_installer.py`, or download the
 `install.py` artifact from a CI run.
 
-Either installer creates a virtualenv at `/opt/smartdns-dashboard/venv`, writes
+Either installer creates a virtualenv at `/opt/smartdns-dashboard/venv`, puts
+the `smartdns-dashboard` command on the `PATH` (run it as root), writes
 `/etc/smartdns-dashboard/config.ini` (mode 600), generates a `secret_key`, asks
 for a label / peer / password, picks a port that is free and clear of the DNS
 stack, installs the systemd unit, runs `doctor` and the read-only selftests,
 and starts the service. Re-running upgrades the code and leaves the config
-alone.
+alone. On a cloned VM add `--new-identity`.
 
 Non-interactive, e.g. for a provisioning script:
 
@@ -178,16 +180,15 @@ paste mode.
 ### Verify before trusting anything
 
 ```bash
-cd /opt/smartdns-dashboard
-venv/bin/python -m smartdns_dash doctor
-venv/bin/python -m smartdns_dash selftest all --client-ip <a client IP>
+smartdns-dashboard doctor
+smartdns-dashboard selftest all --client-ip <a client IP>
 ```
 
-`doctor` is the one to run first. It reports the listen port's safety, what
+They work from any directory. `doctor` is the one to run first. It reports the listen port's safety, what
 else is listening on the host, whether the DNS machinery still owns its ports,
 which paths are readable or writable, which optional tools are missing, and
-whether the dnsdist console key and spoof target resolved. It exits non-zero on
-anything fatal.
+whether the dnsdist console key resolved, and every public address it found with
+its source. It exits non-zero on anything fatal.
 
 `selftest` runs each parser against the documented reference input first, then
 against your real data, and prints what it got. If a parser is wrong, this is
@@ -196,8 +197,8 @@ where it shows up — and it names the one file to fix.
 ### What carried the traffic
 
 ```bash
-venv/bin/python -m smartdns_dash report            # last 14 days, top 30
-venv/bin/python -m smartdns_dash report --days 3 --all
+smartdns-dashboard report            # last 14 days, top 30
+smartdns-dashboard report --days 3 --all
 ```
 
 Read-only, from the history database: games and vendors (a name-based
@@ -278,12 +279,11 @@ On a server that already has the dashboard, the same without reinstalling, and
 the way back:
 
 ```bash
-cd /opt/smartdns-dashboard
-venv/bin/python -m smartdns_dash reconfigure --expose 9443 \
+smartdns-dashboard reconfigure --expose 9443 \
     --allow-ips 203.0.113.0/24,198.51.100.7
 systemctl restart smartdns-dashboard
 
-venv/bin/python -m smartdns_dash reconfigure --expose off     # loopback again
+smartdns-dashboard reconfigure --expose off     # loopback again
 systemctl restart smartdns-dashboard
 ```
 
@@ -415,45 +415,57 @@ machine, and all three are discovered:
 | Value | How it is resolved when set to `auto` |
 |---|---|
 | `name` | the system hostname |
-| `local_ip` | the first global IPv4 on this host |
-| `public_ip` — the address listed domains are spoofed to | read out of the generated dnsdist config (`dnsdist_conf`) |
+| `local_ip` | the first address in `SMARTDNS_BIND_IPS` (`smartdns.env`), else the first global IPv4 on an interface |
+| `public_ip` — the address listed domains are spoofed to | see below |
 
 That last one matters. On a MikroTik/DNAT topology the public address lives on
-the router, not on the server, so no interface carries it and it cannot be
-guessed. But the smartdns generator writes it into `dnsdist.conf` as the spoof
-target, which is the authoritative source — so the dashboard reads it back
-instead of asking you to keep two files in sync. `check` prints where it came
-from:
+the router, not on the server, so usually no interface carries it. It is looked
+up in this order, and the first usable answer wins:
+
+1. `[server] public_ip`, if it is not `auto`;
+2. `SMARTDNS_PUBLIC_IP` in `/etc/smartdns/smartdns.env` (another name:
+   `[server] public_ip_var`);
+3. the spoof target in the generated `dnsdist.conf`;
+4. a public address on one of this machine's interfaces.
+
+`check`, `doctor` and the Overview show the address and where it came from.
+`doctor` lists every candidate:
 
 ```
-spoof target   203.0.113.7   [/etc/dnsdist/dnsdist.conf (spoof)]
+=== this server's addresses ===
+  ok             public IP 203.0.113.50   [smartdns.env (SMARTDNS_PUBLIC_IP)]
+  ok             local address 10.0.0.5
+  candidates, most trusted first:
+    -> 203.0.113.50     smartdns.env (SMARTDNS_PUBLIC_IP)
+       198.51.100.10    /etc/dnsdist/dnsdist.conf (spoof)
+       10.0.0.5         interface   (private: not reachable from outside)
+  warning        dnsdist.conf sends clients to 198.51.100.10, but
+                 SMARTDNS_PUBLIC_IP is 203.0.113.50. [...]
 ```
 
-Clone a VM, change its address, re-run the smartdns generator, and the
-dashboard follows. If it cannot find the spoof target it says so on the
-Overview and in `check`; pin `public_ip` explicitly in that case.
+**Take that warning seriously.** The dashboard shows the right address, but
+dnsdist itself may still be sending clients to another server. The dashboard
+never edits `dnsdist.conf`: regenerate it and restart dnsdist.
 
 ### After cloning
 
 ```bash
-cd /opt/smartdns-dashboard
-venv/bin/python -m smartdns_dash reconfigure --show     # what it detects now
-venv/bin/python -m smartdns_dash reconfigure \
-    --name NEW-HOST-01 --public-ip auto --local-ip auto \
-    --peer-host <new-peer> --peer-name NEW-HOST-02 \
-    --reset-secret
-systemctl restart smartdns-dashboard
+smartdns-dashboard doctor                          # which address, from where
+smartdns-dashboard reconfigure --new-identity --name auto
 ```
 
-`--reset-secret` issues a new session-signing key. Do it on any clone: the
-image carries the original `secret_key`, so a session cookie minted on one
-clone would otherwise be valid on all of them.
+A clone carries its source's session key, password and history.
+`--new-identity` replaces the first two, **deletes the history**, restarts the
+service and keeps everything else. The dashboard warns when a server looks like
+a clone, and never acts on it by itself. Details:
+[docs/CLONING.md](docs/CLONING.md). Checking and upgrading many servers:
+[docs/FLEET.md](docs/FLEET.md).
 
 `reconfigure` backs up the config first, writes only the keys you name,
 re-validates the result, and restores the backup automatically if the result
 does not load. Other options: `--bind`, `--port`, `--behind-proxy`,
 `--forwarded-allow-ips`, `--root-path`, `--exposed`, `--language`,
-`--password`. Run `reconfigure --help` for the full list.
+`--password-file`. Run `reconfigure --help` for the full list.
 
 ### Adapting to a different layout
 
@@ -593,14 +605,14 @@ off;` is missing. The feed is SSE and nginx buffers it by default.
 false, so every request looks like it comes from the proxy and they share one
 rate-limit bucket.
 
-**"dnsdist console" chip is red.** Run `smartdns_dash check` — it reports
+**"dnsdist console" chip is red.** Run `smartdns-dashboard check` — it reports
 whether the key is readable. Usually `smartdns.env` is unreadable or `key_var`
 does not match the variable name in the file.
 
-**"spoof target unknown" chip.** The dashboard could not find the spoofed
-address in `dnsdist_conf`. Everything works except confirming a spoofed answer
-in Lookup. Set `[server] public_ip` explicitly, or point `dnsdist_conf` at the
-right file.
+**The public address is unknown or wrong.** Run `smartdns-dashboard doctor`: it
+lists every address it found and the file each came from. Normally the fix is
+`SMARTDNS_PUBLIC_IP` in `smartdns.env`. While it is unknown, everything works
+except confirming a spoofed answer in Lookup.
 
 **Unproxied panel is empty but the client is clearly active.** The ring buffer
 window may be shorter than the gap since the last query. Reproduce the failure
@@ -626,12 +638,12 @@ reference case first, so you can see immediately whether the format itself
 differs on your build:
 
 ```bash
-venv/bin/python -m smartdns_dash selftest logs
-venv/bin/python -m smartdns_dash selftest dnsdist --client-ip <client>
-venv/bin/python -m smartdns_dash selftest domains
-venv/bin/python -m smartdns_dash selftest status
-venv/bin/python -m smartdns_dash selftest peer
-venv/bin/python -m smartdns_dash selftest portwatch --client-ip <client> --seconds 20
+smartdns-dashboard selftest logs
+smartdns-dashboard selftest dnsdist --client-ip <client>
+smartdns-dashboard selftest domains
+smartdns-dashboard selftest status
+smartdns-dashboard selftest peer
+smartdns-dashboard selftest portwatch --client-ip <client> --seconds 20
 ```
 
 **Service refuses to start with "port ... belongs to ...".** That port is owned
@@ -683,7 +695,7 @@ smartdns-dashboard/
 ├── tools/
 │   ├── build_installer.py      builds the single-file install.py
 │   └── installer_template.py
-├── tests/                      pytest suite (~300 cases, offline)
+├── tests/                      pytest suite (~450 cases, offline)
 │   ├── conftest.py             a throwaway deployment per test
 │   ├── test_parsers.py         reference inputs for every text format
 │   ├── test_guards.py          the write path, one test per guard
@@ -696,6 +708,8 @@ smartdns-dashboard/
 │   ├── test_report.py          the `report` command
 │   ├── test_demo.py            the demo feeds the app and cleans up
 │   ├── test_expose.py          outside access: every refusal, on and off
+│   ├── test_identity.py        public address, clones, the fleet line
+│   ├── installer_sandbox.sh    the real installer, as root, in a throwaway box
 │   └── test_installer.py       install.py integrity and non-interactive flags
 └── src/smartdns_dash/
     ├── __main__.py             run / doctor / check / reconfigure /
@@ -709,6 +723,8 @@ smartdns-dashboard/
     ├── auth.py                 scrypt, signed cookie + role, CSRF, throttle
     ├── store.py                SQLite history - NOT an accounting source
     ├── alerts.py               rules, reconciliation, notifier interface
+    ├── addresses.py            which public and local address is ours
+    ├── identity.py             noticing a clone, giving it its own identity
     ├── health.py               healthy? working? failing? for the first screen
     ├── probe.py                active "can this be proxied?" test
     ├── state.py                feed ring, background pollers, SSE fan-out

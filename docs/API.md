@@ -43,14 +43,15 @@ Every component's state. Also pushed over SSE every `status_ms`.
   "server": {
     "name": "DNS-01",
     "spoof_ip": "203.0.113.7",
-    "spoof_source": "/etc/dnsdist/dnsdist.conf (spoof)",
+    "spoof_source": "smartdns.env (SMARTDNS_PUBLIC_IP)",
     "local_ip": "172.20.46.2",
     "behind_proxy": false,
     "bind": ["127.0.0.1"], "port": 9443,
     "single_server": false, "peer_name": "DNS-02",
     "allow_ips": 0
   },
-  "config_warnings": ["..."],
+  "identity": { "mismatch": null, "clone": null },   // or {"en": "...", "fa": "..."}
+  "config_warnings": ["...", {"en": "...", "fa": "..."}],
   "history": { /* store.stats() */ },
   "alerts": { "enabled": true, "open": 2, "notifiers": ["log"], "summary": {} },
   "staleness": { "stale": false, "lag_s": 0, "message": {"en": "...", "fa": "..."} },
@@ -286,7 +287,7 @@ dnsdist ring forgets, this does not. Each row carries `matched_suffix`.
 
 | Method | Path | Role | Notes |
 |---|---|---|---|
-| GET | `/api/doctor` | session | `preflight.run()` as JSON: port verdict, listeners, paths, tools |
+| GET | `/api/doctor` | session | `preflight.run()` as JSON: port verdict, listeners, paths, tools, every public address candidate |
 | GET | `/api/dnsdist/top?n=` | session | `topQueries`, each with its `matched_suffix` |
 | GET | `/api/dnsdist/servers` | session | `showServers` rows |
 | GET | `/api/logs/{which}?lines=` | session | `sniproxy-error`, `update`, or a unit name for its journal. 404 otherwise |

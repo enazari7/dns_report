@@ -26,6 +26,9 @@ ruff check src tests
   non-loopback connection and DNS lookup and stubs `dig`. A test that needs an
   outside answer gets a stub. This keeps the suite identical on a laptop, in
   CI and on a server, and fast.
+- **The installer is tested for real, separately.**
+  `bash tests/installer_sandbox.sh` runs it as root in a throwaway mount
+  namespace (Linux or WSL). It needs PyPI, so it is not part of `pytest`.
 - **Never `from tests.conftest import ...`.** Plain `pytest` does not put the
   repo root on `sys.path`, so that import fails at collection - it silently
   broke CI for every release up to 1.2.1. Expose helpers as fixtures.
@@ -57,10 +60,10 @@ To run against files of your own instead:
 
 ```bash
 cp config.example.ini config.ini
-python -m smartdns_dash -c config.ini secret          # paste into config.ini
-python -m smartdns_dash -c config.ini hash-password   # paste into config.ini
-python -m smartdns_dash -c config.ini doctor          # see what is missing
-python -m smartdns_dash -c config.ini run
+smartdns-dashboard -c config.ini secret          # paste into config.ini
+smartdns-dashboard -c config.ini hash-password   # paste into config.ini
+smartdns-dashboard -c config.ini doctor          # see what is missing
+smartdns-dashboard -c config.ini run
 ```
 
 Panels whose data source is absent degrade to an explanatory message rather
