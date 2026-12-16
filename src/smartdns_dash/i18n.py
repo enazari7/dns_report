@@ -21,6 +21,11 @@ def M(en: str, fa: str) -> Msg:
     return {"en": en, "fa": fa}
 
 
+def fa(n: object) -> str:
+    """A count in Persian digits, for the Persian half of a message."""
+    return str(n).translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
+
+
 def plain(text: str) -> Msg:
     """A string with no translation available (a path, a shell error).
     Shown as-is in both languages."""

@@ -36,8 +36,8 @@ const STR = {
   'hdr.events':        ['open alerts', 'هشدارهای باز'],
   'hdr.theme':         ['Toggle theme', 'تغییر تم'],
   'hdr.signout':       ['Sign out', 'خروج'],
-  'brand.spoofTarget': ['spoof target', 'آدرس جعل‌شده'],
 
+  'tab.overview': ['Overview', 'نمای کلی'],
   'tab.debug':   ['Debug client', 'عیب‌یابی کلاینت'],
   'tab.feed':    ['Live feed', 'فید زنده'],
   'tab.allow':   ['Allow-list', 'لیست دامنه‌ها'],
@@ -126,6 +126,8 @@ const STR = {
   'groups.on':       ['on', 'روشن'],
   'groups.off':      ['off', 'خاموش'],
   'groups.mixed':    ['mixed', 'مختلط'],
+  'groups.counts':  ['%a on / %d off', '%a روشن / %d خاموش'],
+  'groups.entries': ['%n entries', '%n ورودی'],
   'groups.turnOff':  ['turn off', 'خاموش کن'],
   'groups.turnOn':   ['turn on', 'روشن کن'],
   'groups.none':     ['No groups defined yet.', 'هنوز گروهی تعریف نشده است.'],
@@ -166,6 +168,10 @@ const STR = {
     'بسته می‌شوند.'],
   'events.openTitle':   ['Open now', 'باز در این لحظه'],
   'events.historyTitle':['History', 'تاریخچه'],
+  'sev.critical':  ['critical', 'بحرانی'],
+  'sev.warning':   ['warning', 'هشدار'],
+  'sev.info':      ['info', 'اطلاع'],
+  'events.failures': ['Failed connections', 'اتصال‌های ناموفق'],
   'events.none':        ['Nothing wrong right now.', 'در این لحظه مشکلی نیست.'],
   'events.ack':         ['acknowledge', 'تأیید دیدن'],
   'events.acked':       ['acknowledged', 'دیده شد'],
@@ -401,6 +407,95 @@ const STR = {
   'logs.load':  ['Load', 'بارگذاری'],
   'logs.loading': ['loading…', 'در حال بارگذاری…'],
 
+  'nav.watch':   ['Watch', 'پایش'],
+  'nav.domains': ['Domains', 'دامنه‌ها'],
+  'nav.system':  ['System', 'سامانه'],
+  'nav.clients': ['Clients', 'کلاینت‌ها'],
+  'nav.alerts':  ['Alerts & system', 'هشدار و سامانه'],
+  'nav.menu':    ['Menu', 'منو'],
+  'nav.close':   ['Close', 'بستن'],
+
+  'u.s': ['%ns', '%n ثانیه'],
+  'u.m': ['%nm', '%n دقیقه'],
+  'u.h': ['%nh', '%n ساعت'],
+  'u.d': ['%nd', '%n روز'],
+  'u.ago': ['%t ago', '%t پیش'],
+  'u.pct': ['%n%', '%n٪'],
+
+  'ov.server': ['Server', 'سرور'],
+  'ov.proxy':  ['Proxy', 'پروکسی'],
+  'ov.now':    ['Failing now', 'خرابی همین حالا'],
+  'ov.loading': ['Checking…', 'در حال بررسی…'],
+  'ov.unreachable': ['Cannot reach the dashboard. What you see may be old.',
+                     'ارتباط با داشبورد قطع است. آنچه می‌بینی ممکن است قدیمی باشد.'],
+  'ov.serverOk':   ['Healthy', 'سالم'],
+  'ov.serverWarn': ['Needs attention', 'نیاز به توجه دارد'],
+  'ov.serverBad':  ['Failing', 'خراب است'],
+  'ov.proxyOk':    ['Working', 'کار می‌کند'],
+  'ov.proxyWarn':  ['Degraded', 'مشکل دارد'],
+  'ov.proxyBad':   ['Not working', 'کار نمی‌کند'],
+  'ov.proxyIdle':  ['No traffic', 'بدون ترافیک'],
+  'ov.nothing':    ['Nothing', 'هیچ'],
+  'ov.problemsN':  ['%n problems', '%n مشکل'],
+  'ov.problem1':   ['1 problem', '۱ مشکل'],
+  'ov.allGood':    ['This server is healthy and the proxy is working.',
+                    'سرور سالم است و پروکسی کار می‌کند.'],
+  'ov.allIdle':    ['This server is healthy. No client has connected lately.',
+                    'سرور سالم است. اخیراً هیچ کلاینتی وصل نشده است.'],
+  'ov.serverOkSub': ['Services are up and the allow-list is in effect',
+                     'سرویس‌ها روشن‌اند و لیست دامنه‌ها اعمال شده'],
+  'ov.rateSub': ['%p of %c connections failed in the last %m minutes',
+                 '%p از %c اتصال در %m دقیقه‌ی اخیر ناموفق بود'],
+  'ov.idleSub': ['No connections in the last %m minutes',
+                 'در %m دقیقه‌ی اخیر اتصالی نبوده'],
+  'ov.lastConn': ['last connection %t', 'آخرین اتصال %t'],
+  'ov.nothingSub': ['Failures are at their usual low level',
+                    'خطاها در حد کم و معمول است'],
+  'ov.failRate': ['failed', 'ناموفق'],
+  'ov.failingTitle': ['Destinations with failures', 'مقصدهای دارای خطا'],
+  'ov.failingSub': ['last %m minutes', '%m دقیقه‌ی اخیر'],
+  'ov.failingNone': ['No failed connection in the last %m minutes.',
+                     'در %m دقیقه‌ی اخیر هیچ اتصالی ناموفق نبوده است.'],
+  'ov.noName': ['(client sent no name)', '(کلاینت نامی نفرستاده)'],
+  'ov.noNameHelp': [
+    'These clients opened a connection without saying which site they want, so ' +
+    'sniproxy had nothing to route on. Adding a domain cannot fix this.',
+    'این کلاینت‌ها بدون اعلام نام سایت وصل شده‌اند، پس sniproxy مبنایی برای ' +
+    'مسیریابی نداشته است. اضافه‌کردن دامنه این را درست نمی‌کند.'],
+  'ov.failedOf': ['%p of %c failed', '%p از %c ناموفق'],
+  'ov.components': ['Components', 'اجزا'],
+  'ov.running': ['running', 'در حال اجرا'],
+  'ov.down': ['down', 'خاموش'],
+  'ov.answering': ['answering', 'پاسخ می‌دهد'],
+  'ov.noAnswer': ['no answer', 'بی‌پاسخ'],
+  'ov.uptime': ['up %t', '%t روشن'],
+  'ov.dnsdist': ['DNS (dnsdist)', 'DNS (dnsdist)'],
+  'ov.list': ['Allow-list', 'لیست دامنه‌ها'],
+  'ov.inEffect': ['in effect', 'اعمال شده'],
+  'ov.outdated': ['not in effect yet', 'هنوز اعمال نشده'],
+  'ov.unreadable': ['unreadable', 'خوانده نمی‌شود'],
+  'ov.logFile': ['Log: %n', 'لاگ %n'],
+  'ov.reading': ['being read', 'در حال خواندن'],
+  'ov.history': ['History', 'تاریخچه'],
+  'ov.collecting': ['collecting', 'در حال ثبت'],
+  'ov.off': ['off', 'خاموش'],
+  'ov.spoof': ['Public address', 'آدرس عمومی'],
+  'ov.unknown': ['unknown', 'نامعلوم'],
+  'ov.peer': ['Other server', 'سرور دیگر'],
+  'ov.latest': ['Latest connections', 'آخرین اتصال‌ها'],
+  'ov.trafficTitle': ['Traffic', 'ترافیک'],
+  'ov.failShare': ['Share failed', 'سهم ناموفق'],
+  'ch.table': ['Show as a table', 'نمایش به‌صورت جدول'],
+  'ov.partial': ['still filling', 'در حال تکمیل'],
+  'ov.seeAll': ['See all', 'همه'],
+  'ov.checkName': ['Check this name', 'بررسی این نام'],
+  'ov.seeInFeed': ['Show in live feed', 'نمایش در فید زنده'],
+  'ov.recentFor': ['Recent connections', 'اتصال‌های اخیر'],
+  'ov.noRecent': ['None in memory right now.', 'الان چیزی در حافظه نیست.'],
+  'ov.clientsTitle': ['Busiest clients', 'پرترافیک‌ترین کلاینت‌ها'],
+  'ov.debugClient': ['Debug this client', 'عیب‌یابی این کلاینت'],
+  'ov.design': ['Design', 'طرح'],
+
   'sv.stale': ['Stale config.', 'کانفیگ قدیمی.'],
   'sv.staleExtra': [
     'sniproxy reads its config only at startup, so the file on disk can look ' +
@@ -408,22 +503,32 @@ const STR = {
     'sniproxy کانفیگش را فقط در زمان شروع می‌خواند، پس فایل روی دیسک ' +
     'می‌تواند درست به نظر برسد در حالی که جدول مسیریابی قدیمی هنوز فعال است.'],
   'sv.suffixes': ['%n suffixes', '%n پسوند'],
-  'sv.console':  ['dnsdist console', 'کنسول dnsdist'],
-  'sv.buffered': ['%n rows buffered', '%n ردیف در بافر'],
   'sv.dupInvalid': ['%d duplicate and %i invalid line(s) in %p',
                     '%d خط تکراری و %i خط نامعتبر در %p'],
-  'sv.spoofUnknown': ['spoof target unknown', 'آدرس جعل نامعلوم'],
-  'sv.singleServer': ['single server', 'تک‌سروری'],
 };
 
-let LANG = localStorage.getItem('sd_lang') || B.dataset.lang || 'en';
+let LANG = localStorage.getItem('sd_lang') || B.dataset.lang || 'fa';
 if (LANG !== 'fa') LANG = 'en';
 
 function t(key, vars) {
   const row = STR[key];
   let s = row ? (LANG === 'fa' ? row[1] : row[0]) : key;
-  if (vars) for (const k in vars) s = s.split('%' + k).join(vars[k]);
+  if (vars) {
+    for (const k in vars) {
+      const v = vars[k];
+      s = s.split('%' + k).join(typeof v === 'number' ? num(v) : v);
+    }
+  }
   return s;
+}
+
+/** A count in prose. Addresses, ports and log times stay in Latin digits. */
+function num(n) {
+  return Number(n).toLocaleString(LANG === 'fa' ? 'fa-IR' : 'en-US');
+}
+function pct(rate) {
+  const p = rate * 100;
+  return t('u.pct', { n: p > 0 && p < 10 ? Math.round(p * 10) / 10 : Math.round(p) });
 }
 
 /** Server-generated bilingual message -> current language. */
@@ -458,6 +563,12 @@ function applyLang() {
   $('peerProbe').textContent = t('peer.probe') + ' ' + PEER_NAME;
   if (!$('bkDiff').dataset.loaded) $('bkDiff').textContent = t('bk.select');
   redrawAll();
+  announce('redraw');
+}
+
+/** Tell the page shell (design-*.js) that something it shows has changed. */
+function announce(what, detail) {
+  document.dispatchEvent(new CustomEvent('sd:' + what, { detail }));
 }
 
 document.querySelectorAll('.seg-btn').forEach((b) => {
@@ -469,10 +580,10 @@ document.querySelectorAll('.seg-btn').forEach((b) => {
 });
 
 /* ================= theme ================= */
-let THEME = localStorage.getItem('sd_theme') || 'dark';
+let THEME = localStorage.getItem('sd_theme') ||
+  (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
 function applyTheme() {
   document.documentElement.dataset.theme = THEME;
-  $('themeBtn').textContent = THEME === 'dark' ? '◐' : '◑';
 }
 $('themeBtn').addEventListener('click', () => {
   THEME = THEME === 'dark' ? 'light' : 'dark';
@@ -485,19 +596,22 @@ function hhmmss(ts) {
   if (!ts) return '-';
   return new Date(ts * 1000).toTimeString().slice(0, 8);
 }
+function span(secs) {
+  const d = Math.max(0, secs);
+  if (d < 90) return t('u.s', { n: Math.round(d) });
+  if (d < 5400) return t('u.m', { n: Math.round(d / 60) });
+  if (d < 172800) return t('u.h', { n: Math.round(d / 360) / 10 });
+  return t('u.d', { n: Math.round(d / 8640) / 10 });
+}
 function ago(ts) {
-  if (!ts) return '-';
-  const d = Math.max(0, Date.now() / 1000 - ts);
-  if (d < 90) return Math.round(d) + 's';
-  if (d < 5400) return Math.round(d / 60) + 'm';
-  if (d < 172800) return (d / 3600).toFixed(1) + 'h';
-  return (d / 86400).toFixed(1) + 'd';
+  return ts ? span(Date.now() / 1000 - ts) : '-';
 }
 function bytes(n) {
   if (n == null) return '-';
   if (n < 1024) return String(n);
   if (n < 1048576) return (n / 1024).toFixed(1) + 'K';
-  return (n / 1048576).toFixed(1) + 'M';
+  if (n < 1073741824) return (n / 1048576).toFixed(1) + 'M';
+  return (n / 1073741824).toFixed(1) + 'G';
 }
 function emptyRow(cols, text) {
   return `<tr><td colspan="${cols}"><div class="empty">${esc(text)}</div></td></tr>`;
@@ -531,21 +645,39 @@ function diffHtml(text) {
 }
 
 /* ================= tabs ================= */
-document.querySelectorAll('.tab').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    document.querySelectorAll('.tab').forEach((b) => b.classList.remove('active'));
-    document.querySelectorAll('.panel').forEach((p) => p.classList.remove('active'));
-    btn.classList.add('active');
-    $('tab-' + btn.dataset.tab).classList.add('active');
-    if (btn.dataset.tab === 'allow') { loadAllow(); loadChanges(); loadGroups(); }
-    if (btn.dataset.tab === 'backups') loadBackups();
-    if (btn.dataset.tab === 'ports') pollPortwatch();
-    if (btn.dataset.tab === 'peer' && PEER_ENABLED) peerProbe();
-    if (btn.dataset.tab === 'traffic') loadTraffic();
-    if (btn.dataset.tab === 'events') loadEvents();
-    if (btn.dataset.tab === 'audit') { loadAudit(); loadRegistry(); }
+/* The address carries the tab (#traffic), so Back, reload and a shared link
+   all land where you would expect. */
+const TAB_LOADERS = {
+  allow: () => { loadAllow(); loadChanges(); loadGroups(); },
+  backups: () => loadBackups(),
+  ports: () => pollPortwatch(),
+  peer: () => { if (PEER_ENABLED) peerProbe(); },
+  traffic: () => loadTraffic(),
+  events: () => loadEvents(),
+  audit: () => { loadAudit(); loadRegistry(); },
+};
+let TAB = '';
+
+function showTab(name) {
+  if (!$('tab-' + name)) name = 'overview';
+  if (name === TAB) return;
+  TAB = name;
+  document.querySelectorAll('.tab').forEach((b) => {
+    const on = b.dataset.tab === name;
+    b.classList.toggle('active', on);
+    if (on) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
   });
+  document.querySelectorAll('.panel').forEach((p) =>
+    p.classList.toggle('active', p.id === 'tab-' + name));
+  if (location.hash.slice(1) !== name) location.hash = name;
+  if (TAB_LOADERS[name]) TAB_LOADERS[name]();
+  announce('tab', name);
+}
+document.querySelectorAll('.tab').forEach((btn) => {
+  btn.addEventListener('click', () => { showTab(btn.dataset.tab); window.scrollTo(0, 0); });
 });
+window.addEventListener('hashchange', () => showTab(location.hash.slice(1)));
 
 /* ================= status header ================= */
 let LAST_STATUS = null;
@@ -553,29 +685,8 @@ let LAST_STATUS = null;
 function renderStatus(s) {
   if (!s || s.error) return;
   LAST_STATUS = s;
-  const chips = [];
-  (s.services || []).forEach((sv) => {
-    chips.push(`<span class="chip ${sv.healthy ? 'ok' : 'bad'}" title="pid ${sv.pid}">` +
-      `${esc(sv.unit)}: ${esc(sv.active_state)}</span>`);
-  });
   const d = s.domains || {};
-  const dcls = d.error ? 'bad' : (d.duplicates || d.invalid ? 'warn' : '');
-  chips.push(`<span class="chip ${dcls}" title="${esc(d.path)}">${t('sv.suffixes', { n: d.count })}</span>`);
-  if (s.dnsdist && s.dnsdist.problem) {
-    chips.push(`<span class="chip bad" title="${esc(s.dnsdist.problem)}">${t('sv.console')}</span>`);
-  } else {
-    chips.push(`<span class="chip ok">${t('sv.console')}</span>`);
-  }
   const srv = s.server || {};
-  if (!srv.spoof_ip) {
-    chips.push(`<span class="chip warn">${t('sv.spoofUnknown')}</span>`);
-  }
-  if (srv.single_server) {
-    chips.push(`<span class="chip">${t('sv.singleServer')}</span>`);
-  }
-  chips.push(`<span class="chip">${t('sv.buffered', { n: s.feed_len })}</span>`);
-  $('statusChips').innerHTML = chips.join('');
-
   if (srv.name) $('brandName').textContent = srv.name;
   if (srv.spoof_ip) {
     $('brandSpoof').textContent = srv.spoof_ip;
@@ -605,6 +716,7 @@ function renderStatus(s) {
   } else {
     cb.className = 'banner note hidden';
   }
+  announce('status', s);
 }
 
 /* ================= SSE ================= */
@@ -612,9 +724,14 @@ let es = null;
 function connectSSE() {
   if (es) es.close();
   es = new EventSource(BASE + '/events');
-  es.addEventListener('open', () => $('sseDot').classList.add('live'));
+  es.addEventListener('open', () => {
+    $('sseDot').classList.add('live');
+    announce('link', true);
+  });
   es.addEventListener('error', () => {
     $('sseDot').classList.remove('live');
+    announce('link', false);
+    es.close();
     setTimeout(connectSSE, 4000);
   });
   es.addEventListener('status', (e) => renderStatus(JSON.parse(e.data)));
@@ -658,6 +775,7 @@ function feedRowHtml(r, fresh) {
 function onFeed(batch) {
   batch.forEach((r) => feedRows.push(r));
   while (feedRows.length > FEED_MAX) feedRows.shift();
+  announce('feed', batch);
 
   if (!$('fPause').checked) {
     const body = $('feedBody');
@@ -744,7 +862,7 @@ function renderUnproxied(d) {
     }).join('');
     tb.querySelectorAll('button[data-add]').forEach((b) => {
       b.addEventListener('click', () => {
-        document.querySelector('.tab[data-tab="allow"]').click();
+        showTab('allow');
         $('addDomain').value = b.dataset.add;
         $('addNote').value = t('dbg.noteFor') + ' ' + ($('dbgClient').value || '');
         $('addDomain').focus();
@@ -836,7 +954,7 @@ async function loadAllow() {
 
 function renderAllowIssues(d) {
   if (!d) return;
-  $('allowCount').textContent = '(' + d.entries.length + ')';
+  $('allowCount').textContent = `(${num(d.entries.length)})`;
   const issues = [];
   if (d.error) issues.push(`<div class="alert error">${esc(d.error)}</div>`);
   if (d.duplicates.length) {
@@ -1196,8 +1314,8 @@ function renderPortwatch(d) {
 
   if (d.rows && d.rows.length) {
     parts.push('<div class="scroll tall"><table class="t"><thead><tr>' +
-      `<th>${t('col.client')}</th><th>${t('col.dest')}</th><th>${t('col.port')}</th>` +
-      `<th>${t('col.unans')}</th><th>${t('col.ans')}</th><th>${t('col.reading')}</th>` +
+      `<th>${t('col.client')}</th><th>${t('col.dest')}</th><th class="num">${t('col.port')}</th>` +
+      `<th class="num">${t('col.unans')}</th><th class="num">${t('col.ans')}</th><th>${t('col.reading')}</th>` +
       '</tr></thead><tbody>' +
       d.rows.map((r) => `<tr class="${r.unanswered ? 'problem' : ''}">
         <td>${esc(r.client_ip)}</td><td>${esc(r.dst_ip)}</td>
@@ -1262,27 +1380,34 @@ function applyRole() {
 /* ================= events ================= */
 let EVENTS = null;
 
+/** Most subjects are names (a service, a file). These two are descriptions. */
+function subjectOf(fingerprint, subject) {
+  if (fingerprint === 'traffic:problem_rate') return t('events.failures');
+  if (fingerprint === 'dnsdist:console') return t('ov.dnsdist');
+  return subject;
+}
+
 function severityClass(sev) {
   return sev === 'critical' ? 'error' : sev === 'warning' ? 'warn' : 'info';
 }
+function severityWord(sev) {
+  return sev === 'critical' ? t('sev.critical') : sev === 'warning' ? t('sev.warning') : t('sev.info');
+}
 function dur(from, to) {
-  const secs = Math.max(0, (to || Date.now() / 1000) - from);
-  if (secs < 90) return Math.round(secs) + 's';
-  if (secs < 5400) return Math.round(secs / 60) + 'm';
-  if (secs < 172800) return (secs / 3600).toFixed(1) + 'h';
-  return (secs / 86400).toFixed(1) + 'd';
+  return span((to || Date.now() / 1000) - from);
 }
 
 function onEvents(d) {
   if (!d) return;
   updateEventBadge(d.open || []);
+  announce('events', d);
   if (EVENTS) { EVENTS.open = d.open; renderEvents(); }
 }
 
 function updateEventBadge(open) {
   const btn = $('eventsBtn');
   const n = (open || []).length;
-  $('eventsCount').textContent = n;
+  $('eventsCount').textContent = num(n);
   btn.classList.toggle('hidden', n === 0);
   const worst = (open || []).some((e) => e.severity === 'critical') ? 'crit'
     : (open || []).some((e) => e.severity === 'warning') ? 'warn' : 'info';
@@ -1290,7 +1415,7 @@ function updateEventBadge(open) {
 }
 
 $('eventsBtn').addEventListener('click', () => {
-  document.querySelector('.tab[data-tab="events"]').click();
+  showTab('events');
 });
 
 async function loadEvents() {
@@ -1311,7 +1436,7 @@ function renderEvents() {
 
   $('evOpen').innerHTML = open.length ? open.map((e) => `
     <div class="alert ${severityClass(e.severity)}">
-      <strong>${esc(e.subject || e.kind)}</strong>
+      <strong>${esc(subjectOf(e.fingerprint, e.subject || e.kind))}</strong>
       <span class="tag">${esc(t('events.since', { d: dur(e.started_at) }))}</span>
       ${e.acked_at ? `<span class="tag ok">${t('events.acked')}</span>` : ''}
       <div>${esc(LANG === 'fa' ? (e.detail_fa || e.detail_en) : e.detail_en)}</div>
@@ -1332,10 +1457,10 @@ function renderEvents() {
   const rows = d.recent || [];
   $('evHistory').innerHTML = rows.length ? rows.map((e) => `<tr>
     <td><span class="tag ${e.severity === 'critical' ? 'bad'
-      : e.severity === 'warning' ? 'warn' : ''}">${esc(e.severity)}</span></td>
+      : e.severity === 'warning' ? 'warn' : ''}">${esc(severityWord(e.severity))}</span></td>
     <td>${hhmmss(e.started_at)}</td>
     <td>${esc(dur(e.started_at, e.resolved_at))}${e.resolved_at ? '' : ' …'}</td>
-    <td class="name">${esc(e.subject || e.kind)}</td>
+    <td class="name">${esc(subjectOf(e.fingerprint, e.subject || e.kind))}</td>
     <td class="wrap">${esc(LANG === 'fa' ? (e.detail_fa || e.detail_en) : e.detail_en)}</td>
   </tr>`).join('') : emptyRow(5, t('events.none'));
 
@@ -1348,53 +1473,6 @@ $('evReload').addEventListener('click', loadEvents);
 
 /* ================= traffic ================= */
 let TRAFFIC = null;
-
-/* Inline SVG rather than a chart library: the CSP forbids external scripts and
-   the box may have no outbound HTTP at all. */
-function sparkChart(series, opts) {
-  const w = 900, h = 180, pad = 34;
-  if (!series.length) {
-    return `<div class="empty">${esc(opts.empty)}</div>`;
-  }
-  const maxV = Math.max(1, ...series.map((p) => (p.from_origin || 0) + (p.to_origin || 0)));
-  const n = series.length;
-  const bw = Math.max(1, (w - pad * 2) / n);
-  const bars = series.map((p, i) => {
-    const total = (p.from_origin || 0) + (p.to_origin || 0);
-    const fh = ((p.from_origin || 0) / maxV) * (h - pad * 2);
-    const th = ((p.to_origin || 0) / maxV) * (h - pad * 2);
-    const x = pad + i * bw;
-    const problem = (p.problems || 0) > 0;
-    const title = `${new Date(p.bucket * 1000).toLocaleString()}\n` +
-      `${opts.fromLabel}: ${bytes(p.from_origin)}\n${opts.toLabel}: ${bytes(p.to_origin)}\n` +
-      `${opts.connLabel}: ${p.conns}${problem ? ' / ' + p.problems + '!' : ''}`;
-    return `<g><title>${esc(title)}</title>` +
-      `<rect x="${x.toFixed(1)}" y="${(h - pad - fh).toFixed(1)}" ` +
-      `width="${Math.max(1, bw - 1).toFixed(1)}" height="${fh.toFixed(1)}" ` +
-      `class="bar-from"/>` +
-      `<rect x="${x.toFixed(1)}" y="${(h - pad - fh - th).toFixed(1)}" ` +
-      `width="${Math.max(1, bw - 1).toFixed(1)}" height="${th.toFixed(1)}" ` +
-      `class="bar-to"/>` +
-      (problem ? `<rect x="${x.toFixed(1)}" y="${h - pad + 2}" ` +
-        `width="${Math.max(1, bw - 1).toFixed(1)}" height="3" class="bar-bad"/>` : '') +
-      `</g>`;
-  }).join('');
-  const first = new Date(series[0].bucket * 1000).toLocaleTimeString().slice(0, 5);
-  const last = new Date(series[n - 1].bucket * 1000).toLocaleTimeString().slice(0, 5);
-  return `<svg viewBox="0 0 ${w} ${h}" class="chart" preserveAspectRatio="none"
-               role="img" aria-label="${esc(opts.empty)}">
-    <line x1="${pad}" y1="${h - pad}" x2="${w - pad}" y2="${h - pad}" class="axis"/>
-    <text x="${pad}" y="18" class="axis-text">${esc(bytes(maxV))}</text>
-    <text x="${pad}" y="${h - 8}" class="axis-text">${esc(first)}</text>
-    <text x="${w - pad}" y="${h - 8}" class="axis-text" text-anchor="end">${esc(last)}</text>
-    ${bars}
-  </svg>
-  <div class="legend">
-    <span><i class="sw sw-from"></i>${esc(opts.fromLabel)}</span>
-    <span><i class="sw sw-to"></i>${esc(opts.toLabel)}</span>
-    <span><i class="sw sw-bad"></i>${esc(opts.problemLabel)}</span>
-  </div>`;
-}
 
 async function loadTraffic() {
   if (!HISTORY_ENABLED) {
@@ -1417,21 +1495,15 @@ async function loadTraffic() {
 function renderTraffic() {
   if (!TRAFFIC) return;
   const d = TRAFFIC;
-  $('trChart').innerHTML = sparkChart(d.series || [], {
-    empty: t('traffic.empty'),
-    fromLabel: t('traffic.fromOrigin'),
-    toLabel: t('traffic.toOrigin'),
-    connLabel: t('col.conns'),
-    problemLabel: t('col.problems'),
-  });
+  drawTraffic($('trChart'), d, 260, true);
   const pr = d.problem_rate || {};
   $('trMeta').textContent = t('traffic.summary', {
     c: pr.conns || 0, p: pr.problems || 0,
-    r: Math.round((pr.rate || 0) * 100),
+    r: Math.round((pr.rate || 0) * 1000) / 10,
   });
 
   $('trClients').innerHTML = (d.top_clients || []).length
-    ? d.top_clients.map((r) => `<tr class="${r.problems ? 'problem' : ''}">
+    ? d.top_clients.map((r) => `<tr class="${unusual(r) ? 'problem' : ''}">
         <td>${esc(r.client_ip)}</td>
         <td class="num">${r.conns}</td>
         <td class="num">${r.problems}</td>
@@ -1441,14 +1513,14 @@ function renderTraffic() {
     : emptyRow(5, t('traffic.empty'));
   $('trClients').querySelectorAll('button[data-dbg]').forEach((b) => {
     b.addEventListener('click', () => {
-      document.querySelector('.tab[data-tab="debug"]').click();
+      showTab('debug');
       $('dbgClient').value = b.dataset.dbg;
       dbgLoad(b.dataset.dbg);
     });
   });
 
   $('trSnis').innerHTML = (d.top_snis || []).length
-    ? d.top_snis.map((r) => `<tr class="${r.problems ? 'problem' : ''}">
+    ? d.top_snis.map((r) => `<tr class="${unusual(r) ? 'problem' : ''}">
         <td class="name">${esc(r.sni)}</td>
         <td class="num">${r.conns}</td>
         <td class="num">${r.problems}</td>
@@ -1459,6 +1531,11 @@ function renderTraffic() {
 $('trReload').addEventListener('click', loadTraffic);
 $('trHours').addEventListener('change', loadTraffic);
 $('trClient').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadTraffic(); });
+
+/** A few failures are normal, so only a share that would alert is tinted. */
+function unusual(r) {
+  return r.conns > 0 && r.problems / r.conns >= (OV ? OV.threshold : 0.25);
+}
 
 /* ================= audit ================= */
 let AUDIT = null, REGISTRY = null;
@@ -1539,7 +1616,7 @@ async function loadGroups() {
 function renderGroups() {
   if (!GROUPS) return;
   const g = GROUPS.groups || [];
-  $('groupCount').textContent = `(${g.length})`;
+  $('groupCount').textContent = `(${num(g.length)})`;
   $('groupsBox').innerHTML = g.length ? `<div class="group-list">` + g.map((x) => {
     const cls = x.state === 'on' ? 'ok' : x.state === 'off' ? 'warn' : '';
     // Explicit map rather than a built key, so the translation-completeness
@@ -1551,10 +1628,10 @@ function renderGroups() {
     return `<div class="group-row">
       <span class="pill ${cls}">${esc(label)}</span>
       <strong class="mono">${esc(x.name)}</strong>
-      <span class="meta">${x.active_count} on / ${x.disabled_count} off</span>
+      <span class="meta">${esc(t('groups.counts', { a: x.active_count, d: x.disabled_count }))}</span>
       <button class="ghost" data-writes data-grp="${esc(x.name)}"
               data-act="${act}">${esc(actLabel)}</button>
-      <details><summary class="meta">${x.active.concat(x.disabled).length} entries</summary>
+      <details><summary class="meta">${esc(t('groups.entries', { n: x.active.concat(x.disabled).length }))}</summary>
         <pre class="diff">${esc(x.active.map((s) => '+ ' + s)
           .concat(x.disabled.map((s) => '- ' + s)).join('\n'))}</pre></details>
     </div>`;
@@ -1567,7 +1644,7 @@ function renderGroups() {
   }
   $('groupsBox').querySelectorAll('button[data-grp]').forEach((b) => {
     b.addEventListener('click', () => {
-      document.querySelector('.tab[data-tab="allow"]').click();
+      showTab('allow');
       preview(b.dataset.act, b.dataset.grp, t('allow.disableNote'));
       $('planBox').scrollIntoView({ block: 'nearest' });
     });
@@ -1666,6 +1743,13 @@ function redrawAll() {
 applyTheme();
 applyLang();
 connectSSE();
+/* What arrived before this page opened, so the feed is not empty at first. */
+api('/api/feed?limit=200').then((d) => {
+  const first = feedRows.length ? feedRows[0].seq : Infinity;
+  feedRows.unshift(...d.rows.filter((r) => r.seq < first));
+  redrawFeed();
+  announce('feed', []);
+}).catch(() => {});
 api('/api/status').then(renderStatus).catch(() => {});
 api('/api/peer/probe').then((d) => {
   PASTE_HINT = d.paste_hint;
@@ -1686,3 +1770,5 @@ if ('serviceWorker' in navigator) {
   });
 }
 if (ALERTS_ENABLED) loadEvents();
+window.addEventListener('DOMContentLoaded', () =>
+  showTab(location.hash.slice(1) || 'overview'));

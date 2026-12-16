@@ -475,6 +475,17 @@ class Store:
         return {"conns": conns, "problems": problems,
                 "rate": (problems / conns) if conns else 0.0}
 
+    def failing_snis(self, minutes: float = 15, limit: int = 8) -> list[dict]:
+        """Destinations with failed connections in the recent window, most
+        failures first. `(none)` is a client that sent no name at all."""
+        since = int((time.time() - minutes * 60) // BUCKET_SECONDS
+                    * BUCKET_SECONDS)
+        return self._query(
+            "SELECT sni, SUM(conns) AS conns, SUM(problems) AS problems "
+            "FROM sni_traffic WHERE bucket >= ? GROUP BY sni "
+            "HAVING SUM(problems) > 0 ORDER BY problems DESC, conns LIMIT ?",
+            (since, int(limit)))
+
     # -- housekeeping --------------------------------------------------
     def prune(self, force: bool = False) -> dict:
         """Drop data past the retention window.

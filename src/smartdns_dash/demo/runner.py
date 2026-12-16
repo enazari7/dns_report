@@ -69,6 +69,7 @@ public_ip = auto
 local_ip = {local_ip}
 bind = 127.0.0.1
 port = {port}
+language = fa
 
 [auth]
 username = {user}
@@ -261,7 +262,8 @@ def run(port: int | None = None, clients: int = 12, rate: float = 8.0,
         print(f"""
   Smart DNS dashboard - DEMO. Simulated data; nothing real is touched.
 
-    open        http://127.0.0.1:{port}/
+    design A    http://127.0.0.1:{port}/?design=a
+    design B    http://127.0.0.1:{port}/?design=b
     operator    {USER} / {PASSWORD}
     read-only   {VIEWER} / {VIEWER_PASSWORD}
 

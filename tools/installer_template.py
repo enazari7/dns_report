@@ -576,7 +576,7 @@ def main(argv):
     names = zipfile.ZipFile(io.BytesIO(blob)).namelist()
     ok("%d files, %d bytes, sha256 ok" % (len(names), len(blob)))
     need = ["smartdns_dash/app.py", "smartdns_dash/sources/domains.py",
-            "smartdns_dash/templates/index.html",
+            "smartdns_dash/templates/_panels.html",
             "smartdns_dash/static/app.js", "requirements.txt",
             "config.example.ini", "smartdns-dashboard.service"]
     missing = [n for n in need if n not in names]

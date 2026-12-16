@@ -1,0 +1,93 @@
+{# Design B, "card overview": one sentence, three big tiles, the chart, then
+   cards that open for detail. Five destinations instead of twelve tabs. #}
+{% from "_icons.html" import icon, sprite %}
+{% include "_head.html" %}
+{{ sprite() }}
+
+<header class="top">
+  <div class="brand">
+    <strong id="brandName">{{ server_name }}</strong>
+    <span id="brandSpoof" class="mono">{{ spoof_ip or '—' }}</span>
+  </div>
+  <nav class="groups">
+    <button class="group" data-group="overview" data-tabs="overview">{{ icon('overview') }}<span data-i18n="tab.overview"></span></button>
+    <button class="group" data-group="clients" data-tabs="debug feed">{{ icon('debug') }}<span data-i18n="nav.clients"></span></button>
+    <button class="group" data-group="domains" data-tabs="allow lookup peer backups">{{ icon('allow') }}<span data-i18n="nav.domains"></span></button>
+    <button class="group" data-group="traffic" data-tabs="traffic">{{ icon('traffic') }}<span data-i18n="tab.traffic"></span></button>
+    <button class="group" data-group="alerts" data-tabs="events ports logs audit">{{ icon('events') }}<span data-i18n="nav.alerts"></span></button>
+  </nav>
+  <div class="tools">
+    <button id="eventsBtn" class="badge-btn hidden"
+            data-i18n-title="hdr.events">{{ icon('events') }} <span id="eventsCount">0</span></button>
+    <span id="roleChip" class="chip hidden"></span>
+    <div class="seg" role="group" aria-label="Language">
+      <button class="seg-btn" data-lang="fa" lang="fa">فا</button>
+      <button class="seg-btn" data-lang="en" lang="en">EN</button>
+    </div>
+    <button id="themeBtn" class="icon-btn" data-i18n-title="hdr.theme">{{ icon('theme') }}</button>
+    <form method="post" action="{{ base }}/logout">
+      <button class="icon-btn" data-i18n-title="hdr.signout">{{ icon('out') }}</button>
+    </form>
+    <span id="sseDot" class="dot" data-i18n-title="hdr.stream"></span>
+  </div>
+</header>
+
+<div id="linkBanner" class="banner hidden" role="alert"></div>
+<div id="staleBanner" class="banner hidden"></div>
+<div id="cfgBanner" class="banner note hidden"></div>
+
+<nav class="subtabs" id="subtabs">
+  <button class="tab" data-tab="overview" data-group="overview" data-i18n="tab.overview"></button>
+  <button class="tab" data-tab="debug" data-group="clients" data-i18n="tab.debug"></button>
+  <button class="tab" data-tab="feed" data-group="clients" data-i18n="tab.feed"></button>
+  <button class="tab" data-tab="allow" data-group="domains" data-i18n="tab.allow"></button>
+  <button class="tab" data-tab="lookup" data-group="domains" data-i18n="tab.lookup"></button>
+  <button class="tab" data-tab="peer" data-group="domains" data-i18n="tab.peer"></button>
+  <button class="tab" data-tab="backups" data-group="domains" data-i18n="tab.backups"></button>
+  <button class="tab" data-tab="traffic" data-group="traffic" data-i18n="tab.traffic"></button>
+  <button class="tab" data-tab="events" data-group="alerts" data-i18n="tab.events"></button>
+  <button class="tab" data-tab="ports" data-group="alerts" data-i18n="tab.ports"></button>
+  <button class="tab" data-tab="logs" data-group="alerts" data-i18n="tab.logs"></button>
+  <button class="tab" data-tab="audit" data-group="alerts" data-i18n="tab.audit"></button>
+</nav>
+
+<main>
+  <section class="panel active" id="tab-overview">
+    <div id="hero" class="hero"></div>
+
+    <div class="card chart-card">
+      <h2><span data-i18n="ov.trafficTitle"></span>
+        <span class="seg hours" id="ovHours">
+          <button class="hour" data-h="1">1h</button><button class="hour" data-h="6">6h</button><button class="hour" data-h="24">24h</button><button class="hour" data-h="168">7d</button>
+        </span></h2>
+      <div id="ovChart"></div>
+    </div>
+
+    <div class="pair">
+      <div class="card">
+        <h2><span data-i18n="ov.failingTitle"></span> <span id="ovWindow" class="meta"></span></h2>
+        <div id="ovFailing" class="items"></div>
+      </div>
+      <div class="card">
+        <h2 data-i18n="ov.clientsTitle"></h2>
+        <div id="ovClients" class="items"></div>
+      </div>
+    </div>
+    <p class="design-switch"><span data-i18n="ov.design"></span>
+      <a href="{{ base }}/?design=a">A</a> <b>B</b></p>
+  </section>
+  {% include "_panels.html" %}
+</main>
+
+<dialog id="sheet" class="sheet" aria-labelledby="sheetTitle">
+  <header><h2 id="sheetTitle"></h2>
+    <button id="sheetClose" class="icon-btn" data-i18n-title="nav.close">{{ icon('close') }}</button></header>
+  <div id="sheetBody"></div>
+</dialog>
+
+<script src="{{ base }}/static/app.js"></script>
+<script src="{{ base }}/static/chart.js"></script>
+<script src="{{ base }}/static/overview.js"></script>
+<script src="{{ base }}/static/design-b.js"></script>
+</body>
+</html>

@@ -1,0 +1,111 @@
+{# Design A, "operations console": a sidebar, one status strip that stays on
+   every tab, dense tables, no cards. Colour only ever means status. #}
+{% from "_icons.html" import icon, sprite %}
+{% include "_head.html" %}
+{{ sprite() }}
+
+<header class="phonebar">
+  <button id="menuBtn" class="icon-btn" aria-expanded="false" aria-controls="side"
+          data-i18n-title="nav.menu">{{ icon('menu') }}</button>
+  <strong class="mono">{{ server_name }}</strong>
+  <span id="phoneTab" class="meta"></span>
+</header>
+
+<aside class="side" id="side">
+  <div class="side-head">
+    <strong id="brandName" class="mono">{{ server_name }}</strong>
+    <span id="brandSpoof" class="mono meta">{{ spoof_ip or '—' }}</span>
+    <button id="eventsBtn" class="badge-btn hidden"
+            data-i18n-title="hdr.events">{{ icon('events') }} <span id="eventsCount">0</span></button>
+  </div>
+  <nav>
+    <button class="tab" data-tab="overview">{{ icon('overview') }}<span data-i18n="tab.overview"></span></button>
+    <h3 data-i18n="nav.watch"></h3>
+    <button class="tab" data-tab="feed">{{ icon('feed') }}<span data-i18n="tab.feed"></span></button>
+    <button class="tab" data-tab="debug">{{ icon('debug') }}<span data-i18n="tab.debug"></span></button>
+    <button class="tab" data-tab="traffic">{{ icon('traffic') }}<span data-i18n="tab.traffic"></span></button>
+    <button class="tab" data-tab="events">{{ icon('events') }}<span data-i18n="tab.events"></span></button>
+    <h3 data-i18n="nav.domains"></h3>
+    <button class="tab" data-tab="allow">{{ icon('allow') }}<span data-i18n="tab.allow"></span></button>
+    <button class="tab" data-tab="lookup">{{ icon('lookup') }}<span data-i18n="tab.lookup"></span></button>
+    <button class="tab" data-tab="peer">{{ icon('peer') }}<span data-i18n="tab.peer"></span></button>
+    <button class="tab" data-tab="backups">{{ icon('backups') }}<span data-i18n="tab.backups"></span></button>
+    <h3 data-i18n="nav.system"></h3>
+    <button class="tab" data-tab="ports">{{ icon('ports') }}<span data-i18n="tab.ports"></span></button>
+    <button class="tab" data-tab="logs">{{ icon('logs') }}<span data-i18n="tab.logs"></span></button>
+    <button class="tab" data-tab="audit">{{ icon('audit') }}<span data-i18n="tab.audit"></span></button>
+  </nav>
+  <div class="side-foot">
+    <span id="roleChip" class="chip hidden"></span>
+    <div class="side-tools">
+      <div class="seg" role="group" aria-label="Language">
+        <button class="seg-btn" data-lang="fa" lang="fa">فا</button>
+        <button class="seg-btn" data-lang="en" lang="en">EN</button>
+      </div>
+      <button id="themeBtn" class="icon-btn" data-i18n-title="hdr.theme">{{ icon('theme') }}</button>
+      <form method="post" action="{{ base }}/logout">
+        <button class="icon-btn" data-i18n-title="hdr.signout">{{ icon('out') }}</button>
+      </form>
+      <span id="sseDot" class="dot" data-i18n-title="hdr.stream"></span>
+    </div>
+    <p class="design-switch"><span data-i18n="ov.design"></span>
+      <b>A</b> <a href="{{ base }}/?design=b">B</a></p>
+  </div>
+</aside>
+<div id="shade" class="shade"></div>
+
+<div class="page">
+  <div id="strip" class="strip"></div>
+  <div id="linkBanner" class="banner hidden" role="alert"></div>
+  <div id="staleBanner" class="banner hidden"></div>
+  <div id="cfgBanner" class="banner note hidden"></div>
+
+  <main>
+    <section class="panel active" id="tab-overview">
+      <div class="board">
+        <div class="pane p-fail">
+          <h2 data-i18n="ov.now"></h2>
+          <div id="ovProblems"></div>
+          <h2 class="sub"><span data-i18n="ov.failingTitle"></span>
+            <span id="ovWindow" class="meta"></span></h2>
+          <div class="scroll-x"><table class="t"><tbody id="ovFailing"></tbody></table></div>
+        </div>
+        <div class="pane p-comp">
+          <h2 data-i18n="ov.components"></h2>
+          <div id="ovComp"></div>
+        </div>
+        <div class="pane p-chart">
+          <h2><span data-i18n="ov.trafficTitle"></span>
+            <span class="seg hours" id="ovHours">
+              <button class="hour" data-h="1">1h</button><button class="hour" data-h="6">6h</button><button class="hour" data-h="24">24h</button><button class="hour" data-h="168">7d</button>
+            </span></h2>
+          <div id="ovChart"></div>
+        </div>
+        <div class="pane p-feed">
+          <h2><span data-i18n="ov.latest"></span>
+            <button class="link" data-go="feed" data-i18n="ov.seeAll"></button></h2>
+          <div class="scroll-x"><table class="t"><thead><tr>
+            <th data-i18n="col.time"></th><th data-i18n="col.client"></th><th data-i18n="col.sni"></th>
+            <th data-i18n="col.origin"></th><th class="num" data-i18n="col.fromOrigin"></th>
+          </tr></thead><tbody id="ovFeed"></tbody></table></div>
+        </div>
+        <div class="pane p-clients">
+          <h2><span data-i18n="ov.clientsTitle"></span>
+            <button class="link" data-go="traffic" data-i18n="ov.seeAll"></button></h2>
+          <div class="scroll-x"><table class="t"><thead><tr>
+            <th data-i18n="col.client"></th><th class="num" data-i18n="col.conns"></th>
+            <th class="num" data-i18n="col.problems"></th><th class="num" data-i18n="col.bytes"></th>
+          </tr></thead><tbody id="ovClients"></tbody></table></div>
+        </div>
+      </div>
+    </section>
+    {% include "_panels.html" %}
+  </main>
+</div>
+
+<script src="{{ base }}/static/app.js"></script>
+<script src="{{ base }}/static/chart.js"></script>
+<script src="{{ base }}/static/overview.js"></script>
+<script src="{{ base }}/static/design-a.js"></script>
+</body>
+</html>

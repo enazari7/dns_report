@@ -77,7 +77,7 @@ def rule_config_stale(status: dict) -> list[Finding]:
         detail=M(f"{unit} has been serving a config older than the files on "
                  f"disk for {mins} minute(s). Regenerate and restart, or the "
                  "allow-list you are looking at is not the one in effect.",
-                 f"سرویس {unit} به مدت {mins} دقیقه کانفیگی قدیمی‌تر از فایل‌های "
+                 f"سرویس {unit} به مدت {i18n.fa(mins)} دقیقه کانفیگی قدیمی‌تر از فایل‌های "
                  "روی دیسک را سرو می‌کند. بازتولید و ری‌استارت کن، وگرنه لیستی "
                  "که می‌بینی همان چیزی نیست که اجرا می‌شود."))]
 
@@ -114,7 +114,7 @@ def rule_problem_rate(rate_info: dict, threshold: float = 0.25,
                  "origin NONE or no SNI. Either an upstream is unreachable "
                  "from the tunnel, or something was added to the allow-list "
                  "that cannot be proxied.",
-                 f"{pct} درصد از {conns} اتصال پروکسی‌شده‌ی اخیر شکست خورده — "
+                 f"{i18n.fa(pct)} درصد از {i18n.fa(conns)} اتصال پروکسی‌شده‌ی اخیر شکست خورده — "
                  "مقصد NONE یا بدون SNI. یا یک مقصد بالادست از تونل در دسترس "
                  "نیست، یا چیزی به لیست اضافه شده که پروکسی‌شدنی نیست."))]
 
@@ -131,7 +131,7 @@ def rule_peer_diverged(diff: dict | None) -> list[Finding]:
                  f"{n_theirs} there only. Clients alternate between the "
                  "nameservers, so this shows up as a game that works every "
                  "other launch.",
-                 f"لیست دو سرور یکسان نیست: {n_mine} فقط اینجا، {n_theirs} فقط "
+                 f"لیست دو سرور یکسان نیست: {i18n.fa(n_mine)} فقط اینجا، {i18n.fa(n_theirs)} فقط "
                  "آنجا. کلاینت‌ها بین نیم‌سرورها جابه‌جا می‌شوند، پس این به‌شکل "
                  "بازی‌ای که یک بار در میان کار می‌کند ظاهر می‌شود."))]
 
@@ -151,7 +151,7 @@ def rule_allowlist_issues(status: dict) -> list[Finding]:
             subject="domains.txt",
             detail=M(f"{invalid} line(s) in the allow-list are not valid "
                      "hostnames and are being ignored by the generator.",
-                     f"{invalid} خط در لیست دامنه‌ها نام میزبان معتبر نیست و "
+                     f"{i18n.fa(invalid)} خط در لیست دامنه‌ها نام میزبان معتبر نیست و "
                      "مولد آن‌ها را نادیده می‌گیرد.")))
     return out
 

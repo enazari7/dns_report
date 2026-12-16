@@ -1,87 +1,5 @@
-<!doctype html>
-<html lang="{{ lang }}">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark light">
-<title>{{ server_name }}</title>
-<link rel="stylesheet" href="{{ base }}/static/style.css">
-<link rel="manifest" href="{{ base }}/static/manifest.webmanifest">
-<link rel="icon" href="{{ base }}/static/icon.svg" type="image/svg+xml">
-<link rel="apple-touch-icon" href="{{ base }}/static/icon.svg">
-<meta name="theme-color" content="#0b0e13">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="SmartDNS">
-</head>
-<body data-csrf="{{ csrf }}"
-      data-spoof-ip="{{ spoof_ip }}"
-      data-spoof-source="{{ spoof_source }}"
-      data-local-ip="{{ local_ip }}"
-      data-server-name="{{ server_name }}"
-      data-peer-name="{{ peer_name }}"
-      data-peer-enabled="{{ '1' if peer_enabled else '0' }}"
-      data-portwatch="{{ '1' if portwatch_enabled else '0' }}"
-      data-lang="{{ lang }}"
-      data-base="{{ base }}"
-      data-role="{{ role }}"
-      data-probe="{{ '1' if probe_enabled else '0' }}"
-      data-history="{{ '1' if history_enabled else '0' }}"
-      data-alerts="{{ '1' if alerts_enabled else '0' }}"
-      data-triage="{{ '1' if triage_enabled else '0' }}"
-      data-metrics="{{ '1' if metrics_enabled else '0' }}">
-
-<header class="topbar">
-  <div class="brand">
-    <span class="logo" aria-hidden="true"></span>
-    <div class="brand-text">
-      <strong id="brandName">{{ server_name }}</strong>
-      <span class="brand-sub">
-        <span id="brandSpoof" class="mono">{{ spoof_ip or '—' }}</span>
-        <span class="sep">·</span>
-        <span data-i18n="brand.spoofTarget">spoof target</span>
-      </span>
-    </div>
-  </div>
-
-  <div id="statusChips" class="chips"></div>
-
-  <div class="topright">
-    <button id="eventsBtn" class="badge-btn hidden" data-i18n-title="hdr.events"
-            title="open alerts"><span id="eventsCount">0</span></button>
-    <span id="roleChip" class="chip hidden"></span>
-    <span id="sseDot" class="dot" data-i18n-title="hdr.stream" title="event stream"></span>
-    <div class="seg" role="group" aria-label="Language">
-      <button class="seg-btn" data-lang="en">EN</button>
-      <button class="seg-btn" data-lang="fa">فا</button>
-    </div>
-    <button id="themeBtn" class="icon-btn" data-i18n-title="hdr.theme" title="Theme">◐</button>
-    <form method="post" action="{{ base }}/logout">
-      <button class="ghost" data-i18n="hdr.signout">Sign out</button>
-    </form>
-  </div>
-</header>
-
-<div id="staleBanner" class="banner hidden"></div>
-<div id="cfgBanner" class="banner note hidden"></div>
-
-<nav class="tabs" id="tabs">
-  <button class="tab active" data-tab="debug" data-i18n="tab.debug">Debug client</button>
-  <button class="tab" data-tab="feed" data-i18n="tab.feed">Live feed</button>
-  <button class="tab" data-tab="allow" data-i18n="tab.allow">Allow-list</button>
-  <button class="tab" data-tab="lookup" data-i18n="tab.lookup">Lookup</button>
-  <button class="tab" data-tab="peer" data-i18n="tab.peer">Server diff</button>
-  <button class="tab" data-tab="backups" data-i18n="tab.backups">Backups</button>
-  <button class="tab" data-tab="ports" data-i18n="tab.ports">Port watch</button>
-  <button class="tab" data-tab="traffic" data-i18n="tab.traffic">Traffic</button>
-  <button class="tab" data-tab="events" data-i18n="tab.events">Events</button>
-  <button class="tab" data-tab="audit" data-i18n="tab.audit">Audit</button>
-  <button class="tab" data-tab="logs" data-i18n="tab.logs">Logs</button>
-</nav>
-
-<main>
-
 <!-- ================= DEBUG CLIENT ================= -->
-<section class="panel active" id="tab-debug">
+<section class="panel" id="tab-debug">
   <div class="card">
     <div class="toolbar">
       <div class="field">
@@ -109,9 +27,9 @@
             <th data-i18n="col.time">time</th>
             <th data-i18n="col.sni">SNI</th>
             <th data-i18n="col.origin">origin</th>
-            <th data-i18n="col.fromOrigin" data-i18n-title="col.fromOriginT">from origin</th>
-            <th data-i18n="col.toOrigin" data-i18n-title="col.toOriginT">to origin</th>
-            <th data-i18n="col.sec">sec</th>
+            <th class="num" data-i18n="col.fromOrigin" data-i18n-title="col.fromOriginT">from origin</th>
+            <th class="num" data-i18n="col.toOrigin" data-i18n-title="col.toOriginT">to origin</th>
+            <th class="num" data-i18n="col.sec">sec</th>
           </tr></thead>
           <tbody id="dbgProxied"></tbody>
         </table>
@@ -126,7 +44,7 @@
           <thead><tr>
             <th data-i18n="col.firstSeen">first seen</th>
             <th data-i18n="col.name">name</th>
-            <th data-i18n="col.qty">qty</th>
+            <th class="num" data-i18n="col.qty">qty</th>
             <th data-i18n="col.types">types</th>
             <th></th>
           </tr></thead>
@@ -169,9 +87,9 @@
           <th data-i18n="col.client">client</th>
           <th data-i18n="col.sni">SNI</th>
           <th data-i18n="col.origin">origin</th>
-          <th data-i18n="col.fromOrigin">from origin</th>
-          <th data-i18n="col.toOrigin">to origin</th>
-          <th data-i18n="col.sec">sec</th>
+          <th class="num" data-i18n="col.fromOrigin">from origin</th>
+          <th class="num" data-i18n="col.toOrigin">to origin</th>
+          <th class="num" data-i18n="col.sec">sec</th>
         </tr></thead>
         <tbody id="feedBody"></tbody>
       </table>
@@ -272,7 +190,7 @@
     <p class="hint" data-i18n-html="peer.help"></p>
     <details open>
       <summary data-i18n="peer.pasteMode">Paste mode (no SSH needed)</summary>
-      <p class="hint mono" id="peerPasteHint"></p>
+      <p class="hint" id="peerPasteHint"></p>
       <textarea id="peerPaste" rows="7" dir="ltr"></textarea>
       <button id="peerPasteGo" class="primary" data-i18n="peer.pasteGo">Diff pasted list</button>
     </details>
@@ -295,7 +213,7 @@
           <thead><tr>
             <th data-i18n="col.backupFile">backup</th>
             <th data-i18n="col.when">when</th>
-            <th data-i18n="col.size">size</th>
+            <th class="num" data-i18n="col.size">size</th>
             <th></th>
           </tr></thead>
           <tbody id="bkBody"></tbody>
@@ -382,9 +300,9 @@
         <table class="t">
           <thead><tr>
             <th data-i18n="col.client">client</th>
-            <th data-i18n="col.conns">conns</th>
-            <th data-i18n="col.problems">problems</th>
-            <th data-i18n="col.bytes">bytes</th>
+            <th class="num" data-i18n="col.conns">conns</th>
+            <th class="num" data-i18n="col.problems">problems</th>
+            <th class="num" data-i18n="col.bytes">bytes</th>
             <th></th>
           </tr></thead>
           <tbody id="trClients"></tbody>
@@ -397,9 +315,9 @@
         <table class="t">
           <thead><tr>
             <th data-i18n="col.sni">SNI</th>
-            <th data-i18n="col.conns">conns</th>
-            <th data-i18n="col.problems">problems</th>
-            <th data-i18n="col.bytes">bytes</th>
+            <th class="num" data-i18n="col.conns">conns</th>
+            <th class="num" data-i18n="col.problems">problems</th>
+            <th class="num" data-i18n="col.bytes">bytes</th>
           </tr></thead>
           <tbody id="trSnis"></tbody>
         </table>
@@ -485,7 +403,7 @@
           <th data-i18n="col.name">name</th>
           <th data-i18n="col.firstSeen">first seen</th>
           <th data-i18n="col.lastSeen">last seen</th>
-          <th data-i18n="col.times">times</th>
+          <th class="num" data-i18n="col.times">times</th>
           <th data-i18n="col.listed">listed</th>
         </tr></thead>
         <tbody id="regBody"></tbody>
@@ -493,8 +411,3 @@
     </div>
   </div>
 </section>
-
-</main>
-<script src="{{ base }}/static/app.js"></script>
-</body>
-</html>

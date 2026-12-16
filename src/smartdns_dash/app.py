@@ -38,6 +38,19 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # the per-source rate limit is the real defence. Tests set this to 0.
 FAILED_LOGIN_DELAY = 0.5
 
+# The two v1.3 proposals, side by side until one is chosen. `?design=b` picks
+# one and a cookie remembers it across the login page.
+DESIGNS = ("a", "b")
+DESIGN_COOKIE = "sd_design"
+
+
+def design_of(request: Request) -> str:
+    for value in (request.query_params.get("design"),
+                  request.cookies.get(DESIGN_COOKIE)):
+        if value in DESIGNS:
+            return value
+    return DESIGNS[0]
+
 
 def create_app(cfg: Config) -> FastAPI:
     state = AppState(cfg)
@@ -154,7 +167,8 @@ def create_app(cfg: Config) -> FastAPI:
         # like everything else.
         resp.headers["Content-Security-Policy"] = (
             "default-src 'none'; script-src 'self'; style-src 'self'; "
-            "img-src 'self' data:; connect-src 'self'; form-action 'self'; "
+            "img-src 'self' data:; font-src 'self'; "
+            "connect-src 'self'; form-action 'self'; "
             "manifest-src 'self'; worker-src 'self'; "
             "base-uri 'none'; frame-ancestors 'none'")
         if serving_https:
@@ -168,6 +182,7 @@ def create_app(cfg: Config) -> FastAPI:
             return RedirectResponse(cfg.root_path + "/", status_code=302)
         return templates.TemplateResponse(request, "login.html", {
             "error": error,
+            "design": design_of(request),
             "server_name": cfg.display_name,
             "base": cfg.root_path,
             "lang": i18n.normalize_lang(cfg.language),
@@ -224,27 +239,43 @@ def create_app(cfg: Config) -> FastAPI:
     @app.get("/", response_class=HTMLResponse)
     async def index(request: Request):
         sess = session_of(request)
+        design = design_of(request)
+
+        def remember(resp):
+            if request.query_params.get("design") in DESIGNS:
+                resp.set_cookie(DESIGN_COOKIE, design, samesite="lax",
+                                httponly=True, secure=cookie_secure,
+                                path=(cfg.root_path or "") + "/")
+            return resp
+
         if not sess:
-            return RedirectResponse(cfg.root_path + "/login", status_code=302)
-        return templates.TemplateResponse(request, "index.html", {
-            "server_name": cfg.display_name,
-            "spoof_ip": cfg.spoof_ip,
-            "spoof_source": cfg.spoof_source,
-            "local_ip": cfg.resolved_local_ip,
-            "peer_name": cfg.peer_name,
-            "peer_enabled": cfg.peer_enabled,
-            "portwatch_enabled": cfg.pw_enabled,
-            "csrf": auth.csrf_token(cfg.secret_key, sess.get("jti", "")),
-            "lang": i18n.normalize_lang(cfg.language),
-            "base": cfg.root_path,
-            "single_server": not cfg.peer_enabled,
-            "role": sess.get("r") or "operator",
-            "probe_enabled": cfg.probe_enabled,
-            "history_enabled": state.store.enabled,
-            "alerts_enabled": cfg.alerts_enabled,
-            "triage_enabled": cfg.triage_enabled,
-            "metrics_enabled": cfg.metrics_enabled,
-        })
+            return remember(RedirectResponse(cfg.root_path + "/login",
+                                             status_code=302))
+        return remember(templates.TemplateResponse(
+            request, f"design_{design}.html", {
+                "design": design,
+                "server_name": cfg.display_name,
+                "spoof_ip": cfg.spoof_ip,
+                "spoof_source": cfg.spoof_source,
+                "local_ip": cfg.resolved_local_ip,
+                "peer_name": cfg.peer_name,
+                "peer_enabled": cfg.peer_enabled,
+                "portwatch_enabled": cfg.pw_enabled,
+                "csrf": auth.csrf_token(cfg.secret_key, sess.get("jti", "")),
+                "lang": i18n.normalize_lang(cfg.language),
+                "base": cfg.root_path,
+                "single_server": not cfg.peer_enabled,
+                "role": sess.get("r") or "operator",
+                "probe_enabled": cfg.probe_enabled,
+                "history_enabled": state.store.enabled,
+                "alerts_enabled": cfg.alerts_enabled,
+                "triage_enabled": cfg.triage_enabled,
+                "metrics_enabled": cfg.metrics_enabled,
+            }))
+
+    @app.get("/api/overview")
+    async def api_overview(sess: dict = Depends(require_session)):
+        return await asyncio.to_thread(state.overview)
 
     @app.get("/api/doctor")
     async def api_doctor(sess: dict = Depends(require_session)):
@@ -399,6 +430,7 @@ def create_app(cfg: Config) -> FastAPI:
         ip = client_addr(request)
         data = await asyncio.to_thread(_triage_for, state, cfg, ip)
         return templates.TemplateResponse(request, "triage.html", {
+            "design": design_of(request),
             "lang": i18n.normalize_lang(cfg.language),
             "base": cfg.root_path,
             "server_name": cfg.display_name,
