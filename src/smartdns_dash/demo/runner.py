@@ -157,7 +157,8 @@ class Demo:
             dom.parse(self.path("etc/domains.txt")).normalized()) + "\n")
         self._put("etc/dnsdist.conf", DNSDIST_CONF)
         self._put("etc/smartdns.env",
-                  f"export SMARTDNS_DNSDIST_KEY={secrets.token_hex(16)}\n")
+                  f"export SMARTDNS_DNSDIST_KEY={secrets.token_hex(16)}\n"
+                  f"export SMARTDNS_PUBLIC_IP={SPOOF_IP}\n")
         for name in ("https_access", "http_access", "error", "update"):
             self._put(f"log/{name}.log", "")
         self._put("bin/update-smartdns.sh",

@@ -19,9 +19,9 @@ import zipfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "install.py")
 
-# The repo uses a src/ layout, but the installer drops a plain importable
-# package next to the venv. Map src/smartdns_dash/** -> smartdns_dash/** in the
-# payload so the deployed tree needs no packaging machinery at all.
+# The repo uses a src/ layout. The payload maps src/smartdns_dash/** to
+# smartdns_dash/**, the layout inside a wheel: the installer packs exactly that
+# and installs it into the venv without needing a build backend.
 PACKAGE_SRC = os.path.join(ROOT, "src", "smartdns_dash")
 
 SKIP_DIRS = {"__pycache__", ".git", "venv", ".venv", ".mypy_cache",

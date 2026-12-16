@@ -32,6 +32,9 @@ Options:
     --port N         listen port (default 9443)
     --no-start       install but do not enable/start the service
     --force-config   overwrite an existing config.ini
+    --new-identity   for a cloned VM: new session secret, new password (from
+                     --password-file, or asked for), and the history DELETED.
+                     The rest of the config is kept
     --yes            never prompt; accept every default. A new config then
                      needs --password-file or --password.
 
@@ -59,6 +62,7 @@ CFG = os.path.join(CFG_DIR, "config.ini")
 UNIT = "/etc/systemd/system/smartdns-dashboard.service"
 BACKUP_DIR = "/root/smartdns-backups"
 HISTORY_DIR = "/var/lib/smartdns-dashboard"
+COMMAND = "/usr/local/bin/smartdns-dashboard"
 
 PAYLOAD_SHA256 = "@@PAYLOAD_SHA256@@"
 PAYLOAD_SIZE = int("@@PAYLOAD_SIZE@@")
@@ -301,19 +305,37 @@ def local_ips():
     return out
 
 
-def detect_spoof_ip(app_dir):
-    """Ask the installed package to read the spoof target out of the generated
-    dnsdist config. Purely informational here - the app resolves it at runtime,
-    so the config can stay on `auto`."""
+def detect_public_ip(app_dir):
+    """Ask the app which public address it will use. Purely informational here
+    - it is resolved at runtime, so the config can stay on `auto`."""
     sys.path.insert(0, app_dir)
     try:
-        from smartdns_dash.config import detect_spoof_ip as d
-        return d("/etc/dnsdist/dnsdist.conf",
-                 "/etc/smartdns/generated/domains.proxy")
+        from smartdns_dash.config import Config
+        found = Config(path="").public
+        return found.ip, found.source
     except Exception:
         return "", "unknown"
     finally:
         sys.path.pop(0)
+
+
+def prompt_password():
+    print("    This protects a web app that runs as root. Use something "
+          "long.\n")
+    while True:
+        p1 = getpass.getpass("    Password: ")
+        if len(p1) < 8:
+            print("    too short, try again")
+            continue
+        p2 = getpass.getpass("    Repeat:   ")
+        if p1 != p2:
+            print("    they do not match, try again")
+            continue
+        break
+    if len(p1) < 12:
+        warn("shorter than 12 characters - fine behind an SSH tunnel, "
+             "weak if you expose the port")
+    return p1
 
 
 def ask(prompt, default, assume_yes):
@@ -354,8 +376,7 @@ def write_config(app_dir, opts):
     if os.path.exists(CFG) and not opts["force_config"]:
         ok("%s already exists - leaving it alone" % CFG)
         print("       to change addresses or the peer, use:")
-        print("         %s/venv/bin/python -m smartdns_dash reconfigure --help"
-              % APP_DIR)
+        print("         smartdns-dashboard reconfigure --help")
         return False
 
     with open(os.path.join(app_dir, "config.example.ini"), encoding="utf-8") as fh:
@@ -365,18 +386,18 @@ def write_config(app_dir, opts):
     text = set_ini(text, "auth", "secret_key", secrets.token_hex(32))
 
     ips = local_ips()
-    spoof, spoof_src = detect_spoof_ip(app_dir)
+    public, public_src = detect_public_ip(app_dir)
     hostname = socket.gethostname() or "smartdns"
 
     print("    Detected:")
     print("      hostname       %s" % hostname)
     print("      addresses      %s" % (", ".join(ips) or "(none found)"))
-    print("      spoof target   %s   [%s]"
-          % (spoof or "not found", spoof_src))
-    if not spoof:
-        warn("could not read the spoof address from the dnsdist config. The "
-             "dashboard still works; set [server] public_ip by hand if the "
-             "Lookup panel needs it.")
+    print("      public IP      %s   [%s]"
+          % (public or "not found", public_src))
+    if not public:
+        warn("no public IP in smartdns.env, the dnsdist config or on an "
+             "interface. The dashboard still works; set [server] public_ip by "
+             "hand if the Lookup panel needs it.")
     print()
 
     name = opts["name"] or ask("Server label", hostname, opts["yes"])
@@ -433,22 +454,7 @@ def write_config(app_dir, opts):
     password = opts["password"]
     if password is None:
         say("Set the dashboard password")
-        print("    This protects a web app that runs as root. Use something "
-              "long.\n")
-        while True:
-            p1 = getpass.getpass("    Password: ")
-            if len(p1) < 8:
-                print("    too short, try again")
-                continue
-            p2 = getpass.getpass("    Repeat:   ")
-            if p1 != p2:
-                print("    they do not match, try again")
-                continue
-            password = p1
-            break
-        if len(password) < 12:
-            warn("shorter than 12 characters - fine behind an SSH tunnel, "
-                 "weak if you expose the port")
+        password = prompt_password()
 
     sys.path.insert(0, app_dir)
     try:
@@ -489,11 +495,115 @@ def expose(venv_py, env, opts):
     """Hand over to the app, which holds the one implementation."""
     r = run([venv_py, "-m", "smartdns_dash", "reconfigure",
              "--expose", opts["expose"], "--allow-ips", opts["allow_ips"]],
-            cwd=APP_DIR, env=env)
+            cwd="/", env=env)
     print((r.stdout or "").rstrip())
     if r.returncode != 0:
         die("not exposed, and the service was not restarted.\n      %s"
             % (r.stderr or "").strip().replace("\n", "\n      "))
+
+
+def new_identity(venv_py, env, opts):
+    """Hand over to the app. The password travels on stdin: not in the process
+    list, not in a file."""
+    r = run([venv_py, "-m", "smartdns_dash", "reconfigure", "--new-identity",
+             "--password-file", "/dev/stdin"],
+            cwd="/", env=env, input=opts["password"] + "\n")
+    print((r.stdout or "").rstrip())
+    if r.returncode != 0:
+        die("no new identity, and the service was not restarted.\n      %s"
+            % (r.stderr or "").strip().replace("\n", "\n      "))
+
+
+# ---------------------------------------------------------------- the app
+def build_wheel(tree, out_dir):
+    """Pack the extracted package as a wheel, which is a zip with a manifest.
+
+    pip could build one from the source, but that downloads a build backend
+    from PyPI on every install. These servers may reach PyPI badly or not at
+    all, and an upgrade with unchanged dependencies should not need it.
+    """
+    with open(os.path.join(tree, "smartdns_dash", "__init__.py"),
+              encoding="utf-8") as fh:
+        version = re.search(r'__version__ = "([^"]+)"', fh.read()).group(1)
+    with open(os.path.join(tree, "requirements.txt"), encoding="utf-8") as fh:
+        requires = [l.strip() for l in fh if l.strip() and l[0] != "#"]
+    info = "smartdns_dashboard-%s.dist-info" % version
+    files = []
+    for root, dirs, names in os.walk(os.path.join(tree, "smartdns_dash")):
+        dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+        for name in sorted(names):
+            path = os.path.join(root, name)
+            with open(path, "rb") as fh:
+                files.append((os.path.relpath(path, tree).replace(os.sep, "/"),
+                              fh.read()))
+    meta = ["Metadata-Version: 2.1", "Name: smartdns-dashboard",
+            "Version: " + version] + ["Requires-Dist: " + r for r in requires]
+    for name, lines in [
+        ("METADATA", meta),
+        ("WHEEL", ["Wheel-Version: 1.0", "Generator: smartdns-dashboard",
+                   "Root-Is-Purelib: true", "Tag: py3-none-any"]),
+        ("entry_points.txt", ["[console_scripts]",
+                              "smartdns-dashboard = smartdns_dash.__main__:main"]),
+    ]:
+        files.append((info + "/" + name, ("\n".join(lines) + "\n").encode()))
+    record = ""
+    for name, data in files:
+        digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest())
+        record += "%s,sha256=%s,%d\n" % (
+            name, digest.rstrip(b"=").decode(), len(data))
+    files.append((info + "/RECORD",
+                  (record + info + "/RECORD,,\n").encode()))
+    out = os.path.join(out_dir,
+                       "smartdns_dashboard-%s-py3-none-any.whl" % version)
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, data in files:
+            z.writestr(name, data)
+    return out, version
+
+
+def install_app(tree, venv_dir):
+    """Install the package into the virtualenv, so that it runs from any
+    directory.
+
+    Up to 1.3.0 it was unpacked next to the virtualenv and only found when
+    that was the current directory. That copy goes away, but only once the new
+    one demonstrably works: until then the old service can still start.
+    """
+    venv_py = os.path.join(venv_dir, "bin", "python")
+    tmp = tempfile.mkdtemp(prefix="smartdns-dash-whl-")
+    try:
+        wheel, version = build_wheel(tree, tmp)
+        r = run([venv_py, "-m", "pip", "install", "--quiet", "--no-index",
+                 "--no-deps", "--force-reinstall", wheel])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if r.returncode != 0:
+        die("installing the app into the virtualenv failed:\n      %s"
+            % ((r.stdout or "") + (r.stderr or "")).strip())
+    r = run([venv_py, "-m", "smartdns_dash", "--version"], cwd="/")
+    if r.returncode != 0 or (r.stdout or "").strip() != version:
+        die("the app was installed but does not start:\n      %s"
+            % ((r.stdout or "") + (r.stderr or "")).strip())
+    for name in ("smartdns_dash", "smartdns_dash.old"):
+        shutil.rmtree(os.path.join(APP_DIR, name), ignore_errors=True)
+    ok("installed version %s" % version)
+
+
+def link_command(venv_dir):
+    """Put `smartdns-dashboard` on the PATH. A link of ours is replaced; a
+    file somebody else put there is not."""
+    target = os.path.join(venv_dir, "bin", "smartdns-dashboard")
+    if os.path.lexists(COMMAND) and not os.path.islink(COMMAND):
+        warn("%s exists and is not a link - leaving it alone. The command is\n"
+             "      %s" % (COMMAND, target))
+        return
+    os.makedirs(os.path.dirname(COMMAND), exist_ok=True)
+    tmp = COMMAND + ".new"
+    if os.path.lexists(tmp):
+        os.unlink(tmp)
+    os.symlink(target, tmp)
+    os.replace(tmp, COMMAND)
+    ok("command: %s" % COMMAND)
 
 
 def install_unit(app_dir):
@@ -551,6 +661,7 @@ def main(argv):
         "viewer_password": secret("--viewer-password",
                                   "--viewer-password-file"),
         "force_config": force_config,
+        "new_identity": "--new-identity" in args,
         "yes": "--yes" in args,
     }
 
@@ -567,6 +678,10 @@ def main(argv):
         die("--yes needs --password-file (or --password) when writing a new "
             "config.\n      Example:  install.py --yes --password-file "
             "/root/.dash-pw")
+    if (opts["yes"] and opts["new_identity"] and opts["password"] is None
+            and not check_only and not extract_only):
+        die("--yes --new-identity needs --password-file (or --password): the "
+            "old\n      password is the original server's.")
     for key in ("password", "viewer_password"):
         if opts[key] is not None and len(opts[key]) < 8:
             die("the %s must be at least 8 characters" % key.replace("_", " "))
@@ -596,33 +711,29 @@ def main(argv):
     check_python()
     check_tools()
 
-    say("Installing application to %s" % APP_DIR)
-    os.makedirs(APP_DIR, exist_ok=True)
-    # Extract to a temp dir first, then swap the package directory in. This
-    # is what makes re-running safe even if you launched the installer from
-    # inside APP_DIR.
     tmp = tempfile.mkdtemp(prefix="smartdns-dash-")
     try:
         extract(tmp)
-        pkg_dst = os.path.join(APP_DIR, "smartdns_dash")
-        old = pkg_dst + ".old"
-        if os.path.exists(old):
-            shutil.rmtree(old, ignore_errors=True)
-        if os.path.exists(pkg_dst):
-            os.rename(pkg_dst, old)
-        shutil.copytree(os.path.join(tmp, "smartdns_dash"), pkg_dst)
-        shutil.rmtree(old, ignore_errors=True)
-        for name in ("requirements.txt", "config.example.ini", "README.md",
-                     "install.sh", "smartdns-dashboard.service"):
-            src = os.path.join(tmp, name)
-            if os.path.exists(src):
-                shutil.copy2(src, os.path.join(APP_DIR, name))
-        ok("unpacked %d files" % len(names))
+        return install(tmp, names, opts, extract_only, no_start)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def install(tree, names, opts, extract_only, no_start):
+    say("Installing application to %s" % APP_DIR)
+    os.makedirs(APP_DIR, exist_ok=True)
+    for name in ("requirements.txt", "config.example.ini", "README.md",
+                 "install.sh", "smartdns-dashboard.service"):
+        src = os.path.join(tree, name)
+        if os.path.exists(src):
+            shutil.copy2(src, os.path.join(APP_DIR, name))
     os.chmod(APP_DIR, 0o750)
 
     if extract_only:
+        pkg_dst = os.path.join(APP_DIR, "smartdns_dash")
+        shutil.rmtree(pkg_dst, ignore_errors=True)
+        shutil.copytree(os.path.join(tree, "smartdns_dash"), pkg_dst)
+        ok("unpacked %d files" % len(names))
         print("\n--extract-only: files are in %s. Nothing else done.\n" % APP_DIR)
         return 0
 
@@ -661,9 +772,15 @@ def main(argv):
             "      need a proxy:  https_proxy=... python3 install.py"
             % out.replace("\n", "\n      ")[-2000:])
     ok("dependencies installed")
+    install_app(tree, venv_dir)
+    link_command(venv_dir)
+
+    if opts["new_identity"] and opts["password"] is None:
+        say("Set the new dashboard password")
+        opts["password"] = prompt_password()
 
     say("Configuration")
-    write_config(APP_DIR, opts)
+    write_config(tree, opts)
 
     os.makedirs(BACKUP_DIR, mode=0o700, exist_ok=True)
     os.chmod(BACKUP_DIR, 0o700)
@@ -680,12 +797,15 @@ def main(argv):
     install_unit(APP_DIR)
 
     env = dict(os.environ, SMARTDNS_DASH_CONFIG=CFG)
+    if opts["new_identity"]:
+        say("Giving this server its own identity")
+        new_identity(venv_py, env, opts)
     if opts["expose"]:
         say("Opening port %s to the listed addresses" % opts["expose"])
         expose(venv_py, env, opts)
 
     say("Validating configuration")
-    r = run([venv_py, "-m", "smartdns_dash", "check"], cwd=APP_DIR, env=env)
+    r = run([venv_py, "-m", "smartdns_dash", "check"], cwd="/", env=env)
     print((r.stdout or "").rstrip())
     if r.returncode != 0:
         print((r.stderr or "").rstrip())
@@ -693,21 +813,21 @@ def main(argv):
             "      systemctl enable --now smartdns-dashboard" % CFG)
 
     say("Environment and port-safety check")
-    r = run([venv_py, "-m", "smartdns_dash", "doctor"], cwd=APP_DIR, env=env)
+    r = run([venv_py, "-m", "smartdns_dash", "doctor"], cwd="/", env=env)
     out = (r.stdout or "") + (r.stderr or "")
     for line in out.splitlines():
         if line.strip().startswith(("FATAL", "warning")) or "fatal," in line:
             print("    " + line.strip())
     if r.returncode != 0:
         warn("doctor reported fatal problems. Full output:")
-        print("      cd %s && venv/bin/python -m smartdns_dash doctor" % APP_DIR)
+        print("      smartdns-dashboard doctor")
     else:
         ok("no fatal problems")
 
     say("Running read-only selftests")
     for what in ("logs", "domains", "status"):
         r = run([venv_py, "-m", "smartdns_dash", "selftest", what],
-                cwd=APP_DIR, env=env)
+                cwd="/", env=env)
         out = (r.stdout or "") + (r.stderr or "")
         bad = [l for l in out.splitlines() if "FAIL" in l or "error:" in l]
         if r.returncode == 0 and not bad:
@@ -716,8 +836,7 @@ def main(argv):
             warn("selftest %s reported problems:" % what)
             for l in bad[:6]:
                 print("        " + l.strip())
-            print("        (full output: cd %s && venv/bin/python -m "
-                  "smartdns_dash selftest %s)" % (APP_DIR, what))
+            print("        (full output: smartdns-dashboard selftest %s)" % what)
 
     port, bind, scheme = read_bind()
     if no_start:
@@ -770,10 +889,10 @@ then browse to  %s://127.0.0.1:%s
 
 Before trusting the data, run:
 
-  cd %s
-  venv/bin/python -m smartdns_dash selftest all --client-ip <a client IP>
+  smartdns-dashboard doctor
+  smartdns-dashboard selftest all --client-ip <a client IP>
 ------------------------------------------------------------------
-""" % (CFG, APP_DIR, bind, port, port, port, scheme, port, outside, APP_DIR))
+""" % (CFG, APP_DIR, bind, port, port, port, scheme, port, outside))
     return 0
 
 

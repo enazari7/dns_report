@@ -9,13 +9,14 @@ open browser tabs cost the same as one.
 from __future__ import annotations
 
 import asyncio
+import socket
 import threading
 import time
 from collections import deque
 from typing import Any
 
+from . import __version__, health, i18n, identity
 from . import alerts as alertmod
-from . import health
 from .config import Config
 from .config import warnings as cfgwarnings
 from .sources import dnsdist as dd
@@ -82,8 +83,11 @@ class Broadcaster:
 
 
 class AppState:
-    def __init__(self, cfg: Config):
+    def __init__(self, cfg: Config, read_only: bool = False):
+        """`read_only` is for a command that looks at the same things while
+        the service runs: nothing is written and nothing is started."""
         self.cfg = cfg
+        self.read_only = read_only
         self.started = time.time()
 
         # Live proxy feed
@@ -112,7 +116,8 @@ class AppState:
 
         # Persistent diagnostic history. Never an accounting source: see the
         # module docstring in store.py.
-        self.store = (Store(cfg.history_path, cfg.history_retention_days)
+        self.store = (Store(cfg.history_path, cfg.history_retention_days,
+                            read_only=read_only)
                       if cfg.history_enabled else NullStore())
         self.notifiers = (alertmod.build_notifiers(cfg)
                           if cfg.alerts_enabled else [])
@@ -182,6 +187,7 @@ class AppState:
 
     # -- pollers -------------------------------------------------------
     async def start(self) -> None:
+        identity.record_first_run(self.cfg)
         self.backfill(200)
         self._tasks = [
             asyncio.create_task(self._poll_logs()),
@@ -326,6 +332,10 @@ class AppState:
                 "allow_ips": len(cfg.allow_ips),
                 "peer_name": cfg.peer_name if cfg.peer_enabled else "",
             },
+            "identity": {
+                "mismatch": cfg.public.mismatch,
+                "clone": identity.clone_warning(cfg),
+            },
             "config_warnings": cfgwarnings(cfg),
             "history": self.store.stats(),
             "alerts": {
@@ -371,6 +381,8 @@ class AppState:
         findings = alertmod.evaluate(
             status, rate, self.last_peer_diff,
             problem_threshold=self.cfg.alerts_problem_threshold)
+        if self.read_only:
+            findings += alertmod.carried(self.store)
         return {
             "ts": time.time(),
             "window_minutes": minutes,
@@ -378,6 +390,22 @@ class AppState:
             "last_connection": self.feed[-1]["ts"] if self.feed else None,
             "failing": failing,
             **health.assess(findings, rate, self.cfg.staleness_unit),
+        }
+
+    def summary(self) -> dict:
+        """This server in one flat record, for a list of many servers."""
+        cfg = self.cfg
+        clone = identity.clone_warning(cfg)
+        return {
+            "version": __version__,
+            "hostname": socket.gethostname(),
+            "service": sysinfo.service_status(identity.UNIT)["active_state"],
+            "health": health.verdict(self.overview()),
+            "public_ip": cfg.spoof_ip,
+            "public_ip_source": cfg.spoof_source,
+            "exposed": cfg.exposed,
+            "port": cfg.port,
+            "clone_warning": i18n.pick(clone) if clone else None,
         }
 
     def _recent_failures(self, minutes: float) -> tuple[dict, list[dict]]:

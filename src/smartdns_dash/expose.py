@@ -21,8 +21,8 @@ import subprocess
 
 from . import preflight
 from .config import Config, local_addresses
+from .identity import UNIT
 
-UNIT = "smartdns-dashboard"
 LOOPBACK = "127.0.0.1"
 # An allow-list of half the internet is not an allow-list. Wide enough for
 # 10.0.0.0/8, far too narrow for 0.0.0.0/0 or the /1 pair that equals it.
@@ -99,7 +99,7 @@ def make_cert(cfg: Config, cert: str, key: str, days: int = 3650,
     cn = cn or socket.gethostname() or UNIT
     # SANs so browsers do not additionally complain about the name.
     sans = ["DNS:" + cn, "IP:" + LOOPBACK]
-    sans += ["IP:" + a for a in local_addresses()]
+    sans += ["IP:" + a for a in [*local_addresses(), *cfg.bind_ips()]]
     if cfg.spoof_ip:
         sans.append("IP:" + cfg.spoof_ip)
     sans = list(dict.fromkeys(sans))

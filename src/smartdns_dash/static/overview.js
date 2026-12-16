@@ -125,8 +125,8 @@ function ovComponents(s) {
   add(h.error ? 'warn' : h.enabled ? 'ok' : 'idle', t('ov.history'),
     h.error ? t('ov.unreadable') : h.enabled ? t('ov.collecting') : t('ov.off'), h.error || '');
   const srv = s.server || {};
-  add(srv.spoof_ip ? 'ok' : 'warn', t('ov.spoof'), srv.spoof_ip || t('ov.unknown'),
-    srv.spoof_ip ? srv.spoof_source : '');
+  add(srv.spoof_ip && !(s.identity || {}).mismatch ? 'ok' : 'warn', t('ov.spoof'), srv.spoof_ip || t('ov.unknown'),
+    srv.spoof_ip ? t('ov.source', { s: srv.spoof_source }) : '');
   if (!srv.single_server) add('idle', t('ov.peer'), srv.peer_name || '', '');
   return rows;
 }

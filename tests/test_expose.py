@@ -226,7 +226,7 @@ def test_the_allow_list_can_still_be_cleared_on_loopback(reconfigure):
     assert code == 0 and cfg.allow_ips == []
 
 
-def test_the_reminder_names_no_address_it_does_not_know(cfg):
-    cfg._resolved_spoof = ""
+def test_the_reminder_names_no_address_it_does_not_know(cfg, deployment):
+    deployment.dnsdist_conf.write_text("")
     assert "<public-ip>" in expose.reminder(cfg)
     assert not re.search(r"address=\s", expose.reminder(cfg))

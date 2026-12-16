@@ -22,6 +22,8 @@ import shutil
 import socket
 import subprocess
 
+from . import i18n, identity
+
 # Ports the DNS/proxy stack owns. Taking one of these would break the service
 # this dashboard exists to observe, so it is a refusal, not a warning.
 RESERVED: dict[int, str] = {
@@ -267,6 +269,11 @@ def run(cfg) -> dict:
         "console_key": bool(cfg.dnsdist_key()),
         "spoof_ip": cfg.spoof_ip,
         "spoof_source": cfg.spoof_source,
+        "public_ip_candidates": cfg.public.candidates,
+        "public_ip_notes": cfg.public.notes,
+        "public_ip_mismatch": cfg.public.mismatch,
+        "local_ip": cfg.resolved_local_ip,
+        "clone_warning": identity.clone_warning(cfg),
     }
 
 
@@ -345,13 +352,27 @@ def report(cfg) -> int:
         print("  FATAL          dnsdist console key not readable - check "
               f"{cfg.env_file} and [dnsdist] key_var")
         fatal += 1
+
+    print("\n=== this server's addresses ===")
     if d["spoof_ip"]:
-        print(f"  ok             spoof target {d['spoof_ip']} "
+        print(f"  ok             public IP {d['spoof_ip']}   "
               f"[{d['spoof_source']}]")
     else:
-        print("  warning        spoof target undetermined - the Lookup panel "
+        print("  warning        public IP undetermined - the Lookup panel "
               "cannot confirm a spoofed answer. Set [server] public_ip.")
         warn += 1
+    print(f"  ok             local address {d['local_ip']}")
+    print("  candidates, most trusted first:")
+    for c in d["public_ip_candidates"]:
+        print(f"    {'->' if c['used'] else '  '} {c['ip']:<16} {c['source']}"
+              + (f"   ({c['note']})" if c["note"] else ""))
+    if not d["public_ip_candidates"]:
+        print("       (none found)")
+    for m in [*d["public_ip_notes"], d["public_ip_mismatch"],
+              d["clone_warning"]]:
+        if m:
+            print(f"  warning        {i18n.pick(m)}")
+            warn += 1
 
     print(f"\n{'=' * 60}")
     print(f"  {fatal} fatal, {warn} warning(s)")

@@ -168,6 +168,23 @@ def rule_log_unreadable(status: dict) -> list[Finding]:
     return out
 
 
+def rule_identity(status: dict) -> list[Finding]:
+    """This server's address, or the server itself, is not what it was."""
+    ident = status.get("identity") or {}
+    out = []
+    if ident.get("mismatch"):
+        out.append(Finding(
+            fingerprint="identity:public_ip", kind="config",
+            severity="warning", subject="public address",
+            detail=ident["mismatch"]))
+    if ident.get("clone"):
+        out.append(Finding(
+            fingerprint="identity:clone", kind="config",
+            severity="warning", subject="cloned server",
+            detail=ident["clone"]))
+    return out
+
+
 def evaluate(status: dict, rate_info: dict,
              peer_diff: dict | None = None,
              problem_threshold: float = 0.25) -> list[Finding]:
@@ -178,9 +195,22 @@ def evaluate(status: dict, rate_info: dict,
     findings += rule_console_unreachable(status)
     findings += rule_allowlist_issues(status)
     findings += rule_log_unreadable(status)
+    findings += rule_identity(status)
     findings += rule_problem_rate(rate_info, threshold=problem_threshold)
     findings += rule_peer_diverged(peer_diff)
     return findings
+
+
+def carried(store) -> list[Finding]:
+    """Conditions only the running service can see, as it last recorded them.
+
+    Comparing with the peer takes an SSH session and happens in the service;
+    another process has to take its word for the result.
+    """
+    return [Finding(ev["fingerprint"], ev["kind"], ev["severity"],
+                    ev["subject"], M(ev["detail_en"], ev["detail_fa"]))
+            for ev in store.open_events()
+            if ev["fingerprint"] == "peer:diverged"]
 
 
 def reconcile(store, findings: list[Finding],
