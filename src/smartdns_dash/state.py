@@ -33,6 +33,22 @@ class Broadcaster:
         self.queue_size = queue_size
         self._subs: list[asyncio.Queue] = []
         self._lock = asyncio.Lock()
+        self.closing = False
+
+    def close(self) -> None:
+        """End every live stream, because the server is shutting down.
+
+        A stream never finishes by itself, and the server waits for open
+        connections before it exits. So one forgotten browser tab used to
+        stall `systemctl restart` until systemd killed the process. Only the
+        streams are ended: a change being applied still runs to completion.
+        """
+        self.closing = True
+        for q in self._subs:
+            try:
+                q.put_nowait(None)      # wakes a stream that is waiting
+            except asyncio.QueueFull:
+                pass                    # not waiting; it will see `closing`
 
     async def subscribe(self) -> asyncio.Queue:
         q: asyncio.Queue = asyncio.Queue(maxsize=self.queue_size)

@@ -268,7 +268,7 @@ def run(port: int | None = None, clients: int = 12, rate: float = 8.0,
     traffic     {rate:g} connections/s from {clients} clients
     files       {demo.root}  (deleted on exit)
     report      smartdns-dashboard -c {demo.config} report
-    stop        Ctrl+C, and once more if the page is still open in a browser
+    stop        Ctrl+C
 """, flush=True)
         return main(["--config", demo.config, "run"])
     except KeyboardInterrupt:

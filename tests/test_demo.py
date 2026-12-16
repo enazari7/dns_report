@@ -10,7 +10,12 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
+import signal
+import socket
 import subprocess
+import sys
+import urllib.error
+import urllib.request
 
 import pytest
 
@@ -174,3 +179,35 @@ def test_stopping_removes_every_file_and_the_pretend_proxy():
     d.stop()
     assert proxy.poll() is not None
     assert not os.path.exists(d.root)
+
+
+def test_one_signal_stops_the_server_while_a_page_is_open(wait_for):
+    """The live stream never ends by itself, so a browser tab left open used
+    to keep the process alive until systemd killed it."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    base = f"http://127.0.0.1:{port}"
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "smartdns_dash", "demo", "--port", str(port)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        def answers():
+            try:
+                return urllib.request.urlopen(base + "/login", timeout=2).status
+            except (urllib.error.URLError, OSError):
+                return None
+
+        assert wait_for(answers, timeout=20) == 200
+        browser = urllib.request.build_opener(
+            urllib.request.HTTPCookieProcessor())
+        browser.open(base + "/login", timeout=5, data=(
+            f"username={runner.USER}&password={runner.PASSWORD}").encode())
+        stream = browser.open(base + "/events", timeout=5)
+        assert stream.readline() == b"event: hello\n"
+
+        proc.send_signal(signal.SIGTERM)
+        assert proc.wait(timeout=8) == 0
+    finally:
+        proc.kill()
+        proc.wait()

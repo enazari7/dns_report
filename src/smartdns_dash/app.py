@@ -918,13 +918,14 @@ def create_app(cfg: Config) -> FastAPI:
                 if state.status_cache.get("ts"):
                     yield _sse("status", state.status_cache)
                 last_ping = time.time()
-                while True:
+                while not state.broadcaster.closing:
                     if await request.is_disconnected():
                         break
                     try:
-                        event, data = await asyncio.wait_for(q.get(),
-                                                             timeout=15)
-                        yield _sse(event, data)
+                        item = await asyncio.wait_for(q.get(), timeout=15)
+                        if item is None:
+                            break       # the server is shutting down
+                        yield _sse(*item)
                     except asyncio.TimeoutError:
                         pass
                     if time.time() - last_ping > 15:

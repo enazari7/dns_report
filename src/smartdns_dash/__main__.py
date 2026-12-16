@@ -240,8 +240,18 @@ def main(argv: list[str] | None = None) -> int:
         kwargs["ssl_keyfile"] = cfg.tls_key
     for w in cfg_warnings(cfg):
         print("warning: " + w, file=sys.stderr)
-    uvicorn.run(app, **kwargs)
-    return 0
+
+    class Server(uvicorn.Server):
+        def handle_exit(self, sig, frame):
+            app.state.dash.broadcaster.close()
+            super().handle_exit(sig, frame)
+
+    server = Server(uvicorn.Config(app, **kwargs))
+    try:
+        server.run()
+    except KeyboardInterrupt:
+        pass
+    return 0 if server.started else 3
 
 
 def _make_cert(cfg, args) -> int:
