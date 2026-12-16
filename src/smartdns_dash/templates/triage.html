@@ -6,17 +6,15 @@
 <meta name="color-scheme" content="dark light">
 <meta name="robots" content="noindex, nofollow">
 <title>{% if lang == 'fa' %}بررسی اتصال{% else %}Connection check{% endif %}</title>
-<link rel="stylesheet" href="{{ base }}/static/style.css">
+<script src="{{ base }}/static/theme.js?v={{ version }}"></script>
+<link rel="stylesheet" href="{{ base }}/static/style.css?v={{ version }}">
 </head>
 <body class="login-body" data-lang="{{ lang }}">
 <main class="login-card triage-card">
 
   <div class="login-head">
-    <span class="logo" aria-hidden="true"></span>
-    <div>
-      <h1>{% if lang == 'fa' %}بررسی اتصال{% else %}Connection check{% endif %}</h1>
-      <p class="sub mono">{{ d.client_ip }}</p>
-    </div>
+    <h1>{% if lang == 'fa' %}بررسی اتصال{% else %}Connection check{% endif %}</h1>
+    <p class="sub mono">{{ d.client_ip }}</p>
   </div>
 
   {# The verdict. Every wording here is a likelihood with its evidence, never

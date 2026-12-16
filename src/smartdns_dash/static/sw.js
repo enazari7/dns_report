@@ -3,23 +3,14 @@
  * Deliberately minimal. Every panel in this dashboard shows live state, and a
  * stale cached answer would be worse than an error message - "sniproxy is
  * running" from ten minutes ago is a lie, not a convenience. So API responses
- * are never cached; only the static shell is, which is what makes the app
- * install to a home screen and open instantly.
+ * are never cached; only the static files are, and even those only as a
+ * fallback for a request that failed on a bad connection.
  */
-const CACHE = 'smartdns-shell-v1';
+/* Registered as sw.js?v=<version>, so each release starts a fresh cache and
+   drops the previous one. */
+const CACHE = 'smartdns-shell-' + (new URL(self.location).searchParams.get('v') || 'dev');
 
-/* Resolved relative to the worker's own scope, so a sub-path deployment
-   (root_path = /dns) works without changes. */
-const SHELL = ['style.css', 'app.js', 'icon.svg', 'manifest.webmanifest'];
-
-self.addEventListener('install', (e) => {
-  e.waitUntil(
-    caches.open(CACHE)
-      .then((c) => c.addAll(SHELL.map((p) => new URL(p, self.registration.scope).pathname)))
-      .then(() => self.skipWaiting())
-      .catch(() => self.skipWaiting())
-  );
-});
+self.addEventListener('install', () => self.skipWaiting());
 
 self.addEventListener('activate', (e) => {
   e.waitUntil(
@@ -31,7 +22,7 @@ self.addEventListener('activate', (e) => {
 
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
-  const isShell = /\.(css|js|svg|webmanifest)$/.test(url.pathname);
+  const isShell = /\.(css|js|svg|woff2|webmanifest)$/.test(url.pathname);
 
   /* Anything that is not a static asset - the page itself, every /api/ route,
      the SSE stream - goes straight to the network, always. */

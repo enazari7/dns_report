@@ -63,13 +63,16 @@ why the write path is built the way it is (§5) and why the probe (§6) exists.
 ```
 src/smartdns_dash/
 ├── __main__.py      CLI: run / doctor / check / reconfigure / make-cert /
-│                    selftest / hash-password / secret
+│                    selftest / hash-password / secret / demo
 ├── config.py        INI parsing, env-file parsing, identity auto-detection
 ├── preflight.py     port safety and environment checks
+├── expose.py        outside access without a proxy: port + HTTPS + allow-list,
+│                    set together or not at all
 ├── i18n.py          bilingual server-generated messages
 ├── auth.py          scrypt hashing, signed session token, CSRF, throttle
 ├── store.py         SQLite diagnostic history (NOT an accounting source)
 ├── alerts.py        rules → findings → reconcile → notifiers
+├── health.py        the first screen's verdicts, from the alert rules
 ├── probe.py         active "can sniproxy route this?" test
 ├── state.py         in-memory feed ring, background pollers, SSE fan-out
 ├── app.py           FastAPI routes; the only module that knows about HTTP
@@ -80,8 +83,12 @@ src/smartdns_dash/
 │   ├── sysinfo.py        service state, config-staleness check
 │   ├── peer.py           two-server diff and mirrored write
 │   └── portwatch.py      tcpdump SYN watcher
-├── templates/       index.html, login.html, triage.html
-└── static/          app.js, style.css, sw.js, manifest, icon
+├── demo/            simulated deployment for `demo`. Replaces the app's
+│                    inputs only; nothing in the app imports or checks for it
+├── templates/       index.html (with _head, _icons, _panels), login.html,
+│                    triage.html
+└── static/          app.js (panels, i18n), overview.js (first screen, strip),
+                     chart.js, theme.js, style.css, sw.js, manifest, icon, font
 ```
 
 ### Dependency direction
@@ -90,7 +97,7 @@ src/smartdns_dash/
 app.py ──► state.py ──► sources/*  ──► (external programs and files)
    │           │            │
    │           ├──────► store.py
-   │           └──────► alerts.py
+   │           └──────► alerts.py ◄── health.py
    └──► probe.py, preflight.py, auth.py, config.py, i18n.py
 ```
 
@@ -252,6 +259,9 @@ root on the box. Everything below follows from that.
 
 - **Bind loopback by default.** SSH tunnel or a VPN address are the intended
   access paths.
+- **`--expose` is all or nothing.** The only supported way to publish the port
+  without a proxy sets the port, HTTPS and `allow_ips` together, and refuses if
+  one is missing or the list is so wide that it means nothing.
 - **`allow_ips`** is enforced in middleware before authentication — the in-app
   equivalent of an nginx `allow`/`deny`, for a box with no proxy on it.
 - **Password**: scrypt (n=16384), never stored or logged in plaintext.
@@ -265,7 +275,7 @@ root on the box. Everything below follows from that.
   `forwarded_allow_ips` — otherwise a client could mint a fresh bucket per
   guess.
 - **CSP**: `default-src 'none'` with everything else `'self'`. No external
-  origin anywhere, no CDN, no web fonts. The target box may have no outbound
+  origin anywhere, no CDN; the one font is served from `static/`. The target box may have no outbound
   HTTP at all, and a dashboard that needs a CDN to render is useless there.
 - **The dnsdist console key** is read from `smartdns.env` on every use, never
   cached, and never echoed into an error message or a log line.
@@ -330,10 +340,12 @@ right-to-left is unreadable.
 
 ### Adding a panel
 
-1. Markup in `templates/index.html` with `data-i18n` attributes.
+1. Markup in `templates/_panels.html` with `data-i18n` attributes, a button
+   for it in the sidebar (`index.html`) and an icon in `_icons.html`.
 2. `STR` entries for every label, both languages.
-3. A render function in `app.js`, and add it to `redrawAll()` so a language
-   switch re-renders it.
+3. A render function in `app.js`, added to `redrawAll()` so a language switch
+   re-renders it, and to `TAB_LOADERS` if it fetches when opened. Put
+   `${WRITES}` on every button that changes something.
 4. A read-only endpoint in `app.py` behind `require_session`.
 
 ### Adding a write action
@@ -359,7 +371,7 @@ failure retries instead of losing the alert.
   truth, including for groups, which are a comment convention inside it. A
   second store would drift.
 - **No automatic domain addition.** Ever. See §6.
-- **No JS build step, no CDN, no web fonts.** See §7.
+- **No JS build step, no CDN, no external fonts.** See §7.
 - **No per-connection traffic log.** See §8.
 - **No agent on the clients.** Everything is inferred from what the server can
   already see.

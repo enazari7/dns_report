@@ -18,13 +18,16 @@ Options:
     --password PW    non-interactive password (visible in shell history and
                      the process list - prefer --password-file)
     --name NAME      server label shown in the UI (default: hostname)
-    --language en|fa default interface language
+    --language fa|en default interface language (fa)
     --peer-host IP   the other server, for the two-server diff
     --peer-name NAME its label
     --behind-proxy   configure for nginx/Caddy in front (bind stays loopback)
     --viewer-password PW  also create a read-only account named "viewer"
     --viewer-password-file F  the same, read from file F
     --allow-ips A,B  only these addresses/CIDRs may reach the dashboard
+    --expose PORT    reach it from outside without a proxy: every address, on
+                     PORT, over HTTPS. Needs --allow-ips. Also works on an
+                     existing install; `reconfigure --expose off` undoes it
     --bind ADDR      listen address (default 127.0.0.1)
     --port N         listen port (default 9443)
     --no-start       install but do not enable/start the service
@@ -32,7 +35,8 @@ Options:
     --yes            never prompt; accept every default. A new config then
                      needs --password-file or --password.
 
-Re-running upgrades the code in place and leaves your config alone.
+Re-running upgrades the code in place and leaves your config alone, except
+for what --expose sets.
 """
 
 import base64
@@ -379,7 +383,7 @@ def write_config(app_dir, opts):
     text = set_ini(text, "server", "name", name)
     # public_ip / local_ip stay on `auto`: resolved at runtime, so a clone
     # picks up its own values with no edit.
-    text = set_ini(text, "server", "language", opts["language"] or "en")
+    text = set_ini(text, "server", "language", opts["language"] or "fa")
     bind = opts["bind"] or "127.0.0.1"
     text = set_ini(text, "server", "bind", bind)
 
@@ -465,6 +469,47 @@ def write_config(app_dir, opts):
     return True
 
 
+def check_expose_args(argv, opts):
+    """Refuse a half-specified --expose before anything is installed. The full
+    checks need the installed app and run later, in expose()."""
+    if "--expose" not in argv:
+        return
+    if not (opts["expose"] or "").isdecimal():
+        die("--expose needs a port number, e.g. --expose 9443")
+    if not opts["allow_ips"]:
+        die("--expose needs --allow-ips with the addresses you connect from.\n"
+            "      This app runs as root. A password alone must not be all\n"
+            "      that stands between it and the internet.")
+    clash = [f for f in ("--bind", "--port", "--behind-proxy") if f in argv]
+    if clash:
+        die("--expose cannot be combined with %s" % ", ".join(clash))
+
+
+def expose(venv_py, env, opts):
+    """Hand over to the app, which holds the one implementation."""
+    r = run([venv_py, "-m", "smartdns_dash", "reconfigure",
+             "--expose", opts["expose"], "--allow-ips", opts["allow_ips"]],
+            cwd=APP_DIR, env=env)
+    print((r.stdout or "").rstrip())
+    if r.returncode != 0:
+        die("not exposed, and the service was not restarted.\n      %s"
+            % (r.stderr or "").strip().replace("\n", "\n      "))
+
+
+def install_unit(app_dir):
+    """Replace the systemd unit, then make systemd re-read it.
+
+    Without the daemon-reload a later restart would quietly keep running with
+    the old unit's limits, so a failure here stops the install.
+    """
+    shutil.copy2(os.path.join(app_dir, "smartdns-dashboard.service"), UNIT)
+    r = run(["systemctl", "daemon-reload"])
+    if r.returncode != 0:
+        die("systemctl daemon-reload failed, so the new unit is not in "
+            "effect:\n      %s" % (r.stderr or "").strip())
+    ok(UNIT)
+
+
 # ---------------------------------------------------------------- main
 def main(argv):
     args = set(argv)
@@ -502,6 +547,7 @@ def main(argv):
         "port": opt("--port"),
         "behind_proxy": "--behind-proxy" in args,
         "allow_ips": opt("--allow-ips"),
+        "expose": opt("--expose"),
         "viewer_password": secret("--viewer-password",
                                   "--viewer-password-file"),
         "force_config": force_config,
@@ -510,6 +556,7 @@ def main(argv):
 
     print(__doc__.split("\n")[0])
     print("-" * 66)
+    check_expose_args(argv, opts)
 
     # --yes means nobody is at the keyboard. If a new config would need a
     # password, fail now - not after the venv is built, and not by hanging on
@@ -529,7 +576,7 @@ def main(argv):
     names = zipfile.ZipFile(io.BytesIO(blob)).namelist()
     ok("%d files, %d bytes, sha256 ok" % (len(names), len(blob)))
     need = ["smartdns_dash/app.py", "smartdns_dash/sources/domains.py",
-            "smartdns_dash/templates/index.html",
+            "smartdns_dash/templates/_panels.html",
             "smartdns_dash/static/app.js", "requirements.txt",
             "config.example.ini", "smartdns-dashboard.service"]
     missing = [n for n in need if n not in names]
@@ -630,11 +677,13 @@ def main(argv):
     ok("history directory %s" % HISTORY_DIR)
 
     say("Installing systemd unit")
-    shutil.copy2(os.path.join(APP_DIR, "smartdns-dashboard.service"), UNIT)
-    run(["systemctl", "daemon-reload"])
-    ok(UNIT)
+    install_unit(APP_DIR)
 
     env = dict(os.environ, SMARTDNS_DASH_CONFIG=CFG)
+    if opts["expose"]:
+        say("Opening port %s to the listed addresses" % opts["expose"])
+        expose(venv_py, env, opts)
+
     say("Validating configuration")
     r = run([venv_py, "-m", "smartdns_dash", "check"], cwd=APP_DIR, env=env)
     print((r.stdout or "").rstrip())
@@ -670,7 +719,7 @@ def main(argv):
             print("        (full output: cd %s && venv/bin/python -m "
                   "smartdns_dash selftest %s)" % (APP_DIR, what))
 
-    port, bind = read_bind()
+    port, bind, scheme = read_bind()
     if no_start:
         say("--no-start: skipping enable/start")
     else:
@@ -691,6 +740,17 @@ def main(argv):
                 print(run(["journalctl", "-u", "smartdns-dashboard",
                            "-n", "25", "--no-pager"]).stdout or "")
 
+    if opts["expose"]:
+        outside = ("It also answers from outside, to the addresses you listed, "
+                   "once the\nMikroTik has the DNAT and filter rules printed "
+                   "above.")
+    else:
+        outside = ("To reach it from outside, read README section 4 "
+                   "(%s/README.md).\nThis app runs as root - a port alone is "
+                   "not access control. Re-run with\n--expose PORT "
+                   "--allow-ips YOUR-ADDRESS, and restrict the source address "
+                   "on\nthe MikroTik as well." % APP_DIR)
+
     print("""
 ------------------------------------------------------------------
 Installed.
@@ -704,24 +764,21 @@ Open it through an SSH tunnel from your laptop (PowerShell works):
 
   ssh -N -L %s:127.0.0.1:%s root@<this server's public IP>
 
-then browse to  http://127.0.0.1:%s
+then browse to  %s://127.0.0.1:%s
 
-To reach it from outside instead, read README section 4 FIRST
-(%s/README.md). This app runs as root - a port
-alone is not access control. You need the login AND the MikroTik
-source-IP restriction.
+%s
 
 Before trusting the data, run:
 
   cd %s
   venv/bin/python -m smartdns_dash selftest all --client-ip <a client IP>
 ------------------------------------------------------------------
-""" % (CFG, APP_DIR, bind, port, port, port, port, APP_DIR, APP_DIR))
+""" % (CFG, APP_DIR, bind, port, port, port, scheme, port, outside, APP_DIR))
     return 0
 
 
 def read_bind():
-    port, bind = "9443", "127.0.0.1"
+    port, bind, scheme = "9443", "127.0.0.1", "http"
     try:
         with open(CFG, encoding="utf-8") as fh:
             for line in fh:
@@ -731,9 +788,11 @@ def read_bind():
                 m = re.match(r"\s*bind\s*=\s*(\S+)", line)
                 if m:
                     bind = m.group(1)
+                if re.match(r"\s*tls_cert\s*=\s*\S", line):
+                    scheme = "https"
     except OSError:
         pass
-    return port, bind
+    return port, bind, scheme
 
 
 PAYLOAD = """

@@ -163,7 +163,7 @@ def test_feed_filters(client):
 
 def test_clients_list_is_derived_from_the_feed(client):
     ips = [c["client_ip"] for c in client.get("/api/clients").json()["clients"]]
-    assert "84.241.45.220" in ips
+    assert "198.51.100.20" in ips
 
 
 def test_domains_route_reports_issues(client):
@@ -174,7 +174,7 @@ def test_domains_route_reports_issues(client):
 
 
 def test_client_view_combines_both_sides(client):
-    d = client.get("/api/client/84.241.45.220").json()
+    d = client.get("/api/client/198.51.100.20").json()
     assert len(d["proxy_rows"]) == 2
     assert "grepq" in d
     # bilingual hint about the MikroTik Permited list

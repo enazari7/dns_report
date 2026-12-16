@@ -3,15 +3,18 @@
  * A missing key renders as the raw key name in the UI, which looks broken and
  * is easy to miss in review. This check is cheap and catches it every build.
  */
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 
-const html = readFileSync('src/smartdns_dash/templates/index.html', 'utf8');
+const readAll = (dir, ext) => readdirSync(dir).filter((f) => f.endsWith(ext))
+  .map((f) => readFileSync(`${dir}/${f}`, 'utf8')).join('\n');
+const html = readAll('src/smartdns_dash/templates', '.html');
+const scripts = readAll('src/smartdns_dash/static', '.js');
 const js = readFileSync('src/smartdns_dash/static/app.js', 'utf8');
 
 // Keys referenced from the markup and from t() calls in the script.
 const used = new Set([
   ...html.matchAll(/data-i18n(?:-html|-ph|-title)?="([^"]+)"/g),
-  ...js.matchAll(/\bt\('([^']+)'/g),
+  ...scripts.matchAll(/\bt\('([^']+)'/g),
 ].map((m) => m[1]));
 
 // Evaluate just the catalog literal.

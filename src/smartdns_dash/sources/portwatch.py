@@ -35,7 +35,7 @@ from collections.abc import Sequence
 from .. import i18n
 
 # tcpdump -n -l -i any output, e.g.
-#   15:17:14.123456 IP 84.241.45.220.39460 > 172.20.46.2.8080: Flags [S], ...
+#   15:17:14.123456 IP 198.51.100.20.39460 > 172.20.46.2.8080: Flags [S], ...
 # Newer tcpdump with -i any prefixes an interface field:
 #   15:17:14.123456 eth0  In  IP 1.2.3.4.5 > 6.7.8.9.80: Flags [S], ...
 LINE_RE = re.compile(
@@ -255,11 +255,11 @@ def selftest(interface: str, client_ip: str | None, seconds: int,
         return 1
     print("--- line parsing ---")
     samples = [
-        "15:17:14.123456 IP 84.241.45.220.39460 > 172.20.46.2.8080: "
+        "15:17:14.123456 IP 198.51.100.20.39460 > 172.20.46.2.8080: "
         "Flags [S], seq 1, win 64240, length 0",
-        "15:17:14.223456 IP 172.20.46.2.8080 > 84.241.45.220.39460: "
+        "15:17:14.223456 IP 172.20.46.2.8080 > 198.51.100.20.39460: "
         "Flags [S.], seq 2, ack 2, win 65160, length 0",
-        "15:17:14.323456 eth0  In  IP 84.241.45.220.39461 > 1.2.3.4.8085: "
+        "15:17:14.323456 eth0  In  IP 198.51.100.20.39461 > 1.2.3.4.8085: "
         "Flags [S], seq 1, win 64240, length 0",
     ]
     bad = 0

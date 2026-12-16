@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="{{ lang }}" dir="{{ 'rtl' if lang == 'fa' else 'ltr' }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>{{ server_name }}</title>
+<link rel="preload" href="{{ base }}/static/vazirmatn.woff2" as="font" type="font/woff2" crossorigin>
+<script src="{{ base }}/static/theme.js?v={{ version }}"></script>
+<link rel="stylesheet" href="{{ base }}/static/style.css?v={{ version }}">
+<link rel="manifest" href="{{ base }}/static/manifest.webmanifest">
+<link rel="icon" href="{{ base }}/static/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="{{ base }}/static/icon.svg">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="SmartDNS">
+</head>
+<body data-csrf="{{ csrf }}"
+      data-spoof-ip="{{ spoof_ip }}"
+      data-spoof-source="{{ spoof_source }}"
+      data-local-ip="{{ local_ip }}"
+      data-server-name="{{ server_name }}"
+      data-peer-name="{{ peer_name }}"
+      data-peer-enabled="{{ '1' if peer_enabled else '0' }}"
+      data-portwatch="{{ '1' if portwatch_enabled else '0' }}"
+      data-lang="{{ lang }}"
+      data-base="{{ base }}"
+      data-role="{{ role }}"
+      data-probe="{{ '1' if probe_enabled else '0' }}"
+      data-history="{{ '1' if history_enabled else '0' }}"
+      data-alerts="{{ '1' if alerts_enabled else '0' }}"
+      data-triage="{{ '1' if triage_enabled else '0' }}"
+      data-metrics="{{ '1' if metrics_enabled else '0' }}">

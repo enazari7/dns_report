@@ -10,8 +10,8 @@ and eyeballing the difference — into one screen, and turns "edit domains.txt,
 regenerate, remember to restart, repeat on the other server" into a guarded
 button.
 
-FastAPI + plain HTML. No JS build step, no external fonts or CDNs. English and
-Persian interface, dark and light themes.
+FastAPI + plain HTML. No JS build step, no external fonts or CDNs. Persian and
+English interface, right to left and left to right, dark and light themes.
 
 **It binds exactly one TCP port and never touches the DNS machinery's.** Ports
 belonging to the resolver/proxy stack are refused outright; see section 4.
@@ -43,6 +43,7 @@ shortest description of what this tool promises not to do.
 
 | Panel | What it answers |
 |---|---|
+| **Overview** | The first screen: what is failing now, the state of every component, traffic, the latest connections and the busiest clients. |
 | **Debug client** | Pick a client IP. One side: what sniproxy actually routed. Other side: what that client asked for that went upstream, i.e. **not** proxied. The candidate list when a game breaks. |
 | **Live feed** | Merged tail of `https_access.log` and `http_access.log`, streamed over SSE. Rows flagged when the origin is `NONE` or the SNI is empty. |
 | **Allow-list** | Every active suffix, plus duplicates, unparsable lines, and entries already covered by a broader suffix. Add and disable go through the guarded flow. |
@@ -55,7 +56,13 @@ shortest description of what this tool promises not to do.
 | **Audit** | Every attempt to change something, successful or refused, and every hostname the server has ever seen with its real first-seen time. |
 | **Logs** | `sniproxy` error log, `update.log`, and journals for sniproxy / dnsdist / unbound. |
 
-The header carries a **staleness banner**. sniproxy reads its config only at
+A **status strip** stays on top of every panel and answers three questions: is
+this server healthy, is the proxy working, and what is failing right now. The
+answers come from the same rules that raise alerts, so it cannot disagree with
+the Events panel. If the browser loses the server, all three become "unknown"
+instead of staying green.
+
+Below it a **staleness banner** appears when needed. sniproxy reads its config only at
 startup, so a regenerate-without-restart leaves the stale routing table live in
 memory while the file on disk looks correct. The banner compares `domains.txt`
 mtime against the sniproxy process start time and shouts when the process is
@@ -67,10 +74,11 @@ source of truth; switching one off comments out every member in one guarded
 change — the fast way back out when a whole game got worse. The probe answers
 "can sniproxy actually route this?" from the server before you add anything.
 
-The language switch (EN / فا) is in the header and remembered per browser. Text
-the server generates — guard warnings, lookup verdicts, staleness messages —
-ships in both languages, so switching is instant. The layout works on a phone
-and installs to a home screen.
+The language and theme switches are at the foot of the sidebar (the menu, on a
+phone) and remembered per browser. New installs start in Persian; `--language
+en` changes that. Text the server generates — guard warnings, lookup verdicts,
+staleness messages — ships in both languages, so switching is instant. The
+layout works on a phone and installs to a home screen.
 
 ### One thing to be clear about
 
@@ -85,6 +93,10 @@ window.
 ---
 
 ## 2. Install
+
+To look at it first, without a server: `make demo` in a checkout on Linux or
+WSL runs the real app against simulated traffic. See
+[CONTRIBUTING.md](CONTRIBUTING.md#running-it-locally).
 
 ### From a git checkout
 
@@ -161,7 +173,7 @@ sudo python3 install.py --yes \
 ```
 
 Single-server deployments just omit `--peer-host`; the diff panel falls back to
-paste mode and a "single server" chip appears in the header.
+paste mode.
 
 ### Verify before trusting anything
 
@@ -256,34 +268,43 @@ and suggests a free safe port if yours is taken.
 ### Without a reverse proxy
 
 There may be no nginx on the box, and installing one just for this is not
-worth it. Two settings cover it.
-
-**1. Restrict who can reach it at all.** `allow_ips` is enforced in middleware,
-before authentication runs — the in-app equivalent of an nginx `allow`/`deny`
-block:
-
-```ini
-[server]
-bind = 0.0.0.0
-port = 9443
-exposed = true
-allow_ips = 203.0.113.45, 10.8.0.0/24
-```
-
-Single addresses or CIDR networks. Empty means unrestricted. It is a second
-lock in front of the password, never a replacement for it.
-
-**2. Encrypt it.** Otherwise the password crosses the network in cleartext:
+worth it. One option sets up everything that is needed, and only as a whole:
 
 ```bash
-smartdns-dashboard make-cert --write-config
+sudo bash deploy/install.sh --expose 9443 --allow-ips 203.0.113.0/24,198.51.100.7
+```
+
+On a server that already has the dashboard, the same without reinstalling, and
+the way back:
+
+```bash
+cd /opt/smartdns-dashboard
+venv/bin/python -m smartdns_dash reconfigure --expose 9443 \
+    --allow-ips 203.0.113.0/24,198.51.100.7
+systemctl restart smartdns-dashboard
+
+venv/bin/python -m smartdns_dash reconfigure --expose off     # loopback again
 systemctl restart smartdns-dashboard
 ```
 
-That writes a self-signed pair to `/etc/smartdns-dashboard/`, with the
-hostname, `127.0.0.1`, every local address and the spoof target as SANs, and
-points the config at it. The browser warns once about the self-signed
-certificate — a far smaller problem than a plaintext password.
+| It does | Why |
+|---|---|
+| refuses to run without `--allow-ips`, and refuses ranges wider than a `/8` | a password alone must not stand between a root-running app and the internet |
+| refuses a DNS-stack port or one that is in use | see above |
+| listens on every IPv4 address on that port | |
+| serves HTTPS, creating a self-signed certificate if none is configured | otherwise the password crosses the network in cleartext. The browser warns once |
+| adds `127.0.0.1` to the allow-list | the list applies to every request, so without it a changed home address would lock you out of the SSH tunnel too |
+| prints the MikroTik rules still needed | the router has to let the port through |
+
+`allow_ips` is enforced before authentication runs, the in-app equivalent of an
+nginx `allow`/`deny` block. It is a second lock in front of the password, never
+a replacement: the login, its lockout after repeated failures and the `Secure`
+session cookie stay exactly as they are.
+
+If a listed address gets "forbidden", the router is probably rewriting the
+source address (masquerade), so the dashboard sees the router instead of you.
+Fix the NAT rule rather than listing the router: that would admit everyone
+behind it.
 
 Then verify nothing else got opened. `8083` and `9100` must stay on loopback:
 
@@ -405,12 +426,12 @@ instead of asking you to keep two files in sync. `check` prints where it came
 from:
 
 ```
-spoof target   31.24.200.3   [/etc/dnsdist/dnsdist.conf (spoof)]
+spoof target   203.0.113.7   [/etc/dnsdist/dnsdist.conf (spoof)]
 ```
 
 Clone a VM, change its address, re-run the smartdns generator, and the
-dashboard follows. If it cannot find the spoof target it says so in the header
-and in `check`; pin `public_ip` explicitly in that case.
+dashboard follows. If it cannot find the spoof target it says so on the
+Overview and in `check`; pin `public_ip` explicitly in that case.
 
 ### After cloning
 
@@ -669,20 +690,26 @@ smartdns-dashboard/
 │   ├── test_app.py             HTTP surface, auth, CSRF, i18n
 │   ├── test_config_and_ports.py  port safety, proxy handling, allow-list
 │   ├── test_store_and_alerts.py  history, retention, rules, notifiers
+│   ├── test_overview.py        the first screen, and what a page may load
 │   ├── test_features.py        roles, groups, charts, probe, metrics, triage
 │   ├── test_probe_decide.py    probe verdicts from canned measurements
 │   ├── test_report.py          the `report` command
+│   ├── test_demo.py            the demo feeds the app and cleans up
+│   ├── test_expose.py          outside access: every refusal, on and off
 │   └── test_installer.py       install.py integrity and non-interactive flags
 └── src/smartdns_dash/
     ├── __main__.py             run / doctor / check / reconfigure /
-    │                           make-cert / selftest / report / hash-password
+    │                           make-cert / selftest / report / hash-password / demo
+    ├── demo/                   simulated server for `demo`; unknown to the app
     ├── report.py               read-only traffic report from the history
     ├── config.py               INI + env parsing, identity auto-detection
     ├── preflight.py            port safety and environment checks
+    ├── expose.py               outside access without a proxy, on and off
     ├── i18n.py                 bilingual server messages
     ├── auth.py                 scrypt, signed cookie + role, CSRF, throttle
     ├── store.py                SQLite history - NOT an accounting source
     ├── alerts.py               rules, reconciliation, notifier interface
+    ├── health.py               healthy? working? failing? for the first screen
     ├── probe.py                active "can this be proxied?" test
     ├── state.py                feed ring, background pollers, SSE fan-out
     ├── app.py                  routes
@@ -693,8 +720,10 @@ smartdns-dashboard/
     │   ├── sysinfo.py          service state, staleness check
     │   ├── peer.py             two-server diff
     │   └── portwatch.py        tcpdump SYN watcher
-    ├── templates/              index.html, login.html, triage.html
-    └── static/                 app.js, style.css, sw.js, manifest, icon
+    ├── templates/              index.html (with _head, _icons, _panels),
+    │                           login.html, triage.html
+    └── static/                 app.js, chart.js, overview.js, theme.js,
+                                style.css, sw.js, manifest, icon, font
 ```
 
 Each module under `sources/` has a `selftest()` that runs against the
@@ -705,6 +734,7 @@ wrong, that is the one file to change.
 
 ```bash
 make dev        # venv + editable install with dev extras
+make demo       # run locally against a simulated server, no root needed
 make test       # pytest
 make lint       # ruff + JS syntax + translation catalog completeness
 make installer  # build and verify install.py

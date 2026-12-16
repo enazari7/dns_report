@@ -34,7 +34,26 @@ ruff check src tests
 
 ## Running it locally
 
-You do not need a real Smart DNS deployment to work on the UI:
+You do not need a real Smart DNS deployment. The demo runs the real app
+against a simulated one, on Linux or in WSL, without root:
+
+```bash
+make demo                                  # or: smartdns-dashboard demo
+smartdns-dashboard demo --port 9460 --clients 40 --rate 25
+smartdns-dashboard demo --trouble          # many failures, an open incident
+```
+
+It prints the URL and the login. Everything lives in a temporary directory that
+is deleted on exit. The guarded write path works end to end: add a domain, and
+its traffic starts to appear in the live feed.
+
+The app does not know it is in a demo. Only its inputs are replaced: files in
+the temporary directory, and stand-ins for `dnsdist`, `systemctl`, `dig` and
+`journalctl` on the demo's own `PATH` (`src/smartdns_dash/demo/`). Keep it that
+way - no `if demo:` in the app. Two panels stay real or idle: the probe makes
+real connections when you click it, and port watch is off.
+
+To run against files of your own instead:
 
 ```bash
 cp config.example.ini config.ini

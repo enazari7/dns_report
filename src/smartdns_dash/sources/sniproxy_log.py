@@ -2,7 +2,7 @@
 
 Reference line (from the project brief):
 
-    2026-08-02 15:17:14 84.241.45.220:39460 -> 172.20.46.2:443 -> \
+    2026-08-02 15:17:14 198.51.100.20:39460 -> 172.20.46.2:443 -> \
 129.226.1.156:443 [sg.msdkfaas.com] 4363/4363 bytes tx 1628/1628 bytes rx \
 0.751 seconds
 
@@ -341,7 +341,7 @@ class MultiTailer:
 
 def selftest(paths: Iterable[str]) -> int:
     """Parse the sample line, then a real tail of each given file."""
-    sample = ("2026-08-02 15:17:14 84.241.45.220:39460 -> 172.20.46.2:443 -> "
+    sample = ("2026-08-02 15:17:14 198.51.100.20:39460 -> 172.20.46.2:443 -> "
               "129.226.1.156:443 [sg.msdkfaas.com] 4363/4363 bytes tx "
               "1628/1628 bytes rx 0.751 seconds")
     rec = parse_line(sample, source="sample")

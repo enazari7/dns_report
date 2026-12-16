@@ -4,6 +4,59 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.3.0]
+
+**Upgrading:** re-run the installer, which also replaces the systemd unit. The
+config is left alone, including its language.
+
+### Added
+- **A new interface.** A sidebar instead of a row of tabs, and an **Overview**
+  as the first screen: what is failing, the state of every component, traffic,
+  the latest connections and the busiest clients. A strip on every panel says
+  whether the server is healthy, whether the proxy is working and what is
+  failing, using the same rules as the alerts. If the browser loses the server
+  the strip says "unknown" instead of staying green.
+- Persian comes first: right-to-left layout, the Vazirmatn font (OFL, served
+  from the dashboard itself), Persian digits in sentences. English stays one
+  click away. Dark and light themes, now on the login page too, and a layout
+  for phones.
+- `GET /api/overview`: the same answers as JSON.
+- `smartdns-dashboard demo` (or `make demo`): the real app against a simulated
+  Smart DNS server. Needs no root, dnsdist or sniproxy. `--trouble` makes the
+  proxy fail.
+- `--expose PORT --allow-ips ...` in the installer and in `reconfigure`:
+  outside access without a reverse proxy. Sets the port, HTTPS and the
+  allow-list together, and refuses without an allow-list, for a range wider
+  than a /8, for a DNS-stack or occupied port, and where `behind_proxy` is set.
+  `reconfigure --expose off` undoes it.
+
+### Changed
+- The service runs at low priority (`Nice=10`, `CPUWeight=20`, `IOWeight=20`),
+  so DNS and the proxy win when the server is busy.
+- New installs start in Persian; `--language en` changes that.
+- `reconfigure --allow-ips ""` is refused while the dashboard listens on all
+  addresses without a proxy.
+- In the Traffic tables only clients and destinations with an unusual share of
+  failures are highlighted, not every row with one failure.
+
+### Fixed
+- **A restart stalled while a dashboard tab was open**, until systemd killed
+  the process. The live feeds are now ended first; a change being applied still
+  completes.
+- **After an update a browser could run the old script against the new page.**
+  Static files are now revalidated on every load and carry the version.
+- The read-only account is shown every write button as disabled. Several looked
+  usable, although the server always refused them.
+- The home-screen app opened a page that does not exist, and its service worker
+  never registered.
+- The installer stops if systemd cannot reload the unit, instead of carrying on
+  with the old limits.
+- Examples and tests no longer contain real, routable addresses.
+
+### Maintenance
+- `actions/checkout` and `actions/setup-python` v7 (Node 24); Dependabot
+  watches GitHub Actions as well as pip.
+
 ## [1.2.2]
 
 ### Fixed

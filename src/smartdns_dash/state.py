@@ -15,6 +15,7 @@ from collections import deque
 from typing import Any
 
 from . import alerts as alertmod
+from . import health
 from .config import Config
 from .config import warnings as cfgwarnings
 from .sources import dnsdist as dd
@@ -33,6 +34,22 @@ class Broadcaster:
         self.queue_size = queue_size
         self._subs: list[asyncio.Queue] = []
         self._lock = asyncio.Lock()
+        self.closing = False
+
+    def close(self) -> None:
+        """End every live stream, because the server is shutting down.
+
+        A stream never finishes by itself, and the server waits for open
+        connections before it exits. So one forgotten browser tab used to
+        stall `systemctl restart` until systemd killed the process. Only the
+        streams are ended: a change being applied still runs to completion.
+        """
+        self.closing = True
+        for q in self._subs:
+            try:
+                q.put_nowait(None)      # wakes a stream that is waiting
+            except asyncio.QueueFull:
+                pass                    # not waiting; it will see `closing`
 
     async def subscribe(self) -> asyncio.Queue:
         q: asyncio.Queue = asyncio.Queue(maxsize=self.queue_size)
@@ -339,6 +356,48 @@ class AppState:
             "watch_client": self.watch_client,
             "uptime_s": time.time() - self.started,
         }
+
+    def overview(self) -> dict:
+        """Healthy? Proxy working? What is failing? See health.py."""
+        minutes = health.WINDOW_MINUTES
+        status = self.status_cache
+        if not status.get("ts"):
+            status = self._status_once()
+        if self.store.enabled:
+            rate = self.store.problem_rate(minutes=minutes)
+            failing = self.store.failing_snis(minutes=minutes)
+        else:
+            rate, failing = self._recent_failures(minutes)
+        findings = alertmod.evaluate(
+            status, rate, self.last_peer_diff,
+            problem_threshold=self.cfg.alerts_problem_threshold)
+        return {
+            "ts": time.time(),
+            "window_minutes": minutes,
+            "threshold": self.cfg.alerts_problem_threshold,
+            "last_connection": self.feed[-1]["ts"] if self.feed else None,
+            "failing": failing,
+            **health.assess(findings, rate, self.cfg.staleness_unit),
+        }
+
+    def _recent_failures(self, minutes: float) -> tuple[dict, list[dict]]:
+        """The same two answers from memory, for when history is disabled."""
+        since = time.time() - minutes * 60
+        by_sni: dict[str, dict] = {}
+        for rec in list(self.feed):
+            if rec["ts"] < since:
+                continue
+            e = by_sni.setdefault(rec["sni"] or "(none)",
+                                  {"conns": 0, "problems": 0})
+            e["conns"] += 1
+            e["problems"] += 1 if rec["problem"] else 0
+        conns = sum(e["conns"] for e in by_sni.values())
+        problems = sum(e["problems"] for e in by_sni.values())
+        failing = sorted(
+            ({"sni": sni, **e} for sni, e in by_sni.items() if e["problems"]),
+            key=lambda e: (-e["problems"], e["conns"]))
+        return ({"conns": conns, "problems": problems,
+                 "rate": problems / conns if conns else 0.0}, failing[:8])
 
     def _alerts_once(self, status: dict) -> None:
         """Evaluate the rules, then reconcile and dispatch.

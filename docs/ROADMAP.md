@@ -53,7 +53,7 @@ These are decisions, not gaps. Changing one is a design change.
   truth, including for groups, which are a comment convention inside it.
 - **No per-connection traffic log.** The history schema has only time buckets,
   which makes the misuse structurally harder. See ARCHITECTURE.md §8.
-- **No JS build step, no CDN, no web fonts.** The target box may have no
+- **No JS build step, no CDN, no external fonts.** The target box may have no
   outbound HTTP, and the CSP forbids external origins.
 - **No agent on the clients.** Everything is inferred from what the server can
   already see.
@@ -78,7 +78,6 @@ Decided, not started. Keep current changes compatible with these.
   `deploy/install.sh` already works on any systemd distribution; the goal is a
   one-liner (`git clone … && sudo bash deploy/install.sh --yes
   --password-file …`) plus auto-detection of non-default paths.
-- **A visual redesign** of the web UI.
 
 ## Candidate next work
 

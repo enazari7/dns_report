@@ -7,9 +7,9 @@ proxying?*
 
 grepq emits two shapes of row:
 
-    -407.8  84.241.45.220:60004                32951 west-tdm.codmwest.com. \
+    -407.8  198.51.100.20:60004                32951 west-tdm.codmwest.com. \
 A   RD  Question
-    -407.8  84.241.45.220:60004  8.8.4.4:53    32951 west-tdm.codmwest.com. \
+    -407.8  198.51.100.20:60004  8.8.4.4:53    32951 west-tdm.codmwest.com. \
 A   41.7  RD  No Error. 4 answers
 
 Column 3 is the upstream server. **If it is populated, the query went upstream
@@ -339,11 +339,11 @@ def dig(name: str, server: str, qtype: str = "A",
 def selftest(console: str, key: str | None, client_ip: str | None,
              limit: int = 200) -> int:
     sample = (
-        "-407.8  84.241.45.220:60004                   32951 "
+        "-407.8  198.51.100.20:60004                   32951 "
         "west-tdm.codmwest.com.  A   RD  Question\n"
-        "-407.8  84.241.45.220:60004   8.8.4.4:53      32951 "
+        "-407.8  198.51.100.20:60004   8.8.4.4:53      32951 "
         "west-tdm.codmwest.com.  A   41.7  RD  No Error. 4 answers\n"
-        "-12.1   84.241.45.220:51110                   1044 "
+        "-12.1   198.51.100.20:51110                   1044 "
         "sg.msdkfaas.com.  A   RD  Question\n"
     )
     print("--- reference grepq rows ---")

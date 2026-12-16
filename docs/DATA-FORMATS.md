@@ -29,7 +29,7 @@ venv/bin/python -m smartdns_dash selftest portwatch --client-ip <a client>
 ### Reference line
 
 ```
-2026-08-02 15:17:14 84.241.45.220:39460 -> 172.20.46.2:443 -> 129.226.1.156:443 [sg.msdkfaas.com] 4363/4363 bytes tx 1628/1628 bytes rx 0.751 seconds
+2026-08-02 15:17:14 198.51.100.20:39460 -> 172.20.46.2:443 -> 129.226.1.156:443 [sg.msdkfaas.com] 4363/4363 bytes tx 1628/1628 bytes rx 0.751 seconds
 ```
 
 ### Fields
@@ -91,8 +91,8 @@ this client ask for that we are not proxying?*
 Two shapes, and the same query usually produces both:
 
 ```
--407.8  84.241.45.220:60004                   32951 west-tdm.codmwest.com.  A   RD  Question
--407.8  84.241.45.220:60004   8.8.4.4:53      32951 west-tdm.codmwest.com.  A   41.7  RD  No Error. 4 answers
+-407.8  198.51.100.20:60004                   32951 west-tdm.codmwest.com.  A   RD  Question
+-407.8  198.51.100.20:60004   8.8.4.4:53      32951 west-tdm.codmwest.com.  A   41.7  RD  No Error. 4 answers
 ```
 
 ### Traps
@@ -117,7 +117,7 @@ Two shapes, and the same query usually produces both:
 Useful for checking the parser against the shell:
 
 ```bash
-dnsdist -c 127.0.0.1:5199 -k "$KEY" -e 'grepq("84.241.45.220", 600)' \
+dnsdist -c 127.0.0.1:5199 -k "$KEY" -e 'grepq("198.51.100.20", 600)' \
   | awk '$3 ~ /:53$/ {print tolower($5)}' | sed 's/\.$//' | sort -u
 ```
 
@@ -217,7 +217,7 @@ is on no interface here, so it cannot be guessed — but the generator writes it
 into this file, which makes it the authoritative source.
 
 ```lua
-addAction(SuffixMatchNodeRule(proxyNames), SpoofAction("31.24.200.3"))
+addAction(SuffixMatchNodeRule(proxyNames), SpoofAction("203.0.113.7"))
 ```
 
 An explicit `Spoof*(...)` directive is treated as authoritative: only
@@ -228,7 +228,7 @@ resolvers and our own interface addresses.
 `check` and `doctor` both print where the value came from:
 
 ```
-spoof target   31.24.200.3   [/etc/dnsdist/dnsdist.conf (spoof)]
+spoof target   203.0.113.7   [/etc/dnsdist/dnsdist.conf (spoof)]
 ```
 
 ---
@@ -247,7 +247,7 @@ parentheses, so parsing starts after the last `)`.
 This feeds the **staleness check**: if `domains.txt` is newer than the running
 sniproxy process, the file on disk looks correct while the process still serves
 the old routing table. Invisible from the shell, and it once cost a whole
-debugging session — so it is a banner in the header.
+debugging session — so it is a banner above every panel.
 
 ---
 
@@ -267,8 +267,8 @@ tcpdump -l -n -q -i any 'tcp[tcpflags] & tcp-syn != 0 and host <ip> and not port
 Older tcpdump, and newer with `-i any` adding an interface/direction prefix:
 
 ```
-15:17:14.123456 IP 84.241.45.220.39460 > 172.20.46.2.8080: Flags [S], seq 1, win 64240, length 0
-15:17:14.323456 eth0  In  IP 84.241.45.220.39461 > 1.2.3.4.8085: Flags [S], seq 1, win 64240, length 0
+15:17:14.123456 IP 198.51.100.20.39460 > 172.20.46.2.8080: Flags [S], seq 1, win 64240, length 0
+15:17:14.323456 eth0  In  IP 198.51.100.20.39461 > 1.2.3.4.8085: Flags [S], seq 1, win 64240, length 0
 ```
 
 ### Traps

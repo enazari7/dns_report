@@ -7,6 +7,7 @@
     smartdns-dashboard doctor         # port safety + environment check
     smartdns-dashboard make-cert      # self-signed TLS, no proxy needed
     smartdns-dashboard reconfigure    # re-point a clone at new addresses
+    smartdns-dashboard demo           # try it locally with simulated data
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ import getpass
 import os
 import sys
 
-from . import __version__, auth
+from . import __version__, auth, expose
 from .config import (
     DEFAULT_CONFIG_PATH,
     ConfigError,
@@ -64,6 +65,10 @@ def main(argv: list[str] | None = None) -> int:
     rc.add_argument("--forwarded-allow-ips")
     rc.add_argument("--root-path")
     rc.add_argument("--exposed", choices=["true", "false"])
+    rc.add_argument("--expose", metavar="PORT|off",
+                    help="reach the dashboard from outside without a proxy: "
+                         "listen on every address on PORT, over HTTPS, for "
+                         "--allow-ips only. `off` goes back to loopback")
     rc.add_argument("--allow-ips",
                     help="comma-separated addresses/CIDRs allowed to reach the "
                          "dashboard at all; empty string clears it")
@@ -102,8 +107,24 @@ def main(argv: list[str] | None = None) -> int:
     st.add_argument("--seconds", type=int, default=15,
                     help="portwatch capture duration")
 
+    dm = sub.add_parser("demo",
+                        help="run locally against a simulated server: no "
+                             "dnsdist, sniproxy or root needed")
+    dm.add_argument("--port", type=int, default=None,
+                    help="default: the first safe free port")
+    dm.add_argument("--clients", type=int, default=12,
+                    help="simulated client addresses (default 12)")
+    dm.add_argument("--rate", type=float, default=8,
+                    help="proxied connections per second (default 8)")
+    dm.add_argument("--trouble", action="store_true",
+                    help="make many connections fail, to see an open incident")
+
     args = p.parse_args(argv)
     cmd = args.cmd or "run"
+
+    if cmd == "demo":
+        from .demo import runner
+        return runner.run(args.port, args.clients, args.rate, args.trouble)
 
     if cmd == "hash-password":
         pw = args.password
@@ -223,8 +244,18 @@ def main(argv: list[str] | None = None) -> int:
         kwargs["ssl_keyfile"] = cfg.tls_key
     for w in cfg_warnings(cfg):
         print("warning: " + w, file=sys.stderr)
-    uvicorn.run(app, **kwargs)
-    return 0
+
+    class Server(uvicorn.Server):
+        def handle_exit(self, sig, frame):
+            app.state.dash.broadcaster.close()
+            super().handle_exit(sig, frame)
+
+    server = Server(uvicorn.Config(app, **kwargs))
+    try:
+        server.run()
+    except KeyboardInterrupt:
+        pass
+    return 0 if server.started else 3
 
 
 def _make_cert(cfg, args) -> int:
@@ -233,38 +264,16 @@ def _make_cert(cfg, args) -> int:
     A browser warning once is a much smaller problem than a password crossing
     the network in cleartext.
     """
-    import shutil
-    import socket
-    import subprocess
-
-    if shutil.which("openssl") is None:
-        print("openssl not found (apt install openssl)", file=sys.stderr)
-        return 1
-    os.makedirs(args.dir, mode=0o700, exist_ok=True)
     cert = os.path.join(args.dir, "cert.pem")
     key = os.path.join(args.dir, "key.pem")
-    cn = args.cn or socket.gethostname() or "smartdns-dashboard"
-
-    # SANs so browsers do not additionally complain about the name.
-    sans = ["DNS:" + cn, "IP:127.0.0.1"]
-    for a in local_addresses():
-        sans.append("IP:" + a)
-    if cfg.spoof_ip:
-        sans.append("IP:" + cfg.spoof_ip)
-
-    cmd = ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-           "-days", str(args.days), "-keyout", key, "-out", cert,
-           "-subj", f"/CN={cn}",
-           "-addext", "subjectAltName=" + ",".join(dict.fromkeys(sans))]
-    proc = subprocess.run(cmd, capture_output=True, text=True)
-    if proc.returncode != 0:
-        print((proc.stdout or "") + (proc.stderr or ""), file=sys.stderr)
+    try:
+        sans = expose.make_cert(cfg, cert, key, args.days, args.cn)
+    except expose.ExposeError as exc:
+        print(exc, file=sys.stderr)
         return 1
-    os.chmod(key, 0o600)
-    os.chmod(cert, 0o644)
     print(f"wrote {cert}")
     print(f"wrote {key}  (mode 600)")
-    print("SANs: " + ", ".join(dict.fromkeys(sans)))
+    print("SANs: " + ", ".join(sans))
 
     if args.write_config:
         with open(cfg.path, encoding="utf-8") as fh:
@@ -373,6 +382,21 @@ def _reconfigure(cfg, args) -> int:
     ]
     todo = [(s, k, v) for s, k, v in changes if v is not None]
 
+    if args.expose is not None:
+        try:
+            todo = _expose_changes(cfg, args, todo)
+        except expose.ExposeError as exc:
+            print(f"\nrefused, nothing was changed:\n  {exc}",
+                  file=sys.stderr)
+            return 2
+    elif (args.allow_ips is not None and not args.allow_ips.strip()
+          and (args.behind_proxy or str(cfg.behind_proxy).lower()) != "true"
+          and (args.bind or ",".join(cfg.bind)) in ("0.0.0.0", "::")):
+        print("\nrefused, nothing was changed:\n  clearing allow_ips would "
+              "leave this root-running app open to everyone.\n  To stop "
+              "publishing it: reconfigure --expose off", file=sys.stderr)
+        return 2
+
     if not todo and not args.reset_secret and not args.password:
         print("\nNothing to change. Pass options, e.g.:")
         print("  smartdns-dashboard reconfigure --public-ip auto "
@@ -425,8 +449,36 @@ def _reconfigure(cfg, args) -> int:
     print(f"  bind              {','.join(new.bind)}:{new.port}")
     for w in cfg_warnings(new):
         print("  WARNING: " + w)
+    if args.expose not in (None, "off"):
+        print("\n" + expose.reminder(new))
     print("\nApply it:  systemctl restart smartdns-dashboard")
     return 0
+
+
+def _expose_changes(cfg, args, others) -> list[expose.Change]:
+    """The config edits for `--expose`, plus the other options given with it."""
+    clash = [flag for flag, value in (
+        ("--bind", args.bind), ("--port", args.port),
+        ("--exposed", args.exposed), ("--behind-proxy", args.behind_proxy),
+        ("--tls-cert", args.tls_cert), ("--tls-key", args.tls_key))
+        if value is not None]
+    if clash:
+        raise expose.ExposeError(
+            f"--expose sets {', '.join(clash)} itself; leave it out")
+    if args.expose == "off":
+        if args.allow_ips is not None:
+            raise expose.ExposeError("--expose off does not take --allow-ips")
+        changes, notes = expose.turn_off(cfg)
+    else:
+        if not args.expose.isdecimal():
+            raise expose.ExposeError(
+                f"--expose takes a port number or `off`, not {args.expose!r}")
+        changes, notes = expose.turn_on(cfg, int(args.expose), args.allow_ips,
+                                        service_pid=expose.own_pid())
+    for n in notes:
+        print(f"  note: {n}")
+    # allow_ips is already in `changes`, validated; the rest cannot clash.
+    return changes + [c for c in others if c[1] != "allow_ips"]
 
 
 def _selftest(cfg, what: str, client_ip: str | None, seconds: int) -> int:

@@ -1,0 +1,355 @@
+"""The simulated traffic behind the demo.
+
+One `World` plays both sides of the box. A client looks a name up (a row in the
+dnsdist ring) and, if the name is on the allow-list, connects through sniproxy
+(a line in the access log). A name that is not listed only ever produces the
+lookup, with an upstream server in the row, which is what makes it show up as
+unproxied.
+
+Like the real services, the world reads its allow-list from the *generated*
+file and only when restarted. Editing domains.txt alone changes nothing.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import random
+import sqlite3
+import threading
+import time
+from collections import deque
+
+from ..sources import domains as dom
+
+SPOOF_IP = "203.0.113.7"
+LOCAL_IP = "192.0.2.10"
+UPSTREAMS = ("192.0.2.53", "192.0.2.54")
+
+# (hostname, weight, typical bytes from the origin)
+HOSTS: list[tuple[str, int, int]] = [
+    ("lobby-service-prod.ol.epicgames.com", 9, 24_000),
+    ("fngw-mcp-gc-livefn.ol.epicgames.com", 8, 60_000),
+    ("epicgames-download1.akamaized.net", 5, 4_000_000),
+    ("west-tdm.codmwest.com", 9, 12_000),
+    ("sg.msdkfaas.com", 6, 4_400),
+    ("cdn.codmwest.com", 4, 2_000_000),
+    ("api.steampowered.com", 6, 15_000),
+    ("cache1-demo.steamcontent.com", 5, 6_000_000),
+    ("auth.api.sonyentertainmentnetwork.com", 5, 9_000),
+    ("gs2.ww.prod.dl.playstation.net", 4, 8_000_000),
+    ("title.mgt.xboxlive.com", 5, 11_000),
+    ("gs.clashofclans.com", 6, 7_000),
+    ("api.clashofclans.com", 3, 5_000),
+    ("eu.battle.net", 3, 14_000),
+]
+
+# Looked up by the same clients but not on the starting allow-list.
+UNLISTED: list[tuple[str, int, int]] = [
+    ("store.steampowered.com", 5, 400_000),
+    ("client-update.fastly.steamstatic.com", 4, 2_500_000),
+    ("game.brawlstars.com", 5, 8_000),
+    ("clientsettingscdn.roblox.com", 4, 20_000),
+    ("auth.riotgames.com", 3, 12_000),
+    ("www.gstatic.com", 6, 30_000),
+    ("connectivitycheck.gstatic.com", 4, 500),
+    ("telemetry-in.battle.net", 2, 900),
+]
+
+DOMAINS_TXT = """\
+# Smart DNS allow-list (demo). One domain suffix per line.
+
+# @group fortnite
+ol.epicgames.com
+epicgames-download1.akamaized.net
+# @endgroup
+
+# @group codm
+west-tdm.codmwest.com   # tdm matchmaking
+cdn.codmwest.com
+sg.msdkfaas.com
+# DISABLED via dashboard 2026-01-12 21:04:10 - UDP voice breaks | west-gvoice.codmwest.com
+# @endgroup
+
+# @group steam
+api.steampowered.com
+steamcontent.com
+# @endgroup
+
+# @group playstation
+auth.api.sonyentertainmentnetwork.com
+gs2.ww.prod.dl.playstation.net
+# @endgroup
+
+# @group clash
+gs.clashofclans.com
+api.clashofclans.com   # api
+# @endgroup
+
+# @group roblox
+# DISABLED via dashboard 2026-01-20 09:31:55 - reachable directly | clientsettingscdn.roblox.com
+# DISABLED via dashboard 2026-01-20 09:31:55 - reachable directly | assetdelivery.roblox.com
+# @endgroup
+
+title.mgt.xboxlive.com
+eu.battle.net
+"""
+
+RING_ROWS = 10_000           # what dnsdist keeps by default
+RING_FILE_BYTES = 4_000_000
+LOG_ROTATE_BYTES = 20_000_000
+NORMAL_FAILURES = 0.05
+TROUBLE_FAILURES = 0.45
+
+
+def client_ip(i: int) -> str:
+    return f"10.66.{i // 250}.{i % 250 + 2}"
+
+
+def origin_ip(host: str) -> str:
+    """A stable made-up address for a hostname."""
+    return f"198.51.100.{sum(host.encode()) % 250 + 2}"
+
+
+def read_generated(path: str) -> list[str]:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return [line.strip() for line in fh if line.strip()]
+    except OSError:
+        return []
+
+
+class World(threading.Thread):
+    """Writes traffic until stopped. `rate` is access-log lines per second."""
+
+    def __init__(self, paths: dict[str, str], clients: int = 12,
+                 rate: float = 8.0, trouble: bool = False,
+                 seed: int | None = None):
+        super().__init__(name="demo-world", daemon=True)
+        self.paths = paths
+        self.clients = max(1, min(int(clients), 60_000))
+        self.rate = max(0.0, float(rate))
+        self.failures = TROUBLE_FAILURES if trouble else NORMAL_FAILURES
+        self.rng = random.Random(seed)
+        self.allowed: list[str] = []
+        self.ring: deque[str] = deque(maxlen=RING_ROWS)
+        self._unflushed = 0
+        self._halt = threading.Event()
+        self.reload()
+
+    def reload(self) -> None:
+        """What a service restart does."""
+        self.allowed = read_generated(self.paths["generated"])
+
+    def listed(self, host: str) -> bool:
+        return any(dom.matches(host, s) for s in self.allowed)
+
+    # -- one connection ------------------------------------------------
+    def access_line(self, ts: float, client: str, host: str, size: int,
+                    port: int = 443) -> str:
+        rng = self.rng
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts))
+        head = (f"{stamp} {client}:{rng.randint(20000, 60999)} -> "
+                f"{LOCAL_IP}:{port} -> ")
+        roll = rng.random()
+        if roll < self.failures / 2:
+            # No SNI: sniproxy has nothing to route on.
+            return (f"{head}NONE [] 0/0 bytes tx 0/0 bytes rx "
+                    f"0.00{rng.randint(1, 9)} seconds")
+        if roll < self.failures:
+            return (f"{head}NONE [{host}] 0/0 bytes tx 517/517 bytes rx "
+                    f"{rng.uniform(0.5, 5):.3f} seconds")
+        tx = max(200, int(rng.lognormvariate(math.log(size), 0.7)))
+        rx = max(300, int(tx * 0.01) + rng.randint(200, 2500))
+        dur = min(600.0, 0.1 + tx / 2_500_000 + rng.expovariate(1.2))
+        return (f"{head}{origin_ip(host)}:{port} [{host}] {tx}/{tx} bytes tx "
+                f"{rx}/{rx} bytes rx {dur:.3f} seconds")
+
+    def _remember(self, row: dict) -> None:
+        self.ring.append(json.dumps(row))
+        self._unflushed += 1
+
+    def lookup(self, ts: float, client: str, host: str, listed: bool) -> None:
+        """Rows for one name lookup: the questions and, when dnsdist had to
+        ask someone else, the response with the upstream filled in."""
+        rng = self.rng
+        for qtype in ("A", "AAAA", "HTTPS")[:rng.choice((1, 2, 3))]:
+            row = {"ts": ts, "client": f"{client}:{rng.randint(20000, 60999)}",
+                   "id": rng.randint(1, 65535), "name": host, "qtype": qtype}
+            self._remember(row)
+            if not listed:
+                self._remember({**row, "ms": round(rng.uniform(8, 70), 1),
+                                "upstream": rng.choice(UPSTREAMS) + ":53"})
+
+    def visit(self, ts: float) -> tuple[str, str] | None:
+        """One client doing one thing. Returns (log name, line), or None when
+        the name is not proxied and so never reaches sniproxy."""
+        rng = self.rng
+        # Half the activity comes from a few heavy players.
+        if rng.random() < 0.5:
+            who = min(int(rng.paretovariate(0.9)) - 1, self.clients - 1)
+        else:
+            who = rng.randrange(self.clients)
+        client = client_ip(who)
+        pool = HOSTS + UNLISTED
+        host, _, size = rng.choices(pool, [w for _, w, _ in pool])[0]
+        listed = self.listed(host)
+        if not listed or rng.random() < 0.4:      # else: cached by the client
+            self.lookup(ts, client, host, listed)
+        if not listed:
+            return None
+        if rng.random() < 0.04:
+            return "http", self.access_line(ts, client, host, 900, port=80)
+        return "https", self.access_line(ts, client, host, size)
+
+    def burst(self, lines: int, start: float, end: float) -> None:
+        """Write `lines` access-log lines spread over a period."""
+        out: dict[str, list[str]] = {"https": [], "http": []}
+        done = 0
+        # Bounded, because an empty allow-list proxies nothing at all.
+        for _ in range(lines * 20):
+            if done >= lines:
+                break
+            got = self.visit(start + (end - start) * done / lines)
+            if got:
+                out[got[0]].append(got[1])
+                done += 1
+        for which, rows in out.items():
+            if rows:
+                self._append(self.paths[which], rows)
+        self._flush_ring()
+
+    @staticmethod
+    def _append(path: str, rows: list[str]) -> None:
+        try:
+            if os.path.getsize(path) > LOG_ROTATE_BYTES:
+                os.replace(path, path + ".1")     # what logrotate does
+        except OSError:
+            pass
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write("\n".join(rows) + "\n")
+
+    def _flush_ring(self) -> None:
+        new, self._unflushed = self._unflushed, 0
+        if not new:
+            return
+        path = self.paths["ring"]
+        try:
+            rewrite = os.path.getsize(path) > RING_FILE_BYTES
+        except OSError:
+            rewrite = True
+        if rewrite or new >= len(self.ring):
+            with open(path + ".tmp", "w", encoding="utf-8") as fh:
+                fh.writelines(r + "\n" for r in self.ring)
+            os.replace(path + ".tmp", path)
+        else:
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.writelines(r + "\n" for r in list(self.ring)[-new:])
+
+    # -- the loop ------------------------------------------------------
+    def run(self) -> None:
+        last, owed = time.time(), 0.0
+        while not self._halt.wait(0.25):
+            now = time.time()
+            # Cap the backlog, so a laptop waking from sleep does not write
+            # hours of traffic at once.
+            owed += self.rate * max(0.0, min(now - last, 2.0))
+            n = int(owed)
+            if n:
+                owed -= n
+                self.burst(n, last, now)
+            last = now
+
+    def stop(self) -> None:
+        self._halt.set()
+        if self.is_alive():
+            self.join(timeout=5)
+
+
+def _daily_curve(ts: float) -> float:
+    """Relative load by hour: quiet in the morning, busiest in the evening."""
+    hour = time.localtime(ts).tm_hour
+    return 1.3 + math.sin((hour - 14) / 24 * 2 * math.pi)
+
+
+def seed_history(path: str, allowed: list[str], clients: int, rate: float,
+                 days: int = 14, trouble: bool = False,
+                 seed: int = 7) -> None:
+    """Fill the history database as if the dashboard had been running.
+
+    Charts, traffic, events and `report` would otherwise start empty. Events,
+    audit and the registry go through the app's own store. Traffic buckets are
+    inserted directly: folding millions of made-up connections through the
+    store would take minutes.
+    """
+    from .. import alerts
+    from ..store import BUCKET_SECONDS, Store
+
+    rng = random.Random(seed)
+    now = time.time()
+    current = int(now // BUCKET_SECONDS * BUCKET_SECONDS)
+    hosts = [h for h in HOSTS if any(dom.matches(h[0], s) for s in allowed)]
+    weights = sum(w for _, w, _ in hosts) or 1
+    talkers = [(client_ip(i), 1 / (i + 1))
+               for i in range(max(1, min(clients, 15)))]
+    shares = sum(s for _, s in talkers)
+    # Level with the live traffic at this hour, so the chart has no step in it.
+    per_bucket = max(0.2, rate) * BUCKET_SECONDS / _daily_curve(now)
+    incident = (now - 3.4 * 86400, now - 3.4 * 86400 + 2400)
+
+    by_client, by_sni = [], []
+    for bucket in range(current - days * 86400, current, BUCKET_SECONDS):
+        load = per_bucket * _daily_curve(bucket) * rng.uniform(0.85, 1.15)
+        fail = NORMAL_FAILURES
+        if (incident[0] <= bucket <= incident[1]
+                or (trouble and bucket > now - 1500)):
+            fail = TROUBLE_FAILURES
+        all_conns = all_bytes = 0
+        for host, weight, size in hosts:
+            conns = round(load * weight / weights * rng.uniform(0.5, 1.6))
+            if not conns:
+                continue
+            volume = int(conns * size * rng.uniform(0.9, 1.6))
+            by_sni.append((bucket, host, conns,
+                           min(conns, int(conns * fail / 2 + rng.random())),
+                           volume, volume // 60))
+            all_conns += conns
+            all_bytes += volume
+        blank = int(all_conns * fail / 2 + rng.random())
+        if blank:
+            by_sni.append((bucket, "(none)", blank, blank, 0, 0))
+        for ip, part in talkers:
+            conns = int(all_conns * part / shares + rng.random())
+            if conns:
+                got = int(all_bytes * part / shares)
+                by_client.append((bucket, ip, conns,
+                                  min(conns, int(conns * fail + rng.random())),
+                                  got, got // 60))
+
+    store = Store(path, retention_days=days)       # creates the schema
+    db = sqlite3.connect(path, timeout=30)
+    with db:
+        db.executemany(
+            "INSERT INTO sni_traffic(bucket, sni, conns, problems, "
+            "from_origin, to_origin) VALUES (?, ?, ?, ?, ?, ?)", by_sni)
+        db.executemany(
+            "INSERT INTO traffic(bucket, client_ip, conns, problems, "
+            "from_origin, to_origin) VALUES (?, ?, ?, ?, ?, ?)", by_client)
+    db.close()
+
+    for names, upstream in ((hosts, False), (UNLISTED, True)):
+        store.note_domains(
+            [{"name": h, "upstream": upstream, "client": talkers[0][0]}
+             for h, _, _ in names], now=now - (days - 1) * 86400)
+    # Past incidents, worded by the app's own rules.
+    down = alerts.rule_services_down({"services": [
+        {"unit": "dnsdist", "active_state": "failed", "sub_state": "failed"}]})
+    rate = alerts.rule_problem_rate({"conns": 412, "rate": TROUBLE_FAILURES})
+    outage = (now - 9.2 * 86400, now - 9.2 * 86400 + 340)
+    for findings, (start, end) in ((down, outage), (rate, incident)):
+        for f in findings:
+            store.open_event(f.fingerprint, f.kind, f.severity, f.subject,
+                             f.detail, now=start)
+            store.close_event(f.fingerprint, now=end)
+    store.close()

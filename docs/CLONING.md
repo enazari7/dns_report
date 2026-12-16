@@ -18,12 +18,12 @@ reads it back instead of asking anyone to keep two files in sync.
 `check` and `doctor` both print where the value came from:
 
 ```
-spoof target   31.24.200.3   [/etc/dnsdist/dnsdist.conf (spoof)]
+spoof target   203.0.113.7   [/etc/dnsdist/dnsdist.conf (spoof)]
 ```
 
 Clone a VM, change its address, re-run the smartdns generator, and the
-dashboard follows. If it cannot find the spoof target it says so in the header
-and in `check`; pin `[server] public_ip` explicitly in that case.
+dashboard follows. If it cannot find the spoof target it says so on the
+Overview and in `check`; pin `[server] public_ip` explicitly in that case.
 
 ---
 
@@ -111,5 +111,4 @@ which is the exact trap the staleness banner exists to catch.
 ## Single-server use
 
 `[peer] enabled = false` is fully supported. The Server diff panel falls back
-to paste mode, **Apply to both** is refused with a clear message, and a
-"single server" chip appears in the header.
+to paste mode and **Apply to both** is refused with a clear message.

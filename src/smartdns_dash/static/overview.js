@@ -1,0 +1,288 @@
+/* The first screen, and the status strip and sidebar around every panel.
+ *
+ * The verdicts are the server's (GET /api/overview). This file only fetches
+ * them, puts them into words, and refuses to show a green light it can no
+ * longer vouch for: if the answer is old or the connection is down, every
+ * level becomes "unknown".
+ */
+'use strict';
+
+const OV_REFRESH_MS = 10000;
+const OV_STALE_S = 45;
+
+let OV = null;
+let OV_AT = 0;
+let OV_TRAFFIC = null;
+let OV_HOURS = 6;
+
+async function loadOverview() {
+  try {
+    OV = await api('/api/overview');
+    OV_AT = Date.now() / 1000;
+  } catch (e) { /* ovFresh() notices */ }
+  announce('overview');
+}
+
+async function loadOverviewTraffic() {
+  if (!HISTORY_ENABLED) return;
+  try {
+    OV_TRAFFIC = await api('/api/traffic?hours=' + OV_HOURS);
+    announce('traffic');
+  } catch (e) { /* the next round tries again */ }
+}
+
+function ovFresh() {
+  return OV !== null && Date.now() / 1000 - OV_AT < OV_STALE_S;
+}
+function ovLost() {
+  return OV !== null && !ovFresh();
+}
+
+const icon = (name) => `<svg class="i" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+
+/** Findings that matter now; `info` ones stay in the Events panel. */
+function ovProblems() {
+  if (!OV) return [];
+  return OV.proxy.findings.concat(OV.server.findings)
+    .filter((f) => f.severity !== 'info')
+    .sort((a, b) => (a.severity === 'critical' ? 0 : 1) - (b.severity === 'critical' ? 0 : 1));
+}
+
+/** Destinations with failures. A connection without a name has always failed,
+ *  so "100%" would say nothing: its share is of all connections instead. */
+function ovFailing() {
+  return OV.failing.map((r) => Object.assign({}, r, {
+    of: r.sni === '(none)' ? Math.max(r.conns, OV.proxy.conns) : r.conns,
+  })).map((r) => Object.assign(r, { share: r.problems / r.of }));
+}
+
+/** When a finding began, if alerting recorded it. */
+function ovSince(id) {
+  const ev = ((EVENTS && EVENTS.open) || []).find((e) => e.fingerprint === id);
+  return ev ? t('events.since', { d: dur(ev.started_at) }) : '';
+}
+
+/** The three answers: {level, icon, label, word, sub}. */
+function ovAnswers() {
+  const blank = (label) => ({ level: 'unknown', label, word: t('ov.loading'), sub: '' });
+  if (!OV) return [blank(t('ov.server')), blank(t('ov.proxy')), blank(t('ov.now'))];
+
+  const s = OV.server, p = OV.proxy;
+  const server = { level: s.level, label: t('ov.server') };
+  if (s.level === 'bad') server.word = t('ov.serverBad');
+  else if (s.level === 'warn') server.word = t('ov.serverWarn');
+  else server.word = t('ov.serverOk');
+  server.sub = s.level === 'ok' ? t('ov.serverOkSub')
+    : s.findings.filter((f) => f.severity !== 'info').map((f) => subjectOf(f.id, f.subject)).join(LANG === 'fa' ? '، ' : ', ');
+
+  const proxy = { level: p.level, label: t('ov.proxy') };
+  if (p.level === 'bad') proxy.word = t('ov.proxyBad');
+  else if (p.level === 'warn') proxy.word = t('ov.proxyWarn');
+  else if (p.level === 'idle') proxy.word = t('ov.proxyIdle');
+  else proxy.word = t('ov.proxyOk');
+  proxy.sub = p.conns
+    ? t('ov.rateSub', { p: p.problems, c: p.conns, m: OV.window_minutes })
+    : t('ov.idleSub', { m: OV.window_minutes });
+
+  const list = ovProblems();
+  const now = {
+    label: t('ov.now'),
+    level: list.length === 0 ? 'ok' : list.some((f) => f.severity === 'critical') ? 'bad' : 'warn',
+    word: list.length === 0 ? t('ov.nothing')
+      : list.length === 1 ? t('ov.problem1') : t('ov.problemsN', { n: list.length }),
+    sub: list.length === 0 ? t('ov.nothingSub') : msg(list[0].detail),
+  };
+  const all = [server, proxy, now];
+  if (ovLost()) {
+    all.forEach((a) => {
+      a.level = 'unknown';
+      a.sub = t('ov.lastKnown', { w: a.word });
+      a.word = t('ov.unknown');
+    });
+  }
+  return all;
+}
+
+/** The parts of this server, in the order a request meets them. */
+function ovComponents(s) {
+  if (!s) return [];
+  const rows = [];
+  const add = (level, name, state, note) => rows.push({ level, name, state, note: note || '' });
+  const dns = s.dnsdist || {};
+  add(dns.problem ? 'warn' : 'ok', t('ov.dnsdist'), dns.problem ? t('ov.noAnswer') : t('ov.answering'),
+    dns.problem || dns.console);
+  (s.services || []).forEach((sv) => add(sv.healthy ? 'ok' : 'bad', sv.unit,
+    sv.healthy ? t('ov.running') : t('ov.down'),
+    sv.healthy && sv.uptime_s ? t('ov.uptime', { t: span(sv.uptime_s) })
+      : sv.healthy ? '' : `${sv.active_state}/${sv.sub_state}`));
+  const d = s.domains || {}, st = s.staleness || {};
+  add(d.error ? 'bad' : st.stale ? 'warn' : 'ok', t('ov.list'),
+    d.error ? t('ov.unreadable') : st.stale ? t('ov.outdated') : t('ov.inEffect'),
+    d.error || t('sv.suffixes', { n: d.count || 0 }));
+  (s.logs || []).forEach((l) => add(l.error ? 'warn' : 'ok', t('ov.logFile', { n: l.label }),
+    l.error ? t('ov.unreadable') : t('ov.reading'), l.error || ''));
+  const h = s.history || {};
+  add(h.error ? 'warn' : h.enabled ? 'ok' : 'idle', t('ov.history'),
+    h.error ? t('ov.unreadable') : h.enabled ? t('ov.collecting') : t('ov.off'), h.error || '');
+  const srv = s.server || {};
+  add(srv.spoof_ip ? 'ok' : 'warn', t('ov.spoof'), srv.spoof_ip || t('ov.unknown'),
+    srv.spoof_ip ? srv.spoof_source : '');
+  if (!srv.single_server) add('idle', t('ov.peer'), srv.peer_name || '', '');
+  return rows;
+}
+
+/** A destination's name as people should read it. */
+function ovName(sni) {
+  return sni === '(none)' ? t('ov.noName') : sni;
+}
+
+function ovOpenFeed(sni, problems) {
+  $('fClient').value = '';
+  $('fSni').value = sni === '(none)' ? '' : sni;
+  $('fProblems').checked = !!problems;
+  redrawFeed();
+  showTab('feed');
+}
+function ovDebugClient(ip) {
+  $('dbgClient').value = ip;
+  showTab('debug');
+  dbgLoad(ip);
+}
+
+function showLink(up) {
+  const b = $('linkBanner');
+  b.classList.toggle('hidden', up);
+  b.textContent = up ? '' : t('ov.unreachable');
+}
+
+document.addEventListener('sd:link', (e) => {
+  showLink(e.detail);
+  if (e.detail) loadOverview();
+});
+/* An alert opened or closed: the answer may have changed too. */
+let ovOpenIds = '';
+document.addEventListener('sd:events', (e) => {
+  const ids = (e.detail.open || []).map((x) => x.fingerprint).sort().join();
+  if (ids !== ovOpenIds) { ovOpenIds = ids; loadOverview(); }
+});
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) { loadOverview(); loadOverviewTraffic(); }
+});
+setInterval(() => { if (!document.hidden) loadOverview(); }, OV_REFRESH_MS);
+setInterval(() => { if (!document.hidden) loadOverviewTraffic(); }, 60000);
+
+/* ================= drawing ================= */
+const STRIP_GOES_TO = ['overview', 'traffic', 'events'];
+
+function drawStrip() {
+  $('strip').innerHTML = ovAnswers().map((a, i) => `
+    <button class="cell lv-${a.level}" data-go="${STRIP_GOES_TO[i]}">
+      ${icon(a.level)}
+      <span class="cell-label">${esc(a.label)}</span>
+      <strong>${esc(a.word)}</strong>
+      <span class="cell-sub">${esc(a.sub)}</span>
+    </button>`).join('');
+}
+
+function drawProblems() {
+  const list = ovProblems();
+  $('ovProblems').innerHTML = !OV ? `<p class="empty">${t('ov.loading')}</p>`
+    : ovLost() ? `<div class="problem-row lv-unknown">${icon('unknown')}<div><strong>${t('ov.unreachable')}</strong></div></div>`
+    : list.length ? list.map((f) => {
+      const lv = f.severity === 'critical' ? 'bad' : 'warn';
+      return `<div class="problem-row lv-${lv}">${icon(lv)}
+        <div><strong>${esc(subjectOf(f.id, f.subject))}</strong> <span class="meta">${esc(ovSince(f.id))}</span>
+        <p>${esc(msg(f.detail))}</p></div></div>`;
+    }).join('')
+    : `<div class="problem-row lv-ok">${icon('ok')}<div><strong>${t('events.none')}</strong></div></div>`;
+}
+
+function drawFailing() {
+  if (!OV) return;
+  $('ovWindow').textContent = t('ov.failingSub', { m: OV.window_minutes });
+  const rows = ovFailing();
+  const body = $('ovFailing');
+  body.innerHTML = rows.length ? rows.map((r, i) => `<tr>
+      <td class="name ${r.sni === '(none)' ? 'phrase' : ''}"><button class="link ${r.sni === '(none)' ? '' : 'mono'}"
+        data-row="${i}" title="${esc(r.sni === '(none)' ? t('ov.noNameHelp') : t('ov.seeInFeed'))}">${esc(ovName(r.sni))}</button></td>
+      <td class="phrase">${esc(t('ov.failedOf', { p: r.problems, c: r.of }))}</td>
+      <td class="meter-cell"><meter min="0" max="1" value="${r.share}"></meter></td>
+      <td class="num">${Math.round(100 * r.share)}%</td></tr>`).join('')
+    : emptyRow(4, t('ov.failingNone', { m: OV.window_minutes }));
+  body.querySelectorAll('[data-row]').forEach((b) => b.addEventListener('click', () =>
+    ovOpenFeed(rows[b.dataset.row].sni, true)));
+}
+
+function drawComponents() {
+  const level = (c) => (ovLost() ? 'unknown' : c.level);
+  $('ovComp').innerHTML = ovComponents(LAST_STATUS).map((c) => `
+    <div class="comp lv-${level(c)}">${icon(level(c))}
+      <span class="comp-name"><bdi>${esc(c.name)}</bdi></span>
+      <span class="comp-state"><bdi>${esc(c.state)}</bdi></span>
+      <span class="comp-note"><bdi>${esc(c.note)}</bdi></span></div>`).join('');
+}
+
+function drawOvTraffic() {
+  document.querySelectorAll('.hour').forEach((b) =>
+    b.classList.toggle('active', +b.dataset.h === OV_HOURS));
+  if (!HISTORY_ENABLED) {
+    $('ovChart').innerHTML = `<p class="empty">${t('traffic.historyOff')}</p>`;
+    $('ovClients').innerHTML = emptyRow(4, '—');
+    return;
+  }
+  if (!OV_TRAFFIC) return;
+  drawTraffic($('ovChart'), OV_TRAFFIC, 190);
+  const rows = OV_TRAFFIC.top_clients.slice(0, 8);
+  $('ovClients').innerHTML = rows.length ? rows.map((r) => `<tr>
+      <td><button class="link mono" data-ip="${esc(r.client_ip)}" title="${esc(t('ov.debugClient'))}">${esc(r.client_ip)}</button></td>
+      <td class="num">${r.conns}</td><td class="num">${r.problems}</td>
+      <td class="num">${bytes(r.from_origin + r.to_origin)}</td></tr>`).join('')
+    : emptyRow(4, t('traffic.empty'));
+  $('ovClients').querySelectorAll('[data-ip]').forEach((b) =>
+    b.addEventListener('click', () => ovDebugClient(b.dataset.ip)));
+}
+
+function drawOvFeed() {
+  if (TAB !== 'overview') return;
+  const rows = feedRows.slice(-12).reverse();
+  $('ovFeed').innerHTML = rows.length ? rows.map((r) => `<tr class="${r.problem ? 'problem' : ''}">
+      <td>${esc(r.time)}</td><td>${esc(r.client_ip)}</td><td class="name">${sniCell(r)}</td>
+      <td>${originCell(r, false)}</td><td class="num">${bytes(r.from_origin)}</td></tr>`).join('')
+    : emptyRow(5, t('feed.empty'));
+}
+
+function drawAll() {
+  drawStrip(); drawProblems(); drawFailing(); drawComponents(); drawOvTraffic(); drawOvFeed();
+  $('phoneTab').textContent = TAB ? document.querySelector('.tab.active span').textContent : '';
+}
+
+document.addEventListener('sd:overview', () => { drawStrip(); drawProblems(); drawFailing(); drawComponents(); });
+document.addEventListener('sd:status', drawComponents);
+document.addEventListener('sd:events', drawProblems);
+document.addEventListener('sd:traffic', drawOvTraffic);
+document.addEventListener('sd:feed', drawOvFeed);
+document.addEventListener('sd:link', drawStrip);
+document.addEventListener('sd:redraw', drawAll);
+document.addEventListener('sd:tab', () => { menu(false); drawAll(); });
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-go]');
+  if (b) showTab(b.dataset.go);
+});
+document.querySelectorAll('.hour').forEach((b) => b.addEventListener('click', () => {
+  OV_HOURS = +b.dataset.h;
+  loadOverviewTraffic();
+}));
+
+/* The sidebar is a drawer on a phone. */
+function menu(open) {
+  document.body.classList.toggle('menu-open', open);
+  $('menuBtn').setAttribute('aria-expanded', open);
+}
+$('menuBtn').addEventListener('click', () =>
+  menu(!document.body.classList.contains('menu-open')));
+$('shade').addEventListener('click', () => menu(false));
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') menu(false); });
+
+drawAll();
+loadOverview();
+loadOverviewTraffic();

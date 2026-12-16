@@ -70,12 +70,12 @@ def listeners() -> list[dict]:
                 host, _, port = local.rpartition(":")
                 if not port.isdigit():
                     continue
-                who = ""
-                m = re.search(r'users:\(\("([^"]+)"', line)
+                who, pid = "", 0
+                m = re.search(r'users:\(\("([^"]+)",pid=(\d+)', line)
                 if m:
-                    who = m.group(1)
+                    who, pid = m.group(1), int(m.group(2))
                 out.append({"addr": host.strip("[]"), "port": int(port),
-                            "process": who})
+                            "process": who, "pid": pid})
             if out:
                 return out
         except (OSError, subprocess.SubprocessError):
@@ -91,16 +91,17 @@ def listeners() -> list[dict]:
                         continue
                     hexaddr, _, hexport = f[1].rpartition(":")
                     out.append({"addr": f"(ipv{fam})", "port": int(hexport, 16),
-                                "process": ""})
+                                "process": "", "pid": 0})
         except (OSError, ValueError, StopIteration):
             continue
     return out
 
 
-def port_in_use(port: int, bind: str = "0.0.0.0") -> dict | None:
+def port_in_use(port: int, bind: str = "0.0.0.0",
+                ignore_pid: int = 0) -> dict | None:
     """Return the listener occupying this port, or None."""
     for l in listeners():
-        if l["port"] != port:
+        if l["port"] != port or (ignore_pid and l["pid"] == ignore_pid):
             continue
         # A wildcard listener conflicts with any bind; otherwise only an exact
         # address match does.
@@ -124,8 +125,13 @@ def can_bind(port: int, bind: str = "127.0.0.1") -> tuple[bool, str]:
         return False, exc.strerror or str(exc)
 
 
-def check_port(port: int, bind: str = "127.0.0.1") -> dict:
-    """Full verdict for one port: reserved, discouraged, occupied, bindable."""
+def check_port(port: int, bind: str = "127.0.0.1",
+               ignore_pid: int = 0) -> dict:
+    """Full verdict for one port: reserved, discouraged, occupied, bindable.
+
+    `ignore_pid` is our own running service, which will let go of the port
+    when it restarts. Nobody else's listener is ever ignored.
+    """
     result = {
         "port": port, "bind": bind, "fatal": None, "warnings": [],
         "occupied_by": None, "bindable": None, "bind_error": None,
@@ -146,13 +152,16 @@ def check_port(port: int, bind: str = "127.0.0.1") -> dict:
             result["warnings"].append(
                 f"port {port} is inside {lo}-{hi}: {why}")
 
-    occ = port_in_use(port, bind)
+    occ = port_in_use(port, bind, ignore_pid)
     if occ:
         result["occupied_by"] = occ
         result["fatal"] = (
             f"port {port} is already in use by "
             f"{occ['process'] or 'another process'} on {occ['addr']}")
         return result
+
+    if ignore_pid and port_in_use(port, bind):
+        return result       # only we hold it, so a trial bind must fail
 
     ok, err = can_bind(port, bind if bind != "0.0.0.0" else "0.0.0.0")
     result["bindable"] = ok

@@ -12,7 +12,7 @@ import os
 import time
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, Form, HTTPException, Request
+from fastapi import Depends, FastAPI, Form, HTTPException, Request, Response
 from fastapi.responses import (
     HTMLResponse,
     PlainTextResponse,
@@ -22,7 +22,7 @@ from fastapi.responses import (
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import auth, i18n
+from . import __version__, auth, i18n
 from . import config as configmod
 from . import probe as probemod
 from .config import Config
@@ -39,10 +39,31 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FAILED_LOGIN_DELAY = 0.5
 
 
+class Static(StaticFiles):
+    """Files from static/, always revalidated.
+
+    Without a Cache-Control a browser guesses how long a file stays fresh, and
+    after an update it would run last month's script against today's page.
+    """
+
+    def __init__(self, *args, scope: str, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._scope = scope
+
+    async def get_response(self, path: str, scope) -> Response:
+        resp = await super().get_response(path, scope)
+        resp.headers["Cache-Control"] = "no-cache"
+        if path == "sw.js":
+            # It is served from static/ but has to cover the page above it.
+            resp.headers["Service-Worker-Allowed"] = self._scope
+        return resp
+
+
 def create_app(cfg: Config) -> FastAPI:
     state = AppState(cfg)
     throttle = auth.LoginThrottle(max_attempts=cfg.max_login_attempts)
     templates = Jinja2Templates(directory=os.path.join(HERE, "templates"))
+    templates.env.globals["version"] = __version__     # static files: ?v=
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -64,8 +85,8 @@ def create_app(cfg: Config) -> FastAPI:
     app = FastAPI(title="Smart DNS Dashboard", docs_url=None, redoc_url=None,
                   openapi_url=None, lifespan=lifespan,
                   root_path=cfg.root_path)
-    app.mount("/static", StaticFiles(directory=os.path.join(HERE, "static")),
-              name="static")
+    app.mount("/static", Static(directory=os.path.join(HERE, "static"),
+                                scope=cfg.root_path + "/"), name="static")
     app.state.cfg = cfg
     app.state.dash = state
 
@@ -154,7 +175,8 @@ def create_app(cfg: Config) -> FastAPI:
         # like everything else.
         resp.headers["Content-Security-Policy"] = (
             "default-src 'none'; script-src 'self'; style-src 'self'; "
-            "img-src 'self' data:; connect-src 'self'; form-action 'self'; "
+            "img-src 'self' data:; font-src 'self'; "
+            "connect-src 'self'; form-action 'self'; "
             "manifest-src 'self'; worker-src 'self'; "
             "base-uri 'none'; frame-ancestors 'none'")
         if serving_https:
@@ -245,6 +267,10 @@ def create_app(cfg: Config) -> FastAPI:
             "triage_enabled": cfg.triage_enabled,
             "metrics_enabled": cfg.metrics_enabled,
         })
+
+    @app.get("/api/overview")
+    async def api_overview(sess: dict = Depends(require_session)):
+        return await asyncio.to_thread(state.overview)
 
     @app.get("/api/doctor")
     async def api_doctor(sess: dict = Depends(require_session)):
@@ -918,13 +944,14 @@ def create_app(cfg: Config) -> FastAPI:
                 if state.status_cache.get("ts"):
                     yield _sse("status", state.status_cache)
                 last_ping = time.time()
-                while True:
+                while not state.broadcaster.closing:
                     if await request.is_disconnected():
                         break
                     try:
-                        event, data = await asyncio.wait_for(q.get(),
-                                                             timeout=15)
-                        yield _sse(event, data)
+                        item = await asyncio.wait_for(q.get(), timeout=15)
+                        if item is None:
+                            break       # the server is shutting down
+                        yield _sse(*item)
                     except asyncio.TimeoutError:
                         pass
                     if time.time() - last_ping > 15:

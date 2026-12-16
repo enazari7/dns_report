@@ -190,7 +190,7 @@ def test_traffic_rollups_from_live_log_lines(client, deployment, log_line, wait_
     assert d, "the four appended lines were never bucketed"
     assert d["problem_rate"]["problems"] >= 1
     clients = {c["client_ip"] for c in d["top_clients"]}
-    assert {"84.241.45.220", "10.0.0.9"} <= clients
+    assert {"198.51.100.20", "10.0.0.9"} <= clients
     snis = {s["sni"] for s in d["top_snis"]}
     assert "live.test.com" in snis
     assert "(none)" in snis, "an empty SNI must still be visible"
@@ -334,7 +334,7 @@ def test_metrics_exposes_no_per_client_data(anon_client):
     body = anon_client.get("/metrics",
                            params={"token": "test-metrics-token"}).text
     assert "client_ip" not in body
-    assert "84.241.45.220" not in body
+    assert "198.51.100.20" not in body
 
 
 def _disable_section(config_path: str, section: str) -> None:
@@ -382,13 +382,13 @@ def test_triage_is_honest_about_what_it_cannot_know(anon_client):
 
 def test_triage_only_reports_the_callers_own_address_when_anonymous(anon_client):
     d = anon_client.get("/api/triage",
-                        params={"client_ip": "84.241.45.220"}).json()
-    assert d["client_ip"] != "84.241.45.220"
+                        params={"client_ip": "198.51.100.20"}).json()
+    assert d["client_ip"] != "198.51.100.20"
 
 
 def test_triage_lets_an_operator_ask_about_any_address(client):
-    d = client.get("/api/triage", params={"client_ip": "84.241.45.220"}).json()
-    assert d["client_ip"] == "84.241.45.220"
+    d = client.get("/api/triage", params={"client_ip": "198.51.100.20"}).json()
+    assert d["client_ip"] == "198.51.100.20"
     assert d["proxied_count"] >= 1
 
 
