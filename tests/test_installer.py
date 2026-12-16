@@ -126,3 +126,28 @@ def test_a_short_password_is_refused(installer, tmp_path):
     r = _run(installer, "--yes", "--password-file", str(pw))
     assert r.returncode != 0
     assert "at least 8" in r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("args, complaint", [
+    (["--expose", "9443"], "needs --allow-ips"),
+    (["--expose", "--allow-ips", "198.51.100.7"], "needs a port number"),
+    (["--expose", "https", "--allow-ips", "198.51.100.7"],
+     "needs a port number"),
+    (["--expose", "9443", "--allow-ips", "198.51.100.7", "--behind-proxy"],
+     "cannot be combined with --behind-proxy"),
+])
+def test_a_half_specified_expose_is_refused_before_installing(
+        installer, args, complaint):
+    r = _run(installer, "--yes", *args)
+    assert r.returncode != 0
+    assert complaint in r.stdout + r.stderr
+
+
+def test_a_refused_expose_stops_the_installer(installer_module, monkeypatch):
+    """The service must not be restarted as if the port had been opened."""
+    monkeypatch.setattr(
+        installer_module, "run",
+        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 2, "", "refused"))
+    with pytest.raises(SystemExit):
+        installer_module.expose("python", {}, {
+            "expose": "9443", "allow_ips": "198.51.100.7"})

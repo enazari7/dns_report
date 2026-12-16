@@ -260,34 +260,43 @@ and suggests a free safe port if yours is taken.
 ### Without a reverse proxy
 
 There may be no nginx on the box, and installing one just for this is not
-worth it. Two settings cover it.
-
-**1. Restrict who can reach it at all.** `allow_ips` is enforced in middleware,
-before authentication runs — the in-app equivalent of an nginx `allow`/`deny`
-block:
-
-```ini
-[server]
-bind = 0.0.0.0
-port = 9443
-exposed = true
-allow_ips = 203.0.113.45, 10.8.0.0/24
-```
-
-Single addresses or CIDR networks. Empty means unrestricted. It is a second
-lock in front of the password, never a replacement for it.
-
-**2. Encrypt it.** Otherwise the password crosses the network in cleartext:
+worth it. One option sets up everything that is needed, and only as a whole:
 
 ```bash
-smartdns-dashboard make-cert --write-config
+sudo bash deploy/install.sh --expose 9443 --allow-ips 203.0.113.0/24,198.51.100.7
+```
+
+On a server that already has the dashboard, the same without reinstalling, and
+the way back:
+
+```bash
+cd /opt/smartdns-dashboard
+venv/bin/python -m smartdns_dash reconfigure --expose 9443 \
+    --allow-ips 203.0.113.0/24,198.51.100.7
+systemctl restart smartdns-dashboard
+
+venv/bin/python -m smartdns_dash reconfigure --expose off     # loopback again
 systemctl restart smartdns-dashboard
 ```
 
-That writes a self-signed pair to `/etc/smartdns-dashboard/`, with the
-hostname, `127.0.0.1`, every local address and the spoof target as SANs, and
-points the config at it. The browser warns once about the self-signed
-certificate — a far smaller problem than a plaintext password.
+| It does | Why |
+|---|---|
+| refuses to run without `--allow-ips`, and refuses ranges wider than a `/8` | a password alone must not stand between a root-running app and the internet |
+| refuses a DNS-stack port or one that is in use | see above |
+| listens on every IPv4 address on that port | |
+| serves HTTPS, creating a self-signed certificate if none is configured | otherwise the password crosses the network in cleartext. The browser warns once |
+| adds `127.0.0.1` to the allow-list | the list applies to every request, so without it a changed home address would lock you out of the SSH tunnel too |
+| prints the MikroTik rules still needed | the router has to let the port through |
+
+`allow_ips` is enforced before authentication runs, the in-app equivalent of an
+nginx `allow`/`deny` block. It is a second lock in front of the password, never
+a replacement: the login, its lockout after repeated failures and the `Secure`
+session cookie stay exactly as they are.
+
+If a listed address gets "forbidden", the router is probably rewriting the
+source address (masquerade), so the dashboard sees the router instead of you.
+Fix the NAT rule rather than listing the router: that would admit everyone
+behind it.
 
 Then verify nothing else got opened. `8083` and `9100` must stay on loopback:
 
@@ -677,6 +686,7 @@ smartdns-dashboard/
 │   ├── test_probe_decide.py    probe verdicts from canned measurements
 │   ├── test_report.py          the `report` command
 │   ├── test_demo.py            the demo feeds the app and cleans up
+│   ├── test_expose.py          outside access: every refusal, on and off
 │   └── test_installer.py       install.py integrity and non-interactive flags
 └── src/smartdns_dash/
     ├── __main__.py             run / doctor / check / reconfigure /
@@ -685,6 +695,7 @@ smartdns-dashboard/
     ├── report.py               read-only traffic report from the history
     ├── config.py               INI + env parsing, identity auto-detection
     ├── preflight.py            port safety and environment checks
+    ├── expose.py               outside access without a proxy, on and off
     ├── i18n.py                 bilingual server messages
     ├── auth.py                 scrypt, signed cookie + role, CSRF, throttle
     ├── store.py                SQLite history - NOT an accounting source

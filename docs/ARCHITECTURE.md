@@ -66,6 +66,8 @@ src/smartdns_dash/
 │                    selftest / hash-password / secret / demo
 ├── config.py        INI parsing, env-file parsing, identity auto-detection
 ├── preflight.py     port safety and environment checks
+├── expose.py        outside access without a proxy: port + HTTPS + allow-list,
+│                    set together or not at all
 ├── i18n.py          bilingual server-generated messages
 ├── auth.py          scrypt hashing, signed session token, CSRF, throttle
 ├── store.py         SQLite diagnostic history (NOT an accounting source)
@@ -254,6 +256,9 @@ root on the box. Everything below follows from that.
 
 - **Bind loopback by default.** SSH tunnel or a VPN address are the intended
   access paths.
+- **`--expose` is all or nothing.** The only supported way to publish the port
+  without a proxy sets the port, HTTPS and `allow_ips` together, and refuses if
+  one is missing or the list is so wide that it means nothing.
 - **`allow_ips`** is enforced in middleware before authentication — the in-app
   equivalent of an nginx `allow`/`deny`, for a box with no proxy on it.
 - **Password**: scrypt (n=16384), never stored or logged in plaintext.

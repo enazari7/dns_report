@@ -235,21 +235,23 @@ proxy_buffering off;   # the live feed is SSE; without this it arrives late
 
 ### 5d — Published port, no proxy
 
-Two settings, both needed.
+One option sets up all of it together: a checked port, HTTPS, and the list of
+who may connect. It refuses to run without `--allow-ips`.
 
 ```bash
-# 1. encrypt it, or the password crosses the network in cleartext
+# while installing or upgrading from a git checkout
+sudo bash deploy/install.sh --expose 9443 --allow-ips 203.0.113.0/24,198.51.100.7
+
+# or on a server that already has it
 cd /opt/smartdns-dashboard
-venv/bin/python -m smartdns_dash make-cert --write-config
+venv/bin/python -m smartdns_dash reconfigure --expose 9443 \
+    --allow-ips 203.0.113.0/24,198.51.100.7
+systemctl restart smartdns-dashboard
 ```
 
-```ini
-# 2. restrict who may reach it at all — enforced before authentication
-[server]
-bind = 0.0.0.0
-exposed = true
-allow_ips = 203.0.113.45, 10.8.0.0/24
-```
+Back to the SSH tunnel: `reconfigure --expose off`, then restart. What it sets,
+and what it refuses, is listed in
+[README section 4](../README.md#without-a-reverse-proxy).
 
 On a router/DNAT topology, restrict the source there too:
 
