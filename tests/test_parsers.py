@@ -19,7 +19,7 @@ from smartdns_dash.sources import sniproxy_log as slog
 # --------------------------------------------------------------------------
 
 REFERENCE_LINE = (
-    "2026-08-02 15:17:14 84.241.45.220:39460 -> 172.20.46.2:443 -> "
+    "2026-08-02 15:17:14 198.51.100.20:39460 -> 172.20.46.2:443 -> "
     "129.226.1.156:443 [sg.msdkfaas.com] 4363/4363 bytes tx 1628/1628 "
     "bytes rx 0.751 seconds"
 )
@@ -28,7 +28,7 @@ REFERENCE_LINE = (
 def test_reference_line_fields():
     r = slog.parse_line(REFERENCE_LINE)
     assert r is not None
-    assert r["client_ip"] == "84.241.45.220"
+    assert r["client_ip"] == "198.51.100.20"
     assert r["client_port"] == 39460
     assert r["listener_ip"] == "172.20.46.2"
     assert r["listener_port"] == 443
@@ -204,11 +204,11 @@ def test_tailer_missing_file_reports_error(tmp_path):
 # --------------------------------------------------------------------------
 
 GREPQ = (
-    "-407.8  84.241.45.220:60004                   32951 "
+    "-407.8  198.51.100.20:60004                   32951 "
     "west-tdm.codmwest.com.  A   RD  Question\n"
-    "-407.8  84.241.45.220:60004   8.8.4.4:53      32951 "
+    "-407.8  198.51.100.20:60004   8.8.4.4:53      32951 "
     "west-tdm.codmwest.com.  A   41.7  RD  No Error. 4 answers\n"
-    "-12.1   84.241.45.220:51110                   1044 "
+    "-12.1   198.51.100.20:51110                   1044 "
     "sg.msdkfaas.com.  A   RD  Question\n"
 )
 
@@ -363,13 +363,13 @@ def test_diff_lists_carries_bilingual_message():
 # --------------------------------------------------------------------------
 
 @pytest.mark.parametrize("line,src,dport,flags", [
-    ("15:17:14.123456 IP 84.241.45.220.39460 > 172.20.46.2.8080: "
-     "Flags [S], seq 1, win 64240, length 0", "84.241.45.220", 8080, "S"),
-    ("15:17:14.223456 IP 172.20.46.2.8080 > 84.241.45.220.39460: "
+    ("15:17:14.123456 IP 198.51.100.20.39460 > 172.20.46.2.8080: "
+     "Flags [S], seq 1, win 64240, length 0", "198.51.100.20", 8080, "S"),
+    ("15:17:14.223456 IP 172.20.46.2.8080 > 198.51.100.20.39460: "
      "Flags [S.], seq 2, ack 2, win 65160, length 0", "172.20.46.2", 39460,
      "S."),
-    ("15:17:14.323456 eth0  In  IP 84.241.45.220.39461 > 1.2.3.4.8085: "
-     "Flags [S], seq 1, win 64240, length 0", "84.241.45.220", 8085, "S"),
+    ("15:17:14.323456 eth0  In  IP 198.51.100.20.39461 > 1.2.3.4.8085: "
+     "Flags [S], seq 1, win 64240, length 0", "198.51.100.20", 8085, "S"),
 ])
 def test_tcpdump_line_shapes(line, src, dport, flags):
     m = pw.LINE_RE.match(line)

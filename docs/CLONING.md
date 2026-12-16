@@ -18,7 +18,7 @@ reads it back instead of asking anyone to keep two files in sync.
 `check` and `doctor` both print where the value came from:
 
 ```
-spoof target   31.24.200.3   [/etc/dnsdist/dnsdist.conf (spoof)]
+spoof target   203.0.113.7   [/etc/dnsdist/dnsdist.conf (spoof)]
 ```
 
 Clone a VM, change its address, re-run the smartdns generator, and the

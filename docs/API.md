@@ -42,7 +42,7 @@ The header's entire state. Also pushed over SSE every `status_ms`.
   "ts": 1785785400.0,
   "server": {
     "name": "DNS-01",
-    "spoof_ip": "31.24.200.3",
+    "spoof_ip": "203.0.113.7",
     "spoof_source": "/etc/dnsdist/dnsdist.conf (spoof)",
     "local_ip": "172.20.46.2",
     "behind_proxy": false,
