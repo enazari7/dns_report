@@ -312,6 +312,7 @@ const STR = {
   'allow.disableBtn':['disable…', 'غیرفعال…'],
   'allow.disableNote':['disabled from dashboard', 'از داشبورد غیرفعال شد'],
   'allow.dupes':    ['%n duplicate line(s)', '%n خط تکراری'],
+  'allow.dedupe':   ['Remove duplicates…', 'حذف تکراری‌ها…'],
   'allow.invalid':  ['%n unparsable line(s)', '%n خط غیرقابل تفسیر'],
   'allow.redundant':['%n entr(ies) already covered by a broader suffix',
                      '%n ورودی که از قبل توسط پسوند گسترده‌تری پوشش داده شده'],
@@ -416,6 +417,10 @@ const STR = {
   'logs.lines': ['lines', 'تعداد خط'],
   'logs.load':  ['Load', 'بارگذاری'],
   'logs.loading': ['loading…', 'در حال بارگذاری…'],
+  'logs.lastStop': ['%u was last stopped at %w. The journal just before that:',
+                    '%u آخرین بار در %w متوقف شد. ژورنال درست پیش از آن:'],
+  'logs.noStop': ['%u has not been stopped since this server started.',
+                  '%u از زمان روشن‌شدن این سرور متوقف نشده است.'],
 
   'nav.watch':   ['Watch', 'پایش'],
   'nav.domains': ['Domains', 'دامنه‌ها'],
@@ -470,7 +475,12 @@ const STR = {
   'ov.down': ['down', 'خاموش'],
   'ov.answering': ['answering', 'پاسخ می‌دهد'],
   'ov.noAnswer': ['no answer', 'بی‌پاسخ'],
-  'ov.uptime': ['up %t', '%t روشن'],
+  'ov.postStart': ['up, still starting', 'روشن، در حال تکمیل'],
+  'ov.unmanaged': ['up, outside systemd', 'روشن، خارج از systemd'],
+  'ov.noDns': ['no reply to a DNS query to %a', 'پرس‌وجوی DNS به %a بی‌جواب ماند'],
+  'ov.lastStart': ['last start %w', 'آخرین شروع %w'],
+  'ov.restarts': ['restarts: %h in 1 h, %d in 24 h', 'ری‌استارت: %h بار در ۱ ساعت، %d بار در ۲۴ ساعت'],
+  'ov.whyStopped': ['Log before the last stop', 'لاگ پیش از آخرین توقف'],
   'ov.dnsdist': ['DNS (dnsdist)', 'DNS (dnsdist)'],
   'ov.list': ['Allow-list', 'لیست دامنه‌ها'],
   'ov.inEffect': ['in effect', 'اعمال شده'],
@@ -594,6 +604,14 @@ $('themeBtn').addEventListener('click', () => {
 function hhmmss(ts) {
   if (!ts) return '-';
   return new Date(ts * 1000).toTimeString().slice(0, 8);
+}
+/** The time, with the date unless it was today. Isolated, so that a Persian
+ *  sentence does not turn the two around. */
+function dateTime(ts) {
+  const d = new Date(ts * 1000), p = (n) => String(n).padStart(2, '0');
+  const day = d.toDateString() === new Date().toDateString() ? ''
+    : `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} `;
+  return `\u2066${day}${hhmmss(ts)}\u2069`;
 }
 function span(secs) {
   const d = Math.max(0, secs);
@@ -957,8 +975,9 @@ function renderAllowIssues(d) {
   const issues = [];
   if (d.error) issues.push(`<div class="alert error">${esc(d.error)}</div>`);
   if (d.duplicates.length) {
-    issues.push(`<div class="alert warn">${t('allow.dupes', { n: d.duplicates.length })}: ` +
-      esc(d.duplicates.map((x) => `${x[0]}:${x[1]}`).join(', ')) + '</div>');
+    issues.push(`<div class="alert warn">${t('allow.dupes', { n: d.duplicates.length })}
+      <button class="ghost" ${WRITES} id="dedupe">${t('allow.dedupe')}</button><br><bdi>` +
+      esc(d.duplicates.map((x) => `${x[0]}:${x[1]}`).join(', ')) + '</bdi></div>');
   }
   if (d.invalid.length) {
     issues.push(`<div class="alert warn">${t('allow.invalid', { n: d.invalid.length })}: ` +
@@ -970,6 +989,12 @@ function renderAllowIssues(d) {
       (d.redundant.length > 8 ? ' …' : '') + '</div>');
   }
   $('allowIssues').innerHTML = issues.join('');
+  if ($('dedupe')) {
+    $('dedupe').addEventListener('click', async () => {
+      await preview('dedupe', '', '');
+      $('planBox').scrollIntoView({ block: 'nearest' });
+    });
+  }
 }
 
 function renderAllow() {
@@ -1043,10 +1068,10 @@ function renderPlan(p) {
       <span class="lbl">${t('allow.typeToConfirm', { t: esc(p.target) })}</span>
       <input id="applyConfirm" size="28" autocomplete="off" dir="ltr">
       <button id="applyGo" class="danger">${t('allow.applyBtn')}</button>
-      ${PEER_ENABLED ? `<button id="applyBoth" class="danger"
+      ${p.both ? `<button id="applyBoth" class="danger"
           title="${esc(t('mirror.hint'))}">${t('mirror.both')}</button>` : ''}
     </div>
-    ${PEER_ENABLED ? `<p class="hint">${t('mirror.hint')}</p>` : ''}
+    ${p.both ? `<p class="hint">${t('mirror.hint')}</p>` : ''}
     <div id="applyOut"></div>`);
   }
   box.innerHTML = parts.join('');
@@ -1137,6 +1162,7 @@ function renderChanges() {
 /* ================= lookup ================= */
 let LAST_LOOKUP = null;
 $('lkResolver').value = LOCAL_IP;
+$('lkResolver').disabled = READONLY;   // the server refuses another one
 $('lkGo').addEventListener('click', doLookup);
 $('lkName').addEventListener('keydown', (e) => { if (e.key === 'Enter') doLookup(); });
 
@@ -1357,6 +1383,23 @@ $('logGo').addEventListener('click', async () => {
   const r = await fetch(BASE + `/api/logs/${encodeURIComponent(which)}?lines=${encodeURIComponent(lines)}`);
   $('logOut').textContent = await r.text();
 });
+
+/** What the system logged just before a service was last stopped. */
+async function showLastStop(unit) {
+  showTab('logs');
+  const out = $('logOut');
+  out.textContent = t('logs.loading');
+  try {
+    const r = await api(`/api/services/${encodeURIComponent(unit)}/last-stop`);
+    const said = r.stopped_at ? t('logs.lastStop', { u: unit, w: dateTime(r.stopped_at) })
+      : t('logs.noStop', { u: unit });
+    // The log box is left-to-right; a Persian sentence in it is not.
+    out.textContent = (LANG === 'fa' ? `\u2067${said}\u2069` : said) +
+      (r.lines.length ? '\n\n' + r.lines.join('\n') : '');
+  } catch (e) {
+    out.textContent = e.message;
+  }
+}
 
 
 /* ================= role ================= */

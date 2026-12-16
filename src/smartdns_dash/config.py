@@ -22,7 +22,7 @@ from .addresses import (
     parse_bind_ips,
     resolve_public_ip,
 )
-from .i18n import Msg
+from .i18n import M, Msg
 
 DEFAULT_CONFIG_PATH = "/etc/smartdns-dashboard/config.ini"
 
@@ -74,6 +74,7 @@ class Config:
     alerts_log: bool = True
     alerts_problem_threshold: float = 0.25
     alerts_min_severity: str = "warning"
+    alerts_restarts: int = 3
     alerts_webhook_url: str = ""
     alerts_webhook_template: str = ""
     alerts_telegram_token: str = ""
@@ -108,6 +109,7 @@ class Config:
     console: str = "127.0.0.1:5199"
     key_var: str = "SMARTDNS_DNSDIST_KEY"
     grepq_limit: int = 600
+    dns_check: str = "auto"
     api_url: str = ""
     api_key_var: str = "SMARTDNS_DNSDIST_API_KEY"
 
@@ -191,6 +193,22 @@ class Config:
             out.add(self.spoof_ip)
         out.add(self.resolved_local_ip)
         return {a for a in out if a}
+
+    def dns_targets(self) -> list[str]:
+        """Where dnsdist on this machine should answer, for the health check.
+
+        Only addresses this machine really has: on a clone the configured one
+        may still be the original's, and that server would answer for us.
+        """
+        v = (self.dns_check or "").strip().lower()
+        if v in ("", "off", "none", "false", "no"):
+            return []
+        if v != "auto":
+            return [v]
+        mine = local_addresses()
+        known = [ip for ip in [*self.bind_ips(), self.resolved_local_ip]
+                 if ip in mine]
+        return list(dict.fromkeys(known)) or mine
 
     @property
     def display_name(self) -> str:
@@ -363,6 +381,7 @@ def load(path: str | None = None) -> Config:
     c.alerts_problem_threshold = gf("alerts", "problem_threshold",
                                     c.alerts_problem_threshold)
     c.alerts_min_severity = g("alerts", "min_severity", c.alerts_min_severity)
+    c.alerts_restarts = gi("alerts", "restarts_per_hour", c.alerts_restarts)
     c.alerts_webhook_url = g("alerts", "webhook_url", "")
     c.alerts_webhook_template = g("alerts", "webhook_template", "")
     c.alerts_telegram_token = g("alerts", "telegram_token", "")
@@ -385,6 +404,7 @@ def load(path: str | None = None) -> Config:
     c.console = g("dnsdist", "console", c.console)
     c.key_var = g("dnsdist", "key_var", c.key_var)
     c.grepq_limit = gi("dnsdist", "grepq_limit", c.grepq_limit)
+    c.dns_check = g("dnsdist", "dns_check", c.dns_check)
     c.api_url = g("dnsdist", "api_url", "")
     c.api_key_var = g("dnsdist", "api_key_var", c.api_key_var)
 
@@ -498,6 +518,58 @@ def allowed_client(c: Config, addr: str) -> bool:
         except ValueError:
             continue
     return False
+
+
+FIX_COPIED = ("smartdns-dashboard reconfigure --name auto --public-ip auto "
+              "--local-ip auto")
+
+
+def copied_values(c: Config) -> list[dict]:
+    """Explicit values that do not fit this machine: {option, detail, fix}.
+
+    A cloned VM brings the original's config.ini along. `auto` finds the new
+    machine's values by itself, but a name or an address written out stays the
+    original's, and an upgrade rightly leaves it alone. It may also be meant,
+    so this is only ever pointed out.
+    """
+    out: list[dict] = []
+
+    def add(option: str, detail: Msg, fix: str = FIX_COPIED) -> None:
+        out.append({"option": option, "detail": detail, "fix": fix})
+
+    host = socket.gethostname()
+    name = c.name.strip()
+    if name.lower() not in ("", "auto", host.lower(),
+                            host.lower().split(".")[0]):
+        add("name", M(
+            f"[server] name is {name}, but this machine is called {host}. "
+            "Fine if you chose it; on a clone it is the original's.",
+            f"مقدار [server] name برابر {name} است، ولی نام این ماشین {host} "
+            "است. اگر خودت انتخابش کرده‌ای مشکلی نیست؛ روی کلون، نام سرور "
+            "اصلی است."))
+    if c.public.pinned:
+        add("public_ip", c.public.pinned)
+
+    mine = local_addresses()
+    local = c.local_ip.strip()
+    if local.lower() not in ("", "auto") and mine and local not in mine:
+        add("local_ip", M(
+            f"[server] local_ip is {local}, but this machine has "
+            f"{', '.join(mine)}.",
+            f"مقدار [server] local_ip برابر {local} است، ولی آدرس این ماشین "
+            f"{'، '.join(mine)} است."))
+
+    peer = c.peer_host.strip()
+    us = {*mine, host.lower(), host.lower().split(".")[0], "localhost",
+          "127.0.0.1", c.env().get(c.public_ip_var, "").strip()}
+    if peer and peer.lower() in us:
+        add("peer.host", M(
+            f"[peer] host is {peer}, which is this server itself, so it is "
+            "compared with itself.",
+            f"مقدار [peer] host برابر {peer} است، یعنی همین سرور؛ پس با خودش "
+            "مقایسه می‌شود."),
+            "smartdns-dashboard reconfigure --peer-host OTHER-SERVER")
+    return out
 
 
 def warnings(c: Config) -> list[str | Msg]:

@@ -17,7 +17,7 @@ import pytest
 from smartdns_dash import __version__, alerts, identity
 from smartdns_dash import addresses as adr
 from smartdns_dash.__main__ import main
-from smartdns_dash.config import load, warnings
+from smartdns_dash.config import copied_values, load, warnings
 from smartdns_dash.i18n import pick, pick_all
 from smartdns_dash.state import AppState
 from smartdns_dash.store import Store
@@ -535,3 +535,72 @@ def test_status_is_one_line_even_with_a_broken_config(deployment, capsys):
     assert main(["-c", deployment.config, "status", "--json"]) == 2
     row = json.loads(capsys.readouterr().out)
     assert row["error"] == "config error" and row["version"] == __version__
+
+
+# --------------------------------------------------------------------------
+# values written out in a config that came along from another server
+# --------------------------------------------------------------------------
+
+FIX = ("smartdns-dashboard reconfigure --name auto --public-ip auto "
+       "--local-ip auto")
+
+
+@pytest.fixture
+def copied(server):
+    """A clone with the original's values, and itself as its own peer."""
+    c = server(f"SMARTDNS_PUBLIC_IP={MINE}", spoof(MINE), name="DNS-01",
+               public_ip=OLD, local_ip="10.9.9.9")
+    with open(c.path) as fh:
+        text = fh.read()
+    with open(c.path, "w") as fh:
+        fh.write(text.replace("host =\n", f"host = {MINE}\n"))
+    return load(c.path)
+
+
+def test_each_value_from_another_server_is_named(copied):
+    found = {v["option"]: pick(v["detail"]) for v in copied_values(copied)}
+    assert list(found) == ["name", "public_ip", "local_ip", "peer.host"]
+    assert "DNS-01" in found["name"]
+    assert socket.gethostname() in found["name"]
+    assert OLD in found["public_ip"] and MINE in found["public_ip"]
+    assert "10.9.9.9" in found["local_ip"] and "10.0.0.5" in found["local_ip"]
+    assert MINE in found["peer.host"]
+
+
+def test_auto_and_matching_values_are_not_reported(server):
+    env = f"SMARTDNS_PUBLIC_IP={MINE}"
+    assert copied_values(server(env, spoof(MINE))) == []
+    assert copied_values(server(
+        env, name=socket.gethostname().upper(), public_ip=MINE,
+        local_ip="10.0.0.5")) == []
+
+
+def test_the_original_as_peer_is_not_this_server(server):
+    """Its address is in our stale local_ip, and still is not ours."""
+    c = server(f"SMARTDNS_PUBLIC_IP={MINE}", local_ip="10.0.0.9")
+    c.peer_host = "10.0.0.9"
+    assert [v["option"] for v in copied_values(c)] == ["local_ip"]
+
+
+def test_doctor_and_check_print_the_exact_fix(copied, capsys):
+    for command in ("doctor", "check"):
+        main(["-c", copied.path, command])
+        out = capsys.readouterr().out
+        assert FIX in out
+        assert out.count("public_ip is pinned") == 1
+        assert "this machine is called" in out
+        assert "--peer-host" in out
+
+
+def test_the_exact_fix_fixes_it(copied, capsys):
+    assert main(["-c", copied.path, *FIX.split()[1:]]) == 0
+    left = copied_values(load(copied.path))
+    assert [v["option"] for v in left] == ["peer.host"]
+
+
+def test_status_lists_the_copied_values(copied, capsys):
+    s = _status(load(copied.path), capsys)
+    assert [v["option"] for v in s["copied_values"]] == [
+        "name", "public_ip", "local_ip", "peer.host"]
+    assert all(v["fix"] and isinstance(v["detail"], str)
+               for v in s["copied_values"])

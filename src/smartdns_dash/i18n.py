@@ -158,6 +158,22 @@ def invalid_hostname(target: str) -> Msg:
         "می‌رود — بدون پروتکل، بدون پورت، بدون مسیر، بدون wildcard.")
 
 
+LOOKUP_RESOLVER = M(
+    "Only an operator may ask a resolver other than this server's own.",
+    "فقط اپراتور می‌تواند از resolver دیگری جز خود این سرور بپرسد.")
+
+
+def still_covered(pairs: list[tuple[str, str]]) -> Msg:
+    """`pairs` is (name, the suffix that stays and covers it)."""
+    shown = ", ".join(f"{n} ({c})" for n, c in pairs[:20])
+    shown += " ..." if len(pairs) > 20 else ""
+    return M(
+        "Still proxied after this change, because a broader suffix (in "
+        f"brackets) stays in the list: {shown}",
+        "بعد از این تغییر هم پروکسی می‌شود، چون پسوند گسترده‌تری (داخل پرانتز) "
+        f"در لیست می‌ماند: {shown}")
+
+
 def subsumes(target: str, captured: list[str]) -> Msg:
     shown = ", ".join(captured[:20]) + (" ..." if len(captured) > 20 else "")
     return M(
@@ -406,6 +422,27 @@ def group_enable_warning(group: str, count: int) -> Msg:
         "کردند غیرفعال شده بودند.")
 
 
+NO_DUPLICATES = M("The list has no duplicate lines.",
+                  "لیست هیچ خط تکراری ندارد.")
+
+
+def dedupe_note(lines: int, names: int) -> Msg:
+    return M(
+        f"{lines} repeated line(s) are commented out, not deleted. The first "
+        f"line of each name stays, with its comment and group. The same "
+        f"{names} names stay proxied.",
+        f"{fa(lines)} خط تکراری به توضیح تبدیل می‌شود و حذف نمی‌شود. خط اول هر "
+        f"نام با توضیح و گروهش می‌ماند. همان {fa(names)} نام همچنان پروکسی "
+        "می‌شوند.")
+
+
+DEDUPE_ONE_SERVER = M(
+    "The other server's file may have different duplicates. Remove them "
+    "there, in its own dashboard.",
+    "فایل سرور دیگر ممکن است تکراری‌های دیگری داشته باشد. همان‌جا، در داشبورد "
+    "خودش، حذفشان کن.")
+
+
 def tag_note(target: str, group: str) -> Msg:
     if group:
         return M(
@@ -519,6 +556,33 @@ MIRROR_DIVERGED = M(
     "لیست دو سرور از قبل با هم تفاوت دارد، پس نوشتن آینه‌ای رد شد — وگرنه هر "
     "چیزی که روی سرور دیگر متفاوت است پاک می‌شد. اول در پنل مقایسه سرورها "
     "هم‌ترازشان کن، بعد دوباره امتحان کن.")
+
+MIRROR_FILES_DIFFER = M(
+    "Both servers list the same names, but the two files are not the same: "
+    "comments, groups or disabled lines differ. Writing one over the other "
+    "would lose them, so nothing was changed. Apply the change on each server "
+    "separately, or first copy domains.txt from one to the other.",
+    "هر دو سرور نام‌های یکسانی دارند، اما خود دو فایل یکی نیستند: توضیح‌ها، "
+    "گروه‌ها یا خط‌های غیرفعال فرق دارند. نوشتن یکی روی دیگری آن‌ها را از بین "
+    "می‌برد، پس چیزی تغییر نکرد. تغییر را روی هر سرور جداگانه اعمال کن، یا اول "
+    "domains.txt را از یکی به دیگری کپی کن.")
+
+MIRROR_PEER_CHANGED = M(
+    "The other server has the new list, but restarting its services did not "
+    "finish. Nothing was changed here, so the two servers now DIFFER. Restart "
+    "the services there, then apply the change here; or restore the backup "
+    "there.",
+    "سرور دیگر لیست جدید را دارد، اما راه‌اندازی دوباره سرویس‌هایش کامل نشد. "
+    "اینجا چیزی تغییر نکرد، پس اکنون دو سرور متفاوت‌اند. سرویس‌ها را آنجا دوباره "
+    "راه‌اندازی کن و بعد تغییر را اینجا اعمال کن؛ یا پشتیبان آنجا را برگردان.")
+
+MIRROR_PEER_UNKNOWN = M(
+    "The connection to the other server ended before it reported the result, "
+    "so it is not known which list it has. Nothing was changed here. Check the "
+    "Server diff panel before you try again.",
+    "ارتباط با سرور دیگر پیش از اعلام نتیجه قطع شد، پس معلوم نیست کدام لیست "
+    "را دارد. اینجا چیزی تغییر نکرد. پیش از تلاش دوباره پنل مقایسه سرورها را "
+    "ببین.")
 
 MIRROR_PEER_FAILED = M(
     "The change failed on the peer, so it was NOT applied here either. Both "

@@ -8,6 +8,8 @@ entire debugging session, so the dashboard puts it in the header.
 
 Process start time is read from /proc rather than parsed out of systemd's
 human-readable ActiveEnterTimestamp, which is locale- and timezone-dependent.
+Where systemd's own record is needed, the `...Monotonic` form of a timestamp is
+used: a plain number of microseconds.
 """
 
 from __future__ import annotations
@@ -67,17 +69,67 @@ def _systemctl_show(unit: str, props: Sequence[str]) -> dict[str, str]:
     return out
 
 
+def _number(props: dict[str, str], name: str) -> int:
+    try:
+        return int(props.get(name) or 0)
+    except ValueError:
+        return 0
+
+
+def _wall_clock(monotonic_us: int) -> float | None:
+    """A systemd `...Monotonic` timestamp as unix time. 0 means never."""
+    if monotonic_us <= 0 or not hasattr(time, "clock_gettime"):
+        return None
+    return time.time() - time.monotonic() + monotonic_us / 1e6
+
+
+def _boot_id() -> str:
+    try:
+        with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def unit_state(active: str, sub: str, pid: int,
+               answering: bool | None = None) -> str:
+    """What a unit is doing for its clients, in one word.
+
+    systemd's word is not enough. A unit whose ExecStartPost scripts take a
+    minute is "activating" for that minute although its main process has been
+    serving all along, and a running process may have stopped answering.
+    `answering` is the result of really asking: True, False, or None when that
+    was not possible or proves nothing.
+
+      up          running
+      post_start  serving; its post-start scripts are still running
+      changing    being started or stopped by systemd, and still answering
+      mute        its process runs, but it does not answer
+      unmanaged   it answers, although systemd says it is not running
+      down        not running, and nothing says otherwise
+    """
+    if ((active == "active" and sub == "running") or active == "reloading"):
+        return "mute" if answering is False else "up"
+    if active == "activating" and sub == "start-post" and pid:
+        return "mute" if answering is False else "post_start"
+    if answering:
+        return ("changing" if active in ("activating", "deactivating")
+                else "unmanaged")
+    return "down"
+
+
 def service_status(unit: str) -> dict:
     props = _systemctl_show(unit, [
         "ActiveState", "SubState", "MainPID", "ActiveEnterTimestamp",
         "NRestarts", "Result", "ExecMainStatus",
+        "ExecMainStartTimestampMonotonic",
     ])
-    pid = 0
-    try:
-        pid = int(props.get("MainPID", "0") or 0)
-    except ValueError:
-        pid = 0
+    pid = _number(props, "MainPID")
     started = process_start_time(pid) if pid else None
+    main_us = _number(props, "ExecMainStartTimestampMonotonic")
+    # Names one start of the main process, whatever the clock does later.
+    start_key = (f"{_boot_id()}:{main_us}" if main_us
+                 else f"{_boot_id()}:pid{pid}" if pid else "")
     return {
         "unit": unit,
         "active_state": props.get("ActiveState", "unknown"),
@@ -88,15 +140,93 @@ def service_status(unit: str) -> dict:
         "uptime_s": (time.time() - started) if started else None,
         "restarts": props.get("NRestarts", ""),
         "result": props.get("Result", ""),
-        "healthy": props.get("ActiveState") == "active"
-                   and props.get("SubState") == "running",
+        # The last start of the main process, even if it has ended since.
+        "last_start": _wall_clock(main_us) or started,
+        "start_key": start_key,
+        **judged(props.get("ActiveState", "unknown"),
+                 props.get("SubState", ""), pid),
     }
 
 
-def staleness(unit: str, watch_paths: Sequence[str]) -> dict:
+def judged(active: str, sub: str, pid: int,
+           answering: bool | None = None) -> dict:
+    state = unit_state(active, sub, pid, answering)
+    return {"state": state, "answering": answering,
+            "healthy": state in ("up", "post_start")}
+
+
+def accepts_connections(pid: int, port: int = 443) -> bool | None:
+    """Is the proxy open for business: does anything listen on its HTTPS port,
+    or else does process `pid` listen on any port at all?
+
+    Read from the kernel's tables. Connecting instead would leave a nameless,
+    failed connection in sniproxy's log every time. None: cannot tell.
+    """
+    sockets, known = set(), False
+    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(table, encoding="ascii") as fh:
+                next(fh, None)
+                for line in fh:
+                    f = line.split()
+                    # The kernel lists listening sockets first. Stopping here
+                    # keeps this cheap with 50,000 connections open.
+                    if f[3] != "0A":
+                        break
+                    if int(f[1].rsplit(":", 1)[1], 16) == port:
+                        return True
+                    sockets.add(f"socket:[{f[9]}]")
+            known = True
+        except (OSError, ValueError, IndexError):
+            continue
+    if not known:
+        return None
+    fds = f"/proc/{pid}/fd"
+    try:
+        for fd in os.listdir(fds):
+            try:
+                if os.readlink(f"{fds}/{fd}") in sockets:
+                    return True
+            except OSError:
+                continue
+    except OSError:
+        return None
+    return False
+
+
+def before_last_stop(unit: str, lines: int = 10) -> dict:
+    """What the whole system logged just before `unit` was last stopped.
+
+    The unit's own log only says that systemd stopped it. Who asked for it
+    (a timer, a cron job, somebody's shell) is in the lines before that.
+    """
+    props = _systemctl_show(unit, ["ActiveExitTimestampMonotonic",
+                                   "InactiveEnterTimestampMonotonic"])
+    leaving = _number(props, "ActiveExitTimestampMonotonic")
+    stopped = _number(props, "InactiveEnterTimestampMonotonic")
+    # "Active" ends when the stop begins, which is the moment we want. A unit
+    # stopped while it was still starting was never active, so that stamp may
+    # belong to an earlier round: then the end of the stop has to do.
+    when = _wall_clock(leaving if stopped - leaving < 300e6 else stopped)
+    if when is None:
+        return {"unit": unit, "stopped_at": None, "lines": []}
+    cmd = ["journalctl", "--until", f"@{when + 0.1:.3f}", "-n",
+           str(int(lines)), "--no-pager", "-o", "short-iso"]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True,
+                              errors="replace", timeout=10)
+        text = proc.stdout or proc.stderr or ""
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        text = f"journalctl unavailable: {exc}"
+    return {"unit": unit, "stopped_at": when,
+            "lines": [l for l in text.splitlines() if l.strip()][-lines:]}
+
+
+def staleness(unit: str, watch_paths: Sequence[str],
+              st: dict | None = None) -> dict:
     """Compare a unit's start time against the mtime of the files that feed
     its config. Newer file than process = the running config is stale."""
-    st = service_status(unit)
+    st = st or service_status(unit)
     started = st.get("started_at")
     files: list[dict] = []
     newest = None

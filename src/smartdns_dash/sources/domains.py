@@ -300,6 +300,14 @@ def parse(path: str) -> ParsedFile:
         pf.entries.append(Entry(lineno=i, suffix=suffix, raw=raw,
                                 comment=(comment.strip() if sep else ""),
                                 group=group))
+    # "Remove duplicates" leaves commented-out copies behind. One of a name
+    # that is listed is not a name that is switched off; and of several, only
+    # the first counts, so that switching it on brings back one line.
+    off: dict[str, Entry] = {}
+    for e in pf.disabled:
+        if e.suffix not in seen:
+            off.setdefault(e.suffix, e)
+    pf.disabled = list(off.values())
     return pf
 
 
@@ -324,7 +332,7 @@ def normalize_text(text: str) -> list[str]:
 @dataclass
 class Plan:
     token: str
-    action: str                       # "add" | "disable"
+    action: str                       # see _rebuild for the list
     target: str
     ok: bool
     # Each entry is an i18n message dict: {"en": ..., "fa": ...}
@@ -450,6 +458,20 @@ def build_add_plan(path: str, candidate: str,
     return plan
 
 
+def _copies(pf: ParsedFile, names: set[str]) -> list[int]:
+    """Line numbers of every active line with one of these names. A name may
+    be in the file more than once, and one copy left over keeps it proxied."""
+    return sorted([e.lineno for e in pf.entries if e.suffix in names]
+                  + [n for n, s in pf.duplicates if s in names])
+
+
+def _still_covered(pf: ParsedFile, names: set[str]) -> list[tuple[str, str]]:
+    """Which of these stay proxied once their own lines are gone."""
+    rest = set(pf.active) - names
+    pairs = [(n, _match_in(n, rest)) for n in sorted(names)]
+    return [(n, c) for n, c in pairs if c]
+
+
 def build_disable_plan(path: str, target: str, reason: str = "") -> Plan:
     """Comment a suffix out. This is the recovery path when a recent addition
     breaks something - faster and safer than deleting the line."""
@@ -474,9 +496,11 @@ def build_disable_plan(path: str, target: str, reason: str = "") -> Plan:
     tag = f"{DISABLED_PREFIX} {stamp}"
     if reason.strip():
         tag += " - " + _clean_reason(reason)
-    for e in hits:
-        new_lines[e.lineno - 1] = (
-            f"{tag}{DISABLED_DELIM}{pf.lines[e.lineno - 1]}")
+    for n in _copies(pf, {target}):
+        new_lines[n - 1] = f"{tag}{DISABLED_DELIM}{pf.lines[n - 1]}"
+    covered = _still_covered(pf, {target})
+    if covered:
+        plan.warnings.append(i18n.still_covered(covered))
 
     plan.diff = "".join(difflib.unified_diff(
         [l + "\n" for l in pf.lines],
@@ -574,11 +598,13 @@ def build_group_plan(path: str, group: str, action: str,
         tag = f"{DISABLED_PREFIX} {stamp}"
         if reason.strip():
             tag += " - " + _clean_reason(reason)
-        for e in active:
-            new_lines[e.lineno - 1] = (
-                f"{tag}{DISABLED_DELIM}{pf.lines[e.lineno - 1]}")
-            touched.append(e.suffix)
+        touched = [e.suffix for e in active]
+        for n in _copies(pf, set(touched)):
+            new_lines[n - 1] = f"{tag}{DISABLED_DELIM}{pf.lines[n - 1]}"
         plan.warnings.append(i18n.group_disable_warning(group, len(touched)))
+        covered = _still_covered(pf, set(touched))
+        if covered:
+            plan.warnings.append(i18n.still_covered(covered))
     else:
         if not disabled:
             plan.blockers.append(i18n.group_already_on(group))
@@ -600,6 +626,50 @@ def build_group_plan(path: str, group: str, action: str,
     plan.ok = bool(touched)
     if not plan.ok:
         plan.blockers.append(i18n.plain("nothing to change"))
+    return plan
+
+
+# What the operator types to confirm: there is no single name to repeat.
+DEDUPE_TARGET = "remove-duplicates"
+
+
+def build_dedupe_plan(path: str) -> Plan:
+    """Comment out every repeated line and keep the first of each name.
+
+    Commented out like a disabled entry rather than deleted, so nothing is
+    lost and the diff shows exactly what goes. The names that are proxied do
+    not change, which is checked here and not just assumed.
+    """
+    plan = Plan(token=secrets.token_urlsafe(18), action="dedupe",
+                target=DEDUPE_TARGET, ok=False)
+    pf = parse(path)
+    if pf.error:
+        plan.blockers.append(i18n.plain(pf.error))
+        return plan
+    plan.file_mtime = pf.mtime
+    plan.file_sha256 = pf.sha256
+    if not pf.duplicates:
+        plan.blockers.append(i18n.NO_DUPLICATES)
+        return plan
+
+    new_lines = list(pf.lines)
+    tag = (f"{DISABLED_PREFIX} {time.strftime('%Y-%m-%d %H:%M:%S')}"
+           " - duplicate")
+    for lineno, _ in pf.duplicates:
+        new_lines[lineno - 1] = (
+            f"{tag}{DISABLED_DELIM}{pf.lines[lineno - 1]}")
+
+    plan.rendered = "\n".join(new_lines) + "\n"
+    if normalize_text(plan.rendered) != pf.normalized():
+        plan.blockers.append(i18n.plain("this would change which names are "
+                                        "listed - not doing it"))
+        return plan
+    plan.diff = "".join(difflib.unified_diff(
+        [line + "\n" for line in pf.lines],
+        [line + "\n" for line in new_lines],
+        fromfile=f"a{path}", tofile=f"b{path}", n=3))
+    plan.notes.append(i18n.dedupe_note(len(pf.duplicates), len(pf.entries)))
+    plan.ok = True
     return plan
 
 
@@ -631,13 +701,13 @@ def build_tag_plan(path: str, target: str, group: str) -> Plan:
         return plan
 
     new_lines = list(pf.lines)
-    for e in hits:
-        line = new_lines[e.lineno - 1]
+    for n in _copies(pf, {target}):
+        line = new_lines[n - 1]
         code, sep, comment = line.partition("#")
         comment = GROUP_INLINE_RE.sub("", comment).strip() if sep else ""
         if group:
             comment = (comment + " " if comment else "") + f"@group {group}"
-        new_lines[e.lineno - 1] = (
+        new_lines[n - 1] = (
             f"{code.rstrip()}  # {comment}".rstrip() if comment
             else code.rstrip())
 
@@ -699,6 +769,28 @@ def diff_backup(backup_path: str, current_path: str) -> str:
         tofile="current " + os.path.basename(current_path), n=3))
 
 
+def not_applicable(plan: Plan, path: str) -> dict | None:
+    """Why this plan must not be written to `path`, or None. Above all: the
+    file changed since the plan was built."""
+    if not plan.ok:
+        return i18n.apply_blocked()
+    try:
+        current_mtime = os.path.getmtime(path)
+    except OSError as exc:
+        return i18n.plain(f"cannot stat {path}: {exc}")
+    if plan.file_mtime and abs(current_mtime - plan.file_mtime) > 0.001:
+        return i18n.file_changed()
+    if plan.file_sha256:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                current_sha = _sha256(fh.read())
+        except OSError as exc:
+            return i18n.plain(f"cannot read {path}: {exc}")
+        if current_sha != plan.file_sha256:
+            return i18n.file_changed()
+    return None
+
+
 def apply_plan(plan: Plan, path: str, backup_dir: str,
                update_script: str, restart_units: Sequence[str],
                timeout: int = 120) -> dict:
@@ -714,29 +806,9 @@ def apply_plan(plan: Plan, path: str, backup_dir: str,
         result["steps"].append({"name": name, "ok": bool(ok),
                                 "detail": detail[-4000:]})
 
-    if not plan.ok:
-        result["error"] = i18n.apply_blocked()
+    result["error"] = not_applicable(plan, path)
+    if result["error"]:
         return result
-
-    # Refuse if the file changed since the plan was built.
-    try:
-        current_mtime = os.path.getmtime(path)
-    except OSError as exc:
-        result["error"] = i18n.plain(f"cannot stat {path}: {exc}")
-        return result
-    if plan.file_mtime and abs(current_mtime - plan.file_mtime) > 0.001:
-        result["error"] = i18n.file_changed()
-        return result
-    if plan.file_sha256:
-        try:
-            with open(path, encoding="utf-8", errors="replace") as fh:
-                current_sha = _sha256(fh.read())
-        except OSError as exc:
-            result["error"] = i18n.plain(f"cannot read {path}: {exc}")
-            return result
-        if current_sha != plan.file_sha256:
-            result["error"] = i18n.file_changed()
-            return result
 
     try:
         bak = backup(path, backup_dir)
@@ -796,7 +868,7 @@ def _rebuild(plan: Plan, path: str) -> str:
     if not plan.rendered:
         raise ValueError("plan carries no rendered content - re-run preview")
     if plan.action not in ("add", "disable", "enable", "tag",
-                           "group-disable", "group-enable"):
+                           "group-disable", "group-enable", "dedupe"):
         raise ValueError(f"unknown action {plan.action!r}")
     return plan.rendered
 

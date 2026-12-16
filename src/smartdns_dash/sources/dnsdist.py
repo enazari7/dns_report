@@ -26,11 +26,17 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
+import select
 import shutil
+import socket
+import struct
 import subprocess
 import time
 import urllib.error
 import urllib.request
+
+from .domains import valid_hostname
 
 IPPORT_RE = re.compile(
     r"^(?:\d{1,3}(?:\.\d{1,3}){3}|\[[0-9A-Fa-f:.]+\]|[0-9A-Fa-f:]+):\d{1,5}$")
@@ -61,18 +67,31 @@ class DnsdistConsole:
                     "exists and contains the key variable")
         return None
 
-    def run(self, lua: str) -> str:
+    def problem(self) -> str | None:
+        """None if the console answers, else the reason. Unlike `available`
+        this really asks, so it costs a process."""
+        reason = self.available()
+        if reason:
+            return reason
+        try:
+            self.run("showVersion()", timeout=3)
+        except DnsdistError as exc:
+            return str(exc)
+        return None
+
+    def run(self, lua: str, timeout: float | None = None) -> str:
+        timeout = timeout or self.timeout
         key = self._key_getter()
         if not key:
             raise DnsdistError("dnsdist console key unavailable")
         cmd = [self.binary, "-c", self.console, "-k", key, "-e", lua]
         try:
             proc = subprocess.run(cmd, capture_output=True, text=True,
-                                  timeout=self.timeout)
+                                  timeout=timeout)
         except FileNotFoundError:
             raise DnsdistError(f"{self.binary} not found")
         except subprocess.TimeoutExpired:
-            raise DnsdistError(f"console timed out after {self.timeout}s")
+            raise DnsdistError(f"console timed out after {timeout}s")
         out = (proc.stdout or "")
         err = (proc.stderr or "").strip()
         if proc.returncode != 0:
@@ -313,14 +332,55 @@ def fetch_stats(api_url: str, api_key: str | None,
         return {}
 
 
+def answers(name: str, servers: list[str], port: int = 53,
+            timeout: float = 1.5) -> bool:
+    """Does a DNS server at any of these addresses answer at all?
+
+    One small UDP query, repeated once because a single packet may get lost.
+    Every answer counts, also a refusal: the question is whether anybody is
+    there. No subprocess, so it is cheap enough for every status poll.
+    """
+    qid = secrets.token_bytes(2)
+    labels = b"".join(bytes([len(p)]) + p
+                      for p in name.encode("ascii", "ignore").split(b"."))
+    query = (qid + struct.pack(">HHHHH", 0x0100, 1, 0, 0, 0)
+             + labels + b"\0" + struct.pack(">HH", 1, 1))
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        for _ in range(2):
+            for server in servers:
+                try:
+                    s.sendto(query, (server, port))
+                except OSError:
+                    pass
+            deadline = time.monotonic() + timeout / 2
+            while (left := deadline - time.monotonic()) > 0:
+                if not select.select([s], [], [], left)[0]:
+                    break
+                try:
+                    data, (peer, _) = s.recvfrom(4096)
+                except OSError:
+                    continue
+                if (peer in servers and data[:2] == qid and len(data) >= 12
+                        and data[2] & 0x80):
+                    return True
+    return False
+
+
 def dig(name: str, server: str, qtype: str = "A",
         timeout: float = 4.0) -> dict:
     """Run dig against a specific resolver. Falls back gracefully if dig is
-    not installed (apt install dnsutils)."""
+    not installed (apt install dnsutils).
+
+    The name must be a host name: dig reads its arguments for options first.
+    """
+    if not valid_hostname(name):
+        return {"error": "not a host name", "answers": [], "qtype": qtype,
+                "server": server}
     if shutil.which("dig") is None:
         return {"error": "dig not installed (apt install dnsutils)",
                 "answers": [], "qtype": qtype, "server": server}
-    cmd = ["dig", "+time=2", "+tries=1", "+short", f"@{server}", name, qtype]
+    cmd = ["dig", "+time=2", "+tries=1", "+short", f"@{server}",
+           "-q", name, "-t", qtype]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True,
                               timeout=timeout)

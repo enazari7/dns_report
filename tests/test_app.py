@@ -2,7 +2,14 @@
 
 from __future__ import annotations
 
+import subprocess
+
 import pytest
+
+from smartdns_dash.sources import dnsdist
+
+# The fixture in conftest.py replaces it in every test.
+from smartdns_dash.sources.dnsdist import dig as real_dig
 
 # --------------------------------------------------------------------------
 # authentication
@@ -230,6 +237,37 @@ def test_lookup_reports_covering_suffixes(client):
     d = client.get("/api/lookup", params={"name": "x.codmwest.com"}).json()
     assert d["matched_suffix"] == "codmwest.com"
     assert "codmwest.com" in d["covering_candidates"]
+
+
+@pytest.mark.parametrize("name", ["", "example", "a b.com", "-a.example.com",
+                                  "http://a.com/", "a..com"])
+def test_lookup_takes_host_names_only(client, name):
+    assert client.get("/api/lookup", params={"name": name}).status_code == 400
+
+
+def test_dig_is_never_run_for_anything_but_a_host_name(monkeypatch):
+    ran = []
+    monkeypatch.setattr(dnsdist.shutil, "which", lambda name: name)
+    monkeypatch.setattr(
+        dnsdist.subprocess, "run",
+        lambda cmd, **kw: ran.append(cmd)
+        or subprocess.CompletedProcess(cmd, 0, "192.0.2.1\n", ""))
+    assert real_dig("-a.example.com", "127.0.0.1")["error"]
+    assert ran == []
+    assert real_dig("a.example.com", "127.0.0.1")["answers"] == ["192.0.2.1"]
+    assert ran[0][-4:] == ["-q", "a.example.com", "-t", "A"]
+
+
+def test_only_an_operator_may_choose_the_lookup_resolver(
+        client, viewer_client):
+    ask = {"name": "a.example.com", "resolver": "192.0.2.53"}
+    assert viewer_client.get("/api/lookup", params=ask).status_code == 403
+    assert client.get("/api/lookup", params=ask).status_code == 200
+    own = client.get("/api/lookup",
+                     params={"name": "a.example.com"}).json()["resolver"]
+    for resolver in ("", own):
+        assert viewer_client.get("/api/lookup", params={
+            "name": "a.example.com", "resolver": resolver}).status_code == 200
 
 
 def test_lookup_rejects_a_non_ip_resolver(client):

@@ -47,13 +47,13 @@ shortest description of what this tool promises not to do.
 | **Overview** | The first screen: what is failing now, the state of every component, traffic, the latest connections and the busiest clients. |
 | **Debug client** | Pick a client IP. One side: what sniproxy actually routed. Other side: what that client asked for that went upstream, i.e. **not** proxied. The candidate list when a game breaks. |
 | **Live feed** | Merged tail of `https_access.log` and `http_access.log`, streamed over SSE. Rows flagged when the origin is `NONE` or the SNI is empty. |
-| **Allow-list** | Every active suffix, plus duplicates, unparsable lines, and entries already covered by a broader suffix. Add and disable go through the guarded flow. |
+| **Allow-list** | Every active suffix, plus duplicates, unparsable lines, and entries already covered by a broader suffix. Adding, disabling and removing duplicates go through the guarded flow. |
 | **Lookup** | Does this hostname match an active suffix, which one, and what does `dig` return from this server right now. |
 | **Server diff** | Normalized active list from both boxes, showing what exists on only one. SSH or paste. |
 | **Backups** | Everything in `/root/smartdns-backups/`, diffed against current, with one-click restore. |
 | **Port watch** | TCP SYNs to ports other than 53/80/443 that never got a SYN-ACK. Opt-in; runs a live capture. |
 | **Traffic** | Bandwidth and connection counts over time, top clients and top destinations. Inline SVG, no chart library. |
-| **Events** | Conditions currently true, with durations, plus history. A service down for an hour is one event, not one row per poll. |
+| **Events** | Conditions currently true, with durations, plus history. A service down for an hour is one event, not one row per poll. A service that was restarted 3 times within an hour is reported too. |
 | **Audit** | Every attempt to change something, successful or refused, and every hostname the server has ever seen with its real first-seen time. |
 | **Logs** | `sniproxy` error log, `update.log`, and journals for sniproxy / dnsdist / unbound. |
 
@@ -221,8 +221,9 @@ ssh -N -L 9444:127.0.0.1:9443 root@<server-2>
 Then open `http://127.0.0.1:9443` and `http://127.0.0.1:9444` — both servers in
 two tabs, nothing exposed, no firewall change.
 
-Over an existing WireGuard interface instead, set `bind` to the tunnel address.
-Any device already on the tunnel, phone included, reaches it directly.
+Over an existing WireGuard interface instead, install with the tunnel address
+and the tunnel's network: `--bind 10.8.0.1 --allow-ips 10.8.0.0/24`. Any device
+already on the tunnel, phone included, reaches it directly.
 
 ---
 
@@ -535,8 +536,9 @@ put its hostnames in a group and switch the group off in one change.
 With two servers, **Apply to both** does the change on the peer and here in one
 action. The peer goes first on purpose: if it fails, this server is left
 untouched and the pair stays matched rather than diverging — which is the state
-this feature exists to prevent. It refuses outright if the two lists already
-differ.
+this feature exists to prevent. The peer replaces its file only once the whole
+new list has arrived, and puts the old one back if its update script fails. It
+refuses outright if the two files already differ, comments and groups included.
 
 ---
 
@@ -555,7 +557,8 @@ Nothing is written without all of these:
   automatically.
 - **Diff preview** → the exact unified diff of the change, and what gets
   written is byte-for-byte what you reviewed.
-- **Typed confirmation** → you must type the domain itself, not click OK.
+- **Typed confirmation** → you must type the domain itself (or
+  `remove-duplicates` for that action), not click OK.
 - **File changed since preview** → refused; re-run the preview.
 - **Single-use, 5-minute plan token** → a stale browser tab cannot replay a
   write. One change at a time, enforced by a lock.
@@ -608,6 +611,16 @@ rate-limit bucket.
 **"dnsdist console" chip is red.** Run `smartdns-dashboard check` — it reports
 whether the key is readable. Usually `smartdns.env` is unreadable or `key_var`
 does not match the variable name in the file.
+
+**"dnsdist is running and its console answers, but a DNS query got no answer."**
+Every status poll sends dnsdist one query from this server. If clients are fine,
+dnsdist's ACL does not include the server's own address: add it, or set
+`[dnsdist] dns_check = off`.
+
+**"... restarted N times in the last hour."** Open **Log before the last stop**
+next to the service in the Overview. The lines before "Stopping" usually show the
+timer, cron job or login that asked for it. Set the limit with
+`[alerts] restarts_per_hour`; 0 switches the warning off.
 
 **The public address is unknown or wrong.** Run `smartdns-dashboard doctor`: it
 lists every address it found and the file each came from. Normally the fix is
@@ -709,6 +722,8 @@ smartdns-dashboard/
 │   ├── test_demo.py            the demo feeds the app and cleans up
 │   ├── test_expose.py          outside access: every refusal, on and off
 │   ├── test_identity.py        public address, clones, the fleet line
+│   ├── test_services.py        service states, restarts, the DNS check
+│   ├── test_mirror.py          one change on both servers, duplicate names
 │   ├── installer_sandbox.sh    the real installer, as root, in a throwaway box
 │   └── test_installer.py       install.py integrity and non-interactive flags
 └── src/smartdns_dash/

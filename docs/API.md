@@ -55,13 +55,31 @@ Every component's state. Also pushed over SSE every `status_ms`.
   "history": { /* store.stats() */ },
   "alerts": { "enabled": true, "open": 2, "notifiers": ["log"], "summary": {} },
   "staleness": { "stale": false, "lag_s": 0, "message": {"en": "...", "fa": "..."} },
-  "services": [ { "unit": "sniproxy", "healthy": true, "pid": 1234, "uptime_s": 3600.0 } ],
+  "services": [ { "unit": "dnsdist", "state": "up", "healthy": true, "answering": true,
+                  "active_state": "active", "sub_state": "running",
+                  "pid": 1234, "uptime_s": 3600.0, "last_start": 1785781800.0,
+                  "restarts_1h": 1, "restarts_24h": 4,
+                  "restart_times": [1785781800.0] } ],     // the last hour's
   "domains": { "count": 42, "duplicates": 0, "invalid": 0, "redundant": 1, "mtime": 0.0 },
-  "dnsdist": { "console": "127.0.0.1:5199", "problem": null, "stats": {} },
+  "dnsdist": { "console": "127.0.0.1:5199", "problem": null,
+               "dns_answers": true, "dns_asked": ["172.20.46.2"], "stats": {} },
   "logs": [ { "label": "https", "lines_seen": 120, "lines_unparsed": 0, "rotations": 0, "error": null } ],
   "feed_len": 350, "subscribers": 1, "watch_client": null, "uptime_s": 900.0
 }
 ```
+
+A service's `state`, from what systemd says and from asking it:
+
+| `state` | `healthy` | |
+|---|---|---|
+| `up` | true | running |
+| `post_start` | true | serving; its `ExecStartPost` scripts are still running |
+| `changing` | false | being started or stopped, and still answering. No event |
+| `mute` | false | its process runs but it does not answer. Critical |
+| `unmanaged` | false | it answers, but systemd did not start it. Warning |
+| `down` | false | not running and not answering. Critical |
+
+`answering` is `null` where it was not asked or the result proves nothing.
 
 ### `GET /api/overview` — session
 
@@ -145,7 +163,9 @@ Builds a plan. Nothing is written.
 ```
 
 `action` ∈ `add` | `disable` | `enable` | `tag` | `group-disable` |
-`group-enable`. For the group actions, `domain` is the group name.
+`group-enable` | `dedupe`. For the group actions, `domain` is the group name.
+`dedupe` takes no `domain`; its `target`, and so the word to confirm with, is
+`remove-duplicates`.
 
 ```jsonc
 // response
@@ -159,7 +179,8 @@ Builds a plan. Nothing is written.
   "restart_units": ["sniproxy", "dnsdist"],
   "update_script": "/usr/local/bin/update-smartdns.sh",
   "backup_dir": "/root/smartdns-backups",
-  "peer_reminder": {"en": "...", "fa": "..."}
+  "peer_reminder": {"en": "...", "fa": "..."},
+  "both": true          // apply-both is possible: a peer, and not `dedupe`
 }
 ```
 
@@ -183,8 +204,10 @@ as one unit. Returns `{ok, steps: [{name, ok, detail}], backup, error, plan}`.
 ### `POST /api/domains/apply-both` — operator, CSRF
 
 Same body. Applies to the peer **first**, then here. Requires a configured
-peer. Refused if the two lists already differ. Returns
-`{ok, peer: {...}, local: {...}, error}`.
+peer. Refused, with nothing written, if this file changed since the preview or
+the two files differ in any byte. Returns `{ok, peer: {...}, local: {...},
+error}`. `peer.state` is the list the peer has afterwards: `changed`,
+`unchanged`, or `unknown` when the connection ended before it answered.
 
 ### `GET /api/changes` — session
 
@@ -197,6 +220,8 @@ In-memory change log for this process. The durable one is `/api/audit`.
 ### `GET /api/lookup?name=&resolver=` — session
 
 Does the name match an active suffix, which one, and what does `dig` return now.
+`name` must be a host name (400 otherwise). Only an operator may name a
+`resolver` other than the server's own (403 otherwise).
 Returns `matched_suffix`, `is_proxied`, `is_bare_root`, `spoofed_now`,
 `spoofed_to`, `spoof_ip`, per-type `dig` results, a bilingual `verdict`, and
 bilingual `warnings` for the inconsistent cases (matched but not spoofed;
@@ -291,6 +316,7 @@ dnsdist ring forgets, this does not. Each row carries `matched_suffix`.
 | GET | `/api/dnsdist/top?n=` | session | `topQueries`, each with its `matched_suffix` |
 | GET | `/api/dnsdist/servers` | session | `showServers` rows |
 | GET | `/api/logs/{which}?lines=` | session | `sniproxy-error`, `update`, or a unit name for its journal. 404 otherwise |
+| GET | `/api/services/{unit}/last-stop` | operator | `{unit, stopped_at, lines}`: up to 10 lines of the system journal from just before a watched unit was last stopped. 404 for other units |
 | GET | `/api/portwatch` | session | Snapshot: `running`, `rows` with bilingual `verdict`, `pending` |
 | POST | `/api/portwatch` | operator, CSRF | `{"action": "start"\|"stop", "client_ip": "..."}`. 403 unless enabled |
 | GET | `/api/triage?client_ip=` | varies | An operator may name any address; an anonymous caller only ever gets their own |

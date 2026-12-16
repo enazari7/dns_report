@@ -23,6 +23,7 @@ import socket
 import subprocess
 
 from . import i18n, identity
+from .config import copied_values
 
 # Ports the DNS/proxy stack owns. Taking one of these would break the service
 # this dashboard exists to observe, so it is a refusal, not a warning.
@@ -174,10 +175,11 @@ def check_port(port: int, bind: str = "127.0.0.1",
 
 
 def pick_free_port(bind: str = "127.0.0.1",
-                   preferred: list[int] | None = None) -> int | None:
+                   preferred: list[int] | None = None,
+                   ignore_pid: int = 0) -> int | None:
     """First port from the preferred list that is safe and free."""
     for p in (preferred or PREFERRED):
-        v = check_port(p, bind)
+        v = check_port(p, bind, ignore_pid)
         if not v["fatal"]:
             return p
     return None
@@ -259,9 +261,12 @@ def tool_checks() -> list[dict]:
 
 def run(cfg) -> dict:
     """Everything doctor reports, as data."""
+    from .expose import own_pid  # it imports this module
+
     bind = cfg.bind[0]
     return {
-        "port": check_port(cfg.port, bind),
+        # The running dashboard holds its own port; that is not a conflict.
+        "port": check_port(cfg.port, bind, own_pid() or os.getpid()),
         "dns_stack": dns_stack_intact(),
         "listeners": sorted(listeners(), key=lambda l: l["port"]),
         "paths": path_checks(cfg),
@@ -274,6 +279,7 @@ def run(cfg) -> dict:
         "public_ip_mismatch": cfg.public.mismatch,
         "local_ip": cfg.resolved_local_ip,
         "clone_warning": identity.clone_warning(cfg),
+        "copied_values": copied_values(cfg),
     }
 
 
@@ -294,8 +300,11 @@ def report(cfg) -> int:
             print(f"                   smartdns-dashboard reconfigure "
                   f"--port {alt}")
         fatal += 1
-    else:
+    elif p["bindable"]:
         print("  ok             free, bindable, and clear of the DNS stack")
+    else:
+        print("  ok             held by the running dashboard, and clear of "
+              "the DNS stack")
     for w in p["warnings"]:
         print(f"  warning        {w}")
         warn += 1
@@ -368,11 +377,22 @@ def report(cfg) -> int:
               + (f"   ({c['note']})" if c["note"] else ""))
     if not d["public_ip_candidates"]:
         print("       (none found)")
+    copied = d["copied_values"]
+    told_below = [c["detail"] for c in copied]
     for m in [*d["public_ip_notes"], d["public_ip_mismatch"],
               d["clone_warning"]]:
-        if m:
+        if m and m not in told_below:
             print(f"  warning        {i18n.pick(m)}")
             warn += 1
+
+    print("\n=== values from another server ===")
+    if not copied:
+        print("  ok             name, addresses and peer fit this machine")
+    for c in copied:
+        print(f"  warning        {i18n.pick(c['detail'])}")
+        warn += 1
+    for fix in dict.fromkeys(c["fix"] for c in copied):
+        print(f"  fix            {fix}")
 
     print(f"\n{'=' * 60}")
     print(f"  {fatal} fatal, {warn} warning(s)")

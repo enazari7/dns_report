@@ -125,6 +125,7 @@ dnsdist -c 127.0.0.1:5199 -k "$KEY" -e 'grepq("198.51.100.20", 600)' \
 | Command | Parser | Used for |
 |---|---|---|
 | `topQueries(50)` | `parse_top()` | top-queries list |
+| `showVersion()` | none, any answer will do | is the console alive |
 | `showServers()` | `parse_show_servers()` | upstream health; parsed loosely by header name |
 
 ---
@@ -172,6 +173,10 @@ The delimiter is ` | `, **not** `:`, because the timestamp and the reason both
 contain colons and a colon delimiter cannot be unambiguously undone. `|` is
 stripped from reasons on the way in, so it only ever appears as the delimiter.
 `DISABLED_LEGACY_RE` still parses the colon form written before 1.2.0.
+
+"Remove duplicates" uses the same marker with the reason `duplicate`. A disabled
+line only counts as a switched-off name if no active line has that name, and only
+the first of several counts.
 
 ### Matching rules
 
@@ -251,6 +256,17 @@ Process start time is read from **`/proc/<pid>/stat` field 22 plus
 `/proc/stat` btime**, not from systemd's `ActiveEnterTimestamp`, because that
 string is locale- and timezone-dependent. `comm` can contain spaces and
 parentheses, so parsing starts after the last `)`.
+
+Restarts are counted from `ExecMainStartTimestampMonotonic`, and the log before
+the last stop is found with `ActiveExitTimestampMonotonic`: plain microseconds
+since boot, with neither problem. `NRestarts` is no use for this, because it only
+counts systemd's own `Restart=`.
+
+`activating/start-post` with a main PID means the service is up and its
+`ExecStartPost` scripts are still running. The states are in
+`sysinfo.unit_state`. Whether sniproxy accepts connections is read from
+`/proc/net/tcp` and `tcp6` (state `0A` is LISTEN, and the kernel lists those
+first), because a test connection would show up in its log as a failed one.
 
 This feeds the **staleness check**: if `domains.txt` is newer than the running
 sniproxy process, the file on disk looks correct while the process still serves

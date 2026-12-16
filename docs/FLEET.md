@@ -23,12 +23,12 @@ done < servers.txt | tee fleet.txt
 server is one line (wrapped here):
 
 ```json
-{"version": "1.3.1", "hostname": "dns-01", "service": "active",
+{"version": "1.3.2", "hostname": "dns-01", "service": "active",
  "health": {"level": "warn", "server": "warn", "proxy": "ok",
             "problems": ["identity:public_ip"]},
  "public_ip": "203.0.113.7",
  "public_ip_source": "smartdns.env (SMARTDNS_PUBLIC_IP)",
- "exposed": false, "port": 9443, "clone_warning": null}
+ "exposed": false, "port": 9443, "clone_warning": null, "copied_values": []}
 ```
 
 | Field | Meaning |
@@ -40,14 +40,16 @@ server is one line (wrapped here):
 | `public_ip`, `public_ip_source` | the address clients are sent to, and which file it came from |
 | `exposed` | reachable from outside without a proxy (`--expose`) |
 | `clone_warning` | `null`, or what changed. See [CLONING.md](CLONING.md) |
+| `copied_values` | `name`, `public_ip`, `local_ip` or `peer.host` in the config that do not fit this machine, each with the command that fixes it |
 | `error` | the config does not load; run `smartdns-dashboard check` there |
 
 Only the servers that need attention (needs `jq`):
 
 ```bash
 jq -Rc 'split("\t") | .[0] as $host | .[1] | fromjson
-  | select(.error or .service != "active" or .health.level != "ok" or .clone_warning)
-  | [$host, .error // .service, .health.problems]' fleet.txt
+  | select(.error or .service != "active" or .health.level != "ok" or .clone_warning
+           or (.copied_values // [] | length > 0))
+  | [$host, .error // .service, .health.problems, [.copied_values[]?.option]]' fleet.txt
 ```
 
 Two servers with the same `public_ip` are a clone whose `smartdns.env` was not

@@ -7,6 +7,7 @@ import secrets
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -192,10 +193,13 @@ class Demo:
         """A real process, because the app reads its start time from /proc.
 
         `cat` on a pipe we hold open exits by itself when the demo goes away,
-        however the demo goes away.
+        however the demo goes away. It inherits a listening socket, on any
+        free loopback port, because that is what a live proxy is known by.
         """
-        self._proxy = subprocess.Popen(["cat"], stdin=subprocess.PIPE,
-                                       stdout=subprocess.DEVNULL)
+        with socket.create_server(("127.0.0.1", 0)) as s:
+            self._proxy = subprocess.Popen(["cat"], stdin=subprocess.PIPE,
+                                           stdout=subprocess.DEVNULL,
+                                           pass_fds=[s.fileno()])
         self._put("run/sniproxy.pid", f"{self._proxy.pid}\n")
 
     def _stop_proxy(self) -> None:
@@ -203,6 +207,9 @@ class Demo:
             self._proxy.stdin.close()
             self._proxy.wait(timeout=5)
             self._proxy = None
+            if not self._halt.is_set():
+                self._put("run/sniproxy.stopped",
+                          f"{int(time.monotonic() * 1e6)}\n")
 
     def _supervise(self) -> None:
         flag = self.path("run/restart")

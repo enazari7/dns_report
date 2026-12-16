@@ -88,6 +88,24 @@ it.
 A server that was cloned *before* it first ran 1.3.1 is not noticed: there was
 no record to compare with. Run `--new-identity` once on those.
 
+### Values written out in the config
+
+`auto` finds a clone's own values. A `name` or an address that was written out
+stays the original's, and an upgrade leaves it alone, because it may be meant.
+The installer, `doctor`, `check` and `status` point it out when
+
+- `name` is not this machine's hostname,
+- `public_ip` is not `SMARTDNS_PUBLIC_IP`,
+- `local_ip` is not an address of this machine,
+- `[peer] host` is this machine.
+
+```bash
+smartdns-dashboard reconfigure --name auto --public-ip auto --local-ip auto
+systemctl restart smartdns-dashboard
+```
+
+A name you chose yourself is reported too. Leave it if it is right.
+
 `reconfigure` backs the config up first, writes only the keys you name,
 re-validates the result, and restores the backup automatically if the result
 does not load.

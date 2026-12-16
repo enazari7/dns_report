@@ -24,36 +24,46 @@ Options:
     --behind-proxy   configure for nginx/Caddy in front (bind stays loopback)
     --viewer-password PW  also create a read-only account named "viewer"
     --viewer-password-file F  the same, read from file F
-    --allow-ips A,B  only these addresses/CIDRs may reach the dashboard
+    --allow-ips A,B  only these addresses/CIDRs may reach the dashboard. The
+                     SSH tunnel keeps working
     --expose PORT    reach it from outside without a proxy: every address, on
                      PORT, over HTTPS. Needs --allow-ips. Also works on an
                      existing install; `reconfigure --expose off` undoes it
-    --bind ADDR      listen address (default 127.0.0.1)
+    --bind ADDR      listen address (default 127.0.0.1). A VPN address needs
+                     --allow-ips; for a public one use --expose
     --port N         listen port (default 9443)
     --no-start       install but do not enable/start the service
-    --force-config   overwrite an existing config.ini
+    --force-config   replace an existing config.ini; the old one is kept as
+                     config.ini.<time>.bak
     --new-identity   for a cloned VM: new session secret, new password (from
                      --password-file, or asked for), and the history DELETED.
                      The rest of the config is kept
     --yes            never prompt; accept every default. A new config then
                      needs --password-file or --password.
+    --help           show this text and do nothing
 
 Re-running upgrades the code in place and leaves your config alone, except
-for what --expose sets.
+for what --expose and --new-identity set.
 """
 
 import base64
 import binascii
 import getpass
 import hashlib
+import importlib
 import io
+import ipaddress
 import os
 import re
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.error
+import urllib.request
 import zipfile
 
 APP_DIR = "/opt/smartdns-dashboard"
@@ -67,6 +77,18 @@ COMMAND = "/usr/local/bin/smartdns-dashboard"
 PAYLOAD_SHA256 = "@@PAYLOAD_SHA256@@"
 PAYLOAD_SIZE = int("@@PAYLOAD_SIZE@@")
 
+# Options that take a value, and what it is.
+VALUES = {
+    "--password": "a password", "--password-file": "a file name",
+    "--viewer-password": "a password", "--viewer-password-file": "a file name",
+    "--name": "a label", "--language": "fa or en",
+    "--peer-host": "an address", "--peer-name": "a label",
+    "--bind": "an address", "--port": "a port number",
+    "--expose": "a port number, e.g. --expose 9443",
+    "--allow-ips": "the addresses you connect from",
+}
+SWITCHES = ("--check-only", "--extract-only", "--no-start", "--force-config",
+            "--behind-proxy", "--new-identity", "--yes")
 
 
 # ---------------------------------------------------------------- output
@@ -338,6 +360,46 @@ def prompt_password():
     return p1
 
 
+def parse_args(argv):
+    """{option: value}. Anything unknown is refused: a typo must not turn
+    into an install that quietly lacks the option."""
+    given = {}
+    rest = list(argv)
+    while rest:
+        flag, eq, value = rest.pop(0).partition("=")
+        if flag in SWITCHES and not eq:
+            given[flag] = True
+        elif flag in VALUES:
+            if not eq and rest and not rest[0].startswith("--"):
+                value = rest.pop(0)
+            # A blank peer is how a script says "single server". Any other
+            # blank is most likely a variable that was not set.
+            if not value.strip() and flag not in ("--peer-host",
+                                                  "--peer-name"):
+                die("%s needs %s" % (flag, VALUES[flag]), 2)
+            given[flag] = value
+        else:
+            die("unknown option: %s\n      Nothing was done. "
+                "--help lists the options." % (flag + eq + value), 2)
+    for flag in ("--port", "--expose"):
+        if flag in given and not (given[flag].isdecimal()
+                                  and 0 < int(given[flag]) < 65536):
+            die("%s needs %s" % (flag, VALUES[flag]), 2)
+    if given.get("--language", "fa") not in ("fa", "en"):
+        die("--language needs fa or en", 2)
+    return given
+
+
+def app_module(tree, name):
+    """A module of the app being installed. Only the standard library is there
+    for it at this point, which the ones used here can do with."""
+    sys.path.insert(0, tree)
+    try:
+        return importlib.import_module("smartdns_dash." + name)
+    finally:
+        sys.path.remove(tree)
+
+
 def ask(prompt, default, assume_yes):
     if assume_yes:
         return default
@@ -367,6 +429,50 @@ def set_ini(text, section, key, value):
     if not done:
         warn("config: [%s] %s not found, left unchanged" % (section, key))
     return "\n".join(out)
+
+
+def check_access(tree, opts):
+    """--allow-ips and --bind for a new config, before anything is installed.
+    The rules for addresses are the app's own."""
+    expose = app_module(tree, "expose")
+    if opts["allow_ips"]:
+        try:
+            allow = expose.parse_allow_ips(opts["allow_ips"])
+        except expose.ExposeError as exc:
+            die("%s" % exc)
+        # The list applies to every request, the SSH tunnel's included.
+        opts["allow_ips"] = ", ".join(expose.with_loopback(allow))
+    beyond = [b.strip() for b in (opts["bind"] or "").split(",")
+              if b.strip() and b.strip() not in ("127.0.0.1", "::1",
+                                                 "localhost")]
+    if not beyond or opts["behind_proxy"]:
+        return
+    for addr in beyond:
+        try:
+            ip = ipaddress.ip_address(addr)
+        except ValueError:
+            die("--bind: %r is not an IP address" % addr)
+        if ip.is_unspecified or ip.is_global:
+            die("--bind %s would put a root-running app on the internet "
+                "without HTTPS.\n      Use --expose PORT --allow-ips "
+                "YOUR-ADDRESS instead, or --behind-proxy." % addr)
+        bindable, why = app_module(tree, "preflight").can_bind(0, addr)
+        if not bindable:
+            die("--bind %s: %s. Is the VPN up?" % (addr, why))
+    if not opts["allow_ips"]:
+        die("--bind %s needs --allow-ips with the addresses that may connect,"
+            "\n      e.g. the VPN's network." % opts["bind"])
+    opts["exposed"] = True
+
+
+def check_current_config(tree):
+    """Would the new version start with the config that is there? Ask before
+    replacing anything, while the old version still runs."""
+    try:
+        app_module(tree, "config").load(CFG)
+    except Exception as exc:
+        die("%s does not load, so nothing was changed:\n      %s"
+            % (CFG, str(exc).replace("\n", "\n      ")))
 
 
 def write_config(app_dir, opts):
@@ -407,31 +513,26 @@ def write_config(app_dir, opts):
     text = set_ini(text, "server", "language", opts["language"] or "fa")
     bind = opts["bind"] or "127.0.0.1"
     text = set_ini(text, "server", "bind", bind)
+    if opts.get("exposed"):
+        text = set_ini(text, "server", "exposed", "true")
 
     # Never write a config that would make the service refuse to start, and
-    # never take a port the DNS/proxy stack needs.
+    # never take a port the DNS/proxy stack needs. With --force-config the
+    # dashboard may be running; the port it holds itself is free to use.
+    preflight = app_module(app_dir, "preflight")
+    own = app_module(app_dir, "expose").own_pid()
+    first = bind.split(",")[0].strip()
     port = int(opts["port"] or 0)
-    sys.path.insert(0, app_dir)
-    try:
-        from smartdns_dash import preflight
-    except Exception:
-        preflight = None
-    finally:
-        sys.path.pop(0)
-
-    if preflight is not None:
-        if port:
-            v = preflight.check_port(port, bind)
-            if v["fatal"]:
-                warn("port %d rejected: %s" % (port, v["fatal"]))
-                port = 0
-            for w in v["warnings"]:
-                warn(w)
-        if not port:
-            port = preflight.pick_free_port(bind) or 9443
-            ok("chose port %d (free, and clear of the DNS stack)" % port)
-    else:
-        port = port or 9443
+    if port:
+        v = preflight.check_port(port, first, own)
+        if v["fatal"]:
+            warn("port %d rejected: %s" % (port, v["fatal"]))
+            port = 0
+        for w in v["warnings"]:
+            warn(w)
+    if not port:
+        port = preflight.pick_free_port(first, ignore_pid=own) or 9443
+        ok("chose port %d (free, and clear of the DNS stack)" % port)
     text = set_ini(text, "server", "port", str(port))
     if opts["behind_proxy"]:
         text = set_ini(text, "server", "behind_proxy", "true")
@@ -456,11 +557,7 @@ def write_config(app_dir, opts):
         say("Set the dashboard password")
         password = prompt_password()
 
-    sys.path.insert(0, app_dir)
-    try:
-        from smartdns_dash import auth
-    finally:
-        sys.path.pop(0)
+    auth = app_module(app_dir, "auth")
     text = set_ini(text, "auth", "password_hash", auth.hash_password(password))
     if opts.get("viewer_password"):
         text = set_ini(text, "auth", "viewer_username", "viewer")
@@ -468,9 +565,23 @@ def write_config(app_dir, opts):
                        auth.hash_password(opts["viewer_password"]))
         ok("created a read-only account: viewer")
 
-    with open(CFG, "w", encoding="utf-8", newline="\n") as fh:
+    # Written next to it and loaded first. A config that does not work must
+    # not be left behind: the next run would keep it.
+    new = CFG + ".new"
+    fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with open(fd, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(text)
-    os.chmod(CFG, 0o600)
+    try:
+        app_module(app_dir, "config").load(new)
+    except Exception as exc:
+        os.unlink(new)
+        die("these options do not make a valid config, so none was saved:\n"
+            "      %s" % str(exc).replace("\n", "\n      "))
+    if os.path.exists(CFG):
+        old = "%s.%s.bak" % (CFG, time.strftime("%Y%m%d-%H%M%S"))
+        os.rename(CFG, old)
+        ok("the old config is now %s" % old)
+    os.replace(new, CFG)
     ok("wrote %s (mode 600)" % CFG)
     return True
 
@@ -480,8 +591,6 @@ def check_expose_args(argv, opts):
     checks need the installed app and run later, in expose()."""
     if "--expose" not in argv:
         return
-    if not (opts["expose"] or "").isdecimal():
-        die("--expose needs a port number, e.g. --expose 9443")
     if not opts["allow_ips"]:
         die("--expose needs --allow-ips with the addresses you connect from.\n"
             "      This app runs as root. A password alone must not be all\n"
@@ -566,8 +675,8 @@ def install_app(tree, venv_dir):
     directory.
 
     Up to 1.3.0 it was unpacked next to the virtualenv and only found when
-    that was the current directory. That copy goes away, but only once the new
-    one demonstrably works: until then the old service can still start.
+    that was the current directory. remove_leftovers() deletes that copy once
+    the new version runs.
     """
     venv_py = os.path.join(venv_dir, "bin", "python")
     tmp = tempfile.mkdtemp(prefix="smartdns-dash-whl-")
@@ -584,9 +693,70 @@ def install_app(tree, venv_dir):
     if r.returncode != 0 or (r.stdout or "").strip() != version:
         die("the app was installed but does not start:\n      %s"
             % ((r.stdout or "") + (r.stderr or "")).strip())
-    for name in ("smartdns_dash", "smartdns_dash.old"):
-        shutil.rmtree(os.path.join(APP_DIR, name), ignore_errors=True)
     ok("installed version %s" % version)
+
+
+def remove_leftovers():
+    """What an older version ran from. Not before the new one has taken over:
+    until then a running dashboard still reads its pages from there."""
+    for name in ("smartdns_dash", "smartdns_dash.old", "venv.old"):
+        shutil.rmtree(os.path.join(APP_DIR, name), ignore_errors=True)
+
+
+def install_venv(tree, venv_dir):
+    """The virtualenv with the dependencies and the app in it.
+
+    One that does not work (an OS upgrade replaced its Python, or a run died
+    half-way) is rebuilt. That needs PyPI, so the old one is only moved aside
+    and comes back if the new one cannot be finished: the running dashboard
+    still uses it.
+    """
+    venv_py = os.path.join(venv_dir, "bin", "python")
+    old = venv_dir + ".old"
+    if os.path.exists(venv_dir) and not venv_has_pip(venv_py):
+        warn("existing virtualenv is incomplete (no pip) - rebuilding it")
+        if os.path.exists(old):     # from a rebuild that was killed
+            shutil.rmtree(venv_dir, ignore_errors=True)
+        else:
+            os.rename(venv_dir, old)
+    rebuilding = os.path.exists(old) and not os.path.exists(venv_dir)
+    try:
+        fill_venv(tree, venv_dir, venv_py)
+    except BaseException:
+        if rebuilding:
+            shutil.rmtree(venv_dir, ignore_errors=True)
+            os.rename(old, venv_dir)
+            warn("put the previous virtualenv back")
+        raise
+
+
+def fill_venv(tree, venv_dir, venv_py):
+    if not os.path.exists(venv_py):
+        create_venv(venv_dir)
+    if not venv_has_pip(venv_py):
+        warn("venv has no pip - running ensurepip")
+        run([venv_py, "-m", "ensurepip", "--upgrade"])
+    if not venv_has_pip(venv_py):
+        die("the virtualenv at %s has no working pip even after ensurepip.\n"
+            "      Remove it and re-run:\n"
+            "        rm -rf %s\n"
+            "        %s\n"
+            "        python3 install.py"
+            % (venv_dir, venv_dir, install_hint()))
+    ok("virtualenv at %s" % venv_dir)
+
+    run([venv_py, "-m", "pip", "install", "--quiet", "--upgrade", "pip"])
+    r = run([venv_py, "-m", "pip", "install", "--quiet", "-r",
+             os.path.join(tree, "requirements.txt")])
+    if r.returncode != 0:
+        out = ((r.stdout or "") + (r.stderr or "")).strip()
+        die("pip install failed.\n\n      %s\n\n"
+            "      Check that this box can reach pypi.org over HTTPS. If it\n"
+            "      is behind the same restrictions as the clients, you may\n"
+            "      need a proxy:  https_proxy=... python3 install.py"
+            % out.replace("\n", "\n      ")[-2000:])
+    ok("dependencies installed")
+    install_app(tree, venv_dir)
 
 
 def link_command(venv_dir):
@@ -606,6 +776,27 @@ def link_command(venv_dir):
     ok("command: %s" % COMMAND)
 
 
+def save_edited_unit():
+    """Keep a copy of a unit that somebody edited, because install_unit()
+    replaces it. Returns its path, or None. Call this before APP_DIR gets the
+    new files: its copy of the unit is the one the last install shipped."""
+    try:
+        with open(UNIT, encoding="utf-8") as fh:
+            live = fh.read()
+        with open(os.path.join(APP_DIR, "smartdns-dashboard.service"),
+                  encoding="utf-8") as fh:
+            shipped = fh.read()
+    except OSError:
+        return None
+    if live == shipped:
+        return None
+    os.makedirs(BACKUP_DIR, mode=0o700, exist_ok=True)
+    kept = os.path.join(BACKUP_DIR, "smartdns-dashboard.service.%s"
+                        % time.strftime("%Y%m%d-%H%M%S"))
+    shutil.copy2(UNIT, kept)
+    return kept
+
+
 def install_unit(app_dir):
     """Replace the systemd unit, then make systemd re-read it.
 
@@ -620,19 +811,48 @@ def install_unit(app_dir):
     ok(UNIT)
 
 
+def wait_until_it_answers(tree, cfg, seconds=60):
+    """Has the service come up? systemd calls it active the moment its process
+    exists, so ask the dashboard itself, and make sure that it is ours and not
+    something else on the port."""
+    host = cfg.bind[0]
+    if host != "localhost" and ipaddress.ip_address(host).is_unspecified:
+        host = "::1" if ":" in host else "127.0.0.1"
+    url = "%s://%s:%d/healthz" % (
+        "https" if cfg.serving_https else "http",
+        "[%s]" % host if ":" in host else host, cfg.port)
+    # No proxy from the environment, and the certificate is our own.
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        urllib.request.HTTPSHandler(context=ssl._create_unverified_context()))
+    sysinfo = app_module(tree, "sources.sysinfo")
+    own_pid = app_module(tree, "expose").own_pid
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        pid = own_pid()
+        if pid and sysinfo.accepts_connections(pid, 0) is not False:
+            try:
+                opener.open(url, timeout=5).close()
+                return True
+            except urllib.error.HTTPError:
+                return True         # 403: allow_ips without this machine
+            except OSError:
+                pass
+        time.sleep(1)
+    return False
+
+
 # ---------------------------------------------------------------- main
 def main(argv):
-    args = set(argv)
+    if "--help" in argv or "-h" in argv:
+        print(__doc__)
+        return 0
+    args = parse_args(argv)
     check_only = "--check-only" in args
     extract_only = "--extract-only" in args
     no_start = "--no-start" in args
     force_config = "--force-config" in args
-    def opt(flag, default=None):
-        if flag in argv:
-            i = argv.index(flag)
-            if i + 1 < len(argv) and not argv[i + 1].startswith("--"):
-                return argv[i + 1]
-        return default
+    opt = args.get
 
     def secret(flag, file_flag):
         path = opt(file_flag)
@@ -667,7 +887,7 @@ def main(argv):
 
     print(__doc__.split("\n")[0])
     print("-" * 66)
-    check_expose_args(argv, opts)
+    check_expose_args(args, opts)
 
     # --yes means nobody is at the keyboard. If a new config would need a
     # password, fail now - not after the venv is built, and not by hanging on
@@ -685,6 +905,17 @@ def main(argv):
     for key in ("password", "viewer_password"):
         if opts[key] is not None and len(opts[key]) < 8:
             die("the %s must be at least 8 characters" % key.replace("_", " "))
+
+    # Options that only go into a new config.
+    ignored = []
+    if not writes_config:
+        ignored = [f for f in args if f in VALUES or f == "--behind-proxy"]
+        used = []
+        if opts["expose"]:
+            used += ["--expose", "--allow-ips"]
+        if opts["new_identity"]:
+            used += ["--password", "--password-file"]
+        ignored = [f for f in ignored if f not in used]
 
     say("Verifying the embedded payload")
     blob = payload_bytes()
@@ -714,13 +945,19 @@ def main(argv):
     tmp = tempfile.mkdtemp(prefix="smartdns-dash-")
     try:
         extract(tmp)
-        return install(tmp, names, opts, extract_only, no_start)
+        if not extract_only:
+            if writes_config:
+                check_access(tmp, opts)
+            else:
+                check_current_config(tmp)
+        return install(tmp, names, opts, ignored, extract_only, no_start)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def install(tree, names, opts, extract_only, no_start):
+def install(tree, names, opts, ignored, extract_only, no_start):
     say("Installing application to %s" % APP_DIR)
+    edited_unit = None if extract_only else save_edited_unit()
     os.makedirs(APP_DIR, exist_ok=True)
     for name in ("requirements.txt", "config.example.ini", "README.md",
                  "install.sh", "smartdns-dashboard.service"):
@@ -741,38 +978,7 @@ def install(tree, names, opts, extract_only, no_start):
     ensure_venv_module()
     venv_dir = os.path.join(APP_DIR, "venv")
     venv_py = os.path.join(venv_dir, "bin", "python")
-
-    # A previous run that died mid-way can leave a venv with an interpreter
-    # but no pip. Existing-directory is not proof of a working venv.
-    if os.path.exists(venv_dir) and not venv_has_pip(venv_py):
-        warn("existing virtualenv is incomplete (no pip) - rebuilding it")
-        shutil.rmtree(venv_dir, ignore_errors=True)
-    if not os.path.exists(venv_py):
-        create_venv(venv_dir)
-    if not venv_has_pip(venv_py):
-        warn("venv has no pip - running ensurepip")
-        run([venv_py, "-m", "ensurepip", "--upgrade"])
-    if not venv_has_pip(venv_py):
-        die("the virtualenv at %s has no working pip even after ensurepip.\n"
-            "      Remove it and re-run:\n"
-            "        rm -rf %s\n"
-            "        %s\n"
-            "        python3 install.py"
-            % (venv_dir, venv_dir, install_hint()))
-    ok("virtualenv at %s" % venv_dir)
-
-    run([venv_py, "-m", "pip", "install", "--quiet", "--upgrade", "pip"])
-    r = run([venv_py, "-m", "pip", "install", "--quiet", "-r",
-             os.path.join(APP_DIR, "requirements.txt")])
-    if r.returncode != 0:
-        out = ((r.stdout or "") + (r.stderr or "")).strip()
-        die("pip install failed.\n\n      %s\n\n"
-            "      Check that this box can reach pypi.org over HTTPS. If it\n"
-            "      is behind the same restrictions as the clients, you may\n"
-            "      need a proxy:  https_proxy=... python3 install.py"
-            % out.replace("\n", "\n      ")[-2000:])
-    ok("dependencies installed")
-    install_app(tree, venv_dir)
+    install_venv(tree, venv_dir)
     link_command(venv_dir)
 
     if opts["new_identity"] and opts["password"] is None:
@@ -824,6 +1030,10 @@ def install(tree, names, opts, extract_only, no_start):
     else:
         ok("no fatal problems")
 
+    section = out.partition("=== values from another server ===")[2]
+    copied = [l.strip() for l in section.splitlines()
+              if l.strip().startswith(("warning ", "fix "))]
+
     say("Running read-only selftests")
     for what in ("logs", "domains", "status"):
         r = run([venv_py, "-m", "smartdns_dash", "selftest", what],
@@ -838,27 +1048,36 @@ def install(tree, names, opts, extract_only, no_start):
                 print("        " + l.strip())
             print("        (full output: smartdns-dashboard selftest %s)" % what)
 
-    port, bind, scheme = read_bind()
+    cfg = app_module(tree, "config").load(CFG)
+    port, bind = cfg.port, cfg.bind[0]
+    scheme = "https" if cfg.serving_https else "http"
     if no_start:
         say("--no-start: skipping enable/start")
+        if not app_module(tree, "expose").own_pid():
+            remove_leftovers()
     else:
         say("Enabling and starting the service")
-        run(["systemctl", "enable", "smartdns-dashboard"])
-        r = run(["systemctl", "restart", "smartdns-dashboard"])
+        r = run(["systemctl", "enable", "smartdns-dashboard"])
         if r.returncode != 0:
-            warn("start failed:\n" + (r.stderr or ""))
-        else:
-            import time
-            time.sleep(2)
-            st = run(["systemctl", "is-active", "smartdns-dashboard"])
-            state = (st.stdout or "").strip()
-            if state == "active":
-                ok("smartdns-dashboard is active")
-            else:
-                warn("service state: %s" % state)
-                print(run(["journalctl", "-u", "smartdns-dashboard",
-                           "-n", "25", "--no-pager"]).stdout or "")
+            warn("it will not start at boot:\n      " + (r.stderr or ""))
+        r = run(["systemctl", "restart", "smartdns-dashboard"])
+        if r.returncode != 0 or not wait_until_it_answers(tree, cfg):
+            print(r.stderr or "")
+            print(run(["journalctl", "-u", "smartdns-dashboard",
+                       "-n", "25", "--no-pager"]).stdout or "")
+            die("the new version is installed, but the dashboard does not "
+                "answer on\n      %s:%s. The log above says why; more with:\n"
+                "        smartdns-dashboard doctor" % (bind, port))
+        ok("smartdns-dashboard is running and answers")
+        remove_leftovers()
 
+    if bind in ("127.0.0.1", "::1", "localhost") or opts["expose"]:
+        way_in = ("Open it through an SSH tunnel from your laptop (PowerShell "
+                  "works):\n\n  ssh -N -L %s:127.0.0.1:%s root@<this server's "
+                  "public IP>\n\nthen browse to  %s://127.0.0.1:%s"
+                  % (port, port, scheme, port))
+    else:
+        way_in = "Open  %s://%s:%s" % (scheme, bind, port)
     if opts["expose"]:
         outside = ("It also answers from outside, to the addresses you listed, "
                    "once the\nMikroTik has the DNAT and filter rules printed "
@@ -879,11 +1098,7 @@ Installed.
   listen   %s:%s
   logs     journalctl -u smartdns-dashboard -f
 
-Open it through an SSH tunnel from your laptop (PowerShell works):
-
-  ssh -N -L %s:127.0.0.1:%s root@<this server's public IP>
-
-then browse to  %s://127.0.0.1:%s
+%s
 
 %s
 
@@ -892,26 +1107,24 @@ Before trusting the data, run:
   smartdns-dashboard doctor
   smartdns-dashboard selftest all --client-ip <a client IP>
 ------------------------------------------------------------------
-""" % (CFG, APP_DIR, bind, port, port, port, scheme, port, outside))
+""" % (CFG, APP_DIR, bind, port, way_in, outside))
+    if ignored:
+        print("!! Not used, because config.ini already exists and was left "
+              "alone:\n!!   %s\n!! To change it: smartdns-dashboard "
+              "reconfigure --help\n" % " ".join(ignored))
+    if edited_unit:
+        print("!! The systemd unit had local changes. It was replaced; the "
+              "old one is\n!!   %s\n!! Put your changes in a drop-in, which "
+              "upgrades leave alone:\n!!   systemctl edit smartdns-dashboard\n"
+              % edited_unit)
+    if copied:
+        # Last, so that it is what stays on the screen. Nothing was changed.
+        print("!! config.ini has values that do not fit this server. If it is "
+              "a clone,\n!! they are the original's:\n")
+        for line in copied:
+            print("  " + line)
+        print()
     return 0
-
-
-def read_bind():
-    port, bind, scheme = "9443", "127.0.0.1", "http"
-    try:
-        with open(CFG, encoding="utf-8") as fh:
-            for line in fh:
-                m = re.match(r"\s*port\s*=\s*(\S+)", line)
-                if m:
-                    port = m.group(1)
-                m = re.match(r"\s*bind\s*=\s*(\S+)", line)
-                if m:
-                    bind = m.group(1)
-                if re.match(r"\s*tls_cert\s*=\s*\S", line):
-                    scheme = "https"
-    except OSError:
-        pass
-    return port, bind, scheme
 
 
 PAYLOAD = """

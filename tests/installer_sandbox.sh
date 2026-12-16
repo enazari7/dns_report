@@ -43,6 +43,11 @@ layers() {            # a fresh machine
   echo 'addAction(x, SpoofAction("198.51.100.10"))' > /etc/dnsdist/dnsdist.conf
   echo "a-long-demo-password" > /root/.dash-pw
 }
+uninstall() {         # a third layer does not work: overlays nest only twice
+  systemctl stop
+  rm -rf /etc/smartdns-dashboard /opt/smartdns-dashboard \
+    /var/lib/smartdns-dashboard /etc/systemd/system/smartdns-dashboard.service
+}
 extra=""; [ "$(cat /proc/self/uid_map | awk '{print $2}')" = 0 ] || extra=userxattr
 
 mkdir "$W/bin"
@@ -79,6 +84,8 @@ has()  { case "$2" in *"$3"*) echo "ok    $1" ;; *) echo "FAIL  $1: '$3' not in:
 conf() { sed -n "s/^$1 = //p" $CFG; }
 json() { smartdns-dashboard status --json | "$PY" -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
 install() { "$PY" "$1" "${@:2}" > "$W/out" 2>&1 || { tail -50 "$W/out"; exit 1; }; }
+refuses() { if "$PY" "$W/install.py" "$@" > "$W/out" 2>&1; then echo "FAIL  this should not have worked: $*"; exit 1; fi; }
+login() { curl -s -o /dev/null -w '%{redirect_url}' -d "username=admin&password=$1" "http://${2:-127.0.0.1}:$port/login"; }
 works() {
   cd /root
   is "long form from $PWD" "$($LONG --version)" "$VERSION"
@@ -108,7 +115,25 @@ if [ -f "$W/old.py" ]; then
   install "$W/old.py" --yes --password-file /root/.dash-pw
   cd /root; echo "before: $($LONG --version 2>&1 | tail -1)"
   cp $CFG "$W/before.ini"
-  install "$W/install.py" --yes
+
+  # An upgrade that fails must leave the running dashboard alone.
+  echo "broken" >> $CFG
+  refuses --yes
+  has "a config that does not load stops it" "$(cat "$W/out")" "nothing was changed"
+  cp "$W/before.ini" $CFG
+  mv /opt/smartdns-dashboard/venv/lib/python3*/site-packages/pip "$W/pip"
+  PIP_INDEX_URL=http://127.0.0.1:9/ PIP_RETRIES=0 refuses --yes
+  has "a virtualenv that cannot be rebuilt comes back" "$(cat "$W/out")" "put the previous virtualenv back"
+  port="$(conf port)"
+  is "the old dashboard still works" "$(login a-long-demo-password)" "http://127.0.0.1:$port/"
+  is "and starts again" "$(systemctl restart && login a-long-demo-password)" "http://127.0.0.1:$port/"
+  echo "# a local change" >> /etc/systemd/system/smartdns-dashboard.service
+
+  install "$W/install.py" --yes --name other
+  has "unused options are named" "$(tail -20 "$W/out")" "--name"
+  has "a changed unit is kept" "$(cat /root/smartdns-backups/smartdns-dashboard.service.*)" "a local change"
+  is "nothing left over" "$(ls -d /opt/smartdns-dashboard/venv.old 2>/dev/null)" ""
+  is "no alarm about its own port" "$(grep -c 'already in use' "$W/out" || true)" 0
   is "config unchanged" "$(cmp $CFG "$W/before.ini" && echo same)" same
   is "old copy removed" "$(ls -d /opt/smartdns-dashboard/smartdns_dash 2>/dev/null)" ""
   works
@@ -121,12 +146,46 @@ install "$W/install.py" --yes --password-file /root/.dash-pw
 works
 is "no clone warning" "$(json 'd["clone_warning"]')" None
 
+say "the service cannot start"
+systemctl stop
+"$PY" -m http.server --bind 127.0.0.1 "$(conf port)" >/dev/null 2>&1 & other=$!
+sleep 1
+refuses --yes
+has "the installer says so" "$(cat "$W/out")" "does not answer"
+is "and not that it is installed" "$(grep -c '^Installed' "$W/out" || true)" 0
+kill $other; wait $other 2>/dev/null || true
+install "$W/install.py" --yes
+is "service" "$(json 'd["service"]')" active
+
+say "an allow-list, and a VPN address"
+uninstall
+install "$W/install.py" --yes --password-file /root/.dash-pw --allow-ips 10.8.0.0/24
+port="$(conf port)"
+is "the SSH tunnel still works" "$(login a-long-demo-password)" "http://127.0.0.1:$port/"
+# 127.0.0.2 stands in for it: every machine has it, and the app does not count
+# it as loopback.
+install "$W/install.py" --yes --password-file /root/.dash-pw --force-config --port "$port" --bind 127.0.0.2 --allow-ips 127.0.0.0/8
+is "the port it held itself is kept" "$(conf port)" "$port"
+is "the VPN address works" "$(login a-long-demo-password 127.0.0.2)" "http://127.0.0.2:$port/"
+is "the old config is kept" "$(ls /etc/smartdns-dashboard/config.ini.*.bak | wc -l)" 1
+
 say "the same disk on another machine"
+uninstall
+install "$W/install.py" --yes --password-file /root/.dash-pw
 port="$(conf port)"
 systemctl stop; hostname dns-02
 sed -i 's/203.0.113.50/203.0.113.60/' /etc/smartdns/smartdns.env
 systemctl start
 has "the clone is noticed" "$(json 'd["clone_warning"]')" "dns-01 / 203.0.113.50 and is now dns-02 / 203.0.113.60"
+sed -i '/^\[server\]/,/^\[auth\]/s/^name = .*/name = dns-01/; s/^public_ip = .*/public_ip = 203.0.113.50/' $CFG
+install "$W/install.py" --yes
+FIX="smartdns-dashboard reconfigure --name auto --public-ip auto --local-ip auto"
+has "an upgrade names the copied values" "$(tail -9 "$W/out")" "name is dns-01, but this machine is called dns-02"
+has "and the fix" "$(tail -4 "$W/out")" "$FIX"
+is "and changes nothing" "$(conf name | head -1) $(conf public_ip)" "dns-01 203.0.113.50"
+is "status has them" "$(json '[c["option"] for c in d["copied_values"]]')" "['name', 'public_ip']"
+$FIX >/dev/null
+is "the fix works" "$(json 'd["copied_values"]')" "[]"
 secret="$(conf secret_key)"; hash="$(conf password_hash)"
 echo "another-long-password" > /root/.dash-pw2
 install "$W/install.py" --yes --new-identity --password-file /root/.dash-pw2
@@ -137,7 +196,6 @@ is "password printed or stored" "$(cat "$W/out" $CFG | grep -c another-long-pass
 is "port kept" "$(conf port)" "$port"
 is "no clone warning" "$(json 'd["clone_warning"]')" None
 is "service" "$(json 'd["service"]')" active
-login() { curl -s -o /dev/null -w '%{redirect_url}' -d "username=admin&password=$1" "http://127.0.0.1:$port/login"; }
 is "the new password works" "$(login another-long-password)" "http://127.0.0.1:$port/"
 has "the old password does not" "$(login a-long-demo-password)" "error="
 systemctl stop

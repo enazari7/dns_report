@@ -95,6 +95,20 @@ def test_doctor_runs_and_reports_structure(cfg):
     assert d["console_key"] is True
 
 
+def test_doctor_does_not_mind_the_port_the_dashboard_itself_holds(
+        cfg, monkeypatch, capsys):
+    from smartdns_dash import expose
+    holder = {"addr": "127.0.0.1", "port": cfg.port, "process": "python",
+              "pid": 4242}
+    monkeypatch.setattr(preflight, "listeners", lambda: [holder])
+    monkeypatch.setattr(expose, "own_pid", lambda: 4242)
+    assert preflight.run(cfg)["port"]["fatal"] is None
+    preflight.report(cfg)
+    assert "held by the running dashboard" in capsys.readouterr().out
+    monkeypatch.setattr(expose, "own_pid", lambda: 17)
+    assert "already in use by python" in preflight.run(cfg)["port"]["fatal"]
+
+
 def test_doctor_flags_an_unreadable_required_path(cfg, deployment):
     deployment.domains.unlink()
     rows = {p["label"]: p for p in preflight.path_checks(cfg)}

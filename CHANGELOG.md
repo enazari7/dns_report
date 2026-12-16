@@ -4,6 +4,82 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.3.2]
+
+**Upgrading:** re-run the installer (`git pull && sudo bash deploy/install.sh`).
+The config is left alone. If the installer ends with a list of values that do not
+fit this server, its config came along from another one: check the list, then run
+`smartdns-dashboard reconfigure --name auto --public-ip auto --local-ip auto` and
+restart the dashboard. Counting restarts starts with this version.
+
+The installer now exits with an error when the dashboard does not come up, and
+refuses options it does not know. A script that calls it may have relied on
+either. Changes made to the systemd unit file are moved to the backup directory;
+keep them in `systemctl edit smartdns-dashboard` instead.
+
+### Fixed
+- **The sidebar scrolled away** after the first screen on every long panel.
+- **"dnsdist is not running, clients are failing right now" while it was
+  serving.** systemd calls a unit "activating" until its `ExecStartPost` scripts
+  have finished. Such a unit is now shown as "up, still starting" and raises no
+  event.
+- **"Apply to both servers" damaged the other server's allow-list**: it arrived
+  empty or cut off. The other server now checks that it received the whole list
+  before it replaces anything. It also refuses if the two files differ in
+  comments or groups, which it used to overwrite, and this server's file is
+  checked before the other one is written. If it fails, the message says which
+  list the other server has.
+- **Disabling a name that is in the list twice left it proxied.** Every copy is
+  switched off now, for a group too. If a broader suffix still covers the name,
+  the preview says so.
+- **Lookup** takes only valid host names, and a read-only account can only ask
+  the server's own resolver.
+- **`doctor` called the dashboard's own port a fatal conflict** while it was
+  running, after every healthy upgrade.
+- **Installer:**
+  - `--allow-ips` without `--expose` locked everyone out, the SSH tunnel
+    included. Invalid networks are refused.
+  - `--bind` with a VPN address made a config that could not start. It now needs
+    `--allow-ips` and works. A config that does not load is never saved.
+  - An unknown option, even `--help`, ran a full install.
+  - It said "Installed." when the dashboard had not started.
+  - A failed upgrade could break the dashboard that was still running: a config
+    the new version cannot load now stops it before anything is replaced, files
+    of the old version go last, and a virtualenv that cannot be rebuilt comes
+    back.
+  - `--force-config` keeps the old config as a `.bak` file and the port the
+    dashboard already has.
+  - Options that an existing config makes useless, and local changes to the
+    systemd unit, are named at the end instead of being dropped silently.
+
+### Added
+- **Services are asked, not just looked up.** With every status poll dnsdist gets
+  one small DNS query on its own address, and its console is asked once a minute,
+  or at once when something is wrong. sniproxy is checked for a listening socket,
+  without connecting. A process that runs but answers nothing is now a critical
+  event, which systemd's state alone never showed. `[dnsdist] dns_check` changes
+  the address or switches the query off.
+- **A warning when a service keeps being restarted**: "dnsdist restarted 7 times
+  in the last hour", with the times, from 3 an hour
+  (`[alerts] restarts_per_hour`). The Overview shows each service's last start
+  and its restarts in the last hour and day.
+- **Log before the last stop**: up to 10 lines of the system journal from just
+  before a service was last stopped, where whatever asked for it shows up. For
+  operators only, and only read on request.
+- **Config values copied from another server** are named, with the command that
+  fixes them, by the installer, `doctor`, `check` and `status`: a `name`,
+  `public_ip` or `local_ip` that does not fit this machine, and a `[peer] host`
+  that is this machine. Nothing is changed by itself.
+- **Remove duplicates** in the allow-list, through the same preview, typed
+  confirmation, backup and restart as every change. The first line of a name
+  stays; later ones are commented out, not deleted.
+
+### Changed
+- A commented-out copy of a name that is still listed no longer counts as
+  switched off.
+- `smartdns_service_healthy` in `/metrics` is 1 only for a service that also
+  answers, where that can be checked.
+
 ## [1.3.1]
 
 **Upgrading:** re-run the installer (`git pull && sudo bash deploy/install.sh`),
