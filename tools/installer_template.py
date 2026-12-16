@@ -465,6 +465,20 @@ def write_config(app_dir, opts):
     return True
 
 
+def install_unit(app_dir):
+    """Replace the systemd unit, then make systemd re-read it.
+
+    Without the daemon-reload a later restart would quietly keep running with
+    the old unit's limits, so a failure here stops the install.
+    """
+    shutil.copy2(os.path.join(app_dir, "smartdns-dashboard.service"), UNIT)
+    r = run(["systemctl", "daemon-reload"])
+    if r.returncode != 0:
+        die("systemctl daemon-reload failed, so the new unit is not in "
+            "effect:\n      %s" % (r.stderr or "").strip())
+    ok(UNIT)
+
+
 # ---------------------------------------------------------------- main
 def main(argv):
     args = set(argv)
@@ -630,9 +644,7 @@ def main(argv):
     ok("history directory %s" % HISTORY_DIR)
 
     say("Installing systemd unit")
-    shutil.copy2(os.path.join(APP_DIR, "smartdns-dashboard.service"), UNIT)
-    run(["systemctl", "daemon-reload"])
-    ok(UNIT)
+    install_unit(APP_DIR)
 
     env = dict(os.environ, SMARTDNS_DASH_CONFIG=CFG)
     say("Validating configuration")

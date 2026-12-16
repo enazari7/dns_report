@@ -41,6 +41,12 @@ LockPersonality=true
 # Keep the footprint small on a VM that also carries live traffic.
 MemoryMax=512M
 CPUQuota=60%
+# The quota caps the dashboard; these decide who wins when the box is busy.
+# dnsdist and sniproxy run at the defaults (Nice=0, weights 100), so under
+# contention the kernel favours them. They cost nothing when it is idle.
+Nice=10
+CPUWeight=20
+IOWeight=20
 
 StandardOutput=journal
 StandardError=journal

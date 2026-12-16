@@ -6,7 +6,9 @@ These used to be shell steps in CI. As tests they also run locally.
 
 from __future__ import annotations
 
+import importlib.util
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -53,6 +55,53 @@ def test_a_damaged_payload_is_refused(installer, tmp_path):
 def _run(path: pathlib.Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, str(path), *args],
                           capture_output=True, text=True, timeout=60)
+
+
+@pytest.fixture
+def installer_module(installer):
+    """install.py imported rather than run, to call its steps directly."""
+    spec = importlib.util.spec_from_file_location("built_installer", installer)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_the_unit_yields_to_dns_and_the_proxy():
+    unit = (ROOT / "deploy" / "smartdns-dashboard.service").read_text()
+    service = unit.split("[Service]")[1].split("[Install]")[0]
+    settings = dict(re.findall(r"^(\w+)=(.*)$", service, flags=re.M))
+    wanted = {"Nice": "10", "CPUWeight": "20", "IOWeight": "20",
+              "MemoryMax": "512M", "CPUQuota": "60%"}
+    assert {k: settings.get(k) for k in wanted} == wanted
+
+
+def test_reinstalling_replaces_the_unit_and_reloads_systemd(
+        installer_module, tmp_path, monkeypatch):
+    live = tmp_path / "live.service"
+    live.write_text("[Service]\nNice=0\n")
+    monkeypatch.setattr(installer_module, "UNIT", str(live))
+    seen = []
+
+    def fake_run(cmd, **kw):
+        # What systemd would read at this moment.
+        seen.append((cmd, live.read_text()))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(installer_module, "run", fake_run)
+    installer_module.install_unit(str(ROOT / "deploy"))
+    (cmd, unit_at_reload), = seen
+    assert cmd == ["systemctl", "daemon-reload"]
+    assert "Nice=10" in unit_at_reload
+
+
+def test_a_failed_daemon_reload_stops_the_install(
+        installer_module, tmp_path, monkeypatch):
+    monkeypatch.setattr(installer_module, "UNIT", str(tmp_path / "u.service"))
+    monkeypatch.setattr(
+        installer_module, "run",
+        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", "no bus"))
+    with pytest.raises(SystemExit):
+        installer_module.install_unit(str(ROOT / "deploy"))
 
 
 @pytest.mark.skipif(pathlib.Path("/etc/smartdns-dashboard/config.ini").exists(),
