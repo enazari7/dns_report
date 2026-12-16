@@ -18,7 +18,7 @@ Options:
     --password PW    non-interactive password (visible in shell history and
                      the process list - prefer --password-file)
     --name NAME      server label shown in the UI (default: hostname)
-    --language en|fa default interface language
+    --language fa|en default interface language (fa)
     --peer-host IP   the other server, for the two-server diff
     --peer-name NAME its label
     --behind-proxy   configure for nginx/Caddy in front (bind stays loopback)
@@ -383,7 +383,7 @@ def write_config(app_dir, opts):
     text = set_ini(text, "server", "name", name)
     # public_ip / local_ip stay on `auto`: resolved at runtime, so a clone
     # picks up its own values with no edit.
-    text = set_ini(text, "server", "language", opts["language"] or "en")
+    text = set_ini(text, "server", "language", opts["language"] or "fa")
     bind = opts["bind"] or "127.0.0.1"
     text = set_ini(text, "server", "bind", bind)
 

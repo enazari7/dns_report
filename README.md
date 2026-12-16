@@ -10,8 +10,8 @@ and eyeballing the difference — into one screen, and turns "edit domains.txt,
 regenerate, remember to restart, repeat on the other server" into a guarded
 button.
 
-FastAPI + plain HTML. No JS build step, no external fonts or CDNs. English and
-Persian interface, dark and light themes.
+FastAPI + plain HTML. No JS build step, no external fonts or CDNs. Persian and
+English interface, right to left and left to right, dark and light themes.
 
 **It binds exactly one TCP port and never touches the DNS machinery's.** Ports
 belonging to the resolver/proxy stack are refused outright; see section 4.
@@ -43,6 +43,7 @@ shortest description of what this tool promises not to do.
 
 | Panel | What it answers |
 |---|---|
+| **Overview** | The first screen: what is failing now, the state of every component, traffic, the latest connections and the busiest clients. |
 | **Debug client** | Pick a client IP. One side: what sniproxy actually routed. Other side: what that client asked for that went upstream, i.e. **not** proxied. The candidate list when a game breaks. |
 | **Live feed** | Merged tail of `https_access.log` and `http_access.log`, streamed over SSE. Rows flagged when the origin is `NONE` or the SNI is empty. |
 | **Allow-list** | Every active suffix, plus duplicates, unparsable lines, and entries already covered by a broader suffix. Add and disable go through the guarded flow. |
@@ -55,7 +56,13 @@ shortest description of what this tool promises not to do.
 | **Audit** | Every attempt to change something, successful or refused, and every hostname the server has ever seen with its real first-seen time. |
 | **Logs** | `sniproxy` error log, `update.log`, and journals for sniproxy / dnsdist / unbound. |
 
-The header carries a **staleness banner**. sniproxy reads its config only at
+A **status strip** stays on top of every panel and answers three questions: is
+this server healthy, is the proxy working, and what is failing right now. The
+answers come from the same rules that raise alerts, so it cannot disagree with
+the Events panel. If the browser loses the server, all three become "unknown"
+instead of staying green.
+
+Below it a **staleness banner** appears when needed. sniproxy reads its config only at
 startup, so a regenerate-without-restart leaves the stale routing table live in
 memory while the file on disk looks correct. The banner compares `domains.txt`
 mtime against the sniproxy process start time and shouts when the process is
@@ -67,10 +74,11 @@ source of truth; switching one off comments out every member in one guarded
 change — the fast way back out when a whole game got worse. The probe answers
 "can sniproxy actually route this?" from the server before you add anything.
 
-The language switch (EN / فا) is in the header and remembered per browser. Text
-the server generates — guard warnings, lookup verdicts, staleness messages —
-ships in both languages, so switching is instant. The layout works on a phone
-and installs to a home screen.
+The language and theme switches are at the foot of the sidebar (the menu, on a
+phone) and remembered per browser. New installs start in Persian; `--language
+en` changes that. Text the server generates — guard warnings, lookup verdicts,
+staleness messages — ships in both languages, so switching is instant. The
+layout works on a phone and installs to a home screen.
 
 ### One thing to be clear about
 
@@ -165,7 +173,7 @@ sudo python3 install.py --yes \
 ```
 
 Single-server deployments just omit `--peer-host`; the diff panel falls back to
-paste mode and a "single server" chip appears in the header.
+paste mode.
 
 ### Verify before trusting anything
 
@@ -422,8 +430,8 @@ spoof target   203.0.113.7   [/etc/dnsdist/dnsdist.conf (spoof)]
 ```
 
 Clone a VM, change its address, re-run the smartdns generator, and the
-dashboard follows. If it cannot find the spoof target it says so in the header
-and in `check`; pin `public_ip` explicitly in that case.
+dashboard follows. If it cannot find the spoof target it says so on the
+Overview and in `check`; pin `public_ip` explicitly in that case.
 
 ### After cloning
 
@@ -682,6 +690,7 @@ smartdns-dashboard/
 │   ├── test_app.py             HTTP surface, auth, CSRF, i18n
 │   ├── test_config_and_ports.py  port safety, proxy handling, allow-list
 │   ├── test_store_and_alerts.py  history, retention, rules, notifiers
+│   ├── test_overview.py        the first screen, and what a page may load
 │   ├── test_features.py        roles, groups, charts, probe, metrics, triage
 │   ├── test_probe_decide.py    probe verdicts from canned measurements
 │   ├── test_report.py          the `report` command
@@ -700,6 +709,7 @@ smartdns-dashboard/
     ├── auth.py                 scrypt, signed cookie + role, CSRF, throttle
     ├── store.py                SQLite history - NOT an accounting source
     ├── alerts.py               rules, reconciliation, notifier interface
+    ├── health.py               healthy? working? failing? for the first screen
     ├── probe.py                active "can this be proxied?" test
     ├── state.py                feed ring, background pollers, SSE fan-out
     ├── app.py                  routes
@@ -710,8 +720,10 @@ smartdns-dashboard/
     │   ├── sysinfo.py          service state, staleness check
     │   ├── peer.py             two-server diff
     │   └── portwatch.py        tcpdump SYN watcher
-    ├── templates/              index.html, login.html, triage.html
-    └── static/                 app.js, style.css, sw.js, manifest, icon
+    ├── templates/              index.html (with _head, _icons, _panels),
+    │                           login.html, triage.html
+    └── static/                 app.js, chart.js, overview.js, theme.js,
+                                style.css, sw.js, manifest, icon, font
 ```
 
 Each module under `sources/` has a `selftest()` that runs against the

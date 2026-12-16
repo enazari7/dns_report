@@ -184,8 +184,8 @@ ssh -N -L 9443:127.0.0.1:9443 root@<server-1>
 ssh -N -L 9444:127.0.0.1:9443 root@<server-2>
 ```
 
-**Check:** the header shows green chips for your units, the correct spoof
-address, and no stale-config banner.
+**Check:** the strip at the top says the server is healthy, the sidebar shows
+the correct spoof address, and there is no stale-config banner.
 
 ---
 

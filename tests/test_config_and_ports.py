@@ -11,8 +11,8 @@ import re
 
 import pytest
 
+from smartdns_dash import __version__, preflight
 from smartdns_dash import config as cfgmod
-from smartdns_dash import preflight
 from smartdns_dash.config import ConfigError, load
 
 
@@ -342,5 +342,5 @@ def test_root_path_prefixes_assets_and_redirects(deployment):
 
 def test_no_root_path_leaves_urls_clean(client):
     page = client.get("/").text
-    assert 'src="/static/app.js"' in page
+    assert f'src="/static/app.js?v={__version__}"' in page
     assert 'data-base=""' in page

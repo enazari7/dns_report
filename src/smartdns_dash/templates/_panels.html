@@ -108,7 +108,7 @@
         <input id="addNote" type="text" data-i18n-ph="allow.notePh">
         <div class="btn-row">
           <button id="probeBtn" class="ghost" data-i18n="probe.run">Test first</button>
-          <button id="addPreview" class="primary" data-i18n="allow.preview">Preview change</button>
+          <button id="addPreview" data-writes class="primary" data-i18n="allow.preview">Preview change</button>
         </div>
       </div>
       <div id="probeBox"></div>
@@ -236,8 +236,8 @@
         <label data-i18n="pw.client">Client IP</label>
         <input id="pwClient" type="text" size="16" dir="ltr">
       </div>
-      <button id="pwStart" class="primary" data-i18n="pw.start">Start capture</button>
-      <button id="pwStop" class="ghost" data-i18n="pw.stop">Stop</button>
+      <button id="pwStart" data-writes class="primary" data-i18n="pw.start">Start capture</button>
+      <button id="pwStop" data-writes class="ghost" data-i18n="pw.stop">Stop</button>
       <span id="pwMeta" class="meta"></span>
     </div>
     <p class="hint" data-i18n-html="pw.help"></p>
@@ -273,11 +273,11 @@
       <div class="field">
         <label data-i18n="traffic.window">Window</label>
         <select id="trHours">
-          <option value="1">1h</option>
-          <option value="6" selected>6h</option>
-          <option value="24">24h</option>
-          <option value="168">7d</option>
-          <option value="336">14d</option>
+          <option value="1" data-i18n="win.h1"></option>
+          <option value="6" selected data-i18n="win.h6"></option>
+          <option value="24" data-i18n="win.h24"></option>
+          <option value="168" data-i18n="win.d7"></option>
+          <option value="336" data-i18n="win.d14"></option>
         </select>
       </div>
       <div class="field">

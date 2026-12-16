@@ -262,8 +262,7 @@ def run(port: int | None = None, clients: int = 12, rate: float = 8.0,
         print(f"""
   Smart DNS dashboard - DEMO. Simulated data; nothing real is touched.
 
-    design A    http://127.0.0.1:{port}/?design=a
-    design B    http://127.0.0.1:{port}/?design=b
+    open        http://127.0.0.1:{port}/
     operator    {USER} / {PASSWORD}
     read-only   {VIEWER} / {VIEWER_PASSWORD}
 

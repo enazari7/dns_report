@@ -247,7 +247,7 @@ parentheses, so parsing starts after the last `)`.
 This feeds the **staleness check**: if `domains.txt` is newer than the running
 sniproxy process, the file on disk looks correct while the process still serves
 the old routing table. Invisible from the shell, and it once cost a whole
-debugging session — so it is a banner in the header.
+debugging session — so it is a banner above every panel.
 
 ---
 

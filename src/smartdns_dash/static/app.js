@@ -20,9 +20,14 @@ const PEER_NAME = B.dataset.peerName || 'peer';
 const PEER_ENABLED = B.dataset.peerEnabled === '1';
 const ROLE = B.dataset.role || 'operator';
 const READONLY = ROLE === 'viewer';
+/* On every button that changes something. A courtesy to the read-only account:
+   the server refuses regardless. */
+const WRITES = 'data-writes' + (READONLY ? ' disabled' : '');
 const PROBE_ENABLED = B.dataset.probe === '1';
 const HISTORY_ENABLED = B.dataset.history === '1';
 const ALERTS_ENABLED = B.dataset.alerts === '1';
+
+const APP_SRC = document.currentScript.src;         // carries ?v=<version>
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s == null ? '' : s)
@@ -147,6 +152,11 @@ const STR = {
     'فقط تاریخچه‌ی تشخیصی. این مجموع‌ها بر اساس آدرس آی‌پی هستند و آدرس‌ها ' +
     'دست‌به‌دست می‌شوند — عددی که اینجا می‌بینی یک آدرس را در یک بازه‌ی زمانی ' +
     'توصیف می‌کند، نه یک شخص. این منبع اکانتینگ یا صدور صورت‌حساب نیست.'],
+  'win.h1': ['1h', '۱ ساعت'],
+  'win.h6': ['6h', '۶ ساعت'],
+  'win.h24': ['24h', '۲۴ ساعت'],
+  'win.d7': ['7d', '۷ روز'],
+  'win.d14': ['14d', '۱۴ روز'],
   'traffic.summary': ['%c connections, %p problems (%r%)',
                       '%c اتصال، %p مشکل (%r%)'],
   'traffic.empty':   ['No traffic recorded in this window yet.',
@@ -410,22 +420,19 @@ const STR = {
   'nav.watch':   ['Watch', 'پایش'],
   'nav.domains': ['Domains', 'دامنه‌ها'],
   'nav.system':  ['System', 'سامانه'],
-  'nav.clients': ['Clients', 'کلاینت‌ها'],
-  'nav.alerts':  ['Alerts & system', 'هشدار و سامانه'],
   'nav.menu':    ['Menu', 'منو'],
-  'nav.close':   ['Close', 'بستن'],
 
   'u.s': ['%ns', '%n ثانیه'],
   'u.m': ['%nm', '%n دقیقه'],
   'u.h': ['%nh', '%n ساعت'],
   'u.d': ['%nd', '%n روز'],
-  'u.ago': ['%t ago', '%t پیش'],
   'u.pct': ['%n%', '%n٪'],
 
   'ov.server': ['Server', 'سرور'],
   'ov.proxy':  ['Proxy', 'پروکسی'],
   'ov.now':    ['Failing now', 'خرابی همین حالا'],
   'ov.loading': ['Checking…', 'در حال بررسی…'],
+  'ov.lastKnown': ['last known: %w', 'آخرین وضعیت: %w'],
   'ov.unreachable': ['Cannot reach the dashboard. What you see may be old.',
                      'ارتباط با داشبورد قطع است. آنچه می‌بینی ممکن است قدیمی باشد.'],
   'ov.serverOk':   ['Healthy', 'سالم'],
@@ -438,17 +445,12 @@ const STR = {
   'ov.nothing':    ['Nothing', 'هیچ'],
   'ov.problemsN':  ['%n problems', '%n مشکل'],
   'ov.problem1':   ['1 problem', '۱ مشکل'],
-  'ov.allGood':    ['This server is healthy and the proxy is working.',
-                    'سرور سالم است و پروکسی کار می‌کند.'],
-  'ov.allIdle':    ['This server is healthy. No client has connected lately.',
-                    'سرور سالم است. اخیراً هیچ کلاینتی وصل نشده است.'],
   'ov.serverOkSub': ['Services are up and the allow-list is in effect',
                      'سرویس‌ها روشن‌اند و لیست دامنه‌ها اعمال شده'],
   'ov.rateSub': ['%p of %c connections failed in the last %m minutes',
                  '%p از %c اتصال در %m دقیقه‌ی اخیر ناموفق بود'],
   'ov.idleSub': ['No connections in the last %m minutes',
                  'در %m دقیقه‌ی اخیر اتصالی نبوده'],
-  'ov.lastConn': ['last connection %t', 'آخرین اتصال %t'],
   'ov.nothingSub': ['Failures are at their usual low level',
                     'خطاها در حد کم و معمول است'],
   'ov.failRate': ['failed', 'ناموفق'],
@@ -488,13 +490,9 @@ const STR = {
   'ch.table': ['Show as a table', 'نمایش به‌صورت جدول'],
   'ov.partial': ['still filling', 'در حال تکمیل'],
   'ov.seeAll': ['See all', 'همه'],
-  'ov.checkName': ['Check this name', 'بررسی این نام'],
   'ov.seeInFeed': ['Show in live feed', 'نمایش در فید زنده'],
-  'ov.recentFor': ['Recent connections', 'اتصال‌های اخیر'],
-  'ov.noRecent': ['None in memory right now.', 'الان چیزی در حافظه نیست.'],
   'ov.clientsTitle': ['Busiest clients', 'پرترافیک‌ترین کلاینت‌ها'],
   'ov.debugClient': ['Debug this client', 'عیب‌یابی این کلاینت'],
-  'ov.design': ['Design', 'طرح'],
 
   'sv.stale': ['Stale config.', 'کانفیگ قدیمی.'],
   'sv.staleExtra': [
@@ -566,7 +564,7 @@ function applyLang() {
   announce('redraw');
 }
 
-/** Tell the page shell (design-*.js) that something it shows has changed. */
+/** Tell the overview and the strip that something they show has changed. */
 function announce(what, detail) {
   document.dispatchEvent(new CustomEvent('sd:' + what, { detail }));
 }
@@ -580,8 +578,7 @@ document.querySelectorAll('.seg-btn').forEach((b) => {
 });
 
 /* ================= theme ================= */
-let THEME = localStorage.getItem('sd_theme') ||
-  (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+let THEME = document.documentElement.dataset.theme;       // set by theme.js
 function applyTheme() {
   document.documentElement.dataset.theme = THEME;
 }
@@ -857,7 +854,7 @@ function renderUnproxied(d) {
         <td class="name">${esc(e.name)}${listed}${seen}</td>
         <td class="num">${e.count}</td>
         <td>${esc((e.qtypes || []).join(','))}</td>
-        <td><button class="ghost" data-add="${esc(e.name)}">${t('dbg.addBtn')}</button></td>
+        <td><button class="ghost" ${WRITES} data-add="${esc(e.name)}">${t('dbg.addBtn')}</button></td>
       </tr>`;
     }).join('');
     tb.querySelectorAll('button[data-add]').forEach((b) => {
@@ -980,7 +977,7 @@ function renderAllow() {
     <td>${e.lineno}</td>
     <td class="name">${esc(e.suffix)}</td>
     <td class="name">${esc(e.comment)}</td>
-    <td><button class="ghost" data-dis="${esc(e.suffix)}">${t('allow.disableBtn')}</button></td>
+    <td><button class="ghost" ${WRITES} data-dis="${esc(e.suffix)}">${t('allow.disableBtn')}</button></td>
   </tr>`).join('') : emptyRow(4, '—');
   $('allowBody').querySelectorAll('button[data-dis]').forEach((b) => {
     b.addEventListener('click', () =>
@@ -1269,7 +1266,7 @@ async function showBackup(name) {
   $('bkRestore').innerHTML = `<div class="confirm-row">
     <span class="lbl">${t('bk.restoreHint')}</span>
     <input id="bkConfirm" size="12" autocomplete="off" dir="ltr">
-    <button id="bkGo" class="danger">${esc(t('bk.restoreBtn', { n: name }))}</button>
+    <button id="bkGo" class="danger" ${WRITES}>${esc(t('bk.restoreBtn', { n: name }))}</button>
   </div><div id="bkOut"></div>`;
   $('bkGo').addEventListener('click', async () => {
     $('bkGo').disabled = true;
@@ -1361,7 +1358,6 @@ $('logGo').addEventListener('click', async () => {
 
 
 /* ================= role ================= */
-/* Buttons are hidden for a viewer as a courtesy; the server enforces it. */
 function applyRole() {
   const chip = $('roleChip');
   if (READONLY) {
@@ -1629,7 +1625,7 @@ function renderGroups() {
       <span class="pill ${cls}">${esc(label)}</span>
       <strong class="mono">${esc(x.name)}</strong>
       <span class="meta">${esc(t('groups.counts', { a: x.active_count, d: x.disabled_count }))}</span>
-      <button class="ghost" data-writes data-grp="${esc(x.name)}"
+      <button class="ghost" ${WRITES} data-grp="${esc(x.name)}"
               data-act="${act}">${esc(actLabel)}</button>
       <details><summary class="meta">${esc(t('groups.entries', { n: x.active.concat(x.disabled).length }))}</summary>
         <pre class="diff">${esc(x.active.map((s) => '+ ' + s)
@@ -1655,7 +1651,7 @@ function renderGroups() {
     <table class="t"><tbody>${dis.map((e) => `<tr>
       <td class="name">${esc(e.suffix)}</td>
       <td class="dim">${esc(e.group || '')}</td>
-      <td><button class="ghost" data-writes data-en="${esc(e.suffix)}">${t('groups.enableOne')}</button></td>
+      <td><button class="ghost" ${WRITES} data-en="${esc(e.suffix)}">${t('groups.enableOne')}</button></td>
     </tr>`).join('')}</tbody></table></div>`
     : `<div class="empty">${t('groups.noneDisabled')}</div>`;
   $('disabledBox').querySelectorAll('button[data-en]').forEach((b) => {
@@ -1764,8 +1760,8 @@ applyRole();
    because the origin is localhost. */
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register(BASE + '/static/sw.js',
-                                     { scope: BASE + '/' })
+    navigator.serviceWorker.register(
+      BASE + '/static/sw.js' + new URL(APP_SRC).search, { scope: BASE + '/' })
       .catch(() => { /* not fatal: the dashboard works without it */ });
   });
 }

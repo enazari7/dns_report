@@ -1,10 +1,11 @@
-"""The first screen: the three answers, the two designs, and what they load."""
+"""The first screen: the three answers, the page, and what it loads."""
 
 from __future__ import annotations
 
 import re
 import time
 from pathlib import Path
+from urllib.parse import urljoin
 
 import pytest
 
@@ -103,39 +104,31 @@ def test_a_viewer_gets_the_overview(viewer_client):
 
 
 # --------------------------------------------------------------------------
-# the two designs
+# the page
 # --------------------------------------------------------------------------
 
-def test_design_a_is_shown_until_b_is_asked_for_and_then_remembered(client):
-    assert "/static/design-a.js" in client.get("/").text
-    assert "/static/design-b.js" in client.get("/?design=b").text
-    assert "/static/design-b.js" in client.get("/").text
-
-
-def test_the_chosen_design_survives_the_login_page(anon_client):
-    anon_client.get("/?design=b", follow_redirects=False)
-    assert "/static/design-b.css" in anon_client.get("/login").text
-
-
-def test_an_unknown_design_falls_back_to_the_default(client):
-    r = client.get("/?design=../login")
-    assert r.status_code == 200
-    assert "/static/design-a.js" in r.text
-
-
-@pytest.mark.parametrize("design", ["a", "b"])
-def test_both_designs_offer_every_panel_exactly_once(client, design):
-    page = client.get("/?design=" + design).text
+def test_every_panel_has_exactly_one_way_in(client):
+    page = client.get("/").text
     panels = re.findall(r'<section class="panel[^>]*id="tab-(\w+)"', page)
     tabs = re.findall(r'data-tab="(\w+)"', page)
     assert sorted(panels) == sorted(tabs)
     assert len(set(tabs)) == len(tabs) == 12
 
 
-@pytest.mark.parametrize("design", ["a", "b"])
-def test_no_element_id_is_repeated(client, design):
-    ids = re.findall(r'\sid="([^"]+)"', client.get("/?design=" + design).text)
+def test_no_element_id_is_repeated(client):
+    ids = re.findall(r'\sid="([^"]+)"', client.get("/").text)
     assert sorted(ids) == sorted(set(ids))
+
+
+def test_every_id_the_scripts_ask_for_exists(client):
+    """$('x') on a missing element throws and takes the whole page with it."""
+    page = client.get("/").text
+    scripts = "".join(p.read_text(encoding="utf-8")
+                      for p in (PACKAGE / "static").glob("*.js"))
+    have = set(re.findall(r'\bid="([\w-]+)"', page + scripts))
+    wanted = set(re.findall(r"\$\('([\w-]+)'\)", scripts))
+    assert len(wanted) > 50
+    assert wanted - have == set()
 
 
 # --------------------------------------------------------------------------
@@ -151,20 +144,51 @@ def test_the_font_is_local_licensed_and_allowed_by_the_csp(client):
         "/static/vazirmatn-OFL.txt").text
 
 
-@pytest.mark.parametrize("design", ["a", "b"])
-def test_everything_a_page_links_to_exists_and_is_local(client, design):
-    page = client.get("/?design=" + design).text
+@pytest.mark.parametrize("path", ["/", "/login", "/triage"])
+def test_everything_a_page_links_to_exists_and_is_local(client, path):
+    if path == "/login":
+        client.cookies.clear()
+    page = client.get(path).text
     links = re.findall(r'(?:src|href)="([^"#]+)"', page)
-    assert len(links) > 5
+    assert len(links) >= 2
     for link in links:
         assert link.startswith("/") and not link.startswith("//"), link
         assert client.get(link).status_code == 200, link
 
 
+@pytest.mark.parametrize("path", ["/", "/login", "/triage"])
+def test_the_theme_is_set_before_the_page_is_painted(client, path):
+    if path == "/login":
+        client.cookies.clear()
+    page = client.get(path).text
+    assert 0 < page.index("/static/theme.js") < page.index("</head>")
+
+
+def test_an_update_never_runs_old_scripts_against_the_new_page(client):
+    """Versions before 1.3 sent no Cache-Control, so browsers still hold
+    copies under the plain names: the version makes every name a new one."""
+    page = client.get("/").text
+    for name in re.findall(r'(?:src|href)="/static/([^"]+\.(?:js|css)[^"]*)"', page):
+        assert name.endswith("?v=" + smartdns_dash.__version__), name
+    assert client.get("/static/app.js").headers["cache-control"] == "no-cache"
+
+
+def test_the_service_worker_may_cover_the_page(client):
+    r = client.get("/static/sw.js")
+    assert r.headers["service-worker-allowed"] == "/"
+    assert "service-worker-allowed" not in client.get("/static/app.js").headers
+
+
+def test_the_home_screen_app_opens_the_dashboard(client):
+    manifest = client.get("/static/manifest.webmanifest").json()
+    for key in ("start_url", "scope"):
+        assert urljoin("/static/manifest.webmanifest", manifest[key]) == "/"
+
+
 def test_no_shipped_script_or_style_names_an_external_origin():
     files = [p for p in (PACKAGE / "static").iterdir()
              if p.suffix in (".js", ".css", ".webmanifest")]
-    assert len(files) >= 8
+    assert len(files) == 7
     for p in files:
         body = p.read_text(encoding="utf-8").replace(
             "https://api.telegram.org", "")     # a configured notifier target

@@ -1,5 +1,5 @@
-{# Design A, "operations console": a sidebar, one status strip that stays on
-   every tab, dense tables, no cards. Colour only ever means status. #}
+{# The page: a sidebar, one status strip that stays on every panel, the
+   overview, and the panels from _panels.html. #}
 {% from "_icons.html" import icon, sprite %}
 {% include "_head.html" %}
 {{ sprite() }}
@@ -48,8 +48,6 @@
       </form>
       <span id="sseDot" class="dot" data-i18n-title="hdr.stream"></span>
     </div>
-    <p class="design-switch"><span data-i18n="ov.design"></span>
-      <b>A</b> <a href="{{ base }}/?design=b">B</a></p>
   </div>
 </aside>
 <div id="shade" class="shade"></div>
@@ -77,7 +75,11 @@
         <div class="pane p-chart">
           <h2><span data-i18n="ov.trafficTitle"></span>
             <span class="seg hours" id="ovHours">
-              <button class="hour" data-h="1">1h</button><button class="hour" data-h="6">6h</button><button class="hour" data-h="24">24h</button><button class="hour" data-h="168">7d</button>
+
+              <button class="hour" data-h="1" data-i18n="win.h1"></button>
+              <button class="hour" data-h="6" data-i18n="win.h6"></button>
+              <button class="hour" data-h="24" data-i18n="win.h24"></button>
+              <button class="hour" data-h="168" data-i18n="win.d7"></button>
             </span></h2>
           <div id="ovChart"></div>
         </div>
@@ -103,9 +105,8 @@
   </main>
 </div>
 
-<script src="{{ base }}/static/app.js"></script>
-<script src="{{ base }}/static/chart.js"></script>
-<script src="{{ base }}/static/overview.js"></script>
-<script src="{{ base }}/static/design-a.js"></script>
+<script src="{{ base }}/static/app.js?v={{ version }}"></script>
+<script src="{{ base }}/static/chart.js?v={{ version }}"></script>
+<script src="{{ base }}/static/overview.js?v={{ version }}"></script>
 </body>
 </html>
