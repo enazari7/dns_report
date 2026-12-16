@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+#
+# The real installer, as root, on a machine that is not there.
+#
+#   bash tests/installer_sandbox.sh                     # fresh install, clone
+#   bash tests/installer_sandbox.sh old-install.py      # ...and upgrade from it
+#
+# /etc, /opt, /usr/local/bin, /var/lib and /root are throwaway layers in a private
+# mount namespace, so nothing on this machine changes. `systemctl` is a stub
+# that really starts and stops the unit's ExecStart; everything else is the
+# shipped code, down to pip. It therefore needs PyPI, unlike the pytest suite.
+set -euo pipefail
+
+if [ "${1:-}" != --inside ]; then
+  REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  OLD="${1:+$(realpath "$1")}"
+  W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
+  cp "$0" "$W/self.sh"
+  "${PYTHON:-python3}" "$REPO/tools/build_installer.py" --out "$W/install.py" >/dev/null
+  [ -z "$OLD" ] || cp "$OLD" "$W/old.py"
+  map=(--map-root-user); [ "$(id -u)" != 0 ] || map=()
+  unshare "${map[@]}" --mount --uts --pid --fork --mount-proc \
+    bash "$W/self.sh" --inside "$W"
+  exit
+fi
+
+W="$2"; PY="${PYTHON:-python3}"
+mount --make-rprivate / 2>/dev/null || true
+layers() {            # a fresh machine
+  mkdir "$W/$1"; mount -t tmpfs none "$W/$1"
+  local d n
+  for d in etc opt var/lib; do
+    n="$W/$1/${d//\//_}"; mkdir "$n.u" "$n.w"
+    mount -t overlay overlay \
+      -o "lowerdir=/$d,upperdir=$n.u,workdir=$n.w${2:+,$2}" "/$d"
+  done
+  for d in /root /etc/systemd/system /usr/local/bin; do mount -t tmpfs none $d; done
+  rm -rf /etc/smartdns* /opt/smartdns-dashboard /var/lib/smartdns-dashboard
+  mkdir -p /etc/smartdns /etc/dnsdist
+  echo "example.com" > /etc/smartdns/domains.txt
+  echo "SMARTDNS_PUBLIC_IP=203.0.113.50" > /etc/smartdns/smartdns.env
+  # As on a clone: the first machine's address is still in here.
+  echo 'addAction(x, SpoofAction("198.51.100.10"))' > /etc/dnsdist/dnsdist.conf
+  echo "a-long-demo-password" > /root/.dash-pw
+}
+extra=""; [ "$(cat /proc/self/uid_map | awk '{print $2}')" = 0 ] || extra=userxattr
+
+mkdir "$W/bin"
+cat > "$W/bin/systemctl" <<'EOF'
+#!/bin/bash
+# Just enough systemd for one unit.
+unit=/etc/systemd/system/smartdns-dashboard.service; pidf=@W@/pid
+pid() { p=$(cat $pidf 2>/dev/null) && kill -0 "$p" 2>/dev/null && echo "$p"; }
+stop() { p=$(pid) && { kill "$p"; while kill -0 "$p" 2>/dev/null; do sleep .1; done; }; rm -f $pidf; }
+start() {
+  cd "$(sed -n 's/^WorkingDirectory=//p' $unit)" || exit 1
+  SMARTDNS_DASH_CONFIG=/etc/smartdns-dashboard/config.ini setsid \
+    $(sed -n 's/^ExecStart=//p' $unit) >>@W@/service.log 2>&1 </dev/null &
+  echo $! > $pidf; sleep 3; pid >/dev/null
+}
+case "$1 $*" in
+  *dnsdist*|*sniproxy*) [ "$1" = show ] && echo ActiveState=active ;;
+  show*) if p=$(pid); then printf 'ActiveState=active\nSubState=running\nMainPID=%s\n' "$p"; else echo ActiveState=inactive; fi ;;
+  is-active*) p=$(pid) && { [[ "$*" = *--quiet* ]] || echo active; } ;;
+  stop*) stop ;;
+  start*) start ;;
+  restart*) stop; start ;;
+esac
+EOF
+sed -i "s#@W@#$W#g" "$W/bin/systemctl"
+printf '#!/bin/sh\nexit 0\n' > "$W/bin/dnsdist"; chmod +x "$W"/bin/*
+export PATH="$W/bin:/usr/local/bin:$PATH" HOME=/root
+
+CFG=/etc/smartdns-dashboard/config.ini
+LONG="/opt/smartdns-dashboard/venv/bin/python -m smartdns_dash"
+say()  { printf '\n######## %s\n' "$*"; }
+is()   { if [ "$2" = "$3" ]; then echo "ok    $1: $2"; else echo "FAIL  $1: got '$2', want '$3'"; exit 1; fi; }
+has()  { case "$2" in *"$3"*) echo "ok    $1" ;; *) echo "FAIL  $1: '$3' not in: $2"; exit 1 ;; esac; }
+conf() { sed -n "s/^$1 = //p" $CFG; }
+json() { smartdns-dashboard status --json | "$PY" -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
+install() { "$PY" "$1" "${@:2}" > "$W/out" 2>&1 || { tail -50 "$W/out"; exit 1; }; }
+works() {
+  cd /root
+  is "long form from $PWD" "$($LONG --version)" "$VERSION"
+  is "smartdns-dashboard from $PWD" "$(smartdns-dashboard --version)" "$VERSION"
+  cd /
+  is "service" "$(json 'd["service"]')" active
+  is "public IP" "$(json 'd["public_ip"]+" "+d["public_ip_source"]')" \
+     "203.0.113.50 smartdns.env (SMARTDNS_PUBLIC_IP)"
+  has "doctor names the disagreement" "$(smartdns-dashboard doctor || true)" \
+      "dnsdist.conf sends clients to 198.51.100.10"
+}
+
+hostname dns-01
+"$PY" "$W/install.py" --check-only >/dev/null
+VERSION="$("$PY" - "$W/install.py" <<'EOF'
+import base64, io, re, sys, zipfile
+text = open(sys.argv[1], encoding="utf-8").read()
+blob = base64.b64decode(re.sub(r"\s", "", text.rsplit('PAYLOAD = """', 1)[1].split('"""')[0]))
+init = zipfile.ZipFile(io.BytesIO(blob)).read("smartdns_dash/__init__.py").decode()
+print(re.search(r'__version__ = "(.+?)"', init).group(1))
+EOF
+)"
+
+if [ -f "$W/old.py" ]; then
+  say "upgrade over an existing install"
+  layers old $extra
+  install "$W/old.py" --yes --password-file /root/.dash-pw
+  cd /root; echo "before: $($LONG --version 2>&1 | tail -1)"
+  cp $CFG "$W/before.ini"
+  install "$W/install.py" --yes
+  is "config unchanged" "$(cmp $CFG "$W/before.ini" && echo same)" same
+  is "old copy removed" "$(ls -d /opt/smartdns-dashboard/smartdns_dash 2>/dev/null)" ""
+  works
+  systemctl stop
+fi
+
+say "fresh install"
+layers new $extra
+install "$W/install.py" --yes --password-file /root/.dash-pw
+works
+is "no clone warning" "$(json 'd["clone_warning"]')" None
+
+say "the same disk on another machine"
+port="$(conf port)"
+systemctl stop; hostname dns-02
+sed -i 's/203.0.113.50/203.0.113.60/' /etc/smartdns/smartdns.env
+systemctl start
+has "the clone is noticed" "$(json 'd["clone_warning"]')" "dns-01 / 203.0.113.50 and is now dns-02 / 203.0.113.60"
+secret="$(conf secret_key)"; hash="$(conf password_hash)"
+echo "another-long-password" > /root/.dash-pw2
+install "$W/install.py" --yes --new-identity --password-file /root/.dash-pw2
+is "session secret" "$([ "$secret" = "$(conf secret_key)" ] && echo old || echo new)" new
+is "password hash" "$([ "$hash" = "$(conf password_hash)" ] && echo old || echo new)" new
+has "history deleted" "$(cat "$W/out")" "deleted /var/lib/smartdns-dashboard/history.db"
+is "password printed or stored" "$(cat "$W/out" $CFG | grep -c another-long-password || true)" 0
+is "port kept" "$(conf port)" "$port"
+is "no clone warning" "$(json 'd["clone_warning"]')" None
+is "service" "$(json 'd["service"]')" active
+login() { curl -s -o /dev/null -w '%{redirect_url}' -d "username=admin&password=$1" "http://127.0.0.1:$port/login"; }
+is "the new password works" "$(login another-long-password)" "http://127.0.0.1:$port/"
+has "the old password does not" "$(login a-long-demo-password)" "error="
+systemctl stop
+say "ALL OK"

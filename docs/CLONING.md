@@ -6,56 +6,87 @@ install to one machine, and all three are discovered at runtime:
 | Value | When set to `auto` |
 |---|---|
 | `name` | the system hostname |
-| `local_ip` | the first global IPv4 on this host |
-| `public_ip` — the address listed domains are spoofed to | read out of the generated dnsdist config |
+| `local_ip` | the first address in `SMARTDNS_BIND_IPS` (`smartdns.env`), else the first global IPv4 on an interface |
+| `public_ip` — the address listed domains are spoofed to | see below |
 
-That last one matters most. On a DNAT topology the public address lives on the
-router, not on any interface here, so it cannot be read off the network stack
-or guessed. But the smartdns generator writes it into `dnsdist.conf` as the
-spoof target, which makes that file the authoritative source — so the dashboard
-reads it back instead of asking anyone to keep two files in sync.
+That last one matters. On a DNAT topology the public address lives on the
+router, not on the server, so usually no interface carries it. It is looked
+up in this order, and the first usable answer wins:
 
-`check` and `doctor` both print where the value came from:
+1. `[server] public_ip`, if it is not `auto`;
+2. `SMARTDNS_PUBLIC_IP` in `/etc/smartdns/smartdns.env` (another name:
+   `[server] public_ip_var`);
+3. the spoof target in the generated `dnsdist.conf`;
+4. a public address on one of this machine's interfaces.
+
+`check`, `doctor` and the Overview show the address and where it came from.
+`doctor` lists every candidate:
 
 ```
-spoof target   203.0.113.7   [/etc/dnsdist/dnsdist.conf (spoof)]
+=== this server's addresses ===
+  ok             public IP 203.0.113.50   [smartdns.env (SMARTDNS_PUBLIC_IP)]
+  ok             local address 10.0.0.5
+  candidates, most trusted first:
+    -> 203.0.113.50     smartdns.env (SMARTDNS_PUBLIC_IP)
+       198.51.100.10    /etc/dnsdist/dnsdist.conf (spoof)
+       10.0.0.5         interface   (private: not reachable from outside)
+  warning        dnsdist.conf sends clients to 198.51.100.10, but
+                 SMARTDNS_PUBLIC_IP is 203.0.113.50. [...]
 ```
 
-Clone a VM, change its address, re-run the smartdns generator, and the
-dashboard follows. If it cannot find the spoof target it says so on the
-Overview and in `check`; pin `[server] public_ip` explicitly in that case.
+**Take that warning seriously.** The dashboard shows the right address, but
+dnsdist itself may still be sending clients to another server. The dashboard
+never edits `dnsdist.conf`: regenerate it and restart dnsdist.
 
 ---
 
 ## After cloning a VM image
 
-```bash
-cd /opt/smartdns-dashboard
-venv/bin/python -m smartdns_dash reconfigure --show       # what it detects now
-```
-
-Then re-point it:
+Change the clone's hostname and `SMARTDNS_PUBLIC_IP` first, and regenerate the
+dnsdist config. Then:
 
 ```bash
-venv/bin/python -m smartdns_dash reconfigure \
-    --name NEW-HOST-01 --public-ip auto --local-ip auto \
-    --peer-host <the other server> --peer-name NEW-HOST-02 \
-    --reset-secret
-systemctl restart smartdns-dashboard
+smartdns-dashboard doctor                                  # is the address right?
+smartdns-dashboard reconfigure --new-identity --name auto  # asks for a password
 ```
 
-**`--reset-secret` matters on every clone.** The image carries the original
-`secret_key`, so without it a session cookie minted on one clone would be valid
-on all of them.
+or, while installing or upgrading on the clone:
 
-Consider also:
+```bash
+sudo bash deploy/install.sh --new-identity --password-file /root/.dash-pw
+```
 
-- a **new password** (`--password`), since the image carries the old hash;
-- clearing the **history database** if the clone should not inherit the
-  original's observations: `rm /var/lib/smartdns-dashboard/history.db` and
-  restart;
-- the **SSH key** for the peer diff, if the image carries one that no longer
-  matches the new pair.
+### What `--new-identity` does
+
+| | |
+|---|---|
+| **New** | `secret_key`, so no session from the original is valid here; the password |
+| **Deleted** | `/var/lib/smartdns-dashboard/history.db`: traffic, events and the audit log. They describe the original server. There is no undo |
+| **Kept** | everything else, including the port, `--expose`, the allow-list and the peer |
+
+The service is stopped while this happens and started again afterwards. Without
+a password, from `--password-file` or typed in, it refuses and changes nothing.
+
+It prints what it kept that may still belong to the original: the label, the
+read-only account's password, the TLS certificate and key, and the peer. Two
+more are not the dashboard's to change: the SSH key used for the peer diff, and
+old config backups (`/etc/smartdns-dashboard/*.bak`), which hold the original's
+key and password hash.
+
+### The clone warning
+
+The first time the service runs it records the hostname and the public IP in
+`/var/lib/smartdns-dashboard/identity.json`. When either is different later,
+`doctor`, `status` and the strip at the top of every page say so. Nothing else
+happens by itself. `/etc/machine-id` is not used, because clones usually share
+it.
+
+- **It is a clone:** `reconfigure --new-identity`.
+- **It was only renamed or moved:** `reconfigure --accept-identity`. That
+  records the new values and changes nothing else.
+
+A server that was cloned *before* it first ran 1.3.1 is not noticed: there was
+no record to compare with. Run `--new-identity` once on those.
 
 `reconfigure` backs the config up first, writes only the keys you name,
 re-validates the result, and restores the backup automatically if the result
@@ -63,15 +94,15 @@ does not load.
 
 Other options: `--bind`, `--port`, `--behind-proxy`, `--forwarded-allow-ips`,
 `--allow-ips`, `--root-path`, `--exposed`, `--language`, `--tls-cert`,
-`--tls-key`. Run `reconfigure --help` for the full list.
+`--tls-key`, `--password-file`. Run `reconfigure --help` for the full list.
 
 ---
 
 ## Changing a port
 
 ```bash
-venv/bin/python -m smartdns_dash doctor               # suggests a free safe port
-venv/bin/python -m smartdns_dash reconfigure --port 9450
+smartdns-dashboard doctor               # suggests a free safe port
+smartdns-dashboard reconfigure --port 9450
 systemctl restart smartdns-dashboard
 ```
 

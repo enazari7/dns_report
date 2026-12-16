@@ -9,13 +9,12 @@ If a panel is empty on a real server, start here, then run the matching
 format change is obvious immediately:
 
 ```bash
-cd /opt/smartdns-dashboard
-venv/bin/python -m smartdns_dash selftest logs
-venv/bin/python -m smartdns_dash selftest dnsdist --client-ip <a client>
-venv/bin/python -m smartdns_dash selftest domains
-venv/bin/python -m smartdns_dash selftest status
-venv/bin/python -m smartdns_dash selftest peer
-venv/bin/python -m smartdns_dash selftest portwatch --client-ip <a client>
+smartdns-dashboard selftest logs
+smartdns-dashboard selftest dnsdist --client-ip <a client>
+smartdns-dashboard selftest domains
+smartdns-dashboard selftest status
+smartdns-dashboard selftest peer
+smartdns-dashboard selftest portwatch --client-ip <a client>
 ```
 
 ---
@@ -197,6 +196,11 @@ inline comments on unquoted values. **Nothing is executed.** Read fresh on every
 use so a key rotation needs no restart. The key is never logged or echoed into
 an error message.
 
+Variables used: `SMARTDNS_DNSDIST_KEY`, `SMARTDNS_DNSDIST_API_KEY`,
+`SMARTDNS_PUBLIC_IP` (the first choice for `public_ip = auto`) and
+`SMARTDNS_BIND_IPS` (this server's own addresses; commas, spaces, quotes and
+`:port` are all tolerated). Nothing else in the file is looked at.
+
 ```bash
 # comment
 export SMARTDNS_DNSDIST_KEY="abc+def/ghi="
@@ -209,18 +213,22 @@ SINGLE='quoted value'
 ## 5. Generated dnsdist config
 
 **File:** `/etc/dnsdist/dnsdist.conf` (read-only, never written)
-**Parser:** `config.py` → `detect_spoof_ip()`
+**Parser:** `addresses.py` → `scan_dnsdist()`
 
-Read for one purpose: to discover the address listed domains are spoofed to,
-when `public_ip = auto`. On a DNAT topology that address lives on the router and
-is on no interface here, so it cannot be guessed — but the generator writes it
-into this file, which makes it the authoritative source.
+Read for one purpose: to find the address dnsdist sends clients to. It is
+compared with `SMARTDNS_PUBLIC_IP`, and a difference is reported; without that
+variable it is the public address. It is not the first choice because a cloned
+VM can still have the original's address in here.
 
 ```lua
 addAction(SuffixMatchNodeRule(proxyNames), SpoofAction("203.0.113.7"))
 ```
 
-An explicit `Spoof*(...)` directive is treated as authoritative: only
+Lua comments are ignored, so an old address left in one does not count. A
+variable used in the directive is followed to its assignment, and
+`os.getenv("SMARTDNS_PUBLIC_IP")` counts as agreement.
+
+An explicit `Spoof*(...)` directive is believed as written: only
 loopback, unspecified and multicast are rejected, so lab and documentation
 ranges work. The fallback inferred scan is stricter and skips known public
 resolvers and our own interface addresses.
@@ -228,7 +236,7 @@ resolvers and our own interface addresses.
 `check` and `doctor` both print where the value came from:
 
 ```
-spoof target   203.0.113.7   [/etc/dnsdist/dnsdist.conf (spoof)]
+public IP      203.0.113.7   [/etc/dnsdist/dnsdist.conf (spoof)]
 ```
 
 ---

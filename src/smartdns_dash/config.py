@@ -13,8 +13,16 @@ import os
 import re
 import shlex
 import socket
-import subprocess
 from dataclasses import dataclass, field
+
+from .addresses import (
+    BIND_IPS_VAR,
+    PublicIP,
+    local_addresses,
+    parse_bind_ips,
+    resolve_public_ip,
+)
+from .i18n import Msg
 
 DEFAULT_CONFIG_PATH = "/etc/smartdns-dashboard/config.ini"
 
@@ -32,6 +40,7 @@ class Config:
     # [server]
     name: str = ""
     public_ip: str = "auto"
+    public_ip_var: str = "SMARTDNS_PUBLIC_IP"
     local_ip: str = "auto"
     bind: list[str] = field(default_factory=lambda: ["127.0.0.1"])
     port: int = 9443
@@ -128,59 +137,56 @@ class Config:
     pw_timeout_s: float = 3.0
     pw_max_runtime_s: int = 900
 
-    # -- identity, resolved lazily -------------------------------------
+    # -- identity, resolved at runtime ---------------------------------
     # Nothing about this deployment is hard-coded. Clone the VM, change the
     # addresses, and these resolve to the new values with no code change.
-    _resolved_local: str | None = None
-    _resolved_spoof: str | None = None
-    _spoof_source: str = ""
+    # Remembered until one of the files it was read from changes.
+    _public: tuple | None = None
+    _local: str | None = None
 
     @property
-    def resolved_local_ip(self) -> str:
-        """The address of this box. `auto` picks the first global IPv4."""
-        if self._resolved_local is None:
-            v = (self.local_ip or "").strip()
-            if v and v.lower() != "auto":
-                self._resolved_local = v
-            else:
-                addrs = local_addresses()
-                self._resolved_local = addrs[0] if addrs else "127.0.0.1"
-        return self._resolved_local
+    def public(self) -> PublicIP:
+        """The address listed hosts are spoofed to, where it came from, every
+        other address that was considered, and what disagrees."""
+        key = (self.public_ip, self.public_ip_var, self.env_file,
+               self.dnsdist_conf, _stamp(self.env_file),
+               _stamp(self.dnsdist_conf))
+        if self._public is None or self._public[0] != key:
+            self._public = (key, resolve_public_ip(
+                self.public_ip, self.env_file, self.env(), self.public_ip_var,
+                self.dnsdist_conf, local_addresses()))
+        return self._public[1]
 
     @property
     def spoof_ip(self) -> str:
-        """The address listed hosts are spoofed to.
-
-        On this topology the public address lives on the MikroTik, not on the
-        server, so it cannot be read off an interface. It *is* written into
-        the generated dnsdist config, which is the authoritative source - so
-        `auto` reads it from there and a cloned server picks up its own value
-        without anyone editing the dashboard config.
-        """
-        if self._resolved_spoof is None:
-            v = (self.public_ip or "").strip()
-            if v and v.lower() != "auto":
-                self._resolved_spoof = v
-                self._spoof_source = "config"
-            else:
-                found, src = detect_spoof_ip(self.dnsdist_conf,
-                                             self.generated_proxy)
-                if found:
-                    self._resolved_spoof = found
-                    self._spoof_source = src
-                else:
-                    self._resolved_spoof = ""
-                    self._spoof_source = "unknown"
-        return self._resolved_spoof
+        return self.public.ip
 
     @property
     def spoof_source(self) -> str:
-        _ = self.spoof_ip          # force lazy resolution
-        return self._spoof_source
+        return self.public.source
+
+    def bind_ips(self) -> list[str]:
+        """The addresses smartdns.env says this server listens on."""
+        return parse_bind_ips(self.env().get(BIND_IPS_VAR))
+
+    @property
+    def resolved_local_ip(self) -> str:
+        """The address of this box. `auto` takes the first one it is told to
+        listen on, or else the first global IPv4 on an interface."""
+        v = (self.local_ip or "").strip()
+        if v and v.lower() != "auto":
+            return v
+        bound = self.bind_ips()
+        if bound:
+            return bound[0]
+        if self._local is None:
+            addrs = local_addresses()
+            self._local = addrs[0] if addrs else "127.0.0.1"
+        return self._local
 
     def self_ips(self) -> set[str]:
         """Every address that counts as "us" when judging a DNS answer."""
-        out = set(local_addresses())
+        out = set(local_addresses()) | set(self.bind_ips())
         if self.spoof_ip:
             out.add(self.spoof_ip)
         out.add(self.resolved_local_ip)
@@ -223,98 +229,13 @@ class Config:
         return env.get(self.api_key_var) or env.get(self.key_var) or None
 
 
-_IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
-
-
-def local_addresses() -> list[str]:
-    """Global-scope IPv4 addresses on this host, most-likely-primary first."""
-    out: list[str] = []
+def _stamp(path: str) -> tuple:
+    """Changes whenever the file does."""
     try:
-        proc = subprocess.run(
-            ["ip", "-4", "-o", "addr", "show", "scope", "global"],
-            capture_output=True, text=True, timeout=5)
-        for line in (proc.stdout or "").splitlines():
-            parts = line.split()
-            if len(parts) >= 4:
-                addr = parts[3].split("/")[0]
-                if addr and addr not in out:
-                    out.append(addr)
-    except (OSError, subprocess.SubprocessError):
-        pass
-    if not out:
-        # Fallback that needs no external command and sends no packets.
-        try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.connect(("192.0.2.1", 9))  # TEST-NET-1, never routed
-            out.append(s.getsockname()[0])
-            s.close()
-        except OSError:
-            pass
-    return out
-
-
-def detect_spoof_ip(dnsdist_conf: str, generated_proxy: str) -> tuple:
-    """Read the spoof target out of the generated dnsdist config.
-
-    Returns (ip, source). This is what makes the dashboard portable: the
-    address listed domains resolve to is decided by the smartdns generator,
-    not by us, so we read it back rather than asking the operator to keep two
-    places in sync.
-    """
-    locals_ = set(local_addresses())
-    for path in (dnsdist_conf,):
-        try:
-            with open(path, encoding="utf-8", errors="replace") as fh:
-                text = fh.read()
-        except OSError:
-            continue
-        # An explicit spoof directive is authoritative: whatever the generator
-        # wrote there IS the answer, so only obviously-impossible addresses are
-        # rejected. Being fussy here would break lab and documentation ranges.
-        for m in re.finditer(r"[Ss]poof\w*\s*\(([^)]*)\)", text):
-            for c in _IPV4.findall(m.group(1)):
-                if _explicit_ok(c, locals_):
-                    return c, f"{path} (spoof)"
-        # Fall back to any address that is neither loopback, nor an upstream
-        # resolver, nor one of our own interfaces.
-        counts: dict[str, int] = {}
-        for c in _IPV4.findall(text):
-            if _usable_public(c, locals_):
-                counts[c] = counts.get(c, 0) + 1
-        if counts:
-            best = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
-            return best, f"{path} (inferred)"
-    return "", "unknown"
-
-
-_KNOWN_RESOLVERS = {"1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4",
-                    "9.9.9.9", "149.112.112.112", "208.67.222.222"}
-
-
-def _explicit_ok(addr: str, locals_: set[str]) -> bool:
-    """Accept an address named in a spoof directive unless it is meaningless
-    there: loopback, unspecified, multicast, or one of our own interfaces
-    (which would mean the client never leaves this host)."""
-    if addr in locals_:
-        return False
-    try:
-        ip = ipaddress.ip_address(addr)
-    except ValueError:
-        return False
-    # RFC1918 is legitimate on a purely internal deployment, so only addresses
-    # that could never be a spoof target are rejected.
-    return not (ip.is_loopback or ip.is_unspecified or ip.is_multicast)
-
-
-def _usable_public(addr: str, locals_: set[str]) -> bool:
-    if addr in _KNOWN_RESOLVERS or addr in locals_:
-        return False
-    try:
-        ip = ipaddress.ip_address(addr)
-    except ValueError:
-        return False
-    return not (ip.is_loopback or ip.is_private or ip.is_multicast
-                or ip.is_unspecified or ip.is_reserved or ip.is_link_local)
+        st = os.stat(path)
+    except OSError:
+        return ()
+    return (st.st_mtime_ns, st.st_size, st.st_ino)
 
 
 _ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$")
@@ -408,6 +329,7 @@ def load(path: str | None = None) -> Config:
 
     c.name = g("server", "name", c.name)
     c.public_ip = g("server", "public_ip", c.public_ip)
+    c.public_ip_var = g("server", "public_ip_var", c.public_ip_var)
     c.local_ip = g("server", "local_ip", c.local_ip)
     c.bind = _split_list(g("server", "bind", "127.0.0.1")) or ["127.0.0.1"]
     c.port = gi("server", "port", c.port)
@@ -578,13 +500,17 @@ def allowed_client(c: Config, addr: str) -> bool:
     return False
 
 
-def warnings(c: Config) -> list[str]:
-    """Non-fatal advice, surfaced by `check` and in the UI header."""
-    out = []
+def warnings(c: Config) -> list[str | Msg]:
+    """Non-fatal advice, surfaced by `check` and in the UI header.
+
+    A dnsdist config that disagrees about the address is not in here: it
+    concerns clients, so it is an alert rule (alerts.rule_identity)."""
+    out: list[str | Msg] = list(c.public.notes)
     if not c.spoof_ip:
         out.append(
             "Could not determine the address that listed domains are spoofed "
-            f"to. Tried [server] public_ip and {c.dnsdist_conf}. The Lookup "
+            f"to. Tried [server] public_ip, {c.env_file}, {c.dnsdist_conf} "
+            "and the network interfaces. The Lookup "
             "panel will still work but cannot confirm a spoofed answer. Set "
             "[server] public_ip explicitly to fix.")
     if c.is_public_bind and not c.serving_https and not c.behind_proxy:

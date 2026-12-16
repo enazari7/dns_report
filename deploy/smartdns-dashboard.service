@@ -17,7 +17,7 @@ Environment=SMARTDNS_DASH_CONFIG=/etc/smartdns-dashboard/config.ini
 # Diagnostic history (SQLite). systemd creates it 0700 on start.
 StateDirectory=smartdns-dashboard
 StateDirectoryMode=0700
-ExecStart=/opt/smartdns-dashboard/venv/bin/python -m smartdns_dash run
+ExecStart=/opt/smartdns-dashboard/venv/bin/smartdns-dashboard run
 Restart=on-failure
 RestartSec=5s
 

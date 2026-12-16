@@ -36,6 +36,7 @@ take the dashboard down with it.
 from __future__ import annotations
 
 import os
+import pathlib
 import sqlite3
 import threading
 import time
@@ -138,7 +139,7 @@ class Store:
     """SQLite-backed history. Every method is failure-tolerant by design."""
 
     def __init__(self, path: str, retention_days: int = 14,
-                 enabled: bool = True):
+                 enabled: bool = True, read_only: bool = False):
         self.path = path
         self.retention_days = max(1, int(retention_days))
         self.enabled = bool(enabled) and bool(path)
@@ -147,7 +148,7 @@ class Store:
         self._conn: sqlite3.Connection | None = None
         self._last_prune = 0.0
         if self.enabled:
-            self._open()
+            self._open_read_only() if read_only else self._open()
 
     # -- lifecycle -----------------------------------------------------
     def _open(self) -> None:
@@ -172,6 +173,19 @@ class Store:
                 pass
             self._conn = conn
             self.error = None
+        except (sqlite3.Error, OSError) as exc:
+            self.enabled = False
+            self.error = f"{self.path}: {exc}"
+
+    def _open_read_only(self) -> None:
+        """For a command that runs beside the service: it must not create the
+        database, change it or hold it up."""
+        try:
+            self._conn = sqlite3.connect(
+                pathlib.Path(self.path).absolute().as_uri() + "?mode=ro",
+                uri=True, check_same_thread=False, timeout=5.0)
+            self._conn.row_factory = sqlite3.Row
+            self._conn.execute("SELECT 1 FROM meta LIMIT 1")
         except (sqlite3.Error, OSError) as exc:
             self.enabled = False
             self.error = f"{self.path}: {exc}"

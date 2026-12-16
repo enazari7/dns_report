@@ -5,6 +5,7 @@
     smartdns-dashboard selftest [logs|dnsdist|domains|status|peer|portwatch|all]
     smartdns-dashboard check          # config sanity, no server started
     smartdns-dashboard doctor         # port safety + environment check
+    smartdns-dashboard status --json  # one line, for checking many servers
     smartdns-dashboard make-cert      # self-signed TLS, no proxy needed
     smartdns-dashboard reconfigure    # re-point a clone at new addresses
     smartdns-dashboard demo           # try it locally with simulated data
@@ -13,15 +14,17 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import getpass
+import json
 import os
+import socket
 import sys
 
-from . import __version__, auth, expose
+from . import __version__, auth, expose, i18n, identity
 from .config import (
     DEFAULT_CONFIG_PATH,
     ConfigError,
-    detect_spoof_ip,
     load,
     local_addresses,
 )
@@ -41,6 +44,12 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("doctor",
                    help="full environment check: port safety, what else is "
                         "listening, paths, tools, data sources")
+
+    ss = sub.add_parser("status",
+                        help="version, health, public IP and clone warning "
+                             "in a few lines (read-only)")
+    ss.add_argument("--json", action="store_true",
+                    help="one line of JSON instead")
 
     mc = sub.add_parser("make-cert",
                         help="generate a self-signed TLS cert so the password "
@@ -80,7 +89,18 @@ def main(argv: list[str] | None = None) -> int:
     rc.add_argument("--reset-secret", action="store_true",
                     help="issue a new session secret, logging everyone out "
                          "(do this on a cloned VM)")
-    rc.add_argument("--password", help="also set a new password")
+    rc.add_argument("--new-identity", action="store_true",
+                    help="make a cloned VM a server of its own: new session "
+                         "secret, new password, and the history DELETED. "
+                         "Everything else is kept")
+    rc.add_argument("--accept-identity", action="store_true",
+                    help="this is the same server under a new name or "
+                         "address: stop the clone warning, keep everything")
+    pw = rc.add_mutually_exclusive_group()
+    pw.add_argument("--password", help="also set a new password (visible in "
+                                       "shell history; prefer --password-file)")
+    pw.add_argument("--password-file", metavar="F",
+                    help="the same, read from the first line of file F")
     rc.add_argument("--show", action="store_true",
                     help="print what was detected and exit")
 
@@ -150,12 +170,20 @@ def main(argv: list[str] | None = None) -> int:
         cfg = load(args.config)
     except ConfigError as exc:
         print(f"config error:\n\n{exc}\n", file=sys.stderr)
+        if cmd == "status" and args.json:
+            # Still one line, so a loop over many servers has a row for it.
+            print(json.dumps({"version": __version__,
+                              "hostname": socket.gethostname(),
+                              "error": "config error"}))
         return 2
+
+    if cmd == "status":
+        return _status(cfg, args.json)
 
     if cmd == "check":
         print(f"config ok: {cfg.path}")
         print(f"  server         {cfg.display_name}")
-        print(f"  spoof target   {cfg.spoof_ip or '(undetermined)'}"
+        print(f"  public IP      {cfg.spoof_ip or '(undetermined)'}"
               f"   [{cfg.spoof_source}]")
         print(f"  local address  {cfg.resolved_local_ip}")
         print(f"  interfaces     {', '.join(local_addresses()) or '(none)'}")
@@ -178,7 +206,8 @@ def main(argv: list[str] | None = None) -> int:
                  else "disabled (single server / paste mode)"))
         print("  portwatch      "
               + ("enabled" if cfg.pw_enabled else "disabled"))
-        warns = cfg_warnings(cfg)
+        warns = i18n.pick_all(cfg_warnings(cfg) + [
+            m for m in (cfg.public.mismatch, identity.clone_warning(cfg)) if m])
         if warns:
             print()
             for w in warns:
@@ -242,7 +271,7 @@ def main(argv: list[str] | None = None) -> int:
     if cfg.serving_https:
         kwargs["ssl_certfile"] = cfg.tls_cert
         kwargs["ssl_keyfile"] = cfg.tls_key
-    for w in cfg_warnings(cfg):
+    for w in i18n.pick_all(cfg_warnings(cfg)):
         print("warning: " + w, file=sys.stderr)
 
     class Server(uvicorn.Server):
@@ -256,6 +285,33 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         pass
     return 0 if server.started else 3
+
+
+def _status(cfg, as_json: bool) -> int:
+    from .state import AppState
+    state = AppState(cfg, read_only=True)
+    if not state.store.enabled:
+        # Without a history the service judges by its live feed; the end of
+        # the same logs is the closest thing to it.
+        state.backfill(cfg.feed_ring)
+    state.tailer.read_new()             # notices a log that cannot be read
+    s = state.summary()
+    state.store.close()
+    if as_json:
+        print(json.dumps(s, ensure_ascii=False))
+        return 0
+    h = s["health"]
+    print(f"  {s['hostname']}   v{s['version']}   service {s['service']}")
+    print(f"  health         {h['level']}   (server {h['server']}, proxy "
+          f"{h['proxy']})" + "".join(f"\n                 - {p}"
+                                    for p in h["problems"]))
+    print(f"  public IP      {s['public_ip'] or '(undetermined)'}   "
+          f"[{s['public_ip_source']}]")
+    print(f"  port           {s['port']}"
+          + ("   exposed" if s["exposed"] else ""))
+    if s["clone_warning"]:
+        print(f"  WARNING        {s['clone_warning']}")
+    return 0
 
 
 def _make_cert(cfg, args) -> int:
@@ -337,14 +393,14 @@ def _reconfigure(cfg, args) -> int:
     import time
 
     detected_ifaces = local_addresses()
-    detected_spoof, spoof_src = detect_spoof_ip(cfg.dnsdist_conf,
-                                               cfg.generated_proxy)
+    # What `auto` would give, whatever is pinned now.
+    found = dataclasses.replace(cfg, public_ip="auto").public
 
     print("Detected on this machine:")
-    print(f"  hostname          {cfg.display_name}")
+    print(f"  hostname          {socket.gethostname()}")
     print(f"  interfaces        {', '.join(detected_ifaces) or '(none)'}")
-    print(f"  spoof target      {detected_spoof or '(not found)'}"
-          f"   [{spoof_src}]")
+    print(f"  public IP         {found.ip or '(not found)'}"
+          f"   [{found.source}]")
     print()
     print("Currently configured:")
     print(f"  name              {cfg.name}")
@@ -397,15 +453,44 @@ def _reconfigure(cfg, args) -> int:
               "publishing it: reconfigure --expose off", file=sys.stderr)
         return 2
 
-    if not todo and not args.reset_secret and not args.password:
+    if args.accept_identity and args.new_identity:
+        print("\nrefused, nothing was changed:\n  --accept-identity says this "
+              "is the same server, --new-identity that it is not",
+              file=sys.stderr)
+        return 2
+    try:
+        password = _new_password(args)
+        if args.new_identity:
+            identity.history_files(cfg)         # refuses a wrong path now
+    except identity.IdentityError as exc:
+        print(f"\nrefused, nothing was changed:\n  {exc}", file=sys.stderr)
+        return 2
+    reset_secret = args.reset_secret or args.new_identity
+
+    if args.accept_identity and not (todo or reset_secret or password):
+        return _accept_identity(cfg)
+
+    if not todo and not reset_secret and not password:
         print("\nNothing to change. Pass options, e.g.:")
         print("  smartdns-dashboard reconfigure --public-ip auto "
-              "--local-ip auto --name auto --reset-secret")
+              "--local-ip auto --name auto")
+        print("  smartdns-dashboard reconfigure --new-identity     "
+              "# on a cloned VM")
         print("  smartdns-dashboard reconfigure --bind 127.0.0.1 "
               "--behind-proxy true --forwarded-allow-ips 127.0.0.1")
         print("  smartdns-dashboard reconfigure --peer-enabled true "
               "--peer-host 10.0.0.2 --peer-name OTHER-01")
         return 0
+
+    # The running service holds the old session key and an open history
+    # database, so for a new identity it is stopped first and started last.
+    restart = args.new_identity and identity.service_active()
+    if restart:
+        try:
+            identity.stop_service()
+        except identity.IdentityError as exc:
+            print(f"\nrefused: {exc}", file=sys.stderr)
+            return 2
 
     with open(cfg.path, encoding="utf-8") as fh:
         text = fh.read()
@@ -418,13 +503,13 @@ def _reconfigure(cfg, args) -> int:
         text = _set_ini(text, section, key, value)
         print(f"  [{section}] {key} = {value}")
 
-    if args.reset_secret:
+    if reset_secret:
         text = _set_ini(text, "auth", "secret_key", auth.new_secret_key())
         print("  [auth] secret_key = (new - all sessions invalidated)")
 
-    if args.password:
+    if password:
         text = _set_ini(text, "auth", "password_hash",
-                        auth.hash_password(args.password))
+                        auth.hash_password(password))
         print("  [auth] password_hash = (new)")
 
     tmp = cfg.path + ".tmp"
@@ -439,20 +524,101 @@ def _reconfigure(cfg, args) -> int:
         print(f"\nthe result does not validate, restoring the backup:\n\n{exc}",
               file=sys.stderr)
         shutil.copy2(backup, cfg.path)
+        if restart:
+            identity.start_service()
         return 2
+
+    if args.new_identity:
+        try:
+            for path in identity.forget(new):
+                print(f"  deleted {path}")
+        except (OSError, identity.IdentityError) as exc:
+            print(f"\nthe config has its new secret and password, but the "
+                  f"history could not be deleted: {exc}\nRun the same command "
+                  "again.", file=sys.stderr)
+            if restart:
+                identity.start_service()
+            return 1
+        for line in _left_from_the_original(new):
+            print(f"  note: {line}")
 
     print("\nNew effective values:")
     print(f"  name              {new.display_name}")
-    print(f"  spoof target      {new.spoof_ip or '(undetermined)'}"
+    print(f"  public IP         {new.spoof_ip or '(undetermined)'}"
           f"   [{new.spoof_source}]")
     print(f"  local address     {new.resolved_local_ip}")
     print(f"  bind              {','.join(new.bind)}:{new.port}")
-    for w in cfg_warnings(new):
+    for w in i18n.pick_all(cfg_warnings(new)):
         print("  WARNING: " + w)
     if args.expose not in (None, "off"):
         print("\n" + expose.reminder(new))
-    print("\nApply it:  systemctl restart smartdns-dashboard")
+    if args.accept_identity:
+        _accept_identity(new)
+    if not restart:
+        print("\nApply it:  systemctl restart smartdns-dashboard")
+    elif identity.start_service():
+        print("\nThe service was restarted; everyone has to log in again.")
+    else:
+        print("\nthe service did not start again: journalctl -u "
+              "smartdns-dashboard -n 50", file=sys.stderr)
+        return 1
     return 0
+
+
+def _new_password(args) -> str | None:
+    """From --password or --password-file, or typed in. A new identity cannot
+    go without one: the old hash is the original server's."""
+    password = args.password
+    if args.password_file is not None:
+        try:
+            with open(args.password_file, encoding="utf-8") as fh:
+                password = fh.readline().rstrip("\r\n")
+        except OSError as exc:
+            raise identity.IdentityError(
+                f"cannot read {args.password_file}: {exc.strerror}") from None
+    elif args.new_identity and password is None:
+        if not sys.stdin.isatty():
+            raise identity.IdentityError(
+                "--new-identity needs a new password: --password-file F")
+        print("\nThe history will be deleted and everyone logged out.")
+        password = getpass.getpass("New dashboard password: ")
+        if password != getpass.getpass("Repeat: "):
+            raise identity.IdentityError("the passwords do not match")
+    if ((args.new_identity or args.password_file is not None)
+            and len(password or "") < identity.MIN_PASSWORD):
+        raise identity.IdentityError(
+            f"the password must be at least {identity.MIN_PASSWORD} characters")
+    return password
+
+
+def _accept_identity(cfg) -> int:
+    try:
+        identity.record(cfg)
+    except OSError as exc:
+        print(f"\ncannot write {identity.record_path(cfg)}: {exc.strerror}",
+              file=sys.stderr)
+        return 1
+    print(f"\naccepted: this server is {socket.gethostname()}, "
+          f"{cfg.spoof_ip or 'public IP unknown'}")
+    return 0
+
+
+def _left_from_the_original(cfg) -> list[str]:
+    """What a new identity deliberately keeps, where that may be a surprise."""
+    out = []
+    if cfg.display_name != socket.gethostname():
+        out.append(f"the label is still {cfg.display_name}; --name auto "
+                   "follows the hostname")
+    if cfg.viewer_username:
+        out.append(f"the read-only account {cfg.viewer_username} keeps its "
+                   "password ([auth] viewer_password_hash)")
+    if cfg.serving_https:
+        out.append(f"{cfg.tls_cert} and its key were kept; a self-signed pair "
+                   "copied from another server is replaced with: "
+                   "smartdns-dashboard make-cert")
+    if cfg.peer_enabled:
+        out.append(f"the peer is still {cfg.peer_name} @ {cfg.peer_host}")
+    return out
 
 
 def _expose_changes(cfg, args, others) -> list[expose.Change]:

@@ -14,6 +14,8 @@ import sys
 
 import pytest
 
+import smartdns_dash
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
@@ -102,6 +104,102 @@ def test_a_failed_daemon_reload_stops_the_install(
         lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", "no bus"))
     with pytest.raises(SystemExit):
         installer_module.install_unit(str(ROOT / "deploy"))
+
+
+# --------------------------------------------------------------------------
+# the app in the virtualenv
+# --------------------------------------------------------------------------
+
+def _old_layout(app_dir):
+    """What 1.3.0 left: the package next to the virtualenv, not in it."""
+    (app_dir / "smartdns_dash").mkdir(parents=True)
+    (app_dir / "smartdns_dash" / "__init__.py").write_text(
+        '__version__ = "1.3.0"\n')
+
+
+@pytest.fixture
+def app_dir(installer_module, tmp_path, monkeypatch):
+    d = tmp_path / "opt"
+    _old_layout(d)
+    monkeypatch.setattr(installer_module, "APP_DIR", str(d))
+    monkeypatch.setattr(installer_module, "COMMAND",
+                        str(tmp_path / "bin" / "smartdns-dashboard"))
+    return d
+
+
+def test_an_upgraded_app_runs_from_any_directory_and_on_the_path(
+        installer_module, app_dir, tmp_path):
+    tree = tmp_path / "tree"
+    installer_module.extract(str(tree))
+    venv = app_dir / "venv"
+    subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
+    installer_module.install_app(str(tree), str(venv))
+    installer_module.link_command(str(venv))
+
+    # The leftover copy would win over the installed one when run from there.
+    assert not (app_dir / "smartdns_dash").exists()
+    for cmd in ([str(venv / "bin" / "python"), "-m", "smartdns_dash"],
+                [str(tmp_path / "bin" / "smartdns-dashboard")]):
+        for cwd in ("/", str(app_dir)):
+            r = subprocess.run([*cmd, "--version"], cwd=cwd, text=True,
+                               capture_output=True, env={"PATH": "/usr/bin"})
+            assert r.stdout.strip() == smartdns_dash.__version__, r.stderr
+    site, = venv.glob("lib/python*/site-packages/smartdns_dash")
+    shipped = {p.relative_to(tree / "smartdns_dash")
+               for p in (tree / "smartdns_dash").rglob("*") if p.is_file()}
+    installed = {p.relative_to(site) for p in site.rglob("*")
+                 if p.is_file() and p.suffix != ".pyc"}
+    assert installed == shipped
+
+
+def test_a_failed_app_install_leaves_the_old_copy_in_place(
+        installer_module, app_dir, tmp_path, monkeypatch):
+    installer_module.extract(str(tmp_path / "tree"))
+    monkeypatch.setattr(
+        installer_module, "run",
+        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", "disk full"))
+    with pytest.raises(SystemExit):
+        installer_module.install_app(str(tmp_path / "tree"),
+                                     str(app_dir / "venv"))
+    assert (app_dir / "smartdns_dash" / "__init__.py").exists()
+
+
+def test_the_command_link_replaces_a_link_but_never_a_file(
+        installer_module, app_dir, tmp_path):
+    cmd = tmp_path / "bin" / "smartdns-dashboard"
+    cmd.parent.mkdir()
+    cmd.symlink_to("/nonexistent/old")
+    installer_module.link_command(str(app_dir / "venv"))
+    assert cmd.readlink() == app_dir / "venv" / "bin" / "smartdns-dashboard"
+    cmd.unlink()
+    cmd.write_text("#!/bin/sh\n")
+    installer_module.link_command(str(app_dir / "venv"))
+    assert not cmd.is_symlink()
+
+
+def test_the_unit_starts_the_installed_command():
+    """`python -m` would pick up a copy lying in the working directory."""
+    unit = (ROOT / "deploy" / "smartdns-dashboard.service").read_text()
+    assert "ExecStart=/opt/smartdns-dashboard/venv/bin/smartdns-dashboard run" \
+        in unit
+
+
+def test_the_new_password_is_passed_on_stdin_only(
+        installer_module, monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        installer_module, "run", lambda cmd, **kw: calls.append((cmd, kw))
+        or subprocess.CompletedProcess(cmd, 0, "", ""))
+    installer_module.new_identity("python", {}, {"password": "pass-phrase-1"})
+    (cmd, kw), = calls
+    assert "--new-identity" in cmd and "pass-phrase-1" not in " ".join(cmd)
+    assert kw["input"] == "pass-phrase-1\n" and kw["env"] == {}
+
+
+def test_new_identity_with_yes_needs_a_password_file(installer):
+    r = _run(installer, "--yes", "--new-identity")
+    assert r.returncode != 0
+    assert "--password-file" in r.stdout + r.stderr
 
 
 @pytest.mark.skipif(pathlib.Path("/etc/smartdns-dashboard/config.ini").exists(),

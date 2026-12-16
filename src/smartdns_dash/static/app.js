@@ -481,6 +481,8 @@ const STR = {
   'ov.history': ['History', 'تاریخچه'],
   'ov.collecting': ['collecting', 'در حال ثبت'],
   'ov.off': ['off', 'خاموش'],
+  'events.clone': ['Cloned server', 'سرور کلون‌شده'],
+  'ov.source': ['source: %s', 'منبع: %s'],
   'ov.spoof': ['Public address', 'آدرس عمومی'],
   'ov.unknown': ['unknown', 'نامعلوم'],
   'ov.peer': ['Other server', 'سرور دیگر'],
@@ -687,7 +689,7 @@ function renderStatus(s) {
   if (srv.name) $('brandName').textContent = srv.name;
   if (srv.spoof_ip) {
     $('brandSpoof').textContent = srv.spoof_ip;
-    $('brandSpoof').title = srv.spoof_source || '';
+    $('brandSpoof').title = t('ov.source', { s: srv.spoof_source });
   }
 
   const banner = $('staleBanner');
@@ -709,7 +711,7 @@ function renderStatus(s) {
   const warns = s.config_warnings || [];
   if (warns.length) {
     cb.className = 'banner note';
-    cb.innerHTML = '<ul>' + warns.map((w) => `<li>${esc(w)}</li>`).join('') + '</ul>';
+    cb.innerHTML = '<ul>' + warns.map((w) => `<li>${esc(msg(w))}</li>`).join('') + '</ul>';
   } else {
     cb.className = 'banner note hidden';
   }
@@ -1380,6 +1382,8 @@ let EVENTS = null;
 function subjectOf(fingerprint, subject) {
   if (fingerprint === 'traffic:problem_rate') return t('events.failures');
   if (fingerprint === 'dnsdist:console') return t('ov.dnsdist');
+  if (fingerprint === 'identity:public_ip') return t('ov.spoof');
+  if (fingerprint === 'identity:clone') return t('events.clone');
   return subject;
 }
 

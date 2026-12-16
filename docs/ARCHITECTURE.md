@@ -72,6 +72,8 @@ src/smartdns_dash/
 ├── auth.py          scrypt hashing, signed session token, CSRF, throttle
 ├── store.py         SQLite diagnostic history (NOT an accounting source)
 ├── alerts.py        rules → findings → reconcile → notifiers
+├── addresses.py     which public and local address is ours
+├── identity.py      noticing a clone, and giving it its own identity
 ├── health.py        the first screen's verdicts, from the alert rules
 ├── probe.py         active "can sniproxy route this?" test
 ├── state.py         in-memory feed ring, background pollers, SSE fan-out
@@ -171,11 +173,12 @@ handshake complete", not "do I trust this host" — Python leaves
 `getpeercert()` empty. `_cert_covers` returns `None` for "unknown", so a parse
 miss never produces a wrong verdict.
 
-**`public_ip = auto` reads the spoof address out of the generated dnsdist
-config.** On a DNAT topology the public address lives on the router, not on any
-interface here, so it cannot be guessed. The generator writes it into
-`dnsdist.conf`, which is the authoritative source, so the dashboard reads it
-back rather than asking anyone to keep two files in sync.
+**`public_ip = auto` asks `smartdns.env` before `dnsdist.conf`.** On a DNAT
+topology the public address lives on the router, not on any interface here. The
+generated `dnsdist.conf` names it, and up to 1.3.0 that was the only source —
+but on a cloned VM it can still hold the original's address. So the operator's
+own file wins, and a difference is shown instead of hidden: it means dnsdist is
+sending clients to another server.
 
 **Peer-first ordering in the mirrored write.** If the peer fails, this server is
 left untouched and the pair stays matched (both old). Local-first would risk

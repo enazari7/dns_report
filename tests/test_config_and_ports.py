@@ -13,7 +13,9 @@ import pytest
 
 from smartdns_dash import __version__, preflight
 from smartdns_dash import config as cfgmod
+from smartdns_dash.addresses import scan_dnsdist
 from smartdns_dash.config import ConfigError, load
+from smartdns_dash.i18n import pick_all
 
 
 def _rewrite(path, **kv):
@@ -143,7 +145,7 @@ def test_half_configured_tls_is_refused(deployment):
 def test_warning_for_plain_http_on_a_public_bind(deployment):
     _rewrite(deployment.config, bind="0.0.0.0", exposed="true")
     c = load(deployment.config)
-    warns = " ".join(cfgmod.warnings(c))
+    warns = " ".join(pick_all(cfgmod.warnings(c)))
     assert "clear" in warns
     assert "allow_ips" in warns
 
@@ -151,7 +153,7 @@ def test_warning_for_plain_http_on_a_public_bind(deployment):
 def test_warning_for_wildcard_forwarded_allow_ips(deployment):
     _rewrite(deployment.config, bind="0.0.0.0", behind_proxy="true",
              forwarded_allow_ips="*")
-    warns = " ".join(cfgmod.warnings(load(deployment.config)))
+    warns = " ".join(pick_all(cfgmod.warnings(load(deployment.config))))
     assert "spoof" in warns
 
 
@@ -185,24 +187,22 @@ def test_spoof_detection_prefers_the_spoof_directive(tmp_path):
     f = tmp_path / "dnsdist.conf"
     f.write_text('newServer({address="8.8.8.8:53"})\n'
                  'addAction(x, SpoofAction("203.0.113.7"))\n')
-    ip, src = cfgmod.detect_spoof_ip(str(f), "")
-    assert ip == "203.0.113.7"
-    assert "spoof" in src
+    scan = scan_dnsdist(str(f))
+    assert scan.ip == "203.0.113.7"
+    assert scan.how == "spoof"
 
 
 def test_spoof_detection_ignores_upstream_resolvers(tmp_path):
     f = tmp_path / "dnsdist.conf"
     f.write_text('newServer({address="1.1.1.1:53"})\n'
                  'newServer({address="8.8.4.4:53"})\n')
-    ip, _ = cfgmod.detect_spoof_ip(str(f), "")
-    assert ip == ""
+    assert scan_dnsdist(str(f)).ip == ""
 
 
 def test_spoof_detection_ignores_private_addresses(tmp_path):
     f = tmp_path / "dnsdist.conf"
     f.write_text('setLocal("0.0.0.0:53")\nlocal x = "172.20.46.2"\n')
-    ip, _ = cfgmod.detect_spoof_ip(str(f), "")
-    assert ip == ""
+    assert scan_dnsdist(str(f)).ip == ""
 
 
 def test_explicit_public_ip_wins_over_detection(deployment):
