@@ -229,7 +229,16 @@ def test_backfill_does_not_double_count_traffic(client):
 # events over HTTP
 # --------------------------------------------------------------------------
 
-def test_events_open_for_a_down_service(client):
+def _service_event_open(client):
+    """The first status poll runs in the background after startup. It is
+    instant where systemctl is missing and is not where it is installed, so
+    reading /api/events straight away is a race."""
+    d = client.get("/api/events").json()
+    return any(e["fingerprint"].startswith("service:") for e in d["open"])
+
+
+def test_events_open_for_a_down_service(client, wait_for):
+    wait_for(lambda: _service_event_open(client))
     d = client.get("/api/events").json()
     assert d["enabled"] is True
     fps = {e["fingerprint"] for e in d["open"]}
@@ -239,7 +248,8 @@ def test_events_open_for_a_down_service(client):
     assert all("detail_fa" in e for e in d["open"])
 
 
-def test_acknowledging_keeps_the_event_open(client):
+def test_acknowledging_keeps_the_event_open(client, wait_for):
+    wait_for(lambda: _service_event_open(client))
     ev = client.get("/api/events").json()["open"][0]
     assert client.post("/api/events/ack", json={"id": ev["id"]},
                        headers=client.h).json()["ok"] is True
