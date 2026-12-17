@@ -7,6 +7,7 @@
 <title>{{ server_name }}</title>
 <script src="{{ base }}/static/theme.js?v={{ version }}"></script>
 <link rel="stylesheet" href="{{ base }}/static/style.css?v={{ version }}">
+<link rel="icon" href="{{ base }}/static/icon.svg" type="image/svg+xml">
 </head>
 <body class="login-body" data-lang="{{ lang }}">
 <main class="login-card">
@@ -20,15 +21,11 @@
   {% if insecure %}
   <div class="alert warn">
     {% if lang == 'fa' %}
-    این نسخه روی یک آدرس غیرمحلی و با HTTP ساده سرو می‌شود. رمز عبور به‌صورت
-    رمزنگاری‌نشده از شبکه رد می‌شود. یا آن را پشت یک پروکسی با TLS بگذار و
-    <code>behind_proxy = true</code> را فعال کن، یا
-    <code>tls_cert</code> و <code>tls_key</code> را تنظیم کن.
+    HTTP ساده: رمز بدون رمزنگاری از شبکه رد می‌شود. فقط پشت پروکسی خودت یا روی
+    یک شبکهٔ خصوصی وارد شو.
     {% else %}
-    Reachable beyond loopback over plain HTTP. Your password crosses the
-    network in the clear. Put it behind a TLS-terminating proxy and set
-    <code>behind_proxy = true</code>, or configure
-    <code>tls_cert</code> / <code>tls_key</code>.
+    Plain HTTP: your password crosses the network unencrypted. Sign in only
+    behind your own proxy or on a private network.
     {% endif %}
   </div>
   {% endif %}

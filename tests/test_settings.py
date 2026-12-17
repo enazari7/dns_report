@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import pathlib
 import re
-import shutil
 import socket
-import ssl
 import subprocess
 import sys
 import urllib.parse
@@ -51,6 +50,18 @@ def audit(signed_in):
     return lambda c: [
         (e["action"], e["outcome"]) for e in c.get("/api/audit").json()["entries"]
         if e["action"] != "login"]
+
+
+def start_again(cfg):
+    """What a restart does: the running config is the one in the file."""
+    new = load(cfg.path)
+    for field in dataclasses.fields(cfg):
+        setattr(cfg, field.name, getattr(new, field.name))
+
+
+def configure(cfg, **server):
+    settings.write(cfg.path, [("server", k, v) for k, v in server.items()])
+    start_again(cfg)
 
 
 def _ini(path) -> str:
@@ -157,7 +168,7 @@ def test_a_config_that_no_longer_loads_is_the_trials_fault(deployment):
 def test_a_new_allow_list_counts_at_once_and_keeps_loopback(
         cfg, signed_in, audit):
     with signed_in(cfg, OUTSIDE) as c:
-        r = c.do("access/apply", what="allow", allow_ips=["198.51.100.0/24"])
+        r = c.do("access/apply", allow_ips=["198.51.100.0/24"])
         assert r.status_code == 200, r.text
         assert r.json()["allow_ips"] == ["198.51.100.0/24", "127.0.0.1"]
         assert 100 < r.json()["trial"]["seconds_left"] <= 120
@@ -175,7 +186,7 @@ def test_the_same_entries_are_refused_as_on_the_command_line(
         cfg, signed_in, audit, entry, says):
     before = _ini(cfg.path)
     with signed_in(cfg) as c:
-        r = c.do("access/apply", what="allow", allow_ips=[entry])
+        r = c.do("access/apply", allow_ips=[entry])
         assert r.status_code == 400 and says in r.json()["detail"]["en"]
         assert "--allow-ips" not in r.json()["detail"]["en"]
         assert r.json()["detail"]["fa"]
@@ -183,23 +194,22 @@ def test_the_same_entries_are_refused_as_on_the_command_line(
     assert _ini(cfg.path) == before and cfg.allow_ips == []
 
 
-def test_the_list_cannot_be_emptied_while_it_is_open_to_the_outside(
+def test_the_list_may_be_emptied_also_while_it_is_open_to_the_outside(
         cfg, signed_in):
-    """`--expose` insists on addresses. So does the panel, also afterwards."""
-    cfg.bind, cfg.allow_ips = ["0.0.0.0"], [OUTSIDE, "127.0.0.1"]
-    before = _ini(cfg.path)
+    """Then everybody gets the login page, and nothing else."""
+    configure(cfg, bind="0.0.0.0", exposed="true",
+              allow_ips=f"{OUTSIDE}, 127.0.0.1")
     with signed_in(cfg, OUTSIDE) as c:
-        for step in ("preview", "apply"):
-            r = c.do("access/" + step, what="allow", allow_ips=[],
-                     confirm=OUTSIDE)
-            assert r.status_code == 400
-            assert "cannot be empty" in r.json()["detail"]["en"]
-    assert _ini(cfg.path) == before and cfg.allow_ips[0] == OUTSIDE
+        c.app.app.state.dash.trial.restart = lambda: None
+        r = c.do("access/apply", allow_ips=[])
+        assert r.status_code == 200, r.text
+        assert r.json()["locks_out"] is None and r.json()["trial"]
+    assert load(cfg.path).allow_ips == []
 
 
 def test_locking_yourself_out_takes_a_typed_confirmation(cfg, signed_in):
     with signed_in(cfg, OUTSIDE) as c:
-        plan = {"what": "allow", "allow_ips": ["203.0.113.4"]}
+        plan = {"allow_ips": ["203.0.113.4"]}
         assert c.do("access/preview", **plan).json()["locks_out"] == OUTSIDE
         r = c.do("access/apply", **plan)
         assert r.status_code == 409 and OUTSIDE in r.json()["detail"]["en"]
@@ -213,7 +223,7 @@ def test_nobody_confirms_and_the_operator_gets_back_in(
     monkeypatch.setattr(settings, "WINDOW_S", 0.5)
     before = _ini(cfg.path)
     with signed_in(cfg, OUTSIDE) as c:
-        c.do("access/apply", what="allow", allow_ips=["203.0.113.4"],
+        c.do("access/apply", allow_ips=["203.0.113.4"],
                confirm=OUTSIDE)
         assert c.get("/healthz").status_code == 403
         assert wait_for(lambda: c.get("/healthz").status_code == 200)
@@ -225,7 +235,7 @@ def test_a_restart_in_between_does_not_stop_the_clock(
         cfg, signed_in, monkeypatch, wait_for):
     monkeypatch.setattr(settings, "WINDOW_S", 1.5)
     with signed_in(cfg, OUTSIDE) as c:
-        c.do("access/apply", what="allow", allow_ips=["203.0.113.4"],
+        c.do("access/apply", allow_ips=["203.0.113.4"],
                confirm=OUTSIDE)
     again, undone = settings.recover(cfg.path)
     assert again.allow_ips and undone is None
@@ -240,49 +250,151 @@ def test_an_open_page_of_a_removed_address_gets_nothing_more(
     with signed_in(cfg, OUTSIDE) as c:
         bc = c.app.app.state.dash.broadcaster
         monkeypatch.setattr(bc, "end_all", lambda: ended.append(1))
-        c.do("access/apply", what="allow", allow_ips=["203.0.113.4"],
+        c.do("access/apply", allow_ips=["203.0.113.4"],
                confirm=OUTSIDE)
         assert ended
 
 
 def test_a_second_change_waits_for_the_first(cfg, signed_in):
     with signed_in(cfg) as c:
-        c.do("access/apply", what="allow", allow_ips=["203.0.113.4"])
-        r = c.do("access/apply", what="allow", allow_ips=["203.0.113.5"])
+        c.do("access/apply", allow_ips=["203.0.113.4"])
+        r = c.do("access/apply", allow_ips=["203.0.113.5"])
         assert r.status_code == 400 and "waiting" in r.json()["detail"]["en"]
         assert cfg.allow_ips == ["203.0.113.4", "127.0.0.1"]
 
 
-def test_a_preview_changes_nothing(cfg, signed_in, audit, tmp_path):
+def test_a_preview_changes_nothing(cfg, signed_in, audit):
     before = _ini(cfg.path)
-    cfg.allow_ips = [OUTSIDE]
     with signed_in(cfg, OUTSIDE) as c:
         c.app.app.state.dash.trial.restart = lambda: None
-        r = c.do("access/preview", what="open", port=19450)
+        r = c.do("access/preview", listen="0.0.0.0", port=19450)
         assert r.status_code == 200, r.text
-        assert r.json()["https"] is True and "19450" in r.json()["reminder"]
+        assert (r.json()["listen"], r.json()["port"], r.json()["scheme"]) == (
+            "0.0.0.0", 19450, "http")
         assert audit(c) == []
     assert _ini(cfg.path) == before
-    assert not (tmp_path / "cert.pem").exists()
 
 
-@pytest.mark.parametrize("port, allow, says", [
-    (443, [OUTSIDE], "belongs to"), (19450, [], "List the addresses")])
-def test_opening_has_the_refusals_of_the_command_line(
-        cfg, signed_in, port, allow, says):
-    cfg.allow_ips = allow
+@pytest.mark.parametrize("body, says", [
+    ({"port": 443}, "belongs to"), ({"port": 53}, "belongs to"),
+    ({"port": "9443"}, "must be a number"), ({"port": True}, "must be a number"),
+    ({"port": 0}, "not a valid"), ({"listen": "203.0.113.99"}, "no address"),
+    ({"listen": "wg0"}, "not an IP"), ({"trusted_proxy": "*"}, "not an IP"),
+    ({}, "set already"), ({"listen": "127.0.0.1"}, "set already")])
+def test_the_form_has_the_refusals_of_the_command_line(
+        cfg, signed_in, audit, body, says):
+    before = _ini(cfg.path)
     with signed_in(cfg, OUTSIDE) as c:
         c.app.app.state.dash.trial.restart = lambda: None
-        r = c.do("access/apply", what="open", port=port)
+        r = c.do("access/apply", **body, confirm=OUTSIDE)
         assert r.status_code == 400 and says in r.json()["detail"]["en"]
+        assert audit(c) == [("settings:access", "refused")]
+    assert _ini(cfg.path) == before
 
 
-def test_opening_is_not_offered_behind_a_proxy(cfg, signed_in):
-    with signed_in(cfg, OUTSIDE) as c:
-        cfg.behind_proxy = True
+def test_only_what_can_cut_the_operator_off_is_on_trial(cfg, signed_in, audit):
+    """The proxy's address decides who is whom. Without an allow-list that
+    shuts nobody out; with one it may."""
+    with signed_in(cfg) as c:
+        restarts = []
+
+        def restart():
+            restarts.append(1)
+            start_again(cfg)
+        c.app.app.state.dash.trial.restart = restart
+        r = c.do("access/apply", trusted_proxy="192.0.2.20")
+        assert r.status_code == 200 and r.json()["trial"] is None
+        new = load(cfg.path)
+        assert new.behind_proxy and new.forwarded_allow_ips == "192.0.2.20"
+        assert restarts == [1]
+        assert audit(c) == [("settings:access", "applied")]
+        for body in ({"listen": "0.0.0.0"}, {"port": 19450},
+                     {"allow_ips": [OUTSIDE]}):
+            trial = c.do("access/apply", **body).json()["trial"]
+            assert trial, body
+            assert c.do("access/undo", id=trial["id"]).status_code == 200
+        configure(cfg, allow_ips=f"{OUTSIDE}, 127.0.0.1")
+        assert c.do("access/apply", trusted_proxy="192.0.2.21").json()["trial"]
+        r = c.do("access/apply", trusted_proxy="192.0.2.22")
+        assert r.status_code == 400 and "waiting" in r.json()["detail"]["en"]
+
+
+def test_no_change_of_any_kind_while_another_one_is_on_trial(cfg, signed_in):
+    configure(cfg, allow_ips=f"{OUTSIDE}, 127.0.0.1")
+    with signed_in(cfg) as c:
         c.app.app.state.dash.trial.restart = lambda: None
-        for body in ({"what": "open", "port": 19450}, {"what": "close"}):
-            assert c.do("access/apply", **body).status_code == 400
+        assert c.do("access/apply", allow_ips=[]).json()["trial"]
+        now = _ini(cfg.path)
+        # This one would need no trial of its own.
+        r = c.do("access/apply", trusted_proxy="192.0.2.20")
+        assert r.status_code == 400 and "waiting" in r.json()["detail"]["en"]
+    assert _ini(cfg.path) == now
+
+
+def test_closing_it_from_outside_takes_a_typed_confirmation(cfg, signed_in):
+    configure(cfg, bind="0.0.0.0", exposed="true")
+    with signed_in(cfg, OUTSIDE) as c:
+        c.app.app.state.dash.trial.restart = lambda: None
+        r = c.do("access/apply", listen="127.0.0.1")
+        assert r.status_code == 409 and OUTSIDE in r.json()["detail"]["en"]
+        assert c.do("access/apply", listen="127.0.0.1",
+                    confirm=OUTSIDE).status_code == 200
+
+
+def test_saving_the_form_as_it_is_leaves_the_rest_of_the_config_alone(
+        cfg, signed_in):
+    """Values that were written by hand are not tidied up on the way."""
+    configure(cfg, bind="127.0.0.1, 10.0.0.5",
+              allow_ips="127.0.0.1, ::1, 10.0.0.0/8", behind_proxy="true",
+              forwarded_allow_ips="192.0.2.20,192.0.2.21")
+    with signed_in(cfg, "10.0.0.9") as c:
+        c.app.app.state.dash.trial.restart = lambda: None
+        a = c.get("/api/settings").json()["access"]
+        form = {k: a[k] for k in ("listen", "port", "allow_ips",
+                                  "trusted_proxy")}
+        assert "already" in c.do(
+            "access/preview", **form).json()["detail"]["en"]
+        r = c.do("access/preview", **{**form, "port": 19450})
+        assert [x for x in r.json()["diff"].splitlines()
+                if x.startswith("+")] == ["+[server] port = 19450"]
+
+
+def test_what_waits_in_the_file_does_not_slip_in_with_another_change(
+        cfg, signed_in, audit):
+    """Changed on the command line and not active yet: the form does not show
+    it, and after the restart nobody would be asked to confirm it."""
+    for waiting in ({"allow_ips": "203.0.113.4"}, {"port": "19451"},
+                    {"bind": "0.0.0.0", "exposed": "true"}):
+        with signed_in(cfg) as c:
+            c.app.app.state.dash.trial.restart = lambda: start_again(cfg)
+            before = _ini(cfg.path)
+            settings.write(cfg.path, [("server", k, v)
+                                      for k, v in waiting.items()])
+            now = _ini(cfg.path)
+            for how in ("preview", "apply"):
+                r = c.do("access/" + how, trusted_proxy="192.0.2.20")
+                assert r.status_code == 409, r.text
+                assert next(iter(waiting)) in r.json()["detail"]["en"]
+            assert _ini(cfg.path) == now
+            pathlib.Path(cfg.path).write_text(before)
+            assert c.do("access/apply",
+                        trusted_proxy="192.0.2.20").status_code == 200
+            c.do("access/apply", trusted_proxy="")
+
+
+def test_undoing_never_leaves_a_config_that_does_not_load(cfg):
+    """The command line removes the proxy while a new address is on trial. The
+    old address was only allowed because of that proxy."""
+    configure(cfg, bind="10.0.0.5", behind_proxy="true",
+              forwarded_allow_ips="10.0.0.1")
+    before = _ini(cfg.path)
+    settings.begin(cfg.path, expose.plan(cfg, "0.0.0.0")[0], "access", "admin")
+    trial = load(cfg.path)
+    settings.write(cfg.path, expose.plan(trial, trusted_proxy="off")[0])
+    assert settings.pending(cfg.path), "it was about something else"
+    settings.revert(cfg.path)
+    assert load(cfg.path).bind == ["10.0.0.5"]
+    assert _ini(cfg.path) == before
 
 
 def _free_port() -> int:
@@ -290,9 +402,8 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-@pytest.mark.skipif(shutil.which("openssl") is None, reason="no openssl")
 def test_opening_takes_effect_and_goes_away_again(deployment, wait_for):
-    """The real server: a new port over HTTPS, and nobody confirms."""
+    """The real server: a new address and port, and nobody confirms."""
     old, new = _free_port(), _free_port()
     settings.write(deployment.config, [("server", "port", str(old)),
                                        ("server", "allow_ips", "127.0.0.0/8")])
@@ -300,11 +411,8 @@ def test_opening_takes_effect_and_goes_away_again(deployment, wait_for):
     code = ("import sys; from smartdns_dash import settings; "
             "settings.WINDOW_S = 5; from smartdns_dash.__main__ import main; "
             "sys.exit(main(['-c', sys.argv[1], 'run']))")
-    insecure = ssl.create_default_context()
-    insecure.check_hostname, insecure.verify_mode = False, ssl.CERT_NONE
     web = urllib.request.build_opener(
         urllib.request.ProxyHandler({}),
-        urllib.request.HTTPSHandler(context=insecure),
         urllib.request.HTTPCookieProcessor(CookieJar()))
 
     def get(url: str, data: bytes | None = None, **headers) -> str:
@@ -314,24 +422,28 @@ def test_opening_takes_effect_and_goes_away_again(deployment, wait_for):
         except OSError as exc:
             return f"!{exc}"
 
+    def up(base: str) -> bool:
+        return '"status":"ok"' in get(base + "/healthz")
+
     env = {**os.environ,
            "PYTHONPATH": str(pathlib.Path(expose.__file__).parents[1])}
     proc = subprocess.Popen([sys.executable, "-c", code, deployment.config],
                             env=env, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL)
-    here, there = f"http://127.0.0.1:{old}", f"https://127.0.0.1:{new}"
+    here, there = f"http://127.0.0.1:{old}", f"http://127.0.0.1:{new}"
     try:
-        assert wait_for(lambda: get(here + "/healthz") == "ok", 20)
+        assert wait_for(lambda: up(here), 20)
         get(here + "/login", urllib.parse.urlencode(
             {"username": "admin", "password": deployment.password}).encode())
         csrf = re.search(r'data-csrf="([^"]+)"', get(here + "/")).group(1)
         got = get(here + "/api/settings/access/apply",
-                  b'{"what": "open", "port": %d}' % new,
+                  b'{"listen": "0.0.0.0", "port": %d}' % new,
                   **{"X-CSRF-Token": csrf})
         assert '"trial":{' in got, got
-        assert wait_for(lambda: get(there + "/healthz") == "ok", 20)
+        assert wait_for(lambda: up(there), 20)
+        assert '"listen":"0.0.0.0"' in get(there + "/healthz")
         assert get(here + "/healthz").startswith("!")
-        assert wait_for(lambda: get(here + "/healthz") == "ok", 30)
+        assert wait_for(lambda: up(here), 30)
         assert proc.poll() is None, "it must be the same process"
     finally:
         proc.terminate()
@@ -510,7 +622,7 @@ def test_the_viewer_sees_the_settings_and_changes_none(cfg, signed_in):
     with signed_in(cfg, user="viewer", password="read only account password") as c:
         assert c.get("/api/settings").json()["access"]["allow_ips"] == []
         for path in WRITES:
-            r = c.do(path, **PEER, what="allow", allow_ips=[])
+            r = c.do(path, **PEER, allow_ips=[])
             assert r.status_code == 403, path
         log = c.get("/api/audit").json()["entries"]
         assert {(e["actor"], e["action"], e["outcome"]) for e in log
@@ -524,7 +636,7 @@ def test_without_the_csrf_token_nothing_is_changed(cfg, signed_in):
     with signed_in(cfg) as c:
         c.h = {}
         for path in WRITES:
-            assert c.do(path, **PEER, what="allow",
+            assert c.do(path, **PEER,
                           allow_ips=["203.0.113.4"]).status_code == 403
     assert _ini(cfg.path) == before
 

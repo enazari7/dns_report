@@ -54,11 +54,11 @@ shortest description of what this tool promises not to do.
 | **Backups** | Everything in `/root/smartdns-backups/`, diffed against current, with one-click restore. |
 | **Port watch** | TCP SYNs to ports other than 53/80/443 that never got a SYN-ACK. Opt-in; runs a live capture. |
 | **Traffic** | Bandwidth and connection counts over time, top clients and top destinations. Inline SVG, no chart library. |
-| **Events** | Conditions currently true, with durations, plus history. A service down for an hour is one event, not one row per poll. A service that was restarted 3 times within an hour is reported too. |
-| **Health** | Is the DNS setup as it should be: services, DNS answers, relay rules, timers, unbound, exit addresses, sniproxy errors, resources. Checks only read and show the command for a fix. Below them, charts of what the server and this dashboard use. See [docs/HEALTH.md](docs/HEALTH.md). |
+| **Events** | Conditions currently true, with durations, plus history. A check that finds several things wrong is one event with a list. A service down for an hour is one event, not one row per poll. A service that was restarted 3 times within an hour is reported too. |
+| **Health** | Is the DNS setup as it should be: services, DNS answers, relay rules, timers, unbound, exit addresses, sniproxy errors, resources. Charts of what the server and this dashboard use on top, one tile per check below; what is wrong comes first and is open. Checks only read and show the command for a fix. See [docs/HEALTH.md](docs/HEALTH.md). |
 | **Audit** | Every attempt to change something, successful or refused, and every hostname the server has ever seen with its real first-seen time. |
 | **Logs** | `sniproxy` error log, `update.log`, and journals for sniproxy / dnsdist / unbound. |
-| **Settings** | Who may open the dashboard, what this server is called and which addresses it has, the other server, what the server is for, and updates. |
+| **Settings** | Where the dashboard listens and who may open it, what this server is called and which addresses it has, the other server, what the server is for, and updates. |
 
 A **status strip** stays on top of every panel and answers three questions: is
 this server healthy, is the proxy working, and what is failing right now. The
@@ -274,119 +274,92 @@ smartdns-dashboard doctor
 which lists everything currently listening, confirms dnsdist still owns :53,
 and suggests a free safe port if yours is taken.
 
-### Without a reverse proxy
+### The four settings
 
-There may be no nginx on the box, and installing one just for this is not
-worth it. One option sets up everything that is needed, and only as a whole:
+Settings → Access in the dashboard, or on the command line:
+
+| Setting | Command line | |
+|---|---|---|
+| **Listen on** | `--listen ADDR` | `127.0.0.1`: only this machine, through an SSH tunnel (the default). `0.0.0.0`: every address. Or one of this machine's addresses, e.g. the WireGuard one |
+| **Port** | `--port N` | 9443 unless you say otherwise. Refused if the DNS stack owns it or something else listens there |
+| **Allowed addresses** | `--allow-ips A,B` | Optional. Addresses or networks that may connect at all; everybody else is refused before the login page. Without it, everybody who reaches the port gets the login page. `127.0.0.1` is added to any list, so the SSH tunnel keeps working |
+| **Trusted proxy** | `--trusted-proxy IP` | Optional. The address of your nginx server. It is believed when it says who the client is, so the allowed addresses, the login lockout and the audit log see the real client |
 
 ```bash
-sudo bash deploy/install.sh --expose 9443 --allow-ips 203.0.113.0/24,198.51.100.7
+smartdns-dashboard reconfigure --listen 0.0.0.0 --port 9443
+systemctl restart smartdns-dashboard
+
+smartdns-dashboard reconfigure --listen 127.0.0.1     # back to the SSH tunnel
+smartdns-dashboard reconfigure --allow-ips "" --trusted-proxy off
 ```
 
-On a server that already has the dashboard, the same without reinstalling, and
-the way back:
+The installer takes the same options. `--expose 9443` is short for
+`--listen 0.0.0.0 --port 9443`, and `--expose off` goes back.
+
+**It is plain HTTP.** On anything but `127.0.0.1` the password then crosses the
+network unencrypted, and the dashboard says so. Use it behind your own proxy or
+on a private network. What does not change: the login, its lockout after
+repeated failures, and the refused ports.
+
+A new address, port or list of allowed addresses that is saved in the Settings
+panel is on trial: press **Keep** within 2 minutes, or the old settings come back
+by themselves. So a typo cannot lock you out for good.
+
+### Behind nginx on another server
+
+The proxy provides HTTPS and the access control, and the DNS server needs no
+certificate:
 
 ```bash
-smartdns-dashboard reconfigure --expose 9443 \
-    --allow-ips 203.0.113.0/24,198.51.100.7
-systemctl restart smartdns-dashboard
-
-smartdns-dashboard reconfigure --expose off     # loopback again
+# on the DNS server; 192.0.2.20 is the address nginx connects from
+smartdns-dashboard reconfigure --listen 0.0.0.0 --trusted-proxy 192.0.2.20
 systemctl restart smartdns-dashboard
 ```
 
-| It does | Why |
-|---|---|
-| refuses to run without `--allow-ips`, and refuses ranges wider than a `/8` | a password alone must not stand between a root-running app and the internet |
-| refuses a DNS-stack port or one that is in use | see above |
-| listens on every IPv4 address on that port | |
-| serves HTTPS, creating a self-signed certificate if none is configured | otherwise the password crosses the network in cleartext. The browser warns once |
-| adds `127.0.0.1` to the allow-list | the list applies to every request, so without it a changed home address would lock you out of the SSH tunnel too |
-| prints the MikroTik rules still needed | the router has to let the port through |
+On the proxy, start from [`deploy/nginx.conf.example`](deploy/nginx.conf.example).
+Two things in it must stay: `X-Forwarded-For`, or everybody is the proxy, and
 
-The **Settings** panel has the same switch and the same refusals, and edits the
-list of addresses. A change made there is on trial: unless you press Keep within
-2 minutes, the old settings come back by themselves. So a typo cannot lock you
-out for good.
+```nginx
+proxy_buffering off;   # the live feed is SSE; without this it arrives late
+```
 
-`allow_ips` is enforced before authentication runs, the in-app equivalent of an
-nginx `allow`/`deny` block. It is a second lock in front of the password, never
-a replacement: the login, its lockout after repeated failures and the `Secure`
-session cookie stay exactly as they are.
+The port itself still answers everybody who reaches it. Let only the proxy
+through in the firewall or the router. The allowed addresses cannot do that: for
+whoever comes through the proxy they are compared with the real client.
 
-If a listed address gets "forbidden", the router is probably rewriting the
-source address (masquerade), so the dashboard sees the router instead of you.
-Fix the NAT rule rather than listing the router: that would admit everyone
-behind it.
+`--trusted-proxy` takes addresses, not networks or `*`: whoever is trusted can
+claim to be any client, and so get a fresh login lockout per guess.
+
+### HTTPS without a proxy
+
+Optional, with a certificate of your own or a self-signed one:
+
+```bash
+smartdns-dashboard reconfigure --tls /path/fullchain.pem,/path/key.pem
+smartdns-dashboard make-cert --write-config     # self-signed; the browser warns once
+smartdns-dashboard reconfigure --tls off
+```
+
+A browser that has seen a certificate it trusts insists on HTTPS for that
+hostname for a year. After `--tls off` use the address, or another name.
+
+### If it does not answer
+
+`smartdns-dashboard status` and `/healthz` show the listen address, HTTP or
+HTTPS, and whether a proxy is trusted.
+
+- **"forbidden"**: your address is not among the allowed ones. Behind NAT the
+  router may be rewriting the source address (masquerade), so the dashboard sees
+  the router. Fix the NAT rule rather than listing the router: that would admit
+  everyone behind it.
+- **Nothing at all**: on a MikroTik/DNAT topology the router has to let the port
+  through: a `dstnat` rule to the server, and an `accept` in the forward chain
+  above any `drop`. Give both a `src-address-list`, so that only you get in.
 
 Then verify nothing else got opened. `8083` and `9100` must stay on loopback:
 
 ```bash
 ss -tlnp | grep -E '9443|8083|9100|:53'
-```
-
-On a MikroTik/DNAT topology, restrict the source there too — belt and braces
-with `allow_ips`:
-
-```
-/ip firewall address-list
-add list=DashAdmins address=203.0.113.45 comment="my laptop"
-
-/ip firewall nat
-add chain=dstnat action=dst-nat protocol=tcp \
-    dst-address=<public-ip> dst-port=9443 \
-    src-address-list=DashAdmins \
-    to-addresses=<server-internal-ip> to-ports=9443 \
-    comment="smartdns dashboard"
-
-/ip firewall filter
-add chain=forward action=accept protocol=tcp dst-port=9443 \
-    dst-address=<server-internal-ip> src-address-list=DashAdmins \
-    comment="dashboard allow"
-add chain=forward action=drop protocol=tcp dst-port=9443 \
-    comment="dashboard deny everyone else"
-```
-
-Check the ordering — MikroTik appends, and a `drop` above its `accept` locks
-you out:
-
-```
-/ip firewall filter print where comment~"dashboard"
-```
-
-If your home address is dynamic this breaks whenever it changes. WireGuard is
-the better answer there: set `bind` to the tunnel address, add no NAT rule at
-all, and connect when you want the dashboard.
-
-### With a reverse proxy, if you have one
-
-nginx does **not** have to run on the DNS server. Running it on a separate host
-and proxying across is often better — the DNS box keeps a single loopback
-listener and gains no new exposure.
-
-```ini
-[server]
-; or an address the proxy can reach
-bind = 127.0.0.1
-behind_proxy = true
-forwarded_allow_ips = 127.0.0.1
-```
-
-`behind_proxy` does three things: uvicorn honours `X-Forwarded-Proto`, so
-redirects and the `Secure` cookie flag come out right; the login rate limiter
-reads the real client address from `X-Forwarded-For` instead of lumping
-everyone under the proxy's IP; and the loopback-bind check stops complaining.
-
-`forwarded_allow_ips` lists the addresses allowed to *set* those headers. Keep
-it at the proxy's address. If it were `*`, any client could attach a fake
-`X-Forwarded-For` and mint a fresh rate-limit bucket per guess.
-
-A full config is in [`deploy/nginx.conf.example`](deploy/nginx.conf.example),
-including the sub-path variant (`root_path = /dns`). One line there is
-load-bearing:
-
-```nginx
-proxy_buffering off;   # the live feed is SSE; without this it arrives late
 ```
 
 ## 5. SSH key between two servers (for the diff)
@@ -621,8 +594,9 @@ error message or a log line.
 ## 10. Troubleshooting
 
 **Login succeeds then bounces back to the login page.** The cookie is being
-dropped. Behind a TLS proxy, make sure `behind_proxy = true` and that nginx
-sends `X-Forwarded-Proto`. Serving TLS directly, visit `https://`, not `http://`.
+dropped. A proxy that serves plain HTTP has to say so with `X-Forwarded-Proto`;
+without that header the dashboard takes it for HTTPS and marks the cookie
+`Secure`, which a browser keeps from plain HTTP.
 
 **Live feed updates in clumps, or not at all, behind nginx.** `proxy_buffering
 off;` is missing. The feed is SSE and nginx buffers it by default.
@@ -688,7 +662,7 @@ by the DNS/proxy stack. Run `doctor` for a suggested free port, then
 
 **403 forbidden on every request, even the login page.** `allow_ips` is set and
 your source address is not in it. Check what the server sees — behind a proxy
-without `behind_proxy = true` it sees the proxy, not you.
+that is not trusted (`--trusted-proxy`) it sees the proxy, not you.
 
 **Traffic panel is empty.** Either `[history] enabled = false`, or nothing has
 been logged since the dashboard started. The startup backfill deliberately does

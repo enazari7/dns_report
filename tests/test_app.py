@@ -153,7 +153,11 @@ def test_read_routes_are_200(client, path):
 
 
 def test_healthz_needs_no_auth(anon_client):
-    assert anon_client.get("/healthz").text == "ok"
+    """How it can be reached, and nothing about the server."""
+    port = anon_client.app.state.cfg.port
+    assert anon_client.get("/healthz").json() == {
+        "status": "ok", "listen": "127.0.0.1", "port": port, "scheme": "http",
+        "proxy_trusted": False}
 
 
 def test_feed_parsed_the_seed_log(client):

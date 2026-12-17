@@ -27,10 +27,12 @@ def _level(findings: list[Finding]) -> str:
 
 
 def _is_proxy(f: Finding, unit: str) -> bool:
+    # A health check is one finding; what it found is in its parts.
+    ids = {f.fingerprint} | {f"{f.fingerprint}:{p['key']}" for p in f.parts}
     return (f.fingerprint.startswith(f"service:{unit}:")
-            or f.fingerprint in (f"stale:{unit}", "traffic:problem_rate",
-                                 f"health:sniproxy:origin:{unit}",
-                                 "health:exit:tunnel"))
+            or bool(ids & {f"stale:{unit}", "traffic:problem_rate",
+                           f"health:sniproxy:origin:{unit}",
+                           "health:exit:tunnel"}))
 
 
 def assess(findings: list[Finding], rate: dict, proxy_unit: str) -> dict:
@@ -66,4 +68,5 @@ def verdict(overview: dict) -> dict:
 
 def _public(findings: list[Finding]) -> list[dict]:
     return [{"id": f.fingerprint, "severity": f.severity,
-             "subject": f.subject, "detail": f.detail} for f in findings]
+             "subject": f.subject, "short": f.short, "detail": f.detail,
+             "parts": f.parts} for f in findings]

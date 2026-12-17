@@ -496,6 +496,8 @@ def test_status_prints_one_line_with_everything_a_fleet_check_needs(
     assert s["public_ip"] == OLD
     assert s["public_ip_source"] == "smartdns.env (SMARTDNS_PUBLIC_IP)"
     assert (s["exposed"], s["port"]) == (False, 19443)
+    assert (s["listen"], s["scheme"], s["proxy_trusted"]) == (
+        "127.0.0.1", "http", False)
     assert s["clone_warning"] is None
 
 

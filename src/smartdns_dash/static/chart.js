@@ -263,19 +263,21 @@ function linePieces(rows, field, step) {
  *  at most two lines, all of the same unit. `data`: from GET /api/resources. */
 function drawLines(el, data, c) {
   drawFitting(el, (width) => {
-    const height = 108, left = 46, right = 8, top = 8, axis = 18;
+    const height = 72, left = 34, right = 4, top = 6, axis = 15;
     const rows = data.series, plotW = width - left - right, base = height - axis;
     const end = Math.max(data.ts, rows[rows.length - 1].ts), start = end - data.hours * 3600;
     const values = rows.flatMap((r) => c.lines.map((l) => r[l.field] || 0));
     const ticks = c.ticks(Math.max(c.least, ...values)), yMax = ticks[ticks.length - 1];
     const x = (ts) => left + Math.max(0, (ts - start) / (end - start)) * plotW;
     const y = (v) => base - (v / yMax) * (base - top);
-    const out = ticks.map((v) => `<line class="${v ? 'grid' : 'axis'}" x1="${left}" x2="${width - right}" y1="${y(v)}" y2="${y(v)}"/>
-      <text x="${left - 6}" y="${y(v) + 4}" text-anchor="end">${esc(c.show(v).replace('.0 ', ' '))}</text>`);
-    const every = LABEL_STEPS.find((s) => (s / (end - start)) * plotW >= 62);
+    /* There is room for two labels: nothing, and the top. */
+    const out = ticks.map((v, i) => `<line class="${v ? 'grid' : 'axis'}" x1="${left}" x2="${width - right}" y1="${y(v)}" y2="${y(v)}"/>`
+      + (i === 0 || i === ticks.length - 1
+        ? `<text x="${left - 5}" y="${y(v) + 4}" text-anchor="end">${esc(i ? c.show(v).replace('.0', '') : num(0))}</text>` : ''));
+    const every = LABEL_STEPS.find((s) => (s / (end - start)) * plotW >= 46);
     const off = new Date().getTimezoneOffset() * 60;
     for (let ts = Math.ceil((start - off) / every) * every + off; ts < end; ts += every) {
-      if (x(ts) < width - 34) out.push(`<text x="${x(ts)}" y="${height - 3}">${esc(chartTime(ts, data.hours))}</text>`);
+      if (x(ts) < width - 34) out.push(`<text x="${x(ts)}" y="${height - 1}">${esc(chartTime(ts, data.hours))}</text>`);
     }
     c.lines.forEach((l, i) => linePieces(rows, l.field, data.step).forEach((piece) => {
       const points = piece.map((r) => `${x(r.ts).toFixed(1)} ${y(r[l.field]).toFixed(1)}`);

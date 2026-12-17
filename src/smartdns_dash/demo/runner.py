@@ -143,8 +143,7 @@ forwarders = {forwarders}
 
 UNBOUND_CONF = """\
 server:
-    serve-expired-client-timeout: {timeout}
-forward-zone:
+{option}forward-zone:
     name: "."
 {forwarders}
 """
@@ -199,10 +198,15 @@ class Demo:
         self._put("etc/sniproxy.conf", "error_log {\n    filename "
                   f"{self.path('log/error.log')}\n}}\n")
         os.mkdir(self.path("etc/unbound.conf.d"), 0o700)
+        # With trouble: an option and a file are missing, a forwarder is wrong.
+        forwarders = [*UPSTREAMS[:1], "8.8.8.8"] if self.trouble else UPSTREAMS
         self._put("etc/unbound.conf.d/10-smartdns.conf", UNBOUND_CONF.format(
-            timeout=1800 if self.trouble else 500, forwarders="\n".join(
-                f"    forward-addr: {ip}" for ip in UPSTREAMS)))
-        self._put("etc/unbound.conf.d/30-quad9-sony-akamai.conf", "")
+            option="" if self.trouble
+            else "    serve-expired-client-timeout: 500\n",
+            forwarders="\n".join(f"    forward-addr: {ip}"
+                                 for ip in forwarders)))
+        if not self.trouble:
+            self._put("etc/unbound.conf.d/30-quad9-sony-akamai.conf", "")
         self._put("etc/udp-relay.txt", "")
         self._put("etc/dns-direct.txt", "")
         if self.trouble:            # ...which began with a restart of dnsdist
@@ -238,6 +242,11 @@ class Demo:
                       f"exec {shlex.quote(sys.executable)} "
                       f"-m smartdns_dash.demo.stubs {shlex.quote(self.root)} "
                       f'{name} "$@"\n', 0o700)
+
+        # Not the addresses of the machine that the demo runs on.
+        self._put("bin/ip", "#!/bin/sh\n"
+                  f"echo '2: eth0    inet {LOCAL_IP}/24 scope global eth0'\n",
+                  0o700)
 
         self._put("config.ini", CONFIG_INI.format(
             root=self.root, port=port, local_ip=LOCAL_IP, peer=PEER_HOST,
@@ -340,6 +349,8 @@ def run(port: int | None = None, clients: int = 12, rate: float = 8.0,
         os.environ.update(demo.environ())
         # The pretend systemd-run updates any copy, because it updates none.
         update.unavailable = lambda: None
+        # Nor its name: a screenshot of the demo shows nothing real.
+        socket.gethostname = lambda: "demo-dns-01"
         # Port 53 belongs to a real server, if there is one here.
         dnsdist.DNS_PORT = demo.dns.port
         print(f"""

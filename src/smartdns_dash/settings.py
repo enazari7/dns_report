@@ -212,13 +212,17 @@ def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def begin(path: str, changes: list[Change], what: str, by: str,
-          window: float = WINDOW_S) -> tuple[Config, dict]:
-    """Make these changes until somebody confirms them, or not."""
+def refuse_during_trial(path: str) -> None:
     if pending(path):
         raise SettingsError(
             "The last change is still waiting: keep it or undo it first.",
             "تغییر قبلی هنوز منتظر تأیید است: اول آن را نگه دار یا برگردان.")
+
+
+def begin(path: str, changes: list[Change], what: str, by: str,
+          window: float = WINDOW_S) -> tuple[Config, dict]:
+    """Make these changes until somebody confirms them, or not."""
+    refuse_during_trial(path)
     text = _edited(path, changes)
     old = _read(path)
     backup = _backup(path)
@@ -276,6 +280,15 @@ def revert(path: str) -> dict | None:
             for old in p["before"]:
                 text = set_ini(text, *old)
     _replace(path, text)
+    try:
+        load(path)
+    except ConfigError:
+        # The other edit only fitted the values that just went. A file that
+        # does not load would keep the next start from happening.
+        try:
+            _replace(path, _read(p["backup"]))
+        except OSError:
+            pass
     _forget(path)
     return p
 

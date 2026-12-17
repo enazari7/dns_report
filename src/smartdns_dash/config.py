@@ -257,6 +257,12 @@ class Config:
     def serving_https(self) -> bool:
         return bool(self.tls_cert and self.tls_key)
 
+    def listening(self) -> dict:
+        """How it can be reached, for /healthz, `status` and the panel."""
+        return {"listen": self.bind[0], "port": self.port,
+                "scheme": "https" if self.serving_https else "http",
+                "proxy_trusted": self.behind_proxy}
+
     # ------------------------------------------------------------------
     @property
     def log_files(self) -> dict[str, str]:
@@ -537,11 +543,9 @@ def _validate(c: Config) -> None:
         problems.append(
             f"[server] bind={','.join(c.bind)} is not loopback, but neither "
             "exposed nor behind_proxy is set.\n"
-            "    Set behind_proxy=true if nginx (or similar) terminates in "
-            "front of it,\n"
-            "    or exposed=true if you are deliberately publishing this port "
-            "yourself.\n"
-            "    Either way the login still applies - see README section 4.")
+            "    Set exposed=true if you mean it, or let this do both:\n"
+            f"    smartdns-dashboard reconfigure --listen {c.bind[0]}\n"
+            "    The login applies either way - see README section 4.")
     # Never take a port the DNS/proxy machinery needs. This box exists to
     # answer DNS; the dashboard is a guest on it.
     from .preflight import PREFERRED, RESERVED
@@ -661,6 +665,13 @@ def copied_values(c: Config) -> list[dict]:
     return out
 
 
+PLAIN_HTTP = M(
+    "Plain HTTP beyond this machine: the password crosses the network "
+    "unencrypted. Use it behind your own proxy or on a private network.",
+    "HTTP ساده بیرون از این ماشین: رمز بدون رمزنگاری از شبکه رد می‌شود. آن را "
+    "پشت پروکسی خودت یا روی یک شبکهٔ خصوصی استفاده کن.")
+
+
 def warnings(c: Config) -> list[str | Msg]:
     """Non-fatal advice, surfaced by `check` and in the UI header.
 
@@ -675,15 +686,7 @@ def warnings(c: Config) -> list[str | Msg]:
             "panel will still work but cannot confirm a spoofed answer. Set "
             "[server] public_ip explicitly to fix.")
     if c.is_public_bind and not c.serving_https and not c.behind_proxy:
-        out.append(
-            "Serving plain HTTP on a non-loopback address. Passwords cross "
-            "the network in the clear. Put it behind a TLS-terminating proxy "
-            "(behind_proxy=true) or set tls_cert/tls_key.")
-    if (c.is_public_bind and not c.behind_proxy and not c.allow_ips):
-        out.append(
-            "Listening beyond loopback with no reverse proxy and no "
-            "[server] allow_ips. Anything that can reach the port can attempt "
-            "the login. Add allow_ips, or put a proxy in front.")
+        out.append(PLAIN_HTTP)
     if c.metrics_enabled and not c.metrics_token:
         out.append(
             "[metrics] is enabled, but has no token, so /metrics refuses "
@@ -694,7 +697,7 @@ def warnings(c: Config) -> list[str | Msg]:
             "reveals only whether the dashboard has seen the caller's own "
             "address, but it is still a public endpoint - keep it off unless "
             "you want players using it.")
-    if c.behind_proxy and c.forwarded_allow_ips == "*":
+    if c.behind_proxy and "*" in _split_list(c.forwarded_allow_ips):
         out.append(
             "forwarded_allow_ips is '*'. Any client could then spoof its own "
             "source address in X-Forwarded-For and defeat the login rate "

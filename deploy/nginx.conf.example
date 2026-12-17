@@ -1,14 +1,17 @@
-# Reverse-proxy example. Only needed if you want the dashboard reachable
-# without an SSH tunnel AND you have nginx somewhere to put in front.
+# nginx on ANOTHER server, in front of the dashboard. nginx provides HTTPS and
+# decides who gets in; the dashboard speaks plain HTTP to it.
 #
-# nginx does NOT have to run on the DNS server. Running it on a separate host
-# and proxying across is often better: the DNS box keeps a single loopback
-# listener and nothing new is exposed on it at all.
+# On the DNS server, with the address that nginx connects FROM:
 #
-# In the app config:
-#   bind = 127.0.0.1          (or the address nginx can reach)
-#   behind_proxy = true
-#   forwarded_allow_ips = <address nginx connects from>
+#   smartdns-dashboard reconfigure --listen 0.0.0.0 --port 9443 --trusted-proxy 192.0.2.20
+#   systemctl restart smartdns-dashboard
+#
+# Without --trusted-proxy everybody seems to be nginx: one person's failed
+# logins lock everybody out, and the audit log names the wrong address. The same
+# setting is in the dashboard under Settings > Access > Trusted proxy.
+#
+# The way between the two servers is not encrypted. Use a private network or a
+# tunnel, and let only nginx reach port 9443 in the firewall of the DNS server.
 
 server {
     # From nginx 1.25.1 on: `listen 443 ssl;` and `http2 on;` on two lines.
@@ -18,42 +21,37 @@ server {
     ssl_certificate     /etc/letsencrypt/live/dash.example.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/dash.example.com/privkey.pem;
 
-    # Optional extra layer. The app has its own allow_ips too; either is fine,
-    # both is better.
+    # Who gets in. The dashboard's own login comes after this.
     # allow 203.0.113.45;
     # deny all;
 
     location / {
-        proxy_pass http://127.0.0.1:9443;
+        proxy_pass http://<dns-server>:9443;
         proxy_http_version 1.1;
 
         proxy_set_header Host              $host;
-        proxy_set_header X-Real-IP         $remote_addr;
+        # Who the client is, and that the browser uses HTTPS.
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
 
-        # The live feed is Server-Sent Events. Without this it arrives in
-        # clumps, minutes late, and looks broken.
+        # The live feed is Server-Sent Events: one answer that never ends.
+        # Buffered, it arrives in clumps, minutes late, and looks broken.
         proxy_buffering off;
         proxy_cache off;
         proxy_read_timeout 1h;
     }
 }
 
-# --- serving under a sub-path instead of its own hostname -------------------
-# Set root_path = /dns in the app config to match.
+# --- several servers, or a sub-path instead of a hostname -------------------
+# Set root_path = /dns-01 in that server's config.ini to match.
 #
-# server {
-#     listen 443 ssl;
-#     server_name existing.example.com;
-#
-#     location /dns/ {
-#         proxy_pass http://127.0.0.1:9443/;   # trailing slash strips /dns
+#     location /dns-01/ {
+#         proxy_pass http://<dns-server>:9443/;   # trailing slash strips /dns-01
 #         proxy_http_version 1.1;
 #         proxy_set_header Host              $host;
 #         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
 #         proxy_set_header X-Forwarded-Proto $scheme;
 #         proxy_buffering off;
+#         proxy_cache off;
 #         proxy_read_timeout 1h;
 #     }
-# }

@@ -10,6 +10,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import time
 from contextlib import asynccontextmanager
 
@@ -92,9 +93,8 @@ def create_app(cfg: Config) -> FastAPI:
     app.state.dash = state
 
     serving_https = cfg.serving_https
-    # A proxy in front may be terminating TLS even though we speak HTTP.
-    cookie_secure = serving_https or cfg.behind_proxy
-    cookie = auth.cookie_name(cfg.secret_key)
+    cookies = {https: auth.cookie_name(cfg.secret_key, https)
+               for https in (True, False)}
 
     # role -> (user name, password hash, mark of a current session)
     accounts = {"operator": (cfg.username, cfg.password_hash)}
@@ -112,21 +112,47 @@ def create_app(cfg: Config) -> FastAPI:
         when behind_proxy is set and the immediate peer is an allowed proxy -
         otherwise a client could set the header itself and sidestep the limit.
         """
-        peer = request.client.host if request.client else "?"
-        if not cfg.behind_proxy:
+        # Some proxies write the port too. It is new for every connection, and
+        # so would be the count of failed logins.
+        def bare(a: str) -> str:
+            return re.sub(r"^(\d+(?:\.\d+){3}):\d+$", r"\1", a)
+
+        peer = bare(request.client.host if request.client else "?")
+        if not cfg.behind_proxy or not from_proxy(peer):
             return peer
-        allowed = {a.strip() for a in cfg.forwarded_allow_ips.split(",")
-                   if a.strip()}
-        if "*" not in allowed and peer not in allowed:
-            return peer
-        fwd = request.headers.get("x-forwarded-for", "")
-        first = fwd.split(",")[0].strip()
-        return first or peer
+        # Each proxy adds the address it saw at the end; what is before that
+        # is only what the client said.
+        # A proxy may also add a line of its own; they count as one list.
+        fwd = [bare(a.strip()) for a in
+               ",".join(request.headers.getlist("x-forwarded-for")).split(",")
+               if a.strip()]
+        return next((a for a in reversed(fwd) if not from_proxy(a)),
+                    fwd[0] if fwd else peer)
+
+    def from_proxy(addr: str) -> bool:
+        trusted = configmod._split_list(cfg.forwarded_allow_ips)
+        return "*" in trusted or addr in trusted
+
+    def over_https(request: Request) -> bool:
+        """Does the browser see HTTPS? We serve it ourselves, or a proxy does
+        and passes plain HTTP on. What carries no X-Forwarded-For came straight
+        to our port, also from the proxy's address: a browser would drop a
+        Secure cookie there, and nobody could log in."""
+        if serving_https or request.url.scheme == "https":
+            return True
+        return (cfg.behind_proxy and "x-forwarded-for" in request.headers
+                and request.headers.get("x-forwarded-proto", "https")
+                != "http")
 
     def session_of(request: Request) -> dict | None:
-        sess = auth.read_token(cfg.secret_key, request.cookies.get(cookie))
-        mark = marks.get(sess.get("r")) if sess else None
-        return sess if mark and sess.get("m") == mark else None
+        https = over_https(request)
+        # The other name too: up to 1.5.0 there was only one.
+        for name in (cookies[https], cookies[not https]):
+            sess = auth.read_token(cfg.secret_key, request.cookies.get(name))
+            mark = marks.get(sess.get("r")) if sess else None
+            if mark and sess.get("m") == mark:
+                return sess
+        return None
 
     def require_session(request: Request) -> dict:
         sess = session_of(request)
@@ -202,8 +228,8 @@ def create_app(cfg: Config) -> FastAPI:
             "server_name": cfg.display_name,
             "base": cfg.root_path,
             "lang": i18n.normalize_lang(cfg.language),
-            "insecure": (cfg.is_public_bind and not serving_https
-                         and not cfg.behind_proxy),
+            "insecure": (cfg.is_public_bind and not over_https(request)
+                         and client_addr(request) not in configmod.LOOPBACK),
         })
 
     @app.post("/login")
@@ -243,17 +269,18 @@ def create_app(cfg: Config) -> FastAPI:
                                 role=role, mark=marks[role])
         state.store.audit(username, "login", "ok", actor_ip=ip, detail=role)
         resp = RedirectResponse(cfg.root_path + "/", status_code=302)
-        resp.set_cookie(cookie, token,
+        https = over_https(request)
+        resp.set_cookie(cookies[https], token,
                         max_age=cfg.session_hours * 3600,
                         **auth.secure_cookie_kwargs(
-                            cfg.exposed, cookie_secure,
-                            (cfg.root_path or "") + "/"))
+                            https, (cfg.root_path or "") + "/"))
         return resp
 
     @app.post("/logout")
     async def logout():
         resp = RedirectResponse(cfg.root_path + "/login", status_code=302)
-        resp.delete_cookie(cookie, path=(cfg.root_path or "") + "/")
+        for name in cookies.values():
+            resp.delete_cookie(name, path=(cfg.root_path or "") + "/")
         return resp
 
     # -- page ----------------------------------------------------------
@@ -497,9 +524,9 @@ def create_app(cfg: Config) -> FastAPI:
             raise HTTPException(404, "the triage page is disabled")
         return await asyncio.to_thread(_triage_for, state, cfg, target)
 
-    @app.get("/healthz", response_class=PlainTextResponse)
+    @app.get("/healthz")
     async def healthz():
-        return "ok"
+        return {"status": "ok", **cfg.listening()}
 
     # -- read-only API -------------------------------------------------
     @app.get("/api/status")

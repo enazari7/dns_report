@@ -210,6 +210,38 @@ def test_only_documentation_and_private_addresses_are_used(demo):
     assert outside == []
 
 
+def test_nothing_on_a_page_says_which_machine_the_demo_runs_on(wait_for):
+    """So that a screenshot of it can be shown to anybody."""
+    with socket.create_server(("127.0.0.1", 0)) as s:
+        port = s.getsockname()[1]
+    real = "a-real-server"
+    p = subprocess.Popen(
+        [sys.executable, "-c", "import socket, sys\n"
+         f"socket.gethostname = lambda: {real!r}\n"
+         "from smartdns_dash.__main__ import main\n"
+         f"sys.exit(main(['demo', '--port', '{port}']))"],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    web = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
+    base = f"http://127.0.0.1:{port}"
+
+    def get(path, data=None):
+        try:
+            return web.open(base + path, data, timeout=10).read().decode()
+        except OSError:
+            return ""
+    try:
+        assert wait_for(lambda: get("/healthz"), 30)
+        get("/login", f"username={runner.USER}&password="
+            f"{runner.PASSWORD}".encode())
+        shown = "".join(get(path) for path in (
+            "/", "/api/settings", "/api/status", "/api/doctor", "/api/health"))
+        assert '"copied":[]' in shown, "no warning about another machine"
+        assert real not in shown.lower()
+    finally:
+        p.send_signal(signal.SIGTERM)
+        p.wait(20)
+
+
 def test_trouble_mode_fails_enough_connections_to_raise_an_incident(tmp_path):
     (tmp_path / "generated").write_text("codmwest.com\nmsdkfaas.com\n")
     paths = {k: str(tmp_path / k) for k in ("https", "http", "ring",

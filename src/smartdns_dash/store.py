@@ -35,6 +35,7 @@ take the dashboard down with it.
 
 from __future__ import annotations
 
+import json
 import os
 import pathlib
 import sqlite3
@@ -79,7 +80,8 @@ CREATE TABLE IF NOT EXISTS events (
     resolved_at REAL,
     occurrences INTEGER NOT NULL DEFAULT 1,
     notified_at REAL,
-    acked_at    REAL
+    acked_at    REAL,
+    parts       TEXT NOT NULL DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS events_open
     ON events(resolved_at, fingerprint);
@@ -171,6 +173,11 @@ MINUTES_KEPT_S = 86400
 SAMPLES_KEPT_S = 7 * 86400
 
 
+def _events(rows: list[dict]) -> list[dict]:
+    """`status` may open a file from before there were parts."""
+    return [{**r, "parts": json.loads(r.get("parts") or "[]")} for r in rows]
+
+
 class Store:
     """SQLite-backed history. Every method is failure-tolerant by design."""
 
@@ -196,6 +203,12 @@ class Store:
                                    timeout=5.0)
             conn.row_factory = sqlite3.Row
             conn.executescript(_SCHEMA)
+            # New in 1.5.1. With a default, so that an update that fails and
+            # goes back to the version before can still write here.
+            if "parts" not in {r["name"] for r in conn.execute(
+                    "PRAGMA table_info(events)")}:
+                conn.execute("ALTER TABLE events ADD COLUMN "
+                             "parts TEXT NOT NULL DEFAULT '[]'")
             conn.execute(
                 "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
                 ("schema_version", str(SCHEMA_VERSION)))
@@ -264,28 +277,42 @@ class Store:
     # -- events --------------------------------------------------------
     def open_event(self, fingerprint: str, kind: str, severity: str,
                    subject: str = "", detail: dict | None = None,
-                   now: float | None = None) -> None:
+                   now: float | None = None,
+                   parts: list[dict] | None = None) -> None:
         """Record that a condition is currently true.
 
         Called repeatedly while the condition persists; the open row is updated
         rather than duplicated, so "sniproxy is down" is one event with a
-        duration, not one row per poll.
+        duration, not one row per poll. A condition can have parts. If there
+        is a new one, or it gets worse, it is told again like a new event, and
+        nobody has acknowledged that yet.
         """
         now = now or time.time()
         d = detail or {}
-        cur = self._exec(
-            "UPDATE events SET last_seen = ?, occurrences = occurrences + 1, "
-            "detail_en = ?, detail_fa = ? "
-            "WHERE fingerprint = ? AND resolved_at IS NULL",
-            (now, d.get("en", ""), d.get("fa", ""), fingerprint))
-        if cur is not None and cur.rowcount:
+        parts = parts or []
+        told = (severity, subject, d.get("en", ""), d.get("fa", ""),
+                json.dumps(parts, ensure_ascii=False))
+        old = _events(self._query(
+            "SELECT * FROM events WHERE fingerprint = ? "
+            "AND resolved_at IS NULL", (fingerprint,)))
+        if not old:
+            self._exec(
+                "INSERT INTO events(severity, subject, detail_en, detail_fa, "
+                "parts, fingerprint, kind, started_at, last_seen) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (*told, fingerprint, kind, now, now))
             return
+        rank = ("info", "warning", "critical").index
+        more = ({p["key"] for p in parts}
+                - {p["key"] for p in old[0]["parts"]}
+                or rank(severity) > rank(old[0]["severity"]))
         self._exec(
-            "INSERT INTO events(fingerprint, kind, severity, subject, "
-            "detail_en, detail_fa, started_at, last_seen) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (fingerprint, kind, severity, subject, d.get("en", ""),
-             d.get("fa", ""), now, now))
+            "UPDATE events SET severity = ?, subject = ?, detail_en = ?, "
+            "detail_fa = ?, parts = ?, last_seen = ?, "
+            "occurrences = occurrences + 1"
+            + (", notified_at = NULL, acked_at = NULL" if more else "")
+            + " WHERE fingerprint = ? AND resolved_at IS NULL",
+            (*told, now, fingerprint))
 
     def close_event(self, fingerprint: str, now: float | None = None) -> bool:
         """Mark a condition as no longer true. Returns True if one was open."""
@@ -296,20 +323,20 @@ class Store:
         return bool(cur is not None and cur.rowcount)
 
     def open_events(self) -> list[dict]:
-        return self._query(
+        return _events(self._query(
             "SELECT * FROM events WHERE resolved_at IS NULL "
             "ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'warning' "
-            "THEN 1 ELSE 2 END, started_at DESC")
+            "THEN 1 ELSE 2 END, started_at DESC"))
 
     def recent_events(self, limit: int = 200,
                       since: float | None = None) -> list[dict]:
         if since:
-            return self._query(
+            return _events(self._query(
                 "SELECT * FROM events WHERE started_at >= ? "
-                "ORDER BY started_at DESC LIMIT ?", (since, int(limit)))
-        return self._query(
+                "ORDER BY started_at DESC LIMIT ?", (since, int(limit))))
+        return _events(self._query(
             "SELECT * FROM events ORDER BY started_at DESC LIMIT ?",
-            (int(limit),))
+            (int(limit),)))
 
     def ack_event(self, event_id: int, now: float | None = None) -> bool:
         cur = self._exec("UPDATE events SET acked_at = ? WHERE id = ?",

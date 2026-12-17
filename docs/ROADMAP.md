@@ -69,8 +69,8 @@ Decided, not started. Keep current changes compatible with these.
   billing panel, a bot or another server can read status/traffic and, with a
   separate scope, request changes through the same guarded write path.
 - **Viewing without SSH, from a web page or a proxy on another server.**
-  Today: SSH tunnel, or `behind_proxy` + `allow_ips` (README §4). Next: a
-  documented remote-proxy setup and possibly a central page that aggregates
+  Today: an SSH tunnel, or nginx on another server (README §4). Next:
+  possibly a central page that aggregates
   several servers through the machine API. Note FastAPI has deprecated the
   `root_path=` constructor argument used for sub-path proxying; move to the
   server-level setting when upgrading FastAPI.

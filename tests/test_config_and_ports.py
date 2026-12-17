@@ -125,7 +125,7 @@ def test_public_bind_needs_an_acknowledgement(deployment):
     _rewrite(deployment.config, bind="0.0.0.0")
     with pytest.raises(ConfigError) as e:
         load(deployment.config)
-    assert "behind_proxy" in str(e.value)
+    assert "reconfigure --listen 0.0.0.0" in str(e.value)
 
 
 def test_public_bind_with_behind_proxy_is_fine(deployment):
@@ -158,16 +158,17 @@ def test_half_configured_tls_is_refused(deployment):
 
 
 def test_warning_for_plain_http_on_a_public_bind(deployment):
+    here = cfgmod.warnings(load(deployment.config))
     _rewrite(deployment.config, bind="0.0.0.0", exposed="true")
-    c = load(deployment.config)
-    warns = " ".join(pick_all(cfgmod.warnings(c)))
-    assert "clear" in warns
-    assert "allow_ips" in warns
+    warns = cfgmod.warnings(load(deployment.config))
+    assert [w for w in warns if w not in here] == [cfgmod.PLAIN_HTTP]
+    assert "unencrypted" in cfgmod.PLAIN_HTTP["en"]
 
 
-def test_warning_for_wildcard_forwarded_allow_ips(deployment):
+@pytest.mark.parametrize("trusted", ["*", "192.0.2.20, *"])
+def test_warning_for_wildcard_forwarded_allow_ips(deployment, trusted):
     _rewrite(deployment.config, bind="0.0.0.0", behind_proxy="true",
-             forwarded_allow_ips="*")
+             forwarded_allow_ips=trusted)
     warns = " ".join(pick_all(cfgmod.warnings(load(deployment.config))))
     assert "spoof" in warns
 
@@ -331,6 +332,7 @@ def test_secure_cookie_behind_a_tls_proxy(deployment):
     with TestClient(create_app(load(deployment.config))) as c:
         r = c.post("/login",
                    data={"username": "admin", "password": deployment.password},
+                   headers={"X-Forwarded-For": "198.51.100.7"},
                    follow_redirects=False)
     assert "Secure" in r.headers.get("set-cookie", "")
 

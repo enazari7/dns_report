@@ -50,14 +50,18 @@ def _unb64u(s: str) -> bytes:
     return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
 
 
-def cookie_name(secret_key: str) -> str:
+def cookie_name(secret_key: str, https: bool = True) -> str:
     """The session cookie's name, different for every server.
 
     A browser keeps cookies per host and ignores the port, so two dashboards
     opened through two tunnels are the same host to it.
+
+    And different for HTTP and HTTPS: a browser neither sends a Secure cookie
+    over plain HTTP nor lets that replace it. With one name, whoever had logged
+    in over HTTPS could not log in over HTTP until that cookie expired.
     """
     tag = hmac.new(secret_key.encode(), b"cookie-name", hashlib.sha256)
-    return f"smartdns_dash_{tag.hexdigest()[:12]}"
+    return f"smartdns_dash_{tag.hexdigest()[:12]}" + ("" if https else "_http")
 
 
 def account_mark(secret_key: str, username: str, password_hash: str) -> str:
@@ -147,8 +151,7 @@ def new_secret_key() -> str:
     return secrets.token_hex(32)
 
 
-def secure_cookie_kwargs(exposed: bool, https: bool,
-                         path: str = "/") -> dict:
+def secure_cookie_kwargs(https: bool, path: str = "/") -> dict:
     """Cookie flags.
 
     `secure` is set when the connection the browser sees is HTTPS - either we

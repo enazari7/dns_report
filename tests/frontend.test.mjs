@@ -282,3 +282,85 @@ test('an event of another day has its date', async () => {
     renderEvents()`);
   assert.match(p.$('evHistory').innerHTML, /2026-01-02 03:04:05/);
 });
+
+/* ================= one check is one problem ================= */
+
+const words = (en) => ({ en, fa: en });
+const DEVIATIONS = {
+  id: 1, fingerprint: 'health:unbound', severity: 'warning', kind: 'health', subject: '',
+  started_at: 1, detail_en: 'all of it', detail_fa: 'all of it',
+  parts: ['forwarders', 'a zone', 'no file', 'the timeout'].map((x) => (
+    { short: words('short ' + x), detail: words('long ' + x) })),
+};
+
+test('a check with four deviations is one problem with a list in it', () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  p.run(`updateEventBadge([${JSON.stringify(DEVIATIONS)}])`);
+  assert.equal(p.$('eventsCount').textContent, '1');
+  assert.equal(p.run(`headline(${JSON.stringify(DEVIATIONS)})`), 'unbound settings: 4 deviations');
+  const row = p.run(`problemRow(${JSON.stringify(DEVIATIONS)}, 'since')`);
+  assert.equal(row.match(/<li>long /g).length, 4);
+  assert.equal(row.match(/problem-row/g).length, 1);
+});
+
+test('a single finding has its short title in the strip and its text below', () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  const one = JSON.stringify({ ...DEVIATIONS, parts: DEVIATIONS.parts.slice(0, 1) });
+  assert.equal(p.run(`headline(${one})`), 'unbound settings: short forwarders');
+  assert.match(p.run(`problemRow(${one}, '')`), /<p>long forwarders<\/p>/);
+});
+
+/* ================= the tiles of the Health page ================= */
+
+const check = (id, level) => ({
+  id, level, ran_at: 1, every_s: 300, summary: words(id + ' in one line'),
+  problems: [], details: [], fixes: ['fix ' + id], stopped: [], waiting: false,
+});
+
+test('failing checks come first and open, healthy ones closed', async () => {
+  const p = openPage();
+  const [r] = await p.asked("document.dispatchEvent({ type: 'sd:health' }); loadHealth()");
+  await r.reply({ ts: 2, enabled: true, running: false, manual_in: 0, checks: [
+    check('services', 'ok'), check('dns', 'warn'), check('unbound', 'ok'), check('timers', 'bad')] });
+  const tiles = [...p.$('hcList').innerHTML.matchAll(/data-check="(\w+)" class="lv-\w+" (open)?/g)];
+  assert.deepEqual(tiles.map((m) => [m[1], m[2] || 'closed']),
+    [['timers', 'open'], ['dns', 'open'], ['services', 'closed'], ['unbound', 'closed']]);
+  p.run('HC_OPEN.timers = false; HC_OPEN.services = true; drawHealth()');
+  assert.match(p.$('hcList').innerHTML, /data-check="timers" class="lv-bad" >/);
+  assert.match(p.$('hcList').innerHTML, /data-check="services" class="lv-ok" open>/);
+});
+
+/* ================= where the dashboard listens ================= */
+
+const ACCESS = { listen: '127.0.0.1', port: 9443, scheme: 'http', proxy_trusted: false,
+  trusted_proxy: '', allow_ips: [], addresses: [], trial: null };
+
+test('after a restart at the same address nothing has to be opened or kept', () => {
+  const p = openPage();
+  p.run("LANG = 'en'; location.hostname = '127.0.0.1'");
+  const now = (x) => p.run(`whereNow(${JSON.stringify({ ...ACCESS, ...x })}, ${JSON.stringify(ACCESS)})`);
+  assert.match(now({ trusted_proxy: '192.0.2.20' }), /comes back by itself/);
+  assert.match(now({ listen: '0.0.0.0' }), /comes back by itself/);
+  const here = JSON.stringify({ ...ACCESS, listen: '192.0.2.10' });      // through a proxy
+  assert.match(p.run(`whereNow(${here}, ${here})`), /comes back by itself/);
+  assert.match(now({ port: 9444 }), /href="http:\/\/127\.0\.0\.1:9444\/#settings"/);
+  assert.match(now({ listen: '192.0.2.10' }), /href="http:\/\/192\.0\.2\.10:9443\/#settings"/);
+});
+
+test('the form shows the list of allowed addresses as it is saved', () => {
+  /* Saving sends what it shows, so what it left out would be removed. */
+  const p = openPage();
+  for (const ips of [['127.0.0.1'], ['127.0.0.1', '::1', '10.0.0.0/8']]) {
+    p.run(`SET = ${JSON.stringify({ you: '', access: { ...ACCESS, addresses: [], allow_ips: ips } })}; drawAccess()`);
+    assert.deepEqual(p.$('setAllow').value.split(', '), ips);
+  }
+});
+
+test('no script replaces a function of another one', () => {
+  /* They share one scope, so the later one would win without a word. */
+  const names = ['app.js', 'chart.js', 'overview.js', 'health.js', 'settings.js'].flatMap((f) =>
+    [...readFileSync(new URL(f, STATIC), 'utf8').matchAll(/^(?:async )?function (\w+)/gm)].map((m) => m[1]));
+  assert.deepEqual(names.filter((n, i) => names.indexOf(n) !== i), []);
+});

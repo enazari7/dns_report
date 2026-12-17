@@ -4,6 +4,63 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.5.1]
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`. The
+config is left alone: a server that uses HTTPS, a list of allowed addresses or a
+proxy keeps them, and one behind an SSH tunnel stays there.
+
+- **Outside access is simpler.** Listening on another address needs neither a
+  certificate nor a list of allowed addresses any more. It is plain HTTP unless
+  you configure a certificate, meant for your own proxy or a private network, and
+  the dashboard warns about it. `--expose PORT` still works and is now short for
+  `--listen 0.0.0.0 --port PORT`: it creates no certificate, and
+  `--expose off` leaves one that is configured in place (`--tls off`).
+- For scripts: `/healthz` answers with JSON instead of the word `ok`. In
+  `status --json` the problem ids of health checks name the check only
+  (`health:unbound`, not one id per finding).
+- The first health checks run again after the update, so a problem that was open
+  before may be reported once more, as one event.
+
+### Changed
+- **The Health page fits one screen.** Charts first, as small cards with the
+  current value and the 7-day peak and one span for all; below them one tile per
+  check. What is wrong comes first and is open, the rest is closed.
+- **Settings → Access is one form:** listen on, port, allowed addresses, trusted
+  proxy. Only what can lock you out (address, port, allowed addresses) asks
+  "Keep these settings?" for 2 minutes.
+- **Trusted proxy**, e.g. nginx on another server: the allowed addresses, the
+  login lockout and the audit log then see the real client. You can log in
+  through the proxy and directly.
+- New options for `reconfigure` and the installer: `--listen`, `--trusted-proxy`,
+  `--tls CERT,KEY`. The older ones still work.
+- `/healthz` and `status --json` show the listen address, HTTP or HTTPS, and
+  whether a proxy is trusted.
+- All other panels: Settings and the allow-list in two columns, titles and
+  controls in one row, controls of one height, long names cut only where the
+  space ends and shown in full in a tooltip, fewer empty boxes, and tables that
+  fit a phone.
+- `deploy/nginx.conf.example` is an nginx on another server; README section 4
+  and step 5 of `docs/DEPLOYMENT.md` are rewritten.
+
+### Fixed
+- A health check that finds several things wrong is one problem with a list,
+  no longer one card, one event and one count for each of them.
+- The unbound check no longer says "Google DNS is used for: ." with nothing after
+  it, nor that an option that is not set "is none".
+- The strip at the top shows a short title per problem instead of half a
+  sentence.
+- Behind a proxy on the same machine, every change to the allowed addresses
+  claimed to lock you out.
+- Somebody who had logged in over HTTPS can log in over plain HTTP at the same
+  address afterwards; the browser's old cookie no longer blocks it.
+- The Settings panel does not save over changes in the config file that are not
+  active yet; it says to restart first. Undoing a change never leaves a config
+  that does not load.
+- In Persian, file names and dates that begin with a number were turned around.
+- Hardening of how a client's address is read behind a proxy.
+- Persian: "IP" in a table label was on the wrong side.
+
 ## [1.5.0]
 
 **Upgrading:** from the Settings panel, or with `smartdns-dashboard update`. The

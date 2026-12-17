@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import getpass
+import ipaddress
 import json
 import os
 import socket
@@ -70,20 +71,30 @@ def main(argv: list[str] | None = None) -> int:
     rc.add_argument("--name")
     rc.add_argument("--public-ip", help="spoof target, or 'auto'")
     rc.add_argument("--local-ip", help="this box's address, or 'auto'")
-    rc.add_argument("--bind")
+    rc.add_argument("--listen", metavar="ADDR",
+                    help="127.0.0.1: this machine only (an SSH tunnel). "
+                         "0.0.0.0: every address. Or one of this machine's")
     rc.add_argument("--port", type=int)
+    rc.add_argument("--allow-ips", metavar="A,B",
+                    help="only these addresses/CIDRs get an answer, and the "
+                         "SSH tunnel. Empty: everybody gets the login page")
+    rc.add_argument("--trusted-proxy", metavar="IP|off",
+                    help="the reverse proxy in front: it is believed when it "
+                         "says who the client is")
+    rc.add_argument("--tls", metavar="CERT,KEY|off",
+                    help="serve HTTPS with this certificate. See also "
+                         "make-cert")
+    rc.add_argument("--expose", metavar="PORT|off",
+                    help="short for --listen 0.0.0.0 --port PORT; `off` for "
+                         "--listen 127.0.0.1")
     rc.add_argument("--language", choices=["en", "fa"])
+    rc.add_argument("--bind", metavar="ADDR",
+                    help="as --listen; a name or several addresses are "
+                         "written as they are")
     rc.add_argument("--behind-proxy", choices=["true", "false"])
     rc.add_argument("--forwarded-allow-ips")
     rc.add_argument("--root-path")
     rc.add_argument("--exposed", choices=["true", "false"])
-    rc.add_argument("--expose", metavar="PORT|off",
-                    help="reach the dashboard from outside without a proxy: "
-                         "listen on every address on PORT, over HTTPS, for "
-                         "--allow-ips only. `off` goes back to loopback")
-    rc.add_argument("--allow-ips",
-                    help="comma-separated addresses/CIDRs allowed to reach the "
-                         "dashboard at all; empty string clears it")
     rc.add_argument("--tls-cert")
     rc.add_argument("--tls-key")
     rc.add_argument("--peer-enabled", choices=["true", "false"])
@@ -316,8 +327,7 @@ def _serve(cfg, undone: dict | None = None) -> int:
         if len(cfg.bind) > 1:
             print(f"note: multiple bind addresses configured "
                   f"({','.join(cfg.bind)}); uvicorn binds one. Using {host}. "
-                  "Bind 0.0.0.0 if you need both, with the MikroTik "
-                  "restriction in place.", file=sys.stderr)
+                  "Use --listen 0.0.0.0 if you need both.", file=sys.stderr)
         kwargs = {
             "host": host,
             "port": cfg.port,
@@ -381,8 +391,8 @@ def _status(cfg, as_json: bool) -> int:
     exits = [f"{s[key] or '(not known)'}{note}" for key, note in (
         ("exit_ip", ""), ("exit_ip_google", " (Google)"))]
     print(f"  exit IP        {', '.join(exits)}   role {s['role']}")
-    print(f"  port           {s['port']}"
-          + ("   exposed" if s["exposed"] else ""))
+    print(f"  listens on     {s['scheme']}://{s['listen']}:{s['port']}"
+          + ("   behind a trusted proxy" if s["proxy_trusted"] else ""))
     if s["clone_warning"]:
         print(f"  WARNING        {s['clone_warning']}")
     for c in s["copied_values"]:
@@ -462,14 +472,11 @@ def _reconfigure(cfg, args) -> int:
         ("server", "name", args.name),
         ("server", "public_ip", args.public_ip),
         ("server", "local_ip", args.local_ip),
-        ("server", "bind", args.bind),
-        ("server", "port", str(args.port) if args.port else None),
         ("server", "language", args.language),
         ("server", "behind_proxy", args.behind_proxy),
         ("server", "forwarded_allow_ips", args.forwarded_allow_ips),
         ("server", "root_path", args.root_path),
         ("server", "exposed", args.exposed),
-        ("server", "allow_ips", args.allow_ips),
         ("server", "tls_cert", args.tls_cert),
         ("server", "tls_key", args.tls_key),
         ("peer", "enabled", args.peer_enabled),
@@ -477,20 +484,12 @@ def _reconfigure(cfg, args) -> int:
         ("peer", "host", args.peer_host),
     ]
     todo = [(s, k, v) for s, k, v in changes if v is not None]
-
-    if args.expose is not None:
-        try:
-            todo = _expose_changes(cfg, args, todo)
-        except expose.ExposeError as exc:
-            print(f"\nrefused, nothing was changed:\n  {exc}",
-                  file=sys.stderr)
-            return 2
-    elif (args.allow_ips is not None and not args.allow_ips.strip()
-          and (args.behind_proxy or str(cfg.behind_proxy).lower()) != "true"
-          and (args.bind or ",".join(cfg.bind)) in ("0.0.0.0", "::")):
-        print("\nrefused, nothing was changed:\n  clearing allow_ips would "
-              "leave this root-running app open to everyone.\n  To stop "
-              "publishing it: reconfigure --expose off", file=sys.stderr)
+    try:
+        # An option that names a config value directly has the last word.
+        todo = [c for c in _access_changes(cfg, args)
+                if c[:2] not in {t[:2] for t in todo}] + todo
+    except expose.ExposeError as exc:
+        print(f"\nrefused, nothing was changed:\n  {exc}", file=sys.stderr)
         return 2
 
     if args.accept_identity and args.new_identity:
@@ -516,8 +515,8 @@ def _reconfigure(cfg, args) -> int:
               "--local-ip auto --name auto")
         print("  smartdns-dashboard reconfigure --new-identity     "
               "# on a cloned VM")
-        print("  smartdns-dashboard reconfigure --bind 127.0.0.1 "
-              "--behind-proxy true --forwarded-allow-ips 127.0.0.1")
+        print("  smartdns-dashboard reconfigure --listen 0.0.0.0 "
+              "--trusted-proxy 192.0.2.10")
         print("  smartdns-dashboard reconfigure --peer-enabled true "
               "--peer-host 10.0.0.2 --peer-name OTHER-01")
         return 0
@@ -575,8 +574,6 @@ def _reconfigure(cfg, args) -> int:
     print(f"  bind              {','.join(new.bind)}:{new.port}")
     for w in i18n.pick_all(cfg_warnings(new)):
         print("  WARNING: " + w)
-    if args.expose not in (None, "off"):
-        print("\n" + expose.reminder(new))
     if args.accept_identity:
         _accept_identity(new)
     if not restart:
@@ -646,30 +643,38 @@ def _left_from_the_original(cfg) -> list[str]:
     return out
 
 
-def _expose_changes(cfg, args, others) -> list[expose.Change]:
-    """The config edits for `--expose`, plus the other options given with it."""
-    clash = [flag for flag, value in (
-        ("--bind", args.bind), ("--port", args.port),
-        ("--exposed", args.exposed), ("--behind-proxy", args.behind_proxy),
-        ("--tls-cert", args.tls_cert), ("--tls-key", args.tls_key))
-        if value is not None]
-    if clash:
-        raise expose.ExposeError(
-            f"--expose sets {', '.join(clash)} itself; leave it out")
-    if args.expose == "off":
-        if args.allow_ips is not None:
-            raise expose.ExposeError("--expose off does not take --allow-ips")
-        changes, notes = expose.turn_off(cfg)
-    else:
-        if not args.expose.isdecimal():
+def _access_changes(cfg, args) -> list[expose.Change]:
+    """The config edits for where it listens and who may connect."""
+    listen, port = args.listen, args.port
+    as_is = []
+    if args.bind is not None:
+        if listen is not None:
+            raise expose.ExposeError("--listen and --bind are the same; give "
+                                     "one of them")
+        try:
+            ipaddress.IPv4Address(args.bind.strip())
+            listen = args.bind
+        except ValueError:          # `localhost`, `::1`, or a list
+            as_is = [("server", "bind", args.bind)]
+    if args.expose is not None:
+        if listen is not None or port is not None or as_is:
+            raise expose.ExposeError("--expose sets the address and the port "
+                                     "itself; leave --listen and --port out")
+        if args.expose == "off":
+            listen = expose.LOOPBACK
+        elif args.expose.isdecimal():
+            listen, port = expose.EVERYWHERE, int(args.expose)
+        else:
             raise expose.ExposeError(
                 f"--expose takes a port number or `off`, not {args.expose!r}")
-        changes, notes = expose.turn_on(cfg, int(args.expose), args.allow_ips,
-                                        service_pid=expose.own_pid())
+    if args.behind_proxy is not None:       # given the long way round
+        cfg = dataclasses.replace(cfg, behind_proxy=args.behind_proxy == "true")
+    changes, notes = expose.plan(cfg, listen, port, args.allow_ips,
+                                 args.trusted_proxy, args.tls,
+                                 service_pid=expose.own_pid())
     for n in notes:
-        print(f"  note: {i18n.pick(n)}")
-    # allow_ips is already in `changes`, validated; the rest cannot clash.
-    return changes + [c for c in others if c[1] != "allow_ips"]
+        print(f"  note: {n}")
+    return as_is + changes
 
 
 def _selftest(cfg, what: str, client_ip: str | None, seconds: int) -> int:

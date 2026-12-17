@@ -117,6 +117,57 @@ def test_ack_marks_but_does_not_close(store):
     assert still["resolved_at"] is None
 
 
+def part(key):
+    return {"key": key, "severity": "warning", "short": i18n.M(key, key),
+            "detail": i18n.M(key, key)}
+
+
+def test_something_new_in_an_open_event_is_told_again(store):
+    """unbound fails while the event about sniproxy is still open."""
+    chat = Transport("telegram")
+
+    def poll(severity, *keys):
+        store.open_event("health:services", "health", severity, "services",
+                         i18n.M("d", "د"), parts=[part(k) for k in keys])
+        alerts.dispatch(store, [chat])
+        return len(chat.got)
+
+    assert poll("warning", "a") == 1
+    assert poll("warning", "a") == 1
+    first, = store.open_events()
+    store.ack_event(first["id"])
+    assert poll("warning", "a", "b") == 2
+    assert store.open_events()[0]["acked_at"] is None
+    assert poll("warning", "b") == 2            # one less is no news
+    assert poll("critical", "b") == 3
+    still, = store.open_events()
+    assert (still["id"], still["started_at"]) == (
+        first["id"], first["started_at"])
+    assert still["severity"] == "critical"
+    assert [p["key"] for p in still["parts"]] == ["b"]
+
+
+def test_a_history_from_before_there_were_parts_goes_on(tmp_path):
+    path = str(tmp_path / "old.db")
+    s = Store(path)
+    s.open_event("x", "k", "warning", "s", now=1000.0)
+    s._exec("ALTER TABLE events DROP COLUMN parts")
+    s.close()
+    look = Store(path, read_only=True)          # `status`, before the service
+    assert look.open_events()[0]["parts"] == []
+    look.close()
+    s = Store(path)
+    s.open_event("x", "k", "warning", "s", now=2000.0, parts=[part("a")])
+    ev, = s.open_events()
+    # and the version before can write to it again, after a rollback
+    s._exec("INSERT INTO events(fingerprint, kind, severity, started_at, "
+            "last_seen) VALUES ('y', 'k', 'warning', 1, 1)")
+    both = s.open_events()
+    s.close()
+    assert (ev["started_at"], ev["parts"]) == (1000.0, [part("a")])
+    assert [e["parts"] for e in both] == [[part("a")], []]
+
+
 # --------------------------------------------------------------------------
 # domain registry
 # --------------------------------------------------------------------------
