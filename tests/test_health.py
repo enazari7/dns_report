@@ -17,7 +17,7 @@ import time
 
 import pytest
 
-from smartdns_dash import checks, healthcenter, resources
+from smartdns_dash import checks, health, healthcenter, resources
 from smartdns_dash.config import ConfigError, load
 from smartdns_dash.healthcenter import Busy, HealthCenter
 from smartdns_dash.sources import dnsdist as dd
@@ -390,6 +390,61 @@ def test_the_files_and_the_timeout_are_checked(look):
         "quad9", "provider", "timeout"}
 
 
+def test_a_name_or_date_that_begins_with_a_number_is_not_turned_around(
+        look, machine):
+    """In a Persian line a browser moves such a number behind the rest:
+    `30-quad9.conf` becomes `quad9.conf-30`, a date runs backwards."""
+    os.unlink(os.path.join(look.cfg.unbound_dir, look.cfg.health_quad9_file))
+    put(look, "35-provider-downloads.conf", "")
+    texts = [p.detail["fa"] for p in checks.unbound_config(look).problems]
+    exits(machine)
+    look.previous = {"public": "198.51.100.9", "google": "198.51.100.2"}
+    texts += [p.detail["fa"] for p in checks.exit_ips(look).problems]
+    found = [t for t in texts if re.search(r"\d-\w", t)]
+    assert len(found) == 3
+    for text in found:
+        assert not re.search(r"\d-\w", re.sub("\u2066.*?\u2069", "", text))
+
+
+def said(result) -> str:
+    """All of it, in both languages."""
+    return json.dumps([result.summary, [p.detail for p in result.problems],
+                       result.details], ensure_ascii=False)
+
+
+def test_the_zone_for_everything_is_called_by_a_name_not_by_a_dot(look):
+    put(look, "40-more.conf",
+        "forward-zone:\n  name: .\n  forward-addr: 8.8.8.8\n"
+        "forward-zone:\n  name: \"google.com.\"\n  forward-addr: 8.8.4.4\n")
+    r = checks.unbound_config(look)
+    google = next(p.detail for p in r.problems if p.key == "google")
+    assert google["en"].endswith(
+        "for: all names (the root zone), google.com.")
+    assert "برای: همهٔ اسم‌ها (zone ریشه)، " in google["fa"]
+    assert not re.search(r'[:,،] \.|"\. ', said(r))
+
+
+def test_without_google_there_is_no_sentence_about_it(look):
+    put(look, "10-smartdns.conf", "server:\n")
+    r = checks.unbound_config(look)
+    assert set(keys(r)) == {"forwarders", "timeout"}
+    assert "Google" not in said(r) and "گوگل" not in said(r)
+    # and nobody is told that unbound forwards to "nobody"
+    assert "has no forwarders" in r.summary["en"]
+
+
+def test_a_timeout_that_is_not_set_is_called_that(look):
+    put(look, "10-smartdns.conf",
+        "forward-zone:\n name: .\n"
+        + "".join(f" forward-addr: {ip}\n"
+                  for ip in look.cfg.health_forwarders))
+    r = checks.unbound_config(look)
+    assert set(keys(r)) == {"timeout"}
+    assert "not set (unbound default)" in r.summary["en"]
+    assert "تنظیم نشده است (پیش‌فرض unbound)" in r.summary["fa"]
+    assert "هیچ" not in r.summary["fa"]
+
+
 STATS = ("thread0.num.queries=9\ntotal.num.queries=100\n"
          "total.num.cachemiss=40\ntotal.requestlist.exceeded={n}\n"
          "total.recursion.time.avg=0.085000\n")
@@ -672,12 +727,53 @@ def test_no_fix_restarts_unbound_or_resets_its_counters(center, machine,
 def test_a_stopped_service_is_an_event_after_one_run(center, machine):
     machine.units["unbound"] = "failed/failed"
     center.run()
-    assert ids(center) == {"health:services:unbound"}
+    assert ids(center) == {"health:services"}
+
+
+def test_a_check_is_one_problem_however_much_it_finds(center):
+    """A real server had four deviations and showed four problems."""
+    unbound = center.cfg.unbound_dir
+    os.unlink(os.path.join(unbound, center.cfg.health_quad9_file))
+    with open(os.path.join(unbound, "10-smartdns.conf"), "w",
+              encoding="utf-8") as fh:
+        fh.write("forward-zone:\n  name: .\n  forward-addr: 8.8.8.8\n")
+    center.run()
+    found, = center.findings()
+    assert (found.fingerprint, found.severity, found.subject) == (
+        "health:unbound", "warning", "unbound")
+    assert [p["key"] for p in found.parts] == [
+        "forwarders", "google", "quad9", "timeout"]
+    for part in found.parts:            # for a list, and for one short line
+        assert part["detail"]["en"] in found.detail["en"]
+        assert 0 < len(part["short"]["en"]) < 40 and part["short"]["fa"]
+    shown = next(c for c in center.view()["checks"] if c["id"] == "unbound")
+    assert len(shown["problems"]) == 4
+
+    state = AppState(center.cfg)
+    state.health = center
+    both = health.assess(state._findings({}, {"conns": 0, "rate": 0}),
+                         {}, "sniproxy")
+    state._alerts_once({})
+    events = state.store.open_events()
+    state.store.close()
+    assert health.verdict(both)["problems"] == ["health:unbound"]
+    assert [e["fingerprint"] for e in events] == ["health:unbound"]
+    assert len(events[0]["parts"]) == 4
+
+
+def test_a_check_is_as_bad_as_the_worst_thing_it_found(center, machine):
+    machine.units["sniproxy"] = "failed/failed"
+    machine.starts("dnsdist", 60)
+    center.run()
+    found, = center.findings()
+    assert found.severity == "critical"
+    assert sorted(p["severity"] for p in found.parts) == [
+        "critical", "warning"]
 
 
 @pytest.mark.parametrize("break_it,event", [
-    (lambda m, d: m.say(CHECK, "WRONG a", rc=1), "health:relay:wrong"),
-    (lambda m, d: d.update({None: (None, [])}), "health:dns:unanswered"),
+    (lambda m, d: m.say(CHECK, "WRONG a", rc=1), "health:relay"),
+    (lambda m, d: d.update({None: (None, [])}), "health:dns"),
 ])
 def test_a_failed_query_or_relay_check_needs_two_in_a_row(
         center, machine, dns_says, break_it, event):
@@ -712,7 +808,7 @@ def test_two_failures_with_a_long_break_between_are_not_in_a_row(
     assert ids(center) == set()
 
 
-def test_a_changed_exit_address_is_one_event_until_it_changes_again(
+def test_a_changed_exit_address_is_told_once_until_it_changes_again(
         center, machine):
     from smartdns_dash import alerts
     sent = []
@@ -724,7 +820,8 @@ def test_a_changed_exit_address_is_one_event_until_it_changes_again(
             return True
 
         def send(self, event, lang="en"):
-            sent.append(event["fingerprint"])
+            assert event["fingerprint"] == "health:exit"
+            sent.append(event["detail_en"].split(" to ")[1].split()[0])
             return True
     phone = Phone()
 
@@ -737,11 +834,11 @@ def test_a_changed_exit_address_is_one_event_until_it_changes_again(
     exits(machine, ipify="198.51.100.9")
     for _ in range(3):
         round_()
-    assert sent == ["health:exit:public:198.51.100.9"]
+    assert sent == ["198.51.100.9"]
     exits(machine, ipify="198.51.100.10")
     round_()
     round_()
-    assert sent[1:] == ["health:exit:public:198.51.100.10"]
+    assert sent == ["198.51.100.9", "198.51.100.10"]
 
 
 def test_a_second_run_is_dropped_while_one_is_going(center, machine,
@@ -803,7 +900,7 @@ def test_results_and_rows_of_failures_outlive_a_restart(center, machine):
     again.commands.run = machine.run
     assert again.view()["checks"]
     again.run()
-    assert "health:relay:wrong" in ids(again)
+    assert "health:relay" in ids(again)
 
 
 def test_an_old_result_says_nothing_about_now(center, machine):
@@ -867,6 +964,29 @@ def test_a_restart_does_not_repeat_the_hourly_checks(center):
     assert due(again, now) == set()
     assert due(again, now + 60) == set()
     assert due(again, now + 301) == {"fast"}
+
+
+def test_after_an_update_everything_is_looked_at_again(center):
+    """The old results are in the words of the old version."""
+    center.run()
+    for r in center.results.values():
+        r["by"] = "1.5.0"
+        for p in r["problems"]:
+            del p["short"]                  # it had none
+        center.store.save_check(r["id"], r["ran_at"], json.dumps(r))
+    again = HealthCenter(center.cfg, center.store, center.sampler)
+    assert due(again, time.time()) == set()
+    assert due(again, time.time() + 31) == {"fast", "relay", "slow"}
+
+
+def test_a_result_of_the_version_before_can_still_be_shown(center, machine):
+    machine.units["unbound"] = "failed/failed"
+    center.run()
+    for p in center.results["services"]["problems"]:
+        del p["short"]
+    found, = center.findings()
+    assert found.parts[0]["short"]["en"] == "unbound"
+    assert center.view()["checks"]
 
 
 def test_check_now_works_once_a_minute_for_everybody_together(center):
@@ -1001,7 +1121,7 @@ def test_status_json_takes_the_results_from_the_service(center, machine,
     state.store.close()
     assert s["health"]["checks"]["services"]["level"] == "bad"
     assert s["health"]["checks"]["dns"]["level"] == "ok"
-    assert "health:services:unbound" in s["health"]["problems"]
+    assert "health:services" in s["health"]["problems"]
     assert (s["exit_ip"], s["exit_ip_google"], s["role"]) == (
         "198.51.100.1", "198.51.100.2", "dns")
 
@@ -1018,4 +1138,4 @@ def test_dns_problems_are_not_repeated_while_dnsdist_is_down(
     both = [{f.fingerprint for f in state._findings(status, rate)}
             for status in ({}, down)]
     state.store.close()
-    assert both == [{"health:dns:unanswered"}, {"service:dnsdist:down"}]
+    assert both == [{"health:dns"}, {"service:dnsdist:down"}]

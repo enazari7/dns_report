@@ -41,6 +41,10 @@ class Finding:
     severity: str
     subject: str
     detail: dict = field(default_factory=dict)
+    # The same in a few words, to go after the subject.
+    short: dict = field(default_factory=dict)
+    # Only of a health check: all that it found, each with a `key`.
+    parts: list[dict] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -66,7 +70,8 @@ def rule_services_down(status: dict) -> list[Finding]:
                          "on it are failing right now.",
                          f"سرویس {unit} در حال اجرا نیست ({state}). "
                          "کلاینت‌هایی که به آن وابسته‌اند همین حالا خطا "
-                         "می‌گیرند.")))
+                         "می‌گیرند."),
+                short=M("not running", "در حال اجرا نیست")))
         elif what == "mute":
             out.append(Finding(
                 fingerprint=f"service:{unit}:down",
@@ -76,7 +81,8 @@ def rule_services_down(status: dict) -> list[Finding]:
                          "right now.",
                          f"پردازش {unit} در حال اجراست ({state}) ولی جواب "
                          "نمی‌دهد. کلاینت‌هایی که به آن وابسته‌اند همین حالا "
-                         "خطا می‌گیرند.")))
+                         "خطا می‌گیرند."),
+                short=M("no answer", "جواب نمی‌دهد")))
         elif what == "unmanaged":
             out.append(Finding(
                 fingerprint=f"service:{unit}:unmanaged",
@@ -86,7 +92,8 @@ def rule_services_down(status: dict) -> list[Finding]:
                          "hand: systemd will not restart it if it stops.",
                          f"{unit} به کلاینت‌ها جواب می‌دهد، ولی systemd می‌گوید "
                          f"در حال اجرا نیست ({state}). احتمالاً دستی اجرا شده: "
-                         "اگر متوقف شود، systemd دوباره اجرایش نمی‌کند.")))
+                         "اگر متوقف شود، systemd دوباره اجرایش نمی‌کند."),
+                short=M("started by hand", "دستی اجرا شده")))
     return out
 
 
@@ -110,7 +117,8 @@ def rule_dns_unanswered(status: dict) -> list[Finding]:
                  f"dnsdist در حال اجراست و کنسولش جواب می‌دهد، ولی پرس‌وجوی DNS "
                  f"از همین سرور به {asked} بی‌جواب ماند. از یک کلاینت امتحان "
                  "کن: یا DNS برای همه خراب است، یا ACL در dnsdist شامل خود "
-                 "این سرور نیست."))]
+                 "این سرور نیست."),
+        short=M("no DNS answer", "بدون جواب DNS"))]
 
 
 def rule_restarts(status: dict, per_hour: int = 3) -> list[Finding]:
@@ -134,7 +142,9 @@ def rule_restarts(status: dict, per_hour: int = 3) -> list[Finding]:
                      f"سرویس {unit} در یک ساعت گذشته {i18n.fa(n)} بار "
                      f"ری‌استارت شده: {more}" + "، ".join(shown) + "."
                      + (" هر ری‌استارت کش آن را خالی می‌کند."
-                        if cache else ""))))
+                        if cache else "")),
+            short=M(f"{n} restarts in an hour",
+                    f"{i18n.fa(n)} ری‌استارت در یک ساعت")))
     return out
 
 
@@ -153,7 +163,8 @@ def rule_config_stale(status: dict) -> list[Finding]:
                  "allow-list you are looking at is not the one in effect.",
                  f"سرویس {unit} به مدت {i18n.fa(mins)} دقیقه کانفیگی قدیمی‌تر از فایل‌های "
                  "روی دیسک را سرو می‌کند. بازتولید و ری‌استارت کن، وگرنه لیستی "
-                 "که می‌بینی همان چیزی نیست که اجرا می‌شود."))]
+                 "که می‌بینی همان چیزی نیست که اجرا می‌شود."),
+        short=M("old config", "کانفیگ قدیمی"))]
 
 
 def rule_console_unreachable(status: dict) -> list[Finding]:
@@ -170,7 +181,8 @@ def rule_console_unreachable(status: dict) -> list[Finding]:
         detail=M(f"The dnsdist console is unreachable: {problem}. The "
                  "unproxied-domains panel cannot work without it.",
                  f"کنسول dnsdist در دسترس نیست: {problem}. پنل دامنه‌های "
-                 "پروکسی‌نشده بدون آن کار نمی‌کند."))]
+                 "پروکسی‌نشده بدون آن کار نمی‌کند."),
+        short=M("console unreachable", "کنسول در دسترس نیست"))]
 
 
 def rule_problem_rate(rate_info: dict, threshold: float = 0.25,
@@ -194,7 +206,8 @@ def rule_problem_rate(rate_info: dict, threshold: float = 0.25,
                  "that cannot be proxied.",
                  f"{i18n.fa(pct)} درصد از {i18n.fa(conns)} اتصال پروکسی‌شده‌ی اخیر شکست خورده — "
                  "مقصد NONE یا بدون SNI. یا یک مقصد بالادست از تونل در دسترس "
-                 "نیست، یا چیزی به لیست اضافه شده که پروکسی‌شدنی نیست."))]
+                 "نیست، یا چیزی به لیست اضافه شده که پروکسی‌شدنی نیست."),
+        short=M(f"{pct}%", f"{i18n.fa(pct)}٪"))]
 
 
 def rule_peer_diverged(diff: dict | None) -> list[Finding]:
@@ -211,7 +224,8 @@ def rule_peer_diverged(diff: dict | None) -> list[Finding]:
                  "other launch.",
                  f"لیست دو سرور یکسان نیست: {i18n.fa(n_mine)} فقط اینجا، {i18n.fa(n_theirs)} فقط "
                  "آنجا. کلاینت‌ها بین نیم‌سرورها جابه‌جا می‌شوند، پس این به‌شکل "
-                 "بازی‌ای که یک بار در میان کار می‌کند ظاهر می‌شود."))]
+                 "بازی‌ای که یک بار در میان کار می‌کند ظاهر می‌شود."),
+        short=M("another list", "لیست متفاوت"))]
 
 
 def rule_allowlist_issues(status: dict) -> list[Finding]:
@@ -221,7 +235,8 @@ def rule_allowlist_issues(status: dict) -> list[Finding]:
         out.append(Finding(
             fingerprint="domains:unreadable", kind="config",
             severity="critical", subject="domains.txt",
-            detail=i18n.plain(str(d["error"]))))
+            detail=i18n.plain(str(d["error"])),
+            short=M("unreadable", "خوانده نمی‌شود")))
     invalid = d.get("invalid") or 0
     if invalid:
         out.append(Finding(
@@ -230,7 +245,9 @@ def rule_allowlist_issues(status: dict) -> list[Finding]:
             detail=M(f"{invalid} line(s) in the allow-list are not valid "
                      "hostnames and are being ignored by the generator.",
                      f"{i18n.fa(invalid)} خط در لیست دامنه‌ها نام میزبان معتبر نیست و "
-                     "مولد آن‌ها را نادیده می‌گیرد.")))
+                     "مولد آن‌ها را نادیده می‌گیرد."),
+            short=M(f"{invalid} invalid lines",
+                    f"{i18n.fa(invalid)} خط نامعتبر")))
     return out
 
 
@@ -242,7 +259,8 @@ def rule_log_unreadable(status: dict) -> list[Finding]:
                 fingerprint=f"log:{lg.get('label', '?')}",
                 kind="datasource", severity="warning",
                 subject=lg.get("label", "log"),
-                detail=i18n.plain(str(lg["error"]))))
+                detail=i18n.plain(str(lg["error"])),
+                short=M("unreadable", "خوانده نمی‌شود")))
     return out
 
 
@@ -254,7 +272,8 @@ def rule_identity(status: dict) -> list[Finding]:
         out.append(Finding(
             fingerprint="identity:public_ip", kind="config",
             severity="warning", subject="public address",
-            detail=ident["mismatch"]))
+            detail=ident["mismatch"],
+            short=M("not this server's", "مال این سرور نیست")))
     if ident.get("clone"):
         out.append(Finding(
             fingerprint="identity:clone", kind="config",
@@ -305,7 +324,7 @@ def reconcile(store, findings: list[Finding],
     live = {f.fingerprint for f in findings}
     for f in findings:
         store.open_event(f.fingerprint, f.kind, f.severity, f.subject,
-                         f.detail, now=now)
+                         f.detail, now=now, parts=f.parts)
     closed = 0
     for ev in store.open_events():
         if (ev["fingerprint"] not in live
@@ -499,6 +518,9 @@ def dispatch(store, notifiers: list[Notifier], lang: str = "en",
         sent += delivered
         if all(ev["id"] in n.accepted for n in active):
             store.mark_notified(ev["id"])
+            # It may come again, when something is added to it.
+            for n in active:
+                n.accepted.discard(ev["id"])
     return {"sent": sent, "skipped": skipped,
             "notifiers": [n.name for n in active]}
 

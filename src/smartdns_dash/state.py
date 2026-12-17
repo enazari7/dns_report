@@ -668,8 +668,8 @@ class AppState:
                      for f in findings)
         return findings + [
             f for f in self.health.findings()
-            if not (silent and f.fingerprint.startswith(("health:dns:",
-                                                         "health:psn:")))]
+            if not (silent and f.fingerprint in ("health:dns",
+                                                 "health:psn"))]
 
     def summary(self) -> dict:
         """This server in one flat record, for a list of many servers."""
@@ -688,7 +688,7 @@ class AppState:
             "exit_ip": exits["public"],
             "exit_ip_google": exits["google"],
             "exposed": cfg.exposed,
-            "port": cfg.port,
+            **cfg.listening(),
             "clone_warning": i18n.pick(clone) if clone else None,
             "copied_values": [{**c, "detail": i18n.pick(c["detail"])}
                               for c in copied_values(cfg)],

@@ -62,7 +62,7 @@ sudo bash deploy/install.sh --new-identity --password-file /root/.dash-pw
 |---|---|
 | **New** | `secret_key`, so no session from the original is valid here; the password |
 | **Deleted** | `/var/lib/smartdns-dashboard/history.db`: traffic, events and the audit log. They describe the original server. There is no undo |
-| **Kept** | everything else, including the port, `--expose`, the allow-list and the peer |
+| **Kept** | everything else, including the listen address, the port, the allow-list, the trusted proxy and the peer |
 
 The service is stopped while this happens and started again afterwards. Without
 a password, from `--password-file` or typed in, it refuses and changes nothing.
@@ -110,9 +110,8 @@ A name you chose yourself is reported too. Leave it if it is right.
 re-validates the result, and restores the backup automatically if the result
 does not load.
 
-Other options: `--bind`, `--port`, `--behind-proxy`, `--forwarded-allow-ips`,
-`--allow-ips`, `--root-path`, `--exposed`, `--language`, `--tls-cert`,
-`--tls-key`, `--password-file`. Run `reconfigure --help` for the full list.
+Other options: `--listen`, `--port`, `--allow-ips`, `--trusted-proxy`, `--tls`,
+`--root-path`, `--language`, `--password-file`. Run `reconfigure --help` for the full list.
 
 ---
 

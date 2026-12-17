@@ -226,6 +226,15 @@ is "the port it held itself is kept" "$(conf port)" "$port"
 is "the VPN address works" "$(login a-long-demo-password 127.0.0.2)" "http://127.0.0.2:$port/"
 is "the old config is kept" "$(ls /etc/smartdns-dashboard/config.ini.*.bak | wc -l)" 1
 
+say "every address over plain HTTP, behind a proxy on another machine"
+install "$W/install.py" --yes --password-file /root/.dash-pw --force-config --port "$port" --listen 0.0.0.0 --trusted-proxy 192.0.2.20
+is "how it can be reached" "$(json '(d["listen"], d["scheme"], d["proxy_trusted"], d["service"])')" "('0.0.0.0', 'http', True, 'active')"
+is "a login straight to the port" "$(login a-long-demo-password 127.0.0.2)" "http://127.0.0.2:$port/"
+smartdns-dashboard reconfigure --listen 127.0.0.1 --trusted-proxy off >/dev/null
+is "back to this machine" "$(conf bind) $(conf behind_proxy)" "127.0.0.1 false"
+install "$W/install.py" --yes --expose "$port"
+is "--expose needs nothing else" "$(json '(d["listen"], d["scheme"], d["service"])')" "('0.0.0.0', 'http', 'active')"
+
 say "the same disk on another machine"
 uninstall
 install "$W/install.py" --yes --password-file /root/.dash-pw

@@ -55,6 +55,41 @@ def test_each_finding_counts_against_the_right_half(
     assert (h["server"]["level"], h["proxy"]["level"]) == (server, proxy)
 
 
+@pytest.mark.parametrize("check,found,server,proxy", [
+    ("exit", "tunnel", "ok", "bad"),
+    ("exit", "public:198.51.100.9", "bad", "ok"),
+    ("sniproxy", "origin:sniproxy", "ok", "bad"),
+    ("sniproxy", "origin:sniproxy-extra", "bad", "ok"),
+])
+def test_a_check_counts_against_the_half_that_it_found_broken(
+        check, found, server, proxy):
+    f = finding(f"health:{check}", "critical")
+    f.parts = [{"key": found}]
+    h = health.assess([f], RATE, "sniproxy")
+    assert (h["server"]["level"], h["proxy"]["level"]) == (server, proxy)
+
+
+def test_every_rule_also_says_it_in_a_few_words():
+    """For the strip, where a sentence would be cut off in the middle."""
+    down = {"active_state": "failed", "sub_state": "failed",
+            "restarts_1h": 9, "restart_times": [0.0] * 9}
+    status = {
+        "services": [{"unit": u, "state": s, **down} for u, s in
+                     (("a", "down"), ("b", "mute"), ("c", "unmanaged"))],
+        "staleness": {"stale": True, "unit": "sniproxy"},
+        "dnsdist": {"problem": "refused"},
+        "domains": {"error": "gone", "invalid": 2},
+        "logs": [{"label": "sniproxy", "error": "gone"}],
+        "identity": {"mismatch": {"en": "d", "fa": "d"}}}
+    findings = alerts.evaluate(
+        status, {"conns": 100, "rate": 0.5},
+        {"in_sync": False, "their_name": "DNS-2"})
+    findings += alerts.rule_dns_unanswered({"dnsdist": {"dns_answers": False}})
+    assert len(findings) >= 12
+    for f in findings:
+        assert 0 < len(f.short["en"]) < 30 and f.short["fa"], f.fingerprint
+
+
 def test_the_worst_finding_decides_the_level():
     h = health.assess([finding("dnsdist:console", "warning"),
                        finding("service:dnsdist:down", "critical")],

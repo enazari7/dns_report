@@ -28,6 +28,9 @@ runs all of them at once, at most once a minute, for the read-only account too.
 | anything that comes and goes (CPU, memory, connection table, sniproxy errors, dropped queries) | after two runs in a row |
 | everything else | at once |
 
+One check is one event, whatever it finds: several deviations are a list inside
+it. If another one joins, the event is reported again.
+
 The panel shows a failure from its first run on. Events go through the same
 delivery as all others ([alerts] in the config).
 

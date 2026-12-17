@@ -7,6 +7,7 @@ These used to be shell steps in CI. As tests they also run locally.
 from __future__ import annotations
 
 import importlib.util
+import os
 import pathlib
 import re
 import subprocess
@@ -230,12 +231,13 @@ def test_a_short_password_is_refused(installer, tmp_path):
 
 
 @pytest.mark.parametrize("args, complaint", [
-    (["--expose", "9443"], "needs --allow-ips"),
     (["--expose", "--allow-ips", "198.51.100.7"], "needs a port number"),
     (["--expose", "https", "--allow-ips", "198.51.100.7"],
      "needs a port number"),
-    (["--expose", "9443", "--allow-ips", "198.51.100.7", "--behind-proxy"],
-     "cannot be combined with --behind-proxy"),
+    (["--expose", "9443", "--listen", "192.0.2.10"],
+     "cannot be combined with --listen"),
+    (["--expose", "9443", "--port", "9444"], "cannot be combined with --port"),
+    (["--listen", "127.0.0.1", "--bind", "127.0.0.2"], "are the same"),
 ])
 def test_a_half_specified_expose_is_refused_before_installing(
         installer, args, complaint):
@@ -250,8 +252,29 @@ def test_a_refused_expose_stops_the_installer(installer_module, monkeypatch):
         installer_module, "run",
         lambda cmd, **kw: subprocess.CompletedProcess(cmd, 2, "", "refused"))
     with pytest.raises(SystemExit):
-        installer_module.expose("python", {}, {
-            "expose": "9443", "allow_ips": "198.51.100.7"})
+        installer_module.expose("python", {}, _opts(expose="9443"))
+
+
+@pytest.mark.parametrize("opts, flags", [
+    ({}, []),
+    ({"allow_ips": "198.51.100.7", "trusted_proxy": "192.0.2.20",
+      "tls": "/c.pem,/k.pem"},
+     ["--allow-ips", "198.51.100.7", "--trusted-proxy", "192.0.2.20",
+      "--tls", "/c.pem,/k.pem"]),
+    # The app runs in another directory.
+    ({"tls": "c.pem, k.pem"},
+     ["--tls", f"{os.getcwd()}/c.pem,{os.getcwd()}/k.pem"]),
+    ({"tls": "off"}, ["--tls", "off"]),
+    # As they are once a new config has been written.
+    ({"allow_ips": "", "trusted_proxy": "", "tls": ("", "")}, []),
+])
+def test_expose_hands_the_other_access_options_on(
+        installer_module, monkeypatch, opts, flags):
+    ran = []
+    monkeypatch.setattr(installer_module, "run", lambda cmd, **kw: (
+        ran.append(cmd), subprocess.CompletedProcess(cmd, 0, "", ""))[1])
+    installer_module.expose("python", {}, _opts(expose="9443", **opts))
+    assert ran[0][3:] == ["reconfigure", "--expose", "9443", *flags]
 
 
 # --------------------------------------------------------------------------
@@ -291,7 +314,8 @@ def test_both_ways_to_give_a_value(installer_module):
 
 
 def _opts(**kw) -> dict:
-    return {"allow_ips": None, "bind": None, "behind_proxy": False, **kw}
+    return {"allow_ips": None, "listen": None, "trusted_proxy": None,
+            "tls": None, **kw}
 
 
 def test_an_allow_list_keeps_the_ssh_tunnel_open(installer_module, tmp_path):
@@ -303,11 +327,10 @@ def test_an_allow_list_keeps_the_ssh_tunnel_open(installer_module, tmp_path):
 
 @pytest.mark.parametrize("opts, complaint", [
     ({"allow_ips": "10.8.0.0/24,10.9.0.300"}, "10.9.0.300"),
-    ({"bind": "127.0.0.2"}, "needs --allow-ips"),
-    ({"bind": "0.0.0.0", "allow_ips": "10.8.0.0/24"}, "Use --expose"),
-    ({"bind": "8.8.8.8", "allow_ips": "10.8.0.0/24"}, "Use --expose"),
-    ({"bind": "wg0", "allow_ips": "10.8.0.0/24"}, "not an IP address"),
-    ({"bind": "192.0.2.77", "allow_ips": "10.8.0.0/24"}, "Is the VPN up?"),
+    ({"listen": "wg0"}, "not an IP address"),
+    ({"listen": "192.0.2.77"}, "Is the VPN up?"),
+    ({"trusted_proxy": "nginx"}, "not an IP address"),
+    ({"tls": "/nowhere.pem,/nowhere.key"}, "cannot be used"),
 ])
 def test_an_address_that_cannot_work_is_refused_first(
         installer_module, tmp_path, capsys, opts, complaint):
@@ -339,10 +362,20 @@ def new_config(installer_module, tmp_path, monkeypatch):
 
 def test_a_vpn_address_makes_a_config_that_loads(new_config):
     from smartdns_dash.config import load
-    new_config(bind="127.0.0.2", allow_ips="127.0.0.0/8")
+    new_config(listen="127.0.0.2", allow_ips="127.0.0.0/8")
     c = load(str(new_config.path))
     assert c.bind == ["127.0.0.2"] and c.exposed is True
     assert c.allow_ips == ["127.0.0.0/8"]
+
+
+def test_a_new_config_can_listen_everywhere_behind_a_proxy(new_config):
+    from smartdns_dash.config import load
+    new_config(listen="0.0.0.0", port="19447", trusted_proxy="192.0.2.20")
+    c = load(str(new_config.path))
+    assert (c.bind, c.port, c.forwarded_allow_ips) == (
+        ["0.0.0.0"], 19447, "192.0.2.20")
+    assert c.behind_proxy and c.exposed and not c.serving_https
+    assert c.allow_ips == []
 
 
 def test_a_config_that_does_not_load_is_not_saved(new_config, capsys):

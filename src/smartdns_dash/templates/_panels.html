@@ -2,14 +2,15 @@
 <section class="panel" id="tab-debug">
   <div class="card">
     <div class="toolbar">
+      <h2 data-i18n="tab.debug"></h2>
       <div class="field">
-        <label data-i18n="dbg.clientIp">Client IP</label>
+        <label for="dbgClient" data-i18n="dbg.clientIp">Client IP</label>
         <input id="dbgClient" type="text" placeholder="198.51.100.20" size="18" dir="ltr">
       </div>
       <button id="dbgGo" class="primary" data-i18n="dbg.watch">Watch</button>
       <button id="dbgStop" class="ghost" data-i18n="dbg.stop">Stop watching</button>
       <div class="field">
-        <label data-i18n="dbg.recent">Recent clients</label>
+        <label for="dbgKnown" data-i18n="dbg.recent">Recent clients</label>
         <select id="dbgKnown"><option value=""></option></select>
       </div>
       <span id="dbgMeta" class="meta"></span>
@@ -17,7 +18,7 @@
     <p class="hint" data-i18n-html="dbg.help"></p>
   </div>
 
-  <div class="split">
+  <div class="split wide-first">
     <div class="card col">
       <h2><span class="pill ok" data-i18n="dbg.proxiedTag">proxied</span>
           <span data-i18n="dbg.proxiedTitle">sniproxy access log</span></h2>
@@ -25,7 +26,7 @@
         <table class="t">
           <thead><tr>
             <th data-i18n="col.time">time</th>
-            <th data-i18n="col.sni">SNI</th>
+            <th class="wide" data-i18n="col.sni">SNI</th>
             <th data-i18n="col.origin">origin</th>
             <th class="num" data-i18n="col.fromOrigin" data-i18n-title="col.fromOriginT">from origin</th>
             <th class="num" data-i18n="col.toOrigin" data-i18n-title="col.toOriginT">to origin</th>
@@ -43,7 +44,7 @@
         <table class="t">
           <thead><tr>
             <th data-i18n="col.firstSeen">first seen</th>
-            <th data-i18n="col.name">name</th>
+            <th class="wide" data-i18n="col.name">name</th>
             <th class="num" data-i18n="col.qty">qty</th>
             <th data-i18n="col.types">types</th>
             <th></th>
@@ -61,12 +62,13 @@
 <section class="panel" id="tab-feed">
   <div class="card">
     <div class="toolbar">
+      <h2 data-i18n="tab.feed"></h2>
       <div class="field">
-        <label data-i18n="feed.client">Client IP</label>
+        <label for="fClient" data-i18n="feed.client">Client IP</label>
         <input id="fClient" type="text" size="16" dir="ltr">
       </div>
       <div class="field">
-        <label data-i18n="feed.sni">SNI contains</label>
+        <label for="fSni" data-i18n="feed.sni">SNI contains</label>
         <input id="fSni" type="text" size="20" dir="ltr">
       </div>
       <label class="check"><input id="fProblems" type="checkbox">
@@ -85,7 +87,7 @@
           <th data-i18n="col.time">time</th>
           <th data-i18n="col.log">log</th>
           <th data-i18n="col.client">client</th>
-          <th data-i18n="col.sni">SNI</th>
+          <th class="wide" data-i18n="col.sni">SNI</th>
           <th data-i18n="col.origin">origin</th>
           <th class="num" data-i18n="col.fromOrigin">from origin</th>
           <th class="num" data-i18n="col.toOrigin">to origin</th>
@@ -99,16 +101,17 @@
 
 <!-- ================= ALLOW-LIST ================= -->
 <section class="panel" id="tab-allow">
-  <div class="grid2">
+  <div class="cols">
+  <div>
     <div class="card">
       <h2 data-i18n="allow.addTitle">Add a domain</h2>
-      <div class="alert warn" data-i18n="allow.addWarn"></div>
+      <p class="hint" data-i18n="allow.addWarn"></p>
       <div class="stack">
-        <input id="addDomain" type="text" placeholder="sg.msdkfaas.com" dir="ltr">
+        <input id="addDomain" type="text" placeholder="sg.msdkfaas.com" dir="ltr" data-i18n-title="col.suffix">
         <input id="addNote" type="text" data-i18n-ph="allow.notePh">
-        <div class="btn-row">
-          <button id="probeBtn" class="ghost" data-i18n="probe.run">Test first</button>
+        <div class="btn-line">
           <button id="addPreview" data-writes class="primary" data-i18n="allow.preview">Preview change</button>
+          <button id="probeBtn" class="ghost" data-i18n="probe.run">Test first</button>
         </div>
       </div>
       <div id="probeBox"></div>
@@ -116,19 +119,46 @@
     </div>
 
     <div class="card">
-      <h2><span data-i18n="allow.listTitle">Active suffixes</span>
-          <span id="allowCount" class="meta"></span></h2>
+      <h2 data-i18n-title="groups.help"><span data-i18n="groups.title">Groups</span>
+          <span id="groupCount" class="meta"></span></h2>
+      <p class="hint" data-i18n="groups.help"></p>
+      <div id="groupsBox"></div>
+      <details>
+        <summary data-i18n="groups.disabledTitle">Disabled entries</summary>
+        <div id="disabledBox"></div>
+      </details>
+    </div>
+
+    <div id="changeCard" class="card hidden">
+      <h2 data-i18n="allow.history">Change history (this process)</h2>
+      <div class="scroll short"><table class="t">
+        <thead><tr>
+          <th data-i18n="col.when">when</th>
+          <th data-i18n="col.action">action</th>
+          <th data-i18n="col.target">target</th>
+          <th data-i18n="col.result">result</th>
+          <th data-i18n="col.backup">backup</th>
+        </tr></thead>
+        <tbody id="changeBody"></tbody>
+      </table></div>
+    </div>
+  </div>
+
+  <div>
+    <div class="card">
       <div class="toolbar">
+        <h2><span data-i18n="allow.listTitle">Active suffixes</span>
+            <span id="allowCount" class="meta"></span></h2>
         <input id="allowFilter" type="text" data-i18n-ph="allow.filterPh" size="22" dir="ltr">
-        <button id="allowReload" class="ghost" data-i18n="btn.reload">Reload</button>
+        <button id="allowReload" class="ghost end" data-i18n="btn.reload">Reload</button>
       </div>
       <div id="allowIssues"></div>
       <div class="scroll tall">
         <table class="t">
           <thead><tr>
             <th>#</th>
-            <th data-i18n="col.suffix">suffix</th>
-            <th data-i18n="col.comment">comment</th>
+            <th class="wide" data-i18n="col.suffix">suffix</th>
+            <th class="wide" data-i18n="col.comment">comment</th>
             <th></th>
           </tr></thead>
           <tbody id="allowBody"></tbody>
@@ -136,30 +166,6 @@
       </div>
     </div>
   </div>
-
-  <div class="card">
-    <h2><span data-i18n="groups.title">Groups</span>
-        <span id="groupCount" class="meta"></span></h2>
-    <p class="hint" data-i18n="groups.help"></p>
-    <div id="groupsBox"></div>
-    <details>
-      <summary data-i18n="groups.disabledTitle">Disabled entries</summary>
-      <div id="disabledBox"></div>
-    </details>
-  </div>
-
-  <div class="card">
-    <h2 data-i18n="allow.history">Change history (this process)</h2>
-    <div class="scroll short"><table class="t">
-      <thead><tr>
-        <th data-i18n="col.when">when</th>
-        <th data-i18n="col.action">action</th>
-        <th data-i18n="col.target">target</th>
-        <th data-i18n="col.result">result</th>
-        <th data-i18n="col.backup">backup</th>
-      </tr></thead>
-      <tbody id="changeBody"></tbody>
-    </table></div>
   </div>
 </section>
 
@@ -167,9 +173,13 @@
 <section class="panel" id="tab-lookup">
   <div class="card">
     <div class="toolbar">
-      <input id="lkName" type="text" placeholder="west-tdm.codmwest.com" size="32" dir="ltr">
+      <h2 data-i18n="tab.lookup"></h2>
       <div class="field">
-        <label data-i18n="lk.resolver">resolver</label>
+        <label for="lkName" data-i18n="col.name">name</label>
+        <input id="lkName" type="text" placeholder="west-tdm.codmwest.com" size="32" dir="ltr">
+      </div>
+      <div class="field">
+        <label for="lkResolver" data-i18n="lk.resolver">resolver</label>
         <input id="lkResolver" type="text" size="16" dir="ltr">
       </div>
       <button id="lkGo" class="primary" data-i18n="lk.check">Check</button>
@@ -182,32 +192,39 @@
 <!-- ================= PEER DIFF ================= -->
 <section class="panel" id="tab-peer">
   <div class="card">
-    <div class="toolbar">
-      <button id="peerProbe" class="ghost" data-i18n="peer.probe">Probe peer</button>
-      <button id="peerFetch" class="primary" data-i18n="peer.fetch">Fetch &amp; diff over SSH</button>
-      <span id="peerMeta" class="meta"></span>
-    </div>
+    <h2 data-i18n="tab.peer"></h2>
     <p class="hint" data-i18n-html="peer.help"></p>
-    <details open>
-      <summary data-i18n="peer.pasteMode">Paste mode (no SSH needed)</summary>
+  </div>
+  <div class="grid2">
+    <div class="card">
+      <h2 data-i18n="peer.sshMode">Over SSH</h2>
+      <div class="btn-line">
+        <button id="peerFetch" class="primary" data-i18n="peer.fetch">Fetch &amp; diff over SSH</button>
+        <button id="peerProbe" class="ghost" data-i18n="peer.probe">Probe peer</button>
+      </div>
+      <p id="peerMeta" class="hint"></p>
+    </div>
+    <div class="card">
+      <h2 data-i18n="peer.pasteMode">Paste mode (no SSH needed)</h2>
       <p class="hint" id="peerPasteHint"></p>
-      <textarea id="peerPaste" rows="7" dir="ltr"></textarea>
-      <button id="peerPasteGo" class="primary" data-i18n="peer.pasteGo">Diff pasted list</button>
-    </details>
+      <div class="stack">
+        <textarea id="peerPaste" rows="4" dir="ltr"></textarea>
+        <div><button id="peerPasteGo" class="primary" data-i18n="peer.pasteGo">Diff pasted list</button></div>
+      </div>
+    </div>
   </div>
   <div id="peerOut"></div>
 </section>
 
 <!-- ================= BACKUPS ================= -->
 <section class="panel" id="tab-backups">
-  <div class="card">
-    <div class="toolbar">
-      <button id="bkReload" class="ghost" data-i18n="btn.reload">Reload</button>
-      <span id="bkMeta" class="meta"></span>
-    </div>
-  </div>
   <div class="grid2">
     <div class="card">
+      <div class="toolbar">
+        <h2 data-i18n="tab.backups"></h2>
+        <span id="bkMeta" class="meta"></span>
+        <button id="bkReload" class="ghost end" data-i18n="btn.reload">Reload</button>
+      </div>
       <div class="scroll tall">
         <table class="t">
           <thead><tr>
@@ -232,12 +249,13 @@
 <section class="panel" id="tab-ports">
   <div class="card">
     <div class="toolbar">
+      <h2 data-i18n="tab.ports"></h2>
       <div class="field">
-        <label data-i18n="pw.client">Client IP</label>
+        <label for="pwClient" data-i18n="pw.client">Client IP</label>
         <input id="pwClient" type="text" size="16" dir="ltr">
       </div>
       <button id="pwStart" data-writes class="primary" data-i18n="pw.start">Start capture</button>
-      <button id="pwStop" data-writes class="ghost" data-i18n="pw.stop">Stop</button>
+      <button id="pwStop" data-writes class="ghost hidden" data-i18n="pw.stop">Stop</button>
       <span id="pwMeta" class="meta"></span>
     </div>
     <p class="hint" data-i18n-html="pw.help"></p>
@@ -249,7 +267,8 @@
 <section class="panel" id="tab-logs">
   <div class="card">
     <div class="toolbar">
-      <select id="logWhich">
+      <h2 data-i18n="tab.logs"></h2>
+      <select id="logWhich" data-i18n-title="tab.logs">
         <option value="sniproxy-error">sniproxy error.log</option>
         <option value="update">smartdns update.log</option>
         <option value="sniproxy">journal: sniproxy</option>
@@ -257,12 +276,12 @@
         <option value="unbound">journal: unbound</option>
       </select>
       <div class="field">
-        <label data-i18n="logs.lines">lines</label>
+        <label for="logLines" data-i18n="logs.lines">lines</label>
         <input id="logLines" type="number" value="200" min="10" max="2000" size="5" dir="ltr">
       </div>
       <button id="logGo" class="primary" data-i18n="logs.load">Load</button>
     </div>
-    <pre id="logOut" class="diff">—</pre>
+    <pre id="logOut" class="diff tall">—</pre>
   </div>
 </section>
 
@@ -270,8 +289,9 @@
 <section class="panel" id="tab-traffic">
   <div class="card">
     <div class="toolbar">
+      <h2 data-i18n="tab.traffic"></h2>
       <div class="field">
-        <label data-i18n="traffic.window">Window</label>
+        <label for="trHours" data-i18n="traffic.window">Window</label>
         <select id="trHours">
           <option value="1" data-i18n="win.h1"></option>
           <option value="6" selected data-i18n="win.h6"></option>
@@ -281,13 +301,13 @@
         </select>
       </div>
       <div class="field">
-        <label data-i18n="traffic.client">Client IP</label>
+        <label for="trClient" data-i18n="traffic.client">Client IP</label>
         <input id="trClient" type="text" size="16" dir="ltr">
       </div>
-      <button id="trReload" class="ghost" data-i18n="btn.reload">Reload</button>
+      <button id="trReload" class="ghost end" data-i18n="btn.reload">Reload</button>
       <span id="trMeta" class="meta"></span>
     </div>
-    <div class="alert info" data-i18n="traffic.notAccounting"></div>
+    <p class="hint" data-i18n="traffic.notAccounting"></p>
   </div>
   <div class="card">
     <h2 data-i18n="traffic.chartTitle">Bytes over time</h2>
@@ -314,7 +334,7 @@
       <div class="scroll">
         <table class="t">
           <thead><tr>
-            <th data-i18n="col.sni">SNI</th>
+            <th class="wide" data-i18n="col.sni">SNI</th>
             <th class="num" data-i18n="col.conns">conns</th>
             <th class="num" data-i18n="col.problems">problems</th>
             <th class="num" data-i18n="col.bytes">bytes</th>
@@ -330,7 +350,8 @@
 <section class="panel" id="tab-events">
   <div class="card">
     <div class="toolbar">
-      <button id="evReload" class="ghost" data-i18n="btn.reload">Reload</button>
+      <h2 data-i18n="tab.events"></h2>
+      <button id="evReload" class="ghost end" data-i18n="btn.reload">Reload</button>
       <span id="evMeta" class="meta"></span>
     </div>
     <p class="hint" data-i18n="events.help"></p>
@@ -360,29 +381,20 @@
 <section class="panel" id="tab-health">
   <div class="card">
     <div class="toolbar">
-      <h2 data-i18n="hc.title">Health checks</h2>
+      <h2 data-i18n="tab.health" data-i18n-title="hc.help">Health</h2>
+      <span id="hcLast" class="meta"></span>
       <button id="hcNow" class="primary" data-i18n="hc.now">Check now</button>
       <span id="hcNote" class="meta" role="status"></span>
-    </div>
-    <p class="hint" data-i18n="hc.help"></p>
-    <div id="hcList" class="checks"></div>
-  </div>
-  <div class="card">
-    <div class="toolbar">
-      <h2 data-i18n="res.server">Server</h2>
-      <span class="seg" id="resSpan">
+      <span id="resNote" class="meta"></span>
+      <span class="seg end" id="resSpan" role="group" data-i18n-title="res.span">
         <button data-span="3" data-i18n="win.h3"></button>
         <button data-span="24" data-i18n="win.h24"></button>
         <button data-span="168" data-i18n="win.d7"></button>
       </span>
-      <span id="resNote" class="meta"></span>
     </div>
-    <div id="resServer" class="charts"></div>
+    <div id="resCharts" class="charts"></div>
   </div>
-  <div class="card">
-    <h2 data-i18n="res.self">This dashboard</h2>
-    <div id="resSelf" class="charts"></div>
-  </div>
+  <div id="hcList"></div>
   <div class="card">
     <details id="resTable"><summary data-i18n="ch.table"></summary>
       <div class="scroll"><table class="t"><thead><tr id="resHead"></tr></thead>
@@ -394,21 +406,22 @@
 <section class="panel" id="tab-audit">
   <div class="card">
     <div class="toolbar">
+      <h2 data-i18n="tab.audit"></h2>
       <div class="field">
-        <label data-i18n="audit.action">Action</label>
+        <label for="auAction" data-i18n="audit.action">Action</label>
         <input id="auAction" type="text" size="14" dir="ltr">
       </div>
       <div class="field">
-        <label data-i18n="audit.who">Who</label>
+        <label for="auWho" data-i18n="audit.who">Who</label>
         <input id="auWho" type="text" size="14" dir="ltr">
       </div>
-      <button id="auReload" class="ghost" data-i18n="btn.reload">Reload</button>
+      <button id="auReload" class="ghost end" data-i18n="btn.reload">Reload</button>
       <span id="auMeta" class="meta"></span>
     </div>
     <p class="hint" data-i18n="audit.help"></p>
   </div>
   <div class="card">
-    <div class="scroll tall">
+    <div class="scroll">
       <table class="t">
         <thead><tr>
           <th data-i18n="col.when">when</th>
@@ -423,14 +436,14 @@
     </div>
   </div>
   <div class="card">
-    <h2 data-i18n="audit.registryTitle">Domains ever seen</h2>
-    <p class="hint" data-i18n="audit.registryHelp"></p>
     <div class="toolbar">
+      <h2 data-i18n="audit.registryTitle">Domains ever seen</h2>
       <input id="regFilter" type="text" data-i18n-ph="allow.filterPh" size="20" dir="ltr">
       <label class="check"><input id="regUpstream" type="checkbox">
         <span data-i18n="audit.upstreamOnly">went upstream only</span></label>
-      <button id="regReload" class="ghost" data-i18n="btn.reload">Reload</button>
+      <button id="regReload" class="ghost end" data-i18n="btn.reload">Reload</button>
     </div>
+    <p class="hint" data-i18n="audit.registryHelp"></p>
     <div class="scroll">
       <table class="t">
         <thead><tr>
@@ -448,33 +461,45 @@
 
 <!-- ================= SETTINGS ================= -->
 <section class="panel" id="tab-settings">
-  <div class="card">
-    <h2 data-i18n="set.accessTitle">Who may open this dashboard</h2>
-    <p class="hint"><span data-i18n="set.accessHelp"></span> <span id="setYou"></span></p>
-    <div id="setAllow" class="ips"></div>
-    <div class="toolbar">
-      <input id="setAllowAdd" type="text" size="24" dir="ltr" data-writes data-i18n-ph="set.addPh">
-      <button id="setAllowPlus" data-writes data-i18n="set.add">Add</button>
-      <button id="setAllowGo" data-writes class="primary" data-i18n="set.review">Review the change</button>
-      <button id="setAllowReset" class="ghost hidden" data-i18n="set.discard">Discard</button>
-    </div>
-    <h2 class="sub" data-i18n="set.outsideTitle">Access from outside</h2>
-    <p id="setOutside" class="hint"></p>
-    <div id="setOpenRow" class="toolbar hidden">
-      <div class="field">
+  <div class="cols">
+  <div>
+    <div class="card">
+      <h2 data-i18n="set.accessTitle">Access</h2>
+      <div class="form">
+        <label for="setListen" data-i18n="set.listen">Listen on</label>
+        <select id="setListen" data-writes></select>
         <label for="setPort" data-i18n="set.port">Port</label>
-        <input id="setPort" type="number" value="9443" min="1024" max="65535" dir="ltr" data-writes>
+        <div><input id="setPort" type="number" min="1024" max="65535" dir="ltr" data-writes></div>
+        <label for="setAllow" data-i18n="set.allow">Allowed addresses</label>
+        <div><textarea id="setAllow" rows="2" dir="ltr" data-writes data-i18n-ph="set.allowPh"></textarea>
+          <p class="hint" data-i18n="set.allowHelp"></p></div>
+        <label for="setProxy" data-i18n="set.proxy">Trusted proxy</label>
+        <div><input id="setProxy" type="text" dir="ltr" data-writes data-i18n-ph="set.proxyPh">
+          <p class="hint" data-i18n="set.proxyHelp"></p></div>
       </div>
-      <button id="setOpen" data-writes data-i18n="set.open">Open it to the list above</button>
+      <div id="setPlain" class="alert warn hidden" data-i18n="set.plain"></div>
+      <div id="setAccessOut"></div>
+      <div class="btn-line">
+        <button id="setAccessGo" data-writes class="primary" data-i18n="set.save">Save</button>
+        <button id="setAccessReset" class="ghost hidden" data-i18n="set.discard">Discard</button>
+        <span id="setYou" class="hint"></span>
+      </div>
     </div>
-    <div id="setCloseRow" class="toolbar hidden">
-      <button id="setClose" data-writes data-i18n="set.close">Close it</button>
+    <div class="card">
+      <h2 data-i18n="set.roleTitle">What this server is for</h2>
+      <p class="hint" data-i18n="set.roleHelp"></p>
+      <div id="setRole" class="choices"></div>
+      <div id="setRoleOut"></div>
     </div>
-    <div id="setRouter"></div>
-    <div id="setAccessPlan"></div>
   </div>
-
-  <div class="grid2">
+  <div>
+    <div class="card">
+      <div class="card-head">
+        <h2 data-i18n="upd.title">Version</h2>
+        <button id="updCheck" data-writes data-i18n="upd.checkNow">Check for an update</button>
+      </div>
+      <div id="updOut"></div>
+    </div>
     <div class="card">
       <h2 data-i18n="set.idTitle">This server</h2>
       <div id="setIdWarn"></div>
@@ -505,19 +530,5 @@
       <div id="setPeerResult"></div>
     </div>
   </div>
-
-  <div class="card">
-    <h2 data-i18n="set.roleTitle">What this server is for</h2>
-    <p class="hint" data-i18n="set.roleHelp"></p>
-    <div id="setRole" class="choices"></div>
-    <div id="setRoleOut"></div>
-  </div>
-
-  <div class="card">
-    <h2 data-i18n="upd.title">Version</h2>
-    <div class="toolbar">
-      <button id="updCheck" data-writes data-i18n="upd.checkNow">Check for an update</button>
-    </div>
-    <div id="updOut"></div>
   </div>
 </section>

@@ -57,6 +57,8 @@ const STR = {
   'tab.events':  ['Events', 'رویدادها'],
   'tab.audit':   ['Audit', 'حسابرسی'],
 
+  'word.yes': ['yes', 'بله'],
+  'word.no':  ['no', 'نه'],
   'btn.reload': ['Reload', 'بارگذاری مجدد'],
 
   'col.time':        ['time', 'زمان'],
@@ -195,6 +197,7 @@ const STR = {
                          'هشداردهی در config.ini غیرفعال است.'],
 
   'audit.action':   ['Action', 'عملیات'],
+  'audit.count':    ['%n entries', '%n مورد'],
   'audit.who':      ['Who', 'چه کسی'],
   'audit.help': [
     'Every attempt to change something, successful or not. A refusal is ' +
@@ -314,8 +317,6 @@ const STR = {
   'allow.listTitle':['Active suffixes', 'پسوندهای فعال'],
   'allow.filterPh': ['filter…', 'فیلتر…'],
   'allow.history':  ['Change history (this process)', 'تاریخچه تغییرات (این پروسه)'],
-  'allow.noHistory':['no changes made in this process',
-                     'در این پروسه تغییری اعمال نشده'],
   'allow.disableBtn':['disable…', 'غیرفعال…'],
   'allow.disableNote':['disabled from dashboard', 'از داشبورد غیرفعال شد'],
   'allow.dupes':    ['%n duplicate line(s)', '%n خط تکراری'],
@@ -363,6 +364,7 @@ const STR = {
 
   'peer.probe':    ['Probe peer', 'بررسی اتصال'],
   'peer.fetch':    ['Fetch & diff over SSH', 'دریافت و مقایسه با SSH'],
+  'peer.sshMode':  ['Over SSH', 'از راه SSH'],
   'peer.pasteMode':['Paste mode (no SSH needed)', 'حالت paste (بدون نیاز به SSH)'],
   'peer.pasteGo':  ['Diff pasted list', 'مقایسه لیست چسبانده‌شده'],
   'peer.help': [
@@ -533,45 +535,32 @@ const STR = {
   'set.undone':   ['The old settings are back.', 'تنظیمات قبلی برگشت.'],
   'set.wentBack': ['Nobody confirmed the change in time, so the old settings are back.',
                    'کسی به‌موقع تأیید نکرد، پس تنظیمات قبلی برگشت.'],
-  'set.accessTitle': ['Who may open this dashboard', 'چه کسی می‌تواند این داشبورد را باز کند'],
-  'set.accessHelp': ['Addresses and networks that may connect. Everybody else is refused before the login page.',
-                   'آدرس‌ها و شبکه‌هایی که اجازهٔ اتصال دارند. بقیه پیش از صفحهٔ ورود رد می‌شوند.'],
+  'set.accessTitle': ['Access', 'دسترسی'],
+  'set.listen':   ['Listen on', 'گوش دادن روی'],
+  'set.listenLocal': ['only this machine', 'فقط همین ماشین'],
+  'set.listenAll': ['all interfaces', 'همهٔ رابط‌ها'],
+  'set.listenOne': ['only', 'فقط'],
+  'set.port':     ['Port', 'پورت'],
+  'set.allow':    ['Allowed addresses', 'آدرس‌های مجاز'],
+  'set.allowPh':  ['everybody', 'همه'],
+  'set.allowHelp': ['Optional. Addresses or networks (CIDR); everybody else is refused before the login page. 127.0.0.1 is added to every list.',
+    'اختیاری. آدرس یا شبکه (CIDR)؛ بقیه قبل از صفحهٔ ورود رد می‌شوند. ‎127.0.0.1‎ به هر لیستی اضافه می‌شود.'],
+  'set.proxy':    ['Trusted proxy', 'پروکسی مورد اعتماد'],
+  'set.proxyPh':  ['none', 'ندارد'],
+  'set.proxyHelp': ['Optional. The address of your nginx server: it is believed when it says who the client is.',
+    'اختیاری. آدرس سرور nginx خودت: وقتی می‌گوید کلاینت کیست، حرفش پذیرفته می‌شود.'],
+  'set.plain':    ['Plain HTTP: the password crosses the network unencrypted. Use it behind your own proxy or on a private network.',
+    'HTTP ساده: رمز بدون رمزنگاری از شبکه رد می‌شود. آن را پشت پروکسی خودت یا روی یک شبکهٔ خصوصی استفاده کن.'],
   'set.you':      ['You are connected from %ip.', 'تو از %ip وصلی.'],
-  'set.tunnel':   ['SSH tunnel, always', 'تونل SSH، همیشه'],
-  'set.remove':   ['Remove', 'حذف'],
-  'set.everyone': ['The list is empty: every address that reaches the port gets the login page.',
-                   'لیست خالی است: هر آدرسی که به پورت برسد صفحهٔ ورود را می‌بیند.'],
-  'set.addPh':    ['address or network (CIDR)', 'آدرس یا شبکه (CIDR)'],
-  'set.add':      ['Add', 'افزودن'],
-  'set.review':   ['Review the change', 'بررسی تغییر'],
+  'set.restarting': ['The dashboard restarts. This page comes back by itself in a few seconds.',
+    'داشبورد دوباره راه‌اندازی می‌شود. این صفحه تا چند ثانیهٔ دیگر خودش برمی‌گردد.'],
+  'set.movedTo':  ['The dashboard restarts. Open it here and press Keep:', 'داشبورد دوباره راه‌اندازی می‌شود. اینجا بازش کن و «بماند» را بزن:'],
+  'set.movedTunnel': ['Through a tunnel:', 'از راه تونل:'],
   'set.discard':  ['Discard', 'صرف‌نظر'],
   'set.cancel':   ['Cancel', 'انصراف'],
-  'set.outsideTitle': ['Access from outside', 'دسترسی از بیرون'],
-  'set.outsideOff': ['Off. It answers on port %p of this machine only, so it takes an SSH tunnel.',
-                   'خاموش. فقط روی پورت %p همین ماشین جواب می‌دهد؛ پس تونل SSH لازم است.'],
-  'set.outsideOn': ['On. It answers on port %p over HTTPS, to the addresses above.',
-                   'روشن. روی پورت %p با HTTPS به آدرس‌های بالا جواب می‌دهد.'],
-  'set.outsideHttp': ['On, without HTTPS: it answers on port %p, and passwords travel in the clear.',
-                   'روشن ولی بدون HTTPS: روی پورت %p جواب می‌دهد و رمزها بدون رمزنگاری رد و بدل می‌شوند.'],
-  'set.outsideProxy': ['A reverse proxy passes the visitors on (port %p). This is set in the config file only.',
-                   'یک پراکسی معکوس بازدیدکننده‌ها را می‌فرستد (پورت %p). این فقط در فایل تنظیمات عوض می‌شود.'],
-  'set.port':     ['Port', 'پورت'],
-  'set.open':     ['Open it to the list above', 'باز کردن برای لیست بالا'],
-  'set.close':    ['Close it: SSH tunnel only', 'بستن: فقط تونل SSH'],
-  'set.router':   ['What the router (MikroTik) needs', 'کاری که روی روتر (میکروتیک) لازم است'],
-  'set.willTry':  ['The change works at once. Confirm it within 2 minutes, or it is undone by itself.',
-                   'تغییر فوراً اعمال می‌شود. باید تا ۲ دقیقه تأییدش کنی، وگرنه خودش برمی‌گردد.'],
-  'set.moves':    ['The dashboard restarts and then answers on port %p. This page has to be opened there to confirm.',
-                   'داشبورد دوباره راه می‌افتد و بعد روی پورت %p جواب می‌دهد. برای تأیید باید صفحه را آنجا باز کنی.'],
   'set.lockTitle': ['You lock yourself out.', 'راه خودت را می‌بندی.'],
   'set.lockOut':  ['The dashboard will not answer %ip any more, the address you are connected from.',
                    'داشبورد دیگر به %ip جواب نمی‌دهد؛ همان آدرسی که از آن وصلی.'],
-  'set.apply':    ['Apply', 'اعمال'],
-  'set.onTrial':  ['Applied, on trial. Check that you still get in, then keep it.',
-                   'آزمایشی اعمال شد. ببین هنوز دسترسی داری، بعد تأییدش کن.'],
-  'set.movedTo':  ['The dashboard restarts on port %p. Open it there and press Keep within 2 minutes:',
-                   'داشبورد روی پورت %p دوباره راه می‌افتد. آنجا بازش کن و تا ۲ دقیقه «بماند» را بزن:'],
-  'set.movedTunnel': ['Through a tunnel:', 'از راه تونل:'],
   'set.idTitle':  ['This server', 'این سرور'],
   'set.name':     ['Name', 'نام'],
   'set.publicIp': ['Public IP', 'IP عمومی'],
@@ -611,7 +600,10 @@ const STR = {
   'set.roleOff':  ['The health checks are switched off in the config file ([health] enabled).', 'بررسی‌های سلامت در فایل تنظیمات خاموش‌اند ([health] enabled).'],
 
   /* health */
-  'hc.title':     ['Health checks', 'بررسی‌های سلامت'],
+  'hc.last':      ['Last full run %w (%a ago)', 'آخرین اجرای کامل %w (%a پیش)'],
+  'hc.ago':       ['%a ago', '%a پیش'],
+  'hc.deviations': ['%n deviations', '%n مغایرت'],
+  'hc.problems':  ['%n problems', '%n مشکل'],
   'hc.help':      ['They run by themselves and only read: nothing is changed or restarted. A command shown here is for you to run.',
                    'خودشان اجرا می‌شوند و فقط می‌خوانند: چیزی تغییر نمی‌کند و ری‌استارت نمی‌شود. دستورهایی که اینجا می‌بینی را خودت اجرا می‌کنی.'],
   'hc.now':       ['Check now', 'الان بررسی کن'],
@@ -620,7 +612,7 @@ const STR = {
   'hc.none':      ['No results yet. The first checks run about half a minute after the start.',
                    'هنوز نتیجه‌ای نیست. اولین بررسی‌ها حدود نیم دقیقه بعد از شروع اجرا می‌شوند.'],
   'hc.off':       ['The health checks are switched off ([health] enabled).', 'بررسی‌های سلامت خاموش‌اند ([health] enabled).'],
-  'hc.every':     ['Runs every %m minutes, last at %w (%a ago).', 'هر %m دقیقه اجرا می‌شود، آخرین بار %w (%a پیش).'],
+  'hc.every':     ['Runs every %m minutes, last at %w.', 'هر %m دقیقه اجرا می‌شود، آخرین بار %w.'],
   'hc.waiting':   ['One failure can be chance: it becomes an event if the next run finds it too.',
                    'یک بار خطا می‌تواند اتفاقی باشد: اگر اجرای بعدی هم ببیندش، رویداد می‌شود.'],
   'hc.fix':       ['What to run on the server:', 'روی سرور اجرا کن:'],
@@ -645,10 +637,10 @@ const STR = {
   'hc.timers':    ['Timers', 'تایمرها'],
   'hc.timers?':   ['Asks systemd which timers are on. Only those on the list in the config may be.',
                    'از systemd می‌پرسد کدام تایمرها روشن‌اند. فقط تایمرهای لیست تنظیمات مجازند.'],
-  'hc.unbound':   ['unbound: settings', 'unbound: تنظیمات'],
+  'hc.unbound':   ['unbound settings', 'تنظیمات unbound'],
   'hc.unbound?':  ['Reads its config files: the forwarders, the Quad9 file and the timeout.',
                    'فایل‌های تنظیماتش را می‌خواند: forwarderها، فایل Quad9 و timeout.'],
-  'hc.unboundStats': ['unbound: load', 'unbound: فشار'],
+  'hc.unboundStats': ['unbound load', 'فشار روی unbound'],
   'hc.unboundStats?': ['Reads its counters without resetting them.', 'شمارنده‌هایش را می‌خواند و صفرشان نمی‌کند.'],
   'hc.exit':      ['Exit addresses', 'آدرس‌های خروجی'],
   'hc.exit?':     ['Asks two public sites, and one at Google, from which address this server reaches them.',
@@ -670,8 +662,7 @@ const STR = {
   'hc.warnings?': ['Looks for a warning that keeps coming back in the journal.', 'در ژورنال دنبال هشداری می‌گردد که مدام تکرار شود.'],
 
   /* resource charts */
-  'res.server':   ['Server', 'سرور'],
-  'res.self':     ['This dashboard', 'این داشبورد'],
+  'res.span':     ['The time that the charts show', 'بازهٔ زمانی نمودارها'],
   'res.cpu':      ['Processor', 'پردازنده'],
   'res.load':     ['Load (%n cores)', 'بار (%n هسته)'],
   'res.mem':      ['Memory', 'حافظه'],
@@ -681,12 +672,12 @@ const STR = {
   'res.net':      ['Network, per second', 'شبکه، در ثانیه'],
   'res.rx':       ['received', 'دریافت'],
   'res.tx':       ['sent', 'ارسال'],
-  'res.selfCpu':  ['Processor, of its quota', 'پردازنده، از سهمش'],
-  'res.selfCpuFree': ['Processor, of one core', 'پردازنده، از یک هسته'],
-  'res.selfMem':  ['Memory, of its limit', 'حافظه، از سقفش'],
-  'res.selfMemFree': ['Memory', 'حافظه'],
-  'res.db':       ['History file', 'فایل تاریخچه'],
-  'res.peak':     ['7-day peak %v (%w)', 'بیشترین در ۷ روز: %v (%w)'],
+  'res.selfCpu':  ['Dashboard: CPU of its quota', 'داشبورد: پردازنده از سهمش'],
+  'res.selfCpuFree': ['Dashboard: CPU of one core', 'داشبورد: پردازنده از یک هسته'],
+  'res.selfMem':  ['Dashboard: memory of its limit', 'داشبورد: حافظه از سقفش'],
+  'res.selfMemFree': ['Dashboard: memory', 'داشبورد: حافظه'],
+  'res.db':       ['Dashboard: history file', 'داشبورد: فایل تاریخچه'],
+  'res.peak':     ['7-day peak %v', 'اوج ۷ روز: %v'],
   'res.none':     ['Not known on this server.', 'روی این سرور معلوم نیست.'],
   'res.wait':     ['The first samples come within two minutes.', 'اولین نمونه‌ها تا دو دقیقهٔ دیگر می‌آیند.'],
   'res.short':    ['Without the history database only the last hours are kept.', 'بدون پایگاه دادهٔ تاریخچه فقط چند ساعت آخر نگه داشته می‌شود.'],
@@ -883,12 +874,19 @@ const TAB_LOADERS = {
   allow: () => { loadAllow(); loadChanges(); loadGroups(); },
   backups: () => loadBackups(),
   ports: () => pollPortwatch(),
-  peer: () => { if (PEER_ENABLED) peerProbe(); },
+  peer: () => peerProbe(),
+  logs: () => { if ($('logOut').textContent === '—') loadLog(); },
   traffic: () => loadTraffic(),
   events: () => loadEvents(),
   audit: () => { loadAudit(); loadRegistry(); },
 };
 let TAB = '';
+
+/* What does not fit is cut with an ellipsis; pointing at it shows all of it. */
+document.addEventListener('mouseover', (e) => {
+  const cut = e.target.closest && e.target.closest('td, .comp-note');
+  if (cut && !cut.title && cut.scrollWidth > cut.clientWidth) cut.title = cut.textContent.trim();
+});
 
 function showTab(name) {
   if (!$('tab-' + name)) name = 'overview';
@@ -1442,13 +1440,13 @@ async function loadChanges() {
   } catch (e) { /* ignore */ }
 }
 function renderChanges() {
-  $('changeBody').innerHTML = CHANGES.length ? CHANGES.map((c) => `<tr>
+  $('changeCard').classList.toggle('hidden', !CHANGES.length);
+  $('changeBody').innerHTML = CHANGES.map((c) => `<tr>
     <td>${hhmmss(c.ts)}</td><td>${esc(c.action)}</td>
     <td class="name">${esc(c.target)}</td>
     <td>${c.ok ? '<span class="tag ok">ok</span>'
                : '<span class="tag bad">' + esc(msg(c.error) || '!') + '</span>'}</td>
-    <td class="name">${esc(c.backup || '')}</td></tr>`).join('')
-    : emptyRow(5, t('allow.noHistory'));
+    <td class="name">${esc(c.backup || '')}</td></tr>`).join('');
 }
 
 /* ================= lookup ================= */
@@ -1476,30 +1474,32 @@ function renderLookup(d) {
   const parts = ['<div class="card">'];
   parts.push(`<div class="alert ${d.is_proxied ? 'ok' : 'info'}"><strong>${esc(msg(d.verdict))}</strong></div>`);
   d.warnings.forEach((w) => parts.push(`<div class="alert warn">${esc(msg(w))}</div>`));
+  parts.push('</div><div class="grid2"><div class="card">');
 
   parts.push('<dl class="kv">' +
     `<dt>${t('lk.queryName')}</dt><dd>${esc(d.name)}</dd>` +
     `<dt>${t('lk.matched')}</dt><dd>${d.matched_suffix ? esc(d.matched_suffix) : t('lk.none')}</dd>` +
-    `<dt>${t('lk.bareRoot')}</dt><dd>${d.is_bare_root}</dd>` +
+    `<dt>${t('lk.bareRoot')}</dt><dd>${d.is_bare_root ? t('word.yes') : t('word.no')}</dd>` +
     `<dt>${t('lk.resolver')}</dt><dd>${esc(d.resolver)}</dd>` +
     `<dt>${t('lk.expected')}</dt><dd>${esc(d.spoof_ip || '—')}</dd>` +
-    `<dt>${t('lk.spoofedTo')}</dt><dd>${d.spoofed_now ? esc((d.spoofed_to || []).join(', ')) : 'no'}</dd>` +
+    `<dt>${t('lk.spoofedTo')}</dt><dd>${d.spoofed_now ? esc((d.spoofed_to || []).join(', ')) : t('word.no')}</dd>` +
     '</dl>');
 
+  parts.push('</div><div class="card"><dl class="kv">');
   ['A', 'AAAA', 'HTTPS'].forEach((qt) => {
     const r = d.dig[qt] || {};
-    const ans = (r.answers || []).length ? esc(r.answers.join('\n')) : t('lk.noAnswer');
+    const ans = (r.answers || []).length ? esc(r.answers.join('\n')).replace(/\n/g, '<br>') : t('lk.noAnswer');
     const note = (qt !== 'A' && d.is_proxied && (r.answers || []).length)
       ? ` <span class="tag bad">${t('lk.shouldSuppress')}</span>` : '';
-    parts.push(`<h2>dig ${qt}${note}</h2><pre class="diff">` +
-      (r.error ? esc(r.error) + '\n' : '') + ans + '</pre>');
+    parts.push(`<dt>dig ${qt}</dt><dd>${r.error ? esc(r.error) + '<br>' : ''}${ans}${note}</dd>`);
   });
+  parts.push('</dl>');
 
   if (d.covering_candidates.length) {
     parts.push(`<h2>${t('lk.covering')}</h2><pre class="diff">` +
       esc(d.covering_candidates.join('\n')) + '</pre>');
   }
-  parts.push('</div>');
+  parts.push('</div></div>');
   $('lkOut').innerHTML = parts.join('');
 }
 
@@ -1617,8 +1617,10 @@ async function pollPortwatch() {
 function renderPortwatch(d) {
   if (!d) return;
   const parts = ['<div class="card">'];
-  if (!d.available) parts.push(`<div class="alert error">${esc(d.unavailable_reason)}</div>`);
-  if (!d.config_enabled) parts.push(`<div class="alert info">${t('pw.disabled')}</div>`);
+  $('pwStop').classList.toggle('hidden', !d.running);
+  $('pwStart').disabled = READONLY || !d.available || !d.config_enabled;
+  const off = [d.config_enabled ? '' : t('pw.disabled'), d.available ? '' : esc(d.unavailable_reason)].filter(Boolean);
+  if (off.length) parts.push(`<div class="alert info">${off.join('<br>')}</div>`);
   if (d.error) parts.push(`<div class="alert warn">${esc(d.error)}</div>`);
 
   let line = d.running ? t('pw.capturing') : t('pw.stopped');
@@ -1668,19 +1670,22 @@ $('pwStop').addEventListener('click', async () => {
 });
 
 /* ================= logs ================= */
-$('logGo').addEventListener('click', async () => {
+$('logWhich').addEventListener('change', loadLog);
+$('logGo').addEventListener('click', loadLog);
+
+async function loadLog() {
   const which = $('logWhich').value;
   const lines = $('logLines').value;
   $('logOut').textContent = t('logs.loading');
   const r = await fetch(BASE + `/api/logs/${encodeURIComponent(which)}?lines=${encodeURIComponent(lines)}`);
   $('logOut').textContent = await r.text();
-});
+}
 
 /** What the system logged just before a service was last stopped. */
 async function showLastStop(unit) {
-  showTab('logs');
   const out = $('logOut');
   out.textContent = t('logs.loading');
+  showTab('logs');
   try {
     const r = await api(`/api/services/${encodeURIComponent(unit)}/last-stop`);
     const said = r.stopped_at ? t('logs.lastStop', { u: unit, w: dateTime(r.stopped_at) })
@@ -1713,12 +1718,10 @@ function applyRole() {
 /* ================= events ================= */
 let EVENTS = null;
 
-/** Most subjects are names (a service, a file). These two are descriptions. */
+/** Most subjects are names (a service, a file). These are descriptions. */
 function subjectOf(fingerprint, subject) {
   const [kind, check] = fingerprint.split(':');
-  if (kind === 'health' && CHECKS[check]) {
-    return CHECKS[check].name() + (['services', 'timers', 'sniproxy'].includes(check) ? ': ' + subject : '');
-  }
+  if (kind === 'health' && CHECKS[check]) return CHECKS[check].name();
   if (fingerprint === 'traffic:problem_rate') return t('events.failures');
   if (fingerprint === 'dnsdist:console') return t('ov.dnsdist');
   if (fingerprint === 'identity:public_ip') return t('ov.spoof');
@@ -1726,9 +1729,40 @@ function subjectOf(fingerprint, subject) {
   return subject;
 }
 
-function severityClass(sev) {
-  return sev === 'critical' ? 'error' : sev === 'warning' ? 'warn' : 'info';
+const icon = (name) => `<svg class="i" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+const LIST_COMMA = () => (LANG === 'fa' ? '، ' : ', ');
+
+/** What is wrong, in a few words: a check that found several things says how
+ *  many, because they are one problem. `f`: a finding, or an event. */
+function headline(f) {
+  const id = f.fingerprint || f.id;
+  const parts = f.parts || [], name = subjectOf(id, f.subject || f.kind);
+  if (parts.length > 1) {
+    const n = parts.length;
+    return name + ': ' + (id === 'health:unbound' ? t('hc.deviations', { n }) : t('hc.problems', { n }));
+  }
+  const short = msg(parts.length ? parts[0].short : f.short);
+  return short ? name + ': ' + short : name;
 }
+
+/** One problem, for the overview and the events. `end`: a button or a tag. */
+function problemRow(f, since, end) {
+  const lv = { critical: 'bad', warning: 'warn' }[f.severity] || 'idle';
+  return `<div class="problem-row lv-${lv}">${icon(lv)}
+    <div><strong>${esc(headline(f))}</strong> <span class="meta">${esc(since)}</span>
+    ${partsHtml(f.parts, f.detail ? msg(f.detail) : LANG === 'fa' ? f.detail_fa || f.detail_en : f.detail_en)}</div>${end || ''}</div>`;
+}
+function nothingWrong() {
+  return `<div class="problem-row lv-ok">${icon('ok')}<div><strong>${t('events.none')}</strong></div></div>`;
+}
+
+/** All that a check found, or the one sentence. */
+function partsHtml(parts, detail) {
+  if (!parts || !parts.length) return `<p>${esc(detail)}</p>`;
+  if (parts.length === 1) return `<p>${esc(msg(parts[0].detail))}</p>`;
+  return `<ul>${parts.map((p) => `<li>${esc(msg(p.detail))}</li>`).join('')}</ul>`;
+}
+
 function severityWord(sev) {
   return sev === 'critical' ? t('sev.critical') : sev === 'warning' ? t('sev.warning') : t('sev.info');
 }
@@ -1773,16 +1807,10 @@ function renderEvents() {
   const open = d.open || [];
   updateEventBadge(open);
 
-  $('evOpen').innerHTML = open.length ? open.map((e) => `
-    <div class="alert ${severityClass(e.severity)}">
-      <strong>${esc(subjectOf(e.fingerprint, e.subject || e.kind))}</strong>
-      <span class="tag">${esc(t('events.since', { d: dur(e.started_at) }))}</span>
-      ${e.acked_at ? `<span class="tag ok">${t('events.acked')}</span>` : ''}
-      <div>${esc(LANG === 'fa' ? (e.detail_fa || e.detail_en) : e.detail_en)}</div>
-      ${e.acked_at || READONLY ? '' :
-        `<button class="ghost ev-ack" data-id="${e.id}">${t('events.ack')}</button>`}
-    </div>`).join('')
-    : `<div class="alert ok">${t('events.none')}</div>`;
+  $('evOpen').innerHTML = open.length ? open.map((e) => problemRow(e, t('events.since', { d: dur(e.started_at) }),
+    e.acked_at ? `<span class="tag ok">${t('events.acked')}</span>`
+      : READONLY ? '' : `<button class="ghost ev-ack" data-id="${e.id}">${t('events.ack')}</button>`)).join('')
+    : nothingWrong();
 
   $('evOpen').querySelectorAll('.ev-ack').forEach((b) => {
     b.addEventListener('click', async () => {
@@ -1899,10 +1927,10 @@ function renderAudit() {
   }
   const rows = AUDIT.entries || [];
   $('auBody').innerHTML = rows.length ? rows.map((a) => {
-    const cls = a.outcome === 'applied' || a.outcome === 'ok' ? 'ok'
-      : a.outcome === 'refused' ? 'warn' : 'bad';
+    const cls = ['applied', 'ok', 'kept'].includes(a.outcome) ? 'ok'
+      : ['started', 'undone'].includes(a.outcome) ? '' : a.outcome === 'refused' ? 'warn' : 'bad';
     return `<tr>
-      <td title="${esc(new Date(a.ts * 1000).toLocaleString())}">${hhmmss(a.ts)}</td>
+      <td>${dateTime(a.ts)}</td>
       <td>${esc(a.actor)}${a.actor_ip ? ' <span class="dim">' + esc(a.actor_ip) + '</span>' : ''}</td>
       <td>${esc(a.action)}</td>
       <td class="name">${esc(a.target)}</td>
@@ -1910,7 +1938,7 @@ function renderAudit() {
       <td class="wrap">${esc((a.detail || '').slice(0, 200))}</td>
     </tr>`;
   }).join('') : emptyRow(6, '—');
-  $('auMeta').textContent = `${rows.length}`;
+  $('auMeta').textContent = t('audit.count', { n: num(rows.length) });
 }
 $('auReload').addEventListener('click', loadAudit);
 ['auAction', 'auWho'].forEach((id) =>

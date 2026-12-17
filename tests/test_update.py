@@ -427,7 +427,7 @@ def test_the_viewer_sees_the_version_and_starts_nothing(viewer_client, world,
 def test_not_while_a_settings_change_is_on_trial(client, world, systemd):
     world.release("99.1.0")
     client.post("/api/settings/access/apply", headers=client.h, json={
-        "what": "allow", "allow_ips": ["203.0.113.4"],
+        "allow_ips": ["203.0.113.4"],
         "confirm": "testclient"})
     # The test client's own address is not on that list any more.
     client.app.state.cfg.allow_ips = []
@@ -452,7 +452,7 @@ def test_nothing_is_changed_while_an_update_may_restart_the_dashboard(
             ("domains/apply", {"token": plan["token"],
                                "confirm": "dl.newgame.net"}),
             ("backups/restore", {"name": name, "confirm": "RESTORE"}),
-            ("settings/access/apply", {"what": "allow", "allow_ips": [
+            ("settings/access/apply", {"allow_ips": [
                 "203.0.113.4"], "confirm": "testclient"})):
         r = client.post("/api/" + path, headers=client.h, json=body)
         assert r.status_code == 409, path

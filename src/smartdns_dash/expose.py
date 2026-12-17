@@ -1,12 +1,12 @@
-"""Opening the dashboard to the outside without a reverse proxy, and closing it.
+"""Where the dashboard listens, and who may connect.
 
-One implementation, used by `reconfigure --expose` and, through it, by the
-installer. The dashboard runs as root, so "reachable from outside" is only ever
-set up as a whole: a safe port, HTTPS, and a list of who may connect. If any of
-those is missing this refuses and changes nothing.
+One implementation, used by `reconfigure`, by the Settings panel and by the
+installer. Plain HTTP on this machine only is the default; another address, a
+list of who may connect, a trusted proxy and a certificate are each optional.
 
-The login, its throttle and the Secure cookie are the app's own and are not
-touched here.
+What is refused is what cannot work or would hurt the server: an address this
+machine does not have, a port of the DNS stack, a typo in a list. The login,
+its throttle and the cookie are the app's own and are not touched here.
 """
 
 from __future__ import annotations
@@ -19,23 +19,21 @@ import socket
 import ssl
 import subprocess
 
-from . import preflight
+from . import preflight, settings
+from .config import LOOPBACK as THIS_MACHINE
 from .config import Config, local_addresses
 from .i18n import M, Msg
 from .identity import UNIT
+from .settings import Change
 
+# What in [server] decides who can reach the dashboard, and how.
+KEYS = ("bind", "port", "exposed", "allow_ips", "behind_proxy",
+        "forwarded_allow_ips", "tls_cert", "tls_key")
 LOOPBACK = "127.0.0.1"
+EVERYWHERE = "0.0.0.0"
 # An allow-list of half the internet is not an allow-list. Wide enough for
 # 10.0.0.0/8, far too narrow for 0.0.0.0/0 or the /1 pair that equals it.
-WIDEST_PREFIX = 8
-
-Change = tuple[str, str, str]           # (section, key, value)
-
-BEHIND_PROXY = M(
-    "This server is set up for a reverse proxy (behind_proxy = true). Who can "
-    "reach it from outside is decided there.",
-    "این سرور پشت یک reverse proxy تنظیم شده (behind_proxy = true). این‌که چه "
-    "کسی از بیرون به آن برسد، همان‌جا تعیین می‌شود.")
+WIDEST_PREFIX = {4: 8, 6: 16}
 
 
 class ExposeError(Exception):
@@ -51,74 +49,158 @@ class ExposeError(Exception):
 
 
 # ----------------------------------------------------------------------
-# who may connect
+# each value on its own
 # ----------------------------------------------------------------------
 
-def parse_allow_ips(raw: str | None) -> list[str]:
-    """Validate a list of addresses/CIDRs. Raises rather than skipping a typo:
-    a silently dropped entry is a lockout or a hole, depending on the typo."""
-    items = [x for x in re.split(r"[,\s]+", raw or "") if x]
-    if not items:
+def check_listen(addr: str) -> str:
+    """Everywhere, loopback, or an address one of the interfaces has."""
+    addr = addr.strip()
+    try:
+        ip = ipaddress.IPv4Address(addr)
+    except ValueError:
         raise ExposeError(
-            "--expose needs --allow-ips. This app runs as root; a password "
-            "alone must not be all that stands between it and the internet.\n"
-            "  Give the addresses you connect from, e.g. "
-            "--allow-ips 203.0.113.0/24,198.51.100.7",
-            M("List the addresses you connect from first. A password alone "
-              "must not be all that stands between this app and the internet.",
-              "اول آدرس‌هایی را که از آن‌ها وصل می‌شوی وارد کن. رمز نباید تنها "
-              "مانع بین این برنامه و اینترنت باشد."))
+            f"--listen: {addr!r} is not an IP address (IPv4). One address, or "
+            "0.0.0.0 for all of them",
+            M(f"{addr} is not an IP address (IPv4).",
+              f"{addr} آدرس IP (IPv4) نیست.")) from None
+    mine = local_addresses()
+    if ip.is_unspecified or ip.is_loopback or addr in mine:
+        return addr
+    raise ExposeError(
+        f"--listen: this machine has no address {addr}. It has "
+        f"{', '.join(mine) or 'none'}. Is the VPN up?",
+        M(f"This machine has no address {addr}. It has {', '.join(mine)}.",
+          f"این ماشین آدرس {addr} را ندارد. آدرس‌هایش: {'، '.join(mine)}."))
+
+
+def parse_allow_ips(raw: str, behind_proxy: bool = False) -> list[str]:
+    """Validate a list of addresses/CIDRs. Raises rather than skipping a typo:
+    a silently dropped entry is a lockout or a hole, depending on the typo.
+
+    Empty means everybody. Otherwise loopback is always in it: the list
+    applies to every request, so without that a changed home address would
+    lock the operator out of the SSH tunnel too.
+    """
     out: list[str] = []
-    for item in items:
+    for item in re.split(r"[,\s]+", raw):
+        if not item:
+            continue
         try:
             net = ipaddress.ip_network(item, strict=False)
         except ValueError:
             raise ExposeError(
                 f"--allow-ips: {item!r} is not an IP address or a CIDR range",
                 M(f"{item} is not an IP address or a CIDR range.",
-                  f"{item} آدرس IP یا محدوده‌ی CIDR نیست.")) from None
-        if net.version != 4:
+                  f"{item} آدرس IP یا محدودهٔ CIDR نیست.")) from None
+        if net.version == 6 and not behind_proxy:
             raise ExposeError(
                 f"--allow-ips: {item} is IPv6, but the dashboard listens on "
                 "IPv4 only",
                 M(f"{item} is IPv6, but the dashboard listens on IPv4 only.",
                   f"{item} یک آدرس IPv6 است، ولی داشبورد فقط روی IPv4 گوش "
                   "می‌دهد."))
-        if net.prefixlen < WIDEST_PREFIX:
+        if net.prefixlen < WIDEST_PREFIX[net.version]:
             raise ExposeError(
-                f"--allow-ips: {item} covers {net.num_addresses:,} addresses. "
-                "That is no restriction at all; list the networks you really "
-                "connect from",
-                M(f"{item} covers {net.num_addresses:,} addresses. That is no "
-                  "restriction at all; list the networks you really connect "
-                  "from.",
-                  f"{item} شامل {net.num_addresses:,} آدرس است. این عملاً "
-                  "محدودیت نیست؛ شبکه‌هایی را بنویس که واقعاً از آن‌ها وصل "
-                  "می‌شوی."))
-        text = str(net.network_address) if net.prefixlen == 32 else str(net)
+                f"--allow-ips: {item} is no restriction at all. Leave the "
+                "list empty to let everybody reach the login page",
+                M(f"{item} is no restriction at all. Leave the list empty to "
+                  "let everybody reach the login page.",
+                  f"{item} عملاً محدودیت نیست. اگر همه باید به صفحهٔ ورود "
+                  "برسند، لیست را خالی بگذار."))
+        text = (str(net.network_address) if net.prefixlen == net.max_prefixlen
+                else str(net))
         if text not in out:
             out.append(text)
-    return out
+    covered = any(ipaddress.ip_address(LOOPBACK) in ipaddress.ip_network(a)
+                  for a in out)
+    return out if covered or not out else [*out, LOOPBACK]
 
 
-def with_loopback(allow: list[str]) -> list[str]:
-    """Keep the SSH tunnel working. The allow-list applies to every request,
-    so without this a changed home address would lock the operator out of both
-    ways in. Reaching loopback already takes a login on this machine."""
-    covered = any(ipaddress.ip_address(LOOPBACK)
-                  in ipaddress.ip_network(a, strict=False) for a in allow)
-    return allow if covered else [*allow, LOOPBACK]
+def check_proxy(raw: str) -> str:
+    """The proxy's address. Nothing wider: whoever is in it can claim to be
+    any client. Empty or `off` means there is none."""
+    items = [x for x in re.split(r"[,\s]+", raw) if x]
+    if items == ["off"]:
+        return ""
+    for item in items:
+        try:
+            ipaddress.ip_address(item)
+        except ValueError:
+            raise ExposeError(
+                f"--trusted-proxy: {item!r} is not an IP address. Give the "
+                "one the proxy connects from",
+                M(f"Trusted proxy: {item} is not an IP address.",
+                  f"پروکسی مورد اعتماد: {item} آدرس IP نیست.")) from None
+    return ",".join(items)
+
+
+def check_tls(raw: str) -> tuple[str, str]:
+    """`CERT,KEY`, or `off`. The server would fail to start on a bad pair, so
+    find out now."""
+    if raw.strip() in ("", "off"):
+        return "", ""
+    cert, _, key = (x.strip() for x in raw.partition(","))
+    if not key:
+        raise ExposeError("--tls needs two files, CERT,KEY, or `off`. To make "
+                          "them: smartdns-dashboard make-cert --write-config")
+    try:
+        ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(cert, key)
+    except (OSError, ssl.SSLError) as exc:
+        raise ExposeError(f"--tls: the certificate {cert} with key {key} "
+                          f"cannot be used: {exc}") from None
+    return os.path.abspath(cert), os.path.abspath(key)
+
+
+# ----------------------------------------------------------------------
+# all of it together
+# ----------------------------------------------------------------------
+
+def own_pid() -> int:
+    """The running service, so its own listener is not mistaken for somebody
+    else's when the port stays the same."""
+    from .sources import sysinfo
+    return sysinfo.service_status(UNIT)["pid"]
+
+
+def plan(cfg: Config, listen: str | None = None, port: int | None = None,
+         allow_ips: str | None = None, trusted_proxy: str | None = None,
+         tls: str | None = None, service_pid: int = 0
+         ) -> tuple[list[Change], list[str]]:
+    """The config edits that make it so, and warnings about the port. None
+    leaves a value as it is. Raises ExposeError to refuse; writes nothing."""
+    want: dict[str, str] = {}
+    notes: list[str] = []
+    bind, port = cfg.bind[0], cfg.port if port is None else port
+    if listen not in (None, bind):
+        want["bind"] = bind = check_listen(listen)
+    if want or port != cfg.port:
+        want["port"] = str(port)
+        verdict = preflight.check_port(port, bind, ignore_pid=service_pid)
+        if verdict["fatal"]:
+            raise ExposeError(verdict["fatal"], M(
+                verdict["fatal"], "این پورت قابل استفاده نیست: "
+                + verdict["fatal"]))
+        notes = verdict["warnings"]
+    proxy = cfg.forwarded_allow_ips if cfg.behind_proxy else ""
+    if trusted_proxy is not None and trusted_proxy != proxy:
+        proxy = check_proxy(trusted_proxy)
+        want["behind_proxy"] = "true" if proxy else "false"
+        want["forwarded_allow_ips"] = proxy or LOOPBACK
+    if allow_ips is not None:
+        want["allow_ips"] = ", ".join(parse_allow_ips(allow_ips, bool(proxy)))
+    if tls is not None:
+        want["tls_cert"], want["tls_key"] = check_tls(tls)
+    # What a hand-edited config has to say before it loads (config._validate).
+    outside = bind not in THIS_MACHINE
+    if "bind" in want or (outside and not proxy):
+        want["exposed"] = "true" if outside else "false"
+    return [("server", k, v) for k, v in want.items()
+            if v != settings.current(cfg, "server", k)], notes
 
 
 # ----------------------------------------------------------------------
 # certificate
 # ----------------------------------------------------------------------
-
-def default_cert_paths(cfg: Config) -> tuple[str, str]:
-    """Next to the config file, which is root-only."""
-    d = os.path.dirname(os.path.abspath(cfg.path))
-    return os.path.join(d, "cert.pem"), os.path.join(d, "key.pem")
-
 
 def make_cert(cfg: Config, cert: str, key: str, days: int = 3650,
               cn: str | None = None) -> list[str]:
@@ -146,119 +228,3 @@ def make_cert(cfg: Config, cert: str, key: str, days: int = 3650,
     os.chmod(key, 0o600)
     os.chmod(cert, 0o644)
     return sans
-
-
-def _check_cert(cert: str, key: str) -> None:
-    """The server would fail to start on a bad pair, so find out now."""
-    try:
-        ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(cert, key)
-    except (OSError, ssl.SSLError) as exc:
-        raise ExposeError(f"the certificate {cert} with key {key} cannot be "
-                          f"used: {exc}") from None
-
-
-# ----------------------------------------------------------------------
-# on and off
-# ----------------------------------------------------------------------
-
-def own_pid() -> int:
-    """The running service, so its own listener is not mistaken for somebody
-    else's when the port stays the same."""
-    from .sources import sysinfo
-    return sysinfo.service_status(UNIT)["pid"]
-
-
-def turn_on(cfg: Config, port: int, allow_ips: str | None,
-            service_pid: int = 0,
-            preview: bool = False) -> tuple[list[Change], list[Msg | str]]:
-    """Returns (config changes, notes). Raises ExposeError to refuse.
-
-    Creates the certificate if one is needed; otherwise touches nothing. A
-    preview does not even do that.
-    """
-    allow = with_loopback(parse_allow_ips(allow_ips))
-    if cfg.behind_proxy:
-        raise ExposeError(
-            "this server is set up for a reverse proxy (behind_proxy = true). "
-            "--expose is for a server without one: pick one way in.\n"
-            "  To switch, first run: reconfigure --behind-proxy false",
-            BEHIND_PROXY)
-    verdict = preflight.check_port(port, "0.0.0.0", ignore_pid=service_pid)
-    if verdict["fatal"]:
-        raise ExposeError(verdict["fatal"], M(
-            verdict["fatal"], "این پورت قابل استفاده نیست: "
-            + verdict["fatal"]))
-    notes: list[Msg | str] = list(verdict["warnings"])
-
-    cert, key = cfg.tls_cert, cfg.tls_key
-    if not cfg.serving_https:
-        cert, key = default_cert_paths(cfg)
-        if os.path.exists(cert) and os.path.exists(key):
-            notes.append(M(f"using the existing certificate {cert}",
-                           f"از گواهی موجود {cert} استفاده می‌شود"))
-        elif os.path.exists(cert) or os.path.exists(key):
-            raise ExposeError(f"only one of {cert} and {key} exists; restore "
-                              "the other or remove it")
-        elif preview:
-            notes.append(M("a self-signed certificate will be created; the "
-                           "browser will warn about it once",
-                           "یک گواهی self-signed ساخته می‌شود؛ مرورگر یک بار "
-                           "درباره‌اش هشدار می‌دهد"))
-        else:
-            make_cert(cfg, cert, key)
-            notes.append(f"created a self-signed certificate {cert}; the "
-                         "browser will warn about it once")
-    if not preview or os.path.exists(cert):
-        _check_cert(cert, key)
-    return [
-        ("server", "bind", "0.0.0.0"),
-        ("server", "port", str(port)),
-        ("server", "exposed", "true"),
-        ("server", "allow_ips", ", ".join(allow)),
-        ("server", "tls_cert", cert),
-        ("server", "tls_key", key),
-    ], notes
-
-
-def turn_off(cfg: Config) -> tuple[list[Change], list[Msg | str]]:
-    """Back to loopback and the SSH tunnel. The port stays as it is."""
-    if cfg.behind_proxy:
-        raise ExposeError("this server is set up for a reverse proxy "
-                          "(behind_proxy = true), which --expose does not "
-                          "manage. Nothing to turn off.", BEHIND_PROXY)
-    changes = [("server", "bind", LOOPBACK), ("server", "exposed", "false")]
-    notes: list[Msg | str] = []
-    if cfg.allow_ips:
-        # Kept, so that a later hand edit of `bind` is not wide open.
-        changes.append(("server", "allow_ips",
-                        ", ".join(with_loopback(cfg.allow_ips))))
-    if (cfg.tls_cert, cfg.tls_key) == default_cert_paths(cfg):
-        changes += [("server", "tls_cert", ""), ("server", "tls_key", "")]
-        notes.append(M("plain http again, inside the SSH tunnel. The "
-                       "certificate files stay for next time",
-                       "دوباره http ساده، داخل تونل SSH. فایل‌های گواهی برای "
-                       "دفعه‌ی بعد می‌مانند"))
-    return changes, notes
-
-
-def reminder(cfg: Config) -> str:
-    """What is left to do outside this machine."""
-    public = cfg.spoof_ip or "<public-ip>"
-    admins = [a for a in cfg.allow_ips if a != LOOPBACK]
-    lists = "\n".join(
-        f"    /ip firewall address-list add list=DashAdmins address={a}"
-        for a in admins)
-    return f"""\
-The router still has to let it through. On the MikroTik, port {cfg.port} needs a
-DNAT rule and a filter rule, limited to the same addresses:
-
-{lists}
-    /ip firewall nat add chain=dstnat action=dst-nat protocol=tcp \\
-        dst-address={public} dst-port={cfg.port} src-address-list=DashAdmins \\
-        to-addresses={cfg.resolved_local_ip} to-ports={cfg.port} comment="smartdns dashboard"
-    /ip firewall filter add chain=forward action=accept protocol=tcp \\
-        dst-address={cfg.resolved_local_ip} dst-port={cfg.port} \\
-        src-address-list=DashAdmins comment="dashboard allow"
-
-The accept rule must sit above any drop rule. Then open:
-    https://{public}:{cfg.port}{cfg.root_path}/"""

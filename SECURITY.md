@@ -43,8 +43,7 @@ a proxy. There is no bounty; this is a small self-hosted tool.
   account is intended to have root-equivalent power; that is the design, not a
   bug.
 - Exposing the port to the internet with no `allow_ips`, no TLS and a weak
-  password. `check` and a banner in the dashboard warn about the first two, and
-  the login page about plain HTTP.
+  password. `check`, the Settings panel and the login page warn about plain HTTP.
 - Running with `forwarded_allow_ips = *`. A startup warning covers it.
 - Self-signed certificate warnings from `make-cert`. Expected; a browser
   warning once is a far smaller problem than a plaintext password.
@@ -83,9 +82,10 @@ Tests for most of these live in `tests/test_app.py`,
 - [ ] `bind = 127.0.0.1` unless you have a reason
 - [ ] a long random password; consider a separate read-only account for anyone
       who only needs to look
-- [ ] `allow_ips` set if the port is reachable from anywhere but loopback
-- [ ] TLS: either `behind_proxy` with a proxy terminating it, or
-      `tls_cert`/`tls_key`
+- [ ] if the port is reachable from anywhere but loopback: a firewall or
+      `allow_ips` decides who reaches it
+- [ ] HTTPS: a proxy in front that terminates it (`--trusted-proxy`), or
+      `tls_cert`/`tls_key`. Plain HTTP only on a private network
 - [ ] `forwarded_allow_ips` is the proxy's address, not `*`
 - [ ] `/metrics` disabled, unless something really scrapes it
 - [ ] `/triage` disabled unless you want players using it

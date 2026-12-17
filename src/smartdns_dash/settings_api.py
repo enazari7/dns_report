@@ -102,15 +102,13 @@ def register(app: FastAPI, cfg: Config, state: AppState,
 
     # -- what is set ---------------------------------------------------
     def access_now() -> dict:
-        outside = cfg.is_public_bind
         return {
+            **cfg.listening(),
+            "trusted_proxy": (cfg.forwarded_allow_ips if cfg.behind_proxy
+                              else ""),
             "allow_ips": cfg.allow_ips,
-            "bind": cfg.bind, "port": cfg.port, "https": cfg.serving_https,
-            "behind_proxy": cfg.behind_proxy,
-            "outside": outside,
+            "addresses": configmod.local_addresses(),
             "can_restart": state.trial.restart is not None,
-            "reminder": (expose.reminder(cfg)
-                         if outside and not cfg.behind_proxy else None),
             "trial": state.trial.state(),
         }
 
@@ -161,72 +159,71 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                            "role": cfg.health_role}}
 
     # -- who may open it -----------------------------------------------
-    def access_plan(body: dict, addr: str, preview: bool) -> dict:
+    def access_plan(body: dict, addr: str) -> dict:
         """What the change is and whom it would lock out. Refuses by raising;
-        with `preview` it touches nothing."""
-        what = body.get("what")
-        notes: list = []
-        if what == "allow":
-            raw = body.get("allow_ips")
-            if not isinstance(raw, list) or len(raw) > 200:
-                raise HTTPException(400, "allow_ips must be a list")
-            text = " ".join(map(str, raw))
-            if not text.strip() and cfg.is_public_bind and not cfg.behind_proxy:
-                raise Refused(400, "The dashboard can be reached from outside, "
-                              "so the list cannot be empty: only the password "
-                              "would be left. Switch that access off first.",
-                              "داشبورد از بیرون در دسترس است، پس لیست نمی‌تواند "
-                              "خالی باشد؛ فقط رمز می‌ماند. اول دسترسی از بیرون "
-                              "را خاموش کن.")
-            allow = expose.with_loopback(
-                expose.parse_allow_ips(text) if text.strip() else [])
-            changes = [("server", "allow_ips", ", ".join(allow))]
-        elif what in ("open", "close"):
-            if state.trial.restart is None:
-                raise Refused(409, "This needs a restart, which this process "
-                              "cannot do.", "این کار به راه‌اندازی دوباره نیاز "
-                              "دارد که این پردازه نمی‌تواند انجام دهد.")
-            if what == "open":
-                port = body.get("port")
-                if not isinstance(port, int) or isinstance(port, bool):
-                    raise Refused(400, "The port must be a number.",
-                                  "پورت باید عدد باشد.")
-                admins = [a for a in cfg.allow_ips if a != expose.LOOPBACK]
-                changes, notes = expose.turn_on(
-                    cfg, port, " ".join(admins), service_pid=os.getpid(),
-                    preview=preview)
-            else:
-                if not cfg.is_public_bind:
-                    raise Refused(400, "It is only reachable from this "
-                                  "machine already.", "همین حالا هم فقط از "
-                                  "خود این ماشین در دسترس است.")
-                changes, notes = expose.turn_off(cfg)
-        else:
-            raise HTTPException(400, "what must be allow, open or close")
-
-        new = {(s, k): v for s, k, v in changes}
-        allow = configmod._split_list(
-            new.get(("server", "allow_ips"), ", ".join(cfg.allow_ips)))
-        after = dataclasses.replace(
-            cfg, allow_ips=allow,
-            bind=[new.get(("server", "bind"), ",".join(cfg.bind))],
-            port=int(new.get(("server", "port"), cfg.port)),
-            tls_cert=new.get(("server", "tls_cert"), cfg.tls_cert),
-            tls_key=new.get(("server", "tls_key"), cfg.tls_key))
-        out = not configmod.allowed_client(after, addr) or (
-            what == "close" and addr not in configmod.LOOPBACK)
-        before = [(s, k, settings.current(cfg, s, k)) for s, k, _ in changes]
-        diff = settings.describe(before, changes)
-        if not diff:
+        changes nothing."""
+        listen, port = body.get("listen"), body.get("port")
+        allow, proxy = body.get("allow_ips"), body.get("trusted_proxy")
+        if (not isinstance(listen, str | None)
+                or not isinstance(proxy, str | None)
+                or not isinstance(allow, list | None)
+                or len(allow or ()) > 200):
+            raise HTTPException(400, "listen and trusted_proxy must be text, "
+                                "allow_ips a list")
+        if not isinstance(port, int | None) or isinstance(port, bool):
+            raise Refused(400, "The port must be a number.",
+                          "پورت باید عدد باشد.")
+        settings.refuse_during_trial(cfg.path)
+        # The restart takes the whole file, so nothing may wait in it that this
+        # form does not show and nobody would be asked to confirm.
+        try:
+            in_file = configmod.load(cfg.path)
+        except configmod.ConfigError as exc:
+            raise Refused(400, f"The config file does not load: {exc}",
+                          f"فایل تنظیمات بارگذاری نمی‌شود: {exc}") from exc
+        waiting = [k for k in expose.KEYS if settings.current(
+            in_file, "server", k) != settings.current(cfg, "server", k)]
+        if waiting:
+            raise Refused(
+                409, "The config file has changes that are not active yet "
+                f"({', '.join(waiting)}). Restart the dashboard first: "
+                "systemctl restart smartdns-dashboard",
+                f"فایل تنظیمات تغییراتی دارد که هنوز فعال نیست "
+                f"({'، '.join(waiting)}). اول داشبورد را دوباره راه‌اندازی کن: "
+                "systemctl restart smartdns-dashboard")
+        changes, notes = expose.plan(
+            cfg, listen, port,
+            None if allow in (None, cfg.allow_ips) else " ".join(
+                map(str, allow)), proxy, service_pid=os.getpid())
+        if not changes:
             raise Refused(400, "That is how it is set already.",
                           "همین حالا هم همین‌طور تنظیم است.")
-        return {"what": what, "changes": changes, "notes": notes,
-                "diff": diff, "locks_out": addr if out else None,
-                "https": after.serving_https, "port": after.port,
-                "allow_ips": allow,
-                "reminder": (expose.reminder(after) if what != "close"
-                             and after.is_public_bind
-                             and not cfg.behind_proxy else None)}
+        restart = state.trial.needs_restart(changes)
+        if restart and state.trial.restart is None:
+            raise Refused(409, "This needs a restart, which this process "
+                          "cannot do.", "این کار به راه‌اندازی دوباره نیاز "
+                          "دارد که این پردازه نمی‌تواند انجام دهد.")
+        new = {k: v for _, k, v in changes}
+        after = dataclasses.replace(
+            cfg, bind=[new["bind"]] if "bind" in new else cfg.bind,
+            port=int(new.get("port", cfg.port)),
+            behind_proxy=new.get("behind_proxy",
+                                 str(cfg.behind_proxy)).lower() == "true",
+            allow_ips=configmod._split_list(
+                new.get("allow_ips", ", ".join(cfg.allow_ips))))
+        # Listening on loopback already, a proxy on this machine brought them.
+        out = not configmod.allowed_client(after, addr) or (
+            "bind" in new and not after.is_public_bind
+            and addr not in configmod.LOOPBACK)
+        before = [(s, k, settings.current(cfg, s, k)) for s, k, _ in changes]
+        return {"changes": changes, "notes": notes, "restart": restart,
+                # Only what can cut the operator off has to be confirmed. Who
+                # counts as whom matters once there is a list.
+                "on_trial": bool({"bind", "port", "allow_ips"} & new.keys()
+                                 or after.allow_ips),
+                "diff": settings.describe(before, changes),
+                "locks_out": addr if out else None,
+                **after.listening(), "allow_ips": after.allow_ips}
 
     def public(plan: dict) -> dict:
         return {k: v for k, v in plan.items() if k != "changes"}
@@ -238,7 +235,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                             only_refusals=True):
             body = await body_of(request)
             return public(await asyncio.to_thread(
-                access_plan, body, guards.client_addr(request), True))
+                access_plan, body, guards.client_addr(request)))
 
     @app.post("/api/settings/access/apply")
     async def api_access_apply(request: Request,
@@ -246,7 +243,6 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         addr = guards.client_addr(request)
         async with recorded(request, sess, "settings:access") as entry:
             body = await body_of(request)
-            entry.target = str(body.get("what"))[:20]
 
             def work() -> dict:
                 run = update.last_run(cfg)
@@ -256,8 +252,8 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                                   "به‌روزرسانی است. یک دقیقهٔ دیگر دوباره "
                                   "امتحان کن.")
                 with state.trial.lock:
-                    # Refused before a certificate is created for nothing.
-                    plan = access_plan(body, addr, True)
+                    plan = access_plan(body, addr)
+                    entry.target = ", ".join(k for _, k, _ in plan["changes"])
                     entry.diff = plan["diff"]
                     if plan["locks_out"] and body.get("confirm") != addr:
                         raise Refused(
@@ -265,15 +261,16 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                             "you are connected from. Type it to confirm.",
                             f"این تغییر راه {addr} را می‌بندد؛ یعنی همان آدرسی "
                             "که از آن وصلی. برای تأیید همان را تایپ کن.")
-                    if plan["what"] != "allow":
-                        plan = access_plan(body, addr, False)
-                    trial = state.trial.begin(plan["changes"], "access",
-                                              sess.get("u") or "?")
-                    entry.backup = trial["backup"]
+                    if plan["on_trial"]:
+                        entry.backup = state.trial.begin(
+                            plan["changes"], "access",
+                            sess.get("u") or "?")["backup"]
+                        entry.detail = "on trial until it is confirmed"
+                    else:
+                        entry.backup = state.trial.change(plan["changes"])
                     return plan
             plan = await asyncio.to_thread(work)
             state.trial.watch()
-            entry.detail = "on trial until it is confirmed"
             return {**public(plan), "trial": state.trial.state()}
 
     async def decide(request: Request, sess: dict, how: str) -> dict:

@@ -55,12 +55,13 @@ ALMOST_FULL = 97            # percent; from here on it is about to fail
 @dataclass
 class Problem:
     """Something a check found. `key` names it across runs, `needs` is how
-    many runs in a row have to find it before it becomes an event. 0: never,
-    it is only shown."""
+    many runs in a row have to find it before it counts as a problem. 0:
+    never, it is only shown. `short` is the same in a few words."""
     key: str
     severity: str
     subject: str
     detail: Msg
+    short: Msg
     needs: int = 1
     fix: str = ""
 
@@ -185,6 +186,7 @@ def services(look: Look) -> Result:
             unit, "critical", unit,
             M(f"{unit} is not running ({word}).",
               f"سرویس {unit} در حال اجرا نیست ({word})."),
+            M(f"{unit} is not running", f"{unit} در حال اجرا نیست"),
             needs=0 if unit in look.watched else 1,
             fix=f"journalctl -u {unit} -n 50 --no-pager; {again}"))
     if starts is None:
@@ -209,6 +211,7 @@ def services(look: Look) -> Result:
               f"بار ساعت {at}. "
               + ("تغییری که از همین داشبورد اعمال شود همین کار را می‌کند."
                  if own else "تا بالا بیاید، کلاینت‌ها جواب DNS نمی‌گیرند.")),
+            M("dnsdist restarted", "dnsdist ری‌استارت شد"),
             fix="journalctl -u dnsdist -u unbound -u provider-downloads "
                 "--since '24 hours ago' --no-pager -o short-iso "
                 "| grep -E 'Started|Stopping' | tail -20"))
@@ -278,6 +281,8 @@ def dns(look: Look) -> Result:
               f"DNS این سرور به {i18n.fa(answered)} اسم از {i18n.fa(total)} اسم "
               "تازه جواب داد. اسم‌هایی که در لیست نیستند به unbound و از آنجا "
               "به resolverهای عمومی می‌روند."),
+            M(f"{answered} of {total} names answered",
+              f"جواب به {i18n.fa(answered)} اسم از {i18n.fa(total)}"),
             needs=2,
             fix=f"unbound-control reload; {reapply(cfg)}; dig +short "
                 f"@{targets[0]} {cfg.health_psn_name}".rstrip()))
@@ -302,6 +307,8 @@ def dns(look: Look) -> Result:
                   f"answer is: {_said(got)}. Clients go past the proxy.",
                   f"{spoof} باید آدرس همین سرور، {want}، را بگیرد ولی جواب این "
                   f"است: {_said(got)}. کلاینت‌ها پروکسی را دور می‌زنند."),
+                M(f"{spoof} goes past the proxy",
+                  f"{spoof} از پروکسی نمی‌گذرد"),
                 needs=2, fix=reapply(cfg)))
         elif want not in got["addresses"]:
             problems.append(Problem(
@@ -311,7 +318,9 @@ def dns(look: Look) -> Result:
                   "name that is listed in [health] spoof_name.",
                   f"{spoof} در لیست این سرور نیست، پس معلوم نمی‌کند اسم‌های لیست "
                   "آدرس این سرور را می‌گیرند یا نه. در [health] spoof_name "
-                  "اسمی از لیست بگذار."), needs=2))
+                  "اسمی از لیست بگذار."),
+                M("the test name is not listed", "اسم آزمایش در لیست نیست"),
+                needs=2))
     fine = (M(f"All {total} new names were answered, and {spoof} gets this "
               "server's address.", f"هر {i18n.fa(total)} اسم تازه جواب گرفت و "
               f"{spoof} آدرس همین سرور را می‌گیرد.") if spoof and want
@@ -334,12 +343,14 @@ def psn(look: Look) -> Result:
             M(f"{name} should go directly on this server, but it gets this "
               f"server's own address: {_said(got)}.",
               f"{name} باید روی این سرور مستقیم برود، ولی آدرس خود سرور را "
-              f"می‌گیرد: {_said(got)}."), needs=2, fix=reapply(cfg)))
+              f"می‌گیرد: {_said(got)}."),
+            M("not direct", "مستقیم نیست"), needs=2, fix=reapply(cfg)))
     elif not got["addresses"]:
         problems.append(Problem(
             "direct", "warning", name,
             M(f"{name} got no address: {_said(got)}.",
-              f"{name} آدرسی نگرفت: {_said(got)}."), needs=2,
+              f"{name} آدرسی نگرفت: {_said(got)}."),
+            M("no address", "بدون آدرس"), needs=2,
             fix=reapply(cfg)))
     return _judged(problems, M(
         f"{name} goes directly, not through this server.",
@@ -366,6 +377,7 @@ def server(look: Look) -> Result:
             key, "critical" if full else "warning", en,
             M(f"{en} is at {value:g}% (limit {limit:g}%).",
               f"{fa} به {_n(value)}٪ رسیده (حد {_n(limit)}٪)."),
+            M(f"{en} {value:g}%", f"{fa} {_n(value)}٪"),
             needs=needs, fix=fix))
 
     cpu = look.sampler.average("cpu", 5)
@@ -416,6 +428,7 @@ def dashboard(look: Look) -> Result:
               f"10 minutes (now {cpu:g}%).",
               f"داشبورد ۱۰ دقیقه بیش از {i18n.fa(SELF_CPU)}٪ سهم پردازنده‌اش را "
               f"مصرف کرده (حالا {_n(cpu)}٪)."),
+            M(f"CPU {cpu:g}%", f"پردازنده {_n(cpu)}٪"),
             fix="ps aux --sort=-%cpu | head"))
     if limits.get("mem_max") and s.over("self_mem_held", SELF_MEM):
         problems.append(Problem(
@@ -424,6 +437,7 @@ def dashboard(look: Look) -> Result:
               f"for 10 minutes (now {mem:g}%).",
               f"داشبورد ۱۰ دقیقه بیش از {i18n.fa(SELF_MEM)}٪ سقف حافظه‌اش را "
               f"نگه داشته (حالا {_n(mem)}٪)."),
+            M(f"memory {mem:g}%", f"حافظه {_n(mem)}٪"),
             fix="systemctl status smartdns-dashboard --no-pager"))
     used = row["self_mem"] or 0
     return _judged(problems, M(
@@ -521,7 +535,9 @@ def sniproxy_errors(look: Look) -> Result:
             problems.append(Problem(
                 f"log:{unit}", "warning", unit,
                 M(f"The error log of {unit} cannot be read: {exc}.",
-                  f"لاگ خطای {unit} خوانده نمی‌شود: {exc}."), needs=2,
+                  f"لاگ خطای {unit} خوانده نمی‌شود: {exc}."),
+                M(f"the log of {unit} is unreadable",
+                  f"لاگ {unit} خوانده نمی‌شود"), needs=2,
                 fix=f"ls -l {path}"))
             continue
         if got is None:
@@ -544,7 +560,9 @@ def sniproxy_errors(look: Look) -> Result:
                   "destination or the tunnel has a problem.",
                   f"{unit}: در {i18n.fa(mins)} دقیقه {i18n.fa(kinds['origin'])} "
                   "اتصال به مقصدها رد شد یا جواب نگرفت. مقصد یا تونل مشکل "
-                  "دارد."), needs=2,
+                  "دارد."),
+                M(f"{kinds['origin']} at {unit}",
+                  f"{i18n.fa(kinds['origin'])} تا در {unit}"), needs=2,
                 fix=f"tail -n 2000 {path} | grep '(server)' | tail -20"))
     if not problems and not logs:
         return Result(M("There is no sniproxy error log on this server.",
@@ -576,9 +594,9 @@ def relay(look: Look) -> Result:
     lists = [cfg.relay_list, cfg.direct_list]
     missing = [p for p in lists if not os.path.isfile(p)]
 
-    def wrong(what: Msg, details: list | None = None, key: str = "wrong",
-              needs: int = 2, fix: str = "") -> Result:
-        return _judged([Problem(key, "warning", "relay", what, needs,
+    def wrong(what: Msg, short: Msg, details: list | None = None,
+              key: str = "wrong", needs: int = 2, fix: str = "") -> Result:
+        return _judged([Problem(key, "warning", "relay", what, short, needs,
                                 fix or reapply(cfg))], what, details)
     if missing:
         return wrong(M(
@@ -587,6 +605,7 @@ def relay(look: Look) -> Result:
             "اجرا نشد چون این فایل‌ها نیستند: "
             f"{'، '.join(map(_ltr, missing))}. اسکریپت "
             "آن‌ها را می‌ساخت و با این کار قانون‌ها اعمال می‌شدند."),
+            M("not run, files are missing", "اجرا نشد، فایل‌ها نیستند"),
             key="lists", needs=1, fix=f"ls -l {' '.join(lists)}")
     try:
         proc = look.run([script, "--check"], capture_output=True, text=True,
@@ -594,7 +613,8 @@ def relay(look: Look) -> Result:
     except subprocess.TimeoutExpired:
         return wrong(M(
             f"The check did not finish within {RELAY_TIMEOUT_S} seconds.",
-            f"بررسی در {i18n.fa(RELAY_TIMEOUT_S)} ثانیه تمام نشد."))
+            f"بررسی در {i18n.fa(RELAY_TIMEOUT_S)} ثانیه تمام نشد."),
+            M("the check did not finish", "بررسی تمام نشد"))
     except OSError as exc:
         return _failed(cfg.relay_script, str(exc))
     # It always prints this one, as a reminder about the router.
@@ -607,10 +627,13 @@ def relay(look: Look) -> Result:
     if bad:
         return wrong(M(f"{len(bad)} rule(s) are wrong or missing.",
                        f"{i18n.fa(len(bad))} قانون اشتباه است یا نیست."),
+                     M(f"{len(bad)} wrong or missing",
+                       f"{i18n.fa(len(bad))} مورد اشتباه یا ناموجود"),
                      bad[:20])
     return wrong(M(
         f"The check ended without OK (exit code {proc.returncode}).",
         f"بررسی بدون OK تمام شد (کد خروج {i18n.fa(proc.returncode)})."),
+        M("ended without OK", "بدون OK تمام شد"),
         [*lines, *(proc.stderr or "").splitlines()][-5:])
 
 
@@ -646,12 +669,14 @@ def timers(look: Look) -> Result:
                   "with it: each time DNS is gone for most of a minute.",
                   f"تایمر {unit} روشن است. مدام unbound و همراهش dnsdist را "
                   "ری‌استارت می‌کند و هر بار نزدیک یک دقیقه DNS قطع می‌شود."),
+                M(f"{name} is on", f"{name} روشن است"),
                 fix=f"systemctl disable --now {unit}"))
         elif name not in allowed:
             problems.append(Problem(
                 name, "warning", unit,
                 M(f"{unit} is on, but it is not one of the allowed timers.",
                   f"تایمر {unit} روشن است ولی جزو تایمرهای مجاز نیست."),
+                M(f"{name} is on", f"{name} روشن است"),
                 fix=f"systemctl cat {unit}; systemctl disable --now {unit}"))
     return _judged(problems, M("Only allowed timers are on.",
                                "فقط تایمرهای مجاز روشن‌اند."),
@@ -688,6 +713,13 @@ def parse_unbound(directory: str) -> dict:
     return {"files": files, "zones": zones, "options": options}
 
 
+def _zone(name: str) -> Msg:
+    """A forward-zone in words. The one for everything is called ".", which
+    in a sentence looks like a name that was forgotten."""
+    return (M("all names (the root zone)", "همهٔ اسم‌ها (zone ریشه)")
+            if name == "." else M(name, _ltr(name)))
+
+
 def unbound_config(look: Look) -> Result:
     cfg = look.cfg
     try:
@@ -699,42 +731,60 @@ def unbound_config(look: Look) -> Result:
         return _failed(cfg.unbound_dir, str(exc))
     problems: list[Problem] = []
 
-    def add(key: str, en: str, fa: str, fix: str = "dns-harden.sh") -> None:
-        problems.append(Problem(key, "warning", "unbound", M(en, fa), fix=fix))
+    def add(key: str, short: Msg, en: str, fa: str,
+            fix: str = "dns-harden.sh") -> None:
+        problems.append(Problem(key, "warning", "unbound", M(en, fa), short,
+                                fix=fix))
 
     root, want = got["zones"].get(".", set()), set(cfg.health_forwarders)
-    if root != want:
-        add("forwarders",
-            f"unbound forwards to {', '.join(sorted(root)) or 'nobody'}, and "
-            f"not exactly to {', '.join(sorted(want))}.",
-            f"unbound به {'، '.join(sorted(root)) or 'هیچ‌جا'} می‌فرستد، نه دقیقاً "
-            f"به {'، '.join(sorted(want))}.")
-    google = sorted(z for z, a in got["zones"].items() if a & GOOGLE_DNS)
+    if not root and want:
+        add("forwarders", M("no forwarders", "بدون forwarder"),
+            "unbound has no forwarders for all names. Expected: "
+            f"{', '.join(sorted(want))}.",
+            "در unbound برای همهٔ اسم‌ها هیچ forwarderی نیست. باید این‌ها "
+            f"باشند: {'، '.join(sorted(want))}.")
+    elif root != want:
+        add("forwarders", M("other forwarders", "forwarderهای دیگر"),
+            f"unbound forwards to {', '.join(sorted(root))}. Expected: "
+            f"{', '.join(sorted(want)) or 'no forwarders'}.",
+            f"unbound به {'، '.join(sorted(root))} می‌فرستد. باید این‌ها باشند: "
+            f"{'، '.join(sorted(want)) or 'بدون forwarder'}.")
+    google = [_zone(z) for z, a in sorted(got["zones"].items())
+              if a & GOOGLE_DNS]
     if google and not want & GOOGLE_DNS:
-        add("google", f"Google DNS is used for: {', '.join(google)}",
-            f"از DNS گوگل استفاده می‌شود برای: {'، '.join(google)}")
+        add("google", M("Google DNS", "DNS گوگل"),
+            "Google DNS is used for: "
+            f"{', '.join(z['en'] for z in google)}.",
+            "از DNS گوگل استفاده می‌شود برای: "
+            f"{'، '.join(z['fa'] for z in google)}.")
     if cfg.health_quad9_file and cfg.health_quad9_file not in got["files"]:
-        add("quad9", f"{cfg.health_quad9_file} is missing: Sony and Akamai "
+        add("quad9", M("no Quad9 file", "بدون فایل Quad9"),
+            f"{cfg.health_quad9_file} is missing: Sony and Akamai "
             "names do not go to Quad9.",
-            f"فایل {cfg.health_quad9_file} نیست: اسم‌های سونی و Akamai به Quad9 "
-            "نمی‌روند.")
+            f"فایل {_ltr(cfg.health_quad9_file)} نیست: اسم‌های سونی و Akamai "
+            "به Quad9 نمی‌روند.")
     if PROVIDER_CONF in got["files"]:
-        add("provider", f"{PROVIDER_CONF} is there. It belongs to {PROVIDER}, "
-            "which must not run.", f"فایل {PROVIDER_CONF} هست. مال {PROVIDER} "
-            "است که نباید اجرا شود.",
+        add("provider", M("a file too many", "یک فایل اضافه"),
+            f"{PROVIDER_CONF} is there. It belongs to {PROVIDER}, "
+            "which must not run.", f"فایل {_ltr(PROVIDER_CONF)} هست. مال "
+            f"{PROVIDER} است که نباید اجرا شود.",
             f"mv {cfg.unbound_dir}/{PROVIDER_CONF} /root/; unbound-control "
             f"reload; {reapply(cfg)}")
     timeout = got["options"].get("serve-expired-client-timeout")
     if timeout != str(cfg.health_expired_client_timeout):
-        add("timeout", "serve-expired-client-timeout is "
-            f"{timeout or 'not set'}, not "
-            f"{cfg.health_expired_client_timeout}.",
-            f"مقدار serve-expired-client-timeout برابر {timeout or 'هیچ'} است، نه "
-            f"{cfg.health_expired_client_timeout}.")
+        want_ms = cfg.health_expired_client_timeout
+        add("timeout", M("timeout", "timeout"),
+            "serve-expired-client-timeout is "
+            f"{timeout or 'not set (unbound default)'}. Expected: {want_ms}.",
+            "گزینهٔ serve-expired-client-timeout "
+            + (f"برابر {i18n.fa(timeout)} است." if timeout
+               else "تنظیم نشده است (پیش‌فرض unbound).")
+            + f" باید {i18n.fa(want_ms)} باشد.")
     return _judged(problems, M(
         "The forwarders, files and timeout are the expected ones.",
         "forwarderها، فایل‌ها و timeout همان‌هایی هستند که باید."),
-        [f"{zone} -> {', '.join(sorted(addrs))}"
+        [M(f"{_zone(zone)['en']}: {', '.join(sorted(addrs)) or 'nothing'}",
+           f"{_zone(zone)['fa']}: {'، '.join(sorted(addrs)) or 'هیچ'}")
          for zone, addrs in sorted(got["zones"].items())][:12]
         + [", ".join(got["files"])])
 
@@ -763,7 +813,9 @@ def unbound_stats(look: Look) -> Result:
             M(f"unbound dropped {new} queries since the last look, because "
               "too many were waiting for an answer.",
               f"unbound از بررسی قبلی {i18n.fa(new)} پرس‌وجو را رها کرده، چون "
-              "تعداد زیادی منتظر جواب بودند."), needs=2,
+              "تعداد زیادی منتظر جواب بودند."),
+            M(f"{new} queries dropped", f"{i18n.fa(new)} پرس‌وجو رها شده"),
+            needs=2,
             fix="unbound-control stats_noreset "
                 "| grep -E 'requestlist|recursion'"))
     ms = f"{wait * 1000:.0f}"
@@ -815,12 +867,15 @@ def exit_ips(look: Look) -> Result:
               "connections use as well.",
               "هیچ‌کدام از دو سایتی که آدرس خروجی عمومی را می‌گویند جواب نداد. "
               "این به تونل اشاره می‌کند که اتصال‌های پروکسی‌شده هم از آن "
-              "می‌روند."), fix=see))
+              "می‌روند."),
+            M("no answer through the tunnel", "بی‌جواب از راه تونل"),
+            fix=see))
     if not found["google"]:
         problems.append(Problem(
             "google", "warning", "Google exit",
             M("The site that tells the Google exit address did not answer.",
               "سایتی که آدرس خروجی گوگل را می‌گوید جواب نداد."),
+            M("the Google address is not known", "آدرس گوگل معلوم نیست"),
             needs=0, fix=see))
     for which, change in changed.items():
         en, fa = words[which]
@@ -828,12 +883,15 @@ def exit_ips(look: Look) -> Result:
         text = M(f"The {en} exit address changed from {change['from']} to "
                  f"{change['to']} ({when}).",
                  f"آدرس خروجی {fa} از {change['from']} به {change['to']} عوض شد "
-                 f"({when}).")
-        details.append(text)
-        if look.now - change["at"] < CHANGE_SHOWN_S:
-            # With the address in its name, each change is one event.
-            problems.append(Problem(f"{which}:{change['to']}", "warning",
-                                    f"{en} exit", text, fix=see))
+                 f"({_ltr(when)}).")
+        if look.now - change["at"] >= CHANGE_SHOWN_S:
+            details.append(text)
+        else:
+            # With the address in its name, each change is something new.
+            problems.append(Problem(
+                f"{which}:{change['to']}", "warning", f"{en} exit", text,
+                M(f"the {en} address changed", f"آدرس {fa} عوض شد"),
+                fix=see))
     return _judged(problems, M(
         f"Public {found['public']}, Google {found['google']}.",
         f"عمومی {found['public']}، گوگل {found['google']}."), details,
@@ -860,6 +918,7 @@ def kernel(look: Look) -> Result:
             M("In the last 24 hours the kernel ended a process for lack of "
               "memory.", "در ۲۴ ساعت گذشته کرنل به‌خاطر کمبود حافظه پردازه‌ای را "
               "بسته است."),
+            M("out of memory", "کمبود حافظه"),
             fix="journalctl -k --since '24 hours ago' --no-pager "
                 "| grep -iE 'out of memory|oom-kill'"))
     if full:
@@ -869,6 +928,7 @@ def kernel(look: Look) -> Result:
               "the connection table is full. New connections were dropped.",
               f"کرنل در ۲۴ ساعت گذشته {i18n.fa(len(full))} بار گفته جدول "
               "اتصال‌ها پر است. اتصال‌های تازه رها شده‌اند."),
+            M("connection table full", "جدول اتصال‌ها پر"),
             fix="sysctl net.netfilter.nf_conntrack_max "
                 "net.netfilter.nf_conntrack_count"))
     return _judged(problems, M(
@@ -901,6 +961,7 @@ def logs(look: Look) -> Result:
             M(f"/var/log grows by {grown} MB an hour and is now {mb:.0f} MB.",
               f"{_ltr('/var/log')} ساعتی {i18n.fa(grown)} مگابایت بزرگ می‌شود و حالا "
               f"{i18n.fa(f'{mb:.0f}')} مگابایت است."),
+            M(f"{grown} MB an hour", f"ساعتی {i18n.fa(grown)} مگابایت"),
             fix="du -xh --max-depth=2 /var/log | sort -h | tail"))
     return _judged(problems, M(
         f"/var/log holds {mb:.0f} MB"
@@ -943,6 +1004,7 @@ def warnings(look: Look) -> Result:
             "repeated", "warning", "dnsdist, unbound",
             M(f"The same warning came {n} times in an hour: {text}",
               f"یک هشدار در یک ساعت {i18n.fa(n)} بار تکرار شده: {text}"),
+            M(f"the same one {n} times", f"یکی {i18n.fa(n)} بار"),
             fix="journalctl -u dnsdist -u unbound --since '1 hour ago' "
                 "--no-pager -p warning | tail -50"))
     n = sum(kinds.values())

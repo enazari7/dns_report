@@ -427,6 +427,10 @@ def test_still_no_external_origins(client):
         body = client.get(path).text
         assert "https://" not in body.replace(
             "https://api.telegram.org", "")   # a configured notifier target
+        # The CSRF token is random letters, which spell "cdn" now and then.
+        token = re.search(r'data-csrf="([^"]+)"', body)
+        if token:
+            body = body.replace(token.group(1), "")
         assert "cdn" not in body.lower()
 
 

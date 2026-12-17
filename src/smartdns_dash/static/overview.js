@@ -41,8 +41,6 @@ function ovLost() {
   return OV !== null && !ovFresh();
 }
 
-const icon = (name) => `<svg class="i" aria-hidden="true"><use href="#i-${name}"/></svg>`;
-
 /** Findings that matter now; `info` ones stay in the Events panel. */
 function ovProblems() {
   if (!OV) return [];
@@ -76,7 +74,7 @@ function ovAnswers() {
   else if (s.level === 'warn') server.word = t('ov.serverWarn');
   else server.word = t('ov.serverOk');
   server.sub = s.level === 'ok' ? t('ov.serverOkSub')
-    : s.findings.filter((f) => f.severity !== 'info').map((f) => subjectOf(f.id, f.subject)).join(LANG === 'fa' ? '، ' : ', ');
+    : s.findings.filter((f) => f.severity !== 'info').map((f) => subjectOf(f.id, f.subject)).join(LIST_COMMA());
 
   const proxy = { level: p.level, label: t('ov.proxy') };
   if (p.level === 'bad') proxy.word = t('ov.proxyBad');
@@ -93,7 +91,7 @@ function ovAnswers() {
     level: list.length === 0 ? 'ok' : list.some((f) => f.severity === 'critical') ? 'bad' : 'warn',
     word: list.length === 0 ? t('ov.nothing')
       : list.length === 1 ? t('ov.problem1') : t('ov.problemsN', { n: list.length }),
-    sub: list.length === 0 ? t('ov.nothingSub') : msg(list[0].detail),
+    sub: list.length === 0 ? t('ov.nothingSub') : headline(list[0]),
   };
   const all = [server, proxy, now];
   if (ovLost()) {
@@ -204,7 +202,7 @@ function drawStrip() {
       ${icon(a.level)}
       <span class="cell-label">${esc(a.label)}</span>
       <strong>${esc(a.word)}</strong>
-      <span class="cell-sub">${esc(a.sub)}</span>
+      <span class="cell-sub" title="${esc(a.sub)}">${esc(a.sub)}</span>
     </button>`).join('');
 }
 
@@ -212,13 +210,8 @@ function drawProblems() {
   const list = ovProblems();
   $('ovProblems').innerHTML = !OV ? `<p class="empty">${t('ov.loading')}</p>`
     : ovLost() ? `<div class="problem-row lv-unknown">${icon('unknown')}<div><strong>${t('ov.unreachable')}</strong></div></div>`
-    : list.length ? list.map((f) => {
-      const lv = f.severity === 'critical' ? 'bad' : 'warn';
-      return `<div class="problem-row lv-${lv}">${icon(lv)}
-        <div><strong>${esc(subjectOf(f.id, f.subject))}</strong> <span class="meta">${esc(ovSince(f.id))}</span>
-        <p>${esc(msg(f.detail))}</p></div></div>`;
-    }).join('')
-    : `<div class="problem-row lv-ok">${icon('ok')}<div><strong>${t('events.none')}</strong></div></div>`;
+    : list.length ? list.map((f) => problemRow(f, ovSince(f.id))).join('')
+    : nothingWrong();
 }
 
 function drawFailing() {
@@ -271,7 +264,7 @@ function drawOvTraffic() {
 
 function drawOvFeed() {
   if (TAB !== 'overview') return;
-  const rows = feedRows.slice(-12).reverse();
+  const rows = feedRows.slice(-10).reverse();
   $('ovFeed').innerHTML = rows.length ? rows.map((r) => `<tr class="${r.problem ? 'problem' : ''}">
       <td>${esc(r.time)}</td><td>${esc(r.client_ip)}</td><td class="name">${sniCell(r)}</td>
       <td>${originCell(r, false)}</td><td class="num">${bytes(r.from_origin)}</td></tr>`).join('')

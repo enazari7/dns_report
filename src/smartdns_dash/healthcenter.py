@@ -24,8 +24,8 @@ try:
 except ImportError:                         # not on Windows
     fcntl = None                            # type: ignore[assignment]
 
-from . import i18n, resources
-from .alerts import Finding
+from . import __version__, i18n, resources
+from .alerts import SEVERITIES, Finding
 from .checks import CHECKS, Check, ErrorCounter, Look, Result
 from .config import Config
 from .i18n import M, Msg
@@ -50,6 +50,11 @@ class Busy(Exception):
     def __init__(self, en: str, fa: str):
         super().__init__(en)
         self.msg: Msg = M(en, fa)
+
+
+def _short(problem: dict) -> Msg:
+    """A result that 1.5.0 left behind does not have one."""
+    return problem.get("short") or i18n.plain(problem["subject"])
 
 
 class HealthCenter:
@@ -93,8 +98,10 @@ class HealthCenter:
             step = self.interval(every)
             group = [c for c in self.checks() if c.every == every]
             if every not in self._next:
-                last = min((self.results.get(c.id, {}).get("ran_at", 0)
-                            for c in group), default=0)
+                # What another version found is in that version's words.
+                last = min((r["ran_at"] if r.get("by") == __version__ else 0
+                            for r in (self.results.get(c.id, {})
+                                      for c in group)), default=0)
                 self._next[every] = min(max(now + FIRST_RUN_S, last + step),
                                         now + step)
             # The clock of this machine may have been put back.
@@ -187,7 +194,7 @@ class HealthCenter:
         before = {p["key"]: p["seen"] for p in old.get("problems", ())
                   if recent}
         got = {
-            "id": check.id, "ran_at": look.now,
+            "id": check.id, "by": __version__, "ran_at": look.now,
             "took_ms": round(1000 * (time.monotonic() - began)),
             "level": result.level or max(
                 (_LEVELS.get(p.severity, "ok") for p in result.problems),
@@ -251,11 +258,22 @@ class HealthCenter:
         return out
 
     def findings(self) -> list[Finding]:
-        """What has been wrong for long enough to become an event."""
-        return [Finding(f"health:{r['id']}:{p['key']}", "health",
-                        p["severity"], p["subject"], p["detail"])
-                for r in self.current() for p in r["problems"]
-                if 0 < p["needs"] <= p["seen"]]
+        """What has been wrong for long enough to become an event: one for
+        each check, however many things it found."""
+        out = []
+        for r in self.current():
+            found = [p for p in r["problems"] if 0 < p["needs"] <= p["seen"]]
+            if found:
+                out.append(Finding(
+                    f"health:{r['id']}", "health",
+                    min((p["severity"] for p in found), key=SEVERITIES.index),
+                    ", ".join(dict.fromkeys(p["subject"] for p in found)),
+                    M(*(" ".join(p["detail"][lang] for p in found)
+                        for lang in i18n.LANGS)),
+                    parts=[{"key": p["key"], "severity": p["severity"],
+                            "detail": p["detail"], "short": _short(p)}
+                           for p in found]))
+        return out
 
     def exits(self) -> dict[str, str | None]:
         """The two exit addresses, as they were at the last look."""
@@ -287,6 +305,9 @@ class HealthCenter:
                 "id": r["id"], "level": r["level"], "ran_at": r["ran_at"],
                 "every_s": every[r["id"]], "took_ms": r["took_ms"],
                 "summary": r["summary"], "details": r["details"],
+                "problems": [{"severity": p["severity"],
+                              "detail": p["detail"], "short": _short(p)}
+                             for p in r["problems"]],
                 "fixes": list(dict.fromkeys(
                     p["fix"] for p in r["problems"] if p["fix"])),
                 # found, but not for long enough to raise an alert

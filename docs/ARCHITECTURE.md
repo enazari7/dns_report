@@ -66,8 +66,8 @@ src/smartdns_dash/
 │                    selftest / hash-password / secret / update / demo
 ├── config.py        INI parsing, env-file parsing, identity auto-detection
 ├── preflight.py     port safety and environment checks
-├── expose.py        outside access without a proxy: port + HTTPS + allow-list,
-│                    set together or not at all
+├── expose.py        where it listens, who may connect, which proxy is trusted:
+│                    what `reconfigure`, the installer and Settings change
 ├── i18n.py          bilingual server-generated messages
 ├── auth.py          scrypt hashing, signed session token, CSRF, throttle
 ├── store.py         SQLite diagnostic history (NOT an accounting source)
@@ -279,11 +279,14 @@ root on the box. Everything below follows from that.
 
 - **Bind loopback by default.** SSH tunnel or a VPN address are the intended
   access paths.
-- **`--expose` is all or nothing.** The only supported way to publish the port
-  without a proxy sets the port, HTTPS and `allow_ips` together, and refuses if
-  one is missing or the list is so wide that it means nothing.
-- **`allow_ips`** is enforced in middleware before authentication — the in-app
-  equivalent of an nginx `allow`/`deny`, for a box with no proxy on it.
+- **Listening further is a plain setting, and plain HTTP** (`expose.py`). The
+  intended place for HTTPS and access control is a proxy on another server. The
+  dashboard warns about the unencrypted password and does not block. Refused is
+  what would hurt the server or cannot work: a port of the DNS stack or in use,
+  an address this machine does not have, a list so wide that it means nothing.
+- **What can lock the operator out is on trial** when it is changed in the
+  panel: address, port and allow-list go back after 2 minutes without a Keep.
+- **`allow_ips`** is optional and enforced in middleware before authentication.
 - **Password**: scrypt (n=16384), never stored or logged in plaintext.
 - **Session**: HMAC-SHA256-signed token in an HttpOnly cookie. The **role is
   inside the signed payload**, so a viewer cannot become an operator by editing
@@ -293,7 +296,8 @@ root on the box. Everything below follows from that.
 - **Login throttle**: per source address. Behind a proxy, `X-Forwarded-For` is
   trusted *only* when `behind_proxy` is set and the immediate peer is in
   `forwarded_allow_ips` — otherwise a client could mint a fresh bucket per
-  guess.
+  guess. For the same reason the last address in it counts that is not a proxy:
+  the ones before it are the client's own words.
 - **CSP**: `default-src 'none'` with everything else `'self'`. No external
   origin anywhere, no CDN; the one font is served from `static/`. The target box may have no outbound
   HTTP at all, and a dashboard that needs a CDN to render is useless there.

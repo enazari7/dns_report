@@ -7,8 +7,8 @@
 'use strict';
 
 let SET = null;             // GET /api/settings
-let ALLOW_DRAFT = null;     // the edited access list, until it is applied
-let ACCESS_PLAN = null;     // { body, plan }: previewed, not applied yet
+let ACCESS_DIRTY = false;   // somebody is changing the access form
+let LOCKS_OUT = null;       // the address it would shut out: to be typed
 let ACCESS_NOTE = null;     // what came of the last one: () => html
 let TRIAL_ENDS = 0;         // when an unconfirmed change goes back, in ms
 let MOVED = false;          // ...and it can only be confirmed at a new address
@@ -25,6 +25,7 @@ async function loadSettings() {
   const got = await api('/api/settings').catch(() => null);
   if (!got || !current()) return;
   SET = got;
+  if (MOVED) ACCESS_NOTE = () => alertBox('ok', t('set.saved'));
   MOVED = false;
   TRIAL_ENDS = got.access.trial ? Date.now() + got.access.trial.seconds_left * 1000 : 0;
   drawSettings();
@@ -76,126 +77,99 @@ async function endTrial(how) {
     ACCESS_NOTE = () => alertBox('error', esc(e.message));
   }
   TRIAL_ENDS = 0;
-  ALLOW_DRAFT = null;
   loadSettings();
 }
 
-/* ================= who may open it ================= */
-function accessList() { return ALLOW_DRAFT || SET.access.allow_ips; }
+/* ================= where it listens, and who may open it ================= */
+const isLoopback = (host) => /^(127\.|localhost$|::1$|\[::1\]$)/.test(host);
 
 function drawAccess() {
-  const a = SET.access, busy = !!a.trial, list = accessList();
-  $('setYou').innerHTML = t('set.you', { ip: `<bdi class="mono">${esc(SET.you)}</bdi>` });
-  $('setAllow').innerHTML = list.length ? list.map((ip, i) => `
-    <span class="ip"><bdi class="mono">${esc(ip)}</bdi>${ip === '127.0.0.1'
-      ? `<span class="meta">${t('set.tunnel')}</span>`
-      : `<button class="link" ${WRITES} data-drop="${i}"
-          aria-label="${esc(t('set.remove') + ' ' + ip)}">✕</button>`}</span>`).join('')
-    : alertBox('info', t('set.everyone'));
-  $('setAllow').querySelectorAll('[data-drop]').forEach((b) => b.addEventListener('click', () =>
-    changeDraft(list.filter((_, i) => i !== +b.dataset.drop))));
-  $('setAllowGo').disabled = busy;
-  $('setAllowReset').classList.toggle('hidden', !ALLOW_DRAFT);
-
-  const p = { p: String(a.port) };
-  $('setOutside').textContent = !a.outside ? t('set.outsideOff', p)
-    : a.behind_proxy ? t('set.outsideProxy', p)
-      : a.https ? t('set.outsideOn', p) : t('set.outsideHttp', p);
-  $('setOpenRow').classList.toggle('hidden', a.outside || a.behind_proxy);
-  $('setCloseRow').classList.toggle('hidden', !a.outside || a.behind_proxy);
-  $('setOpen').disabled = $('setClose').disabled = busy || !a.can_restart;
-  $('setRouter').innerHTML = a.reminder ? routerHelp(a.reminder) : '';
-  drawAccessPlan();
-}
-
-function routerHelp(text) {
-  return `<details><summary>${t('set.router')}</summary><pre class="diff">${esc(text)}</pre></details>`;
-}
-
-function changeDraft(list) {
-  ALLOW_DRAFT = list;
-  ACCESS_PLAN = ACCESS_NOTE = null;
-  drawSettings();
-}
-
-function addAddress() {
-  const more = $('setAllowAdd').value.split(/[\s,]+/).filter(Boolean);
-  if (!more.length) return;
-  $('setAllowAdd').value = '';
-  changeDraft([...new Set([...accessList(), ...more])]);
-}
-$('setAllowPlus').addEventListener('click', addAddress);
-$('setAllowAdd').addEventListener('keydown', (e) => { if (e.key === 'Enter') addAddress(); });
-$('setAllowReset').addEventListener('click', () => changeDraft(null));
-$('setAllowGo').addEventListener('click', () => {
-  addAddress();
-  previewAccess({ what: 'allow', allow_ips: accessList() });
-});
-$('setOpen').addEventListener('click', () =>
-  previewAccess({ what: 'open', port: Number($('setPort').value) }));
-$('setClose').addEventListener('click', () => previewAccess({ what: 'close' }));
-
-async function previewAccess(body) {
-  const current = asking('access');
-  ACCESS_PLAN = ACCESS_NOTE = null;
-  try {
-    const plan = await post('/api/settings/access/preview', body);
-    if (!current()) return;
-    ACCESS_PLAN = { body, plan };
-  } catch (e) {
-    if (!current()) return;
-    ACCESS_NOTE = () => alertBox('error', esc(e.message));
+  const a = SET.access, listen = $('setListen');
+  if (!ACCESS_DIRTY) {
+    const own = [...new Set([...a.addresses, a.listen])].filter((x) => !isLoopback(x) && x !== '0.0.0.0');
+    listen.innerHTML = [[isLoopback(a.listen) ? a.listen : '127.0.0.1', t('set.listenLocal')],
+      ['0.0.0.0', t('set.listenAll')], ...own.map((x) => [x, t('set.listenOne')])]
+      .map(([x, words]) => `<option value="${esc(x)}">${words} (${esc(x)})</option>`).join('');
+    listen.value = a.listen;
+    $('setPort').value = a.port;
+    $('setAllow').value = a.allow_ips.join(', ');
+    $('setProxy').value = a.trusted_proxy;
   }
-  drawAccessPlan();
+  $('setYou').innerHTML = t('set.you', { ip: `<bdi class="mono">${esc(SET.you)}</bdi>` });
+  $('setPlain').classList.toggle('hidden', isLoopback(listen.value)
+    || a.scheme === 'https' || !!$('setProxy').value.trim());
+  $('setAccessGo').disabled = !ACCESS_DIRTY || !!a.trial;
+  $('setAccessReset').classList.toggle('hidden', !ACCESS_DIRTY);
+  drawAccessOut();
 }
 
-function drawAccessPlan() {
-  const box = $('setAccessPlan');
-  if (!ACCESS_PLAN) {
+/* What came of it, or whom it would lock out. */
+function drawAccessOut() {
+  const box = $('setAccessOut');
+  if (!LOCKS_OUT) {
     box.innerHTML = ACCESS_NOTE ? ACCESS_NOTE() : '';
     return;
   }
-  const { plan } = ACCESS_PLAN;
   const typed = $('setConfirm') ? $('setConfirm').value : '';
-  const parts = [`<pre class="diff">${diffHtml(plan.diff)}</pre>`];
-  if (plan.notes.length) {
-    parts.push(alertBox('info', '<ul>' + plan.notes.map((n) => `<li>${esc(msg(n))}</li>`).join('') + '</ul>'));
-  }
-  if (plan.reminder && plan.what === 'open') parts.push(routerHelp(plan.reminder));
-  parts.push(alertBox('info', t('set.willTry')));
-  if (plan.what !== 'allow') parts.push(alertBox('warn', t('set.moves', { p: String(plan.port) })));
-  if (plan.locks_out) {
-    parts.push(alertBox('error', `<strong>${t('set.lockTitle')}</strong> `
-      + t('set.lockOut', { ip: `<bdi class="mono">${esc(plan.locks_out)}</bdi>` })));
-  }
-  parts.push(`<div class="confirm-row">${plan.locks_out ? `
-      <span class="lbl">${t('allow.typeToConfirm', { t: esc(plan.locks_out) })}</span>
-      <input id="setConfirm" size="20" autocomplete="off" dir="ltr">` : ''}
-    <button id="setApply" ${WRITES} class="danger">${t('set.apply')}</button>
-    <button id="setCancel" class="ghost">${t('set.cancel')}</button></div>`);
-  box.innerHTML = parts.join('');
-  if (plan.locks_out) $('setConfirm').value = typed;
-  $('setCancel').addEventListener('click', () => { ACCESS_PLAN = null; drawAccessPlan(); });
-  $('setApply').addEventListener('click', applyAccess);
+  box.innerHTML = alertBox('error', `<strong>${t('set.lockTitle')}</strong>
+    ${t('set.lockOut', { ip: `<bdi class="mono">${esc(LOCKS_OUT)}</bdi>` })}
+    <div class="confirm-row"><label for="setConfirm" class="lbl">${t('allow.typeToConfirm', { t: esc(LOCKS_OUT) })}</label>
+      <input id="setConfirm" size="20" autocomplete="off" dir="ltr"></div>`);
+  $('setConfirm').value = typed;
 }
 
-async function applyAccess() {
-  const { body, plan } = ACCESS_PLAN;
-  const confirm = plan.locks_out ? $('setConfirm').value.trim() : undefined;
-  $('setApply').disabled = true;
+function accessEdited(dirty) {
+  ACCESS_DIRTY = dirty;
+  ACCESS_NOTE = LOCKS_OUT = null;
+  drawAccess();
+  applyRole();
+}
+['setListen', 'setPort', 'setAllow', 'setProxy'].forEach((id) =>
+  $(id).addEventListener('input', () => accessEdited(true)));
+$('setAccessReset').addEventListener('click', () => accessEdited(false));
+
+$('setAccessGo').addEventListener('click', async () => {
+  const body = {
+    listen: $('setListen').value, port: Number($('setPort').value),
+    allow_ips: $('setAllow').value.split(/[\s,]+/).filter(Boolean),
+    trusted_proxy: $('setProxy').value.trim(),
+    confirm: LOCKS_OUT ? $('setConfirm').value.trim() : undefined,
+  };
+  $('setAccessGo').disabled = true;
   try {
-    const done = await post('/api/settings/access/apply', { ...body, confirm });
-    ACCESS_PLAN = ALLOW_DRAFT = null;
-    ACCESS_NOTE = () => alertBox('warn', done.what === 'allow' ? t('set.onTrial') : whereNow(done));
-    SET.access.trial = done.trial;
-    MOVED = done.what !== 'allow';
-    TRIAL_ENDS = Date.now() + done.trial.seconds_left * 1000;
+    if (!LOCKS_OUT) {
+      LOCKS_OUT = (await post('/api/settings/access/preview', body)).locks_out;
+      if (LOCKS_OUT) {
+        drawAccess();
+        $('setConfirm').focus();
+        return;
+      }
+    }
+    const was = SET.access, done = await post('/api/settings/access/apply', body);
+    LOCKS_OUT = null;
+    ACCESS_DIRTY = false;
+    ACCESS_NOTE = () => alertBox(done.restart ? 'info' : 'ok', done.restart ? whereNow(done, was) : t('set.saved'));
+    SET.access = { ...was, ...done };
+    MOVED = done.restart;
+    TRIAL_ENDS = done.trial ? Date.now() + done.trial.seconds_left * 1000 : 0;
     drawSettings();
-    if (done.what === 'allow') loadSettings();
+    if (!done.restart) loadSettings();
   } catch (e) {
-    $('setApply').disabled = false;
-    box400($('setAccessPlan'), e.message);
+    $('setAccessGo').disabled = false;
+    box400($('setAccessOut'), e.message);
   }
+});
+
+/** It starts again. Either this page finds it where it was, or it has to be
+ *  opened at another address. */
+function whereNow(now, was) {
+  const here = location.hostname;
+  const found = now.listen === was.listen || now.listen === '0.0.0.0' || now.listen === here || (isLoopback(now.listen) && isLoopback(here));
+  if (found && now.port === was.port) return t('set.restarting');
+  const host = found ? here : now.listen;
+  const url = esc(`${now.scheme}://${host}:${now.port}${BASE}/#settings`);
+  return `${t('set.movedTo')} <a class="mono" dir="ltr" href="${url}">${url}</a>`
+    + (isLoopback(host) ? `<br>${t('set.movedTunnel')} <code dir="ltr">ssh -L ${now.port}:127.0.0.1:${now.port} …</code>` : '');
 }
 
 /** A refusal on top of what is already there. */
@@ -203,19 +177,6 @@ function box400(box, text) {
   const old = box.querySelector('.refusal');
   if (old) old.remove();
   box.insertAdjacentHTML('afterbegin', `<div class="alert error refusal">${esc(text)}</div>`);
-}
-
-/** The dashboard starts again at another address, which this page cannot
- *  follow by itself. */
-function whereNow(done) {
-  const hosts = [location.hostname];
-  if (done.what === 'open' && SET.identity.now.public_ip) hosts.push(SET.identity.now.public_ip);
-  const links = [...new Set(hosts)].map((host) => {
-    const url = esc(`${done.https ? 'https' : 'http'}://${host}:${done.port}${BASE}/#settings`);
-    return `<a class="mono" dir="ltr" href="${url}">${url}</a>`;
-  });
-  return `${t('set.movedTo', { p: String(done.port) })}<br>${links.join('<br>')}
-    <br>${t('set.movedTunnel')} <code dir="ltr">ssh -L ${done.port}:127.0.0.1:${done.port} …</code>`;
 }
 
 /* ================= who this server is ================= */

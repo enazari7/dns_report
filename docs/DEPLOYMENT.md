@@ -199,112 +199,61 @@ Pick exactly one of these.
 
 Nothing to do. `bind = 127.0.0.1`, no port exposed.
 
-### 5b — A VPN address
+### 5b — A private address
 
 ```bash
-sudo python3 install.py --bind 10.8.0.1 --allow-ips 10.8.0.0/24
-```
-
-`--bind` is the WireGuard address, `--allow-ips` the network that may connect.
-On an existing install, set these in `config.ini` and restart the dashboard:
-
-```ini
-[server]
-bind = 10.8.0.1
-exposed = true
-allow_ips = 10.8.0.0/24
-```
-
-Any device already on the tunnel reaches it, phone included, with no port open
-to the internet.
-
-### 5c — Behind a reverse proxy
-
-nginx does **not** have to run on the DNS server; a separate host is often
-better, because the DNS box keeps one loopback listener and gains no exposure.
-
-```ini
-[server]
-bind = 127.0.0.1
-behind_proxy = true
-; the address the proxy connects from
-forwarded_allow_ips = 127.0.0.1
-```
-
-`behind_proxy` makes uvicorn honour `X-Forwarded-Proto` (so redirects and the
-`Secure` cookie flag are right) and makes the login rate limiter see real client
-addresses instead of lumping everyone under the proxy. `forwarded_allow_ips`
-lists who may *set* those headers — keep it at the proxy's address, because `*`
-would let any client mint a fresh rate-limit bucket per guess.
-
-A full config is in [`../deploy/nginx.conf.example`](../deploy/nginx.conf.example),
-including the sub-path variant (`root_path = /dns`). **One line there is
-load-bearing:**
-
-```nginx
-proxy_buffering off;   # the live feed is SSE; without this it arrives late
-```
-
-### 5d — Published port, no proxy
-
-One option sets up all of it together: a checked port, HTTPS, and the list of
-who may connect. It refuses to run without `--allow-ips`.
-
-```bash
-# while installing or upgrading from a git checkout
-sudo bash deploy/install.sh --expose 9443 --allow-ips 203.0.113.0/24,198.51.100.7
-
+sudo python3 install.py --listen 10.8.0.1
 # or on a server that already has it
-smartdns-dashboard reconfigure --expose 9443 \
-    --allow-ips 203.0.113.0/24,198.51.100.7
+smartdns-dashboard reconfigure --listen 10.8.0.1 && systemctl restart smartdns-dashboard
+```
+
+`--listen` is an address of this machine, such as the WireGuard one. Any device
+on the tunnel reaches the dashboard, phone included, with no port open to the
+internet. `--allow-ips 10.8.0.0/24` limits it further, if you want.
+
+### 5c — Behind nginx on another server
+
+The proxy provides HTTPS and decides who gets in.
+
+```bash
+# on the DNS server; 192.0.2.20 is the address nginx connects from
+smartdns-dashboard reconfigure --listen 0.0.0.0 --port 9443 --trusted-proxy 192.0.2.20
 systemctl restart smartdns-dashboard
 ```
 
-The **Settings** panel does the same without a restart by hand, and takes the
-change back after 2 minutes unless you confirm it from the new address.
+1. On the proxy, adapt [`../deploy/nginx.conf.example`](../deploy/nginx.conf.example).
+   `proxy_buffering off` and `X-Forwarded-For` must stay.
+2. In the firewall or router, let only the proxy reach port 9443 of this server.
+3. Check that the dashboard sees you and not the proxy: Settings → Access says
+   which address you are connected from.
 
-Back to the SSH tunnel: `reconfigure --expose off`, then restart. What it sets,
-and what it refuses, is listed in
-[README section 4](../README.md#without-a-reverse-proxy).
-
-On a router/DNAT topology, restrict the source there too:
-
-```
-/ip firewall address-list
-add list=DashAdmins address=203.0.113.45 comment="my laptop"
-
-/ip firewall nat
-add chain=dstnat action=dst-nat protocol=tcp \
-    dst-address=<public-ip> dst-port=9443 \
-    src-address-list=DashAdmins \
-    to-addresses=<server-internal-ip> to-ports=9443 \
-    comment="smartdns dashboard"
-
-/ip firewall filter
-add chain=forward action=accept protocol=tcp dst-port=9443 \
-    dst-address=<server-internal-ip> src-address-list=DashAdmins \
-    comment="dashboard allow"
-add chain=forward action=drop protocol=tcp dst-port=9443 \
-    comment="dashboard deny everyone else"
-```
-
-Check the ordering — rules are appended, and a `drop` above its `accept` locks
-you out:
-
-```
-/ip firewall filter print where comment~"dashboard"
-```
-
-If your address is dynamic this breaks whenever it changes; 5b is the better
-answer in that case.
-
-**Check, whichever you chose:**
+### 5d — Directly, on every address
 
 ```bash
-ss -tlnp | grep -E '9443|8083|9100|:53'
+sudo bash deploy/install.sh --expose 9443
+# or on a server that already has it
+smartdns-dashboard reconfigure --listen 0.0.0.0 --port 9443
+systemctl restart smartdns-dashboard
 ```
 
-`8083` (dnsdist API) and `9100` (node_exporter) must stay on `127.0.0.1`.
+This is plain HTTP, so the password crosses the network unencrypted. Use it on a
+private network, or add a certificate (`--tls CERT,KEY`). `--allow-ips A,B` limits
+who may connect at all.
+
+The **Settings** panel does all of this without a restart by hand. A new address,
+port or allow-list goes back after 2 minutes unless you press Keep. Back to the
+SSH tunnel: `reconfigure --listen 127.0.0.1`, then restart.
+
+Every option and refusal is in
+[README section 4](../README.md#4-reaching-it-from-outside), also what a router
+in front needs.
+
+Check from outside, and on the server that nothing else got opened:
+
+```bash
+curl -s http://<address>:9443/healthz
+ss -tlnp | grep -E '9443|8083|9100|:53'
+```
 
 ---
 
@@ -489,9 +438,9 @@ The dashboard never modified anything in the DNS deployment except
 |---|---|
 | Service refuses to start, "port belongs to …" | `doctor`, then `reconfigure --port` |
 | 403 on every request including the login page | `allow_ips` vs what the server sees |
-| Login loops back to the login page | cookie dropped: `behind_proxy`, or visit `https://` |
+| Login loops back to the login page | the browser dropped the cookie: the proxy serves plain HTTP and does not send `X-Forwarded-Proto` |
 | Live feed arrives in clumps | `proxy_buffering off;` missing in nginx |
-| Everyone locked out of login at once | `behind_proxy` false behind a proxy |
+| Everyone locked out of login at once | behind a proxy that is not trusted: `reconfigure --trusted-proxy IP` |
 | A panel is empty | the matching `selftest`, then DATA-FORMATS.md |
 | "dnsdist console" chip red | `check` — console key readable? |
 | Wrong or unknown public address | `doctor` lists every candidate; normally `SMARTDNS_PUBLIC_IP` in `smartdns.env` |

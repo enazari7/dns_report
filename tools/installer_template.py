@@ -22,17 +22,22 @@ Options:
     --language fa|en default interface language (fa)
     --peer-host IP   the other server, for the two-server diff
     --peer-name NAME its label
-    --behind-proxy   configure for nginx/Caddy in front (bind stays loopback)
     --viewer-password PW  also create a read-only account named "viewer"
     --viewer-password-file F  the same, read from file F
-    --allow-ips A,B  only these addresses/CIDRs may reach the dashboard. The
-                     SSH tunnel keeps working
-    --expose PORT    reach it from outside without a proxy: every address, on
-                     PORT, over HTTPS. Needs --allow-ips. Also works on an
-                     existing install; `reconfigure --expose off` undoes it
-    --bind ADDR      listen address (default 127.0.0.1). A VPN address needs
-                     --allow-ips; for a public one use --expose
+    --listen ADDR    127.0.0.1: this machine only, through an SSH tunnel (the
+                     default). 0.0.0.0: every address. Or one of this
+                     machine's. --bind is the same
     --port N         listen port (default 9443)
+    --allow-ips A,B  only these addresses/CIDRs get an answer, and the SSH
+                     tunnel. Without it everybody who reaches the port gets
+                     the login page
+    --trusted-proxy IP  the reverse proxy in front: it is believed when it says
+                     who the client is. --behind-proxy: the same with
+                     127.0.0.1, for one on this machine
+    --tls CERT,KEY   serve HTTPS with this certificate. Plain HTTP otherwise
+    --expose PORT    short for --listen 0.0.0.0 --port PORT. Also works on an
+                     existing install, with the three options above;
+                     `reconfigure --expose off` undoes it
     --no-start       install but do not enable/start the service
     --force-config   replace an existing config.ini; the old one is kept as
                      config.ini.<time>.bak
@@ -84,9 +89,12 @@ VALUES = {
     "--viewer-password": "a password", "--viewer-password-file": "a file name",
     "--name": "a label", "--language": "fa or en",
     "--peer-host": "an address", "--peer-name": "a label",
-    "--bind": "an address", "--port": "a port number",
+    "--listen": "an address", "--bind": "an address",
+    "--port": "a port number",
     "--expose": "a port number, e.g. --expose 9443",
     "--allow-ips": "the addresses you connect from",
+    "--trusted-proxy": "the address the proxy connects from",
+    "--tls": "two files, CERT,KEY",
 }
 SWITCHES = ("--check-only", "--extract-only", "--no-start", "--force-config",
             "--behind-proxy", "--new-identity", "--yes")
@@ -433,37 +441,17 @@ def set_ini(text, section, key, value):
 
 
 def check_access(tree, opts):
-    """--allow-ips and --bind for a new config, before anything is installed.
-    The rules for addresses are the app's own."""
+    """Where it listens and who may connect, before anything is installed. The
+    rules are the app's own."""
     expose = app_module(tree, "expose")
-    if opts["allow_ips"]:
-        try:
-            allow = expose.parse_allow_ips(opts["allow_ips"])
-        except expose.ExposeError as exc:
-            die("%s" % exc)
-        # The list applies to every request, the SSH tunnel's included.
-        opts["allow_ips"] = ", ".join(expose.with_loopback(allow))
-    beyond = [b.strip() for b in (opts["bind"] or "").split(",")
-              if b.strip() and b.strip() not in ("127.0.0.1", "::1",
-                                                 "localhost")]
-    if not beyond or opts["behind_proxy"]:
-        return
-    for addr in beyond:
-        try:
-            ip = ipaddress.ip_address(addr)
-        except ValueError:
-            die("--bind: %r is not an IP address" % addr)
-        if ip.is_unspecified or ip.is_global:
-            die("--bind %s would put a root-running app on the internet "
-                "without HTTPS.\n      Use --expose PORT --allow-ips "
-                "YOUR-ADDRESS instead, or --behind-proxy." % addr)
-        bindable, why = app_module(tree, "preflight").can_bind(0, addr)
-        if not bindable:
-            die("--bind %s: %s. Is the VPN up?" % (addr, why))
-    if not opts["allow_ips"]:
-        die("--bind %s needs --allow-ips with the addresses that may connect,"
-            "\n      e.g. the VPN's network." % opts["bind"])
-    opts["exposed"] = True
+    try:
+        opts["listen"] = expose.check_listen(opts["listen"] or "127.0.0.1")
+        opts["trusted_proxy"] = expose.check_proxy(opts["trusted_proxy"] or "")
+        opts["allow_ips"] = ", ".join(expose.parse_allow_ips(
+            opts["allow_ips"] or "", bool(opts["trusted_proxy"])))
+        opts["tls"] = expose.check_tls(opts["tls"] or "")
+    except expose.ExposeError as exc:
+        die("%s" % exc)
 
 
 def check_current_config(tree):
@@ -512,9 +500,9 @@ def write_config(app_dir, opts):
     # public_ip / local_ip stay on `auto`: resolved at runtime, so a clone
     # picks up its own values with no edit.
     text = set_ini(text, "server", "language", opts["language"] or "fa")
-    bind = opts["bind"] or "127.0.0.1"
-    text = set_ini(text, "server", "bind", bind)
-    if opts.get("exposed"):
+    listen = opts["listen"]
+    text = set_ini(text, "server", "bind", listen)
+    if listen not in app_module(app_dir, "config").LOOPBACK:
         text = set_ini(text, "server", "exposed", "true")
 
     # Never write a config that would make the service refuse to start, and
@@ -522,24 +510,25 @@ def write_config(app_dir, opts):
     # dashboard may be running; the port it holds itself is free to use.
     preflight = app_module(app_dir, "preflight")
     own = app_module(app_dir, "expose").own_pid()
-    first = bind.split(",")[0].strip()
     port = int(opts["port"] or 0)
     if port:
-        v = preflight.check_port(port, first, own)
+        v = preflight.check_port(port, listen, own)
         if v["fatal"]:
             warn("port %d rejected: %s" % (port, v["fatal"]))
             port = 0
         for w in v["warnings"]:
             warn(w)
     if not port:
-        port = preflight.pick_free_port(first, ignore_pid=own) or 9443
+        port = preflight.pick_free_port(listen, ignore_pid=own) or 9443
         ok("chose port %d (free, and clear of the DNS stack)" % port)
     text = set_ini(text, "server", "port", str(port))
-    if opts["behind_proxy"]:
+    if opts["trusted_proxy"]:
         text = set_ini(text, "server", "behind_proxy", "true")
-        text = set_ini(text, "server", "forwarded_allow_ips", "127.0.0.1")
-    if opts["allow_ips"]:
-        text = set_ini(text, "server", "allow_ips", opts["allow_ips"])
+        text = set_ini(text, "server", "forwarded_allow_ips",
+                       opts["trusted_proxy"])
+    text = set_ini(text, "server", "allow_ips", opts["allow_ips"])
+    for key, path in zip(("tls_cert", "tls_key"), opts["tls"]):
+        text = set_ini(text, "server", key, path)
 
     peer_host = opts["peer_host"]
     if peer_host is None and not opts["yes"]:
@@ -587,25 +576,28 @@ def write_config(app_dir, opts):
     return True
 
 
-def check_expose_args(argv, opts):
-    """Refuse a half-specified --expose before anything is installed. The full
-    checks need the installed app and run later, in expose()."""
-    if "--expose" not in argv:
-        return
-    if not opts["allow_ips"]:
-        die("--expose needs --allow-ips with the addresses you connect from.\n"
-            "      This app runs as root. A password alone must not be all\n"
-            "      that stands between it and the internet.")
-    clash = [f for f in ("--bind", "--port", "--behind-proxy") if f in argv]
-    if clash:
+def check_expose_args(argv):
+    clash = [f for f in ("--listen", "--bind", "--port") if f in argv]
+    if "--expose" in argv and clash:
         die("--expose cannot be combined with %s" % ", ".join(clash))
+    if "--listen" in argv and "--bind" in argv:
+        die("--listen and --bind are the same; give one of them")
 
 
 def expose(venv_py, env, opts):
     """Hand over to the app, which holds the one implementation."""
-    r = run([venv_py, "-m", "smartdns_dash", "reconfigure",
-             "--expose", opts["expose"], "--allow-ips", opts["allow_ips"]],
-            cwd="/", env=env)
+    cmd = [venv_py, "-m", "smartdns_dash", "reconfigure",
+           "--expose", opts["expose"]]
+    for key in ("allow_ips", "trusted_proxy", "tls"):
+        # Already checked and split up, if a new config has been written.
+        value = opts[key] if isinstance(opts[key], str) else ",".join(
+            opts[key] or ())
+        if key == "tls" and "," in value.strip(","):   # it runs elsewhere
+            value = ",".join(os.path.abspath(p.strip())
+                             for p in value.split(","))
+        if value.strip(","):
+            cmd += ["--" + key.replace("_", "-"), value]
+    r = run(cmd, cwd="/", env=env)
     print((r.stdout or "").rstrip())
     if r.returncode != 0:
         die("not exposed, and the service was not restarted.\n      %s"
@@ -874,10 +866,12 @@ def main(argv):
         "language": opt("--language"),
         "peer_host": opt("--peer-host"),
         "peer_name": opt("--peer-name"),
-        "bind": opt("--bind"),
+        "listen": opt("--listen") or opt("--bind"),
         "port": opt("--port"),
-        "behind_proxy": "--behind-proxy" in args,
+        "trusted_proxy": opt("--trusted-proxy") or (
+            "127.0.0.1" if "--behind-proxy" in args else None),
         "allow_ips": opt("--allow-ips"),
+        "tls": opt("--tls"),
         "expose": opt("--expose"),
         "viewer_password": secret("--viewer-password",
                                   "--viewer-password-file"),
@@ -888,7 +882,7 @@ def main(argv):
 
     print(__doc__.split("\n")[0])
     print("-" * 66)
-    check_expose_args(args, opts)
+    check_expose_args(args)
 
     # --yes means nobody is at the keyboard. If a new config would need a
     # password, fail now - not after the venv is built, and not by hanging on
@@ -913,7 +907,8 @@ def main(argv):
         ignored = [f for f in args if f in VALUES or f == "--behind-proxy"]
         used = []
         if opts["expose"]:
-            used += ["--expose", "--allow-ips"]
+            used += ["--expose", "--allow-ips", "--trusted-proxy",
+                     "--behind-proxy", "--tls"]
         if opts["new_identity"]:
             used += ["--password", "--password-file"]
         ignored = [f for f in ignored if f not in used]
@@ -1008,7 +1003,7 @@ def install(tree, names, opts, ignored, extract_only, no_start):
         say("Giving this server its own identity")
         new_identity(venv_py, env, opts)
     if opts["expose"]:
-        say("Opening port %s to the listed addresses" % opts["expose"])
+        say("Listening on every address, port %s" % opts["expose"])
         expose(venv_py, env, opts)
 
     say("Validating configuration")
@@ -1072,23 +1067,18 @@ def install(tree, names, opts, ignored, extract_only, no_start):
         ok("smartdns-dashboard is running and answers")
         remove_leftovers()
 
-    if bind in ("127.0.0.1", "::1", "localhost") or opts["expose"]:
+    tunnel = ("ssh -N -L %s:127.0.0.1:%s root@<this server's public IP>\n\n"
+              "then browse to  %s://127.0.0.1:%s" % (port, port, scheme, port))
+    if not cfg.is_public_bind:
         way_in = ("Open it through an SSH tunnel from your laptop (PowerShell "
-                  "works):\n\n  ssh -N -L %s:127.0.0.1:%s root@<this server's "
-                  "public IP>\n\nthen browse to  %s://127.0.0.1:%s"
-                  % (port, port, scheme, port))
+                  "works):\n\n  %s\n\nTo open it to other machines: "
+                  "smartdns-dashboard reconfigure --listen 0.0.0.0\n(README "
+                  "section 4, %s/README.md)" % (tunnel, APP_DIR))
     else:
-        way_in = "Open  %s://%s:%s" % (scheme, bind, port)
-    if opts["expose"]:
-        outside = ("It also answers from outside, to the addresses you listed, "
-                   "once the\nMikroTik has the DNAT and filter rules printed "
-                   "above.")
-    else:
-        outside = ("To reach it from outside, read README section 4 "
-                   "(%s/README.md).\nThis app runs as root - a port alone is "
-                   "not access control. Re-run with\n--expose PORT "
-                   "--allow-ips YOUR-ADDRESS, and restrict the source address "
-                   "on\nthe MikroTik as well." % APP_DIR)
+        way_in = "Open  %s://%s:%s" % (
+            scheme, "<this server>" if bind == "0.0.0.0" else bind, port)
+        if not cfg.serving_https:
+            way_in += "\n\n" + app_module(tree, "config").PLAIN_HTTP["en"]
 
     print("""
 ------------------------------------------------------------------
@@ -1101,14 +1091,12 @@ Installed.
 
 %s
 
-%s
-
 Before trusting the data, run:
 
   smartdns-dashboard doctor
   smartdns-dashboard selftest all --client-ip <a client IP>
 ------------------------------------------------------------------
-""" % (CFG, APP_DIR, bind, port, way_in, outside))
+""" % (CFG, APP_DIR, bind, port, way_in))
     if ignored:
         print("!! Not used, because config.ini already exists and was left "
               "alone:\n!!   %s\n!! To change it: smartdns-dashboard "

@@ -23,15 +23,16 @@ done < servers.txt | tee fleet.txt
 server is one line (wrapped here):
 
 ```json
-{"version": "1.5.0", "hostname": "dns-01", "service": "active",
+{"version": "1.5.1", "hostname": "dns-01", "service": "active",
  "health": {"level": "warn", "server": "warn", "proxy": "ok",
-            "problems": ["health:relay:wrong"],
+            "problems": ["health:relay"],
             "checks": {"relay": {"level": "warn", "ran_at": 1785785400,
                        "summary": "2 rule(s) are wrong or missing."}}},
  "role": "dns", "public_ip": "203.0.113.7",
  "public_ip_source": "smartdns.env (SMARTDNS_PUBLIC_IP)",
  "exit_ip": "198.51.100.40", "exit_ip_google": "198.51.100.41",
- "exposed": false, "port": 9443, "clone_warning": null, "copied_values": []}
+ "exposed": false, "listen": "127.0.0.1", "port": 9443, "scheme": "http",
+ "proxy_trusted": false, "clone_warning": null, "copied_values": []}
 ```
 
 | Field | Meaning |
@@ -39,12 +40,14 @@ server is one line (wrapped here):
 | `service` | systemd's state of the dashboard itself. Anything but `active` means nobody is watching that server |
 | `health.level` | the worst current problem: `ok`, `warn` or `bad`. The same verdict as the strip at the top of every page |
 | `health.server`, `health.proxy` | the strip's first two answers. `idle` means no connections to judge the proxy by |
-| `health.problems` | the ids behind it; the Events panel explains each |
+| `health.problems` | the ids behind it, one per check that found something; the Events panel explains each. Up to 1.5.0 they named the single finding, e.g. `health:relay:wrong` |
 | `health.checks` | the last result of each [health check](HEALTH.md), and when it ran. `level` is also `idle` (does not apply here) or `unknown` |
 | `role` | `dns`, `dns-psn-direct` or `heavy-only` |
 | `exit_ip`, `exit_ip_google` | the address this server's traffic comes from, in general and at Google. `null` if the last check got no answer |
 | `public_ip`, `public_ip_source` | the address clients are sent to, and which file it came from |
-| `exposed` | reachable from outside without a proxy (`--expose`) |
+| `listen`, `port`, `scheme` | where it listens, and `http` or `https` |
+| `proxy_trusted` | a reverse proxy may say who the client is (`--trusted-proxy`) |
+| `exposed` | listens beyond this machine on purpose |
 | `clone_warning` | `null`, or what changed. See [CLONING.md](CLONING.md) |
 | `copied_values` | `name`, `public_ip`, `local_ip` or `peer.host` in the config that do not fit this machine, each with the command that fixes it |
 | `error` | the config does not load; run `smartdns-dashboard check` there |
