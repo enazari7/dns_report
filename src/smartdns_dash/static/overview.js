@@ -25,8 +25,11 @@ async function loadOverview() {
 
 async function loadOverviewTraffic() {
   if (!HISTORY_ENABLED) return;
+  const current = asking('overview-traffic');
   try {
-    OV_TRAFFIC = await api('/api/traffic?hours=' + OV_HOURS);
+    const d = await api('/api/traffic?hours=' + OV_HOURS);
+    if (!current()) return;
+    OV_TRAFFIC = d;
     announce('traffic');
   } catch (e) { /* the next round tries again */ }
 }

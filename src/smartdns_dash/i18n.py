@@ -163,6 +163,13 @@ LOOKUP_RESOLVER = M(
     "فقط اپراتور می‌تواند از resolver دیگری جز خود این سرور بپرسد.")
 
 
+PROBE_RESOLVER = M(
+    "Only an operator may probe through a resolver other than the configured "
+    "one.",
+    "فقط اپراتور می‌تواند بررسی را با resolver دیگری جز مقدار تنظیم‌شده انجام "
+    "دهد.")
+
+
 def still_covered(pairs: list[tuple[str, str]]) -> Msg:
     """`pairs` is (name, the suffix that stays and covers it)."""
     shown = ", ".join(f"{n} ({c})" for n, c in pairs[:20])

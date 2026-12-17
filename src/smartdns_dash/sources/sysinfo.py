@@ -24,21 +24,19 @@ from .. import i18n
 _CLK_TCK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
 
 
-def boot_time() -> float | None:
-    try:
-        with open("/proc/stat", encoding="ascii") as fh:
-            for line in fh:
-                if line.startswith("btime "):
-                    return float(line.split()[1])
-    except (OSError, ValueError, IndexError):
-        pass
-    return None
+# A file has to be this much newer than a process to count as changed since.
+# The two times come from different clocks, and an apply restarts sniproxy
+# right after it wrote the file.
+STALE_TOLERANCE_S = 0.5
 
 
 def process_start_time(pid: int) -> float | None:
-    """Absolute unix time the process started, from /proc/<pid>/stat."""
-    bt = boot_time()
-    if bt is None or pid <= 0:
+    """Absolute unix time the process started, from /proc/<pid>/stat.
+
+    That is in ticks since boot. The boot time in /proc/stat is cut to whole
+    seconds, so count back from now instead.
+    """
+    if pid <= 0 or not hasattr(time, "CLOCK_BOOTTIME"):
         return None
     try:
         with open(f"/proc/{pid}/stat", encoding="ascii", errors="replace") as fh:
@@ -52,7 +50,8 @@ def process_start_time(pid: int) -> float | None:
         starttime_ticks = float(tail[19])
     except (ValueError, IndexError):
         return None
-    return bt + (starttime_ticks / _CLK_TCK)
+    age = time.clock_gettime(time.CLOCK_BOOTTIME) - starttime_ticks / _CLK_TCK
+    return time.time() - age
 
 
 def _systemctl_show(unit: str, props: Sequence[str]) -> dict[str, str]:
@@ -237,12 +236,12 @@ def staleness(unit: str, watch_paths: Sequence[str],
             files.append({"path": p, "mtime": None, "missing": True,
                           "stale": False})
             continue
-        stale = bool(started and m > started)
+        stale = bool(started and m > started + STALE_TOLERANCE_S)
         files.append({"path": p, "mtime": m, "missing": False, "stale": stale})
         if newest is None or m > newest:
             newest = m
 
-    is_stale = bool(started and newest and newest > started)
+    is_stale = any(f["stale"] for f in files)
     lag = (newest - started) if is_stale and started and newest else 0.0
     return {
         "unit": unit,

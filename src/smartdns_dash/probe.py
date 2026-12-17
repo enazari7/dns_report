@@ -46,6 +46,20 @@ EXTRA_PORTS = (8080, 8085, 8013, 8000, 8443, 7000, 10012, 17500)
 
 DEFAULT_TIMEOUT = 4.0
 
+# "This network", the private ones and carrier-grade NAT.
+INTERNAL_NETS = [ipaddress.ip_network(n) for n in (
+    "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "172.16.0.0/12",
+    "192.168.0.0/16")]
+
+
+def _public(addr: str) -> bool:
+    """Not an address of this machine or of a network behind it. Names on the
+    allow-list are on the internet, so there is nothing to learn there."""
+    ip = ipaddress.ip_address(addr)
+    return not (ip.is_loopback or ip.is_link_local or ip.is_multicast
+                or ip.is_reserved or ip.is_unspecified
+                or any(ip in net for net in INTERNAL_NETS))
+
 
 def _resolve(name: str, timeout: float = 4.0) -> dict:
     """Resolve without going through the local (spoofing) resolver.
@@ -305,6 +319,14 @@ def probe(name: str, resolver: str = "1.1.1.1",
 
     spoof_ips = spoof_ips or set()
     real = [a for a in r["addresses"] if a not in spoof_ips]
+    if real and not any(_public(a) for a in real):
+        result["verdict"] = M(
+            f"This name points to {', '.join(real)}, which is not an address "
+            "on the internet, so it was not probed.",
+            f"این نام به {', '.join(real)} اشاره می‌کند که آدرسی روی اینترنت "
+            "نیست؛ بنابراین بررسی نشد.")
+        return result
+    real = [a for a in real if _public(a)]
     if not real:
         result["verdict"] = M(
             "Could not resolve this name to a real address. "

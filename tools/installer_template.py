@@ -13,7 +13,8 @@ VM with different addresses. To re-point an existing install instead, use
 
 Options:
     --check-only     verify the payload and print what would happen
-    --extract-only   unpack to /opt/smartdns-dashboard, do nothing else
+    --extract-only   unpack to /opt/smartdns-dashboard, over the program files
+                     that are there, and install nothing
     --password-file F  read the dashboard password from file F (first line)
     --password PW    non-interactive password (visible in shell history and
                      the process list - prefer --password-file)

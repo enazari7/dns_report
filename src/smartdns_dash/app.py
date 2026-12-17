@@ -94,6 +94,14 @@ def create_app(cfg: Config) -> FastAPI:
     serving_https = cfg.serving_https
     # A proxy in front may be terminating TLS even though we speak HTTP.
     cookie_secure = serving_https or cfg.behind_proxy
+    cookie = auth.cookie_name(cfg.secret_key)
+
+    # role -> (user name, password hash, mark of a current session)
+    accounts = {"operator": (cfg.username, cfg.password_hash)}
+    if cfg.viewer_username:
+        accounts["viewer"] = (cfg.viewer_username, cfg.viewer_password_hash)
+    marks = {role: auth.account_mark(cfg.secret_key, *account)
+             for role, account in accounts.items()}
 
     # -- helpers -------------------------------------------------------
     def client_addr(request: Request) -> str:
@@ -116,8 +124,9 @@ def create_app(cfg: Config) -> FastAPI:
         return first or peer
 
     def session_of(request: Request) -> dict | None:
-        token = request.cookies.get(auth.COOKIE_NAME)
-        return auth.read_token(cfg.secret_key, token)
+        sess = auth.read_token(cfg.secret_key, request.cookies.get(cookie))
+        mark = marks.get(sess.get("r")) if sess else None
+        return sess if mark and sess.get("m") == mark else None
 
     def require_session(request: Request) -> dict:
         sess = session_of(request)
@@ -209,17 +218,22 @@ def create_app(cfg: Config) -> FastAPI:
                 f"+Try+again+in+{int(wait / 60) + 1}+minutes.",
                 status_code=302)
 
-        role = None
-        if (auth.constant_time_user_check(username, cfg.username)
-                and auth.verify_password(password, cfg.password_hash)):
-            role = "operator"
-        elif (cfg.viewer_username
-              and auth.constant_time_user_check(username, cfg.viewer_username)
-              and auth.verify_password(password, cfg.viewer_password_hash)):
-            role = "viewer"
-        ok = role is not None
-        if not ok:
+        role, stored = None, cfg.password_hash
+        for r, (name, hashed) in accounts.items():
+            if auth.constant_time_user_check(username, name):
+                role, stored = r, hashed
+        known = role is not None
+        # Always one check, and not in a thread: the next attempt must find
+        # this one counted.
+        if not auth.verify_password(password, stored):
+            role = None
+        if role is None:
             throttle.record_failure(ip)
+            # People do type a password into the name field, so a name that
+            # does not exist is not written down.
+            state.store.audit(username if known else "?", "login", "failed",
+                              actor_ip=ip,
+                              detail="" if known else "unknown user name")
             await asyncio.sleep(FAILED_LOGIN_DELAY)  # blunt the guessing rate
             return RedirectResponse(
                 cfg.root_path + "/login?error=Invalid+credentials",
@@ -227,10 +241,10 @@ def create_app(cfg: Config) -> FastAPI:
 
         throttle.reset(ip)
         token = auth.make_token(cfg.secret_key, username, cfg.session_hours,
-                                role=role)
+                                role=role, mark=marks[role])
         state.store.audit(username, "login", "ok", actor_ip=ip, detail=role)
         resp = RedirectResponse(cfg.root_path + "/", status_code=302)
-        resp.set_cookie(auth.COOKIE_NAME, token,
+        resp.set_cookie(cookie, token,
                         max_age=cfg.session_hours * 3600,
                         **auth.secure_cookie_kwargs(
                             cfg.exposed, cookie_secure,
@@ -240,7 +254,7 @@ def create_app(cfg: Config) -> FastAPI:
     @app.post("/logout")
     async def logout():
         resp = RedirectResponse(cfg.root_path + "/login", status_code=302)
-        resp.delete_cookie(auth.COOKIE_NAME, path=(cfg.root_path or "") + "/")
+        resp.delete_cookie(cookie, path=(cfg.root_path or "") + "/")
         return resp
 
     # -- page ----------------------------------------------------------
@@ -279,9 +293,13 @@ def create_app(cfg: Config) -> FastAPI:
         return await asyncio.to_thread(preflight.run, cfg)
 
 
+    # A route that reads the history or goes through the whole allow-list is a
+    # plain `def`: FastAPI then runs it in a thread, and everything else, the
+    # live feed included, does not wait for it.
+
     # -- groups --------------------------------------------------------
     @app.get("/api/groups")
-    async def api_groups(sess: dict = Depends(require_session)):
+    def api_groups(sess: dict = Depends(require_session)):
         pf = dom.parse(cfg.domains)
         return {
             "groups": pf.groups(),
@@ -295,12 +313,12 @@ def create_app(cfg: Config) -> FastAPI:
 
     # -- history, charts, events ---------------------------------------
     @app.get("/api/history")
-    async def api_history(sess: dict = Depends(require_session)):
+    def api_history(sess: dict = Depends(require_session)):
         return state.store.stats()
 
     @app.get("/api/traffic")
-    async def api_traffic(sess: dict = Depends(require_session),
-                          hours: float = 6, client_ip: str = ""):
+    def api_traffic(sess: dict = Depends(require_session),
+                    hours: float = 6, client_ip: str = ""):
         hours = max(0.25, min(float(hours), 24 * 30))
         if client_ip and not _plausible_ip(client_ip):
             raise HTTPException(400, "not a plausible IP address")
@@ -316,8 +334,8 @@ def create_app(cfg: Config) -> FastAPI:
         }
 
     @app.get("/api/events")
-    async def api_events(sess: dict = Depends(require_session),
-                         limit: int = 100, open_only: bool = False):
+    def api_events(sess: dict = Depends(require_session),
+                   limit: int = 100, open_only: bool = False):
         limit = max(1, min(int(limit), 500))
         return {
             "enabled": cfg.alerts_enabled,
@@ -340,8 +358,8 @@ def create_app(cfg: Config) -> FastAPI:
         return {"ok": ok}
 
     @app.get("/api/audit")
-    async def api_audit(sess: dict = Depends(require_session),
-                        limit: int = 200, action: str = "", who: str = ""):
+    def api_audit(sess: dict = Depends(require_session),
+                  limit: int = 200, action: str = "", who: str = ""):
         return {
             "entries": state.store.audit_log(max(1, min(int(limit), 1000)),
                                              action=action.strip(),
@@ -350,9 +368,9 @@ def create_app(cfg: Config) -> FastAPI:
         }
 
     @app.get("/api/registry")
-    async def api_registry(sess: dict = Depends(require_session),
-                           limit: int = 300, contains: str = "",
-                           upstream_only: bool = False):
+    def api_registry(sess: dict = Depends(require_session),
+                     limit: int = 300, contains: str = "",
+                     upstream_only: bool = False):
         pf = dom.parse(cfg.domains)
         rows = state.store.domains_seen(max(1, min(int(limit), 2000)),
                                         contains.strip(), upstream_only)
@@ -369,7 +387,7 @@ def create_app(cfg: Config) -> FastAPI:
 
         Read-only and side-effect free, so a viewer may run it - the point is
         to make the human decision better informed, and that helps whoever is
-        looking.
+        looking. Like Lookup, a viewer asks the configured resolver only.
         """
         require_csrf(request, sess)
         if not cfg.probe_enabled:
@@ -382,6 +400,8 @@ def create_app(cfg: Config) -> FastAPI:
         resolver = (body.get("resolver") or cfg.probe_resolver).strip()
         if not _plausible_ip(resolver):
             raise HTTPException(400, "resolver must be an IP address")
+        if resolver != cfg.probe_resolver and sess.get("r") == "viewer":
+            raise HTTPException(403, i18n.PROBE_RESOLVER)
         result = await asyncio.to_thread(
             probemod.probe, name, resolver, probemod.EXTRA_PORTS,
             cfg.probe_timeout, cfg.self_ips())
@@ -400,15 +420,17 @@ def create_app(cfg: Config) -> FastAPI:
         """Prometheus text format. Off unless enabled in config.
 
         Deliberately not behind the session cookie, because a scraper cannot
-        log in; a token is the access control instead.
+        log in; a token is the access control instead, so without one there
+        is no access.
         """
         if not cfg.metrics_enabled:
             raise HTTPException(404, "metrics are disabled")
-        if cfg.metrics_token:
-            given = token or request.headers.get("Authorization", "")
-            given = given.replace("Bearer ", "").strip()
-            if not auth.constant_time_user_check(given, cfg.metrics_token):
-                raise HTTPException(403, "bad metrics token")
+        if not cfg.metrics_token:
+            raise HTTPException(403, "set [metrics] token in config.ini")
+        given = token or request.headers.get("Authorization", "")
+        given = given.replace("Bearer ", "").strip()
+        if not auth.constant_time_user_check(given, cfg.metrics_token):
+            raise HTTPException(403, "bad metrics token")
         return await asyncio.to_thread(_render_metrics, cfg, state)
 
     # -- client triage -------------------------------------------------
@@ -474,7 +496,8 @@ def create_app(cfg: Config) -> FastAPI:
 
     @app.get("/api/watch")
     async def api_watch_get(sess: dict = Depends(require_session)):
-        return {"client_ip": state.watch_client, "cache": state.grepq_cache}
+        ip = state.watches.of(sess.get("jti", ""))
+        return {"client_ip": ip, "cache": state.grepq_cache.get(ip)}
 
     @app.post("/api/watch")
     async def api_watch_set(request: Request,
@@ -484,16 +507,12 @@ def create_app(cfg: Config) -> FastAPI:
         ip = (body.get("client_ip") or "").strip()
         if ip and not _plausible_ip(ip):
             raise HTTPException(400, "not a plausible IP address")
-        state.watch_client = ip or None
+        state.watches.set(sess.get("jti", ""), ip)
+        got = None
         if ip:
-            try:
-                state.grepq_cache = await asyncio.to_thread(
-                    state._grepq_once, ip)
-            except Exception as exc:  # noqa: BLE001
-                state.grepq_cache = {"client_ip": ip, "ts": time.time(),
-                                     "unproxied": [], "proxied": [],
-                                     "rows": 0, "error": str(exc)}
-        return {"client_ip": state.watch_client, "cache": state.grepq_cache}
+            got = await asyncio.to_thread(state.grepq, ip)
+            state.grepq_cache[ip] = got
+        return {"client_ip": ip or None, "cache": got}
 
     @app.get("/api/client/{client_ip}")
     async def api_client(client_ip: str,
@@ -504,15 +523,10 @@ def create_app(cfg: Config) -> FastAPI:
         if not _plausible_ip(client_ip):
             raise HTTPException(400, "not a plausible IP address")
         proxied_rows = state.recent(limit=limit, client_ip=client_ip)
-        if state.watch_client != client_ip:
-            try:
-                grep = await asyncio.to_thread(state._grepq_once, client_ip)
-            except Exception as exc:  # noqa: BLE001
-                grep = {"client_ip": client_ip, "ts": time.time(),
-                        "unproxied": [], "proxied": [], "rows": 0,
-                        "error": str(exc)}
-        else:
-            grep = state.grepq_cache
+        grep = (state.grepq_cache.get(client_ip)
+                if client_ip in state.watches.clients() else None)
+        if grep is None:
+            grep = await asyncio.to_thread(state.grepq, client_ip)
 
         seen_snis = {r["sni"] for r in proxied_rows if r["sni"]}
         for e in grep.get("unproxied", []):
@@ -526,7 +540,7 @@ def create_app(cfg: Config) -> FastAPI:
         }
 
     @app.get("/api/domains")
-    async def api_domains(sess: dict = Depends(require_session)):
+    def api_domains(sess: dict = Depends(require_session)):
         pf = dom.parse(cfg.domains)
         return {
             "path": cfg.domains,
@@ -901,7 +915,7 @@ def create_app(cfg: Config) -> FastAPI:
     @app.get("/api/backups/diff", response_class=PlainTextResponse)
     async def api_backup_diff(name: str,
                               sess: dict = Depends(require_session)):
-        path = _safe_backup_path(cfg.backup_dir, name)
+        path = _backup_path(cfg, name)
         return dom.diff_backup(path, cfg.domains) or "(identical)"
 
     @app.post("/api/backups/restore")
@@ -912,7 +926,7 @@ def create_app(cfg: Config) -> FastAPI:
         name = body.get("name") or ""
         if (body.get("confirm") or "") != "RESTORE":
             raise HTTPException(400, "type RESTORE to confirm")
-        path = _safe_backup_path(cfg.backup_dir, name)
+        path = _backup_path(cfg, name)
         if not state.write_lock.acquire(blocking=False):
             raise HTTPException(409, "another change is already running")
         try:
@@ -975,6 +989,7 @@ def create_app(cfg: Config) -> FastAPI:
     async def events(request: Request, sess: dict = Depends(require_session)):
         async def gen():
             q = await state.broadcaster.subscribe()
+            state.watches.connected(sess.get("jti", ""))
             try:
                 yield _sse("hello", {"ts": time.time(),
                                      "seq": state.feed_seq})
@@ -995,6 +1010,7 @@ def create_app(cfg: Config) -> FastAPI:
                         last_ping = time.time()
                         yield ": ping\n\n"
             finally:
+                state.watches.disconnected(sess.get("jti", ""))
                 await state.broadcaster.unsubscribe(q)
 
         return StreamingResponse(gen(), media_type="text/event-stream",
@@ -1116,7 +1132,8 @@ def _triage_for(state, cfg, ip: str) -> dict:
     wording reflects that.
     """
     proxied = state.recent(limit=50, client_ip=ip)
-    grep = state.grepq_cache if state.watch_client == ip else None
+    grep = (state.grepq_cache.get(ip)
+            if ip in state.watches.clients() else None)
     dns_seen = bool(grep and (grep.get("unproxied") or grep.get("proxied")))
 
     hours_of_traffic = state.store.traffic_series(hours=6, client_ip=ip)
@@ -1167,14 +1184,12 @@ def _plausible_ip(s: str) -> bool:
         return False
 
 
-def _safe_backup_path(backup_dir: str, name: str) -> str:
-    if not name or "/" in name or "\\" in name or name.startswith("."):
-        raise HTTPException(400, "bad backup name")
-    path = os.path.realpath(os.path.join(backup_dir, name))
-    root = os.path.realpath(backup_dir)
-    if os.path.commonpath([root, path]) != root or not os.path.isfile(path):
-        raise HTTPException(404, "backup not found")
-    return path
+def _backup_path(cfg, name: str) -> str:
+    """The file behind a name from the backup list, and from nowhere else."""
+    for b in dom.list_backups(cfg.backup_dir, os.path.basename(cfg.domains)):
+        if b["name"] == name:
+            return b["path"]
+    raise HTTPException(404, "backup not found")
 
 
 def _observed_names(state: AppState) -> list:
@@ -1184,8 +1199,7 @@ def _observed_names(state: AppState) -> list:
     for rec in state.feed:
         if rec["sni"]:
             names.add(rec["sni"])
-    cache = state.grepq_cache or {}
-    for key in ("unproxied", "proxied"):
-        for e in cache.get(key, []) or []:
+    for cache in list(state.grepq_cache.values()):
+        for e in cache["unproxied"] + cache["proxied"]:
             names.add(e["name"])
     return sorted(names)

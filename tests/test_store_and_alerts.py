@@ -383,3 +383,41 @@ def test_a_raising_notifier_does_not_break_dispatch(store):
 
     r = alerts.dispatch(store, [Exploding(), alerts.LogNotifier()])
     assert r["sent"] == 1, "the working notifier still delivered"
+
+
+class Transport(alerts.Notifier):
+    """Delivers once `up`; remembers the subjects it was given."""
+
+    def __init__(self, name, up=True):
+        super().__init__()
+        self.name, self.up, self.tried, self.got = name, up, 0, []
+
+    def enabled(self):
+        return True
+
+    def send(self, event, lang="en"):
+        self.tried += 1
+        if self.up:
+            self.got.append(event["subject"])
+        return self.up
+
+
+def test_a_failed_alert_is_sent_again_and_only_to_the_one_that_missed_it(
+        store, monkeypatch):
+    now = [5000.0]
+    monkeypatch.setattr(alerts.time, "monotonic", lambda: now[0])
+    journal, chat = Transport("log"), Transport("telegram", up=False)
+    store.open_event("x", "service", "critical", "sniproxy", i18n.M("d", "د"))
+    store.open_event("y", "service", "critical", "dnsdist", i18n.M("d", "د"))
+
+    alerts.dispatch(store, [journal, chat])
+    assert len(store.events_pending_notification()) == 2
+    # One timeout per round, and none at all until it is due again.
+    alerts.dispatch(store, [journal, chat])
+    assert chat.tried == 1
+
+    chat.up = True
+    now[0] += alerts.RETRY_S
+    alerts.dispatch(store, [journal, chat])
+    assert chat.got == journal.got == ["sniproxy", "dnsdist"]
+    assert store.events_pending_notification() == []

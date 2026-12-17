@@ -25,6 +25,7 @@ does.
 from __future__ import annotations
 
 import json
+import os
 import re
 import secrets
 import select
@@ -40,6 +41,9 @@ from .domains import valid_hostname
 
 IPPORT_RE = re.compile(
     r"^(?:\d{1,3}(?:\.\d{1,3}){3}|\[[0-9A-Fa-f:.]+\]|[0-9A-Fa-f:]+):\d{1,5}$")
+
+# What a console key consists of: it is Base64.
+KEY_RE = re.compile(r"[A-Za-z0-9+/=]+")
 
 # Query types we care to distinguish. AAAA/HTTPS/SVCB are the ones dnsdist is
 # supposed to be suppressing for proxied names.
@@ -84,14 +88,25 @@ class DnsdistConsole:
         key = self._key_getter()
         if not key:
             raise DnsdistError("dnsdist console key unavailable")
-        cmd = [self.binary, "-c", self.console, "-k", key, "-e", lua]
+        if not KEY_RE.fullmatch(key):
+            raise DnsdistError("the dnsdist console key is not Base64")
+        # The console client takes its key from the config it is given. That
+        # is a pipe here: one line, read once, and nothing left on the disk.
+        source, sink = os.pipe()
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True,
-                                  timeout=timeout)
+            with open(sink, "w", encoding="ascii") as fh:
+                fh.write(f'setKey("{key}")\n')
+            proc = subprocess.run(
+                [self.binary, "-c", self.console,
+                 "-C", f"/proc/self/fd/{source}", "-e", lua],
+                capture_output=True, text=True, timeout=timeout,
+                pass_fds=(source,))
         except FileNotFoundError:
             raise DnsdistError(f"{self.binary} not found")
         except subprocess.TimeoutExpired:
             raise DnsdistError(f"console timed out after {timeout}s")
+        finally:
+            os.close(source)
         out = (proc.stdout or "")
         err = (proc.stderr or "").strip()
         if proc.returncode != 0:

@@ -14,8 +14,6 @@ import secrets
 import time
 from collections import defaultdict
 
-COOKIE_NAME = "smartdns_dash"
-
 # scrypt parameters. n=16384 keeps a login under ~100ms on a modest VM.
 _SCRYPT_N = 16384
 _SCRYPT_R = 8
@@ -52,17 +50,36 @@ def _unb64u(s: str) -> bytes:
     return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
 
 
+def cookie_name(secret_key: str) -> str:
+    """The session cookie's name, different for every server.
+
+    A browser keeps cookies per host and ignores the port, so two dashboards
+    opened through two tunnels are the same host to it.
+    """
+    tag = hmac.new(secret_key.encode(), b"cookie-name", hashlib.sha256)
+    return f"smartdns_dash_{tag.hexdigest()[:12]}"
+
+
+def account_mark(secret_key: str, username: str, password_hash: str) -> str:
+    """Changes with the user name and with the password. A session carries
+    the one it began with, and ends when it is no longer the account's."""
+    return _b64u(hmac.new(
+        secret_key.encode(), f"account:{username}:{password_hash}".encode(),
+        hashlib.sha256).digest()[:12])
+
+
 def make_token(secret_key: str, username: str, hours: int,
-               role: str = "operator") -> str:
+               role: str = "operator", mark: str = "") -> str:
     """Signed session token.
 
     The role travels inside the signed payload rather than being looked up per
     request, so a viewer cannot become an operator by editing a cookie - the
-    signature covers it.
+    signature covers it. `mark` is the account_mark() of the login.
     """
     payload = {
         "u": username,
         "r": role,
+        "m": mark,
         "exp": int(time.time()) + hours * 3600,
         "jti": secrets.token_hex(8),
     }
@@ -160,7 +177,7 @@ def check_csrf(secret_key: str, session_jti: str, given: str | None) -> bool:
 
 
 __all__ = [
-    "COOKIE_NAME", "hash_password", "verify_password", "make_token",
-    "read_token", "LoginThrottle", "constant_time_user_check",
+    "cookie_name", "account_mark", "hash_password", "verify_password",
+    "make_token", "read_token", "LoginThrottle", "constant_time_user_check",
     "new_secret_key", "secure_cookie_kwargs", "csrf_token", "check_csrf",
 ]

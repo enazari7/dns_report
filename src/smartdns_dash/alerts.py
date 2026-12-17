@@ -321,12 +321,16 @@ def reconcile(store, findings: list[Finding],
 class Notifier:
     """Delivery target for events.
 
-    Subclass and implement `send`. The dispatcher marks an event notified only
-    on success, so a transient failure retries on the next poll instead of
-    losing the alert.
+    Subclass and implement `send`. The dispatcher remembers what each notifier
+    accepted, so a transient failure is tried again instead of losing the
+    alert, and the others do not get it twice.
     """
 
     name = "base"
+
+    def __init__(self):
+        self.accepted: set[int] = set()     # events, while they are pending
+        self.retry_at = 0.0                 # monotonic
 
     def enabled(self) -> bool:
         return False
@@ -346,6 +350,7 @@ class LogNotifier(Notifier):
     name = "log"
 
     def __init__(self, enabled: bool = True):
+        super().__init__()
         self._enabled = enabled
 
     def enabled(self) -> bool:
@@ -371,6 +376,7 @@ class WebhookNotifier(Notifier):
 
     def __init__(self, url: str = "", timeout: float = 8.0,
                  template: str = ""):
+        super().__init__()
         self.url = (url or "").strip()
         self.timeout = timeout
         self.template = template
@@ -418,6 +424,7 @@ class TelegramNotifier(Notifier):
 
     def __init__(self, token: str = "", chat_id: str = "",
                  timeout: float = 8.0):
+        super().__init__()
         self.token = (token or "").strip()
         self.chat_id = (chat_id or "").strip()
         self.timeout = timeout
@@ -446,13 +453,21 @@ class TelegramNotifier(Notifier):
             return False
 
 
+# How long a notifier that failed is left alone. It may wait for a timeout,
+# and the status poll waits with it.
+RETRY_S = 60
+
+
 def dispatch(store, notifiers: list[Notifier], lang: str = "en",
              min_severity: str = "warning") -> dict:
     """Send pending events to every enabled notifier.
 
-    An event is marked notified only when at least one enabled notifier
-    accepted it, so a failing transport retries rather than silently dropping.
+    An event is marked notified only when every enabled notifier accepted it.
+    One that failed gets it again after RETRY_S, for as long as the condition
+    is open. The journal always succeeds, so one success must not count for
+    all.
     """
+    now = time.monotonic()
     order = {s: i for i, s in enumerate(SEVERITIES)}
     cutoff = order.get(min_severity, 1)
     active = [n for n in notifiers if n.enabled()]
@@ -460,19 +475,30 @@ def dispatch(store, notifiers: list[Notifier], lang: str = "en",
     skipped = 0
     if not active:
         return {"sent": 0, "skipped": 0, "notifiers": []}
-    for ev in store.events_pending_notification():
+    pending = store.events_pending_notification()
+    for n in active:
+        n.accepted &= {ev["id"] for ev in pending}
+    for ev in pending:
         if order.get(ev.get("severity"), 2) > cutoff:
             skipped += 1
             continue
-        ok = False
+        delivered = False
         for n in active:
+            if ev["id"] in n.accepted or now < n.retry_at:
+                continue
             try:
-                ok = n.send(ev, lang) or ok
+                ok = n.send(ev, lang)
             except Exception as exc:  # noqa: BLE001 - a notifier must not kill the poller
                 log.warning("notifier %s raised: %s", n.name, exc)
-        if ok:
+                ok = False
+            if ok:
+                n.accepted.add(ev["id"])
+                delivered = True
+            else:
+                n.retry_at = now + RETRY_S
+        sent += delivered
+        if all(ev["id"] in n.accepted for n in active):
             store.mark_notified(ev["id"])
-            sent += 1
     return {"sent": sent, "skipped": skipped,
             "notifiers": [n.name for n in active]}
 

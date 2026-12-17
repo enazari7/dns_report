@@ -8,7 +8,10 @@ one gets a test.
 
 from __future__ import annotations
 
+import os
 import time
+
+import pytest
 
 from smartdns_dash.sources import domains as dom
 
@@ -372,3 +375,55 @@ def test_a_viewer_cannot_remove_duplicates(viewer_client, deployment):
     assert viewer_client.post(
         "/api/domains/preview", headers=viewer_client.h,
         json={"action": "dedupe"}).status_code == 403
+
+
+# --------------------------------------------------------------------------
+# when the update script or a restore goes wrong
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("script, mode", [
+    (b"#!/bin/sh\nexit 0\n", 0o644),                         # not executable
+    (b"#!/no/such/interpreter\n", 0o755),
+    (b"#!/bin/sh\nprintf 'caf\\351\\n'\nexit 3\n", 0o755),     # not UTF-8
+])
+def test_a_script_that_cannot_run_or_prints_junk_is_rolled_back(
+        deployment, script, mode):
+    before = deployment.domains.read_text()
+    deployment.update_script.write_bytes(script)
+    deployment.update_script.chmod(mode)
+    p = dom.build_add_plan(str(deployment.domains), "dl.newgame.net", [])
+    r = dom.apply_plan(p, str(deployment.domains), str(deployment.backups),
+                       str(deployment.update_script), [])
+    assert r["ok"] is False and r["error"]
+    assert r["steps"][-1]["name"] == "restore-backup"
+    assert deployment.domains.read_text() == before
+
+
+def _old_backup(deployment):
+    bak = deployment.backups / "domains.txt.20260101-000000"
+    bak.write_bytes(b"old.example.com\n# caf\xe9\n")
+    os.utime(bak, (1_700_000_000, 1_700_000_000))
+    return bak
+
+
+def test_a_failed_restore_is_rolled_back(deployment):
+    bak = _old_backup(deployment)
+    before = deployment.domains.read_text()
+    deployment.update_script.write_text("#!/bin/sh\nexit 1\n")
+    r = dom.restore_backup(str(bak), str(deployment.domains),
+                           str(deployment.backups),
+                           str(deployment.update_script), [])
+    assert r["ok"] is False and r["error"]
+    assert deployment.domains.read_text() == before
+
+
+def test_a_restored_file_is_the_same_bytes_but_counts_as_changed_now(
+        deployment):
+    bak = _old_backup(deployment)
+    started = time.time() - 1
+    r = dom.restore_backup(str(bak), str(deployment.domains),
+                           str(deployment.backups),
+                           str(deployment.update_script), [])
+    assert r["ok"] is True
+    assert deployment.domains.read_bytes() == bak.read_bytes()
+    assert os.path.getmtime(deployment.domains) > started

@@ -88,8 +88,10 @@ python3 install.py --check-only
 
 > `install.py` is a build artifact: the repo zipped, base64-encoded and
 > substituted into a template. base64 is an encoding, not obfuscation —
-> `python3 install.py --extract-only` unpacks the readable tree. It is in
-> `.gitignore`; CI rebuilds it on every push.
+> `sudo python3 install.py --extract-only` unpacks the readable tree to
+> `/opt/smartdns-dashboard`, over the program files that are there, and installs
+> nothing. `install.py` is in `.gitignore`; every release has a fresh one, with
+> its checksum.
 
 ---
 
@@ -225,7 +227,8 @@ better, because the DNS box keeps one loopback listener and gains no exposure.
 [server]
 bind = 127.0.0.1
 behind_proxy = true
-forwarded_allow_ips = 127.0.0.1    ; the address the proxy connects from
+; the address the proxy connects from
+forwarded_allow_ips = 127.0.0.1
 ```
 
 `behind_proxy` makes uvicorn honour `X-Forwarded-Proto` (so redirects and the
@@ -351,13 +354,15 @@ ssh_key = /root/.ssh/id_ed25519_smartdns
 
 ## Step 8 — Optional features
 
-All off or conservative by default. Turn on what you want, then restart.
+All off or conservative by default. Turn on what you want, then restart. A
+comment needs a line of its own: after a value it becomes part of the value.
 
 ```ini
 [auth]
 ; a second account that can see everything and change nothing
 viewer_username = viewer
-viewer_password_hash =        ; smartdns-dashboard hash-password
+; the output of: smartdns-dashboard hash-password
+viewer_password_hash =
 
 [history]
 ; diagnostic history: events, audit, domain registry, traffic charts
@@ -366,20 +371,24 @@ enabled = true
 retention_days = 14
 
 [alerts]
-enabled = true                ; in-app only unless a transport is set below
+; in-app and in the journal, unless a transport is set below
+enabled = true
 ; webhook_url =
 ; telegram_token =
 ; telegram_chat_id =
 
 [metrics]
-enabled = false               ; Prometheus at /metrics, needs a token
+; Prometheus at /metrics. Without a token it refuses every request.
+enabled = false
 token =
 
 [triage]
-enabled = false               ; unauthenticated /triage page for players
+; unauthenticated /triage page for players
+enabled = false
 
 [portwatch]
-enabled = false               ; runs a continuous tcpdump; turn on while debugging
+; runs a continuous tcpdump; turn on while debugging
+enabled = false
 ```
 
 ---
@@ -426,8 +435,8 @@ journalctl -u smartdns-dashboard -n 50 | grep -i "backup_dir" \
   && echo "PROBLEM: backups are not writable" || echo "backups writable"
 ```
 
-The in-app **Doctor** panel runs inside the service and shows the same check
-under "backup dir".
+`/api/doctor`, opened in the browser you are signed in with, runs inside the
+service and shows the same check as "backup dir".
 
 ---
 

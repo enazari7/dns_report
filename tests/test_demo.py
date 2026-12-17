@@ -159,13 +159,16 @@ def test_trouble_mode_fails_enough_connections_to_raise_an_incident(tmp_path):
     assert failed_share(False) < 0.25 < failed_share(True)
 
 
-def test_the_stand_in_programs_refuse_what_the_demo_does_not_simulate(demo):
+def test_the_stand_in_programs_refuse_what_the_demo_does_not_simulate(
+        demo, tmp_path):
     def call(*args):
         return subprocess.run([demo.path(f"bin/{args[0]}"), *args[1:]],
                               capture_output=True, text=True, timeout=20)
 
     assert call("systemctl", "restart", "sniproxy").returncode != 0
-    wrong_key = call("dnsdist", "-c", "127.0.0.1:5199", "-k", "wrong",
+    conf = tmp_path / "client.conf"
+    conf.write_text('setKey("wrong")\n')
+    wrong_key = call("dnsdist", "-c", "127.0.0.1:5199", "-C", str(conf),
                      "-e", "showServers()")
     assert wrong_key.returncode != 0
     assert wrong_key.stdout == ""
