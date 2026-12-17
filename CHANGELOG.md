@@ -4,6 +4,53 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.3.3]
+
+**Upgrading:** re-run the installer (`git pull && sudo bash deploy/install.sh`).
+The config is left alone. Everyone has to log in again, once.
+
+- If you use `[metrics]`, make sure that it has a token. Without one `/metrics`
+  refuses every request.
+- A `%` in `config.ini` is an ordinary character now. If you wrote `%%` to get
+  one, write `%`.
+- With a webhook or Telegram set up, alerts that could not be delivered are now
+  really sent again.
+
+### Security
+Hardening of the session, login, probe, backup, metrics and dnsdist console
+handling.
+
+### Fixed
+- **A failed webhook or Telegram alert was never sent again**, because the
+  journal had accepted it. Each one is now tried again every minute while the
+  condition is open, without sending it twice to the others.
+- **A `%` or a repeated key in `config.ini` crashed every command** with a
+  traceback. `%` is allowed now, the rest is an ordinary config error with its
+  line number, and `reconfigure` always puts the old config back.
+- **"Stale config" after an apply that was quick.** The start of a process is now
+  known to a fraction of a second instead of a whole one.
+- **An update script that could not be run**, or whose output was not UTF-8, left
+  the new list in place with no rollback and no audit entry.
+- **A failed restore of a backup is rolled back**, like any other change, and a
+  restored file counts as changed for the stale check.
+- **Long history queries no longer stop everything else**, the live feed
+  included.
+- **The "already covered" check** took longer and longer with a long allow-list.
+- **Debug client:** every user has their own client, and dnsdist is no longer
+  asked about it once the page is closed.
+- **Two dashboards in one browser**, opened through two SSH tunnels, logged each
+  other out.
+- **An expired session** looked like a lost connection. The page now goes to the
+  login.
+- **A slow answer could replace a newer one** in Debug client, Traffic and the
+  Overview, so one client's data could appear under another's address.
+
+### Documentation
+- Config examples no longer have a comment after a value: it became part of the
+  value, and one of them switched alerts off.
+- Corrected what the docs say about releases, tested Python versions,
+  `--extract-only`, `doctor`, cloned servers and several API routes.
+
 ## [1.3.2]
 
 **Upgrading:** re-run the installer (`git pull && sudo bash deploy/install.sh`).

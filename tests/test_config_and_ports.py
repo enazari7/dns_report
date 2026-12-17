@@ -13,6 +13,7 @@ import pytest
 
 from smartdns_dash import __version__, preflight
 from smartdns_dash import config as cfgmod
+from smartdns_dash.__main__ import main
 from smartdns_dash.addresses import scan_dnsdist
 from smartdns_dash.config import ConfigError, load
 from smartdns_dash.i18n import pick_all
@@ -348,8 +349,8 @@ def test_root_path_prefixes_assets_and_redirects(deployment):
                    follow_redirects=False)
         assert r.headers["location"] == "/dns/"
         assert "Path=/dns/" in r.headers["set-cookie"]
-        token = re.search(r"smartdns_dash=([^;]+)", r.headers["set-cookie"]).group(1)
-        page = c.get("/", headers={"Cookie": "smartdns_dash=" + token})
+        cookie = re.match(r"smartdns_dash_\w+=[^;]+", r.headers["set-cookie"])
+        page = c.get("/", headers={"Cookie": cookie.group()})
         assert 'data-base="/dns"' in page.text
         assert "/dns/static/app.js" in page.text
 
@@ -358,3 +359,47 @@ def test_no_root_path_leaves_urls_clean(client):
     page = client.get("/").text
     assert f'src="/static/app.js?v={__version__}"' in page
     assert 'data-base=""' in page
+
+
+# --------------------------------------------------------------------------
+# a config file that cannot be read
+# --------------------------------------------------------------------------
+
+def test_a_percent_sign_is_an_ordinary_character(deployment):
+    url = "https://hooks.example.com/a%2Fb"
+    _rewrite(deployment.config, name="DNS 50%", log=f"false\nwebhook_url = {url}")
+    c = load(deployment.config)
+    assert (c.name, c.alerts_webhook_url) == ("DNS 50%", url)
+
+
+@pytest.mark.parametrize("damage, complaint", [
+    (b"[server]\nname = a\nname = b\n", "line 3: [server] name is there twice"),
+    (b"[server]\n[auth]\n[server]\n", "line 3: [server] is there twice"),
+    (b"password_hash = s3cret\n", "line 1: there is no [section]"),
+    (b"[auth]\ns3cret\n", "line 2: not a"),
+    (b"[server]\nname = \xff\xfe\n", "not UTF-8"),
+])
+def test_a_damaged_config_is_a_config_error_that_shows_no_values(
+        tmp_path, capsys, damage, complaint):
+    path = tmp_path / "config.ini"
+    path.write_bytes(damage)
+    assert main(["-c", str(path), "check"]) == 2
+    err = capsys.readouterr().err
+    assert complaint in err
+    assert "s3cret" not in err
+
+
+def test_reconfigure_puts_the_config_back_if_the_result_cannot_be_read(
+        deployment, capsys):
+    with open(deployment.config) as fh:
+        before = fh.read()
+    assert main(["-c", deployment.config, "reconfigure",
+                 "--name", "dns-01\nnot a setting"]) == 2
+    assert "restoring the backup" in capsys.readouterr().err
+    with open(deployment.config) as fh:
+        assert fh.read() == before
+
+
+def test_metrics_without_a_token_are_pointed_out_behind_a_proxy_too(deployment):
+    _rewrite(deployment.config, token="", behind_proxy="true")
+    assert any("/metrics" in str(w) for w in cfgmod.warnings(load(deployment.config)))

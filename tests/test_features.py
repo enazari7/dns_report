@@ -468,3 +468,67 @@ def test_the_page_may_grow_so_that_the_sidebar_can_stay():
         if re.search(r"(^|,)\s*(html|body)\b[^ ,]*\s*(,|$)", selectors.strip()):
             assert not re.search(r"(^|[;\s])height\s*:", rules), selectors
     assert re.search(r"\.side\s*\{[^}]*position:\s*sticky", css)
+
+
+def test_metrics_without_a_token_refuse_every_request(deployment):
+    with open(deployment.config, encoding="utf-8") as fh:
+        text = fh.read()
+    with open(deployment.config, "w", encoding="utf-8") as fh:
+        fh.write(text.replace("token = test-metrics-token", "token ="))
+    with _client_for(deployment.config) as c:
+        for params in ({}, {"token": ""}, {"token": "anything"}):
+            r = c.get("/metrics", params=params)
+            assert r.status_code == 403, params
+            assert "smartdns_" not in r.text
+
+
+# --------------------------------------------------------------------------
+# what the probe may reach
+# --------------------------------------------------------------------------
+
+@pytest.fixture
+def probed(monkeypatch):
+    """The addresses a probe connects to; `probed.answer` is the DNS answer."""
+    from smartdns_dash import probe
+
+    class Probed(list):
+        answer: list = []
+
+    got = Probed()
+    monkeypatch.setattr(probe, "resolve_via", lambda name, resolver, timeout:
+                        {"addresses": got.answer, "error": None,
+                         "resolver": resolver})
+
+    def refuse(address, timeout=None):
+        got.append(address[0])
+        raise ConnectionRefusedError("refused")
+    monkeypatch.setattr(probe.socket, "create_connection", refuse)
+    return got
+
+
+@pytest.mark.parametrize("address", [
+    "127.0.0.1", "127.8.8.8", "0.0.0.0", "10.0.0.5", "172.16.4.4",
+    "192.168.1.1", "100.64.0.9", "169.254.169.254", "224.0.0.1"])
+def test_the_probe_connects_only_to_addresses_on_the_internet(
+        client, probed, address):
+    probed.answer = [address]
+    r = client.post("/api/probe", json={"domain": "a.newgame.net"},
+                    headers=client.h).json()
+    assert probed == []
+    assert r["proxyable"] is None and r["tls"] is None
+    assert address in r["verdict"]["en"] and address in r["verdict"]["fa"]
+
+    probed.answer = [address, "198.51.100.9"]
+    client.post("/api/probe", json={"domain": "a.newgame.net"},
+                headers=client.h)
+    assert set(probed) == {"198.51.100.9"}
+
+
+def test_only_an_operator_chooses_the_resolver_of_a_probe(
+        client, viewer_client, cfg, probed):
+    def ask(c, resolver):
+        return c.post("/api/probe", headers=c.h, json={
+            "domain": "a.newgame.net", "resolver": resolver}).status_code
+    assert ask(client, "198.51.100.53") == 200
+    assert ask(viewer_client, cfg.probe_resolver) == 200
+    assert ask(viewer_client, "198.51.100.53") == 403

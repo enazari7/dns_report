@@ -126,6 +126,54 @@ class RestartLog:
         sv["restarts_24h"] = len([t for t in times if t >= now - self.DAY])
 
 
+class Watches:
+    """Which client each signed-in session is debugging.
+
+    Every watched address costs a dnsdist process every few seconds, so a
+    watch only lives while its session has a page open. The grace covers a
+    reload and a dropped connection.
+    """
+
+    GRACE_S = 30
+
+    def __init__(self):
+        self._client: dict[str, str] = {}
+        self._left: dict[str, float] = {}       # without a page since
+        self._pages: dict[str, int] = {}
+
+    def set(self, session: str, client_ip: str) -> None:
+        if client_ip:
+            self._client[session] = client_ip
+            self._left[session] = time.monotonic()
+        else:
+            self._client.pop(session, None)
+
+    def connected(self, session: str) -> None:
+        self._pages[session] = self._pages.get(session, 0) + 1
+
+    def disconnected(self, session: str) -> None:
+        self._left[session] = time.monotonic()
+        self._pages[session] = self._pages.get(session, 1) - 1
+        if self._pages[session] <= 0:
+            del self._pages[session]
+
+    def of(self, session: str) -> str | None:
+        self._expire()
+        return self._client.get(session)
+
+    def clients(self) -> list[str]:
+        """Every watched address, once."""
+        self._expire()
+        return sorted(set(self._client.values()))
+
+    def _expire(self) -> None:
+        since = time.monotonic() - self.GRACE_S
+        for session, left in list(self._left.items()):
+            if session not in self._pages and left <= since:
+                self._left.pop(session, None)
+                self._client.pop(session, None)
+
+
 class AppState:
     CONSOLE_RECHECK_S = 60
 
@@ -145,11 +193,9 @@ class AppState:
         # dnsdist
         self.console = dd.DnsdistConsole(cfg.console, cfg.dnsdist_key)
         self.first_seen = dd.FirstSeenTracker()
-        self.watch_client: str | None = None
-        self.grepq_cache: dict[str, Any] = {
-            "client_ip": None, "ts": 0, "unproxied": [], "proxied": [],
-            "rows": 0, "error": None,
-        }
+        self.watches = Watches()
+        # The last answer, by client. Not only of those watched right now.
+        self.grepq_cache: dict[str, dict] = {}
 
         # Status
         self.status_cache: dict[str, Any] = {"ts": 0}
@@ -286,22 +332,26 @@ class AppState:
     async def _poll_grepq(self) -> None:
         interval = max(1.0, self.cfg.grepq_ms / 1000.0)
         while True:
-            client = self.watch_client
-            if client:
-                try:
-                    data = await asyncio.to_thread(self._grepq_once, client)
-                    self.grepq_cache = data
-                    await self.broadcaster.publish("unproxied", data)
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:  # noqa: BLE001
-                    self.grepq_cache = {
-                        "client_ip": client, "ts": time.time(),
-                        "unproxied": [], "proxied": [], "rows": 0,
-                        "error": str(exc)}
-                    await self.broadcaster.publish("unproxied",
-                                                   self.grepq_cache)
+            clients = self.watches.clients()
+            # The last answer stays until there is another: the preview of a
+            # change shows which of the names seen it would capture.
+            if clients:
+                for gone in set(self.grepq_cache) - set(clients):
+                    del self.grepq_cache[gone]
+            for client in clients:
+                data = await asyncio.to_thread(self.grepq, client)
+                self.grepq_cache[client] = data
+                await self.broadcaster.publish("unproxied", data)
             await asyncio.sleep(interval)
+
+    def grepq(self, client_ip: str) -> dict:
+        """What dnsdist knows about one client, or why it did not say."""
+        try:
+            return self._grepq_once(client_ip)
+        except Exception as exc:  # noqa: BLE001 - shown in the panel
+            return {"client_ip": client_ip, "ts": time.time(),
+                    "unproxied": [], "proxied": [], "rows": 0,
+                    "error": str(exc)}
 
     def _grepq_once(self, client_ip: str) -> dict:
         rows = self.console.grepq(client_ip, self.cfg.grepq_limit)
@@ -342,9 +392,10 @@ class AppState:
                 await self.broadcaster.publish("status", data)
                 if self.cfg.alerts_enabled:
                     await asyncio.to_thread(self._alerts_once, data)
-                    await self.broadcaster.publish(
-                        "events", {"open": self.store.open_events(),
-                                   "summary": self.alert_summary})
+                    await self.broadcaster.publish("events", {
+                        "open": await asyncio.to_thread(
+                            self.store.open_events),
+                        "summary": self.alert_summary})
                 await asyncio.to_thread(self.store.prune)
             except asyncio.CancelledError:
                 raise
@@ -417,7 +468,7 @@ class AppState:
             "logs": self.tailer.stats(),
             "feed_len": len(self.feed),
             "subscribers": self.broadcaster.count,
-            "watch_client": self.watch_client,
+            "watched_clients": self.watches.clients(),
             "uptime_s": time.time() - self.started,
         }
 

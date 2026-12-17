@@ -134,8 +134,11 @@ encoding, not encryption or obfuscation - nothing is hidden, and you can prove
 that:
 
 ```bash
-python3 install.py --extract-only    # unpacks the readable tree, does nothing else
+sudo python3 install.py --extract-only    # unpacks the readable tree, installs nothing
 ```
+
+It unpacks to `/opt/smartdns-dashboard` and replaces the program files that are
+there.
 
 Because it is generated, it is in `.gitignore`. Edit the repository, then
 regenerate it:
@@ -153,8 +156,9 @@ python3 install.py --check-only     # verify it arrived intact
 sudo python3 install.py
 ```
 
-Build it yourself with `python3 tools/build_installer.py`, or download the
-`install.py` artifact from a CI run.
+Build it yourself with `python3 tools/build_installer.py`, or download
+`install.py` and its `.sha256` from the
+[latest release](https://github.com/enazari7/dns_report/releases/latest).
 
 Either installer creates a virtualenv at `/opt/smartdns-dashboard/venv`, puts
 the `smartdns-dashboard` command on the `PATH` (run it as root), writes
@@ -354,7 +358,8 @@ listener and gains no new exposure.
 
 ```ini
 [server]
-bind = 127.0.0.1              ; or an address the proxy can reach
+; or an address the proxy can reach
+bind = 127.0.0.1
 behind_proxy = true
 forwarded_allow_ips = 127.0.0.1
 ```
@@ -579,8 +584,10 @@ VMs carrying live traffic:
 
 ```ini
 [poll]
-log_ms    = 1000     # log tail - incremental, never re-reads the file
-grepq_ms  = 5000     # only polls while a client is selected
+# log tail - incremental, never re-reads the file
+log_ms = 1000
+# only polls while a client is selected
+grepq_ms = 5000
 status_ms = 15000
 ```
 
@@ -682,7 +689,8 @@ returns the spoof address for a listed name, and the probe would end up testing
 the proxy against itself.
 
 **`/metrics` returns 403.** It needs the token from `[metrics] token`, as
-`?token=...` or an `Authorization: Bearer ...` header. A scraper cannot log in,
+`?token=...` or an `Authorization: Bearer ...` header. With no token set it
+refuses every request. A scraper cannot log in,
 so the token is the access control.
 
 **Service logs:** `journalctl -u smartdns-dashboard -f`
@@ -699,7 +707,7 @@ smartdns-dashboard/
 ├── config.example.ini          every option, commented
 ├── requirements.txt            pinned set for the deployed venv
 ├── .github/
-│   ├── workflows/ci.yml        tests on 3.10-3.12, lint, installer checks
+│   ├── workflows/ci.yml        tests on 3.10, lint, frontend, installer sandbox
 │   └── scripts/check-i18n.mjs  fails the build on a missing translation
 ├── deploy/
 │   ├── smartdns-dashboard.service
@@ -724,7 +732,9 @@ smartdns-dashboard/
 │   ├── test_identity.py        public address, clones, the fleet line
 │   ├── test_services.py        service states, restarts, the DNS check
 │   ├── test_mirror.py          one change on both servers, duplicate names
+│   ├── test_docs.py            examples, commands and routes in the docs are real
 │   ├── installer_sandbox.sh    the real installer, as root, in a throwaway box
+│   ├── frontend.test.mjs       the page's scripts, with a pretend page (node)
 │   └── test_installer.py       install.py integrity and non-interactive flags
 └── src/smartdns_dash/
     ├── __main__.py             run / doctor / check / reconfigure /

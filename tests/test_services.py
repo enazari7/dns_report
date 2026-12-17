@@ -7,6 +7,7 @@ the real code the output of `systemctl show` for each state.
 
 from __future__ import annotations
 
+import io
 import os
 import socket
 import subprocess
@@ -406,3 +407,38 @@ def test_the_system_journal_is_for_operators_and_watched_units_only(
     assert viewer_client.get(
         "/api/services/sniproxy/last-stop").status_code == 403
     assert client.get("/api/services/ssh/last-stop").status_code == 404
+
+
+# --------------------------------------------------------------------------
+# is the running config the one on disk?
+# --------------------------------------------------------------------------
+
+def test_the_start_of_a_process_is_known_to_a_fraction_of_a_second(
+        monkeypatch):
+    """Booted 500.25 s before 1000000.7, and started 120.5 s after boot."""
+    real_open = open
+
+    def fake_open(path, *a, **kw):
+        if path == "/proc/4242/stat":
+            return io.StringIO("4242 (sni (x) proxy) S " + "0 " * 18
+                               + f"{int(120.5 * sysinfo._CLK_TCK)} 0\n")
+        return real_open(path, *a, **kw)
+    monkeypatch.setattr("builtins.open", fake_open)
+    monkeypatch.setattr(sysinfo.time, "time", lambda: 1_000_000.7)
+    monkeypatch.setattr(sysinfo.time, "clock_gettime", lambda clock: 500.25)
+    assert sysinfo.process_start_time(4242) == pytest.approx(
+        1_000_000.7 - 500.25 + 120.5, abs=0.011)
+
+
+@pytest.mark.parametrize("written_after_start, stale", [
+    (-5, False), (0.2, False), (2, True)])
+def test_a_restart_right_after_the_write_is_not_stale(
+        tmp_path, written_after_start, stale):
+    f = tmp_path / "sniproxy.conf"
+    f.write_text("x")
+    started = time.time() - 60
+    os.utime(f, (started + written_after_start,) * 2)
+    got = sysinfo.staleness("sniproxy", [str(f)], {"started_at": started})
+    assert got["stale"] is stale
+    assert got["files"][0]["stale"] is stale
+    assert bool(got["lag_s"]) is stale

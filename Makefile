@@ -35,6 +35,7 @@ lint: dev
 	$(BIN)/ruff check --select F,E9 tools/installer_template.py
 	node --check src/smartdns_dash/static/app.js
 	node .github/scripts/check-i18n.mjs
+	node --test tests/frontend.test.mjs
 
 fmt: dev
 	$(BIN)/ruff check --fix src tests

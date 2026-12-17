@@ -45,7 +45,12 @@ def dnsdist(root: str, args: list[str]) -> int:
     from .world import UPSTREAMS
 
     env = read_env_file(os.path.join(root, "etc", "smartdns.env"))
-    if _option(args, "-k") != env.get("SMARTDNS_DNSDIST_KEY"):
+    try:
+        with open(_option(args, "-C"), encoding="ascii") as fh:
+            given = fh.read().strip()
+    except OSError:
+        given = ""
+    if given != f'setKey("{env.get("SMARTDNS_DNSDIST_KEY")}")':
         print("demo dnsdist: the console key does not match", file=sys.stderr)
         return 1
     lua = _option(args, "-e").strip()

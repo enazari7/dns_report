@@ -97,12 +97,14 @@ Roughly in the order that would pay off.
 5. **Alert rule for "an entry stopped being used".** A suffix that nothing has
    queried for weeks is a candidate for removal, and the registry already has
    the data.
-6. **`notified_at` per notifier**, rather than one flag per event, so a
-   late-added transport can backfill.
+6. **`notified_at` per notifier** in the history. What each notifier accepted
+   is only remembered in memory, so after a restart an alert that one of them
+   missed goes to all of them again, and a late-added transport cannot backfill.
 7. **Structured log output** (JSON to the journal) for the deployments that
    ship logs somewhere central.
-8. **Signed releases.** CI builds `install.py`; it is not signed, so a
-   checksum published alongside the release would be worth having.
+8. **Signed releases.** A release publishes `install.py` with a SHA-256
+   checksum. Neither is signed, so the checksum shows that the file arrived
+   intact, not who made it.
 
 ## If you are picking this up cold
 

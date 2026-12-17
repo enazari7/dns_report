@@ -109,8 +109,9 @@ returned as `{"en": ..., "fa": ...}` so the browser can switch languages without
 refetching.
 
 `node .github/scripts/check-i18n.mjs` fails the build on a missing key, an
-unused key, or an empty string in either language. Run `make lint` before
-pushing.
+unused key, or an empty string in either language. `make lint` runs it, and the
+tests of the page's own scripts in `tests/frontend.test.mjs`; both need Node.
+Run it before pushing.
 
 ## Style
 
@@ -129,15 +130,18 @@ servers are sometimes reachable only through a file-transfer client that
 corrupts binaries, and a single `.py` file survives that.
 
 It is in `.gitignore`. **Never edit it directly** - change the real files and
-run `make installer`. CI rebuilds it on every push and attaches it as an
-artifact, so a release never depends on someone remembering to regenerate it.
+run `make installer`. CI builds and installs it on every push, and a release
+builds it again and attaches it, so neither depends on someone remembering to
+regenerate it.
 
 base64 is an encoding, not obfuscation. `python3 install.py --extract-only`
-unpacks the readable tree, and the CI job asserts that a corrupted payload is
+unpacks the readable tree, and a test asserts that a corrupted payload is
 detected rather than silently installed.
 
 ## Releasing
 
-1. Update `CHANGELOG.md` and the version in `pyproject.toml`.
+1. Update `CHANGELOG.md`, and the version in both `pyproject.toml` and
+   `src/smartdns_dash/__init__.py`.
 2. `make lint test installer`
-3. Tag `vX.Y.Z`. CI attaches the built `install.py` as an artifact.
+3. Tag `vX.Y.Z`. The release workflow builds `install.py` and publishes it with
+   its SHA-256 checksum.

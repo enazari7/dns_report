@@ -43,8 +43,8 @@ a proxy. There is no bounty; this is a small self-hosted tool.
   account is intended to have root-equivalent power; that is the design, not a
   bug.
 - Exposing the port to the internet with no `allow_ips`, no TLS and a weak
-  password. The config warns about each, `doctor` reports it, and the login
-  page says so.
+  password. `check` and a banner in the dashboard warn about the first two, and
+  the login page about plain HTTP.
 - Running with `forwarded_allow_ips = *`. A startup warning covers it.
 - Self-signed certificate warnings from `make-cert`. Expected; a browser
   warning once is a far smaller problem than a plaintext password.
@@ -59,20 +59,20 @@ a proxy. There is no bounty; this is a small self-hosted tool.
 | Area | Measure |
 |---|---|
 | Password | scrypt, n=16384; never stored or logged in plaintext |
-| Session | HMAC-SHA256-signed token, HttpOnly, `SameSite=Lax`, `Secure` when the browser's connection is HTTPS |
+| Session | HMAC-SHA256-signed token, HttpOnly, `SameSite=Lax`, `Secure` when the browser's connection is HTTPS. Ends when the user's password changes |
 | Role | inside the signed payload, so a cookie edit cannot grant operator |
 | CSRF | token bound to the session `jti`, required on every state-changing POST |
-| Login throttle | per source address; `X-Forwarded-For` trusted only from an allowed proxy |
+| Login throttle | per source address; `X-Forwarded-For` trusted only from an allowed proxy. Failed logins are in the audit log |
 | Pre-auth gate | `allow_ips` enforced in middleware before authentication |
 | CSP | `default-src 'none'`; no external origin, no CDN, no web fonts |
 | Other headers | `X-Frame-Options: DENY`, `nosniff`, `no-referrer`, HSTS when serving TLS |
 | Secrets | the dnsdist key is read fresh from `smartdns.env`, never cached, never echoed |
 | Subprocesses | argument lists, never a shell; the BPF filter is built from a validated IP only |
-| Path handling | backup names and log selectors are constrained; traversal is rejected and tested |
+| Path handling | only a name from the backup list or the list of logs is accepted |
 | Port safety | ports owned by the DNS/proxy stack are refused at config load and at startup |
 | Write path | backup, diff, typed confirmation, single-use 5-minute token, mtime check, write lock, mandatory restart |
 | Peer SSH | `BatchMode=yes`, `IdentitiesOnly=yes`, one fixed remote command |
-| Metrics | aggregate series only; no per-client counters |
+| Metrics | aggregate series only; no per-client counters; refused without a token |
 | File modes | config 600, backups 700, history 700 and 600 |
 
 Tests for most of these live in `tests/test_app.py`,
@@ -87,10 +87,10 @@ Tests for most of these live in `tests/test_app.py`,
 - [ ] TLS: either `behind_proxy` with a proxy terminating it, or
       `tls_cert`/`tls_key`
 - [ ] `forwarded_allow_ips` is the proxy's address, not `*`
-- [ ] `/metrics` disabled, or enabled with a token
+- [ ] `/metrics` disabled, unless something really scrapes it
 - [ ] `/triage` disabled unless you want players using it
-- [ ] `doctor` exits clean, and `8083`/`9100` are still loopback-only
-- [ ] `--reset-secret` run on any cloned VM
+- [ ] `doctor` exits clean, and `ss -tlnp` shows `8083`/`9100` on loopback only
+- [ ] `reconfigure --new-identity` run on any cloned VM
 
 ## Supported versions
 

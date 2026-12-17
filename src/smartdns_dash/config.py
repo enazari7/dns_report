@@ -301,15 +301,36 @@ def _split_list(value: str, sep: str = ",") -> list[str]:
     return [p.strip() for p in parts if p.strip()]
 
 
+def _parse_problem(exc: configparser.Error) -> str:
+    """What is wrong and where. Not the line itself: it may be a secret."""
+    lines = ([n for n, _ in getattr(exc, "errors", [])]
+             or [getattr(exc, "lineno", None)])
+    where = ", ".join(f"line {n}" for n in lines if n)
+    if isinstance(exc, configparser.DuplicateOptionError):
+        return f"{where}: [{exc.section}] {exc.option} is there twice"
+    if isinstance(exc, configparser.DuplicateSectionError):
+        return f"{where}: [{exc.section}] is there twice"
+    if isinstance(exc, configparser.MissingSectionHeaderError):
+        return f"{where}: there is no [section] above this line"
+    return f"{where}: not a [section], a `key = value` or a comment"
+
+
 def load(path: str | None = None) -> Config:
     path = path or os.environ.get("SMARTDNS_DASH_CONFIG") or DEFAULT_CONFIG_PATH
     if not os.path.exists(path):
         raise ConfigError(f"config file not found: {path}")
 
-    cp = configparser.ConfigParser(inline_comment_prefixes=None)
+    # No interpolation: a `%` in a name or a URL is just that character.
+    cp = configparser.ConfigParser(inline_comment_prefixes=None,
+                                   interpolation=None)
     # Preserve case of keys is not needed; values are what matter.
-    with open(path, encoding="utf-8") as fh:
-        cp.read_file(fh)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            cp.read_file(fh)
+    except configparser.Error as exc:
+        raise ConfigError(f"{path}: {_parse_problem(exc)}") from None
+    except UnicodeDecodeError:
+        raise ConfigError(f"{path} is not UTF-8 text") from None
 
     def g(section: str, key: str, default):
         if not cp.has_option(section, key):
@@ -476,7 +497,8 @@ def _validate(c: Config) -> None:
     if c.viewer_username and not c.viewer_password_hash:
         problems.append(
             "[auth] viewer_username is set but viewer_password_hash is empty.\n"
-            "    Generate one with:  smartdns-dashboard hash-password --viewer")
+            "    Generate one with:  smartdns-dashboard hash-password\n"
+            "    and name the line viewer_password_hash.")
     if c.viewer_username and c.viewer_username == c.username:
         problems.append(
             "[auth] viewer_username must differ from username, otherwise the "
@@ -595,11 +617,10 @@ def warnings(c: Config) -> list[str | Msg]:
             "Listening beyond loopback with no reverse proxy and no "
             "[server] allow_ips. Anything that can reach the port can attempt "
             "the login. Add allow_ips, or put a proxy in front.")
-    if c.metrics_enabled and not c.metrics_token and c.is_public_bind:
+    if c.metrics_enabled and not c.metrics_token:
         out.append(
-            "[metrics] enabled with no token while listening beyond loopback. "
-            "The metrics endpoint needs no login, so anyone who can reach the "
-            "port can read your traffic counters. Set a token.")
+            "[metrics] is enabled, but has no token, so /metrics refuses "
+            "every request. Set [metrics] token.")
     if c.triage_enabled:
         out.append(
             "[triage] the client triage page is unauthenticated by design. It "

@@ -7,6 +7,8 @@ between builds. Each case below is a literal line from a real deployment.
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from smartdns_dash.sources import dnsdist as dd
@@ -402,3 +404,25 @@ def test_unanswered_syn_is_reported_with_a_verdict():
     assert "8080" in rows[8080]["verdict"]["en"]
     assert "fa" in rows[8080]["verdict"]
     assert 9999 not in rows          # answered, so never reported
+
+
+def test_the_covering_suffix_is_the_longest_of_several(tmp_path):
+    f = tmp_path / "domains.txt"
+    f.write_text("a.b.example.com\nexample.com\nb.example.com\n"
+                 "notexample.com\n")
+    pf = dom.parse(str(f))
+    assert pf.redundant() == [("a.b.example.com", "b.example.com"),
+                              ("b.example.com", "example.com")]
+    assert dom.match_suffix("x.a.b.example.com", pf) == "a.b.example.com"
+    assert dom.match_suffix("B.Example.com.", pf) == "b.example.com"
+    assert dom.match_suffix("xexample.com", pf) is None
+
+
+def test_checking_a_long_list_for_covered_names_stays_fast(tmp_path):
+    f = tmp_path / "domains.txt"
+    f.write_text("example.com\n"
+                 + "".join(f"h{i}.example.com\n" for i in range(5000)))
+    pf = dom.parse(str(f))
+    t0 = time.monotonic()
+    assert len(pf.redundant()) == 5000
+    assert time.monotonic() - t0 < 1

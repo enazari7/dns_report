@@ -519,7 +519,7 @@ def _reconfigure(cfg, args) -> int:
     if password:
         text = _set_ini(text, "auth", "password_hash",
                         auth.hash_password(password))
-        print("  [auth] password_hash = (new)")
+        print("  [auth] password_hash = (new - this user has to log in again)")
 
     tmp = cfg.path + ".tmp"
     with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
@@ -529,7 +529,7 @@ def _reconfigure(cfg, args) -> int:
 
     try:
         new = load(cfg.path)
-    except ConfigError as exc:
+    except Exception as exc:  # noqa: BLE001 - whatever it is, put it back
         print(f"\nthe result does not validate, restoring the backup:\n\n{exc}",
               file=sys.stderr)
         shutil.copy2(backup, cfg.path)

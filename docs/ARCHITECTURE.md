@@ -364,9 +364,10 @@ right-to-left is unreadable.
 ### Adding a notifier
 
 Subclass `alerts.Notifier`, implement `enabled()` and `send()`, add it to
-`build_notifiers()` behind its own config keys. The dispatcher marks an event
-notified only when at least one enabled notifier accepted it, so a transient
-failure retries instead of losing the alert.
+`build_notifiers()` behind its own config keys. Call `super().__init__()`: the
+dispatcher keeps track of what each notifier accepted. An event is marked
+notified only when every enabled notifier has it. One that failed gets it again
+after a minute, for as long as the condition is open; the others do not.
 
 ---
 

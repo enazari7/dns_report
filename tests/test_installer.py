@@ -347,9 +347,15 @@ def test_a_vpn_address_makes_a_config_that_loads(new_config):
 
 def test_a_config_that_does_not_load_is_not_saved(new_config, capsys):
     with pytest.raises(SystemExit):
-        new_config(name="DNS 50%")
+        new_config(name="dns-01\nnot a setting")
     assert "none was saved" in capsys.readouterr().err
     assert list(new_config.path.parent.iterdir()) == []
+
+
+def test_a_server_name_may_contain_a_percent_sign(new_config):
+    from smartdns_dash.config import load
+    new_config(name="DNS 50%")
+    assert load(str(new_config.path)).name == "DNS 50%"
 
 
 def test_replacing_the_config_keeps_the_old_one(new_config):

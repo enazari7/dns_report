@@ -645,11 +645,21 @@ async function api(path, opts) {
   const text = await r.text();
   let data;
   try { data = text ? JSON.parse(text) : null; } catch (e) { data = text; }
+  /* Only an ended session is a 401, and nothing here works without one. */
+  if (r.status === 401) location.assign(BASE + '/login');
   if (!r.ok) {
     const d = data && data.detail;
     throw new Error(typeof d === 'object' ? msg(d) : (d || text || r.status));
   }
   return data;
+}
+
+/** Two questions of one kind can be answered in the wrong order. Returns a
+ *  function that says whether this one is still the last that was asked. */
+const ASKED = {};
+function asking(kind) {
+  const n = ASKED[kind] = (ASKED[kind] || 0) + 1;
+  return () => ASKED[kind] === n;
 }
 
 function diffHtml(text) {
@@ -750,6 +760,8 @@ function connectSSE() {
     announce('link', false);
     es.close();
     setTimeout(connectSSE, 4000);
+    /* The browser does not say why. If the session has ended, api() leaves. */
+    api('/api/changes').catch(() => {});
   });
   es.addEventListener('status', (e) => renderStatus(JSON.parse(e.data)));
   es.addEventListener('feed', (e) => onFeed(JSON.parse(e.data)));
@@ -902,11 +914,14 @@ function renderClientRows(rows) {
 
 async function dbgLoad(ip) {
   if (!ip) return;
+  const current = asking('client');
   $('dbgProxied').innerHTML = emptyRow(6, t('dbg.loading'));
   $('dbgUnproxied').innerHTML = emptyRow(5, t('dbg.loading'));
   try {
     await api('/api/watch', { method: 'POST', body: { client_ip: ip } });
+    if (!current()) return;
     const d = await api('/api/client/' + encodeURIComponent(ip));
+    if (!current()) return;
     renderClientRows((d.proxy_rows || []).slice().reverse());
     LAST_GREPQ = d.grepq;
     renderUnproxied(d.grepq);
@@ -921,7 +936,7 @@ async function dbgLoad(ip) {
       hint.className = 'alert info hidden';
     }
   } catch (e) {
-    $('dbgUnproxied').innerHTML = emptyRow(5, e.message);
+    if (current()) $('dbgUnproxied').innerHTML = emptyRow(5, e.message);
   }
 }
 
@@ -930,6 +945,7 @@ $('dbgClient').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') dbgLoad($('dbgClient').value.trim());
 });
 $('dbgStop').addEventListener('click', async () => {
+  asking('client');
   $('dbgClient').value = '';
   await api('/api/watch', { method: 'POST', body: { client_ip: '' } });
   $('dbgMeta').textContent = t('dbg.notWatching');
@@ -1526,12 +1542,15 @@ async function loadTraffic() {
   }
   const hours = $('trHours').value;
   const ip = $('trClient').value.trim();
+  const current = asking('traffic');
   try {
-    TRAFFIC = await api(`/api/traffic?hours=${encodeURIComponent(hours)}` +
+    const d = await api(`/api/traffic?hours=${encodeURIComponent(hours)}` +
       (ip ? `&client_ip=${encodeURIComponent(ip)}` : ''));
+    if (!current()) return;
+    TRAFFIC = d;
     renderTraffic();
   } catch (e) {
-    $('trChart').innerHTML = `<div class="alert error">${esc(e.message)}</div>`;
+    if (current()) $('trChart').innerHTML = `<div class="alert error">${esc(e.message)}</div>`;
   }
 }
 

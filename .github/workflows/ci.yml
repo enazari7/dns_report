@@ -51,6 +51,7 @@ jobs:
         run: |
           node --check src/smartdns_dash/static/app.js
           node .github/scripts/check-i18n.mjs
+          node --test tests/frontend.test.mjs
 
       - name: Shell installer
         run: |

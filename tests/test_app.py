@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import subprocess
+import time
+import types
 
 import pytest
 
@@ -412,3 +414,234 @@ def test_login_page_renders_in_persian(cfg, anon_client):
 def test_generated_messages_are_bilingual(client):
     st = client.get("/api/status").json()
     assert set(st["staleness"]["message"]) >= {"en", "fa"}
+
+
+# --------------------------------------------------------------------------
+# sessions and logins
+# --------------------------------------------------------------------------
+
+def _status_with(cookies, config: str) -> int:
+    """What a browser with these cookies gets from a dashboard started with
+    `config`."""
+    from fastapi.testclient import TestClient
+
+    from smartdns_dash.app import create_app
+    from smartdns_dash.config import load
+    with TestClient(create_app(load(config)), cookies=dict(cookies)) as c:
+        return c.get("/api/status").status_code
+
+
+def test_a_new_password_ends_the_sessions_of_the_old_one(
+        client, viewer_client, deployment, tmp_path):
+    from smartdns_dash.__main__ import main
+    assert _status_with(client.cookies, deployment.config) == 200
+    pw = tmp_path / "pw"
+    pw.write_text("another long password\n")
+    assert main(["-c", deployment.config, "reconfigure",
+                 "--password-file", str(pw)]) == 0
+    assert _status_with(client.cookies, deployment.config) == 401
+    # The read-only account kept its password, so its sessions go on.
+    assert _status_with(viewer_client.cookies, deployment.config) == 200
+
+
+def test_removing_the_read_only_account_ends_its_sessions(
+        viewer_client, deployment):
+    with open(deployment.config) as fh:
+        text = fh.read()
+    with open(deployment.config, "w") as fh:
+        fh.write(text.replace("viewer_username = viewer", "viewer_username ="))
+    assert _status_with(viewer_client.cookies, deployment.config) == 401
+
+
+@pytest.mark.parametrize("name, recorded", [
+    ("admin", "admin"), ("viewer", "viewer"), ("hunter2-my-password", "?")])
+def test_every_failed_login_costs_one_check_and_is_audited(
+        client, monkeypatch, name, recorded):
+    checked = []
+    monkeypatch.setattr("smartdns_dash.auth.verify_password",
+                        lambda *a: checked.append(a) or False)
+    client.post("/login", data={"username": name, "password": "guess-1234"})
+    assert len(checked) == 1
+    got = client.get("/api/audit", params={"action": "login"})
+    newest = got.json()["entries"][0]
+    assert (newest["actor"], newest["outcome"]) == (recorded, "failed")
+    assert "guess-1234" not in got.text and "hunter2" not in got.text
+
+
+def test_the_operators_password_does_not_fit_another_name(
+        anon_client, deployment):
+    for name in ("viewer", "nobody"):
+        anon_client.post("/login", data={"username": name,
+                                         "password": deployment.password})
+        assert anon_client.get("/api/status").status_code == 401, name
+
+
+def test_two_dashboards_in_one_browser_keep_both_logins(
+        client, deployment, tmp_path):
+    """Two SSH tunnels are the same host to a browser: cookies ignore ports."""
+    from fastapi.testclient import TestClient
+
+    from smartdns_dash import auth
+    from smartdns_dash.app import create_app
+    from smartdns_dash.config import load
+    with open(deployment.config) as fh:
+        text = fh.read()
+    other = tmp_path / "other.ini"
+    other.write_text(text.replace(load(deployment.config).secret_key,
+                                  auth.new_secret_key()))
+    with TestClient(create_app(load(str(other)))) as second:
+        second.post("/login", data={"username": "admin",
+                                    "password": deployment.password})
+        browser = {**client.cookies, **second.cookies}
+    assert _status_with(browser, str(other)) == 200
+    assert _status_with(browser, deployment.config) == 200
+
+
+# --------------------------------------------------------------------------
+# backups
+# --------------------------------------------------------------------------
+
+def test_only_a_backup_of_the_allow_list_can_be_read_or_restored(
+        client, deployment):
+    (deployment.backups / "domains.txt.20260101-000000").write_text("a.com\n")
+    (deployment.backups / "something-else.conf").write_text("other-content\n")
+    listed = [b["name"] for b in client.get("/api/backups").json()["backups"]]
+    assert listed == ["domains.txt.20260101-000000"]
+
+    r = client.get("/api/backups/diff", params={"name": listed[0]})
+    assert r.status_code == 200 and "-a.com" in r.text
+    r = client.get("/api/backups/diff", params={"name": "something-else.conf"})
+    assert r.status_code == 404 and "other-content" not in r.text
+    before = deployment.domains.read_text()
+    r = client.post("/api/backups/restore", headers=client.h,
+                    json={"name": "something-else.conf", "confirm": "RESTORE"})
+    assert r.status_code == 404
+    assert deployment.domains.read_text() == before
+
+
+# --------------------------------------------------------------------------
+# nothing slow on the event loop
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("path", [
+    "/api/groups", "/api/domains", "/api/registry", "/api/traffic",
+    "/api/history", "/api/events", "/api/audit"])
+def test_a_route_that_reads_a_lot_does_not_hold_up_the_others(
+        client, monkeypatch, path):
+    import asyncio
+
+    from smartdns_dash.sources import domains as dom
+    from smartdns_dash.store import Store
+    on_the_loop = []
+
+    def watch(owner, name):
+        real = getattr(owner, name)
+
+        def spy(*a, **kw):
+            try:
+                asyncio.get_running_loop()
+                on_the_loop.append(name)
+            except RuntimeError:
+                pass
+            return real(*a, **kw)
+        monkeypatch.setattr(owner, name, spy)
+
+    watch(dom, "parse")
+    watch(Store, "_query")
+    assert client.get(path).status_code == 200
+    assert on_the_loop == []
+
+
+# --------------------------------------------------------------------------
+# watching a client
+# --------------------------------------------------------------------------
+
+def _watch(c, ip):
+    return c.post("/api/watch", json={"client_ip": ip}, headers=c.h).json()
+
+
+def test_two_users_watch_their_own_client(client, cfg):
+    from fastapi.testclient import TestClient
+    with TestClient(client.app) as second:
+        second.post("/login", data={"username": "viewer",
+                                    "password": "read only account password"})
+        second.h = {"X-CSRF-Token": second.get("/").text.split(
+            'data-csrf="')[1].split('"')[0]}
+        _watch(client, "198.51.100.20")
+        _watch(second, "198.51.100.21")
+        assert client.get("/api/watch").json()["client_ip"] == "198.51.100.20"
+        assert second.get("/api/watch").json()["client_ip"] == "198.51.100.21"
+        _watch(second, "")
+        assert client.get("/api/watch").json()["client_ip"] == "198.51.100.20"
+        assert second.get("/api/watch").json()["client_ip"] is None
+
+
+def test_a_watch_ends_when_the_page_is_closed(client, monkeypatch):
+    from smartdns_dash import state as statemod
+    now = [1000.0]
+    monkeypatch.setattr(statemod, "time", types.SimpleNamespace(
+        time=time.time, monotonic=lambda: now[0]))
+    _watch(client, "198.51.100.20")
+    now[0] += 3600
+    assert client.get("/api/watch").json()["client_ip"] is None
+    assert client.get("/api/status").status_code == 200
+
+
+def test_an_open_page_keeps_its_watch_and_a_reload_does_not_lose_it(
+        monkeypatch):
+    from smartdns_dash import state as statemod
+    now = [1000.0]
+    monkeypatch.setattr(statemod, "time", types.SimpleNamespace(
+        time=time.time, monotonic=lambda: now[0]))
+    w = statemod.Watches()
+    w.connected("s1")
+    w.set("s1", "198.51.100.20")
+    now[0] += 3600
+    assert w.clients() == ["198.51.100.20"]
+    w.disconnected("s1")
+    now[0] += w.GRACE_S - 1
+    assert w.of("s1") == "198.51.100.20"
+    w.connected("s1")                           # the reload
+    now[0] += 3600
+    assert w.of("s1") == "198.51.100.20"
+    w.disconnected("s1")
+    now[0] += w.GRACE_S
+    assert w.clients() == []
+
+
+# --------------------------------------------------------------------------
+# the dnsdist console
+# --------------------------------------------------------------------------
+
+@pytest.fixture
+def fake_dnsdist(tmp_path, monkeypatch):
+    """A `dnsdist` that notes its arguments and the config it was given."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    prog = bindir / "dnsdist"
+    prog.write_text("#!/bin/sh\n"
+                    f'echo "$@" > {tmp_path}/args\n'
+                    'while [ $# -gt 1 ]; do\n'
+                    f'  [ "$1" = -C ] && cat "$2" > {tmp_path}/conf\n'
+                    '  shift\ndone\necho answered\n')
+    prog.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
+    return tmp_path
+
+
+def test_the_console_client_gets_its_key_through_its_config(fake_dnsdist):
+    key = "abc123+key/with=chars"
+    c = dnsdist.DnsdistConsole("127.0.0.1:5199", lambda: key)
+    assert c.run("showVersion()") == "answered\n"
+    args = (fake_dnsdist / "args").read_text()
+    assert key not in args and "showVersion()" in args
+    assert (fake_dnsdist / "conf").read_text() == f'setKey("{key}")\n'
+
+
+def test_a_console_key_that_is_not_base64_is_refused_and_not_shown(
+        fake_dnsdist):
+    c = dnsdist.DnsdistConsole("127.0.0.1:5199", lambda: 'x")os.exit(')
+    with pytest.raises(dnsdist.DnsdistError) as e:
+        c.run("showVersion()")
+    assert "Base64" in str(e.value) and "os.exit" not in str(e.value)
+    assert not (fake_dnsdist / "args").exists()

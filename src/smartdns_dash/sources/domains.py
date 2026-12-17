@@ -34,8 +34,9 @@ import secrets
 import shutil
 import subprocess
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
+from functools import cached_property
 
 from .. import i18n
 
@@ -130,6 +131,11 @@ class ParsedFile:
     def active(self) -> list[str]:
         return [e.suffix for e in self.entries]
 
+    @cached_property
+    def listed(self) -> frozenset[str]:
+        """`active` for lookups. Only for a file that is parsed already."""
+        return frozenset(self.active)
+
     def normalized(self) -> list[str]:
         """Sorted, deduped, lowercased - the canonical form for the
         two-server diff."""
@@ -169,13 +175,9 @@ class ParsedFile:
     def redundant(self) -> list[tuple[str, str]]:
         """(entry, covering_suffix) for entries already covered by a shorter
         suffix in the same file. Harmless but noisy."""
-        out = []
-        pool = set(self.active)
-        for s in sorted(pool):
-            cover = _match_in(s, pool - {s})
-            if cover:
-                out.append((s, cover))
-        return out
+        pairs = [(s, _match_in(s.partition(".")[2], self.listed))
+                 for s in sorted(self.listed)]
+        return [(s, cover) for s, cover in pairs if cover]
 
 
 def normalize(name: str) -> str:
@@ -202,17 +204,22 @@ def matches(host: str, suffix: str) -> bool:
     return host == suffix or host.endswith("." + suffix)
 
 
-def _match_in(host: str, suffixes: Iterable[str]) -> str | None:
-    """Return the most specific (longest) matching suffix, or None."""
-    best = None
-    for s in suffixes:
-        if matches(host, s) and (best is None or len(s) > len(best)):
-            best = s
-    return best
+def _match_in(host: str, suffixes: Collection[str]) -> str | None:
+    """Return the most specific (longest) matching suffix, or None.
+
+    Asks for the host and each of its parents, instead of comparing it with
+    every suffix: this runs for every name on every poll.
+    """
+    name = normalize(host)
+    while name:
+        if name in suffixes:
+            return name
+        name = name.partition(".")[2]
+    return None
 
 
 def match_suffix(host: str, parsed: ParsedFile) -> str | None:
-    return _match_in(host, parsed.active)
+    return _match_in(host, parsed.listed)
 
 
 def registrable_depth(name: str) -> int:
@@ -827,10 +834,21 @@ def apply_plan(plan: Plan, path: str, backup_dir: str,
         result["error"] = i18n.plain(f"could not rebuild file content: {exc}")
         step("write", False, str(exc))
         return result
+    return _put_in_place(new_content.encode("utf-8"), path, bak,
+                         update_script, restart_units, timeout, result)
+
+
+def _put_in_place(content: bytes, path: str, bak: str, update_script: str,
+                  restart_units: Sequence[str], timeout: int,
+                  result: dict) -> dict:
+    """Write, regenerate, restart; `bak` goes back if that does not work."""
+    def step(name, ok, detail=""):
+        result["steps"].append({"name": name, "ok": bool(ok),
+                                "detail": detail[-4000:]})
 
     try:
-        _atomic_write(path, new_content)
-        step("write", True, f"{len(new_content.splitlines())} lines")
+        _atomic_write(path, content)
+        step("write", True, f"{len(content.splitlines())} lines")
     except OSError as exc:
         result["error"] = i18n.plain(f"write failed: {exc}")
         step("write", False, str(exc))
@@ -873,14 +891,14 @@ def _rebuild(plan: Plan, path: str) -> str:
     return plan.rendered
 
 
-def _atomic_write(path: str, content: str) -> None:
+def _atomic_write(path: str, content: bytes) -> None:
     tmp = f"{path}.dash.tmp"
     st = None
     try:
         st = os.stat(path)
     except OSError:
         pass
-    with open(tmp, "w", encoding="utf-8") as fh:
+    with open(tmp, "wb") as fh:
         fh.write(content)
         fh.flush()
         os.fsync(fh.fileno())
@@ -906,7 +924,7 @@ def _restore(bak: str, path: str, result: dict) -> None:
 def restore_backup(backup_path: str, path: str, backup_dir: str,
                    update_script: str, restart_units: Sequence[str],
                    timeout: int = 120) -> dict:
-    """Restore a backup over the live file, then regenerate and restart."""
+    """Put a backup back, in the same way as any other change."""
     result = {"ok": False, "steps": [], "backup": None, "error": None}
     real_backup_dir = os.path.realpath(backup_dir)
     real_target = os.path.realpath(backup_path)
@@ -921,36 +939,24 @@ def restore_backup(backup_path: str, path: str, backup_dir: str,
         result["backup"] = pre
         result["steps"].append({"name": "backup-current", "ok": True,
                                 "detail": pre})
-        shutil.copy2(real_target, path)
-        result["steps"].append({"name": "restore", "ok": True,
-                                "detail": real_target})
+        with open(real_target, "rb") as fh:
+            content = fh.read()
     except OSError as exc:
         result["error"] = i18n.plain(str(exc))
         return result
-
-    rc, out = _run([update_script], timeout)
-    result["steps"].append({"name": "update-script", "ok": rc == 0,
-                            "detail": out[-4000:]})
-    if rc != 0:
-        result["error"] = i18n.plain(f"{update_script} exited {rc}")
-        return result
-    for unit in restart_units:
-        rc, out = _run(["systemctl", "restart", unit], timeout)
-        result["steps"].append({"name": f"restart {unit}", "ok": rc == 0,
-                                "detail": out[-4000:]})
-        if rc != 0:
-            result["error"] = i18n.restart_failed(unit)
-            return result
-    result["ok"] = True
-    return result
+    return _put_in_place(content, path, pre, update_script, restart_units,
+                         timeout, result)
 
 
 def _run(cmd: Sequence[str], timeout: int) -> tuple[int, str]:
     try:
         proc = subprocess.run(list(cmd), capture_output=True, text=True,
+                              encoding="utf-8", errors="replace",
                               timeout=timeout)
     except FileNotFoundError:
         return 127, f"{cmd[0]}: not found"
+    except OSError as exc:              # not executable, no #! line, ...
+        return 126, f"{cmd[0]}: {exc.strerror or exc}"
     except subprocess.TimeoutExpired:
         return 124, f"{cmd[0]}: timed out after {timeout}s"
     return proc.returncode, ((proc.stdout or "") + (proc.stderr or "")).strip()
