@@ -427,3 +427,86 @@ def test_a_restored_file_is_the_same_bytes_but_counts_as_changed_now(
     assert r["ok"] is True
     assert deployment.domains.read_bytes() == bak.read_bytes()
     assert os.path.getmtime(deployment.domains) > started
+
+
+# --------------------------------------------------------------------------
+# what is written is the file that was there, with one change
+# --------------------------------------------------------------------------
+
+def _apply(deployment, plan):
+    return dom.apply_plan(plan, str(deployment.domains),
+                          str(deployment.backups),
+                          str(deployment.update_script), [])
+
+
+def test_a_symlinked_list_stays_a_symlink(deployment, tmp_path):
+    real = tmp_path / "elsewhere" / "list"
+    real.parent.mkdir()
+    os.rename(deployment.domains, real)
+    deployment.domains.symlink_to(real)
+    before = real.read_text()
+    for script in ("exit 1", "exit 0"):         # put back, and written
+        deployment.update_script.write_text(f"#!/bin/sh\n{script}\n")
+        r = _apply(deployment, dom.build_add_plan(
+            str(deployment.domains), "new.example.net", OBSERVED))
+        assert r["ok"] is (script == "exit 0"), r
+        assert deployment.domains.is_symlink()
+        assert ("new.example.net" in real.read_text()) is r["ok"]
+    r = dom.restore_backup(r["backup"], str(deployment.domains),
+                           str(deployment.backups),
+                           str(deployment.update_script), [])
+    assert r["ok"] and deployment.domains.is_symlink()
+    assert real.read_text() == before
+
+
+WINDOWS = (b"# caf\xe9, written on Windows\r\na.example.com\r\n"
+           b"b.example.com  # \xff\r\nunix.example.com\n")
+
+
+@pytest.mark.parametrize("build, expected", [
+    (lambda p: dom.build_enable_plan(p, "off.example.com"), None),
+    (lambda p: dom.build_add_plan(p, "new.example.net"), None),
+    (lambda p: dom.build_disable_plan(p, "b.example.com"), None),
+    (lambda p: dom.build_tag_plan(p, "a.example.com", "games"),
+     WINDOWS.replace(b"a.example.com\r", b"a.example.com  # @group games\r")),
+], ids=["enable", "add", "disable", "tag"])
+def test_every_other_byte_of_the_list_stays(deployment, build, expected):
+    data = WINDOWS + ((dom.DISABLED_PREFIX + " 2026-01-01 00:00:00"
+                       + dom.DISABLED_DELIM + "off.example.com\r\n").encode()
+                      if expected is None else b"")
+    deployment.domains.write_bytes(data)
+    plan = build(str(deployment.domains))
+    if not plan.ok:
+        pytest.fail(str(plan.blockers))
+    plan.diff.encode("utf-8")               # goes to the browser
+    assert _apply(deployment, plan)["ok"]
+    got = deployment.domains.read_bytes()
+    if expected is not None:
+        assert got == expected
+        return
+    old, new = data.splitlines(True), got.splitlines(True)
+    assert sum(a != b for a, b in zip(old, new, strict=False)) \
+        + len(new) - len(old) == 1, got
+
+
+def test_a_change_of_bytes_that_look_the_same_is_noticed(deployment):
+    """Both are a question mark to a reader that replaces what it cannot
+    decode."""
+    deployment.domains.write_bytes(b"a.example.com # \xe9\n")
+    plan = dom.build_add_plan(str(deployment.domains), "new.example.net")
+    at = os.stat(deployment.domains)
+    deployment.domains.write_bytes(b"a.example.com # \xe8\n")
+    os.utime(deployment.domains, ns=(at.st_atime_ns, at.st_mtime_ns))
+    assert _apply(deployment, plan)["ok"] is False
+
+
+def test_a_slow_restart_is_waited_for(deployment, monkeypatch):
+    """systemd allows 90 s to stop and 90 s to start."""
+    waited = {}
+    monkeypatch.setattr(dom, "_run", lambda cmd, timeout:
+                        waited.update({cmd[0]: timeout}) or (0, ""))
+    dom.apply_plan(
+        dom.build_add_plan(str(deployment.domains), "new.example.net"),
+        str(deployment.domains), str(deployment.backups),
+        str(deployment.update_script), ["sniproxy"])
+    assert waited["systemctl"] > 180

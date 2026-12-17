@@ -117,6 +117,7 @@ class Entry:
 class ParsedFile:
     path: str
     lines: list[str] = field(default_factory=list)   # raw, no trailing newline
+    ends: list[str] = field(default_factory=list)    # ...which is in here
     entries: list[Entry] = field(default_factory=list)
     duplicates: list[tuple[int, str]] = field(default_factory=list)
     invalid: list[tuple[int, str]] = field(default_factory=list)
@@ -235,29 +236,33 @@ def is_bare_root(name: str) -> bool:
     return registrable_depth(name) <= 1
 
 
-def _sha256(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
+def _readable(text: str) -> str:
+    """For people: bytes that are not UTF-8 become a question mark."""
+    return text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
 
 
 def parse(path: str) -> ParsedFile:
     pf = ParsedFile(path=path)
     try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
+        with open(path, "rb") as fh:
             content = fh.read()
         pf.mtime = os.path.getmtime(path)
     except OSError as exc:
         pf.error = f"{path}: {exc.strerror or exc}"
         return pf
-    pf.sha256 = _sha256(content)
+    pf.sha256 = hashlib.sha256(content).hexdigest()
 
-    pf.lines = content.split("\n")
+    # Nothing is lost here, so that a change of one line changes one line.
+    pf.lines = content.decode("utf-8", "surrogateescape").split("\n")
     if pf.lines and pf.lines[-1] == "":
         pf.lines.pop()
+    pf.ends = ["\r\n" if line.endswith("\r") else "\n" for line in pf.lines]
+    pf.lines = [line.removesuffix("\r") for line in pf.lines]
 
     seen: dict[str, int] = {}
     current_group = ""
 
-    for i, raw in enumerate(pf.lines, start=1):
+    for i, raw in enumerate(map(_readable, pf.lines), start=1):
         # Group markers are comments, so they must be examined before the
         # comment stripping below throws them away.
         m = GROUP_OPEN_RE.match(raw)
@@ -456,13 +461,25 @@ def build_add_plan(path: str, candidate: str,
         suffix_comment += f" - {clean[:120]}"
     new_lines.append(target + suffix_comment)
 
-    plan.diff = "".join(difflib.unified_diff(
-        [l + "\n" for l in pf.lines],
-        [l + "\n" for l in new_lines],
-        fromfile=f"a{path}", tofile=f"b{path}", n=3))
-    plan.rendered = "\n".join(new_lines) + "\n"
+    _render(plan, pf, new_lines)
     plan.ok = True
     return plan
+
+
+def _render(plan: Plan, pf: ParsedFile, new_lines: list[str]) -> None:
+    """The diff to confirm, and the file that will be written."""
+    plan.diff = _readable("".join(difflib.unified_diff(
+        [line + "\n" for line in pf.lines],
+        [line + "\n" for line in new_lines],
+        fromfile=f"a{pf.path}", tofile=f"b{pf.path}", n=3)))
+    # A new line ends like the one above it.
+    ends = pf.ends + (pf.ends[-1:] or ["\n"]) * (len(new_lines) - len(pf.ends))
+    plan.rendered = "".join(
+        line + end for line, end in zip(new_lines, ends, strict=True))
+
+
+def to_bytes(rendered: str) -> bytes:
+    return rendered.encode("utf-8", "surrogateescape")
 
 
 def _copies(pf: ParsedFile, names: set[str]) -> list[int]:
@@ -509,11 +526,7 @@ def build_disable_plan(path: str, target: str, reason: str = "") -> Plan:
     if covered:
         plan.warnings.append(i18n.still_covered(covered))
 
-    plan.diff = "".join(difflib.unified_diff(
-        [l + "\n" for l in pf.lines],
-        [l + "\n" for l in new_lines],
-        fromfile=f"a{path}", tofile=f"b{path}", n=3))
-    plan.rendered = "\n".join(new_lines) + "\n"
+    _render(plan, pf, new_lines)
     plan.notes.append(i18n.DISABLE_NOTE)
     plan.ok = True
     return plan
@@ -550,11 +563,7 @@ def build_enable_plan(path: str, target: str, reason: str = "") -> Plan:
         if orig is not None:
             new_lines[e.lineno - 1] = orig
 
-    plan.diff = "".join(difflib.unified_diff(
-        [line + "\n" for line in pf.lines],
-        [line + "\n" for line in new_lines],
-        fromfile=f"a{path}", tofile=f"b{path}", n=3))
-    plan.rendered = "\n".join(new_lines) + "\n"
+    _render(plan, pf, new_lines)
     plan.notes.append(i18n.SNI_ONLY)
     plan.notes.append(i18n.MIRROR_PEER)
     plan.ok = True
@@ -624,11 +633,7 @@ def build_group_plan(path: str, group: str, action: str,
         plan.warnings.append(i18n.group_enable_warning(group, len(touched)))
 
     plan.would_capture = sorted(touched)
-    plan.diff = "".join(difflib.unified_diff(
-        [line + "\n" for line in pf.lines],
-        [line + "\n" for line in new_lines],
-        fromfile=f"a{path}", tofile=f"b{path}", n=3))
-    plan.rendered = "\n".join(new_lines) + "\n"
+    _render(plan, pf, new_lines)
     plan.notes.append(i18n.MIRROR_PEER)
     plan.ok = bool(touched)
     if not plan.ok:
@@ -718,14 +723,16 @@ def build_tag_plan(path: str, target: str, group: str) -> Plan:
             f"{code.rstrip()}  # {comment}".rstrip() if comment
             else code.rstrip())
 
-    plan.diff = "".join(difflib.unified_diff(
-        [line + "\n" for line in pf.lines],
-        [line + "\n" for line in new_lines],
-        fromfile=f"a{path}", tofile=f"b{path}", n=3))
-    plan.rendered = "\n".join(new_lines) + "\n"
+    _render(plan, pf, new_lines)
     plan.notes.append(i18n.tag_note(target, group))
     plan.ok = True
     return plan
+
+
+# systemd gives up by itself, normally after 90 s to stop a unit and another 90
+# to start it, ExecStartPost scripts included. Its answer is the one to wait
+# for: giving up first would report a restart as failed that still succeeds.
+RESTART_TIMEOUT_S = 300
 
 
 def backup(path: str, backup_dir: str) -> str:
@@ -789,8 +796,8 @@ def not_applicable(plan: Plan, path: str) -> dict | None:
         return i18n.file_changed()
     if plan.file_sha256:
         try:
-            with open(path, encoding="utf-8", errors="replace") as fh:
-                current_sha = _sha256(fh.read())
+            with open(path, "rb") as fh:
+                current_sha = hashlib.sha256(fh.read()).hexdigest()
         except OSError as exc:
             return i18n.plain(f"cannot read {path}: {exc}")
         if current_sha != plan.file_sha256:
@@ -834,7 +841,7 @@ def apply_plan(plan: Plan, path: str, backup_dir: str,
         result["error"] = i18n.plain(f"could not rebuild file content: {exc}")
         step("write", False, str(exc))
         return result
-    return _put_in_place(new_content.encode("utf-8"), path, bak,
+    return _put_in_place(to_bytes(new_content), path, bak,
                          update_script, restart_units, timeout, result)
 
 
@@ -866,7 +873,7 @@ def _put_in_place(content: bytes, path: str, bak: str, update_script: str,
 
     # Restart - mandatory, not optional.
     for unit in restart_units:
-        rc, out = _run(["systemctl", "restart", unit], timeout)
+        rc, out = _run(["systemctl", "restart", unit], RESTART_TIMEOUT_S)
         step(f"restart {unit}", rc == 0, out)
         if rc != 0:
             result["error"] = i18n.restart_failed(unit)
@@ -892,6 +899,8 @@ def _rebuild(plan: Plan, path: str) -> str:
 
 
 def _atomic_write(path: str, content: bytes) -> None:
+    # A symlink stays one: the file it points to is the one to replace.
+    path = os.path.realpath(path)
     tmp = f"{path}.dash.tmp"
     st = None
     try:

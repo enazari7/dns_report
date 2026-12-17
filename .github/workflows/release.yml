@@ -25,6 +25,12 @@ jobs:
           pip install -r requirements.txt
           pip install -e ".[dev]"
 
+      - name: The tag must name the version that is released
+        # Otherwise servers would install, say, 1.4.1 from a release called
+        # v1.4.0, and the self-update would take it for a failure.
+        if: github.ref_type == 'tag'
+        run: python tools/check_tag.py "$GITHUB_REF_NAME"
+
       - name: Tests must pass before anything is published
         run: |
           ruff check src tests tools/build_installer.py
@@ -52,6 +58,7 @@ jobs:
           files: |
             install.py
             install.py.sha256
+            CHANGELOG.md
             dist/*
           body: |
             See [CHANGELOG.md](CHANGELOG.md).

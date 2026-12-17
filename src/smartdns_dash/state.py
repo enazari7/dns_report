@@ -9,31 +9,68 @@ open browser tabs cost the same as one.
 from __future__ import annotations
 
 import asyncio
+import os
 import socket
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 from typing import Any
 
-from . import __version__, health, i18n, identity
+from . import __version__, health, i18n, identity, settings, update
 from . import alerts as alertmod
 from .config import Config, copied_values
 from .config import warnings as cfgwarnings
+from .i18n import Msg
 from .sources import dnsdist as dd
 from .sources import domains as dom
+from .sources import peer as peermod
 from .sources import portwatch as pw
 from .sources import sniproxy_log as slog
 from .sources import sysinfo
 from .store import NullStore, Store
 
 
-class Broadcaster:
-    """Fan-out to connected SSE clients. Slow clients get dropped rather than
-    backing up the producer."""
+class _Stream(asyncio.Queue):
+    """What one browser tab has not taken yet. Knows how many rows that is:
+    one busy second can be a single item with thousands of them."""
 
-    def __init__(self, queue_size: int = 200):
+    def __init__(self, maxsize: int):
+        self.rows = 0
+        super().__init__(maxsize)
+
+    @staticmethod
+    def weight(item) -> int:
+        data = item[1] if item else None
+        return len(data) if isinstance(data, list) else 1
+
+    def _put(self, item) -> None:
+        self.rows += self.weight(item)
+        super()._put(item)
+
+    def _get(self):
+        item = super()._get()
+        self.rows -= self.weight(item)
+        return item
+
+    def end(self) -> None:
+        """Nothing more for this tab but the end of its stream."""
+        while not self.empty():
+            self.get_nowait()
+        self.put_nowait(None)
+
+
+class Broadcaster:
+    """Fan-out to connected SSE clients.
+
+    A tab that does not keep up is cut off rather than backing up the
+    producer. It connects again by itself and then asks for what it missed.
+    """
+
+    def __init__(self, queue_size: int = 200, max_rows: int = 2000):
         self.queue_size = queue_size
-        self._subs: list[asyncio.Queue] = []
+        self.max_rows = max_rows
+        self._subs: list[_Stream] = []
         self._lock = asyncio.Lock()
         self.closing = False
 
@@ -46,14 +83,17 @@ class Broadcaster:
         streams are ended: a change being applied still runs to completion.
         """
         self.closing = True
-        for q in self._subs:
-            try:
-                q.put_nowait(None)      # wakes a stream that is waiting
-            except asyncio.QueueFull:
-                pass                    # not waiting; it will see `closing`
+        self.end_all()
 
-    async def subscribe(self) -> asyncio.Queue:
-        q: asyncio.Queue = asyncio.Queue(maxsize=self.queue_size)
+    def end_all(self) -> None:
+        """End every stream. The browsers connect again by themselves, and
+        only those that may."""
+        subs, self._subs = self._subs, []
+        for q in subs:
+            q.end()
+
+    async def subscribe(self) -> _Stream:
+        q = _Stream(self.queue_size)
         async with self._lock:
             self._subs.append(q)
         return q
@@ -66,16 +106,14 @@ class Broadcaster:
     async def publish(self, event: str, data: Any) -> None:
         async with self._lock:
             subs = list(self._subs)
+        item = (event, data)
         for q in subs:
-            try:
-                q.put_nowait((event, data))
-            except asyncio.QueueFull:
-                # Drop the oldest so a stalled tab cannot wedge the feed.
-                try:
-                    q.get_nowait()
-                    q.put_nowait((event, data))
-                except (asyncio.QueueEmpty, asyncio.QueueFull):
-                    pass
+            waiting = q.rows and q.rows + q.weight(item) > self.max_rows
+            if q.full() or waiting:
+                await self.unsubscribe(q)
+                q.end()
+            else:
+                q.put_nowait(item)
 
     @property
     def count(self) -> int:
@@ -176,6 +214,10 @@ class Watches:
 
 class AppState:
     CONSOLE_RECHECK_S = 60
+    # How long a passed SSH test of the peer counts.
+    PEER_TEST_S = 600
+    # While the two lists differ, how often to look whether they still do.
+    PEER_RECHECK_S = 300
 
     def __init__(self, cfg: Config, read_only: bool = False):
         """`read_only` is for a command that looks at the same things while
@@ -216,12 +258,20 @@ class AppState:
         self.restarts = RestartLog(self.store, read_only)
         self._console_ok_until = 0.0
         self.last_peer_diff: dict | None = None
+        self.peer_test: dict | None = None
+        self._peer_lock = threading.Lock()
         self.alert_summary: dict = {"open": 0, "closed": 0}
 
         # Port watcher
         self.portwatcher = pw.PortWatcher(
             interface=cfg.pw_interface, ignore_ports=cfg.pw_ignore_ports,
             timeout_s=cfg.pw_timeout_s, max_runtime_s=cfg.pw_max_runtime_s)
+
+        # Changes of the config from the Settings panel
+        self.trial = settings.Trial(cfg, self._settings_changed,
+                                    self.trial_ended)
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self.releases = update.Checker()
 
         self._tasks: list[asyncio.Task] = []
 
@@ -248,7 +298,8 @@ class AppState:
                sni: str = "", problems_only: bool = False,
                since_seq: int = 0) -> list[dict]:
         out = []
-        for rec in reversed(self.feed):
+        # A copy: the poller adds rows while a thread goes through them.
+        for rec in reversed(list(self.feed)):
             if since_seq and rec["seq"] <= since_seq:
                 break
             if client_ip and rec["client_ip"] != client_ip:
@@ -267,7 +318,7 @@ class AppState:
         """Distinct client IPs in the ring, most recent first - so you can
         pick one without knowing it in advance."""
         seen: dict[str, dict] = {}
-        for rec in self.feed:
+        for rec in list(self.feed):
             e = seen.setdefault(rec["client_ip"], {
                 "client_ip": rec["client_ip"], "count": 0,
                 "last_ts": rec["ts"], "problems": 0, "bytes": 0,
@@ -282,14 +333,18 @@ class AppState:
     # -- pollers -------------------------------------------------------
     async def start(self) -> None:
         identity.record_first_run(self.cfg)
+        self._loop = asyncio.get_running_loop()
+        self.trial.watch()
         self.backfill(200)
         self._tasks = [
             asyncio.create_task(self._poll_logs()),
             asyncio.create_task(self._poll_grepq()),
             asyncio.create_task(self._poll_status()),
+            asyncio.create_task(self._poll_peer()),
         ]
 
     async def stop(self) -> None:
+        self.trial.stop()
         for t in self._tasks:
             t.cancel()
         for t in self._tasks:
@@ -325,8 +380,10 @@ class AppState:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - a poller must not die
+                # Not called "error": that is the browser's own event for a
+                # lost connection.
                 await self.broadcaster.publish(
-                    "error", {"where": "logs", "message": str(exc)})
+                    "trouble", {"where": "logs", "message": str(exc)})
             await asyncio.sleep(interval)
 
     async def _poll_grepq(self) -> None:
@@ -361,6 +418,7 @@ class AppState:
         pf = dom.parse(self.cfg.domains)
         for e in unproxied + proxied:
             e["matched_suffix"] = dom.match_suffix(e["name"], pf)
+        self.mark_seen(unproxied, self.recent(300, client_ip))
 
         # Persist observations, then prefer the stored first-seen: the ring only
         # holds the recent past, so its idea of "first seen" walks forward as
@@ -383,6 +441,14 @@ class AppState:
             "error": None,
         }
 
+    @staticmethod
+    def mark_seen(unproxied: list[dict], rows: list[dict]) -> None:
+        """Which of the names that went upstream also came in as proxied
+        connections, because the allow-list changed in between."""
+        seen = {r["sni"] for r in rows if r["sni"]}
+        for e in unproxied:
+            e["seen_in_proxy_log"] = e["name"] in seen
+
     async def _poll_status(self) -> None:
         interval = max(3.0, self.cfg.status_ms / 1000.0)
         while True:
@@ -396,6 +462,7 @@ class AppState:
                         "open": await asyncio.to_thread(
                             self.store.open_events),
                         "summary": self.alert_summary})
+                await asyncio.to_thread(self._note_update)
                 await asyncio.to_thread(self.store.prune)
             except asyncio.CancelledError:
                 raise
@@ -524,8 +591,7 @@ class AppState:
             status, rate, self.last_peer_diff,
             problem_threshold=self.cfg.alerts_problem_threshold,
             restarts_per_hour=self.cfg.alerts_restarts)
-        if self.read_only:
-            findings += alertmod.carried(self.store)
+        findings += self._peer_carried()
         return {
             "ts": time.time(),
             "window_minutes": minutes,
@@ -584,6 +650,7 @@ class AppState:
                 status, rate, self.last_peer_diff,
                 problem_threshold=self.cfg.alerts_problem_threshold,
                 restarts_per_hour=self.cfg.alerts_restarts)
+            findings += self._peer_carried()
             self.alert_summary = alertmod.reconcile(self.store, findings)
             if self.notifiers:
                 self.alert_summary.update(alertmod.dispatch(
@@ -592,6 +659,122 @@ class AppState:
                     min_severity=self.cfg.alerts_min_severity))
         except Exception as exc:  # noqa: BLE001 - alerting must never kill the poller
             self.alert_summary = {"error": str(exc)}
+
+    # -- the other server ----------------------------------------------
+    def _peer_args(self) -> tuple:
+        cfg = self.cfg
+        return (cfg.peer_host, cfg.peer_ssh_user, cfg.peer_ssh_port,
+                cfg.peer_ssh_key, cfg.peer_ssh_timeout)
+
+    def peer_diff(self) -> dict:
+        """Compare the two lists now. Remembered, so that the alert rule can
+        flag a difference without an SSH connection on every poll."""
+        args = self._peer_args()
+        text = peermod.fetch_via_ssh(*args, self.cfg.domains)
+        diff = peermod.compare(self.cfg.domains, text, self.cfg.display_name,
+                               self.cfg.peer_name)
+        if args == self._peer_args():       # still the same peer
+            self.last_peer_diff = diff
+        return diff
+
+    def _peer_carried(self) -> list:
+        """That the two differ, as it was last recorded: for as long as this
+        process has not compared them itself."""
+        if self.last_peer_diff is not None or not (
+                self.read_only or self.cfg.peer_enabled):
+            return []
+        return alertmod.carried(self.store)
+
+    async def _poll_peer(self) -> None:
+        """Somebody may have fixed a difference by hand. Nothing is asked of
+        the peer while the two are the same."""
+        while True:
+            try:
+                await asyncio.to_thread(self._recheck_peer)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - the next one may work
+                print(f"could not compare with the peer again: {exc}",
+                      flush=True)
+            await asyncio.sleep(self.PEER_RECHECK_S)
+
+    def _recheck_peer(self) -> None:
+        if not (self.cfg.peer_enabled and self.cfg.peer_host):
+            return
+        diff = self.last_peer_diff
+        if self._peer_carried() or (diff and diff.get("in_sync") is False):
+            self.peer_diff()
+
+    def start_writing(self) -> Msg | None:
+        """Take the write lock, or say why not. An update restarts the
+        dashboard, which must not cut off a change of the list halfway."""
+        if not self.write_lock.acquire(blocking=False):
+            return i18n.M("Another change is already running.",
+                          "تغییر دیگری در حال اجراست.")
+        run = update.last_run(self.cfg)
+        if run and run["running"]:
+            self.write_lock.release()
+            return i18n.M("The dashboard is being updated. Try again in a "
+                          "minute.", "داشبورد در حال به‌روزرسانی است. یک "
+                          "دقیقهٔ دیگر دوباره امتحان کن.")
+        return None
+
+    def check_peer(self, force: bool = False) -> dict:
+        """Can a change be applied to both servers? The last answer, or a new
+        SSH test if that is too old."""
+        if not (self.cfg.peer_enabled and self.cfg.peer_host):
+            return {"ok": False, "ssh": False, "version": None, "ts": None,
+                    "reason": i18n.PEER_NOT_SET}
+        with self._peer_lock:
+            args, last = self._peer_args(), self.peer_test
+            if (force or last is None or last["args"] != args
+                    or time.time() - last["ts"] > self.PEER_TEST_S
+                    or not last["ok"]):
+                last = {**peermod.test(*args), "args": args,
+                        "ts": time.time()}
+                self.peer_test = last
+        return {k: v for k, v in last.items() if k != "args"}
+
+    def last_peer_test(self) -> dict | None:
+        """Without connecting. None if this peer was never tested."""
+        last = self.peer_test
+        if not last or last["args"] != self._peer_args():
+            return None
+        return {k: v for k, v in last.items() if k != "args"}
+
+    # -- settings ------------------------------------------------------
+    def in_loop(self, call: Callable[[], None]) -> None:
+        """The streams belong to the event loop; the settings are changed in
+        a thread."""
+        if self._loop and self._loop.is_running():
+            self._loop.call_soon_threadsafe(call)
+        else:
+            call()
+
+    def _settings_changed(self) -> None:
+        if self.last_peer_test() is None:
+            self.peer_test = self.last_peer_diff = None
+        # A stream that is open already does not ask again who may connect.
+        self.in_loop(self.broadcaster.end_all)
+
+    def _note_update(self) -> None:
+        """How an update ended: the process that started it is gone."""
+        for run in update.finished_and_not_noted(self.cfg):
+            self.store.audit(
+                run["by"], "update",
+                "applied" if run["result"] == "ok" else run["result"],
+                run["version"], detail=run["error"] or f"from {run['from']}",
+                now=run["updated"])
+
+    def trial_ended(self, trial: dict) -> None:
+        """Nobody confirmed the change, and the old config is back."""
+        print(f"settings change by {trial['by']} was not confirmed; the old "
+              "config is back", flush=True)
+        self.store.audit(
+            trial["by"], f"settings:{trial['what']}", "reverted",
+            detail="not confirmed in time",
+            diff=settings.describe(trial["after"], trial["before"]),
+            backup=os.path.basename(trial["backup"]))
 
     # -- change log ----------------------------------------------------
     def record_change(self, entry: dict) -> None:

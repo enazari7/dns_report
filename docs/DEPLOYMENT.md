@@ -260,6 +260,9 @@ smartdns-dashboard reconfigure --expose 9443 \
 systemctl restart smartdns-dashboard
 ```
 
+The **Settings** panel does the same without a restart by hand, and takes the
+change back after 2 minutes unless you confirm it from the new address.
+
 Back to the SSH tunnel: `reconfigure --expose off`, then restart. What it sets,
 and what it refuses, is listed in
 [README section 4](../README.md#without-a-reverse-proxy).
@@ -348,6 +351,11 @@ host = <the other server>
 ssh_key = /root/.ssh/id_ed25519_smartdns
 ```
 
+Or enter the address under "The other server" in the **Settings** panel, which
+also has a button to test the connection. The key is set in the config only.
+
+**Apply to both** needs version 1.3.3 or newer on the other server.
+
 **Check:** the Server diff panel says the two lists are identical.
 
 ---
@@ -415,6 +423,18 @@ group, or restore a backup.
 
 ## Upgrading
 
+In the **Settings** panel, under Version: it shows what is new and updates to
+the latest release after you type its number. On the command line:
+
+```bash
+smartdns-dashboard update --check
+smartdns-dashboard update
+```
+
+Both check the download, keep the version that runs now, and put it back if the
+new one does not answer. That needs version 1.4.0 and access to github.com.
+Otherwise:
+
 ```bash
 cd /root/dns_report && git pull
 sudo bash deploy/install.sh
@@ -446,7 +466,7 @@ service and shows the same check as "backup dir".
 systemctl disable --now smartdns-dashboard
 rm /etc/systemd/system/smartdns-dashboard.service /usr/local/bin/smartdns-dashboard
 systemctl daemon-reload
-rm -rf /opt/smartdns-dashboard
+rm -rf /opt/smartdns-dashboard /opt/smartdns-dashboard.previous
 # keep these if you want the history and the backups:
 rm -rf /etc/smartdns-dashboard /var/lib/smartdns-dashboard
 # /root/smartdns-backups holds your allow-list backups — probably keep it

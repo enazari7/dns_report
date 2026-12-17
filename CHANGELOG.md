@@ -4,6 +4,66 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.4.0]
+
+**Upgrading:** re-run the installer (`git pull && sudo bash deploy/install.sh`)
+one last time. The config is left alone, and nobody has to log in again. From
+this version on the dashboard can update itself, from its new Settings panel or
+with `smartdns-dashboard update`.
+
+- "Apply to both servers" now needs version 1.3.3 or newer on the other server,
+  and says so if it is older.
+- If you read the `/events` stream yourself: the event `error` is now called
+  `trouble`, and there is a new one, `again`.
+- If your `domains.txt` is a symlink, it stays one from now on.
+
+### Added
+- **A Settings panel.** Only an operator can change something there; the
+  read-only account sees it. Every attempt goes into the audit log.
+  - **Who may open the dashboard:** edit the list of addresses, or switch
+    access from outside on and off. A change is on trial for 2 minutes: without
+    a "Keep" the old settings come back by themselves, even if the dashboard
+    restarts in between. Locking out your own address takes a typed
+    confirmation.
+  - **This server:** its name and addresses, where each comes from, and one
+    button to detect them again. A server that looks like a copy can be accepted
+    there.
+  - **The other server:** its address and name, and a button that tests SSH.
+  - **Updates:** what is new in each version since the installed one, and an
+    update after a typed confirmation.
+- **`smartdns-dashboard update [--check] [--version X]`** does the same on the
+  command line, for many servers see `docs/FLEET.md`. Only published releases are
+  installed, after a check of their checksum. The version before is kept, and
+  comes back by itself if the new one does not answer.
+
+### Fixed
+- **Apply to both** is possible only while the other server can be reached and
+  is new enough. "Servers differ" is checked again every 5 minutes, so it closes
+  after a fix by hand.
+- **Changing one line of `domains.txt` changes one line.** Windows line ends and
+  bytes that are not UTF-8 stayed only by luck, and a symlink became a plain
+  file.
+- **The restart of a service may take longer than 2 minutes** without being
+  reported as failed.
+- **Port watch found nothing**, because it asked tcpdump for lines without the
+  part it looks at. Its time limit now works on a quiet network too.
+- **Names and types were mixed up with dnsdist 1.7 or newer**, whose console
+  prints one more column.
+- **Live feed:** rows that arrive during a pause or a lost connection are no
+  longer missing. A problem with reading the logs is shown as that, and no
+  longer as a lost connection. A browser tab that has stopped reading no longer
+  takes up memory on the server.
+- **Debug client:** the field is filled in again after a reload, and "proxied
+  too" no longer disappears after a few seconds.
+- **The event history shows the date**, not only the time.
+- **On a phone** the bar with the menu button stays at the top.
+- An occasional error 500 from the live feed.
+- `deploy/nginx.conf.example` works with the nginx of Ubuntu 24.04 and
+  Debian 12.
+
+### Changed
+- A release is published only if its tag is the version in the code.
+
 ## [1.3.3]
 
 **Upgrading:** re-run the installer (`git pull && sudo bash deploy/install.sh`).

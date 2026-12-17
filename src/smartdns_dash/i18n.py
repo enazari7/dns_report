@@ -73,6 +73,14 @@ OBSERVE_FIRST = M(
     "اضافه‌کردن حدسی همان کاری است که Clash of Clans، دانلودر CODM و چت صوتی "
     "CODM را از کار انداخت.")
 
+READ_ONLY = M(
+    "This account is read-only. Sign in as the operator to make changes.",
+    "این حساب فقط‌خواندنی است. برای اعمال تغییر با حساب اپراتور وارد شو.")
+
+PEER_NOT_SET = M(
+    "No second server is set up. See Settings.",
+    "سرور دومی تنظیم نشده. بخش تنظیمات را ببین.")
+
 MIRROR_PEER = M(
     "Remember to make the same change on the other server - clients "
     "alternate between the two nameservers, and a divergent list produces "

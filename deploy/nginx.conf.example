@@ -11,8 +11,8 @@
 #   forwarded_allow_ips = <address nginx connects from>
 
 server {
-    listen 443 ssl;
-    http2 on;
+    # From nginx 1.25.1 on: `listen 443 ssl;` and `http2 on;` on two lines.
+    listen 443 ssl http2;
     server_name dash.example.com;
 
     ssl_certificate     /etc/letsencrypt/live/dash.example.com/fullchain.pem;

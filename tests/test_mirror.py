@@ -130,6 +130,8 @@ def both(cfg, deployment, monkeypatch):
         sent=sent, theirs=deployment.domains.read_text(),
         answer={"ok": True, "state": "changed", "differs": False, "steps": []})
     monkeypatch.setattr(peer, "fetch_via_ssh", lambda *a, **k: b.theirs)
+    monkeypatch.setattr(peer, "test", lambda *a: {
+        "ok": True, "ssh": True, "version": "1.3.3", "reason": None})
     monkeypatch.setattr(peer, "apply_remote",
                         lambda *a: sent.append(a) or b.answer)
     with TestClient(create_app(cfg)) as c:
@@ -230,3 +232,26 @@ def test_disabling_a_covered_name_says_that_it_stays_proxied(deployment):
         assert "x.example.com (example.com)" in p.warnings[-1]["en"]
     p = dom.build_disable_plan(path, "keep.example.org")
     assert p.warnings == []
+
+
+def test_a_symlinked_list_over_there_stays_one(other):
+    real = other.domains.parent / "real-list"
+    other.domains.rename(real)
+    other.domains.symlink_to(real)
+    r = _send(other, LIST + "b.example.com\n")
+    assert r["ok"] is True, r
+    assert other.domains.is_symlink()
+    assert real.read_text() == LIST + "b.example.com\n"
+    assert pathlib.Path(r["backup"]).name.startswith("domains.txt.")
+
+
+def test_bytes_that_are_not_utf_8_arrive_as_they_are(other):
+    r = _send(other, dom.parse(str(_bytes_file(other))).lines[0] + "\n")
+    assert r["ok"] is True, r
+    assert other.domains.read_bytes() == b"a.example.com # \xe9\n"
+
+
+def _bytes_file(other):
+    f = other.domains.parent / "mine"
+    f.write_bytes(b"a.example.com # \xe9\n")
+    return f

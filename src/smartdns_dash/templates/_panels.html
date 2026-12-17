@@ -411,3 +411,72 @@
     </div>
   </div>
 </section>
+
+<!-- ================= SETTINGS ================= -->
+<section class="panel" id="tab-settings">
+  <div class="card">
+    <h2 data-i18n="set.accessTitle">Who may open this dashboard</h2>
+    <p class="hint"><span data-i18n="set.accessHelp"></span> <span id="setYou"></span></p>
+    <div id="setAllow" class="ips"></div>
+    <div class="toolbar">
+      <input id="setAllowAdd" type="text" size="24" dir="ltr" data-writes data-i18n-ph="set.addPh">
+      <button id="setAllowPlus" data-writes data-i18n="set.add">Add</button>
+      <button id="setAllowGo" data-writes class="primary" data-i18n="set.review">Review the change</button>
+      <button id="setAllowReset" class="ghost hidden" data-i18n="set.discard">Discard</button>
+    </div>
+    <h2 class="sub" data-i18n="set.outsideTitle">Access from outside</h2>
+    <p id="setOutside" class="hint"></p>
+    <div id="setOpenRow" class="toolbar hidden">
+      <div class="field">
+        <label for="setPort" data-i18n="set.port">Port</label>
+        <input id="setPort" type="number" value="9443" min="1024" max="65535" dir="ltr" data-writes>
+      </div>
+      <button id="setOpen" data-writes data-i18n="set.open">Open it to the list above</button>
+    </div>
+    <div id="setCloseRow" class="toolbar hidden">
+      <button id="setClose" data-writes data-i18n="set.close">Close it</button>
+    </div>
+    <div id="setRouter"></div>
+    <div id="setAccessPlan"></div>
+  </div>
+
+  <div class="grid2">
+    <div class="card">
+      <h2 data-i18n="set.idTitle">This server</h2>
+      <div id="setIdWarn"></div>
+      <div class="scroll-x"><table class="t">
+        <thead><tr id="setIdHead"></tr></thead>
+        <tbody id="setIdNow"></tbody>
+      </table></div>
+      <div id="setIdGo" class="btn-line"></div>
+      <div id="setIdOut"></div>
+    </div>
+    <div class="card">
+      <h2 data-i18n="set.peerTitle">The other server</h2>
+      <label class="check"><input id="setPeerOn" type="checkbox" data-writes>
+        <span data-i18n="set.peerOn">There is a second server with the same list</span></label>
+      <div class="toolbar">
+        <div class="field">
+          <label for="setPeerHost" data-i18n="set.peerHost">Address or hostname</label>
+          <input id="setPeerHost" type="text" size="22" dir="ltr" data-writes>
+        </div>
+        <div class="field">
+          <label for="setPeerName" data-i18n="set.name">Name</label>
+          <input id="setPeerName" type="text" size="14" data-writes>
+        </div>
+        <button id="setPeerSave" data-writes class="primary" data-i18n="set.save">Save</button>
+        <button id="setPeerTest" data-writes data-i18n="set.peerTest">Test SSH</button>
+      </div>
+      <p id="setPeerSsh" class="hint"></p>
+      <div id="setPeerResult"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2 data-i18n="upd.title">Version</h2>
+    <div class="toolbar">
+      <button id="updCheck" data-writes data-i18n="upd.checkNow">Check for an update</button>
+    </div>
+    <div id="updOut"></div>
+  </div>
+</section>

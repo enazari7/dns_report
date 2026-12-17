@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import pathlib
 import re
 import signal
 import socket
@@ -19,9 +20,9 @@ import urllib.request
 
 import pytest
 
-from smartdns_dash import report
+from smartdns_dash import report, update
 from smartdns_dash.config import load
-from smartdns_dash.demo import runner, world
+from smartdns_dash.demo import runner, stubs, world
 from smartdns_dash.sources import sniproxy_log
 
 DOCUMENTATION = [ipaddress.ip_network(n) for n in (
@@ -31,7 +32,8 @@ DOCUMENTATION = [ipaddress.ip_network(n) for n in (
 @pytest.fixture
 def demo(monkeypatch):
     d = runner.Demo(port=19460, clients=3, rate=60, days=1)
-    monkeypatch.setenv("PATH", d.bin + os.pathsep + os.environ["PATH"])
+    for name, value in d.environ().items():
+        monkeypatch.setenv(name, value)
     d.start()
     yield d
     d.stop()
@@ -130,6 +132,39 @@ def test_a_confirmed_change_is_backed_up_and_starts_being_proxied(
             return f"[{name}]" in fh.read()
 
     assert wait_for(proxied_now), "the added name never reached the proxy"
+
+
+def test_a_change_reaches_the_pretend_peer_and_no_real_one(demo_client, demo):
+    c = demo_client
+    other = pathlib.Path(demo.root, "peer/etc/domains.txt")
+    before = other.read_text()
+    c.post("/api/settings/peer", headers=c.h, json={
+        "enabled": True, "host": "192.0.2.9", "name": "x"})
+    assert c.get("/api/peer/ready").json()["ok"] is False
+    c.post("/api/settings/peer", headers=c.h, json={
+        "enabled": True, "host": stubs.PEER_HOST, "name": "x"})
+    assert c.get("/api/peer/ready").json()["ok"] is True
+    plan = c.post("/api/domains/preview", headers=c.h, json={
+        "action": "add", "domain": "both.example.net", "comment": ""}).json()
+    r = c.post("/api/domains/apply-both", headers=c.h, json={
+        "token": plan["token"], "confirm": "both.example.net"}).json()
+    assert r["peer"]["ok"] and r["local"]["ok"], r
+    assert "both.example.net" in other.read_text()
+    assert "both.example.net" not in before
+
+
+def test_an_update_in_the_demo_installs_nothing_and_says_so(
+        demo_client, monkeypatch, wait_for):
+    c = demo_client
+    monkeypatch.setattr(update, "unavailable", lambda: None)
+    new = c.get("/api/update").json()["latest"]
+    r = c.post("/api/update/start", headers=c.h,
+               json={"version": new, "confirm": new})
+    assert r.json()["run"]["running"], r.text
+    wait_for(lambda: not c.get("/api/update").json()["run"]["running"],
+             timeout=30)
+    run = c.get("/api/update").json()["run"]
+    assert run["result"] == "rolled-back" and "demo" in run["error"]
 
 
 def test_only_documentation_and_private_addresses_are_used(demo):

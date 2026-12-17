@@ -134,9 +134,10 @@ class DnsdistConsole:
 def parse_grepq(raw: str) -> list[dict]:
     """Parse grepq() output into structured rows.
 
-    Positional, with a guard: field 3 (index 2) is the upstream only when it
-    looks like ip:port. Otherwise it is the query id and everything shifts
-    left by one.
+    Positional, with two guards. From dnsdist 1.7 on, a protocol (`DoUDP`)
+    follows the client. And the next field is the upstream only when it looks
+    like ip:port. Otherwise it is the query id, a number, and everything
+    shifts left by one.
     """
     rows: list[dict] = []
     now = time.time()
@@ -154,6 +155,10 @@ def parse_grepq(raw: str) -> list[dict]:
         if not IPPORT_RE.match(t[1]):
             continue
         client = t[1]
+        if not t[2].isdigit() and not IPPORT_RE.match(t[2]):
+            del t[2]
+            if len(t) < 3:
+                continue
 
         if IPPORT_RE.match(t[2]):
             upstream: str | None = t[2]

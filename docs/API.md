@@ -103,8 +103,17 @@ no connections to judge by. `(none)` in `failing` is a client that sent no name.
 
 ### `GET /events` — session
 
-Server-Sent Events. Event names: `hello`, `status`, `feed`, `unproxied`,
-`events`, `error`. A `: ping` comment every 15s keeps the connection open.
+Server-Sent Events. A `: ping` comment every 15s keeps the connection open.
+
+| Event | Data |
+|---|---|
+| `hello` | first on every stream: `{ts, started, seq}`. After a reconnect, rows newer than your last one are at `/api/feed?since_seq=`. A new `started` is a restarted server, which numbers its rows from 1 again |
+| `status` | as `/api/status` |
+| `feed` | new access-log rows |
+| `unproxied` | the watched client's dnsdist ring |
+| `events` | the open events |
+| `trouble` | `{where, message}`: the server cannot read its logs and goes on trying. Called `error` before 1.4.0 |
+| `again` | the server ends this stream, but not itself: connect again |
 
 **Behind a reverse proxy this needs `proxy_buffering off;`** or rows arrive in
 clumps, minutes late.
@@ -201,13 +210,14 @@ as one unit. Returns `{ok, steps: [{name, ok, detail}], backup, error, plan}`.
   force a re-preview.
 - A changed file since the preview is refused.
 - A failed update script restores the backup automatically.
-- `409` if another change is already running.
+- `409` if another change is already running, or an update of the dashboard.
 
 ### `POST /api/domains/apply-both` — operator, CSRF
 
 Same body. Applies to the peer **first**, then here. Requires a configured
-peer. Refused, with nothing written, if this file changed since the preview or
-the two files differ in any byte. Returns `{ok, peer: {...}, local: {...},
+peer that passes the test of `/api/peer/ready`; 409 and the plan put back
+otherwise. Refused, with nothing written, if this file changed since the preview
+or the two files differ in any byte. Returns `{ok, peer: {...}, local: {...},
 error}`. `peer.state` is the list the peer has afterwards: `changed`,
 `unchanged`, or `unknown` when the connection ended before it answered.
 
@@ -250,6 +260,7 @@ is not on the internet is not probed.
 |---|---|---|---|
 | GET | `/api/peer/probe` | session | SSH reachability, plus the paste-mode hint |
 | GET | `/api/peer/diff` | session | Fetches the peer's list over SSH and compares. 502 on SSH failure |
+| GET | `/api/peer/ready` | operator | May a change go to both servers: `{ok, ssh, version, reason, ts}`, `reason` bilingual. Tests SSH and the peer's version again if the last test is older than 10 minutes or failed |
 | POST | `/api/peer/paste` | session, CSRF | `{"text": "...", "peer_name": "..."}` — no SSH needed |
 
 The probe returns `{enabled, reachable, message, paste_hint}`, and with a peer
@@ -308,9 +319,69 @@ dnsdist ring forgets, this does not. Each row carries `matched_suffix`.
 
 | Method | Path | Role | Notes |
 |---|---|---|---|
-| GET | `/api/backups` | session | List of `{name, path, mtime, size}` |
+| GET | `/api/backups` | session | `{dir, backups: [{name, path, mtime, size}]}` |
 | GET | `/api/backups/diff?name=` | session | Unified diff vs current. Only names from the list above, else 404 |
 | POST | `/api/backups/restore` | operator, CSRF | `{"name": "...", "confirm": "RESTORE"}` |
+
+---
+
+## Settings
+
+Every attempt to change something is in the audit log, refused ones included.
+
+### `GET /api/settings` — session
+
+`{you, access, identity, peer}`: the address you are connected from; who may
+connect, and the change on trial, if any; name and addresses with their sources,
+as used (`now`) and as detected (`auto`), and the warnings about them; the peer
+and its last test.
+
+### `POST /api/settings/access/preview` — operator, CSRF
+
+```jsonc
+{ "what": "allow", "allow_ips": ["203.0.113.0/24"] }   // the whole list
+{ "what": "open", "port": 9443 }                        // as --expose PORT
+{ "what": "close" }                                     // as --expose off
+```
+
+Returns `{what, notes, diff, locks_out, https, port, allow_ips, reminder}` and
+changes nothing. `locks_out` is your own address if it could not connect any
+more, else `null`. The refusals are those of `reconfigure --expose`.
+
+### `POST /api/settings/access/apply` — operator, CSRF
+
+The same body, and `confirm` with the address from `locks_out` if there is one.
+The change takes effect at once, **on trial**: the answer has `trial: {id, what,
+by, seconds_left, window}`. If nobody keeps it within 2 minutes, the old config
+comes back, also after a restart in between.
+
+### `POST /api/settings/access/keep` — operator, CSRF
+
+`{"id": "..."}` of the trial. 409 if it is over.
+
+### `POST /api/settings/access/undo` — operator, CSRF
+
+The same body; the old settings come back at once.
+
+| Method | Path | Role | Notes |
+|---|---|---|---|
+| POST | `/api/settings/identity/auto` | operator, CSRF | Name and addresses are detected from now on. `{"expected": {name, public_ip, local_ip}}` as shown under `auto`; 409 if that changed |
+| POST | `/api/settings/identity/accept` | operator, CSRF | As `--accept-identity`. 409 without a clone warning |
+| POST | `/api/settings/peer` | operator, CSRF | `{"enabled": true, "host": "...", "name": "..."}` |
+| POST | `/api/settings/peer/test` | operator, CSRF | Tests now. Returns what `/api/peer/ready` does |
+
+### `GET /api/update` — session
+
+`{current, latest, newer, changes: [{version, text}], error, checked_at, run,
+unavailable}`. The releases are looked up at most once an hour. `run` is the
+last update: `{version, from, by, stage, result, error, log, running, updated}`,
+with `result` one of `ok`, `failed` (nothing was replaced), `rolled-back`,
+`broken`, `interrupted`. While one runs, only `run` and `unavailable` are there.
+
+| Method | Path | Role | Notes |
+|---|---|---|---|
+| POST | `/api/update/check` | operator, CSRF | The same answer, looked up now |
+| POST | `/api/update/start` | operator, CSRF | `{"version": "1.4.1", "confirm": "1.4.1"}`. Only the latest release. Runs in a systemd unit of its own; follow it with `GET /api/update` |
 
 ---
 
@@ -338,5 +409,5 @@ dnsdist ring forgets, this does not. Each row carries `matched_suffix`.
 | 401 | No or invalid session (API routes) |
 | 403 | CSRF missing/wrong; read-only account attempting a write; feature disabled in config; source address not in `allow_ips`; bad metrics token |
 | 404 | Unknown log or backup, feature disabled (`/metrics`, `/triage`) |
-| 409 | Another change is already running |
-| 502 | SSH to the peer failed |
+| 409 | Another change or an update is already running, or what you saw has changed since |
+| 502 | SSH to the peer failed, or an update could not be started |
