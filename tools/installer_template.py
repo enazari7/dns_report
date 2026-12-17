@@ -25,8 +25,8 @@ Options:
     --viewer-password PW  also create a read-only account named "viewer"
     --viewer-password-file F  the same, read from file F
     --listen ADDR    127.0.0.1: this machine only, through an SSH tunnel (the
-                     default). 0.0.0.0: every address. Or one of this
-                     machine's. --bind is the same
+                     default). Or one of this machine's addresses; --expose
+                     is for all of them. --bind is the same
     --port N         listen port (default 9443)
     --allow-ips A,B  only these addresses/CIDRs get an answer, and the SSH
                      tunnel. Without it everybody who reaches the port gets
@@ -35,9 +35,9 @@ Options:
                      who the client is. --behind-proxy: the same with
                      127.0.0.1, for one on this machine
     --tls CERT,KEY   serve HTTPS with this certificate. Plain HTTP otherwise
-    --expose PORT    short for --listen 0.0.0.0 --port PORT. Also works on an
-                     existing install, with the three options above;
-                     `reconfigure --expose off` undoes it
+    --expose PORT    listen on every address of this machine, on this port.
+                     Also works on an existing install, with the three options
+                     above; `reconfigure --expose off` undoes it
     --no-start       install but do not enable/start the service
     --force-config   replace an existing config.ini; the old one is kept as
                      config.ini.<time>.bak
@@ -1072,11 +1072,12 @@ def install(tree, names, opts, ignored, extract_only, no_start):
     if not cfg.is_public_bind:
         way_in = ("Open it through an SSH tunnel from your laptop (PowerShell "
                   "works):\n\n  %s\n\nTo open it to other machines: "
-                  "smartdns-dashboard reconfigure --listen 0.0.0.0\n(README "
-                  "section 4, %s/README.md)" % (tunnel, APP_DIR))
+                  "smartdns-dashboard reconfigure --expose %s\n(README "
+                  "section 4, %s/README.md)" % (tunnel, port, APP_DIR))
     else:
+        everywhere = bind == app_module(tree, "expose").EVERYWHERE
         way_in = "Open  %s://%s:%s" % (
-            scheme, "<this server>" if bind == "0.0.0.0" else bind, port)
+            scheme, "<this server>" if everywhere else bind, port)
         if not cfg.serving_https:
             way_in += "\n\n" + app_module(tree, "config").PLAIN_HTTP["en"]
 
