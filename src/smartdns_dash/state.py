@@ -270,6 +270,7 @@ class AppState:
         self.last_peer_diff: dict | None = None
         self.peer_test: dict | None = None
         self._peer_lock = threading.Lock()
+        self._noting = threading.Lock()
         self.alert_summary: dict = {"open": 0, "closed": 0}
 
         # Health checks, and what this server uses
@@ -829,12 +830,14 @@ class AppState:
 
     def _note_update(self) -> None:
         """How an update ended: the process that started it is gone."""
-        for run in update.finished_and_not_noted(self.cfg):
-            self.store.audit(
-                run["by"], "update",
-                "applied" if run["result"] == "ok" else run["result"],
-                run["version"], detail=run["error"] or f"from {run['from']}",
-                now=run["updated"])
+        with self._noting:      # two at once would both find it not noted yet
+            for run in update.finished_and_not_noted(self.cfg):
+                self.store.audit(
+                    run["by"], "update",
+                    "applied" if run["result"] == "ok" else run["result"],
+                    run["version"],
+                    detail=run["error"] or f"from {run['from']}",
+                    now=run["updated"])
 
     def trial_ended(self, trial: dict) -> None:
         """Nobody confirmed the change, and the old config is back."""
