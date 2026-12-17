@@ -1,0 +1,1021 @@
+"""The health checks: what each one concludes from what it reads, when a problem
+becomes an event, and that nothing is ever changed.
+
+No command is started and nothing is asked over the network: `machine` answers
+for systemctl, journalctl, curl and the others, and `dns_says` for DNS.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+
+import pytest
+
+from smartdns_dash import checks, healthcenter, resources
+from smartdns_dash.config import ConfigError, load
+from smartdns_dash.healthcenter import Busy, HealthCenter
+from smartdns_dash.sources import dnsdist as dd
+from smartdns_dash.sources.quiet import Quiet, Stopped
+from smartdns_dash.state import AppState
+from smartdns_dash.store import NullStore, Store
+
+linux = pytest.mark.skipif(sys.platform == "win32", reason="needs Linux")
+
+SPOOF = "203.0.113.7"                   # from the stub dnsdist.conf
+OWN = "192.0.2.10"
+
+
+class Machine:
+    """Answers for the programs. `say` sets what one prints; the longest
+    beginning of the command line that is known wins."""
+
+    def __init__(self):
+        self.calls: list[list[str]] = []
+        self.outputs: dict[str, tuple[int, str, str]] = {}
+        self.units = dict.fromkeys(checks.UNITS, "active/running")
+        self.timers: dict[str, str] = {}
+
+    def say(self, command: str, out: str = "", rc: int = 0, err: str = ""):
+        self.outputs[command] = (rc, out, err)
+
+    def run(self, cmd, capture_output=True, text=True, timeout=None, **_):
+        assert timeout, f"no time limit: {cmd}"
+        self.calls.append(cmd)
+        line = " ".join([os.path.basename(cmd[0]), *cmd[1:]])
+        known = [c for c in self.outputs if line.startswith(c)]
+        if known:
+            got = self.outputs[max(known, key=len)]
+            if isinstance(got[1], Exception):
+                raise got[1]
+            return subprocess.CompletedProcess(cmd, *got)
+        if line.startswith("systemctl show"):
+            return subprocess.CompletedProcess(cmd, 0, self._show(cmd), "")
+        if line.startswith("systemctl list-unit-files"):
+            return subprocess.CompletedProcess(cmd, 0, "".join(
+                f"{t}.timer {s} enabled\n" for t, s in self.timers.items()),
+                "")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    def _show(self, cmd) -> str:
+        blocks = []
+        for unit in cmd[2:cmd.index("-p")]:
+            name, dot, _ = unit.partition(".timer")
+            if dot:
+                state = self.timers.get(name, "")
+                active = "active" if state == "enabled" else "inactive"
+                blocks.append(f"UnitFileState={state}\nActiveState={active}\n")
+                continue
+            word = self.units.get(unit)
+            active, sub = (word or "inactive/dead").split("/")
+            blocks.append(f"MainPID={42 if sub == 'running' else 0}\n"
+                          f"LoadState={'loaded' if word else 'not-found'}\n"
+                          f"ActiveState={active}\nSubState={sub}\n")
+        return "\n".join(blocks)
+
+    def starts(self, unit: str, *ages: float) -> None:
+        self.say("journalctl -q --no-pager -o json", "".join(
+            json.dumps({"UNIT": f"{unit}.service", "__REALTIME_TIMESTAMP":
+                        str(int((time.time() - age) * 1e6))}) + "\n"
+            for age in ages))
+
+
+@pytest.fixture
+def machine(monkeypatch):
+    m = Machine()
+    monkeypatch.setattr(checks.shutil, "which", lambda name: name)
+    return m
+
+
+@pytest.fixture
+def dns_says(monkeypatch):
+    """Answers by name; a random name gets `None`'s answer."""
+    answers = {None: (3, []), "accounts.ea.com": (0, [SPOOF]),
+               "ps5.np.playstation.net": (0, ["198.51.100.80"])}
+
+    def ask(name, servers, port=0, timeout=4.0):
+        rcode, addresses = answers.get(name, answers[None])
+        return {"rcode": rcode, "addresses": addresses}
+    monkeypatch.setattr(dd, "ask", ask)
+    return answers
+
+
+@pytest.fixture
+def hcfg(cfg, deployment, monkeypatch):
+    """The config of a healthy server that has all the files."""
+    with open(deployment.domains, "a", encoding="utf-8") as fh:
+        fh.write("accounts.ea.com\n")
+    cfg.dns_check = OWN
+    unbound = deployment.root / "unbound.conf.d"
+    unbound.mkdir()
+    (unbound / "10-smartdns.conf").write_text(
+        "server:\n    serve-expired-client-timeout: 500   # ms\n"
+        "forward-zone:\n    name: \".\"\n"
+        + "".join(f"    forward-addr: {ip}@853#dns.example\n"
+                  for ip in cfg.health_forwarders))
+    (unbound / "30-quad9-sony-akamai.conf").write_text(
+        "forward-zone:\n  name: \"playstation.net.\"\n"
+        "  forward-addr: 9.9.9.9\n")
+    cfg.unbound_dir = str(unbound)
+    for key, name in (("relay_list", "udp-relay.txt"),
+                      ("direct_list", "dns-direct.txt")):
+        path = deployment.root / name
+        path.write_text("")
+        setattr(cfg, key, str(path))
+    return cfg
+
+
+@pytest.fixture
+def look(hcfg, machine):
+    sampler = resources.Sampler(NullStore())
+    return checks.Look(hcfg, machine.run, dd.DnsdistConsole("", lambda: None),
+                       sampler, checks.ErrorCounter(), pause=lambda s: None)
+
+
+def keys(result) -> dict[str, tuple[str, int]]:
+    return {p.key: (p.severity, p.needs) for p in result.problems}
+
+
+# --------------------------------------------------------------------------
+# services
+# --------------------------------------------------------------------------
+
+def test_running_services_are_fine(look):
+    got = checks.services(look)
+    assert got.problems == [] and "4 services" in got.summary["en"]
+
+
+def test_a_stopped_service_is_critical_at_once(look, machine):
+    machine.units["unbound"] = "failed/failed"
+    assert keys(checks.services(look)) == {"unbound": ("critical", 1)}
+
+
+def test_a_service_that_does_not_exist_here_is_skipped(look, machine):
+    machine.units["sniproxy-extra"] = None
+    got = checks.services(look)
+    assert got.problems == [] and "3 services" in got.summary["en"]
+
+
+def test_a_service_caught_while_it_restarts_is_looked_at_again(look, machine):
+    machine.units["unbound"] = "activating/start"
+    look.pause = lambda s: machine.units.update(unbound="active/running")
+    assert checks.services(look).problems == []
+
+
+def test_a_service_that_is_watched_anyway_is_shown_but_no_second_event(
+        look, machine):
+    look.watched = frozenset({"sniproxy"})
+    machine.units["sniproxy"] = "inactive/dead"
+    assert keys(checks.services(look)) == {"sniproxy": ("critical", 0)}
+
+
+def test_a_dnsdist_restart_is_reported_at_once(look, machine):
+    machine.starts("dnsdist", 60, 3000)
+    got = checks.services(look)
+    assert keys(got) == {"dnsdist_restart": ("warning", 1)}
+    assert got.data["stopped"] == ["dnsdist"]
+    assert "started 2 times in 24 hours" in got.details[0]["en"]
+
+
+def test_a_dnsdist_restart_eleven_minutes_ago_is_over(look, machine):
+    machine.starts("dnsdist", 660)
+    assert checks.services(look).problems == []
+
+
+def test_a_restart_by_a_change_from_the_dashboard_is_no_warning(look, machine):
+    machine.starts("dnsdist", 60)
+    look.applied_at = time.time() - 70
+    assert keys(checks.services(look)) == {"dnsdist_restart": ("info", 1)}
+
+
+def test_starts_are_taken_from_the_journal_by_number_not_by_words(
+        look, machine):
+    """`Started` is translated, and NRestarts leaves out a script's."""
+    checks.services(look)
+    call = next(c for c in machine.calls if c[0] == "journalctl")
+    assert f"MESSAGE_ID={checks.STARTED}" in call
+
+
+# --------------------------------------------------------------------------
+# DNS
+# --------------------------------------------------------------------------
+
+def test_new_names_that_are_answered_are_fine_even_if_they_do_not_exist(
+        look, dns_says):
+    got = checks.dns(look)
+    assert got.problems == [] and len(got.details) == 6
+
+
+def test_each_query_is_for_another_name(look, monkeypatch):
+    asked = []
+    monkeypatch.setattr(dd, "ask", lambda name, servers: asked.append(name)
+                        or {"rcode": 3, "addresses": [SPOOF]})
+    checks.dns(look)
+    checks.dns(look)
+    assert len({n for n in asked if n.startswith("h")}) == 10
+
+
+@pytest.mark.parametrize("rcode", [2, 5, None])
+def test_no_real_answer_is_critical_the_second_time(look, dns_says, rcode):
+    dns_says[None] = (rcode, [])
+    got = checks.dns(look)
+    assert keys(got) == {"unanswered": ("critical", 2)}
+    assert "unbound-control reload" in got.problems[0].fix
+
+
+def test_a_listed_name_without_our_address_is_critical(look, dns_says):
+    dns_says["accounts.ea.com"] = (0, ["198.51.100.1"])
+    assert keys(checks.dns(look)) == {"spoof": ("critical", 2)}
+
+
+def test_a_name_that_is_not_listed_cannot_prove_anything(look, dns_says):
+    look.cfg.health_spoof_name = "other.example.net"
+    got = checks.dns(look)
+    assert keys(got) == {"spoof": ("warning", 2)}
+    assert "not on this server's allow-list" in got.summary["en"]
+
+
+def test_psn_must_not_come_through_a_psn_direct_server(look, dns_says):
+    assert checks.psn(look).problems == []
+    dns_says["ps5.np.playstation.net"] = (0, [SPOOF])
+    assert keys(checks.psn(look)) == {"direct": ("warning", 2)}
+
+
+def test_a_heavy_only_server_is_not_asked_for_names(look, monkeypatch):
+    look.cfg.health_role = "heavy-only"
+    monkeypatch.setattr(dd, "ask", lambda *a, **k: pytest.fail("asked"))
+    assert checks.dns(look).level == "idle"
+
+
+def test_a_heavy_only_server_needs_no_dnsdist(look, machine):
+    look.cfg.health_role = "heavy-only"
+    machine.units["dnsdist"] = "inactive/dead"
+    machine.starts("dnsdist", 60)
+    assert checks.services(look).problems == []
+
+
+def test_an_answer_is_read_from_the_packet():
+    def name(text):
+        return b"".join(bytes([len(p)]) + p.encode() for p in text.split("."))
+    query = name("a.example.com") + b"\0" + b"\0\1\0\1"
+    record = b"\xc0\x0c" + b"\0\5\0\1" + b"\0\0\0\1" + b"\0\4" + b"\1b\xc0\x0e"
+    address = b"\xc0\x0c" + b"\0\1\0\1" + b"\0\0\0\1" + b"\0\4" + bytes(
+        [192, 0, 2, 5])
+    head = b"\1\2\x81\x80\0\1\0\2\0\0\0\0"
+    assert dd._a_records(head + query + record + address) == ["192.0.2.5"]
+    assert dd._a_records(head + query + record + address[:-2]) == []
+
+
+# --------------------------------------------------------------------------
+# setup-udp-relay.sh --check
+# --------------------------------------------------------------------------
+
+CHECK = "setup-udp-relay.sh --check"
+
+
+def test_the_relay_check_passes_with_ok_at_the_end(look, machine):
+    machine.say(CHECK, "relay 5058 fine\nmikrotik = 203.0.113.9 5058 must be "
+                       "DNATed\nOK\n")
+    assert checks.relay(look).problems == []
+
+
+def test_wrong_and_missing_rules_are_shown_and_the_reminder_is_not(
+        look, machine):
+    machine.say(CHECK, "WRONG one\nfine\nMISSING two\n"
+                       "mikrotik = x must be DNATed, not MISSING\n", rc=1)
+    got = checks.relay(look)
+    assert keys(got) == {"wrong": ("warning", 2)}
+    assert got.details == ["WRONG one", "MISSING two"]
+
+
+@pytest.mark.parametrize("out,rc", [("OK\n", 1), ("all fine\n", 0),
+                                    ("OK\nbut then\n", 0), ("", 0)])
+def test_only_exit_code_0_and_a_last_line_ok_count(look, machine, out, rc):
+    machine.say(CHECK, out, rc=rc)
+    assert keys(checks.relay(look)) == {"wrong": ("warning", 2)}
+
+
+def test_a_relay_check_that_hangs_is_a_failure(look, machine):
+    machine.say(CHECK, subprocess.TimeoutExpired("x", 1))
+    assert keys(checks.relay(look)) == {"wrong": ("warning", 2)}
+
+
+@pytest.mark.parametrize("gone", ["relay_list", "direct_list"])
+def test_without_its_lists_the_script_is_never_started(look, machine, gone):
+    """It would create them, and that applies rules."""
+    os.unlink(getattr(look.cfg, gone))
+    got = checks.relay(look)
+    assert machine.calls == []
+    assert keys(got) == {"lists": ("warning", 1)}
+
+
+def test_a_server_without_the_script_has_nothing_to_check(look, monkeypatch):
+    monkeypatch.setattr(checks.shutil, "which", lambda name: None)
+    assert checks.relay(look).level == "idle"
+
+
+# --------------------------------------------------------------------------
+# timers
+# --------------------------------------------------------------------------
+
+def test_only_the_allowed_timers_may_be_on(look, machine):
+    machine.timers = {"udp-relay": "enabled", "stun-mode": "enabled",
+                      "psn-refresh": "enabled", "dns-cache": "disabled",
+                      "apt-daily": "enabled"}
+    assert keys(checks.timers(look)) == {"psn-refresh": ("warning", 1)}
+
+
+def test_provider_downloads_is_critical(look, machine):
+    machine.timers = {"udp-relay": "enabled", "provider-downloads": "enabled"}
+    got = checks.timers(look)
+    assert keys(got) == {"provider-downloads": ("critical", 1)}
+    assert got.problems[0].fix == (
+        "systemctl disable --now provider-downloads.timer")
+
+
+def test_provider_downloads_is_found_if_it_runs_without_being_enabled(
+        look, machine):
+    machine.say("systemctl show provider-downloads.timer",
+                "UnitFileState=disabled\nActiveState=active\n")
+    assert "provider-downloads" in keys(checks.timers(look))
+
+
+# --------------------------------------------------------------------------
+# unbound
+# --------------------------------------------------------------------------
+
+def put(look, name, text):
+    with open(os.path.join(look.cfg.unbound_dir, name), "w",
+              encoding="utf-8") as fh:
+        fh.write(text)
+
+
+def test_the_expected_unbound_config_is_fine(look):
+    assert checks.unbound_config(look).problems == []
+
+
+def test_another_forwarder_is_found_and_google_is_named(look):
+    put(look, "40-more.conf",
+        "forward-zone:\n  name: .\n  forward-addr: 8.8.8.8\n")
+    assert keys(checks.unbound_config(look)) == {
+        "forwarders": ("warning", 1), "google": ("warning", 1)}
+
+
+def test_a_forwarder_that_is_missing_is_found(look):
+    put(look, "10-smartdns.conf",
+        "server:\n serve-expired-client-timeout: 500\n"
+        "forward-zone:\n name: \".\"\n forward-addr: 1.1.1.1\n"
+        " # forward-addr: 1.0.0.1\n")
+    assert keys(checks.unbound_config(look)) == {
+        "forwarders": ("warning", 1)}
+
+
+def test_a_zone_of_its_own_may_have_other_forwarders(look):
+    """The zone for `.ir` goes to resolvers in Iran, on purpose."""
+    put(look, "20-ir-forward-zone.conf",
+        "forward-zone:\n  name: \"ir.\"\n  forward-addr: 192.0.2.99\n")
+    assert checks.unbound_config(look).problems == []
+
+
+def test_the_files_and_the_timeout_are_checked(look):
+    os.unlink(os.path.join(look.cfg.unbound_dir, look.cfg.health_quad9_file))
+    put(look, "35-provider-downloads.conf", "")
+    put(look, "50-late.conf", "server:\n  serve-expired-client-timeout: 1800\n")
+    assert set(keys(checks.unbound_config(look))) == {
+        "quad9", "provider", "timeout"}
+
+
+STATS = ("thread0.num.queries=9\ntotal.num.queries=100\n"
+         "total.num.cachemiss=40\ntotal.requestlist.exceeded={n}\n"
+         "total.recursion.time.avg=0.085000\n")
+
+
+def test_unbound_counters_are_read_and_never_reset(look, machine):
+    machine.say("unbound-control stats_noreset", STATS.format(n=3))
+    got = checks.unbound_stats(look)
+    assert machine.calls == [["unbound-control", "stats_noreset"]]
+    assert got.problems == [] and got.data == {"exceeded": 3}
+    assert "85 ms" in got.summary["en"]
+
+
+@pytest.mark.parametrize("before,now,new", [
+    (3, 3, False), (3, 5, True), (9, 0, False), (9, 2, True)])
+def test_only_newly_dropped_queries_count(look, machine, before, now, new):
+    look.previous = {"exceeded": before}
+    machine.say("unbound-control stats_noreset", STATS.format(n=now))
+    assert bool(checks.unbound_stats(look).problems) is new
+
+
+# --------------------------------------------------------------------------
+# exit addresses
+# --------------------------------------------------------------------------
+
+def exits(machine, ipify="198.51.100.1", icanhazip="198.51.100.1",
+          google="198.51.100.2"):
+    curl = "curl -q -4 -s -m 8 --max-filesize 1000 https://"
+    machine.say(curl + "api.ipify.org", ipify)
+    machine.say(curl + "icanhazip.com", icanhazip + "\n")
+    machine.say(curl + "ifconfig.me/ip", google)
+
+
+def test_both_exit_addresses_are_remembered(look, machine):
+    exits(machine)
+    got = checks.exit_ips(look)
+    assert got.problems == []
+    assert (got.data["public"], got.data["google"]) == ("198.51.100.1",
+                                                        "198.51.100.2")
+
+
+def test_the_second_site_stands_in_for_the_first(look, machine):
+    exits(machine, ipify="<html>busy</html>")
+    assert checks.exit_ips(look).data["public"] == "198.51.100.1"
+
+
+def test_no_answer_from_both_points_to_the_tunnel(look, machine):
+    exits(machine, ipify="", icanhazip="")
+    look.previous = {"public": "198.51.100.1", "google": "198.51.100.2"}
+    got = checks.exit_ips(look)
+    assert keys(got) == {"tunnel": ("critical", 1)}
+    assert got.data["public"] == "198.51.100.1"       # to compare with later
+
+
+def test_a_silent_google_site_alone_is_no_event(look, machine):
+    exits(machine, google="")
+    assert keys(checks.exit_ips(look)) == {"google": ("warning", 0)}
+
+
+# --------------------------------------------------------------------------
+# sniproxy's error logs
+# --------------------------------------------------------------------------
+
+CONF = "user daemon\nerror_log {{\n    filename {path}\n    priority notice\n}}\n"
+LINES = {
+    "origin": "192.0.2.9:1 recv(server): Connection refused, closing",
+    "late": "192.0.2.9:1 recv(server): Connection timed out, closing",
+    "client": "192.0.2.9:1 recv(client): Connection reset by peer, closing",
+    "no_name": "Request from 192.0.2.9:1 did not include a hostname",
+    "harmless": "waitpid: No child processes",
+    "other": "something nobody has seen before",
+}
+
+
+@pytest.fixture
+def error_log(look, deployment):
+    path = deployment.logs / "other-name.log"
+    path.write_text("".join(f"2026-01-01 00:00:00 {LINES['origin']}\n"
+                            for _ in range(500)))
+    with open(look.cfg.sniproxy_conf, "w", encoding="utf-8") as fh:
+        fh.write(CONF.format(path=path))
+
+    def write(**counts):
+        with open(path, "a", encoding="utf-8") as fh:
+            for kind, n in counts.items():
+                fh.write(f"2026-01-01 00:00:00 {LINES[kind]}\n" * n)
+        look.now += 300
+    return write
+
+
+def test_the_error_log_is_found_through_the_config(deployment):
+    conf = deployment.root / "sniproxy.conf"
+    conf.write_text("# error_log { filename /wrong }\n"
+                    "access_log { filename /var/log/a.log }\n"
+                    "error_log {\n  filename /var/log/b.log # here\n}\n")
+    assert checks.error_log_path(str(conf)) == "/var/log/b.log"
+    conf.write_text("error_log { syslog daemon }\n")
+    assert checks.error_log_path(str(conf)) == ""
+    assert checks.error_log_path(str(conf) + ".gone") is None
+
+
+def test_errors_are_counted_by_kind_and_old_lines_never(look, error_log):
+    assert checks.sniproxy_errors(look).level == "idle"     # starts here
+    error_log(origin=2, late=1, client=400, no_name=5, harmless=50, other=1)
+    got = checks.sniproxy_errors(look)
+    assert got.problems == []
+    assert [d["en"].split(":")[1].strip() for d in got.details] == [
+        "3 in 5 min", "400 in 5 min", "5 in 5 min", "1 in 5 min"]
+
+
+def test_many_destination_errors_warn_the_second_time(look, error_log):
+    checks.sniproxy_errors(look)
+    error_log(origin=60, late=60)
+    assert keys(checks.sniproxy_errors(look)) == {
+        "origin:sniproxy": ("warning", 2)}
+
+
+def test_a_run_a_minute_later_still_judges_five_minutes(look, error_log):
+    checks.sniproxy_errors(look)
+    error_log(client=1)
+    checks.sniproxy_errors(look)
+    error_log(origin=30)
+    look.now -= 240                         # "check now", a minute later
+    got = checks.sniproxy_errors(look)
+    assert got.problems == []               # 30 in 6 minutes, not 150 in 5
+    assert "in 6 min" in got.details[0]["en"]
+
+
+# --------------------------------------------------------------------------
+# resources, kernel, logs
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("percent,expected", [
+    (89.9, {}), (90, {"memory": ("warning", 2)}),
+    (97, {"memory": ("critical", 2)})])
+def test_memory_limits(look, monkeypatch, percent, expected):
+    monkeypatch.setattr(resources, "memory", lambda: {
+        "percent": percent, "used": 1, "total": 2})
+    monkeypatch.setattr(resources, "disks", lambda: [])
+    monkeypatch.setattr(resources, "conntrack", lambda: None)
+    assert keys(checks.server(look)) == expected
+
+
+def test_a_full_disk_and_connection_table(look, monkeypatch):
+    monkeypatch.setattr(resources, "memory", lambda: {
+        "percent": None, "used": None, "total": None})
+    monkeypatch.setattr(resources, "disks", lambda: [
+        {"path": "/var/log", "percent": 98, "used": 98, "size": 100}])
+    monkeypatch.setattr(resources, "conntrack", lambda: {
+        "percent": 80, "count": 8, "max": 10})
+    assert keys(checks.server(look)) == {
+        "disk:/var/log": ("critical", 1), "conntrack": ("warning", 2)}
+
+
+def test_the_kernel_log_is_searched_for_two_things(look, machine):
+    machine.say("journalctl -q -k", rc=1)                   # nothing matched
+    assert checks.kernel(look).problems == []
+    machine.say("journalctl -q -k",
+                "x kernel: Out of memory: Killed process 1 (a)\n"
+                "x kernel: nf_conntrack: nf_conntrack: table full, dropping\n")
+    assert set(keys(checks.kernel(look))) == {"oom", "conntrack"}
+
+
+def test_a_filter_that_journalctl_does_not_know_is_not_all_clear(
+        look, machine):
+    machine.say("journalctl -q -k", rc=2, err="unrecognized option")
+    assert checks.kernel(look).level == "unknown"
+
+
+def test_a_journal_that_cannot_be_read_is_not_all_clear(look, machine):
+    machine.say("journalctl -q -k", rc=1, err="Failed to open the journal")
+    assert checks.kernel(look).level == "unknown"
+
+
+def test_the_growth_of_the_logs_is_per_hour(look, machine):
+    machine.say("du", f"{1000 * 1024}\t/var/log\n")
+    look.previous = {"mb": 0.0, "at": look.now - 4 * 3600}
+    assert checks.logs(look).problems == []                 # 250 an hour
+    look.previous = {"mb": 0.0, "at": look.now - 3600}
+    assert keys(checks.logs(look)) == {"growth": ("warning", 1)}
+
+
+def test_a_look_a_minute_later_does_not_invent_growth(look, machine):
+    machine.say("du", f"{1000 * 1024}\t/var/log\n")
+    look.previous = {"mb": 990.0, "at": look.now - 60}
+    got = checks.logs(look)
+    assert got.problems == [] and got.data == look.previous
+
+
+def test_only_a_warning_that_keeps_coming_is_reported(look, machine):
+    journal = "journalctl -q --no-pager -o cat"
+    machine.say(journal, "".join(
+        f"Marking downstream 192.0.2.{n} as 'down'\n" for n in range(19)))
+    assert checks.warnings(look).problems == []
+    machine.say(journal, "".join(
+        f"Marking downstream 192.0.2.{n} as 'down'\n" for n in range(20)))
+    assert keys(checks.warnings(look)) == {"repeated": ("warning", 1)}
+
+
+def test_scattered_servfails_for_type65_and_ptr_are_ignored(look, machine):
+    machine.say("journalctl -q --no-pager -o cat",
+                "SERVFAIL <a.example. TYPE65 IN>\n" * 50
+                + "SERVFAIL <1.2.0.192.in-addr.arpa. PTR IN>\n" * 50)
+    assert "0 warnings" in checks.warnings(look).summary["en"]
+
+
+# --------------------------------------------------------------------------
+# the rules of the health center itself
+# --------------------------------------------------------------------------
+
+@pytest.fixture
+def center(hcfg, machine, dns_says, monkeypatch, deployment):
+    """A healthy server, ready to be broken."""
+    monkeypatch.setattr(resources, "disks", lambda: [])
+    monkeypatch.setattr(resources, "memory", lambda: {
+        "percent": 10, "used": 1, "total": 10, "swap_total": 0,
+        "swap_percent": None})
+    monkeypatch.setattr(resources, "conntrack", lambda: None)
+    exits(machine)
+    machine.say(CHECK, "OK\n")
+    machine.say("du", "1\t/var/log\n")
+    machine.say("unbound-control stats_noreset", STATS.format(n=0))
+    store = Store(str(deployment.root / "health.db"))
+    c = HealthCenter(hcfg, store, resources.Sampler(store))
+    monkeypatch.setattr(c.commands, "run", machine.run)
+    yield c
+    store.close()
+
+
+def ids(center) -> set[str]:
+    return {f.fingerprint for f in center.findings()}
+
+
+def test_a_healthy_server_has_no_findings(center):
+    assert center.run() is True
+    levels = {r["id"]: r["level"] for r in center.current()}
+    assert set(levels.values()) <= {"ok", "idle"}, levels
+    assert center.findings() == []
+
+
+# What may be started, and with what. Anything else would be a change.
+READS = re.compile(r"""
+    systemctl\ (show|list-unit-files)\ .*
+  | journalctl\ -q\ .*
+  | unbound-control\ stats_noreset
+  | setup-udp-relay\.sh\ --check
+  | curl\ -q\ -4\ -s\ -m\ 8\ .*
+  | du\ -sxk\ /var/log
+""", re.X)
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_nothing_but_reading_commands_is_ever_started(
+        center, machine, dns_says, broken):
+    if broken:
+        machine.units = dict.fromkeys(checks.UNITS, "failed/failed")
+        dns_says[None] = (None, [])
+        machine.say(CHECK, "WRONG", rc=1)
+        machine.timers = {"provider-downloads": "enabled"}
+    center.cfg.health_role = "dns-psn-direct"
+    checks_run = center.checks()
+    assert len(checks_run) == len(checks.CHECKS)
+    center.run()
+    for call in machine.calls:
+        assert READS.fullmatch(" ".join(call)), call
+    assert len(machine.calls) > 8
+
+
+def test_no_fix_restarts_unbound_or_resets_its_counters(center, machine,
+                                                        dns_says):
+    machine.units = dict.fromkeys(checks.UNITS, "failed/failed")
+    dns_says[None] = (None, [])
+    center.run()
+    fixes = " ".join(f for c in center.view()["checks"] for f in c["fixes"])
+    assert "systemctl start unbound dnsdist" in fixes
+    assert not re.search(r"restart unbound|restart dnsdist|control stats\b"
+                         r"|flush", fixes)
+
+
+def test_a_stopped_service_is_an_event_after_one_run(center, machine):
+    machine.units["unbound"] = "failed/failed"
+    center.run()
+    assert ids(center) == {"health:services:unbound"}
+
+
+@pytest.mark.parametrize("break_it,event", [
+    (lambda m, d: m.say(CHECK, "WRONG a", rc=1), "health:relay:wrong"),
+    (lambda m, d: d.update({None: (None, [])}), "health:dns:unanswered"),
+])
+def test_a_failed_query_or_relay_check_needs_two_in_a_row(
+        center, machine, dns_says, break_it, event):
+    fine = dict(machine.outputs), dict(dns_says)
+
+    def repair():
+        machine.outputs.update(fine[0])
+        dns_says.update(fine[1])
+    break_it(machine, dns_says)
+    center.run()
+    assert ids(center) == set()
+    shown = {c["id"]: c for c in center.view()["checks"]}
+    assert shown[event.split(":")[1]]["waiting"] is True
+    repair()
+    center.run()                            # the row is broken
+    break_it(machine, dns_says)
+    center.run()
+    assert ids(center) == set()
+    center.run()
+    assert ids(center) == {event}
+    repair()
+    center.run()
+    assert ids(center) == set()
+
+
+def test_two_failures_with_a_long_break_between_are_not_in_a_row(
+        center, machine):
+    machine.say(CHECK, "WRONG a", rc=1)
+    center.run()
+    center.results["relay"]["ran_at"] -= 86400
+    center.run()
+    assert ids(center) == set()
+
+
+def test_a_changed_exit_address_is_one_event_until_it_changes_again(
+        center, machine):
+    from smartdns_dash import alerts
+    sent = []
+
+    class Phone(alerts.Notifier):
+        name = "phone"
+
+        def enabled(self):
+            return True
+
+        def send(self, event, lang="en"):
+            sent.append(event["fingerprint"])
+            return True
+    phone = Phone()
+
+    def round_():
+        center.run()
+        alerts.reconcile(center.store, center.findings())
+        alerts.dispatch(center.store, [phone])
+    round_()
+    assert sent == []
+    exits(machine, ipify="198.51.100.9")
+    for _ in range(3):
+        round_()
+    assert sent == ["health:exit:public:198.51.100.9"]
+    exits(machine, ipify="198.51.100.10")
+    round_()
+    round_()
+    assert sent[1:] == ["health:exit:public:198.51.100.10"]
+
+
+def test_a_second_run_is_dropped_while_one_is_going(center, machine,
+                                                    monkeypatch):
+    inside, go_on = threading.Event(), threading.Event()
+    monkeypatch.setattr(center, "_one",
+                        lambda check: (inside.set(), go_on.wait(5)))
+    t = threading.Thread(target=center.run, args=(checks.CHECKS[:1],))
+    t.start()
+    assert inside.wait(5)
+    assert center.run() is False
+    with pytest.raises(Busy):
+        center.start_manual()
+    go_on.set()
+    t.join(5)
+    assert center.run(checks.CHECKS[:1]) is True
+
+
+@linux
+def test_another_process_with_the_lock_makes_a_run_skip(center, machine):
+    import fcntl
+    os.makedirs(os.path.dirname(center.cfg.health_lock), exist_ok=True)
+    with open(center.cfg.health_lock, "w", encoding="ascii") as other:
+        # Even a shared lock: a run wants the file for itself.
+        fcntl.flock(other, fcntl.LOCK_SH)
+        assert center.run() is False
+        assert machine.calls == []
+    assert center.run() is True
+
+
+def test_a_stop_of_the_service_ends_a_round_at_the_next_question(
+        center, monkeypatch):
+    asked = []
+
+    def ask(name, servers):
+        asked.append(name)
+        center.stop()                       # while this one is under way
+        return {"rcode": None, "addresses": []}
+    monkeypatch.setattr(dd, "ask", ask)
+    assert center.run() is False
+    assert len(asked) == 1
+    assert "dns" not in center.results      # nothing false is remembered
+
+
+def test_a_check_that_crashes_does_not_stop_the_others(center, monkeypatch):
+    def broken(look):
+        raise RuntimeError("bug")
+    monkeypatch.setattr(center, "checks", lambda: [
+        checks.Check("dns", broken, "fast"), checks.CHECKS[0]])
+    center.run()
+    assert center.results["dns"]["level"] == "unknown"
+    assert center.results["services"]["level"] == "ok"
+
+
+def test_results_and_rows_of_failures_outlive_a_restart(center, machine):
+    machine.say(CHECK, "WRONG a", rc=1)
+    center.run()
+    again = HealthCenter(center.cfg, center.store, center.sampler)
+    again.commands.run = machine.run
+    assert again.view()["checks"]
+    again.run()
+    assert "health:relay:wrong" in ids(again)
+
+
+def test_an_old_result_says_nothing_about_now(center, machine):
+    machine.units["unbound"] = "failed/failed"
+    center.run()
+    for r in center.results.values():
+        r["ran_at"] -= 4 * 3600
+    assert center.findings() == []
+    assert {r["level"] for r in center.current()} == {"unknown"}
+    assert center.exits() == {"public": None, "google": None}
+
+
+def test_no_secret_gets_into_a_result(center, machine, deployment):
+    """It comes from a script or a journal that quotes one."""
+    env = deployment.root / "etc" / "smartdns.env"
+    env.write_text("SMARTDNS_DNSDIST_KEY=c2VjcmV0LWtleQ==\n"
+                   "SMARTDNS_DNSDIST_WEB_PASSWORD='hunter2 hunter2'\n")
+    machine.say(CHECK, "WRONG setKey(c2VjcmV0LWtleQ==) hunter2 hunter2 "
+                + center.cfg.secret_key, rc=1)
+    center.run()
+    everything = json.dumps([center.view(), center.brief(),
+                             center.store.saved_checks()])
+    assert "WRONG setKey(***) *** ***" in everything
+    for secret in ("c2VjcmV0", "hunter2", center.cfg.secret_key):
+        assert secret not in everything
+
+
+# --------------------------------------------------------------------------
+# the schedule
+# --------------------------------------------------------------------------
+
+def due(center, at) -> set[str]:
+    return {c.every for c in center.due(at)}
+
+
+def test_five_minutes_ten_minutes_and_an_hour(center):
+    t = 1_000_000.0
+    assert due(center, t) == set()
+    assert due(center, t + 30) == {"fast", "relay", "slow"}
+    runs = {at: due(center, t + 30 + at * 60) for at in range(1, 61)}
+    assert [at for at, d in runs.items() if "fast" in d] == list(
+        range(5, 61, 5))
+    assert [at for at, d in runs.items() if "relay" in d] == list(
+        range(10, 61, 10))
+    assert [at for at, d in runs.items() if "slow" in d] == [60]
+
+
+def test_missed_rounds_are_not_made_up_for(center):
+    t = 1_000_000.0
+    due(center, t)
+    due(center, t + 30)
+    assert "fast" in due(center, t + 30 + 1000)     # three rounds late
+    assert due(center, t + 30 + 1001) == set()
+    assert "fast" in due(center, t + 30 + 1200)     # back in step
+
+
+def test_a_restart_does_not_repeat_the_hourly_checks(center):
+    center.run()
+    again = HealthCenter(center.cfg, center.store, center.sampler)
+    now = time.time()
+    assert due(again, now) == set()
+    assert due(again, now + 60) == set()
+    assert due(again, now + 301) == {"fast"}
+
+
+def test_check_now_works_once_a_minute_for_everybody_together(center):
+    center.start_manual()
+    with pytest.raises(Busy) as e:
+        center.start_manual()
+    assert "seconds" in e.value.msg["en"]
+    center._manual_at -= healthcenter.MANUAL_S
+    center.start_manual()
+
+
+# --------------------------------------------------------------------------
+# commands
+# --------------------------------------------------------------------------
+
+@linux
+def test_commands_run_at_the_lowest_priority():
+    out = Quiet().run(["sh", "-c", "nice; ionice -p $$ 2>/dev/null || "
+                                   "echo idle"], timeout=10).stdout.split()
+    assert out == ["19", "idle"]
+
+
+@linux
+def test_a_command_that_takes_too_long_ends_with_all_its_children(tmp_path):
+    began, mark = time.monotonic(), tmp_path / "still-here"
+    with pytest.raises(subprocess.TimeoutExpired):
+        Quiet().run(["sh", "-c", f"(sleep 1.5; touch {mark}) & wait"],
+                    timeout=0.3)
+    assert time.monotonic() - began < 1.4
+    time.sleep(1.6)
+    assert not mark.exists()
+
+
+@linux
+def test_a_shutdown_does_not_wait_for_a_command():
+    quiet = Quiet()
+    threading.Timer(0.3, quiet.stop).start()
+    began = time.monotonic()
+    with pytest.raises(Stopped):
+        quiet.run(["sleep", "20"], timeout=30)
+    with pytest.raises(Stopped):
+        quiet.run(["true"], timeout=30)
+    assert time.monotonic() - began < 5
+
+
+@linux
+def test_a_program_that_is_not_there_is_named():
+    with pytest.raises(FileNotFoundError, match="no-such-program"):
+        Quiet().run(["no-such-program"], timeout=5)
+
+
+# --------------------------------------------------------------------------
+# config
+# --------------------------------------------------------------------------
+
+def add_health(deployment, text):
+    with open(deployment.config, encoding="utf-8") as fh:
+        old = fh.read()
+    with open(deployment.config, "w", encoding="utf-8") as fh:
+        fh.write(old.replace("[health]\n", "[health]\n" + text))
+    return load(deployment.config)
+
+
+def test_expectations_come_from_the_config(deployment):
+    c = add_health(deployment, "role = heavy-only\nforwarders = 192.0.2.1\n"
+                   "allowed_timers =\nslow_minutes = 0\ndisk_percent = 70\n")
+    assert (c.health_role, c.health_forwarders, c.health_allowed_timers,
+            c.health_slow_minutes, c.health_disk_percent) == (
+                "heavy-only", ["192.0.2.1"], [], 1, 70)
+
+
+def test_a_role_that_does_not_exist_is_refused(deployment):
+    with pytest.raises(ConfigError, match="dns-psn-direct"):
+        add_health(deployment, "role = psn\n")
+
+
+# --------------------------------------------------------------------------
+# the web side, and status --json
+# --------------------------------------------------------------------------
+
+@pytest.fixture
+def started(monkeypatch):
+    """Counts the runs, and makes them end at once."""
+    runs = []
+    monkeypatch.setattr(HealthCenter, "run",
+                        lambda self, only=None: bool(runs.append(only)) or True)
+    return runs
+
+
+def test_a_viewer_may_check_now_but_not_twice(viewer_client, started,
+                                              wait_for):
+    c = viewer_client
+    assert c.post("/api/health/run").status_code == 403         # no token
+    assert c.post("/api/health/run", headers=c.h).status_code == 200
+    assert wait_for(lambda: started)
+    r = c.post("/api/health/run", headers=c.h)
+    assert r.status_code == 429 and "دقیقه" in r.json()["detail"]["fa"]
+    assert len(started) == 1
+    log = c.app.state.dash.store.audit_log(action="health-check")
+    assert [(e["actor"], e["outcome"]) for e in log] == [("viewer", "ok")]
+
+
+def test_nobody_gets_the_results_without_a_session(anon_client):
+    for path in ("/api/health", "/api/resources"):
+        assert anon_client.get(path).status_code == 401
+    assert anon_client.post("/api/health/run").status_code == 401
+
+
+def test_only_the_operator_may_change_the_role(client, viewer_client):
+    role = {"role": "dns-psn-direct"}
+    assert viewer_client.post("/api/settings/health", json=role,
+                              headers=viewer_client.h).status_code == 403
+    assert client.post("/api/settings/health", json={"role": "boss"},
+                       headers=client.h).status_code == 400
+    r = client.post("/api/settings/health", json=role, headers=client.h)
+    assert r.status_code == 200
+    assert client.get("/api/health").json()["role"] == "dns-psn-direct"
+    assert load(client.app.state.cfg.path).health_role == "dns-psn-direct"
+    log = client.app.state.dash.store.audit_log(action="settings:health")
+    assert [e["outcome"] for e in log] == ["applied", "refused"]
+
+
+def test_status_json_takes_the_results_from_the_service(center, machine,
+                                                        monkeypatch):
+    machine.units["unbound"] = "failed/failed"
+    center.run()
+    center.cfg.history_path = center.store.path
+    monkeypatch.setattr(HealthCenter, "run",
+                        lambda *a: pytest.fail("status ran a check"))
+    state = AppState(center.cfg, read_only=True)
+    s = state.summary()
+    state.store.close()
+    assert s["health"]["checks"]["services"]["level"] == "bad"
+    assert s["health"]["checks"]["dns"]["level"] == "ok"
+    assert "health:services:unbound" in s["health"]["problems"]
+    assert (s["exit_ip"], s["exit_ip_google"], s["role"]) == (
+        "198.51.100.1", "198.51.100.2", "dns")
+
+
+def test_dns_problems_are_not_repeated_while_dnsdist_is_down(
+        center, dns_says, monkeypatch):
+    dns_says[None] = (None, [])
+    center.run()
+    center.run()
+    state = AppState(center.cfg)
+    state.health = center
+    rate = {"conns": 0, "rate": 0}
+    down = {"services": [{"unit": "dnsdist", "state": "down"}]}
+    both = [{f.fingerprint for f in state._findings(status, rate)}
+            for status in ({}, down)]
+    state.store.close()
+    assert both == [{"health:dns:unanswered"}, {"service:dnsdist:down"}]

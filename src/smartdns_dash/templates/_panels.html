@@ -356,6 +356,40 @@
   </div>
 </section>
 
+<!-- ================= HEALTH ================= -->
+<section class="panel" id="tab-health">
+  <div class="card">
+    <div class="toolbar">
+      <h2 data-i18n="hc.title">Health checks</h2>
+      <button id="hcNow" class="primary" data-i18n="hc.now">Check now</button>
+      <span id="hcNote" class="meta" role="status"></span>
+    </div>
+    <p class="hint" data-i18n="hc.help"></p>
+    <div id="hcList" class="checks"></div>
+  </div>
+  <div class="card">
+    <div class="toolbar">
+      <h2 data-i18n="res.server">Server</h2>
+      <span class="seg" id="resSpan">
+        <button data-span="3" data-i18n="win.h3"></button>
+        <button data-span="24" data-i18n="win.h24"></button>
+        <button data-span="168" data-i18n="win.d7"></button>
+      </span>
+      <span id="resNote" class="meta"></span>
+    </div>
+    <div id="resServer" class="charts"></div>
+  </div>
+  <div class="card">
+    <h2 data-i18n="res.self">This dashboard</h2>
+    <div id="resSelf" class="charts"></div>
+  </div>
+  <div class="card">
+    <details id="resTable"><summary data-i18n="ch.table"></summary>
+      <div class="scroll"><table class="t"><thead><tr id="resHead"></tr></thead>
+        <tbody id="resBody"></tbody></table></div></details>
+  </div>
+</section>
+
 <!-- ================= AUDIT ================= -->
 <section class="panel" id="tab-audit">
   <div class="card">
@@ -470,6 +504,13 @@
       <p id="setPeerSsh" class="hint"></p>
       <div id="setPeerResult"></div>
     </div>
+  </div>
+
+  <div class="card">
+    <h2 data-i18n="set.roleTitle">What this server is for</h2>
+    <p class="hint" data-i18n="set.roleHelp"></p>
+    <div id="setRole" class="choices"></div>
+    <div id="setRoleOut"></div>
   </div>
 
   <div class="card">

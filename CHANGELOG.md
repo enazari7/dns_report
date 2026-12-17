@@ -4,6 +4,38 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.5.0]
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`. The
+config is left alone, and nobody has to log in again.
+
+- New checks start by themselves. They expect what is normal for a server that
+  clients use as their DNS. If this one is something else, set its role in the
+  Settings panel.
+- They may well find something on the first day. Each result says what was
+  expected; the expectations are in the new `[health]` section of the config.
+- Once an hour the server asks `api.ipify.org` (or `icanhazip.com`) and
+  `ifconfig.me` for its own address. `[health] enabled = false` switches all
+  checks off.
+
+### Added
+- **A Health panel** with up to 14 checks: services, DNS, relay rules, timers,
+  unbound's settings and load, exit addresses, sniproxy errors, resources, the
+  kernel log, log files, and warnings that keep coming. They run every 5 minutes,
+  every 10 minutes or once an hour, and only read. A failing check shows the
+  command that would fix it, and never runs it. See `docs/HEALTH.md`.
+- **"Check now"**, once a minute, for the read-only account too.
+- Failing checks appear in the status strip, in Events and in the alerts. A
+  failed DNS query or relay check has to happen twice in a row first; a changed
+  exit address is reported once.
+- **Charts of what the server and the dashboard use**, for 3 hours, 24 hours or 7
+  days, with the current value and the highest of the week. There is a warning if
+  the dashboard itself uses too much.
+- **The role of a server** in the Settings panel: DNS, DNS with PSN direct, or
+  proxy only.
+- `status --json` has the result of each check, the role and both exit
+  addresses. `docs/FLEET.md` shows how to find servers that share one.
+
 ## [1.4.0]
 
 **Upgrading:** re-run the installer (`git pull && sudo bash deploy/install.sh`)

@@ -17,7 +17,7 @@ from __future__ import annotations
 import os
 import subprocess
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from .. import i18n
 
@@ -55,16 +55,29 @@ def process_start_time(pid: int) -> float | None:
 
 
 def _systemctl_show(unit: str, props: Sequence[str]) -> dict[str, str]:
-    cmd = ["systemctl", "show", unit, "-p", ",".join(props)]
+    return next(iter(show_units([unit], props)), {})
+
+
+def show_units(units: Sequence[str], props: Sequence[str],
+               run: Callable | None = None) -> list[dict[str, str]]:
+    """The same properties of several units, in one process. [] if systemctl
+    does not answer."""
+    cmd = ["systemctl", "show", *units, "-p", ",".join(props)]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+        proc = (run or subprocess.run)(cmd, capture_output=True, text=True,
+                                       timeout=10)
     except (FileNotFoundError, subprocess.TimeoutExpired):
-        return {}
-    out = {}
-    for line in (proc.stdout or "").splitlines():
-        k, _, v = line.partition("=")
-        if k:
-            out[k.strip()] = v.strip()
+        return []
+    out = []
+    # An empty line between two units.
+    for block in (proc.stdout or "").split("\n\n"):
+        unit = {}
+        for line in block.splitlines():
+            k, _, v = line.partition("=")
+            if k:
+                unit[k.strip()] = v.strip()
+        if unit:
+            out.append(unit)
     return out
 
 

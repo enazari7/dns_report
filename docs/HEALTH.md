@@ -1,0 +1,146 @@
+# The health checks
+
+The **Health** panel shows whether the DNS server does what it should, and what
+the server and this dashboard use. The checks run by themselves; "Check now"
+runs all of them at once, at most once a minute, for the read-only account too.
+
+---
+
+## What they may do
+
+- **They only read.** Nothing is changed, applied, reloaded or restarted. A
+  failing check shows the command that would fix it; running it is up to you.
+- Every command has a time limit and runs at the lowest CPU and disk priority,
+  outside the part of the dashboard that answers browsers.
+- Two runs never overlap. A run that finds another one going is dropped, not put
+  in a queue. The lock is `/run/smartdns-dashboard/health.lock`.
+- Values of `smartdns.env`, passwords and tokens are taken out of every text
+  before it is stored or shown.
+- `smartdns-dashboard status` runs no check. It reports what the service found.
+
+## When something becomes an event
+
+| What | When |
+|---|---|
+| a service is down, dnsdist was restarted | at once |
+| a DNS query or the relay check fails | after two runs in a row |
+| an exit address changed | once for each change; shown for a day |
+| anything that comes and goes (CPU, memory, connection table, sniproxy errors, dropped queries) | after two runs in a row |
+| everything else | at once |
+
+The panel shows a failure from its first run on. Events go through the same
+delivery as all others ([alerts] in the config).
+
+---
+
+## The checks
+
+### Every 5 minutes (`fast_minutes`)
+
+**Services.** `systemctl show` for dnsdist, unbound, sniproxy and
+sniproxy-extra; a unit that does not exist is skipped. A unit that is not
+running is looked at again after 3 seconds. The starts in the last 24 hours come
+from the journal, found by systemd's message id, so restarts by a script count
+too. An operator can see the last journal lines from before a stop. A restart of
+dnsdist that came from a change made in this dashboard is shown, but is no
+warning.
+
+**DNS.** Five queries for random names under `example.com`, to the address
+dnsdist listens on ([dnsdist] `dns_check`). No cache can know them, so they take
+the whole way through unbound to the public resolvers. "No such name" is an
+answer. Then `spoof_name`, which has to get this server's own address. It must
+be on the allow-list; if it is not, the check says so. If names go unanswered,
+`showServers()` is asked as well, the one use of the dnsdist console here.
+
+**PSN directly.** Only for the role `dns-psn-direct`: `psn_name` must get some
+address, but not this server's.
+
+**sniproxy errors.** The new lines in the error logs of both instances. The
+paths come from `/etc/sniproxy.conf` and `/etc/sniproxy-extra.conf`. Each line is
+read once; the first run only notes where the file ends.
+
+| Line | Counted as |
+|---|---|
+| `recv(server)`: refused or timed out | the destination or the tunnel. Warning from `sniproxy_errors` in 5 minutes on |
+| `recv(client)`: reset | the client hung up, normal on a busy server |
+| `did not include a hostname` | a client that sends no name |
+| `waitpid: No child processes` | nothing, it is harmless |
+
+**Server resources.** CPU, memory, the disks of `/` and `/var/log`, and the
+kernel's connection table, all from `/proc` and `statvfs`. Memory, disk and the
+connection table are critical from 97% on.
+
+**This dashboard.** A warning if it used more than 30% of its CPU quota or held
+more than 70% of its memory limit for 10 minutes. Copies of files that the
+kernel can drop at any time do not count for that; the chart shows them.
+
+### Every 10 minutes (`relay_minutes`)
+
+**Relay and direct rules.** Runs `setup-udp-relay.sh --check`, never without
+that argument. It compares the rules, applies none, and passes only with exit
+code 0 and `OK` as its last line. `WRONG` and `MISSING` lines are shown; the line
+about the MikroTik is a reminder it always prints. The script creates its two
+list files if they are missing, and that would trigger an apply. So without both
+files it is not run, and the check warns instead.
+
+### Every hour (`slow_minutes`)
+
+**Timers.** `systemctl list-unit-files` and `show`. Of the timers that have to do
+with this DNS setup, only those in `allowed_timers` may be on.
+`provider-downloads.timer` is critical: it restarts unbound again and again.
+
+**unbound: settings.** Reads `/etc/unbound/unbound.conf.d/*.conf`. The root zone
+must forward to exactly the addresses in `forwarders`. A zone of its own may have
+others, but none may use Google. The file `quad9_file` must be there,
+`35-provider-downloads.conf` must not, and `serve-expired-client-timeout` must be
+`expired_client_timeout`.
+
+**unbound: load.** `unbound-control stats_noreset`, which leaves the counters
+alone. A warning if queries were dropped because too many were waiting.
+
+**Exit addresses.** Asks `api.ipify.org`, or else `icanhazip.com`, and
+`ifconfig.me`, which is at Google, from which address this server comes. Each
+gets 8 seconds. They see the address of the server and nothing else. No answer
+from both public sites is critical, because proxied connections leave through
+the same tunnel.
+
+**Kernel log.** `journalctl -k` for lack of memory and a full connection table in
+the last 24 hours.
+
+**Log files.** `du /var/log`, and how much it has grown since the last run.
+
+**dnsdist and unbound warnings.** The journal of the last hour. The same warning
+`repeated_warnings` times or more is reported. Single SERVFAILs for TYPE65, HTTPS
+or PTR queries are ignored.
+
+---
+
+## Settings
+
+All in the `[health]` section; `config.example.ini` explains each option and has
+the defaults. A server upgraded from an older version needs none of them.
+
+The role can also be set in the Settings panel:
+
+| `role` | For |
+|---|---|
+| `dns` | clients use this server as their DNS |
+| `dns-psn-direct` | the same, but PlayStation names go directly |
+| `heavy-only` | only the proxy is used. DNS is not checked, and dnsdist need not run |
+
+---
+
+## The charts
+
+Once a minute the dashboard notes what the server and it itself use. It reads
+`/proc` and its own systemd cgroup, and starts no process. Five samples are
+written at once. The history database keeps them for 24 hours; after that,
+averages over 5 minutes until they are 7 days old. The highest value of each day
+is kept, so the "7-day peak" is a real one and not an average.
+
+- The dashboard's CPU and memory include whatever it started, the checks for
+  example. The CPU is a share of its quota (`CPUQuota`).
+- Network is the traffic of the real network cards. What goes through a tunnel
+  crosses one of them too and is not counted twice.
+- Without the history database there are only the last 3 hours, gone after a
+  restart.

@@ -378,6 +378,12 @@ viewer_password_hash =
 enabled = true
 retention_days = 14
 
+[health]
+; checks of the DNS setup, and resource charts: docs/HEALTH.md
+enabled = true
+; dns, dns-psn-direct or heavy-only: what is expected of this server
+role = dns
+
 [alerts]
 ; in-app and in the journal, unless a transport is set below
 enabled = true

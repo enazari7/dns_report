@@ -97,8 +97,17 @@ def dnsdist(root: str, args: list[str]) -> int:
     return 1
 
 
+def _trouble(root: str) -> bool:
+    return os.path.exists(os.path.join(root, "run", "trouble"))
+
+
+TIMERS = {"udp-relay": True, "stun-mode": True, "stun-relay": True,
+          "bnet-split": True, "dns-cache-warm": False}
+
+
 def systemctl(root: str, args: list[str]) -> int:
     """Answers only about the demo, and never reaches the real systemctl."""
+    timers = {**TIMERS, "provider-downloads": _trouble(root)}
     if args[:1] == ["is-active"]:               # the pretend update
         try:
             with open(os.path.join(root, "run", "update.pid"),
@@ -107,6 +116,10 @@ def systemctl(root: str, args: list[str]) -> int:
             return 0
         except (OSError, ValueError):
             return 3
+    if args[:2] == ["list-unit-files", "--type=timer"]:
+        for name, on in timers.items():
+            print(f"{name}.timer {'enabled' if on else 'disabled'} enabled")
+        return 0
     if not args or args[0] != "show":
         print(f"demo systemctl: refusing {' '.join(args)}", file=sys.stderr)
         return 1
@@ -118,16 +131,30 @@ def systemctl(root: str, args: list[str]) -> int:
         except OSError:
             return "0"
 
-    pid, stopped = note("sniproxy.pid"), note("sniproxy.stopped")
-    up = pid != "0"
-    props = {"ActiveState": "active" if up else "inactive",
-             "SubState": "running" if up else "dead", "MainPID": pid,
-             "NRestarts": "0", "Result": "success", "ExecMainStatus": "0",
-             "ActiveExitTimestampMonotonic": stopped,
-             "InactiveEnterTimestampMonotonic": stopped}
-    for name in _option(args, "-p").split(","):
-        if name in props:
-            print(f"{name}={props[name]}")
+    blocks = []
+    for unit in args[1:args.index("-p")] if "-p" in args else []:
+        stopped = "0"
+        if unit.endswith(".timer"):
+            up = timers.get(unit.removesuffix(".timer"), False)
+            pid = "0"
+        elif unit == "sniproxy":
+            pid, stopped = note("sniproxy.pid"), note("sniproxy.stopped")
+            up = pid != "0"
+        else:
+            up = unit in ("dnsdist", "unbound")
+            pid = "1" if up else "0"
+        known = up or unit == "sniproxy" or unit.endswith(".timer")
+        props = {"ActiveState": "active" if up else "inactive",
+                 "SubState": "running" if up else "dead", "MainPID": pid,
+                 "LoadState": "loaded" if known else "not-found",
+                 "UnitFileState": "enabled" if up else "disabled",
+                 "NRestarts": "0", "Result": "success", "ExecMainStatus": "0",
+                 "ActiveExitTimestampMonotonic": stopped,
+                 "InactiveEnterTimestampMonotonic": stopped}
+        blocks.append("".join(f"{name}={props[name]}\n"
+                              for name in _option(args, "-p").split(",")
+                              if name in props))
+    print("\n".join(blocks), end="")
     return 0
 
 
@@ -145,8 +172,31 @@ def dig(root: str, args: list[str]) -> int:
 
 
 def journalctl(root: str, args: list[str]) -> int:
-    unit = _option(args, "-u") or "demo"
+    now, trouble = time.time(), _trouble(root)
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    if _option(args, "-o") == "json":               # when units were started
+        starts = [("unbound", 5 * 3600), ("dnsdist", 5 * 3600 - 2)]
+        if trouble:
+            with open(os.path.join(root, "run", "trouble"),
+                      encoding="ascii") as fh:
+                starts.append(("dnsdist", now - float(fh.read())))
+        for unit, ago in starts:
+            print(json.dumps({
+                "UNIT": f"{unit}.service",
+                "__REALTIME_TIMESTAMP": str(int((now - ago) * 1e6))}))
+        return 0
+    if "-k" in args:
+        if not trouble:
+            return 1                                # nothing matched
+        print(f"{stamp} demo kernel: nf_conntrack: nf_conntrack: table full, "
+              "dropping packet")
+        return 0
+    if _option(args, "-p") == "warning":
+        for i in range(60 if trouble else 3):
+            print(f"Timeout while waiting for the health check response from "
+                  f"backend 192.0.2.{53 + i % 2}:53")
+        return 0
+    unit = _option(args, "-u") or "demo"
     print(f"{stamp} demo systemd[1]: {unit}.service is simulated.")
     return 0
 
@@ -199,10 +249,53 @@ def systemd_run(root: str, args: list[str]) -> int:
     return 0
 
 
+# ----------------------------------------------------------------------
+# only for the health checks
+# ----------------------------------------------------------------------
+
+def curl(root: str, args: list[str]) -> int:
+    from .world import EXIT_IPS
+
+    site = re.sub(r"^https?://|/.*", "", args[-1])
+    if site not in EXIT_IPS:
+        print(f"demo curl: refusing {args[-1]}", file=sys.stderr)
+        return 6
+    print(EXIT_IPS[site])
+    return 0
+
+
+def unbound_control(root: str, args: list[str]) -> int:
+    if args != ["stats_noreset"]:
+        print(f"demo unbound-control: refusing {args}", file=sys.stderr)
+        return 1
+    print("total.num.queries=81234\ntotal.num.cachemiss=20517\n"
+          "total.requestlist.exceeded=0\ntotal.recursion.time.avg=0.061200")
+    return 0
+
+
+def relay(root: str, args: list[str]) -> int:
+    if args != ["--check"]:
+        print("demo setup-udp-relay.sh: refusing to apply", file=sys.stderr)
+        return 1
+    if _trouble(root):
+        print("WRONG    voice.example.com: 198.51.100.9, not direct\n"
+              "MISSING  relay 5058/udp")
+    print("mikrotik = 192.0.2.1 5058/udp must be DNATed")
+    print("2 problems" if _trouble(root) else "OK")
+    return int(_trouble(root))
+
+
+def du(root: str, args: list[str]) -> int:
+    print("734208\t/var/log")
+    return 0
+
+
 PEER_HOST = "192.0.2.2"
 UPDATE_UNIT = "smartdns-dashboard-update"
 PROGRAMS = {"dnsdist": dnsdist, "systemctl": systemctl, "dig": dig,
-            "journalctl": journalctl, "ssh": ssh, "systemd-run": systemd_run}
+            "journalctl": journalctl, "ssh": ssh, "systemd-run": systemd_run,
+            "curl": curl, "unbound-control": unbound_control,
+            "setup-udp-relay.sh": relay, "du": du}
 
 
 if __name__ == "__main__":

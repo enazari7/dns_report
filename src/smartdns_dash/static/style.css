@@ -437,10 +437,45 @@ svg.chart .s2 { fill: var(--s2); }
 svg.chart .sbad { fill: var(--sbad); }
 svg.chart .sbad.usual { opacity: .38; }    /* below the alert threshold */
 svg.chart .bar.open { opacity: .5; }       /* still being counted */
+svg.chart .line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+svg.chart .l1 { stroke: var(--s1); }
+svg.chart .l2 { stroke: var(--s2); }
+svg.chart .line-cursor { opacity: .45; }
 svg.chart .grid { stroke: var(--line-soft); }
 svg.chart .axis { stroke: var(--line); }
 svg.chart .cursor { fill: var(--fg); opacity: .08; }
 svg.chart text { fill: var(--fg-dim); font: 11px var(--font); font-variant-numeric: tabular-nums; }
+.charts { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 18px 28px; }
+.toolbar + .charts, .card > h2 + .charts { margin-top: 12px; }
+.charts > div { min-width: 0; }
+.charts h3 { margin: 0; font-size: 12.5px; font-weight: 500; color: var(--fg-mid); }
+.charts .now { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; margin: 2px 0 6px; }
+.charts .now strong { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.charts .now .key {
+  display: inline-block; width: 10px; height: 3px; margin-inline-end: 6px; vertical-align: middle;
+}
+
+.checks { margin: 12px -14px -12px; }
+.checks details { margin: 0; border-top: 1px solid var(--line-soft); }
+.checks summary {
+  display: grid; grid-template-columns: 18px minmax(130px, 210px) 92px minmax(0, 1fr) auto;
+  gap: 10px; align-items: baseline; padding: 8px 14px; cursor: pointer; list-style: none;
+  font-weight: 400; color: var(--fg);
+}
+.checks summary::-webkit-details-marker { display: none; }
+.checks summary:hover { background: var(--surface-2); }
+.checks summary svg.i { align-self: center; }
+.checks .name { font-weight: 500; }
+.checks .said { color: var(--fg-mid); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.checks [open] .said { white-space: normal; overflow-wrap: anywhere; }
+.checks .lv-bad .word { color: var(--bad); font-weight: 600; }
+.checks .lv-warn .word { color: var(--warn); font-weight: 600; }
+.checks .more { padding: 2px 14px 14px 14px; padding-inline-start: 42px; }
+.checks .more ul { margin: 8px 0; padding-inline-start: 18px; font-size: 12.5px; color: var(--fg-mid); }
+.checks .more li { overflow-wrap: anywhere; }
+.checks .more pre { white-space: pre-wrap; margin: 4px 0 8px; }
+.choices { display: grid; gap: 6px; margin: 10px 0; }
+
 .legend {
   display: flex; gap: 4px 16px; margin-top: 8px; font-size: 12px; color: var(--fg-mid); flex-wrap: wrap;
 }
@@ -560,6 +595,10 @@ html[dir="rtl"] .login-card .sub { text-align: right; }
   table.t td { max-width: 22ch; }
   .scroll.short { max-height: 30vh; }
   pre.diff { font-size: 11px; }
+  .checks summary { grid-template-columns: 18px minmax(0, 1fr) auto; }
+  .checks summary .word { display: none; }
+  .checks summary .said { grid-column: 2 / -1; grid-row: 2; white-space: normal; }
+  .checks .more { padding-inline-start: 14px; }
 
   /* An event's explanation gets its own line under the event. */
   #tab-events thead { display: none; }

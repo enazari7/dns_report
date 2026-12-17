@@ -36,6 +36,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 
 from .domains import valid_hostname
 
@@ -50,17 +51,22 @@ KEY_RE = re.compile(r"[A-Za-z0-9+/=]+")
 SUPPRESSED_TYPES = {"AAAA", "HTTPS", "SVCB"}
 
 
+# Where DNS is asked. Nowhere else than 53, except in the demo.
+DNS_PORT = 53
+
+
 class DnsdistError(Exception):
     pass
 
 
 class DnsdistConsole:
     def __init__(self, console: str, key_getter, timeout: int = 10,
-                 binary: str = "dnsdist"):
+                 binary: str = "dnsdist", run: Callable | None = None):
         self.console = console
         self._key_getter = key_getter
         self.timeout = timeout
         self.binary = binary
+        self._run = run
 
     def available(self) -> str | None:
         """Return None if usable, else a human-readable reason."""
@@ -96,7 +102,7 @@ class DnsdistConsole:
         try:
             with open(sink, "w", encoding="ascii") as fh:
                 fh.write(f'setKey("{key}")\n')
-            proc = subprocess.run(
+            proc = (self._run or subprocess.run)(
                 [self.binary, "-c", self.console,
                  "-C", f"/proc/self/fd/{source}", "-e", lua],
                 capture_output=True, text=True, timeout=timeout,
@@ -352,14 +358,61 @@ def fetch_stats(api_url: str, api_key: str | None,
         return {}
 
 
-def answers(name: str, servers: list[str], port: int = 53,
+def answers(name: str, servers: list[str], port: int = 0,
             timeout: float = 1.5) -> bool:
     """Does a DNS server at any of these addresses answer at all?
 
-    One small UDP query, repeated once because a single packet may get lost.
     Every answer counts, also a refusal: the question is whether anybody is
-    there. No subprocess, so it is cheap enough for every status poll.
+    there.
     """
+    return _first_answer(name, servers, port, timeout) is not None
+
+
+def ask(name: str, servers: list[str], port: int = 0,
+        timeout: float = 4.0) -> dict:
+    """What do they say about the IPv4 address of a name?
+
+    {"rcode": number or None if nobody answered, "addresses": [...]}
+    """
+    data = _first_answer(name, servers, port, timeout)
+    if data is None:
+        return {"rcode": None, "addresses": []}
+    return {"rcode": data[3] & 15, "addresses": _a_records(data)}
+
+
+def _a_records(data: bytes) -> list[str]:
+    """The IPv4 addresses in the answer section of a DNS message."""
+
+    def after_name(at: int) -> int:
+        while data[at]:
+            if data[at] >= 0xC0:            # the rest is somewhere else
+                return at + 2
+            at += 1 + data[at]
+        return at + 1
+
+    out = []
+    try:
+        questions, records = struct.unpack(">HH", data[4:8])
+        at = 12
+        for _ in range(questions):
+            at = after_name(at) + 4
+        for _ in range(records):
+            at = after_name(at)
+            rtype, _, _, size = struct.unpack(">HHIH", data[at:at + 10])
+            at += 10
+            if rtype == 1 and size == 4:
+                out.append(socket.inet_ntoa(data[at:at + 4]))
+            at += size
+    except (IndexError, struct.error, OSError):
+        pass                                # cut short: what there was
+    return out
+
+
+def _first_answer(name: str, servers: list[str], port: int,
+                  timeout: float) -> bytes | None:
+    """One small UDP query, repeated once because a single packet may get
+    lost. No subprocess, so it is cheap enough for every status poll."""
+    port = port or DNS_PORT
     qid = secrets.token_bytes(2)
     labels = b"".join(bytes([len(p)]) + p
                       for p in name.encode("ascii", "ignore").split(b"."))
@@ -382,8 +435,8 @@ def answers(name: str, servers: list[str], port: int = 53,
                     continue
                 if (peer in servers and data[:2] == qid and len(data) >= 12
                         and data[2] & 0x80):
-                    return True
-    return False
+                    return data
+    return None
 
 
 def dig(name: str, server: str, qtype: str = "A",

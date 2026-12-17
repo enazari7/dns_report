@@ -29,6 +29,7 @@ server, two, or a cloned VM at a new address. See section 6.
 | [docs/DATA-FORMATS.md](docs/DATA-FORMATS.md) | Every external text format parsed, with reference samples. The file that goes stale first |
 | [docs/API.md](docs/API.md) | Every HTTP route, its role requirement and its response shape |
 | [docs/CLONING.md](docs/CLONING.md) | Moving it, cloning a VM, changing addresses |
+| [docs/HEALTH.md](docs/HEALTH.md) | Every health check: what it reads, what it expects, and why it is safe |
 | [docs/FLEET.md](docs/FLEET.md) | Checking and upgrading many servers over SSH |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Known limitations, deliberate non-goals, candidate next work |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Development setup, and the one rule that matters |
@@ -54,9 +55,10 @@ shortest description of what this tool promises not to do.
 | **Port watch** | TCP SYNs to ports other than 53/80/443 that never got a SYN-ACK. Opt-in; runs a live capture. |
 | **Traffic** | Bandwidth and connection counts over time, top clients and top destinations. Inline SVG, no chart library. |
 | **Events** | Conditions currently true, with durations, plus history. A service down for an hour is one event, not one row per poll. A service that was restarted 3 times within an hour is reported too. |
+| **Health** | Is the DNS setup as it should be: services, DNS answers, relay rules, timers, unbound, exit addresses, sniproxy errors, resources. Checks only read and show the command for a fix. Below them, charts of what the server and this dashboard use. See [docs/HEALTH.md](docs/HEALTH.md). |
 | **Audit** | Every attempt to change something, successful or refused, and every hostname the server has ever seen with its real first-seen time. |
 | **Logs** | `sniproxy` error log, `update.log`, and journals for sniproxy / dnsdist / unbound. |
-| **Settings** | Who may open the dashboard, what this server is called and which addresses it has, the other server, and updates. |
+| **Settings** | Who may open the dashboard, what this server is called and which addresses it has, the other server, what the server is for, and updates. |
 
 A **status strip** stays on top of every panel and answers three questions: is
 this server healthy, is the proxy working, and what is failing right now. The
@@ -731,7 +733,7 @@ smartdns-dashboard/
 │   ├── build_installer.py      builds the single-file install.py
 │   ├── installer_template.py
 │   └── check_tag.py            a release's tag is the version in the code
-├── tests/                      pytest suite (~730 cases, offline)
+├── tests/                      pytest suite (~850 cases, offline)
 │   ├── conftest.py             a throwaway deployment per test
 │   ├── test_parsers.py         reference inputs for every text format
 │   ├── test_guards.py          the write path, one test per guard
@@ -749,6 +751,8 @@ smartdns-dashboard/
 │   ├── test_mirror.py          one change on both servers, duplicate names
 │   ├── test_settings.py        the Settings panel, the trial and the way back
 │   ├── test_update.py          updating, and coming back from a bad release
+│   ├── test_health.py          the health checks, their schedule and alert rules
+│   ├── test_resources.py       what is used: reading it, keeping a week of it
 │   ├── test_live.py            what open pages are sent
 │   ├── test_docs.py            examples, commands and routes in the docs are real
 │   ├── installer_sandbox.sh    the real installer, as root, in a throwaway box
@@ -770,6 +774,9 @@ smartdns-dashboard/
     ├── addresses.py            which public and local address is ours
     ├── identity.py             noticing a clone, giving it its own identity
     ├── health.py               healthy? working? failing? for the first screen
+    ├── checks.py               the health checks: what is read and expected
+    ├── healthcenter.py         when they run, and what becomes an alert
+    ├── resources.py            what the server and the dashboard use
     ├── probe.py                active "can this be proxied?" test
     ├── state.py                feed ring, background pollers, SSE fan-out
     ├── app.py                  routes
@@ -782,12 +789,13 @@ smartdns-dashboard/
     │   ├── dnsdist.py          console wrapper, grepq classifier, dig
     │   ├── domains.py          suffix matching + the guarded write path
     │   ├── sysinfo.py          service state, staleness check
+    │   ├── quiet.py            commands at the lowest priority, with a time limit
     │   ├── peer.py             two-server diff, mirrored write, SSH test
     │   └── portwatch.py        tcpdump SYN watcher
     ├── templates/              index.html (with _head, _icons, _panels),
     │                           login.html, triage.html
-    └── static/                 app.js, chart.js, overview.js, settings.js,
-                                theme.js, style.css, sw.js, manifest, icon, font
+    └── static/                 app.js, chart.js, overview.js, health.js,
+                                settings.js, theme.js, style.css, sw.js, manifest, icon, font
 ```
 
 Each module under `sources/` has a `selftest()` that runs against the

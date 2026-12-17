@@ -22,6 +22,7 @@ from .world import (
     LOCAL_IP,
     SPOOF_IP,
     UPSTREAMS,
+    Resolver,
     World,
     read_generated,
     seed_history,
@@ -97,6 +98,10 @@ domains = {root}/etc/domains.txt
 generated_proxy = {root}/etc/domains.proxy
 dnsdist_conf = {root}/etc/dnsdist.conf
 sniproxy_conf = {root}/etc/sniproxy.conf
+sniproxy_extra_conf = {root}/etc/sniproxy-extra.conf
+unbound_dir = {root}/etc/unbound.conf.d
+relay_list = {root}/etc/udp-relay.txt
+direct_list = {root}/etc/dns-direct.txt
 env_file = {root}/etc/smartdns.env
 update_script = {root}/bin/update-smartdns.sh
 backup_dir = {root}/backups
@@ -107,6 +112,7 @@ update_log = {root}/log/update.log
 
 [dnsdist]
 api_url =
+dns_check = 127.0.0.1
 
 [services]
 ; The fake update script restarts the fake proxy itself.
@@ -128,6 +134,19 @@ path = {root}/history.db
 [alerts]
 enabled = true
 log = false
+
+[health]
+lock = {root}/run/health.lock
+spoof_name = eu.battle.net
+forwarders = {forwarders}
+"""
+
+UNBOUND_CONF = """\
+server:
+    serve-expired-client-timeout: {timeout}
+forward-zone:
+    name: "."
+{forwarders}
 """
 
 
@@ -150,9 +169,11 @@ class Demo:
             self.world = World(
                 {"https": self.path("log/https_access.log"),
                  "http": self.path("log/http_access.log"),
+                 "error": self.path("log/error.log"),
                  "ring": self.path("run/ring.jsonl"),
                  "generated": self.path("etc/domains.proxy")},
                 clients=clients, rate=rate, trouble=trouble)
+            self.dns = Resolver(self.world, trouble)
         except BaseException:
             shutil.rmtree(self.root, ignore_errors=True)
             raise
@@ -175,6 +196,17 @@ class Demo:
         self._put("etc/smartdns.env",
                   f"export SMARTDNS_DNSDIST_KEY={secrets.token_hex(16)}\n"
                   f"export SMARTDNS_PUBLIC_IP={SPOOF_IP}\n")
+        self._put("etc/sniproxy.conf", "error_log {\n    filename "
+                  f"{self.path('log/error.log')}\n}}\n")
+        os.mkdir(self.path("etc/unbound.conf.d"), 0o700)
+        self._put("etc/unbound.conf.d/10-smartdns.conf", UNBOUND_CONF.format(
+            timeout=1800 if self.trouble else 500, forwarders="\n".join(
+                f"    forward-addr: {ip}" for ip in UPSTREAMS)))
+        self._put("etc/unbound.conf.d/30-quad9-sony-akamai.conf", "")
+        self._put("etc/udp-relay.txt", "")
+        self._put("etc/dns-direct.txt", "")
+        if self.trouble:            # ...which began with a restart of dnsdist
+            self._put("run/trouble", str(time.time() - 120))
         for name in ("https_access", "http_access", "error", "update"):
             self._put(f"log/{name}.log", "")
         self._put("bin/update-smartdns.sh",
@@ -209,6 +241,7 @@ class Demo:
 
         self._put("config.ini", CONFIG_INI.format(
             root=self.root, port=port, local_ip=LOCAL_IP, peer=PEER_HOST,
+            forwarders=", ".join(UPSTREAMS),
             user=USER, password_hash=auth.hash_password(PASSWORD),
             viewer=VIEWER, viewer_hash=auth.hash_password(VIEWER_PASSWORD),
             secret=auth.new_secret_key()))
@@ -267,12 +300,14 @@ class Demo:
         self._start_proxy()
         self._supervisor.start()
         self.world.start()
+        self.dns.start()
 
     def stop(self) -> None:
         self._halt.set()
         if self._supervisor.is_alive():
             self._supervisor.join(timeout=10)
         self.world.stop()
+        self.dns.stop()
         self._stop_proxy()
         shutil.rmtree(self.root, ignore_errors=True)
 
@@ -281,6 +316,7 @@ def run(port: int | None = None, clients: int = 12, rate: float = 8.0,
         trouble: bool = False) -> int:
     from .. import preflight, update
     from ..__main__ import main
+    from ..sources import dnsdist
 
     if not os.path.isdir("/proc/self"):
         print("the demo needs Linux (on Windows, run it inside WSL)",
@@ -304,6 +340,8 @@ def run(port: int | None = None, clients: int = 12, rate: float = 8.0,
         os.environ.update(demo.environ())
         # The pretend systemd-run updates any copy, because it updates none.
         update.unavailable = lambda: None
+        # Port 53 belongs to a real server, if there is one here.
+        dnsdist.DNS_PORT = demo.dns.port
         print(f"""
   Smart DNS dashboard - DEMO. Simulated data; nothing real is touched.
 

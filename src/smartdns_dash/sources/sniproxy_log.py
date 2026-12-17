@@ -25,7 +25,7 @@ from __future__ import annotations
 import os
 import re
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import datetime
 
 TX_IS_FROM_ORIGIN = True
@@ -153,8 +153,10 @@ class Tailer:
     HEAD_BYTES = 256
 
     def __init__(self, path: str, label: str = "", from_end: bool = True,
-                 max_line: int = 8192):
+                 max_line: int = 8192,
+                 parse: Callable[..., dict | None] = parse_line):
         self.path = path
+        self.parse = parse
         self.label = label or os.path.basename(path)
         self.from_end = from_end
         self.max_line = max_line
@@ -270,7 +272,7 @@ class Tailer:
             if not line.strip():
                 continue
             self.lines_seen += 1
-            rec = parse_line(line, source=self.label)
+            rec = self.parse(line, source=self.label)
             if rec is None:
                 self.lines_unparsed += 1
                 continue

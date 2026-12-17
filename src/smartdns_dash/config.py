@@ -28,6 +28,11 @@ DEFAULT_CONFIG_PATH = "/etc/smartdns-dashboard/config.ini"
 
 LOOPBACK = ("127.0.0.1", "localhost", "::1", "0:0:0:0:0:0:0:1")
 
+# What a server is for, which decides what is expected of it: dnsdist answers
+# clients; the same with PlayStation names left alone; or only the proxy is
+# used, and nobody asks this server's DNS.
+ROLES = ("dns", "dns-psn-direct", "heavy-only")
+
 
 class ConfigError(Exception):
     pass
@@ -92,6 +97,29 @@ class Config:
     # [triage]
     triage_enabled: bool = False
 
+    # [health]
+    health_enabled: bool = True
+    health_role: str = "dns"
+    health_lock: str = "/run/smartdns-dashboard/health.lock"
+    health_spoof_name: str = "accounts.ea.com"
+    health_psn_name: str = "ps5.np.playstation.net"
+    health_allowed_timers: list[str] = field(default_factory=lambda: [
+        "udp-relay", "stun-mode", "stun-relay", "bnet-split"])
+    health_forwarders: list[str] = field(default_factory=lambda: [
+        "1.1.1.1", "1.0.0.1", "9.9.9.9", "149.112.112.112"])
+    health_quad9_file: str = "30-quad9-sony-akamai.conf"
+    health_expired_client_timeout: int = 500
+    health_fast_minutes: int = 5
+    health_relay_minutes: int = 10
+    health_slow_minutes: int = 60
+    health_cpu_percent: float = 90
+    health_memory_percent: float = 90
+    health_disk_percent: float = 85
+    health_conntrack_percent: float = 80
+    health_sniproxy_errors: int = 100
+    health_log_growth_mb: int = 500
+    health_repeated_warnings: int = 20
+
     # [paths]
     domains: str = "/etc/smartdns/domains.txt"
     generated_proxy: str = "/etc/smartdns/generated/domains.proxy"
@@ -104,6 +132,11 @@ class Config:
     http_log: str = "/var/log/sniproxy/http_access.log"
     error_log: str = "/var/log/sniproxy/error.log"
     update_log: str = "/var/log/smartdns/update.log"
+    sniproxy_extra_conf: str = "/etc/sniproxy-extra.conf"
+    unbound_dir: str = "/etc/unbound/unbound.conf.d"
+    relay_script: str = "setup-udp-relay.sh"
+    relay_list: str = "/etc/smartdns/udp-relay.txt"
+    direct_list: str = "/etc/smartdns/dns-direct.txt"
 
     # [dnsdist]
     console: str = "127.0.0.1:5199"
@@ -422,9 +455,29 @@ def load(path: str | None = None) -> Config:
 
     c.triage_enabled = gb("triage", "enabled", c.triage_enabled)
 
+    c.health_enabled = gb("health", "enabled", c.health_enabled)
+    c.health_role = g("health", "role", "") or c.health_role
+    c.health_lock = g("health", "lock", "") or c.health_lock
+    c.health_spoof_name = g("health", "spoof_name", c.health_spoof_name)
+    c.health_psn_name = g("health", "psn_name", c.health_psn_name)
+    for key in ("allowed_timers", "forwarders"):
+        if cp.has_option("health", key):
+            setattr(c, f"health_{key}", _split_list(cp.get("health", key)))
+    c.health_quad9_file = g("health", "quad9_file", c.health_quad9_file)
+    c.health_expired_client_timeout = gi("health", "expired_client_timeout",
+                                         c.health_expired_client_timeout)
+    for key in ("fast_minutes", "relay_minutes", "slow_minutes",
+                "sniproxy_errors", "log_growth_mb", "repeated_warnings"):
+        setattr(c, f"health_{key}",
+                max(1, gi("health", key, getattr(c, f"health_{key}"))))
+    for key in ("cpu", "memory", "disk", "conntrack"):
+        name = f"health_{key}_percent"
+        setattr(c, name, gf("health", f"{key}_percent", getattr(c, name)))
+
     for key in ("domains", "generated_proxy", "dnsdist_conf", "sniproxy_conf",
                 "env_file", "update_script", "backup_dir", "https_log",
-                "http_log", "error_log", "update_log"):
+                "http_log", "error_log", "update_log", "sniproxy_extra_conf",
+                "unbound_dir", "relay_script", "relay_list", "direct_list"):
         setattr(c, key, g("paths", key, getattr(c, key)))
 
     c.console = g("dnsdist", "console", c.console)
@@ -511,6 +564,9 @@ def _validate(c: Config) -> None:
     if c.alerts_min_severity not in ("critical", "warning", "info"):
         problems.append(
             "[alerts] min_severity must be critical, warning or info.")
+    if c.health_role not in ROLES:
+        problems.append(f"[health] role must be {', '.join(ROLES[:-1])} or "
+                        f"{ROLES[-1]}.")
     if c.tls_cert and not c.tls_key:
         problems.append("[server] tls_cert is set but tls_key is not.")
     if c.tls_key and not c.tls_cert:

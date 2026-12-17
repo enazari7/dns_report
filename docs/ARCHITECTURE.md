@@ -75,6 +75,9 @@ src/smartdns_dash/
 ├── addresses.py     which public and local address is ours
 ├── identity.py      noticing a clone, and giving it its own identity
 ├── health.py        the first screen's verdicts, from the alert rules
+├── checks.py        the health checks; each reads and returns a result
+├── healthcenter.py  their schedule, lock and memory, and what becomes a finding
+├── resources.py     one sample a minute from /proc and the own cgroup
 ├── probe.py         active "can sniproxy route this?" test
 ├── state.py         in-memory feed ring, background pollers, SSE fan-out
 ├── app.py           FastAPI routes; with settings_api.py the only module that
@@ -91,6 +94,7 @@ src/smartdns_dash/
 │   ├── dnsdist.py        console wrapper, grepq classifier, dig
 │   ├── domains.py        suffix matching + the guarded write path
 │   ├── sysinfo.py        service state, config-staleness check
+│   ├── quiet.py          runs a command at the lowest priority, with a time limit
 │   ├── peer.py           two-server diff and mirrored write
 │   └── portwatch.py      tcpdump SYN watcher
 ├── demo/            simulated deployment for `demo`. Replaces the app's
@@ -98,7 +102,7 @@ src/smartdns_dash/
 ├── templates/       index.html (with _head, _icons, _panels), login.html,
 │                    triage.html
 └── static/          app.js (panels, i18n), overview.js (first screen, strip),
-                     settings.js, chart.js, theme.js, style.css, sw.js, manifest, icon, font
+                     health.js, settings.js, chart.js, theme.js, style.css, sw.js, manifest, icon, font
 ```
 
 ### Dependency direction
@@ -107,7 +111,8 @@ src/smartdns_dash/
 app.py ──► state.py ──► sources/*  ──► (external programs and files)
    │           │            │
    │           ├──────► store.py
-   │           └──────► alerts.py ◄── health.py
+   │           ├──────► alerts.py ◄── health.py
+   │           └──────► healthcenter.py ──► checks.py ──► sources/*, resources.py
    └──► probe.py, preflight.py, auth.py, config.py, i18n.py
 ```
 
@@ -122,13 +127,15 @@ immediately which single file to fix.
 
 ### Reads
 
-Three background tasks in `state.py`, each on its own configurable interval:
+Background tasks in `state.py`, each on its own interval:
 
 | Poller | Interval | What it does |
 |---|---|---|
 | `_poll_logs` | `log_ms` (1s) | Incremental tail of both access logs → feed ring → SSE, plus traffic rollups and the domain registry |
 | `_poll_grepq` | `grepq_ms` (5s) | Only while a client is selected: `grepq()` over the dnsdist ring → classify proxied vs upstream |
 | `_poll_status` | `status_ms` (15s) | Service state, staleness, allow-list health → alert evaluation → SSE |
+| `_poll_resources` | 60 s | One sample from `/proc` and the own cgroup. Starts no process |
+| `_poll_health` | 5 min, 10 min, 1 h | Runs the health checks that are due, in a thread. See [HEALTH.md](HEALTH.md) |
 
 Everything else serves from memory. **No endpoint ever re-reads a whole log
 file**, and N browser tabs cost the same as one. This matters because the box
@@ -314,6 +321,9 @@ time**, not a person. Accounting belongs in a system that knows about accounts.
 The schema makes the misuse structurally harder: there is no per-connection
 table, only time buckets, and retention is short by default. If you extend the
 history, keep both properties.
+
+The resource samples are in the same file and are about the machine only: a
+minute's values for a day, averages over 5 minutes for a week.
 
 ---
 
