@@ -315,8 +315,13 @@ def _parse_problem(exc: configparser.Error) -> str:
     return f"{where}: not a [section], a `key = value` or a comment"
 
 
+def config_path(path: str | None = None) -> str:
+    return (path or os.environ.get("SMARTDNS_DASH_CONFIG")
+            or DEFAULT_CONFIG_PATH)
+
+
 def load(path: str | None = None) -> Config:
-    path = path or os.environ.get("SMARTDNS_DASH_CONFIG") or DEFAULT_CONFIG_PATH
+    path = config_path(path)
     if not os.path.exists(path):
         raise ConfigError(f"config file not found: {path}")
 
@@ -546,6 +551,14 @@ FIX_COPIED = ("smartdns-dashboard reconfigure --name auto --public-ip auto "
               "--local-ip auto")
 
 
+def is_this_server(c: Config, peer: str) -> bool:
+    """Would the peer be this machine?"""
+    host = socket.gethostname().lower()
+    return peer.lower() in {
+        *local_addresses(), host, host.split(".")[0], *LOOPBACK,
+        c.env().get(c.public_ip_var, "").strip()}
+
+
 def copied_values(c: Config) -> list[dict]:
     """Explicit values that do not fit this machine: {option, detail, fix}.
 
@@ -582,9 +595,7 @@ def copied_values(c: Config) -> list[dict]:
             f"{'، '.join(mine)} است."))
 
     peer = c.peer_host.strip()
-    us = {*mine, host.lower(), host.lower().split(".")[0], "localhost",
-          "127.0.0.1", c.env().get(c.public_ip_var, "").strip()}
-    if peer and peer.lower() in us:
+    if peer and is_this_server(c, peer):
         add("peer.host", M(
             f"[peer] host is {peer}, which is this server itself, so it is "
             "compared with itself.",

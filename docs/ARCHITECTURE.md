@@ -63,7 +63,7 @@ why the write path is built the way it is (§5) and why the probe (§6) exists.
 ```
 src/smartdns_dash/
 ├── __main__.py      CLI: run / doctor / check / reconfigure / make-cert /
-│                    selftest / hash-password / secret / demo
+│                    selftest / hash-password / secret / update / demo
 ├── config.py        INI parsing, env-file parsing, identity auto-detection
 ├── preflight.py     port safety and environment checks
 ├── expose.py        outside access without a proxy: port + HTTPS + allow-list,
@@ -77,7 +77,15 @@ src/smartdns_dash/
 ├── health.py        the first screen's verdicts, from the alert rules
 ├── probe.py         active "can sniproxy route this?" test
 ├── state.py         in-memory feed ring, background pollers, SSE fan-out
-├── app.py           FastAPI routes; the only module that knows about HTTP
+├── app.py           FastAPI routes; with settings_api.py the only module that
+│                    knows about HTTP
+├── settings.py      writing config.ini; a change of access is on trial and
+│                    goes back by itself, after a restart too
+├── settings_api.py  the Settings panel's routes
+├── update.py        the latest release, and starting an update
+├── updater.py       the update: fetch, keep the old version, install, check,
+│                    put back. Runs as a copy, outside the virtualenv it
+│                    replaces, so it imports nothing from the package
 ├── sources/         one module per external text format (see docs/DATA-FORMATS)
 │   ├── sniproxy_log.py   access-log parser + rotation-safe tailer
 │   ├── dnsdist.py        console wrapper, grepq classifier, dig
@@ -90,7 +98,7 @@ src/smartdns_dash/
 ├── templates/       index.html (with _head, _icons, _panels), login.html,
 │                    triage.html
 └── static/          app.js (panels, i18n), overview.js (first screen, strip),
-                     chart.js, theme.js, style.css, sw.js, manifest, icon, font
+                     settings.js, chart.js, theme.js, style.css, sw.js, manifest, icon, font
 ```
 
 ### Dependency direction

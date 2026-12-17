@@ -51,6 +51,7 @@ const STR = {
   'tab.backups': ['Backups', 'پشتیبان‌ها'],
   'tab.ports':   ['Port watch', 'رصد پورت'],
   'tab.logs':    ['Logs', 'لاگ‌ها'],
+  'tab.settings': ['Settings', 'تنظیمات'],
   'tab.traffic': ['Traffic', 'ترافیک'],
   'tab.events':  ['Events', 'رویدادها'],
   'tab.audit':   ['Audit', 'حسابرسی'],
@@ -217,6 +218,8 @@ const STR = {
     'here either — so the two stay identical rather than drifting apart.',
     'اول روی سرور دیگر می‌نویسد، بعد اینجا. اگر سرور دیگر شکست بخورد، اینجا هم ' +
     'چیزی تغییر نمی‌کند — پس هر دو یکسان می‌مانند نه واگرا.'],
+  'mirror.asking': ['Checking the other server…', 'در حال بررسی سرور دیگر…'],
+  'mirror.notNow': ['Not possible on both servers now: %w', 'اعمال روی هر دو سرور الان ممکن نیست: %w'],
   'mirror.running': ['applying to both…', 'در حال اعمال روی هر دو…'],
   'mirror.peerOk':  ['peer: applied', 'سرور دیگر: اعمال شد'],
   'mirror.peerFail':['peer: failed', 'سرور دیگر: شکست خورد'],
@@ -284,6 +287,8 @@ const STR = {
     '<strong>به مقصد</strong> همان <code>rx</code> است؛ اگر ' +
     '<code>ss -ti</code> عکسش را نشان داد، مقدار ' +
     '<code>TX_IS_FROM_ORIGIN</code> را در <code>sniproxy_log.py</code> برگردان.'],
+  'feed.trouble': ['The server cannot read its logs, so the live feed stands still: %e',
+                   'سرور نمی‌تواند لاگ‌هایش را بخواند و فید زنده متوقف است: %e'],
   'feed.buffered': ['%n buffered', '%n در بافر'],
   'feed.shown':    ['%s shown / %n buffered', '%s نمایش / %n در بافر'],
   'feed.empty':    ['nothing yet — traffic will appear here as it happens',
@@ -515,6 +520,116 @@ const STR = {
   'sv.suffixes': ['%n suffixes', '%n پسوند'],
   'sv.dupInvalid': ['%d duplicate and %i invalid line(s) in %p',
                     '%d خط تکراری و %i خط نامعتبر در %p'],
+
+  /* settings */
+  'set.keepAsk':  ['Keep these settings?', 'این تنظیمات بماند؟'],
+  'set.keepWhy':  ['%u changed who may open the dashboard. Without an answer the old settings come back in %s.',
+                   '%u راه دسترسی به داشبورد را عوض کرد. اگر جوابی نرسد، تنظیمات قبلی تا %s دیگر برمی‌گردد.'],
+  'set.keep':     ['Keep', 'بماند'],
+  'set.undo':     ['Undo', 'برگردان'],
+  'set.kept':     ['The new settings stay.', 'تنظیمات جدید ماند.'],
+  'set.undone':   ['The old settings are back.', 'تنظیمات قبلی برگشت.'],
+  'set.wentBack': ['Nobody confirmed the change in time, so the old settings are back.',
+                   'کسی به‌موقع تأیید نکرد، پس تنظیمات قبلی برگشت.'],
+  'set.accessTitle': ['Who may open this dashboard', 'چه کسی می‌تواند این داشبورد را باز کند'],
+  'set.accessHelp': ['Addresses and networks that may connect. Everybody else is refused before the login page.',
+                   'آدرس‌ها و شبکه‌هایی که اجازهٔ اتصال دارند. بقیه پیش از صفحهٔ ورود رد می‌شوند.'],
+  'set.you':      ['You are connected from %ip.', 'تو از %ip وصلی.'],
+  'set.tunnel':   ['SSH tunnel, always', 'تونل SSH، همیشه'],
+  'set.remove':   ['Remove', 'حذف'],
+  'set.everyone': ['The list is empty: every address that reaches the port gets the login page.',
+                   'لیست خالی است: هر آدرسی که به پورت برسد صفحهٔ ورود را می‌بیند.'],
+  'set.addPh':    ['address or network (CIDR)', 'آدرس یا شبکه (CIDR)'],
+  'set.add':      ['Add', 'افزودن'],
+  'set.review':   ['Review the change', 'بررسی تغییر'],
+  'set.discard':  ['Discard', 'صرف‌نظر'],
+  'set.cancel':   ['Cancel', 'انصراف'],
+  'set.outsideTitle': ['Access from outside', 'دسترسی از بیرون'],
+  'set.outsideOff': ['Off. It answers on port %p of this machine only, so it takes an SSH tunnel.',
+                   'خاموش. فقط روی پورت %p همین ماشین جواب می‌دهد؛ پس تونل SSH لازم است.'],
+  'set.outsideOn': ['On. It answers on port %p over HTTPS, to the addresses above.',
+                   'روشن. روی پورت %p با HTTPS به آدرس‌های بالا جواب می‌دهد.'],
+  'set.outsideHttp': ['On, without HTTPS: it answers on port %p, and passwords travel in the clear.',
+                   'روشن ولی بدون HTTPS: روی پورت %p جواب می‌دهد و رمزها بدون رمزنگاری رد و بدل می‌شوند.'],
+  'set.outsideProxy': ['A reverse proxy passes the visitors on (port %p). This is set in the config file only.',
+                   'یک پراکسی معکوس بازدیدکننده‌ها را می‌فرستد (پورت %p). این فقط در فایل تنظیمات عوض می‌شود.'],
+  'set.port':     ['Port', 'پورت'],
+  'set.open':     ['Open it to the list above', 'باز کردن برای لیست بالا'],
+  'set.close':    ['Close it: SSH tunnel only', 'بستن: فقط تونل SSH'],
+  'set.router':   ['What the router (MikroTik) needs', 'کاری که روی روتر (میکروتیک) لازم است'],
+  'set.willTry':  ['The change works at once. Confirm it within 2 minutes, or it is undone by itself.',
+                   'تغییر فوراً اعمال می‌شود. باید تا ۲ دقیقه تأییدش کنی، وگرنه خودش برمی‌گردد.'],
+  'set.moves':    ['The dashboard restarts and then answers on port %p. This page has to be opened there to confirm.',
+                   'داشبورد دوباره راه می‌افتد و بعد روی پورت %p جواب می‌دهد. برای تأیید باید صفحه را آنجا باز کنی.'],
+  'set.lockTitle': ['You lock yourself out.', 'راه خودت را می‌بندی.'],
+  'set.lockOut':  ['The dashboard will not answer %ip any more, the address you are connected from.',
+                   'داشبورد دیگر به %ip جواب نمی‌دهد؛ همان آدرسی که از آن وصلی.'],
+  'set.apply':    ['Apply', 'اعمال'],
+  'set.onTrial':  ['Applied, on trial. Check that you still get in, then keep it.',
+                   'آزمایشی اعمال شد. ببین هنوز دسترسی داری، بعد تأییدش کن.'],
+  'set.movedTo':  ['The dashboard restarts on port %p. Open it there and press Keep within 2 minutes:',
+                   'داشبورد روی پورت %p دوباره راه می‌افتد. آنجا بازش کن و تا ۲ دقیقه «بماند» را بزن:'],
+  'set.movedTunnel': ['Through a tunnel:', 'از راه تونل:'],
+  'set.idTitle':  ['This server', 'این سرور'],
+  'set.name':     ['Name', 'نام'],
+  'set.publicIp': ['Public IP', 'IP عمومی'],
+  'set.localIp':  ['Local IP', 'IP داخلی'],
+  'set.nowUsed':  ['in use', 'فعلی'],
+  'set.detected': ['detected', 'تشخیص‌داده‌شده'],
+  'set.auto':     ['Detect again…', 'تشخیص دوباره…'],
+  'set.autoAlready': ['All three are detected already; nothing is fixed in the config.',
+                   'هر سه همین حالا خودکار تشخیص داده می‌شوند و چیزی در تنظیمات ثابت نشده.'],
+  'set.autoChanges': ['%n of them would change. From then on they are detected at every start.',
+                   '%n مورد عوض می‌شود. از آن پس در هر شروع خودکار تشخیص داده می‌شوند.'],
+  'set.autoSame': ['The values stay the same, but are detected at every start from then on.',
+                   'مقدارها همان می‌مانند، ولی از آن پس در هر شروع خودکار تشخیص داده می‌شوند.'],
+  'set.autoGo':   ['Use the detected values', 'استفاده از مقدارهای تشخیص‌داده‌شده'],
+  'set.accept':   ['This is the same server: accept', 'همان سرور است: بپذیر'],
+  'set.newIdentity': ['If this is a copy of another server, give it an identity of its own on the command line. That erases the history and sets a new password:',
+                   'اگر این کپی سرور دیگری است، از خط فرمان هویت جدا به آن بده. این کار تاریخچه را پاک می‌کند و رمز تازه می‌سازد:'],
+  'set.save':     ['Save', 'ذخیره'],
+  'set.saved':    ['Saved.', 'ذخیره شد.'],
+  'set.peerTitle': ['The other server', 'سرور دیگر'],
+  'set.peerOn':   ['There is a second server with the same list', 'سرور دومی با همین لیست هست'],
+  'set.peerHost': ['Address or hostname', 'آدرس یا نام میزبان'],
+  'set.peerTest': ['Test SSH', 'آزمایش SSH'],
+  'set.peerTesting': ['connecting…', 'در حال اتصال…'],
+  'set.peerSsh':  ['Connects as %u on port %p with %k. Those are set in the config file.',
+                   'با کاربر %u روی پورت %p و %k وصل می‌شود. این‌ها در فایل تنظیمات تعیین می‌شوند.'],
+  'set.peerKey':  ['the configured key', 'کلید تنظیم‌شده'],
+  'set.peerNoKey': ['the default key of root', 'کلید پیش‌فرض root'],
+  'set.peerUntested': ['Not tested yet. “Apply to both servers” needs a working connection and version %v or newer over there.',
+                   'هنوز آزمایش نشده. «اعمال روی هر دو سرور» اتصال سالم و نسخهٔ %v یا تازه‌تر در آن سرور می‌خواهد.'],
+  'set.peerOk':   ['Connected. Version %v runs there.', 'وصل شد. آنجا نسخهٔ %v اجرا می‌شود.'],
+  'upd.title':    ['Version', 'نسخه'],
+  'upd.checkNow': ['Check for an update', 'بررسی به‌روزرسانی'],
+  'upd.looking':  ['looking at the published releases…', 'در حال دیدن نسخه‌های منتشرشده…'],
+  'upd.current':  ['Installed', 'نصب‌شده'],
+  'upd.latest':   ['Latest release', 'آخرین نسخه'],
+  'upd.none':     ['This is the latest release.', 'همین آخرین نسخه است.'],
+  'upd.noAnswer': ['It is not known whether there is a newer version, because the releases could not be read:',
+                   'معلوم نیست نسخهٔ تازه‌تری هست یا نه، چون لیست نسخه‌ها خوانده نشد:'],
+  'upd.checked':  ['last looked: %w', 'آخرین بررسی: %w'],
+  'upd.how':      ['The dashboard is away for about a minute. DNS and the proxy are not touched. Config, password and history stay. If the new version does not answer, the old one comes back by itself.',
+                   'داشبورد حدود یک دقیقه در دسترس نیست. به DNS و پراکسی دست زده نمی‌شود. تنظیمات، رمز و تاریخچه می‌مانند. اگر نسخهٔ تازه جواب ندهد، نسخهٔ قبلی خودش برمی‌گردد.'],
+  'upd.go':       ['Update to %v', 'به‌روزرسانی به %v'],
+  'upd.running':  ['Updating to %v:', 'در حال به‌روزرسانی به %v:'],
+  'upd.goesOn':   ['It goes on if this page is closed.', 'با بستن این صفحه هم ادامه پیدا می‌کند.'],
+  'upd.start':    ['starting', 'در حال شروع'],
+  'upd.download': ['downloading and checking', 'دانلود و بررسی'],
+  'upd.backup':   ['keeping a copy of the version that runs now', 'نگه داشتن یک کپی از نسخهٔ فعلی'],
+  'upd.install':  ['installing', 'نصب'],
+  'upd.check':    ['waiting for the new version to answer', 'انتظار برای جواب نسخهٔ تازه'],
+  'upd.rollback': ['putting the previous version back', 'برگرداندن نسخهٔ قبلی'],
+  'upd.log':      ['Details', 'جزئیات'],
+  'upd.ok':       ['Updated from %o to %v.', 'از %o به %v به‌روز شد.'],
+  'upd.failed':   ['The update to %v stopped before anything was replaced. %o is still running.',
+                   'به‌روزرسانی به %v پیش از عوض شدن چیزی متوقف شد. %o همچنان در حال اجراست.'],
+  'upd.rolledBack': ['The update to %v failed and was rolled back. %o is running.',
+                   'به‌روزرسانی به %v شکست خورد و برگردانده شد. %o در حال اجراست.'],
+  'upd.broken':   ['The update to %v failed, and the previous version could not be put back completely.',
+                   'به‌روزرسانی به %v شکست خورد و نسخهٔ قبلی هم کامل برنگشت.'],
+  'upd.interrupted': ['The update to %v was interrupted.', 'به‌روزرسانی به %v نیمه‌کاره ماند.'],
 };
 
 let LANG = localStorage.getItem('sd_lang') || B.dataset.lang || 'fa';
@@ -755,6 +870,11 @@ function connectSSE() {
     $('sseDot').classList.add('live');
     announce('link', true);
   });
+  es.addEventListener('hello', (e) => { onHello(JSON.parse(e.data)); announce('hello'); });
+  es.addEventListener('trouble', (e) => onTrouble(JSON.parse(e.data)));
+  /* The server has ended this stream, but not itself: after a change of who
+     may connect, for one. If this page still may, nothing has happened. */
+  es.addEventListener('again', connectSSE);
   es.addEventListener('error', () => {
     $('sseDot').classList.remove('live');
     announce('link', false);
@@ -769,9 +889,42 @@ function connectSSE() {
   es.addEventListener('events', (e) => onEvents(JSON.parse(e.data)));
 }
 
+/* The server could not read its logs. It tries again and says so each time,
+   so silence means that it works again. */
+let troubleTimer = null;
+function onTrouble(d) {
+  $('troubleBanner').className = 'banner';
+  $('troubleBanner').textContent = t('feed.trouble', { e: d.message });
+  clearTimeout(troubleTimer);
+  troubleTimer = setTimeout(() => { $('troubleBanner').className = 'banner hidden'; }, 15000);
+}
+
 /* ================= live feed ================= */
 const feedRows = [];
 const FEED_MAX = 800;
+let SERVER_STARTED = null;
+
+/** A stream has opened: the first one, or one after a gap. Fetch the rows that
+ *  no stream has carried. */
+async function onHello(h) {
+  const before = SERVER_STARTED;
+  SERVER_STARTED = h.started;
+  /* A restarted server numbers its rows from 1 again. */
+  if (before !== h.started) feedRows.length = 0;
+  const last = feedRows.length ? feedRows[feedRows.length - 1].seq : 0;
+  /* It has forgotten which client this page watches, too. */
+  if (before !== null && WATCHED) dbgLoad(WATCHED);
+  if (last >= h.seq && before !== null) return;
+  const limit = before === null ? 200 : FEED_MAX;
+  const d = await api(`/api/feed?limit=${limit}&since_seq=${last}`).catch(() => null);
+  if (!d) return;
+  const have = new Set(feedRows.map((r) => r.seq));
+  feedRows.push(...d.rows.filter((r) => !have.has(r.seq)));
+  feedRows.sort((a, b) => a.seq - b.seq);
+  feedRows.splice(0, feedRows.length - FEED_MAX);
+  if (!$('fPause').checked) redrawFeed();
+  announce('feed', []);
+}
 
 function feedMatches(r) {
   const c = $('fClient').value.trim();
@@ -840,6 +993,8 @@ function redrawFeed() {
 
 ['fClient', 'fSni'].forEach((id) => $(id).addEventListener('input', redrawFeed));
 $('fProblems').addEventListener('change', redrawFeed);
+/* What came in while it was paused. */
+$('fPause').addEventListener('change', () => { if (!$('fPause').checked) redrawFeed(); });
 $('fClear').addEventListener('click', () => {
   feedRows.length = 0; redrawFeed();
 });
@@ -847,6 +1002,7 @@ $('fClear').addEventListener('click', () => {
 /* ================= debug client ================= */
 let LAST_GREPQ = null;
 let LAST_CLIENT_ROWS = null;
+let WATCHED = '';
 
 function dbgProxiedRow(r, fresh) {
   const cls = (r.problem ? 'problem ' : '') + (fresh ? 'fresh' : '');
@@ -920,6 +1076,7 @@ async function dbgLoad(ip) {
   try {
     await api('/api/watch', { method: 'POST', body: { client_ip: ip } });
     if (!current()) return;
+    WATCHED = ip;
     const d = await api('/api/client/' + encodeURIComponent(ip));
     if (!current()) return;
     renderClientRows((d.proxy_rows || []).slice().reverse());
@@ -946,7 +1103,7 @@ $('dbgClient').addEventListener('keydown', (e) => {
 });
 $('dbgStop').addEventListener('click', async () => {
   asking('client');
-  $('dbgClient').value = '';
+  WATCHED = $('dbgClient').value = '';
   await api('/api/watch', { method: 'POST', body: { client_ip: '' } });
   $('dbgMeta').textContent = t('dbg.notWatching');
 });
@@ -1084,10 +1241,10 @@ function renderPlan(p) {
       <span class="lbl">${t('allow.typeToConfirm', { t: esc(p.target) })}</span>
       <input id="applyConfirm" size="28" autocomplete="off" dir="ltr">
       <button id="applyGo" class="danger">${t('allow.applyBtn')}</button>
-      ${p.both ? `<button id="applyBoth" class="danger"
+      ${p.both ? `<button id="applyBoth" class="danger" disabled
           title="${esc(t('mirror.hint'))}">${t('mirror.both')}</button>` : ''}
     </div>
-    ${p.both ? `<p class="hint">${t('mirror.hint')}</p>` : ''}
+    ${p.both ? `<p class="hint">${t('mirror.hint')}</p><p id="bothWhy" class="hint">${t('mirror.asking')}</p>` : ''}
     <div id="applyOut"></div>`);
   }
   box.innerHTML = parts.join('');
@@ -1096,12 +1253,22 @@ function renderPlan(p) {
     $('applyGo').addEventListener('click', () => applyPlan(p));
     if ($('applyBoth')) {
       $('applyBoth').addEventListener('click', () => applyPlan(p, true));
+      peerReady(p);
     }
     $('applyConfirm').addEventListener('keydown', (e) => {
       if (e.key === 'Enter') applyPlan(p);
     });
     $('applyConfirm').focus();
   }
+}
+
+/** Both servers only if the other one is there and new enough. */
+async function peerReady(p) {
+  const r = await api('/api/peer/ready').catch((e) => ({ ok: false, reason: e.message }));
+  if (LAST_PLAN !== p || !$('bothWhy')) return;
+  $('applyBoth').disabled = !r.ok;
+  $('bothWhy').className = r.ok ? 'hidden' : 'alert warn';
+  $('bothWhy').textContent = r.ok ? '' : t('mirror.notNow', { w: msg(r.reason) });
 }
 
 function stepList(steps) {
@@ -1517,7 +1684,7 @@ function renderEvents() {
   $('evHistory').innerHTML = rows.length ? rows.map((e) => `<tr>
     <td><span class="tag ${e.severity === 'critical' ? 'bad'
       : e.severity === 'warning' ? 'warn' : ''}">${esc(severityWord(e.severity))}</span></td>
-    <td>${hhmmss(e.started_at)}</td>
+    <td>${dateTime(e.started_at)}</td>
     <td>${esc(dur(e.started_at, e.resolved_at))}${e.resolved_at ? '' : ' …'}</td>
     <td class="name">${esc(subjectOf(e.fingerprint, e.subject || e.kind))}</td>
     <td class="wrap">${esc(LANG === 'fa' ? (e.detail_fa || e.detail_en) : e.detail_en)}</td>
@@ -1805,12 +1972,11 @@ function redrawAll() {
 applyTheme();
 applyLang();
 connectSSE();
-/* What arrived before this page opened, so the feed is not empty at first. */
-api('/api/feed?limit=200').then((d) => {
-  const first = feedRows.length ? feedRows[0].seq : Infinity;
-  feedRows.unshift(...d.rows.filter((r) => r.seq < first));
-  redrawFeed();
-  announce('feed', []);
+/* The watch belongs to the session, so it outlives a reload of the page. */
+api('/api/watch').then((d) => {
+  if (!d.client_ip || $('dbgClient').value) return;
+  $('dbgClient').value = d.client_ip;
+  dbgLoad(d.client_ip);
 }).catch(() => {});
 api('/api/status').then(renderStatus).catch(() => {});
 api('/api/peer/probe').then((d) => {

@@ -7,6 +7,7 @@ between builds. Each case below is a literal line from a real deployment.
 
 from __future__ import annotations
 
+import os
 import time
 
 import pytest
@@ -426,3 +427,72 @@ def test_checking_a_long_list_for_covered_names_stays_fast(tmp_path):
     t0 = time.monotonic()
     assert len(pf.redundant()) == 5000
     assert time.monotonic() - t0 < 1
+
+
+# As `fmt` in dnsdist-lua-inspection.cc prints it since dnsdist 1.7: with a
+# column for the protocol between the client and the server.
+GREPQ_17 = (
+    "Time    Client                                          Protocol     "
+    "Server       ID    Name                      Type  Lat.   TC RD AA "
+    "Rcode\n"
+    "-407.8  198.51.100.20:60004                             DoUDP        "
+    "             32951 west-tdm.codmwest.com.    A               RD    "
+    "Question\n"
+    "-407.8  198.51.100.20:60004                             DoUDP        "
+    "192.0.2.9:53 32951 west-tdm.codmwest.com.    A     41.7      RD    "
+    "No Error. 4 answers\n"
+    "-12.1   198.51.100.20:51110                             DoTCP        "
+    "             1044  sg.msdkfaas.com.          A               RD    "
+    "Question\n")
+
+
+def test_grepq_of_newer_dnsdist_versions_reads_the_same():
+    def without(rows):
+        return [{k: v for k, v in r.items() if k not in ("raw", "ts")}
+                for r in rows]
+    old = dd.parse_grepq(GREPQ.replace("8.8.4.4", "192.0.2.9"))
+    assert without(dd.parse_grepq(GREPQ_17)) == without(old)
+
+
+@pytest.fixture
+def tcpdump(tmp_path, monkeypatch):
+    """A tcpdump that says what it was started with, and then nothing."""
+    exe = tmp_path / "tcpdump"
+    exe.write_text(f'#!/bin/sh\necho "$@" > {tmp_path}/args\nexec sleep 60\n')
+    exe.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+    return tmp_path / "args"
+
+
+def _until(what, seconds=10.0):
+    deadline = time.monotonic() + seconds
+    while not what():
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+
+
+def test_a_capture_ends_in_time_on_a_quiet_network(tcpdump):
+    w = pw.PortWatcher(max_runtime_s=1)
+    w.start("198.51.100.20")
+    assert w.running
+    _until(lambda: not w.running)
+    assert "max_runtime_s" in w.snapshot()["error"]
+
+
+def test_the_clock_of_an_old_capture_does_not_end_a_new_one(tcpdump):
+    w = pw.PortWatcher(max_runtime_s=1)
+    w.start("198.51.100.20")
+    old = w._proc
+    w.max_runtime_s = 60
+    w.start("198.51.100.21")
+    w._time_is_up(old)
+    assert w.running and w.error is None
+    w.stop()
+
+
+def test_tcpdump_is_asked_for_lines_with_flags(tcpdump):
+    w = pw.PortWatcher()
+    w.start("198.51.100.20")
+    _until(lambda: tcpdump.exists() and tcpdump.read_text())
+    w.stop()
+    assert "-q" not in tcpdump.read_text().split()

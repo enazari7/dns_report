@@ -23,7 +23,7 @@ from fastapi.responses import (
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import __version__, auth, i18n
+from . import __version__, auth, i18n, settings_api
 from . import config as configmod
 from . import probe as probemod
 from .config import Config
@@ -143,13 +143,12 @@ def create_app(cfg: Config) -> FastAPI:
         """
         sess = require_session(request)
         if sess.get("r") == "viewer":
-            raise HTTPException(
-                status_code=403,
-                detail=i18n.M(
-                    "This account is read-only. Sign in as the operator to "
-                    "make changes.",
-                    "این حساب فقط‌خواندنی است. برای اعمال تغییر با حساب اپراتور "
-                    "وارد شو.").get("en"))
+            if request.method != "GET":
+                who, ip = actor(sess, request)
+                path = request.url.path.removeprefix(cfg.root_path)
+                state.store.audit(who, path.removeprefix("/api/"), "refused",
+                                  actor_ip=ip, detail="read-only account")
+            raise HTTPException(status_code=403, detail=i18n.READ_ONLY)
         return sess
 
     def actor(sess: dict, request: Request) -> tuple:
@@ -528,14 +527,13 @@ def create_app(cfg: Config) -> FastAPI:
         if grep is None:
             grep = await asyncio.to_thread(state.grepq, client_ip)
 
-        seen_snis = {r["sni"] for r in proxied_rows if r["sni"]}
-        for e in grep.get("unproxied", []):
-            e["seen_in_proxy_log"] = e["name"] in seen_snis
+        state.mark_seen(grep.get("unproxied", []), proxied_rows)
         return {
             "client_ip": client_ip,
             "proxy_rows": proxied_rows,
             "grepq": grep,
-            "proxy_sni_count": len(seen_snis),
+            "proxy_sni_count": len({r["sni"] for r in proxied_rows
+                                    if r["sni"]}),
             "permitted_hint": i18n.PERMITTED_HINT,
         }
 
@@ -679,16 +677,7 @@ def create_app(cfg: Config) -> FastAPI:
         if not cfg.peer_enabled or not cfg.peer_host:
             raise HTTPException(400, "peer not configured - use paste mode")
         try:
-            text = await asyncio.to_thread(
-                peermod.fetch_via_ssh, cfg.peer_host, cfg.peer_ssh_user,
-                cfg.peer_ssh_port, cfg.peer_ssh_key, cfg.peer_ssh_timeout,
-                cfg.domains)
-            diff = peermod.compare(cfg.domains, text, cfg.display_name,
-                                   cfg.peer_name)
-            # Remembered so the alert rule can flag divergence without doing
-            # its own SSH round trip on every status poll.
-            state.last_peer_diff = diff
-            return diff
+            return await asyncio.to_thread(state.peer_diff)
         except peermod.PeerError as exc:
             raise HTTPException(502, str(exc))
 
@@ -783,8 +772,8 @@ def create_app(cfg: Config) -> FastAPI:
             raise HTTPException(
                 400, f"type {plan.target!r} exactly to confirm")
 
-        if not state.write_lock.acquire(blocking=False):
-            raise HTTPException(409, "another change is already running")
+        if busy := state.start_writing():
+            raise HTTPException(409, busy)
         try:
             result = await asyncio.to_thread(
                 dom.apply_plan, plan, cfg.domains, cfg.backup_dir,
@@ -837,11 +826,18 @@ def create_app(cfg: Config) -> FastAPI:
             raise HTTPException(400, i18n.pick(i18n.DEDUPE_ONE_SERVER))
 
         who, ip = actor(sess, request)
+        peer_check = await asyncio.to_thread(state.check_peer)
+        if not peer_check["ok"]:
+            state.plans.put(plan)
+            state.store.audit(
+                who, f"mirror:{plan.action}", "refused", plan.target,
+                actor_ip=ip, detail=i18n.pick(peer_check["reason"]))
+            raise HTTPException(409, peer_check["reason"])
         out: dict = {"ok": False, "peer": None, "local": None,
                      "plan": plan.to_dict()}
 
-        if not state.write_lock.acquire(blocking=False):
-            raise HTTPException(409, "another change is already running")
+        if busy := state.start_writing():
+            raise HTTPException(409, busy)
         try:
             # Everything that can refuse the change here comes first. Once
             # the peer is written, a refusal leaves the two different.
@@ -903,6 +899,9 @@ def create_app(cfg: Config) -> FastAPI:
             detail=i18n.pick(out.get("error")) if out.get("error") else "",
             diff=plan.diff,
             backup=(out.get("local") or {}).get("backup") or "")
+        if out["ok"] and state.last_peer_diff:
+            # They were the same before and got the same change.
+            state.last_peer_diff = {**state.last_peer_diff, "in_sync": True}
         state.status_cache = await asyncio.to_thread(state._status_once)
         return out
 
@@ -927,8 +926,8 @@ def create_app(cfg: Config) -> FastAPI:
         if (body.get("confirm") or "") != "RESTORE":
             raise HTTPException(400, "type RESTORE to confirm")
         path = _backup_path(cfg, name)
-        if not state.write_lock.acquire(blocking=False):
-            raise HTTPException(409, "another change is already running")
+        if busy := state.start_writing():
+            raise HTTPException(409, busy)
         try:
             result = await asyncio.to_thread(
                 dom.restore_backup, path, cfg.domains, cfg.backup_dir,
@@ -984,6 +983,9 @@ def create_app(cfg: Config) -> FastAPI:
             raise HTTPException(500, str(exc))
         return state.portwatcher.snapshot()
 
+    settings_api.register(app, cfg, state, settings_api.Guards(
+        require_session, require_operator, require_csrf, actor, client_addr))
+
     # -- SSE -----------------------------------------------------------
     @app.get("/events")
     async def events(request: Request, sess: dict = Depends(require_session)):
@@ -991,7 +993,10 @@ def create_app(cfg: Config) -> FastAPI:
             q = await state.broadcaster.subscribe()
             state.watches.connected(sess.get("jti", ""))
             try:
+                # `started` tells a restarted server, which counts from 1
+                # again, from one that goes on.
                 yield _sse("hello", {"ts": time.time(),
+                                     "started": state.started,
                                      "seq": state.feed_seq})
                 if state.status_cache.get("ts"):
                     yield _sse("status", state.status_cache)
@@ -1002,7 +1007,10 @@ def create_app(cfg: Config) -> FastAPI:
                     try:
                         item = await asyncio.wait_for(q.get(), timeout=15)
                         if item is None:
-                            break       # the server is shutting down
+                            if not state.broadcaster.closing:
+                                # Cut off, but welcome: no lost connection.
+                                yield _sse("again", {})
+                            break
                         yield _sse(*item)
                     except asyncio.TimeoutError:
                         pass
@@ -1196,7 +1204,7 @@ def _observed_names(state: AppState) -> list:
     """Every hostname this server has actually seen, from both the proxy log
     and the dnsdist ring. Used to show what a bare root would capture."""
     names = set()
-    for rec in state.feed:
+    for rec in list(state.feed):
         if rec["sni"]:
             names.add(rec["sni"])
     for cache in list(state.grepq_cache.values()):

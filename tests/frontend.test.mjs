@@ -17,7 +17,9 @@ class Target {
   listeners = {};
   addEventListener(name, fn) { (this.listeners[name] ||= []).push(fn); }
   dispatchEvent(e) { (this.listeners[e.type] || []).forEach((fn) => fn(e)); }
-  fire(type) { this.dispatchEvent({ type, target: this }); }
+  fire(type, data) {
+    this.dispatchEvent({ type, target: this, data: JSON.stringify(data) });
+  }
 }
 
 class Element extends Target {
@@ -76,7 +78,7 @@ function openPage() {
     setTimeout: () => 0, setInterval: () => 0, clearTimeout() {}, clearInterval() {},
     requestAnimationFrame: () => 0, scrollTo() {},
   }));
-  for (const name of ['app.js', 'chart.js', 'overview.js']) {
+  for (const name of ['app.js', 'chart.js', 'overview.js', 'settings.js']) {
     vm.runInContext(readFileSync(new URL(name, STATIC), 'utf8'), context, { filename: name });
   }
 
@@ -88,7 +90,7 @@ function openPage() {
     await settle();
     return requests.slice(before);
   };
-  return { $, run, asked, streams, visited };
+  return { $, run, asked, streams, visited, opening: [...requests] };
 }
 
 /* ================= an ended session ================= */
@@ -161,4 +163,97 @@ test("one client's data never appears under another", async () => {
   await dataB.reply(about('198.51.100.2'));
   await dataA.reply(about('198.51.100.1'));
   assert.equal(p.run('LAST_GREPQ.client_ip'), '198.51.100.2');
+});
+
+/* ================= the live feed ================= */
+
+const row = (seq) => ({
+  seq, time: '10:00:00', source: 's', client_ip: '198.51.100.1', sni: `n${seq}.example`,
+  origin_ip: '192.0.2.1', from_origin: 1, to_origin: 1, duration: 1, problem: false,
+});
+const seqs = (p) => p.run('feedRows.map((r) => r.seq).join()');
+
+/** An open page whose feed ends with row 2. */
+async function feeding() {
+  const p = openPage();
+  const [first] = await p.asked(() => p.streams.at(-1).fire('hello', { started: 7, seq: 2 }));
+  assert.match(first.path, /^\/api\/feed\?/);
+  await first.reply({ rows: [row(2), row(1)] });
+  assert.equal(seqs(p), '1,2');
+  return p;
+}
+const gapOf = (requests) => requests.find((r) => r.path.startsWith('/api/feed'));
+
+test('a reconnected page fetches what it has missed', async () => {
+  const p = await feeding();
+  const stream = p.streams.at(-1);
+  const gap = gapOf(await p.asked(() => stream.fire('hello', { started: 7, seq: 4 })));
+  assert.match(gap.path, /since_seq=2$/);
+  stream.fire('feed', [row(5)]);              // the stream is quicker
+  await gap.reply({ rows: [row(5), row(4), row(3)] });
+  assert.equal(seqs(p), '1,2,3,4,5');
+});
+
+test('a restarted server, which counts from 1 again, is read from the start', async () => {
+  const p = await feeding();
+  const gap = gapOf(await p.asked(() => p.streams.at(-1).fire('hello', { started: 8, seq: 9 })));
+  assert.match(gap.path, /since_seq=0$/);
+  await gap.reply({ rows: [row(1)] });
+  assert.equal(seqs(p), '1');
+});
+
+test('rows that came in during a pause are shown after it', async () => {
+  const p = await feeding();
+  p.$('fPause').checked = true;
+  p.streams.at(-1).fire('feed', [row(3)]);
+  assert.doesNotMatch(p.$('feedBody').innerHTML, /n3\.example/);
+  p.$('fPause').checked = false;
+  p.$('fPause').fire('change');
+  assert.match(p.$('feedBody').innerHTML, /n3\.example/);
+});
+
+test('a stream that the server ends is opened again at once', async () => {
+  const p = await feeding();
+  p.run('let link = []; document.addEventListener("sd:link", (e) => link.push(e.detail))');
+  const n = p.streams.length;
+  p.streams.at(-1).fire('again', {});
+  assert.equal(p.streams.length, n + 1);
+  assert.equal(p.run('link.length'), 0);
+});
+
+test('trouble on the server is shown, and is no lost connection', async () => {
+  const p = await feeding();
+  p.run('let link = []; document.addEventListener("sd:link", (e) => link.push(e.detail))');
+  p.streams.at(-1).fire('trouble', { where: 'logs', message: 'no space left' });
+  assert.match(p.$('troubleBanner').textContent, /no space left/);
+  assert.equal(p.run('link.length'), 0);
+});
+
+/* ================= the watched client ================= */
+
+test('after a reload the watched client is in its field again', async () => {
+  const p = openPage();
+  const watch = p.opening.find((r) => r.path === '/api/watch');
+  const [load] = await p.asked(() => watch.reply({ client_ip: '198.51.100.1' }));
+  assert.equal(p.$('dbgClient').value, '198.51.100.1');
+  assert.equal(load.path, '/api/watch');
+});
+
+test('a restarted server is told again which client is watched', async () => {
+  const p = await feeding();
+  const [w] = await p.asked("dbgLoad('198.51.100.1')");
+  await w.reply({});
+  const again = await p.asked(() => p.streams.at(-1).fire('hello', { started: 8, seq: 0 }));
+  assert.equal(again.filter((r) => r.path === '/api/watch').length, 1);
+});
+
+/* ================= events ================= */
+
+test('an event of another day has its date', async () => {
+  const p = openPage();
+  const at = new Date(2026, 0, 2, 3, 4, 5).getTime() / 1000;
+  p.run(`EVENTS = { enabled: true, open: [], notifiers: [], recent: [{ id: 1, severity: 'warning',
+    started_at: ${at}, resolved_at: ${at + 60}, fingerprint: 'x', subject: 'x', detail_en: 'x' }] };
+    renderEvents()`);
+  assert.match(p.$('evHistory').innerHTML, /2026-01-02 03:04:05/);
 });

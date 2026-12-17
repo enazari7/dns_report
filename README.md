@@ -56,6 +56,7 @@ shortest description of what this tool promises not to do.
 | **Events** | Conditions currently true, with durations, plus history. A service down for an hour is one event, not one row per poll. A service that was restarted 3 times within an hour is reported too. |
 | **Audit** | Every attempt to change something, successful or refused, and every hostname the server has ever seen with its real first-seen time. |
 | **Logs** | `sniproxy` error log, `update.log`, and journals for sniproxy / dnsdist / unbound. |
+| **Settings** | Who may open the dashboard, what this server is called and which addresses it has, the other server, and updates. |
 
 A **status strip** stays on top of every panel and answers three questions: is
 this server healthy, is the proxy working, and what is failing right now. The
@@ -301,6 +302,11 @@ systemctl restart smartdns-dashboard
 | adds `127.0.0.1` to the allow-list | the list applies to every request, so without it a changed home address would lock you out of the SSH tunnel too |
 | prints the MikroTik rules still needed | the router has to let the port through |
 
+The **Settings** panel has the same switch and the same refusals, and edits the
+list of addresses. A change made there is on trial: unless you press Keep within
+2 minutes, the old settings come back by themselves. So a typo cannot lock you
+out for good.
+
 `allow_ips` is enforced before authentication runs, the in-app equivalent of an
 nginx `allow`/`deny` block. It is a second lock in front of the password, never
 a replacement: the login, its lockout after repeated failures and the `Secure`
@@ -405,8 +411,10 @@ host = <other-server>
 ssh_key = /root/.ssh/id_ed25519_smartdns
 ```
 
-The dashboard only ever runs `cat /etc/smartdns/domains.txt` over that
-connection, with `BatchMode=yes` so it can never hang on a password prompt.
+The address can also be entered in the **Settings** panel, which tests the
+connection too. Over it the dashboard reads the other server's `domains.txt` and
+the version of its dashboard, and writes the list only when you press "Apply to
+both servers". `BatchMode=yes` keeps it from hanging on a password prompt.
 
 Paste mode needs nothing: run `cat /etc/smartdns/domains.txt` on the other box
 and paste the output into the panel.
@@ -464,8 +472,12 @@ A clone carries its source's session key, password and history.
 `--new-identity` replaces the first two, **deletes the history**, restarts the
 service and keeps everything else. The dashboard warns when a server looks like
 a clone, and never acts on it by itself. Details:
-[docs/CLONING.md](docs/CLONING.md). Checking and upgrading many servers:
+[docs/CLONING.md](docs/CLONING.md). Checking and updating many servers:
 [docs/FLEET.md](docs/FLEET.md).
+
+`--name auto --public-ip auto --local-ip auto` and `--accept-identity` are
+buttons in the **Settings** panel as well. `--new-identity` is not, because it
+deletes the history and changes the password.
 
 `reconfigure` backs up the config first, writes only the keys you name,
 re-validates the result, and restores the backup automatically if the result
@@ -544,6 +556,8 @@ untouched and the pair stays matched rather than diverging — which is the stat
 this feature exists to prevent. The peer replaces its file only once the whole
 new list has arrived, and puts the old one back if its update script fails. It
 refuses outright if the two files already differ, comments and groups included.
+The button stays off until a test shows that the peer can be reached and runs
+version 1.3.3 or newer.
 
 ---
 
@@ -715,8 +729,9 @@ smartdns-dashboard/
 │   └── nginx.conf.example      only if you have a proxy to put in front
 ├── tools/
 │   ├── build_installer.py      builds the single-file install.py
-│   └── installer_template.py
-├── tests/                      pytest suite (~450 cases, offline)
+│   ├── installer_template.py
+│   └── check_tag.py            a release's tag is the version in the code
+├── tests/                      pytest suite (~730 cases, offline)
 │   ├── conftest.py             a throwaway deployment per test
 │   ├── test_parsers.py         reference inputs for every text format
 │   ├── test_guards.py          the write path, one test per guard
@@ -732,13 +747,17 @@ smartdns-dashboard/
 │   ├── test_identity.py        public address, clones, the fleet line
 │   ├── test_services.py        service states, restarts, the DNS check
 │   ├── test_mirror.py          one change on both servers, duplicate names
+│   ├── test_settings.py        the Settings panel, the trial and the way back
+│   ├── test_update.py          updating, and coming back from a bad release
+│   ├── test_live.py            what open pages are sent
 │   ├── test_docs.py            examples, commands and routes in the docs are real
 │   ├── installer_sandbox.sh    the real installer, as root, in a throwaway box
 │   ├── frontend.test.mjs       the page's scripts, with a pretend page (node)
 │   └── test_installer.py       install.py integrity and non-interactive flags
 └── src/smartdns_dash/
     ├── __main__.py             run / doctor / check / reconfigure /
-    │                           make-cert / selftest / report / hash-password / demo
+    │                           make-cert / selftest / report / hash-password /
+    │                           update / demo
     ├── demo/                   simulated server for `demo`; unknown to the app
     ├── report.py               read-only traffic report from the history
     ├── config.py               INI + env parsing, identity auto-detection
@@ -754,17 +773,21 @@ smartdns-dashboard/
     ├── probe.py                active "can this be proxied?" test
     ├── state.py                feed ring, background pollers, SSE fan-out
     ├── app.py                  routes
+    ├── settings.py             changing config.ini, on trial, and back again
+    ├── settings_api.py         routes of the Settings panel
+    ├── update.py               is there a newer release, and starting an update
+    ├── updater.py              the update itself, outside the dashboard
     ├── sources/
     │   ├── sniproxy_log.py     access-log parser + rotation-safe tailer
     │   ├── dnsdist.py          console wrapper, grepq classifier, dig
     │   ├── domains.py          suffix matching + the guarded write path
     │   ├── sysinfo.py          service state, staleness check
-    │   ├── peer.py             two-server diff
+    │   ├── peer.py             two-server diff, mirrored write, SSH test
     │   └── portwatch.py        tcpdump SYN watcher
     ├── templates/              index.html (with _head, _icons, _panels),
     │                           login.html, triage.html
-    └── static/                 app.js, chart.js, overview.js, theme.js,
-                                style.css, sw.js, manifest, icon, font
+    └── static/                 app.js, chart.js, overview.js, settings.js,
+                                theme.js, style.css, sw.js, manifest, icon, font
 ```
 
 Each module under `sources/` has a `selftest()` that runs against the

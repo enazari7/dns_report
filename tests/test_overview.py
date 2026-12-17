@@ -112,7 +112,7 @@ def test_every_panel_has_exactly_one_way_in(client):
     panels = re.findall(r'<section class="panel[^>]*id="tab-(\w+)"', page)
     tabs = re.findall(r'data-tab="(\w+)"', page)
     assert sorted(panels) == sorted(tabs)
-    assert len(set(tabs)) == len(tabs) == 12
+    assert len(set(tabs)) == len(tabs) == 13
 
 
 def test_no_element_id_is_repeated(client):
@@ -188,7 +188,7 @@ def test_the_home_screen_app_opens_the_dashboard(client):
 def test_no_shipped_script_or_style_names_an_external_origin():
     files = [p for p in (PACKAGE / "static").iterdir()
              if p.suffix in (".js", ".css", ".webmanifest")]
-    assert len(files) == 7
+    assert len(files) == 8
     for p in files:
         body = p.read_text(encoding="utf-8").replace(
             "https://api.telegram.org", "")     # a configured notifier target

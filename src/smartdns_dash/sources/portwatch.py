@@ -82,6 +82,7 @@ class PortWatcher:
         self._pending: OrderedDict[tuple[str, int, str, int], dict] = OrderedDict()
         self._results: OrderedDict[tuple[str, str, int], dict] = OrderedDict()
         self._started: float | None = None
+        self._timer: threading.Timer | None = None
         self._client_ip: str | None = None
         self.error: str | None = None
         self.lines_seen = 0
@@ -105,7 +106,8 @@ class PortWatcher:
             self.lines_unparsed = 0
             self._client_ip = client_ip
         bpf = build_filter(client_ip, self.ignore_ports)
-        cmd = ["tcpdump", "-l", "-n", "-q", "-i", self.interface, bpf]
+        # Not -q: its short lines leave out the flags, which are the point.
+        cmd = ["tcpdump", "-l", "-n", "-i", self.interface, bpf]
         try:
             self._proc = subprocess.Popen(
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -116,8 +118,22 @@ class PortWatcher:
         self._started = time.time()
         self._thread = threading.Thread(target=self._reader, daemon=True)
         self._thread.start()
+        # A clock of its own: on a quiet network no line ever arrives.
+        self._timer = threading.Timer(self.max_runtime_s, self._time_is_up,
+                                      (self._proc,))
+        self._timer.daemon = True
+        self._timer.start()
+
+    def _time_is_up(self, proc: subprocess.Popen) -> None:
+        if proc is self._proc and self.running:
+            self.error = (f"capture stopped after {self.max_runtime_s}s "
+                          "(max_runtime_s)")
+            self.stop()
 
     def stop(self) -> None:
+        if self._timer:
+            self._timer.cancel()
+            self._timer = None
         proc, self._proc = self._proc, None
         if proc and proc.poll() is None:
             try:
@@ -137,11 +153,6 @@ class PortWatcher:
             return
         for line in proc.stdout:
             if proc is not self._proc:
-                return
-            if self._started and (time.time() - self._started) > self.max_runtime_s:
-                self.error = (f"capture stopped after {self.max_runtime_s}s "
-                              "(max_runtime_s)")
-                self.stop()
                 return
             self._handle(line)
         rc = proc.poll()

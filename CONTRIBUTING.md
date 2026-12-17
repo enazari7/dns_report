@@ -51,10 +51,17 @@ is deleted on exit. The guarded write path works end to end: add a domain, and
 its traffic starts to appear in the live feed.
 
 The app does not know it is in a demo. Only its inputs are replaced: files in
-the temporary directory, and stand-ins for `dnsdist`, `systemctl`, `dig` and
-`journalctl` on the demo's own `PATH` (`src/smartdns_dash/demo/`). Keep it that
-way - no `if demo:` in the app. Two panels stay real or idle: the probe makes
-real connections when you click it, and port watch is off.
+the temporary directory, and stand-ins for `dnsdist`, `systemctl`, `dig`,
+`journalctl`, `ssh` and `systemd-run` on the demo's own `PATH`
+(`src/smartdns_dash/demo/`). Keep it that way - no `if demo:` in the app. The
+other server is a directory, and an update goes through its steps and installs
+nothing. Two panels stay real or idle: the probe makes real connections when you
+click it, and port watch is off.
+
+Updates come from the GitHub releases. `SMARTDNS_DASH_RELEASES=<directory>`
+takes them from a directory instead: a file `latest` with a version, and
+`v<version>/` with `install.py`, `install.py.sha256` and `CHANGELOG.md`. The demo
+and the installer sandbox use that.
 
 To run against files of your own instead:
 
@@ -143,5 +150,6 @@ detected rather than silently installed.
 1. Update `CHANGELOG.md`, and the version in both `pyproject.toml` and
    `src/smartdns_dash/__init__.py`.
 2. `make lint test installer`
-3. Tag `vX.Y.Z`. The release workflow builds `install.py` and publishes it with
+3. Tag `vX.Y.Z`, the same version: the workflow refuses any other tag, because
+   the self-update trusts it. It builds `install.py` and publishes it with
    its SHA-256 checksum.

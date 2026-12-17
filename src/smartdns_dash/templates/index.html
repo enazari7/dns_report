@@ -34,6 +34,7 @@
     <button class="tab" data-tab="ports">{{ icon('ports') }}<span data-i18n="tab.ports"></span></button>
     <button class="tab" data-tab="logs">{{ icon('logs') }}<span data-i18n="tab.logs"></span></button>
     <button class="tab" data-tab="audit">{{ icon('audit') }}<span data-i18n="tab.audit"></span></button>
+    <button class="tab" data-tab="settings">{{ icon('settings') }}<span data-i18n="tab.settings"></span></button>
   </nav>
   <div class="side-foot">
     <span id="roleChip" class="chip hidden"></span>
@@ -55,6 +56,8 @@
 <div class="page">
   <div id="strip" class="strip"></div>
   <div id="linkBanner" class="banner hidden" role="alert"></div>
+  <div id="trialBanner" class="banner hidden"></div>
+  <div id="troubleBanner" class="banner hidden" role="alert"></div>
   <div id="staleBanner" class="banner hidden"></div>
   <div id="cfgBanner" class="banner note hidden"></div>
 
@@ -108,5 +111,6 @@
 <script src="{{ base }}/static/app.js?v={{ version }}"></script>
 <script src="{{ base }}/static/chart.js?v={{ version }}"></script>
 <script src="{{ base }}/static/overview.js?v={{ version }}"></script>
+<script src="{{ base }}/static/settings.js?v={{ version }}"></script>
 </body>
 </html>

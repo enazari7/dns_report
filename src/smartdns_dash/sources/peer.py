@@ -20,12 +20,15 @@ nothing else, with BatchMode so it can never hang on a password prompt.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import os
+import re
 import shutil
 import subprocess
 from collections.abc import Sequence
 
 from .. import i18n
+from ..i18n import M, Msg
 from . import domains as dom
 
 
@@ -61,6 +64,7 @@ def fetch_via_ssh(host: str, user: str = "root", port: int = 22,
     cmd = ssh_command(host, user, port, key, timeout, remote)
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace",
                               timeout=timeout + 10)
     except subprocess.TimeoutExpired:
         raise PeerError(f"ssh to {host} timed out")
@@ -102,6 +106,75 @@ def check_ssh(host: str, user: str, port: int, key: str,
         return True, "ok"
     msg = (proc.stderr or "").strip().splitlines()
     return False, (msg[-1] if msg else f"exit {proc.returncode}")
+
+
+# Applying one change to both servers was unsafe before this version.
+MIN_VERSION = "1.3.3"
+# Not every login shell has /usr/local/bin on its PATH.
+REMOTE_VERSION = 'PATH="$PATH:/usr/local/bin" smartdns-dashboard --version'
+
+
+def version_tuple(text: str) -> tuple[int, ...]:
+    """(1, 3, 3) for "1.3.3". () for anything else."""
+    m = re.fullmatch(r"(\d{1,6})\.(\d{1,6})\.(\d{1,6})", text.strip())
+    return tuple(map(int, m.groups())) if m else ()
+
+
+def valid_host(host: str) -> bool:
+    """An address or a hostname. Nothing that ssh could read as an option or
+    as a user name."""
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        pass
+    # All digits and dots, but no address: a typo, not a name.
+    return (bool(dom.HOSTNAME_RE.match(host))
+            and not re.fullmatch(r"[\d.]+", host))
+
+
+def test(host: str, user: str, port: int, key: str, timeout: int) -> dict:
+    """Is the peer reachable, and may a change be applied to it from here?
+
+    {ok, ssh, version, reason}. `reason` says what is in the way.
+    """
+    def result(ssh: bool, version: str | None, reason: Msg | None) -> dict:
+        return {"ok": reason is None, "ssh": ssh, "version": version,
+                "reason": reason}
+
+    def no_ssh(why: str) -> dict:
+        return result(False, None, M(f"SSH to the peer failed: {why}",
+                                     f"اتصال SSH به سرور دوم ناموفق بود: {why}"))
+
+    if shutil.which("ssh") is None:
+        return no_ssh("ssh client not installed")
+    if key and not os.path.exists(key):
+        return no_ssh(f"key file not found: {key}")
+    cmd = ssh_command(host, user, port, key, timeout, REMOTE_VERSION)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True,
+                              errors="replace", stdin=subprocess.DEVNULL,
+                              timeout=timeout + 5)
+    except subprocess.TimeoutExpired:
+        return no_ssh("timed out")
+    if proc.returncode == 255:              # ssh's own failure
+        err = proc.stderr.strip().splitlines()
+        return no_ssh(err[-1][:300] if err else "exit 255")
+    version = (proc.stdout.strip().splitlines() or [""])[-1]
+    if proc.returncode != 0 or not version_tuple(version):
+        return result(True, None, M(
+            "SSH works, but the peer has no `smartdns-dashboard` command. "
+            f"Install the dashboard there, version {MIN_VERSION} or newer.",
+            "SSH کار می‌کند، ولی دستور `smartdns-dashboard` روی سرور دوم نیست. "
+            f"داشبورد را آن‌جا نصب کن، نسخه‌ی {MIN_VERSION} یا جدیدتر."))
+    if version_tuple(version) < version_tuple(MIN_VERSION):
+        return result(True, version, M(
+            f"The peer runs version {version}. Changing both servers at once "
+            f"needs {MIN_VERSION} or newer there: update it first.",
+            f"سرور دوم نسخه‌ی {version} را اجرا می‌کند. تغییر هم‌زمان دو سرور "
+            f"به نسخه‌ی {MIN_VERSION} یا جدیدتر نیاز دارد: اول آن را به‌روز "
+            "کن."))
+    return result(True, version, None)
 
 
 def compare(local_path: str, peer_text: str, my_name: str,
@@ -163,6 +236,9 @@ def selftest(host: str, user: str, port: int, key: str, timeout: int,
 REMOTE_APPLY = r"""
 set -eu
 DOMAINS="$1"; BACKUP_DIR="$2"; UPDATE="$3"; RESTART="$4"; OLD="$5"; NEW="$6"
+NAME=$(basename "$DOMAINS")
+# A symlink stays one: the file it points to is the one to replace.
+DOMAINS=$(readlink -f "$DOMAINS")
 TMP="$DOMAINS.dash.tmp"
 trap 'rm -f "$TMP"' EXIT
 sum() { sha256sum < "$1" | cut -d' ' -f1; }
@@ -174,7 +250,7 @@ if [ "$(sum "$TMP")" != "$NEW" ]; then say "RECEIVED=incomplete"; exit 5; fi
 if [ "$(sum "$DOMAINS")" != "$OLD" ]; then say "SAME_FILE=no"; exit 6; fi
 STAMP=$(date +%Y%m%d-%H%M%S)
 mkdir -p "$BACKUP_DIR"; chmod 700 "$BACKUP_DIR" 2>/dev/null || true
-BAK="$BACKUP_DIR/$(basename "$DOMAINS").$STAMP.peer"
+BAK="$BACKUP_DIR/$NAME.$STAMP.peer"
 cp -p "$DOMAINS" "$BAK"
 say "BACKUP=$BAK"
 chmod --reference="$DOMAINS" "$TMP" 2>/dev/null || true
@@ -224,7 +300,7 @@ def apply_remote(host: str, user: str, port: int, key: str, timeout: int,
         result["error"] = "no peer host configured"
         return result
 
-    data = content.encode("utf-8")
+    data = dom.to_bytes(content)
     words = [REMOTE_APPLY, "sh", domains_path, backup_dir, update_script,
              " ".join(restart_units), old_sha256,
              hashlib.sha256(data).hexdigest()]
@@ -232,7 +308,8 @@ def apply_remote(host: str, user: str, port: int, key: str, timeout: int,
                       "sh -c " + " ".join(_shquote(w) for w in words))
     try:
         proc = subprocess.run(cmd, input=data, capture_output=True,
-                              timeout=max(timeout, 20) + 120)
+                              timeout=max(timeout, 20) + 120
+                              + dom.RESTART_TIMEOUT_S * len(restart_units))
     except subprocess.TimeoutExpired:
         result["error"] = f"ssh to {host} timed out during apply"
         result["state"] = "unknown"

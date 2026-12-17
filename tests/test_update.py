@@ -1,0 +1,518 @@
+"""Updating to a published release, and coming back from a bad one.
+
+Nothing is downloaded: the releases are a directory, and the service that is
+replaced is a directory with a version in it. tests/installer_sandbox.sh does
+the same with the real installer.
+"""
+
+from __future__ import annotations
+
+import ast
+import contextlib
+import hashlib
+import http.client
+import io
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+import pytest
+
+from smartdns_dash import __version__, update, updater
+from smartdns_dash.__main__ import main
+
+CHANGELOG = f"""# Changelog
+
+## [99.1.0]
+
+- the newest
+
+## [99.0.0] - 2030-01-01
+
+- in between
+
+## [{__version__}]
+
+- what is installed
+
+## [0.1.0]
+
+- old
+"""
+
+# Stands in for the real install.py: the app is one file with a version in it.
+INSTALLER = """
+import pathlib, sys
+app = pathlib.Path({app!r})
+if sys.argv[1:] == ["--check-only"]:
+    sys.exit({check})
+assert sys.argv[1:] == ["--yes"], sys.argv
+print("installing")
+(app / "version").write_text({version!r})
+(app / "new-file").write_text("x")
+pathlib.Path({unit!r}).write_text("new unit")
+if {restarts}:
+    pathlib.Path({running!r}).write_text({version!r})
+sys.exit({code})
+"""
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    """A server with version 1.0.0 running, and a directory of releases."""
+    class World:
+        app = tmp_path / "opt" / "app"
+        unit = tmp_path / "unit.service"
+        running = tmp_path / "running"
+        dir = tmp_path / "update"
+        releases = tmp_path / "releases"
+        commands: list = []
+
+        def release(self, version="1.1.0", check=0, code=0, restarts=True,
+                    checksum=None):
+            d = self.releases / f"v{version}"
+            d.mkdir(parents=True, exist_ok=True)
+            text = INSTALLER.format(
+                app=str(self.app), unit=str(self.unit), version=version,
+                running=str(self.running), check=check, code=code,
+                restarts=restarts).encode()
+            (d / "install.py").write_bytes(text)
+            (d / "install.py.sha256").write_text(
+                (checksum or hashlib.sha256(text).hexdigest())
+                + "  install.py\n")
+            (d / "CHANGELOG.md").write_text(CHANGELOG)
+            (self.releases / "latest").write_text(version + "\n")
+
+        def run(self, version="1.1.0"):
+            progress = updater.Progress(str(self.dir), version=version,
+                                        by="admin", **{"from": "1.0.0"})
+            code = updater.run(version, str(self.dir), progress,
+                               str(tmp_path / "config.ini"), str(self.app),
+                               str(self.unit))
+            return code, json.loads((self.dir / "state.json").read_text())
+
+        def files(self):
+            return sorted(p.name for p in self.app.iterdir())
+
+    w = World()
+    w.commands = []
+    for d in (w.app, w.dir, w.releases):
+        d.mkdir(parents=True)
+    (w.app / "version").write_text("1.0.0")
+    w.unit.write_text("old unit")
+    w.running.write_text("1.0.0")
+
+    def systemctl(*args):
+        w.commands.append(args[0])
+        if args[0] == "restart":
+            w.running.write_text((w.app / "version").read_text())
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setenv(updater.SOURCE_VAR, str(w.releases))
+    monkeypatch.setattr(updater, "HEALTHY_WITHIN_S", 0)
+    monkeypatch.setattr(updater, "systemctl", systemctl)
+    monkeypatch.setattr(updater, "main_pid",
+                        lambda: int(w.running.read_text().replace(".", "")))
+    monkeypatch.setattr(updater, "answers", lambda config:
+                        not w.running.read_text().startswith("6"))
+    monkeypatch.setattr(updater, "comes_up", lambda config:
+                        updater.answers(config))
+    monkeypatch.setattr(updater, "installed_version", lambda app:
+                        (w.app / "version").read_text())
+    return w
+
+
+# ----------------------------------------------------------------------
+# the updater
+# ----------------------------------------------------------------------
+
+def test_an_update_replaces_the_app_and_keeps_the_previous_one(world):
+    world.release()
+    code, state = world.run()
+    assert code == 0 and state["result"] == "ok", state
+    assert world.running.read_text() == "1.1.0"
+    kept = world.app.with_name("app.previous")
+    assert (kept / "version").read_text() == "1.0.0"
+    assert (world.dir / "previous.service").read_text() == "old unit"
+    assert "  installing" in state["log"]
+
+
+def test_a_version_that_does_not_answer_is_rolled_back(world):
+    world.release("6.6.6")
+    code, state = world.run("6.6.6")
+    assert code == 1 and state["result"] == "rolled-back"
+    assert "does not answer" in state["error"]
+    assert world.running.read_text() == "1.0.0"
+    assert world.files() == ["version"]
+    assert world.unit.read_text() == "old unit"
+    assert "daemon-reload" in world.commands
+
+
+def test_an_installer_that_fails_is_rolled_back(world):
+    world.release(code=1)
+    _, state = world.run()
+    assert state["result"] == "rolled-back"
+    assert world.running.read_text() == "1.0.0"
+    assert world.files() == ["version"]
+
+
+def test_a_dashboard_that_was_not_touched_is_not_restarted(world):
+    """Its config may be what the installer refused: it would not come back."""
+    world.release(code=1, restarts=False)
+    _, state = world.run()
+    assert state["result"] == "rolled-back"
+    assert world.files() == ["version"]
+    assert not {"restart", "stop"} & set(world.commands)
+
+
+def test_whatever_goes_wrong_on_the_way_the_old_version_comes_back(
+        world, monkeypatch):
+    def stuck(app):
+        raise subprocess.TimeoutExpired("python", 60)
+    monkeypatch.setattr(updater, "installed_version", stuck)
+    world.release()
+    _, state = world.run()
+    assert state["result"] == "rolled-back" and "timed out" in state["error"]
+    assert world.running.read_text() == "1.0.0"
+
+
+def test_a_release_with_another_version_in_it_is_rolled_back(world):
+    world.release("1.1.0")
+    shutil.copytree(world.releases / "v1.1.0", world.releases / "v1.2.0")
+    _, state = world.run("1.2.0")
+    assert state["result"] == "rolled-back" and "1.1.0" in state["error"]
+
+
+@pytest.mark.parametrize("bad, says", [
+    ({"checksum": "0" * 64}, "checksum"), ({"check": 1}, "its own check")])
+def test_a_damaged_download_is_not_installed(world, bad, says):
+    world.release(**bad)
+    code, state = world.run()
+    assert code == 1 and state["result"] == "failed" and says in state["error"]
+    assert world.files() == ["version"] and world.commands == []
+    assert not world.app.with_name("app.previous").exists()
+
+
+def test_without_room_for_the_copy_nothing_is_installed(world, monkeypatch):
+    world.release()
+    monkeypatch.setattr(updater.shutil, "disk_usage",
+                        lambda p: shutil._ntuple_diskusage(10, 10, 0))
+    _, state = world.run()
+    assert state["result"] == "failed" and "disk space" in state["error"]
+    assert world.running.read_text() == "1.0.0"
+
+
+def test_the_updater_needs_nothing_from_the_app_it_replaces(tmp_path):
+    source = pathlib.Path(updater.__file__).read_text(encoding="utf-8")
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.ImportFrom):
+            assert node.level == 0 and node.module == "__future__"
+        elif isinstance(node, ast.Import):
+            assert {a.name.split(".")[0] for a in node.names} <= set(
+                sys.stdlib_module_names)
+    alone = tmp_path / "updater.py"
+    alone.write_text(source, encoding="utf-8")
+    r = subprocess.run([sys.executable, "-I", str(alone), "--help"],
+                       capture_output=True, text=True, cwd="/")
+    assert r.returncode == 0 and "--version" in r.stdout
+
+
+@pytest.mark.parametrize("ini, url", [
+    ("bind = 0.0.0.0\nport = 9450\ntls_cert = c\ntls_key = k",
+     "https://127.0.0.1:9450/healthz"),
+    ("bind = 10.0.0.5\nport =", "http://10.0.0.5:9443/healthz")])
+def test_the_health_check_asks_where_the_dashboard_listens(tmp_path, ini, url):
+    path = tmp_path / "c.ini"
+    path.write_text("[server]\n" + ini + "\n")
+    assert updater.health_url(str(path)) == url
+
+
+# ----------------------------------------------------------------------
+# where releases come from
+# ----------------------------------------------------------------------
+
+class _Page(io.BytesIO):
+    def __init__(self, url, data=b""):
+        super().__init__(data)
+        self.geturl = lambda: url
+
+
+@pytest.mark.parametrize("url, latest", [
+    (updater.REPOSITORY + "/releases/tag/v1.4.1", "1.4.1"),
+    (updater.REPOSITORY + "/releases", None),
+    (updater.REPOSITORY + "/releases/tag/v1.5.0-rc1", None),
+    ("https://example.com/releases/tag/v9.9.9", None)])
+def test_the_latest_release_is_what_github_redirects_to(monkeypatch, url,
+                                                        latest):
+    asked = []
+    monkeypatch.setattr(updater.GitHub, "_open", lambda self, u:
+                        asked.append(u) or _Page(url))
+    if latest:
+        assert updater.GitHub().latest() == latest
+    else:
+        with pytest.raises(updater.UpdateError):
+            updater.GitHub().latest()
+    assert asked == [updater.REPOSITORY + "/releases/latest"]
+
+
+def test_a_download_never_leaves_https():
+    with pytest.raises(updater.UpdateError):
+        updater._HttpsOnly().redirect_request(
+            None, None, 302, "", {}, "http://example.com/install.py")
+
+
+def test_releases_come_from_github_unless_told_otherwise(monkeypatch):
+    monkeypatch.delenv(updater.SOURCE_VAR, raising=False)
+    assert isinstance(updater.releases(), updater.GitHub)
+
+
+def test_every_version_in_between_is_shown():
+    got = update.changes_between(CHANGELOG, __version__, "99.1.0")
+    assert [c["version"] for c in got] == ["99.1.0", "99.0.0"]
+    assert got[1]["text"] == "- in between"
+
+
+def test_the_releases_are_looked_at_once_an_hour_unless_asked(
+        world, monkeypatch):
+    world.release("99.1.0")
+    looked = []
+    latest = updater.Folder.latest
+    monkeypatch.setattr(updater.Folder, "latest", lambda self:
+                        looked.append(1) or latest(self))
+    c = update.Checker()
+    assert c.check()["newer"] and c.check()["latest"] == "99.1.0"
+    assert len(looked) == 1
+    c.check(force=True)
+    assert len(looked) == 2
+    c.last["checked_at"] -= 3601
+    c.check()
+    assert len(looked) == 3
+
+
+def test_no_connection_is_said_and_is_no_crash(monkeypatch, capsys,
+                                               deployment):
+    """`no_network` stands in for a server that cannot reach GitHub."""
+    monkeypatch.delenv(updater.SOURCE_VAR, raising=False)
+    got = update.Checker().check()
+    assert "GitHub cannot be reached" in got["error"] and not got["newer"]
+    assert main(["-c", deployment.config, "update", "--check"]) == 1
+    assert "GitHub cannot be reached" in capsys.readouterr().err
+
+
+def test_an_answer_that_is_not_http_is_no_crash_either(monkeypatch):
+    """A filter on the way may answer in GitHub's place."""
+    def garbled(self, url):
+        raise http.client.BadStatusLine("garbage")
+    monkeypatch.setattr(updater.GitHub, "_open", garbled)
+    with pytest.raises(updater.UpdateError, match="cannot be reached"):
+        updater.GitHub().latest()
+    with pytest.raises(updater.UpdateError, match="cannot be reached"):
+        updater.GitHub().read("1.4.1", "install.py")
+
+
+# ----------------------------------------------------------------------
+# starting it
+# ----------------------------------------------------------------------
+
+@pytest.fixture
+def systemd(monkeypatch):
+    """Notes what systemd-run was asked to run, and runs nothing."""
+    calls = []
+    real = subprocess.run
+
+    def run(cmd, *args, **kw):
+        if cmd[0] == "systemd-run":
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        return real(cmd, *args, **kw)
+    monkeypatch.setattr(update.subprocess, "run", run)
+    monkeypatch.setattr(update, "unavailable", lambda: None)
+    return calls
+
+
+def test_it_runs_outside_the_dashboard_and_its_virtualenv(cfg, systemd):
+    update.start(cfg, "99.1.0", "admin")
+    cmd, = systemd
+    assert "--unit=smartdns-dashboard-update" in cmd
+    at = cmd.index("-I")
+    assert cmd[at - 1] == os.path.realpath(sys.executable)
+    script = pathlib.Path(cmd[at + 1])
+    assert script.parent == pathlib.Path(update.folder(cfg))
+    assert script.read_bytes() == pathlib.Path(updater.__file__).read_bytes()
+    assert not {"--new-identity", "--force-config"} & set(cmd)
+    assert update.last_run(cfg)["running"]
+
+
+def test_only_one_at_a_time_and_never_backwards(cfg, systemd, monkeypatch):
+    for version in ("1.0.0", __version__, "main", "99.1", "99.1.0; reboot"):
+        with pytest.raises(updater.UpdateError):
+            update.start(cfg, version, "admin")
+    update.start(cfg, "99.1.0", "admin")
+    with pytest.raises(updater.UpdateError, match="running already"):
+        update.start(cfg, "99.1.0", "admin")
+    assert len(systemd) == 1
+
+
+def test_an_update_that_died_is_not_running_for_ever(cfg, systemd,
+                                                     monkeypatch):
+    update.start(cfg, "99.1.0", "admin")
+    monkeypatch.setattr(update, "_unit_active", lambda: False)
+    state = pathlib.Path(update.folder(cfg)) / "state.json"
+    data = json.loads(state.read_text())
+    state.write_text(json.dumps({**data, "updated": time.time() - 60}))
+    run = update.last_run(cfg)
+    assert run["result"] == "interrupted" and not run["running"]
+
+
+def test_the_command_follows_the_update_to_its_end(world, deployment, systemd,
+                                                   monkeypatch, capsys):
+    world.release("99.1.0")
+
+    def finish(_):
+        path = pathlib.Path(deployment.root) / "update" / "state.json"
+        p = updater.Progress(str(path.parent))
+        p.data = json.loads(path.read_text())
+        with contextlib.redirect_stdout(io.StringIO()):     # its journal
+            p.stage("install", "installing v99.1.0")
+            p.finish("rolled-back", "the new version does not answer")
+    monkeypatch.setattr(update.time, "sleep", finish)
+    assert main(["-c", deployment.config, "update"]) == 1
+    out = capsys.readouterr()
+    assert out.out.count("installing v99.1.0") == 1
+    assert f"{__version__} is back" in out.err
+
+
+# ----------------------------------------------------------------------
+# from the panel
+# ----------------------------------------------------------------------
+
+def _start(c, **body):
+    return c.post("/api/update/start", json=body, headers=c.h)
+
+
+def test_the_panel_starts_it_after_a_typed_confirmation(client, world,
+                                                        systemd):
+    world.release("99.1.0")
+    got = client.get("/api/update").json()
+    assert (got["current"], got["latest"]) == (__version__, "99.1.0")
+    assert _start(client, version="99.1.0", confirm="yes").status_code == 400
+    assert _start(client, version="99.0.0", confirm="99.0.0").status_code == 409
+    assert systemd == []
+    r = _start(client, version="99.1.0", confirm="99.1.0")
+    assert r.status_code == 200 and r.json()["run"]["running"]
+    assert len(systemd) == 1
+    log = [(e["action"], e["outcome"], e["target"])
+           for e in client.get("/api/audit").json()["entries"]]
+    assert log[0] == ("update", "started", "99.1.0")
+    assert [o for _, o, _ in log].count("refused") == 2
+
+
+def test_the_viewer_sees_the_version_and_starts_nothing(viewer_client, world,
+                                                        systemd):
+    world.release("99.1.0")
+    assert viewer_client.get("/api/update").json()["newer"]
+    for path in ("check", "start"):
+        assert viewer_client.post(
+            f"/api/update/{path}", headers=viewer_client.h,
+            json={"version": "99.1.0", "confirm": "99.1.0"}).status_code == 403
+    assert systemd == []
+
+
+def test_not_while_a_settings_change_is_on_trial(client, world, systemd):
+    world.release("99.1.0")
+    client.post("/api/settings/access/apply", headers=client.h, json={
+        "what": "allow", "allow_ips": ["203.0.113.4"],
+        "confirm": "testclient"})
+    # The test client's own address is not on that list any more.
+    client.app.state.cfg.allow_ips = []
+    assert _start(client, version="99.1.0",
+                  confirm="99.1.0").status_code == 409
+    assert systemd == []
+
+
+def test_nothing_is_changed_while_an_update_may_restart_the_dashboard(
+        client, cfg, deployment, systemd):
+    """It would be cut off in the middle."""
+    plan = client.post("/api/domains/preview", headers=client.h, json={
+        "action": "add", "domain": "dl.newgame.net"}).json()
+    list_before = pathlib.Path(cfg.domains).read_bytes()
+    backup = pathlib.Path(cfg.backup_dir) / "domains.txt.20260101-000000.bak"
+    backup.parent.mkdir(exist_ok=True)
+    backup.write_text("other.example.net\n")
+    ini = pathlib.Path(deployment.config).read_bytes()
+    update.start(cfg, "99.1.0", "admin")
+    name = client.get("/api/backups").json()["backups"][0]["name"]
+    for path, body in (
+            ("domains/apply", {"token": plan["token"],
+                               "confirm": "dl.newgame.net"}),
+            ("backups/restore", {"name": name, "confirm": "RESTORE"}),
+            ("settings/access/apply", {"what": "allow", "allow_ips": [
+                "203.0.113.4"], "confirm": "testclient"})):
+        r = client.post("/api/" + path, headers=client.h, json=body)
+        assert r.status_code == 409, path
+        assert "being updated" in r.json()["detail"]["en"], path
+    assert pathlib.Path(cfg.domains).read_bytes() == list_before
+    assert pathlib.Path(deployment.config).read_bytes() == ini
+    state = client.app.state.dash
+    updater.Progress(update.folder(cfg)).finish("ok")
+    assert state.start_writing() is None, "the lock was left taken"
+    state.write_lock.release()
+
+
+def test_how_it_ended_is_in_the_audit_log_once(client, cfg, systemd):
+    update.start(cfg, "99.1.0", "admin")
+    state = client.app.state.dash
+    state._note_update()
+    p = updater.Progress(update.folder(cfg), version="99.1.0", by="admin",
+                         **{"from": __version__})
+    p.finish("rolled-back", "the new version does not answer")
+    state._note_update()
+    state._note_update()
+    log = [(e["actor"], e["action"], e["outcome"], e["target"])
+           for e in client.get("/api/audit").json()["entries"]
+           if e["action"] == "update"]
+    assert log == [("admin", "update", "rolled-back", "99.1.0")]
+
+
+def test_the_next_update_does_not_hide_how_the_last_one_ended(client, cfg,
+                                                              systemd):
+    update.start(cfg, "99.0.0", "root (command line)")
+    updater.Progress(update.folder(cfg), version="99.0.0", by="root",
+                     **{"from": __version__}).finish("ok")
+    update.start(cfg, "99.1.0", "admin")        # before anybody looked
+    state = client.app.state.dash
+    state._note_update()
+    state._note_update()
+    assert [(e["actor"], e["outcome"], e["target"])
+            for e in client.get("/api/audit").json()["entries"]
+            if e["action"] == "update"] == [("root", "applied", "99.0.0")]
+
+
+# ----------------------------------------------------------------------
+# releasing
+# ----------------------------------------------------------------------
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+def _check_tag(tag: str) -> int:
+    return subprocess.run([sys.executable, str(ROOT / "tools/check_tag.py"),
+                           tag], capture_output=True).returncode
+
+
+def test_a_tag_must_name_the_version_of_the_code():
+    assert _check_tag("v" + __version__) == 0
+    for tag in (__version__, "v99.0.0", "main", ""):
+        assert _check_tag(tag) == 1
+
+
+def test_the_release_is_checked_and_has_what_an_update_needs():
+    text = (ROOT / ".github/workflows/release.yml").read_text()
+    assert 'python tools/check_tag.py "$GITHUB_REF_NAME"' in text
+    files = re.search(r"files: \|\n((?: {12}\S+\n)+)", text).group(1).split()
+    assert {"install.py", "install.py.sha256", "CHANGELOG.md"} <= set(files)

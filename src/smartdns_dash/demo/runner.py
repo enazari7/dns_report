@@ -14,9 +14,9 @@ import tempfile
 import threading
 import time
 
-from .. import auth
+from .. import __version__, auth, updater
 from ..sources import domains as dom
-from .stubs import PROGRAMS
+from .stubs import PEER_HOST, PROGRAMS
 from .world import (
     DOMAINS_TXT,
     LOCAL_IP,
@@ -62,6 +62,19 @@ newServer({{address="{UPSTREAMS[1]}:53", name="resolver-2"}})
 addAction(SuffixMatchNodeRule(proxyNames), SpoofAction("{SPOOF_IP}"))
 """
 
+CHANGELOG = """\
+# Changelog
+
+## [{new}]
+
+- A release that exists in the demo only. An update to it ends with the
+  version before, because the demo never installs anything.
+
+## [{old}]
+
+- What is installed.
+"""
+
 CONFIG_INI = """\
 ; Written by `smartdns-dashboard demo`. Deleted when the demo stops.
 [server]
@@ -102,6 +115,8 @@ staleness_unit = sniproxy
 
 [peer]
 enabled = false
+name = DEMO-DNS-02
+host = {peer}
 
 [poll]
 status_ms = 5000
@@ -165,6 +180,21 @@ class Demo:
         self._put("bin/update-smartdns.sh",
                   UPDATE_SH.replace("@ROOT@", shlex.quote(self.root)), 0o700)
 
+        # The other server, as the pretend ssh sees it
+        for d in ("etc", "bin", "backups"):
+            os.makedirs(self.path(f"peer/{d}"), 0o700)
+        self._put("peer/etc/domains.txt", DOMAINS_TXT)
+        self._put("peer/bin/update-smartdns.sh",
+                  "#!/bin/sh\necho 'demo: generated'\n", 0o700)
+
+        # A newer release
+        major, minor, _ = __version__.split(".")
+        new = f"{major}.{int(minor) + 1}.0"
+        os.makedirs(self.path(f"releases/v{new}"), 0o700)
+        self._put("releases/latest", new + "\n")
+        self._put(f"releases/v{new}/CHANGELOG.md",
+                  CHANGELOG.format(new=new, old=__version__))
+
         # .../smartdns_dash/demo/runner.py -> the directory to import it from
         importable = os.path.abspath(__file__)
         for _ in range(3):
@@ -178,7 +208,7 @@ class Demo:
                       f'{name} "$@"\n', 0o700)
 
         self._put("config.ini", CONFIG_INI.format(
-            root=self.root, port=port, local_ip=LOCAL_IP,
+            root=self.root, port=port, local_ip=LOCAL_IP, peer=PEER_HOST,
             user=USER, password_hash=auth.hash_password(PASSWORD),
             viewer=VIEWER, viewer_hash=auth.hash_password(VIEWER_PASSWORD),
             secret=auth.new_secret_key()))
@@ -187,6 +217,12 @@ class Demo:
         old = time.time() - 7200
         for rel in ("etc/domains.txt", "etc/domains.proxy"):
             os.utime(self.path(rel), (old, old))
+
+    def environ(self) -> dict:
+        """Where the app finds the stand-ins. For this process and its
+        children only."""
+        return {"PATH": self.bin + os.pathsep + os.environ.get("PATH", ""),
+                updater.SOURCE_VAR: self.path("releases")}
 
     # -- the pretend sniproxy ------------------------------------------
     def _start_proxy(self) -> None:
@@ -243,7 +279,7 @@ class Demo:
 
 def run(port: int | None = None, clients: int = 12, rate: float = 8.0,
         trouble: bool = False) -> int:
-    from .. import preflight
+    from .. import preflight, update
     from ..__main__ import main
 
     if not os.path.isdir("/proc/self"):
@@ -265,8 +301,9 @@ def run(port: int | None = None, clients: int = 12, rate: float = 8.0,
     demo = Demo(port, clients, rate, trouble)
     try:
         demo.start()
-        # Only this process and its children see the stand-in programs.
-        os.environ["PATH"] = demo.bin + os.pathsep + os.environ.get("PATH", "")
+        os.environ.update(demo.environ())
+        # The pretend systemd-run updates any copy, because it updates none.
+        update.unavailable = lambda: None
         print(f"""
   Smart DNS dashboard - DEMO. Simulated data; nothing real is touched.
 

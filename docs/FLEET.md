@@ -23,7 +23,7 @@ done < servers.txt | tee fleet.txt
 server is one line (wrapped here):
 
 ```json
-{"version": "1.3.3", "hostname": "dns-01", "service": "active",
+{"version": "1.4.0", "hostname": "dns-01", "service": "active",
  "health": {"level": "warn", "server": "warn", "proxy": "ok",
             "problems": ["identity:public_ip"]},
  "public_ip": "203.0.113.7",
@@ -61,7 +61,42 @@ cut -f2 fleet.txt | jq -r '.public_ip // empty' | sort | uniq -d
 
 ---
 
-## Install or upgrade a server
+## Update every server
+
+From 1.4.0 on a server updates itself to a published release:
+
+```bash
+smartdns-dashboard update --check        # what is new, and nothing else
+smartdns-dashboard update                # to the latest release
+smartdns-dashboard update --version 1.4.1
+```
+
+It downloads the release's `install.py`, compares its checksum, keeps a copy of
+the version that runs, and installs the new one in a systemd unit of its own, so
+it goes on if your connection ends. If the new version does not answer within a
+minute, the version before comes back by itself. The config, the password, the
+identity and the history are not touched, and DNS is not interrupted. The exit
+code is 0 only if the wanted version runs afterwards.
+
+Update one server and look at it. Then the rest, one after the other, stopping
+at the first that fails. Name the version, so that all get the same:
+
+```bash
+while read -r host; do
+  echo "== $host"
+  ssh -n -o BatchMode=yes "root@$host" \
+      /usr/local/bin/smartdns-dashboard update --version 1.4.1 || break
+done < servers.txt
+```
+
+- `update` never goes back to an older version. The version before the last
+  update stays in `/opt/smartdns-dashboard.previous`.
+- A server without access to github.com says so, and nothing happens. Update it
+  as below, with an `install.py` you copy there.
+- What an update did: `journalctl -u smartdns-dashboard-update`, and the audit
+  log.
+
+## Install a server, or upgrade one older than 1.4.0
 
 The same command whether or not `/root/dns_report` exists, so it also covers
 servers first installed with `install.py`. It keeps the config, the password

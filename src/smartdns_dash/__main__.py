@@ -8,6 +8,7 @@
     smartdns-dashboard status --json  # one line, for checking many servers
     smartdns-dashboard make-cert      # self-signed TLS, no proxy needed
     smartdns-dashboard reconfigure    # re-point a clone at new addresses
+    smartdns-dashboard update         # install the latest release
     smartdns-dashboard demo           # try it locally with simulated data
 """
 
@@ -21,10 +22,11 @@ import os
 import socket
 import sys
 
-from . import __version__, auth, expose, i18n, identity
+from . import __version__, auth, expose, i18n, identity, settings, update
 from .config import (
     DEFAULT_CONFIG_PATH,
     ConfigError,
+    config_path,
     copied_values,
     load,
     local_addresses,
@@ -105,6 +107,15 @@ def main(argv: list[str] | None = None) -> int:
     rc.add_argument("--show", action="store_true",
                     help="print what was detected and exit")
 
+    up = sub.add_parser(
+        "update",
+        help="install the latest release, and go back to this version by "
+             "itself if the new one does not answer")
+    up.add_argument("--check", action="store_true",
+                    help="only say what is new")
+    up.add_argument("--version", dest="to_version", metavar="X",
+                    help="this release instead of the latest, e.g. 1.4.1")
+
     hp = sub.add_parser("hash-password", help="produce a password_hash line")
     hp.add_argument("--password", default=None,
                     help="read from argv instead of prompting (shell history!)")
@@ -167,8 +178,12 @@ def main(argv: list[str] | None = None) -> int:
         print("secret_key = " + auth.new_secret_key())
         return 0
 
+    undone = None
     try:
-        cfg = load(args.config)
+        if cmd == "run":
+            cfg, undone = settings.recover(config_path(args.config))
+        else:
+            cfg = load(args.config)
     except ConfigError as exc:
         print(f"config error:\n\n{exc}\n", file=sys.stderr)
         if cmd == "status" and args.json:
@@ -230,6 +245,9 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "reconfigure":
         return _reconfigure(cfg, args)
 
+    if cmd == "update":
+        return update.command(cfg, args.check, args.to_version)
+
     if cmd == "report":
         from . import report
         return report.run(cfg, args.days, args.all)
@@ -237,60 +255,107 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "selftest":
         return _selftest(cfg, args.what, args.client_ip, args.seconds)
 
-    # run
+    return _serve(cfg, undone)
+
+
+def _serve(cfg, undone: dict | None = None) -> int:
+    """Run the web server until it is told to stop.
+
+    A new listen address, port or certificate only takes effect at a start, so
+    for those the Settings panel comes round here again. It is the same
+    process: systemd sees no restart, and it works without systemd. If the
+    service cannot start with settings that are on trial, the old ones come
+    back at once.
+    """
     import uvicorn
 
     from . import preflight
     from .app import create_app
 
-    host = cfg.bind[0]
-    verdict = preflight.check_port(cfg.port, host)
-    if verdict["fatal"]:
-        print(f"refusing to start: {verdict['fatal']}", file=sys.stderr)
-        alt = preflight.pick_free_port(host)
-        if alt:
-            print(f"\n  a safe free port is {alt}:\n"
-                  f"    smartdns-dashboard reconfigure --port {alt}\n"
-                  f"    systemctl restart smartdns-dashboard", file=sys.stderr)
-        print("\n  full diagnosis:  smartdns-dashboard doctor",
-              file=sys.stderr)
-        return 3
-    for w in verdict["warnings"]:
-        print("warning: " + w, file=sys.stderr)
-
-    app = create_app(cfg)
-    if len(cfg.bind) > 1:
-        print(f"note: multiple bind addresses configured "
-              f"({','.join(cfg.bind)}); uvicorn binds one. Using {host}. "
-              "Bind 0.0.0.0 if you need both, with the MikroTik restriction "
-              "in place.", file=sys.stderr)
-    kwargs = {
-        "host": host,
-        "port": cfg.port,
-        "log_level": "info",
-        "access_log": False,
-        "timeout_keep_alive": 65,
-        "proxy_headers": cfg.behind_proxy,
-    }
-    if cfg.behind_proxy:
-        kwargs["forwarded_allow_ips"] = cfg.forwarded_allow_ips
-    if cfg.serving_https:
-        kwargs["ssl_certfile"] = cfg.tls_cert
-        kwargs["ssl_keyfile"] = cfg.tls_key
-    for w in i18n.pick_all(cfg_warnings(cfg)):
-        print("warning: " + w, file=sys.stderr)
-
     class Server(uvicorn.Server):
+        again = False
+
         def handle_exit(self, sig, frame):
             app.state.dash.broadcaster.close()
             super().handle_exit(sig, frame)
 
-    server = Server(uvicorn.Config(app, **kwargs))
-    try:
-        server.run()
-    except KeyboardInterrupt:
-        pass
-    return 0 if server.started else 3
+        def start_again(self):
+            # Requests that are being answered are still finished.
+            self.again = True
+            self.should_exit = True
+            app.state.dash.in_loop(app.state.dash.broadcaster.close)
+
+    def undo():
+        trial = settings.revert(cfg.path)
+        if trial:
+            print("the new settings do not work, the old ones are back",
+                  file=sys.stderr)
+        return trial
+
+    while True:
+        host = cfg.bind[0]
+        verdict = preflight.check_port(cfg.port, host)
+        if verdict["fatal"]:
+            print(f"refusing to start: {verdict['fatal']}", file=sys.stderr)
+            if undone := undo():
+                cfg = load(cfg.path)
+                continue
+            alt = preflight.pick_free_port(host)
+            if alt:
+                print(f"\n  a safe free port is {alt}:\n"
+                      f"    smartdns-dashboard reconfigure --port {alt}\n"
+                      f"    systemctl restart smartdns-dashboard",
+                      file=sys.stderr)
+            print("\n  full diagnosis:  smartdns-dashboard doctor",
+                  file=sys.stderr)
+            return 3
+        for w in verdict["warnings"]:
+            print("warning: " + w, file=sys.stderr)
+
+        app = create_app(cfg)
+        if len(cfg.bind) > 1:
+            print(f"note: multiple bind addresses configured "
+                  f"({','.join(cfg.bind)}); uvicorn binds one. Using {host}. "
+                  "Bind 0.0.0.0 if you need both, with the MikroTik "
+                  "restriction in place.", file=sys.stderr)
+        kwargs = {
+            "host": host,
+            "port": cfg.port,
+            "log_level": "info",
+            "access_log": False,
+            "timeout_keep_alive": 65,
+            "proxy_headers": cfg.behind_proxy,
+        }
+        if cfg.behind_proxy:
+            kwargs["forwarded_allow_ips"] = cfg.forwarded_allow_ips
+        if cfg.serving_https:
+            kwargs["ssl_certfile"] = cfg.tls_cert
+            kwargs["ssl_keyfile"] = cfg.tls_key
+        for w in i18n.pick_all(cfg_warnings(cfg)):
+            print("warning: " + w, file=sys.stderr)
+
+        server = Server(uvicorn.Config(app, **kwargs))
+        app.state.dash.trial.restart = server.start_again
+        if undone:
+            app.state.dash.trial_ended(undone)
+            undone = None
+        try:
+            server.run()
+        except KeyboardInterrupt:
+            pass
+        except SystemExit:
+            # How uvicorn says that it could not listen.
+            if not (undone := undo()):
+                raise
+        else:
+            if server.again:
+                cfg, undone = settings.recover(cfg.path)
+                continue
+            if server.started or not (undone := undo()):
+                return 0 if server.started else 3
+        if undone is None:
+            return 0
+        cfg = load(cfg.path)
 
 
 def _status(cfg, as_json: bool) -> int:
@@ -341,15 +406,13 @@ def _make_cert(cfg, args) -> int:
     print("SANs: " + ", ".join(sans))
 
     if args.write_config:
-        with open(cfg.path, encoding="utf-8") as fh:
-            text = fh.read()
-        text = _set_ini(text, "server", "tls_cert", cert)
-        text = _set_ini(text, "server", "tls_key", key)
-        tmp = cfg.path + ".tmp"
-        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(text)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, cfg.path)
+        try:
+            settings.write(cfg.path, [("server", "tls_cert", cert),
+                                      ("server", "tls_key", key)])
+        except settings.SettingsError as exc:
+            print(f"\n{cfg.path} was left as it is:\n\n{exc}",
+                  file=sys.stderr)
+            return 1
         print(f"\nupdated {cfg.path}")
         print("apply it:  systemctl restart smartdns-dashboard")
     else:
@@ -359,38 +422,6 @@ def _make_cert(cfg, args) -> int:
     return 0
 
 
-def _set_ini(text: str, section: str, key: str, value: str) -> str:
-    """Replace `key = ...` inside [section] only, preserving comments."""
-    out, cur, done = [], None, False
-    for line in text.split("\n"):
-        stripped = line.strip()
-        if stripped.startswith("[") and stripped.endswith("]"):
-            cur = stripped[1:-1]
-        elif cur == section and not done:
-            import re
-            m = re.match(r"^(\s*)" + re.escape(key) + r"\s*=", line)
-            if m:
-                out.append(f"{m.group(1)}{key} = {value}")
-                done = True
-                continue
-        out.append(line)
-    if not done:
-        print(f"  note: [{section}] {key} not present, appending",
-              file=sys.stderr)
-        # Insert right after the section header.
-        out2, placed = [], False
-        for line in out:
-            out2.append(line)
-            stripped = line.strip()
-            if stripped == f"[{section}]" and not placed:
-                out2.append(f"{key} = {value}")
-                placed = True
-        if not placed:
-            out2 += [f"[{section}]", f"{key} = {value}"]
-        return "\n".join(out2)
-    return "\n".join(out)
-
-
 def _reconfigure(cfg, args) -> int:
     """Edit identity/network settings in the existing config file.
 
@@ -398,9 +429,6 @@ def _reconfigure(cfg, args) -> int:
     deployment is compiled in, so re-pointing an instance is a config edit and
     a restart, never a reinstall.
     """
-    import shutil
-    import time
-
     detected_ifaces = local_addresses()
     # What `auto` would give, whatever is pinned now.
     found = dataclasses.replace(cfg, public_ip="auto").public
@@ -501,41 +529,26 @@ def _reconfigure(cfg, args) -> int:
             print(f"\nrefused: {exc}", file=sys.stderr)
             return 2
 
-    with open(cfg.path, encoding="utf-8") as fh:
-        text = fh.read()
-
-    backup = f"{cfg.path}.{time.strftime('%Y%m%d-%H%M%S')}.bak"
-    shutil.copy2(cfg.path, backup)
-    print(f"\nbackup: {backup}")
-
+    print()
+    secrets = []
     for section, key, value in todo:
-        text = _set_ini(text, section, key, value)
         print(f"  [{section}] {key} = {value}")
-
     if reset_secret:
-        text = _set_ini(text, "auth", "secret_key", auth.new_secret_key())
+        secrets.append(("auth", "secret_key", auth.new_secret_key()))
         print("  [auth] secret_key = (new - all sessions invalidated)")
-
     if password:
-        text = _set_ini(text, "auth", "password_hash",
-                        auth.hash_password(password))
+        secrets.append(("auth", "password_hash", auth.hash_password(password)))
         print("  [auth] password_hash = (new - this user has to log in again)")
 
-    tmp = cfg.path + ".tmp"
-    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(text)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, cfg.path)
-
     try:
-        new = load(cfg.path)
-    except Exception as exc:  # noqa: BLE001 - whatever it is, put it back
-        print(f"\nthe result does not validate, restoring the backup:\n\n{exc}",
-              file=sys.stderr)
-        shutil.copy2(backup, cfg.path)
+        new, backup = settings.write(cfg.path, todo + secrets)
+    except settings.SettingsError as exc:
+        print(f"\nthe result does not validate, restoring the backup:\n\n"
+              f"{exc}", file=sys.stderr)
         if restart:
             identity.start_service()
         return 2
+    print(f"  backup: {backup}")
 
     if args.new_identity:
         try:
@@ -651,7 +664,7 @@ def _expose_changes(cfg, args, others) -> list[expose.Change]:
         changes, notes = expose.turn_on(cfg, int(args.expose), args.allow_ips,
                                         service_pid=expose.own_pid())
     for n in notes:
-        print(f"  note: {n}")
+        print(f"  note: {i18n.pick(n)}")
     # allow_ips is already in `changes`, validated; the rest cannot clash.
     return changes + [c for c in others if c[1] != "allow_ips"]
 

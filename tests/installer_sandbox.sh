@@ -18,6 +18,18 @@ if [ "${1:-}" != --inside ]; then
   cp "$0" "$W/self.sh"
   "${PYTHON:-python3}" "$REPO/tools/build_installer.py" --out "$W/install.py" >/dev/null
   [ -z "$OLD" ] || cp "$OLD" "$W/old.py"
+  # Two later releases for the self-update. The second one cannot start.
+  release() {
+    local t="$W/tree-$1" d="$W/releases/v$1"
+    mkdir -p "$t" "$d"
+    cp -r "$REPO"/{src,tools,deploy,requirements.txt,config.example.ini,README.md,LICENSE,pyproject.toml} "$t"
+    sed -i "s/^__version__ = .*/__version__ = \"$1\"/" "$t/src/smartdns_dash/__init__.py"
+    [ -z "${2:-}" ] || sed -i "s/^def _serve(.*/&\n    raise SystemExit('broken on purpose')/" "$t/src/smartdns_dash/__main__.py"
+    "${PYTHON:-python3}" "$t/tools/build_installer.py" --out "$d/install.py" >/dev/null
+    (cd "$d" && sha256sum install.py > install.py.sha256)
+    printf '# Changelog\n\n## [%s]\n\n- what is new in %s\n' "$1" "$1" > "$d/CHANGELOG.md"
+  }
+  release 99.0.0; release 99.0.1 broken
   map=(--map-root-user); [ "$(id -u)" != 0 ] || map=()
   unshare "${map[@]}" --mount --uts --pid --fork --mount-proc \
     bash "$W/self.sh" --inside "$W"
@@ -45,7 +57,7 @@ layers() {            # a fresh machine
 }
 uninstall() {         # a third layer does not work: overlays nest only twice
   systemctl stop
-  rm -rf /etc/smartdns-dashboard /opt/smartdns-dashboard \
+  rm -rf /etc/smartdns-dashboard /opt/smartdns-dashboard* \
     /var/lib/smartdns-dashboard /etc/systemd/system/smartdns-dashboard.service
 }
 extra=""; [ "$(cat /proc/self/uid_map | awk '{print $2}')" = 0 ] || extra=userxattr
@@ -64,6 +76,7 @@ start() {
   echo $! > $pidf; sleep 3; pid >/dev/null
 }
 case "$1 $*" in
+  *-update*) kill -0 "$(cat $pidf-update 2>/dev/null)" 2>/dev/null ;;
   *dnsdist*|*sniproxy*) [ "$1" = show ] && echo ActiveState=active ;;
   show*) if p=$(pid); then printf 'ActiveState=active\nSubState=running\nMainPID=%s\n' "$p"; else echo ActiveState=inactive; fi ;;
   is-active*) p=$(pid) && { [[ "$*" = *--quiet* ]] || echo active; } ;;
@@ -72,9 +85,17 @@ case "$1 $*" in
   restart*) stop; start ;;
 esac
 EOF
-sed -i "s#@W@#$W#g" "$W/bin/systemctl"
+cat > "$W/bin/systemd-run" <<'EOF'
+#!/bin/bash
+# Not a child of the caller, which is about to be stopped.
+while [[ "$1" = --* ]]; do shift; done
+setsid "$@" >>@W@/update.log 2>&1 </dev/null &
+echo $! > @W@/pid-update
+EOF
+sed -i "s#@W@#$W#g" "$W/bin/systemctl" "$W/bin/systemd-run"
 printf '#!/bin/sh\nexit 0\n' > "$W/bin/dnsdist"; chmod +x "$W"/bin/*
 export PATH="$W/bin:/usr/local/bin:$PATH" HOME=/root
+export SMARTDNS_DASH_RELEASES="$W/releases"
 
 CFG=/etc/smartdns-dashboard/config.ini
 LONG="/opt/smartdns-dashboard/venv/bin/python -m smartdns_dash"
@@ -145,6 +166,42 @@ layers new $extra
 install "$W/install.py" --yes --password-file /root/.dash-pw
 works
 is "no clone warning" "$(json 'd["clone_warning"]')" None
+
+say "the dashboard updates itself"
+port="$(conf port)"; cp $CFG "$W/before.ini"
+is "logged in, for the history" "$(login a-long-demo-password)" "http://127.0.0.1:$port/"
+echo 99.0.0 > "$W/releases/latest"
+has "the check says what is new" "$(smartdns-dashboard update --check)" "what is new in 99.0.0"
+is "and installs nothing" "$(json 'd["version"]')" "$VERSION"
+smartdns-dashboard update > "$W/out" 2>&1 || { cat "$W/out"; exit 1; }
+is "the new version runs" "$(json 'd["version"]+" "+d["service"]')" "99.0.0 active"
+is "the old one is kept" "$(cd / && /opt/smartdns-dashboard.previous/venv/bin/python -c 'import smartdns_dash as s; print(s.__version__)')" "$VERSION"
+
+say "the web page updates to a version that cannot start"
+echo 99.0.1 > "$W/releases/latest"
+cat > "$W/audit.py" <<'EOF'
+import sqlite3
+db = sqlite3.connect("/var/lib/smartdns-dashboard/history.db")
+print("; ".join(" ".join(r).strip() for r in db.execute(
+    "select actor, action, outcome, target from audit "
+    "where action in ('login', 'update') order by ts")))
+EOF
+web() { curl -s -b "$W/jar" -c "$W/jar" "http://127.0.0.1:$port$1" "${@:2}"; }
+web /login -d "username=admin&password=a-long-demo-password"
+csrf="$(web / | sed -n 's/.*data-csrf="\([^"]*\)".*/\1/p' | head -1)"
+has "it starts" "$(web /api/update/start -H "X-CSRF-Token: $csrf" -d '{"version": "99.0.1", "confirm": "99.0.1"}')" '"running":true'
+for _ in $(seq 180); do
+  sleep 1; now="$(web /api/update || true)"; [[ "$now" = *'"running":false'* ]] && break
+done
+has "the page says what happened" "$now" '"result":"rolled-back"'
+is "the version before is back" "$(json 'd["version"]+" "+d["service"]')" "99.0.0 active"
+is "config unchanged" "$(cmp $CFG "$W/before.ini" && echo same)" same
+is "the session is still valid" "$(web /api/settings | grep -c '"you"')" 1
+is "nothing left over" "$(ls -d /opt/smartdns-dashboard.* 2>/dev/null || true)" ""
+for _ in $(seq 40); do [[ "$("$PY" "$W/audit.py")" = *rolled-back* ]] && break; sleep 1; done
+is "history kept, and both updates in the audit log" "$("$PY" "$W/audit.py")" \
+   "admin login ok; root (command line) update applied 99.0.0; admin login ok; admin update started 99.0.1; admin update rolled-back 99.0.1"
+install "$W/install.py" --yes
 
 say "the service cannot start"
 systemctl stop
