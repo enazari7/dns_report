@@ -38,7 +38,8 @@ LIVE = {("server", "name"): "name",
         ("server", "allow_ips"): "allow_ips",
         ("peer", "enabled"): "peer_enabled",
         ("peer", "name"): "peer_name",
-        ("peer", "host"): "peer_host"}
+        ("peer", "host"): "peer_host",
+        ("health", "role"): "health_role"}
 
 
 class SettingsError(Exception):

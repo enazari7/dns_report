@@ -156,7 +156,9 @@ def register(app: FastAPI, cfg: Config, state: AppState,
     @app.get("/api/settings")
     def api_settings(request: Request, sess: dict = Depends(session)):
         return {"you": guards.client_addr(request), "access": access_now(),
-                "identity": identity_now(), "peer": peer_now()}
+                "identity": identity_now(), "peer": peer_now(),
+                "health": {"enabled": cfg.health_enabled,
+                           "role": cfg.health_role}}
 
     # -- who may open it -----------------------------------------------
     def access_plan(body: dict, addr: str, preview: bool) -> dict:
@@ -352,6 +354,22 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                             f"-> {now['hostname']} / {now['public_ip']}")
             await asyncio.to_thread(identity.record, cfg)
             state.status_cache = await asyncio.to_thread(state._status_once)
+            return {"ok": True}
+
+    # -- what this server is for ---------------------------------------
+    @app.post("/api/settings/health")
+    async def api_role_save(request: Request, sess: dict = Depends(operator)):
+        async with recorded(request, sess, "settings:health") as entry:
+            role = str((await body_of(request)).get("role"))
+            entry.target = role[:40]
+            if role not in configmod.ROLES:
+                raise HTTPException(400, "role must be one of: "
+                                    + ", ".join(configmod.ROLES))
+            if role == cfg.health_role:
+                raise Refused(400, "That is how it is set already.",
+                              "همین حالا هم همین‌طور تنظیم است.")
+            await save(entry, [("health", "role", role)])
+            state.health.soon()
             return {"ok": True}
 
     # -- the other server ----------------------------------------------

@@ -50,6 +50,7 @@ const STR = {
   'tab.peer':    ['Server diff', 'مقایسه سرورها'],
   'tab.backups': ['Backups', 'پشتیبان‌ها'],
   'tab.ports':   ['Port watch', 'رصد پورت'],
+  'tab.health':  ['Health', 'سلامت'],
   'tab.logs':    ['Logs', 'لاگ‌ها'],
   'tab.settings': ['Settings', 'تنظیمات'],
   'tab.traffic': ['Traffic', 'ترافیک'],
@@ -153,6 +154,7 @@ const STR = {
     'فقط تاریخچه‌ی تشخیصی. این مجموع‌ها بر اساس آدرس آی‌پی هستند و آدرس‌ها ' +
     'دست‌به‌دست می‌شوند — عددی که اینجا می‌بینی یک آدرس را در یک بازه‌ی زمانی ' +
     'توصیف می‌کند، نه یک شخص. این منبع اکانتینگ یا صدور صورت‌حساب نیست.'],
+  'win.h3': ['3h', '۳ ساعت'],
   'win.h1': ['1h', '۱ ساعت'],
   'win.h6': ['6h', '۶ ساعت'],
   'win.h24': ['24h', '۲۴ ساعت'],
@@ -601,6 +603,94 @@ const STR = {
   'set.peerUntested': ['Not tested yet. “Apply to both servers” needs a working connection and version %v or newer over there.',
                    'هنوز آزمایش نشده. «اعمال روی هر دو سرور» اتصال سالم و نسخهٔ %v یا تازه‌تر در آن سرور می‌خواهد.'],
   'set.peerOk':   ['Connected. Version %v runs there.', 'وصل شد. آنجا نسخهٔ %v اجرا می‌شود.'],
+  'set.roleTitle': ['What this server is for', 'کار این سرور'],
+  'set.roleHelp': ['The health checks expect something else of each kind.', 'بررسی‌های سلامت از هر نوع انتظار دیگری دارند.'],
+  'set.roleDns':  ['DNS: clients use it as their DNS server', 'DNS: کلاینت‌ها آن را به‌عنوان DNS دارند'],
+  'set.rolePsn':  ['DNS, and PSN goes directly', 'DNS، و PSN مستقیم می‌رود'],
+  'set.roleHeavy': ['Proxy only: nobody uses its DNS, so DNS is not checked', 'فقط پروکسی: کسی از DNS آن استفاده نمی‌کند، پس DNS بررسی نمی‌شود'],
+  'set.roleOff':  ['The health checks are switched off in the config file ([health] enabled).', 'بررسی‌های سلامت در فایل تنظیمات خاموش‌اند ([health] enabled).'],
+
+  /* health */
+  'hc.title':     ['Health checks', 'بررسی‌های سلامت'],
+  'hc.help':      ['They run by themselves and only read: nothing is changed or restarted. A command shown here is for you to run.',
+                   'خودشان اجرا می‌شوند و فقط می‌خوانند: چیزی تغییر نمی‌کند و ری‌استارت نمی‌شود. دستورهایی که اینجا می‌بینی را خودت اجرا می‌کنی.'],
+  'hc.now':       ['Check now', 'الان بررسی کن'],
+  'hc.running':   ['Checking…', 'در حال بررسی…'],
+  'hc.wait':      ['Once a minute', 'دقیقه‌ای یک بار'],
+  'hc.none':      ['No results yet. The first checks run about half a minute after the start.',
+                   'هنوز نتیجه‌ای نیست. اولین بررسی‌ها حدود نیم دقیقه بعد از شروع اجرا می‌شوند.'],
+  'hc.off':       ['The health checks are switched off ([health] enabled).', 'بررسی‌های سلامت خاموش‌اند ([health] enabled).'],
+  'hc.every':     ['Runs every %m minutes, last at %w (%a ago).', 'هر %m دقیقه اجرا می‌شود، آخرین بار %w (%a پیش).'],
+  'hc.waiting':   ['One failure can be chance: it becomes an event if the next run finds it too.',
+                   'یک بار خطا می‌تواند اتفاقی باشد: اگر اجرای بعدی هم ببیندش، رویداد می‌شود.'],
+  'hc.fix':       ['What to run on the server:', 'روی سرور اجرا کن:'],
+  'hc.whyStop':   ['What was logged before %u stopped?', 'قبل از توقف %u چه ثبت شده؟'],
+  'hc.ok':        ['OK', 'سالم'],
+  'hc.warn':      ['Warning', 'هشدار'],
+  'hc.bad':       ['Problem', 'خراب'],
+  'hc.idle':      ['Not checked', 'بررسی نمی‌شود'],
+  'hc.unknown':   ['Unknown', 'نامعلوم'],
+  'hc.services':  ['Services', 'سرویس‌ها'],
+  'hc.services?': ['Asks systemd whether dnsdist, unbound, sniproxy and sniproxy-extra run, and the journal how often they were started.',
+                   'از systemd می‌پرسد dnsdist، unbound، sniproxy و sniproxy-extra اجرا هستند یا نه، و از ژورنال که چند بار راه افتاده‌اند.'],
+  'hc.dns':       ['DNS', 'DNS'],
+  'hc.dns?':      ['Asks this server for five names that no cache can know, and for one that must get its own address.',
+                   'از همین سرور پنج اسم می‌پرسد که در هیچ کشی نیست، و یکی که باید آدرس خود سرور را بگیرد.'],
+  'hc.psn':       ['PSN directly', 'PSN مستقیم'],
+  'hc.psn?':      ['Asks for a PSN name, which must not get the address of this server.',
+                   'یک اسم PSN می‌پرسد که نباید آدرس این سرور را بگیرد.'],
+  'hc.relay':     ['Relay and direct rules', 'قانون‌های relay و direct'],
+  'hc.relay?':    ['Runs setup-udp-relay.sh --check, which compares the rules and applies nothing.',
+                   'دستور setup-udp-relay.sh --check را اجرا می‌کند که قانون‌ها را مقایسه می‌کند و چیزی اعمال نمی‌کند.'],
+  'hc.timers':    ['Timers', 'تایمرها'],
+  'hc.timers?':   ['Asks systemd which timers are on. Only those on the list in the config may be.',
+                   'از systemd می‌پرسد کدام تایمرها روشن‌اند. فقط تایمرهای لیست تنظیمات مجازند.'],
+  'hc.unbound':   ['unbound: settings', 'unbound: تنظیمات'],
+  'hc.unbound?':  ['Reads its config files: the forwarders, the Quad9 file and the timeout.',
+                   'فایل‌های تنظیماتش را می‌خواند: forwarderها، فایل Quad9 و timeout.'],
+  'hc.unboundStats': ['unbound: load', 'unbound: فشار'],
+  'hc.unboundStats?': ['Reads its counters without resetting them.', 'شمارنده‌هایش را می‌خواند و صفرشان نمی‌کند.'],
+  'hc.exit':      ['Exit addresses', 'آدرس‌های خروجی'],
+  'hc.exit?':     ['Asks two public sites, and one at Google, from which address this server reaches them.',
+                   'از دو سایت عمومی و یکی در گوگل می‌پرسد این سرور با چه آدرسی به آن‌ها می‌رسد.'],
+  'hc.sniproxy':  ['sniproxy errors', 'خطاهای sniproxy'],
+  'hc.sniproxy?': ['Counts the new lines in the error logs of the last five minutes, by kind.',
+                   'خط‌های تازهٔ لاگ خطا در پنج دقیقهٔ گذشته را به تفکیک نوع می‌شمارد.'],
+  'hc.server':    ['Server resources', 'منابع سرور'],
+  'hc.server?':   ['Processor, memory, disks and the kernel’s connection table.', 'پردازنده، حافظه، دیسک‌ها و جدول اتصال‌های کرنل.'],
+  'hc.dashboard': ['This dashboard', 'همین داشبورد'],
+  'hc.dashboard?': ['What it uses of the processor time and memory that systemd allows it.',
+                    'چقدر از پردازنده و حافظه‌ای را که systemd به آن داده مصرف می‌کند.'],
+  'hc.kernel':    ['Kernel log', 'لاگ کرنل'],
+  'hc.kernel?':   ['Looks for a lack of memory and a full connection table in the last 24 hours.',
+                   'در ۲۴ ساعت گذشته دنبال کمبود حافظه و جدول اتصال پر می‌گردد.'],
+  'hc.logs':      ['Log files', 'فایل‌های لاگ'],
+  'hc.logs?':     ['The size of /var/log, and how fast it grows.', 'حجم \u2066/var/log\u2069 و سرعت بزرگ‌شدنش.'],
+  'hc.warnings':  ['dnsdist and unbound warnings', 'هشدارهای dnsdist و unbound'],
+  'hc.warnings?': ['Looks for a warning that keeps coming back in the journal.', 'در ژورنال دنبال هشداری می‌گردد که مدام تکرار شود.'],
+
+  /* resource charts */
+  'res.server':   ['Server', 'سرور'],
+  'res.self':     ['This dashboard', 'این داشبورد'],
+  'res.cpu':      ['Processor', 'پردازنده'],
+  'res.load':     ['Load (%n cores)', 'بار (%n هسته)'],
+  'res.mem':      ['Memory', 'حافظه'],
+  'res.swap':     ['Swap', 'سواپ'],
+  'res.disk':     ['Disk', 'دیسک'],
+  'res.conntrack': ['Connection table', 'جدول اتصال‌ها'],
+  'res.net':      ['Network, per second', 'شبکه، در ثانیه'],
+  'res.rx':       ['received', 'دریافت'],
+  'res.tx':       ['sent', 'ارسال'],
+  'res.selfCpu':  ['Processor, of its quota', 'پردازنده، از سهمش'],
+  'res.selfCpuFree': ['Processor, of one core', 'پردازنده، از یک هسته'],
+  'res.selfMem':  ['Memory, of its limit', 'حافظه، از سقفش'],
+  'res.selfMemFree': ['Memory', 'حافظه'],
+  'res.db':       ['History file', 'فایل تاریخچه'],
+  'res.peak':     ['7-day peak %v (%w)', 'بیشترین در ۷ روز: %v (%w)'],
+  'res.none':     ['Not known on this server.', 'روی این سرور معلوم نیست.'],
+  'res.wait':     ['The first samples come within two minutes.', 'اولین نمونه‌ها تا دو دقیقهٔ دیگر می‌آیند.'],
+  'res.short':    ['Without the history database only the last hours are kept.', 'بدون پایگاه دادهٔ تاریخچه فقط چند ساعت آخر نگه داشته می‌شود.'],
+
   'upd.title':    ['Version', 'نسخه'],
   'upd.checkNow': ['Check for an update', 'بررسی به‌روزرسانی'],
   'upd.looking':  ['looking at the published releases…', 'در حال دیدن نسخه‌های منتشرشده…'],
@@ -887,6 +977,7 @@ function connectSSE() {
   es.addEventListener('feed', (e) => onFeed(JSON.parse(e.data)));
   es.addEventListener('unproxied', (e) => onUnproxied(JSON.parse(e.data)));
   es.addEventListener('events', (e) => onEvents(JSON.parse(e.data)));
+  es.addEventListener('health', () => announce('health'));
 }
 
 /* The server could not read its logs. It tries again and says so each time,
@@ -898,6 +989,24 @@ function onTrouble(d) {
   clearTimeout(troubleTimer);
   troubleTimer = setTimeout(() => { $('troubleBanner').className = 'banner hidden'; }, 15000);
 }
+
+/** The health checks, by the id that the server gives them. */
+const CHECKS = {
+  services: { name: () => t('hc.services'), help: () => t('hc.services?') },
+  dns: { name: () => t('hc.dns'), help: () => t('hc.dns?') },
+  psn: { name: () => t('hc.psn'), help: () => t('hc.psn?') },
+  relay: { name: () => t('hc.relay'), help: () => t('hc.relay?') },
+  timers: { name: () => t('hc.timers'), help: () => t('hc.timers?') },
+  unbound: { name: () => t('hc.unbound'), help: () => t('hc.unbound?') },
+  unbound_stats: { name: () => t('hc.unboundStats'), help: () => t('hc.unboundStats?') },
+  exit: { name: () => t('hc.exit'), help: () => t('hc.exit?') },
+  sniproxy: { name: () => t('hc.sniproxy'), help: () => t('hc.sniproxy?') },
+  server: { name: () => t('hc.server'), help: () => t('hc.server?') },
+  dashboard: { name: () => t('hc.dashboard'), help: () => t('hc.dashboard?') },
+  kernel: { name: () => t('hc.kernel'), help: () => t('hc.kernel?') },
+  logs: { name: () => t('hc.logs'), help: () => t('hc.logs?') },
+  warnings: { name: () => t('hc.warnings'), help: () => t('hc.warnings?') },
+};
 
 /* ================= live feed ================= */
 const feedRows = [];
@@ -1606,6 +1715,10 @@ let EVENTS = null;
 
 /** Most subjects are names (a service, a file). These two are descriptions. */
 function subjectOf(fingerprint, subject) {
+  const [kind, check] = fingerprint.split(':');
+  if (kind === 'health' && CHECKS[check]) {
+    return CHECKS[check].name() + (['services', 'timers', 'sniproxy'].includes(check) ? ': ' + subject : '');
+  }
   if (fingerprint === 'traffic:problem_rate') return t('events.failures');
   if (fingerprint === 'dnsdist:console') return t('ov.dnsdist');
   if (fingerprint === 'identity:public_ip') return t('ov.spoof');

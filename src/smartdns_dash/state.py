@@ -17,7 +17,16 @@ from collections import deque
 from collections.abc import Callable
 from typing import Any
 
-from . import __version__, health, i18n, identity, settings, update
+from . import (
+    __version__,
+    health,
+    healthcenter,
+    i18n,
+    identity,
+    resources,
+    settings,
+    update,
+)
 from . import alerts as alertmod
 from .config import Config, copied_values
 from .config import warnings as cfgwarnings
@@ -218,6 +227,7 @@ class AppState:
     PEER_TEST_S = 600
     # While the two lists differ, how often to look whether they still do.
     PEER_RECHECK_S = 300
+    HEALTH_TICK_S = 5
 
     def __init__(self, cfg: Config, read_only: bool = False):
         """`read_only` is for a command that looks at the same things while
@@ -260,7 +270,15 @@ class AppState:
         self.last_peer_diff: dict | None = None
         self.peer_test: dict | None = None
         self._peer_lock = threading.Lock()
+        self._noting = threading.Lock()
         self.alert_summary: dict = {"open": 0, "closed": 0}
+
+        # Health checks, and what this server uses
+        self.sampler = resources.Sampler(self.store)
+        self.health = healthcenter.HealthCenter(
+            cfg, self.store, self.sampler,
+            frozenset([*cfg.restart, cfg.staleness_unit]),
+            lambda: (self.last_change or {}).get("ts", 0.0))
 
         # Port watcher
         self.portwatcher = pw.PortWatcher(
@@ -342,9 +360,13 @@ class AppState:
             asyncio.create_task(self._poll_status()),
             asyncio.create_task(self._poll_peer()),
         ]
+        if self.cfg.health_enabled:
+            self._tasks += [asyncio.create_task(self._poll_resources()),
+                            asyncio.create_task(self._poll_health())]
 
     async def stop(self) -> None:
         self.trial.stop()
+        self.health.stop()
         for t in self._tasks:
             t.cancel()
         for t in self._tasks:
@@ -354,6 +376,7 @@ class AppState:
                 pass
         self._tasks = []
         self.portwatcher.stop()
+        self.sampler.flush()
         self.store.close()
 
     async def _poll_logs(self) -> None:
@@ -469,6 +492,42 @@ class AppState:
             except Exception as exc:  # noqa: BLE001
                 self.status_cache = {"ts": time.time(), "error": str(exc)}
             await asyncio.sleep(interval)
+
+    async def _poll_resources(self) -> None:
+        while True:
+            try:
+                await asyncio.to_thread(self.sampler.sample)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - the next one may work
+                print(f"could not read what this server uses: {exc}",
+                      flush=True)
+            await asyncio.sleep(resources.SAMPLE_S)
+
+    async def _poll_health(self) -> None:
+        while True:
+            try:
+                if await asyncio.to_thread(self.health.poll):
+                    await self.broadcaster.publish("health", {})
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - the next one may work
+                print(f"health checks: {exc}", flush=True)
+            await asyncio.sleep(self.HEALTH_TICK_S)
+
+    async def check_now(self) -> None:
+        """Somebody pressed the button. Raises healthcenter.Busy, or starts
+        a run and does not wait for it."""
+        self.health.start_manual()
+
+        async def run() -> None:
+            try:
+                await asyncio.to_thread(self.health.run)
+            except Exception as exc:  # noqa: BLE001 - nobody waits for it
+                print(f"health checks: {exc}", flush=True)
+            await self.broadcaster.publish("health", {})
+        self._tasks = [t for t in self._tasks if not t.done()]
+        self._tasks.append(asyncio.create_task(run()))
 
     def _status_once(self) -> dict:
         cfg = self.cfg
@@ -587,11 +646,7 @@ class AppState:
             failing = self.store.failing_snis(minutes=minutes)
         else:
             rate, failing = self._recent_failures(minutes)
-        findings = alertmod.evaluate(
-            status, rate, self.last_peer_diff,
-            problem_threshold=self.cfg.alerts_problem_threshold,
-            restarts_per_hour=self.cfg.alerts_restarts)
-        findings += self._peer_carried()
+        findings = self._findings(status, rate)
         return {
             "ts": time.time(),
             "window_minutes": minutes,
@@ -601,17 +656,37 @@ class AppState:
             **health.assess(findings, rate, self.cfg.staleness_unit),
         }
 
+    def _findings(self, status: dict, rate: dict) -> list[alertmod.Finding]:
+        """Everything that is wrong now, each thing once."""
+        findings = alertmod.evaluate(
+            status, rate, self.last_peer_diff,
+            problem_threshold=self.cfg.alerts_problem_threshold,
+            restarts_per_hour=self.cfg.alerts_restarts)
+        findings += self._peer_carried()
+        # With dnsdist gone, the DNS checks only repeat it.
+        silent = any(f.fingerprint in ("service:dnsdist:down", "dnsdist:dns")
+                     for f in findings)
+        return findings + [
+            f for f in self.health.findings()
+            if not (silent and f.fingerprint.startswith(("health:dns:",
+                                                         "health:psn:")))]
+
     def summary(self) -> dict:
         """This server in one flat record, for a list of many servers."""
         cfg = self.cfg
         clone = identity.clone_warning(cfg)
+        exits = self.health.exits()
         return {
             "version": __version__,
             "hostname": socket.gethostname(),
             "service": sysinfo.service_status(identity.UNIT)["active_state"],
-            "health": health.verdict(self.overview()),
+            "health": {**health.verdict(self.overview()),
+                       "checks": self.health.brief()},
+            "role": cfg.health_role,
             "public_ip": cfg.spoof_ip,
             "public_ip_source": cfg.spoof_source,
+            "exit_ip": exits["public"],
+            "exit_ip_google": exits["google"],
             "exposed": cfg.exposed,
             "port": cfg.port,
             "clone_warning": i18n.pick(clone) if clone else None,
@@ -646,11 +721,7 @@ class AppState:
         """
         try:
             rate = self.store.problem_rate(minutes=15)
-            findings = alertmod.evaluate(
-                status, rate, self.last_peer_diff,
-                problem_threshold=self.cfg.alerts_problem_threshold,
-                restarts_per_hour=self.cfg.alerts_restarts)
-            findings += self._peer_carried()
+            findings = self._findings(status, rate)
             self.alert_summary = alertmod.reconcile(self.store, findings)
             if self.notifiers:
                 self.alert_summary.update(alertmod.dispatch(
@@ -759,12 +830,14 @@ class AppState:
 
     def _note_update(self) -> None:
         """How an update ended: the process that started it is gone."""
-        for run in update.finished_and_not_noted(self.cfg):
-            self.store.audit(
-                run["by"], "update",
-                "applied" if run["result"] == "ok" else run["result"],
-                run["version"], detail=run["error"] or f"from {run['from']}",
-                now=run["updated"])
+        with self._noting:      # two at once would both find it not noted yet
+            for run in update.finished_and_not_noted(self.cfg):
+                self.store.audit(
+                    run["by"], "update",
+                    "applied" if run["result"] == "ok" else run["result"],
+                    run["version"],
+                    detail=run["error"] or f"from {run['from']}",
+                    now=run["updated"])
 
     def trial_ended(self, trial: dict) -> None:
         """Nobody confirmed the change, and the old config is back."""

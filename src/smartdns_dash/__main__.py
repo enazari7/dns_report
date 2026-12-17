@@ -378,6 +378,9 @@ def _status(cfg, as_json: bool) -> int:
                                     for p in h["problems"]))
     print(f"  public IP      {s['public_ip'] or '(undetermined)'}   "
           f"[{s['public_ip_source']}]")
+    exits = [f"{s[key] or '(not known)'}{note}" for key, note in (
+        ("exit_ip", ""), ("exit_ip_google", " (Google)"))]
+    print(f"  exit IP        {', '.join(exits)}   role {s['role']}")
     print(f"  port           {s['port']}"
           + ("   exposed" if s["exposed"] else ""))
     if s["clone_warning"]:

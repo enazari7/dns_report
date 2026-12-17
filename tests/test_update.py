@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -477,6 +478,27 @@ def test_how_it_ended_is_in_the_audit_log_once(client, cfg, systemd):
            for e in client.get("/api/audit").json()["entries"]
            if e["action"] == "update"]
     assert log == [("admin", "update", "rolled-back", "99.1.0")]
+
+
+def test_two_looks_at_the_same_time_note_the_end_once(client, cfg, systemd,
+                                                      monkeypatch):
+    update.start(cfg, "99.1.0", "admin")
+    state = client.app.state.dash
+    read = update.last_run
+
+    def slowly(cfg):
+        run = read(cfg)
+        time.sleep(0.2)         # time for the others to read the same
+        return run
+    monkeypatch.setattr(update, "last_run", slowly)
+    updater.Progress(update.folder(cfg), version="99.1.0", by="admin",
+                     **{"from": __version__}).finish("ok")
+    with ThreadPoolExecutor(4) as pool:
+        for done in [pool.submit(state._note_update) for _ in range(4)]:
+            done.result()
+    log = [e for e in client.get("/api/audit").json()["entries"]
+           if e["action"] == "update"]
+    assert len(log) == 1
 
 
 def test_the_next_update_does_not_hide_how_the_last_one_ended(client, cfg,

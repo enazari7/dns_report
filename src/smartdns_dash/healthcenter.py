@@ -1,0 +1,296 @@
+"""When the health checks run, what is remembered, and what becomes an alert.
+
+Only the service runs them. Every other process (`status`) reads the results
+it left in the history.
+
+Two runs never overlap: a lock file keeps out another process as well. A run
+that finds it taken is dropped, not put in a queue, because a check that
+answers late is worth no more than the next one.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import threading
+import time
+import traceback
+from collections.abc import Callable
+from dataclasses import asdict
+
+try:
+    import fcntl
+except ImportError:                         # not on Windows
+    fcntl = None                            # type: ignore[assignment]
+
+from . import i18n, resources
+from .alerts import Finding
+from .checks import CHECKS, Check, ErrorCounter, Look, Result
+from .config import Config
+from .i18n import M, Msg
+from .sources import dnsdist
+from .sources.dnsdist import DnsdistConsole
+from .sources.quiet import Quiet, Stopped
+
+# Time for the other services to settle after a boot.
+FIRST_RUN_S = 30
+# "Check now", for everybody together.
+MANUAL_S = 60
+# A result this many intervals old says nothing about now.
+TOO_OLD = 3
+
+_LEVELS = {"critical": "bad", "warning": "warn"}
+_SECRET_NAME = re.compile(r"KEY|PASS|TOKEN|SECRET", re.I)
+
+
+class Busy(Exception):
+    """Not now. The message is for whoever pressed the button."""
+
+    def __init__(self, en: str, fa: str):
+        super().__init__(en)
+        self.msg: Msg = M(en, fa)
+
+
+class HealthCenter:
+    def __init__(self, cfg: Config, store, sampler: resources.Sampler,
+                 watched: frozenset = frozenset(),
+                 applied_at: Callable[[], float] = lambda: 0.0):
+        self.cfg, self.store, self.sampler = cfg, store, sampler
+        self.watched, self.applied_at = watched, applied_at
+        self.commands = Quiet()
+        self.console = DnsdistConsole(cfg.console, cfg.dnsdist_key, timeout=5,
+                                      run=self.commands.run)
+        self.errors = ErrorCounter()
+        self.running = False
+        self._taken = threading.Lock()
+        self._manual_at = float("-inf")         # monotonic
+        self.results: dict[str, dict] = {}
+        for row in store.saved_checks():
+            try:
+                self.results[row["id"]] = json.loads(row["result"])
+            except ValueError:
+                continue
+        self._next: dict[str, float] = {}
+
+    # -- which, and when -----------------------------------------------
+    def checks(self) -> list[Check]:
+        """Those that fit this server's role."""
+        return [c for c in CHECKS if c.role in ("", self.cfg.health_role)]
+
+    def interval(self, every: str) -> float:
+        return 60.0 * getattr(self.cfg, f"health_{every}_minutes")
+
+    def due(self, now: float) -> list[Check]:
+        """What should run now, and note when it should the next time.
+
+        All that is due runs together, so that the ten-minute check never
+        takes the place of the five-minute ones. Rounds that were missed are
+        not made up for.
+        """
+        out = []
+        for every in ("fast", "relay", "slow"):
+            step = self.interval(every)
+            group = [c for c in self.checks() if c.every == every]
+            if every not in self._next:
+                last = min((self.results.get(c.id, {}).get("ran_at", 0)
+                            for c in group), default=0)
+                self._next[every] = min(max(now + FIRST_RUN_S, last + step),
+                                        now + step)
+            # The clock of this machine may have been put back.
+            self._next[every] = min(self._next[every], now + step)
+            if now < self._next[every]:
+                continue
+            behind = now - self._next[every]
+            self._next[every] += step * (1 + behind // step)
+            out += group
+        return out
+
+    def soon(self) -> None:
+        """The role has changed, and with it what is expected."""
+        self._next = dict.fromkeys(self._next, 0.0)
+
+    def poll(self) -> bool:
+        """Run what is due. True if something ran."""
+        due = self.due(time.time())
+        return bool(due) and self.run(due)
+
+    def start_manual(self) -> None:
+        """May somebody start a run now? Raises Busy if not. Everybody may
+        ask, and it costs a few hundred DNS queries, so once a minute."""
+        left = self._manual_at + MANUAL_S - time.monotonic()
+        if left > 0:
+            n = int(left) + 1
+            raise Busy(f"It can be started once a minute: {n} more seconds.",
+                       f"دقیقه‌ای یک بار می‌شود: {i18n.fa(n)} ثانیهٔ دیگر.")
+        if self.running:
+            raise Busy("A check is already running.",
+                       "همین حالا یک بررسی در حال اجراست.")
+        self._manual_at = time.monotonic()
+
+    # -- running -------------------------------------------------------
+    def run(self, checks: list[Check] | None = None) -> bool:
+        """Run these, or all. False if another run is still going."""
+        if not self._taken.acquire(blocking=False):
+            return False
+        lock = None
+        try:
+            lock = self._lock_file()
+            if lock is None:
+                return False
+            self.running = True
+            for check in self.checks() if checks is None else checks:
+                self._one(check)
+            return True
+        except Stopped:
+            return False
+        finally:
+            self.running = False
+            if lock is not None:
+                lock.close()
+            self._taken.release()
+
+    def _lock_file(self):
+        """The open lock file, or None if somebody else holds it."""
+        path = self.cfg.health_lock
+        os.makedirs(os.path.dirname(path) or ".", mode=0o700, exist_ok=True)
+        fh = open(path, "a", encoding="ascii")  # noqa: SIM115 - held open
+        if fcntl is not None:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                fh.close()
+                return None
+        return fh
+
+    def _one(self, check: Check) -> None:
+        if self.commands.stopping:
+            raise Stopped
+        old = self.results.get(check.id, {})
+        began = time.monotonic()
+        look = Look(self.cfg, self.commands.run, self.console, self.sampler,
+                    self.errors, self._ask, old.get("data") or {},
+                    self.watched, self.applied_at())
+        try:
+            result = check.look(look)
+        except Stopped:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the others still can run
+            traceback.print_exc()
+            result = Result(M("The check itself failed.",
+                              "خود بررسی خطا داد."),
+                            details=[f"{type(exc).__name__}: {exc}"],
+                            data=look.previous, level="unknown")
+        # How many runs in a row, so not after a long break.
+        recent = look.now - old.get("ran_at", 0) <= (
+            TOO_OLD * self.interval(check.every))
+        before = {p["key"]: p["seen"] for p in old.get("problems", ())
+                  if recent}
+        got = {
+            "id": check.id, "ran_at": look.now,
+            "took_ms": round(1000 * (time.monotonic() - began)),
+            "level": result.level or max(
+                (_LEVELS.get(p.severity, "ok") for p in result.problems),
+                key=("ok", "warn", "bad").index, default="ok"),
+            "summary": result.summary, "details": result.details,
+            "problems": [{**asdict(p), "seen": before.get(p.key, 0) + 1}
+                         for p in result.problems],
+        }
+        got = self._without_secrets(got)
+        got["data"] = result.data
+        self.results[check.id] = got
+        self.store.save_check(check.id, look.now,
+                              json.dumps(got, ensure_ascii=False))
+
+    def _ask(self, name: str, servers: list[str]) -> dict:
+        """A DNS question, unless the service is stopping: with a resolver
+        that says nothing, a round of them takes half a minute."""
+        if self.commands.stopping:
+            raise Stopped
+        return dnsdist.ask(name, servers)
+
+    def _without_secrets(self, value):
+        """No check prints one. But they quote scripts and journals, so look
+        before it is stored, sent to a browser or put into an alert."""
+        cfg = self.cfg
+        secrets = {v for k, v in cfg.env().items() if _SECRET_NAME.search(k)}
+        secrets |= {cfg.secret_key, cfg.metrics_token,
+                    cfg.alerts_telegram_token}
+        secrets = {s for s in secrets if len(s) >= 6}
+
+        def clean(v):
+            if isinstance(v, str):
+                for s in secrets:
+                    v = v.replace(s, "***")
+                return v
+            if isinstance(v, dict):
+                return {k: clean(x) for k, x in v.items()}
+            return [clean(x) for x in v] if isinstance(v, (list, tuple)) else v
+        return clean(value)
+
+    def stop(self) -> None:
+        self.commands.stop()
+
+    # -- what it means -------------------------------------------------
+    def current(self) -> list[dict]:
+        """The last result of each check, in the order of the list. One that
+        is too old is there, but says "unknown"."""
+        now, out = time.time(), []
+        if not self.cfg.health_enabled:
+            return out
+        for check in self.checks():
+            r = self.results.get(check.id)
+            if r is None:
+                continue
+            if now - r["ran_at"] > TOO_OLD * self.interval(check.every):
+                r = {**r, "level": "unknown", "problems": [], "summary": M(
+                    "The last result is too old to say anything about now.",
+                    "آخرین نتیجه قدیمی‌تر از آن است که چیزی دربارهٔ حالا "
+                    "بگوید.")}
+            out.append(r)
+        return out
+
+    def findings(self) -> list[Finding]:
+        """What has been wrong for long enough to become an event."""
+        return [Finding(f"health:{r['id']}:{p['key']}", "health",
+                        p["severity"], p["subject"], p["detail"])
+                for r in self.current() for p in r["problems"]
+                if 0 < p["needs"] <= p["seen"]]
+
+    def exits(self) -> dict[str, str | None]:
+        """The two exit addresses, as they were at the last look."""
+        r = next((r for r in self.current() if r["id"] == "exit"), None)
+        data = (r or {}).get("data") or {}
+        answered = (data.get("answered") or ()
+                    ) if r and r["level"] != "unknown" else ()
+        return {w: data.get(w) if w in answered else None
+                for w in ("public", "google")}
+
+    def brief(self) -> dict[str, dict]:
+        """For `status --json`."""
+        return {r["id"]: {"level": r["level"],
+                          "summary": i18n.pick(r["summary"]),
+                          "ran_at": int(r["ran_at"])}
+                for r in self.current()}
+
+    def view(self) -> dict:
+        """For the Health panel."""
+        now = time.time()
+        every = {c.id: self.interval(c.every) for c in self.checks()}
+        return {
+            "enabled": self.cfg.health_enabled, "role": self.cfg.health_role,
+            "running": self.running, "ts": now,
+            "manual_in": max(0, round(
+                self._manual_at + MANUAL_S - time.monotonic(), 1)),
+            "next_at": min(self._next.values(), default=None),
+            "checks": [{
+                "id": r["id"], "level": r["level"], "ran_at": r["ran_at"],
+                "every_s": every[r["id"]], "took_ms": r["took_ms"],
+                "summary": r["summary"], "details": r["details"],
+                "fixes": list(dict.fromkeys(
+                    p["fix"] for p in r["problems"] if p["fix"])),
+                # found, but not for long enough to raise an alert
+                "waiting": any(p["seen"] < p["needs"] for p in r["problems"]),
+                "stopped": (r.get("data") or {}).get("stopped") or [],
+            } for r in self.current()],
+        }

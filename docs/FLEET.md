@@ -23,11 +23,14 @@ done < servers.txt | tee fleet.txt
 server is one line (wrapped here):
 
 ```json
-{"version": "1.4.0", "hostname": "dns-01", "service": "active",
+{"version": "1.5.0", "hostname": "dns-01", "service": "active",
  "health": {"level": "warn", "server": "warn", "proxy": "ok",
-            "problems": ["identity:public_ip"]},
- "public_ip": "203.0.113.7",
+            "problems": ["health:relay:wrong"],
+            "checks": {"relay": {"level": "warn", "ran_at": 1785785400,
+                       "summary": "2 rule(s) are wrong or missing."}}},
+ "role": "dns", "public_ip": "203.0.113.7",
  "public_ip_source": "smartdns.env (SMARTDNS_PUBLIC_IP)",
+ "exit_ip": "198.51.100.40", "exit_ip_google": "198.51.100.41",
  "exposed": false, "port": 9443, "clone_warning": null, "copied_values": []}
 ```
 
@@ -37,6 +40,9 @@ server is one line (wrapped here):
 | `health.level` | the worst current problem: `ok`, `warn` or `bad`. The same verdict as the strip at the top of every page |
 | `health.server`, `health.proxy` | the strip's first two answers. `idle` means no connections to judge the proxy by |
 | `health.problems` | the ids behind it; the Events panel explains each |
+| `health.checks` | the last result of each [health check](HEALTH.md), and when it ran. `level` is also `idle` (does not apply here) or `unknown` |
+| `role` | `dns`, `dns-psn-direct` or `heavy-only` |
+| `exit_ip`, `exit_ip_google` | the address this server's traffic comes from, in general and at Google. `null` if the last check got no answer |
 | `public_ip`, `public_ip_source` | the address clients are sent to, and which file it came from |
 | `exposed` | reachable from outside without a proxy (`--expose`) |
 | `clone_warning` | `null`, or what changed. See [CLONING.md](CLONING.md) |
@@ -57,6 +63,17 @@ updated:
 
 ```bash
 cut -f2 fleet.txt | jq -r '.public_ip // empty' | sort | uniq -d
+```
+
+Servers that share an exit address (a line each, with `public` or `google`).
+Those lose it together, and a site that blocks it blocks them all:
+
+```bash
+jq -Rrs '[split("\n")[] | select(length > 0) | split("\t") as [$host, $line]
+    | $line | fromjson | {ip: .exit_ip, at: "public"}, {ip: .exit_ip_google, at: "google"}
+    | select(.ip) | . + {host: $host}]
+  | group_by([.at, .ip])[] | select(length > 1)
+  | "\(.[0].at)\t\(.[0].ip)\t\(map(.host) | join(" "))"' fleet.txt
 ```
 
 ---

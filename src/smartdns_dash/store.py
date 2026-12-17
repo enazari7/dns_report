@@ -42,6 +42,8 @@ import threading
 import time
 from typing import Any
 
+from .resources import FIELDS
+
 SCHEMA_VERSION = 1
 
 # Bucket width for traffic rollups. Five minutes keeps a day of history for a
@@ -142,7 +144,31 @@ CREATE TABLE IF NOT EXISTS sni_traffic (
     PRIMARY KEY (bucket, sni)
 );
 CREATE INDEX IF NOT EXISTS sni_bucket ON sni_traffic(bucket DESC);
-"""
+
+-- The last result of each health check, as JSON. Also what `status` reads: it
+-- never runs a check itself.
+CREATE TABLE IF NOT EXISTS health_checks (
+    id     TEXT PRIMARY KEY,
+    ran_at REAL NOT NULL,
+    result TEXT NOT NULL
+);
+
+-- What the server and the dashboard used: each minute for a day, then each
+-- five minutes for a week. The columns are resources.FIELDS.
+CREATE TABLE IF NOT EXISTS samples (ts INTEGER PRIMARY KEY, @FIELDS@);
+CREATE TABLE IF NOT EXISTS samples_5m (ts INTEGER PRIMARY KEY, @FIELDS@);
+-- An average hides a peak, so the highest of each day is kept beside it.
+CREATE TABLE IF NOT EXISTS sample_peaks (
+    day   INTEGER NOT NULL,
+    field TEXT NOT NULL,
+    value REAL NOT NULL,
+    ts    INTEGER NOT NULL,
+    PRIMARY KEY (day, field)
+);
+""".replace("@FIELDS@", ", ".join(f"{f} REAL" for f in FIELDS))
+
+MINUTES_KEPT_S = 86400
+SAMPLES_KEPT_S = 7 * 86400
 
 
 class Store:
@@ -308,18 +334,79 @@ class Store:
             " restart) VALUES (?, ?, ?, ?)",
             (unit, key, started_at, int(restart)))
 
+    def _has(self, table: str) -> bool:
+        """`status` opens the file read-only, maybe before the new version has
+        run once and added this table."""
+        return bool(self._query("SELECT 1 FROM sqlite_master WHERE name = ?",
+                                (table,)))
+
     def service_starts(self, unit: str, since: float) -> list[dict]:
         """Starts since then, and always the newest one, oldest first."""
-        # `status` opens the file read-only, maybe before the new version has
-        # run once and added this table.
-        if not self._query("SELECT 1 FROM sqlite_master WHERE name = "
-                           "'service_starts'"):
+        if not self._has("service_starts"):
             return []
         return self._query(
             "SELECT start_key, started_at, restart FROM service_starts "
             "WHERE unit = ? AND (started_at >= ? OR started_at = (SELECT "
             "MAX(started_at) FROM service_starts WHERE unit = ?)) "
             "ORDER BY started_at", (unit, since, unit))
+
+    # -- health checks -------------------------------------------------
+    def save_check(self, check: str, ran_at: float, result: str) -> None:
+        self._exec("INSERT OR REPLACE INTO health_checks(id, ran_at, result) "
+                   "VALUES (?, ?, ?)", (check, ran_at, result))
+
+    def saved_checks(self) -> list[dict]:
+        if not self._has("health_checks"):
+            return []
+        return self._query("SELECT id, ran_at, result FROM health_checks")
+
+    # -- resource samples ----------------------------------------------
+    def add_samples(self, rows: list[dict]) -> None:
+        """Write some minutes at once, and fold what is older than a day."""
+        if not self.enabled or self._conn is None:
+            return
+        marks = ", ".join("?" * (len(FIELDS) + 1))
+        means = ", ".join(f"ROUND(AVG({f}), 2)" for f in FIELDS)
+        newest = rows[-1]["ts"]
+        fold = int(newest - MINUTES_KEPT_S) // 300 * 300
+        peaks = [(r["ts"] // 86400, f, r[f], r["ts"])
+                 for r in rows for f in FIELDS if r[f] is not None]
+        try:
+            with self._lock, self._conn:        # one transaction
+                self._conn.executemany(
+                    f"INSERT OR REPLACE INTO samples VALUES ({marks})",
+                    [(r["ts"], *(r[f] for f in FIELDS)) for r in rows])
+                self._conn.executemany(
+                    "INSERT INTO sample_peaks(day, field, value, ts) "
+                    "VALUES (?, ?, ?, ?) ON CONFLICT(day, field) DO UPDATE "
+                    "SET value = excluded.value, ts = excluded.ts "
+                    "WHERE excluded.value > value", peaks)
+                self._conn.execute(
+                    f"INSERT OR REPLACE INTO samples_5m SELECT ts / 300 * 300,"
+                    f" {means} FROM samples WHERE ts < ? GROUP BY ts / 300",
+                    (fold,))
+                self._conn.execute("DELETE FROM samples WHERE ts < ?", (fold,))
+                self._conn.execute("DELETE FROM samples_5m WHERE ts < ?",
+                                   (newest - SAMPLES_KEPT_S,))
+                self._conn.execute("DELETE FROM sample_peaks WHERE day < ?",
+                                   ((newest - SAMPLES_KEPT_S) // 86400,))
+        except sqlite3.Error as exc:
+            self.error = str(exc)
+
+    def samples(self, since: float, step: int) -> list[dict]:
+        """Averages over `step` seconds, oldest first."""
+        means = ", ".join(f"ROUND(AVG({f}), 2) AS {f}" for f in FIELDS)
+        return self._query(
+            f"SELECT ts / ? * ? AS ts, {means} FROM (SELECT * FROM samples_5m "
+            "WHERE ts >= ? UNION ALL SELECT * FROM samples WHERE ts >= ?) "
+            "GROUP BY 1 ORDER BY 1", (step, step, int(since), int(since)))
+
+    def sample_peaks(self, since: float) -> dict[str, dict]:
+        rows = self._query(
+            "SELECT field, MAX(value) AS value, ts FROM sample_peaks "
+            "WHERE day >= ? GROUP BY field", (int(since) // 86400,))
+        return {r["field"]: {"value": r["value"], "ts": r["ts"]}
+                for r in rows}
 
     # -- audit ---------------------------------------------------------
     def audit(self, actor: str, action: str, outcome: str, target: str = "",

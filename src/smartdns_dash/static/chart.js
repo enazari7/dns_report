@@ -1,9 +1,10 @@
-/* The traffic chart. Plain SVG rather than a chart library: the CSP forbids
- * external scripts and the box may have no outbound HTTP at all.
+/* The charts. Plain SVG rather than a chart library: the CSP forbids external
+ * scripts and the box may have no outbound HTTP at all. Time runs left to right
+ * in both languages, like the logs.
  *
- * Two plots over one time axis: bytes on top, the share of failed connections
- * underneath. They have different units, so they never share a scale. Time runs
- * left to right in both languages, like the logs.
+ * Traffic: two plots over one time axis, bytes on top and the share of failed
+ * connections underneath. They have different units, so they never share a
+ * scale. Resources: one small line chart per unit, for the same reason.
  */
 'use strict';
 
@@ -66,22 +67,25 @@ function barPath(x, y, w, h, round) {
 }
 
 /** Draw into `el`, and again whenever its width changes. */
-function drawTraffic(el, data, height, withTable) {
-  el.chart = { data, height, withTable };
+function drawFitting(el, render) {
+  el.chartRender = () => {
+    el.chartWidth = el.clientWidth;
+    if (el.chartWidth) render(el.chartWidth);       // else hidden; the observer calls back
+  };
   if (!el.chartWatch) {
     el.chartWatch = new ResizeObserver(() => {
-      if (el.chart && Math.abs(el.clientWidth - el.chartWidth) > 4) renderChart(el);
+      if (Math.abs(el.clientWidth - el.chartWidth) > 4) el.chartRender();
     });
     el.chartWatch.observe(el);
   }
-  renderChart(el);
+  el.chartRender();
 }
 
-function renderChart(el) {
-  const { data, height, withTable } = el.chart;
-  const width = el.clientWidth;
-  el.chartWidth = width;
-  if (!width) return;                   // hidden; the observer calls back
+function drawTraffic(el, data, height, withTable) {
+  drawFitting(el, (width) => renderBars(el, data, height, withTable, width));
+}
+
+function renderBars(el, data, height, withTable, width) {
   if (!(data.series || []).length) {
     el.innerHTML = `<div class="empty">${esc(t('traffic.empty'))}</div>`;
     return;
@@ -139,7 +143,25 @@ function renderChart(el) {
       <span><i class="sw sw-to"></i>${esc(t('traffic.toOrigin'))}</span>
       <span><i class="sw sw-bad"></i>${esc(t('ov.failShare'))}</span>
     </div>${withTable ? chartTable(bars, data.hours) : ''}`;
-  chartHover(el, bars, { left, slot, width, hours: data.hours });
+  chartHover(el, {
+    count: bars.length, width,
+    pick: (x) => (x < left ? -1 : Math.floor((x - left) / slot)),
+    at: (i) => left + (i + 0.5) * slot,
+    cursor: (i) => left + i * slot,
+    tip: (i) => {
+      const b = bars[i];
+      return [chartWhen(b.ts, data.hours) + ` – ${chartTime(b.end, 1)}` + (b.open ? ` (${t('ov.partial')})` : ''),
+        ['sw-from', bytes(b.from), t('traffic.fromOrigin')],
+        ['sw-to', bytes(b.to), t('traffic.toOrigin')],
+        ['', num(b.conns), t('col.conns')],
+        ['sw-bad', b.conns ? pct(b.problems / b.conns) : '-', t('ov.failRate')]];
+    },
+  });
+}
+
+/** A moment, with the day if the chart has more than one. */
+function chartWhen(ts, hours) {
+  return (hours > 24 ? chartTime(ts, 99) + (LANG === 'fa' ? '، ' : ', ') : '') + chartTime(ts, 1);
 }
 
 function chartTable(bars, hours) {
@@ -154,20 +176,22 @@ function chartTable(bars, hours) {
   </table></div></details>`;
 }
 
-function chartHover(el, bars, g) {
+/** What lies under the pointer, or the arrow keys. `g` says where things are:
+ *  pick(x) -> index, at(index) -> x, and tip(index) -> [when, ...rows]. */
+function chartHover(el, g) {
   const svg = el.querySelector('svg.chart');
   const tip = el.querySelector('.tip');
   const cursor = el.querySelector('.cursor');
   let cur = -1;
 
   function show(i) {
-    cur = Math.max(0, Math.min(bars.length - 1, i));
-    const b = bars[cur];
-    cursor.setAttribute('x', g.left + cur * g.slot);
+    cur = Math.max(0, Math.min(g.count - 1, i));
+    const [time, ...rows] = g.tip(cur);
+    cursor.setAttribute('x', g.cursor(cur));
     cursor.classList.remove('hidden');
     tip.textContent = '';
     tip.dir = LANG === 'fa' ? 'rtl' : 'ltr';
-    const row = (key, value, name) => {
+    const row = ([key, value, name]) => {
       const d = document.createElement('div');
       if (key) {
         const k = document.createElement('i');
@@ -181,15 +205,11 @@ function chartHover(el, bars, g) {
     };
     const when = document.createElement('div');
     when.className = 'when';
-    when.textContent = (g.hours > 24 ? chartTime(b.ts, 99) + '، '.replace('،', LANG === 'fa' ? '،' : ',') : '') +
-      `${chartTime(b.ts, 1)} – ${chartTime(b.end, 1)}` + (b.open ? ` (${t('ov.partial')})` : '');
+    when.textContent = time;
     tip.append(when);
-    row('sw-from', bytes(b.from), t('traffic.fromOrigin'));
-    row('sw-to', bytes(b.to), t('traffic.toOrigin'));
-    row('', num(b.conns), t('col.conns'));
-    row('sw-bad', b.conns ? pct(b.problems / b.conns) : '-', t('ov.failRate'));
+    rows.forEach(row);
     tip.classList.remove('hidden');
-    const x = g.left + (cur + 0.5) * g.slot;
+    const x = g.at(cur);
     const w = tip.offsetWidth;
     tip.style.left = Math.max(0, Math.min(g.width - w, x < g.width / 2 ? x + 14 : x - w - 14)) + 'px';
   }
@@ -199,8 +219,8 @@ function chartHover(el, bars, g) {
     cursor.classList.add('hidden');
   }
   const pick = (e) => {
-    const x = e.clientX - svg.getBoundingClientRect().left - g.left;
-    if (x < 0) hide(); else show(Math.floor(x / g.slot));
+    const i = g.pick(e.clientX - svg.getBoundingClientRect().left);
+    if (i < 0) hide(); else show(i);
   };
   svg.addEventListener('pointermove', pick);
   svg.addEventListener('pointerdown', pick);
@@ -211,6 +231,73 @@ function chartHover(el, bars, g) {
     const d = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0;
     if (!d) return;
     e.preventDefault();
-    show(cur < 0 ? bars.length - 1 : cur + d);
+    show(cur < 0 ? g.count - 1 : cur + d);
   });
+}
+
+/* ================= lines ================= */
+
+/** 0 and up to four round numbers above it, the last one not below `max`. */
+function niceNumbers(max) {
+  const raw = max / 3, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 2.5, 5, 10].map((x) => x * mag).find((x) => x >= raw);
+  const ticks = [0];
+  while (ticks[ticks.length - 1] < max) ticks.push(+((ticks.length) * step).toPrecision(6));
+  return ticks;
+}
+
+/** Where a line must not go on: no value, or no sample for a while. */
+function linePieces(rows, field, step) {
+  const pieces = [];
+  let last = null;
+  rows.forEach((r) => {
+    if (r[field] == null) { last = null; return; }
+    if (last === null || r.ts - last > 2.5 * step) pieces.push([]);
+    pieces[pieces.length - 1].push(r);
+    last = r.ts;
+  });
+  return pieces;
+}
+
+/** One small chart. `c`: { title, lines: [{ field, name }], show, ticks, least },
+ *  at most two lines, all of the same unit. `data`: from GET /api/resources. */
+function drawLines(el, data, c) {
+  drawFitting(el, (width) => {
+    const height = 108, left = 46, right = 8, top = 8, axis = 18;
+    const rows = data.series, plotW = width - left - right, base = height - axis;
+    const end = Math.max(data.ts, rows[rows.length - 1].ts), start = end - data.hours * 3600;
+    const values = rows.flatMap((r) => c.lines.map((l) => r[l.field] || 0));
+    const ticks = c.ticks(Math.max(c.least, ...values)), yMax = ticks[ticks.length - 1];
+    const x = (ts) => left + Math.max(0, (ts - start) / (end - start)) * plotW;
+    const y = (v) => base - (v / yMax) * (base - top);
+    const out = ticks.map((v) => `<line class="${v ? 'grid' : 'axis'}" x1="${left}" x2="${width - right}" y1="${y(v)}" y2="${y(v)}"/>
+      <text x="${left - 6}" y="${y(v) + 4}" text-anchor="end">${esc(c.show(v).replace('.0 ', ' '))}</text>`);
+    const every = LABEL_STEPS.find((s) => (s / (end - start)) * plotW >= 62);
+    const off = new Date().getTimezoneOffset() * 60;
+    for (let ts = Math.ceil((start - off) / every) * every + off; ts < end; ts += every) {
+      if (x(ts) < width - 34) out.push(`<text x="${x(ts)}" y="${height - 3}">${esc(chartTime(ts, data.hours))}</text>`);
+    }
+    c.lines.forEach((l, i) => linePieces(rows, l.field, data.step).forEach((piece) => {
+      const points = piece.map((r) => `${x(r.ts).toFixed(1)} ${y(r[l.field]).toFixed(1)}`);
+      /* A single sample would be a line without a length. */
+      out.push(`<path class="line l${i + 1}" d="M${points.length > 1 ? points.join('L') : points[0] + 'h1'}"/>`);
+    }));
+    el.innerHTML = `<div class="chart-box" dir="ltr">
+        <svg class="chart" width="${width}" height="${height}" role="img" tabindex="0" aria-label="${esc(c.title)}">
+          <rect class="cursor line-cursor hidden" y="${top}" height="${base - top}" width="1"/>${out.join('')}</svg>
+        <div class="tip hidden" role="status"></div></div>`;
+    chartHover(el, {
+      count: rows.length, width,
+      pick: (px) => (px < left ? -1 : nearest(rows, start + ((px - left) / plotW) * (end - start))),
+      at: (i) => x(rows[i].ts), cursor: (i) => x(rows[i].ts),
+      tip: (i) => [chartWhen(rows[i].ts, data.hours), ...c.lines.map((l, n) =>
+        [n ? 'sw-to' : 'sw-from', rows[i][l.field] == null ? '-' : c.show(rows[i][l.field]), l.name])],
+    });
+  });
+}
+
+function nearest(rows, ts) {
+  let best = 0;
+  rows.forEach((r, i) => { if (Math.abs(r.ts - ts) < Math.abs(rows[best].ts - ts)) best = i; });
+  return best;
 }

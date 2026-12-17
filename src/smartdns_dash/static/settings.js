@@ -32,7 +32,7 @@ async function loadSettings() {
 
 function drawSettings() {
   if (!SET) return;
-  drawTrial(); drawAccess(); drawIdentity(); drawPeerForm(); drawUpdate();
+  drawTrial(); drawAccess(); drawIdentity(); drawPeerForm(); drawRole(); drawUpdate();
   applyRole();
 }
 
@@ -311,6 +311,28 @@ $('setPeerTest').addEventListener('click', async () => {
     $('setPeerResult').innerHTML = alertBox('error', esc(e.message));
   }
 });
+
+/* ================= what this server is for ================= */
+function drawRole() {
+  const h = SET.health;
+  $('setRole').innerHTML = [['dns', t('set.roleDns')], ['dns-psn-direct', t('set.rolePsn')],
+    ['heavy-only', t('set.roleHeavy')]].map(([role, words]) => `<label class="check">
+      <input type="radio" name="role" value="${role}" ${WRITES} ${role === h.role ? 'checked' : ''}>
+      <span>${words}</span></label>`).join('') + (h.enabled ? '' : alertBox('warn', t('set.roleOff')));
+  $('setRole').querySelectorAll('input').forEach((i) => i.addEventListener('change', () => saveRole(i.value)));
+}
+
+async function saveRole(role) {
+  let out;
+  try {
+    await post('/api/settings/health', { role });
+    out = alertBox('ok', t('set.saved'));
+  } catch (e) {
+    out = alertBox('error', esc(e.message));
+  }
+  await loadSettings();
+  $('setRoleOut').innerHTML = out;
+}
 
 /* ================= a newer version ================= */
 async function loadUpdate(force) {

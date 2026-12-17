@@ -78,7 +78,7 @@ function openPage() {
     setTimeout: () => 0, setInterval: () => 0, clearTimeout() {}, clearInterval() {},
     requestAnimationFrame: () => 0, scrollTo() {},
   }));
-  for (const name of ['app.js', 'chart.js', 'overview.js', 'settings.js']) {
+  for (const name of ['app.js', 'chart.js', 'overview.js', 'health.js', 'settings.js']) {
     vm.runInContext(readFileSync(new URL(name, STATIC), 'utf8'), context, { filename: name });
   }
 
@@ -163,6 +163,31 @@ test("one client's data never appears under another", async () => {
   await dataB.reply(about('198.51.100.2'));
   await dataA.reply(about('198.51.100.1'));
   assert.equal(p.run('LAST_GREPQ.client_ip'), '198.51.100.2');
+});
+
+test('the resource charts show the last question too', async () => {
+  const p = openPage();
+  const usage = (hours) => ({ hours, step: 60, series: [], now: null, peaks: {}, limits: {} });
+  const [slow] = await p.asked('RES_HOURS = 168; loadResources()');
+  const [quick] = await p.asked('RES_HOURS = 24; loadResources()');
+  assert.match(slow.path, /hours=168$/);
+  await quick.reply(usage(24));
+  await slow.reply(usage(168));
+  assert.equal(p.run('RES.hours'), 24);
+});
+
+test('a gap in the samples is a gap in the line', () => {
+  const p = openPage();
+  p.run('var rows = [[0, 1], [60, 2], [120, null], [180, 3], [600, 4]].map(([ts, v]) => ({ ts, v }))');
+  assert.equal(p.run("JSON.stringify(linePieces(rows, 'v', 60).map((x) => x.map((r) => r.v)))"), '[[1,2],[3],[4]]');
+});
+
+test('an axis ends at a round number that the data does not pass', () => {
+  const p = openPage();
+  for (const max of [0.07, 1, 5, 37, 99.9, 100, 6543]) {
+    const ticks = JSON.parse(p.run(`JSON.stringify(niceNumbers(${max}))`));
+    assert.ok(ticks.at(-1) >= max && ticks.at(-2) < max && ticks.length <= 5, `${max}: ${ticks}`);
+  }
 });
 
 /* ================= the live feed ================= */

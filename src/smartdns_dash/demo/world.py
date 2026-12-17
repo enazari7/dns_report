@@ -16,6 +16,7 @@ import json
 import math
 import os
 import random
+import socket
 import sqlite3
 import threading
 import time
@@ -26,6 +27,9 @@ from ..sources import domains as dom
 SPOOF_IP = "203.0.113.7"
 LOCAL_IP = "192.0.2.10"
 UPSTREAMS = ("192.0.2.53", "192.0.2.54")
+# What each site says this server's address is
+EXIT_IPS = {"api.ipify.org": "198.51.100.40", "icanhazip.com": "198.51.100.40",
+            "ifconfig.me": "198.51.100.41"}
 
 # (hostname, weight, typical bytes from the origin)
 HOSTS: list[tuple[str, int, int]] = [
@@ -166,6 +170,20 @@ class World(threading.Thread):
         return (f"{head}{origin_ip(host)}:{port} [{host}] {tx}/{tx} bytes tx "
                 f"{rx}/{rx} bytes rx {dur:.3f} seconds")
 
+    def error_lines(self, access: str) -> list[str]:
+        """What the proxy's error log says about the same connection."""
+        stamp, client = access[:19], access[20:].split(" ", 1)[0]
+        if " NONE [] " in access:
+            return [f"{stamp} Request from {client} did not include a "
+                    "hostname"]
+        if " NONE [" in access:
+            return [f"{stamp} {client} recv(server): Connection timed out, "
+                    "closing connection"]
+        if self.rng.random() < 0.1:
+            return [f"{stamp} {client} recv(client): Connection reset by "
+                    "peer, closing connection"]
+        return []
+
     def _remember(self, row: dict) -> None:
         self.ring.append(json.dumps(row))
         self._unflushed += 1
@@ -205,7 +223,7 @@ class World(threading.Thread):
 
     def burst(self, lines: int, start: float, end: float) -> None:
         """Write `lines` access-log lines spread over a period."""
-        out: dict[str, list[str]] = {"https": [], "http": []}
+        out: dict[str, list[str]] = {"https": [], "http": [], "error": []}
         done = 0
         # Bounded, because an empty allow-list proxies nothing at all.
         for _ in range(lines * 20):
@@ -214,9 +232,10 @@ class World(threading.Thread):
             got = self.visit(start + (end - start) * done / lines)
             if got:
                 out[got[0]].append(got[1])
+                out["error"] += self.error_lines(got[1])
                 done += 1
         for which, rows in out.items():
-            if rows:
+            if rows and which in self.paths:
                 self._append(self.paths[which], rows)
         self._flush_ring()
 
@@ -265,6 +284,51 @@ class World(threading.Thread):
         self._halt.set()
         if self.is_alive():
             self.join(timeout=5)
+
+
+class Resolver(threading.Thread):
+    """The server's DNS, for the health checks, on any free loopback port."""
+
+    def __init__(self, world: World, trouble: bool):
+        super().__init__(name="demo-dns", daemon=True)
+        self.world, self.trouble = world, trouble
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind(("127.0.0.1", 0))
+        self.port = self.sock.getsockname()[1]
+
+    def run(self) -> None:
+        asked = 0
+        while True:
+            try:
+                query, client = self.sock.recvfrom(512)
+                labels, i = [], 12
+                while query[i]:
+                    labels.append(query[i + 1:i + 1 + query[i]])
+                    i += 1 + query[i]
+            except OSError:
+                return                              # closed: the demo ends
+            except IndexError:
+                continue
+            name = b".".join(labels).decode("ascii", "replace")
+            asked += 1
+            rcode, address = 0, origin_ip(name)
+            if self.world.listed(name):
+                address = SPOOF_IP
+            elif name.endswith(".example.com"):
+                rcode = 2 if self.trouble and asked % 2 else 3
+            answer = b"" if rcode else (
+                b"\xc0\x0c\0\1\0\1\0\0\0\x3c\0\4" + socket.inet_aton(address))
+            head = query[:2] + bytes([0x81, 0x80 | rcode, 0, 1,
+                                      0, 0 if rcode else 1, 0, 0, 0, 0])
+            self.sock.sendto(head + query[12:i + 5] + answer, client)
+
+    def stop(self) -> None:
+        try:
+            # A close alone does not wake a thread that waits for a query.
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass                        # it still wakes it on Linux
+        self.sock.close()
 
 
 def _daily_curve(ts: float) -> float:
@@ -352,4 +416,43 @@ def seed_history(path: str, allowed: list[str], clients: int, rate: float,
             store.open_event(f.fingerprint, f.kind, f.severity, f.subject,
                              f.detail, now=start)
             store.close_event(f.fingerprint, now=end)
+    _seed_samples(store, now, min(days, 7), rng)
+    if trouble:
+        # An exit address that has changed since.
+        store.save_check("exit", now - 7200, json.dumps({
+            "id": "exit", "ran_at": now - 7200, "took_ms": 900, "level": "ok",
+            "summary": {"en": "Public 198.51.100.77, Google 198.51.100.41.",
+                        "fa": "عمومی 198.51.100.77، گوگل 198.51.100.41."},
+            "details": [], "problems": [],
+            "data": {"public": "198.51.100.77", "google": "198.51.100.41",
+                     "answered": ["public", "google"], "changed": {}}}))
     store.close()
+
+
+def _seed_samples(store, now: float, days: int, rng: random.Random) -> None:
+    """A week of made-up load that ends at what this machine shows."""
+    from .. import resources
+
+    mem, root = resources.memory(), resources.disk("/") or {}
+    end = int(now) - 60
+    old = range(end - days * 86400, end - 86400, 300)
+    rows = []
+    for ts in (*old, *range(end - 86400, end, 60)):
+        load, left = _daily_curve(ts), (end - ts) / 86400
+        rows.append({
+            **dict.fromkeys(resources.FIELDS), "ts": ts,
+            "cpu": round(9 * load * rng.uniform(0.8, 1.3), 1),
+            "load1": round(0.5 * load * rng.uniform(0.7, 1.4), 2),
+            "mem": round((mem["percent"] or 40) * rng.uniform(0.97, 1.03), 1),
+            "mem_used": mem["used"], "swap": mem["swap_percent"],
+            "disk_root": round(max(1, (root.get("percent") or 30)
+                                   - 0.4 * left), 1),
+            "conntrack": round(14 * load * rng.uniform(0.9, 1.1), 1),
+            "conntrack_n": int(36_000 * load),
+            "net_rx": int(2.4e6 * load * rng.uniform(0.7, 1.4)),
+            "net_tx": int(2.6e6 * load * rng.uniform(0.7, 1.4)),
+            "self_cpu": round(1.4 * load * rng.uniform(0.7, 1.6), 1),
+            "self_mem_bytes": int(8.8e7 * rng.uniform(0.97, 1.05)),
+            "db_bytes": int(max(4e6, 3.4e7 - 2.2e6 * left)),
+        })
+    store.add_samples(rows)

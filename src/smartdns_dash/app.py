@@ -23,7 +23,7 @@ from fastapi.responses import (
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import __version__, auth, i18n, settings_api
+from . import __version__, auth, checks, healthcenter, i18n, settings_api
 from . import config as configmod
 from . import probe as probemod
 from .config import Config
@@ -331,6 +331,36 @@ def create_app(cfg: Config) -> FastAPI:
             "problem_rate": state.store.problem_rate(minutes=hours * 60),
             "disclaimer": i18n.NOT_ACCOUNTING,
         }
+
+    # -- health checks -------------------------------------------------
+    @app.get("/api/health")
+    def api_health(sess: dict = Depends(require_session)):
+        return state.health.view()
+
+    @app.post("/api/health/run")
+    async def api_health_run(request: Request,
+                             sess: dict = Depends(require_session)):
+        # For viewers too: the checks only read.
+        require_csrf(request, sess)
+        if not cfg.health_enabled:
+            raise HTTPException(409, i18n.M(
+                "The health checks are switched off ([health] enabled).",
+                "بررسی‌های سلامت خاموش‌اند ([health] enabled)."))
+        try:
+            await state.check_now()
+        except healthcenter.Busy as exc:
+            raise HTTPException(429, exc.msg) from None
+        who, ip = actor(sess, request)
+        await asyncio.to_thread(state.store.audit, who, "health-check", "ok",
+                                actor_ip=ip)
+        return {"ok": True}
+
+    @app.get("/api/resources")
+    def api_resources(sess: dict = Depends(require_session),
+                      hours: int = 3):
+        if hours not in (3, 24, 168):
+            raise HTTPException(400, "hours must be 3, 24 or 168")
+        return {"enabled": cfg.health_enabled, **state.sampler.view(hours)}
 
     @app.get("/api/events")
     def api_events(sess: dict = Depends(require_session),
@@ -651,7 +681,7 @@ def create_app(cfg: Config) -> FastAPI:
     async def api_last_stop(unit: str,
                             sess: dict = Depends(require_operator)):
         # Operators only: these are lines of the whole system's journal.
-        if unit not in {*cfg.restart, cfg.staleness_unit}:
+        if unit not in {*cfg.restart, cfg.staleness_unit, *checks.UNITS}:
             raise HTTPException(404, "not a watched unit")
         return await asyncio.to_thread(sysinfo.before_last_stop, unit)
 

@@ -167,6 +167,37 @@ def test_an_update_in_the_demo_installs_nothing_and_says_so(
     assert run["result"] == "rolled-back" and "demo" in run["error"]
 
 
+@pytest.mark.parametrize("trouble", [False, True])
+def test_every_health_check_has_something_to_say_in_the_demo(
+        monkeypatch, trouble):
+    from smartdns_dash import healthcenter, resources
+    from smartdns_dash.sources import dnsdist
+    from smartdns_dash.store import Store
+
+    d = runner.Demo(port=19462, clients=3, rate=60, days=2, trouble=trouble)
+    for name, value in d.environ().items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(dnsdist, "DNS_PORT", d.dns.port)
+    d.start()
+    cfg = load(d.config)
+    store = Store(cfg.history_path)
+    try:
+        sampler = resources.Sampler(store)
+        assert sampler.view(168)["series"]
+        center = healthcenter.HealthCenter(cfg, store, sampler)
+        assert center.run()
+        levels = {r["id"]: r["level"] for r in center.current()}
+    finally:
+        store.close()
+        d.stop()
+    # These depend on the machine, or need a second run.
+    for name in ("server", "dashboard", "sniproxy"):
+        del levels[name]
+    wrong = {name for name, level in levels.items() if level != "ok"}
+    assert wrong == ({"services", "dns", "relay", "timers", "unbound", "exit",
+                      "kernel", "warnings"} if trouble else set())
+
+
 def test_only_documentation_and_private_addresses_are_used(demo):
     text = ""
     for rel in ("log/https_access.log", "run/ring.jsonl", "etc/dnsdist.conf"):
@@ -201,6 +232,9 @@ def test_the_stand_in_programs_refuse_what_the_demo_does_not_simulate(
                               capture_output=True, text=True, timeout=20)
 
     assert call("systemctl", "restart", "sniproxy").returncode != 0
+    assert call("setup-udp-relay.sh").returncode != 0
+    assert call("unbound-control", "reload").returncode != 0
+    assert call("curl", "https://example.com").returncode != 0
     conf = tmp_path / "client.conf"
     conf.write_text('setKey("wrong")\n')
     wrong_key = call("dnsdist", "-c", "127.0.0.1:5199", "-C", str(conf),

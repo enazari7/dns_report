@@ -28,7 +28,9 @@ def _level(findings: list[Finding]) -> str:
 
 def _is_proxy(f: Finding, unit: str) -> bool:
     return (f.fingerprint.startswith(f"service:{unit}:")
-            or f.fingerprint in (f"stale:{unit}", "traffic:problem_rate"))
+            or f.fingerprint in (f"stale:{unit}", "traffic:problem_rate",
+                                 f"health:sniproxy:origin:{unit}",
+                                 "health:exit:tunnel"))
 
 
 def assess(findings: list[Finding], rate: dict, proxy_unit: str) -> dict:

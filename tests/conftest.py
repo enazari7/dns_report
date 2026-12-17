@@ -176,6 +176,9 @@ def deployment(tmp_path):
 
         [triage]
         enabled = true
+
+        [health]
+        lock = {tmp_path / 'run' / 'health.lock'}
         """))
 
     class D:
