@@ -919,6 +919,27 @@ def test_a_check_is_one_problem_however_much_it_finds(center):
     assert len(events[0]["parts"]) == 4
 
 
+def test_with_alerts_off_what_was_open_still_closes(center, machine):
+    """Turned off after something was found: it must not stay open for ever
+    in the Events panel and the strip."""
+    machine.units["unbound"] = "failed/failed"
+    center.run()
+    state = AppState(center.cfg)
+    state.health = center
+    state._alerts_once({})
+    center.cfg.alerts_enabled = False
+    machine.units["unbound"] = "active/running"
+    center.run()
+    state._close_only({})
+    left = state.store.open_events()
+    machine.units["sniproxy"] = "failed/failed"
+    center.run()
+    state._close_only({})
+    opened = state.store.open_events()
+    state.store.close()
+    assert left == [] and opened == []
+
+
 def test_a_check_is_as_bad_as_the_worst_thing_it_found(center, machine):
     machine.units["sniproxy"] = "failed/failed"
     machine.starts("dnsdist", 60)

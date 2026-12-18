@@ -1,13 +1,9 @@
 """Alert rules and the notifier interface.
 
-Everything stays inside the dashboard for now: conditions are detected, opened
-and closed in the store, and shown in the Events panel with a badge in the
-header. Nothing is sent anywhere.
-
-The notifier layer exists so that attaching Telegram later is a new subclass and
-a config section, with no change to the rules. `LogNotifier` is the default and
-writes to the journal, which means the delivery path is exercised from day one
-instead of being written blind when it is first needed.
+Conditions are detected, opened and closed in the store, and shown in the
+Events panel with a badge in the header. Notifiers tell about an event when it
+opens and, briefly, when it ends: `LogNotifier` writes to the journal and is
+always on; a webhook and Telegram are added by their config lines.
 
 Rule design: each rule returns a fingerprint plus a bilingual detail when its
 condition is true, and nothing when it is not. The store collapses a continuing
@@ -314,15 +310,16 @@ def carried(store) -> list[Finding]:
 
 
 def reconcile(store, findings: list[Finding],
-              now: float | None = None) -> dict:
+              now: float | None = None, open_new: bool = True) -> dict:
     """Open what is true, close what no longer is.
 
     Closing matters as much as opening: an event that never resolves teaches
-    people to ignore the badge.
+    people to ignore the badge. With alerts turned off nothing is opened,
+    but what was opened before still closes when it is no longer true.
     """
     now = now or time.time()
     live = {f.fingerprint for f in findings}
-    for f in findings:
+    for f in findings if open_new else ():
         store.open_event(f.fingerprint, f.kind, f.severity, f.subject,
                          f.detail, now=now, parts=f.parts)
     closed = 0
@@ -349,6 +346,7 @@ class Notifier:
 
     def __init__(self):
         self.accepted: set[int] = set()     # events, while they are pending
+        self.ended: set[int] = set()        # their ends, likewise
         self.retry_at = 0.0                 # monotonic
 
     def enabled(self) -> bool:
@@ -356,6 +354,23 @@ class Notifier:
 
     def send(self, event: dict, lang: str = "en") -> bool:
         raise NotImplementedError
+
+    def send_resolved(self, event: dict, lang: str = "en") -> bool:
+        """That something that was told has ended. Short: the subject, and
+        how long it lasted."""
+        return self.send(resolved(event), lang)
+
+
+def resolved(event: dict) -> dict:
+    """An event that has ended, as a message of its own."""
+    took = max(0, (event.get("resolved_at") or 0)
+               - (event.get("started_at") or 0))
+    n, unit_en, unit_fa = ((round(took / 3600, 1), "h", "ساعت")
+                           if took >= 5400 else
+                           (max(1, round(took / 60)), "min", "دقیقه"))
+    return {**event, "severity": "resolved",
+            "detail_en": f"Resolved after {n:g} {unit_en}.",
+            "detail_fa": f"برطرف شد، پس از {i18n.fa(f'{n:g}')} {unit_fa}."}
 
 
 class LogNotifier(Notifier):
@@ -412,6 +427,7 @@ class WebhookNotifier(Notifier):
             "subject": event.get("subject"),
             "detail": detail,
             "started_at": event.get("started_at"),
+            "resolved_at": event.get("resolved_at"),
             "text": text.format(severity=event.get("severity", ""),
                                 subject=event.get("subject", ""),
                                 detail=detail),
@@ -455,7 +471,7 @@ class TelegramNotifier(Notifier):
         if not self.enabled():
             return False
         detail = event.get(f"detail_{lang}") or event.get("detail_en") or ""
-        icon = {"critical": "⛔", "warning": "⚠️"}.get(
+        icon = {"critical": "⛔", "warning": "⚠️", "resolved": "✅"}.get(
             event.get("severity"), "ℹ️")
         text = f"{icon} {event.get('subject', '')}\n{detail}"
         data = json.dumps({"chat_id": self.chat_id, "text": text,
@@ -521,8 +537,43 @@ def dispatch(store, notifiers: list[Notifier], lang: str = "en",
             # It may come again, when something is added to it.
             for n in active:
                 n.accepted.discard(ev["id"])
+    sent += _dispatch_ends(store, active, lang, now)
     return {"sent": sent, "skipped": skipped,
             "notifiers": [n.name for n in active]}
+
+
+# An end that could not be told in this time is not news any more.
+ENDS_KEPT_S = 3600
+
+
+def _dispatch_ends(store, active: list[Notifier], lang: str,
+                   now: float) -> int:
+    """Tell, once, that something that was told has ended."""
+    pending = store.events_pending_resolution(time.time() - ENDS_KEPT_S)
+    for n in active:
+        n.ended &= {ev["id"] for ev in pending}
+    sent = 0
+    for ev in pending:
+        delivered = False
+        for n in active:
+            if ev["id"] in n.ended or now < n.retry_at:
+                continue
+            try:
+                ok = n.send_resolved(ev, lang)
+            except Exception as exc:  # noqa: BLE001 - a notifier must not kill the poller
+                log.warning("notifier %s raised: %s", n.name, exc)
+                ok = False
+            if ok:
+                n.ended.add(ev["id"])
+                delivered = True
+            else:
+                n.retry_at = now + RETRY_S
+        sent += delivered
+        if all(ev["id"] in n.ended for n in active):
+            store.mark_resolution_notified(ev["id"])
+            for n in active:
+                n.ended.discard(ev["id"])
+    return sent
 
 
 def build_notifiers(cfg) -> list[Notifier]:

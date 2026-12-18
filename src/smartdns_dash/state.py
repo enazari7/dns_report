@@ -485,6 +485,8 @@ class AppState:
                         "open": await asyncio.to_thread(
                             self.store.open_events),
                         "summary": self.alert_summary})
+                else:
+                    await asyncio.to_thread(self._close_only, data)
                 await asyncio.to_thread(self._note_update)
                 await asyncio.to_thread(self.store.prune)
             except asyncio.CancelledError:
@@ -730,6 +732,17 @@ class AppState:
                     min_severity=self.cfg.alerts_min_severity))
         except Exception as exc:  # noqa: BLE001 - alerting must never kill the poller
             self.alert_summary = {"error": str(exc)}
+
+    def _close_only(self, status: dict) -> None:
+        """Alerts are off: nothing new is opened, but what was opened before
+        they were turned off closes when it is no longer true."""
+        try:
+            if self.store.open_events():
+                alertmod.reconcile(self.store, self._findings(
+                    status, self.store.problem_rate(minutes=15)),
+                    open_new=False)
+        except Exception as exc:  # noqa: BLE001 - must never kill the poller
+            print(f"events: {exc}", flush=True)
 
     # -- the other server ----------------------------------------------
     def _peer_args(self) -> tuple:

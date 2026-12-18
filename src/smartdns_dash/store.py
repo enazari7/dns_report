@@ -81,7 +81,8 @@ CREATE TABLE IF NOT EXISTS events (
     occurrences INTEGER NOT NULL DEFAULT 1,
     notified_at REAL,
     acked_at    REAL,
-    parts       TEXT NOT NULL DEFAULT '[]'
+    parts       TEXT NOT NULL DEFAULT '[]',
+    resolved_notified_at REAL
 );
 CREATE INDEX IF NOT EXISTS events_open
     ON events(resolved_at, fingerprint);
@@ -205,10 +206,17 @@ class Store:
             conn.executescript(_SCHEMA)
             # New in 1.5.1. With a default, so that an update that fails and
             # goes back to the version before can still write here.
-            if "parts" not in {r["name"] for r in conn.execute(
-                    "PRAGMA table_info(events)")}:
+            have = {r["name"] for r in conn.execute(
+                "PRAGMA table_info(events)")}
+            if "parts" not in have:
                 conn.execute("ALTER TABLE events ADD COLUMN "
                              "parts TEXT NOT NULL DEFAULT '[]'")
+            # New in 1.5.2. What ended before it was there is not news.
+            if "resolved_notified_at" not in have:
+                conn.execute("ALTER TABLE events ADD COLUMN "
+                             "resolved_notified_at REAL")
+                conn.execute("UPDATE events SET resolved_notified_at = "
+                             "resolved_at WHERE resolved_at IS NOT NULL")
             conn.execute(
                 "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
                 ("schema_version", str(SCHEMA_VERSION)))
@@ -352,6 +360,27 @@ class Store:
     def mark_notified(self, event_id: int, now: float | None = None) -> None:
         self._exec("UPDATE events SET notified_at = ? WHERE id = ?",
                    (now or time.time(), int(event_id)))
+
+    def events_pending_resolution(self, since: float) -> list[dict]:
+        """Events that were told and have ended since then, but whose end
+        has not been told yet. Older ones are not news any more (a version
+        before 1.5.2 may have closed them)."""
+        if not self._has_column("events", "resolved_notified_at"):
+            return []
+        return self._query(
+            "SELECT * FROM events WHERE resolved_at IS NOT NULL "
+            "AND resolved_at >= ? AND notified_at IS NOT NULL "
+            "AND resolved_notified_at IS NULL ORDER BY resolved_at",
+            (since,))
+
+    def mark_resolution_notified(self, event_id: int,
+                                 now: float | None = None) -> None:
+        self._exec("UPDATE events SET resolved_notified_at = ? WHERE id = ?",
+                   (now or time.time(), int(event_id)))
+
+    def _has_column(self, table: str, column: str) -> bool:
+        return any(r["name"] == column for r in self._query(
+            f"PRAGMA table_info({table})"))
 
     # -- service starts ------------------------------------------------
     def note_start(self, unit: str, key: str, started_at: float,
