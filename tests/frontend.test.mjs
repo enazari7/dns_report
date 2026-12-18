@@ -777,3 +777,20 @@ test('every list shows a time the same way: today the time, before that the date
   // How long ago is there on hover.
   assert.match(p.$('auBody').innerHTML, /<td title="60s ago">/);
 });
+
+test('no Health tile is left alone on the last row, at any width', () => {
+  /* Laid out in a browser at 1366, 1200, 900 and 375 pixels: these are the
+     rules that do it. Twelve tracks; a short last row shares the row. */
+  const css = readFileSync(new URL('style.css', STATIC), 'utf8').replace(/\s+/g, ' ');
+  assert.match(css, /\.checks \{ display: grid; grid-template-columns: repeat\(12, minmax\(0, 1fr\)\)/);
+  const rule = (sel, span) => assert.ok(css.includes(`${sel} { grid-column: span ${span}; }`), `${sel} spans ${span}`);
+  const wide = (n) => `.checks:not(:has(> [open])) > :nth-child(${n}n+1)`;
+  rule('.checks > *', 3);                                           // four in a row
+  rule(`${wide(4)}:last-child`, 12);
+  rule(`${wide(4)}:nth-last-child(2) ~ *`, 6);
+  rule(`${wide(4)}:nth-last-child(3) ~ *`, 4);
+  rule(`${wide(3)}:last-child`, 12);                                // three in a row
+  rule(`${wide(3)}:nth-last-child(2) ~ *`, 6);
+  rule(`${wide(2)}:last-child`, 12);                                // two in a row
+  assert.ok(!/\.checks \{ grid-template-columns: repeat\([234],/.test(css), 'no breakpoint goes back to plain columns');
+});
