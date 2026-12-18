@@ -37,12 +37,12 @@ PASSWORD_HASH = auth.hash_password(PASSWORD)
 VIEWER_PASSWORD_HASH = auth.hash_password(VIEWER_PASSWORD)
 
 REFERENCE_LINE = (
-    "2026-08-02 15:17:14 198.51.100.20:39460 -> 172.20.46.2:443 -> "
-    "129.226.1.156:443 [sg.msdkfaas.com] 4363/4363 bytes tx 1628/1628 "
+    "2026-08-02 15:17:14 198.51.100.20:39460 -> 192.0.2.46:443 -> "
+    "203.0.113.156:443 [sg.msdkfaas.com] 4363/4363 bytes tx 1628/1628 "
     "bytes rx 0.751 seconds"
 )
 NO_SNI_LINE = (
-    "2026-08-02 15:17:20 198.51.100.20:39461 -> 172.20.46.2:443 -> NONE "
+    "2026-08-02 15:17:20 198.51.100.20:39461 -> 192.0.2.46:443 -> NONE "
     "[] 0/0 bytes tx 0/0 bytes rx 0.002 seconds"
 )
 
@@ -268,6 +268,19 @@ def _is_loopback(host) -> bool:
 
 
 @pytest.fixture(autouse=True)
+def own_lock(tmp_path_factory, monkeypatch):
+    """The lock that an update, install.py and `reconfigure` share, in a
+    place of the test's own instead of /run. Returns its path."""
+    from smartdns_dash import oplock, updater
+    path = str(tmp_path_factory.mktemp("lock") / "smartdns-dashboard.lock")
+    monkeypatch.setattr(oplock, "PATH", path)
+    monkeypatch.setattr(updater, "LOCK", path)
+    monkeypatch.setattr(updater, "_lock_fd", None)
+    monkeypatch.delenv(updater.LOCK_FD_VAR, raising=False)
+    return path
+
+
+@pytest.fixture(autouse=True)
 def no_network(monkeypatch):
     """Refuse any connection or lookup that would leave this machine."""
     real_connect = socket.socket.connect
@@ -336,6 +349,16 @@ def stub_dig(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_firewall(monkeypatch):
+    """ufw and iptables change this machine's firewall. A test that wants
+    them gives the module a pretend `run` of its own."""
+    from smartdns_dash import firewall
+    real = firewall.shutil.which
+    monkeypatch.setattr(firewall.shutil, "which", lambda name, *a, **k: (
+        None if name in ("ufw", "iptables") else real(name, *a, **k)))
+
+
+@pytest.fixture(autouse=True)
 def no_login_delay(monkeypatch):
     """The app sleeps after a failed login to blunt guessing. Correct in
     production, dead time in a test."""
@@ -373,8 +396,8 @@ def _log_line(seconds_ago: float, sni: str, from_origin: int, to_origin: int,
     ts = (datetime.datetime.now()
           - datetime.timedelta(seconds=seconds_ago)).strftime(
               "%Y-%m-%d %H:%M:%S")
-    origin = "NONE" if not sni else "129.226.1.156:443"
-    return (f"{ts} {client}:39460 -> 172.20.46.2:443 -> {origin} "
+    origin = "NONE" if not sni else "203.0.113.156:443"
+    return (f"{ts} {client}:39460 -> 192.0.2.46:443 -> {origin} "
             f"[{sni}] {from_origin}/{from_origin} bytes tx "
             f"{to_origin}/{to_origin} bytes rx 0.751 seconds\n")
 

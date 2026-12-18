@@ -46,17 +46,19 @@ that depend on them explain why they are empty.
 | `sniproxy` writing access logs | the live feed | `ls /var/log/sniproxy/` |
 | `dnsutils` (optional) | the Lookup panel | `dig -v` |
 | `tcpdump` (optional) | the Port watch panel | `tcpdump --version` |
-| Outbound HTTPS to pypi.org | installing dependencies | `curl -sI https://pypi.org \| head -1` |
+| Outbound HTTPS to pypi.org and files.pythonhosted.org | installing dependencies | `curl -sI https://pypi.org \| head -1` |
 
 The dashboard needs `/etc/smartdns/smartdns.env` to contain the dnsdist console
 key, and that key to work:
 
 ```bash
 . /etc/smartdns/smartdns.env
-dnsdist -c 127.0.0.1:5199 -k "$SMARTDNS_DNSDIST_KEY" -e 'showServers()'
+dnsdist -c 127.0.0.1:5199 -C <(printf 'setKey("%s")\n' "$SMARTDNS_DNSDIST_KEY") -e 'showServers()'
 ```
 
-If that fails, fix it first — half the panels depend on it.
+If that fails, fix it first — half the panels depend on it. The key goes in
+through `-C` and a pipe, as the dashboard does it, and not with `-k`: an
+argument is visible to every user in the process list.
 
 ---
 
@@ -119,6 +121,14 @@ Either one:
 10. enables and starts the service.
 
 Re-running upgrades the code and leaves the config alone.
+
+- `--no-start` does all of it except step 10: the service is neither enabled
+  nor started.
+- `--force-config` writes a new config even though there is one; the old one
+  is kept as `config.ini.<time>.bak`. The new one is made from the options and
+  the defaults alone: a new password, a new `secret_key` (everyone is logged
+  out), the port chosen again unless `--port` is given.
+- `python3 install.py --help` lists every option.
 
 Non-interactive, for a provisioning script:
 
@@ -240,7 +250,9 @@ This is plain HTTP, so the password crosses the network unencrypted. Use it on a
 private network, or add a certificate (`--tls CERT,KEY`). `--allow-ips A,B` limits
 who may connect at all.
 
-The **Settings** panel does all of this without a restart by hand. A new address,
+The **Settings** panel does the same for the address, port, allowed addresses and
+trusted proxy, without a restart by hand; a certificate is set on the command
+line only (`reconfigure --tls`, or `make-cert --write-config`). A new address,
 port or allow-list goes back after 2 minutes unless you press Keep. Back to the
 SSH tunnel: `reconfigure --listen 127.0.0.1`, then restart.
 
@@ -316,10 +328,12 @@ comment needs a line of its own: after a value it becomes part of the value.
 
 ```ini
 [auth]
-; a second account that can see everything and change nothing
-viewer_username = viewer
-; the output of: smartdns-dashboard hash-password
-viewer_password_hash =
+; a second account that can see everything and change nothing. Set both
+; lines or neither: a name without a hash stops the service from starting.
+; The hash is what `smartdns-dashboard hash-password` prints after
+; "password_hash = "; here the line is called viewer_password_hash.
+; viewer_username = viewer
+; viewer_password_hash = scrypt$...
 
 [history]
 ; diagnostic history: events, audit, domain registry, traffic charts
@@ -354,6 +368,11 @@ enabled = false
 enabled = false
 ```
 
+The installer can create the viewer for you: `--viewer-password-file F` writes
+both lines into a **new** config (Step 2). On a server that already has one it
+leaves the config alone and says which options it ignored; there, use
+`hash-password` and the two lines above.
+
 ---
 
 ## Step 9 — Know the daily workflow
@@ -387,8 +406,11 @@ smartdns-dashboard update
 ```
 
 Both check the download, keep the version that runs now, and put it back if the
-new one does not answer. That needs version 1.4.0 and access to github.com.
-Otherwise:
+new one does not answer. That needs version 1.4.0 and access to github.com, and
+to PyPI (pypi.org and files.pythonhosted.org) whenever the release pins other
+versions of the Python packages (`requirements.txt`, `constraints.txt`), or
+when the virtualenv has to be rebuilt (an OS upgrade replaced its Python).
+Otherwise PyPI is not contacted. Without github.com:
 
 ```bash
 cd /root/dns_report && git pull
@@ -398,6 +420,43 @@ sudo bash deploy/install.sh
 
 The config is left alone; the systemd unit is replaced. Read `CHANGELOG.md`
 for anything that needs an action, then run `smartdns-dashboard doctor`.
+
+An update, `install.py` and `smartdns-dashboard reconfigure` run one at a time:
+while one runs, the others refuse and say which one runs, since when, and its
+pid. The command-line `update` also waits for a settings change on trial to be
+kept or undone, as the Settings panel does.
+
+### An update that was interrupted
+
+A reboot or a killed update leaves it half-way; the Settings panel then says
+*interrupted*. How far it came is the `stage` in
+`/var/lib/smartdns-dashboard/update/state.json`, the log is in
+`journalctl -u smartdns-dashboard-update`.
+
+- `download` or `backup`: nothing was replaced. Delete a half copy, if there is
+  one: `rm -rf /opt/smartdns-dashboard.previous.new`.
+- `install`, `check` or `rollback`: the simplest way back is to run an
+  `install.py` again, of the version you want: `sudo python3 install.py --yes`.
+  It keeps the config, the password and the history. Or put the version
+  before back by hand, from the complete copy the update made before it
+  replaced anything:
+
+```bash
+systemctl stop smartdns-dashboard
+rm -rf /opt/smartdns-dashboard.failed
+mv /opt/smartdns-dashboard /opt/smartdns-dashboard.failed
+mv /opt/smartdns-dashboard.previous /opt/smartdns-dashboard
+cp /var/lib/smartdns-dashboard/update/previous.service \
+   /etc/systemd/system/smartdns-dashboard.service
+systemctl daemon-reload
+systemctl start smartdns-dashboard
+rm -rf /opt/smartdns-dashboard.failed
+```
+
+If `/opt/smartdns-dashboard.previous` is not there any more, the rollback had
+moved it back already: only the `cp`, `daemon-reload` and `start` are left.
+(`/var/lib/smartdns-dashboard` is the folder of `[history] path`, if you moved
+that.)
 
 Several servers at once: [FLEET.md](FLEET.md). A cloned VM:
 [CLONING.md](CLONING.md).

@@ -7,6 +7,7 @@ it exists to observe.
 
 from __future__ import annotations
 
+import dataclasses
 import re
 
 import pytest
@@ -217,7 +218,7 @@ def test_spoof_detection_ignores_upstream_resolvers(tmp_path):
 
 def test_spoof_detection_ignores_private_addresses(tmp_path):
     f = tmp_path / "dnsdist.conf"
-    f.write_text('setLocal("0.0.0.0:53")\nlocal x = "172.20.46.2"\n')
+    f.write_text('setLocal("0.0.0.0:53")\nlocal x = "192.0.2.46"\n')
     assert scan_dnsdist(str(f)).ip == ""
 
 
@@ -247,8 +248,11 @@ def test_self_ips_includes_the_spoof_target(cfg):
     ("garbage", "203.0.113.45", False),
 ])
 def test_allowed_client(deployment, allow, addr, expected):
-    _rewrite(deployment.config, allow_ips=allow)
-    c = load(deployment.config)
+    # `load` refuses an entry that is no address (K2); one set some other way
+    # still never matches.
+    _rewrite(deployment.config, allow_ips="")
+    c = dataclasses.replace(load(deployment.config),
+                            allow_ips=cfgmod._split_list(allow))
     assert cfgmod.allowed_client(c, addr) is expected
 
 
@@ -301,8 +305,8 @@ def test_forwarded_for_is_trusted_only_from_an_allowed_proxy(deployment):
         other = c.post("/login", data={"username": "admin", "password": "x"},
                        headers={"X-Forwarded-For": "198.51.100.4"},
                        follow_redirects=False)
-    assert "Too+many" in locked.headers["location"]
-    assert "Invalid" in other.headers["location"], \
+    assert "error=locked&" in locked.headers["location"]
+    assert other.headers["location"].endswith("error=bad"), \
         "one client's lockout must not affect another"
 
 
@@ -320,7 +324,7 @@ def test_forged_forwarded_for_is_ignored_from_an_untrusted_peer(deployment):
         r = c.post("/login", data={"username": "admin", "password": "x"},
                    headers={"X-Forwarded-For": "9.9.9.9"},
                    follow_redirects=False)
-    assert "Too+many" in r.headers["location"], \
+    assert "error=locked&" in r.headers["location"], \
         "a client must not mint a fresh rate-limit bucket per guess"
 
 
@@ -405,3 +409,59 @@ def test_reconfigure_puts_the_config_back_if_the_result_cannot_be_read(
 def test_metrics_without_a_token_are_pointed_out_behind_a_proxy_too(deployment):
     _rewrite(deployment.config, token="", behind_proxy="true")
     assert any("/metrics" in str(w) for w in cfgmod.warnings(load(deployment.config)))
+
+
+# --------------------------------------------------------------------------
+# a value is the whole of its line (K2)
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("section,key,value,what", [
+    ("server", "port", "9450 ; the second one", "a whole number"),
+    ("health", "enabled", "true ; on", "true or false"),
+    ("health", "cpu_percent", "80 # warn earlier", "a number"),
+    ("server", "allow_ips", "203.0.113.45, 10.8.0.0/24 ; vpn",
+     "addresses or networks"),
+])
+def test_a_comment_after_a_value_stops_the_start_and_names_the_line(
+        deployment, section, key, value, what):
+    """Never a default instead without a word: the line is named, and the
+    value is not repeated (it may be a secret)."""
+    with open(deployment.config, encoding="utf-8") as fh:
+        lines = fh.read().split("\n")
+    at = lines.index(f"[{section}]") + 1
+    lines.insert(at, f"{key} = {value}")
+    # The key may be there already further down: take that one out.
+    lines = [line for n, line in enumerate(lines)
+             if n == at or not (line.split("=")[0].strip() == key
+                                and _section_of(lines, n) == section)]
+    with open(deployment.config, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines))
+    with pytest.raises(ConfigError) as err:
+        load(deployment.config)
+    said = str(err.value)
+    assert f"line {at + 1}: [{section}] {key} must be {what}" in said
+    assert "comment" in said and value not in said
+
+
+def _section_of(lines, n):
+    for line in reversed(lines[:n]):
+        if line.startswith("["):
+            return line.strip("[]")
+    return ""
+
+
+def test_values_without_comments_still_load(deployment):
+    _rewrite(deployment.config, allow_ips="203.0.113.45, 10.8.0.0/24")
+    assert load(deployment.config).allow_ips == ["203.0.113.45",
+                                                 "10.8.0.0/24"]
+
+
+def test_an_allow_list_behind_an_untrusted_local_proxy_is_warned_about(
+        deployment):
+    _rewrite(deployment.config, allow_ips="203.0.113.45, 127.0.0.1")
+    c = load(deployment.config)
+    assert not c.is_public_bind and not c.behind_proxy
+    assert any("keeps nobody out" in str(w) for w in cfgmod.warnings(c))
+    _rewrite(deployment.config, allow_ips="")
+    assert not any("keeps nobody out" in str(w)
+                   for w in cfgmod.warnings(load(deployment.config)))

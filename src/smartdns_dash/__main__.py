@@ -23,7 +23,17 @@ import os
 import socket
 import sys
 
-from . import __version__, auth, expose, i18n, identity, settings, update
+from . import (
+    __version__,
+    auth,
+    expose,
+    firewall,
+    i18n,
+    identity,
+    oplock,
+    settings,
+    update,
+)
 from .config import (
     DEFAULT_CONFIG_PATH,
     ConfigError,
@@ -254,7 +264,16 @@ def main(argv: list[str] | None = None) -> int:
         return _make_cert(cfg, args)
 
     if cmd == "reconfigure":
-        return _reconfigure(cfg, args)
+        if args.show:
+            return _reconfigure(cfg, args)
+        try:
+            # Not while an update or install.py replaces things under it.
+            with oplock.held("reconfigure"):
+                return _reconfigure(cfg, args)
+        except oplock.Busy as exc:
+            print(f"refused, nothing was changed:\n  {exc}", file=sys.stderr)
+            _cli_audit(cfg, "refused", detail=i18n.pick(exc.msg))
+            return 2
 
     if cmd == "update":
         return update.command(cfg, args.check, args.to_version)
@@ -299,6 +318,7 @@ def _serve(cfg, undone: dict | None = None) -> int:
     def undo():
         trial = settings.revert(cfg.path)
         if trial:
+            trial["reason"] = "the new settings did not start"
             print("the new settings do not work, the old ones are back",
                   file=sys.stderr)
         return trial
@@ -346,6 +366,9 @@ def _serve(cfg, undone: dict | None = None) -> int:
 
         server = Server(uvicorn.Config(app, **kwargs))
         app.state.dash.trial.restart = server.start_again
+        # The rules follow the config it starts with: also one that a revert
+        # brought back while it was not running.
+        app.state.dash.firewall_sync(cfg, "dashboard (start)")
         if undone:
             app.state.dash.trial_ended(undone)
             undone = None
@@ -490,12 +513,15 @@ def _reconfigure(cfg, args) -> int:
                 if c[:2] not in {t[:2] for t in todo}] + todo
     except expose.ExposeError as exc:
         print(f"\nrefused, nothing was changed:\n  {exc}", file=sys.stderr)
+        _cli_audit(cfg, "refused", detail=str(exc))
         return 2
 
     if args.accept_identity and args.new_identity:
         print("\nrefused, nothing was changed:\n  --accept-identity says this "
               "is the same server, --new-identity that it is not",
               file=sys.stderr)
+        _cli_audit(cfg, "refused", detail="--accept-identity together with "
+                   "--new-identity")
         return 2
     try:
         password = _new_password(args)
@@ -503,6 +529,7 @@ def _reconfigure(cfg, args) -> int:
             identity.history_files(cfg)         # refuses a wrong path now
     except identity.IdentityError as exc:
         print(f"\nrefused, nothing was changed:\n  {exc}", file=sys.stderr)
+        _cli_audit(cfg, "refused", detail=str(exc))
         return 2
     reset_secret = args.reset_secret or args.new_identity
 
@@ -529,6 +556,7 @@ def _reconfigure(cfg, args) -> int:
             identity.stop_service()
         except identity.IdentityError as exc:
             print(f"\nrefused: {exc}", file=sys.stderr)
+            _cli_audit(cfg, "refused", detail=str(exc))
             return 2
 
     print()
@@ -542,15 +570,38 @@ def _reconfigure(cfg, args) -> int:
         secrets.append(("auth", "password_hash", auth.hash_password(password)))
         print("  [auth] password_hash = (new - this user has to log in again)")
 
+    before = [(s, k, settings.current(cfg, s, k)) for s, k, _ in todo]
+    target = ", ".join([k for _, k, _ in todo] + [k for _, k, _ in secrets])
     try:
         new, backup = settings.write(cfg.path, todo + secrets)
     except settings.SettingsError as exc:
         print(f"\nthe result does not validate, restoring the backup:\n\n"
               f"{exc}", file=sys.stderr)
+        _cli_audit(cfg, "failed", target, detail=str(exc)[:2000])
         if restart:
             identity.start_service()
         return 2
     print(f"  backup: {backup}")
+    # Never the values of the secrets: only that they were renewed. After a
+    # new identity, in the new history: the old one goes with the original.
+    def applied() -> None:
+        _cli_audit(new, "applied", target,
+                   diff=settings.describe(before, todo),
+                   detail="; ".join(
+                       ["new identity"] * bool(args.new_identity)
+                       + [f"[{s}] {k} renewed" for s, k, _ in secrets]),
+                   backup=os.path.basename(backup))
+    if not args.new_identity:
+        applied()
+    if new.superseded:
+        p = new.superseded
+        print("  note: this ended the Settings change on trial by "
+              f"{p['by']}; what was written here stays", file=sys.stderr)
+        _cli_audit(new, "superseded", ", ".join(k for _, k, _ in p["after"]),
+                   action=f"settings:{p['what']}",
+                   detail=f"the change on trial by {p['by']} was ended by "
+                   "reconfigure, which wrote the same settings")
+    _cli_firewall(new)
 
     if args.new_identity:
         try:
@@ -563,6 +614,12 @@ def _reconfigure(cfg, args) -> int:
             if restart:
                 identity.start_service()
             return 1
+        # They hold the secrets of the server this one was cloned from.
+        gone = settings.drop_backups(new.path)
+        if gone:
+            print(f"  deleted {gone} earlier backup(s) of config.ini: they "
+                  "hold the original server's secrets")
+        applied()
         for line in _left_from_the_original(new):
             print(f"  note: {line}")
 
@@ -585,6 +642,45 @@ def _reconfigure(cfg, args) -> int:
               "smartdns-dashboard -n 50", file=sys.stderr)
         return 1
     return 0
+
+
+CLI_ACTOR = "cli/root"
+
+
+def _cli_audit(cfg, outcome: str, target: str = "", *,
+               action: str = "reconfigure", detail: str = "", diff: str = "",
+               backup: str = "") -> None:
+    """Into the same audit log as the panel's changes. Without history
+    there is no log to write to; that is said."""
+    if not cfg.history_enabled:
+        return
+    from .store import Store
+    store = Store(cfg.history_path, cfg.history_retention_days)
+    try:
+        store.audit(CLI_ACTOR, action, outcome, target, detail=detail,
+                    diff=diff, backup=backup)
+    finally:
+        store.close()
+    if store.error:
+        print(f"  note: not in the audit log: {store.error}", file=sys.stderr)
+
+
+def _cli_firewall(cfg) -> None:
+    """The dashboard's own ufw rules, made to fit what was just written.
+    Every rule added or removed is in the audit log."""
+    rep = firewall.sync(cfg)
+    for what in rep.added:
+        print(f"  ufw: allowed {what}")
+        _cli_audit(cfg, "applied", f"allow {what}", action="firewall")
+    for what in rep.removed:
+        print(f"  ufw: removed {what}")
+        _cli_audit(cfg, "applied", f"remove {what}", action="firewall")
+    for what in rep.failed:
+        print(f"  ufw: FAILED {what}", file=sys.stderr)
+        _cli_audit(cfg, "failed", what[:200], action="firewall",
+                   detail=what[:2000])
+    for w in i18n.pick_all(rep.warnings):
+        print(f"  ufw: {w}")
 
 
 def _new_password(args) -> str | None:

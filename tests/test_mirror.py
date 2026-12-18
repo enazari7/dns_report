@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from smartdns_dash import i18n
 from smartdns_dash.sources import domains as dom
 from smartdns_dash.sources import peer
 
@@ -79,8 +80,9 @@ def test_a_list_that_arrives_incomplete_is_not_used(other):
     assert r["ok"] is False and r["state"] == "unchanged"
     assert other.domains.read_text() == LIST
     assert not other.log.exists()
-    assert sorted(os.listdir(other.domains.parent)) == ["domains.txt",
-                                                        "update.sh"]
+    # The lock file stays, as it has to (see domains.lock_path).
+    assert sorted(os.listdir(other.domains.parent)) == [
+        ".domains.txt.dash.lock", "domains.txt", "update.sh"]
 
 
 def test_a_file_that_is_not_the_expected_one_is_left_alone(other):
@@ -149,6 +151,7 @@ def both(cfg, deployment, monkeypatch):
                 "token": p["token"], "confirm": p["target"]}).json()
 
         b.preview, b.apply = preview, apply
+        b.state = c.app.state.dash
         yield b
 
 
@@ -255,3 +258,162 @@ def _bytes_file(other):
     f = other.domains.parent / "mine"
     f.write_bytes(b"a.example.com # \xe9\n")
     return f
+
+
+# --------------------------------------------------------------------------
+# one writer of a list at a time, from either server
+# --------------------------------------------------------------------------
+
+def test_the_other_server_refuses_while_its_list_is_being_written(other):
+    with dom.writing(str(other.domains)) as mine:
+        assert mine
+        r = _send(other, LIST + "b.example.com\n")
+    assert r["ok"] is False and r["state"] == "unchanged", r
+    assert "being written" in r["error"]
+    assert other.domains.read_text() == LIST
+    assert not other.log.exists()
+    # ...and once the other writer is done, it is written.
+    assert _send(other, LIST + "b.example.com\n")["ok"] is True
+
+
+def test_the_lock_over_there_is_held_until_the_restarts_are_done(other):
+    """...and is the file this server's own writes lock (dom.writing)."""
+    lock = dom.lock_path(str(other.domains))
+    check = (f'if flock -n "{lock}" true; then echo "$0 FREE" >> {other.log};'
+             f' else echo "$0 HELD" >> {other.log}; fi; '
+             f'[ -e /proc/$$/fd/9 ] && echo "$0 FD9" >> {other.log}; :')
+    _script(pathlib.Path(other.update), check)
+    _script(other.bin / "systemctl", check)
+    r = _send(other, LIST + "b.example.com\n")
+    assert r["ok"] is True, r
+    ran = other.log.read_text().split("\n")
+    assert [line.split()[-1] for line in ran if line] == ["HELD"] * 3, ran
+    with dom.writing(str(other.domains)) as mine:
+        assert mine                     # and it is free again
+
+
+def test_this_server_refuses_while_its_list_is_being_written(deployment):
+    path = str(deployment.domains)
+    with dom.writing(path):
+        r = dom.apply_plan(dom.build_add_plan(path, "c.example.com"), path,
+                           str(deployment.backups),
+                           str(deployment.update_script), [])
+    assert r["ok"] is False and r["error"] == i18n.LIST_BEING_WRITTEN
+    assert r["steps"] == [] and "c.example.com" not in deployment.domains \
+        .read_text()
+
+
+def test_a_restore_waits_for_no_other_writer(deployment):
+    path = str(deployment.domains)
+    bak = dom.backup(path, str(deployment.backups))
+    with dom.writing(path):
+        r = dom.restore_backup(bak, path, str(deployment.backups),
+                               str(deployment.update_script), [])
+    assert r["ok"] is False and r["error"] == i18n.LIST_BEING_WRITTEN
+
+
+# --------------------------------------------------------------------------
+# "apply to both" that stops half-way
+# --------------------------------------------------------------------------
+
+def _open_alert(state) -> dict | None:
+    state._alerts_once(state._status_once())
+    return next((e for e in state.store.open_events()
+                 if e["fingerprint"] == "peer:diverged"), None)
+
+
+@pytest.mark.parametrize("answer, new_there", [
+    ({"state": "changed", "error": "restart sniproxy failed"}, True),
+    ({"state": "unknown", "error": "ssh to 192.0.2.2 timed out"}, None),
+])
+def test_a_half_done_change_opens_the_alert_until_the_lists_agree(
+        both, deployment, answer, new_there):
+    before = deployment.domains.read_text()
+    both.answer = {"ok": False, "differs": False, "steps": [], **answer}
+    p = both.preview()
+    r = both.apply(p)
+    assert r["ok"] is False and r["local"] is None
+    state = both.state
+    d = state.last_peer_diff
+    assert d["in_sync"] is False and d["split"]["peer"] == answer["state"]
+    assert d["split"]["here_changed"] is False
+    here = hashlib.sha256(before.encode()).hexdigest()
+    assert d["my_sha256"] == here
+    ev = _open_alert(state)
+    assert ev is not None
+    assert here[:12] in ev["detail_en"] and "not changed" in ev["detail_en"]
+    assert "dl.newgame.net" in ev["detail_en"]
+    assert ("the new list" in ev["detail_en"]) is bool(new_there)
+    assert ("not known whether" in ev["detail_en"]) is not bool(new_there)
+    assert "اینجا" in ev["detail_fa"]
+    # The audit log has it as what it was.
+    [row] = state.store.audit_log(action="mirror:add")
+    assert row["outcome"] == "peer-failed" and row["diff"]
+
+    # Compared again: still the new list over there, so still open...
+    both.theirs = before + "dl.newgame.net  # added\n"
+    state._recheck_peer()
+    assert state.last_peer_diff["in_sync"] is False
+    assert state.last_peer_diff["split"]["peer"] == answer["state"]
+    assert state.last_peer_diff["only_theirs"] == ["dl.newgame.net"]
+    assert _open_alert(state) is not None
+    # ...until somebody puts the two right.
+    both.theirs = before
+    state._recheck_peer()
+    assert state.last_peer_diff["in_sync"] is True
+    assert _open_alert(state) is None
+
+
+def test_a_change_that_failed_here_after_the_peer_opens_the_alert(
+        both, deployment):
+    deployment.update_script.write_text("#!/bin/sh\nexit 1\n")
+    r = both.apply(both.preview())
+    assert r["ok"] is False and r["local"]["ok"] is False
+    d = both.state.last_peer_diff
+    assert d["in_sync"] is False and d["only_theirs"] == ["dl.newgame.net"]
+    assert d["their_sha256"] == hashlib.sha256(
+        both.sent[0][-2].encode()).hexdigest()
+    assert _open_alert(both.state) is not None
+    [row] = both.state.store.audit_log(action="mirror:add")
+    assert row["outcome"] == "failed"
+
+
+def test_nothing_is_said_when_the_peer_kept_the_old_list(both):
+    both.answer = {"ok": False, "differs": False, "steps": [],
+                   "state": "unchanged", "error": "update failed"}
+    both.apply(both.preview())
+    assert both.state.last_peer_diff is None
+    assert _open_alert(both.state) is None
+
+
+def test_a_change_to_both_that_worked_says_nothing_either(both):
+    assert both.apply(both.preview())["ok"] is True
+    assert _open_alert(both.state) is None
+    [row] = both.state.store.audit_log(action="mirror:add")
+    assert row["outcome"] == "applied"
+
+
+@pytest.mark.parametrize("setup, outcome", [
+    ("file-changed", "refused"),
+    ("lists-differ", "refused"),
+    ("files-differ", "refused"),
+])
+def test_a_change_to_both_that_stops_early_is_in_the_audit_log(
+        both, deployment, setup, outcome):
+    p = both.preview()
+    if setup == "file-changed":
+        deployment.domains.write_text(
+            deployment.domains.read_text() + "late.example.com\n")
+        both.theirs = deployment.domains.read_text()
+    elif setup == "lists-differ":
+        both.theirs += "theirs.example.com\n"
+    else:
+        both.answer = {"ok": False, "differs": True, "steps": [],
+                       "state": "unchanged", "error": "not the same file"}
+    r = both.apply(p)
+    assert r["ok"] is False and r["error"]
+    [row] = both.state.store.audit_log(action="mirror:add")
+    assert row["outcome"] == outcome and row["detail"]
+    # The lists that differ before anything is written are flagged too.
+    diverged = setup == "lists-differ"
+    assert (_open_alert(both.state) is not None) is diverged

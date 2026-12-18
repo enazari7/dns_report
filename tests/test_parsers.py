@@ -22,8 +22,8 @@ from smartdns_dash.sources import sniproxy_log as slog
 # --------------------------------------------------------------------------
 
 REFERENCE_LINE = (
-    "2026-08-02 15:17:14 198.51.100.20:39460 -> 172.20.46.2:443 -> "
-    "129.226.1.156:443 [sg.msdkfaas.com] 4363/4363 bytes tx 1628/1628 "
+    "2026-08-02 15:17:14 198.51.100.20:39460 -> 192.0.2.46:443 -> "
+    "203.0.113.156:443 [sg.msdkfaas.com] 4363/4363 bytes tx 1628/1628 "
     "bytes rx 0.751 seconds"
 )
 
@@ -33,9 +33,9 @@ def test_reference_line_fields():
     assert r is not None
     assert r["client_ip"] == "198.51.100.20"
     assert r["client_port"] == 39460
-    assert r["listener_ip"] == "172.20.46.2"
+    assert r["listener_ip"] == "192.0.2.46"
     assert r["listener_port"] == 443
-    assert r["origin_ip"] == "129.226.1.156"
+    assert r["origin_ip"] == "203.0.113.156"
     assert r["origin_port"] == 443
     assert r["sni"] == "sg.msdkfaas.com"
     assert r["bytes_tx"] == 4363
@@ -54,7 +54,7 @@ def test_byte_direction_aliases_follow_the_flag():
 
 
 def test_origin_none_is_a_problem():
-    line = ("2026-08-02 15:17:14 1.2.3.4:1 -> 172.20.46.2:443 -> NONE "
+    line = ("2026-08-02 15:17:14 1.2.3.4:1 -> 192.0.2.46:443 -> NONE "
             "[x.example.com] 0/0 bytes tx 517/517 bytes rx 0.004 seconds")
     r = slog.parse_line(line)
     assert r["origin_ip"] == "NONE"
@@ -64,7 +64,7 @@ def test_origin_none_is_a_problem():
 
 
 def test_empty_sni_is_a_problem():
-    line = ("2026-08-02 15:17:14 1.2.3.4:1 -> 172.20.46.2:443 -> NONE []"
+    line = ("2026-08-02 15:17:14 1.2.3.4:1 -> 192.0.2.46:443 -> NONE []"
             " 0/0 bytes tx 0/0 bytes rx 0.001 seconds")
     r = slog.parse_line(line)
     assert r["sni"] == ""
@@ -73,7 +73,7 @@ def test_empty_sni_is_a_problem():
 
 
 def test_http_log_line():
-    line = ("2026-08-02 15:17:14 1.2.3.4:1 -> 172.20.46.2:80 -> 5.6.7.8:80 "
+    line = ("2026-08-02 15:17:14 1.2.3.4:1 -> 192.0.2.46:80 -> 5.6.7.8:80 "
             "[api.example.com] 120/120 bytes tx 90/90 bytes rx 0.030 seconds")
     r = slog.parse_line(line)
     assert r["listener_port"] == 80
@@ -81,7 +81,7 @@ def test_http_log_line():
 
 
 def test_truncated_transfer_flagged():
-    line = ("2026-08-02 15:17:14 1.2.3.4:1 -> 172.20.46.2:443 -> 5.6.7.8:443 "
+    line = ("2026-08-02 15:17:14 1.2.3.4:1 -> 192.0.2.46:443 -> 5.6.7.8:443 "
             "[a.example.com] 100/4363 bytes tx 90/90 bytes rx 1.0 seconds")
     r = slog.parse_line(line)
     assert r["truncated"] is True
@@ -91,14 +91,14 @@ def test_truncated_transfer_flagged():
 
 @pytest.mark.parametrize("junk", [
     "", "   ", "garbage", "2026-08-02 not a log line",
-    "2026-08-02 15:17:14 1.2.3.4:1 -> 172.20.46.2:443",
+    "2026-08-02 15:17:14 1.2.3.4:1 -> 192.0.2.46:443",
 ])
 def test_junk_returns_none(junk):
     assert slog.parse_line(junk) is None
 
 
 def test_sni_is_lowercased_and_dot_stripped():
-    line = ("2026-08-02 15:17:14 1.2.3.4:1 -> 172.20.46.2:443 -> 5.6.7.8:443 "
+    line = ("2026-08-02 15:17:14 1.2.3.4:1 -> 192.0.2.46:443 -> 5.6.7.8:443 "
             "[Api.Example.COM.] 1/1 bytes tx 1/1 bytes rx 0.1 seconds")
     assert slog.parse_line(line)["sni"] == "api.example.com"
 
@@ -366,10 +366,10 @@ def test_diff_lists_carries_bilingual_message():
 # --------------------------------------------------------------------------
 
 @pytest.mark.parametrize("line,src,dport,flags", [
-    ("15:17:14.123456 IP 198.51.100.20.39460 > 172.20.46.2.8080: "
+    ("15:17:14.123456 IP 198.51.100.20.39460 > 192.0.2.46.8080: "
      "Flags [S], seq 1, win 64240, length 0", "198.51.100.20", 8080, "S"),
-    ("15:17:14.223456 IP 172.20.46.2.8080 > 198.51.100.20.39460: "
-     "Flags [S.], seq 2, ack 2, win 65160, length 0", "172.20.46.2", 39460,
+    ("15:17:14.223456 IP 192.0.2.46.8080 > 198.51.100.20.39460: "
+     "Flags [S.], seq 2, ack 2, win 65160, length 0", "192.0.2.46", 39460,
      "S."),
     ("15:17:14.323456 eth0  In  IP 198.51.100.20.39461 > 1.2.3.4.8085: "
      "Flags [S], seq 1, win 64240, length 0", "198.51.100.20", 8085, "S"),

@@ -28,6 +28,7 @@ const HISTORY_ENABLED = B.dataset.history === '1';
 const ALERTS_ENABLED = B.dataset.alerts === '1';
 
 const APP_SRC = document.currentScript.src;         // carries ?v=<version>
+const PAGE_VERSION = new URL(APP_SRC, location.href).searchParams.get('v') || '';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s == null ? '' : s)
@@ -37,6 +38,8 @@ const esc = (s) => String(s == null ? '' : s)
 /* ================= language ================= */
 
 const STR = {
+  'app.newVersion': ['A new version was installed — reload the page', 'نسخهٔ تازه‌ای نصب شد — صفحه را دوباره بارگذاری کنید'],
+  'app.reload':   ['Reload', 'بارگذاری دوباره'],
   'hdr.stream':        ['event stream', 'جریان رویدادها'],
   'hdr.events':        ['open alerts', 'هشدارهای باز'],
   'hdr.theme':         ['Toggle theme', 'تغییر تم'],
@@ -535,11 +538,23 @@ const STR = {
   'set.undone':   ['The old settings are back.', 'تنظیمات قبلی برگشت.'],
   'set.wentBack': ['Nobody confirmed the change in time, so the old settings are back.',
                    'کسی به‌موقع تأیید نکرد، پس تنظیمات قبلی برگشت.'],
+  'set.keptBy':   ['%u kept the new settings.', '%u تنظیمات جدید را نگه داشت.'],
+  'set.undoneBy': ['%u undid the change: the old settings are back.', '%u تغییر را برگرداند: تنظیمات قبلی برگشت.'],
+  'set.fwTitle':  ['Firewall (ufw)', 'فایروال (ufw)'],
+  'set.fwActive': ['ufw is on. The dashboard\'s own rules (comment smartdns-dashboard):',
+                   'ufw روشن است. قانون‌های خود داشبورد (با توضیح smartdns-dashboard):'],
+  'set.fwNone':   ['none', 'هیچ'],
+  'set.fwOff':    ['ufw is off: the dashboard adds no rule.', 'ufw خاموش است: داشبورد قانونی اضافه نمی‌کند.'],
+  'set.fwMissing': ['ufw is not installed: the dashboard adds no rule.', 'ufw نصب نیست: داشبورد قانونی اضافه نمی‌کند.'],
+  'set.fwUnknown': ['ufw did not answer: its rules are not known.', 'ufw جواب نداد: قانون‌هایش معلوم نیست.'],
+  'set.fwRule':   ['port %p from %s', 'پورت %p از %s'],
+  'set.fwFailed': ['Could not change: %e', 'تغییر داده نشد: %e'],
+  'set.urlsTitle': ['It should open at', 'باید از این نشانی‌ها باز شود'],
   'set.accessTitle': ['Access', 'دسترسی'],
   'set.listen':   ['Listen on', 'گوش دادن روی'],
   'set.listenLocal': ['only this machine', 'فقط همین ماشین'],
   'set.listenAll': ['all interfaces', 'همهٔ رابط‌ها'],
-  'set.listenOne': ['only', 'فقط'],
+  'set.listenOne': ['only this address', 'فقط همین آدرس'],
   'set.port':     ['Port', 'پورت'],
   'set.allow':    ['Allowed addresses', 'آدرس‌های مجاز'],
   'set.allowPh':  ['everybody', 'همه'],
@@ -638,8 +653,8 @@ const STR = {
   'hc.timers?':   ['Asks systemd which timers are on. Only those on the list in the config may be.',
                    'از systemd می‌پرسد کدام تایمرها روشن‌اند. فقط تایمرهای لیست تنظیمات مجازند.'],
   'hc.unbound':   ['unbound settings', 'تنظیمات unbound'],
-  'hc.unbound?':  ['Reads its config files: the forwarders, the Quad9 file and the timeout.',
-                   'فایل‌های تنظیماتش را می‌خواند: forwarderها، فایل Quad9 و timeout.'],
+  'hc.unbound?':  ['Asks unbound what it uses now (forwarders, client timeout), and looks for the Quad9 file and the provider file in its config. Runs again as soon as a config file changes.',
+                   'از خود unbound می‌پرسد الان چه چیزی به کار می‌برد (forwarderها، client timeout) و در تنظیماتش دنبال فایل Quad9 و فایل provider می‌گردد. با تغییر هر فایل تنظیمات دوباره اجرا می‌شود.'],
   'hc.unboundStats': ['unbound load', 'فشار روی unbound'],
   'hc.unboundStats?': ['Reads its counters without resetting them.', 'شمارنده‌هایش را می‌خواند و صفرشان نمی‌کند.'],
   'hc.exit':      ['Exit addresses', 'آدرس‌های خروجی'],
@@ -809,6 +824,11 @@ function dateTime(ts) {
     : `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} `;
   return `\u2066${day}${hhmmss(ts)}\u2069`;
 }
+/** A path or an address in a sentence: isolated, so that a Persian one does
+ *  not move its slashes and dots around. */
+function ltr(text) {
+  return `\u2066${text}\u2069`;
+}
 function span(secs) {
   const d = Math.max(0, secs);
   if (d < 90) return t('u.s', { n: Math.round(d) });
@@ -830,8 +850,11 @@ function emptyRow(cols, text) {
   return `<tr><td colspan="${cols}"><div class="empty">${esc(text)}</div></td></tr>`;
 }
 
+/** `plain`: the answer is text (a log, a diff), not JSON. A refusal is JSON
+ *  all the same. */
 async function api(path, opts) {
-  const o = Object.assign({ headers: {} }, opts || {});
+  const { plain, ...rest } = opts || {};
+  const o = Object.assign({ headers: {} }, rest);
   if (o.body !== undefined && typeof o.body !== 'string') {
     o.body = JSON.stringify(o.body);
     o.headers['Content-Type'] = 'application/json';
@@ -847,7 +870,7 @@ async function api(path, opts) {
     const d = data && data.detail;
     throw new Error(typeof d === 'object' ? msg(d) : (d || text || r.status));
   }
-  return data;
+  return plain ? text : data;
 }
 
 /** Two questions of one kind can be answered in the wrong order. Returns a
@@ -933,7 +956,7 @@ function renderStatus(s) {
     banner.textContent = d.error;
   } else if (d.duplicates || d.invalid) {
     banner.className = 'banner note';
-    banner.textContent = t('sv.dupInvalid', { d: d.duplicates, i: d.invalid, p: d.path });
+    banner.textContent = t('sv.dupInvalid', { d: d.duplicates, i: d.invalid, p: ltr(d.path) });
   } else {
     banner.className = 'banner hidden';
   }
@@ -951,27 +974,48 @@ function renderStatus(s) {
 
 /* ================= SSE ================= */
 let es = null;
-function connectSSE() {
+let ES_OPENED = 0;          // when this stream was asked for
+let AGAINS = 0;             // streams in a row that the server soon ended again
+let LINK_LOST = 0;          // since when no stream has been open
+/** `again`: the server ended the last stream, and this one follows. */
+function connectSSE(again) {
   if (es) es.close();
+  const after = again === true;
+  ES_OPENED = Date.now();
   es = new EventSource(BASE + '/events');
   es.addEventListener('open', () => {
     $('sseDot').classList.add('live');
     announce('link', true);
   });
-  es.addEventListener('hello', (e) => { onHello(JSON.parse(e.data)); announce('hello'); });
+  es.addEventListener('hello', (e) => {
+    const h = JSON.parse(e.data), restarted = SERVER_STARTED !== null && h.started !== SERVER_STARTED;
+    onHello(h);
+    newVersion(h.version);
+    announce('hello', { again: after, restarted });
+  });
   es.addEventListener('trouble', (e) => onTrouble(JSON.parse(e.data)));
   /* The server has ended this stream, but not itself: after a change of who
-     may connect, for one. If this page still may, nothing has happened. */
-  es.addEventListener('again', connectSSE);
+     may connect, for one. If this page still may, nothing has happened. Every
+     page hears it at the same moment, so they come back spread out over a few
+     seconds, and later each time that it happens again soon. */
+  es.addEventListener('again', () => {
+    es.close();
+    AGAINS = after && Date.now() - ES_OPENED < 60000 ? AGAINS + 1 : 0;
+    LINK_LOST = LINK_LOST || Date.now();
+    setTimeout(() => connectSSE(true), Math.min(30000, (1000 + Math.random() * 2000) * 2 ** AGAINS));
+  });
   es.addEventListener('error', () => {
     $('sseDot').classList.remove('live');
     announce('link', false);
+    LINK_LOST = LINK_LOST || Date.now();
     es.close();
     setTimeout(connectSSE, 4000);
     /* The browser does not say why. If the session has ended, api() leaves. */
     api('/api/changes').catch(() => {});
   });
   es.addEventListener('status', (e) => renderStatus(JSON.parse(e.data)));
+  /* A change on trial was kept, undone or ran out: every tab is told. */
+  es.addEventListener('trial', (e) => announce('trial', JSON.parse(e.data)));
   es.addEventListener('feed', (e) => onFeed(JSON.parse(e.data)));
   es.addEventListener('unproxied', (e) => onUnproxied(JSON.parse(e.data)));
   es.addEventListener('events', (e) => onEvents(JSON.parse(e.data)));
@@ -1013,14 +1057,30 @@ let SERVER_STARTED = null;
 
 /** A stream has opened: the first one, or one after a gap. Fetch the rows that
  *  no stream has carried. */
+/** The server runs another version than this page's scripts: they may not
+ *  fit its answers any more. Said, not done: something may be half typed. */
+let NEW_SAID = false;
+function newVersion(v) {
+  if (!v || !PAGE_VERSION || v === PAGE_VERSION || NEW_SAID) return;
+  NEW_SAID = true;
+  const box = $('newBanner');
+  box.className = 'banner note';
+  box.innerHTML = `<strong>${t('app.newVersion')}</strong>
+    <span class="banner-buttons"><button id="newReload" class="primary">${t('app.reload')}</button></span>`;
+  $('newReload').addEventListener('click', () => location.reload());
+}
+
 async function onHello(h) {
   const before = SERVER_STARTED;
   SERVER_STARTED = h.started;
   /* A restarted server numbers its rows from 1 again. */
   if (before !== h.started) feedRows.length = 0;
   const last = feedRows.length ? feedRows[feedRows.length - 1].seq : 0;
-  /* It has forgotten which client this page watches, too. */
-  if (before !== null && WATCHED) dbgLoad(WATCHED);
+  /* It has forgotten which client this page watches, too; and so has one that
+     has not heard from this page for half a minute (a phone asleep). */
+  const away = LINK_LOST && Date.now() - LINK_LOST > 20000;
+  LINK_LOST = 0;
+  if (before !== null && (before !== h.started || away) && WATCHED) dbgLoad(WATCHED);
   if (last >= h.seq && before !== null) return;
   const limit = before === null ? 200 : FEED_MAX;
   const d = await api(`/api/feed?limit=${limit}&since_seq=${last}`).catch(() => null);
@@ -1078,15 +1138,15 @@ function onFeed(batch) {
     $('fMeta').textContent = t('feed.buffered', { n: feedRows.length });
   }
 
-  const dbg = ($('dbgClient').value || '').trim();
-  if (dbg) {
-    const mine = batch.filter((r) => r.client_ip === dbg);
-    if (mine.length) {
-      const tb = $('dbgProxied');
-      if (tb.querySelector('.empty')) tb.innerHTML = '';
-      tb.insertAdjacentHTML('afterbegin',
-        mine.map((r) => dbgProxiedRow(r, true)).join(''));
-    }
+  /* The client that the server watches, not what is typed in the field. Kept
+     for a change of language, and as long as the feed. */
+  const mine = WATCHED ? batch.filter((r) => r.client_ip === WATCHED).reverse() : [];
+  if (mine.length) {
+    LAST_CLIENT_ROWS = mine.concat(LAST_CLIENT_ROWS || []).slice(0, DBG_MAX);
+    const tb = $('dbgProxied');
+    if (tb.querySelector('.empty')) tb.innerHTML = '';
+    tb.insertAdjacentHTML('afterbegin', mine.map((r) => dbgProxiedRow(r, true)).join(''));
+    while (tb.rows.length > DBG_MAX) tb.deleteRow(tb.rows.length - 1);
   }
 }
 
@@ -1110,6 +1170,7 @@ $('fClear').addEventListener('click', () => {
 let LAST_GREPQ = null;
 let LAST_CLIENT_ROWS = null;
 let WATCHED = '';
+const DBG_MAX = 300;        // rows in the proxied table, as many as it loads
 
 function dbgProxiedRow(r, fresh) {
   const cls = (r.problem ? 'problem ' : '') + (fresh ? 'fresh' : '');
@@ -1178,6 +1239,9 @@ function renderClientRows(rows) {
 async function dbgLoad(ip) {
   if (!ip) return;
   const current = asking('client');
+  /* Until the server watches this one, no rows of the last one come in. */
+  WATCHED = '';
+  LAST_CLIENT_ROWS = null;
   $('dbgProxied').innerHTML = emptyRow(6, t('dbg.loading'));
   $('dbgUnproxied').innerHTML = emptyRow(5, t('dbg.loading'));
   try {
@@ -1345,7 +1409,7 @@ function renderPlan(p) {
       parts.push(`<div class="alert info">${esc(msg(p.peer_reminder))}</div>`);
     }
     parts.push(`<div class="confirm-row">
-      <span class="lbl">${t('allow.typeToConfirm', { t: esc(p.target) })}</span>
+      <label for="applyConfirm" class="lbl">${t('allow.typeToConfirm', { t: esc(p.target) })}</label>
       <input id="applyConfirm" size="28" autocomplete="off" dir="ltr">
       <button id="applyGo" class="danger">${t('allow.applyBtn')}</button>
       ${p.both ? `<button id="applyBoth" class="danger" disabled
@@ -1442,7 +1506,7 @@ async function loadChanges() {
 function renderChanges() {
   $('changeCard').classList.toggle('hidden', !CHANGES.length);
   $('changeBody').innerHTML = CHANGES.map((c) => `<tr>
-    <td>${hhmmss(c.ts)}</td><td>${esc(c.action)}</td>
+    <td>${dateTime(c.ts)}</td><td>${esc(c.action)}</td>
     <td class="name">${esc(c.target)}</td>
     <td>${c.ok ? '<span class="tag ok">ok</span>'
                : '<span class="tag bad">' + esc(msg(c.error) || '!') + '</span>'}</td>
@@ -1459,13 +1523,16 @@ $('lkName').addEventListener('keydown', (e) => { if (e.key === 'Enter') doLookup
 async function doLookup() {
   const name = $('lkName').value.trim();
   if (!name) return;
+  const current = asking('lookup');
   $('lkOut').innerHTML = `<div class="card"><div class="alert info">${t('lk.querying')}</div></div>`;
   try {
-    LAST_LOOKUP = await api('/api/lookup?name=' + encodeURIComponent(name) +
+    const d = await api('/api/lookup?name=' + encodeURIComponent(name) +
       '&resolver=' + encodeURIComponent($('lkResolver').value.trim()));
+    if (!current()) return;
+    LAST_LOOKUP = d;
     renderLookup(LAST_LOOKUP);
   } catch (e) {
-    $('lkOut').innerHTML = `<div class="card"><div class="alert error">${esc(e.message)}</div></div>`;
+    if (current()) $('lkOut').innerHTML = `<div class="card"><div class="alert error">${esc(e.message)}</div></div>`;
   }
 }
 
@@ -1566,7 +1633,7 @@ async function loadBackups() {
 function renderBackups() {
   if (!BACKUPS) return;
   const d = BACKUPS;
-  $('bkMeta').textContent = t('bk.count', { n: d.backups.length, d: d.dir });
+  $('bkMeta').textContent = t('bk.count', { n: d.backups.length, d: ltr(d.dir) });
   $('bkBody').innerHTML = d.backups.length ? d.backups.map((b) => `<tr>
     <td class="name">${esc(b.name)}</td><td>${ago(b.mtime)}</td>
     <td class="num">${bytes(b.size)}</td>
@@ -1578,13 +1645,22 @@ function renderBackups() {
 }
 
 async function showBackup(name) {
-  const r = await fetch(BASE + '/api/backups/diff?name=' + encodeURIComponent(name));
-  const text = await r.text();
+  const current = asking('backup');
   const el = $('bkDiff');
+  let text;
+  try {
+    text = await api('/api/backups/diff?name=' + encodeURIComponent(name), { plain: true });
+  } catch (e) {
+    if (!current()) return;
+    el.textContent = '';
+    $('bkRestore').innerHTML = `<div class="alert error">${esc(e.message)}</div>`;
+    return;
+  }
+  if (!current()) return;
   el.dataset.loaded = '1';
   el.innerHTML = text.trim() ? diffHtml(text) : esc(t('bk.identical'));
   $('bkRestore').innerHTML = `<div class="confirm-row">
-    <span class="lbl">${t('bk.restoreHint')}</span>
+    <label for="bkConfirm" class="lbl">${t('bk.restoreHint')}</label>
     <input id="bkConfirm" size="12" autocomplete="off" dir="ltr">
     <button id="bkGo" class="danger" ${WRITES}>${esc(t('bk.restoreBtn', { n: name }))}</button>
   </div><div id="bkOut"></div>`;
@@ -1676,25 +1752,36 @@ $('logGo').addEventListener('click', loadLog);
 async function loadLog() {
   const which = $('logWhich').value;
   const lines = $('logLines').value;
+  const current = asking('log');
   $('logOut').textContent = t('logs.loading');
-  const r = await fetch(BASE + `/api/logs/${encodeURIComponent(which)}?lines=${encodeURIComponent(lines)}`);
-  $('logOut').textContent = await r.text();
+  $('logErr').innerHTML = '';
+  try {
+    const text = await api(`/api/logs/${encodeURIComponent(which)}?lines=${encodeURIComponent(lines)}`,
+      { plain: true });
+    if (current()) $('logOut').textContent = text;
+  } catch (e) {
+    if (!current()) return;
+    $('logOut').textContent = '—';
+    $('logErr').innerHTML = `<div class="alert error">${esc(e.message)}</div>`;
+  }
 }
 
 /** What the system logged just before a service was last stopped. */
 async function showLastStop(unit) {
-  const out = $('logOut');
+  const out = $('logOut'), current = asking('log');
   out.textContent = t('logs.loading');
+  $('logErr').innerHTML = '';
   showTab('logs');
   try {
     const r = await api(`/api/services/${encodeURIComponent(unit)}/last-stop`);
+    if (!current()) return;
     const said = r.stopped_at ? t('logs.lastStop', { u: unit, w: dateTime(r.stopped_at) })
       : t('logs.noStop', { u: unit });
     // The log box is left-to-right; a Persian sentence in it is not.
     out.textContent = (LANG === 'fa' ? `\u2067${said}\u2069` : said) +
       (r.lines.length ? '\n\n' + r.lines.join('\n') : '');
   } catch (e) {
-    out.textContent = e.message;
+    if (current()) out.textContent = e.message;
   }
 }
 
@@ -1911,12 +1998,15 @@ function unusual(r) {
 let AUDIT = null, REGISTRY = null;
 
 async function loadAudit() {
+  const current = asking('audit');
   try {
-    AUDIT = await api('/api/audit?limit=300' +
+    const d = await api('/api/audit?limit=300' +
       `&action=${encodeURIComponent($('auAction').value.trim())}` +
       `&who=${encodeURIComponent($('auWho').value.trim())}`);
+    if (!current()) return;
+    AUDIT = d;
     renderAudit();
-  } catch (e) { $('auBody').innerHTML = emptyRow(6, e.message); }
+  } catch (e) { if (current()) $('auBody').innerHTML = emptyRow(6, e.message); }
 }
 
 function renderAudit() {
@@ -1945,12 +2035,15 @@ $('auReload').addEventListener('click', loadAudit);
   $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') loadAudit(); }));
 
 async function loadRegistry() {
+  const current = asking('registry');
   try {
-    REGISTRY = await api('/api/registry?limit=400' +
+    const d = await api('/api/registry?limit=400' +
       `&contains=${encodeURIComponent($('regFilter').value.trim())}` +
       `&upstream_only=${$('regUpstream').checked}`);
+    if (!current()) return;
+    REGISTRY = d;
     renderRegistry();
-  } catch (e) { $('regBody').innerHTML = emptyRow(5, e.message); }
+  } catch (e) { if (current()) $('regBody').innerHTML = emptyRow(5, e.message); }
 }
 
 function renderRegistry() {

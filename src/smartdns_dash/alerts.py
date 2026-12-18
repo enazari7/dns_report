@@ -1,13 +1,9 @@
 """Alert rules and the notifier interface.
 
-Everything stays inside the dashboard for now: conditions are detected, opened
-and closed in the store, and shown in the Events panel with a badge in the
-header. Nothing is sent anywhere.
-
-The notifier layer exists so that attaching Telegram later is a new subclass and
-a config section, with no change to the rules. `LogNotifier` is the default and
-writes to the journal, which means the delivery path is exercised from day one
-instead of being written blind when it is first needed.
+Conditions are detected, opened and closed in the store, and shown in the
+Events panel with a badge in the header. Notifiers tell about an event when it
+opens and, briefly, when it ends: `LogNotifier` writes to the journal and is
+always on; a webhook and Telegram are added by their config lines.
 
 Rule design: each rule returns a fingerprint plus a bilingual detail when its
 condition is true, and nothing when it is not. The store collapses a continuing
@@ -129,18 +125,18 @@ def rule_restarts(status: dict, per_hour: int = 3) -> list[Finding]:
         unit, n = sv.get("unit", "?"), sv.get("restarts_1h") or 0
         if per_hour <= 0 or n < per_hour:
             continue
-        shown = [time.strftime("%H:%M", time.localtime(t))
-                 for t in sv["restart_times"][-12:]]
+        shown = [i18n.at(t) for t in sv["restart_times"][-12:]]
         more = "… " if n > len(shown) else ""
         cache = unit.startswith("dnsdist")
         out.append(Finding(
             fingerprint=f"service:{unit}:restarts",
             kind="service", severity="warning", subject=unit,
             detail=M(f"{unit} restarted {n} times in the last hour: {more}"
-                     + ", ".join(shown) + "."
+                     + ", ".join(t["en"] for t in shown) + "."
                      + (" Each restart empties its cache." if cache else ""),
                      f"سرویس {unit} در یک ساعت گذشته {i18n.fa(n)} بار "
-                     f"ری‌استارت شده: {more}" + "، ".join(shown) + "."
+                     f"ری‌استارت شده: {more}"
+                     + "، ".join(t["fa"] for t in shown) + "."
                      + (" هر ری‌استارت کش آن را خالی می‌کند."
                         if cache else "")),
             short=M(f"{n} restarts in an hour",
@@ -210,21 +206,64 @@ def rule_problem_rate(rate_info: dict, threshold: float = 0.25,
         short=M(f"{pct}%", f"{i18n.fa(pct)}٪"))]
 
 
+def _list_of(diff: dict, side: str) -> tuple[str, str]:
+    """Which list one server has, in a few words: names, lines, checksum."""
+    sha = diff.get(f"{side}_sha256")
+    if not sha:
+        return "not known", "نامعلوم"
+    n, lines = diff.get(f"{side}_count") or 0, diff.get(f"{side}_lines") or 0
+    return (f"{n} names in {lines} lines, sha256 {sha[:12]}",
+            f"{i18n.fa(n)} نام در {i18n.fa(lines)} خط، "
+            f"sha256 {i18n.ltr(sha[:12])}")
+
+
 def rule_peer_diverged(diff: dict | None) -> list[Finding]:
     if not diff or diff.get("in_sync") is not False:
         return []
-    n_mine = len(diff.get("only_mine") or [])
-    n_theirs = len(diff.get("only_theirs") or [])
+    here, there = _list_of(diff, "my"), _list_of(diff, "their")
+    split = diff.get("split")
+    if split:
+        # "Apply to both" stopped half-way: say which side has which list.
+        what = f"{split.get('action')} {split.get('target')}"
+        peer_new = split.get("peer") == "changed"
+        mine = split.get("here_changed")
+        detail = M(
+            f"\"Apply to both\" ({what}) stopped half-way, and the two "
+            "servers' allow-lists differ now. Here: "
+            f"{here[0]}, {'changed' if mine else 'not changed'}. On "
+            f"{diff.get('their_name', 'the peer')}: "
+            + (f"the new list, {there[0]}." if peer_new else
+               "not known whether it has the old list or the new one: the "
+               "connection ended before it answered.")
+            + " This stays open until the two lists are the same again; "
+            "they are compared every few minutes.",
+            f"«اعمال روی هر دو» ({i18n.ltr(what)}) نیمه‌کاره ماند و لیست دو "
+            f"سرور اکنون یکسان نیست. اینجا: {here[1]}، "
+            f"{'تغییر کرده' if mine else 'تغییر نکرده'}. روی "
+            f"{diff.get('their_name', 'سرور دیگر')}: "
+            + (f"لیست جدید، {there[1]}." if peer_new else
+               "معلوم نیست لیست قبلی را دارد یا جدید را: ارتباط پیش از "
+               "جواب قطع شد.")
+            + " این هشدار باز می‌ماند تا دو لیست دوباره یکی شوند؛ هر چند "
+            "دقیقه دوباره مقایسه می‌شوند.")
+    else:
+        n_mine = len(diff.get("only_mine") or [])
+        n_theirs = len(diff.get("only_theirs") or [])
+        sides = (f" Here: {here[0]}. There: {there[0]}."
+                 if diff.get("my_sha256") else "",
+                 f" اینجا: {here[1]}. آنجا: {there[1]}."
+                 if diff.get("my_sha256") else "")
+        detail = M(f"The two servers' allow-lists differ: {n_mine} here only, "
+                   f"{n_theirs} there only. Clients alternate between the "
+                   "nameservers, so this shows up as a game that works every "
+                   "other launch." + sides[0],
+                   f"لیست دو سرور یکسان نیست: {i18n.fa(n_mine)} فقط اینجا، {i18n.fa(n_theirs)} فقط "
+                   "آنجا. کلاینت‌ها بین نیم‌سرورها جابه‌جا می‌شوند، پس این به‌شکل "
+                   "بازی‌ای که یک بار در میان کار می‌کند ظاهر می‌شود." + sides[1])
     return [Finding(
         fingerprint="peer:diverged",
         kind="peer", severity="warning", subject=diff.get("their_name", "peer"),
-        detail=M(f"The two servers' allow-lists differ: {n_mine} here only, "
-                 f"{n_theirs} there only. Clients alternate between the "
-                 "nameservers, so this shows up as a game that works every "
-                 "other launch.",
-                 f"لیست دو سرور یکسان نیست: {i18n.fa(n_mine)} فقط اینجا، {i18n.fa(n_theirs)} فقط "
-                 "آنجا. کلاینت‌ها بین نیم‌سرورها جابه‌جا می‌شوند، پس این به‌شکل "
-                 "بازی‌ای که یک بار در میان کار می‌کند ظاهر می‌شود."),
+        detail=detail,
         short=M("another list", "لیست متفاوت"))]
 
 
@@ -314,15 +353,16 @@ def carried(store) -> list[Finding]:
 
 
 def reconcile(store, findings: list[Finding],
-              now: float | None = None) -> dict:
+              now: float | None = None, open_new: bool = True) -> dict:
     """Open what is true, close what no longer is.
 
     Closing matters as much as opening: an event that never resolves teaches
-    people to ignore the badge.
+    people to ignore the badge. With alerts turned off nothing is opened,
+    but what was opened before still closes when it is no longer true.
     """
     now = now or time.time()
     live = {f.fingerprint for f in findings}
-    for f in findings:
+    for f in findings if open_new else ():
         store.open_event(f.fingerprint, f.kind, f.severity, f.subject,
                          f.detail, now=now, parts=f.parts)
     closed = 0
@@ -349,6 +389,7 @@ class Notifier:
 
     def __init__(self):
         self.accepted: set[int] = set()     # events, while they are pending
+        self.ended: set[int] = set()        # their ends, likewise
         self.retry_at = 0.0                 # monotonic
 
     def enabled(self) -> bool:
@@ -356,6 +397,23 @@ class Notifier:
 
     def send(self, event: dict, lang: str = "en") -> bool:
         raise NotImplementedError
+
+    def send_resolved(self, event: dict, lang: str = "en") -> bool:
+        """That something that was told has ended. Short: the subject, and
+        how long it lasted."""
+        return self.send(resolved(event), lang)
+
+
+def resolved(event: dict) -> dict:
+    """An event that has ended, as a message of its own."""
+    took = max(0, (event.get("resolved_at") or 0)
+               - (event.get("started_at") or 0))
+    n, unit_en, unit_fa = ((round(took / 3600, 1), "h", "ساعت")
+                           if took >= 5400 else
+                           (max(1, round(took / 60)), "min", "دقیقه"))
+    return {**event, "severity": "resolved",
+            "detail_en": f"Resolved after {n:g} {unit_en}.",
+            "detail_fa": f"برطرف شد، پس از {i18n.fa(f'{n:g}')} {unit_fa}."}
 
 
 class LogNotifier(Notifier):
@@ -412,9 +470,10 @@ class WebhookNotifier(Notifier):
             "subject": event.get("subject"),
             "detail": detail,
             "started_at": event.get("started_at"),
-            "text": text.format(severity=event.get("severity", ""),
-                                subject=event.get("subject", ""),
-                                detail=detail),
+            "resolved_at": event.get("resolved_at"),
+            "text": (i18n.RLM if lang == "fa" else "") + text.format(
+                severity=event.get("severity", ""),
+                subject=event.get("subject", ""), detail=detail),
         }
         return json.dumps(body).encode("utf-8")
 
@@ -455,7 +514,9 @@ class TelegramNotifier(Notifier):
         if not self.enabled():
             return False
         detail = event.get(f"detail_{lang}") or event.get("detail_en") or ""
-        icon = {"critical": "⛔", "warning": "⚠️"}.get(
+        if lang == "fa":
+            detail = i18n.RLM + detail
+        icon = {"critical": "⛔", "warning": "⚠️", "resolved": "✅"}.get(
             event.get("severity"), "ℹ️")
         text = f"{icon} {event.get('subject', '')}\n{detail}"
         data = json.dumps({"chat_id": self.chat_id, "text": text,
@@ -521,8 +582,43 @@ def dispatch(store, notifiers: list[Notifier], lang: str = "en",
             # It may come again, when something is added to it.
             for n in active:
                 n.accepted.discard(ev["id"])
+    sent += _dispatch_ends(store, active, lang, now)
     return {"sent": sent, "skipped": skipped,
             "notifiers": [n.name for n in active]}
+
+
+# An end that could not be told in this time is not news any more.
+ENDS_KEPT_S = 3600
+
+
+def _dispatch_ends(store, active: list[Notifier], lang: str,
+                   now: float) -> int:
+    """Tell, once, that something that was told has ended."""
+    pending = store.events_pending_resolution(time.time() - ENDS_KEPT_S)
+    for n in active:
+        n.ended &= {ev["id"] for ev in pending}
+    sent = 0
+    for ev in pending:
+        delivered = False
+        for n in active:
+            if ev["id"] in n.ended or now < n.retry_at:
+                continue
+            try:
+                ok = n.send_resolved(ev, lang)
+            except Exception as exc:  # noqa: BLE001 - a notifier must not kill the poller
+                log.warning("notifier %s raised: %s", n.name, exc)
+                ok = False
+            if ok:
+                n.ended.add(ev["id"])
+                delivered = True
+            else:
+                n.retry_at = now + RETRY_S
+        sent += delivered
+        if all(ev["id"] in n.ended for n in active):
+            store.mark_resolution_notified(ev["id"])
+            for n in active:
+                n.ended.discard(ev["id"])
+    return sent
 
 
 def build_notifiers(cfg) -> list[Notifier]:

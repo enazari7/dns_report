@@ -12,6 +12,8 @@ let LOCKS_OUT = null;       // the address it would shut out: to be typed
 let ACCESS_NOTE = null;     // what came of the last one: () => html
 let TRIAL_ENDS = 0;         // when an unconfirmed change goes back, in ms
 let MOVED = false;          // ...and it can only be confirmed at a new address
+let TRIAL_SAID = null;      // the change on trial that the banner has announced
+let TRIAL_SEEN = null;      // the one this page showed: how did it end?
 let IDENTITY_OPEN = false;  // the preview of the detected values
 let PEER_DIRTY = false;     // somebody is typing there
 let UPD = null;             // GET /api/update
@@ -27,6 +29,16 @@ async function loadSettings() {
   SET = got;
   if (MOVED) ACCESS_NOTE = () => alertBox('ok', t('set.saved'));
   MOVED = false;
+  /* The server says how it ended, whichever tab or timer ended it. */
+  const last = got.last_trial;
+  if (!got.access.trial && TRIAL_SEEN && last && last.id === TRIAL_SEEN) {
+    const u = { u: esc(last.by) };
+    const how = { kept: () => alertBox('ok', t('set.keptBy', u)),
+                  undone: () => alertBox('ok', t('set.undoneBy', u)),
+                  reverted: () => alertBox('warn', t('set.wentBack')) }[last.outcome];
+    if (how) ACCESS_NOTE = how;
+  }
+  TRIAL_SEEN = got.access.trial ? got.access.trial.id : null;
   TRIAL_ENDS = got.access.trial ? Date.now() + got.access.trial.seconds_left * 1000 : 0;
   drawSettings();
 }
@@ -41,8 +53,11 @@ function drawSettings() {
 /* On every panel, because it runs out. */
 function drawTrial() {
   const box = $('trialBanner'), trial = SET.access.trial;
+  /* Said aloud once, when it appears; not at every redraw, nor every second. */
+  const news = trial && trial.id !== TRIAL_SAID;
+  TRIAL_SAID = trial ? trial.id : null;
   box.className = trial ? 'banner note' : 'banner hidden';
-  box.innerHTML = !trial ? '' : `<strong>${t('set.keepAsk')}</strong>
+  box.innerHTML = !trial ? '' : `<strong ${news ? 'role="alert"' : ''}>${t('set.keepAsk')}</strong>
     <span>${t('set.keepWhy', { s: '<b id="trialLeft" class="mono"></b>', u: esc(trial.by) })}</span>
     ${MOVED ? '' : `<span class="banner-buttons">
       <button id="trialKeep" ${WRITES} class="primary">${t('set.keep')}</button>
@@ -62,8 +77,7 @@ function tickTrial() {
   $('trialLeft').textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
   if (left < -2) {
     TRIAL_ENDS = 0;
-    ACCESS_NOTE = () => alertBox('warn', t('set.wentBack'));
-    loadSettings();
+    loadSettings();             /* which says how it ended */
   }
 }
 setInterval(tickTrial, 500);
@@ -72,6 +86,7 @@ async function endTrial(how) {
   $('trialKeep').disabled = $('trialUndo').disabled = true;
   try {
     await post(`/api/settings/access/${how}`, { id: SET.access.trial.id });
+    TRIAL_SEEN = null;
     ACCESS_NOTE = () => alertBox('ok', how === 'keep' ? t('set.kept') : t('set.undone'));
   } catch (e) {
     ACCESS_NOTE = () => alertBox('error', esc(e.message));
@@ -89,7 +104,7 @@ function drawAccess() {
     const own = [...new Set([...a.addresses, a.listen])].filter((x) => !isLoopback(x) && x !== '0.0.0.0');
     listen.innerHTML = [[isLoopback(a.listen) ? a.listen : '127.0.0.1', t('set.listenLocal')],
       ['0.0.0.0', t('set.listenAll')], ...own.map((x) => [x, t('set.listenOne')])]
-      .map(([x, words]) => `<option value="${esc(x)}">${words} (${esc(x)})</option>`).join('');
+      .map(([x, words]) => `<option value="${esc(x)}">${words} (${ltr(esc(x))})</option>`).join('');
     listen.value = a.listen;
     $('setPort').value = a.port;
     $('setAllow').value = a.allow_ips.join(', ');
@@ -101,6 +116,24 @@ function drawAccess() {
   $('setAccessGo').disabled = !ACCESS_DIRTY || !!a.trial;
   $('setAccessReset').classList.toggle('hidden', !ACCESS_DIRTY);
   drawAccessOut();
+  drawFirewall();
+}
+
+/* The dashboard's own ufw rules, and where it should open. */
+function drawFirewall() {
+  const fw = SET.firewall;
+  if (!fw) { $('setFirewall').innerHTML = ''; return; }
+  const said = { inactive: t('set.fwOff'), missing: t('set.fwMissing') };
+  const rules = fw.rules.map((r) => t('set.fwRule', { p: ltr(esc(r.port)), s: ltr(esc(r.source)) }));
+  const head = fw.state === 'active'
+    ? `${t('set.fwActive')} ${rules.length ? rules.join(LANG === 'fa' ? '، ' : ', ') : t('set.fwNone')}`
+    : said[fw.state] || t('set.fwUnknown');
+  const warn = (fw.warnings || []).map((w) => alertBox('warn', esc(LANG === 'fa' ? w.fa : w.en)));
+  const failed = (fw.failed || []).map((e) => alertBox('error', t('set.fwFailed', { e: esc(e) })));
+  const urls = (fw.urls || []).map((u) => `<li><a class="mono" dir="ltr" href="${esc(u.url)}">${esc(u.url)}</a>
+    — ${esc(LANG === 'fa' ? u.note.fa : u.note.en)}</li>`);
+  $('setFirewall').innerHTML = `<h3>${t('set.fwTitle')}</h3><p>${head}</p>${warn.join('')}${failed.join('')}
+    ${urls.length ? `<p>${t('set.urlsTitle')}:</p><ul>${urls.join('')}</ul>` : ''}`;
 }
 
 /* What came of it, or whom it would lock out. */
@@ -368,7 +401,7 @@ function drawUpdate() {
   if (UPD.newer && UPD.unavailable) parts.push(alertBox('warn', esc(msg(UPD.unavailable))));
   if (canGo) {
     parts.push(`<p class="hint">${t('upd.how')}</p><div class="confirm-row">
-      <span class="lbl">${t('allow.typeToConfirm', { t: esc(UPD.latest) })}</span>
+      <label for="updConfirm" class="lbl">${t('allow.typeToConfirm', { t: esc(UPD.latest) })}</label>
       <input id="updConfirm" size="10" autocomplete="off" dir="ltr">
       <button id="updGo" class="danger">${t('upd.go', { v: esc(UPD.latest) })}</button></div>`);
   }
@@ -401,9 +434,15 @@ async function startUpdate() {
   }
 }
 
-/* A change ends every stream, so each open page comes by here and asks. */
-document.addEventListener('sd:hello', loadSettings);
+/* A change of who may connect ends every stream (`again`), so each open page
+   comes by here and asks; so does one after a restart, or while a change is on
+   trial. A stream that only dropped and came back has changed nothing here. */
+document.addEventListener('sd:hello', (e) => {
+  const d = e.detail || {};
+  if (d.again || d.restarted || TRIAL_ENDS || MOVED) loadSettings();
+});
 document.addEventListener('sd:redraw', drawSettings);
+document.addEventListener('sd:trial', loadSettings);
 document.addEventListener('sd:tab', (e) => {
   if (e.detail === 'settings') { loadSettings(); loadUpdate(); }
 });

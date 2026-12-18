@@ -377,7 +377,17 @@ def test_new_identity_replaces_secret_password_and_history_only(
     after = _config_lines(c.path)
     assert {k for k in after if after[k] != before[k]} == {
         "secret_key", "password_hash"}
-    assert not os.path.exists(c.history_path)
+    # The original's history is gone; the new one starts with this change,
+    # and no secret in it.
+    log = Store(c.history_path).audit_log()
+    assert [(e["actor"], e["action"], e["outcome"]) for e in log] == [
+        ("cli/root", "reconfigure", "applied")]
+    assert log[0]["detail"] == ("new identity; [auth] secret_key renewed; "
+                                "[auth] password_hash renewed")
+    assert after["secret_key"] not in str(log)
+    # So are the copies of its config.ini, with its secrets.
+    assert not [f for f in os.listdir(os.path.dirname(c.path))
+                if f.endswith(".bak")]
     assert identity.clone_warning(load(c.path)) is None
     # Stopped before anything changes, started when everything has.
     assert systemctl == ["is-active", "stop", "start"]
@@ -395,7 +405,9 @@ def test_new_identity_copes_with_files_that_go_away_with_the_service(
         lambda *a: a[0] != "stop" or os.unlink(wal) is None)
     assert main(["-c", original.path, "reconfigure", "--new-identity",
                  "--password-file", password_file]) == 0
-    assert not os.path.exists(original.history_path)
+    # Only what the new identity began with is in it.
+    assert [e["action"] for e in Store(original.history_path).audit_log()] \
+        == ["reconfigure"]
 
 
 def test_the_service_comes_back_if_the_history_cannot_be_deleted(

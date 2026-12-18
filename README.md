@@ -177,7 +177,7 @@ Non-interactive, e.g. for a provisioning script:
 sudo python3 install.py --yes \
   --name DNS-01 --language fa \
   --peer-host 10.0.0.2 --peer-name DNS-02 \
-  --password "$(cat /root/.dash-pw)" \
+  --password-file /root/.dash-pw \
   --allow-ips 10.8.0.0/24
 ```
 
@@ -302,8 +302,41 @@ on a private network. What does not change: the login, its lockout after
 repeated failures, and the refused ports.
 
 A new address, port or list of allowed addresses that is saved in the Settings
-panel is on trial: press **Keep** within 2 minutes, or the old settings come back
-by themselves. So a typo cannot lock you out for good.
+panel is on trial, and so is a new trusted proxy while there is a list of allowed
+addresses: press **Keep** within 2 minutes, or the old settings come back by
+themselves. So a typo cannot lock you out for good.
+
+### The firewall (ufw)
+
+With ufw on, a port that nobody opened stays closed, whatever the allowed
+addresses say. So when ufw is active, the dashboard opens its own port for the
+addresses that may connect, each time the access settings change (in the panel,
+with `reconfigure`, or at a start, the one after the installer included):
+
+```bash
+ufw allow from 192.0.2.5 to any port 9443 proto tcp comment 'smartdns-dashboard'
+```
+
+- One rule for every allowed address or network except `127.0.0.1`, IPv4 and
+  IPv6. Behind a trusted proxy only the proxy's address: the firewall sees the
+  proxy, not the client.
+- No allowed addresses and no trusted proxy: the port is **not** opened for
+  everybody. The panel and `reconfigure` show the command to do it yourself
+  (`ufw allow 9443/tcp`), which is then your rule.
+- Listening on `127.0.0.1` only: the dashboard's rules are removed. Its rules
+  for an old address or port are removed once the new ones are in place.
+- Only rules with the comment `smartdns-dashboard` are ever added or removed.
+  ufw is never turned on or off, its default policy is never changed, and every
+  other rule stays, also one for the same port that you added yourself.
+- ufw not installed or off: nothing is changed, and that is said. If iptables
+  would still drop the port, the command to open it is shown; iptables is never
+  changed.
+- The 2-minute revert puts the old rules back with the old settings. Every rule
+  that is added or removed is in the audit log.
+
+Settings → Access shows the dashboard's rules and the addresses it should open
+at: this machine's address in the network, and the public one, which needs a
+port forward (DNAT) on the router in front of it.
 
 ### Behind nginx on another server
 
@@ -320,7 +353,7 @@ On the proxy, start from [`deploy/nginx.conf.example`](deploy/nginx.conf.example
 Two things in it must stay: `X-Forwarded-For`, or everybody is the proxy, and
 
 ```nginx
-proxy_buffering off;   # the live feed is SSE; without this it arrives late
+proxy_buffering off;   # the live feed is SSE, and must not be buffered
 ```
 
 The port itself still answers everybody who reaches it. Let only the proxy
@@ -345,10 +378,12 @@ hostname for a year. After `--tls off` use the address, or another name.
 
 ### If it does not answer
 
-`smartdns-dashboard status` and `/healthz` show the listen address, HTTP or
-HTTPS, and whether a proxy is trusted.
+`smartdns-dashboard status` shows the listen address, HTTP or HTTPS, and
+whether a proxy is trusted; so does `/healthz` when it is asked from this
+machine or with a session (anybody else is told only that it is up).
 
-- **"forbidden"**: your address is not among the allowed ones. Behind NAT the
+- **"forbidden"**: your address is not among the allowed ones. The page says
+  which address the server saw. Behind NAT the
   router may be rewriting the source address (masquerade), so the dashboard sees
   the router. Fix the NAT rule rather than listing the router: that would admit
   everyone behind it.
@@ -568,6 +603,18 @@ Candidates are presented with evidence. Nothing is ever added automatically.
 `/etc/smartdns-dashboard/config.ini`, mode 600. After editing:
 `systemctl restart smartdns-dashboard`.
 
+A comment has to be on a line of its own. `port = 9450 ; test` is not 9450 with
+a comment: everything after `=` is the value. A number, a `true`/`false` or an
+allowed address that is not one stops the start, with the line named
+(`smartdns-dashboard check` says the same); nothing falls back to a default
+without a word. Text values (a name, a URL) are taken as they are.
+
+Another file is used if a command is given `--config F` (before the command:
+`smartdns-dashboard --config F check`), else if the environment variable
+`SMARTDNS_DASH_CONFIG` names one. The systemd unit sets that variable to the
+default path; a command typed in a shell does not see it. The installer always
+uses the default path.
+
 Poll intervals default to conservative values because these are often modest
 VMs carrying live traffic:
 
@@ -598,8 +645,11 @@ dropped. A proxy that serves plain HTTP has to say so with `X-Forwarded-Proto`;
 without that header the dashboard takes it for HTTPS and marks the cookie
 `Secure`, which a browser keeps from plain HTTP.
 
-**Live feed updates in clumps, or not at all, behind nginx.** `proxy_buffering
-off;` is missing. The feed is SSE and nginx buffers it by default.
+**Live feed updates in clumps, or not at all, behind a proxy.** Something on
+the way buffers it. The feed is SSE; the dashboard sends `X-Accel-Buffering: no`
+with it, which turns nginx's buffering off for the feed unless the header is
+dropped (`proxy_ignore_headers`). Other proxies do not know that header: turn
+buffering off there (`proxy_buffering off;` in an nginx-style config).
 
 **Everyone gets locked out of login at once behind a proxy.** `behind_proxy` is
 false, so every request looks like it comes from the proxy and they share one
@@ -661,8 +711,8 @@ by the DNS/proxy stack. Run `doctor` for a suggested free port, then
 `reconfigure --port <n>` and restart.
 
 **403 forbidden on every request, even the login page.** `allow_ips` is set and
-your source address is not in it. Check what the server sees — behind a proxy
-that is not trusted (`--trusted-proxy`) it sees the proxy, not you.
+your source address is not in it. The page says what the server sees — behind a
+proxy that is not trusted (`--trusted-proxy`) it sees the proxy, not you.
 
 **Traffic panel is empty.** Either `[history] enabled = false`, or nothing has
 been logged since the dashboard started. The startup backfill deliberately does
@@ -733,9 +783,9 @@ smartdns-dashboard/
 │   ├── frontend.test.mjs       the page's scripts, with a pretend page (node)
 │   └── test_installer.py       install.py integrity and non-interactive flags
 └── src/smartdns_dash/
-    ├── __main__.py             run / doctor / check / reconfigure /
-    │                           make-cert / selftest / report / hash-password /
-    │                           update / demo
+    ├── __main__.py             run / check / doctor / status / make-cert /
+    │                           reconfigure / update / hash-password / secret /
+    │                           report / selftest / demo
     ├── demo/                   simulated server for `demo`; unknown to the app
     ├── report.py               read-only traffic report from the history
     ├── config.py               INI + env parsing, identity auto-detection

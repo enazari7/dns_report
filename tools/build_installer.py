@@ -33,6 +33,7 @@ SKIP_NAMES = {".DS_Store"}
 # supersedes it.
 EXTRA_FILES = {
     "requirements.txt": "requirements.txt",
+    "constraints.txt": "constraints.txt",
     "config.example.ini": "config.example.ini",
     "README.md": "README.md",
     "LICENSE": "LICENSE",

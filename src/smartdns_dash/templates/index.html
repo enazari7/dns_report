@@ -46,6 +46,7 @@
       </div>
       <button id="themeBtn" class="icon-btn" data-i18n-title="hdr.theme">{{ icon('theme') }}</button>
       <form method="post" action="{{ base }}/logout">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
         <button class="icon-btn" data-i18n-title="hdr.signout">{{ icon('out') }}</button>
       </form>
       <span id="sseDot" class="dot" data-i18n-title="hdr.stream"></span>
@@ -57,6 +58,7 @@
 <div class="page">
   <div id="strip" class="strip"></div>
   <div id="linkBanner" class="banner hidden" role="alert"></div>
+  <div id="newBanner" class="banner note hidden" role="status"></div>
   <div id="trialBanner" class="banner hidden"></div>
   <div id="troubleBanner" class="banner hidden" role="alert"></div>
   <div id="staleBanner" class="banner hidden"></div>

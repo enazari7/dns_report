@@ -9,16 +9,20 @@ open browser tabs cost the same as one.
 from __future__ import annotations
 
 import asyncio
+import functools
+import json
 import os
 import socket
 import threading
 import time
 from collections import deque
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from . import (
     __version__,
+    firewall,
     health,
     healthcenter,
     i18n,
@@ -38,6 +42,17 @@ from .sources import portwatch as pw
 from .sources import sniproxy_log as slog
 from .sources import sysinfo
 from .store import NullStore, Store
+
+
+def sse_frame(event: str, data: Any) -> str:
+    """One event as a page's EventSource reads it."""
+    return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
+
+
+class _Item(tuple):
+    """(event, data) for the streams, with `frame`: the text of it, made once
+    for every open tab instead of once in each."""
+    frame: str
 
 
 class _Stream(asyncio.Queue):
@@ -115,7 +130,8 @@ class Broadcaster:
     async def publish(self, event: str, data: Any) -> None:
         async with self._lock:
             subs = list(self._subs)
-        item = (event, data)
+        item = _Item((event, data))
+        item.frame = sse_frame(event, data)
         for q in subs:
             waiting = q.rows and q.rows + q.weight(item) > self.max_rows
             if q.full() or waiting:
@@ -222,6 +238,10 @@ class Watches:
 
 
 class AppState:
+    # One thread for each background poller (logs, grepq, status, peer,
+    # resources, health): a poller never waits for a thread that a slow call
+    # from a page (an apply, SSH, dig, a probe) holds in the shared pool.
+    POLLERS = 6
     CONSOLE_RECHECK_S = 60
     # How long a passed SSH test of the peer counts.
     PEER_TEST_S = 600
@@ -287,11 +307,23 @@ class AppState:
 
         # Changes of the config from the Settings panel
         self.trial = settings.Trial(cfg, self._settings_changed,
-                                    self.trial_ended)
+                                    self.trial_ended, self.firewall_sync,
+                                    self.trial_failed)
+        self.firewall_report: dict | None = None
+        # How the last change on trial ended: every tab asks this, not only
+        # the one that pressed the button.
+        self.last_trial: dict | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self.releases = update.Checker()
 
         self._tasks: list[asyncio.Task] = []
+        self._pool = ThreadPoolExecutor(max_workers=self.POLLERS,
+                                        thread_name_prefix="poller")
+
+    async def _bg(self, fn: Callable, *args: Any) -> Any:
+        """A poller's blocking call, in the pollers' own threads."""
+        return await asyncio.get_running_loop().run_in_executor(
+            self._pool, functools.partial(fn, *args))
 
     # -- feed ----------------------------------------------------------
     def backfill(self, n: int = 200) -> None:
@@ -375,6 +407,7 @@ class AppState:
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
         self._tasks = []
+        self._pool.shutdown(wait=False)
         self.portwatcher.stop()
         self.sampler.flush()
         self.store.close()
@@ -383,7 +416,7 @@ class AppState:
         interval = max(0.2, self.cfg.log_ms / 1000.0)
         while True:
             try:
-                recs = await asyncio.to_thread(self.tailer.read_new)
+                recs = await self._bg(self.tailer.read_new)
                 if recs:
                     batch = []
                     for r in recs:
@@ -394,12 +427,12 @@ class AppState:
                     await self.broadcaster.publish("feed", batch)
                     # Fold into time buckets for the charts, and note the SNIs
                     # so the domain registry outlives the dnsdist ring.
-                    await asyncio.to_thread(self.store.add_traffic, batch)
+                    await self._bg(self.store.add_traffic, batch)
                     seen = [{"name": r["sni"], "upstream": False,
                              "client": r["client_ip"]}
                             for r in batch if r["sni"]]
                     if seen:
-                        await asyncio.to_thread(self.store.note_domains, seen)
+                        await self._bg(self.store.note_domains, seen)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - a poller must not die
@@ -419,7 +452,7 @@ class AppState:
                 for gone in set(self.grepq_cache) - set(clients):
                     del self.grepq_cache[gone]
             for client in clients:
-                data = await asyncio.to_thread(self.grepq, client)
+                data = await self._bg(self.grepq, client)
                 self.grepq_cache[client] = data
                 await self.broadcaster.publish("unproxied", data)
             await asyncio.sleep(interval)
@@ -476,17 +509,19 @@ class AppState:
         interval = max(3.0, self.cfg.status_ms / 1000.0)
         while True:
             try:
-                data = await asyncio.to_thread(self._status_once)
+                data = await self._bg(self._status_once)
                 self.status_cache = data
                 await self.broadcaster.publish("status", data)
                 if self.cfg.alerts_enabled:
-                    await asyncio.to_thread(self._alerts_once, data)
+                    await self._bg(self._alerts_once, data)
                     await self.broadcaster.publish("events", {
-                        "open": await asyncio.to_thread(
+                        "open": await self._bg(
                             self.store.open_events),
                         "summary": self.alert_summary})
-                await asyncio.to_thread(self._note_update)
-                await asyncio.to_thread(self.store.prune)
+                else:
+                    await self._bg(self._close_only, data)
+                await self._bg(self._note_update)
+                await self._bg(self.store.prune)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001
@@ -496,7 +531,7 @@ class AppState:
     async def _poll_resources(self) -> None:
         while True:
             try:
-                await asyncio.to_thread(self.sampler.sample)
+                await self._bg(self.sampler.sample)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - the next one may work
@@ -507,7 +542,7 @@ class AppState:
     async def _poll_health(self) -> None:
         while True:
             try:
-                if await asyncio.to_thread(self.health.poll):
+                if await self._bg(self.health.poll):
                     await self.broadcaster.publish("health", {})
             except asyncio.CancelledError:
                 raise
@@ -522,7 +557,7 @@ class AppState:
 
         async def run() -> None:
             try:
-                await asyncio.to_thread(self.health.run)
+                await asyncio.to_thread(self.health.run, None, 300)
             except Exception as exc:  # noqa: BLE001 - nobody waits for it
                 print(f"health checks: {exc}", flush=True)
             await self.broadcaster.publish("health", {})
@@ -731,6 +766,17 @@ class AppState:
         except Exception as exc:  # noqa: BLE001 - alerting must never kill the poller
             self.alert_summary = {"error": str(exc)}
 
+    def _close_only(self, status: dict) -> None:
+        """Alerts are off: nothing new is opened, but what was opened before
+        they were turned off closes when it is no longer true."""
+        try:
+            if self.store.open_events():
+                alertmod.reconcile(self.store, self._findings(
+                    status, self.store.problem_rate(minutes=15)),
+                    open_new=False)
+        except Exception as exc:  # noqa: BLE001 - must never kill the poller
+            print(f"events: {exc}", flush=True)
+
     # -- the other server ----------------------------------------------
     def _peer_args(self) -> tuple:
         cfg = self.cfg
@@ -745,8 +791,42 @@ class AppState:
         diff = peermod.compare(self.cfg.domains, text, self.cfg.display_name,
                                self.cfg.peer_name)
         if args == self._peer_args():       # still the same peer
+            old = self.last_peer_diff or {}
+            if not diff["in_sync"] and old.get("split"):
+                # Still how "apply to both" left them.
+                diff["split"] = old["split"]
             self.last_peer_diff = diff
         return diff
+
+    def note_split(self, plan: dom.Plan, peer_state: str) -> None:
+        """"Apply to both" stopped half-way: the other server has the new
+        list or may have it (`peer_state` changed or unknown), and this one
+        may not. Noted at once, without asking the peer: the alert opens with
+        the next status poll, and _poll_peer compares the two again until
+        they are the same, which closes it."""
+        cfg = self.cfg
+        here = dom.parse(cfg.domains)
+        new = dom.normalize_text(plan.rendered)
+        changed = peer_state == "changed"
+        if changed and here.normalized() == new:
+            return                          # both have the new list
+        theirs = (peermod.text_sha256_lines(plan.rendered) if changed
+                  else (None, None))
+        diff = dom.diff_lists(here.normalized(),
+                              new if changed else here.normalized(),
+                              cfg.display_name, cfg.peer_name)
+        diff.update({
+            "in_sync": False,
+            "my_count": len(here.normalized()),
+            "their_count": len(new) if changed else None,
+            "my_sha256": here.sha256, "my_lines": len(here.lines),
+            "their_sha256": theirs[0], "their_lines": theirs[1],
+            "split": {"action": plan.action, "target": plan.target,
+                      "peer": peer_state, "ts": time.time(),
+                      "here_changed": here.sha256 != plan.file_sha256},
+        })
+        diff["message"] = alertmod.rule_peer_diverged(diff)[0].detail
+        self.last_peer_diff = diff
 
     def _peer_carried(self) -> list:
         """That the two differ, as it was last recorded: for as long as this
@@ -761,7 +841,7 @@ class AppState:
         the peer while the two are the same."""
         while True:
             try:
-                await asyncio.to_thread(self._recheck_peer)
+                await self._bg(self._recheck_peer)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - the next one may work
@@ -839,15 +919,46 @@ class AppState:
                     detail=run["error"] or f"from {run['from']}",
                     now=run["updated"])
 
+    def trial_decided(self, trial: dict, outcome: str, by: str) -> None:
+        """Kept or undone by somebody: every open tab is told."""
+        self.last_trial = {"id": trial["id"], "outcome": outcome, "by": by,
+                           "ts": time.time()}
+        info = dict(self.last_trial)
+        self.in_loop(lambda: asyncio.ensure_future(
+            self.broadcaster.publish("trial", info)))
+
     def trial_ended(self, trial: dict) -> None:
-        """Nobody confirmed the change, and the old config is back."""
-        print(f"settings change by {trial['by']} was not confirmed; the old "
-              "config is back", flush=True)
+        """The old config is back: nobody confirmed the change in time, or
+        the new one did not start or load (`reason`)."""
+        why = trial.get("reason") or "not confirmed in time"
+        self.trial_decided(trial, "reverted", "dashboard")
+        print(f"settings change by {trial['by']}: {why}; the old config is "
+              "back", flush=True)
         self.store.audit(
             trial["by"], f"settings:{trial['what']}", "reverted",
-            detail="not confirmed in time",
+            detail=why,
             diff=settings.describe(trial["after"], trial["before"]),
             backup=os.path.basename(trial["backup"]))
+
+    def trial_failed(self, trial: dict, error: str) -> None:
+        """The old config could not be put back. It is tried again."""
+        self.store.audit(
+            "dashboard", f"settings:{trial['what']}", "failed",
+            detail=f"could not put the old settings back: {error}"[:2000])
+
+    def firewall_sync(self, cfg: Config, actor: str) -> dict:
+        """The ufw rules for the dashboard's port, made to fit `cfg`. Every
+        rule added or removed is in the audit log."""
+        rep = firewall.sync(cfg)
+        for what in rep.added:
+            self.store.audit(actor, "firewall", "applied", f"allow {what}")
+        for what in rep.removed:
+            self.store.audit(actor, "firewall", "applied", f"remove {what}")
+        for what in rep.failed:
+            self.store.audit(actor, "firewall", "failed", what[:200],
+                             detail=what[:2000])
+        self.firewall_report = {**rep.public(), "ts": time.time()}
+        return self.firewall_report
 
     # -- change log ----------------------------------------------------
     def record_change(self, entry: dict) -> None:

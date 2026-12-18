@@ -2,8 +2,8 @@
 
 Reference line (from the project brief):
 
-    2026-08-02 15:17:14 198.51.100.20:39460 -> 172.20.46.2:443 -> \
-129.226.1.156:443 [sg.msdkfaas.com] 4363/4363 bytes tx 1628/1628 bytes rx \
+    2026-08-02 15:17:14 198.51.100.20:39460 -> 192.0.2.46:443 -> \
+203.0.113.156:443 [sg.msdkfaas.com] 4363/4363 bytes tx 1628/1628 bytes rx \
 0.751 seconds
 
 Two things about this format that bite:
@@ -343,8 +343,8 @@ class MultiTailer:
 
 def selftest(paths: Iterable[str]) -> int:
     """Parse the sample line, then a real tail of each given file."""
-    sample = ("2026-08-02 15:17:14 198.51.100.20:39460 -> 172.20.46.2:443 -> "
-              "129.226.1.156:443 [sg.msdkfaas.com] 4363/4363 bytes tx "
+    sample = ("2026-08-02 15:17:14 198.51.100.20:39460 -> 192.0.2.46:443 -> "
+              "203.0.113.156:443 [sg.msdkfaas.com] 4363/4363 bytes tx "
               "1628/1628 bytes rx 0.751 seconds")
     rec = parse_line(sample, source="sample")
     print("--- reference line ---")
@@ -357,12 +357,12 @@ def selftest(paths: Iterable[str]) -> int:
 
     print("\n--- edge cases ---")
     for label, line in [
-        ("origin NONE", "2026-08-02 15:17:14 1.2.3.4:1 -> 172.20.46.2:443 -> "
+        ("origin NONE", "2026-08-02 15:17:14 1.2.3.4:1 -> 192.0.2.46:443 -> "
                         "NONE [x.example.com] 0/0 bytes tx 517/517 bytes rx "
                         "0.004 seconds"),
-        ("empty SNI", "2026-08-02 15:17:14 1.2.3.4:1 -> 172.20.46.2:443 -> "
+        ("empty SNI", "2026-08-02 15:17:14 1.2.3.4:1 -> 192.0.2.46:443 -> "
                       "NONE [] 0/0 bytes tx 0/0 bytes rx 0.001 seconds"),
-        ("http log", "2026-08-02 15:17:14 1.2.3.4:1 -> 172.20.46.2:80 -> "
+        ("http log", "2026-08-02 15:17:14 1.2.3.4:1 -> 192.0.2.46:80 -> "
                      "5.6.7.8:80 [api.example.com] 120/120 bytes tx 90/90 "
                      "bytes rx 0.030 seconds"),
     ]:

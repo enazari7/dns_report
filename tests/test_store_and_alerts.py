@@ -6,6 +6,7 @@ and a couple of tests below pin that intent so it cannot quietly drift into one.
 
 from __future__ import annotations
 
+import json
 import time
 
 import pytest
@@ -472,3 +473,121 @@ def test_a_failed_alert_is_sent_again_and_only_to_the_one_that_missed_it(
     alerts.dispatch(store, [journal, chat])
     assert chat.got == journal.got == ["sniproxy", "dnsdist"]
     assert store.events_pending_notification() == []
+
+
+class Keeping(alerts.Notifier):
+    """Keeps every message it was given."""
+    name = "keeping"
+
+    def __init__(self):
+        super().__init__()
+        self.got: list[dict] = []
+
+    def enabled(self):
+        return True
+
+    def send(self, event, lang="en"):
+        self.got.append(event)
+        return True
+
+
+def test_an_end_that_was_told_is_told_once(store):
+    """Somebody who got "sniproxy is down" also gets that it is back."""
+    chat = Keeping()
+    store.open_event("x", "service", "critical", "sniproxy",
+                     i18n.M("down", "خاموش"), now=time.time() - 600)
+    alerts.dispatch(store, [chat])
+    alerts.reconcile(store, [])
+    alerts.dispatch(store, [chat])
+    alerts.dispatch(store, [chat])
+    assert [e["severity"] for e in chat.got] == ["critical", "resolved"]
+    end = chat.got[1]
+    assert end["subject"] == "sniproxy"
+    assert end["detail_en"] == "Resolved after 10 min."
+    assert end["detail_fa"] == "برطرف شد، پس از ۱۰ دقیقه."
+
+
+def test_an_end_that_nobody_was_told_about_is_not_told(store):
+    chat = Keeping()
+    store.open_event("i", "config", "info", "x", i18n.M("a", "ا"))
+    alerts.dispatch(store, [chat], min_severity="warning")
+    alerts.reconcile(store, [])
+    alerts.dispatch(store, [chat], min_severity="warning")
+    assert chat.got == []
+
+
+def test_an_end_that_failed_to_go_out_is_tried_again(store, monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(alerts.time, "monotonic", lambda: now[0])
+    chat = Transport("telegram")
+    store.open_event("x", "service", "critical", "sniproxy", i18n.M("d", "د"))
+    alerts.dispatch(store, [chat])
+    alerts.reconcile(store, [])
+    chat.up = False
+    alerts.dispatch(store, [chat])
+    chat.up, now[0] = True, now[0] + alerts.RETRY_S
+    alerts.dispatch(store, [chat])
+    assert chat.got == ["sniproxy", "sniproxy"]
+    assert store.events_pending_resolution(0) == []
+
+
+def test_ends_from_before_the_update_are_not_told(tmp_path):
+    """A history from 1.5.1 has told events that ended long ago."""
+    import sqlite3
+    path = str(tmp_path / "history.db")
+    old = Store(path)
+    old.open_event("x", "service", "critical", "s", i18n.M("d", "د"))
+    old.mark_notified(old.open_events()[0]["id"])
+    old.close_event("x")
+    old.close()
+    conn = sqlite3.connect(path)
+    conn.execute("ALTER TABLE events DROP COLUMN resolved_notified_at")
+    conn.commit()
+    conn.close()
+    again = Store(path)
+    chat = Keeping()
+    alerts.dispatch(again, [chat])
+    again.close()
+    assert chat.got == []
+
+
+def test_telegram_says_that_it_is_over(monkeypatch):
+    sent = []
+
+    class Answer:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def urlopen(req, timeout):
+        sent.append(json.loads(req.data))
+        return Answer()
+    monkeypatch.setattr(alerts.urllib.request, "urlopen", urlopen)
+    t = alerts.TelegramNotifier("token", "chat")
+    assert t.send_resolved({"severity": "critical", "subject": "unbound",
+                            "started_at": 0, "resolved_at": 7200})
+    assert sent[0]["text"] == "✅ unbound\nResolved after 2 h."
+
+
+def test_a_persian_message_reads_right_to_left_in_a_chat(monkeypatch):
+    """It begins with a Latin word ("dnsdist در ..."): without a mark, an
+    app that takes the direction from the first letter shows it backwards."""
+    w = alerts.WebhookNotifier("http://example.invalid/hook")
+    ev = {"severity": "critical", "subject": "dnsdist",
+          "detail_en": "down", "detail_fa": "dnsdist در دسترس نیست"}
+    body = json.loads(w.payload(ev, "fa"))
+    assert body["text"].startswith("\u200f")
+    assert body["detail"] == "dnsdist در دسترس نیست"
+    assert not json.loads(w.payload(ev, "en"))["text"].startswith("\u200f")
+
+
+def test_the_webhook_address_is_hidden_like_a_token(cfg, tmp_path):
+    from smartdns_dash.healthcenter import HealthCenter
+    cfg.alerts_webhook_url = "https://hooks.example.net/T0K3N-abcdef"
+    hc = HealthCenter(cfg, NullStore(), None)
+    got = hc._without_secrets({"x": f"curl {cfg.alerts_webhook_url} said"})
+    assert got == {"x": "curl *** said"}

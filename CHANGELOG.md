@@ -4,6 +4,132 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.5.2]
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`.
+Read these two first:
+
+- **ufw.** If ufw is active, the dashboard now opens its own port for the
+  addresses that may connect, at the first start after the update and whenever
+  the access settings change: one rule per allowed address (not `127.0.0.1`), or
+  only the trusted proxy's address, each with the comment `smartdns-dashboard`.
+  With no allowed addresses and no trusted proxy nothing is opened; the panel and
+  `reconfigure` show the command to open it yourself. Rules you added yourself,
+  ufw's state and its default policy are never touched. Without ufw, or with it
+  off, nothing changes. Every rule added or removed is in the audit log.
+- **A comment after a value in config.ini stops the start.** `port = 9450 ; x`
+  used to fall back to the default without a word; now a number, a `true`/`false`
+  or an allowed address that is not one is refused, with the line named. Put
+  comments on a line of their own. `smartdns-dashboard check` shows it before a
+  restart; an update that cannot start rolls back to the old version.
+
+Also:
+
+- `/healthz` tells only this machine, or a signed-in browser, how it is set up;
+  everybody else gets `{"status": "ok"}`.
+- `/logout` needs the CSRF token: a tab left open from before the update has to
+  be reloaded to sign out.
+- Of the copies of config.ini that are made before each change, the last 20 are
+  kept; `reconfigure --new-identity` deletes them all.
+- Every server now gets the same versions of every Python package, also the
+  indirect ones (`constraints.txt`). On a server whose indirect versions differ,
+  this update downloads them from PyPI once.
+- An update, `install.py` and `reconfigure` run one at a time; the others are
+  refused, saying what runs. `smartdns-dashboard update` waits until a change on
+  trial in the Settings panel is kept or undone.
+
+### Added
+- **Firewall rules for the dashboard's port** (see above). Settings → Access
+  shows them, and the addresses it should open at: the local one, and the public
+  one, which needs a port forward (DNAT) on the router.
+- Telegram and the webhook are told when a problem has ended ("Resolved after
+  10 min."), once.
+- A check that cannot tell for three runs in a row is an event of its own.
+- Open pages say when the server was updated, and offer a reload.
+- `reconfigure` is in the audit log (actor `cli/root`), refusals included; so is
+  a change on trial that it ends.
+- CPU steal time is shown beside the processor use.
+- After an "Apply to both" that changed one server but not the other, the alert
+  "the two servers' lists differ" opens at once, with which list each server now
+  has, and stays open until the lists match again.
+
+### Changed
+- The unbound check asks unbound itself (`unbound-control get_option`,
+  `list_forwards`, read-only, with a timeout) and reads the files only when it
+  cannot: `unbound.conf`, its `include:` files and folders, as unbound does,
+  `*.conf` only. It runs again as soon as an unbound config file changes. Its
+  short titles say what is wrong, e.g. "unbound settings: client timeout".
+- A check that cannot tell (a timeout, an error) no longer closes or re-opens an
+  event, so a problem is not reported twice.
+- Times in check messages name their time zone, and are in Persian digits in
+  Persian.
+- Every tab hears how a change on trial ended; Keep after the time is up is
+  refused.
+- The 403 page says which address the server saw.
+- More changes ask for the typed lock-out confirmation: removing the trusted
+  proxy that brings you, and listening on another address than the one you came
+  in on.
+- Every refused action is in the audit log, as the docs say: domain changes
+  and restores, "Apply to both" that stops early, a missing CSRF token, a login
+  during the lockout, Check now, the probe and the port watch.
+- Long history reads (14-day traffic, top talkers) no longer hold up writing it,
+  and the pollers have threads of their own: a slow SSH call or apply cannot
+  stall the live feed.
+- About 25 more server messages are in Persian too.
+- The login page shows only its own messages; signing out needs the page's
+  token.
+- Charts end at the server's time, not the browser's.
+
+### Fixed
+- With alerts off, events that were open stayed open.
+- "Check now" could be swallowed by a run that was just starting.
+- A program that a check started, and whose child kept its output open, could
+  hang all checks.
+- A clock that jumped ahead could delete the resource history; a newer version's
+  extra column could stop an older one from writing it.
+- On cgroup hybrid hosts the dashboard check said it was not the systemd
+  service.
+- A restart from the Settings panel took every change waiting in config.ini, not
+  only those of the form; now it asks to restart first.
+- A revert after new settings did not start was recorded as "not confirmed in
+  time"; a revert that failed left the change on trial for ever.
+- The panel and `reconfigure` could overwrite each other's change of config.ini;
+  a key written in capitals got a second line.
+- The webhook URL could appear in a check's details.
+- Control characters in a comment or a disable reason could make the two
+  readings of the domain list disagree; the list from the other server arrives
+  byte for byte.
+- Dedupe kept CRLF line ends and other bytes only in some actions; a list that
+  is not UTF-8 near a duplicate gave an error 500.
+- An IPv6 address with a scope id was accepted as a client address.
+- A change on this server and one arriving from the other server could write
+  the list at the same time.
+- A plan was lost when the list was busy; it stays for the next try.
+- Acknowledging an event with something that is no id gave an error 500.
+- Web UI: an older answer no longer overwrites a newer one (Logs, Registry,
+  Audit, Lookup); Logs and backup diff go to the login page when the session has
+  ended; the Debug client table no longer grows without end; a reconnect asks
+  the server only for what changed; an unknown health check no longer empties the
+  Health page; the change history shows the date; paths and addresses stay in
+  order in Persian sentences; typed confirmations have labels.
+
+- The self-update works for every listen address, IPv6 included; it no longer
+  rolled back every time on an IPv6 bind. The installer copes with a host name
+  as listen address and counts only the dashboard's own answer as "it answers".
+- A copy of the old version that failed half-way on a full disk is removed.
+- Install and update no longer upgrade pip itself from PyPI.
+
+### Release
+- Releases are built only from main, after every CI check (frontend and the
+  installer sandbox included); the actions used are pinned by commit.
+
+### Docs
+- The dnsdist console examples keep the key out of the process list; the viewer
+  example starts; the installer options, the config path, the commands the
+  dashboard runs on the other server, and the files it writes are listed as they
+  are. What an update needs (GitHub, and PyPI when packages change) and how to
+  come back from an interrupted one.
+
 ## [1.5.1]
 
 **Upgrading:** from the Settings panel, or with `smartdns-dashboard update`. The
@@ -27,8 +153,9 @@ proxy keeps them, and one behind an SSH tunnel stays there.
   current value and the 7-day peak and one span for all; below them one tile per
   check. What is wrong comes first and is open, the rest is closed.
 - **Settings → Access is one form:** listen on, port, allowed addresses, trusted
-  proxy. Only what can lock you out (address, port, allowed addresses) asks
-  "Keep these settings?" for 2 minutes.
+  proxy. Only what can lock you out (address, port, allowed addresses, and the
+  trusted proxy while there are allowed addresses) asks "Keep these settings?"
+  for 2 minutes.
 - **Trusted proxy**, e.g. nginx on another server: the allowed addresses, the
   login lockout and the audit log then see the real client. You can log in
   through the proxy and directly.

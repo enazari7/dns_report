@@ -39,6 +39,9 @@ FIRST_RUN_S = 30
 MANUAL_S = 60
 # A result this many intervals old says nothing about now.
 TOO_OLD = 3
+# Runs in a row that could not find out: then that is worth an event of its
+# own. The problems found before stay as they were.
+UNKNOWN_RUNS = 3
 
 _LEVELS = {"critical": "bad", "warning": "warn"}
 _SECRET_NAME = re.compile(r"KEY|PASS|TOKEN|SECRET", re.I)
@@ -55,6 +58,15 @@ class Busy(Exception):
 def _short(problem: dict) -> Msg:
     """A result that 1.5.0 left behind does not have one."""
     return problem.get("short") or i18n.plain(problem["subject"])
+
+
+def _standing(r: dict) -> list[dict]:
+    """The problems of the last run that could tell. A run that could not
+    (a command timed out, the check broke, the result is old) changes
+    nothing: its event is neither closed nor opened again."""
+    if r.get("level") != "unknown":
+        return r.get("problems") or []
+    return r.get("carried") or []
 
 
 class HealthCenter:
@@ -118,27 +130,41 @@ class HealthCenter:
         self._next = dict.fromkeys(self._next, 0.0)
 
     def poll(self) -> bool:
-        """Run what is due. True if something ran."""
+        """Run what is due, and what has changed since it last looked (its
+        config, say: a fix should not wait an hour). True if something ran."""
         due = self.due(time.time())
+        due += [c for c in self.checks() if c not in due and c.changed
+                and self._changed(c)]
         return bool(due) and self.run(due)
+
+    def _changed(self, check: Check) -> bool:
+        data = (self.results.get(check.id) or {}).get("data") or {}
+        try:
+            return bool(check.changed(data))
+        except Exception:  # noqa: BLE001 - then it waits for its turn
+            return False
 
     def start_manual(self) -> None:
         """May somebody start a run now? Raises Busy if not. Everybody may
-        ask, and it costs a few hundred DNS queries, so once a minute."""
+        ask, and it costs some DNS queries and a few programs, so once a
+        minute."""
         left = self._manual_at + MANUAL_S - time.monotonic()
         if left > 0:
             n = int(left) + 1
             raise Busy(f"It can be started once a minute: {n} more seconds.",
                        f"دقیقه‌ای یک بار می‌شود: {i18n.fa(n)} ثانیهٔ دیگر.")
-        if self.running:
+        if self.running or self._taken.locked():
             raise Busy("A check is already running.",
                        "همین حالا یک بررسی در حال اجراست.")
         self._manual_at = time.monotonic()
 
     # -- running -------------------------------------------------------
-    def run(self, checks: list[Check] | None = None) -> bool:
-        """Run these, or all. False if another run is still going."""
-        if not self._taken.acquire(blocking=False):
+    def run(self, checks: list[Check] | None = None, wait: float = 0) -> bool:
+        """Run these, or all. False if another run is still going. `wait`:
+        for "Check now", which must not be lost to a scheduled run that began
+        a moment after the button was pressed."""
+        if not self._taken.acquire(timeout=wait) if wait else (
+                not self._taken.acquire(blocking=False)):
             return False
         lock = None
         try:
@@ -191,18 +217,22 @@ class HealthCenter:
         # How many runs in a row, so not after a long break.
         recent = look.now - old.get("ran_at", 0) <= (
             TOO_OLD * self.interval(check.every))
-        before = {p["key"]: p["seen"] for p in old.get("problems", ())
-                  if recent}
+        before = {p["key"]: p["seen"] for p in _standing(old) if recent}
+        level = result.level or max(
+            (_LEVELS.get(p.severity, "ok") for p in result.problems),
+            key=("ok", "warn", "bad").index, default="ok")
         got = {
             "id": check.id, "by": __version__, "ran_at": look.now,
             "took_ms": round(1000 * (time.monotonic() - began)),
-            "level": result.level or max(
-                (_LEVELS.get(p.severity, "ok") for p in result.problems),
-                key=("ok", "warn", "bad").index, default="ok"),
+            "level": level,
             "summary": result.summary, "details": result.details,
             "problems": [{**asdict(p), "seen": before.get(p.key, 0) + 1}
                          for p in result.problems],
         }
+        if level == "unknown":
+            # Not known now: what was found before stands, counted as it was.
+            got["carried"] = _standing(old)
+            got["unknown_runs"] = old.get("unknown_runs", 0) + 1
         got = self._without_secrets(got)
         got["data"] = result.data
         self.results[check.id] = got
@@ -222,7 +252,7 @@ class HealthCenter:
         cfg = self.cfg
         secrets = {v for k, v in cfg.env().items() if _SECRET_NAME.search(k)}
         secrets |= {cfg.secret_key, cfg.metrics_token,
-                    cfg.alerts_telegram_token}
+                    cfg.alerts_telegram_token, cfg.alerts_webhook_url}
         secrets = {s for s in secrets if len(s) >= 6}
 
         def clean(v):
@@ -250,7 +280,8 @@ class HealthCenter:
             if r is None:
                 continue
             if now - r["ran_at"] > TOO_OLD * self.interval(check.every):
-                r = {**r, "level": "unknown", "problems": [], "summary": M(
+                r = {**r, "level": "unknown", "problems": [],
+                     "carried": _standing(r), "summary": M(
                     "The last result is too old to say anything about now.",
                     "آخرین نتیجه قدیمی‌تر از آن است که چیزی دربارهٔ حالا "
                     "بگوید.")}
@@ -262,7 +293,19 @@ class HealthCenter:
         each check, however many things it found."""
         out = []
         for r in self.current():
-            found = [p for p in r["problems"] if 0 < p["needs"] <= p["seen"]]
+            if r.get("unknown_runs", 0) >= UNKNOWN_RUNS:
+                n = r["unknown_runs"]
+                out.append(Finding(
+                    f"health:{r['id']}:unknown", "health", "info", r["id"],
+                    M(f"This check could not find out {n} times in a row: "
+                      f"{r['summary']['en']}",
+                      f"این بررسی {i18n.fa(n)} بار پشت سر هم نتوانست چیزی "
+                      f"بفهمد: {r['summary']['fa']}"),
+                    parts=[{"key": "unknown", "severity": "info",
+                            "detail": r["summary"],
+                            "short": M("not known", "معلوم نیست")}]))
+            found = [p for p in _standing(r)
+                     if 0 < p["needs"] <= p["seen"]]
             if found:
                 out.append(Finding(
                     f"health:{r['id']}", "health",

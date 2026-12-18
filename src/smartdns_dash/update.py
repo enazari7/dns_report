@@ -7,6 +7,7 @@ replaced on the way, and an SSH session may end.
 
 from __future__ import annotations
 
+import contextlib
 import glob
 import json
 import os
@@ -17,7 +18,12 @@ import sys
 import threading
 import time
 
-from . import __version__, identity, updater
+try:
+    import fcntl
+except ImportError:                         # not on Windows
+    fcntl = None                            # type: ignore[assignment]
+
+from . import __version__, identity, oplock, settings, updater
 from .config import Config
 from .i18n import M, Msg
 from .updater import UpdateError
@@ -112,9 +118,36 @@ def last_run(cfg: Config) -> dict | None:
         return None
 
 
+_noting_here = threading.Lock()
+
+
+@contextlib.contextmanager
+def _noting(cfg: Config):
+    """One at a time, between threads and processes: the service notes how
+    runs ended, and a start from the command line moves one aside."""
+    with _noting_here:
+        try:
+            fd = os.open(os.path.join(folder(cfg), "noting.lock"),
+                         os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        except FileNotFoundError:           # no update yet
+            fd = None
+        try:
+            if fd is not None and fcntl is not None:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            if fd is not None:
+                os.close(fd)
+
+
 def finished_and_not_noted(cfg: Config) -> list[dict]:
     """How runs ended, each of them once, for the audit log: the one who
     started it was stopped in between."""
+    with _noting(cfg):
+        return _not_noted(cfg)
+
+
+def _not_noted(cfg: Config) -> list[dict]:
     runs = []
     for path in sorted(glob.glob(os.path.join(folder(cfg), "ended-*.json"))):
         try:
@@ -152,12 +185,22 @@ def unavailable() -> Msg | None:
 
 
 def start(cfg: Config, version: str, by: str) -> None:
-    """Start the update in a unit of its own. Raises UpdateError."""
+    """Start the update in a unit of its own. Raises UpdateError, and
+    oplock.Busy while an install or reconfigure runs."""
     if not as_tuple(version):
         raise UpdateError(f"{version!r} is not a version number")
     if as_tuple(version) <= as_tuple(__version__):
         raise UpdateError(f"{version} is not newer than {__version__}, which "
                           "is installed")
+    # Until the unit has started: the updater in it waits for it, then holds
+    # it to the end.
+    with oplock.held("update", version):
+        _start(cfg, version, by)
+
+
+def _start(cfg: Config, version: str, by: str) -> None:
+    if _unit_active():
+        raise UpdateError(f"an update is running already ({UNIT} is active)")
     run = last_run(cfg)
     if run and run["running"]:
         raise UpdateError(f"an update to {run['version']} is running already")
@@ -166,9 +209,11 @@ def start(cfg: Config, version: str, by: str) -> None:
     try:
         os.makedirs(d, mode=0o700, exist_ok=True)
         shutil.copyfile(updater.__file__, script)
-        if run and not run.get("noted"):        # still for the audit log
-            os.replace(os.path.join(d, "state.json"),
-                       os.path.join(d, f"ended-{run['started']:.0f}.json"))
+        with _noting(cfg):
+            run = last_run(cfg)     # the service may have noted it meanwhile
+            if run and not run.get("noted"):        # still for the audit log
+                os.replace(os.path.join(d, "state.json"),
+                           os.path.join(d, f"ended-{run['started']:.0f}.json"))
         updater.Progress(d, version=version, by=by,
                          **{"from": __version__}).save()
         # Not the virtualenv's: that is replaced on the way.
@@ -222,6 +267,15 @@ def command(cfg: Config, only_check: bool, version: str | None) -> int:
         return 0
     if why := unavailable():
         print(why["en"], file=sys.stderr)
+        return 2
+    if trial := settings.pending(cfg.path):
+        # Its deadline could pass while the new version starts: the old
+        # settings would come back under it, and the update roll back.
+        until = time.strftime("%H:%M:%S", time.localtime(trial["deadline"]))
+        print(f"Not now: a settings change ({trial['what']}, by {trial['by']}) "
+              f"is waiting to be kept or undone, until {until}. Decide about it "
+              "in the Settings panel first, or wait until it is undone.",
+              file=sys.stderr)
         return 2
     try:
         start(cfg, version, "root (command line)")

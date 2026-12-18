@@ -28,7 +28,7 @@ smartdns-dashboard selftest portwatch --client-ip <a client>
 ### Reference line
 
 ```
-2026-08-02 15:17:14 198.51.100.20:39460 -> 172.20.46.2:443 -> 129.226.1.156:443 [sg.msdkfaas.com] 4363/4363 bytes tx 1628/1628 bytes rx 0.751 seconds
+2026-08-02 15:17:14 198.51.100.20:39460 -> 192.0.2.46:443 -> 203.0.113.156:443 [sg.msdkfaas.com] 4363/4363 bytes tx 1628/1628 bytes rx 0.751 seconds
 ```
 
 ### Fields
@@ -63,9 +63,9 @@ smartdns-dashboard selftest portwatch --client-ip <a client>
 ### Edge samples kept as tests
 
 ```
-2026-08-02 15:17:14 1.2.3.4:1 -> 172.20.46.2:443 -> NONE [x.example.com] 0/0 bytes tx 517/517 bytes rx 0.004 seconds
-2026-08-02 15:17:14 1.2.3.4:1 -> 172.20.46.2:443 -> NONE [] 0/0 bytes tx 0/0 bytes rx 0.001 seconds
-2026-08-02 15:17:14 1.2.3.4:1 -> 172.20.46.2:80 -> 5.6.7.8:80 [api.example.com] 120/120 bytes tx 90/90 bytes rx 0.030 seconds
+2026-08-02 15:17:14 1.2.3.4:1 -> 192.0.2.46:443 -> NONE [x.example.com] 0/0 bytes tx 517/517 bytes rx 0.004 seconds
+2026-08-02 15:17:14 1.2.3.4:1 -> 192.0.2.46:443 -> NONE [] 0/0 bytes tx 0/0 bytes rx 0.001 seconds
+2026-08-02 15:17:14 1.2.3.4:1 -> 192.0.2.46:80 -> 5.6.7.8:80 [api.example.com] 120/120 bytes tx 90/90 bytes rx 0.030 seconds
 ```
 
 ---
@@ -76,8 +76,12 @@ smartdns-dashboard selftest portwatch --client-ip <a client>
 
 ```bash
 . /etc/smartdns/smartdns.env
-dnsdist -c 127.0.0.1:5199 -k "$SMARTDNS_DNSDIST_KEY" -e 'grepq("CLIENT_IP", 500)'
+dnsdist -c 127.0.0.1:5199 -C <(printf 'setKey("%s")\n' "$SMARTDNS_DNSDIST_KEY") \
+  -e 'grepq("CLIENT_IP", 500)'
 ```
+
+The key goes in as a one-line config through a pipe, never as `-k KEY`, which
+would show it in the process list.
 
 **Parser:** `sources/dnsdist.py` → `parse_grepq()`, `classify()`
 **Tests:** `tests/test_parsers.py::test_grepq_column_shift` and neighbours
@@ -116,7 +120,9 @@ Two shapes, and the same query usually produces both:
 Useful for checking the parser against the shell:
 
 ```bash
-dnsdist -c 127.0.0.1:5199 -k "$KEY" -e 'grepq("198.51.100.20", 600)' \
+. /etc/smartdns/smartdns.env
+dnsdist -c 127.0.0.1:5199 -C <(printf 'setKey("%s")\n' "$SMARTDNS_DNSDIST_KEY") \
+  -e 'grepq("198.51.100.20", 600)' \
   | awk '$3 ~ /:53$/ {print tolower($5)}' | sed 's/\.$//' | sort -u
 ```
 
@@ -204,7 +210,10 @@ an error message.
 Variables used: `SMARTDNS_DNSDIST_KEY`, `SMARTDNS_DNSDIST_API_KEY`,
 `SMARTDNS_PUBLIC_IP` (the first choice for `public_ip = auto`) and
 `SMARTDNS_BIND_IPS` (this server's own addresses; commas, spaces, quotes and
-`:port` are all tolerated). Nothing else in the file is looked at.
+`:port` are all tolerated). The values of variables whose names contain `KEY`,
+`PASS`, `TOKEN` or `SECRET` are read as well, only to take them out of what
+the health checks store and show ([HEALTH.md](HEALTH.md)). Nothing else in the
+file is looked at.
 
 ```bash
 # comment
@@ -291,7 +300,7 @@ tcpdump -l -n -q -i any 'tcp[tcpflags] & tcp-syn != 0 and host <ip> and not port
 Older tcpdump, and newer with `-i any` adding an interface/direction prefix:
 
 ```
-15:17:14.123456 IP 198.51.100.20.39460 > 172.20.46.2.8080: Flags [S], seq 1, win 64240, length 0
+15:17:14.123456 IP 198.51.100.20.39460 > 192.0.2.46.8080: Flags [S], seq 1, win 64240, length 0
 15:17:14.323456 eth0  In  IP 198.51.100.20.39461 > 1.2.3.4.8085: Flags [S], seq 1, win 64240, length 0
 ```
 
@@ -353,9 +362,18 @@ Python then leaves `getpeercert()` empty. `_cert_covers()` returns `None` for
 | File | Format | Notes |
 |---|---|---|
 | `domains.txt` | as above | atomic write: temp file, mode/owner copied, `os.replace` |
-| `/root/smartdns-backups/domains.txt.<stamp>` | verbatim copy | `shutil.copy2`, before every write |
-| history database | SQLite, see `store.py` | mode 600, WAL |
-| `/metrics` | Prometheus text format | `_render_metrics` in `app.py` |
+| `/root/smartdns-backups/domains.txt.<stamp>` | verbatim copy | `shutil.copy2`, before every write and before a restore |
+| the other server's `domains.txt`, and its backup `<backup_dir>/domains.txt.<stamp>.peer` | as above | only on **Apply to both**, over SSH (`peer.py` → `REMOTE_APPLY`) |
+| `config.ini` | INI, comments kept | `settings.py`: from the Settings panel and `reconfigure`; temp file, mode 600, `os.replace` |
+| `config.ini.<stamp>.bak` | verbatim copy | before every change of `config.ini` |
+| `config.ini.pending` | JSON | the change on trial, until it is kept or undone |
+| `/var/lib/smartdns-dashboard/history.db` | SQLite, see `store.py` | mode 600, WAL |
+| `/var/lib/smartdns-dashboard/identity.json` | JSON | which machine this is, to notice a clone (`identity.py`) |
+| `/var/lib/smartdns-dashboard/update/` | JSON, the downloaded installer, a copy of `updater.py` and of the unit | state of an update (`update.py`, `updater.py`) |
+| `/opt/smartdns-dashboard`, `.previous`, the systemd unit | the program | only during an update, by the installer of the new release (`updater.py`) |
+| `/etc/smartdns-dashboard/cert.pem`, `key.pem` | PEM | only `make-cert`; key mode 600 |
+| `/run/smartdns-dashboard/health.lock` | empty | keeps two rounds of health checks apart |
+| `/metrics` | Prometheus text format | `_render_metrics` in `app.py`; an answer, not a file |
 
 ---
 

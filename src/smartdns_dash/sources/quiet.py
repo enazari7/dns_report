@@ -76,7 +76,15 @@ class Quiet:
             proc.communicate(timeout=2)
         except subprocess.TimeoutExpired:
             self._signal(proc, signal.SIGKILL)
-            proc.communicate()
+            try:
+                proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                # Something that left the group still holds the pipes: do not
+                # wait for it, or no check would ever run again.
+                for pipe in (proc.stdout, proc.stderr):
+                    if pipe is not None:
+                        pipe.close()
+                proc.wait(timeout=5)
 
     def stop(self) -> None:
         """End what is running, and start nothing more."""

@@ -34,7 +34,8 @@ import secrets
 import shutil
 import subprocess
 import time
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import cached_property
 
@@ -74,9 +75,24 @@ DISABLED_LEGACY_RE = re.compile(
     r"^\s*#\s*DISABLED via dashboard.*?: (?P<orig>[^:]*)$")
 
 
+def _one_line(text: str) -> str:
+    """Free text that stays on its line for every reader of the file.
+
+    Python's `splitlines()` also ends a line at \\r, \\v, \\f, \\x1c-\\x1e,
+    \\x85 and U+2028/9, so a comment with one of them would read as two lines
+    to one program and as one to another. A space that is no plain space
+    becomes one; anything else that does not print goes. Zero-width (non-)
+    joiners stay: Persian is written with them.
+    """
+    return "".join(
+        ch if ch.isprintable() or ch in "\u200c\u200d"
+        else " " if ch.isspace() else ""
+        for ch in text)
+
+
 def _clean_reason(reason: str) -> str:
-    """Free text safe to embed in a marker: no newline, no '#', no '|'."""
-    return (reason.strip().replace("\n", " ").replace("#", "")
+    """Free text safe to embed in a marker: one line, no '#', no '|'."""
+    return (_one_line(reason).strip().replace("#", "")
             .replace("|", "/")[:120].strip())
 
 
@@ -325,9 +341,12 @@ def parse(path: str) -> ParsedFile:
 
 def normalize_text(text: str) -> list[str]:
     """Normalize a pasted domains.txt into the canonical comparison form.
-    Strip inline comments and whitespace, lowercase, sort, dedupe."""
+    Strip inline comments and whitespace, lowercase, sort, dedupe.
+
+    Lines end at "\\n" only, as in `parse()`: the two must agree on what a
+    line is, or the same file compares as different from itself."""
     out = set()
-    for raw in text.splitlines():
+    for raw in text.split("\n"):
         code = raw.partition("#")[0].strip()
         if not code:
             continue
@@ -457,7 +476,7 @@ def build_add_plan(path: str, candidate: str,
     stamp = time.strftime("%Y-%m-%d %H:%M:%S")
     suffix_comment = f"  # added via dashboard {stamp}"
     if comment.strip():
-        clean = comment.strip().replace("\n", " ").replace("#", "")
+        clean = _one_line(comment).strip().replace("#", "")
         suffix_comment += f" - {clean[:120]}"
     new_lines.append(target + suffix_comment)
 
@@ -671,15 +690,12 @@ def build_dedupe_plan(path: str) -> Plan:
         new_lines[lineno - 1] = (
             f"{tag}{DISABLED_DELIM}{pf.lines[lineno - 1]}")
 
-    plan.rendered = "\n".join(new_lines) + "\n"
+    _render(plan, pf, new_lines)
     if normalize_text(plan.rendered) != pf.normalized():
         plan.blockers.append(i18n.plain("this would change which names are "
                                         "listed - not doing it"))
+        plan.diff = plan.rendered = ""
         return plan
-    plan.diff = "".join(difflib.unified_diff(
-        [line + "\n" for line in pf.lines],
-        [line + "\n" for line in new_lines],
-        fromfile=f"a{path}", tofile=f"b{path}", n=3))
     plan.notes.append(i18n.dedupe_note(len(pf.duplicates), len(pf.entries)))
     plan.ok = True
     return plan
@@ -815,7 +831,17 @@ def apply_plan(plan: Plan, path: str, backup_dir: str,
     correct - a failure mode that cost an entire debugging session.
     """
     result = {"ok": False, "steps": [], "backup": None, "error": None}
+    with writing(path) as mine:
+        if not mine:
+            result["error"] = i18n.LIST_BEING_WRITTEN
+            return result
+        return _apply_locked(plan, path, backup_dir, update_script,
+                             restart_units, timeout, result)
 
+
+def _apply_locked(plan: Plan, path: str, backup_dir: str,
+                  update_script: str, restart_units: Sequence[str],
+                  timeout: int, result: dict) -> dict:
     def step(name, ok, detail=""):
         result["steps"].append({"name": name, "ok": bool(ok),
                                 "detail": detail[-4000:]})
@@ -898,6 +924,42 @@ def _rebuild(plan: Plan, path: str) -> str:
     return plan.rendered
 
 
+def lock_path(path: str) -> str:
+    """The file both writers of the list lock: this dashboard, and the other
+    server's when it applies a change here (peer.REMOTE_APPLY). Hidden, so
+    that it is no backup even in a backup_dir that is the list's own."""
+    real = os.path.realpath(path)
+    return os.path.join(os.path.dirname(real),
+                        "." + os.path.basename(real) + ".dash.lock")
+
+
+@contextmanager
+def writing(path: str) -> Iterator[bool]:
+    """Hold the list's write lock for a whole change: write, regenerate,
+    restart. Yields False if another writer has it; nobody waits for it."""
+    try:
+        import fcntl
+    except ImportError:             # not Linux: nothing else writes there
+        yield True
+        return
+    try:
+        fd = os.open(lock_path(path), os.O_WRONLY | os.O_CREAT, 0o600)
+    except OSError:
+        # The directory is not writable: then the list cannot be written
+        # either, and that says so better.
+        yield True
+        return
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+            return
+        yield True
+    finally:
+        os.close(fd)
+
+
 def _atomic_write(path: str, content: bytes) -> None:
     # A symlink stays one: the file it points to is the one to replace.
     path = os.path.realpath(path)
@@ -943,6 +1005,17 @@ def restore_backup(backup_path: str, path: str, backup_dir: str,
     if not os.path.isfile(real_target):
         result["error"] = i18n.plain("backup file not found")
         return result
+    with writing(path) as mine:
+        if not mine:
+            result["error"] = i18n.LIST_BEING_WRITTEN
+            return result
+        return _restore_locked(real_target, path, backup_dir, update_script,
+                               restart_units, timeout, result)
+
+
+def _restore_locked(real_target: str, path: str, backup_dir: str,
+                    update_script: str, restart_units: Sequence[str],
+                    timeout: int, result: dict) -> dict:
     try:
         pre = backup(path, backup_dir)
         result["backup"] = pre

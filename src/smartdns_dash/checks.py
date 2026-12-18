@@ -10,6 +10,7 @@ remembered, and when a problem becomes an event is healthcenter.py's business.
 
 from __future__ import annotations
 
+import glob
 import ipaddress
 import json
 import os
@@ -198,17 +199,17 @@ def services(look: Look) -> Result:
     recent = [t for t in (starts or {}).get("dnsdist", [])
               if t > look.now - 600]
     if recent and "dnsdist" not in unused:
-        n, at = len(recent), time.strftime("%H:%M", time.localtime(recent[-1]))
+        n, at = len(recent), i18n.at(recent[-1])
         # A change of the allow-list from here restarts it on purpose.
         own = all(abs(t - look.applied_at) < 120 for t in recent)
         problems.append(Problem(
             "dnsdist_restart", "info" if own else "warning", "dnsdist",
             M(f"dnsdist was restarted {n} time(s) in the last 10 minutes, "
-              f"last at {at}. "
+              f"last at {at['en']}. "
               + ("A change made in this dashboard does that." if own
                  else "Clients get no DNS answer while it starts."),
               f"dnsdist در ۱۰ دقیقهٔ گذشته {i18n.fa(n)} بار ری‌استارت شده، آخرین "
-              f"بار ساعت {at}. "
+              f"بار ساعت {at['fa']}. "
               + ("تغییری که از همین داشبورد اعمال شود همین کار را می‌کند."
                  if own else "تا بالا بیاید، کلاینت‌ها جواب DNS نمی‌گیرند.")),
             M("dnsdist restarted", "dnsdist ری‌استارت شد"),
@@ -381,8 +382,20 @@ def server(look: Look) -> Result:
             needs=needs, fix=fix))
 
     cpu = look.sampler.average("cpu", 5)
+    steal = look.sampler.average("steal", 5)
+    stolen = steal is not None and steal >= 5
     judge("cpu", "CPU", "پردازنده", None if cpu is None else round(cpu, 1),
-          cfg.health_cpu_percent, "", 2, "ps aux --sort=-%cpu | head")
+          cfg.health_cpu_percent,
+          f"(steal {round(steal, 1):g}%)" if stolen else "", 2,
+          "ps aux --sort=-%cpu | head")
+    if stolen and problems and problems[-1].key == "cpu":
+        # Not this server's own work: the host is short of processor time.
+        s = round(steal, 1)
+        problems[-1].detail = M(
+            problems[-1].detail["en"] + f" Of this, {s:g}% is steal: time "
+            "the host gave to other machines.",
+            problems[-1].detail["fa"] + f" {_n(s)}٪ از آن steal است: وقتی "
+            "که میزبان به ماشین‌های دیگر داده است.")
     mem = resources.memory()
     judge("memory", "Memory", "حافظه", mem["percent"],
           cfg.health_memory_percent,
@@ -684,33 +697,166 @@ def timers(look: Look) -> Result:
                       f"روشن: {'، '.join(on) or 'هیچ'}")])
 
 
-def parse_unbound(directory: str) -> dict:
-    """Forwarders per zone, and the server's options, from *.conf there. Only
-    the files are read, in the order in which unbound does."""
-    zones: dict[str, set[str]] = {}
+# How unbound's own config is found. unbound.conf sits next to the folder of
+# its parts, and only what it includes counts, as for unbound itself.
+UNBOUND_MAIN = "unbound.conf"
+UNBOUND_OPTIONS = ("serve-expired-client-timeout",)
+_KEY = re.compile(r"[a-z][a-z0-9-]*:")
+_TOKEN = re.compile(r'"[^"]*"|\'[^\']*\'|\S+')
+
+
+def _unbound_lines(raw: str) -> list[str]:
+    """The words of one line, without its comment. `192.0.2.1@853#name` is
+    one value: only a # at the start of a word begins a comment."""
+    out = []
+    for tok in _TOKEN.findall(raw):
+        if tok.startswith("#"):
+            break
+        out.append(tok)
+    return out
+
+
+def _unquote(value: str) -> str:
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        return value[1:-1]
+    return value
+
+
+def unbound_files(cfg: Config) -> dict:
+    """The config files unbound reads, in its order, and the folders whose
+    *.conf it takes: `include:` and `include-toplevel:` are followed from
+    unbound.conf, as unbound does. Without an unbound.conf next to the folder
+    of parts, every *.conf there is read. Only *.conf, never a .bak."""
+    folder = cfg.unbound_dir.rstrip("/") or "/"
+    main = os.path.join(os.path.dirname(folder), UNBOUND_MAIN)
+    out: dict = {"files": [], "dirs": [], "skipped": [], "lines": [],
+                 "base": os.path.dirname(main)}
+    if not os.path.isfile(main):
+        if not os.path.isdir(folder):
+            raise FileNotFoundError(folder)
+        # As `include:` puts them, in the middle of `server:`.
+        out["dirs"].append(folder)
+        for name in sorted(os.listdir(folder)):
+            if name.endswith(".conf"):
+                out["lines"].append(("<section>", "server"))
+                _read_unbound(os.path.join(folder, name), out, 1)
+        return out
+    out["lines"].append(("<section>", ""))
+    _read_unbound(main, out, 0)
+    return out
+
+
+def _read_unbound(path: str, out: dict, depth: int) -> None:
+    """Put the lines of a file, and of what it includes in their place, into
+    out["lines"]. A file that cannot be read is noted, not fatal."""
+    if depth > 8 or path in out["files"]:
+        return
+    if not path.endswith(".conf"):
+        out["skipped"].append(path)
+        return
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError as exc:
+        out["skipped"].append(f"{path}: {exc.strerror or exc}")
+        return
+    out["files"].append(path)
+    for raw in text.splitlines():
+        words = _unbound_lines(raw)
+        i = 0
+        while i < len(words):
+            word = words[i]
+            if not _KEY.fullmatch(word):
+                i += 1
+                continue
+            key = word[:-1]
+            value = ""
+            if i + 1 < len(words) and not _KEY.fullmatch(words[i + 1]):
+                value, i = _unquote(words[i + 1]), i + 1
+            i += 1
+            if key in ("include", "include-toplevel") and value:
+                pattern = os.path.join(out["base"], value)
+                wild = any(c in pattern for c in "*?[")
+                if wild:
+                    out["dirs"].append(os.path.dirname(pattern))
+                for name in sorted(glob.glob(pattern)) if wild else [pattern]:
+                    if key == "include-toplevel":
+                        out["lines"].append(("<section>", ""))
+                    _read_unbound(name, out, depth + 1)
+                if key == "include-toplevel":
+                    out["lines"].append(("<section>", ""))
+                continue
+            out["lines"].append((key, value))
+
+
+def parse_unbound(lines: list[tuple[str, str]]) -> dict:
+    """Forwarders per zone and the server's options, from the lines that
+    unbound_files() collected. A zone written twice counts once, the first
+    time, as in unbound."""
+    zones: dict[str, dict] = {}
     options: dict[str, str] = {}
-    files = sorted(f for f in os.listdir(directory) if f.endswith(".conf"))
-    for name in files:
-        with open(os.path.join(directory, name), encoding="utf-8",
-                  errors="replace") as fh:
-            lines = fh.read().splitlines()
-        section, addrs = "", set()
-        for raw in lines:
-            # `192.0.2.1@853#name` is one value: only a # after a space counts
-            line = re.sub(r"(^|\s)#.*", "", raw).strip()
-            key, colon, value = line.partition(":")
-            value = value.strip().strip('"')
-            if colon and not value:
-                section, addrs = key, set()
-            elif section == "forward-zone" and key == "name":
-                zone = zones.setdefault(value.rstrip(".") or ".", set())
-                zone |= addrs                       # written above the name
-                addrs = zone
-            elif section == "forward-zone" and key == "forward-addr":
-                addrs.add(re.split(r"[@#]", value)[0])
-            elif section == "server":
-                options[key] = value
-    return {"files": files, "zones": zones, "options": options}
+    section, zone = "", None
+
+    def done() -> None:
+        if zone and zone["name"] and zone["name"] not in zones:
+            zones[zone["name"]] = zone
+
+    for key, value in lines:
+        if key == "<section>" or not value and key not in (
+                "name", "forward-addr", "forward-host"):
+            done()
+            section = value if key == "<section>" else key
+            zone = ({"name": "", "addrs": set(), "hosts": set()}
+                    if section == "forward-zone" else None)
+            continue
+        if section == "server":
+            options[key] = value
+        elif zone is not None and key == "name":
+            zone["name"] = value.rstrip(".") or "."
+        elif zone is not None and key == "forward-addr":
+            zone["addrs"].add(re.split(r"[@#]", value)[0])
+        elif zone is not None and key == "forward-host":
+            zone["hosts"].add(re.split(r"[@#]", value)[0].rstrip("."))
+    done()
+    return {"zones": zones, "options": options}
+
+
+def unbound_live(look: Look) -> dict | None:
+    """What unbound itself uses now, through its remote control. None if it
+    does not answer (not installed, or remote-control is off)."""
+    if shutil.which("unbound-control") is None:
+        return None
+    options = {}
+    for name in UNBOUND_OPTIONS:
+        text, why = _ask(look, ["unbound-control", "get_option", name],
+                         timeout=5)
+        value = text.strip()
+        if why or not value or value.startswith("error"):
+            return None
+        options[name] = value
+    text, why = _ask(look, ["unbound-control", "list_forwards"], timeout=5)
+    if why or text.startswith("error"):
+        return None
+    zones: dict[str, dict] = {}
+    for line in text.splitlines():
+        words = line.split()
+        if len(words) < 3 or words[2] != "forward":
+            continue
+        name = words[0].rstrip(".") or "."
+        zone = zones.setdefault(name, {"name": name, "addrs": set(),
+                                       "hosts": set()})
+        rest = words[3:]
+        for i, word in enumerate(rest):
+            if word.startswith("+") or word == "port" or (
+                    i and rest[i - 1] == "port"):
+                continue
+            addr = re.split(r"[@#]", word)[0]
+            try:
+                ipaddress.ip_address(addr)
+                zone["addrs"].add(addr)
+            except ValueError:
+                zone["hosts"].add(addr.rstrip("."))
+    return {"zones": zones, "options": options}
 
 
 def _zone(name: str) -> Msg:
@@ -721,14 +867,23 @@ def _zone(name: str) -> Msg:
 
 
 def unbound_config(look: Look) -> Result:
+    """What unbound uses, asked of unbound itself (`get_option`,
+    `list_forwards`: both only read). Its files are read for the two that
+    must, or must not, be there, and for everything when it cannot be asked."""
     cfg = look.cfg
+    live = unbound_live(look)
     try:
-        got = parse_unbound(cfg.unbound_dir)
+        read = unbound_files(cfg)
     except FileNotFoundError:
-        return skipped(f"There is no {cfg.unbound_dir} on this server.",
-                       f"روی این سرور {_ltr(cfg.unbound_dir)} نیست.")
+        if live is None:
+            return skipped(f"There is no {cfg.unbound_dir} on this server.",
+                           f"روی این سرور {_ltr(cfg.unbound_dir)} نیست.")
+        read = {"files": [], "dirs": [], "skipped": [], "lines": []}
     except OSError as exc:
         return _failed(cfg.unbound_dir, str(exc))
+    got = live or parse_unbound(read["lines"])
+    names = {os.path.basename(f) for f in read["files"]}
+    watch = {"files": read["files"], "dirs": sorted(set(read["dirs"]))}
     problems: list[Problem] = []
 
     def add(key: str, short: Msg, en: str, fa: str,
@@ -736,57 +891,104 @@ def unbound_config(look: Look) -> Result:
         problems.append(Problem(key, "warning", "unbound", M(en, fa), short,
                                 fix=fix))
 
-    root, want = got["zones"].get(".", set()), set(cfg.health_forwarders)
-    if not root and want:
+    zones = got["zones"]
+    root = zones.get(".", {"addrs": set(), "hosts": set()})
+    want = set(cfg.health_forwarders)
+    if not root["addrs"] and not root["hosts"] and want:
         add("forwarders", M("no forwarders", "بدون forwarder"),
             "unbound has no forwarders for all names. Expected: "
             f"{', '.join(sorted(want))}.",
             "در unbound برای همهٔ اسم‌ها هیچ forwarderی نیست. باید این‌ها "
             f"باشند: {'، '.join(sorted(want))}.")
-    elif root != want:
+    elif root["addrs"] != want:
+        now = sorted(root["addrs"]) + sorted(root["hosts"])
         add("forwarders", M("other forwarders", "forwarderهای دیگر"),
-            f"unbound forwards to {', '.join(sorted(root))}. Expected: "
+            f"unbound forwards to {', '.join(now)}. Expected: "
             f"{', '.join(sorted(want)) or 'no forwarders'}.",
-            f"unbound به {'، '.join(sorted(root))} می‌فرستد. باید این‌ها باشند: "
+            f"unbound به {'، '.join(now)} می‌فرستد. باید این‌ها باشند: "
             f"{'، '.join(sorted(want)) or 'بدون forwarder'}.")
-    google = [_zone(z) for z, a in sorted(got["zones"].items())
-              if a & GOOGLE_DNS]
+    google = [_zone(z) for z, a in sorted(zones.items())
+              if a["addrs"] & GOOGLE_DNS]
     if google and not want & GOOGLE_DNS:
         add("google", M("Google DNS", "DNS گوگل"),
             "Google DNS is used for: "
             f"{', '.join(z['en'] for z in google)}.",
             "از DNS گوگل استفاده می‌شود برای: "
             f"{'، '.join(z['fa'] for z in google)}.")
-    if cfg.health_quad9_file and cfg.health_quad9_file not in got["files"]:
+    if read["files"] and cfg.health_quad9_file and (
+            cfg.health_quad9_file not in names):
         add("quad9", M("no Quad9 file", "بدون فایل Quad9"),
             f"{cfg.health_quad9_file} is missing: Sony and Akamai "
             "names do not go to Quad9.",
             f"فایل {_ltr(cfg.health_quad9_file)} نیست: اسم‌های سونی و Akamai "
             "به Quad9 نمی‌روند.")
-    if PROVIDER_CONF in got["files"]:
-        add("provider", M("a file too many", "یک فایل اضافه"),
+    if PROVIDER_CONF in names:
+        where = next(f for f in read["files"]
+                     if os.path.basename(f) == PROVIDER_CONF)
+        add("provider", M("provider file", "فایل provider"),
             f"{PROVIDER_CONF} is there. It belongs to {PROVIDER}, "
             "which must not run.", f"فایل {_ltr(PROVIDER_CONF)} هست. مال "
             f"{PROVIDER} است که نباید اجرا شود.",
-            f"mv {cfg.unbound_dir}/{PROVIDER_CONF} /root/; unbound-control "
-            f"reload; {reapply(cfg)}")
+            f"mv {where} /root/; unbound-control reload; {reapply(cfg)}")
     timeout = got["options"].get("serve-expired-client-timeout")
     if timeout != str(cfg.health_expired_client_timeout):
         want_ms = cfg.health_expired_client_timeout
-        add("timeout", M("timeout", "timeout"),
-            "serve-expired-client-timeout is "
-            f"{timeout or 'not set (unbound default)'}. Expected: {want_ms}.",
-            "گزینهٔ serve-expired-client-timeout "
-            + (f"برابر {i18n.fa(timeout)} است." if timeout
-               else "تنظیم نشده است (پیش‌فرض unbound).")
-            + f" باید {i18n.fa(want_ms)} باشد.")
+        short = M("client timeout", "client timeout")
+        if live:
+            add("timeout", short,
+                f"unbound uses serve-expired-client-timeout {timeout}. "
+                f"Expected: {want_ms}.",
+                f"unbound گزینهٔ serve-expired-client-timeout را "
+                f"{i18n.fa(timeout)} گذاشته است. باید {i18n.fa(want_ms)} "
+                "باشد.")
+        else:
+            add("timeout", short,
+                "serve-expired-client-timeout is "
+                f"{timeout or 'not set (unbound default)'}. "
+                f"Expected: {want_ms}.",
+                "گزینهٔ serve-expired-client-timeout "
+                + (f"برابر {i18n.fa(timeout)} است." if timeout
+                   else "تنظیم نشده است (پیش‌فرض unbound).")
+                + f" باید {i18n.fa(want_ms)} باشد.")
+    how = (M("Asked unbound itself (unbound-control).",
+             "از خود unbound پرسیده شد (unbound-control).") if live else
+           M("Read from the files: unbound-control did not answer.",
+             "از فایل‌ها خوانده شد: unbound-control جواب نداد."))
+    shown = [M(f"{_zone(z)['en']}: "
+               f"{', '.join(sorted(a['addrs']) + sorted(a['hosts'])) or 'nothing'}",
+               f"{_zone(z)['fa']}: "
+               f"{'، '.join(sorted(a['addrs']) + sorted(a['hosts'])) or 'هیچ'}")
+             for z, a in sorted(zones.items())][:12]
+    files = [", ".join(read["files"])] if read["files"] else []
+    skipped_ = [M(f"not read: {', '.join(read['skipped'])}",
+                  f"خوانده نشد: {_ltr(', '.join(read['skipped']))}")
+                ] if read["skipped"] else []
     return _judged(problems, M(
         "The forwarders, files and timeout are the expected ones.",
         "forwarderها، فایل‌ها و timeout همان‌هایی هستند که باید."),
-        [M(f"{_zone(zone)['en']}: {', '.join(sorted(addrs)) or 'nothing'}",
-           f"{_zone(zone)['fa']}: {'، '.join(sorted(addrs)) or 'هیچ'}")
-         for zone, addrs in sorted(got["zones"].items())][:12]
-        + [", ".join(got["files"])])
+        [how] + shown + files + skipped_,
+        data={"watch": watch, "stamp": unbound_stamp(watch)})
+
+
+def unbound_changed(previous: dict) -> bool:
+    """Has a file or folder of unbound's config changed since the check last
+    looked? One stat each, so it can be asked every few seconds."""
+    watch = previous.get("watch") or {}
+    seen = previous.get("stamp")
+    return seen is not None and seen != unbound_stamp(watch)
+
+
+def unbound_stamp(watch: dict) -> list:
+    """The mtime and size of each file, and the mtime of each folder whose
+    *.conf are read: a file that is added changes its folder."""
+    out = []
+    for path in [*watch.get("files", ()), *watch.get("dirs", ())]:
+        try:
+            st = os.stat(path)
+            out.append([path, st.st_mtime_ns, st.st_size])
+        except OSError:
+            out.append([path, None, None])
+    return out
 
 
 def unbound_stats(look: Look) -> Result:
@@ -879,11 +1081,11 @@ def exit_ips(look: Look) -> Result:
             needs=0, fix=see))
     for which, change in changed.items():
         en, fa = words[which]
-        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(change["at"]))
+        when = i18n.at(change["at"], "%Y-%m-%d %H:%M")
         text = M(f"The {en} exit address changed from {change['from']} to "
-                 f"{change['to']} ({when}).",
-                 f"آدرس خروجی {fa} از {change['from']} به {change['to']} عوض شد "
-                 f"({_ltr(when)}).")
+                 f"{change['to']} ({when['en']}).",
+                 f"آدرس خروجی {fa} از {_ltr(change['from'])} به "
+                 f"{_ltr(change['to'])} عوض شد ({when['fa']}).")
         if look.now - change["at"] >= CHANGE_SHOWN_S:
             details.append(text)
         else:
@@ -1022,6 +1224,8 @@ class Check:
     look: Callable[[Look], Result]
     every: str                  # fast, relay or slow: [health] ..._minutes
     role: str = ""              # only for this one
+    # Asked every few seconds with the check's last `data`: True runs it now.
+    changed: Callable[[dict], bool] | None = None
 
 
 # In the order of importance.
@@ -1031,7 +1235,7 @@ CHECKS = (
     Check("psn", psn, "fast", "dns-psn-direct"),
     Check("relay", relay, "relay"),
     Check("timers", timers, "slow"),
-    Check("unbound", unbound_config, "slow"),
+    Check("unbound", unbound_config, "slow", changed=unbound_changed),
     Check("unbound_stats", unbound_stats, "slow"),
     Check("exit", exit_ips, "slow"),
     Check("sniproxy", sniproxy_errors, "fast"),

@@ -23,7 +23,7 @@ done < servers.txt | tee fleet.txt
 server is one line (wrapped here):
 
 ```json
-{"version": "1.5.1", "hostname": "dns-01", "service": "active",
+{"version": "1.5.2", "hostname": "dns-01", "service": "active",
  "health": {"level": "warn", "server": "warn", "proxy": "ok",
             "problems": ["health:relay"],
             "checks": {"relay": {"level": "warn", "ran_at": 1785785400,
@@ -109,10 +109,15 @@ while read -r host; do
 done < servers.txt
 ```
 
-- `update` never goes back to an older version. The version before the last
-  update stays in `/opt/smartdns-dashboard.previous`.
+- `update` never goes back to an older version. After an update that worked,
+  the version before stays in `/opt/smartdns-dashboard.previous`. After a
+  rollback that copy is what runs again, so there is none.
 - A server without access to github.com says so, and nothing happens. Update it
-  as below, with an `install.py` you copy there.
+  as below, with an `install.py` you copy there. A release that pins other
+  versions of the Python packages also needs PyPI (pypi.org and
+  files.pythonhosted.org); with the same packages it is not contacted.
+- An interrupted update (a reboot, a kill): see "An update that was
+  interrupted" in [DEPLOYMENT.md](DEPLOYMENT.md#an-update-that-was-interrupted).
 - What an update did: `journalctl -u smartdns-dashboard-update`, and the audit
   log.
 

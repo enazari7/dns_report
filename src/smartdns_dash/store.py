@@ -27,10 +27,13 @@ Four things that were previously lost on every restart:
 * **traffic rollups** - per-client and per-SNI byte totals in fixed buckets,
   for the charts. Aggregated on write; individual connections are never stored.
 
-Design notes: one file, WAL mode, no ORM. Writes go through a single lock
-because SQLite allows one writer and the pollers are threaded. Every method
-tolerates the database being unavailable - a broken history file must never
-take the dashboard down with it.
+Design notes: one file, WAL mode, no ORM. Writes, and the reads that go with
+them, go through one connection and a single lock because SQLite allows one
+writer and the pollers are threaded. The long reads for charts and lists use a
+second connection that only reads: in WAL mode it sees what is committed and
+never waits for the writer, nor the writer for it. Every method tolerates the
+database being unavailable - a broken history file must never take the
+dashboard down with it.
 """
 
 from __future__ import annotations
@@ -81,7 +84,8 @@ CREATE TABLE IF NOT EXISTS events (
     occurrences INTEGER NOT NULL DEFAULT 1,
     notified_at REAL,
     acked_at    REAL,
-    parts       TEXT NOT NULL DEFAULT '[]'
+    parts       TEXT NOT NULL DEFAULT '[]',
+    resolved_notified_at REAL
 );
 CREATE INDEX IF NOT EXISTS events_open
     ON events(resolved_at, fingerprint);
@@ -135,6 +139,8 @@ CREATE TABLE IF NOT EXISTS traffic (
     PRIMARY KEY (bucket, client_ip)
 );
 CREATE INDEX IF NOT EXISTS traffic_bucket ON traffic(bucket DESC);
+-- One client over a long window: without it, every row of the window.
+CREATE INDEX IF NOT EXISTS traffic_client ON traffic(client_ip, bucket);
 
 CREATE TABLE IF NOT EXISTS sni_traffic (
     bucket      INTEGER NOT NULL,
@@ -173,6 +179,18 @@ MINUTES_KEPT_S = 86400
 SAMPLES_KEPT_S = 7 * 86400
 
 
+def _text(value: Any) -> Any:
+    """A string SQLite can store. Bytes of a list that are not UTF-8 come as
+    surrogates, which it refuses; they become a question mark."""
+    if isinstance(value, str):
+        try:
+            return value.encode("utf-8", "surrogateescape").decode("utf-8",
+                                                                   "replace")
+        except UnicodeEncodeError:              # not from a file at all
+            return value.encode("utf-8", "replace").decode("utf-8")
+    return value
+
+
 def _events(rows: list[dict]) -> list[dict]:
     """`status` may open a file from before there were parts."""
     return [{**r, "parts": json.loads(r.get("parts") or "[]")} for r in rows]
@@ -189,6 +207,9 @@ class Store:
         self.error: str | None = None
         self._lock = threading.Lock()
         self._conn: sqlite3.Connection | None = None
+        # Only reads, beside the writer. None: they share `_conn`.
+        self._rlock = threading.Lock()
+        self._rconn: sqlite3.Connection | None = None
         self._last_prune = 0.0
         if self.enabled:
             self._open_read_only() if read_only else self._open()
@@ -205,10 +226,27 @@ class Store:
             conn.executescript(_SCHEMA)
             # New in 1.5.1. With a default, so that an update that fails and
             # goes back to the version before can still write here.
-            if "parts" not in {r["name"] for r in conn.execute(
-                    "PRAGMA table_info(events)")}:
+            have = {r["name"] for r in conn.execute(
+                "PRAGMA table_info(events)")}
+            if "parts" not in have:
                 conn.execute("ALTER TABLE events ADD COLUMN "
                              "parts TEXT NOT NULL DEFAULT '[]'")
+            # A field added by a later version: its rows can still be written
+            # here, and after going back, an older version's rows as well,
+            # because every statement names its columns.
+            for table in ("samples", "samples_5m"):
+                cols = {r["name"] for r in conn.execute(
+                    f"PRAGMA table_info({table})")}
+                for f in FIELDS:
+                    if f not in cols:
+                        conn.execute(
+                            f"ALTER TABLE {table} ADD COLUMN {f} REAL")
+            # New in 1.5.2. What ended before it was there is not news.
+            if "resolved_notified_at" not in have:
+                conn.execute("ALTER TABLE events ADD COLUMN "
+                             "resolved_notified_at REAL")
+                conn.execute("UPDATE events SET resolved_notified_at = "
+                             "resolved_at WHERE resolved_at IS NOT NULL")
             conn.execute(
                 "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
                 ("schema_version", str(SCHEMA_VERSION)))
@@ -225,6 +263,15 @@ class Store:
         except (sqlite3.Error, OSError) as exc:
             self.enabled = False
             self.error = f"{self.path}: {exc}"
+            return
+        try:
+            rconn = sqlite3.connect(self.path, check_same_thread=False,
+                                    timeout=5.0)
+            rconn.row_factory = sqlite3.Row
+            rconn.execute("PRAGMA query_only = ON")
+            self._rconn = rconn
+        except sqlite3.Error:
+            pass                    # the reads wait for the writer then
 
     def _open_read_only(self) -> None:
         """For a command that runs beside the service: it must not create the
@@ -240,6 +287,13 @@ class Store:
             self.error = f"{self.path}: {exc}"
 
     def close(self) -> None:
+        with self._rlock:
+            if self._rconn is not None:
+                try:
+                    self._rconn.close()
+                except sqlite3.Error:
+                    pass
+                self._rconn = None
         with self._lock:
             if self._conn is not None:
                 try:
@@ -259,7 +313,7 @@ class Store:
                 if commit:
                     self._conn.commit()
                 return cur
-        except sqlite3.Error as exc:
+        except (sqlite3.Error, ValueError) as exc:  # also UnicodeEncodeError
             self.error = str(exc)
             return None
 
@@ -270,7 +324,20 @@ class Store:
             with self._lock:
                 rows = self._conn.execute(sql, params).fetchall()
             return [dict(r) for r in rows]
-        except sqlite3.Error as exc:
+        except (sqlite3.Error, ValueError) as exc:
+            self.error = str(exc)
+            return []
+
+    def _read(self, sql: str, params: tuple = ()) -> list[dict]:
+        """A read that may take long, on the connection that only reads: the
+        writer, and with it the live feed, does not wait for it."""
+        if self._rconn is None:
+            return self._query(sql, params)
+        try:
+            with self._rlock:
+                rows = self._rconn.execute(sql, params).fetchall()
+            return [dict(r) for r in rows]
+        except (sqlite3.Error, ValueError) as exc:
             self.error = str(exc)
             return []
 
@@ -353,6 +420,27 @@ class Store:
         self._exec("UPDATE events SET notified_at = ? WHERE id = ?",
                    (now or time.time(), int(event_id)))
 
+    def events_pending_resolution(self, since: float) -> list[dict]:
+        """Events that were told and have ended since then, but whose end
+        has not been told yet. Older ones are not news any more (a version
+        before 1.5.2 may have closed them)."""
+        if not self._has_column("events", "resolved_notified_at"):
+            return []
+        return self._query(
+            "SELECT * FROM events WHERE resolved_at IS NOT NULL "
+            "AND resolved_at >= ? AND notified_at IS NOT NULL "
+            "AND resolved_notified_at IS NULL ORDER BY resolved_at",
+            (since,))
+
+    def mark_resolution_notified(self, event_id: int,
+                                 now: float | None = None) -> None:
+        self._exec("UPDATE events SET resolved_notified_at = ? WHERE id = ?",
+                   (now or time.time(), int(event_id)))
+
+    def _has_column(self, table: str, column: str) -> bool:
+        return any(r["name"] == column for r in self._query(
+            f"PRAGMA table_info({table})"))
+
     # -- service starts ------------------------------------------------
     def note_start(self, unit: str, key: str, started_at: float,
                    restart: bool) -> None:
@@ -388,50 +476,70 @@ class Store:
         return self._query("SELECT id, ran_at, result FROM health_checks")
 
     # -- resource samples ----------------------------------------------
-    def add_samples(self, rows: list[dict]) -> None:
-        """Write some minutes at once, and fold what is older than a day."""
+    def add_samples(self, rows: list[dict], prune: bool = True) -> None:
+        """Write some minutes at once, and fold what is older than a day.
+
+        Rows "from the future" are what a clock that was ahead and has been
+        put right leaves behind: they go. `prune` is False for a while after
+        the clock jumped ahead, so that a wrong clock cannot throw away the
+        week before it.
+        """
         if not self.enabled or self._conn is None:
             return
+        cols = ", ".join(("ts", *FIELDS))
         marks = ", ".join("?" * (len(FIELDS) + 1))
         means = ", ".join(f"ROUND(AVG({f}), 2)" for f in FIELDS)
         newest = rows[-1]["ts"]
         fold = int(newest - MINUTES_KEPT_S) // 300 * 300
         peaks = [(r["ts"] // 86400, f, r[f], r["ts"])
-                 for r in rows for f in FIELDS if r[f] is not None]
+                 for r in rows for f in FIELDS if r.get(f) is not None]
         try:
             with self._lock, self._conn:        # one transaction
+                for table in ("samples", "samples_5m"):
+                    self._conn.execute(f"DELETE FROM {table} WHERE ts > ?",
+                                       (newest + 300,))
+                self._conn.execute("DELETE FROM sample_peaks WHERE ts > ?",
+                                   (newest + 300,))
                 self._conn.executemany(
-                    f"INSERT OR REPLACE INTO samples VALUES ({marks})",
-                    [(r["ts"], *(r[f] for f in FIELDS)) for r in rows])
+                    f"INSERT OR REPLACE INTO samples({cols}) VALUES ({marks})",
+                    [(r["ts"], *(r.get(f) for f in FIELDS)) for r in rows])
                 self._conn.executemany(
                     "INSERT INTO sample_peaks(day, field, value, ts) "
                     "VALUES (?, ?, ?, ?) ON CONFLICT(day, field) DO UPDATE "
                     "SET value = excluded.value, ts = excluded.ts "
                     "WHERE excluded.value > value", peaks)
                 self._conn.execute(
-                    f"INSERT OR REPLACE INTO samples_5m SELECT ts / 300 * 300,"
-                    f" {means} FROM samples WHERE ts < ? GROUP BY ts / 300",
-                    (fold,))
+                    f"INSERT OR REPLACE INTO samples_5m({cols}) SELECT "
+                    f"ts / 300 * 300, {means} FROM samples WHERE ts < ? "
+                    "GROUP BY ts / 300", (fold,))
                 self._conn.execute("DELETE FROM samples WHERE ts < ?", (fold,))
-                self._conn.execute("DELETE FROM samples_5m WHERE ts < ?",
-                                   (newest - SAMPLES_KEPT_S,))
-                self._conn.execute("DELETE FROM sample_peaks WHERE day < ?",
-                                   ((newest - SAMPLES_KEPT_S) // 86400,))
+                if prune:
+                    self._conn.execute("DELETE FROM samples_5m WHERE ts < ?",
+                                       (newest - SAMPLES_KEPT_S,))
+                    self._conn.execute(
+                        "DELETE FROM sample_peaks WHERE day < ?",
+                        ((newest - SAMPLES_KEPT_S) // 86400,))
         except sqlite3.Error as exc:
             self.error = str(exc)
 
     def samples(self, since: float, step: int) -> list[dict]:
-        """Averages over `step` seconds, oldest first."""
+        """Averages over `step` seconds, oldest first. Nothing from the
+        future: a clock that was ahead may have left some."""
+        cols = ", ".join(("ts", *FIELDS))
         means = ", ".join(f"ROUND(AVG({f}), 2) AS {f}" for f in FIELDS)
+        until = int(time.time()) + 300
         return self._query(
-            f"SELECT ts / ? * ? AS ts, {means} FROM (SELECT * FROM samples_5m "
-            "WHERE ts >= ? UNION ALL SELECT * FROM samples WHERE ts >= ?) "
-            "GROUP BY 1 ORDER BY 1", (step, step, int(since), int(since)))
+            f"SELECT ts / ? * ? AS ts, {means} FROM (SELECT {cols} FROM "
+            "samples_5m WHERE ts >= ? AND ts <= ? UNION ALL SELECT "
+            f"{cols} FROM samples WHERE ts >= ? AND ts <= ?) "
+            "GROUP BY 1 ORDER BY 1",
+            (step, step, int(since), until, int(since), until))
 
     def sample_peaks(self, since: float) -> dict[str, dict]:
         rows = self._query(
             "SELECT field, MAX(value) AS value, ts FROM sample_peaks "
-            "WHERE day >= ? GROUP BY field", (int(since) // 86400,))
+            "WHERE day >= ? AND ts <= ? GROUP BY field",
+            (int(since) // 86400, int(time.time()) + 300))
         return {r["field"]: {"value": r["value"], "ts": r["ts"]}
                 for r in rows}
 
@@ -447,8 +555,9 @@ class Store:
         self._exec(
             "INSERT INTO audit(ts, actor, actor_ip, action, target, outcome, "
             "detail, diff, backup) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (now or time.time(), actor, actor_ip, action, target, outcome,
-             detail[:4000], diff[:20000], backup))
+            tuple(map(_text, (now or time.time(), actor, actor_ip, action,
+                              target, outcome, detail[:4000], diff[:20000],
+                              backup))))
 
     def audit_log(self, limit: int = 200, action: str = "",
                   actor: str = "") -> list[dict]:
@@ -462,7 +571,7 @@ class Store:
             params.append(actor)
         sql += " ORDER BY ts DESC LIMIT ?"
         params.append(int(limit))
-        return self._query(sql, tuple(params))
+        return self._read(sql, tuple(params))
 
     # -- domain registry -----------------------------------------------
     def note_domains(self, names: list[dict], now: float | None = None) -> None:
@@ -519,7 +628,7 @@ class Store:
             sql += " AND went_upstream > 0"
         sql += " ORDER BY last_seen DESC LIMIT ?"
         params.append(int(limit))
-        return self._query(sql, tuple(params))
+        return self._read(sql, tuple(params))
 
     # -- traffic rollups -----------------------------------------------
     def add_traffic(self, records: list[dict],
@@ -586,12 +695,12 @@ class Store:
         since = int((time.time() - hours * 3600) // BUCKET_SECONDS
                     * BUCKET_SECONDS)
         if client_ip:
-            rows = self._query(
+            rows = self._read(
                 "SELECT bucket, conns, problems, from_origin, to_origin "
                 "FROM traffic WHERE bucket >= ? AND client_ip = ? "
                 "ORDER BY bucket", (since, client_ip))
         else:
-            rows = self._query(
+            rows = self._read(
                 "SELECT bucket, SUM(conns) AS conns, SUM(problems) AS problems,"
                 " SUM(from_origin) AS from_origin, SUM(to_origin) AS to_origin "
                 "FROM traffic WHERE bucket >= ? GROUP BY bucket "
@@ -601,7 +710,7 @@ class Store:
     def top_talkers(self, hours: float = 6, limit: int = 15) -> list[dict]:
         since = int((time.time() - hours * 3600) // BUCKET_SECONDS
                     * BUCKET_SECONDS)
-        return self._query(
+        return self._read(
             "SELECT client_ip, SUM(conns) AS conns, SUM(problems) AS problems, "
             "SUM(from_origin) AS from_origin, SUM(to_origin) AS to_origin, "
             "MAX(bucket) AS last_bucket "
@@ -612,7 +721,7 @@ class Store:
     def top_snis(self, hours: float = 6, limit: int = 15) -> list[dict]:
         since = int((time.time() - hours * 3600) // BUCKET_SECONDS
                     * BUCKET_SECONDS)
-        return self._query(
+        return self._read(
             "SELECT sni, SUM(conns) AS conns, SUM(problems) AS problems, "
             "SUM(from_origin) AS from_origin, SUM(to_origin) AS to_origin "
             "FROM sni_traffic WHERE bucket >= ? GROUP BY sni "
@@ -624,7 +733,7 @@ class Store:
         Used by the alert rules."""
         since = int((time.time() - minutes * 60) // BUCKET_SECONDS
                     * BUCKET_SECONDS)
-        rows = self._query(
+        rows = self._read(
             "SELECT SUM(conns) AS conns, SUM(problems) AS problems "
             "FROM traffic WHERE bucket >= ?", (since,))
         if not rows or not rows[0].get("conns"):
@@ -639,7 +748,7 @@ class Store:
         failures first. `(none)` is a client that sent no name at all."""
         since = int((time.time() - minutes * 60) // BUCKET_SECONDS
                     * BUCKET_SECONDS)
-        return self._query(
+        return self._read(
             "SELECT sni, SUM(conns) AS conns, SUM(problems) AS problems "
             "FROM sni_traffic WHERE bucket >= ? GROUP BY sni "
             "HAVING SUM(problems) > 0 ORDER BY problems DESC, conns LIMIT ?",
@@ -691,7 +800,7 @@ class Store:
         counts = {}
         for t in ("events", "audit", "domain_registry", "traffic",
                   "sni_traffic"):
-            rows = self._query(f"SELECT COUNT(*) AS n FROM {t}")
+            rows = self._read(f"SELECT COUNT(*) AS n FROM {t}")
             counts[t] = rows[0]["n"] if rows else 0
         size = 0
         try:
@@ -705,7 +814,9 @@ class Store:
             "counts": counts,
             "retention_days": self.retention_days,
             "bucket_seconds": BUCKET_SECONDS,
-            "open_events": len(self.open_events()),
+            "open_events": (self._read(
+                "SELECT COUNT(*) AS n FROM events WHERE resolved_at IS NULL")
+                or [{"n": 0}])[0]["n"],
             "error": self.error,
             "disclaimer": DISCLAIMER,
         }
@@ -725,4 +836,6 @@ class NullStore(Store):
         self.error = None
         self._lock = threading.Lock()
         self._conn = None
+        self._rlock = threading.Lock()
+        self._rconn = None
         self._last_prune = 0.0

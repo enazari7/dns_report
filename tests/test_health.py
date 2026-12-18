@@ -17,7 +17,7 @@ import time
 
 import pytest
 
-from smartdns_dash import checks, health, healthcenter, resources
+from smartdns_dash import alerts, checks, health, healthcenter, resources
 from smartdns_dash.config import ConfigError, load
 from smartdns_dash.healthcenter import Busy, HealthCenter
 from smartdns_dash.sources import dnsdist as dd
@@ -360,8 +360,11 @@ def test_the_expected_unbound_config_is_fine(look):
 
 
 def test_another_forwarder_is_found_and_google_is_named(look):
-    put(look, "40-more.conf",
-        "forward-zone:\n  name: .\n  forward-addr: 8.8.8.8\n")
+    put(look, "10-smartdns.conf",
+        "server:\n  serve-expired-client-timeout: 500\n"
+        "forward-zone:\n  name: .\n  forward-addr: 8.8.8.8\n"
+        + "".join(f"  forward-addr: {ip}\n"
+                  for ip in look.cfg.health_forwarders))
     assert keys(checks.unbound_config(look)) == {
         "forwarders": ("warning", 1), "google": ("warning", 1)}
 
@@ -413,8 +416,9 @@ def said(result) -> str:
 
 
 def test_the_zone_for_everything_is_called_by_a_name_not_by_a_dot(look):
+    put(look, "10-smartdns.conf",
+        "forward-zone:\n  name: .\n  forward-addr: 8.8.8.8\n")
     put(look, "40-more.conf",
-        "forward-zone:\n  name: .\n  forward-addr: 8.8.8.8\n"
         "forward-zone:\n  name: \"google.com.\"\n  forward-addr: 8.8.4.4\n")
     r = checks.unbound_config(look)
     google = next(p.detail for p in r.problems if p.key == "google")
@@ -443,6 +447,138 @@ def test_a_timeout_that_is_not_set_is_called_that(look):
     assert "not set (unbound default)" in r.summary["en"]
     assert "تنظیم نشده است (پیش‌فرض unbound)" in r.summary["fa"]
     assert "هیچ" not in r.summary["fa"]
+
+
+def main_conf(look, text):
+    """unbound.conf, next to the folder of parts, as on a real server."""
+    path = os.path.join(os.path.dirname(look.cfg.unbound_dir), "unbound.conf")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    return path
+
+
+FORWARDS = "".join(f"    forward-addr: {ip}\n" for ip in
+                   ("1.1.1.1", "1.0.0.1"))
+
+
+def no_timeout_in_parts(look):
+    put(look, "10-smartdns.conf",
+        "server:\n  verbosity: 1\nforward-zone:\n  name: \".\"\n"
+        + "".join(f"  forward-addr: {ip}\n"
+                  for ip in look.cfg.health_forwarders))
+
+
+def test_a_value_in_unbound_conf_itself_counts(look):
+    """What unbound reads first: the real server had it there, and the
+    check said "not set"."""
+    no_timeout_in_parts(look)
+    main_conf(look, "server:\n  serve-expired-client-timeout: 500\n"
+              'include: "unbound.conf.d/*.conf"\n')
+    r = checks.unbound_config(look)
+    assert r.problems == [], said(r)
+
+
+def test_a_part_without_a_server_line_belongs_to_server(look):
+    """`include:` puts a file where it stands: inside `server:`."""
+    no_timeout_in_parts(look)
+    put(look, "05-tuning.conf", "    serve-expired-client-timeout: 500\n")
+    main_conf(look, "server:\n  verbosity: 1\n"
+              f'  include: "{look.cfg.unbound_dir}/*.conf"\n')
+    assert checks.unbound_config(look).problems == []
+    # and with no unbound.conf, the folder's files are read the same way
+    os.unlink(os.path.join(os.path.dirname(look.cfg.unbound_dir),
+                           "unbound.conf"))
+    assert checks.unbound_config(look).problems == []
+
+
+def test_toplevel_includes_subfolders_quotes_and_one_line_headers(look):
+    no_timeout_in_parts(look)
+    sub = os.path.join(look.cfg.unbound_dir, "local")
+    os.mkdir(sub)
+    with open(os.path.join(sub, "90-x.conf"), "w", encoding="utf-8") as fh:
+        fh.write("server: serve-expired-client-timeout: '500'\n")
+    put(look, "80-more.conf", 'include-toplevel: "unbound.conf.d/local/*.conf"\n')
+    main_conf(look, 'include-toplevel: "unbound.conf.d/*.conf"\n')
+    r = checks.unbound_config(look)
+    assert r.problems == [], said(r)
+    assert any("90-x.conf" in str(d) for d in r.details)
+
+
+def test_backups_and_other_files_are_never_read(look):
+    put(look, "10-smartdns.conf.bak",
+        "server:\n  serve-expired-client-timeout: 1800\n")
+    put(look, "notes.txt", "server:\n  serve-expired-client-timeout: 1\n")
+    main_conf(look, 'server:\ninclude: "unbound.conf.d/*"\n'
+              'include: "unbound.conf.d/notes.txt"\n')
+    r = checks.unbound_config(look)
+    assert r.problems == [], said(r)
+    assert ".bak" in said(r) and "not read" in said(r)
+
+
+@linux
+def test_a_dangling_link_does_not_silence_the_whole_check(look):
+    os.symlink("/nonexistent/x.conf",
+               os.path.join(look.cfg.unbound_dir, "70-gone.conf"))
+    put(look, "50-late.conf", "server:\n  serve-expired-client-timeout: 1\n")
+    r = checks.unbound_config(look)
+    assert set(keys(r)) == {"timeout"} and r.level == ""
+    assert "70-gone.conf" in said(r)
+
+
+def test_a_zone_twice_counts_once_and_names_are_forwarders_too(look):
+    put(look, "40-more.conf",
+        "forward-zone:\n  name: \"ir.\"\n  forward-host: ns.example.net\n"
+        "forward-zone:\n  name: \"ir.\"\n  forward-addr: 8.8.8.8\n")
+    r = checks.unbound_config(look)
+    assert r.problems == [], said(r)      # the second one does not count
+    assert "ns.example.net" in said(r)
+
+
+def test_unbound_is_asked_first_and_its_answer_wins(look, machine):
+    """The files may say anything: what unbound uses is what counts."""
+    put(look, "50-late.conf", "server:\n  serve-expired-client-timeout: 1\n")
+    machine.say("unbound-control get_option serve-expired-client-timeout",
+                "500\n")
+    machine.say("unbound-control list_forwards",
+                ". IN forward " + " ".join(look.cfg.health_forwarders) + "\n"
+                "ir. IN forward +i 192.0.2.99\n")
+    r = checks.unbound_config(look)
+    assert r.problems == [], said(r)
+    assert "Asked unbound itself" in said(r)
+    asked = [c for c in machine.calls if c[0] == "unbound-control"]
+    assert asked == [["unbound-control", "get_option",
+                      "serve-expired-client-timeout"],
+                     ["unbound-control", "list_forwards"]]
+
+
+def test_what_unbound_says_is_checked(look, machine):
+    machine.say("unbound-control get_option serve-expired-client-timeout",
+                "0\n")
+    machine.say("unbound-control list_forwards",
+                ". IN forward 8.8.8.8 dns.example.net.\n")
+    r = checks.unbound_config(look)
+    assert set(keys(r)) == {"timeout", "forwarders", "google"}
+    timeout = next(p for p in r.problems if p.key == "timeout")
+    assert "uses serve-expired-client-timeout 0" in timeout.detail["en"]
+    assert timeout.short == {"en": "client timeout", "fa": "client timeout"}
+
+
+def test_without_remote_control_the_files_are_read(look, machine):
+    machine.say("unbound-control get_option", "", rc=1,
+                err="error: connect: Connection refused")
+    put(look, "50-late.conf", "server:\n  serve-expired-client-timeout: 1\n")
+    r = checks.unbound_config(look)
+    assert set(keys(r)) == {"timeout"}
+    assert "Read from the files" in said(r)
+
+
+def test_the_short_words_say_what_is_wrong(look):
+    os.unlink(os.path.join(look.cfg.unbound_dir, look.cfg.health_quad9_file))
+    put(look, "35-provider-downloads.conf", "")
+    put(look, "50-late.conf", "server:\n  serve-expired-client-timeout: 1\n")
+    shorts = {p.key: p.short["en"] for p in checks.unbound_config(look).problems}
+    assert shorts == {"quad9": "no Quad9 file", "provider": "provider file",
+                      "timeout": "client timeout"}
 
 
 STATS = ("thread0.num.queries=9\ntotal.num.queries=100\n"
@@ -678,6 +814,28 @@ def ids(center) -> set[str]:
     return {f.fingerprint for f in center.findings()}
 
 
+def test_a_changed_unbound_file_runs_its_check_at_once(center):
+    """A fix is seen in seconds, not at the next hourly run."""
+    assert center.run()
+    ran = []
+    one = center._one
+    center._one = lambda c: (ran.append(c.id), one(c))
+    assert center.poll() is False and ran == []
+    path = os.path.join(center.cfg.unbound_dir, "10-smartdns.conf")
+    st = os.stat(path)
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+    assert center.poll() is True and ran == ["unbound"]
+    assert center.poll() is False and ran == ["unbound"]
+    # a new file in the folder counts too
+    with open(os.path.join(center.cfg.unbound_dir, "99-new.conf"), "w",
+              encoding="utf-8") as fh:
+        fh.write("server:\n  serve-expired-client-timeout: 1\n")
+    os.utime(center.cfg.unbound_dir, ns=(st.st_atime_ns,
+                                        st.st_mtime_ns + 2 * 10**9))
+    assert center.poll() is True and ran == ["unbound", "unbound"]
+    assert "health:unbound" in ids(center)
+
+
 def test_a_healthy_server_has_no_findings(center):
     assert center.run() is True
     levels = {r["id"]: r["level"] for r in center.current()}
@@ -689,7 +847,7 @@ def test_a_healthy_server_has_no_findings(center):
 READS = re.compile(r"""
     systemctl\ (show|list-unit-files)\ .*
   | journalctl\ -q\ .*
-  | unbound-control\ stats_noreset
+  | unbound-control\ (stats_noreset|list_forwards|get_option\ [a-z-]+)
   | setup-udp-relay\.sh\ --check
   | curl\ -q\ -4\ -s\ -m\ 8\ .*
   | du\ -sxk\ /var/log
@@ -759,6 +917,51 @@ def test_a_check_is_one_problem_however_much_it_finds(center):
     assert health.verdict(both)["problems"] == ["health:unbound"]
     assert [e["fingerprint"] for e in events] == ["health:unbound"]
     assert len(events[0]["parts"]) == 4
+
+
+def test_check_now_is_not_lost_to_a_run_that_just_began(center):
+    """The button was pressed; a scheduled run took the lock a moment later.
+    The pressed one waits for it instead of doing nothing."""
+    center._taken.acquire()
+    threading.Timer(0.3, center._taken.release).start()
+    assert center.run([], wait=5) is True
+    with pytest.raises(Busy):              # and while one runs, it says so
+        center._taken.acquire()
+        try:
+            center.start_manual()
+        finally:
+            center._taken.release()
+
+
+def test_times_in_messages_name_their_zone(look, machine, monkeypatch):
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+    machine.starts("dnsdist", 60)
+    r = checks.services(look)
+    p = next(p for p in r.problems if p.key == "dnsdist_restart")
+    assert re.search(r"last at \d\d:\d\d UTC\.", p.detail["en"])
+    assert re.search("\u2066[۰-۹]{2}:[۰-۹]{2} UTC\u2069", p.detail["fa"])
+
+
+def test_with_alerts_off_what_was_open_still_closes(center, machine):
+    """Turned off after something was found: it must not stay open for ever
+    in the Events panel and the strip."""
+    machine.units["unbound"] = "failed/failed"
+    center.run()
+    state = AppState(center.cfg)
+    state.health = center
+    state._alerts_once({})
+    center.cfg.alerts_enabled = False
+    machine.units["unbound"] = "active/running"
+    center.run()
+    state._close_only({})
+    left = state.store.open_events()
+    machine.units["sniproxy"] = "failed/failed"
+    center.run()
+    state._close_only({})
+    opened = state.store.open_events()
+    state.store.close()
+    assert left == [] and opened == []
 
 
 def test_a_check_is_as_bad_as_the_worst_thing_it_found(center, machine):
@@ -908,9 +1111,65 @@ def test_an_old_result_says_nothing_about_now(center, machine):
     center.run()
     for r in center.results.values():
         r["ran_at"] -= 4 * 3600
-    assert center.findings() == []
+    # What was found stands until a run can tell: not known is not fixed.
+    assert ids(center) == {"health:services"}
     assert {r["level"] for r in center.current()} == {"unknown"}
+    assert all(c["problems"] == [] for c in center.view()["checks"])
     assert center.exits() == {"public": None, "google": None}
+
+
+class Counting(alerts.Notifier):
+    name = "counting"
+
+    def __init__(self):
+        super().__init__()
+        self.sent: list[dict] = []
+
+    def enabled(self):
+        return True
+
+    def send(self, event, lang="en"):
+        self.sent.append(event)
+        return True
+
+
+def test_a_run_that_cannot_tell_neither_closes_nor_reopens(center, machine):
+    """A command that times out once must not close the event and tell
+    everybody again at the next run."""
+    store, told = center.store, Counting()
+
+    def tick():
+        center.run()
+        alerts.reconcile(store, center.findings())
+        alerts.dispatch(store, [told])
+        return [(e["id"], e["resolved_at"]) for e in
+                store.recent_events() if e["fingerprint"] == "health:services"]
+
+    machine.units["unbound"] = "failed/failed"
+    first = tick()
+    assert len(first) == 1 and first[0][1] is None and len(told.sent) == 1
+    machine.say("systemctl show", subprocess.TimeoutExpired("systemctl", 20))
+    assert tick() == first
+    assert center.results["services"]["level"] == "unknown"
+    del machine.outputs["systemctl show"]
+    assert tick() == first and len(told.sent) == 1
+    # It counts on from where it was: the same problem, seen a second time.
+    assert center.results["services"]["problems"][0]["seen"] == 2
+    machine.units["unbound"] = "active/running"
+    assert tick()[0][1] is not None             # a real pass closes it
+
+
+def test_a_check_that_never_can_tell_is_an_event_of_its_own(center, machine):
+    machine.say("systemctl show", subprocess.TimeoutExpired("systemctl", 20))
+    for _ in range(healthcenter.UNKNOWN_RUNS):
+        assert "health:services:unknown" not in ids(center)
+        center.run()
+    got = next(f for f in center.findings()
+               if f.fingerprint == "health:services:unknown")
+    assert got.severity == "info" and "3 times in a row" in got.detail["en"]
+    del machine.outputs["systemctl show"]
+    center.run()
+    assert "health:services:unknown" not in ids(center)
 
 
 def test_no_secret_gets_into_a_result(center, machine, deployment):
@@ -1033,6 +1292,16 @@ def test_a_shutdown_does_not_wait_for_a_command():
 
 
 @linux
+def test_a_child_that_left_the_group_cannot_hang_the_checks():
+    """It keeps the output open after the group was killed: waiting for the
+    end of the output would wait for ever, and no check would run again."""
+    began = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        Quiet().run(["sh", "-c", "setsid sleep 14 & sleep 30"], timeout=1)
+    assert time.monotonic() - began < 12
+
+
+@linux
 def test_a_program_that_is_not_there_is_named():
     with pytest.raises(FileNotFoundError, match="no-such-program"):
         Quiet().run(["no-such-program"], timeout=5)
@@ -1072,7 +1341,7 @@ def started(monkeypatch):
     """Counts the runs, and makes them end at once."""
     runs = []
     monkeypatch.setattr(HealthCenter, "run",
-                        lambda self, only=None: bool(runs.append(only)) or True)
+                        lambda self, only=None, wait=0: bool(runs.append(only)) or True)
     return runs
 
 
@@ -1086,7 +1355,10 @@ def test_a_viewer_may_check_now_but_not_twice(viewer_client, started,
     assert r.status_code == 429 and "دقیقه" in r.json()["detail"]["fa"]
     assert len(started) == 1
     log = c.app.state.dash.store.audit_log(action="health-check")
-    assert [(e["actor"], e["outcome"]) for e in log] == [("viewer", "ok")]
+    # The request without a token is refused, and so is the second check:
+    # both are recorded too.
+    assert [(e["actor"], e["outcome"]) for e in log] == [
+        ("viewer", "refused"), ("viewer", "ok"), ("viewer", "refused")]
 
 
 def test_nobody_gets_the_results_without_a_session(anon_client):

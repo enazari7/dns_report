@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 import time
 import types
@@ -31,14 +32,15 @@ def test_bad_credentials_rejected(anon_client):
     r = anon_client.post("/login", data={"username": "admin",
                                          "password": "wrong"},
                          follow_redirects=False)
-    assert "Invalid" in r.headers["location"]
+    assert r.headers["location"].endswith("/login?error=bad")
+    assert "Invalid credentials." in anon_client.get(r.headers["location"]).text
 
 
 def test_wrong_username_rejected(anon_client, deployment):
     r = anon_client.post("/login", data={"username": "root",
                                          "password": deployment.password},
                          follow_redirects=False)
-    assert "Invalid" in r.headers["location"]
+    assert r.headers["location"].endswith("/login?error=bad")
 
 
 def test_login_then_logout(anon_client, deployment):
@@ -46,9 +48,41 @@ def test_login_then_logout(anon_client, deployment):
                                          "password": deployment.password},
                          follow_redirects=False)
     assert r.status_code == 302
-    assert anon_client.get("/").status_code == 200
-    anon_client.post("/logout", follow_redirects=False)
+    page = anon_client.get("/")
+    assert page.status_code == 200
+    token = re.search(r'name="csrf" value="([^"]+)"', page.text).group(1)
+    anon_client.post("/logout", data={"csrf": token}, follow_redirects=False)
     assert anon_client.get("/", follow_redirects=False).status_code == 302
+
+
+def test_logout_needs_the_csrf_token(client):
+    """Else any page could sign the operator out. The refusal is recorded."""
+    for form in ({}, {"csrf": "forged"}):
+        r = client.post("/logout", data=form, follow_redirects=False)
+        assert r.status_code == 403
+        assert client.get("/", follow_redirects=False).status_code == 200
+    got = client.get("/api/audit", params={"action": "logout"}).json()
+    assert [(e["actor"], e["outcome"]) for e in got["entries"]] == [
+        ("admin", "refused")] * 2
+
+
+@pytest.mark.parametrize("query, shown", [
+    ("error=bad", "Invalid credentials."),
+    ("error=locked&minutes=7", "Try again in 7 minutes."),
+    ("error=locked&minutes=9999", "Try again in 16 minutes."),
+    ("error=locked&minutes=lots", "Try again in 1 minutes."),
+])
+def test_the_login_page_says_what_went_wrong(anon_client, query, shown):
+    page = anon_client.get("/login?" + query).text
+    said = page.split('<div class="alert error">')[1].split("</div>")[0]
+    assert said.endswith(shown)
+
+
+def test_the_login_page_shows_no_words_from_the_address(anon_client):
+    for words in ("Call+203.0.113.9+for+help", "bad+", "BAD", "__class__"):
+        page = anon_client.get("/login?error=" + words).text
+        assert 'class="alert error"' not in page
+        assert "203.0.113.9" not in page
 
 
 def test_login_is_rate_limited_per_source(anon_client):
@@ -59,7 +93,19 @@ def test_login_is_rate_limited_per_source(anon_client):
     r = anon_client.post("/login", data={"username": "admin",
                                          "password": "wrong"},
                          follow_redirects=False)
-    assert "Too+many" in r.headers["location"]
+    assert "/login?error=locked&minutes=" in r.headers["location"]
+
+
+def test_a_login_during_a_lockout_is_recorded(anon_client, client):
+    for name in ["admin"] * 4 + ["hunter2-my-password"]:
+        anon_client.post("/login", data={"username": name,
+                                         "password": "wrong"})
+    got = client.get("/api/audit", params={"action": "login"}).json()
+    newest = [(e["actor"], e["outcome"], e["detail"])
+              for e in got["entries"]][:3]
+    assert newest[0] == ("?", "refused", "too many failed attempts")
+    assert newest[1] == ("admin", "refused", "too many failed attempts")
+    assert "hunter2" not in str(got)
 
 
 @pytest.mark.parametrize("forged", [
@@ -123,6 +169,26 @@ def test_state_changing_routes_need_csrf(client, path, body):
     assert client.post(path, json=body).status_code == 403
 
 
+@pytest.mark.parametrize("path, action", [
+    ("/api/domains/preview", "domains/preview"),
+    ("/api/domains/apply", "domains/apply"),
+    ("/api/domains/apply-both", "domains/apply-both"),
+    ("/api/backups/restore", "restore"),
+    ("/api/watch", "watch"),
+    ("/api/peer/paste", "peer/paste"),
+    ("/api/portwatch", "portwatch"),
+    ("/api/health/run", "health-check"),
+    ("/api/events/ack", "ack-event"),
+    ("/api/probe", "probe"),
+])
+def test_a_refused_csrf_token_is_recorded(client, path, action):
+    for given in ({}, {"X-CSRF-Token": "forged"}):
+        assert client.post(path, json={}, headers=given).status_code == 403
+    got = client.get("/api/audit", params={"action": action}).json()
+    assert [(e["actor"], e["outcome"], e["detail"]) for e in got["entries"]
+            ] == [("admin", "refused", "bad or missing CSRF token")] * 2
+
+
 def test_backup_path_traversal_blocked(client):
     for name in ["../../etc/passwd", "/etc/passwd", ".hidden"]:
         r = client.get("/api/backups/diff", params={"name": name})
@@ -152,12 +218,21 @@ def test_read_routes_are_200(client, path):
     assert client.get(path).status_code == 200
 
 
-def test_healthz_needs_no_auth(anon_client):
-    """How it can be reached, and nothing about the server."""
-    port = anon_client.app.state.cfg.port
-    assert anon_client.get("/healthz").json() == {
-        "status": "ok", "listen": "127.0.0.1", "port": port, "scheme": "http",
-        "proxy_trusted": False}
+def test_healthz_needs_no_auth(cfg, client_from):
+    """How it can be reached, and nothing about the server: that only for
+    this machine, where the installer and the updater ask."""
+    with client_from(cfg, "127.0.0.1") as c:
+        assert c.get("/healthz").json() == {
+            "status": "ok", "listen": "127.0.0.1", "port": cfg.port,
+            "scheme": "http", "proxy_trusted": False}
+
+
+def test_healthz_tells_others_only_that_it_is_up(cfg, client_from):
+    with client_from(cfg, "198.51.100.7") as c:
+        assert c.get("/healthz").json() == {"status": "ok"}
+        c.post("/login", data={"username": "admin",
+                               "password": "correct horse battery staple"})
+        assert c.get("/healthz").json()["port"] == cfg.port
 
 
 def test_feed_parsed_the_seed_log(client):

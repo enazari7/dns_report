@@ -14,20 +14,34 @@ from __future__ import annotations
 
 import asyncio
 import configparser
+import contextlib
+import glob
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
+import tempfile
 import threading
 import time
 import unicodedata
 from collections.abc import Callable
 
+try:
+    import fcntl
+except ImportError:                         # not on Windows
+    fcntl = None                            # type: ignore[assignment]
+
 from .config import Config, ConfigError, load
 from .i18n import M, Msg
 
 WINDOW_S = 120
+# Keep is taken this long after the deadline, for a click that was on its way.
+LATE_S = 5
+# Copies of config.ini made before a change. They hold the old secrets.
+BACKUPS_KEPT = 20
+_BACKUP = re.compile(r"\.(\d{8}-\d{6})(?:-(\d+))?\.bak$")
 
 Change = tuple[str, str, str]           # (section, key, value)
 
@@ -64,7 +78,7 @@ def set_ini(text: str, section: str, key: str, value: str) -> str:
             if cur == section and header is None:
                 header = len(out)
         elif (cur == section and not done and "=" in line
-              and line.split("=", 1)[0].strip() == key):
+              and line.split("=", 1)[0].strip().lower() == key.lower()):
             indent = line[:len(line) - len(line.lstrip())]
             out.append(f"{indent}{key} = {value}")
             done = True
@@ -94,26 +108,84 @@ def _read(path: str) -> str:
 
 
 def _replace(path: str, text: str) -> None:
-    """The file is root-only from its first byte: it holds the hashes."""
-    tmp = path + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with open(fd, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(text)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
+    """The file is root-only from its first byte: it holds the hashes. A
+    temporary name of its own, so that two writers never share one."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".",
+                               prefix=os.path.basename(path) + ".",
+                               suffix=".tmp")
+    try:
+        with open(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+@contextlib.contextmanager
+def locked(path: str):
+    """One writer at a time, also across processes: the service and
+    `reconfigure` both read, change and write the whole file."""
+    if fcntl is None:
+        yield
+        return
+    with open(path + ".lock", "a", encoding="ascii") as fh:
+        os.chmod(fh.name, 0o600)
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def backups(path: str) -> list[str]:
+    """The copies made before a change, oldest first: by the time in the
+    name, then the number of the copy in that second."""
+    return [f for *_, f in _numbered_backups(path)]
+
+
+def _numbered_backups(path: str) -> list[tuple[str, int, str]]:
+    found = [(m[1], int(m[2] or 1), f)
+             for f in glob.glob(glob.escape(path) + ".*.bak")
+             if (m := _BACKUP.search(f))]
+    return sorted(found)
 
 
 def _backup(path: str) -> str:
-    """A copy with the time in its name. Never over an earlier one."""
-    stem = f"{path}.{time.strftime('%Y%m%d-%H%M%S')}"
-    copy, n = f"{stem}.bak", 1
+    """A copy with the time in its name. Never over an earlier one. Only the
+    last BACKUPS_KEPT stay: each holds the secrets of its time."""
+    when = time.strftime('%Y%m%d-%H%M%S')
+    stem = f"{path}.{when}"
+    # After the highest of this second: an earlier one may have been pruned,
+    # and its name must not make the newest copy look like the oldest.
+    n = 1 + max((k for t, k, _ in _numbered_backups(path) if t == when),
+                default=0)
+    copy = f"{stem}.bak" if n == 1 else f"{stem}-{n}.bak"
     while os.path.exists(copy):
         n += 1
         copy = f"{stem}-{n}.bak"
     shutil.copy2(path, copy)
+    os.chmod(copy, 0o600)
+    for old in backups(path)[:-BACKUPS_KEPT]:
+        if old != copy:
+            with contextlib.suppress(OSError):
+                os.unlink(old)
     return copy
+
+
+def drop_backups(path: str) -> int:
+    """Remove every copy: after a new identity they hold the secrets of the
+    machine this one was cloned from. Returns how many went."""
+    n = 0
+    for old in backups(path):
+        with contextlib.suppress(OSError):
+            os.unlink(old)
+            n += 1
+    return n
 
 
 def _edited(path: str, changes: list[Change]) -> str:
@@ -140,14 +212,17 @@ def write(path: str, changes: list[Change]) -> tuple[Config, str]:
     Raises SettingsError, with the old file back in place, if the result does
     not load.
     """
-    text = _edited(path, changes)
-    backup = _backup(path)
-    new = _write(path, text, backup)
-    # Somebody decided about these keys just now; a trial must not undo it.
-    trial = pending(path)
-    if trial and {(s, k) for s, k, _ in changes} & {
-            (s, k) for s, k, _ in trial["before"]}:
-        _forget(path)
+    with locked(path):
+        text = _edited(path, changes)
+        backup = _backup(path)
+        new = _write(path, text, backup)
+        # Somebody decided about these keys just now; a trial must not undo
+        # it. It is noted, so that the trial does not end without a word.
+        trial = pending(path)
+        if trial and {(s, k) for s, k, _ in changes} & {
+                (s, k) for s, k, _ in trial["before"]}:
+            _forget(path)
+            new.superseded = trial
     return new, backup
 
 
@@ -161,6 +236,17 @@ def adopt(cfg: Config, new: Config, changes: list[Change]) -> bool:
         setattr(cfg, LIVE[key], getattr(new, LIVE[key]))
     cfg._public = cfg._local = None
     return True
+
+
+def staged(cfg: Config) -> bool:
+    """Has the file changed since the running config was loaded from it?"""
+    if not cfg.file_sha256:
+        return False                    # not loaded from a file
+    try:
+        with open(cfg.path, "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest() != cfg.file_sha256
+    except OSError:
+        return True
 
 
 def current(cfg: Config, section: str, key: str) -> str:
@@ -222,6 +308,12 @@ def refuse_during_trial(path: str) -> None:
 def begin(path: str, changes: list[Change], what: str, by: str,
           window: float = WINDOW_S) -> tuple[Config, dict]:
     """Make these changes until somebody confirms them, or not."""
+    with locked(path):
+        return _begin(path, changes, what, by, window)
+
+
+def _begin(path: str, changes: list[Change], what: str, by: str,
+           window: float) -> tuple[Config, dict]:
     refuse_during_trial(path)
     text = _edited(path, changes)
     old = _read(path)
@@ -241,14 +333,20 @@ def begin(path: str, changes: list[Change], what: str, by: str,
 
 def keep(path: str, trial_id: str) -> dict:
     """Confirmed: the changes stay. Returns what was confirmed."""
-    p = pending(path)
-    if not p or p["id"] != trial_id:
-        raise SettingsError("There is nothing to confirm any more: the change "
-                            "was undone, or somebody else decided.",
-                            "دیگر چیزی برای تأیید نیست: تغییر برگشته یا کس "
-                            "دیگری تصمیم گرفته.")
-    _forget(path)
-    return p
+    with locked(path):
+        p = pending(path)
+        if not p or p["id"] != trial_id:
+            raise SettingsError(
+                "There is nothing to confirm any more: the change was undone, "
+                "or somebody else decided.", "دیگر چیزی برای تأیید نیست: "
+                "تغییر برگشته یا کس دیگری تصمیم گرفته.")
+        if time.time() > p["deadline"] + LATE_S:
+            raise SettingsError(
+                "Too late: the time to confirm is over, and the old settings "
+                "are being put back.", "دیر شد: وقت تأیید تمام شده و "
+                "تنظیمات قبلی دارند برمی‌گردند.")
+        _forget(path)
+        return p
 
 
 def revert(path: str) -> dict | None:
@@ -257,6 +355,11 @@ def revert(path: str) -> dict | None:
     The whole file as it was, unless something else was changed in it since.
     Then only what the trial changed goes back, so the other edit survives.
     """
+    with locked(path):
+        return _revert(path)
+
+
+def _revert(path: str) -> dict | None:
     p = pending(path)
     if not p:
         return None
@@ -304,11 +407,15 @@ def recover(path: str) -> tuple[Config, dict | None]:
         return load(path), None
     if p["deadline"] <= time.time():
         p = revert(path)
+        if p:
+            p["reason"] = "not confirmed in time"
         return load(path), p
     try:
         return load(path), None
     except ConfigError:
         p = revert(path)
+        if p:
+            p["reason"] = "the new settings did not load"
         return load(path), p
 
 
@@ -323,13 +430,23 @@ class Trial:
     """The running service's side of it: the clock, and taking the old config
     back without anybody asking for it."""
 
+    # After the old config could not be put back: wait, then try again.
+    RETRY_S = (10, 30, 60, 300)
+
     def __init__(self, cfg: Config, on_change: Callable[[], None],
-                 on_end: Callable[[dict], None]):
+                 on_end: Callable[[dict], None],
+                 firewall: Callable[[Config, str], None] | None = None,
+                 on_fail: Callable[[dict, str], None] | None = None):
         self.cfg = cfg
         # Called after the running config has changed.
         self.on_change = on_change
         # Called with the trial that ran out.
         self.on_end = on_end
+        # Called with the config about to be used, and who changed it, before
+        # it is taken over: the firewall rules follow it.
+        self.firewall = firewall
+        # Called when the old config could not be put back.
+        self.on_fail = on_fail
         # Starts the service again with the config as it is in the file. None
         # if nobody can do that for us.
         self.restart: Callable[[], None] | None = None
@@ -357,24 +474,34 @@ class Trial:
                 "This change needs a restart, which this process cannot do.",
                 "این تغییر به راه‌اندازی دوباره نیاز دارد که این پردازه "
                 "نمی‌تواند انجام دهد.")
+        clean = not staged(self.cfg)
         new, p = begin(self.cfg.path, changes, what, by, WINDOW_S)
-        self._take_over(new, changes)
+        self._take_over(new, changes, by, clean)
         return p
 
-    def change(self, changes: list[Change]) -> str:
+    def change(self, changes: list[Change], by: str = "?") -> str:
         """Make a change that nobody has to confirm. Returns the backup."""
+        clean = not staged(self.cfg)
         new, backup = write(self.cfg.path, changes)
-        self._take_over(new, changes)
+        self._take_over(new, changes, by, clean)
         return backup
 
-    def revert(self) -> dict | None:
+    def revert(self, by: str = "?") -> dict | None:
+        clean = not staged(self.cfg)
         p = revert(self.cfg.path)
         if p:
-            self._take_over(load(self.cfg.path), p["before"])
+            self._take_over(load(self.cfg.path), p["before"], by, clean)
         return p
 
-    def _take_over(self, new: Config, changes: list[Change]) -> None:
+    def _take_over(self, new: Config, changes: list[Change], by: str,
+                   clean: bool) -> None:
+        if self.firewall:
+            self.firewall(new, by)
         if adopt(self.cfg, new, changes):
+            # Only these keys were changed in it: if what ran was the file
+            # before, it is the file now.
+            if clean:
+                self.cfg.file_sha256 = new.file_sha256
             self.on_change()
         elif self.restart:
             self.restart()
@@ -393,17 +520,26 @@ class Trial:
 
     async def _run_out(self, p: dict) -> None:
         await asyncio.sleep(self._left(p))
-        await asyncio.to_thread(self._end, p["id"])
+        for wait in (*self.RETRY_S, None):
+            if await asyncio.to_thread(self._end, p["id"]):
+                return
+            if wait is None:
+                return              # and at the next start, by recover()
+            await asyncio.sleep(wait)
 
-    def _end(self, trial_id: str) -> None:
+    def _end(self, trial_id: str) -> bool:
+        """Put the old config back. False if that failed: try again."""
         with self.lock:
             p = pending(self.cfg.path)
             if not p or p["id"] != trial_id:
-                return              # kept, undone or replaced meanwhile
+                return True         # kept, undone or replaced meanwhile
             try:
-                self.revert()
-            except Exception as exc:  # noqa: BLE001 - said, and tried at start
+                self.revert("dashboard (not confirmed in time)")
+            except Exception as exc:  # noqa: BLE001 - said, and tried again
                 print(f"WARNING: could not undo the settings change: {exc}",
                       flush=True)
-                return
+                if self.on_fail:
+                    self.on_fail(p, str(exc))
+                return False
         self.on_end(p)
+        return True

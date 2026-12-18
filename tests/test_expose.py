@@ -16,6 +16,7 @@ import pytest
 from smartdns_dash import expose, preflight, settings
 from smartdns_dash.__main__ import main
 from smartdns_dash.config import load
+from smartdns_dash.store import Store
 
 ADMINS = "203.0.113.0/24,198.51.100.7"
 
@@ -41,16 +42,24 @@ def reconfigure(deployment):
 
 @pytest.fixture
 def refused(deployment, reconfigure, capsys):
-    """Run `reconfigure`, expect a refusal and an untouched directory."""
+    """Run `reconfigure`, expect a refusal and an untouched directory: only
+    the audit log has one entry more, the refusal."""
     def call(*args):
         with open(deployment.config) as fh:
             before = fh.read()
-        files = sorted(os.listdir(deployment.root))
-        code, _ = reconfigure(*args)
+
+        def files():
+            return sorted(f for f in os.listdir(deployment.root)
+                          if not f.startswith("history.db"))
+        was = files()
+        code, cfg = reconfigure(*args)
         assert code == 2
         with open(deployment.config) as fh:
             assert fh.read() == before
-        assert sorted(os.listdir(deployment.root)) == files
+        assert files() == was
+        log = Store(cfg.history_path).audit_log()
+        assert [(e["actor"], e["action"], e["outcome"]) for e in log][:1] == [
+            ("cli/root", "reconfigure", "refused")]
         return capsys.readouterr().err
     return call
 
@@ -164,7 +173,7 @@ def test_the_login_keeps_its_throttle_over_plain_http(
         for _ in range(cfg.max_login_attempts):
             login(c, "wrong")
         locked = login(c, deployment.password)
-        assert "Too+many" in locked.headers["location"]
+        assert "/login?error=locked&" in locked.headers["location"]
         assert "set-cookie" not in locked.headers
 
 
@@ -228,8 +237,11 @@ def test_a_login_over_https_is_not_in_the_way_of_one_over_http(
         c.cookies.clear()
         plain = c.post("/login", data=form, follow_redirects=False)
         assert not names(secure) & names(plain)
-        assert c.get("/", follow_redirects=False).status_code == 200
-        assert names(c.post("/logout", follow_redirects=False)
+        page = c.get("/", follow_redirects=False)
+        assert page.status_code == 200
+        token = page.text.split('name="csrf" value="')[1].split('"')[0]
+        assert names(c.post("/logout", data={"csrf": token},
+                            follow_redirects=False)
                      ) == names(secure) | names(plain)
         # Up to 1.5.0 the one name was also used over HTTP.
         c.cookies.clear()

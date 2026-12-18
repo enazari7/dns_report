@@ -18,7 +18,8 @@ Implementation notes:
 * A capture is bounded by ``max_runtime_s`` so a forgotten watcher cannot run
   forever on a box that also carries live traffic.
 * The BPF filter is built from a validated client IP only - never from free
-  text - so there is no filter-injection surface.
+  text, and never with an IPv6 scope id, which is free text after the `%` -
+  so there is no filter-injection surface.
 """
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ from collections.abc import Sequence
 from .. import i18n
 
 # tcpdump -n -l -i any output, e.g.
-#   15:17:14.123456 IP 198.51.100.20.39460 > 172.20.46.2.8080: Flags [S], ...
+#   15:17:14.123456 IP 198.51.100.20.39460 > 192.0.2.46.8080: Flags [S], ...
 # Newer tcpdump with -i any prefixes an interface field:
 #   15:17:14.123456 eth0  In  IP 1.2.3.4.5 > 6.7.8.9.80: Flags [S], ...
 LINE_RE = re.compile(
@@ -58,6 +59,8 @@ def build_filter(client_ip: str | None, ignore_ports: Sequence[int]) -> str:
     parts = ["tcp[tcpflags] & tcp-syn != 0"]
     if client_ip:
         ip = ipaddress.ip_address(client_ip)  # raises on anything unsafe
+        if getattr(ip, "scope_id", None) is not None:
+            raise ValueError(f"{client_ip!r}: an address without a scope id")
         parts.append(f"host {ip}")
     for p in ignore_ports:
         parts.append(f"not port {int(p)}")
@@ -266,9 +269,9 @@ def selftest(interface: str, client_ip: str | None, seconds: int,
         return 1
     print("--- line parsing ---")
     samples = [
-        "15:17:14.123456 IP 198.51.100.20.39460 > 172.20.46.2.8080: "
+        "15:17:14.123456 IP 198.51.100.20.39460 > 192.0.2.46.8080: "
         "Flags [S], seq 1, win 64240, length 0",
-        "15:17:14.223456 IP 172.20.46.2.8080 > 198.51.100.20.39460: "
+        "15:17:14.223456 IP 192.0.2.46.8080 > 198.51.100.20.39460: "
         "Flags [S.], seq 2, ack 2, win 65160, length 0",
         "15:17:14.323456 eth0  In  IP 198.51.100.20.39461 > 1.2.3.4.8085: "
         "Flags [S], seq 1, win 64240, length 0",
