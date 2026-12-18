@@ -28,7 +28,7 @@ smartdns-dashboard selftest portwatch --client-ip <a client>
 ### Reference line
 
 ```
-2026-08-02 15:17:14 198.51.100.20:39460 -> 172.20.46.2:443 -> 129.226.1.156:443 [sg.msdkfaas.com] 4363/4363 bytes tx 1628/1628 bytes rx 0.751 seconds
+2026-08-02 15:17:14 198.51.100.20:39460 -> 192.0.2.46:443 -> 203.0.113.156:443 [sg.msdkfaas.com] 4363/4363 bytes tx 1628/1628 bytes rx 0.751 seconds
 ```
 
 ### Fields
@@ -63,9 +63,9 @@ smartdns-dashboard selftest portwatch --client-ip <a client>
 ### Edge samples kept as tests
 
 ```
-2026-08-02 15:17:14 1.2.3.4:1 -> 172.20.46.2:443 -> NONE [x.example.com] 0/0 bytes tx 517/517 bytes rx 0.004 seconds
-2026-08-02 15:17:14 1.2.3.4:1 -> 172.20.46.2:443 -> NONE [] 0/0 bytes tx 0/0 bytes rx 0.001 seconds
-2026-08-02 15:17:14 1.2.3.4:1 -> 172.20.46.2:80 -> 5.6.7.8:80 [api.example.com] 120/120 bytes tx 90/90 bytes rx 0.030 seconds
+2026-08-02 15:17:14 1.2.3.4:1 -> 192.0.2.46:443 -> NONE [x.example.com] 0/0 bytes tx 517/517 bytes rx 0.004 seconds
+2026-08-02 15:17:14 1.2.3.4:1 -> 192.0.2.46:443 -> NONE [] 0/0 bytes tx 0/0 bytes rx 0.001 seconds
+2026-08-02 15:17:14 1.2.3.4:1 -> 192.0.2.46:80 -> 5.6.7.8:80 [api.example.com] 120/120 bytes tx 90/90 bytes rx 0.030 seconds
 ```
 
 ---
@@ -291,7 +291,7 @@ tcpdump -l -n -q -i any 'tcp[tcpflags] & tcp-syn != 0 and host <ip> and not port
 Older tcpdump, and newer with `-i any` adding an interface/direction prefix:
 
 ```
-15:17:14.123456 IP 198.51.100.20.39460 > 172.20.46.2.8080: Flags [S], seq 1, win 64240, length 0
+15:17:14.123456 IP 198.51.100.20.39460 > 192.0.2.46.8080: Flags [S], seq 1, win 64240, length 0
 15:17:14.323456 eth0  In  IP 198.51.100.20.39461 > 1.2.3.4.8085: Flags [S], seq 1, win 64240, length 0
 ```
 

@@ -37,12 +37,12 @@ PASSWORD_HASH = auth.hash_password(PASSWORD)
 VIEWER_PASSWORD_HASH = auth.hash_password(VIEWER_PASSWORD)
 
 REFERENCE_LINE = (
-    "2026-08-02 15:17:14 198.51.100.20:39460 -> 172.20.46.2:443 -> "
-    "129.226.1.156:443 [sg.msdkfaas.com] 4363/4363 bytes tx 1628/1628 "
+    "2026-08-02 15:17:14 198.51.100.20:39460 -> 192.0.2.46:443 -> "
+    "203.0.113.156:443 [sg.msdkfaas.com] 4363/4363 bytes tx 1628/1628 "
     "bytes rx 0.751 seconds"
 )
 NO_SNI_LINE = (
-    "2026-08-02 15:17:20 198.51.100.20:39461 -> 172.20.46.2:443 -> NONE "
+    "2026-08-02 15:17:20 198.51.100.20:39461 -> 192.0.2.46:443 -> NONE "
     "[] 0/0 bytes tx 0/0 bytes rx 0.002 seconds"
 )
 
@@ -373,8 +373,8 @@ def _log_line(seconds_ago: float, sni: str, from_origin: int, to_origin: int,
     ts = (datetime.datetime.now()
           - datetime.timedelta(seconds=seconds_ago)).strftime(
               "%Y-%m-%d %H:%M:%S")
-    origin = "NONE" if not sni else "129.226.1.156:443"
-    return (f"{ts} {client}:39460 -> 172.20.46.2:443 -> {origin} "
+    origin = "NONE" if not sni else "203.0.113.156:443"
+    return (f"{ts} {client}:39460 -> 192.0.2.46:443 -> {origin} "
             f"[{sni}] {from_origin}/{from_origin} bytes tx "
             f"{to_origin}/{to_origin} bytes rx 0.751 seconds\n")
 

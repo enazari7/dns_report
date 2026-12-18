@@ -217,7 +217,7 @@ def test_spoof_detection_ignores_upstream_resolvers(tmp_path):
 
 def test_spoof_detection_ignores_private_addresses(tmp_path):
     f = tmp_path / "dnsdist.conf"
-    f.write_text('setLocal("0.0.0.0:53")\nlocal x = "172.20.46.2"\n')
+    f.write_text('setLocal("0.0.0.0:53")\nlocal x = "192.0.2.46"\n')
     assert scan_dnsdist(str(f)).ip == ""
 
 
