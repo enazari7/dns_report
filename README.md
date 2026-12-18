@@ -568,6 +568,12 @@ Candidates are presented with evidence. Nothing is ever added automatically.
 `/etc/smartdns-dashboard/config.ini`, mode 600. After editing:
 `systemctl restart smartdns-dashboard`.
 
+Another file is used if a command is given `--config F` (before the command:
+`smartdns-dashboard --config F check`), else if the environment variable
+`SMARTDNS_DASH_CONFIG` names one. The systemd unit sets that variable to the
+default path; a command typed in a shell does not see it. The installer always
+uses the default path.
+
 Poll intervals default to conservative values because these are often modest
 VMs carrying live traffic:
 
