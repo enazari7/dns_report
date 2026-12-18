@@ -2,7 +2,8 @@
  *
  *   node --test tests/frontend.test.mjs
  *
- * Every element exists and does nothing, no request leaves, and no timer runs.
+ * Every element exists and does nothing, no request leaves, and no timer runs
+ * unless a test runs it. The clock stands still unless a test moves it.
  * Tested here is what goes wrong with the timing of answers: that cannot be
  * seen by reading the HTML, and hardly by clicking around.
  */
@@ -22,24 +23,42 @@ class Target {
   }
 }
 
+/** Table rows are counted: what innerHTML and insertAdjacentHTML put in, less
+ *  what deleteRow takes out. */
+const trs = (html) => Array.from(String(html).matchAll(/<tr\b/g), () => ({}));
+
 class Element extends Target {
-  value = ''; innerHTML = ''; textContent = ''; className = ''; title = '';
+  value = ''; textContent = ''; className = ''; title = '';
   checked = false; disabled = false; clientWidth = 800;
-  dataset = {}; style = {}; options = []; rows = [];
+  dataset = {}; style = {}; options = []; rows = []; html = '';
   classList = { add() {}, remove() {}, toggle() {}, contains: () => false };
+  get innerHTML() { return this.html; }
+  set innerHTML(html) { this.html = html; this.rows = trs(html); }
   setAttribute() {}
   removeAttribute() {}
-  insertAdjacentHTML() {}
+  insertAdjacentHTML(where, html) {
+    this.html = html + this.html;
+    this.rows.unshift(...trs(html));
+  }
+  deleteRow(i) { this.rows.splice(i, 1); }
   focus() {}
   closest() { return null; }
-  querySelector() { return new Element(); }
+  /* A class is there if the HTML has it; anything else always is. */
+  querySelector(sel) {
+    return sel.startsWith('.') && !this.html.includes(sel.slice(1)) ? null : new Element();
+  }
   querySelectorAll() { return []; }
 }
 
 /** A freshly loaded page. `run` evaluates an expression in it, `asked` does
  *  something and returns the requests that came of it. */
 function openPage() {
-  const byId = {}, requests = [], streams = [], visited = [];
+  const byId = {}, requests = [], streams = [], visited = [], timers = [];
+  let now = Date.UTC(2026, 11, 18, 12);
+  class Clock extends Date {
+    constructor(...a) { super(...(a.length ? a : [now])); }
+    static now() { return now; }
+  }
   const $ = (id) => (byId[id] ||= new Element());
   const document = Object.assign(new Target(), {
     body: new Element(),
@@ -62,11 +81,13 @@ function openPage() {
       close() {}
     },
     ResizeObserver: class { observe() {} disconnect() {} },
-    fetch: (path) => new Promise((resolve) => {
+    fetch: (path, opts) => new Promise((resolve) => {
       requests.push({
-        path,
+        path, method: (opts && opts.method) || 'GET',
+        /* A string is sent as it is: a log, a diff. */
         async reply(body, status = 200) {
-          resolve({ status, ok: status < 400, text: async () => JSON.stringify(body) });
+          const text = typeof body === 'string' ? body : JSON.stringify(body);
+          resolve({ status, ok: status < 400, text: async () => text });
           await settle();
         },
       });
@@ -75,7 +96,8 @@ function openPage() {
     location: { hash: '', assign: (to) => visited.push(to) },
     navigator: {},
     matchMedia: () => ({ matches: false, addEventListener() {} }),
-    setTimeout: () => 0, setInterval: () => 0, clearTimeout() {}, clearInterval() {},
+    setTimeout: (f, ms) => timers.push({ f, ms }), setInterval: () => 0,
+    clearTimeout() {}, clearInterval() {}, Date: Clock,
     requestAnimationFrame: () => 0, scrollTo() {},
   }));
   for (const name of ['app.js', 'chart.js', 'overview.js', 'health.js', 'settings.js']) {
@@ -90,7 +112,8 @@ function openPage() {
     await settle();
     return requests.slice(before);
   };
-  return { $, run, asked, streams, visited, opening: [...requests] };
+  const later = (ms) => { now += ms; };
+  return { $, run, asked, streams, visited, timers, later, opening: [...requests] };
 }
 
 /* ================= an ended session ================= */
@@ -237,14 +260,84 @@ test('rows that came in during a pause are shown after it', async () => {
   assert.match(p.$('feedBody').innerHTML, /n3\.example/);
 });
 
-test('a stream that the server ends is opened again at once', async () => {
+test('a stream that the server ends is opened again after a moment', async () => {
   const p = await feeding();
   p.run('let link = []; document.addEventListener("sd:link", (e) => link.push(e.detail))');
-  const n = p.streams.length;
+  const n = p.streams.length, before = p.timers.length;
   p.streams.at(-1).fire('again', {});
+  assert.equal(p.streams.length, n);         // every page heard it: not all at once
+  const [wait] = p.timers.slice(before);
+  assert.ok(wait.ms >= 1000 && wait.ms <= 3000, wait.ms);
+  wait.f();
   assert.equal(p.streams.length, n + 1);
   assert.equal(p.run('link.length'), 0);
 });
+
+test('a server that keeps ending the stream is asked less and less often', async () => {
+  const p = await feeding();
+  const waits = [];
+  for (let i = 0; i < 8; i++) {
+    const before = p.timers.length;
+    p.streams.at(-1).fire('again', {});
+    const [wait] = p.timers.slice(before);
+    waits.push(wait.ms);
+    p.later(wait.ms);
+    wait.f();
+    p.streams.at(-1).fire('hello', { started: 7, seq: 2 });
+    p.later(5000);                           // and soon ended again
+  }
+  assert.ok(waits[0] <= 3000 && waits[3] > 3000 && waits.at(-1) <= 30000, waits);
+  /* After a quiet hour it is a moment again. */
+  p.later(3600e3);
+  const before = p.timers.length;
+  p.streams.at(-1).fire('again', {});
+  assert.ok(p.timers[before].ms <= 3000);
+});
+
+/* What a page asks when its stream comes back. `again`: the server ended it. */
+async function comingBack(p, hello, again) {
+  const before = p.timers.length;
+  if (again) {
+    p.streams.at(-1).fire('again', {});
+    p.timers[before].f();
+  } else {
+    p.run('connectSSE()');
+  }
+  return (await p.asked(() => p.streams.at(-1).fire('hello', hello))).map((r) => `${r.method} ${r.path.split('?')[0]}`);
+}
+
+test('a stream back from the same server asks for neither the watch nor the settings', async () => {
+  const p = await feeding();
+  const [w] = await p.asked("dbgLoad('198.51.100.1')");
+  await w.reply({});
+  assert.deepEqual(await comingBack(p, { started: 7, seq: 2 }), []);
+});
+
+test('the settings are asked for again after the server ended the streams', async () => {
+  const p = await feeding();
+  const [w] = await p.asked("dbgLoad('198.51.100.1')");
+  await w.reply({});
+  assert.deepEqual(await comingBack(p, { started: 7, seq: 2 }, true), ['GET /api/settings']);
+});
+
+test('the settings are asked for again while a change is on trial, or after a restart', async () => {
+  const p = await feeding();
+  p.run('TRIAL_ENDS = Date.now() + 60000');
+  assert.deepEqual(await comingBack(p, { started: 7, seq: 2 }), ['GET /api/settings']);
+  p.run('TRIAL_ENDS = 0');
+  const asked = await comingBack(p, { started: 8, seq: 0 });
+  assert.ok(asked.includes('GET /api/settings'), asked);
+});
+
+test('a page that was away for a while tells the same server the watch again', async () => {
+  /* The server forgets a watch half a minute after the last page went. */
+  const p = await feeding();
+  const [w] = await p.asked("dbgLoad('198.51.100.1')");
+  await w.reply({});
+  p.streams.at(-1).fire('error');
+  p.later(120e3);
+  assert.ok((await comingBack(p, { started: 7, seq: 2 })).includes('POST /api/watch'));
+}); 
 
 test('trouble on the server is shown, and is no lost connection', async () => {
   const p = await feeding();
@@ -363,4 +456,212 @@ test('no script replaces a function of another one', () => {
   const names = ['app.js', 'chart.js', 'overview.js', 'health.js', 'settings.js'].flatMap((f) =>
     [...readFileSync(new URL(f, STATIC), 'utf8').matchAll(/^(?:async )?function (\w+)/gm)].map((m) => m[1]));
   assert.deepEqual(names.filter((n, i) => names.indexOf(n) !== i), []);
+});
+
+/* ================= the other answers in the wrong order ================= */
+
+test('the Logs show the last log asked for', async () => {
+  const p = openPage();
+  p.$('logWhich').value = 'sniproxy';
+  const [slow] = await p.asked('loadLog()');
+  p.$('logWhich').value = 'dnsdist';
+  const [quick] = await p.asked('loadLog()');
+  assert.match(quick.path, /^\/api\/logs\/dnsdist\?/);
+  await quick.reply('dnsdist journal');
+  await slow.reply('sniproxy journal');
+  assert.equal(p.$('logOut').textContent, 'dnsdist journal');
+});
+
+for (const status of [200, 500]) {
+  test(`the registry shows the last filter (${status})`, async () => {
+    const p = openPage();
+    const seen = (...names) => ({ history_enabled: true, domains: names.map((name) => (
+      { name, first_seen: 1, last_seen: 1, times_seen: 1 })) });
+    p.$('regFilter').value = 'ab';
+    const [slow] = await p.asked('loadRegistry()');
+    p.$('regFilter').value = 'abc';
+    const [quick] = await p.asked('loadRegistry()');
+    await quick.reply(seen('abc.example'));
+    await slow.reply(status === 200 ? seen('ab.example', 'xab.example') : { detail: 'busy' }, status);
+    assert.equal(p.run("REGISTRY.domains.map((d) => d.name).join()"), 'abc.example');
+    assert.doesNotMatch(p.$('regBody').innerHTML, /xab|busy/);
+  });
+}
+
+test('the audit log shows the last filter', async () => {
+  const p = openPage();
+  const log = (action) => ({ history_enabled: true, entries: [
+    { ts: 1, actor: 'admin', actor_ip: '', action, target: '', outcome: 'ok', detail: '' }] });
+  p.$('auAction').value = 'login';
+  const [slow] = await p.asked('loadAudit()');
+  p.$('auAction').value = 'restore';
+  const [quick] = await p.asked('loadAudit()');
+  await quick.reply(log('restore'));
+  await slow.reply(log('login'));
+  assert.equal(p.run('AUDIT.entries[0].action'), 'restore');
+});
+
+test('Lookup shows the last name asked for', async () => {
+  const p = openPage();
+  const answer = (name) => ({ name, verdict: words(name), is_proxied: false, warnings: [], dig: {},
+    covering_candidates: [], resolver: '127.0.0.1', matched_suffix: null });
+  p.$('lkName').value = 'a.example';
+  const [slow] = await p.asked('doLookup()');
+  p.$('lkName').value = 'b.example';
+  const [quick] = await p.asked('doLookup()');
+  await quick.reply(answer('b.example'));
+  await slow.reply({ detail: 'timed out' }, 504);
+  assert.equal(p.run('LAST_LOOKUP.name'), 'b.example');
+  assert.match(p.$('lkOut').innerHTML, /b\.example/);
+  assert.doesNotMatch(p.$('lkOut').innerHTML, /timed out/);
+});
+
+/* ================= logs and backups, refused ================= */
+
+test('the Logs without a session go to the login page', async () => {
+  const p = openPage();
+  const [r] = await p.asked('loadLog()');
+  await r.reply({ detail: 'not authenticated' }, 401);
+  assert.deepEqual(p.visited, ['/login']);
+  assert.doesNotMatch(p.$('logOut').textContent, /detail/);
+});
+
+test('a log that cannot be read says why, in words', async () => {
+  const p = openPage();
+  const [r] = await p.asked('loadLog()');
+  await r.reply({ detail: 'unknown log' }, 404);
+  assert.match(p.$('logErr').innerHTML, /class="alert error">unknown log</);
+  assert.equal(p.$('logOut').textContent, '—');
+  const [again] = await p.asked('loadLog()');
+  await again.reply('a line');
+  assert.equal(p.$('logErr').innerHTML, '');
+});
+
+test('a backup diff without a session goes to the login page', async () => {
+  const p = openPage();
+  const [r] = await p.asked("showBackup('domains.txt.1.bak')");
+  await r.reply({ detail: 'not authenticated' }, 401);
+  assert.deepEqual(p.visited, ['/login']);
+});
+
+test('a backup that cannot be compared offers no restore', async () => {
+  const p = openPage();
+  const [r] = await p.asked("showBackup('domains.txt.1.bak')");
+  await r.reply({ detail: 'no such backup' }, 404);
+  assert.match(p.$('bkRestore').innerHTML, /class="alert error">no such backup</);
+  assert.doesNotMatch(p.$('bkRestore').innerHTML, /bkGo|bkConfirm/);
+  assert.equal(p.$('bkDiff').innerHTML, '');
+});
+
+test('a backup that can be compared offers its restore', async () => {
+  const p = openPage();
+  const [r] = await p.asked("showBackup('domains.txt.1.bak')");
+  await r.reply('+a.example');
+  assert.match(p.$('bkDiff').innerHTML, /<span class="add">\+a\.example<\/span>/);
+  assert.match(p.$('bkRestore').innerHTML, /<label for="bkConfirm" class="lbl">/);
+});
+
+/* ================= the debug client ================= */
+
+test('the proxied rows of the watched client are kept, as many as it loads', async () => {
+  const p = openPage();
+  const WATCHED = '198.51.100.7', TYPED = '198.51.100.9';
+  const [watch] = await p.asked(`dbgLoad('${WATCHED}')`);
+  const [about] = await p.asked(() => watch.reply({}));
+  await about.reply({ proxy_rows: [], permitted_hint: words(''),
+    grepq: { client_ip: WATCHED, ts: 1, rows: 0, unproxied: [], proxied: [] } });
+  p.$('dbgClient').value = TYPED;            // typed, and not asked for yet
+  for (let i = 1; i <= 1000; i++) {
+    p.run(`onFeed(${JSON.stringify([{ ...row(i), client_ip: WATCHED }, { ...row(i), client_ip: TYPED }])})`);
+  }
+  assert.equal(p.$('dbgProxied').rows.length, 300);
+  assert.equal(p.run('LAST_CLIENT_ROWS.length'), 300);
+  assert.equal(p.run('LAST_CLIENT_ROWS.filter((r) => r.client_ip !== WATCHED).length'), 0);
+  p.run("LANG = 'fa'; applyLang()");
+  assert.equal(p.$('dbgProxied').rows.length, 300);
+  const shown = p.$('dbgProxied').innerHTML;
+  assert.ok(shown.indexOf('n1000.example') >= 0 && shown.indexOf('n1000.example') < shown.indexOf('n999.example'));
+  assert.doesNotMatch(p.$('dbgProxied').innerHTML, /n700\.example/);
+});
+
+/* ================= the Health page ================= */
+
+test('a check that this page does not know yet is shown by its name', async () => {
+  const p = openPage();
+  const [r] = await p.asked('loadHealth()');
+  await r.reply({ ts: 2, enabled: true, running: false, manual_in: 0, checks: [
+    check('dns', 'ok'), check('<i>new</i>', 'bad')] });
+  assert.match(p.$('hcList').innerHTML, /<span class="name">&lt;i&gt;new&lt;\/i&gt;<\/span>/);
+  assert.match(p.$('hcList').innerHTML, /data-check="dns"/);
+});
+
+test("how long ago a check ran is the server's time", async () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  const server = p.run('Date.now() / 1000') + 5 * 3600;       // this clock is wrong
+  const [r] = await p.asked('loadHealth()');
+  await r.reply({ ts: server, enabled: true, running: false, manual_in: 0, checks: [
+    { ...check('dns', 'ok'), ran_at: server - 120 }] });
+  assert.match(p.$('hcList').innerHTML, /<span class="meta">2m ago<\/span>/);
+});
+
+test("a chart ends at the server's time", () => {
+  const p = openPage();
+  const server = p.run('Date.now() / 1000') + 2 * 3600;       // this clock is behind
+  const data = { hours: 1, bucket_seconds: 300, ts: server,
+    series: [{ bucket: server - 60, from_origin: 1, to_origin: 1, conns: 1, problems: 0 }] };
+  assert.equal(p.run(`chartBars(${JSON.stringify(data)}, 100).reduce((n, b) => n + b.conns, 0)`), 1);
+});
+
+/* ================= words ================= */
+
+test('the change history has the date of another day', () => {
+  const p = openPage();
+  const at = new Date(2026, 0, 2, 3, 4, 5).getTime() / 1000;
+  p.run(`CHANGES = [{ ts: ${at}, action: 'add', target: 'a.example', ok: true }]; renderChanges()`);
+  assert.match(p.$('changeBody').innerHTML, /2026-01-02 03:04:05/);
+});
+
+test('a path in a sentence keeps its slashes where they are', () => {
+  const p = openPage();
+  p.run("LANG = 'fa'");
+  p.run(`renderStatus({ domains: { duplicates: 1, invalid: 2, path: '/etc/smartdns/domains.txt' } })`);
+  assert.match(p.$('staleBanner').textContent, /\u2066\/etc\/smartdns\/domains\.txt\u2069/);
+  p.run(`BACKUPS = { dir: '/var/backups/smartdns', backups: [] }; renderBackups()`);
+  assert.match(p.$('bkMeta').textContent, /\u2066\/var\/backups\/smartdns\u2069/);
+});
+
+test('every typed confirmation has a label of its own', () => {
+  const p = openPage();
+  p.run(`renderPlan({ ok: true, blockers: [], warnings: [], notes: [], target: 'a.example', diff: '',
+    backup_dir: '/b', update_script: '/u', restart_units: [], token: 't' })`);
+  assert.match(p.$('planBox').innerHTML, /<label for="applyConfirm" class="lbl">/);
+  p.run(`UPD = { current: '1.5.1', latest: '1.5.2', newer: true, changes: [] }; drawUpdate()`);
+  assert.match(p.$('updOut').innerHTML, /<label for="updConfirm" class="lbl">/);
+});
+
+const SETTINGS = { you: '127.0.0.1', access: { ...ACCESS, addresses: ['192.0.2.10'], trial: null },
+  identity: { now: {}, auto: {}, copied: [], is_auto: true },
+  peer: { enabled: false, host: '', name: 'peer', test: null, ssh_user: 'root', ssh_port: 22,
+    has_key: false, min_version: '1' }, health: { enabled: true, role: 'dns' } };
+
+test('a change on trial is said aloud when it appears, and only then', () => {
+  const p = openPage();
+  const trial = (id) => JSON.stringify({ ...SETTINGS, access: { ...SETTINGS.access,
+    trial: { id, by: 'admin', seconds_left: 120, window: 120 } } });
+  p.run(`SET = ${trial('x1')}; drawSettings()`);
+  assert.match(p.$('trialBanner').innerHTML, /<strong role="alert">/);
+  p.run('drawSettings()');
+  assert.doesNotMatch(p.$('trialBanner').innerHTML, /role="alert"/);
+  p.run(`SET = ${JSON.stringify(SETTINGS)}; drawSettings(); SET = ${trial('x2')}; drawSettings()`);
+  assert.match(p.$('trialBanner').innerHTML, /<strong role="alert">/);
+});
+
+test('an address to listen on is "only this address"', () => {
+  const p = openPage();
+  for (const [lang, said] of [['en', 'only this address'], ['fa', 'فقط همین آدرس']]) {
+    p.run(`LANG = '${lang}'; SET = ${JSON.stringify(SETTINGS)}; drawAccess()`);
+    assert.ok(p.$('setListen').innerHTML.includes(
+      `<option value="192.0.2.10">${said} (\u2066192.0.2.10\u2069)</option>`), p.$('setListen').innerHTML);
+  }
 });

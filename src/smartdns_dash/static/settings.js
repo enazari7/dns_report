@@ -12,6 +12,7 @@ let LOCKS_OUT = null;       // the address it would shut out: to be typed
 let ACCESS_NOTE = null;     // what came of the last one: () => html
 let TRIAL_ENDS = 0;         // when an unconfirmed change goes back, in ms
 let MOVED = false;          // ...and it can only be confirmed at a new address
+let TRIAL_SAID = null;      // the change on trial that the banner has announced
 let IDENTITY_OPEN = false;  // the preview of the detected values
 let PEER_DIRTY = false;     // somebody is typing there
 let UPD = null;             // GET /api/update
@@ -41,8 +42,11 @@ function drawSettings() {
 /* On every panel, because it runs out. */
 function drawTrial() {
   const box = $('trialBanner'), trial = SET.access.trial;
+  /* Said aloud once, when it appears; not at every redraw, nor every second. */
+  const news = trial && trial.id !== TRIAL_SAID;
+  TRIAL_SAID = trial ? trial.id : null;
   box.className = trial ? 'banner note' : 'banner hidden';
-  box.innerHTML = !trial ? '' : `<strong>${t('set.keepAsk')}</strong>
+  box.innerHTML = !trial ? '' : `<strong ${news ? 'role="alert"' : ''}>${t('set.keepAsk')}</strong>
     <span>${t('set.keepWhy', { s: '<b id="trialLeft" class="mono"></b>', u: esc(trial.by) })}</span>
     ${MOVED ? '' : `<span class="banner-buttons">
       <button id="trialKeep" ${WRITES} class="primary">${t('set.keep')}</button>
@@ -89,7 +93,7 @@ function drawAccess() {
     const own = [...new Set([...a.addresses, a.listen])].filter((x) => !isLoopback(x) && x !== '0.0.0.0');
     listen.innerHTML = [[isLoopback(a.listen) ? a.listen : '127.0.0.1', t('set.listenLocal')],
       ['0.0.0.0', t('set.listenAll')], ...own.map((x) => [x, t('set.listenOne')])]
-      .map(([x, words]) => `<option value="${esc(x)}">${words} (${esc(x)})</option>`).join('');
+      .map(([x, words]) => `<option value="${esc(x)}">${words} (${ltr(esc(x))})</option>`).join('');
     listen.value = a.listen;
     $('setPort').value = a.port;
     $('setAllow').value = a.allow_ips.join(', ');
@@ -368,7 +372,7 @@ function drawUpdate() {
   if (UPD.newer && UPD.unavailable) parts.push(alertBox('warn', esc(msg(UPD.unavailable))));
   if (canGo) {
     parts.push(`<p class="hint">${t('upd.how')}</p><div class="confirm-row">
-      <span class="lbl">${t('allow.typeToConfirm', { t: esc(UPD.latest) })}</span>
+      <label for="updConfirm" class="lbl">${t('allow.typeToConfirm', { t: esc(UPD.latest) })}</label>
       <input id="updConfirm" size="10" autocomplete="off" dir="ltr">
       <button id="updGo" class="danger">${t('upd.go', { v: esc(UPD.latest) })}</button></div>`);
   }
@@ -401,8 +405,13 @@ async function startUpdate() {
   }
 }
 
-/* A change ends every stream, so each open page comes by here and asks. */
-document.addEventListener('sd:hello', loadSettings);
+/* A change of who may connect ends every stream (`again`), so each open page
+   comes by here and asks; so does one after a restart, or while a change is on
+   trial. A stream that only dropped and came back has changed nothing here. */
+document.addEventListener('sd:hello', (e) => {
+  const d = e.detail || {};
+  if (d.again || d.restarted || TRIAL_ENDS || MOVED) loadSettings();
+});
 document.addEventListener('sd:redraw', drawSettings);
 document.addEventListener('sd:tab', (e) => {
   if (e.detail === 'settings') { loadSettings(); loadUpdate(); }
