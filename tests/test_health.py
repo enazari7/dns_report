@@ -180,6 +180,12 @@ def test_a_dnsdist_restart_is_reported_at_once(look, machine):
     assert keys(got) == {"dnsdist_restart": ("warning", 1)}
     assert got.data["stopped"] == ["dnsdist"]
     assert "started 2 times in 24 hours" in got.details[0]["en"]
+    # Not "no answer": dnsdist answers, before its runtime rules are in.
+    said = got.problems[0].detail
+    assert "no DNS answer" not in said["en"]
+    assert "wrong answers" in said["en"] and "ExecStartPost" in said["en"]
+    assert "جواب غلط" in said["fa"] and "ExecStartPost" in said["fa"]
+    assert "جواب DNS نمی‌گیرند" not in said["fa"]
 
 
 def test_a_dnsdist_restart_eleven_minutes_ago_is_over(look, machine):

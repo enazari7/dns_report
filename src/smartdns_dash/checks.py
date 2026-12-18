@@ -207,11 +207,19 @@ def services(look: Look) -> Result:
             M(f"dnsdist was restarted {n} time(s) in the last 10 minutes, "
               f"last at {at['en']}. "
               + ("A change made in this dashboard does that." if own
-                 else "Clients get no DNS answer while it starts."),
+                 else "For about a minute after each start, while its "
+                 "ExecStartPost scripts run, dnsdist already answers but its "
+                 "runtime rules are not in place yet: clients can get wrong "
+                 "answers then, such as this server's own address for a name "
+                 "that should get its real one."),
               f"dnsdist در ۱۰ دقیقهٔ گذشته {i18n.fa(n)} بار ری‌استارت شده، آخرین "
               f"بار ساعت {at['fa']}. "
               + ("تغییری که از همین داشبورد اعمال شود همین کار را می‌کند."
-                 if own else "تا بالا بیاید، کلاینت‌ها جواب DNS نمی‌گیرند.")),
+                 if own else "تا حدود یک دقیقه بعد از هر بار راه‌افتادن، "
+                 "وقتی اسکریپت‌های ExecStartPost اجرا می‌شوند، dnsdist جواب "
+                 "می‌دهد ولی هنوز قاعده‌های زمان اجرایش اعمال نشده‌اند: در این "
+                 "مدت ممکن است کلاینت‌ها جواب غلط بگیرند، مثلاً آدرس خود همین "
+                 "سرور برای نامی که باید آدرس واقعی‌اش را بگیرد.")),
             M("dnsdist restarted", "dnsdist ری‌استارت شد"),
             fix="journalctl -u dnsdist -u unbound -u provider-downloads "
                 "--since '24 hours ago' --no-pager -o short-iso "
