@@ -78,6 +78,10 @@ Decided, not started. Keep current changes compatible with these.
   `deploy/install.sh` already works on any systemd distribution; the goal is a
   one-liner (`git clone … && sudo bash deploy/install.sh --yes
   --password-file …`) plus auto-detection of non-default paths.
+- **An SSH key to the other server that can do only what the dashboard needs.**
+  Today the key logs in as root and could run anything there (SECURITY.md).
+  Next: on the other server, the key is restricted to the fixed commands the
+  dashboard uses.
 
 ## Candidate next work
 

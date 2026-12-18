@@ -70,12 +70,29 @@ a proxy. There is no bounty; this is a small self-hosted tool.
 | Path handling | only a name from the backup list or the list of logs is accepted |
 | Port safety | ports owned by the DNS/proxy stack are refused at config load and at startup |
 | Write path | backup, diff, typed confirmation, single-use 5-minute token, mtime check, write lock, mandatory restart |
-| Peer SSH | `BatchMode=yes`, `IdentitiesOnly=yes`, one fixed remote command |
+| Peer SSH | `BatchMode=yes`, `IdentitiesOnly=yes`; only the commands listed below |
 | Metrics | aggregate series only; no per-client counters; refused without a token |
 | File modes | config 600, backups 700, history 700 and 600 |
 
 Tests for most of these live in `tests/test_app.py`,
 `tests/test_config_and_ports.py` and `tests/test_features.py`.
+
+## The SSH key between the two servers
+
+With it the dashboard runs these commands on the other server, and no others:
+
+- `true`, to test the connection;
+- `cat` of its `domains.txt`, for the two-server diff;
+- `smartdns-dashboard --version`, before a change goes to both servers;
+- on **Apply to both**, one script that replaces its `domains.txt` with the new
+  list (after a backup, and only if the file is still the one expected), runs
+  its update script and restarts its services.
+
+The other server does not limit what the key may do. It logs in as `root` (the
+default `[peer] ssh_user`), so **whoever holds the key is root on the other
+server**. Make a key for this purpose alone and keep it mode 600. Restricting
+the key on the other server to these fixed commands is planned for a later
+release.
 
 ## Hardening checklist for an operator
 
