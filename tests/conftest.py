@@ -268,6 +268,19 @@ def _is_loopback(host) -> bool:
 
 
 @pytest.fixture(autouse=True)
+def own_lock(tmp_path_factory, monkeypatch):
+    """The lock that an update, install.py and `reconfigure` share, in a
+    place of the test's own instead of /run. Returns its path."""
+    from smartdns_dash import oplock, updater
+    path = str(tmp_path_factory.mktemp("lock") / "smartdns-dashboard.lock")
+    monkeypatch.setattr(oplock, "PATH", path)
+    monkeypatch.setattr(updater, "LOCK", path)
+    monkeypatch.setattr(updater, "_lock_fd", None)
+    monkeypatch.delenv(updater.LOCK_FD_VAR, raising=False)
+    return path
+
+
+@pytest.fixture(autouse=True)
 def no_network(monkeypatch):
     """Refuse any connection or lookup that would leave this machine."""
     real_connect = socket.socket.connect

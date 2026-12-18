@@ -486,3 +486,87 @@ def test_only_its_own_refusal_counts_as_an_answer(installer_module, tmp_path,
     got, asked = _waiting(installer_module, tmp_path, monkeypatch,
                           "127.0.0.1", code)
     assert got is answers and asked
+
+
+# --------------------------------------------------------------------------
+# one at a time: update, install.py, reconfigure
+# --------------------------------------------------------------------------
+
+def test_the_installer_and_the_app_use_the_same_lock(installer_module):
+    from smartdns_dash import oplock, updater
+    shipped = re.search(r'^LOCK = "(.+)"$', pathlib.Path(
+        updater.__file__).read_text(), re.M).group(1)
+    assert installer_module.LOCK == "/run/smartdns-dashboard.lock" == shipped
+    assert installer_module.LOCK_FD_VAR == updater.LOCK_FD_VAR \
+        == oplock.FD_VAR
+
+
+@pytest.fixture
+def updating(own_lock):
+    """The lock as the updater holds it while it runs."""
+    from smartdns_dash import updater
+    updater.take_lock("99.1.0", "admin", wait=0)
+    yield updater._lock_fd
+    os.close(updater._lock_fd)
+
+
+def test_an_install_by_hand_waits_for_the_update(
+        installer_module, own_lock, updating, monkeypatch, capsys):
+    monkeypatch.setattr(installer_module, "LOCK", own_lock)
+    with pytest.raises(SystemExit):
+        installer_module.take_lock()
+    err = capsys.readouterr().err
+    assert f"update 99.1.0 (pid {os.getpid()}, since " in err
+    assert "Nothing was done" in err
+
+
+def test_the_install_the_updater_starts_is_handed_its_lock(
+        installer_module, own_lock, updating, monkeypatch):
+    from smartdns_dash import updater
+    monkeypatch.setattr(installer_module, "LOCK", own_lock)
+    monkeypatch.setenv(updater.LOCK_FD_VAR, str(updating))
+    installer_module.take_lock()
+    assert updating == installer_module.LOCK_FD
+    # ...and hands it on to `reconfigure`.
+    calls = []
+    monkeypatch.setattr(
+        installer_module, "run", lambda cmd, **kw: calls.append(kw)
+        or subprocess.CompletedProcess(cmd, 0, "", ""))
+    installer_module.new_identity("python", {"A": "1"},
+                                  {"password": "pass-phrase-1"})
+    installer_module.expose("python", {"A": "1"}, {
+        "expose": "9443", "allow_ips": "", "trusted_proxy": "", "tls": ""})
+    for kw in calls:
+        assert kw["pass_fds"] == (updating,)
+        assert kw["env"] == {"A": "1", updater.LOCK_FD_VAR: str(updating)}
+
+
+def test_an_install_holds_the_lock_and_says_what_it_is(
+        installer_module, own_lock, monkeypatch):
+    from smartdns_dash import oplock
+    monkeypatch.setattr(installer_module, "LOCK", own_lock)
+    installer_module.take_lock()
+    try:
+        with pytest.raises(oplock.Busy, match="install.py is running"), \
+                oplock.held("reconfigure"):
+            pass
+    finally:
+        os.close(installer_module.LOCK_FD)
+
+
+def test_an_install_takes_the_lock_before_it_changes_anything(
+        installer_module, tmp_path, monkeypatch):
+    pw = tmp_path / "pw"
+    pw.write_text("a-long-demo-password\n")
+
+    def taken():
+        raise RuntimeError("the lock")
+
+    def changed(*a):
+        raise AssertionError("it went on without the lock")
+    monkeypatch.setattr(installer_module.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(installer_module, "take_lock", taken)
+    for step in ("check_python", "check_tools", "extract", "install"):
+        monkeypatch.setattr(installer_module, step, changed)
+    with pytest.raises(RuntimeError, match="the lock"):
+        installer_module.main(["--yes", "--password-file", str(pw)])

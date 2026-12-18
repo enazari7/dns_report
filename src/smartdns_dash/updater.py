@@ -40,6 +40,11 @@ REPOSITORY = "https://github.com/enazari7/dns_report"
 SOURCE_VAR = "SMARTDNS_DASH_RELEASES"
 VERSION_RE = re.compile(r"\d{1,6}\.\d{1,6}\.\d{1,6}")
 MB = 1024 * 1024
+# The lock that install.py and `reconfigure` respect too; see oplock.py.
+LOCK = "/run/smartdns-dashboard.lock"
+LOCK_FD_VAR = "SMARTDNS_DASH_LOCK_FD"
+LOCK_WAIT_S = 60
+_lock_fd: int | None = None
 
 
 class UpdateError(Exception):
@@ -269,12 +274,17 @@ def keep_previous(app: str, unit: str, folder: str) -> str:
 
 
 def install(installer: str, progress: Progress) -> bool:
-    """Never with an option that touches the config, password or history."""
+    """Never with an option that touches the config, password or history.
+    The installer is handed the lock, which it would otherwise wait for."""
+    env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+    handed = ()
+    if _lock_fd is not None:
+        env[LOCK_FD_VAR], handed = str(_lock_fd), (_lock_fd,)
     proc = subprocess.Popen(
         [sys.executable, installer, "--yes"], stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-        encoding="utf-8", errors="replace", cwd="/",
-        env={**os.environ, "PYTHONUNBUFFERED": "1"})
+        encoding="utf-8", errors="replace", cwd="/", env=env,
+        pass_fds=handed)
     for line in proc.stdout:
         if line.strip():
             progress.say("  " + line.rstrip())
@@ -357,6 +367,45 @@ def run(version: str, folder: str, progress: Progress, config: str = CONFIG,
     return 1
 
 
+def take_lock(version: str, by: str, wait: float = LOCK_WAIT_S) -> None:
+    """Hold the lock to the end of the run. update.start() holds it until
+    this unit has started, so it waits a little."""
+    # Here: update.py imports this module, and not only on Linux.
+    import fcntl
+    global _lock_fd
+    fd = os.open(LOCK, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW,
+                 0o600)
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if time.monotonic() > deadline:
+                holder = os.pread(fd, 4096, 0).decode("utf-8", "replace")
+                os.close(fd)
+                raise UpdateError("another update, install.py or reconfigure "
+                                  "is running, so nothing was installed: "
+                                  + _holder(holder)) from None
+            time.sleep(0.5)
+    os.ftruncate(fd, 0)
+    os.pwrite(fd, json.dumps({"op": "update", "detail": version, "by": by,
+                              "pid": os.getpid(),
+                              "since": time.time()}).encode(), 0)
+    _lock_fd = fd
+
+
+def _holder(raw: str) -> str:
+    try:
+        h = json.loads(raw)
+        what = " ".join(filter(None, (h["op"], h.get("detail"))))
+        since = time.strftime("%Y-%m-%d %H:%M:%S",
+                              time.localtime(float(h["since"])))
+        return f"{what} (pid {int(h['pid'])}, since {since})"
+    except (ValueError, KeyError, TypeError, OverflowError, OSError):
+        return "unknown"
+
+
 def main(argv: list[str]) -> int:
     p = argparse.ArgumentParser()
     for name in ("version", "from", "by", "dir"):
@@ -366,6 +415,11 @@ def main(argv: list[str]) -> int:
     sys.stdout.reconfigure(errors="replace")
     progress = Progress(args["dir"], version=args["version"], by=args["by"],
                         **{"from": args["from"]})
+    try:
+        take_lock(args["version"], args["by"])
+    except (UpdateError, OSError) as exc:
+        progress.finish("failed", str(exc))
+        return 1
     return run(args["version"], args["dir"], progress, args["config"])
 
 

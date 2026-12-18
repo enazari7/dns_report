@@ -38,6 +38,11 @@ fi
 
 W="$2"; PY="${PYTHON:-python3}"
 mount --make-rprivate / 2>/dev/null || true
+# A /run of its own, for the lock that an update, install.py and reconfigure
+# share. The name server setting may live there; it is kept.
+dns="$(readlink -f /etc/resolv.conf)"; cp "$dns" "$W/resolv.conf"
+mount -t tmpfs none /run
+case "$dns" in /run/*) mkdir -p "$(dirname "$dns")"; cp "$W/resolv.conf" "$dns" ;; esac
 layers() {            # a fresh machine
   mkdir "$W/$1"; mount -t tmpfs none "$W/$1"
   local d n
@@ -190,6 +195,10 @@ web() { curl -s -b "$W/jar" -c "$W/jar" "http://127.0.0.1:$port$1" "${@:2}"; }
 web /login -d "username=admin&password=a-long-demo-password"
 csrf="$(web / | sed -n 's/.*data-csrf="\([^"]*\)".*/\1/p' | head -1)"
 has "it starts" "$(web /api/update/start -H "X-CSRF-Token: $csrf" -d '{"version": "99.0.1", "confirm": "99.0.1"}')" '"running":true'
+for _ in $(seq 40); do grep -q '"op": "update"' /run/smartdns-dashboard.lock && break; sleep .5; done
+refuses --yes
+has "an install by hand waits for the update" "$(cat "$W/out")" "update 99.0.1 (pid"
+has "and so does reconfigure" "$(smartdns-dashboard reconfigure --name other 2>&1 || true)" "an update to 99.0.1 is running (pid"
 for _ in $(seq 180); do
   sleep 1; now="$(web /api/update || true)"; [[ "$now" = *'"running":false'* ]] && break
 done
