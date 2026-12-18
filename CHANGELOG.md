@@ -31,6 +31,12 @@ Also:
   be reloaded to sign out.
 - Of the copies of config.ini that are made before each change, the last 20 are
   kept; `reconfigure --new-identity` deletes them all.
+- Every server now gets the same versions of every Python package, also the
+  indirect ones (`constraints.txt`). On a server whose indirect versions differ,
+  this update downloads them from PyPI once.
+- An update, `install.py` and `reconfigure` run one at a time; the others are
+  refused, saying what runs. `smartdns-dashboard update` waits until a change on
+  trial in the Settings panel is kept or undone.
 
 ### Added
 - **Firewall rules for the dashboard's port** (see above). Settings → Access
@@ -107,11 +113,22 @@ Also:
   Health page; the change history shows the date; paths and addresses stay in
   order in Persian sentences; typed confirmations have labels.
 
+- The self-update works for every listen address, IPv6 included; it no longer
+  rolled back every time on an IPv6 bind. The installer copes with a host name
+  as listen address and counts only the dashboard's own answer as "it answers".
+- A copy of the old version that failed half-way on a full disk is removed.
+- Install and update no longer upgrade pip itself from PyPI.
+
+### Release
+- Releases are built only from main, after every CI check (frontend and the
+  installer sandbox included); the actions used are pinned by commit.
+
 ### Docs
 - The dnsdist console examples keep the key out of the process list; the viewer
   example starts; the installer options, the config path, the commands the
   dashboard runs on the other server, and the files it writes are listed as they
-  are.
+  are. What an update needs (GitHub, and PyPI when packages change) and how to
+  come back from an interrupted one.
 
 ## [1.5.1]
 

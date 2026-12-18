@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from fastapi import Depends, FastAPI, HTTPException, Request
 
 from . import config as configmod
-from . import expose, firewall, i18n, identity, settings, update
+from . import expose, firewall, i18n, identity, oplock, settings, update
 from .config import Config
 from .i18n import M
 from .sources import peer as peermod
@@ -90,6 +90,10 @@ def recorder(state: AppState, guards: Guards):
         except (settings.SettingsError, expose.ExposeError) as exc:
             note("refused", i18n.pick(exc.msg))
             raise HTTPException(400, exc.msg) from None
+        except oplock.Busy as exc:
+            # Not a failure: an install, an update or reconfigure is running.
+            note("refused", i18n.pick(exc.msg))
+            raise HTTPException(409, exc.msg) from None
         except UpdateError as exc:
             note("failed", str(exc))
             raise HTTPException(502, str(exc)) from None

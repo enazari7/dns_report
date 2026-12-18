@@ -440,6 +440,19 @@ def test_the_panel_starts_it_after_a_typed_confirmation(client, world,
     assert [o for _, o, _ in log].count("refused") == 2
 
 
+def test_the_panel_says_in_both_languages_what_holds_the_lock(client, world,
+                                                             systemd):
+    world.release("99.1.0")
+    with oplock.held("reconfigure"):
+        r = _start(client, version="99.1.0", confirm="99.1.0")
+    assert r.status_code == 409, r.text
+    assert "reconfigure is running" in r.json()["detail"]["en"]
+    assert "در حال اجراست" in r.json()["detail"]["fa"]
+    assert systemd == []
+    e = client.get("/api/audit").json()["entries"][0]
+    assert (e["action"], e["outcome"]) == ("update", "refused")
+
+
 def test_the_viewer_sees_the_version_and_starts_nothing(viewer_client, world,
                                                         systemd):
     world.release("99.1.0")
