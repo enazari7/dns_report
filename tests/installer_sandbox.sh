@@ -22,7 +22,7 @@ if [ "${1:-}" != --inside ]; then
   release() {
     local t="$W/tree-$1" d="$W/releases/v$1"
     mkdir -p "$t" "$d"
-    cp -r "$REPO"/{src,tools,deploy,requirements.txt,config.example.ini,README.md,LICENSE,pyproject.toml} "$t"
+    cp -r "$REPO"/{src,tools,deploy,requirements.txt,constraints.txt,config.example.ini,README.md,LICENSE,pyproject.toml} "$t"
     sed -i "s/^__version__ = .*/__version__ = \"$1\"/" "$t/src/smartdns_dash/__init__.py"
     [ -z "${2:-}" ] || sed -i "s/^def _serve(.*/&\n    raise SystemExit('broken on purpose')/" "$t/src/smartdns_dash/__main__.py"
     "${PYTHON:-python3}" "$t/tools/build_installer.py" --out "$d/install.py" >/dev/null
