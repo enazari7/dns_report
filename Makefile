@@ -20,8 +20,8 @@ $(BIN)/python:
 	$(BIN)/pip install --quiet --upgrade pip
 
 dev: $(BIN)/python
-	$(BIN)/pip install --quiet -r requirements.txt
-	$(BIN)/pip install --quiet -e ".[dev]"
+	$(BIN)/pip install --quiet -r requirements.txt -c constraints.txt
+	$(BIN)/pip install --quiet -e ".[dev]" -c constraints.txt
 	@echo "ready: $(BIN)/smartdns-dashboard --help"
 
 install: $(BIN)/python

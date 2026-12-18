@@ -438,6 +438,80 @@ def test_an_edited_unit_is_kept_and_an_untouched_one_is_not(
 
 
 # --------------------------------------------------------------------------
+# the dependencies
+# --------------------------------------------------------------------------
+
+def _pins(name: str) -> dict[str, str]:
+    """{package: version} of requirements.txt or constraints.txt."""
+    out = {}
+    for line in (ROOT / name).read_text().splitlines():
+        line = line.split("#")[0].strip()
+        if line:
+            package, version = line.split("==")
+            out[_canonical(package.split("[")[0])] = version
+    return out
+
+
+def _canonical(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def test_pip_gets_the_constraints_and_is_not_upgraded(
+        installer_module, tmp_path, monkeypatch):
+    tree = tmp_path / "tree"
+    installer_module.extract(str(tree))
+    assert (tree / "constraints.txt").read_text() == \
+        (ROOT / "constraints.txt").read_text()
+    calls = []
+    monkeypatch.setattr(installer_module, "venv_has_pip", lambda py: True)
+    monkeypatch.setattr(installer_module, "install_app", lambda *a: None)
+    monkeypatch.setattr(
+        installer_module, "run", lambda cmd, **kw: calls.append(cmd)
+        or subprocess.CompletedProcess(cmd, 0, "", ""))
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "bin" / "python").write_text("")
+    installer_module.fill_venv(str(tree), str(venv), str(venv / "bin/python"))
+    pip, = calls                    # and no `pip install --upgrade pip`
+    assert pip[1:4] == ["-m", "pip", "install"]
+    assert "--disable-pip-version-check" in pip
+    at = pip.index("-c")
+    assert pip[at + 1] == str(tree / "constraints.txt")
+    assert pip[pip.index("-r") + 1] == str(tree / "requirements.txt")
+
+
+def test_the_constraints_pin_everything_the_requirements_pull_in():
+    """With what is installed here: the same names, whatever the versions of
+    a contributor's machine."""
+    from importlib import metadata
+
+    from packaging.requirements import Requirement
+
+    constraints = _pins("constraints.txt")
+    requirements = _pins("requirements.txt")
+    for name, version in requirements.items():
+        assert constraints.get(name) == version, name
+    todo = [Requirement(line.split("#")[0]) for line in
+            (ROOT / "requirements.txt").read_text().splitlines()
+            if line.split("#")[0].strip()]
+    seen = set()
+    while todo:
+        req = todo.pop()
+        name = _canonical(req.name)
+        assert name in constraints, f"{name} is not in constraints.txt"
+        for extra in [None, *sorted(req.extras)]:
+            if (name, extra) in seen:
+                continue
+            seen.add((name, extra))
+            for line in metadata.requires(req.name) or []:
+                dep = Requirement(line)
+                if dep.marker is None or dep.marker.evaluate(
+                        {"extra": extra or ""}):
+                    todo.append(dep)
+    assert len(seen) > len(requirements)     # it did look further
+
+
+# --------------------------------------------------------------------------
 # is it there
 # --------------------------------------------------------------------------
 

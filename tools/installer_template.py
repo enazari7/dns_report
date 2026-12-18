@@ -729,8 +729,9 @@ def install_app(tree, venv_dir):
     tmp = tempfile.mkdtemp(prefix="smartdns-dash-whl-")
     try:
         wheel, version = build_wheel(tree, tmp)
-        r = run([venv_py, "-m", "pip", "install", "--quiet", "--no-index",
-                 "--no-deps", "--force-reinstall", wheel])
+        r = run([venv_py, "-m", "pip", "install", "--quiet",
+                 "--disable-pip-version-check", "--no-index", "--no-deps",
+                 "--force-reinstall", wheel])
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if r.returncode != 0:
@@ -792,9 +793,13 @@ def fill_venv(tree, venv_dir, venv_py):
             % (venv_dir, venv_dir, install_hint()))
     ok("virtualenv at %s" % venv_dir)
 
-    run([venv_py, "-m", "pip", "install", "--quiet", "--upgrade", "pip"])
-    r = run([venv_py, "-m", "pip", "install", "--quiet", "-r",
-             os.path.join(tree, "requirements.txt")])
+    # The pip that came with the virtualenv: an upgrade of it would need PyPI
+    # even when the dependencies are there already. constraints.txt pins
+    # what they pull in, so every server runs the same versions.
+    r = run([venv_py, "-m", "pip", "install", "--quiet",
+             "--disable-pip-version-check",
+             "-r", os.path.join(tree, "requirements.txt"),
+             "-c", os.path.join(tree, "constraints.txt")])
     if r.returncode != 0:
         out = ((r.stdout or "") + (r.stderr or "")).strip()
         die("pip install failed.\n\n      %s\n\n"
@@ -979,7 +984,8 @@ def main(argv):
     need = ["smartdns_dash/app.py", "smartdns_dash/sources/domains.py",
             "smartdns_dash/templates/_panels.html",
             "smartdns_dash/static/app.js", "requirements.txt",
-            "config.example.ini", "smartdns-dashboard.service"]
+            "constraints.txt", "config.example.ini",
+            "smartdns-dashboard.service"]
     missing = [n for n in need if n not in names]
     if missing:
         die("payload is incomplete, missing: " + ", ".join(missing))
@@ -1015,8 +1021,8 @@ def install(tree, names, opts, ignored, extract_only, no_start):
     say("Installing application to %s" % APP_DIR)
     edited_unit = None if extract_only else save_edited_unit()
     os.makedirs(APP_DIR, exist_ok=True)
-    for name in ("requirements.txt", "config.example.ini", "README.md",
-                 "install.sh", "smartdns-dashboard.service"):
+    for name in ("requirements.txt", "constraints.txt", "config.example.ini",
+                 "README.md", "install.sh", "smartdns-dashboard.service"):
         src = os.path.join(tree, name)
         if os.path.exists(src):
             shutil.copy2(src, os.path.join(APP_DIR, name))
