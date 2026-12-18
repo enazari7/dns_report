@@ -267,6 +267,15 @@ def test_acknowledging_keeps_the_event_open(client, wait_for):
     assert after and after[0]["acked_at"] is not None
 
 
+@pytest.mark.parametrize("bad", ["abc", "1.5", None, True, [1], "١"])
+def test_acknowledging_something_that_is_no_id_is_refused_not_a_crash(
+        client, bad):
+    r = client.post("/api/events/ack", json={"id": bad}, headers=client.h)
+    assert r.status_code == 400 and r.json()["detail"]["en"]
+    log = client.get("/api/audit").json()["entries"]
+    assert (log[0]["action"], log[0]["outcome"]) == ("ack-event", "refused")
+
+
 def test_notifiers_are_in_app_only_by_default(client):
     d = client.get("/api/events").json()
     assert "telegram" not in d["notifiers"]

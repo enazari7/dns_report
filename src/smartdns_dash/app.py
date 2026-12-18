@@ -477,9 +477,16 @@ def create_app(cfg: Config) -> FastAPI:
                             sess: dict = Depends(require_operator)):
         require_csrf(request, sess)
         body = await request.json()
-        ok = await asyncio.to_thread(state.store.ack_event,
-                                     int(body.get("id") or 0))
+        raw = body.get("id") if isinstance(body, dict) else None
         who, ip = actor(sess, request)
+        if isinstance(raw, bool) or not isinstance(raw, int | str) or not (
+                str(raw).isascii() and str(raw).isdigit()):
+            await asyncio.to_thread(
+                state.store.audit, who, "ack-event", "refused",
+                str(raw)[:40], actor_ip=ip, detail="not an event id")
+            raise HTTPException(400, i18n.M("That is not an event id.",
+                                            "این شمارهٔ رویداد نیست."))
+        ok = await asyncio.to_thread(state.store.ack_event, int(raw))
         await asyncio.to_thread(
             state.store.audit, who, "ack-event", "ok" if ok else "not-found",
             str(body.get("id")), actor_ip=ip)
