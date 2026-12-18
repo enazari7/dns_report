@@ -53,10 +53,12 @@ key, and that key to work:
 
 ```bash
 . /etc/smartdns/smartdns.env
-dnsdist -c 127.0.0.1:5199 -k "$SMARTDNS_DNSDIST_KEY" -e 'showServers()'
+dnsdist -c 127.0.0.1:5199 -C <(printf 'setKey("%s")\n' "$SMARTDNS_DNSDIST_KEY") -e 'showServers()'
 ```
 
-If that fails, fix it first — half the panels depend on it.
+If that fails, fix it first — half the panels depend on it. The key goes in
+through `-C` and a pipe, as the dashboard does it, and not with `-k`: an
+argument is visible to every user in the process list.
 
 ---
 
@@ -119,6 +121,14 @@ Either one:
 10. enables and starts the service.
 
 Re-running upgrades the code and leaves the config alone.
+
+- `--no-start` does all of it except step 10: the service is neither enabled
+  nor started.
+- `--force-config` writes a new config even though there is one; the old one
+  is kept as `config.ini.<time>.bak`. The new one is made from the options and
+  the defaults alone: a new password, a new `secret_key` (everyone is logged
+  out), the port chosen again unless `--port` is given.
+- `python3 install.py --help` lists every option.
 
 Non-interactive, for a provisioning script:
 
@@ -240,7 +250,9 @@ This is plain HTTP, so the password crosses the network unencrypted. Use it on a
 private network, or add a certificate (`--tls CERT,KEY`). `--allow-ips A,B` limits
 who may connect at all.
 
-The **Settings** panel does all of this without a restart by hand. A new address,
+The **Settings** panel does the same for the address, port, allowed addresses and
+trusted proxy, without a restart by hand; a certificate is set on the command
+line only (`reconfigure --tls`, or `make-cert --write-config`). A new address,
 port or allow-list goes back after 2 minutes unless you press Keep. Back to the
 SSH tunnel: `reconfigure --listen 127.0.0.1`, then restart.
 
@@ -316,10 +328,12 @@ comment needs a line of its own: after a value it becomes part of the value.
 
 ```ini
 [auth]
-; a second account that can see everything and change nothing
-viewer_username = viewer
-; the output of: smartdns-dashboard hash-password
-viewer_password_hash =
+; a second account that can see everything and change nothing. Set both
+; lines or neither: a name without a hash stops the service from starting.
+; The hash is what `smartdns-dashboard hash-password` prints after
+; "password_hash = "; here the line is called viewer_password_hash.
+; viewer_username = viewer
+; viewer_password_hash = scrypt$...
 
 [history]
 ; diagnostic history: events, audit, domain registry, traffic charts
@@ -353,6 +367,11 @@ enabled = false
 ; runs a continuous tcpdump; turn on while debugging
 enabled = false
 ```
+
+The installer can create the viewer for you: `--viewer-password-file F` writes
+both lines into a **new** config (Step 2). On a server that already has one it
+leaves the config alone and says which options it ignored; there, use
+`hash-password` and the two lines above.
 
 ---
 

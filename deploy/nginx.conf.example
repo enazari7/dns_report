@@ -35,7 +35,10 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
 
         # The live feed is Server-Sent Events: one answer that never ends.
-        # Buffered, it arrives in clumps, minutes late, and looks broken.
+        # Buffered, it arrives in clumps, minutes late, and looks broken. The
+        # dashboard already sends `X-Accel-Buffering: no` with it, which nginx
+        # obeys; this line makes sure of it, and is the setting to look for in
+        # any other proxy.
         proxy_buffering off;
         proxy_cache off;
         proxy_read_timeout 1h;

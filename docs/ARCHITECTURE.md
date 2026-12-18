@@ -62,8 +62,9 @@ why the write path is built the way it is (§5) and why the probe (§6) exists.
 
 ```
 src/smartdns_dash/
-├── __main__.py      CLI: run / doctor / check / reconfigure / make-cert /
-│                    selftest / hash-password / secret / update / demo
+├── __main__.py      CLI: run / check / doctor / status / make-cert /
+│                    reconfigure / update / hash-password / secret / report /
+│                    selftest / demo
 ├── config.py        INI parsing, env-file parsing, identity auto-detection
 ├── preflight.py     port safety and environment checks
 ├── expose.py        where it listens, who may connect, which proxy is trusted:
@@ -134,6 +135,7 @@ Background tasks in `state.py`, each on its own interval:
 | `_poll_logs` | `log_ms` (1s) | Incremental tail of both access logs → feed ring → SSE, plus traffic rollups and the domain registry |
 | `_poll_grepq` | `grepq_ms` (5s) | Only while a client is selected: `grepq()` over the dnsdist ring → classify proxied vs upstream |
 | `_poll_status` | `status_ms` (15s) | Service state, staleness, allow-list health → alert evaluation → SSE |
+| `_poll_peer` | 300 s | Only while the two servers' lists were last seen to differ: reads the other server's list again over SSH, so a difference fixed by hand clears. Asks nothing while they agree |
 | `_poll_resources` | 60 s | One sample from `/proc` and the own cgroup. Starts no process |
 | `_poll_health` | 5 min, 10 min, 1 h | Runs the health checks that are due, in a thread. See [HEALTH.md](HEALTH.md) |
 
@@ -143,9 +145,16 @@ also carries live traffic.
 
 ### Writes
 
-Exactly one file is ever written: `domains.txt`. Plus the backups directory and
-the history database. Nothing else in the deployment is touched except through
-the operator's own update script.
+Of the DNS setup, one file is written: `domains.txt`, with a copy in the
+backups directory first; on **Apply to both** also the other server's, over SSH.
+Everything else in it changes only through the operator's own update script
+and the restarts after it.
+
+The dashboard's own files are written too: `config.ini` (from Settings and
+`reconfigure`, with a `.bak` copy each time, and a `.pending` note while a change
+is on trial), the history database, `identity.json`, the state of an update
+and, during an update, the program in `/opt/smartdns-dashboard` and its systemd
+unit. The full list is in [DATA-FORMATS.md §11](DATA-FORMATS.md#11-formats-this-project-writes).
 
 ---
 

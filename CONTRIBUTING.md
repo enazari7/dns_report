@@ -141,8 +141,9 @@ run `make installer`. CI builds and installs it on every push, and a release
 builds it again and attaches it, so neither depends on someone remembering to
 regenerate it.
 
-base64 is an encoding, not obfuscation. `python3 install.py --extract-only`
-unpacks the readable tree, and a test asserts that a corrupted payload is
+base64 is an encoding, not obfuscation. `sudo python3 install.py
+--extract-only` unpacks the readable tree to `/opt/smartdns-dashboard`, and a
+test asserts that a corrupted payload is
 detected rather than silently installed.
 
 ## Releasing
