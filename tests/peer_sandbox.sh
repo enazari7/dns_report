@@ -140,7 +140,7 @@ if [ "$ME" = a ]; then
   touch "$W/a.offered"
   wait_for b.paired
   say "paired by the hello of $OTHER"
-  is "the other server" "$(conf peer host) $(conf peer port) $(conf peer name)" "$OTHER $PORT BRAVO"
+  is "the other server" "$(conf peer host) $(conf peer api_port) $(conf peer name)" "$OTHER $PORT BRAVO"
   is "the secret is kept (not shown)" "$([ "$(conf peer api_secret)" = "$(cat "$W/secret")" ] && echo same)" same
   is "config mode" "$(stat -c %a $CFG)" 600
   is "on the allow-list" "$(conf server allow_ips)" "$ALLOW, $OTHER"
@@ -165,7 +165,7 @@ else
     || { echo "$out"; exit 1; }
   has "paired" "$out" "paired with ALPHA"
   is "no secret in the output" "$(grep -c "$(cat "$W/secret")" <<<"$out" || true)" 0
-  is "the other server" "$(conf peer host) $(conf peer port) $(conf peer name)" "$OTHER $PORT ALPHA"
+  is "the other server" "$(conf peer host) $(conf peer api_port) $(conf peer name)" "$OTHER $PORT ALPHA"
   is "on the allow-list" "$(conf server allow_ips)" "$ALLOW, $OTHER"
   touch "$W/b.paired"
   wait_for a.checked

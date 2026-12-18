@@ -568,13 +568,13 @@ def load(path: str | None = None) -> Config:
     c.peer_ssh_port = gi("peer", "ssh_port", c.peer_ssh_port)
     c.peer_ssh_key = g("peer", "ssh_key", "")
     c.peer_ssh_timeout = gi("peer", "ssh_timeout", c.peer_ssh_timeout)
-    c.peer_port = gi("peer", "port", 0) if (g("peer", "port", "")
+    c.peer_port = gi("peer", "api_port", 0) if (g("peer", "api_port", "")
                                             or "").strip() else 0
-    c.peer_scheme = (g("peer", "scheme", "http") or "http").strip().lower()
+    c.peer_scheme = (g("peer", "api_scheme", "http") or "http").strip().lower()
     if c.peer_scheme not in ("http", "https"):
-        raise bad("peer", "scheme", "http or https")
+        raise bad("peer", "api_scheme", "http or https")
     if not 0 <= c.peer_port <= 65535:
-        raise bad("peer", "port", "a port number")
+        raise bad("peer", "api_port", "a port number")
     c.peer_api_secret = (g("peer", "api_secret", "") or "").strip()
     if c.peer_api_secret and not re.fullmatch(r"[0-9a-f]{64}",
                                               c.peer_api_secret):

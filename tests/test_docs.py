@@ -113,3 +113,11 @@ def test_the_readme_names_the_python_version_that_ci_uses():
     line, = re.findall(r"^.*─ workflows/ci\.yml.*$",
                        _read(ROOT / "README.md"), re.M)
     assert f"tests on {version}," in line
+
+
+def test_the_example_config_has_one_port():
+    """Scripts and people read the dashboard's port as `port = ` without
+    looking at the section; the pairing's port is `api_port`."""
+    text = _read(ROOT / "config.example.ini")
+    assert len(re.findall(r"^port = ", text, re.M)) == 1
+    assert len(re.findall(r"^scheme = ", text, re.M)) <= 1

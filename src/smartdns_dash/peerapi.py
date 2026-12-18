@@ -353,8 +353,8 @@ def pair_changes(cfg, host: str, port: int, name: str, secret: str,
         added = host
     now = time.time() if now is None else now
     plain = [("peer", "enabled", "true"), ("peer", "host", host),
-             ("peer", "port", str(port)), ("peer", "name", name),
-             ("peer", "scheme", scheme),
+             ("peer", "api_port", str(port)), ("peer", "name", name),
+             ("peer", "api_scheme", scheme),
              ("peer", "remote_hostname", hostname),
              ("peer", "remote_public_ip", public_ip),
              ("peer", "paired_at", str(int(now))),
@@ -369,7 +369,7 @@ def unpair_changes(cfg) -> tuple[list, list]:
     on the allow-list goes again; one that was there before stays."""
     plain = [("peer", k, "") for k in PAIR_KEYS
              if k not in ("api_secret", "scheme", "port")]
-    plain += [("peer", "port", "0"), ("peer", "scheme", "http")]
+    plain += [("peer", "api_port", "0"), ("peer", "api_scheme", "http")]
     if cfg.peer_added_allow:
         allow = [a for a in cfg.allow_ips
                  if a.strip() != cfg.peer_added_allow]
