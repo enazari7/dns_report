@@ -270,17 +270,20 @@ def staleness(unit: str, watch_paths: Sequence[str],
     }
 
 
-def _ago(ts: float | None) -> str:
+def _ago(ts: float | None) -> i18n.Msg:
     if not ts:
-        return "unknown"
+        return i18n.M("unknown", "در زمانی نامعلوم")
     d = max(0.0, time.time() - ts)
     if d < 90:
-        return f"{int(d)}s ago"
-    if d < 5400:
-        return f"{int(d / 60)}m ago"
-    if d < 172800:
-        return f"{d / 3600:.1f}h ago"
-    return f"{d / 86400:.1f}d ago"
+        n, en, fa = str(int(d)), "s", "ثانیه"
+    elif d < 5400:
+        n, en, fa = str(int(d / 60)), "m", "دقیقه"
+    elif d < 172800:
+        n, en, fa = f"{d / 3600:.1f}", "h", "ساعت"
+    else:
+        n, en, fa = f"{d / 86400:.1f}", "d", "روز"
+    return i18n.M(f"{n}{en} ago",
+                  f"{i18n.fa(n).replace('.', '٫')} {fa} پیش")
 
 
 def journal(unit: str, lines: int = 100) -> str:

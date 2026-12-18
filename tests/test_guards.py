@@ -366,7 +366,7 @@ def test_dedupe_is_never_written_to_the_peer(cfg, deployment):
         r = c.post("/api/domains/apply-both", headers=h, json={
             "token": p["token"], "confirm": p["target"]})
         assert r.status_code == 400
-        assert "other server" in r.json()["detail"]
+        assert "other server" in r.json()["detail"]["en"]
     assert deployment.domains.read_text() == REPEATED
 
 
@@ -510,3 +510,48 @@ def test_a_slow_restart_is_waited_for(deployment, monkeypatch):
         str(deployment.domains), str(deployment.backups),
         str(deployment.update_script), ["sniproxy"])
     assert waited["systemctl"] > 180
+
+
+# Groups, a copy of a name and a switched-off line, written on Windows.
+GROUPED = (b"# caf\xe9, written on Windows\r\n# @group games\r\n"
+           b"a.example.com  # \xff\r\n"
+           + (dom.DISABLED_PREFIX + " 2026-01-01 00:00:00"
+              + dom.DISABLED_DELIM + "off.example.com\r\n").encode()
+           + b"# @endgroup\r\nb.example.com\r\nb.example.com  # again \xe9\r\n"
+           b"unix.example.com\n")
+
+
+@pytest.mark.parametrize("build", [
+    dom.build_dedupe_plan,
+    lambda p: dom.build_group_plan(p, "games", "disable"),
+    lambda p: dom.build_group_plan(p, "games", "enable"),
+], ids=["dedupe", "group-disable", "group-enable"])
+def test_every_other_byte_stays_for_the_actions_on_many_lines(
+        deployment, build):
+    deployment.domains.write_bytes(GROUPED)
+    plan = build(str(deployment.domains))
+    if not plan.ok:
+        pytest.fail(str(plan.blockers))
+    plan.diff.encode("utf-8")               # goes to the browser
+    assert _apply(deployment, plan)["ok"]
+    got = deployment.domains.read_bytes()
+    old, new = GROUPED.splitlines(True), got.splitlines(True)
+    assert len(new) == len(old)
+    changed = [(a, b) for a, b in zip(old, new, strict=True) if a != b]
+    assert len(changed) == 1, changed
+    a, b = changed[0]
+    assert b.endswith(b"\r\n") and a.rstrip(b"\r\n") in b \
+        or b.rstrip(b"\r\n") in a
+
+
+def test_a_dedupe_preview_of_bytes_that_are_not_utf_8(client, deployment):
+    deployment.domains.write_bytes(GROUPED)
+    r = client.post("/api/domains/preview", headers=client.h,
+                    json={"action": "dedupe"})
+    assert r.status_code == 200 and r.json()["ok"] is True
+    r = client.post("/api/domains/apply", headers=client.h, json={
+        "token": r.json()["token"], "confirm": dom.DEDUPE_TARGET})
+    assert r.json()["ok"] is True
+    [row] = client.get("/api/audit", params={"action": "dedupe"}).json()[
+        "entries"]
+    assert row["outcome"] == "applied" and "again \ufffd" in row["diff"]

@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import os
 import re
 import time
@@ -34,7 +33,7 @@ from .sources import domains as dom
 from .sources import peer as peermod
 from .sources import portwatch as pwmod
 from .sources import sysinfo
-from .state import AppState
+from .state import AppState, sse_frame
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # Seconds to stall a failed login before answering. Slows password guessing;
@@ -224,6 +223,16 @@ def create_app(cfg: Config) -> FastAPI:
                                 "refused", actor_ip=exc.ip, detail=exc.detail)
         return await http_exception_handler(request, exc)
 
+    async def refused(request: Request, sess: dict, action: str,
+                      target: str, status: int, why) -> HTTPException:
+        """Write down a refused change; returns the answer to raise. Every
+        attempt is in the audit log, refusals too."""
+        who, ip = actor(sess, request)
+        await asyncio.to_thread(state.store.audit, who, action, "refused",
+                                target, actor_ip=ip,
+                                detail=i18n.pick(why)[:2000])
+        return HTTPException(status, why)
+
     @app.middleware("http")
     async def ip_allowlist(request: Request, call_next):
         """Reject disallowed source addresses before auth even runs.
@@ -309,9 +318,10 @@ def create_app(cfg: Config) -> FastAPI:
             throttle.record_failure(ip)
             # People do type a password into the name field, so a name that
             # does not exist is not written down.
-            state.store.audit(username if known else "?", "login", "failed",
-                              actor_ip=ip,
-                              detail="" if known else "unknown user name")
+            await asyncio.to_thread(
+                state.store.audit, username if known else "?", "login",
+                "failed", actor_ip=ip,
+                detail="" if known else "unknown user name")
             await asyncio.sleep(FAILED_LOGIN_DELAY)  # blunt the guessing rate
             return RedirectResponse(cfg.root_path + "/login?error=bad",
                                     status_code=302)
@@ -319,7 +329,8 @@ def create_app(cfg: Config) -> FastAPI:
         throttle.reset(ip)
         token = auth.make_token(cfg.secret_key, username, cfg.session_hours,
                                 role=role, mark=marks[role])
-        state.store.audit(username, "login", "ok", actor_ip=ip, detail=role)
+        await asyncio.to_thread(state.store.audit, username, "login", "ok",
+                                actor_ip=ip, detail=role)
         resp = RedirectResponse(cfg.root_path + "/", status_code=302)
         https = over_https(request)
         resp.set_cookie(cookies[https], token,
@@ -404,7 +415,7 @@ def create_app(cfg: Config) -> FastAPI:
                     hours: float = 6, client_ip: str = ""):
         hours = max(0.25, min(float(hours), 24 * 30))
         if client_ip and not _plausible_ip(client_ip):
-            raise HTTPException(400, "not a plausible IP address")
+            raise HTTPException(400, i18n.NOT_AN_IP)
         return {
             "hours": hours,
             "ts": time.time(),          # the charts end now, by this clock
@@ -466,10 +477,12 @@ def create_app(cfg: Config) -> FastAPI:
                             sess: dict = Depends(require_operator)):
         require_csrf(request, sess)
         body = await request.json()
-        ok = state.store.ack_event(int(body.get("id") or 0))
+        ok = await asyncio.to_thread(state.store.ack_event,
+                                     int(body.get("id") or 0))
         who, ip = actor(sess, request)
-        state.store.audit(who, "ack-event", "ok" if ok else "not-found",
-                          str(body.get("id")), actor_ip=ip)
+        await asyncio.to_thread(
+            state.store.audit, who, "ack-event", "ok" if ok else "not-found",
+            str(body.get("id")), actor_ip=ip)
         return {"ok": ok}
 
     @app.get("/api/audit")
@@ -506,27 +519,26 @@ def create_app(cfg: Config) -> FastAPI:
         """
         require_csrf(request, sess)
         if not cfg.probe_enabled:
-            raise HTTPException(
-                403, "the active probe is disabled in config.ini")
+            raise HTTPException(403, i18n.PROBE_OFF)
         body = await request.json()
         name = dom.normalize(body.get("domain") or "")
         if not name or not dom.valid_hostname(name):
-            raise HTTPException(400, "not a hostname")
+            raise HTTPException(400, i18n.NOT_A_HOSTNAME)
         resolver = (body.get("resolver") or cfg.probe_resolver).strip()
         if not _plausible_ip(resolver):
-            raise HTTPException(400, "resolver must be an IP address")
+            raise HTTPException(400, i18n.RESOLVER_NOT_IP)
         if resolver != cfg.probe_resolver and sess.get("r") == "viewer":
             raise HTTPException(403, i18n.PROBE_RESOLVER)
         result = await asyncio.to_thread(
             probemod.probe, name, resolver, probemod.EXTRA_PORTS,
             cfg.probe_timeout, cfg.self_ips())
-        pf = dom.parse(cfg.domains)
+        pf = await asyncio.to_thread(dom.parse, cfg.domains)
         result["matched_suffix"] = dom.match_suffix(name, pf)
         result["already_listed"] = bool(result["matched_suffix"])
         who, ip = actor(sess, request)
-        state.store.audit(who, "probe", str(result.get("proxyable")), name,
-                          actor_ip=ip,
-                          detail=i18n.pick(result.get("verdict")))
+        await asyncio.to_thread(
+            state.store.audit, who, "probe", str(result.get("proxyable")),
+            name, actor_ip=ip, detail=i18n.pick(result.get("verdict")))
         return result
 
     # -- metrics -------------------------------------------------------
@@ -577,7 +589,7 @@ def create_app(cfg: Config) -> FastAPI:
         target = client_addr(request)
         if s and client_ip:
             if not _plausible_ip(client_ip):
-                raise HTTPException(400, "not a plausible IP address")
+                raise HTTPException(400, i18n.NOT_AN_IP)
             target = client_ip
         elif not s and not cfg.triage_enabled:
             raise HTTPException(404, "the triage page is disabled")
@@ -627,7 +639,7 @@ def create_app(cfg: Config) -> FastAPI:
         body = await request.json()
         ip = (body.get("client_ip") or "").strip()
         if ip and not _plausible_ip(ip):
-            raise HTTPException(400, "not a plausible IP address")
+            raise HTTPException(400, i18n.NOT_AN_IP)
         state.watches.set(sess.get("jti", ""), ip)
         got = None
         if ip:
@@ -642,7 +654,7 @@ def create_app(cfg: Config) -> FastAPI:
         """The combined view: proxied traffic and unproxied queries for one
         client, side by side. This is the primary debugging workflow."""
         if not _plausible_ip(client_ip):
-            raise HTTPException(400, "not a plausible IP address")
+            raise HTTPException(400, i18n.NOT_AN_IP)
         proxied_rows = state.recent(limit=limit, client_ip=client_ip)
         grep = (state.grepq_cache.get(client_ip)
                 if client_ip in state.watches.clients() else None)
@@ -679,12 +691,12 @@ def create_app(cfg: Config) -> FastAPI:
         target = dom.normalize(name)
         if not dom.valid_hostname(target):
             raise HTTPException(400, i18n.invalid_hostname(target))
-        pf = dom.parse(cfg.domains)
+        pf = await asyncio.to_thread(dom.parse, cfg.domains)
         matched = dom.match_suffix(target, pf)
         own = cfg.resolved_local_ip or "127.0.0.1"
         server = resolver.strip() or own
         if not _plausible_ip(server):
-            raise HTTPException(400, "resolver must be an IP address")
+            raise HTTPException(400, i18n.RESOLVER_NOT_IP)
         if server != own and sess.get("r") == "viewer":
             raise HTTPException(403, i18n.LOOKUP_RESOLVER)
 
@@ -740,7 +752,7 @@ def create_app(cfg: Config) -> FastAPI:
                                            max(1, min(n, 200)))
         except dd.DnsdistError as exc:
             return {"error": str(exc), "rows": []}
-        pf = dom.parse(cfg.domains)
+        pf = await asyncio.to_thread(dom.parse, cfg.domains)
         return {"error": None, "rows": [
             {"name": n_, "count": c,
              "matched_suffix": dom.match_suffix(n_, pf)} for n_, c in rows]}
@@ -767,14 +779,14 @@ def create_app(cfg: Config) -> FastAPI:
         units = set(cfg.restart) | {cfg.staleness_unit, "unbound"}
         if which in units:
             return await asyncio.to_thread(sysinfo.journal, which, lines)
-        raise HTTPException(404, "unknown log")
+        raise HTTPException(404, i18n.UNKNOWN_LOG)
 
     @app.get("/api/services/{unit}/last-stop")
     async def api_last_stop(unit: str,
                             sess: dict = Depends(require_operator)):
         # Operators only: these are lines of the whole system's journal.
         if unit not in {*cfg.restart, cfg.staleness_unit, *checks.UNITS}:
-            raise HTTPException(404, "not a watched unit")
+            raise HTTPException(404, i18n.NOT_WATCHED_UNIT)
         return await asyncio.to_thread(sysinfo.before_last_stop, unit)
 
     # -- two-server diff -----------------------------------------------
@@ -782,26 +794,24 @@ def create_app(cfg: Config) -> FastAPI:
     async def api_peer_probe(sess: dict = Depends(require_session)):
         if not cfg.peer_enabled or not cfg.peer_host:
             return {"enabled": False, "reachable": False,
-                    "message": i18n.M("Peer not configured - use paste mode.",
-                                      "سرور دوم تنظیم نشده — از حالت paste "
-                                      "استفاده کن."),
+                    "message": i18n.PEER_PASTE,
                     "paste_hint": i18n.PASTE_HINT}
         ok, msg = await asyncio.to_thread(
             peermod.check_ssh, cfg.peer_host, cfg.peer_ssh_user,
             cfg.peer_ssh_port, cfg.peer_ssh_key, cfg.peer_ssh_timeout)
         return {"enabled": True, "reachable": ok,
-                "message": i18n.plain(msg),
+                "message": i18n.peer_said(msg),
                 "host": cfg.peer_host, "name": cfg.peer_name,
                 "paste_hint": i18n.PASTE_HINT}
 
     @app.get("/api/peer/diff")
     async def api_peer_diff(sess: dict = Depends(require_session)):
         if not cfg.peer_enabled or not cfg.peer_host:
-            raise HTTPException(400, "peer not configured - use paste mode")
+            raise HTTPException(400, i18n.PEER_PASTE)
         try:
             return await asyncio.to_thread(state.peer_diff)
         except peermod.PeerError as exc:
-            raise HTTPException(502, str(exc))
+            raise HTTPException(502, i18n.peer_failed(exc)) from None
 
     @app.post("/api/peer/paste")
     async def api_peer_paste(request: Request,
@@ -810,12 +820,13 @@ def create_app(cfg: Config) -> FastAPI:
         body = await request.json()
         text = body.get("text") or ""
         if len(text) > 2_000_000:
-            raise HTTPException(400, "pasted list is implausibly large")
+            raise HTTPException(400, i18n.PASTE_TOO_LARGE)
         try:
-            return peermod.compare(cfg.domains, text, cfg.display_name,
-                                   body.get("peer_name") or cfg.peer_name)
+            return await asyncio.to_thread(
+                peermod.compare, cfg.domains, text, cfg.display_name,
+                body.get("peer_name") or cfg.peer_name)
         except peermod.PeerError as exc:
-            raise HTTPException(400, str(exc))
+            raise HTTPException(400, i18n.peer_failed(exc)) from None
 
     # -- guarded write path --------------------------------------------
     @app.post("/api/domains/preview")
@@ -849,9 +860,7 @@ def create_app(cfg: Config) -> FastAPI:
             plan = await asyncio.to_thread(dom.build_dedupe_plan, cfg.domains)
             target = plan.target
         else:
-            raise HTTPException(
-                400, "action must be add, disable, enable, tag, "
-                     "group-disable, group-enable or dedupe")
+            raise HTTPException(400, i18n.PREVIEW_ACTIONS)
 
         who, ip = actor(sess, request)
         if plan.ok:
@@ -859,8 +868,9 @@ def create_app(cfg: Config) -> FastAPI:
         else:
             # Refusals are recorded too: "who tried to add a bare root and was
             # stopped" is as interesting as what succeeded.
-            state.store.audit(
-                who, f"preview:{action}", "refused", target, actor_ip=ip,
+            await asyncio.to_thread(
+                state.store.audit, who, f"preview:{action}", "refused",
+                target, actor_ip=ip,
                 detail=" | ".join(i18n.pick(b) for b in plan.blockers)[:2000])
         payload = plan.to_dict()
         payload["restart_units"] = cfg.restart
@@ -885,17 +895,19 @@ def create_app(cfg: Config) -> FastAPI:
 
         plan = state.plans.take(token)
         if plan is None:
-            raise HTTPException(
-                400, "plan not found or expired - re-run the preview")
+            raise await refused(request, sess, "domains/apply", "", 400,
+                                i18n.PLAN_EXPIRED)
         if confirm != plan.target:
             # A typo should not force a re-preview; put the plan back. It is
             # still CSRF-protected and expires on its own.
             state.plans.put(plan)
-            raise HTTPException(
-                400, f"type {plan.target!r} exactly to confirm")
+            raise await refused(request, sess, plan.action, plan.target, 400,
+                                i18n.type_to_confirm(plan.target))
 
         if busy := state.start_writing():
-            raise HTTPException(409, busy)
+            state.plans.put(plan)           # nor should a moment's wait
+            raise await refused(request, sess, plan.action, plan.target, 409,
+                                busy)
         try:
             result = await asyncio.to_thread(
                 dom.apply_plan, plan, cfg.domains, cfg.backup_dir,
@@ -909,7 +921,8 @@ def create_app(cfg: Config) -> FastAPI:
             "ok": result["ok"], "backup": result.get("backup"),
             "error": result.get("error"), "by": who,
         })
-        state.store.audit(
+        await asyncio.to_thread(
+            state.store.audit,
             who, plan.action, "applied" if result["ok"] else "failed",
             plan.target, actor_ip=ip,
             detail=i18n.pick(result.get("error")) if result.get("error") else "",
@@ -919,6 +932,59 @@ def create_app(cfg: Config) -> FastAPI:
         state.status_cache = await asyncio.to_thread(state._status_once)
         return result
 
+    def mirror(plan: dom.Plan) -> tuple[dict, str]:
+        """The two writes of apply-both, in a thread. Returns the answer and
+        the outcome for the audit log: `refused` (nothing was written
+        anywhere), `peer-failed`, `applied` or `failed`."""
+        out: dict = {"ok": False, "peer": None, "local": None, "error": None,
+                     "plan": plan.to_dict()}
+        try:
+            # Everything that can refuse the change here comes first. Once
+            # the peer is written, a refusal leaves the two different.
+            out["error"] = dom.not_applicable(plan, cfg.domains)
+            if out["error"]:
+                return out, "refused"
+            with open(cfg.domains, "rb") as fh:
+                old_sha256 = hashlib.sha256(fh.read()).hexdigest()
+
+            # Refuse if the two files already differ: a mirrored write assumes
+            # a common starting point, and silently overwriting a peer that
+            # someone else edited would destroy their change.
+            peer_text = peermod.fetch_via_ssh(
+                cfg.peer_host, cfg.peer_ssh_user, cfg.peer_ssh_port,
+                cfg.peer_ssh_key, cfg.peer_ssh_timeout, cfg.domains)
+            if dom.normalize_text(peer_text) != dom.parse(
+                    cfg.domains).normalized():
+                out["error"] = i18n.MIRROR_DIVERGED
+                # Seen just now: the alert need not wait for a compare.
+                state.last_peer_diff = peermod.compare(
+                    cfg.domains, peer_text, cfg.display_name, cfg.peer_name)
+                return out, "refused"
+
+            out["peer"] = peermod.apply_remote(
+                cfg.peer_host, cfg.peer_ssh_user, cfg.peer_ssh_port,
+                cfg.peer_ssh_key, cfg.peer_ssh_timeout, cfg.domains,
+                cfg.backup_dir, cfg.update_script, cfg.restart,
+                plan.rendered, old_sha256)
+            if out["peer"]["differs"]:
+                out["error"] = i18n.MIRROR_FILES_DIFFER
+                return out, "refused"
+            if not out["peer"]["ok"]:
+                out["error"] = {
+                    "changed": i18n.MIRROR_PEER_CHANGED,
+                    "unknown": i18n.MIRROR_PEER_UNKNOWN,
+                }.get(out["peer"]["state"], i18n.MIRROR_PEER_FAILED)
+                return out, "peer-failed"
+
+            out["local"] = dom.apply_plan(plan, cfg.domains, cfg.backup_dir,
+                                          cfg.update_script, cfg.restart)
+            out["ok"] = bool(out["local"]["ok"])
+            if not out["ok"]:
+                out["error"] = i18n.MIRROR_LOCAL_FAILED
+        except (peermod.PeerError, OSError) as exc:
+            out["error"] = i18n.mirror_stopped(exc)
+        return out, "applied" if out["ok"] else "failed"
+
     @app.post("/api/domains/apply-both")
     async def api_apply_both(request: Request,
                              sess: dict = Depends(require_operator)):
@@ -927,115 +993,78 @@ def create_app(cfg: Config) -> FastAPI:
         Order matters: the peer is written first. If it fails, this server is
         left untouched and the pair stays matched (both old). Writing locally
         first would risk ending up with exactly the divergence this feature
-        exists to prevent.
+        exists to prevent. If it stops half-way all the same, the two are
+        marked as different until a compare finds them the same again.
         """
         require_csrf(request, sess)
         if not (cfg.peer_enabled and cfg.peer_host):
-            raise HTTPException(400, "no peer configured")
+            raise await refused(request, sess, "domains/apply-both", "", 400,
+                                i18n.PEER_NOT_SET)
         body = await request.json()
         token = body.get("token") or ""
         confirm = (body.get("confirm") or "").strip()
 
         plan = state.plans.take(token)
         if plan is None:
-            raise HTTPException(
-                400, "plan not found or expired - re-run the preview")
+            raise await refused(request, sess, "domains/apply-both", "", 400,
+                                i18n.PLAN_EXPIRED)
+        action = f"mirror:{plan.action}"
         if confirm != plan.target:
             state.plans.put(plan)
-            raise HTTPException(400, f"type {plan.target!r} exactly to confirm")
+            raise await refused(request, sess, action, plan.target, 400,
+                                i18n.type_to_confirm(plan.target))
         if plan.action == "dedupe":
             state.plans.put(plan)
-            raise HTTPException(400, i18n.pick(i18n.DEDUPE_ONE_SERVER))
+            raise await refused(request, sess, action, plan.target, 400,
+                                i18n.DEDUPE_ONE_SERVER)
 
-        who, ip = actor(sess, request)
         peer_check = await asyncio.to_thread(state.check_peer)
         if not peer_check["ok"]:
             state.plans.put(plan)
-            state.store.audit(
-                who, f"mirror:{plan.action}", "refused", plan.target,
-                actor_ip=ip, detail=i18n.pick(peer_check["reason"]))
-            raise HTTPException(409, peer_check["reason"])
-        out: dict = {"ok": False, "peer": None, "local": None,
-                     "plan": plan.to_dict()}
+            raise await refused(request, sess, action, plan.target, 409,
+                                peer_check["reason"])
 
         if busy := state.start_writing():
-            raise HTTPException(409, busy)
+            state.plans.put(plan)
+            raise await refused(request, sess, action, plan.target, 409, busy)
         try:
-            # Everything that can refuse the change here comes first. Once
-            # the peer is written, a refusal leaves the two different.
-            out["error"] = dom.not_applicable(plan, cfg.domains)
-            if out["error"]:
-                return out
-            with open(cfg.domains, "rb") as fh:
-                old_sha256 = hashlib.sha256(fh.read()).hexdigest()
-
-            # Refuse if the two files already differ: a mirrored write assumes
-            # a common starting point, and silently overwriting a peer that
-            # someone else edited would destroy their change.
-            peer_text = await asyncio.to_thread(
-                peermod.fetch_via_ssh, cfg.peer_host, cfg.peer_ssh_user,
-                cfg.peer_ssh_port, cfg.peer_ssh_key, cfg.peer_ssh_timeout,
-                cfg.domains)
-            local = dom.parse(cfg.domains)
-            if dom.normalize_text(peer_text) != local.normalized():
-                out["error"] = i18n.MIRROR_DIVERGED
-                return out
-
-            out["peer"] = await asyncio.to_thread(
-                peermod.apply_remote, cfg.peer_host, cfg.peer_ssh_user,
-                cfg.peer_ssh_port, cfg.peer_ssh_key, cfg.peer_ssh_timeout,
-                cfg.domains, cfg.backup_dir, cfg.update_script, cfg.restart,
-                plan.rendered, old_sha256)
-            if out["peer"]["differs"]:
-                out["error"] = i18n.MIRROR_FILES_DIFFER
-                return out
-            if not out["peer"]["ok"]:
-                out["error"] = {
-                    "changed": i18n.MIRROR_PEER_CHANGED,
-                    "unknown": i18n.MIRROR_PEER_UNKNOWN,
-                }.get(out["peer"]["state"], i18n.MIRROR_PEER_FAILED)
-                state.store.audit(
-                    who, f"mirror:{plan.action}", "peer-failed", plan.target,
-                    actor_ip=ip, detail=str(out["peer"].get("error"))[:2000])
-                return out
-
-            out["local"] = await asyncio.to_thread(
-                dom.apply_plan, plan, cfg.domains, cfg.backup_dir,
-                cfg.update_script, cfg.restart)
-            out["ok"] = bool(out["local"]["ok"])
-            if not out["ok"]:
-                out["error"] = i18n.MIRROR_LOCAL_FAILED
-        except (peermod.PeerError, OSError) as exc:
-            out["error"] = i18n.plain(str(exc))
+            out, outcome = await asyncio.to_thread(mirror, plan)
+            peer = out["peer"] or {}
+            if not out["ok"] and peer.get("state") in ("changed", "unknown"):
+                # The peer has, or may have, the new list; this one may not.
+                await asyncio.to_thread(state.note_split, plan, peer["state"])
         finally:
             state.write_lock.release()
 
-        state.record_change({
-            "action": f"{plan.action} (both)", "target": plan.target,
-            "ok": out["ok"], "error": out.get("error"), "by": who,
-            "backup": (out.get("local") or {}).get("backup"),
-        })
-        state.store.audit(
-            who, f"mirror:{plan.action}",
-            "applied" if out["ok"] else "failed", plan.target, actor_ip=ip,
-            detail=i18n.pick(out.get("error")) if out.get("error") else "",
-            diff=plan.diff,
+        who, ip = actor(sess, request)
+        if outcome != "refused":
+            state.record_change({
+                "action": f"{plan.action} (both)", "target": plan.target,
+                "ok": out["ok"], "error": out.get("error"), "by": who,
+                "backup": (out.get("local") or {}).get("backup"),
+            })
+        detail = (str(out["peer"].get("error")) if outcome == "peer-failed"
+                  else i18n.pick(out["error"]) if out["error"] else "")
+        await asyncio.to_thread(
+            state.store.audit, who, action, outcome, plan.target, actor_ip=ip,
+            detail=detail[:2000], diff=plan.diff,
             backup=(out.get("local") or {}).get("backup") or "")
         if out["ok"] and state.last_peer_diff:
             # They were the same before and got the same change.
-            state.last_peer_diff = {**state.last_peer_diff, "in_sync": True}
+            state.last_peer_diff = {
+                k: v for k, v in state.last_peer_diff.items() if k != "split"}
+            state.last_peer_diff["in_sync"] = True
         state.status_cache = await asyncio.to_thread(state._status_once)
         return out
 
     @app.get("/api/backups")
-    async def api_backups(sess: dict = Depends(require_session)):
+    def api_backups(sess: dict = Depends(require_session)):
         base = os.path.basename(cfg.domains)
         return {"dir": cfg.backup_dir,
                 "backups": dom.list_backups(cfg.backup_dir, base)}
 
     @app.get("/api/backups/diff", response_class=PlainTextResponse)
-    async def api_backup_diff(name: str,
-                              sess: dict = Depends(require_session)):
+    def api_backup_diff(name: str, sess: dict = Depends(require_session)):
         path = _backup_path(cfg, name)
         return dom.diff_backup(path, cfg.domains) or "(identical)"
 
@@ -1046,10 +1075,11 @@ def create_app(cfg: Config) -> FastAPI:
         body = await request.json()
         name = body.get("name") or ""
         if (body.get("confirm") or "") != "RESTORE":
-            raise HTTPException(400, "type RESTORE to confirm")
-        path = _backup_path(cfg, name)
+            raise await refused(request, sess, "restore", name, 400,
+                                i18n.TYPE_RESTORE)
+        path = await asyncio.to_thread(_backup_path, cfg, name)
         if busy := state.start_writing():
-            raise HTTPException(409, busy)
+            raise await refused(request, sess, "restore", name, 409, busy)
         try:
             result = await asyncio.to_thread(
                 dom.restore_backup, path, cfg.domains, cfg.backup_dir,
@@ -1060,7 +1090,8 @@ def create_app(cfg: Config) -> FastAPI:
         state.record_change({"action": "restore", "target": name,
                              "ok": result["ok"], "error": result.get("error"),
                              "by": who})
-        state.store.audit(
+        await asyncio.to_thread(
+            state.store.audit,
             who, "restore", "applied" if result["ok"] else "failed", name,
             actor_ip=ip,
             detail=i18n.pick(result.get("error")) if result.get("error") else "",
@@ -1091,18 +1122,16 @@ def create_app(cfg: Config) -> FastAPI:
             state.portwatcher.stop()
             return state.portwatcher.snapshot()
         if action != "start":
-            raise HTTPException(400, "action must be 'start' or 'stop'")
+            raise HTTPException(400, i18n.PW_ACTIONS)
         if not cfg.pw_enabled:
-            raise HTTPException(
-                403, "portwatch is disabled in config.ini - it runs a "
-                     "continuous packet capture, so it is opt-in")
+            raise HTTPException(403, i18n.PW_OFF)
         ip = (body.get("client_ip") or "").strip() or None
         if ip and not _plausible_ip(ip):
-            raise HTTPException(400, "not a plausible IP address")
+            raise HTTPException(400, i18n.NOT_AN_IP)
         try:
             await asyncio.to_thread(state.portwatcher.start, ip)
         except RuntimeError as exc:
-            raise HTTPException(500, str(exc))
+            raise HTTPException(500, i18n.portwatch_failed(exc)) from None
         return state.portwatcher.snapshot()
 
     settings_api.register(app, cfg, state, settings_api.Guards(
@@ -1134,7 +1163,8 @@ def create_app(cfg: Config) -> FastAPI:
                                 # Cut off, but welcome: no lost connection.
                                 yield _sse("again", {})
                             break
-                        yield _sse(*item)
+                        # Made once in publish() for every tab.
+                        yield getattr(item, "frame", None) or _sse(*item)
                     except asyncio.TimeoutError:
                         pass
                     if time.time() - last_ping > 15:
@@ -1154,8 +1184,7 @@ def create_app(cfg: Config) -> FastAPI:
 
 # ----------------------------------------------------------------------
 def _sse(event: str, data) -> str:
-    payload = json.dumps(data, default=str)
-    return f"event: {event}\ndata: {payload}\n\n"
+    return sse_frame(event, data)
 
 
 
@@ -1307,7 +1336,10 @@ def _triage_for(state, cfg, ip: str) -> dict:
 
 
 def _plausible_ip(s: str) -> bool:
+    """An address, and only that. An IPv6 scope id (`%...`) is free text."""
     import ipaddress
+    if "%" in s:
+        return False
     try:
         ipaddress.ip_address(s.strip())
         return True
@@ -1320,7 +1352,7 @@ def _backup_path(cfg, name: str) -> str:
     for b in dom.list_backups(cfg.backup_dir, os.path.basename(cfg.domains)):
         if b["name"] == name:
             return b["path"]
-    raise HTTPException(404, "backup not found")
+    raise HTTPException(404, i18n.BACKUP_NOT_FOUND)
 
 
 def _observed_names(state: AppState) -> list:
