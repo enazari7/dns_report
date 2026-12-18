@@ -199,17 +199,17 @@ def services(look: Look) -> Result:
     recent = [t for t in (starts or {}).get("dnsdist", [])
               if t > look.now - 600]
     if recent and "dnsdist" not in unused:
-        n, at = len(recent), time.strftime("%H:%M", time.localtime(recent[-1]))
+        n, at = len(recent), i18n.at(recent[-1])
         # A change of the allow-list from here restarts it on purpose.
         own = all(abs(t - look.applied_at) < 120 for t in recent)
         problems.append(Problem(
             "dnsdist_restart", "info" if own else "warning", "dnsdist",
             M(f"dnsdist was restarted {n} time(s) in the last 10 minutes, "
-              f"last at {at}. "
+              f"last at {at['en']}. "
               + ("A change made in this dashboard does that." if own
                  else "Clients get no DNS answer while it starts."),
               f"dnsdist در ۱۰ دقیقهٔ گذشته {i18n.fa(n)} بار ری‌استارت شده، آخرین "
-              f"بار ساعت {at}. "
+              f"بار ساعت {at['fa']}. "
               + ("تغییری که از همین داشبورد اعمال شود همین کار را می‌کند."
                  if own else "تا بالا بیاید، کلاینت‌ها جواب DNS نمی‌گیرند.")),
             M("dnsdist restarted", "dnsdist ری‌استارت شد"),
@@ -1081,11 +1081,11 @@ def exit_ips(look: Look) -> Result:
             needs=0, fix=see))
     for which, change in changed.items():
         en, fa = words[which]
-        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(change["at"]))
+        when = i18n.at(change["at"], "%Y-%m-%d %H:%M")
         text = M(f"The {en} exit address changed from {change['from']} to "
-                 f"{change['to']} ({when}).",
-                 f"آدرس خروجی {fa} از {change['from']} به {change['to']} عوض شد "
-                 f"({_ltr(when)}).")
+                 f"{change['to']} ({when['en']}).",
+                 f"آدرس خروجی {fa} از {_ltr(change['from'])} به "
+                 f"{_ltr(change['to'])} عوض شد ({when['fa']}).")
         if look.now - change["at"] >= CHANGE_SHOWN_S:
             details.append(text)
         else:

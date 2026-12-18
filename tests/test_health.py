@@ -919,6 +919,30 @@ def test_a_check_is_one_problem_however_much_it_finds(center):
     assert len(events[0]["parts"]) == 4
 
 
+def test_check_now_is_not_lost_to_a_run_that_just_began(center):
+    """The button was pressed; a scheduled run took the lock a moment later.
+    The pressed one waits for it instead of doing nothing."""
+    center._taken.acquire()
+    threading.Timer(0.3, center._taken.release).start()
+    assert center.run([], wait=5) is True
+    with pytest.raises(Busy):              # and while one runs, it says so
+        center._taken.acquire()
+        try:
+            center.start_manual()
+        finally:
+            center._taken.release()
+
+
+def test_times_in_messages_name_their_zone(look, machine, monkeypatch):
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+    machine.starts("dnsdist", 60)
+    r = checks.services(look)
+    p = next(p for p in r.problems if p.key == "dnsdist_restart")
+    assert re.search(r"last at \d\d:\d\d UTC\.", p.detail["en"])
+    assert re.search("\u2066[۰-۹]{2}:[۰-۹]{2} UTC\u2069", p.detail["fa"])
+
+
 def test_with_alerts_off_what_was_open_still_closes(center, machine):
     """Turned off after something was found: it must not stay open for ever
     in the Events panel and the strip."""
@@ -1137,7 +1161,7 @@ def test_a_run_that_cannot_tell_neither_closes_nor_reopens(center, machine):
 
 def test_a_check_that_never_can_tell_is_an_event_of_its_own(center, machine):
     machine.say("systemctl show", subprocess.TimeoutExpired("systemctl", 20))
-    for n in range(healthcenter.UNKNOWN_RUNS):
+    for _ in range(healthcenter.UNKNOWN_RUNS):
         assert "health:services:unknown" not in ids(center)
         center.run()
     got = next(f for f in center.findings()
@@ -1268,6 +1292,16 @@ def test_a_shutdown_does_not_wait_for_a_command():
 
 
 @linux
+def test_a_child_that_left_the_group_cannot_hang_the_checks():
+    """It keeps the output open after the group was killed: waiting for the
+    end of the output would wait for ever, and no check would run again."""
+    began = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        Quiet().run(["sh", "-c", "setsid sleep 14 & sleep 30"], timeout=1)
+    assert time.monotonic() - began < 12
+
+
+@linux
 def test_a_program_that_is_not_there_is_named():
     with pytest.raises(FileNotFoundError, match="no-such-program"):
         Quiet().run(["no-such-program"], timeout=5)
@@ -1307,7 +1341,7 @@ def started(monkeypatch):
     """Counts the runs, and makes them end at once."""
     runs = []
     monkeypatch.setattr(HealthCenter, "run",
-                        lambda self, only=None: bool(runs.append(only)) or True)
+                        lambda self, only=None, wait=0: bool(runs.append(only)) or True)
     return runs
 
 

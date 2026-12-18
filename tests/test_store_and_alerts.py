@@ -571,3 +571,23 @@ def test_telegram_says_that_it_is_over(monkeypatch):
     assert t.send_resolved({"severity": "critical", "subject": "unbound",
                             "started_at": 0, "resolved_at": 7200})
     assert sent[0]["text"] == "✅ unbound\nResolved after 2 h."
+
+
+def test_a_persian_message_reads_right_to_left_in_a_chat(monkeypatch):
+    """It begins with a Latin word ("dnsdist در ..."): without a mark, an
+    app that takes the direction from the first letter shows it backwards."""
+    w = alerts.WebhookNotifier("http://example.invalid/hook")
+    ev = {"severity": "critical", "subject": "dnsdist",
+          "detail_en": "down", "detail_fa": "dnsdist در دسترس نیست"}
+    body = json.loads(w.payload(ev, "fa"))
+    assert body["text"].startswith("\u200f")
+    assert body["detail"] == "dnsdist در دسترس نیست"
+    assert not json.loads(w.payload(ev, "en"))["text"].startswith("\u200f")
+
+
+def test_the_webhook_address_is_hidden_like_a_token(cfg, tmp_path):
+    from smartdns_dash.healthcenter import HealthCenter
+    cfg.alerts_webhook_url = "https://hooks.example.net/T0K3N-abcdef"
+    hc = HealthCenter(cfg, NullStore(), None)
+    got = hc._without_secrets({"x": f"curl {cfg.alerts_webhook_url} said"})
+    assert got == {"x": "curl *** said"}

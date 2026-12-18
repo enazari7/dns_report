@@ -125,18 +125,18 @@ def rule_restarts(status: dict, per_hour: int = 3) -> list[Finding]:
         unit, n = sv.get("unit", "?"), sv.get("restarts_1h") or 0
         if per_hour <= 0 or n < per_hour:
             continue
-        shown = [time.strftime("%H:%M", time.localtime(t))
-                 for t in sv["restart_times"][-12:]]
+        shown = [i18n.at(t) for t in sv["restart_times"][-12:]]
         more = "… " if n > len(shown) else ""
         cache = unit.startswith("dnsdist")
         out.append(Finding(
             fingerprint=f"service:{unit}:restarts",
             kind="service", severity="warning", subject=unit,
             detail=M(f"{unit} restarted {n} times in the last hour: {more}"
-                     + ", ".join(shown) + "."
+                     + ", ".join(t["en"] for t in shown) + "."
                      + (" Each restart empties its cache." if cache else ""),
                      f"سرویس {unit} در یک ساعت گذشته {i18n.fa(n)} بار "
-                     f"ری‌استارت شده: {more}" + "، ".join(shown) + "."
+                     f"ری‌استارت شده: {more}"
+                     + "، ".join(t["fa"] for t in shown) + "."
                      + (" هر ری‌استارت کش آن را خالی می‌کند."
                         if cache else "")),
             short=M(f"{n} restarts in an hour",
@@ -428,9 +428,9 @@ class WebhookNotifier(Notifier):
             "detail": detail,
             "started_at": event.get("started_at"),
             "resolved_at": event.get("resolved_at"),
-            "text": text.format(severity=event.get("severity", ""),
-                                subject=event.get("subject", ""),
-                                detail=detail),
+            "text": (i18n.RLM if lang == "fa" else "") + text.format(
+                severity=event.get("severity", ""),
+                subject=event.get("subject", ""), detail=detail),
         }
         return json.dumps(body).encode("utf-8")
 
@@ -471,6 +471,8 @@ class TelegramNotifier(Notifier):
         if not self.enabled():
             return False
         detail = event.get(f"detail_{lang}") or event.get("detail_en") or ""
+        if lang == "fa":
+            detail = i18n.RLM + detail
         icon = {"critical": "⛔", "warning": "⚠️", "resolved": "✅"}.get(
             event.get("severity"), "ℹ️")
         text = f"{icon} {event.get('subject', '')}\n{detail}"

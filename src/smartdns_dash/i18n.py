@@ -11,6 +11,8 @@ switching language in the UI is instant and needs no refetch.
 
 from __future__ import annotations
 
+import time
+
 Msg = dict[str, str]
 LANGS = ("en", "fa")
 DEFAULT_LANG = "en"
@@ -24,6 +26,18 @@ def M(en: str, fa: str) -> Msg:
 def fa(n: object) -> str:
     """A count in Persian digits, for the Persian half of a message."""
     return str(n).translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
+
+
+def at(ts: float, fmt: str = "%H:%M") -> Msg:
+    """A time of this server, with its zone: a browser or a phone elsewhere
+    would read it as its own. In Persian with Persian digits, kept in order."""
+    text = time.strftime(f"{fmt} %Z", time.localtime(ts)).strip()
+    return {"en": text, "fa": f"\u2066{fa(text)}\u2069"}
+
+
+# The start of a Persian message. An app that takes the direction from the
+# first letter would lay out "dnsdist در …" left to right.
+RLM = "\u200f"
 
 
 def plain(text: str) -> Msg:

@@ -146,21 +146,25 @@ class HealthCenter:
 
     def start_manual(self) -> None:
         """May somebody start a run now? Raises Busy if not. Everybody may
-        ask, and it costs a few hundred DNS queries, so once a minute."""
+        ask, and it costs some DNS queries and a few programs, so once a
+        minute."""
         left = self._manual_at + MANUAL_S - time.monotonic()
         if left > 0:
             n = int(left) + 1
             raise Busy(f"It can be started once a minute: {n} more seconds.",
                        f"دقیقه‌ای یک بار می‌شود: {i18n.fa(n)} ثانیهٔ دیگر.")
-        if self.running:
+        if self.running or self._taken.locked():
             raise Busy("A check is already running.",
                        "همین حالا یک بررسی در حال اجراست.")
         self._manual_at = time.monotonic()
 
     # -- running -------------------------------------------------------
-    def run(self, checks: list[Check] | None = None) -> bool:
-        """Run these, or all. False if another run is still going."""
-        if not self._taken.acquire(blocking=False):
+    def run(self, checks: list[Check] | None = None, wait: float = 0) -> bool:
+        """Run these, or all. False if another run is still going. `wait`:
+        for "Check now", which must not be lost to a scheduled run that began
+        a moment after the button was pressed."""
+        if not self._taken.acquire(timeout=wait) if wait else (
+                not self._taken.acquire(blocking=False)):
             return False
         lock = None
         try:
@@ -248,7 +252,7 @@ class HealthCenter:
         cfg = self.cfg
         secrets = {v for k, v in cfg.env().items() if _SECRET_NAME.search(k)}
         secrets |= {cfg.secret_key, cfg.metrics_token,
-                    cfg.alerts_telegram_token}
+                    cfg.alerts_telegram_token, cfg.alerts_webhook_url}
         secrets = {s for s in secrets if len(s) >= 6}
 
         def clean(v):

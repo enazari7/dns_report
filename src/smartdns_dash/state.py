@@ -524,7 +524,7 @@ class AppState:
 
         async def run() -> None:
             try:
-                await asyncio.to_thread(self.health.run)
+                await asyncio.to_thread(self.health.run, None, 300)
             except Exception as exc:  # noqa: BLE001 - nobody waits for it
                 print(f"health checks: {exc}", flush=True)
             await self.broadcaster.publish("health", {})
