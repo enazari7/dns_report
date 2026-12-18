@@ -196,7 +196,11 @@ def create_app(cfg: Config) -> FastAPI:
         if cfg.allow_ips:
             addr = client_addr(request)
             if not configmod.allowed_client(cfg, addr):
-                return PlainTextResponse("forbidden", status_code=403)
+                # The address as this server sees it: behind a NAT or a proxy
+                # it is not the one the visitor thinks they have.
+                return PlainTextResponse(
+                    f"forbidden: this server sees you as {addr}, which is not "
+                    "on the dashboard's allow-list\n", status_code=403)
         return await call_next(request)
 
     @app.middleware("http")
@@ -525,8 +529,14 @@ def create_app(cfg: Config) -> FastAPI:
         return await asyncio.to_thread(_triage_for, state, cfg, target)
 
     @app.get("/healthz")
-    async def healthz():
-        return {"status": "ok", **cfg.listening()}
+    async def healthz(request: Request):
+        """Up or not, for anyone. How it is set up only for this machine
+        (the installer and the updater ask from here) or a session."""
+        addr = client_addr(request)
+        if (configmod.is_loopback(addr) or session_of(request)
+                or addr in await asyncio.to_thread(configmod.local_addresses)):
+            return {"status": "ok", **cfg.listening()}
+        return {"status": "ok"}
 
     # -- read-only API -------------------------------------------------
     @app.get("/api/status")
@@ -1054,7 +1064,8 @@ def create_app(cfg: Config) -> FastAPI:
                 # again, from one that goes on.
                 yield _sse("hello", {"ts": time.time(),
                                      "started": state.started,
-                                     "seq": state.feed_seq})
+                                     "seq": state.feed_seq,
+                                     "version": __version__})
                 if state.status_cache.get("ts"):
                     yield _sse("status", state.status_cache)
                 last_ping = time.time()

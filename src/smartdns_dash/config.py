@@ -8,6 +8,8 @@ rotation does not require restarting the dashboard.
 from __future__ import annotations
 
 import configparser
+import hashlib
+import io
 import ipaddress
 import os
 import re
@@ -178,6 +180,10 @@ class Config:
     # Remembered until one of the files it was read from changes.
     _public: tuple | None = None
     _local: str | None = None
+    # A trial that a write of the same keys ended (settings.write).
+    superseded: dict | None = None
+    # Of the file as it was loaded: is what runs what the file says?
+    file_sha256: str = ""
 
     @property
     def public(self) -> PublicIP:
@@ -251,14 +257,16 @@ class Config:
 
     @property
     def is_public_bind(self) -> bool:
-        return any(b not in LOOPBACK for b in self.bind)
+        return any(not is_loopback(b) for b in self.bind)
 
     @property
     def serving_https(self) -> bool:
         return bool(self.tls_cert and self.tls_key)
 
     def listening(self) -> dict:
-        """How it can be reached, for /healthz, `status` and the panel."""
+        """How it can be reached, as this config says: for /healthz and the
+        panel that is the running one; `status` reads the file, so after a
+        change without a restart it shows what the next start will use."""
         return {"listen": self.bind[0], "port": self.port,
                 "scheme": "https" if self.serving_https else "http",
                 "proxy_trusted": self.behind_proxy}
@@ -340,6 +348,25 @@ def _split_list(value: str, sep: str = ",") -> list[str]:
     return [p.strip() for p in parts if p.strip()]
 
 
+TRUE = ("1", "true", "yes", "on")
+FALSE = ("0", "false", "no", "off")
+
+
+def _line_of(text: str, section: str, key: str) -> int | str:
+    """The line of `key` in [section], counted from 1, as configparser reads
+    it (keys in any case, `=` or `:`)."""
+    cur = None
+    for n, line in enumerate(text.splitlines(), 1):
+        s = line.strip()
+        if s.startswith("[") and s.endswith("]"):
+            cur = s[1:-1].strip()
+        elif cur == section and not s.startswith(("#", ";")):
+            name = re.split(r"[=:]", s, maxsplit=1)[0].strip().lower()
+            if name == key.lower():
+                return n
+    return "?"
+
+
 def _parse_problem(exc: configparser.Error) -> str:
     """What is wrong and where. Not the line itself: it may be a secret."""
     lines = ([n for n, _ in getattr(exc, "errors", [])]
@@ -369,8 +396,10 @@ def load(path: str | None = None) -> Config:
                                    interpolation=None)
     # Preserve case of keys is not needed; values are what matter.
     try:
-        with open(path, encoding="utf-8") as fh:
-            cp.read_file(fh)
+        with open(path, "rb") as fh:
+            raw = fh.read()
+        text = raw.decode("utf-8")
+        cp.read_file(io.StringIO(text), source=path)
     except configparser.Error as exc:
         raise ConfigError(f"{path}: {_parse_problem(exc)}") from None
     except UnicodeDecodeError:
@@ -388,7 +417,17 @@ def load(path: str | None = None) -> Config:
         raw = g(section, key, None)
         if raw is None:
             return default
-        return str(raw).strip().lower() in ("1", "true", "yes", "on")
+        word = str(raw).strip().lower()
+        if word not in TRUE + FALSE:
+            raise bad(section, key, "true or false")
+        return word in TRUE
+
+    def bad(section: str, key: str, what: str) -> ConfigError:
+        # Where and what is wrong, not the value: it may be a secret.
+        return ConfigError(
+            f"{path}: line {_line_of(text, section, key)}: [{section}] {key} "
+            f"must be {what}. A comment has to be on a line of its own: "
+            "`; ...` or `# ...` after a value is part of the value.")
 
     def gi(section: str, key: str, default: int) -> int:
         raw = g(section, key, None)
@@ -397,7 +436,7 @@ def load(path: str | None = None) -> Config:
         try:
             return int(str(raw).strip())
         except ValueError:
-            return default
+            raise bad(section, key, "a whole number") from None
 
     def gf(section: str, key: str, default: float) -> float:
         raw = g(section, key, None)
@@ -406,9 +445,9 @@ def load(path: str | None = None) -> Config:
         try:
             return float(str(raw).strip())
         except ValueError:
-            return default
+            raise bad(section, key, "a number") from None
 
-    c = Config(path=path)
+    c = Config(path=path, file_sha256=hashlib.sha256(raw).hexdigest())
 
     c.name = g("server", "name", c.name)
     c.public_ip = g("server", "public_ip", c.public_ip)
@@ -421,6 +460,14 @@ def load(path: str | None = None) -> Config:
     c.tls_key = g("server", "tls_key", "")
     c.behind_proxy = gb("server", "behind_proxy", c.behind_proxy)
     c.allow_ips = _split_list(g("server", "allow_ips", ""))
+    for entry in c.allow_ips:
+        try:
+            ipaddress.ip_network(entry, strict=False)
+        except ValueError:
+            # An entry that can never match: everybody but loopback is out,
+            # or the list is not what its author meant.
+            raise bad("server", "allow_ips", "addresses or networks "
+                      "separated by commas") from None
     c.forwarded_allow_ips = g("server", "forwarded_allow_ips",
                               c.forwarded_allow_ips)
     c.root_path = (g("server", "root_path", "") or "").rstrip("/")
@@ -579,6 +626,17 @@ def _validate(c: Config) -> None:
         raise ConfigError("\n\n".join(problems))
 
 
+def is_loopback(entry: str) -> bool:
+    """127.0.0.0/8, ::1, or the name localhost."""
+    entry = entry.strip()
+    if entry.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_network(entry, strict=False).is_loopback
+    except ValueError:
+        return False
+
+
 def allowed_client(c: Config, addr: str) -> bool:
     """Is this source address permitted at all?
 
@@ -697,6 +755,19 @@ def warnings(c: Config) -> list[str | Msg]:
             "reveals only whether the dashboard has seen the caller's own "
             "address, but it is still a public endpoint - keep it off unless "
             "you want players using it.")
+    if (not c.is_public_bind and not c.behind_proxy
+            and any(not is_loopback(e) for e in c.allow_ips)):
+        out.append(M(
+            "allow_ips is set, but the dashboard listens on this machine only "
+            "and trusts no proxy: through a proxy on this machine everybody "
+            "arrives as 127.0.0.1, which is always allowed, so the list keeps "
+            "nobody out. Set the proxy as trusted (--trusted-proxy "
+            "127.0.0.1), or let the proxy do the allowing.",
+            "allow_ips تنظیم شده، ولی داشبورد فقط روی همین ماشین گوش می‌دهد و "
+            "به هیچ پراکسی‌ای اعتماد ندارد: از راه پراکسیِ همین ماشین همه با "
+            "۱۲۷.۰.۰.۱ می‌رسند که همیشه مجاز است؛ پس فهرست جلوی کسی را "
+            "نمی‌گیرد. پراکسی را مورد اعتماد کن (--trusted-proxy 127.0.0.1) "
+            "یا اجازه دادن را به خود پراکسی بسپار."))
     if c.behind_proxy and "*" in _split_list(c.forwarded_allow_ips):
         out.append(
             "forwarded_allow_ips is '*'. Any client could then spoof its own "

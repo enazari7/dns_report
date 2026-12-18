@@ -647,3 +647,182 @@ def test_the_settings_have_no_secrets(cfg, signed_in):
     for secret in (cfg.secret_key, cfg.password_hash, cfg.metrics_token,
                    cfg.viewer_password_hash, cfg.dnsdist_key()):
         assert secret and secret not in text
+
+
+# ----------------------------------------------------------------------
+# v1.5.2: what waits in the file, lock-outs, backups, the file lock
+# ----------------------------------------------------------------------
+
+@pytest.mark.parametrize("key,value", [("root_path", "/dash"),
+                                       ("name", "dns-99")])
+def test_no_restart_while_anything_waits_in_the_file(cfg, signed_in, key,
+                                                     value):
+    """Not only the keys of the form: a restart takes the whole file."""
+    with signed_in(cfg) as c:
+        c.app.app.state.dash.trial.restart = lambda: start_again(cfg)
+        settings.write(cfg.path, [("server", key, value)])
+        r = c.do("access/apply", listen="0.0.0.0")
+        assert r.status_code == 409, r.text
+        assert "not active yet" in r.json()["detail"]["en"]
+
+
+def test_an_undo_that_restarts_waits_for_what_came_into_the_file(
+        cfg, signed_in):
+    with signed_in(cfg) as c:
+        c.app.app.state.dash.trial.restart = lambda: start_again(cfg)
+        trial = c.do("access/apply", listen="0.0.0.0").json()["trial"]
+        assert trial
+        pathlib.Path(cfg.path).write_text(
+            _ini(cfg.path).replace("[server]", "[server]\nroot_path = /x", 1))
+        r = c.do("access/undo", id=trial["id"])
+        assert r.status_code == 409 and "not active yet" in \
+            r.json()["detail"]["en"]
+        assert settings.pending(cfg.path)
+
+
+def test_a_live_change_keeps_what_runs_and_the_file_together(cfg, signed_in):
+    with signed_in(cfg) as c:
+        assert c.do("access/apply", allow_ips=[OUTSIDE]).status_code == 200
+        assert not settings.staged(cfg)
+
+
+def test_removing_the_proxy_that_brings_you_takes_a_confirmation(
+        cfg, client_from):
+    """Without the proxy the server sees the proxy's address, which is not
+    on the list."""
+    configure(cfg, behind_proxy="true", forwarded_allow_ips="192.0.2.20",
+              allow_ips=f"{OUTSIDE}, 127.0.0.1")
+    with client_from(cfg, "192.0.2.20") as c:
+        c.headers["X-Forwarded-For"] = OUTSIDE
+        c.base_url = "https://testserver"     # the cookie is secure then
+        c.post("/login", data={"username": "admin",
+                               "password": "correct horse battery staple"})
+        h = {"X-CSRF-Token": re.search(r'data-csrf="([^"]+)"',
+                                       c.get("/").text).group(1)}
+        c.app.app.state.dash.trial.restart = lambda: None
+        assert c.get("/api/settings").json()["you"] == OUTSIDE
+        r = c.post("/api/settings/access/apply", json={"trusted_proxy": ""},
+                   headers=h)
+        assert r.status_code == 409 and OUTSIDE in r.json()["detail"]["en"]
+
+
+def test_listening_on_another_address_takes_a_confirmation(cfg, signed_in):
+    from smartdns_dash.config import local_addresses
+    mine = local_addresses()
+    if not mine:
+        pytest.skip("this machine has no address of its own")
+    configure(cfg, bind="0.0.0.0", exposed="true")
+    with signed_in(cfg, OUTSIDE) as c:
+        c.app.app.state.dash.trial.restart = lambda: None
+        # The page came in on another address of this machine than that.
+        r = c.do("access/apply", listen=mine[0])
+        assert r.status_code == 409, r.text
+        assert OUTSIDE in r.json()["detail"]["en"]
+
+
+def test_only_the_last_twenty_copies_are_kept(deployment):
+    made = []
+    for n in range(settings.BACKUPS_KEPT + 5):
+        made.append(settings.write(deployment.config,
+                                   [("server", "name", f"n{n}")])[1])
+    left = settings.backups(deployment.config)
+    assert left == made[-settings.BACKUPS_KEPT:]
+    assert all(os.stat(f).st_mode & 0o077 == 0 for f in left)
+
+
+def test_two_writers_never_share_a_temporary_file(deployment, monkeypatch):
+    used = []
+    real = os.replace
+    monkeypatch.setattr(settings.os, "replace",
+                        lambda a, b: used.append(a) or real(a, b))
+    settings.write(deployment.config, [("server", "name", "one")])
+    settings.write(deployment.config, [("server", "name", "two")])
+    assert len(set(used)) == 2 and all(not os.path.exists(u) for u in used)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs Linux")
+def test_a_write_waits_for_the_one_that_holds_the_lock(deployment):
+    import threading
+    done = []
+    with settings.locked(deployment.config):
+        t = threading.Thread(target=lambda: done.append(settings.write(
+            deployment.config, [("server", "name", "later")])))
+        t.start()
+        t.join(0.5)
+        assert not done
+    t.join(5)
+    assert done and load(deployment.config).name == "later"
+
+
+def test_a_hand_written_key_in_capitals_is_changed_not_doubled():
+    text = "[server]\nPort = 9443\nname = x\n"
+    assert settings.set_ini(text, "server", "port", "9450") == \
+        "[server]\nport = 9450\nname = x\n"
+
+
+def test_keep_after_the_time_is_up_is_refused(deployment, monkeypatch):
+    _, p = settings.begin(deployment.config, [("server", "name", "t")],
+                          "access", "admin", window=60)
+    monkeypatch.setattr(settings.time, "time",
+                        lambda: p["deadline"] + settings.LATE_S + 1)
+    with pytest.raises(settings.SettingsError, match="Too late"):
+        settings.keep(deployment.config, p["id"])
+    assert settings.pending(deployment.config)
+
+
+def test_an_undo_that_fails_is_said_and_tried_again(cfg, monkeypatch):
+    failed, ended = [], []
+    trial = settings.Trial(cfg, lambda: None, ended.append,
+                           on_fail=lambda p, e: failed.append(e))
+    _, p = settings.begin(cfg.path, [("server", "name", "t")], "access",
+                          "admin")
+    real = settings.revert
+    monkeypatch.setattr(settings, "revert",
+                        lambda path: (_ for _ in ()).throw(OSError("disk")))
+    assert trial._end(p["id"]) is False
+    assert failed == ["disk"] and not ended and settings.pending(cfg.path)
+    monkeypatch.setattr(settings, "revert", real)
+    assert trial._end(p["id"]) is True
+    assert ended and not settings.pending(cfg.path)
+
+
+def test_a_revert_says_why(deployment, monkeypatch):
+    _, p = settings.begin(deployment.config, [("server", "name", "t")],
+                          "access", "admin", window=60)
+    with open(deployment.config, "a") as fh:
+        fh.write("this is no line of an ini file\n")
+    _, undone = settings.recover(deployment.config)
+    assert undone["reason"] == "the new settings did not load"
+    settings.begin(deployment.config, [("server", "name", "u")], "access",
+                   "admin", window=0)
+    _, undone = settings.recover(deployment.config)
+    assert undone["reason"] == "not confirmed in time"
+
+
+def test_every_tab_hears_how_a_trial_ended(cfg, signed_in, monkeypatch):
+    with signed_in(cfg) as c:
+        dash = c.app.app.state.dash
+        told = []
+
+        async def publish(event, data):
+            told.append((event, data["outcome"]))
+        monkeypatch.setattr(dash.broadcaster, "publish", publish)
+        trial = c.do("access/apply", allow_ips=[OUTSIDE]).json()["trial"]
+        assert c.do("access/keep", id=trial["id"]).status_code == 200
+        last = c.get("/api/settings").json()["last_trial"]
+        assert (last["id"], last["outcome"], last["by"]) == (
+            trial["id"], "kept", "admin")
+        assert ("trial", "kept") in told
+
+
+def test_reconfigure_that_ends_a_trial_says_so(cfg, signed_in, deployment):
+    from smartdns_dash.__main__ import main
+    from smartdns_dash.store import Store
+    with signed_in(cfg) as c:
+        assert c.do("access/apply", allow_ips=[OUTSIDE]).json()["trial"]
+    assert main(["-c", cfg.path, "reconfigure", "--allow-ips",
+                 "203.0.113.4"]) == 0
+    log = [(e["actor"], e["action"], e["outcome"])
+           for e in Store(cfg.history_path).audit_log()]
+    assert log[:2] == [("cli/root", "settings:access", "superseded"),
+                       ("cli/root", "reconfigure", "applied")]

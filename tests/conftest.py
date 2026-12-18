@@ -336,6 +336,16 @@ def stub_dig(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_firewall(monkeypatch):
+    """ufw and iptables change this machine's firewall. A test that wants
+    them gives the module a pretend `run` of its own."""
+    from smartdns_dash import firewall
+    real = firewall.shutil.which
+    monkeypatch.setattr(firewall.shutil, "which", lambda name, *a, **k: (
+        None if name in ("ufw", "iptables") else real(name, *a, **k)))
+
+
+@pytest.fixture(autouse=True)
 def no_login_delay(monkeypatch):
     """The app sleeps after a failed login to blunt guessing. Correct in
     production, dead time in a test."""

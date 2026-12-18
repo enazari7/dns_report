@@ -16,6 +16,7 @@ import pytest
 from smartdns_dash import expose, preflight, settings
 from smartdns_dash.__main__ import main
 from smartdns_dash.config import load
+from smartdns_dash.store import Store
 
 ADMINS = "203.0.113.0/24,198.51.100.7"
 
@@ -41,16 +42,24 @@ def reconfigure(deployment):
 
 @pytest.fixture
 def refused(deployment, reconfigure, capsys):
-    """Run `reconfigure`, expect a refusal and an untouched directory."""
+    """Run `reconfigure`, expect a refusal and an untouched directory: only
+    the audit log has one entry more, the refusal."""
     def call(*args):
         with open(deployment.config) as fh:
             before = fh.read()
-        files = sorted(os.listdir(deployment.root))
-        code, _ = reconfigure(*args)
+
+        def files():
+            return sorted(f for f in os.listdir(deployment.root)
+                          if not f.startswith("history.db"))
+        was = files()
+        code, cfg = reconfigure(*args)
         assert code == 2
         with open(deployment.config) as fh:
             assert fh.read() == before
-        assert sorted(os.listdir(deployment.root)) == files
+        assert files() == was
+        log = Store(cfg.history_path).audit_log()
+        assert [(e["actor"], e["action"], e["outcome"]) for e in log][:1] == [
+            ("cli/root", "reconfigure", "refused")]
         return capsys.readouterr().err
     return call
 

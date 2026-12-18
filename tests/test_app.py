@@ -152,12 +152,21 @@ def test_read_routes_are_200(client, path):
     assert client.get(path).status_code == 200
 
 
-def test_healthz_needs_no_auth(anon_client):
-    """How it can be reached, and nothing about the server."""
-    port = anon_client.app.state.cfg.port
-    assert anon_client.get("/healthz").json() == {
-        "status": "ok", "listen": "127.0.0.1", "port": port, "scheme": "http",
-        "proxy_trusted": False}
+def test_healthz_needs_no_auth(cfg, client_from):
+    """How it can be reached, and nothing about the server: that only for
+    this machine, where the installer and the updater ask."""
+    with client_from(cfg, "127.0.0.1") as c:
+        assert c.get("/healthz").json() == {
+            "status": "ok", "listen": "127.0.0.1", "port": cfg.port,
+            "scheme": "http", "proxy_trusted": False}
+
+
+def test_healthz_tells_others_only_that_it_is_up(cfg, client_from):
+    with client_from(cfg, "198.51.100.7") as c:
+        assert c.get("/healthz").json() == {"status": "ok"}
+        c.post("/login", data={"username": "admin",
+                               "password": "correct horse battery staple"})
+        assert c.get("/healthz").json()["port"] == cfg.port
 
 
 def test_feed_parsed_the_seed_log(client):

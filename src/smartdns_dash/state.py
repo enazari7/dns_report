@@ -19,6 +19,7 @@ from typing import Any
 
 from . import (
     __version__,
+    firewall,
     health,
     healthcenter,
     i18n,
@@ -287,7 +288,12 @@ class AppState:
 
         # Changes of the config from the Settings panel
         self.trial = settings.Trial(cfg, self._settings_changed,
-                                    self.trial_ended)
+                                    self.trial_ended, self.firewall_sync,
+                                    self.trial_failed)
+        self.firewall_report: dict | None = None
+        # How the last change on trial ended: every tab asks this, not only
+        # the one that pressed the button.
+        self.last_trial: dict | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self.releases = update.Checker()
 
@@ -852,15 +858,46 @@ class AppState:
                     detail=run["error"] or f"from {run['from']}",
                     now=run["updated"])
 
+    def trial_decided(self, trial: dict, outcome: str, by: str) -> None:
+        """Kept or undone by somebody: every open tab is told."""
+        self.last_trial = {"id": trial["id"], "outcome": outcome, "by": by,
+                           "ts": time.time()}
+        info = dict(self.last_trial)
+        self.in_loop(lambda: asyncio.ensure_future(
+            self.broadcaster.publish("trial", info)))
+
     def trial_ended(self, trial: dict) -> None:
-        """Nobody confirmed the change, and the old config is back."""
-        print(f"settings change by {trial['by']} was not confirmed; the old "
-              "config is back", flush=True)
+        """The old config is back: nobody confirmed the change in time, or
+        the new one did not start or load (`reason`)."""
+        why = trial.get("reason") or "not confirmed in time"
+        self.trial_decided(trial, "reverted", "dashboard")
+        print(f"settings change by {trial['by']}: {why}; the old config is "
+              "back", flush=True)
         self.store.audit(
             trial["by"], f"settings:{trial['what']}", "reverted",
-            detail="not confirmed in time",
+            detail=why,
             diff=settings.describe(trial["after"], trial["before"]),
             backup=os.path.basename(trial["backup"]))
+
+    def trial_failed(self, trial: dict, error: str) -> None:
+        """The old config could not be put back. It is tried again."""
+        self.store.audit(
+            "dashboard", f"settings:{trial['what']}", "failed",
+            detail=f"could not put the old settings back: {error}"[:2000])
+
+    def firewall_sync(self, cfg: Config, actor: str) -> dict:
+        """The ufw rules for the dashboard's port, made to fit `cfg`. Every
+        rule added or removed is in the audit log."""
+        rep = firewall.sync(cfg)
+        for what in rep.added:
+            self.store.audit(actor, "firewall", "applied", f"allow {what}")
+        for what in rep.removed:
+            self.store.audit(actor, "firewall", "applied", f"remove {what}")
+        for what in rep.failed:
+            self.store.audit(actor, "firewall", "failed", what[:200],
+                             detail=what[:2000])
+        self.firewall_report = {**rep.public(), "ts": time.time()}
+        return self.firewall_report
 
     # -- change log ----------------------------------------------------
     def record_change(self, entry: dict) -> None:

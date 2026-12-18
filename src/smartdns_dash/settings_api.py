@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from fastapi import Depends, FastAPI, HTTPException, Request
 
 from . import config as configmod
-from . import expose, i18n, identity, settings, update
+from . import expose, firewall, i18n, identity, settings, update
 from .config import Config
 from .i18n import M
 from .sources import peer as peermod
@@ -49,6 +49,21 @@ class Entry:
     detail: str = ""
     diff: str = ""
     backup: str = ""
+    actor: str = ""
+
+
+def staged_refusal(which: list[str] | None = None) -> Refused:
+    """The file is not what the service runs: a restart would take all of
+    it, without a trial and without a diff."""
+    keys = f" ({', '.join(which)})" if which else ""
+    fa_keys = f" ({'، '.join(which)})" if which else ""
+    return Refused(
+        409, f"The config file has changes that are not active yet{keys}. "
+        "Restart the dashboard first, so that what runs is what the file "
+        "says: systemctl restart smartdns-dashboard",
+        f"فایل تنظیمات تغییراتی دارد که هنوز فعال نیست{fa_keys}. اول داشبورد "
+        "را دوباره راه‌اندازی کن تا آنچه اجرا می‌شود همان باشد که در فایل "
+        "است: systemctl restart smartdns-dashboard")
 
 
 def recorder(state: AppState, guards: Guards):
@@ -60,6 +75,7 @@ def recorder(state: AppState, guards: Guards):
                        only_refusals: bool = False):
         entry = Entry()
         who, ip = guards.actor(sess, request)
+        entry.actor = who
 
         def note(outcome: str, detail: str) -> None:
             state.store.audit(who, action, outcome, entry.target, actor_ip=ip,
@@ -151,15 +167,26 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             "test": state.last_peer_test(),
         }
 
+    def firewall_now() -> dict:
+        """The dashboard's own ufw rules as they are now (read only), and
+        what the last change of them said."""
+        now = firewall.status().public()
+        last = state.firewall_report or {}
+        return {**now, "warnings": last.get("warnings", []),
+                "failed": last.get("failed", []), "checked": last.get("ts"),
+                "urls": firewall.urls(cfg)}
+
     @app.get("/api/settings")
     def api_settings(request: Request, sess: dict = Depends(session)):
         return {"you": guards.client_addr(request), "access": access_now(),
+                "firewall": firewall_now(),
+                "last_trial": state.last_trial,
                 "identity": identity_now(), "peer": peer_now(),
                 "health": {"enabled": cfg.health_enabled,
                            "role": cfg.health_role}}
 
     # -- who may open it -----------------------------------------------
-    def access_plan(body: dict, addr: str) -> dict:
+    def access_plan(body: dict, addr: str, local: str = "") -> dict:
         """What the change is and whom it would lock out. Refuses by raising;
         changes nothing."""
         listen, port = body.get("listen"), body.get("port")
@@ -181,16 +208,11 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         except configmod.ConfigError as exc:
             raise Refused(400, f"The config file does not load: {exc}",
                           f"فایل تنظیمات بارگذاری نمی‌شود: {exc}") from exc
-        waiting = [k for k in expose.KEYS if settings.current(
-            in_file, "server", k) != settings.current(cfg, "server", k)]
-        if waiting:
-            raise Refused(
-                409, "The config file has changes that are not active yet "
-                f"({', '.join(waiting)}). Restart the dashboard first: "
-                "systemctl restart smartdns-dashboard",
-                f"فایل تنظیمات تغییراتی دارد که هنوز فعال نیست "
-                f"({'، '.join(waiting)}). اول داشبورد را دوباره راه‌اندازی کن: "
-                "systemctl restart smartdns-dashboard")
+        # Not only the keys of this form: a restart would bring every staged
+        # change (a password, root_path, ...) live without a trial or a diff.
+        if settings.staged(cfg):
+            raise staged_refusal([k for k in expose.KEYS if settings.current(
+                in_file, "server", k) != settings.current(cfg, "server", k)])
         changes, notes = expose.plan(
             cfg, listen, port,
             None if allow in (None, cfg.allow_ips) else " ".join(
@@ -211,10 +233,16 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                                  str(cfg.behind_proxy)).lower() == "true",
             allow_ips=configmod._split_list(
                 new.get("allow_ips", ", ".join(cfg.allow_ips))))
-        # Listening on loopback already, a proxy on this machine brought them.
-        out = not configmod.allowed_client(after, addr) or (
-            "bind" in new and not after.is_public_bind
-            and addr not in configmod.LOOPBACK)
+        out = not configmod.allowed_client(after, seen_as(after, addr))
+        if "bind" in new:
+            bind = after.bind[0]
+            if not after.is_public_bind:
+                # Listening on loopback already, a proxy on this machine
+                # brought them.
+                out = out or not configmod.is_loopback(addr)
+            elif bind not in ("0.0.0.0", "::") and local:
+                # One address of this machine: the one they came to, or not.
+                out = out or not same_address(bind, local)
         before = [(s, k, settings.current(cfg, s, k)) for s, k, _ in changes]
         return {"changes": changes, "notes": notes, "restart": restart,
                 # Only what can cut the operator off has to be confirmed. Who
@@ -224,6 +252,26 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                 "diff": settings.describe(before, changes),
                 "locks_out": addr if out else None,
                 **after.listening(), "allow_ips": after.allow_ips}
+
+    def seen_as(after: Config, addr: str) -> str:
+        """The operator's address as the server will see it after the change.
+        Without the proxy it is the proxy's own."""
+        if cfg.behind_proxy and not after.behind_proxy:
+            proxies = configmod._split_list(cfg.forwarded_allow_ips)
+            if len(proxies) == 1 and proxies[0] != "*":
+                return proxies[0]
+        return addr
+
+    def same_address(a: str, b: str) -> bool:
+        import ipaddress
+        try:
+            return ipaddress.ip_address(a) == ipaddress.ip_address(b)
+        except ValueError:
+            return a == b
+
+    def local_addr(request: Request) -> str:
+        server = request.scope.get("server") or ("", 0)
+        return str(server[0] or "")
 
     def public(plan: dict) -> dict:
         return {k: v for k, v in plan.items() if k != "changes"}
@@ -235,12 +283,14 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                             only_refusals=True):
             body = await body_of(request)
             return public(await asyncio.to_thread(
-                access_plan, body, guards.client_addr(request)))
+                access_plan, body, guards.client_addr(request),
+                local_addr(request)))
 
     @app.post("/api/settings/access/apply")
     async def api_access_apply(request: Request,
                                sess: dict = Depends(operator)):
         addr = guards.client_addr(request)
+        local = local_addr(request)
         async with recorded(request, sess, "settings:access") as entry:
             body = await body_of(request)
 
@@ -252,7 +302,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                                   "به‌روزرسانی است. یک دقیقهٔ دیگر دوباره "
                                   "امتحان کن.")
                 with state.trial.lock:
-                    plan = access_plan(body, addr)
+                    plan = access_plan(body, addr, local)
                     entry.target = ", ".join(k for _, k, _ in plan["changes"])
                     entry.diff = plan["diff"]
                     if plan["locks_out"] and body.get("confirm") != addr:
@@ -267,7 +317,8 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                             sess.get("u") or "?")["backup"]
                         entry.detail = "on trial until it is confirmed"
                     else:
-                        entry.backup = state.trial.change(plan["changes"])
+                        entry.backup = state.trial.change(
+                            plan["changes"], sess.get("u") or "?")
                     return plan
             plan = await asyncio.to_thread(work)
             state.trial.watch()
@@ -288,8 +339,12 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                             raise Refused(
                                 409, "It has been undone or kept already.",
                                 "قبلاً برگردانده یا نگه داشته شده است.")
-                        state.trial.revert()
+                        if (state.trial.needs_restart(p["after"])
+                                and settings.staged(cfg)):
+                            raise staged_refusal()
+                        state.trial.revert(sess.get("u") or "?")
                     entry.diff = settings.describe(p["before"], p["after"])
+                    state.trial_decided(p, how, sess.get("u") or "?")
             await asyncio.to_thread(work)
             state.trial.stop()
             return {"ok": True}
@@ -311,7 +366,8 @@ def register(app: FastAPI, cfg: Config, state: AppState,
 
         def work() -> None:
             with state.trial.lock:
-                entry.backup = state.trial.change(changes)
+                entry.backup = state.trial.change(changes,
+                                                  entry.actor or "?")
         await asyncio.to_thread(work)
         state.status_cache = await asyncio.to_thread(state._status_once)
 

@@ -8,6 +8,7 @@ side drifts from the formats in docs/DATA-FORMATS.md.
 from __future__ import annotations
 
 import ipaddress
+import json
 import os
 import pathlib
 import re
@@ -20,7 +21,7 @@ import urllib.request
 
 import pytest
 
-from smartdns_dash import report, update
+from smartdns_dash import __version__, report, update
 from smartdns_dash.config import load
 from smartdns_dash.demo import runner, stubs, world
 from smartdns_dash.sources import sniproxy_log
@@ -309,6 +310,9 @@ def test_one_signal_stops_the_server_while_a_page_is_open(wait_for):
             f"username={runner.USER}&password={runner.PASSWORD}").encode())
         stream = browser.open(base + "/events", timeout=5)
         assert stream.readline() == b"event: hello\n"
+        # Which version answers: an open page sees that it has changed.
+        hello = json.loads(stream.readline().decode().split("data: ", 1)[1])
+        assert hello["version"] == __version__
 
         proc.send_signal(signal.SIGTERM)
         assert proc.wait(timeout=8) == 0
