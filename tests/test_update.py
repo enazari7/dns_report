@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -208,6 +209,22 @@ def test_without_room_for_the_copy_nothing_is_installed(world, monkeypatch):
     assert world.running.read_text() == "1.0.0"
 
 
+def test_a_copy_that_fails_half_way_leaves_nothing_behind(world,
+                                                          monkeypatch):
+    """On a full disk the half copy would keep it full."""
+    def half(src, dst, **kw):
+        os.makedirs(dst)
+        pathlib.Path(dst, "version").write_text("1.0")
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(updater.shutil, "copytree", half)
+    world.release()
+    _, state = world.run()
+    assert state["result"] == "failed" and "No space" in state["error"]
+    assert not world.app.with_name("app.previous.new").exists()
+    assert not world.app.with_name("app.previous").exists()
+    assert world.files() == ["version"] and world.commands == []
+
+
 def test_the_updater_needs_nothing_from_the_app_it_replaces(tmp_path):
     source = pathlib.Path(updater.__file__).read_text(encoding="utf-8")
     for node in ast.walk(ast.parse(source)):
@@ -226,11 +243,17 @@ def test_the_updater_needs_nothing_from_the_app_it_replaces(tmp_path):
 @pytest.mark.parametrize("ini, url", [
     ("bind = 0.0.0.0\nport = 9450\ntls_cert = c\ntls_key = k",
      "https://127.0.0.1:9450/healthz"),
-    ("bind = 10.0.0.5\nport =", "http://10.0.0.5:9443/healthz")])
+    ("bind = 10.0.0.5\nport =", "http://10.0.0.5:9443/healthz"),
+    ("bind = localhost", "http://127.0.0.1:9443/healthz"),
+    ("bind = ::\nport = 9450", "http://[::1]:9450/healthz"),
+    ("bind = ::1", "http://[::1]:9443/healthz"),
+    ("bind = 2001:db8::5, 127.0.0.1", "http://[2001:db8::5]:9443/healthz"),
+    ("bind = dash.example.net", "http://dash.example.net:9443/healthz")])
 def test_the_health_check_asks_where_the_dashboard_listens(tmp_path, ini, url):
     path = tmp_path / "c.ini"
     path.write_text("[server]\n" + ini + "\n")
     assert updater.health_url(str(path)) == url
+    assert urllib.parse.urlsplit(url).port    # a URL that urllib can open
 
 
 # ----------------------------------------------------------------------

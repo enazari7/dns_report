@@ -809,7 +809,11 @@ def wait_until_it_answers(tree, cfg, seconds=60):
     exists, so ask the dashboard itself, and make sure that it is ours and not
     something else on the port."""
     host = cfg.bind[0]
-    if host != "localhost" and ipaddress.ip_address(host).is_unspecified:
+    try:
+        unspecified = ipaddress.ip_address(host).is_unspecified
+    except ValueError:
+        unspecified = False             # a name, which is asked as it is
+    if unspecified:
         host = "::1" if ":" in host else "127.0.0.1"
     url = "%s://%s:%d/healthz" % (
         "https" if cfg.serving_https else "http",
@@ -827,8 +831,9 @@ def wait_until_it_answers(tree, cfg, seconds=60):
             try:
                 opener.open(url, timeout=5).close()
                 return True
-            except urllib.error.HTTPError:
-                return True         # 403: allow_ips without this machine
+            except urllib.error.HTTPError as exc:
+                if exc.code == 403:     # allow_ips without this machine
+                    return True
             except OSError:
                 pass
         time.sleep(1)

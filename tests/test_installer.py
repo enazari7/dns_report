@@ -7,11 +7,14 @@ These used to be shell steps in CI. As tests they also run locally.
 from __future__ import annotations
 
 import importlib.util
+import io
 import os
 import pathlib
 import re
 import subprocess
 import sys
+import types
+import urllib.error
 
 import pytest
 
@@ -432,3 +435,54 @@ def test_an_edited_unit_is_kept_and_an_untouched_one_is_not(
     live.write_text("[Service]\nReadWritePaths=-/root/elsewhere\n")
     kept = installer_module.save_edited_unit()
     assert "elsewhere" in pathlib.Path(kept).read_text()
+
+
+# --------------------------------------------------------------------------
+# is it there
+# --------------------------------------------------------------------------
+
+def _waiting(installer_module, tmp_path, monkeypatch, bind, answer):
+    """What wait_until_it_answers asks, and what it makes of the answer."""
+    from smartdns_dash import expose
+    from smartdns_dash.sources import sysinfo
+    asked = []
+
+    class Opener:
+        def open(self, url, timeout):
+            asked.append(url)
+            if answer == 200:
+                return io.BytesIO(b"ok")
+            raise urllib.error.HTTPError(url, answer, "no", {}, None)
+    monkeypatch.setattr(installer_module.urllib.request, "build_opener",
+                        lambda *a: Opener())
+    monkeypatch.setattr(installer_module.time, "sleep", lambda s: None)
+    monkeypatch.setattr(expose, "own_pid", lambda: 4242)
+    monkeypatch.setattr(sysinfo, "accepts_connections", lambda pid, n: True)
+    cfg = types.SimpleNamespace(bind=[bind], serving_https=False, port=9499)
+    tree = tmp_path / "tree"
+    installer_module.extract(str(tree))
+    return installer_module.wait_until_it_answers(str(tree), cfg,
+                                                  seconds=0.2), asked
+
+
+@pytest.mark.parametrize("bind, url", [
+    ("dash.example.net", "http://dash.example.net:9499/healthz"),
+    ("::", "http://[::1]:9499/healthz"),
+    ("0.0.0.0", "http://127.0.0.1:9499/healthz"),
+    ("2001:db8::5", "http://[2001:db8::5]:9499/healthz")])
+def test_it_asks_the_dashboard_where_it_listens(installer_module, tmp_path,
+                                                monkeypatch, bind, url):
+    answers, asked = _waiting(installer_module, tmp_path, monkeypatch, bind,
+                              200)
+    assert answers and asked == [url]
+
+
+@pytest.mark.parametrize("code, answers", [
+    (200, True), (403, True), (404, False), (500, False), (502, False)])
+def test_only_its_own_refusal_counts_as_an_answer(installer_module, tmp_path,
+                                                  monkeypatch, code, answers):
+    """403 is allow_ips without this machine. Anything else may be some
+    other program on the port, or a dashboard that is broken."""
+    got, asked = _waiting(installer_module, tmp_path, monkeypatch,
+                          "127.0.0.1", code)
+    assert got is answers and asked

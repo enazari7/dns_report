@@ -17,6 +17,7 @@ import argparse
 import configparser
 import hashlib
 import http.client
+import ipaddress
 import json
 import os
 import re
@@ -181,8 +182,16 @@ def health_url(config: str) -> str:
     def get(key: str, default: str = "") -> str:
         return cp.get("server", key, fallback="").strip() or default
     host = get("bind", "127.0.0.1").split(",")[0].strip()
-    if host in ("0.0.0.0", "localhost"):
+    if host == "localhost":
         host = "127.0.0.1"
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None                       # a name
+    if ip is not None and ip.is_unspecified:
+        host = "::1" if ip.version == 6 else "127.0.0.1"
+    if ":" in host:
+        host = f"[{host}]"
     https = get("tls_cert") and get("tls_key")
     return (f"{'https' if https else 'http'}://{host}:{get('port', '9443')}"
             "/healthz")
@@ -248,7 +257,11 @@ def keep_previous(app: str, unit: str, folder: str) -> str:
                           "version; nothing was installed")
     new = previous + ".new"
     shutil.rmtree(new, ignore_errors=True)
-    shutil.copytree(app, new, symlinks=True)
+    try:
+        shutil.copytree(app, new, symlinks=True)
+    except BaseException:
+        shutil.rmtree(new, ignore_errors=True)  # a full disk stays full
+        raise
     shutil.copy2(unit, os.path.join(folder, "previous.service"))
     shutil.rmtree(previous, ignore_errors=True)
     os.rename(new, previous)
