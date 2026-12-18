@@ -1159,6 +1159,40 @@ def test_a_run_that_cannot_tell_neither_closes_nor_reopens(center, machine):
     assert tick()[0][1] is not None             # a real pass closes it
 
 
+def test_one_run_of_a_check_is_one_occurrence(center, machine):
+    """The status poll looks at the last result every few seconds. An hourly
+    check that fails is one occurrence an hour, not one a poll; a run that
+    cannot tell, or a result grown too old, is none."""
+    store = center.store
+
+    def occurrences(polls=30):
+        for _ in range(polls):
+            alerts.reconcile(store, center.findings())
+        return [e["occurrences"] for e in store.open_events()
+                if e["fingerprint"] == "health:services"]
+
+    machine.units["unbound"] = "failed/failed"
+    center.run()
+    assert occurrences() == [1]
+    center.run()
+    assert occurrences() == [2]
+    machine.say("systemctl show", subprocess.TimeoutExpired("systemctl", 20))
+    center.run()
+    assert occurrences() == [2]
+    del machine.outputs["systemctl show"]
+    center.run()
+    assert occurrences() == [3]
+    for r in center.results.values():
+        r["ran_at"] -= 4 * 3600                     # too old to tell
+    assert occurrences() == [3]
+    # And so after a restart of the dashboard, which reads them back.
+    again = HealthCenter(center.cfg, store, center.sampler)
+    for _ in range(30):
+        alerts.reconcile(store, again.findings())
+    assert [e["occurrences"] for e in store.open_events()
+            if e["fingerprint"] == "health:services"] == [3]
+
+
 def test_a_check_that_never_can_tell_is_an_event_of_its_own(center, machine):
     machine.say("systemctl show", subprocess.TimeoutExpired("systemctl", 20))
     for _ in range(healthcenter.UNKNOWN_RUNS):

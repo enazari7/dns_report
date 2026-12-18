@@ -41,6 +41,10 @@ class Finding:
     short: dict = field(default_factory=dict)
     # Only of a health check: all that it found, each with a `key`.
     parts: list[dict] = field(default_factory=list)
+    # What the source looked at, when it found this: a check's run, a state
+    # of the service, a version of the file. Another one is another
+    # occurrence; seeing the same again on the next poll is not.
+    seen: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -58,6 +62,8 @@ def rule_services_down(status: dict) -> list[Finding]:
         unit = sv.get("unit", "?")
         what = sv.get("state") or ("up" if sv.get("healthy") else "down")
         state = f"{sv.get('active_state', '?')}/{sv.get('sub_state', '')}"
+        # Its state, and which start of it: a restart is another occurrence.
+        seen = f"{what} {state} {sv.get('start_key', '')}"
         if what == "down":
             out.append(Finding(
                 fingerprint=f"service:{unit}:down",
@@ -67,7 +73,7 @@ def rule_services_down(status: dict) -> list[Finding]:
                          f"سرویس {unit} در حال اجرا نیست ({state}). "
                          "کلاینت‌هایی که به آن وابسته‌اند همین حالا خطا "
                          "می‌گیرند."),
-                short=M("not running", "در حال اجرا نیست")))
+                short=M("not running", "در حال اجرا نیست"), seen=seen))
         elif what == "mute":
             out.append(Finding(
                 fingerprint=f"service:{unit}:down",
@@ -78,7 +84,7 @@ def rule_services_down(status: dict) -> list[Finding]:
                          f"پردازش {unit} در حال اجراست ({state}) ولی جواب "
                          "نمی‌دهد. کلاینت‌هایی که به آن وابسته‌اند همین حالا "
                          "خطا می‌گیرند."),
-                short=M("no answer", "جواب نمی‌دهد")))
+                short=M("no answer", "جواب نمی‌دهد"), seen=seen))
         elif what == "unmanaged":
             out.append(Finding(
                 fingerprint=f"service:{unit}:unmanaged",
@@ -89,7 +95,7 @@ def rule_services_down(status: dict) -> list[Finding]:
                          f"{unit} به کلاینت‌ها جواب می‌دهد، ولی systemd می‌گوید "
                          f"در حال اجرا نیست ({state}). احتمالاً دستی اجرا شده: "
                          "اگر متوقف شود، systemd دوباره اجرایش نمی‌کند."),
-                short=M("started by hand", "دستی اجرا شده")))
+                short=M("started by hand", "دستی اجرا شده"), seen=seen))
     return out
 
 
@@ -140,7 +146,9 @@ def rule_restarts(status: dict, per_hour: int = 3) -> list[Finding]:
                      + (" هر ری‌استارت کش آن را خالی می‌کند."
                         if cache else "")),
             short=M(f"{n} restarts in an hour",
-                    f"{i18n.fa(n)} ری‌استارت در یک ساعت")))
+                    f"{i18n.fa(n)} ری‌استارت در یک ساعت"),
+            # Each restart is one.
+            seen=str(sv["restart_times"][-1]) if sv["restart_times"] else ""))
     return out
 
 
@@ -160,7 +168,11 @@ def rule_config_stale(status: dict) -> list[Finding]:
                  f"سرویس {unit} به مدت {i18n.fa(mins)} دقیقه کانفیگی قدیمی‌تر از فایل‌های "
                  "روی دیسک را سرو می‌کند. بازتولید و ری‌استارت کن، وگرنه لیستی "
                  "که می‌بینی همان چیزی نیست که اجرا می‌شود."),
-        short=M("old config", "کانفیگ قدیمی"))]
+        short=M("old config", "کانفیگ قدیمی"),
+        # A file written again, or the service started again.
+        seen=" ".join([str((st.get("service") or {}).get("start_key", ""))]
+                      + [str(f.get("mtime")) for f in st.get("files") or []
+                         if f.get("stale")]))]
 
 
 def rule_console_unreachable(status: dict) -> list[Finding]:
@@ -264,7 +276,9 @@ def rule_peer_diverged(diff: dict | None) -> list[Finding]:
         fingerprint="peer:diverged",
         kind="peer", severity="warning", subject=diff.get("their_name", "peer"),
         detail=detail,
-        short=M("another list", "لیست متفاوت"))]
+        short=M("another list", "لیست متفاوت"),
+        # Each comparison of the two lists is one.
+        seen=str(diff.get("compared_at") or ""))]
 
 
 def rule_allowlist_issues(status: dict) -> list[Finding]:
@@ -275,7 +289,8 @@ def rule_allowlist_issues(status: dict) -> list[Finding]:
             fingerprint="domains:unreadable", kind="config",
             severity="critical", subject="domains.txt",
             detail=i18n.plain(str(d["error"])),
-            short=M("unreadable", "خوانده نمی‌شود")))
+            short=M("unreadable", "خوانده نمی‌شود"),
+            seen=str(d.get("mtime") or "")))
     invalid = d.get("invalid") or 0
     if invalid:
         out.append(Finding(
@@ -286,7 +301,8 @@ def rule_allowlist_issues(status: dict) -> list[Finding]:
                      f"{i18n.fa(invalid)} خط در لیست دامنه‌ها نام میزبان معتبر نیست و "
                      "مولد آن‌ها را نادیده می‌گیرد."),
             short=M(f"{invalid} invalid lines",
-                    f"{i18n.fa(invalid)} خط نامعتبر")))
+                    f"{i18n.fa(invalid)} خط نامعتبر"),
+            seen=str(d.get("mtime") or "")))
     return out
 
 
@@ -347,7 +363,8 @@ def carried(store) -> list[Finding]:
     another process has to take its word for the result.
     """
     return [Finding(ev["fingerprint"], ev["kind"], ev["severity"],
-                    ev["subject"], M(ev["detail_en"], ev["detail_fa"]))
+                    ev["subject"], M(ev["detail_en"], ev["detail_fa"]),
+                    seen=ev.get("observed", ""))
             for ev in store.open_events()
             if ev["fingerprint"] == "peer:diverged"]
 
@@ -364,7 +381,7 @@ def reconcile(store, findings: list[Finding],
     live = {f.fingerprint for f in findings}
     for f in findings if open_new else ():
         store.open_event(f.fingerprint, f.kind, f.severity, f.subject,
-                         f.detail, now=now, parts=f.parts)
+                         f.detail, now=now, parts=f.parts, seen=f.seen)
     closed = 0
     for ev in store.open_events():
         if (ev["fingerprint"] not in live

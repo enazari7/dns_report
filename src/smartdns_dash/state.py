@@ -790,6 +790,7 @@ class AppState:
         text = peermod.fetch_via_ssh(*args, self.cfg.domains)
         diff = peermod.compare(self.cfg.domains, text, self.cfg.display_name,
                                self.cfg.peer_name)
+        diff["compared_at"] = time.time()
         if args == self._peer_args():       # still the same peer
             old = self.last_peer_diff or {}
             if not diff["in_sync"] and old.get("split"):
@@ -821,6 +822,7 @@ class AppState:
             "their_count": len(new) if changed else None,
             "my_sha256": here.sha256, "my_lines": len(here.lines),
             "their_sha256": theirs[0], "their_lines": theirs[1],
+            "compared_at": time.time(),
             "split": {"action": plan.action, "target": plan.target,
                       "peer": peer_state, "ts": time.time(),
                       "here_changed": here.sha256 != plan.file_sha256},
