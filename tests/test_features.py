@@ -552,3 +552,29 @@ def test_only_an_operator_chooses_the_resolver_of_a_probe(
     assert ask(client, "198.51.100.53") == 200
     assert ask(viewer_client, cfg.probe_resolver) == 200
     assert ask(viewer_client, "198.51.100.53") == 403
+
+
+def _last(client):
+    e = client.get("/api/audit").json()["entries"][0]
+    return e["action"], e["outcome"]
+
+
+def test_every_refused_action_is_in_the_audit_log(client, cfg):
+    """Not only the changes of the list: every action that is turned down."""
+    h = client.h
+    cfg.health_enabled = False
+    assert client.post("/api/health/run", headers=h).status_code == 409
+    assert _last(client) == ("health-check", "refused")
+    cfg.probe_enabled = True
+    r = client.post("/api/probe", json={"domain": "not a name"}, headers=h)
+    assert r.status_code == 400 and _last(client) == ("probe", "refused")
+    r = client.post("/api/domains/preview", json={"action": "explode",
+                                                  "domain": "x.example"},
+                    headers=h)
+    assert r.status_code == 400 and _last(client) == ("explode", "refused")
+    cfg.pw_enabled = False
+    r = client.post("/api/portwatch", json={"action": "start"}, headers=h)
+    assert r.status_code == 403
+    assert _last(client) == ("portwatch:start", "refused")
+    r = client.post("/api/portwatch", json={"action": "stop"}, headers=h)
+    assert r.status_code == 200 and _last(client) == ("portwatch:stop", "ok")

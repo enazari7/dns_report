@@ -439,13 +439,14 @@ def create_app(cfg: Config) -> FastAPI:
         # For viewers too: the checks only read.
         require_csrf(request, sess)
         if not cfg.health_enabled:
-            raise HTTPException(409, i18n.M(
+            raise await refused(request, sess, "health-check", "", 409, i18n.M(
                 "The health checks are switched off ([health] enabled).",
                 "بررسی‌های سلامت خاموش‌اند ([health] enabled)."))
         try:
             await state.check_now()
         except healthcenter.Busy as exc:
-            raise HTTPException(429, exc.msg) from None
+            raise await refused(request, sess, "health-check", "", 429,
+                                exc.msg) from None
         who, ip = actor(sess, request)
         await asyncio.to_thread(state.store.audit, who, "health-check", "ok",
                                 actor_ip=ip)
@@ -481,10 +482,8 @@ def create_app(cfg: Config) -> FastAPI:
         who, ip = actor(sess, request)
         if isinstance(raw, bool) or not isinstance(raw, int | str) or not (
                 str(raw).isascii() and str(raw).isdigit()):
-            await asyncio.to_thread(
-                state.store.audit, who, "ack-event", "refused",
-                str(raw)[:40], actor_ip=ip, detail="not an event id")
-            raise HTTPException(400, i18n.M("That is not an event id.",
+            raise await refused(request, sess, "ack-event", str(raw)[:40],
+                                400, i18n.M("That is not an event id.",
                                             "این شمارهٔ رویداد نیست."))
         ok = await asyncio.to_thread(state.store.ack_event, int(raw))
         await asyncio.to_thread(
@@ -526,16 +525,20 @@ def create_app(cfg: Config) -> FastAPI:
         """
         require_csrf(request, sess)
         if not cfg.probe_enabled:
-            raise HTTPException(403, i18n.PROBE_OFF)
+            raise await refused(request, sess, "probe", "", 403,
+                                i18n.PROBE_OFF)
         body = await request.json()
         name = dom.normalize(body.get("domain") or "")
         if not name or not dom.valid_hostname(name):
-            raise HTTPException(400, i18n.NOT_A_HOSTNAME)
+            raise await refused(request, sess, "probe", name[:255], 400,
+                                i18n.NOT_A_HOSTNAME)
         resolver = (body.get("resolver") or cfg.probe_resolver).strip()
         if not _plausible_ip(resolver):
-            raise HTTPException(400, i18n.RESOLVER_NOT_IP)
+            raise await refused(request, sess, "probe", name, 400,
+                                i18n.RESOLVER_NOT_IP)
         if resolver != cfg.probe_resolver and sess.get("r") == "viewer":
-            raise HTTPException(403, i18n.PROBE_RESOLVER)
+            raise await refused(request, sess, "probe", name, 403,
+                                i18n.PROBE_RESOLVER)
         result = await asyncio.to_thread(
             probemod.probe, name, resolver, probemod.EXTRA_PORTS,
             cfg.probe_timeout, cfg.self_ips())
@@ -867,7 +870,9 @@ def create_app(cfg: Config) -> FastAPI:
             plan = await asyncio.to_thread(dom.build_dedupe_plan, cfg.domains)
             target = plan.target
         else:
-            raise HTTPException(400, i18n.PREVIEW_ACTIONS)
+            raise await refused(request, sess, str(action)[:40], target[:255],
+                                400,
+                                i18n.PREVIEW_ACTIONS)
 
         who, ip = actor(sess, request)
         if plan.ok:
@@ -1125,20 +1130,31 @@ def create_app(cfg: Config) -> FastAPI:
         require_csrf(request, sess)
         body = await request.json()
         action = body.get("action")
+        who, addr = actor(sess, request)
         if action == "stop":
             state.portwatcher.stop()
+            await asyncio.to_thread(state.store.audit, who, "portwatch:stop",
+                                    "ok", actor_ip=addr)
             return state.portwatcher.snapshot()
         if action != "start":
-            raise HTTPException(400, i18n.PW_ACTIONS)
+            raise await refused(request, sess, "portwatch", "", 400,
+                                i18n.PW_ACTIONS)
         if not cfg.pw_enabled:
-            raise HTTPException(403, i18n.PW_OFF)
+            raise await refused(request, sess, "portwatch:start", "", 403,
+                                i18n.PW_OFF)
         ip = (body.get("client_ip") or "").strip() or None
         if ip and not _plausible_ip(ip):
-            raise HTTPException(400, i18n.NOT_AN_IP)
+            raise await refused(request, sess, "portwatch:start", ip[:64],
+                                400, i18n.NOT_AN_IP)
         try:
             await asyncio.to_thread(state.portwatcher.start, ip)
         except RuntimeError as exc:
+            await asyncio.to_thread(
+                state.store.audit, who, "portwatch:start", "failed", ip or "",
+                actor_ip=addr, detail=str(exc)[:2000])
             raise HTTPException(500, i18n.portwatch_failed(exc)) from None
+        await asyncio.to_thread(state.store.audit, who, "portwatch:start",
+                                "ok", ip or "", actor_ip=addr)
         return state.portwatcher.snapshot()
 
     settings_api.register(app, cfg, state, settings_api.Guards(
