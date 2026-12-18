@@ -794,3 +794,62 @@ test('no Health tile is left alone on the last row, at any width', () => {
   rule(`${wide(2)}:last-child`, 12);                                // two in a row
   assert.ok(!/\.checks \{ grid-template-columns: repeat\([234],/.test(css), 'no breakpoint goes back to plain columns');
 });
+
+/* ================= the other server: SSH or the signed API ================= */
+const PEER = { ...SETTINGS.peer, enabled: true, host: '192.0.2.20', name: 'OTHER-01',
+  min_version: '1.3.3', api_min_version: '1.6.0', offer: null, pairing: null };
+
+test('Settings says which way the other server is reached, and how to stop using SSH', () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  p.run(`SET = ${JSON.stringify({ ...SETTINGS, peer: { ...PEER, method: 'ssh' } })}; drawSettings()`);
+  assert.match(p.$('setPeerHow').innerHTML, /Connects as .*root/);
+  assert.match(p.$('setPeerHow').innerHTML, /Pair the two to stop using SSH/);
+  assert.equal(p.$('setPeerHost').disabled, false);
+  const pairing = { port: 9443, scheme: 'http', hostname: 'dns-a', public_ip: '203.0.113.5',
+    since: '1797000000', added_allow: '192.0.2.20' };
+  p.run(`SET = ${JSON.stringify({ ...SETTINGS, peer: { ...PEER, method: 'api', pairing } })}; drawSettings()`);
+  const how = p.$('setPeerHow').innerHTML;
+  assert.match(how, /signed API \(http, port 9443\), not SSH/);
+  assert.match(how, /OTHER-01.*dns-a.*203\.0\.113\.5/);
+  assert.doesNotMatch(how, /Connects as|stop using SSH/);
+  assert.match(how, /id="setUnpair"/);
+  assert.match(p.$('setPeerResult').innerHTML, /version 1\.6\.0 or newer/);
+  /* The address belongs to the pairing. */
+  assert.equal(p.$('setPeerHost').disabled, true);
+});
+
+test('a pairing secret is shown once, and only its expiry after that', async () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  p.run(`SET = ${JSON.stringify({ ...SETTINGS, peer: { ...PEER, method: 'ssh' } })}; drawSettings()`);
+  const secret = 'ab'.repeat(32), until = p.run('Date.now() / 1000') + 900;
+  const [req] = await p.asked(() => p.$('setPairOffer').dispatchEvent({ type: 'click' }));
+  assert.equal(req.path, '/api/settings/peer/offer');
+  await req.reply({ secret, until, addresses: ['192.0.2.10'], port: 9443, scheme: 'http' });
+  const shown = p.$('setPairOffered').innerHTML;
+  assert.match(shown, new RegExp(secret));
+  assert.match(shown, /192\.0\.2\.10/);
+  assert.match(shown, /9443/);
+  /* Read again, the server has the expiry and no secret. */
+  p.run(`SET = ${JSON.stringify({ ...SETTINGS, peer: { ...PEER, method: 'ssh', offer: { until: until + 1 } } })}; drawSettings()`);
+  assert.doesNotMatch(p.$('setPairOffered').innerHTML, new RegExp(secret));
+  assert.match(p.$('setPairOffered').innerHTML, /pairing secret is open until/);
+});
+
+test('pairing sends the address, port and secret, and forgets the secret', async () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  p.run(`SET = ${JSON.stringify({ ...SETTINGS, peer: { ...PEER, method: 'ssh' } })}; drawSettings()`);
+  p.$('setPairHost').value = ' 192.0.2.20 ';
+  p.$('setPairPort').value = '9443';
+  p.$('setPairSecret').value = 'cd'.repeat(32);
+  const [req] = await p.asked(() => p.$('setPairGo').dispatchEvent({ type: 'click' }));
+  assert.equal(req.path, '/api/settings/peer/pair');
+  assert.equal(req.method, 'POST');
+  await req.reply({ ...PEER, method: 'api', name: 'OTHER-01',
+    pairing: { port: 9443, scheme: 'http', hostname: 'h', public_ip: '', since: '1', added_allow: '' } });
+  assert.equal(p.$('setPairSecret').value, '');
+  assert.match(p.$('setPairOut').innerHTML, /Paired with .*OTHER-01/);
+  assert.match(p.$('setPeerHow').innerHTML, /signed API/);
+});

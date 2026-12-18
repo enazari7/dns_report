@@ -267,21 +267,77 @@ async function saveIdentity(what, body) {
 }
 
 /* ================= the other server ================= */
+let PAIR_OFFER = null;      // the secret this page was shown, until it is used
 function drawPeerForm() {
-  const p = SET.peer, r = p.test;
+  const p = SET.peer, r = p.test, paired = p.method === 'api';
   if (!PEER_DIRTY) {
     $('setPeerOn').checked = p.enabled;
     $('setPeerHost').value = p.host;
     $('setPeerName').value = p.name;
   }
+  /* The address is the pairing's while there is one. */
+  $('setPeerHost').disabled = paired;
   $('setPeerTest').disabled = PEER_DIRTY || !p.enabled || !p.host;
-  $('setPeerSsh').innerHTML = t('set.peerSsh', {
+  const ssh = t('set.peerSsh', {
     u: `<bdi class="mono">${esc(p.ssh_user)}</bdi>`, p: String(p.ssh_port),
     k: p.has_key ? t('set.peerKey') : t('set.peerNoKey') });
-  $('setPeerResult').innerHTML = !r ? `<p class="hint">${t('set.peerUntested', { v: esc(p.min_version) })}</p>`
+  const q = p.pairing || {};
+  $('setPeerHow').innerHTML = paired
+    ? t('set.peerApi', { s: esc(q.scheme), p: String(q.port), n: `<bdi>${esc(p.name)}</bdi>`,
+        h: `<bdi class="mono">${esc(q.hostname || '?')}</bdi>`, i: `<bdi class="mono">${esc(q.public_ip || '?')}</bdi>`,
+        d: q.since ? dateTime(Number(q.since)) : '?' })
+      + ` <button id="setUnpair" class="danger" data-writes>${t('set.unpair')}</button><span id="setUnpairAsk"></span>`
+    : p.method === 'ssh' ? `${ssh}<br><strong>${t('set.peerSshHint')}</strong>` : ssh;
+  if (paired) $('setUnpair').addEventListener('click', askUnpair);
+  const need = paired ? p.api_min_version : p.min_version;
+  $('setPeerResult').innerHTML = !r
+    ? `<p class="hint">${paired ? t('set.peerApiUntested', { v: esc(need) })
+      : t('set.peerUntested', { v: esc(need) })}</p>`
     : alertBox(r.ok ? 'ok' : 'warn', (r.ok ? t('set.peerOk', { v: esc(r.version) }) : esc(msg(r.reason)))
         + (r.ts ? ` <span class="meta">${dateTime(r.ts)}</span>` : ''));
+  /* Open by itself where there is no pairing yet. */
+  if (!paired && !PEER_DIRTY && !$('setPairBox').dataset.seen) {
+    $('setPairBox').open = true;
+    $('setPairBox').dataset.seen = '1';
+  }
+  drawOffer();
+  applyRole();
 }
+
+function drawOffer() {
+  const open = SET.peer.offer;
+  $('setPairWithdraw').classList.toggle('hidden', !open);
+  if (PAIR_OFFER && open && PAIR_OFFER.until === open.until) {
+    const o = PAIR_OFFER, time = esc(dateTime(o.until));
+    $('setPairOffered').innerHTML = alertBox('info', `<p>${t('set.pairOffered', { t: time })}</p>
+      <table class="t"><tbody>
+        <tr><th>${t('set.pairAddress')}</th><td class="mono" dir="ltr">${o.addresses.map(esc).join('<br>')}</td></tr>
+        <tr><th>${t('set.pairPort')}</th><td class="mono" dir="ltr">${esc(String(o.port))}</td></tr>
+        <tr><th>${t('set.pairSecret')}</th><td class="mono secret" dir="ltr">${esc(o.secret)}</td></tr>
+      </tbody></table>`);
+  } else {
+    if (!open) PAIR_OFFER = null;
+    $('setPairOffered').innerHTML = open
+      ? `<p class="hint">${t('set.pairOpen', { t: esc(dateTime(open.until)) })}</p>` : '';
+  }
+}
+
+function askUnpair() {
+  $('setUnpair').disabled = true;
+  $('setUnpairAsk').innerHTML = ` ${t('set.unpairAsk', { n: `<bdi>${esc(SET.peer.name)}</bdi>` })}
+    <button id="setUnpairYes" class="danger" data-writes>${t('set.unpair')}</button>
+    <button id="setUnpairNo" data-writes>${t('set.cancel')}</button>`;
+  $('setUnpairNo').addEventListener('click', () => drawPeerForm());
+  $('setUnpairYes').addEventListener('click', async () => {
+    $('setUnpairYes').disabled = true;
+    try {
+      SET.peer = await post('/api/settings/peer/unpair');
+      drawPeerForm();
+      $('setPeerResult').innerHTML = alertBox('ok', t('set.saved'));
+    } catch (e) { $('setPeerResult').innerHTML = alertBox('error', esc(e.message)); }
+  });
+}
+
 function peerEdited() { PEER_DIRTY = true; $('setPeerTest').disabled = true; }
 ['setPeerHost', 'setPeerName'].forEach((id) => $(id).addEventListener('input', peerEdited));
 $('setPeerOn').addEventListener('change', peerEdited);
@@ -304,6 +360,39 @@ $('setPeerTest').addEventListener('click', async () => {
     $('setPeerTest').disabled = false;
     $('setPeerResult').innerHTML = alertBox('error', esc(e.message));
   }
+});
+
+$('setPairOffer').addEventListener('click', async () => {
+  $('setPairOffer').disabled = true;
+  try {
+    PAIR_OFFER = await post('/api/settings/peer/offer');
+    SET.peer.offer = { until: PAIR_OFFER.until };
+    drawOffer();
+  } catch (e) {
+    $('setPairOffered').innerHTML = alertBox('error', esc(e.message));
+  } finally { $('setPairOffer').disabled = false; }
+});
+$('setPairWithdraw').addEventListener('click', async () => {
+  try {
+    SET.peer = await post('/api/settings/peer/offer/cancel');
+    PAIR_OFFER = null;
+    drawOffer();
+  } catch (e) { $('setPairOffered').innerHTML = alertBox('error', esc(e.message)); }
+});
+$('setPairGo').addEventListener('click', async () => {
+  $('setPairGo').disabled = true;
+  $('setPairOut').innerHTML = alertBox('info', t('set.peerTesting'));
+  try {
+    SET.peer = await post('/api/settings/peer/pair', {
+      host: $('setPairHost').value.trim(), port: $('setPairPort').value.trim(),
+      secret: $('setPairSecret').value.trim() });
+    $('setPairSecret').value = '';
+    $('setPairOut').innerHTML = alertBox('ok', t('set.pairDone', { n: `<bdi>${esc(SET.peer.name)}</bdi>` }));
+    PEER_DIRTY = false;
+    drawPeerForm();
+  } catch (e) {
+    $('setPairOut').innerHTML = alertBox('error', esc(e.message));
+  } finally { $('setPairGo').disabled = false; }
 });
 
 /* ================= what this server is for ================= */

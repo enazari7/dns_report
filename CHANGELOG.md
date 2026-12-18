@@ -4,6 +4,51 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.6.0]
+
+The two servers of a pair talk through the dashboard's own API, not SSH.
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`.
+Then, **once both servers of a pair run 1.6.0, pair them**: on one, Settings >
+The other server > Show a pairing secret; on the other, enter its address,
+port and secret and Pair (or `smartdns-dashboard peer pair`, see
+[FLEET.md](docs/FLEET.md#pair-the-two-servers-of-each-pair-160)). Until a pair
+is paired it keeps using SSH as before, so the order of the updates does not
+matter. Once both are paired, the SSH key between them is not used any more;
+[SECURITY.md](SECURITY.md#removing-the-ssh-key-once-both-are-paired) says how
+to remove it. Going back to 1.5.3 works; it ignores the pairing and uses SSH.
+
+### Added
+- **Pairing.** Settings > The other server can pair the two dashboards: one
+  shows a secret once, the other takes it up. Both keep the pairing in their
+  config, and each puts the other on its allow-list (if it has one) and on its
+  ufw rules for the dashboard's port; unpairing takes that away again.
+  `smartdns-dashboard peer pair --show`, `peer pair --host --port
+  --secret-file`, `peer unpair` and `peer test` do the same from a shell.
+- **A signed API between the two dashboards**, on the port and in the process
+  the dashboard already has: no new port and no new listener. It answers only
+  the other server of the pair, and only four things: the version, the domain
+  list for the diff, "Apply to both", and the pairing itself. Each request is
+  signed and used once, the answers too; refusals and writes are in the audit
+  log under the other server's name. HTTPS is used if the other server serves
+  it.
+- The settings panel says whether a pair talks through the API or over SSH,
+  with a hint to pair. `status --json` has `peer.method`.
+
+### Changed
+- When two servers are paired, the two-server diff, the version check and
+  "Apply to both" go through the API; SSH is used only where there is no
+  pairing yet.
+- "Apply to both" through the API needs 1.6.0 or newer on the other server
+  (over SSH still 1.3.3), and a successful test, as before. The other server
+  writes its half through its own guarded write path, with its own paths and
+  services, and refuses if its list changed since it was read or another change
+  is running there. If one of its restarts fails it now puts its old list back,
+  so the two stay the same.
+- `reconfigure --new-identity` removes a pairing copied from another server.
+- The address of the other server cannot be changed in Settings while the two
+  are paired: unpair first.
+
 ## [1.5.3]
 
 Small fixes seen on a test server. No new features.

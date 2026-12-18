@@ -636,6 +636,30 @@ MIRROR_LOCAL_FAILED = M(
     "متفاوت‌اند. قبل از رها کردن این را درست کن: یا اینجا دوباره تلاش کن، یا "
     "سرور دیگر را از پشتیبانش برگردان.")
 
+PEER_LIST_CHANGED = M(
+    "The other server's allow-list changed after it was read for this "
+    "change, so nothing was written there or here. Compare the two again "
+    "(Server diff), then try again.",
+    "لیست دامنه‌های سرور دیگر بعد از خوانده شدن برای این تغییر عوض شد؛ پس نه "
+    "آن‌جا چیزی نوشته شد و نه این‌جا. دو سرور را دوباره مقایسه کن (مقایسهٔ "
+    "سرورها) و بعد دوباره امتحان کن.")
+
+PEER_ROLLBACK_INCOMPLETE = M(
+    "Restarting a service with the new list failed, so the old list was put "
+    "back; but generating or restarting with the old list failed too. The "
+    "file is the old list; check the services there now.",
+    "راه‌اندازی دوبارهٔ یک سرویس با لیست جدید شکست خورد، پس لیست قبلی "
+    "برگردانده شد؛ ولی ساختن یا راه‌اندازی دوباره با لیست قبلی هم شکست خورد. "
+    "فایل همان لیست قبلی است؛ همین حالا سرویس‌های آن‌جا را بررسی کن.")
+
+MIRROR_PEER_ROLLED_BACK = M(
+    "Restarting the services on the other server failed with the new list, "
+    "so it put its old list back. Nothing was changed here: both servers "
+    "still carry the old list.",
+    "راه‌اندازی دوبارهٔ سرویس‌ها روی سرور دیگر با لیست جدید شکست خورد، پس آن "
+    "سرور لیست قبلی‌اش را برگرداند. این‌جا چیزی تغییر نکرد: هر دو سرور هنوز "
+    "همان لیست قبلی را دارند.")
+
 LIST_BEING_WRITTEN = M(
     "Another change of the allow-list is being written right now, perhaps one "
     "sent from the other server. Nothing was changed; try again in a minute.",

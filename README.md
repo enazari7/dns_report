@@ -397,10 +397,40 @@ Then verify nothing else got opened. `8083` and `9100` must stay on loopback:
 ss -tlnp | grep -E '9443|8083|9100|:53'
 ```
 
-## 5. SSH key between two servers (for the diff)
+## 5. Two servers: pairing (for the diff and "Apply to both")
 
-The two-server diff falls back to paste mode until key auth exists between the
-boxes. On the first server:
+From 1.6.0 the two dashboards of a pair talk to each other through a small
+signed API on the port they already use, instead of SSH as root
+([SECURITY.md](SECURITY.md#the-two-servers-of-a-pair-the-peer-api)). Both
+must listen on the local network (`--listen`), and both must run 1.6.0. Then,
+once:
+
+1. On the first server, **Settings > The other server > Pair the two
+   dashboards > Show a pairing secret**. It shows this server's address, port
+   and a secret, once; the secret can be used for 15 minutes.
+2. On the second server, the same box: enter that address, port and secret,
+   and **Pair**. Both keep the pairing, and each puts the other on its
+   allow-list (if it has one) and its ufw rules for the dashboard's port.
+
+From a shell it is the same:
+
+```bash
+smartdns-dashboard peer pair --show                    # on the first server
+smartdns-dashboard peer pair --host 192.0.2.10 --port 9443 \
+    --secret-file /root/pair-secret                    # on the second
+smartdns-dashboard peer test
+smartdns-dashboard peer unpair                         # on each, to undo it
+```
+
+The settings panel says whether a pair talks through the signed API or still
+over SSH. Once both are paired, the SSH key below can go:
+[SECURITY.md](SECURITY.md#removing-the-ssh-key-once-both-are-paired).
+
+### Without pairing: an SSH key
+
+Up to 1.5, and while only one of the two runs 1.6.0, the dashboard reaches
+the other server over SSH. The two-server diff falls back to paste mode until
+key auth exists between the boxes. On the first server:
 
 ```bash
 ssh-keygen -t ed25519 -N '' -f /root/.ssh/id_ed25519_smartdns \
@@ -567,7 +597,9 @@ this feature exists to prevent. The peer replaces its file only once the whole
 new list has arrived, and puts the old one back if its update script fails. It
 refuses outright if the two files already differ, comments and groups included.
 The button stays off until a test shows that the peer can be reached and runs
-version 1.3.3 or newer.
+version 1.6.0 or newer through the signed API (1.3.3 or newer over SSH, for a
+pair that is not paired yet). Through the API the peer also puts its old list
+back if one of its restarts fails, so the two stay the same.
 
 ---
 

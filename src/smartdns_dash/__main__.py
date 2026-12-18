@@ -9,6 +9,7 @@
     smartdns-dashboard make-cert      # self-signed TLS, no proxy needed
     smartdns-dashboard reconfigure    # re-point a clone at new addresses
     smartdns-dashboard update         # install the latest release
+    smartdns-dashboard peer pair      # pair with the other server's dashboard
     smartdns-dashboard demo           # try it locally with simulated data
 """
 
@@ -31,6 +32,7 @@ from . import (
     i18n,
     identity,
     oplock,
+    peer_cli,
     settings,
     update,
 )
@@ -150,6 +152,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="window in days (default 14)")
     rp.add_argument("--all", action="store_true",
                     help="list every row instead of the top 30")
+
+    peer_cli.add_parser(sub)
 
     st = sub.add_parser("selftest", help="exercise one data source")
     st.add_argument("what", nargs="?", default="all",
@@ -274,6 +278,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"refused, nothing was changed:\n  {exc}", file=sys.stderr)
             _cli_audit(cfg, "refused", detail=i18n.pick(exc.msg))
             return 2
+
+    if cmd == "peer":
+        return peer_cli.run(cfg, args, _cli_audit, _cli_firewall)
 
     if cmd == "update":
         return update.command(cfg, args.check, args.to_version)
@@ -416,6 +423,11 @@ def _status(cfg, as_json: bool) -> int:
     print(f"  exit IP        {', '.join(exits)}   role {s['role']}")
     print(f"  listens on     {s['scheme']}://{s['listen']}:{s['port']}"
           + ("   behind a trusted proxy" if s["proxy_trusted"] else ""))
+    p = s["peer"]
+    if p["method"] != "none":
+        print(f"  other server   {p['name']}   through " + (
+            "the signed API" if p["method"] == "api"
+            else "SSH (not paired: smartdns-dashboard peer pair)"))
     if s["clone_warning"]:
         print(f"  WARNING        {s['clone_warning']}")
     for c in s["copied_values"]:
@@ -569,11 +581,19 @@ def _reconfigure(cfg, args) -> int:
     if password:
         secrets.append(("auth", "password_hash", auth.hash_password(password)))
         print("  [auth] password_hash = (new - this user has to log in again)")
+    # A clone carries the original's pairing, secret and all.
+    dropped = ([("peer", k, "0" if k == "port" else "")
+                for k in ("api_secret", "port", "remote_hostname",
+                          "remote_public_ip", "paired_at", "added_allow")]
+               if args.new_identity and cfg.peer_api_secret else [])
+    if dropped:
+        print("  [peer] pairing = (removed - it was the original server's; "
+              "pair this one: smartdns-dashboard peer pair)")
 
     before = [(s, k, settings.current(cfg, s, k)) for s, k, _ in todo]
     target = ", ".join([k for _, k, _ in todo] + [k for _, k, _ in secrets])
     try:
-        new, backup = settings.write(cfg.path, todo + secrets)
+        new, backup = settings.write(cfg.path, todo + secrets + dropped)
     except settings.SettingsError as exc:
         print(f"\nthe result does not validate, restoring the backup:\n\n"
               f"{exc}", file=sys.stderr)
@@ -589,7 +609,8 @@ def _reconfigure(cfg, args) -> int:
                    diff=settings.describe(before, todo),
                    detail="; ".join(
                        ["new identity"] * bool(args.new_identity)
-                       + [f"[{s}] {k} renewed" for s, k, _ in secrets]),
+                       + [f"[{s}] {k} renewed" for s, k, _ in secrets]
+                       + ["the copied peer pairing removed"] * bool(dropped)),
                    backup=os.path.basename(backup))
     if not args.new_identity:
         applied()
@@ -774,6 +795,7 @@ def _access_changes(cfg, args) -> list[expose.Change]:
 
 
 def _selftest(cfg, what: str, client_ip: str | None, seconds: int) -> int:
+    from . import peerapi
     from .sources import dnsdist as dd
     from .sources import domains as dom
     from .sources import peer as peermod
@@ -804,6 +826,19 @@ def _selftest(cfg, what: str, client_ip: str | None, seconds: int) -> int:
         elif name == "peer":
             if not cfg.peer_enabled or not cfg.peer_host:
                 print("  peer disabled in config - paste mode only")
+            elif link := peerapi.link_of(cfg):
+                print(f"--- signed peer API {link.url('')} ---")
+                try:
+                    raw, _ = peerapi.fetch(link)
+                except peermod.PeerError as exc:
+                    print(f"  FAIL fetch: {exc}")
+                    rc |= 1
+                else:
+                    res = peermod.compare(
+                        cfg.domains, raw.decode("utf-8", "surrogateescape"),
+                        cfg.display_name, cfg.peer_name)
+                    print(f"  in sync: {res['in_sync']}  ({res['my_count']} "
+                          f"here, {res['their_count']} there)")
             else:
                 rc |= peermod.selftest(cfg.peer_host, cfg.peer_ssh_user,
                                        cfg.peer_ssh_port, cfg.peer_ssh_key,

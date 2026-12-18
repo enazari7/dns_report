@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from fastapi import Depends, FastAPI, HTTPException, Request
 
 from . import config as configmod
-from . import expose, firewall, i18n, identity, oplock, settings, update
+from . import expose, firewall, i18n, identity, oplock, peerapi, settings, update
 from .config import Config
 from .i18n import M
 from .sources import peer as peermod
@@ -163,11 +163,24 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         }
 
     def peer_now() -> dict:
+        offer = peerapi.read_offer(cfg.path)
         return {
             "enabled": cfg.peer_enabled, "host": cfg.peer_host,
             "name": cfg.peer_name, "ssh_user": cfg.peer_ssh_user,
             "ssh_port": cfg.peer_ssh_port, "has_key": bool(cfg.peer_ssh_key),
             "min_version": peermod.MIN_VERSION,
+            "api_min_version": peerapi.MIN_VERSION,
+            # How the two talk: api (paired), ssh (not paired yet) or none.
+            "method": peerapi.method(cfg),
+            # Never the secret: only that there is one.
+            "pairing": {
+                "port": cfg.peer_port, "scheme": cfg.peer_scheme,
+                "hostname": cfg.peer_remote_hostname,
+                "public_ip": cfg.peer_remote_public_ip,
+                "since": cfg.peer_paired_at,
+                "added_allow": cfg.peer_added_allow,
+            } if peerapi.paired(cfg) else None,
+            "offer": {"until": offer["until"]} if offer else None,
             "test": state.last_peer_test(),
         }
 
@@ -441,6 +454,11 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             if on and not host:
                 raise Refused(400, "Enter the address of the other server.",
                               "آدرس سرور دیگر را وارد کن.")
+            if peerapi.paired(cfg) and host != cfg.peer_host:
+                raise Refused(409, "The two servers are paired at this "
+                              "address. Unpair first to use another one.",
+                              "دو سرور با همین آدرس جفت شده‌اند. برای آدرس "
+                              "دیگر اول جفت را بردار.")
             if host and not peermod.valid_host(host):
                 raise Refused(400, "That is neither an address nor a "
                               "hostname.", "این نه آدرس است و نه نام میزبان.")
@@ -455,6 +473,140 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             await save(entry, [("peer", "enabled", "true" if on else "false"),
                                ("peer", "host", host),
                                ("peer", "name", name)])
+            return peer_now()
+
+    def where_to_reach() -> list[str]:
+        """This server's addresses for the other one, as the panel shows
+        them; empty if the dashboard listens on loopback only."""
+        if not cfg.is_public_bind:
+            return []
+        bound = cfg.bind[0]
+        if bound not in ("0.0.0.0", "::"):
+            return [bound]
+        return [a for a in dict.fromkeys(
+            [cfg.resolved_local_ip, *configmod.local_addresses()])
+            if a and not configmod.is_loopback(a)]
+
+    async def save_pairing(entry: Entry, plain: list, secret: list) -> None:
+        """Like save, but the secret is never in the audit log's diff."""
+        before = [(s, k, settings.current(cfg, s, k)) for s, k, _ in plain]
+        entry.diff = settings.describe(before, plain)
+
+        def work() -> None:
+            with state.trial.lock:
+                entry.backup = state.trial.change(plain + secret,
+                                                  entry.actor or "?")
+        await asyncio.to_thread(work)
+        state.status_cache = await asyncio.to_thread(state._status_once)
+
+    @app.post("/api/settings/peer/offer")
+    async def api_peer_offer(request: Request,
+                             sess: dict = Depends(operator)):
+        """Pairing, on the first server: a secret for the other one, shown
+        this once."""
+        async with recorded(request, sess, "settings:peer-offer") as entry:
+            addresses = where_to_reach()
+            if not addresses:
+                raise Refused(409, "The dashboard listens on this machine "
+                              "only (127.0.0.1), so the other server cannot "
+                              "reach it. Let it listen on the local network "
+                              "first (Access, above).",
+                              "داشبورد فقط روی همین ماشین (127.0.0.1) گوش "
+                              "می‌دهد، پس سرور دیگر به آن نمی‌رسد. اول بگذار روی "
+                              "شبکهٔ محلی گوش دهد (دسترسی، بالاتر).")
+            offer = await asyncio.to_thread(peerapi.make_offer, cfg.path,
+                                            entry.actor)
+            entry.detail = ("offer to pair made, valid for "
+                            f"{peerapi.OFFER_S // 60} minutes (the secret is "
+                            "shown once and not logged)")
+            return {"secret": offer["secret"], "until": offer["until"],
+                    "addresses": addresses, "port": cfg.port,
+                    "scheme": "https" if cfg.serving_https else "http"}
+
+    @app.post("/api/settings/peer/offer/cancel")
+    async def api_peer_offer_cancel(request: Request,
+                                    sess: dict = Depends(operator)):
+        async with recorded(request, sess, "settings:peer-offer") as entry:
+            if not await asyncio.to_thread(peerapi.drop_offer, cfg.path):
+                raise Refused(409, "There is no open offer to pair.",
+                              "پیشنهاد جفت‌شدن بازی وجود ندارد.")
+            entry.detail = "offer to pair withdrawn"
+            return peer_now()
+
+    @app.post("/api/settings/peer/pair")
+    async def api_peer_pair(request: Request, sess: dict = Depends(operator)):
+        """Pairing, on the second server: the first one's address, port and
+        secret. It says hello with them; if that works, both keep the
+        pairing."""
+        async with recorded(request, sess, "settings:peer-pair") as entry:
+            body = await body_of(request)
+            host = str(body.get("host") or "").strip()
+            port = body.get("port")
+            secret = str(body.get("secret") or "").strip().lower()
+            entry.target = host[:253]
+            if not peerapi.is_ip(host):
+                raise Refused(400, "Enter the other server's address in the "
+                              "local network (an IP address).",
+                              "آدرس سرور دیگر در شبکهٔ محلی را وارد کن (یک "
+                              "آدرس IP).")
+            if configmod.is_this_server(cfg, host):
+                raise Refused(400, "That is this server itself.",
+                              "این همین سرور است.")
+            if isinstance(port, str) and port.strip().isdigit():
+                port = int(port)
+            if not isinstance(port, int) or not 1 <= port <= 65535:
+                raise Refused(400, "Enter the other dashboard's port.",
+                              "پورت داشبورد دیگر را وارد کن.")
+            if not peerapi.valid_secret(secret):
+                raise Refused(400, "The secret is 64 characters, 0-9 and "
+                              "a-f, as the other server showed it.",
+                              "رمز ۶۴ نویسه است، از 0 تا 9 و a تا f، همان‌طور "
+                              "که سرور دیگر نشان داد.")
+            try:
+                scheme, them = await asyncio.to_thread(
+                    peerapi.hello, host, port, secret, peerapi.me(cfg),
+                    cfg.peer_ssh_timeout)
+            except peerapi.Refused as exc:
+                raise HTTPException(exc.status if exc.status < 500 else 502,
+                                    exc.msg) from None
+            except peermod.PeerError as exc:
+                raise Refused(502, f"The other server could not be reached: "
+                              f"{exc}. If its firewall lets only listed "
+                              "addresses in, put this server's address on "
+                              "its allow-list first.",
+                              f"به سرور دیگر نشد وصل شد: {exc}. اگر "
+                              "فایروالش فقط آدرس‌های فهرست‌شده را راه می‌دهد، "
+                              "اول آدرس این سرور را در فهرست مجاز آن بگذار.") \
+                    from None
+            name = str(them.get("name") or "").strip()[:60]
+            if not peerapi.valid_name(name):
+                name = host
+            plain, secret_change = peerapi.pair_changes(
+                cfg, host, port, name, secret, scheme,
+                str(them.get("hostname") or "")[:253],
+                str(them.get("public_ip") or "")[:64])
+            await save_pairing(entry, plain, secret_change)
+            entry.detail = (f"paired with {name} "
+                            f"({them.get('hostname') or '?'}, "
+                            f"{them.get('public_ip') or '?'}, version "
+                            f"{them.get('version') or '?'}) over {scheme}; "
+                            "[peer] api_secret stored")
+            state.peer_test = None
+            return peer_now()
+
+    @app.post("/api/settings/peer/unpair")
+    async def api_peer_unpair(request: Request,
+                              sess: dict = Depends(operator)):
+        async with recorded(request, sess, "settings:peer-unpair") as entry:
+            entry.target = cfg.peer_host
+            if not peerapi.paired(cfg) and not cfg.peer_api_secret:
+                raise Refused(409, "This server is not paired.",
+                              "این سرور جفت نشده است.")
+            plain, secret = peerapi.unpair_changes(cfg)
+            await save_pairing(entry, plain, secret)
+            entry.detail = ("pairing removed; [peer] api_secret cleared. "
+                            "Unpair the other server as well.")
+            state.peer_test = None
             return peer_now()
 
     @app.post("/api/settings/peer/test")

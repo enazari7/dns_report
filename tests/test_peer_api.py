@@ -1,0 +1,750 @@
+"""The signed API between two dashboards (peerapi, peer_routes).
+
+Two whole dashboards run here, in one process, each with its own files. What
+one sends to the other goes through `peerapi.transport`, which a test points
+at the other's app instead of the network: nothing leaves this machine.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import time
+import urllib.parse
+from types import SimpleNamespace
+
+import pytest
+
+from smartdns_dash import firewall, identity, peerapi, settings
+from smartdns_dash.config import load
+from smartdns_dash.sources import peer as peermod
+
+A_ADDR, B_ADDR = "192.0.2.1", "192.0.2.2"
+A_PORT, B_PORT = 19443, 19444
+OPERATOR = "198.51.100.7"
+NEW = "dl.newgame.net"
+
+
+class Ufw:
+    """ufw as far as the dashboard uses it; shared by the two dashboards,
+    which use different ports."""
+
+    def __init__(self):
+        self.rules: list[tuple[str, str, str]] = []
+
+    def text(self) -> str:
+        out = ["Status: active", "",
+               "     To                         Action      From",
+               "     --                         ------      ----"]
+        for n, (to, src, comment) in enumerate(self.rules, 1):
+            line = f"[{n:2}] {to:<26} ALLOW IN    {src}"
+            out.append(f"{line:<70} # {comment}" if comment else line)
+        return "\n".join(out) + "\n"
+
+    def __call__(self, args, **kw):
+        ok = subprocess.CompletedProcess(args, 0, "", "")
+        if args[0] == "iptables":
+            return subprocess.CompletedProcess(args, 0, "", "")
+        assert args[0] == "ufw", args
+        if args[1:] == ["status", "numbered"]:
+            return subprocess.CompletedProcess(args, 0, self.text(), "")
+        if args[1] == "allow":
+            m = re.fullmatch(r"allow from (\S+) to any port (\d+) proto tcp "
+                             r"comment (\S+)", " ".join(args[1:]))
+            assert m, args
+            self.rules.append((f"{m[2]}/tcp", m[1], m[3]))
+            return ok
+        if args[1:3] == ["--force", "delete"]:
+            del self.rules[int(args[3]) - 1]
+            return ok
+        raise AssertionError(f"the dashboard must not run {args}")
+
+    def ours(self) -> set[str]:
+        return {src for to, src, c in self.rules if c == firewall.COMMENT}
+
+
+def _from_header(app):
+    """The app, with the address a request comes from set by the test."""
+    async def wrapped(scope, receive, send):
+        if scope["type"] == "http":
+            for k, v in scope["headers"]:
+                if k == b"x-test-from":
+                    scope = dict(scope, client=(v.decode(), 50000))
+        await app(scope, receive, send)
+    return wrapped
+
+
+class Net:
+    """The LAN between the two: (address, port) -> the dashboard there."""
+
+    def __init__(self):
+        self.at: dict[tuple[str, int], SimpleNamespace] = {}
+        self.sent: list[tuple[str, str]] = []
+
+    def __call__(self, method, url, headers, body, timeout):
+        u = urllib.parse.urlsplit(url)
+        there = self.at.get((u.hostname, u.port))
+        if there is None:
+            raise peermod.PeerError(f"cannot reach {u.hostname}:{u.port}")
+        if u.scheme == "https" and not there.https:
+            raise peerapi.NotTls("wrong version number")
+        self.sent.append((method, u.path))
+        r = there.client.request(method, u.path, content=body or None,
+                                 headers={**headers,
+                                          "x-test-from": there.caller})
+        return r.status_code, {k.lower(): v for k, v in r.headers.items()}, \
+            r.content
+
+
+def _second_tree(deployment, root: pathlib.Path) -> pathlib.Path:
+    """The same deployment again, in `root`."""
+    shutil.copytree(deployment.root, root, dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns("history.db*", "lock*"))
+    path = root / "config.ini"
+    path.write_text(path.read_text().replace(str(deployment.root),
+                                             str(root)))
+    return path
+
+
+def _set(path: pathlib.Path, *changes) -> None:
+    text = path.read_text()
+    for section, key, value in changes:
+        text = settings.set_ini(text, section, key, value)
+    path.write_text(text)
+
+
+def _login(c, who: str = OPERATOR, password: str = "") -> dict:
+    c.headers["x-test-from"] = who
+    c.post("/login", data={"username": "admin", "password": password})
+    return {"X-CSRF-Token": c.get("/").text.split('data-csrf="')[1]
+            .split('"')[0]}
+
+
+@pytest.fixture
+def lan(monkeypatch):
+    net = Net()
+    monkeypatch.setattr(peerapi, "transport", net)
+    return net
+
+
+@pytest.fixture
+def ufw(monkeypatch):
+    """A pretend ufw on each of the two machines, by the dashboard's port."""
+    fakes = {A_PORT: Ufw(), B_PORT: Ufw()}
+    real = firewall.sync
+    monkeypatch.setattr(firewall, "sync",
+                        lambda cfg, run=None: real(cfg, fakes[cfg.port]))
+    monkeypatch.setattr(firewall, "_runner", fakes[A_PORT])
+    monkeypatch.setattr(firewall.shutil, "which",
+                        lambda name, *a, **k: f"/usr/sbin/{name}")
+    return fakes
+
+
+@pytest.fixture
+def two(deployment, tmp_path_factory, lan, ufw, monkeypatch):
+    """Two dashboards, ALPHA at A_ADDR and BRAVO at B_ADDR, not paired.
+    Each is logged in as its operator."""
+    from fastapi.testclient import TestClient
+
+    from smartdns_dash.app import create_app
+
+    monkeypatch.setattr(identity, "_systemctl", lambda *a: False)
+    paths = {"a": pathlib.Path(deployment.config),
+             "b": _second_tree(deployment, tmp_path_factory.mktemp("bravo"))}
+    for which, name, addr, port, allow in (
+            ("a", "ALPHA", A_ADDR, A_PORT, OPERATOR),
+            ("b", "BRAVO", B_ADDR, B_PORT, OPERATOR)):
+        _set(paths[which], ("server", "name", name),
+             ("server", "bind", addr), ("server", "port", str(port)),
+             ("server", "exposed", "true"),
+             ("server", "allow_ips", allow))
+    out = SimpleNamespace(net=lan, ufw=ufw, paths=paths)
+    with TestClient(_from_header(create_app(load(str(paths["a"]))))) as ca, \
+            TestClient(_from_header(create_app(load(str(paths["b"]))))) as cb:
+        for which, c, addr, port, caller in (("a", ca, A_ADDR, A_PORT, B_ADDR),
+                                             ("b", cb, B_ADDR, B_PORT, A_ADDR)):
+            app = c.app
+            while not hasattr(app, "state"):     # through _from_header
+                app = app.__closure__[0].cell_contents
+            side = SimpleNamespace(
+                client=c, app=app, state=app.state.dash, cfg=app.state.cfg,
+                path=paths[which], addr=addr, port=port,
+                h=_login(c, password=deployment.password),
+                domains=pathlib.Path(app.state.cfg.domains))
+            setattr(out, which, side)
+            lan.at[(addr, port)] = SimpleNamespace(
+                client=c, https=False, caller=caller)
+        yield out
+
+
+def _pair(two) -> str:
+    """Pair them through the panel: offer on ALPHA, pair on BRAVO. Returns
+    the secret."""
+    r = two.a.client.post("/api/settings/peer/offer", headers=two.a.h)
+    assert r.status_code == 200, r.text
+    offer = r.json()
+    assert offer["addresses"] == [A_ADDR] and offer["port"] == A_PORT
+    r = two.b.client.post("/api/settings/peer/pair", headers=two.b.h, json={
+        "host": A_ADDR, "port": A_PORT, "secret": offer["secret"]})
+    assert r.status_code == 200, r.text
+    return offer["secret"]
+
+
+def _audit(side) -> list[dict]:
+    return side.state.store.audit_log(limit=500)
+
+
+def _signed(secret: str, method: str, path: str, body: bytes = b"",
+            **kw) -> dict:
+    return {**peerapi.sign(secret, method, path, body, **kw),
+            "x-test-from": B_ADDR}
+
+
+# --------------------------------------------------------------------------
+# pairing
+# --------------------------------------------------------------------------
+
+def test_two_dashboards_pair_and_then_talk_only_through_the_api(two):
+    secret = _pair(two)
+    a, b = two.a.cfg, two.b.cfg
+    # Both keep the pairing: the other's address, port, name and identity.
+    assert (a.peer_host, a.peer_port, a.peer_name) == (B_ADDR, B_PORT,
+                                                       "BRAVO")
+    assert (b.peer_host, b.peer_port, b.peer_name) == (A_ADDR, A_PORT,
+                                                       "ALPHA")
+    assert a.peer_api_secret == b.peer_api_secret == secret
+    assert a.peer_remote_hostname and b.peer_remote_hostname
+    assert peerapi.method(a) == peerapi.method(b) == "api"
+    # In the file, which is root's alone, and taken up without a restart.
+    for side in (two.a, two.b):
+        assert load(str(side.path)).peer_api_secret == secret
+        assert os.stat(side.path).st_mode & 0o777 == 0o600
+        assert not settings.staged(side.cfg)
+    # The offer is used up.
+    assert peerapi.read_offer(str(two.paths["a"])) is None
+    # Each side asks the other, and the answer is the other's.
+    got = two.b.client.post("/api/settings/peer/test", headers=two.b.h).json()
+    assert got["ok"] is True and got["method"] == "api", got
+    assert got["identity"]["name"] == "ALPHA"
+    got = two.a.client.post("/api/settings/peer/test", headers=two.a.h).json()
+    assert got["ok"] is True and got["identity"]["name"] == "BRAVO", got
+    diff = two.b.client.get("/api/peer/diff").json()
+    assert diff["in_sync"] is True
+
+
+def test_the_secret_is_shown_once_and_never_again(two, capfd):
+    secret = _pair(two)
+    for side in (two.a, two.b):
+        page = side.client.get("/api/settings").text
+        assert secret not in page
+        assert json.loads(page)["peer"]["method"] == "api"
+        rows = json.dumps(_audit(side))
+        assert secret not in rows
+        assert "api_secret" in rows       # that it was stored, not what
+        db = side.cfg.history_path
+        side.state.store.close()
+        for f in pathlib.Path(db).parent.glob(pathlib.Path(db).name + "*"):
+            assert secret.encode() not in f.read_bytes()
+    out, err = capfd.readouterr()
+    assert secret not in out + err
+
+
+def test_pairing_puts_each_on_the_others_allow_list_and_firewall(two):
+    assert two.ufw[A_PORT].ours() == two.ufw[B_PORT].ours() == set()
+    _pair(two)
+    assert two.a.cfg.allow_ips == [OPERATOR, B_ADDR]
+    assert two.b.cfg.allow_ips == [OPERATOR, A_ADDR]
+    # For the dashboard's port only, with the dashboard's own tag.
+    assert two.ufw[A_PORT].ours() == {OPERATOR, B_ADDR}
+    assert two.ufw[B_PORT].ours() == {OPERATOR, A_ADDR}
+    assert {to for to, _, _ in two.ufw[A_PORT].rules} == {f"{A_PORT}/tcp"}
+    assert {to for to, _, _ in two.ufw[B_PORT].rules} == {f"{B_PORT}/tcp"}
+    for side, other in ((two.a, B_ADDR), (two.b, A_ADDR)):
+        assert side.cfg.peer_added_allow == other
+        entry = next(e for e in _audit(side)
+                     if e["action"] == "firewall"
+                     and other in (e["target"] or ""))
+        assert entry["outcome"] == "applied"
+
+    # Unpairing takes away what pairing added, and only that.
+    r = two.a.client.post("/api/settings/peer/unpair", headers=two.a.h)
+    assert r.status_code == 200, r.text
+    assert two.a.cfg.allow_ips == [OPERATOR]
+    assert two.ufw[A_PORT].ours() == {OPERATOR}
+    assert two.a.cfg.peer_api_secret == "" and peerapi.method(
+        two.a.cfg) == "ssh"
+    assert load(str(two.a.path)).peer_api_secret == ""
+    # The other one is told nothing, and is refused from now on.
+    got = two.b.client.post("/api/settings/peer/test", headers=two.b.h).json()
+    assert got["ok"] is False and "allow-list" in got["reason"]["en"], got
+    two.b.client.post("/api/settings/peer/unpair", headers=two.b.h)
+    assert two.b.cfg.allow_ips == [OPERATOR]
+    assert two.ufw[B_PORT].ours() == {OPERATOR}
+
+
+def test_an_address_that_was_allowed_before_stays_after_unpairing(two):
+    _set(two.a.path, ("server", "allow_ips", f"{OPERATOR}, 192.0.2.0/24"))
+    two.a.cfg.allow_ips = [OPERATOR, "192.0.2.0/24"]
+    _pair(two)
+    assert two.a.cfg.allow_ips == [OPERATOR, "192.0.2.0/24"]
+    assert two.a.cfg.peer_added_allow == ""
+    two.a.client.post("/api/settings/peer/unpair", headers=two.a.h)
+    assert two.a.cfg.allow_ips == [OPERATOR, "192.0.2.0/24"]
+
+
+def test_an_empty_allow_list_stays_empty(two):
+    """Empty means everybody; with only the peer on it nobody else could
+    open the dashboard."""
+    two.a.cfg.allow_ips = []
+    _set(two.a.path, ("server", "allow_ips", ""))
+    _pair(two)
+    assert two.a.cfg.allow_ips == []
+    assert two.a.cfg.peer_added_allow == ""
+
+
+def test_an_offer_is_used_once_and_expires(two):
+    r = two.a.client.post("/api/settings/peer/offer", headers=two.a.h).json()
+    me = peerapi.me(two.b.cfg)
+    peerapi.hello(A_ADDR, A_PORT, r["secret"], me)
+    with pytest.raises(peerapi.Refused) as e:
+        peerapi.hello(A_ADDR, A_PORT, r["secret"], me)
+    assert e.value.status == 403
+    # An old offer.
+    secret = peerapi.make_offer(str(two.paths["a"]), "x",
+                                now=time.time() - peerapi.OFFER_S - 5)
+    with pytest.raises(peerapi.Refused):
+        peerapi.hello(A_ADDR, A_PORT, secret["secret"], me)
+
+
+def test_without_an_offer_the_allow_list_still_keeps_strangers_out(two):
+    """The hello may come from an address not yet on the list, but only
+    while an offer is open."""
+    secret = peerapi.new_secret()
+    body = json.dumps(peerapi.me(two.b.cfg)).encode()
+    path = peerapi.PREFIX + "hello"
+    r = two.a.client.post(path, content=body,
+                          headers=_signed(secret, "POST", path, body))
+    assert r.status_code == 403 and "allow-list" in r.text
+    two.a.client.post("/api/settings/peer/offer", headers=two.a.h)
+    r = two.a.client.post(path, content=body,
+                          headers=_signed(secret, "POST", path, body))
+    assert r.status_code == 403 and r.json()["code"] == "unknown"
+    # Nothing but the hello.
+    path = peerapi.PREFIX + "version"
+    r = two.a.client.get(path, headers=_signed(secret, "GET", path))
+    assert r.status_code == 403 and "allow-list" in r.text
+
+
+def test_a_viewer_cannot_pair_or_unpair(two, deployment):
+    c = two.a.client
+    c.post("/logout", headers=two.a.h)
+    c.post("/login", data={"username": "viewer",
+                           "password": deployment.viewer_password})
+    for what in ("offer", "pair", "unpair"):
+        r = c.post(f"/api/settings/peer/{what}", headers=two.a.h, json={})
+        assert r.status_code == 403, (what, r.text)
+    assert peerapi.read_offer(str(two.paths["a"])) is None
+
+
+def test_pairing_from_the_command_line(two, capsys, tmp_path):
+    from smartdns_dash.__main__ import main
+    assert main(["-c", str(two.paths["a"]), "peer", "pair", "--show"]) == 0
+    out = capsys.readouterr().out
+    secret = re.search(r"secret\s+([0-9a-f]{64})", out)[1]
+    assert f"port     {A_PORT}" in out and A_ADDR in out
+    f = tmp_path / "secret"
+    f.write_text(secret + "\n")
+    f.chmod(0o600)
+    assert main(["-c", str(two.paths["b"]), "peer", "pair", "--host", A_ADDR,
+                 "--port", str(A_PORT), "--secret-file", str(f)]) == 0
+    out, err = capsys.readouterr()
+    assert secret not in out + err
+    b = load(str(two.paths["b"]))
+    assert b.peer_api_secret == secret and b.peer_name == "ALPHA"
+    assert two.a.cfg.peer_host == B_ADDR            # the running one, live
+    assert main(["-c", str(two.paths["b"]), "peer", "test"]) == 0
+    assert "signed API" in capsys.readouterr().out
+    assert main(["-c", str(two.paths["b"]), "peer", "unpair"]) == 0
+    assert load(str(two.paths["b"])).peer_api_secret == ""
+    assert main(["-c", str(two.paths["b"]), "peer", "test"]) != 0
+    actions = [e["action"] for e in two.b.state.store.audit_log()]
+    assert {"settings:peer-pair", "settings:peer-unpair",
+            "peer-test"} <= set(actions)
+
+
+def test_a_copied_pairing_is_not_kept_by_a_new_identity(two, monkeypatch,
+                                                        capsys):
+    from smartdns_dash.__main__ import main
+    secret = _pair(two)
+    two.b.state.store.close()
+    monkeypatch.setattr(identity, "service_active", lambda: False)
+    rc = main(["-c", str(two.paths["b"]), "reconfigure", "--new-identity",
+               "--password", "a new long password here"])
+    assert rc == 0, capsys.readouterr()
+    assert secret not in capsys.readouterr().out
+    assert load(str(two.paths["b"])).peer_api_secret == ""
+
+
+def test_a_broken_secret_in_the_file_is_named_but_not_shown(two):
+    from smartdns_dash.config import ConfigError
+    _set(two.a.path, ("peer", "api_secret", "not-hex-but-secret-ish"))
+    with pytest.raises(ConfigError) as e:
+        load(str(two.a.path))
+    assert "[peer] api_secret" in str(e.value)
+    assert "secret-ish" not in str(e.value)
+
+
+# --------------------------------------------------------------------------
+# the signature
+# --------------------------------------------------------------------------
+
+@pytest.fixture
+def paired(two):
+    two.secret = _pair(two)
+    return two
+
+
+def test_a_signed_request_is_answered_and_the_answer_is_signed(paired):
+    path = peerapi.PREFIX + "version"
+    h = _signed(paired.secret, "GET", path)
+    r = paired.a.client.get(path, headers=h)
+    assert r.status_code == 200 and r.json()["name"] == "ALPHA"
+    assert r.headers[peerapi.H_SIG] == peerapi.answer_signature(
+        paired.secret, h[peerapi.H_NONCE], 200, r.content)
+
+
+def test_a_wrong_secret_is_refused(paired):
+    path = peerapi.PREFIX + "domains"
+    other = peerapi.new_secret()
+    r = paired.a.client.get(path, headers=_signed(other, "GET", path))
+    assert r.status_code == 403 and r.json()["code"] == "unknown"
+    assert "content" not in r.json()
+    # The right key named, the signature made with another secret.
+    h = _signed(other, "GET", path)
+    h[peerapi.H_KEY] = peerapi.key_id(paired.secret)
+    r = paired.a.client.get(path, headers=h)
+    assert r.status_code == 401 and r.json()["code"] == "signature"
+    refused = [e for e in _audit(paired.a) if e["outcome"] == "refused"
+               and e["action"] == "peer-api:domains"]
+    assert len(refused) == 2 and refused[0]["actor_ip"] == B_ADDR
+
+
+def test_an_old_timestamp_is_refused_and_says_the_clocks_differ(paired):
+    path = peerapi.PREFIX + "version"
+    r = paired.a.client.get(path, headers=_signed(
+        paired.secret, "GET", path, now=time.time() - 300))
+    assert r.status_code == 401 and r.json()["code"] == "clock"
+    assert "clocks of the two servers differ by 300" in \
+        r.json()["detail"]["en"]
+    ok = paired.a.client.get(path, headers=_signed(
+        paired.secret, "GET", path, now=time.time() - 30))
+    assert ok.status_code == 200
+    # And through the client, which the other server's clock is ahead of.
+    sign = peerapi.sign
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(peerapi, "sign", lambda *a, **k: sign(
+            *a, **k, now=time.time() + 120))
+        got = peerapi.test(peerapi.link_of(paired.b.cfg))
+    assert got["ok"] is False and "clocks" in got["reason"]["en"], got
+
+
+def test_a_replayed_request_is_not_run_twice(paired):
+    path = peerapi.PREFIX + "version"
+    h = _signed(paired.secret, "GET", path)
+    assert paired.a.client.get(path, headers=h).status_code == 200
+    r = paired.a.client.get(path, headers=h)
+    assert r.status_code == 401 and r.json()["code"] == "replay"
+
+
+def test_a_body_changed_after_signing_is_refused(paired):
+    path = peerapi.PREFIX + "apply"
+    before = paired.a.domains.read_bytes()
+    body = json.dumps({"content": "", "sha256": "", "expected_sha256": "",
+                       "action": "add", "target": "x"}).encode()
+    h = _signed(paired.secret, "POST", path, body)
+    r = paired.a.client.post(path, content=body.replace(b'"x"', b'"y"'),
+                             headers=h)
+    assert r.status_code == 401 and r.json()["code"] == "signature"
+    assert paired.a.domains.read_bytes() == before
+
+
+def test_a_signature_from_another_address_is_refused(paired):
+    path = peerapi.PREFIX + "version"
+    h = {**_signed(paired.secret, "GET", path), "x-test-from": OPERATOR}
+    r = paired.a.client.get(path, headers=h)
+    assert r.status_code == 403 and r.json()["code"] == "address"
+
+
+def test_a_browser_session_cannot_use_the_peer_api(paired):
+    c, h = paired.a.client, paired.a.h
+    before = paired.a.domains.read_bytes()
+    assert c.get("/api/status").status_code == 200        # logged in
+    for method, name in (("GET", "version"), ("GET", "domains"),
+                         ("POST", "apply"), ("POST", "hello")):
+        r = c.request(method, peerapi.PREFIX + name, headers=h, json={})
+        assert r.status_code == 401, (name, r.text)
+        assert r.json()["code"] == "unsigned"
+    assert paired.a.domains.read_bytes() == before
+
+
+def test_a_signature_opens_nothing_but_the_peer_api(paired):
+    c = paired.a.client
+    for method, path in (("GET", "/api/status"), ("GET", "/api/settings"),
+                         ("POST", "/api/domains/preview"),
+                         ("POST", "/api/settings/peer/unpair")):
+        h = _signed(paired.secret, method, path, b"{}")
+        r = c.request(method, path, content=b"{}", headers=h)
+        assert r.status_code == 403, (path, r.text)
+        assert "peer API" in r.text or "/api/peer/v1/" in r.text
+    # Not even together with an operator's session.
+    path = "/api/settings/peer/unpair"
+    r = c.post(path, content=b"{}", headers={
+        **paired.a.h, **_signed(paired.secret, "POST", path, b"{}")})
+    assert r.status_code == 403 and peerapi.paired(paired.a.cfg)
+    assert any(e["action"] == "peer-api:other" for e in _audit(paired.a))
+
+
+def test_too_many_requests_are_refused(two, monkeypatch, deployment):
+    monkeypatch.setattr(peerapi, "RATE", 3)
+    from fastapi.testclient import TestClient
+
+    from smartdns_dash.app import create_app
+    cfg = two.a.cfg
+    two.a.client.post("/api/settings/peer/offer", headers=two.a.h)
+    with TestClient(_from_header(create_app(cfg))) as c:
+        path = peerapi.PREFIX + "version"
+        codes = [c.get(path, headers={"x-test-from": OPERATOR}).status_code
+                 for _ in range(5)]
+    assert codes == [401, 401, 401, 429, 429]
+
+
+# --------------------------------------------------------------------------
+# "apply to both" through the API
+# --------------------------------------------------------------------------
+
+def _apply_both(two) -> dict:
+    c, h = two.b.client, two.b.h
+    p = c.post("/api/domains/preview", headers=h,
+               json={"action": "add", "domain": NEW}).json()
+    assert p["both"] is True, p
+    return c.post("/api/domains/apply-both", headers=h, json={
+        "token": p["token"], "confirm": p["target"]}).json()
+
+
+def test_apply_to_both_writes_the_other_server_first_through_the_api(
+        paired, monkeypatch):
+    def no_ssh(*a, **k):
+        raise AssertionError("SSH used although the two are paired")
+    for name in ("fetch_via_ssh", "apply_remote", "test", "check_ssh"):
+        monkeypatch.setattr(peermod, name, no_ssh)
+    r = _apply_both(paired)
+    assert r["ok"] is True, r
+    assert r["peer"]["method"] == "api" and r["peer"]["state"] == "changed"
+    assert paired.a.domains.read_bytes() == paired.b.domains.read_bytes()
+    assert NEW in paired.a.domains.read_text()
+    sent = [p for _, p in paired.net.sent]
+    assert sent.index(peerapi.PREFIX + "apply") == len(sent) - 1
+    a_entry = next(e for e in _audit(paired.a) if e["action"] == "mirror:add")
+    assert a_entry["actor"] == "peer:BRAVO" and a_entry["outcome"] == "applied"
+    assert NEW in a_entry["diff"] and a_entry["backup"].endswith(".peer")
+    b_entry = next(e for e in _audit(paired.b) if e["action"] == "mirror:add")
+    assert b_entry["actor"] == "admin" and b_entry["outcome"] == "applied"
+
+
+def test_the_other_server_refuses_a_list_that_changed_since_it_was_read(
+        paired):
+    link = peerapi.link_of(paired.b.cfg)
+    before = paired.a.domains.read_bytes()
+    stale = hashlib.sha256(before + b"#\n").hexdigest()
+    got = peerapi.apply(link, before.decode() + NEW + "\n", stale, "add",
+                        NEW, "admin", timeout=30)
+    assert got["ok"] is False and got["differs"] is True
+    assert got["state"] == "unchanged"
+    assert paired.a.domains.read_bytes() == before
+    entry = next(e for e in _audit(paired.a) if e["action"] == "mirror:add")
+    assert entry["outcome"] == "refused"
+
+
+def test_two_files_with_the_same_names_but_other_lines_are_not_written(
+        paired):
+    paired.a.domains.write_text(paired.a.domains.read_text()
+                                + "# a comment only there\n")
+    before = (paired.a.domains.read_bytes(), paired.b.domains.read_bytes())
+    r = _apply_both(paired)
+    assert r["ok"] is False and "comments, groups" in r["error"]["en"]
+    assert (paired.a.domains.read_bytes(),
+            paired.b.domains.read_bytes()) == before
+    assert peerapi.PREFIX + "apply" not in [p for _, p in paired.net.sent]
+
+
+def test_a_failed_restart_over_there_puts_its_old_list_back(paired,
+                                                           tmp_path,
+                                                           monkeypatch):
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    log = tmp_path / "systemctl.log"
+    (bin_ / "systemctl").write_text(
+        "#!/bin/sh\n"
+        f'echo "$@" >> {log}\n'
+        f'[ "$*" = "restart dnsdist" ] && [ ! -e {tmp_path}/failed ] '
+        f"&& touch {tmp_path}/failed && echo 'unit failed' >&2 && exit 1\n"
+        "exit 0\n")
+    (bin_ / "systemctl").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_}{os.pathsep}{os.environ['PATH']}")
+    paired.a.cfg.restart = ["sniproxy", "dnsdist"]
+    before = (paired.a.domains.read_bytes(), paired.b.domains.read_bytes())
+    r = _apply_both(paired)
+    assert r["ok"] is False and r["local"] is None, r
+    assert r["peer"]["state"] == "unchanged" and r["peer"]["rolled_back"]
+    assert "put its old list back" in r["error"]["en"]
+    assert (paired.a.domains.read_bytes(),
+            paired.b.domains.read_bytes()) == before
+    assert log.read_text().split("\n")[:4] == [
+        "restart sniproxy", "restart dnsdist",
+        "restart sniproxy", "restart dnsdist"]
+    names = [s["name"] for s in r["peer"]["steps"]]
+    assert names[-4:] == ["restore-backup", "rollback update-script",
+                          "rollback restart sniproxy",
+                          "rollback restart dnsdist"]
+    # Both still have the old list: no alert that they differ.
+    assert not (paired.b.state.last_peer_diff or {}).get("split")
+
+
+def test_the_other_server_refuses_while_it_is_writing(paired):
+    paired.a.state.write_lock.acquire()
+    try:
+        r = _apply_both(paired)
+    finally:
+        paired.a.state.write_lock.release()
+    assert r["ok"] is False and r["local"] is None
+    assert "already running" in r["peer"]["error"]["en"]
+    assert NEW not in paired.b.domains.read_text()
+
+
+def test_apply_to_both_needs_the_signed_api_on_1_6_0(paired, monkeypatch):
+    monkeypatch.setattr(peerapi, "__version__", "1.5.3")
+    r = paired.b.client.get("/api/peer/ready").json()
+    assert r["ok"] is False and "1.6.0" in r["reason"]["en"], r
+    out = _apply_both(paired)
+    assert "1.6.0" in json.dumps(out)
+    assert NEW not in paired.a.domains.read_text()
+
+
+def test_apply_to_both_waits_for_a_working_connection(paired):
+    del paired.net.at[(A_ADDR, A_PORT)]
+    r = paired.b.client.get("/api/peer/ready").json()
+    assert r["ok"] is False and "cannot reach" in r["reason"]["en"]
+
+
+def test_unpaired_servers_still_use_ssh(two, monkeypatch):
+    """Until both run 1.6.0 and are paired."""
+    cfg = two.b.cfg
+    cfg.peer_enabled, cfg.peer_host = True, A_ADDR
+    sent = []
+    monkeypatch.setattr(peermod, "fetch_via_ssh",
+                        lambda *a, **k: two.b.domains.read_text())
+    monkeypatch.setattr(peermod, "test", lambda *a: {
+        "ok": True, "ssh": True, "version": "1.3.3", "reason": None})
+    monkeypatch.setattr(peermod, "apply_remote", lambda *a: sent.append(a) or {
+        "ok": True, "state": "changed", "differs": False, "steps": []})
+    r = _apply_both(two)
+    assert r["ok"] is True and r["peer"]["method"] == "ssh", r
+    assert len(sent) == 1 and two.net.sent == []
+    s = two.b.client.get("/api/settings").json()["peer"]
+    assert s["method"] == "ssh" and s["pairing"] is None
+
+
+def test_the_paired_address_is_not_changed_by_hand(paired):
+    r = paired.b.client.post("/api/settings/peer", headers=paired.b.h, json={
+        "enabled": True, "host": "192.0.2.99", "name": "ALPHA"})
+    assert r.status_code == 409 and "Unpair first" in r.text
+    assert paired.b.cfg.peer_host == A_ADDR
+    r = paired.b.client.post("/api/settings/peer", headers=paired.b.h, json={
+        "enabled": True, "host": A_ADDR, "name": "ALPHA-renamed"})
+    assert r.status_code == 200 and peerapi.paired(paired.b.cfg)
+
+
+def test_an_answer_that_the_other_server_did_not_sign_is_not_believed(
+        paired, monkeypatch):
+    """Somebody between the two must not be able to say "applied" or hand
+    over a list of their own."""
+    link = peerapi.link_of(paired.b.cfg)
+    real = paired.net
+    forged = json.dumps({"ok": True, "state": "changed", "steps": [],
+                         "differs": False}).encode()
+    monkeypatch.setattr(peerapi, "transport",
+                        lambda *a: (200, {}, forged))
+    got = peerapi.apply(link, "x.example\n", "0" * 64, "add", "x", "admin",
+                        timeout=5)
+    assert got["ok"] is False and got["state"] == "unknown"
+    assert "not signed" in got["error"]
+    with pytest.raises(peermod.PeerError, match="not signed"):
+        peerapi.fetch(link)
+    # A real answer, but to another request.
+    old = {}
+
+    def replayed(method, url, headers, body, timeout):
+        status, h, data = real(method, url, headers, body, timeout)
+        old.setdefault("answer", (status, h, data))
+        return old["answer"]
+    monkeypatch.setattr(peerapi, "transport", replayed)
+    peerapi.call(link, "GET", "version")
+    with pytest.raises(peermod.PeerError, match="not signed"):
+        peerapi.call(link, "GET", "version")
+
+
+def test_https_is_used_when_the_other_server_serves_it(two):
+    two.net.at[(A_ADDR, A_PORT)].https = True
+    _pair(two)
+    assert two.b.cfg.peer_scheme == "https"
+    assert two.a.cfg.peer_scheme == "http"          # BRAVO serves HTTP
+    assert peerapi.link_of(two.b.cfg).url("/x").startswith("https://")
+
+
+def _open_split(side) -> dict | None:
+    return (side.state.last_peer_diff or {}).get("split")
+
+
+def test_a_change_that_failed_here_after_the_other_server_took_it_is_flagged(
+        paired):
+    upd = pathlib.Path(paired.b.cfg.update_script)
+    upd.write_text("#!/bin/sh\necho broken >&2\nexit 1\n")
+    r = _apply_both(paired)
+    assert r["ok"] is False and r["peer"]["state"] == "changed", r
+    assert "now DIFFER" in r["error"]["en"]
+    assert NEW in paired.a.domains.read_text()
+    assert NEW not in paired.b.domains.read_text()
+    split = _open_split(paired.b)
+    assert split and split["peer"] == "changed"
+
+
+def test_a_connection_lost_during_apply_is_flagged_as_unknown(paired,
+                                                             monkeypatch):
+    real = paired.net
+
+    def lost(method, url, headers, body, timeout):
+        if url.endswith("/apply"):
+            real(method, url, headers, body, timeout)
+            raise peermod.PeerError("the connection broke")
+        return real(method, url, headers, body, timeout)
+    monkeypatch.setattr(peerapi, "transport", lost)
+    r = _apply_both(paired)
+    assert r["ok"] is False and r["peer"]["state"] == "unknown", r
+    assert "not known which list" in r["error"]["en"]
+    assert NEW not in paired.b.domains.read_text()
+    assert _open_split(paired.b)["peer"] == "unknown"
+
+
+def test_selftest_compares_through_the_api_when_paired(paired, capsys,
+                                                       monkeypatch):
+    from smartdns_dash.__main__ import main
+    monkeypatch.setattr(peermod, "selftest", lambda *a: pytest.fail("SSH"))
+    assert main(["-c", str(paired.paths["b"]), "selftest", "peer"]) == 0
+    out = capsys.readouterr().out
+    assert "signed peer API http://192.0.2.1:19443" in out
+    assert "in sync: True" in out

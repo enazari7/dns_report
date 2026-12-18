@@ -24,7 +24,16 @@ from fastapi.responses import (
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import __version__, auth, checks, healthcenter, i18n, settings_api
+from . import (
+    __version__,
+    auth,
+    checks,
+    healthcenter,
+    i18n,
+    peer_routes,
+    peerapi,
+    settings_api,
+)
 from . import config as configmod
 from . import probe as probemod
 from .config import Config
@@ -241,7 +250,26 @@ def create_app(cfg: Config) -> FastAPI:
         is no proxy on the box. It is a second lock in front of the password,
         never a replacement for it.
         """
-        if cfg.allow_ips:
+        path = peer_routes.route_path(request, cfg)
+        if not path.startswith(peerapi.PREFIX) and any(
+                h in request.headers for h in peerapi.HEADERS):
+            # A signature opens the peer API and nothing else; whatever else
+            # the request carries, it is not looked at.
+            addr = client_addr(request)
+            await asyncio.to_thread(
+                state.store.audit, "peer:?", "peer-api:other", "refused",
+                path[:255], actor_ip=addr,
+                detail="a signed request outside the peer API")
+            return PlainTextResponse("forbidden: a signed request goes to "
+                                     f"{peerapi.PREFIX} only\n",
+                                     status_code=403)
+        # While an offer to pair is open, the other server says hello from
+        # an address that is not on the list yet. The hello needs the
+        # offer's secret, and nothing else is let through.
+        hello = (path == peerapi.PREFIX + "hello"
+                 and request.method == "POST"
+                 and peerapi.read_offer(cfg.path) is not None)
+        if cfg.allow_ips and not hello:
             addr = client_addr(request)
             if not configmod.allowed_client(cfg, addr):
                 # The address as this server sees it: behind a NAT or a proxy
@@ -806,10 +834,17 @@ def create_app(cfg: Config) -> FastAPI:
             return {"enabled": False, "reachable": False,
                     "message": i18n.PEER_PASTE,
                     "paste_hint": i18n.PASTE_HINT}
+        if link := peerapi.link_of(cfg):
+            got = await asyncio.to_thread(peerapi.test, link)
+            return {"enabled": True, "reachable": got["ok"],
+                    "method": "api",
+                    "message": got["reason"] or i18n.peer_said("ok"),
+                    "host": cfg.peer_host, "name": cfg.peer_name,
+                    "paste_hint": i18n.PASTE_HINT}
         ok, msg = await asyncio.to_thread(
             peermod.check_ssh, cfg.peer_host, cfg.peer_ssh_user,
             cfg.peer_ssh_port, cfg.peer_ssh_key, cfg.peer_ssh_timeout)
-        return {"enabled": True, "reachable": ok,
+        return {"enabled": True, "reachable": ok, "method": "ssh",
                 "message": i18n.peer_said(msg),
                 "host": cfg.peer_host, "name": cfg.peer_name,
                 "paste_hint": i18n.PASTE_HINT}
@@ -944,7 +979,7 @@ def create_app(cfg: Config) -> FastAPI:
         state.status_cache = await asyncio.to_thread(state._status_once)
         return result
 
-    def mirror(plan: dom.Plan) -> tuple[dict, str]:
+    def mirror(plan: dom.Plan, who: str = "") -> tuple[dict, str]:
         """The two writes of apply-both, in a thread. Returns the answer and
         the outcome for the audit log: `refused` (nothing was written
         anywhere), `peer-failed`, `applied` or `failed`."""
@@ -962,9 +997,14 @@ def create_app(cfg: Config) -> FastAPI:
             # Refuse if the two files already differ: a mirrored write assumes
             # a common starting point, and silently overwriting a peer that
             # someone else edited would destroy their change.
-            peer_text = peermod.fetch_via_ssh(
-                cfg.peer_host, cfg.peer_ssh_user, cfg.peer_ssh_port,
-                cfg.peer_ssh_key, cfg.peer_ssh_timeout, cfg.domains)
+            link = peerapi.link_of(cfg)
+            if link:
+                peer_raw, peer_sha256 = peerapi.fetch(link)
+                peer_text = peer_raw.decode("utf-8", "surrogateescape")
+            else:
+                peer_text = peermod.fetch_via_ssh(
+                    cfg.peer_host, cfg.peer_ssh_user, cfg.peer_ssh_port,
+                    cfg.peer_ssh_key, cfg.peer_ssh_timeout, cfg.domains)
             if dom.normalize_text(peer_text) != dom.parse(
                     cfg.domains).normalized():
                 out["error"] = i18n.MIRROR_DIVERGED
@@ -973,19 +1013,36 @@ def create_app(cfg: Config) -> FastAPI:
                     cfg.domains, peer_text, cfg.display_name, cfg.peer_name)
                 return out, "refused"
 
-            out["peer"] = peermod.apply_remote(
-                cfg.peer_host, cfg.peer_ssh_user, cfg.peer_ssh_port,
-                cfg.peer_ssh_key, cfg.peer_ssh_timeout, cfg.domains,
-                cfg.backup_dir, cfg.update_script, cfg.restart,
-                plan.rendered, old_sha256)
+            if link:
+                # The same names, and now the same bytes too; the peer
+                # writes only if its file is still the one just read.
+                if peer_sha256 != old_sha256:
+                    out["error"] = i18n.MIRROR_FILES_DIFFER
+                    return out, "refused"
+                out["peer"] = peerapi.apply(
+                    link, plan.rendered, peer_sha256, plan.action,
+                    plan.target, who,
+                    timeout=180 + dom.RESTART_TIMEOUT_S * 2
+                    * max(1, len(cfg.restart)))
+                out["peer"]["method"] = "api"
+            else:
+                out["peer"] = peermod.apply_remote(
+                    cfg.peer_host, cfg.peer_ssh_user, cfg.peer_ssh_port,
+                    cfg.peer_ssh_key, cfg.peer_ssh_timeout, cfg.domains,
+                    cfg.backup_dir, cfg.update_script, cfg.restart,
+                    plan.rendered, old_sha256)
+                out["peer"]["method"] = "ssh"
             if out["peer"]["differs"]:
-                out["error"] = i18n.MIRROR_FILES_DIFFER
+                out["error"] = (i18n.PEER_LIST_CHANGED if link
+                                else i18n.MIRROR_FILES_DIFFER)
                 return out, "refused"
             if not out["peer"]["ok"]:
-                out["error"] = {
-                    "changed": i18n.MIRROR_PEER_CHANGED,
-                    "unknown": i18n.MIRROR_PEER_UNKNOWN,
-                }.get(out["peer"]["state"], i18n.MIRROR_PEER_FAILED)
+                out["error"] = (
+                    i18n.MIRROR_PEER_ROLLED_BACK
+                    if out["peer"].get("rolled_back") else {
+                        "changed": i18n.MIRROR_PEER_CHANGED,
+                        "unknown": i18n.MIRROR_PEER_UNKNOWN,
+                    }.get(out["peer"]["state"], i18n.MIRROR_PEER_FAILED))
                 return out, "peer-failed"
 
             out["local"] = dom.apply_plan(plan, cfg.domains, cfg.backup_dir,
@@ -1040,7 +1097,8 @@ def create_app(cfg: Config) -> FastAPI:
             state.plans.put(plan)
             raise await refused(request, sess, action, plan.target, 409, busy)
         try:
-            out, outcome = await asyncio.to_thread(mirror, plan)
+            out, outcome = await asyncio.to_thread(mirror, plan,
+                                                   actor(sess, request)[0])
             peer = out["peer"] or {}
             if not out["ok"] and peer.get("state") in ("changed", "unknown"):
                 # The peer has, or may have, the new list; this one may not.
@@ -1055,7 +1113,8 @@ def create_app(cfg: Config) -> FastAPI:
                 "ok": out["ok"], "error": out.get("error"), "by": who,
                 "backup": (out.get("local") or {}).get("backup"),
             })
-        detail = (str(out["peer"].get("error")) if outcome == "peer-failed"
+        detail = (i18n.pick(out["peer"].get("error"))
+                  if outcome == "peer-failed"
                   else i18n.pick(out["error"]) if out["error"] else "")
         await asyncio.to_thread(
             state.store.audit, who, action, outcome, plan.target, actor_ip=ip,
@@ -1159,6 +1218,7 @@ def create_app(cfg: Config) -> FastAPI:
 
     settings_api.register(app, cfg, state, settings_api.Guards(
         require_session, require_operator, settings_csrf, actor, client_addr))
+    peer_routes.register(app, cfg, state, client_addr)
 
     # -- SSE -----------------------------------------------------------
     @app.get("/events")

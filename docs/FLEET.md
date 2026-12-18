@@ -23,7 +23,7 @@ done < servers.txt | tee fleet.txt
 server is one line (wrapped here):
 
 ```json
-{"version": "1.5.3", "hostname": "dns-01", "service": "active",
+{"version": "1.6.0", "hostname": "dns-01", "service": "active",
  "health": {"level": "warn", "server": "warn", "proxy": "ok",
             "problems": ["health:relay"],
             "checks": {"relay": {"level": "warn", "ran_at": 1785785400,
@@ -32,7 +32,8 @@ server is one line (wrapped here):
  "public_ip_source": "smartdns.env (SMARTDNS_PUBLIC_IP)",
  "exit_ip": "198.51.100.40", "exit_ip_google": "198.51.100.41",
  "exposed": false, "listen": "127.0.0.1", "port": 9443, "scheme": "http",
- "proxy_trusted": false, "clone_warning": null, "copied_values": []}
+ "proxy_trusted": false, "clone_warning": null, "copied_values": [],
+ "peer": {"method": "api", "name": "dns-02"}}
 ```
 
 | Field | Meaning |
@@ -50,6 +51,7 @@ server is one line (wrapped here):
 | `exposed` | listens beyond this machine on purpose |
 | `clone_warning` | `null`, or what changed. See [CLONING.md](CLONING.md) |
 | `copied_values` | `name`, `public_ip`, `local_ip` or `peer.host` in the config that do not fit this machine, each with the command that fixes it |
+| `peer` | the other server of its pair: `method` is `api` (paired, the signed API), `ssh` (not paired yet) or `none`, and its `name`. Since 1.6.0 |
 | `error` | the config does not load; run `smartdns-dashboard check` there |
 
 Only the servers that need attention (needs `jq`):
@@ -78,6 +80,44 @@ jq -Rrs '[split("\n")[] | select(length > 0) | split("\t") as [$host, $line]
   | group_by([.at, .ip])[] | select(length > 1)
   | "\(.[0].at)\t\(.[0].ip)\t\(map(.host) | join(" "))"' fleet.txt
 ```
+
+Pairs that still talk over SSH (pair them once both run 1.6.0):
+
+```bash
+jq -Rr 'split("\t") | .[0] as $host | .[1] | fromjson
+  | select(.peer.method == "ssh") | "\($host)\t\(.peer.name)"' fleet.txt
+```
+
+---
+
+## Pair the two servers of each pair (1.6.0)
+
+Up to 1.5 the two servers that share a list reached each other over SSH, as
+root. From 1.6.0 their dashboards talk through a small signed API instead
+([SECURITY.md](../SECURITY.md#the-two-servers-of-a-pair-the-peer-api)).
+Until a pair is paired it keeps using SSH, so it does not matter which of the
+two is updated first.
+
+After **both** of a pair run 1.6.0, pair them once. The dashboard of each must
+listen on the local network. On the first server:
+
+```bash
+smartdns-dashboard peer pair --show
+```
+
+It prints its address, port and a secret that can be used once, within 15
+minutes. On the second server, put the secret in a root-only file and:
+
+```bash
+smartdns-dashboard peer pair --host 192.0.2.10 --port 9443 --secret-file /root/pair-secret
+rm /root/pair-secret
+smartdns-dashboard peer test
+```
+
+Or the same in **Settings > The other server** on each. Each puts the other on
+its allow-list (if it has one) and its ufw rules for the dashboard's port. Then
+`status --json` says `"method": "api"` on both, and the SSH key between them can
+go: [SECURITY.md](../SECURITY.md#removing-the-ssh-key-once-both-are-paired).
 
 ---
 

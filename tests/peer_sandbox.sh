@@ -1,0 +1,207 @@
+#!/usr/bin/env bash
+#
+# Two dashboards, installed by the real installer, paired with each other and
+# applying one change to both. As root, on a machine that is not there:
+#
+#   sudo bash tests/peer_sandbox.sh
+#
+# Each server has a network namespace of its own (192.0.2.1 and 192.0.2.2 on
+# a veth pair, nothing else) and the throwaway layers of installer_sandbox.sh
+# for /etc, /opt, /var/lib and /root. The Python packages are fetched once,
+# before, from PyPI; inside, nothing reaches the internet. `systemctl` is the
+# same stub as there: it really starts the dashboard, and restarting dnsdist or
+# sniproxy works without them.
+set -euo pipefail
+
+A=192.0.2.1; B=192.0.2.2; PORT=9443
+
+if [ "${1:-}" != --inside ]; then
+  [ "$(id -u)" = 0 ] || { echo "run as root: it makes network namespaces"; exit 2; }
+  REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  PY="${PYTHON:-python3}"
+  W="$(mktemp -d)"; ns=sdp$$
+  cleanup() {
+    for s in a b; do
+      [ -f "$W/$s.pid" ] && kill "$(cat "$W/$s.pid")" 2>/dev/null || true
+      ip netns del "$ns$s" 2>/dev/null || true
+    done
+    rm -rf "$W"
+  }
+  trap cleanup EXIT
+  cp "$0" "$W/self.sh"
+  "$PY" "$REPO/tools/build_installer.py" --out "$W/install.py" >/dev/null
+  echo "fetching the packages once"
+  "$PY" -m venv "$W/fetch"
+  "$W/fetch/bin/python" -m pip download --quiet --disable-pip-version-check -d "$W/wheels" \
+    -r "$REPO/requirements.txt" -c "$REPO/constraints.txt"
+  ip netns add "${ns}a"; ip netns add "${ns}b"
+  ip link add "${ns}va" type veth peer name "${ns}vb"
+  ip link set "${ns}va" netns "${ns}a"; ip link set "${ns}vb" netns "${ns}b"
+  ip -n "${ns}a" addr add "$A/24" dev "${ns}va"
+  ip -n "${ns}b" addr add "$B/24" dev "${ns}vb"
+  ip -n "${ns}a" link set lo up; ip -n "${ns}b" link set lo up
+  ip -n "${ns}a" link set "${ns}va" up; ip -n "${ns}b" link set "${ns}vb" up
+  for s in a b; do
+    ip netns exec "$ns$s" unshare --mount --uts --pid --fork --mount-proc \
+      bash "$W/self.sh" --inside "$W" "$s" > "$W/$s.log" 2>&1 &
+    echo $! > "$W/$s.pid"
+  done
+  rc=0
+  for s in a b; do wait "$(cat "$W/$s.pid")" || rc=1; rm -f "$W/$s.pid"; done
+  for s in a b; do echo "==== server $s"; cat "$W/$s.log"; done
+  [ $rc = 0 ] && grep -q "^ALL OK" "$W/b.log" && grep -q "^ALL OK" "$W/a.log" \
+    && { echo "PEER SANDBOX OK"; exit 0; }
+  echo "PEER SANDBOX FAILED"; exit 1
+fi
+
+W="$2"; ME="$3"; PY="${PYTHON:-python3}"
+if [ "$ME" = a ]; then MY=$A; OTHER=$B; NAME=ALPHA; PUB=203.0.113.51
+else MY=$B; OTHER=$A; NAME=BRAVO; PUB=203.0.113.52; fi
+mount --make-rprivate / 2>/dev/null || true
+mount -t tmpfs none /run
+L="$W/layers-$ME"; mkdir "$L"; mount -t tmpfs none "$L"
+for d in etc opt var/lib; do
+  n="$L/${d//\//_}"; mkdir "$n.u" "$n.w"
+  mount -t overlay overlay -o "lowerdir=/$d,upperdir=$n.u,workdir=$n.w" "/$d"
+done
+for d in /root /etc/systemd/system /usr/local/bin; do mount -t tmpfs none $d; done
+rm -rf /etc/smartdns* /opt/smartdns-dashboard /var/lib/smartdns-dashboard
+mkdir -p /etc/smartdns /etc/dnsdist
+printf '# the list of both\nexample.com\n' > /etc/smartdns/domains.txt
+echo "SMARTDNS_PUBLIC_IP=$PUB" > /etc/smartdns/smartdns.env
+echo "a-long-demo-password" > /root/.dash-pw
+hostname "dns-$ME"
+
+B_="$W/bin-$ME"; mkdir "$B_"
+cat > "$B_/systemctl" <<'EOF'
+#!/bin/bash
+unit=/etc/systemd/system/smartdns-dashboard.service; pidf=@W@/pid
+pid() { p=$(cat $pidf 2>/dev/null) && kill -0 "$p" 2>/dev/null && echo "$p"; }
+stop() { p=$(pid) && { kill "$p"; while kill -0 "$p" 2>/dev/null; do sleep .1; done; }; rm -f $pidf; }
+start() {
+  cd "$(sed -n 's/^WorkingDirectory=//p' $unit)" || exit 1
+  SMARTDNS_DASH_CONFIG=/etc/smartdns-dashboard/config.ini setsid \
+    $(sed -n 's/^ExecStart=//p' $unit) >>@W@/service.log 2>&1 </dev/null &
+  echo $! > $pidf; sleep 3; pid >/dev/null
+}
+case "$1 $*" in
+  *dnsdist*|*sniproxy*) echo "$*" >> @W@/units.log; [ "$1" = show ] && echo ActiveState=active; exit 0 ;;
+  show*) if p=$(pid); then printf 'ActiveState=active\nSubState=running\nMainPID=%s\n' "$p"; else echo ActiveState=inactive; fi ;;
+  is-active*) p=$(pid) && { [[ "$*" = *--quiet* ]] || echo active; } ;;
+  stop*) stop ;;
+  start*) start ;;
+  restart*) stop; start ;;
+esac
+EOF
+sed -i "s#@W@#$B_#g" "$B_/systemctl"
+printf '#!/bin/sh\nexit 0\n' > "$B_/dnsdist"; chmod +x "$B_"/*
+export PATH="$B_:/usr/local/bin:$PATH" HOME=/root
+# Nothing from the internet in here: the packages fetched before.
+export PIP_NO_INDEX=1 PIP_FIND_LINKS="$W/wheels"
+
+CFG=/etc/smartdns-dashboard/config.ini
+say()  { printf '\n######## %s\n' "$*"; }
+is()   { if [ "$2" = "$3" ]; then echo "ok    $1: $2"; else echo "FAIL  $1: got '$2', want '$3'"; exit 1; fi; }
+has()  { case "$2" in *"$3"*) echo "ok    $1" ;; *) echo "FAIL  $1: '$3' not in: $2"; exit 1 ;; esac; }
+conf() { sed -n "/^\[$1\]/,/^\[/s/^$2 = //p" $CFG; }
+wait_for() { for _ in $(seq 240); do [ -e "$W/$1" ] && return 0; [ -e "$W/failed" ] && exit 1; sleep .5; done
+             echo "FAIL  waited for $1"; touch "$W/failed"; exit 1; }
+trap '[ $? = 0 ] || touch "$W/failed"; systemctl stop 2>/dev/null || true' EXIT
+web()  { curl -s -b "$W/jar-$ME" -c "$W/jar-$ME" "http://$MY:$PORT$1" "${@:2}"; }
+audit() {
+  "$PY" - <<'EOF'
+import sqlite3
+db = sqlite3.connect("/var/lib/smartdns-dashboard/history.db")
+for r in db.execute("select actor, action, outcome, target, detail, diff from audit order by id"):
+    print(" | ".join(str(x) for x in r))
+EOF
+}
+
+say "install $NAME at $MY"
+"$PY" "$W/install.py" --yes --password-file /root/.dash-pw --name "$NAME" \
+  --listen "$MY" --port $PORT --allow-ips "$MY" > "$W/out-$ME" 2>&1 \
+  || { tail -40 "$W/out-$ME"; exit 1; }
+# A stand-in for the generator; the units are the stub's.
+printf '#!/bin/sh\necho regenerated >> %s\n' "$W/regen-$ME" > /usr/local/bin/update-smartdns.sh
+chmod +x /usr/local/bin/update-smartdns.sh
+is "running" "$(smartdns-dashboard status --json | "$PY" -c 'import json,sys; d=json.load(sys.stdin); print(d["service"], d["peer"]["method"])')" "active none"
+ALLOW="$(conf server allow_ips)"
+has "only itself on the allow-list" "$ALLOW" "$MY"
+touch "$W/$ME.installed"
+
+if [ "$ME" = a ]; then
+  wait_for b.installed
+  say "offer to pair"
+  smartdns-dashboard peer pair --show > "$W/offer" 2>&1 || { cat "$W/offer"; exit 1; }
+  has "it shows the address and port" "$(cat "$W/offer")" "port     $PORT"
+  ( umask 077; sed -n 's/^  secret   //p' "$W/offer" > "$W/secret" )
+  is "a secret of 64 hex digits" "$(grep -cE '^[0-9a-f]{64}$' "$W/secret")" 1
+  is "not in the config yet" "$(grep -c "$(cat "$W/secret")" $CFG || true)" 0
+  touch "$W/a.offered"
+  wait_for b.paired
+  say "paired by the hello of $OTHER"
+  is "the other server" "$(conf peer host) $(conf peer api_port) $(conf peer name)" "$OTHER $PORT BRAVO"
+  is "the secret is kept (not shown)" "$([ "$(conf peer api_secret)" = "$(cat "$W/secret")" ] && echo same)" same
+  is "config mode" "$(stat -c %a $CFG)" 600
+  is "on the allow-list" "$(conf server allow_ips)" "$ALLOW, $OTHER"
+  is "the offer is used up" "$(ls /etc/smartdns-dashboard/config.ini.peer-offer 2>/dev/null || true)" ""
+  has "in the audit log by the other's name" "$(audit)" "peer:BRAVO | peer:pair | applied"
+  is "no secret in the audit log" "$(audit | grep -c "$(cat "$W/secret")" || true)" 0
+  is "no secret in the service log" "$(grep -c "$(cat "$W/secret")" "$B_/service.log" || true)" 0
+  touch "$W/a.checked"
+  wait_for b.applied
+  say "the change from $OTHER"
+  has "the list has it" "$(cat /etc/smartdns/domains.txt)" "dl.newgame.net"
+  is "a backup of its own" "$(ls /root/smartdns-backups/ | grep -c '\.peer$')" 1
+  has "regenerated" "$(cat "$W/regen-$ME")" "regenerated"
+  has "and restarted" "$(cat "$B_/units.log")" "restart sniproxy"
+  has "in the audit log" "$(audit)" "peer:BRAVO | mirror:add | applied | dl.newgame.net"
+  touch "$W/a.done"
+  wait_for b.done
+else
+  wait_for a.offered
+  say "pair with $OTHER"
+  out="$(smartdns-dashboard peer pair --host "$OTHER" --port $PORT --secret-file "$W/secret" 2>&1)" \
+    || { echo "$out"; exit 1; }
+  has "paired" "$out" "paired with ALPHA"
+  is "no secret in the output" "$(grep -c "$(cat "$W/secret")" <<<"$out" || true)" 0
+  is "the other server" "$(conf peer host) $(conf peer api_port) $(conf peer name)" "$OTHER $PORT ALPHA"
+  is "on the allow-list" "$(conf server allow_ips)" "$ALLOW, $OTHER"
+  touch "$W/b.paired"
+  wait_for a.checked
+  has "the test goes through the API" "$(smartdns-dashboard peer test)" "signed API"
+  is "status says so" "$(smartdns-dashboard status --json | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["peer"]["method"])')" api
+
+  say "apply to both, from the web page"
+  web /login -d "username=admin&password=a-long-demo-password" >/dev/null
+  csrf="$(web / | sed -n 's/.*data-csrf="\([^"]*\)".*/\1/p' | head -1)"
+  has "the diff, through the API" "$(web /api/peer/diff)" '"in_sync":true'
+  has "ready" "$(web /api/peer/ready)" '"method":"api"'
+  plan="$(web /api/domains/preview -H "X-CSRF-Token: $csrf" -H 'Content-Type: application/json' \
+          -d '{"action": "add", "domain": "dl.newgame.net"}')"
+  token="$("$PY" -c 'import json,sys; print(json.loads(sys.argv[1])["token"])' "$plan")"
+  got="$(web /api/domains/apply-both -H "X-CSRF-Token: $csrf" -H 'Content-Type: application/json' \
+         -d "{\"token\": \"$token\", \"confirm\": \"dl.newgame.net\"}")"
+  is "both applied" "$("$PY" -c 'import json,sys; d=json.loads(sys.argv[1]); print(d["ok"], d["peer"]["method"], d["peer"]["state"], d["local"]["ok"])' "$got")" \
+     "True api changed True"
+  has "the list here has it" "$(cat /etc/smartdns/domains.txt)" "dl.newgame.net"
+  has "in the audit log" "$(audit)" "admin | mirror:add | applied | dl.newgame.net"
+  touch "$W/b.applied"
+  wait_for a.done
+  has "the two are the same" "$(web /api/peer/diff)" '"in_sync":true'
+
+  say "a signature opens nothing else"
+  is "a session cannot call the peer API" "$(web /api/peer/v1/version -o /dev/null -w '%{http_code}')" 401
+  is "a forged signature is refused" "$(curl -s -o /dev/null -w '%{http_code}' \
+     -H 'X-Peer-Key: 0000000000000000' -H "X-Peer-Time: $(date +%s)" \
+     -H 'X-Peer-Nonce: 00000000000000000000000000000000' \
+     -H "X-Peer-Signature: $(printf '0%.0s' $(seq 64))" "http://$OTHER:$PORT/api/peer/v1/version")" 403
+
+  say "unpair"
+  smartdns-dashboard peer unpair >/dev/null
+  is "the allow-list as before" "$(conf server allow_ips)" "$ALLOW"
+  is "the secret is gone" "$(conf peer api_secret)" ""
+  is "status" "$(smartdns-dashboard status --json | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["peer"]["method"])')" ssh
+  touch "$W/b.done"
+fi
+echo "ALL OK"
