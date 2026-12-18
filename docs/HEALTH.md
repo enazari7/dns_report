@@ -14,8 +14,11 @@ runs all of them at once, at most once a minute, for the read-only account too.
   outside the part of the dashboard that answers browsers.
 - Two runs never overlap. A run that finds another one going is dropped, not put
   in a queue. The lock is `/run/smartdns-dashboard/health.lock`.
-- Values of `smartdns.env`, passwords and tokens are taken out of every text
-  before it is stored or shown.
+- Secrets are replaced by `***` in every text before it is stored, shown or
+  sent as an alert: the values of `smartdns.env` variables whose names contain
+  `KEY`, `PASS`, `TOKEN` or `SECRET`, and from the config `secret_key`, the
+  metrics `token`, the Telegram token and the webhook URL. Values shorter than 6
+  characters are left alone.
 - `smartdns-dashboard status` runs no check. It reports what the service found.
 
 ## When something becomes an event
@@ -24,6 +27,8 @@ runs all of them at once, at most once a minute, for the read-only account too.
 |---|---|
 | a service is down, dnsdist was restarted | at once |
 | a DNS query or the relay check fails | after two runs in a row |
+| the relay check was not run because its list files are missing | at once |
+| the Google exit address is not known | never; shown on the panel only |
 | an exit address changed | once for each change; shown for a day |
 | anything that comes and goes (CPU, memory, connection table, sniproxy errors, dropped queries) | after two runs in a row |
 | everything else | at once |

@@ -210,7 +210,10 @@ an error message.
 Variables used: `SMARTDNS_DNSDIST_KEY`, `SMARTDNS_DNSDIST_API_KEY`,
 `SMARTDNS_PUBLIC_IP` (the first choice for `public_ip = auto`) and
 `SMARTDNS_BIND_IPS` (this server's own addresses; commas, spaces, quotes and
-`:port` are all tolerated). Nothing else in the file is looked at.
+`:port` are all tolerated). The values of variables whose names contain `KEY`,
+`PASS`, `TOKEN` or `SECRET` are read as well, only to take them out of what
+the health checks store and show ([HEALTH.md](HEALTH.md)). Nothing else in the
+file is looked at.
 
 ```bash
 # comment
@@ -359,9 +362,18 @@ Python then leaves `getpeercert()` empty. `_cert_covers()` returns `None` for
 | File | Format | Notes |
 |---|---|---|
 | `domains.txt` | as above | atomic write: temp file, mode/owner copied, `os.replace` |
-| `/root/smartdns-backups/domains.txt.<stamp>` | verbatim copy | `shutil.copy2`, before every write |
-| history database | SQLite, see `store.py` | mode 600, WAL |
-| `/metrics` | Prometheus text format | `_render_metrics` in `app.py` |
+| `/root/smartdns-backups/domains.txt.<stamp>` | verbatim copy | `shutil.copy2`, before every write and before a restore |
+| the other server's `domains.txt`, and its backup `<backup_dir>/domains.txt.<stamp>.peer` | as above | only on **Apply to both**, over SSH (`peer.py` → `REMOTE_APPLY`) |
+| `config.ini` | INI, comments kept | `settings.py`: from the Settings panel and `reconfigure`; temp file, mode 600, `os.replace` |
+| `config.ini.<stamp>.bak` | verbatim copy | before every change of `config.ini` |
+| `config.ini.pending` | JSON | the change on trial, until it is kept or undone |
+| `/var/lib/smartdns-dashboard/history.db` | SQLite, see `store.py` | mode 600, WAL |
+| `/var/lib/smartdns-dashboard/identity.json` | JSON | which machine this is, to notice a clone (`identity.py`) |
+| `/var/lib/smartdns-dashboard/update/` | JSON, the downloaded installer, a copy of `updater.py` and of the unit | state of an update (`update.py`, `updater.py`) |
+| `/opt/smartdns-dashboard`, `.previous`, the systemd unit | the program | only during an update, by the installer of the new release (`updater.py`) |
+| `/etc/smartdns-dashboard/cert.pem`, `key.pem` | PEM | only `make-cert`; key mode 600 |
+| `/run/smartdns-dashboard/health.lock` | empty | keeps two rounds of health checks apart |
+| `/metrics` | Prometheus text format | `_render_metrics` in `app.py`; an answer, not a file |
 
 ---
 

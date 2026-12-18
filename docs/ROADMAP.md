@@ -89,7 +89,11 @@ Roughly in the order that would pay off.
 
 1. **Scheduled health snapshot.** A periodic record of allow-list diff, service
    state and error rates, so "when did this change?" is answerable without
-   anyone watching. The store already has the tables.
+   anyone watching. Partly there since 1.5.0: the health checks run on a
+   schedule, what they find becomes an event with its time, a difference
+   between the two lists is an event too, and resource use is kept for a week
+   ([HEALTH.md](HEALTH.md)). Still missing: only the last result of each check
+   is kept, so there is no record of the runs in between.
 2. **RouterOS read-only client**, to turn the triage page's inference into a
    fact and to show the `Permited` list in the UI. Needs a credential story.
 3. **More than two servers.** `[peer]` assumes exactly one. A list of peers
