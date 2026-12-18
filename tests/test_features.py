@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 
 import pytest
 
@@ -209,6 +210,12 @@ def test_traffic_can_be_filtered_to_one_client(client, deployment, log_line,
                    params={"hours": 1, "client_ip": "10.0.0.9"}).json()))
     assert d, "nothing recorded for that client"
     assert sum(s["from_origin"] for s in d["series"]) == 900
+
+
+def test_the_charts_end_at_the_servers_time(client):
+    """Not the browser's: a wrong clock there would cut off the newest bars."""
+    for path in ("/api/traffic", "/api/resources"):
+        assert abs(client.get(path).json()["ts"] - time.time()) < 60, path
 
 
 def test_traffic_rejects_a_bad_client_ip(client):

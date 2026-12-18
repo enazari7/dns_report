@@ -403,6 +403,7 @@ def create_app(cfg: Config) -> FastAPI:
             raise HTTPException(400, "not a plausible IP address")
         return {
             "hours": hours,
+            "ts": time.time(),          # the charts end now, by this clock
             "client_ip": client_ip,
             "bucket_seconds": _bucket_seconds(),
             "series": state.store.traffic_series(hours, client_ip),
@@ -440,7 +441,8 @@ def create_app(cfg: Config) -> FastAPI:
                       hours: int = 3):
         if hours not in (3, 24, 168):
             raise HTTPException(400, "hours must be 3, 24 or 168")
-        return {"enabled": cfg.health_enabled, **state.sampler.view(hours)}
+        return {"enabled": cfg.health_enabled, "ts": time.time(),
+                **state.sampler.view(hours)}
 
     @app.get("/api/events")
     def api_events(sess: dict = Depends(require_session),
