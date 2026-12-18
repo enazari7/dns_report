@@ -17,7 +17,7 @@ import time
 
 import pytest
 
-from smartdns_dash import checks, health, healthcenter, resources
+from smartdns_dash import alerts, checks, health, healthcenter, resources
 from smartdns_dash.config import ConfigError, load
 from smartdns_dash.healthcenter import Busy, HealthCenter
 from smartdns_dash.sources import dnsdist as dd
@@ -1066,9 +1066,65 @@ def test_an_old_result_says_nothing_about_now(center, machine):
     center.run()
     for r in center.results.values():
         r["ran_at"] -= 4 * 3600
-    assert center.findings() == []
+    # What was found stands until a run can tell: not known is not fixed.
+    assert ids(center) == {"health:services"}
     assert {r["level"] for r in center.current()} == {"unknown"}
+    assert all(c["problems"] == [] for c in center.view()["checks"])
     assert center.exits() == {"public": None, "google": None}
+
+
+class Counting(alerts.Notifier):
+    name = "counting"
+
+    def __init__(self):
+        super().__init__()
+        self.sent: list[dict] = []
+
+    def enabled(self):
+        return True
+
+    def send(self, event, lang="en"):
+        self.sent.append(event)
+        return True
+
+
+def test_a_run_that_cannot_tell_neither_closes_nor_reopens(center, machine):
+    """A command that times out once must not close the event and tell
+    everybody again at the next run."""
+    store, told = center.store, Counting()
+
+    def tick():
+        center.run()
+        alerts.reconcile(store, center.findings())
+        alerts.dispatch(store, [told])
+        return [(e["id"], e["resolved_at"]) for e in
+                store.recent_events() if e["fingerprint"] == "health:services"]
+
+    machine.units["unbound"] = "failed/failed"
+    first = tick()
+    assert len(first) == 1 and first[0][1] is None and len(told.sent) == 1
+    machine.say("systemctl show", subprocess.TimeoutExpired("systemctl", 20))
+    assert tick() == first
+    assert center.results["services"]["level"] == "unknown"
+    del machine.outputs["systemctl show"]
+    assert tick() == first and len(told.sent) == 1
+    # It counts on from where it was: the same problem, seen a second time.
+    assert center.results["services"]["problems"][0]["seen"] == 2
+    machine.units["unbound"] = "active/running"
+    assert tick()[0][1] is not None             # a real pass closes it
+
+
+def test_a_check_that_never_can_tell_is_an_event_of_its_own(center, machine):
+    machine.say("systemctl show", subprocess.TimeoutExpired("systemctl", 20))
+    for n in range(healthcenter.UNKNOWN_RUNS):
+        assert "health:services:unknown" not in ids(center)
+        center.run()
+    got = next(f for f in center.findings()
+               if f.fingerprint == "health:services:unknown")
+    assert got.severity == "info" and "3 times in a row" in got.detail["en"]
+    del machine.outputs["systemctl show"]
+    center.run()
+    assert "health:services:unknown" not in ids(center)
 
 
 def test_no_secret_gets_into_a_result(center, machine, deployment):

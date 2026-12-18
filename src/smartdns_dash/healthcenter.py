@@ -39,6 +39,9 @@ FIRST_RUN_S = 30
 MANUAL_S = 60
 # A result this many intervals old says nothing about now.
 TOO_OLD = 3
+# Runs in a row that could not find out: then that is worth an event of its
+# own. The problems found before stay as they were.
+UNKNOWN_RUNS = 3
 
 _LEVELS = {"critical": "bad", "warning": "warn"}
 _SECRET_NAME = re.compile(r"KEY|PASS|TOKEN|SECRET", re.I)
@@ -55,6 +58,15 @@ class Busy(Exception):
 def _short(problem: dict) -> Msg:
     """A result that 1.5.0 left behind does not have one."""
     return problem.get("short") or i18n.plain(problem["subject"])
+
+
+def _standing(r: dict) -> list[dict]:
+    """The problems of the last run that could tell. A run that could not
+    (a command timed out, the check broke, the result is old) changes
+    nothing: its event is neither closed nor opened again."""
+    if r.get("level") != "unknown":
+        return r.get("problems") or []
+    return r.get("carried") or []
 
 
 class HealthCenter:
@@ -201,18 +213,22 @@ class HealthCenter:
         # How many runs in a row, so not after a long break.
         recent = look.now - old.get("ran_at", 0) <= (
             TOO_OLD * self.interval(check.every))
-        before = {p["key"]: p["seen"] for p in old.get("problems", ())
-                  if recent}
+        before = {p["key"]: p["seen"] for p in _standing(old) if recent}
+        level = result.level or max(
+            (_LEVELS.get(p.severity, "ok") for p in result.problems),
+            key=("ok", "warn", "bad").index, default="ok")
         got = {
             "id": check.id, "by": __version__, "ran_at": look.now,
             "took_ms": round(1000 * (time.monotonic() - began)),
-            "level": result.level or max(
-                (_LEVELS.get(p.severity, "ok") for p in result.problems),
-                key=("ok", "warn", "bad").index, default="ok"),
+            "level": level,
             "summary": result.summary, "details": result.details,
             "problems": [{**asdict(p), "seen": before.get(p.key, 0) + 1}
                          for p in result.problems],
         }
+        if level == "unknown":
+            # Not known now: what was found before stands, counted as it was.
+            got["carried"] = _standing(old)
+            got["unknown_runs"] = old.get("unknown_runs", 0) + 1
         got = self._without_secrets(got)
         got["data"] = result.data
         self.results[check.id] = got
@@ -260,7 +276,8 @@ class HealthCenter:
             if r is None:
                 continue
             if now - r["ran_at"] > TOO_OLD * self.interval(check.every):
-                r = {**r, "level": "unknown", "problems": [], "summary": M(
+                r = {**r, "level": "unknown", "problems": [],
+                     "carried": _standing(r), "summary": M(
                     "The last result is too old to say anything about now.",
                     "آخرین نتیجه قدیمی‌تر از آن است که چیزی دربارهٔ حالا "
                     "بگوید.")}
@@ -272,7 +289,19 @@ class HealthCenter:
         each check, however many things it found."""
         out = []
         for r in self.current():
-            found = [p for p in r["problems"] if 0 < p["needs"] <= p["seen"]]
+            if r.get("unknown_runs", 0) >= UNKNOWN_RUNS:
+                n = r["unknown_runs"]
+                out.append(Finding(
+                    f"health:{r['id']}:unknown", "health", "info", r["id"],
+                    M(f"This check could not find out {n} times in a row: "
+                      f"{r['summary']['en']}",
+                      f"این بررسی {i18n.fa(n)} بار پشت سر هم نتوانست چیزی "
+                      f"بفهمد: {r['summary']['fa']}"),
+                    parts=[{"key": "unknown", "severity": "info",
+                            "detail": r["summary"],
+                            "short": M("not known", "معلوم نیست")}]))
+            found = [p for p in _standing(r)
+                     if 0 < p["needs"] <= p["seen"]]
             if found:
                 out.append(Finding(
                     f"health:{r['id']}", "health",
