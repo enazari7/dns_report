@@ -32,6 +32,12 @@ def plain(text: str) -> Msg:
     return {"en": text, "fa": text}
 
 
+def ltr(text: object) -> str:
+    """A path, an address or a program's own words inside a Persian
+    sentence: isolated, so that they keep their order."""
+    return f"\u2066{text}\u2069"
+
+
 def pick(msg: Msg | str | None, lang: str = DEFAULT_LANG) -> str:
     if msg is None:
         return ""
@@ -315,12 +321,14 @@ def peer_reminder(peer_name: str) -> Msg:
         "بین دو نیم‌سرور جابه‌جا می‌شوند.")
 
 
-def stale_message(unit: str, started_ago: str, config_ago: str) -> Msg:
+def stale_message(unit: str, started_ago: Msg | str,
+                  config_ago: Msg | str) -> Msg:
     return M(
-        f"{unit} started {started_ago} but its config was modified "
-        f"{config_ago}. The process is still serving the OLD routing table. "
-        f"Run the update script and restart {unit}.",
-        f"سرویس {unit} {started_ago} شروع شده اما کانفیگش {config_ago} تغییر "
+        f"{unit} started {pick(started_ago)} but its config was modified "
+        f"{pick(config_ago)}. The process is still serving the OLD routing "
+        f"table. Run the update script and restart {unit}.",
+        f"سرویس {unit} {pick(started_ago, 'fa')} شروع شده اما کانفیگش "
+        f"{pick(config_ago, 'fa')} تغییر "
         f"کرده. این پروسه هنوز جدول مسیریابی قدیمی را سرو می‌کند. اسکریپت "
         f"update را اجرا کن و {unit} را ری‌استارت کن.")
 
@@ -613,3 +621,70 @@ MIRROR_LOCAL_FAILED = M(
     "تغییر روی سرور دیگر موفق بود اما اینجا شکست خورد، پس اکنون دو سرور "
     "متفاوت‌اند. قبل از رها کردن این را درست کن: یا اینجا دوباره تلاش کن، یا "
     "سرور دیگر را از پشتیبانش برگردان.")
+
+LIST_BEING_WRITTEN = M(
+    "Another change of the allow-list is being written right now, perhaps one "
+    "sent from the other server. Nothing was changed; try again in a minute.",
+    "تغییر دیگری در لیست دامنه‌ها همین حالا در حال نوشتن است، شاید از طرف "
+    "سرور دیگر. چیزی تغییر نکرد؛ یک دقیقهٔ دیگر دوباره امتحان کن.")
+
+
+# -- refusals of a request -------------------------------------------------
+
+PLAN_EXPIRED = M(
+    "plan not found or expired - re-run the preview",
+    "این پیش‌نمایش پیدا نشد یا منقضی شده — پیش‌نمایش را دوباره بگیر")
+
+
+def type_to_confirm(target: str) -> Msg:
+    return M(f"type {target!r} exactly to confirm",
+             f"برای تأیید، دقیقاً {ltr(target)} را تایپ کن")
+
+
+TYPE_RESTORE = M("type RESTORE to confirm",
+                 "برای تأیید، RESTORE را تایپ کن")
+NOT_AN_IP = M("not a plausible IP address", "یک نشانی IP معتبر نیست")
+RESOLVER_NOT_IP = M("resolver must be an IP address",
+                    "resolver باید یک نشانی IP باشد")
+NOT_A_HOSTNAME = M("not a hostname", "این نام میزبان نیست")
+PROBE_OFF = M("the active probe is disabled in config.ini",
+              "آزمایش فعال در config.ini خاموش است")
+UNKNOWN_LOG = M("unknown log", "چنین لاگی نیست")
+NOT_WATCHED_UNIT = M("not a watched unit", "این سرویس زیر نظر نیست")
+PEER_PASTE = M("Peer not configured - use paste mode.",
+               "سرور دوم تنظیم نشده — از حالت paste استفاده کن.")
+PASTE_TOO_LARGE = M("pasted list is implausibly large",
+                    "لیست چسبانده‌شده بیش از اندازه بزرگ است")
+PREVIEW_ACTIONS = M(
+    "action must be add, disable, enable, tag, group-disable, group-enable "
+    "or dedupe",
+    "action باید یکی از add، disable، enable، tag، group-disable، "
+    "group-enable یا dedupe باشد")
+BACKUP_NOT_FOUND = M("backup not found", "این پشتیبان پیدا نشد")
+PW_ACTIONS = M("action must be 'start' or 'stop'",
+               "action باید 'start' یا 'stop' باشد")
+PW_OFF = M(
+    "portwatch is disabled in config.ini - it runs a continuous packet "
+    "capture, so it is opt-in",
+    "پایش پورت در config.ini خاموش است — یک ضبط پیوستهٔ بسته‌ها اجرا "
+    "می‌کند، پس فقط با روشن‌کردن عمدی کار می‌کند")
+
+
+def portwatch_failed(why: object) -> Msg:
+    return M(f"The port watch could not start: {why}",
+             f"پایش پورت شروع نشد: {ltr(why)}")
+
+
+def peer_failed(why: object) -> Msg:
+    """What ssh or the other server said, which has no translation."""
+    return M(f"Comparing with the other server failed: {why}",
+             f"مقایسه با سرور دیگر ناموفق بود: {ltr(why)}")
+
+
+def peer_said(why: object) -> Msg:
+    return M(str(why), ltr(why))
+
+
+def mirror_stopped(why: object) -> Msg:
+    return M(f"Applying the change to both servers stopped: {why}",
+             f"اعمال تغییر روی هر دو سرور متوقف شد: {ltr(why)}")

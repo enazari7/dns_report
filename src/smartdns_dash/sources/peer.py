@@ -13,8 +13,11 @@ Two modes:
 * **paste** - no connectivity needed. You run one command on the other box and
   paste the output. Slower, but always available.
 
-The SSH call is deliberately read-only: it runs ``cat`` on one fixed path and
-nothing else, with BatchMode so it can never hang on a password prompt.
+Three fixed remote commands are run over SSH, always with BatchMode so none
+can hang on a password prompt: ``cat`` of the list (read-only), the peer's
+``smartdns-dashboard --version`` (read-only), and REMOTE_APPLY below, which
+replaces the peer's list and restarts its services - only from "apply to
+both", behind the same guards as a change here.
 """
 
 from __future__ import annotations
@@ -63,13 +66,15 @@ def fetch_via_ssh(host: str, user: str = "root", port: int = 22,
     remote = f"cat -- {_shquote(path)}"
     cmd = ssh_command(host, user, port, key, timeout, remote)
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True,
-                              encoding="utf-8", errors="replace",
+        # Bytes: text mode would make a line of every lone "\r", which
+        # parse() does not, and the same file would differ from itself.
+        proc = subprocess.run(cmd, capture_output=True,
                               timeout=timeout + 10)
     except subprocess.TimeoutExpired:
         raise PeerError(f"ssh to {host} timed out")
     if proc.returncode != 0:
-        err = (proc.stderr or "").strip().splitlines()
+        err = (proc.stderr or b"").decode("utf-8", "replace").strip() \
+            .splitlines()
         hint = ""
         joined = " ".join(err).lower()
         if "permission denied" in joined or "publickey" in joined:
@@ -79,7 +84,8 @@ def fetch_via_ssh(host: str, user: str = "root", port: int = 22,
             hint = " - is the peer reachable from this box?"
         raise PeerError((err[-1] if err else f"ssh exited {proc.returncode}")
                         + hint)
-    return proc.stdout
+    # As parse() reads a file: dom.to_bytes() gives the bytes back.
+    return proc.stdout.decode("utf-8", "surrogateescape")
 
 
 def _shquote(s: str) -> str:
@@ -186,8 +192,19 @@ def compare(local_path: str, peer_text: str, my_name: str,
     result = dom.diff_lists(mine.normalized(), theirs, my_name, their_name)
     result["my_count"] = len(mine.normalized())
     result["their_count"] = len(theirs)
+    # Which file each one has: for the alert, when they differ.
+    result["my_sha256"], result["my_lines"] = mine.sha256, len(mine.lines)
+    result["their_sha256"], result["their_lines"] = text_sha256_lines(
+        peer_text)
     # diff_lists already supplies a bilingual message.
     return result
+
+
+def text_sha256_lines(text: str) -> tuple[str, int]:
+    """Checksum and number of lines of a list read as parse() reads one."""
+    data = dom.to_bytes(text)
+    return (hashlib.sha256(data).hexdigest(),
+            data.count(b"\n") + (not data.endswith(b"\n") and bool(data)))
 
 
 PASTE_HINT = i18n.PASTE_HINT
@@ -240,10 +257,17 @@ NAME=$(basename "$DOMAINS")
 # A symlink stays one: the file it points to is the one to replace.
 DOMAINS=$(readlink -f "$DOMAINS")
 TMP="$DOMAINS.dash.tmp"
-trap 'rm -f "$TMP"' EXIT
 sum() { sha256sum < "$1" | cut -d' ' -f1; }
 # In a subshell, so that a lost connection cannot stop the rest half-way.
 say() { (echo "$1") 2>/dev/null || :; }
+# The lock the dashboard over here takes for its own changes of the list
+# (domains.lock_path): one writer at a time, and nobody waits. Held until the
+# end; the update script and systemctl do not get it.
+if command -v flock >/dev/null 2>&1; then
+  exec 9>>"$(dirname "$DOMAINS")/.$(basename "$DOMAINS").dash.lock"
+  if ! flock -n 9; then cat >/dev/null || :; say "LOCKED=1"; exit 7; fi
+fi
+trap 'rm -f "$TMP"' EXIT
 
 cat > "$TMP"
 if [ "$(sum "$TMP")" != "$NEW" ]; then say "RECEIVED=incomplete"; exit 5; fi
@@ -257,14 +281,15 @@ chmod --reference="$DOMAINS" "$TMP" 2>/dev/null || true
 chown --reference="$DOMAINS" "$TMP" 2>/dev/null || true
 mv "$TMP" "$DOMAINS"
 say "WROTE=ok"
-if ! OUT=$("$UPDATE" 2>&1 </dev/null); then
+if ! OUT=$("$UPDATE" 2>&1 </dev/null 9>&-); then
   say "UPDATE=failed"
-  cp -p "$BAK" "$DOMAINS"; "$UPDATE" >/dev/null 2>&1 </dev/null || true
+  cp -p "$BAK" "$DOMAINS"; "$UPDATE" >/dev/null 2>&1 </dev/null 9>&- || true
   say "ROLLED_BACK=1"; (echo "$OUT" | tail -n 5 >&2) || :; exit 3
 fi
 say "UPDATE=ok"
 for unit in $RESTART; do
-  if systemctl restart "$unit" >/dev/null 2>&1; then say "RESTART_$unit=ok";
+  if systemctl restart "$unit" >/dev/null 2>&1 9>&-; then
+    say "RESTART_$unit=ok";
   else say "RESTART_$unit=failed"; exit 4; fi
 done
 say "DONE=1"
@@ -346,7 +371,10 @@ def apply_remote(host: str, user: str, port: int, key: str, timeout: int,
         hint = " - key auth to the peer is not set up (README section 5)"
     elif "ROLLED_BACK" in said:
         hint = " - the peer rolled its own change back, so it is unchanged"
-    if "RECEIVED" in said:
+    if "LOCKED" in said:
+        result["error"] = ("another change of the list is being written "
+                           "over there; nothing was changed")
+    elif "RECEIVED" in said:
         result["error"] = "the list did not arrive completely"
     elif result["differs"]:
         result["error"] = "the peer's file is not the one expected"
@@ -355,21 +383,3 @@ def apply_remote(host: str, user: str, port: int, key: str, timeout: int,
                             else f"ssh exited {proc.returncode}") + hint)
     return result
 
-
-def read_remote_mtime(host: str, user: str, port: int, key: str, timeout: int,
-                      path: str) -> float | None:
-    """Peer's allow-list mtime, so a mirrored write can refuse when the two
-    files are already out of step."""
-    cmd = ssh_command(host, user, port, key, timeout,
-                      f"stat -c %Y -- {_shquote(path)}")
-    try:
-        proc = subprocess.run(cmd, capture_output=True, text=True,
-                              timeout=timeout + 10)
-    except subprocess.TimeoutExpired:
-        return None
-    if proc.returncode != 0:
-        return None
-    try:
-        return float((proc.stdout or "").strip())
-    except ValueError:
-        return None

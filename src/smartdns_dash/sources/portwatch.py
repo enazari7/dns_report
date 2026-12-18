@@ -18,7 +18,8 @@ Implementation notes:
 * A capture is bounded by ``max_runtime_s`` so a forgotten watcher cannot run
   forever on a box that also carries live traffic.
 * The BPF filter is built from a validated client IP only - never from free
-  text - so there is no filter-injection surface.
+  text, and never with an IPv6 scope id, which is free text after the `%` -
+  so there is no filter-injection surface.
 """
 
 from __future__ import annotations
@@ -58,6 +59,8 @@ def build_filter(client_ip: str | None, ignore_ports: Sequence[int]) -> str:
     parts = ["tcp[tcpflags] & tcp-syn != 0"]
     if client_ip:
         ip = ipaddress.ip_address(client_ip)  # raises on anything unsafe
+        if getattr(ip, "scope_id", None) is not None:
+            raise ValueError(f"{client_ip!r}: an address without a scope id")
         parts.append(f"host {ip}")
     for p in ignore_ports:
         parts.append(f"not port {int(p)}")

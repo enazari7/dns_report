@@ -210,21 +210,64 @@ def rule_problem_rate(rate_info: dict, threshold: float = 0.25,
         short=M(f"{pct}%", f"{i18n.fa(pct)}٪"))]
 
 
+def _list_of(diff: dict, side: str) -> tuple[str, str]:
+    """Which list one server has, in a few words: names, lines, checksum."""
+    sha = diff.get(f"{side}_sha256")
+    if not sha:
+        return "not known", "نامعلوم"
+    n, lines = diff.get(f"{side}_count") or 0, diff.get(f"{side}_lines") or 0
+    return (f"{n} names in {lines} lines, sha256 {sha[:12]}",
+            f"{i18n.fa(n)} نام در {i18n.fa(lines)} خط، "
+            f"sha256 {i18n.ltr(sha[:12])}")
+
+
 def rule_peer_diverged(diff: dict | None) -> list[Finding]:
     if not diff or diff.get("in_sync") is not False:
         return []
-    n_mine = len(diff.get("only_mine") or [])
-    n_theirs = len(diff.get("only_theirs") or [])
+    here, there = _list_of(diff, "my"), _list_of(diff, "their")
+    split = diff.get("split")
+    if split:
+        # "Apply to both" stopped half-way: say which side has which list.
+        what = f"{split.get('action')} {split.get('target')}"
+        peer_new = split.get("peer") == "changed"
+        mine = split.get("here_changed")
+        detail = M(
+            f"\"Apply to both\" ({what}) stopped half-way, and the two "
+            "servers' allow-lists differ now. Here: "
+            f"{here[0]}, {'changed' if mine else 'not changed'}. On "
+            f"{diff.get('their_name', 'the peer')}: "
+            + (f"the new list, {there[0]}." if peer_new else
+               "not known whether it has the old list or the new one: the "
+               "connection ended before it answered.")
+            + " This stays open until the two lists are the same again; "
+            "they are compared every few minutes.",
+            f"«اعمال روی هر دو» ({i18n.ltr(what)}) نیمه‌کاره ماند و لیست دو "
+            f"سرور اکنون یکسان نیست. اینجا: {here[1]}، "
+            f"{'تغییر کرده' if mine else 'تغییر نکرده'}. روی "
+            f"{diff.get('their_name', 'سرور دیگر')}: "
+            + (f"لیست جدید، {there[1]}." if peer_new else
+               "معلوم نیست لیست قبلی را دارد یا جدید را: ارتباط پیش از "
+               "جواب قطع شد.")
+            + " این هشدار باز می‌ماند تا دو لیست دوباره یکی شوند؛ هر چند "
+            "دقیقه دوباره مقایسه می‌شوند.")
+    else:
+        n_mine = len(diff.get("only_mine") or [])
+        n_theirs = len(diff.get("only_theirs") or [])
+        sides = (f" Here: {here[0]}. There: {there[0]}."
+                 if diff.get("my_sha256") else "",
+                 f" اینجا: {here[1]}. آنجا: {there[1]}."
+                 if diff.get("my_sha256") else "")
+        detail = M(f"The two servers' allow-lists differ: {n_mine} here only, "
+                   f"{n_theirs} there only. Clients alternate between the "
+                   "nameservers, so this shows up as a game that works every "
+                   "other launch." + sides[0],
+                   f"لیست دو سرور یکسان نیست: {i18n.fa(n_mine)} فقط اینجا، {i18n.fa(n_theirs)} فقط "
+                   "آنجا. کلاینت‌ها بین نیم‌سرورها جابه‌جا می‌شوند، پس این به‌شکل "
+                   "بازی‌ای که یک بار در میان کار می‌کند ظاهر می‌شود." + sides[1])
     return [Finding(
         fingerprint="peer:diverged",
         kind="peer", severity="warning", subject=diff.get("their_name", "peer"),
-        detail=M(f"The two servers' allow-lists differ: {n_mine} here only, "
-                 f"{n_theirs} there only. Clients alternate between the "
-                 "nameservers, so this shows up as a game that works every "
-                 "other launch.",
-                 f"لیست دو سرور یکسان نیست: {i18n.fa(n_mine)} فقط اینجا، {i18n.fa(n_theirs)} فقط "
-                 "آنجا. کلاینت‌ها بین نیم‌سرورها جابه‌جا می‌شوند، پس این به‌شکل "
-                 "بازی‌ای که یک بار در میان کار می‌کند ظاهر می‌شود."),
+        detail=detail,
         short=M("another list", "لیست متفاوت"))]
 
 
