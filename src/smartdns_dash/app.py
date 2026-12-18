@@ -15,6 +15,7 @@ import time
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request, Response
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import (
     HTMLResponse,
     PlainTextResponse,
@@ -39,6 +40,29 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # Seconds to stall a failed login before answering. Slows password guessing;
 # the per-source rate limit is the real defence. Tests set this to 0.
 FAILED_LOGIN_DELAY = 0.5
+
+# What the login page may say. The address carries only the key: a link can
+# not put words of its own on the real login page.
+LOGIN_ERRORS = {
+    "bad": i18n.M("Invalid credentials.",
+                  "نام کاربری یا رمز عبور درست نیست."),
+    "locked": i18n.M("Too many failed attempts. Try again in {n} minutes.",
+                     "تلاش ناموفق بیش از حد. {n} دقیقهٔ دیگر دوباره امتحان کن."),
+}
+
+# A refused CSRF token is written down under the action's own name where it
+# has one; otherwise under its path, as a viewer's refusal is.
+CSRF_ACTIONS = {"/api/health/run": "health-check", "/api/events/ack": "ack-event",
+                "/api/probe": "probe", "/api/backups/restore": "restore",
+                "/logout": "logout"}
+
+
+class CsrfRefused(HTTPException):
+    """A missing or wrong CSRF token. Audited by the handler in create_app."""
+
+    def __init__(self, who: str, ip: str, action: str):
+        super().__init__(status_code=403, detail="bad or missing CSRF token")
+        self.who, self.ip, self.action = who, ip, action
 
 
 class Static(StaticFiles):
@@ -183,7 +207,22 @@ def create_app(cfg: Config) -> FastAPI:
     def require_csrf(request: Request, sess: dict) -> None:
         given = request.headers.get("X-CSRF-Token")
         if not auth.check_csrf(cfg.secret_key, sess.get("jti", ""), given):
-            raise HTTPException(status_code=403, detail="bad or missing CSRF token")
+            path = request.url.path.removeprefix(cfg.root_path)
+            raise CsrfRefused(*actor(sess, request), CSRF_ACTIONS.get(
+                path, path.removeprefix("/api/")))
+
+    def settings_csrf(request: Request, sess: dict) -> None:
+        """The settings record their own refusals, under the action's name."""
+        try:
+            require_csrf(request, sess)
+        except CsrfRefused as exc:
+            raise HTTPException(exc.status_code, exc.detail) from None
+
+    @app.exception_handler(CsrfRefused)
+    async def csrf_refused(request: Request, exc: CsrfRefused):
+        await asyncio.to_thread(state.store.audit, exc.who, exc.action,
+                                "refused", actor_ip=exc.ip, detail=exc.detail)
+        return await http_exception_handler(request, exc)
 
     @app.middleware("http")
     async def ip_allowlist(request: Request, call_next):
@@ -220,14 +259,20 @@ def create_app(cfg: Config) -> FastAPI:
 
     # -- auth ----------------------------------------------------------
     @app.get("/login", response_class=HTMLResponse)
-    async def login_page(request: Request, error: str = ""):
+    async def login_page(request: Request, error: str = "",
+                         minutes: str = ""):
         if session_of(request):
             return RedirectResponse(cfg.root_path + "/", status_code=302)
+        lang = i18n.normalize_lang(cfg.language)
+        n = max(1, min(int(minutes) if minutes.isdigit() else 1,
+                       throttle.lockout_s // 60 + 1))
+        said = i18n.pick(LOGIN_ERRORS.get(error), lang).format(
+            n=i18n.fa(n) if lang == "fa" else n)
         return templates.TemplateResponse(request, "login.html", {
-            "error": error,
+            "error": said,
             "server_name": cfg.display_name,
             "base": cfg.root_path,
-            "lang": i18n.normalize_lang(cfg.language),
+            "lang": lang,
             "insecure": (cfg.is_public_bind and not over_https(request)
                          and client_addr(request) not in configmod.LOOPBACK),
         })
@@ -238,10 +283,14 @@ def create_app(cfg: Config) -> FastAPI:
         ip = client_addr(request)
         wait = throttle.locked_for(ip)
         if wait > 0:
+            known = any(auth.constant_time_user_check(username, name)
+                        for name, _ in accounts.values())
+            await asyncio.to_thread(
+                state.store.audit, username if known else "?", "login",
+                "refused", actor_ip=ip, detail="too many failed attempts")
             return RedirectResponse(
-                cfg.root_path + "/login?error=Too+many+failed+attempts."
-                f"+Try+again+in+{int(wait / 60) + 1}+minutes.",
-                status_code=302)
+                cfg.root_path + "/login?error=locked"
+                f"&minutes={int(wait / 60) + 1}", status_code=302)
 
         role, stored = None, cfg.password_hash
         for r, (name, hashed) in accounts.items():
@@ -260,9 +309,8 @@ def create_app(cfg: Config) -> FastAPI:
                               actor_ip=ip,
                               detail="" if known else "unknown user name")
             await asyncio.sleep(FAILED_LOGIN_DELAY)  # blunt the guessing rate
-            return RedirectResponse(
-                cfg.root_path + "/login?error=Invalid+credentials",
-                status_code=302)
+            return RedirectResponse(cfg.root_path + "/login?error=bad",
+                                    status_code=302)
 
         throttle.reset(ip)
         token = auth.make_token(cfg.secret_key, username, cfg.session_hours,
@@ -277,7 +325,12 @@ def create_app(cfg: Config) -> FastAPI:
         return resp
 
     @app.post("/logout")
-    async def logout():
+    async def logout(request: Request, csrf: str = Form("")):
+        # Without the token any page could sign the operator out.
+        sess = session_of(request)
+        if sess and not auth.check_csrf(cfg.secret_key, sess.get("jti", ""),
+                                        csrf):
+            raise CsrfRefused(*actor(sess, request), "logout")
         resp = RedirectResponse(cfg.root_path + "/login", status_code=302)
         for name in cookies.values():
             resp.delete_cookie(name, path=(cfg.root_path or "") + "/")
@@ -1041,7 +1094,7 @@ def create_app(cfg: Config) -> FastAPI:
         return state.portwatcher.snapshot()
 
     settings_api.register(app, cfg, state, settings_api.Guards(
-        require_session, require_operator, require_csrf, actor, client_addr))
+        require_session, require_operator, settings_csrf, actor, client_addr))
 
     # -- SSE -----------------------------------------------------------
     @app.get("/events")

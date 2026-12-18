@@ -164,7 +164,7 @@ def test_the_login_keeps_its_throttle_over_plain_http(
         for _ in range(cfg.max_login_attempts):
             login(c, "wrong")
         locked = login(c, deployment.password)
-        assert "Too+many" in locked.headers["location"]
+        assert "/login?error=locked&" in locked.headers["location"]
         assert "set-cookie" not in locked.headers
 
 
@@ -228,8 +228,11 @@ def test_a_login_over_https_is_not_in_the_way_of_one_over_http(
         c.cookies.clear()
         plain = c.post("/login", data=form, follow_redirects=False)
         assert not names(secure) & names(plain)
-        assert c.get("/", follow_redirects=False).status_code == 200
-        assert names(c.post("/logout", follow_redirects=False)
+        page = c.get("/", follow_redirects=False)
+        assert page.status_code == 200
+        token = page.text.split('name="csrf" value="')[1].split('"')[0]
+        assert names(c.post("/logout", data={"csrf": token},
+                            follow_redirects=False)
                      ) == names(secure) | names(plain)
         # Up to 1.5.0 the one name was also used over HTTP.
         c.cookies.clear()

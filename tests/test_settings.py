@@ -641,6 +641,19 @@ def test_without_the_csrf_token_nothing_is_changed(cfg, signed_in):
     assert _ini(cfg.path) == before
 
 
+def test_a_missing_csrf_token_is_recorded_once(cfg, signed_in):
+    """Under the action's own name, as every other refusal here."""
+    with signed_in(cfg) as c:
+        c.h = {}
+        for path in WRITES:
+            assert c.do(path, **PEER, allow_ips=[]).status_code == 403
+        log = [(e["action"], e["outcome"]) for e in
+               c.get("/api/audit").json()["entries"] if e["action"] != "login"]
+    assert len(log) == len(WRITES)
+    assert {o for _, o in log} == {"refused"}
+    assert all(a.startswith(("settings:", "peer-test")) for a, _ in log), log
+
+
 def test_the_settings_have_no_secrets(cfg, signed_in):
     with signed_in(cfg) as c:
         text = c.get("/api/settings").text
