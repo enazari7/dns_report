@@ -43,6 +43,9 @@ Also:
 - `reconfigure` is in the audit log (actor `cli/root`), refusals included; so is
   a change on trial that it ends.
 - CPU steal time is shown beside the processor use.
+- After an "Apply to both" that changed one server but not the other, the alert
+  "the two servers' lists differ" opens at once, with which list each server now
+  has, and stays open until the lists match again.
 
 ### Changed
 - The unbound check asks unbound itself (`unbound-control get_option`,
@@ -60,6 +63,16 @@ Also:
 - More changes ask for the typed lock-out confirmation: removing the trusted
   proxy that brings you, and listening on another address than the one you came
   in on.
+- Every refused action is in the audit log, as the docs say: domain changes
+  and restores, "Apply to both" that stops early, a missing CSRF token, a login
+  during the lockout, Check now, the probe and the port watch.
+- Long history reads (14-day traffic, top talkers) no longer hold up writing it,
+  and the pollers have threads of their own: a slow SSH call or apply cannot
+  stall the live feed.
+- About 25 more server messages are in Persian too.
+- The login page shows only its own messages; signing out needs the page's
+  token.
+- Charts end at the server's time, not the browser's.
 
 ### Fixed
 - With alerts off, events that were open stayed open.
@@ -77,6 +90,22 @@ Also:
 - The panel and `reconfigure` could overwrite each other's change of config.ini;
   a key written in capitals got a second line.
 - The webhook URL could appear in a check's details.
+- Control characters in a comment or a disable reason could make the two
+  readings of the domain list disagree; the list from the other server arrives
+  byte for byte.
+- Dedupe kept CRLF line ends and other bytes only in some actions; a list that
+  is not UTF-8 near a duplicate gave an error 500.
+- An IPv6 address with a scope id was accepted as a client address.
+- A change on this server and one arriving from the other server could write
+  the list at the same time.
+- A plan was lost when the list was busy; it stays for the next try.
+- Acknowledging an event with something that is no id gave an error 500.
+- Web UI: an older answer no longer overwrites a newer one (Logs, Registry,
+  Audit, Lookup); Logs and backup diff go to the login page when the session has
+  ended; the Debug client table no longer grows without end; a reconnect asks
+  the server only for what changed; an unknown health check no longer empties the
+  Health page; the change history shows the date; paths and addresses stay in
+  order in Persian sentences; typed confirmations have labels.
 
 ### Docs
 - The dnsdist console examples keep the key out of the process list; the viewer
