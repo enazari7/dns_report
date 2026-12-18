@@ -62,8 +62,9 @@ why the write path is built the way it is (§5) and why the probe (§6) exists.
 
 ```
 src/smartdns_dash/
-├── __main__.py      CLI: run / doctor / check / reconfigure / make-cert /
-│                    selftest / hash-password / secret / update / demo
+├── __main__.py      CLI: run / check / doctor / status / make-cert /
+│                    reconfigure / update / hash-password / secret / report /
+│                    selftest / demo
 ├── config.py        INI parsing, env-file parsing, identity auto-detection
 ├── preflight.py     port safety and environment checks
 ├── expose.py        where it listens, who may connect, which proxy is trusted:

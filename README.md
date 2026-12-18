@@ -302,8 +302,9 @@ on a private network. What does not change: the login, its lockout after
 repeated failures, and the refused ports.
 
 A new address, port or list of allowed addresses that is saved in the Settings
-panel is on trial: press **Keep** within 2 minutes, or the old settings come back
-by themselves. So a typo cannot lock you out for good.
+panel is on trial, and so is a new trusted proxy while there is a list of allowed
+addresses: press **Keep** within 2 minutes, or the old settings come back by
+themselves. So a typo cannot lock you out for good.
 
 ### Behind nginx on another server
 
@@ -320,7 +321,7 @@ On the proxy, start from [`deploy/nginx.conf.example`](deploy/nginx.conf.example
 Two things in it must stay: `X-Forwarded-For`, or everybody is the proxy, and
 
 ```nginx
-proxy_buffering off;   # the live feed is SSE; without this it arrives late
+proxy_buffering off;   # the live feed is SSE, and must not be buffered
 ```
 
 The port itself still answers everybody who reaches it. Let only the proxy
@@ -604,8 +605,11 @@ dropped. A proxy that serves plain HTTP has to say so with `X-Forwarded-Proto`;
 without that header the dashboard takes it for HTTPS and marks the cookie
 `Secure`, which a browser keeps from plain HTTP.
 
-**Live feed updates in clumps, or not at all, behind nginx.** `proxy_buffering
-off;` is missing. The feed is SSE and nginx buffers it by default.
+**Live feed updates in clumps, or not at all, behind a proxy.** Something on
+the way buffers it. The feed is SSE; the dashboard sends `X-Accel-Buffering: no`
+with it, which turns nginx's buffering off for the feed unless the header is
+dropped (`proxy_ignore_headers`). Other proxies do not know that header: turn
+buffering off there (`proxy_buffering off;` in an nginx-style config).
 
 **Everyone gets locked out of login at once behind a proxy.** `behind_proxy` is
 false, so every request looks like it comes from the proxy and they share one
@@ -739,9 +743,9 @@ smartdns-dashboard/
 │   ├── frontend.test.mjs       the page's scripts, with a pretend page (node)
 │   └── test_installer.py       install.py integrity and non-interactive flags
 └── src/smartdns_dash/
-    ├── __main__.py             run / doctor / check / reconfigure /
-    │                           make-cert / selftest / report / hash-password /
-    │                           update / demo
+    ├── __main__.py             run / check / doctor / status / make-cert /
+    │                           reconfigure / update / hash-password / secret /
+    │                           report / selftest / demo
     ├── demo/                   simulated server for `demo`; unknown to the app
     ├── report.py               read-only traffic report from the history
     ├── config.py               INI + env parsing, identity auto-detection

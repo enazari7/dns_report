@@ -27,8 +27,9 @@ proxy keeps them, and one behind an SSH tunnel stays there.
   current value and the 7-day peak and one span for all; below them one tile per
   check. What is wrong comes first and is open, the rest is closed.
 - **Settings → Access is one form:** listen on, port, allowed addresses, trusted
-  proxy. Only what can lock you out (address, port, allowed addresses) asks
-  "Keep these settings?" for 2 minutes.
+  proxy. Only what can lock you out (address, port, allowed addresses, and the
+  trusted proxy while there are allowed addresses) asks "Keep these settings?"
+  for 2 minutes.
 - **Trusted proxy**, e.g. nginx on another server: the allowed addresses, the
   login lockout and the audit log then see the real client. You can log in
   through the proxy and directly.
