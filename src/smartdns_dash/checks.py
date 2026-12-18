@@ -382,8 +382,20 @@ def server(look: Look) -> Result:
             needs=needs, fix=fix))
 
     cpu = look.sampler.average("cpu", 5)
+    steal = look.sampler.average("steal", 5)
+    stolen = steal is not None and steal >= 5
     judge("cpu", "CPU", "پردازنده", None if cpu is None else round(cpu, 1),
-          cfg.health_cpu_percent, "", 2, "ps aux --sort=-%cpu | head")
+          cfg.health_cpu_percent,
+          f"(steal {round(steal, 1):g}%)" if stolen else "", 2,
+          "ps aux --sort=-%cpu | head")
+    if stolen and problems and problems[-1].key == "cpu":
+        # Not this server's own work: the host is short of processor time.
+        s = round(steal, 1)
+        problems[-1].detail = M(
+            problems[-1].detail["en"] + f" Of this, {s:g}% is steal: time "
+            "the host gave to other machines.",
+            problems[-1].detail["fa"] + f" {_n(s)}٪ از آن steal است: وقتی "
+            "که میزبان به ماشین‌های دیگر داده است.")
     mem = resources.memory()
     judge("memory", "Memory", "حافظه", mem["percent"],
           cfg.health_memory_percent,

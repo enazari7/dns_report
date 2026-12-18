@@ -106,13 +106,14 @@ def conntrack() -> dict | None:
     return {"count": count, "max": limit, "percent": percent(count, limit)}
 
 
-def cpu_ticks() -> tuple[int, int] | None:
-    """(busy, all) since the start of this machine."""
+def cpu_ticks() -> tuple[int, int, int] | None:
+    """(busy, all, steal) since the start of this machine. Busy includes
+    steal: time the host gave to another machine is not this one's to use."""
     f = _read("/proc/stat").partition("\n")[0].split()[1:9]
     if len(f) < 8:
         return None
-    t = [int(x) for x in f]          # user nice system idle iowait irq ...
-    return sum(t) - t[3] - t[4], sum(t)
+    t = [int(x) for x in f]     # user nice system idle iowait irq softirq steal
+    return sum(t) - t[3] - t[4], sum(t), t[7]
 
 
 def network() -> tuple[int, int]:
@@ -144,9 +145,11 @@ def own_cgroup() -> str | None:
     """
     for line in _read("/proc/self/cgroup").splitlines():
         if line.startswith("0::") and line.endswith(".service"):
-            path = "/sys/fs/cgroup" + line[3:]
-            if os.path.exists(path + "/cpu.stat"):
-                return path
+            # The second is where a "hybrid" host mounts the new hierarchy.
+            for root in ("/sys/fs/cgroup", "/sys/fs/cgroup/unified"):
+                path = root + line[3:]
+                if os.path.exists(path + "/cpu.stat"):
+                    return path
     return None
 
 
@@ -186,6 +189,7 @@ class Sampler:
         self._last: dict | None = None
         self.group = own_cgroup()
         self.limits: dict = {}
+        self.jumped_at = float("-inf")          # monotonic
 
     def sample(self, now: float | None = None) -> dict | None:
         """One more. None for the first: a rate needs two."""
@@ -193,15 +197,22 @@ class Sampler:
         at, cpu, net = time.monotonic(), cpu_ticks(), network()
         own = own_usage(self.group)
         last = self._last
-        self._last = {"at": at, "cpu": cpu, "net": net, "own": own["cpu_us"]}
+        self._last = {"at": at, "cpu": cpu, "net": net, "own": own["cpu_us"],
+                      "now": now}
         self.limits = {"cpu_quota": own["quota"], "mem_max": own["limit"],
                        "service": self.group is not None}
         if last is None or at <= last["at"]:
             return None
         secs = at - last["at"]
+        # The clock jumped (by more than ten minutes) if it moved otherwise
+        # than the time that passed. Ahead, it could throw away the history.
+        if abs((now - last.get("now", now)) - secs) > 600:
+            self.jumped_at = at
         mem, root, log, ct = memory(), disk("/"), disk("/var/log"), conntrack()
         busy = ((cpu[0] - last["cpu"][0], cpu[1] - last["cpu"][1])
                 if cpu and last["cpu"] else (None, None))
+        steal = (percent(cpu[2] - last["cpu"][2], busy[1])
+                 if cpu and last["cpu"] else None)
         cores = max(0, own["cpu_us"] - last["own"]) / 1e6 / secs
         row = {
             "ts": int(now),
@@ -223,6 +234,7 @@ class Sampler:
             "self_mem_held": percent(own["held"], own["limit"]),
             "self_mem_peak": own["peak"],
             "db_bytes": self._db_bytes(),
+            "steal": steal,             # shown, not kept: not in FIELDS
         }
         self.recent.append(row)
         if self.store.enabled:
@@ -243,7 +255,10 @@ class Sampler:
     def flush(self) -> None:
         rows, self._unsaved = self._unsaved, []
         if rows:
-            self.store.add_samples(rows)
+            if time.monotonic() - self.jumped_at > 86400:
+                self.store.add_samples(rows)
+            else:
+                self.store.add_samples(rows, prune=False)
 
     def over(self, field: str, limit: float, minutes: int = 10) -> bool:
         """Has it been above the limit all this time?"""

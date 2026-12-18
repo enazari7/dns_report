@@ -96,7 +96,7 @@ def test_one_sample_has_everything_as_a_rate_or_a_share(proc, store):
     assert s.sample() is None                   # a rate needs two
     proc.minute(cpu=0.25, own_cores=0.06, rx=1000, tx=2000)
     row = s.sample()
-    assert set(row) == {"ts", *FIELDS}
+    assert set(row) == {"ts", *FIELDS, "steal"}
     assert (row["cpu"], row["load1"], row["mem"], row["swap"]) == (
         25.0, 1.5, 60.0, 25.0)
     assert (row["disk_root"], row["disk_log"]) == (30.0, 30.0)
@@ -234,6 +234,104 @@ def test_a_history_from_before_this_version_gets_the_tables(store):
     again.add_samples([row(60, 1)])
     assert len(again.samples(0, 60)) == 1
     again.close()
+
+
+def test_a_clock_that_was_ahead_leaves_nothing_behind(store):
+    """Thirty days ahead for a while, then put right: the week before is
+    still there, and nothing from the future shows or stays."""
+    start = 1_700_006_400
+    for day in range(6):
+        store.add_samples([row(start + day * 86400 + m * 60, 10)
+                           for m in range(5)])
+    ahead = start + 36 * 86400
+    store.add_samples([row(ahead, 99)], prune=False)
+    assert count(store, "samples_5m")[1] == start       # nothing thrown away
+    back = start + 6 * 86400
+    store.add_samples([row(back, 10)])
+    assert max(r["ts"] for r in store.samples(0, 60)) <= back
+    assert store.sample_peaks(start)["cpu"]["value"] == 10
+    with sqlite3.connect(store.path) as db:
+        assert db.execute("SELECT COUNT(*) FROM samples WHERE ts > ?",
+                          (back + 300,)).fetchone() == (0,)
+
+
+def test_rows_from_the_future_are_not_shown_even_before_they_go(store,
+                                                                monkeypatch):
+    now = 1_700_006_400
+    store.add_samples([row(now - 60, 1), row(now, 2)])
+    monkeypatch.setattr("smartdns_dash.store.time.time", lambda: now - 3600)
+    assert store.samples(0, 60) == []
+    assert store.sample_peaks(0) == {}
+
+
+def test_the_sampler_holds_back_pruning_after_the_clock_jumps(proc):
+    class Keeping(NullStore):
+        got: list = []
+
+        def __init__(self):
+            super().__init__()
+            self.enabled = True
+
+        def add_samples(self, rows, prune=True):
+            self.got.append(prune)
+    k = Keeping()
+    s = Sampler(k)
+    s.sample()
+    proc.minute()
+    s.sample()
+    s.flush()
+    proc.minute()
+    s.sample(now=1_000_000 + proc.clock + 30 * 86400)   # the clock jumped
+    s.flush()
+    assert k.got == [True, False]
+
+
+def test_a_newer_or_older_version_can_write_the_samples(store):
+    """A column added by a later version, or one that an older version
+    did not have, does not stop writing (rollback after an update)."""
+    store._exec("ALTER TABLE samples ADD COLUMN from_the_future REAL")
+    store.add_samples([row(60, 1)])
+    assert store.error is None and len(store.samples(0, 60)) == 1
+    store._exec("DROP TABLE samples_5m")
+    store._exec("CREATE TABLE samples_5m (ts INTEGER PRIMARY KEY, cpu REAL)")
+    store.close()
+    again = Store(store.path)
+    again.add_samples([row(60 + 2 * 86400, 3)])
+    assert again.error is None
+    assert again.samples(0, 300)[0]["cpu"] == 1.0
+    again.close()
+
+
+def test_steal_is_shown_beside_the_processor(cfg, proc, store, monkeypatch):
+    """On a crowded host the processor looks busy although this server does
+    little: the check says how much of it the host took."""
+    monkeypatch.setattr(resources, "disks", lambda: [])
+    s = Sampler(store)
+    user, idle, steal = 100, 900, 0
+    for _ in range(6):
+        proc.files["/proc/stat"] = (
+            f"cpu  {user} 0 0 {idle} 0 0 0 {steal} 0 0\n")
+        s.sample()
+        proc.clock += 60
+        user, idle, steal = user + 2600, idle + 400, steal + 3000
+    assert s.recent[-1]["steal"] == 50.0 and s.recent[-1]["cpu"] == 93.3
+    look = checks.Look(cfg, None, None, s, checks.ErrorCounter())
+    r = checks.server(look)
+    cpu = next(p for p in r.problems if p.key == "cpu")
+    assert "Of this, 50% is steal" in cpu.detail["en"]
+    assert "steal" in cpu.detail["fa"]
+    assert any("steal 50%" in d["en"] for d in r.details
+               if isinstance(d, dict))
+
+
+def test_a_hybrid_host_has_its_group_under_unified(monkeypatch):
+    unified = "/sys/fs/cgroup/unified/system.slice/smartdns-dashboard.service"
+    monkeypatch.setattr(resources, "_read", lambda path: (
+        "1:name=systemd:/system.slice/smartdns-dashboard.service\n"
+        "0::/system.slice/smartdns-dashboard.service"))
+    monkeypatch.setattr(resources.os.path, "exists",
+                        lambda path: path == unified + "/cpu.stat")
+    assert resources.own_cgroup() == unified
 
 
 # --------------------------------------------------------------------------

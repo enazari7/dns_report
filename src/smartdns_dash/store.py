@@ -211,6 +211,16 @@ class Store:
             if "parts" not in have:
                 conn.execute("ALTER TABLE events ADD COLUMN "
                              "parts TEXT NOT NULL DEFAULT '[]'")
+            # A field added by a later version: its rows can still be written
+            # here, and after going back, an older version's rows as well,
+            # because every statement names its columns.
+            for table in ("samples", "samples_5m"):
+                cols = {r["name"] for r in conn.execute(
+                    f"PRAGMA table_info({table})")}
+                for f in FIELDS:
+                    if f not in cols:
+                        conn.execute(
+                            f"ALTER TABLE {table} ADD COLUMN {f} REAL")
             # New in 1.5.2. What ended before it was there is not news.
             if "resolved_notified_at" not in have:
                 conn.execute("ALTER TABLE events ADD COLUMN "
@@ -417,50 +427,70 @@ class Store:
         return self._query("SELECT id, ran_at, result FROM health_checks")
 
     # -- resource samples ----------------------------------------------
-    def add_samples(self, rows: list[dict]) -> None:
-        """Write some minutes at once, and fold what is older than a day."""
+    def add_samples(self, rows: list[dict], prune: bool = True) -> None:
+        """Write some minutes at once, and fold what is older than a day.
+
+        Rows "from the future" are what a clock that was ahead and has been
+        put right leaves behind: they go. `prune` is False for a while after
+        the clock jumped ahead, so that a wrong clock cannot throw away the
+        week before it.
+        """
         if not self.enabled or self._conn is None:
             return
+        cols = ", ".join(("ts", *FIELDS))
         marks = ", ".join("?" * (len(FIELDS) + 1))
         means = ", ".join(f"ROUND(AVG({f}), 2)" for f in FIELDS)
         newest = rows[-1]["ts"]
         fold = int(newest - MINUTES_KEPT_S) // 300 * 300
         peaks = [(r["ts"] // 86400, f, r[f], r["ts"])
-                 for r in rows for f in FIELDS if r[f] is not None]
+                 for r in rows for f in FIELDS if r.get(f) is not None]
         try:
             with self._lock, self._conn:        # one transaction
+                for table in ("samples", "samples_5m"):
+                    self._conn.execute(f"DELETE FROM {table} WHERE ts > ?",
+                                       (newest + 300,))
+                self._conn.execute("DELETE FROM sample_peaks WHERE ts > ?",
+                                   (newest + 300,))
                 self._conn.executemany(
-                    f"INSERT OR REPLACE INTO samples VALUES ({marks})",
-                    [(r["ts"], *(r[f] for f in FIELDS)) for r in rows])
+                    f"INSERT OR REPLACE INTO samples({cols}) VALUES ({marks})",
+                    [(r["ts"], *(r.get(f) for f in FIELDS)) for r in rows])
                 self._conn.executemany(
                     "INSERT INTO sample_peaks(day, field, value, ts) "
                     "VALUES (?, ?, ?, ?) ON CONFLICT(day, field) DO UPDATE "
                     "SET value = excluded.value, ts = excluded.ts "
                     "WHERE excluded.value > value", peaks)
                 self._conn.execute(
-                    f"INSERT OR REPLACE INTO samples_5m SELECT ts / 300 * 300,"
-                    f" {means} FROM samples WHERE ts < ? GROUP BY ts / 300",
-                    (fold,))
+                    f"INSERT OR REPLACE INTO samples_5m({cols}) SELECT "
+                    f"ts / 300 * 300, {means} FROM samples WHERE ts < ? "
+                    "GROUP BY ts / 300", (fold,))
                 self._conn.execute("DELETE FROM samples WHERE ts < ?", (fold,))
-                self._conn.execute("DELETE FROM samples_5m WHERE ts < ?",
-                                   (newest - SAMPLES_KEPT_S,))
-                self._conn.execute("DELETE FROM sample_peaks WHERE day < ?",
-                                   ((newest - SAMPLES_KEPT_S) // 86400,))
+                if prune:
+                    self._conn.execute("DELETE FROM samples_5m WHERE ts < ?",
+                                       (newest - SAMPLES_KEPT_S,))
+                    self._conn.execute(
+                        "DELETE FROM sample_peaks WHERE day < ?",
+                        ((newest - SAMPLES_KEPT_S) // 86400,))
         except sqlite3.Error as exc:
             self.error = str(exc)
 
     def samples(self, since: float, step: int) -> list[dict]:
-        """Averages over `step` seconds, oldest first."""
+        """Averages over `step` seconds, oldest first. Nothing from the
+        future: a clock that was ahead may have left some."""
+        cols = ", ".join(("ts", *FIELDS))
         means = ", ".join(f"ROUND(AVG({f}), 2) AS {f}" for f in FIELDS)
+        until = int(time.time()) + 300
         return self._query(
-            f"SELECT ts / ? * ? AS ts, {means} FROM (SELECT * FROM samples_5m "
-            "WHERE ts >= ? UNION ALL SELECT * FROM samples WHERE ts >= ?) "
-            "GROUP BY 1 ORDER BY 1", (step, step, int(since), int(since)))
+            f"SELECT ts / ? * ? AS ts, {means} FROM (SELECT {cols} FROM "
+            "samples_5m WHERE ts >= ? AND ts <= ? UNION ALL SELECT "
+            f"{cols} FROM samples WHERE ts >= ? AND ts <= ?) "
+            "GROUP BY 1 ORDER BY 1",
+            (step, step, int(since), until, int(since), until))
 
     def sample_peaks(self, since: float) -> dict[str, dict]:
         rows = self._query(
             "SELECT field, MAX(value) AS value, ts FROM sample_peaks "
-            "WHERE day >= ? GROUP BY field", (int(since) // 86400,))
+            "WHERE day >= ? AND ts <= ? GROUP BY field",
+            (int(since) // 86400, int(time.time()) + 300))
         return {r["field"]: {"value": r["value"], "ts": r["ts"]}
                 for r in rows}
 
