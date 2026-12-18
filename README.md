@@ -177,7 +177,7 @@ Non-interactive, e.g. for a provisioning script:
 sudo python3 install.py --yes \
   --name DNS-01 --language fa \
   --peer-host 10.0.0.2 --peer-name DNS-02 \
-  --password "$(cat /root/.dash-pw)" \
+  --password-file /root/.dash-pw \
   --allow-ips 10.8.0.0/24
 ```
 

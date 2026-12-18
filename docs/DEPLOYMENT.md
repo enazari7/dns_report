@@ -46,7 +46,7 @@ that depend on them explain why they are empty.
 | `sniproxy` writing access logs | the live feed | `ls /var/log/sniproxy/` |
 | `dnsutils` (optional) | the Lookup panel | `dig -v` |
 | `tcpdump` (optional) | the Port watch panel | `tcpdump --version` |
-| Outbound HTTPS to pypi.org | installing dependencies | `curl -sI https://pypi.org \| head -1` |
+| Outbound HTTPS to pypi.org and files.pythonhosted.org | installing dependencies | `curl -sI https://pypi.org \| head -1` |
 
 The dashboard needs `/etc/smartdns/smartdns.env` to contain the dnsdist console
 key, and that key to work:
@@ -387,8 +387,11 @@ smartdns-dashboard update
 ```
 
 Both check the download, keep the version that runs now, and put it back if the
-new one does not answer. That needs version 1.4.0 and access to github.com.
-Otherwise:
+new one does not answer. That needs version 1.4.0 and access to github.com, and
+to PyPI (pypi.org and files.pythonhosted.org) whenever the release pins other
+versions of the Python packages (`requirements.txt`, `constraints.txt`), or
+when the virtualenv has to be rebuilt (an OS upgrade replaced its Python).
+Otherwise PyPI is not contacted. Without github.com:
 
 ```bash
 cd /root/dns_report && git pull
@@ -398,6 +401,43 @@ sudo bash deploy/install.sh
 
 The config is left alone; the systemd unit is replaced. Read `CHANGELOG.md`
 for anything that needs an action, then run `smartdns-dashboard doctor`.
+
+An update, `install.py` and `smartdns-dashboard reconfigure` run one at a time:
+while one runs, the others refuse and say which one runs, since when, and its
+pid. The command-line `update` also waits for a settings change on trial to be
+kept or undone, as the Settings panel does.
+
+### An update that was interrupted
+
+A reboot or a killed update leaves it half-way; the Settings panel then says
+*interrupted*. How far it came is the `stage` in
+`/var/lib/smartdns-dashboard/update/state.json`, the log is in
+`journalctl -u smartdns-dashboard-update`.
+
+- `download` or `backup`: nothing was replaced. Delete a half copy, if there is
+  one: `rm -rf /opt/smartdns-dashboard.previous.new`.
+- `install`, `check` or `rollback`: the simplest way back is to run an
+  `install.py` again, of the version you want: `sudo python3 install.py --yes`.
+  It keeps the config, the password and the history. Or put the version
+  before back by hand, from the complete copy the update made before it
+  replaced anything:
+
+```bash
+systemctl stop smartdns-dashboard
+rm -rf /opt/smartdns-dashboard.failed
+mv /opt/smartdns-dashboard /opt/smartdns-dashboard.failed
+mv /opt/smartdns-dashboard.previous /opt/smartdns-dashboard
+cp /var/lib/smartdns-dashboard/update/previous.service \
+   /etc/systemd/system/smartdns-dashboard.service
+systemctl daemon-reload
+systemctl start smartdns-dashboard
+rm -rf /opt/smartdns-dashboard.failed
+```
+
+If `/opt/smartdns-dashboard.previous` is not there any more, the rollback had
+moved it back already: only the `cp`, `daemon-reload` and `start` are left.
+(`/var/lib/smartdns-dashboard` is the folder of `[history] path`, if you moved
+that.)
 
 Several servers at once: [FLEET.md](FLEET.md). A cloned VM:
 [CLONING.md](CLONING.md).

@@ -714,3 +714,14 @@ def test_actions_are_pinned_by_commit():
                 (workflow.name, action)
             assert re.fullmatch(r" # v\d+(\.\d+)*", comment), action
 
+
+def test_the_docs_say_what_an_update_needs_and_how_to_come_back():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert '--password "$(cat' not in readme     # the process list
+    deployment = (ROOT / "docs/DEPLOYMENT.md").read_text(encoding="utf-8")
+    fleet = (ROOT / "docs/FLEET.md").read_text(encoding="utf-8")
+    for text in (deployment, fleet):
+        assert "files.pythonhosted.org" in text
+    assert "### An update that was interrupted" in deployment
+    assert "update/previous.service" in deployment
+    assert "After a\n  rollback that copy is what runs again" in fleet
