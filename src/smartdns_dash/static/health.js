@@ -70,7 +70,7 @@ function checkHtml(c) {
   const said = c.problems.length ? c.problems.map((p) => msg(p.short)).join(LIST_COMMA()) : all;
   return `<details data-check="${esc(c.id)}" class="lv-${c.level}" ${open ? 'open' : ''}>
     <summary title="${esc(all)}">${icon(c.level)}<span class="name">${words.name()}</span>
-      <span class="word">${HC_WORDS[c.level]()}</span><span class="meta">${t('hc.ago', { a: c.ran_at ? span(HC.ts - c.ran_at) : '-' })}</span>
+      <span class="word">${HC_WORDS[c.level]()}</span><span class="meta" title="${esc(c.ran_at ? t('hc.ago', { a: span(HC.ts - c.ran_at) }) : '')}">${dateTime(c.ran_at)}</span>
       <span class="said">${esc(said)}</span></summary>
     <div class="more"><div>
       ${c.problems.length ? partsHtml(c.problems) : `<p>${esc(all)}</p>`}

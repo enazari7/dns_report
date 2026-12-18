@@ -602,7 +602,8 @@ test("how long ago a check ran is the server's time", async () => {
   const [r] = await p.asked('loadHealth()');
   await r.reply({ ts: server, enabled: true, running: false, manual_in: 0, checks: [
     { ...check('dns', 'ok'), ran_at: server - 120 }] });
-  assert.match(p.$('hcList').innerHTML, /<span class="meta">2m ago<\/span>/);
+  // The time it ran, as in every list; how long ago is the server's.
+  assert.match(p.$('hcList').innerHTML, /<span class="meta" title="2m ago">\u2066(\d{4}-\d{2}-\d{2} )?\d{2}:\d{2}:\d{2}\u2069<\/span>/);
 });
 
 test("a chart ends at the server's time", () => {
@@ -741,4 +742,38 @@ test('duplicate lines are no banner on every page, only a number on the Domain l
   p.run(`renderStatus({ domains: { duplicates: 0, invalid: 0, path: '/etc/smartdns/domains.txt' } })`);
   assert.equal(p.$('allowBadge').textContent, '');
   assert.equal(p.$('allowBadge').title, '');
+});
+
+test('every list shows a time the same way: today the time, before that the date too', () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  const now = p.run('Date.now() / 1000'), today = now - 60, before = now - 3 * 86400;
+  const clock = /^\u2066\d{2}:\d{2}:\d{2}\u2069$/, dated = /^\u2066\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\u2069$/;
+  const cells = (html) => [...html.matchAll(/<td title="[^"]*">([^<]*)<\/td>/g)].map((m) => m[1]);
+  const two = (id) => {
+    const [a, b] = cells(p.$(id).innerHTML);
+    assert.match(a, clock, id); assert.match(b, dated, id);
+  };
+  p.run(`EVENTS = { enabled: true, open: [], recent: [
+    { severity: 'info', started_at: ${today}, resolved_at: ${today}, fingerprint: 'x', subject: 'a', detail_en: '' },
+    { severity: 'info', started_at: ${before}, resolved_at: ${before}, fingerprint: 'y', subject: 'b', detail_en: '' }] };
+    renderEvents()`);
+  two('evHistory');
+  p.run(`AUDIT = { history_enabled: true, entries: [
+    { ts: ${today}, actor: 'admin', action: 'add', outcome: 'ok', target: 'a.example' },
+    { ts: ${before}, actor: 'admin', action: 'add', outcome: 'ok', target: 'b.example' }] }; renderAudit()`);
+  two('auBody');
+  p.run(`BACKUPS = { dir: '/var/backups/smartdns', backups: [
+    { name: 'a', mtime: ${today}, size: 1 }, { name: 'b', mtime: ${before}, size: 1 }] }; renderBackups()`);
+  two('bkBody');
+  p.run(`renderUnproxied({ unproxied: [
+    { first_seen: ${today}, name: 'a.example', count: 1, qtypes: ['A'] },
+    { first_seen: ${before}, name: 'b.example', count: 1, qtypes: ['A'] }] })`);
+  two('dbgUnproxied');
+  p.run(`REGISTRY = { history_enabled: true, domains: [
+    { name: 'a.example', first_seen: ${before}, last_seen: ${today}, times_seen: 2 }] }; renderRegistry()`);
+  const [first, last] = cells(p.$('regBody').innerHTML);
+  assert.match(first, dated); assert.match(last, clock);
+  // How long ago is there on hover.
+  assert.match(p.$('auBody').innerHTML, /<td title="60s ago">/);
 });
