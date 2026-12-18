@@ -23,7 +23,7 @@ done < servers.txt | tee fleet.txt
 server is one line (wrapped here):
 
 ```json
-{"version": "1.5.2", "hostname": "dns-01", "service": "active",
+{"version": "1.5.3", "hostname": "dns-01", "service": "active",
  "health": {"level": "warn", "server": "warn", "proxy": "ok",
             "problems": ["health:relay"],
             "checks": {"relay": {"level": "warn", "ran_at": 1785785400,
