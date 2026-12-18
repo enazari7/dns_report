@@ -692,3 +692,25 @@ def test_the_release_is_checked_and_has_what_an_update_needs():
     files = re.search(r"files: \|\n((?: {12}\S+\n)+)", text).group(1).split()
     assert {"install.py", "install.py.sha256", "CHANGELOG.md"} <= set(files)
 
+
+def test_the_release_publishes_only_what_passed_every_check():
+    text = (ROOT / ".github/workflows/release.yml").read_text()
+    publish = text.index("action-gh-release")
+    for check in ("merge-base --is-ancestor \"$GITHUB_SHA\" origin/main",
+                  "pytest -q", "node --check", "check-i18n.mjs",
+                  "node --test tests/frontend.test.mjs",
+                  "bash tests/installer_sandbox.sh",
+                  "-r requirements.txt -c constraints.txt"):
+        assert -1 < text.find(check) < publish, check
+
+
+def test_actions_are_pinned_by_commit():
+    """A tag can be moved to other code; a commit cannot."""
+    for workflow in (ROOT / ".github/workflows").glob("*.yml"):
+        uses = re.findall(r"uses:\s*(\S+)(.*)", workflow.read_text())
+        assert uses, workflow
+        for action, comment in uses:
+            assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", action), \
+                (workflow.name, action)
+            assert re.fullmatch(r" # v\d+(\.\d+)*", comment), action
+
