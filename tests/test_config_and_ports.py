@@ -305,8 +305,8 @@ def test_forwarded_for_is_trusted_only_from_an_allowed_proxy(deployment):
         other = c.post("/login", data={"username": "admin", "password": "x"},
                        headers={"X-Forwarded-For": "198.51.100.4"},
                        follow_redirects=False)
-    assert "Too+many" in locked.headers["location"]
-    assert "Invalid" in other.headers["location"], \
+    assert "error=locked&" in locked.headers["location"]
+    assert other.headers["location"].endswith("error=bad"), \
         "one client's lockout must not affect another"
 
 
@@ -324,7 +324,7 @@ def test_forged_forwarded_for_is_ignored_from_an_untrusted_peer(deployment):
         r = c.post("/login", data={"username": "admin", "password": "x"},
                    headers={"X-Forwarded-For": "9.9.9.9"},
                    follow_redirects=False)
-    assert "Too+many" in r.headers["location"], \
+    assert "error=locked&" in r.headers["location"], \
         "a client must not mint a fresh rate-limit bucket per guess"
 
 

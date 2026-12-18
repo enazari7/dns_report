@@ -63,13 +63,14 @@ function drawHealth() {
 
 /** One tile. Open, it takes a whole row: what was found, and what to do. */
 function checkHtml(c) {
-  const words = CHECKS[c.id], failing = c.level === 'bad' || c.level === 'warn';
+  /* A check that this page does not know yet: a newer server. */
+  const words = CHECKS[c.id] || { name: () => esc(c.id), help: () => '' }, failing = c.level === 'bad' || c.level === 'warn';
   const open = c.id in HC_OPEN ? HC_OPEN[c.id] : failing;
   const all = msg(c.summary);
   const said = c.problems.length ? c.problems.map((p) => msg(p.short)).join(LIST_COMMA()) : all;
   return `<details data-check="${esc(c.id)}" class="lv-${c.level}" ${open ? 'open' : ''}>
     <summary title="${esc(all)}">${icon(c.level)}<span class="name">${words.name()}</span>
-      <span class="word">${HC_WORDS[c.level]()}</span><span class="meta">${t('hc.ago', { a: ago(c.ran_at) })}</span>
+      <span class="word">${HC_WORDS[c.level]()}</span><span class="meta">${t('hc.ago', { a: c.ran_at ? span(HC.ts - c.ran_at) : '-' })}</span>
       <span class="said">${esc(said)}</span></summary>
     <div class="more"><div>
       ${c.problems.length ? partsHtml(c.problems) : `<p>${esc(all)}</p>`}
@@ -103,7 +104,7 @@ async function loadResources() {
   const current = asking('resources');
   const got = await api('/api/resources?hours=' + RES_HOURS).catch(() => null);
   if (!got || !current()) return;
-  RES = Object.assign(got, { ts: Date.now() / 1000 });
+  RES = Object.assign(got, { ts: got.ts || Date.now() / 1000 });   // the server's clock
   drawResources();
 }
 

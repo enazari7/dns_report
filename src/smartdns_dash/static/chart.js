@@ -15,7 +15,7 @@ const CHART_STEPS = [1, 2, 3, 6, 12, 24, 36, 72, 144, 288];
 function chartBars(data, slots) {
   const step = data.bucket_seconds || 300;
   const off = new Date().getTimezoneOffset() * 60;
-  const now = Date.now() / 1000;
+  const now = data.ts || Date.now() / 1000;      // the server's clock: the browser's may be wrong
   const n = Math.ceil((data.hours * 3600) / step) + 1;
   const k = CHART_STEPS.find((x) => n / x <= slots) || Math.ceil(n / slots);
   const w = k * step;
