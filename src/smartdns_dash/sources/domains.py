@@ -751,15 +751,15 @@ def build_tag_plan(path: str, target: str, group: str) -> Plan:
 RESTART_TIMEOUT_S = 300
 
 
-def backup(path: str, backup_dir: str) -> str:
+def backup(path: str, backup_dir: str, suffix: str = "") -> str:
     os.makedirs(backup_dir, mode=0o700, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     base = os.path.basename(path)
-    dest = os.path.join(backup_dir, f"{base}.{stamp}")
+    dest = os.path.join(backup_dir, f"{base}.{stamp}{suffix}")
     n = 0
     while os.path.exists(dest):
         n += 1
-        dest = os.path.join(backup_dir, f"{base}.{stamp}.{n}")
+        dest = os.path.join(backup_dir, f"{base}.{stamp}.{n}{suffix}")
     shutil.copy2(path, dest)
     return dest
 
@@ -907,6 +907,95 @@ def _put_in_place(content: bytes, path: str, bak: str, update_script: str,
 
     result["ok"] = True
     return result
+
+
+def apply_from_peer(content: bytes, expected_sha256: str, path: str,
+                    backup_dir: str, update_script: str,
+                    restart_units: Sequence[str],
+                    timeout: int = 120) -> dict:
+    """The other server's half of "apply to both", received through the
+    peer API. The same path as a change made here: the list's write lock,
+    a backup, the file checked against the hash the other server read,
+    write, regenerate, restart.
+
+    Unlike a change made here, a failed restart puts the old list back (and
+    regenerates and restarts again): the other server writes its own list
+    only if this one took the change, so the two stay the same.
+
+    `state` is the list this server has afterwards: changed or unchanged.
+    `differs`: refused because the file is not the one the other server
+    read."""
+    result = {"ok": False, "steps": [], "backup": None, "error": None,
+              "state": "unchanged", "differs": False}
+    with writing(path) as mine:
+        if not mine:
+            result["error"] = i18n.LIST_BEING_WRITTEN
+            return result
+        try:
+            with open(path, "rb") as fh:
+                current = fh.read()
+        except OSError as exc:
+            result["error"] = i18n.plain(f"cannot read {path}: {exc}")
+            return result
+        if hashlib.sha256(current).hexdigest() != expected_sha256:
+            result["differs"] = True
+            result["error"] = i18n.PEER_LIST_CHANGED
+            return result
+        if current == content:
+            result.update(ok=True, state="unchanged")
+            result["steps"].append({"name": "same", "ok": True,
+                                    "detail": "already this list"})
+            return result
+        try:
+            bak = backup(path, backup_dir, ".peer")
+            result["backup"] = bak
+            result["steps"].append({"name": "backup", "ok": True,
+                                    "detail": bak})
+        except OSError as exc:
+            result["error"] = i18n.backup_failed(str(exc))
+            result["steps"].append({"name": "backup", "ok": False,
+                                    "detail": str(exc)})
+            return result
+        _put_in_place(content, path, bak, update_script, restart_units,
+                      timeout, result)
+        if result["ok"]:
+            result["state"] = "changed"
+            return result
+        names = [s["name"] for s in result["steps"]]
+        if "restore-backup" in names:
+            # The generator failed: the old list is back already.
+            return result
+        if "write" in names and any(n.startswith("restart ")
+                                    for n in names):
+            _roll_back(bak, path, update_script, restart_units, timeout,
+                       result)
+    return result
+
+
+def _roll_back(bak: str, path: str, update_script: str,
+               restart_units: Sequence[str], timeout: int,
+               result: dict) -> None:
+    """A restart failed after the new list was written: the old one goes
+    back, is generated again and every unit restarted with it."""
+    def step(name, ok, detail=""):
+        result["steps"].append({"name": name, "ok": bool(ok),
+                                "detail": detail[-4000:]})
+
+    _restore(bak, path, result)
+    if not result["steps"][-1]["ok"]:
+        result["state"] = "changed"
+        return
+    rc, out = _run([update_script], timeout)
+    step("rollback update-script", rc == 0, out)
+    again = rc == 0
+    for unit in restart_units:
+        rc, out = _run(["systemctl", "restart", unit], RESTART_TIMEOUT_S)
+        step(f"rollback restart {unit}", rc == 0, out)
+        again = again and rc == 0
+    result["state"] = "unchanged"
+    result["rolled_back"] = True
+    if not again:
+        result["error"] = i18n.PEER_ROLLBACK_INCOMPLETE
 
 
 def _rebuild(plan: Plan, path: str) -> str:

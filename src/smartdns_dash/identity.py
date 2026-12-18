@@ -155,6 +155,10 @@ def start_service() -> bool:
     return _systemctl("start")
 
 
+def restart_service() -> bool:
+    return _systemctl("restart")
+
+
 def _systemctl(*args: str) -> bool:
     try:
         return subprocess.run(["systemctl", *args, UNIT], capture_output=True,

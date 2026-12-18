@@ -49,8 +49,11 @@ def _unknown_options(capsys, text: str) -> list[str]:
             r"smartdns-dashboard ([a-z-]+)((?:[^\n`]|\\\n)*)", text):
         if not (used := set(re.findall(r"(?<!\S)--[a-z-]+", rest))):
             continue
-        if used - _options(capsys, command):
-            bad.append(f"{command} {sorted(used)}")
+        words = [command]
+        if command == "peer":       # its options are those of a subcommand
+            words += re.findall(r"^\s*([a-z]+)", rest)[:1]
+        if used - _options(capsys, *words):
+            bad.append(f"{' '.join(words)} {sorted(used)}")
     return bad
 
 
@@ -89,6 +92,9 @@ def test_the_api_reference_lists_every_route_with_the_right_role(cfg):
     real["GET", "/"] = "session"
     real["GET", "/metrics"] = "token"
     real["GET", "/api/triage"] = "varies"
+    # The other dashboard of a pair: a signature, no session.
+    for method, path in [k for k in real if k[1].startswith("/api/peer/v1/")]:
+        real[method, path] = "signature"
 
     text = _read(ROOT / "docs/API.md")
     listed = {}

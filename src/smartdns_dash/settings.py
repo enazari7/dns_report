@@ -53,6 +53,14 @@ LIVE = {("server", "name"): "name",
         ("peer", "enabled"): "peer_enabled",
         ("peer", "name"): "peer_name",
         ("peer", "host"): "peer_host",
+        # Pairing: the signed API between the two dashboards.
+        ("peer", "port"): "peer_port",
+        ("peer", "scheme"): "peer_scheme",
+        ("peer", "api_secret"): "peer_api_secret",
+        ("peer", "remote_hostname"): "peer_remote_hostname",
+        ("peer", "remote_public_ip"): "peer_remote_public_ip",
+        ("peer", "paired_at"): "peer_paired_at",
+        ("peer", "added_allow"): "peer_added_allow",
         ("health", "role"): "health_role"}
 
 

@@ -27,6 +27,7 @@ from . import (
     healthcenter,
     i18n,
     identity,
+    peerapi,
     resources,
     settings,
     update,
@@ -727,6 +728,9 @@ class AppState:
             "clone_warning": i18n.pick(clone) if clone else None,
             "copied_values": [{**c, "detail": i18n.pick(c["detail"])}
                               for c in copied_values(cfg)],
+            # How this server reaches the other of its pair (since 1.6.0).
+            "peer": {"method": peerapi.method(cfg),
+                     "name": cfg.peer_name if cfg.peer_enabled else None},
         }
 
     def _recent_failures(self, minutes: float) -> tuple[dict, list[dict]]:
@@ -778,16 +782,30 @@ class AppState:
             print(f"events: {exc}", flush=True)
 
     # -- the other server ----------------------------------------------
-    def _peer_args(self) -> tuple:
+    def _ssh_args(self) -> tuple:
         cfg = self.cfg
         return (cfg.peer_host, cfg.peer_ssh_user, cfg.peer_ssh_port,
                 cfg.peer_ssh_key, cfg.peer_ssh_timeout)
 
+    def _peer_args(self) -> tuple:
+        """What the last answer of the peer depends on. The secret by its
+        name only."""
+        cfg = self.cfg
+        link = peerapi.link_of(cfg)
+        if link:
+            return ("api", link.host, link.port, link.scheme,
+                    peerapi.key_id(link.secret))
+        return ("ssh", *self._ssh_args())
+
     def peer_diff(self) -> dict:
         """Compare the two lists now. Remembered, so that the alert rule can
-        flag a difference without an SSH connection on every poll."""
+        flag a difference without asking the peer on every poll."""
         args = self._peer_args()
-        text = peermod.fetch_via_ssh(*args, self.cfg.domains)
+        if link := peerapi.link_of(self.cfg):
+            raw, _ = peerapi.fetch(link)
+            text = raw.decode("utf-8", "surrogateescape")
+        else:
+            text = peermod.fetch_via_ssh(*self._ssh_args(), self.cfg.domains)
         diff = peermod.compare(self.cfg.domains, text, self.cfg.display_name,
                                self.cfg.peer_name)
         diff["compared_at"] = time.time()
@@ -874,17 +892,20 @@ class AppState:
 
     def check_peer(self, force: bool = False) -> dict:
         """Can a change be applied to both servers? The last answer, or a new
-        SSH test if that is too old."""
+        test if that is too old: through the signed API when the two are
+        paired, else over SSH."""
         if not (self.cfg.peer_enabled and self.cfg.peer_host):
             return {"ok": False, "ssh": False, "version": None, "ts": None,
-                    "reason": i18n.PEER_NOT_SET}
+                    "method": "none", "reason": i18n.PEER_NOT_SET}
         with self._peer_lock:
             args, last = self._peer_args(), self.peer_test
             if (force or last is None or last["args"] != args
                     or time.time() - last["ts"] > self.PEER_TEST_S
                     or not last["ok"]):
-                last = {**peermod.test(*args), "args": args,
-                        "ts": time.time()}
+                link = peerapi.link_of(self.cfg)
+                got = (peerapi.test(link) if link else
+                       {**peermod.test(*self._ssh_args()), "method": "ssh"})
+                last = {**got, "args": args, "ts": time.time()}
                 self.peer_test = last
         return {k: v for k, v in last.items() if k != "args"}
 

@@ -33,7 +33,11 @@ a proxy. There is no bounty; this is a small self-hosted tool.
 - Defeating the login rate limiter, for example by forging `X-Forwarded-For`.
 - Command injection through any value that reaches a subprocess: the dnsdist
   console, `dig`, `tcpdump`'s BPF filter, or the SSH call to the peer.
-- Leaking the dnsdist console key into a response, a log line or an error.
+- Leaking the dnsdist console key, or the peer API's shared secret, into a
+  response, a log line or an error.
+- Calling a route under `/api/peer/v1/` without the shared secret, getting a
+  signed request run twice, or reaching any other route with a peer
+  signature.
 - Stored or reflected XSS in a panel. The CSP is `default-src 'none'` with
   everything else `'self'`, so a bypass of that is interesting on its own.
 
@@ -72,16 +76,65 @@ a proxy. There is no bounty; this is a small self-hosted tool.
 | Path handling | only a name from the backup list or the list of logs is accepted |
 | Port safety | ports owned by the DNS/proxy stack are refused at config load and at startup |
 | Write path | backup, diff, typed confirmation, single-use 5-minute token, mtime check, write lock, mandatory restart |
-| Peer SSH | `BatchMode=yes`, `IdentitiesOnly=yes`; only the commands listed below |
+| Peer API | between the two dashboards of a pair, on the dashboard's own port: HMAC-SHA256 over method, path, time, nonce and body, with a 256-bit secret that never crosses the network; ±60 s, nonces used once, answers signed, 120 requests a minute per address; no session, no CSRF, and no other route takes a signature. Details below |
+| Peer SSH | only until the two are paired: `BatchMode=yes`, `IdentitiesOnly=yes`; only the commands listed below |
 | Metrics | aggregate series only; no per-client counters; refused without a token |
 | File modes | config 600, backups 700, history 700 and 600. Of config.ini the last 20 copies are kept (600); `--new-identity` deletes them all |
 
 Tests for most of these live in `tests/test_app.py`,
 `tests/test_config_and_ports.py` and `tests/test_features.py`.
 
+## The two servers of a pair: the peer API
+
+From 1.6.0 the two dashboards of a pair talk to each other through a small
+API on the port the dashboard already listens on, in the same process. There
+is no new port and no new listener. It allows exactly four calls:
+
+- `hello`, once, to pair (see below);
+- `version`: the version, host name, public address and role;
+- `domains`: the raw `domains.txt` and its SHA-256, for the two-server diff;
+- `apply`: the other server's half of **Apply to both**. It goes through the
+  same write path as a change made there: the list's write lock, a backup,
+  the file checked against the SHA-256 the caller read, write, the update
+  script, the restarts, and the old list back if they fail. It is refused while
+  another change runs there.
+
+**Pairing** happens once, in Settings > The other server (or with
+`smartdns-dashboard peer pair`). The first server makes a random secret of
+256 bits and shows it once, with its address and port; it can be taken up
+once, within 15 minutes. The second server's operator types it in there, and
+that server says hello with it. Then both keep the pairing in `config.ini`
+(mode 600): the other's address, port, name and identity, and the secret,
+which is never shown again and never logged. Each puts the other's address on
+its own `allow_ips` (if it has an allow-list) and so on its ufw rules for the
+dashboard's port; unpairing takes away what pairing added. A cloned VM does not
+keep a copied pairing after `reconfigure --new-identity`.
+
+**Every request** is signed: HMAC-SHA256 with the shared secret over the
+method, the path, the time, a random nonce and the SHA-256 of the body, in
+headers. The secret itself never crosses the network. A request more than 60 s
+off the server's clock is refused with a message that the clocks differ; a
+nonce is never accepted twice; a request that is signed but not from the paired
+server's address is refused. The answers are signed too, so the caller knows
+they are the other server's. Every refused call and every write is in the audit
+log, with `peer:<name>` as the actor.
+
+**Separate from the rest**: the peer routes, under `/api/peer/v1/`, know no
+session and no CSRF token, so a browser cannot call them; a signature opens
+nothing else, even together with a session.
+
+Plain HTTP between the two is accepted on the local network, because every
+request and answer is signed and the domain list is not secret. If the other
+server serves HTTPS, it is used.
+
 ## The SSH key between the two servers
 
-With it the dashboard runs these commands on the other server, and no others:
+Only until the two are paired. Since 1.6.0 the signed API is used whenever
+there is a pairing, and SSH only where there is none yet: while only one of the
+two runs 1.6.0. Settings > The other server says which of the two a pair uses.
+
+Without a pairing the dashboard runs these commands on the other server over
+SSH, and no others:
 
 - `true`, to test the connection;
 - `cat` of its `domains.txt`, for the two-server diff;
@@ -92,9 +145,25 @@ With it the dashboard runs these commands on the other server, and no others:
 
 The other server does not limit what the key may do. It logs in as `root` (the
 default `[peer] ssh_user`), so **whoever holds the key is root on the other
-server**. Make a key for this purpose alone and keep it mode 600. Restricting
-the key on the other server to these fixed commands is planned for a later
-release.
+server**. Make a key for this purpose alone and keep it mode 600.
+
+### Removing the SSH key once both are paired
+
+When both servers run 1.6.0, are paired, and the test in Settings > The other
+server says "signed API", the key is not used any more. On **each** server:
+
+```sh
+# The key's line on the other server: take it out of root's authorized_keys.
+ssh root@<other-server> "sed -i '/smartdns-dashboard/d' /root/.ssh/authorized_keys"
+# The key here, and the setting that names it.
+rm /root/.ssh/id_ed25519_smartdns /root/.ssh/id_ed25519_smartdns.pub
+sed -i 's|^ssh_key = .*|ssh_key =|' /etc/smartdns-dashboard/config.ini
+systemctl restart smartdns-dashboard
+```
+
+The first command only matches a key made with `-C smartdns-dashboard`, as the
+README says; look at the file first if yours was made otherwise. Taking SSH out
+of the dashboard altogether is for a later release.
 
 ## Hardening checklist for an operator
 
@@ -110,6 +179,8 @@ release.
 - [ ] `/triage` disabled unless you want players using it
 - [ ] `doctor` exits clean, and `ss -tlnp` shows `8083`/`9100` on loopback only
 - [ ] `reconfigure --new-identity` run on any cloned VM
+- [ ] two servers that share a list: paired (Settings > The other server), and
+      the SSH key between them removed
 
 ## Supported versions
 

@@ -287,10 +287,18 @@ Repeat steps 1–6. Identity is auto-detected, so the same installer works
 unchanged — see [CLONING.md](CLONING.md) if you are copying a VM image rather
 than installing fresh.
 
-### Key auth between the pair
+### Pairing the two (1.6.0 and newer)
 
-Needed for the two-server diff and for **Apply to both**. Until it exists, the
-diff falls back to paste mode.
+Once both run 1.6.0, pair them instead of setting up SSH: on one server
+**Settings > The other server > Show a pairing secret**, on the other enter
+its address, port and secret and **Pair** (or `smartdns-dashboard peer pair`,
+see the README, section 5). The key below is then not needed; how to remove it
+is in [SECURITY.md](../SECURITY.md#removing-the-ssh-key-once-both-are-paired).
+
+### Key auth between the pair (without pairing)
+
+Needed for the two-server diff and for **Apply to both** while the two are not
+paired. Until it exists, the diff falls back to paste mode.
 
 On server 1:
 

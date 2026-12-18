@@ -598,7 +598,7 @@ const STR = {
   'set.peerTitle': ['The other server', 'سرور دیگر'],
   'set.peerOn':   ['There is a second server with the same list', 'سرور دومی با همین لیست هست'],
   'set.peerHost': ['Address or hostname', 'آدرس یا نام میزبان'],
-  'set.peerTest': ['Test SSH', 'آزمایش SSH'],
+  'set.peerTest': ['Test the connection', 'آزمایش اتصال'],
   'set.peerTesting': ['connecting…', 'در حال اتصال…'],
   'set.peerSsh':  ['Connects as %u on port %p with %k. Those are set in the config file.',
                    'با کاربر %u روی پورت %p و %k وصل می‌شود. این‌ها در فایل تنظیمات تعیین می‌شوند.'],
@@ -607,6 +607,31 @@ const STR = {
   'set.peerUntested': ['Not tested yet. “Apply to both servers” needs a working connection and version %v or newer over there.',
                    'هنوز آزمایش نشده. «اعمال روی هر دو سرور» اتصال سالم و نسخهٔ %v یا تازه‌تر در آن سرور می‌خواهد.'],
   'set.peerOk':   ['Connected. Version %v runs there.', 'وصل شد. آنجا نسخهٔ %v اجرا می‌شود.'],
+  'set.peerApi':  ['Paired: the two talk through the signed API (%s, port %p), not SSH. Paired with %n (%h, %i) on %d.',
+                   'جفت شده: دو سرور از راه API امضاشده (%s، پورت %p) با هم حرف می‌زنند، نه SSH. جفت با %n (%h، %i) در %d.'],
+  'set.peerSshHint': ['Not paired, so this server uses SSH as root to reach the other one. Pair the two to stop using SSH.',
+                   'جفت نشده، پس این سرور برای رسیدن به سرور دیگر از SSH با root استفاده می‌کند. دو سرور را جفت کن تا SSH دیگر لازم نباشد.'],
+  'set.peerApiUntested': ['Not tested yet. “Apply to both servers” needs a successful test and version %v or newer over there.',
+                   'هنوز آزمایش نشده. «اعمال روی هر دو سرور» یک آزمایش موفق و نسخهٔ %v یا تازه‌تر در آن سرور می‌خواهد.'],
+  'set.pairTitle': ['Pair the two dashboards', 'جفت کردن دو داشبورد'],
+  'set.pairHelp': ['Paired, the two dashboards ask each other through a small signed API on the port they already use, instead of SSH as root. Do it once, after both run version 1.6.0: on one server show a pairing secret, on the other enter that server\'s address, port and secret.',
+                   'وقتی جفت شوند، دو داشبورد از راه یک API کوچک و امضاشده روی همان پورتی که دارند از هم می‌پرسند، نه با SSH و root. یک بار انجامش بده، وقتی هر دو نسخهٔ 1.6.0 را دارند: روی یک سرور رمز جفت‌شدن را نشان بده و روی دیگری آدرس، پورت و رمز آن سرور را وارد کن.'],
+  'set.pairHere': ['On the first server', 'روی سرور اول'],
+  'set.pairThere': ['On the second server', 'روی سرور دوم'],
+  'set.pairOffer': ['Show a pairing secret', 'نشان دادن رمز جفت‌شدن'],
+  'set.pairWithdraw': ['Withdraw it', 'پس گرفتن'],
+  'set.pairOffered': ['Enter these on the other server before %t. The secret is shown only now and is never logged.',
+                   'این‌ها را پیش از %t روی سرور دیگر وارد کن. رمز فقط همین حالا نشان داده می‌شود و هیچ‌جا ثبت نمی‌شود.'],
+  'set.pairOpen': ['A pairing secret is open until %t.', 'یک رمز جفت‌شدن تا %t باز است.'],
+  'set.pairAddress': ['Address', 'آدرس'],
+  'set.pairHost': ['The first server\'s local address', 'آدرس محلی سرور اول'],
+  'set.pairPort': ['Port', 'پورت'],
+  'set.pairSecret': ['Secret', 'رمز'],
+  'set.pairGo':   ['Pair', 'جفت کن'],
+  'set.pairDone': ['Paired with %n.', 'با %n جفت شد.'],
+  'set.unpair':   ['Unpair', 'برداشتن جفت'],
+  'set.unpairAsk': ['Unpair from %n? The two then use SSH again, if it is set up, and the other server has to be unpaired too.',
+                   'جفت با %n برداشته شود؟ آن‌وقت دو سرور دوباره از SSH استفاده می‌کنند، اگر تنظیم شده باشد، و سرور دیگر را هم باید از جفت درآورد.'],
   'set.roleTitle': ['What this server is for', 'کار این سرور'],
   'set.roleHelp': ['The health checks expect something else of each kind.', 'بررسی‌های سلامت از هر نوع انتظار دیگری دارند.'],
   'set.roleDns':  ['DNS: clients use it as their DNS server', 'DNS: کلاینت‌ها آن را به‌عنوان DNS دارند'],
@@ -1478,7 +1503,7 @@ async function applyPlan(p, both) {
       const peer = r.peer || {};
       out.push(`<div class="alert ${peer.ok ? 'ok' : 'error'}">
         <strong>${peer.ok ? t('mirror.peerOk') : t('mirror.peerFail')}</strong>
-        ${peer.error ? esc(String(peer.error)) : ''}
+        ${peer.error ? esc(msg(peer.error)) : ''}
         <ul>${stepList(peer.steps)}</ul></div>`);
       const loc = r.local;
       if (loc) {

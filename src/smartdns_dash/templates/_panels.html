@@ -526,10 +526,37 @@
           <input id="setPeerName" type="text" size="14" data-writes>
         </div>
         <button id="setPeerSave" data-writes class="primary" data-i18n="set.save">Save</button>
-        <button id="setPeerTest" data-writes data-i18n="set.peerTest">Test SSH</button>
+        <button id="setPeerTest" data-writes data-i18n="set.peerTest">Test the connection</button>
       </div>
-      <p id="setPeerSsh" class="hint"></p>
+      <p id="setPeerHow" class="hint"></p>
       <div id="setPeerResult"></div>
+      <details id="setPairBox" class="pair">
+        <summary data-i18n="set.pairTitle">Pair the two dashboards</summary>
+        <p class="hint" data-i18n="set.pairHelp">Paired, the two dashboards ask each other through a small signed API on the port they already use, instead of SSH as root. Do it once, after both run version 1.6.0: on one server show a pairing secret, on the other enter that server's address, port and secret.</p>
+        <h3 data-i18n="set.pairHere">On the first server</h3>
+        <div class="btn-line">
+          <button id="setPairOffer" data-writes data-i18n="set.pairOffer">Show a pairing secret</button>
+          <button id="setPairWithdraw" data-writes class="hidden" data-i18n="set.pairWithdraw">Withdraw it</button>
+        </div>
+        <div id="setPairOffered"></div>
+        <h3 data-i18n="set.pairThere">On the second server</h3>
+        <div class="toolbar">
+          <div class="field">
+            <label for="setPairHost" data-i18n="set.pairHost">The first server's local address</label>
+            <input id="setPairHost" type="text" size="16" dir="ltr" inputmode="decimal" autocomplete="off" data-writes>
+          </div>
+          <div class="field">
+            <label for="setPairPort" data-i18n="set.pairPort">Port</label>
+            <input id="setPairPort" type="text" size="6" dir="ltr" inputmode="numeric" autocomplete="off" data-writes>
+          </div>
+          <div class="field">
+            <label for="setPairSecret" data-i18n="set.pairSecret">Secret</label>
+            <input id="setPairSecret" type="password" size="24" dir="ltr" autocomplete="off" spellcheck="false" data-writes>
+          </div>
+          <button id="setPairGo" data-writes class="primary" data-i18n="set.pairGo">Pair</button>
+        </div>
+        <div id="setPairOut"></div>
+      </details>
     </div>
   </div>
   </div>

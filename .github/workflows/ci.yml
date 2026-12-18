@@ -3,7 +3,7 @@ name: CI
 # One job, about two minutes. It installs exactly the versions a server gets
 # (requirements.txt with constraints.txt), lints, runs the test suite
 # offline, checks the frontend translation catalog, and runs the real
-# installer in a throwaway sandbox.
+# installer in a throwaway sandbox, also twice, paired with itself.
 
 on:
   push:
@@ -21,7 +21,7 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -69,3 +69,8 @@ jobs:
           python /tmp/v1.3.0/tools/build_installer.py --out /tmp/old-install.py
           sudo env "PATH=$PATH" "PYTHON=$(command -v python)" \
             bash tests/installer_sandbox.sh /tmp/old-install.py
+
+      - name: Peer sandbox
+        # Two installs in network namespaces of their own, paired, and one
+        # change applied to both through the signed peer API.
+        run: sudo env "PATH=$PATH" "PYTHON=$(command -v python)" bash tests/peer_sandbox.sh

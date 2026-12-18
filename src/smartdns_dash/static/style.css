@@ -713,3 +713,7 @@ html[dir="rtl"] .login-card .sub { text-align: right; }
   :is(#evHistory, #auBody) td:empty { display: none; }
   :is(#evHistory, #auBody) td.wrap { flex: 1 0 100%; max-width: none; }
 }
+
+/* Settings > The other server: pairing. The secret is one long word. */
+details.pair h3 { font-size: 13px; margin: 14px 0 4px; }
+td.secret { word-break: break-all; user-select: all; }

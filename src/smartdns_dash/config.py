@@ -160,6 +160,15 @@ class Config:
     peer_ssh_port: int = 22
     peer_ssh_key: str = ""
     peer_ssh_timeout: int = 8
+    # The pairing of the signed API (peerapi). Empty secret: not paired.
+    peer_port: int = 0
+    peer_scheme: str = "http"
+    peer_api_secret: str = ""
+    peer_remote_hostname: str = ""
+    peer_remote_public_ip: str = ""
+    peer_paired_at: str = ""
+    # The address that pairing put on the allow-list; unpairing takes it off.
+    peer_added_allow: str = ""
 
     # [poll]
     log_ms: int = 1000
@@ -559,6 +568,23 @@ def load(path: str | None = None) -> Config:
     c.peer_ssh_port = gi("peer", "ssh_port", c.peer_ssh_port)
     c.peer_ssh_key = g("peer", "ssh_key", "")
     c.peer_ssh_timeout = gi("peer", "ssh_timeout", c.peer_ssh_timeout)
+    c.peer_port = gi("peer", "port", 0) if (g("peer", "port", "")
+                                            or "").strip() else 0
+    c.peer_scheme = (g("peer", "scheme", "http") or "http").strip().lower()
+    if c.peer_scheme not in ("http", "https"):
+        raise bad("peer", "scheme", "http or https")
+    if not 0 <= c.peer_port <= 65535:
+        raise bad("peer", "port", "a port number")
+    c.peer_api_secret = (g("peer", "api_secret", "") or "").strip()
+    if c.peer_api_secret and not re.fullmatch(r"[0-9a-f]{64}",
+                                              c.peer_api_secret):
+        # Never the value: it is a secret.
+        raise bad("peer", "api_secret", "64 hex digits, as pairing wrote it "
+                  "(pair again: smartdns-dashboard peer pair)")
+    c.peer_remote_hostname = g("peer", "remote_hostname", "")
+    c.peer_remote_public_ip = g("peer", "remote_public_ip", "")
+    c.peer_paired_at = g("peer", "paired_at", "")
+    c.peer_added_allow = g("peer", "added_allow", "")
 
     c.log_ms = gi("poll", "log_ms", c.log_ms)
     c.grepq_ms = gi("poll", "grepq_ms", c.grepq_ms)
