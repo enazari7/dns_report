@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import time
 
@@ -50,9 +51,18 @@ def test_role_is_inside_the_signed_token_not_a_cookie_field(cfg):
     from smartdns_dash import auth
     tok = auth.make_token(cfg.secret_key, "viewer", 12, role="viewer")
     assert auth.read_token(cfg.secret_key, tok)["r"] == "viewer"
-    # Tampering invalidates the signature rather than changing the role.
     body, _, sig = tok.partition(".")
-    assert auth.read_token(cfg.secret_key, body + "." + sig[:-2] + "xx") is None
+    # Editing the role breaks the signature rather than changing the role.
+    payload = json.loads(auth._unb64u(body))
+    payload["r"] = "operator"
+    forged = auth._b64u(json.dumps(payload).encode())
+    assert auth.read_token(cfg.secret_key, forged + "." + sig) is None
+    # So does editing the signature. The first character is changed: all six
+    # of its bits count, while the last of 43 carries only four, so a change
+    # at the end can decode to the very same bytes.
+    other = "A" if sig[0] != "A" else "B"
+    assert auth._unb64u(other + sig[1:]) != auth._unb64u(sig)
+    assert auth.read_token(cfg.secret_key, body + "." + other + sig[1:]) is None
 
 
 # --------------------------------------------------------------------------
