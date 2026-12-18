@@ -53,10 +53,12 @@ key, and that key to work:
 
 ```bash
 . /etc/smartdns/smartdns.env
-dnsdist -c 127.0.0.1:5199 -k "$SMARTDNS_DNSDIST_KEY" -e 'showServers()'
+dnsdist -c 127.0.0.1:5199 -C <(printf 'setKey("%s")\n' "$SMARTDNS_DNSDIST_KEY") -e 'showServers()'
 ```
 
-If that fails, fix it first — half the panels depend on it.
+If that fails, fix it first — half the panels depend on it. The key goes in
+through `-C` and a pipe, as the dashboard does it, and not with `-k`: an
+argument is visible to every user in the process list.
 
 ---
 

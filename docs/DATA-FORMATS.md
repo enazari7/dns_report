@@ -76,8 +76,12 @@ smartdns-dashboard selftest portwatch --client-ip <a client>
 
 ```bash
 . /etc/smartdns/smartdns.env
-dnsdist -c 127.0.0.1:5199 -k "$SMARTDNS_DNSDIST_KEY" -e 'grepq("CLIENT_IP", 500)'
+dnsdist -c 127.0.0.1:5199 -C <(printf 'setKey("%s")\n' "$SMARTDNS_DNSDIST_KEY") \
+  -e 'grepq("CLIENT_IP", 500)'
 ```
+
+The key goes in as a one-line config through a pipe, never as `-k KEY`, which
+would show it in the process list.
 
 **Parser:** `sources/dnsdist.py` → `parse_grepq()`, `classify()`
 **Tests:** `tests/test_parsers.py::test_grepq_column_shift` and neighbours
@@ -116,7 +120,9 @@ Two shapes, and the same query usually produces both:
 Useful for checking the parser against the shell:
 
 ```bash
-dnsdist -c 127.0.0.1:5199 -k "$KEY" -e 'grepq("198.51.100.20", 600)' \
+. /etc/smartdns/smartdns.env
+dnsdist -c 127.0.0.1:5199 -C <(printf 'setKey("%s")\n' "$SMARTDNS_DNSDIST_KEY") \
+  -e 'grepq("198.51.100.20", 600)' \
   | awk '$3 ~ /:53$/ {print tolower($5)}' | sed 's/\.$//' | sort -u
 ```
 
