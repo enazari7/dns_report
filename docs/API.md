@@ -346,6 +346,14 @@ as in `/api/overview`.
 A condition that stays true is **one** event with a duration, not one row per
 poll, and events close themselves when the condition clears.
 
+`occurrences` counts how often the source found it again, not how often the
+status poll looked: one run of a health check (a run that could not tell is
+none), one change of a service's state or one start of it, one restart, one
+new version of a file, one comparison with the other server. A condition that
+the poll simply sees again (no DNS answer, an unreadable log, the share of
+failed connections) stays at 1; its duration is `last_seen - started_at`.
+`observed` is what the source looked at the last time (opaque text).
+
 ### `POST /api/events/ack` — operator, CSRF
 
 `{"id": 12}`. Marks an event seen; it stays open.

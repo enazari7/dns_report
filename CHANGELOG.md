@@ -4,6 +4,38 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.5.3]
+
+Small fixes seen on a test server. No new features.
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`.
+Nothing to do: the event history gets one column, with a default, so going back
+to 1.5.2 still works. An event that is open while you update counts on from
+the number it has.
+
+### Changed
+- Plain HTTP is no longer a banner on every page. It is said in Settings >
+  Access, in `check` and now also in `doctor`, and never was part of the strip
+  or the health level.
+- Duplicate and invalid lines of the domain list are no longer a banner on
+  every page: the Domain list panel shows them beside Remove duplicates, and its
+  menu item shows how many. A list that cannot be read is still a banner.
+- Every list shows a time the same way: today the time, before that the date
+  and the time, and how long ago on hover. Backups, the Registry, the Debug table
+  and the Health checks did it differently.
+- The Health checks fill their last row: 13 tiles in four columns no longer
+  leave one alone. The page still fits one screen at 1366×768.
+
+### Fixed
+- An event's `occurrences` counted every status poll, so an hourly health check
+  reached thousands. It now counts what the source found again: one run of a
+  check (one that could not tell is none), one change or start of a service, one
+  restart, one new version of a file, one comparison with the other server.
+- A dnsdist restart said that clients get no DNS answer while it starts. While
+  its post-start scripts run, dnsdist answers before its runtime rules are in
+  place, so clients can get wrong answers; the text says so now, in both
+  languages.
+
 ## [1.5.2]
 
 **Upgrading:** from the Settings panel, or with `smartdns-dashboard update`.

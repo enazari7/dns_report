@@ -602,7 +602,8 @@ test("how long ago a check ran is the server's time", async () => {
   const [r] = await p.asked('loadHealth()');
   await r.reply({ ts: server, enabled: true, running: false, manual_in: 0, checks: [
     { ...check('dns', 'ok'), ran_at: server - 120 }] });
-  assert.match(p.$('hcList').innerHTML, /<span class="meta">2m ago<\/span>/);
+  // The time it ran, as in every list; how long ago is the server's.
+  assert.match(p.$('hcList').innerHTML, /<span class="meta" title="2m ago">\u2066(\d{4}-\d{2}-\d{2} )?\d{2}:\d{2}:\d{2}\u2069<\/span>/);
 });
 
 test("a chart ends at the server's time", () => {
@@ -626,7 +627,7 @@ test('a path in a sentence keeps its slashes where they are', () => {
   const p = openPage();
   p.run("LANG = 'fa'");
   p.run(`renderStatus({ domains: { duplicates: 1, invalid: 2, path: '/etc/smartdns/domains.txt' } })`);
-  assert.match(p.$('staleBanner').textContent, /\u2066\/etc\/smartdns\/domains\.txt\u2069/);
+  assert.match(p.$('allowBadge').title, /\u2066\/etc\/smartdns\/domains\.txt\u2069/);
   p.run(`BACKUPS = { dir: '/var/backups/smartdns', backups: [] }; renderBackups()`);
   assert.match(p.$('bkMeta').textContent, /\u2066\/var\/backups\/smartdns\u2069/);
 });
@@ -728,4 +729,68 @@ test('Settings shows the firewall rules and where it opens', () => {
   assert.match(html, /href="http:\/\/203\.0\.113\.10:9443".*\n?.*DNAT/);
   p.run(`SET = ${JSON.stringify({ ...SETTINGS, firewall: { ...fw, state: 'inactive', rules: [] } })}; drawSettings()`);
   assert.match(p.$('setFirewall').innerHTML, /ufw is off/);
+});
+
+test('duplicate lines are no banner on every page, only a number on the Domain list', () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  p.run(`renderStatus({ domains: { duplicates: 40, invalid: 0, path: '/etc/smartdns/domains.txt' } })`);
+  assert.equal(p.$('staleBanner').className, 'banner hidden');
+  assert.equal(p.$('staleBanner').textContent, '');
+  assert.equal(p.$('allowBadge').textContent, '40');
+  assert.match(p.$('allowBadge').title, /^40 duplicate and 0 invalid/);
+  p.run(`renderStatus({ domains: { duplicates: 0, invalid: 0, path: '/etc/smartdns/domains.txt' } })`);
+  assert.equal(p.$('allowBadge').textContent, '');
+  assert.equal(p.$('allowBadge').title, '');
+});
+
+test('every list shows a time the same way: today the time, before that the date too', () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  const now = p.run('Date.now() / 1000'), today = now - 60, before = now - 3 * 86400;
+  const clock = /^\u2066\d{2}:\d{2}:\d{2}\u2069$/, dated = /^\u2066\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\u2069$/;
+  const cells = (html) => [...html.matchAll(/<td title="[^"]*">([^<]*)<\/td>/g)].map((m) => m[1]);
+  const two = (id) => {
+    const [a, b] = cells(p.$(id).innerHTML);
+    assert.match(a, clock, id); assert.match(b, dated, id);
+  };
+  p.run(`EVENTS = { enabled: true, open: [], recent: [
+    { severity: 'info', started_at: ${today}, resolved_at: ${today}, fingerprint: 'x', subject: 'a', detail_en: '' },
+    { severity: 'info', started_at: ${before}, resolved_at: ${before}, fingerprint: 'y', subject: 'b', detail_en: '' }] };
+    renderEvents()`);
+  two('evHistory');
+  p.run(`AUDIT = { history_enabled: true, entries: [
+    { ts: ${today}, actor: 'admin', action: 'add', outcome: 'ok', target: 'a.example' },
+    { ts: ${before}, actor: 'admin', action: 'add', outcome: 'ok', target: 'b.example' }] }; renderAudit()`);
+  two('auBody');
+  p.run(`BACKUPS = { dir: '/var/backups/smartdns', backups: [
+    { name: 'a', mtime: ${today}, size: 1 }, { name: 'b', mtime: ${before}, size: 1 }] }; renderBackups()`);
+  two('bkBody');
+  p.run(`renderUnproxied({ unproxied: [
+    { first_seen: ${today}, name: 'a.example', count: 1, qtypes: ['A'] },
+    { first_seen: ${before}, name: 'b.example', count: 1, qtypes: ['A'] }] })`);
+  two('dbgUnproxied');
+  p.run(`REGISTRY = { history_enabled: true, domains: [
+    { name: 'a.example', first_seen: ${before}, last_seen: ${today}, times_seen: 2 }] }; renderRegistry()`);
+  const [first, last] = cells(p.$('regBody').innerHTML);
+  assert.match(first, dated); assert.match(last, clock);
+  // How long ago is there on hover.
+  assert.match(p.$('auBody').innerHTML, /<td title="60s ago">/);
+});
+
+test('no Health tile is left alone on the last row, at any width', () => {
+  /* Laid out in a browser at 1366, 1200, 900 and 375 pixels: these are the
+     rules that do it. Twelve tracks; a short last row shares the row. */
+  const css = readFileSync(new URL('style.css', STATIC), 'utf8').replace(/\s+/g, ' ');
+  assert.match(css, /\.checks \{ display: grid; grid-template-columns: repeat\(12, minmax\(0, 1fr\)\)/);
+  const rule = (sel, span) => assert.ok(css.includes(`${sel} { grid-column: span ${span}; }`), `${sel} spans ${span}`);
+  const wide = (n) => `.checks:not(:has(> [open])) > :nth-child(${n}n+1)`;
+  rule('.checks > *', 3);                                           // four in a row
+  rule(`${wide(4)}:last-child`, 12);
+  rule(`${wide(4)}:nth-last-child(2) ~ *`, 6);
+  rule(`${wide(4)}:nth-last-child(3) ~ *`, 4);
+  rule(`${wide(3)}:last-child`, 12);                                // three in a row
+  rule(`${wide(3)}:nth-last-child(2) ~ *`, 6);
+  rule(`${wide(2)}:last-child`, 12);                                // two in a row
+  assert.ok(!/\.checks \{ grid-template-columns: repeat\([234],/.test(css), 'no breakpoint goes back to plain columns');
 });

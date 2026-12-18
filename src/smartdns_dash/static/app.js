@@ -816,13 +816,21 @@ function hhmmss(ts) {
   if (!ts) return '-';
   return new Date(ts * 1000).toTimeString().slice(0, 8);
 }
-/** The time, with the date unless it was today. Isolated, so that a Persian
- *  sentence does not turn the two around. */
+/** The time, with the date unless it was today: the one way a time is shown
+ *  in a list (Events, Audit, Backups, Health, Debug, Registry, changes).
+ *  Isolated, so that a Persian sentence does not turn the two around. */
 function dateTime(ts) {
+  if (!ts) return '-';
   const d = new Date(ts * 1000), p = (n) => String(n).padStart(2, '0');
   const day = d.toDateString() === new Date().toDateString() ? ''
     : `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} `;
   return `\u2066${day}${hhmmss(ts)}\u2069`;
+}
+/** A table cell with a time in it; how long ago, on hover. `now`: the
+ *  server's clock, where the page has it. */
+function timeCell(ts, now) {
+  const before = ts ? t('hc.ago', { a: span((now || Date.now() / 1000) - ts) }) : '';
+  return `<td title="${esc(before)}">${dateTime(ts)}</td>`;
 }
 /** A path or an address in a sentence: isolated, so that a Persian one does
  *  not move its slashes and dots around. */
@@ -954,12 +962,17 @@ function renderStatus(s) {
   } else if (d.error) {
     banner.className = 'banner';
     banner.textContent = d.error;
-  } else if (d.duplicates || d.invalid) {
-    banner.className = 'banner note';
-    banner.textContent = t('sv.dupInvalid', { d: d.duplicates, i: d.invalid, p: ltr(d.path) });
   } else {
     banner.className = 'banner hidden';
   }
+  /* Duplicate or invalid lines are for the Domain list, where they can be
+     removed; elsewhere only their number, on its menu item. */
+  const odd = (d.duplicates || 0) + (d.invalid || 0), badge = $('allowBadge');
+  badge.textContent = odd ? num(odd) : '';
+  badge.classList.toggle('hidden', !odd);
+  const said = odd ? t('sv.dupInvalid', { d: num(d.duplicates || 0), i: num(d.invalid || 0), p: ltr(d.path) }) : '';
+  badge.title = said;
+  badge.setAttribute('aria-label', said);
 
   const cb = $('cfgBanner');
   const warns = s.config_warnings || [];
@@ -1206,7 +1219,7 @@ function renderUnproxied(d) {
         ? `<span class="tag ok" title="${esc(t('dbg.alsoProxiedT'))}">${t('dbg.alsoProxied')}</span>`
         : '';
       return `<tr>
-        <td title="${esc(new Date(e.first_seen * 1000).toLocaleString())}">${hhmmss(e.first_seen)}</td>
+        ${timeCell(e.first_seen)}
         <td class="name">${esc(e.name)}${listed}${seen}</td>
         <td class="num">${e.count}</td>
         <td>${esc((e.qtypes || []).join(','))}</td>
@@ -1506,7 +1519,7 @@ async function loadChanges() {
 function renderChanges() {
   $('changeCard').classList.toggle('hidden', !CHANGES.length);
   $('changeBody').innerHTML = CHANGES.map((c) => `<tr>
-    <td>${dateTime(c.ts)}</td><td>${esc(c.action)}</td>
+    ${timeCell(c.ts)}<td>${esc(c.action)}</td>
     <td class="name">${esc(c.target)}</td>
     <td>${c.ok ? '<span class="tag ok">ok</span>'
                : '<span class="tag bad">' + esc(msg(c.error) || '!') + '</span>'}</td>
@@ -1635,7 +1648,7 @@ function renderBackups() {
   const d = BACKUPS;
   $('bkMeta').textContent = t('bk.count', { n: d.backups.length, d: ltr(d.dir) });
   $('bkBody').innerHTML = d.backups.length ? d.backups.map((b) => `<tr>
-    <td class="name">${esc(b.name)}</td><td>${ago(b.mtime)}</td>
+    <td class="name">${esc(b.name)}</td>${timeCell(b.mtime)}
     <td class="num">${bytes(b.size)}</td>
     <td><button class="ghost" data-bk="${esc(b.name)}">${t('bk.diffBtn')}</button></td>
   </tr>`).join('') : emptyRow(4, t('bk.none'));
@@ -1912,7 +1925,7 @@ function renderEvents() {
   $('evHistory').innerHTML = rows.length ? rows.map((e) => `<tr>
     <td><span class="tag ${e.severity === 'critical' ? 'bad'
       : e.severity === 'warning' ? 'warn' : ''}">${esc(severityWord(e.severity))}</span></td>
-    <td>${dateTime(e.started_at)}</td>
+    ${timeCell(e.started_at)}
     <td>${esc(dur(e.started_at, e.resolved_at))}${e.resolved_at ? '' : ' …'}</td>
     <td class="name">${esc(subjectOf(e.fingerprint, e.subject || e.kind))}</td>
     <td class="wrap">${esc(LANG === 'fa' ? (e.detail_fa || e.detail_en) : e.detail_en)}</td>
@@ -2020,7 +2033,7 @@ function renderAudit() {
     const cls = ['applied', 'ok', 'kept'].includes(a.outcome) ? 'ok'
       : ['started', 'undone'].includes(a.outcome) ? '' : a.outcome === 'refused' ? 'warn' : 'bad';
     return `<tr>
-      <td>${dateTime(a.ts)}</td>
+      ${timeCell(a.ts)}
       <td>${esc(a.actor)}${a.actor_ip ? ' <span class="dim">' + esc(a.actor_ip) + '</span>' : ''}</td>
       <td>${esc(a.action)}</td>
       <td class="name">${esc(a.target)}</td>
@@ -2055,8 +2068,8 @@ function renderRegistry() {
   const rows = REGISTRY.domains || [];
   $('regBody').innerHTML = rows.length ? rows.map((r) => `<tr>
     <td class="name">${esc(r.name)}</td>
-    <td title="${esc(new Date(r.first_seen * 1000).toLocaleString())}">${ago(r.first_seen)}</td>
-    <td>${ago(r.last_seen)}</td>
+    ${timeCell(r.first_seen)}
+    ${timeCell(r.last_seen)}
     <td class="num">${r.times_seen}</td>
     <td>${r.matched_suffix
       ? '<span class="tag ok">' + esc(r.matched_suffix) + '</span>'

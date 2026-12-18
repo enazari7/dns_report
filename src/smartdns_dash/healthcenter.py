@@ -60,6 +60,15 @@ def _short(problem: dict) -> Msg:
     return problem.get("short") or i18n.plain(problem["subject"])
 
 
+def _decided_at(r: dict) -> float | None:
+    """When the run ran whose findings stand: the last one that could tell.
+    One run of a check is one occurrence of what it found; a run that could
+    not tell is none."""
+    if "decided_at" in r:
+        return r["decided_at"]
+    return r.get("ran_at") if r.get("level") != "unknown" else None
+
+
 def _standing(r: dict) -> list[dict]:
     """The problems of the last run that could tell. A run that could not
     (a command timed out, the check broke, the result is old) changes
@@ -233,6 +242,9 @@ class HealthCenter:
             # Not known now: what was found before stands, counted as it was.
             got["carried"] = _standing(old)
             got["unknown_runs"] = old.get("unknown_runs", 0) + 1
+            got["decided_at"] = _decided_at(old)
+        else:
+            got["decided_at"] = look.now
         got = self._without_secrets(got)
         got["data"] = result.data
         self.results[check.id] = got
@@ -281,7 +293,7 @@ class HealthCenter:
                 continue
             if now - r["ran_at"] > TOO_OLD * self.interval(check.every):
                 r = {**r, "level": "unknown", "problems": [],
-                     "carried": _standing(r), "summary": M(
+                     "carried": _standing(r), "decided_at": _decided_at(r), "summary": M(
                     "The last result is too old to say anything about now.",
                     "آخرین نتیجه قدیمی‌تر از آن است که چیزی دربارهٔ حالا "
                     "بگوید.")}
@@ -303,7 +315,8 @@ class HealthCenter:
                       f"بفهمد: {r['summary']['fa']}"),
                     parts=[{"key": "unknown", "severity": "info",
                             "detail": r["summary"],
-                            "short": M("not known", "معلوم نیست")}]))
+                            "short": M("not known", "معلوم نیست")}],
+                    seen=str(r.get("ran_at") or "")))
             found = [p for p in _standing(r)
                      if 0 < p["needs"] <= p["seen"]]
             if found:
@@ -315,7 +328,8 @@ class HealthCenter:
                         for lang in i18n.LANGS)),
                     parts=[{"key": p["key"], "severity": p["severity"],
                             "detail": p["detail"], "short": _short(p)}
-                           for p in found]))
+                           for p in found],
+                    seen=str(_decided_at(r) or "")))
         return out
 
     def exits(self) -> dict[str, str | None]:

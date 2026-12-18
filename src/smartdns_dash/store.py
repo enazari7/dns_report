@@ -85,7 +85,8 @@ CREATE TABLE IF NOT EXISTS events (
     notified_at REAL,
     acked_at    REAL,
     parts       TEXT NOT NULL DEFAULT '[]',
-    resolved_notified_at REAL
+    resolved_notified_at REAL,
+    observed    TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS events_open
     ON events(resolved_at, fingerprint);
@@ -241,6 +242,10 @@ class Store:
                     if f not in cols:
                         conn.execute(
                             f"ALTER TABLE {table} ADD COLUMN {f} REAL")
+            # New in 1.5.3: what the source looked at when it last found it.
+            if "observed" not in have:
+                conn.execute("ALTER TABLE events ADD COLUMN "
+                             "observed TEXT NOT NULL DEFAULT ''")
             # New in 1.5.2. What ended before it was there is not news.
             if "resolved_notified_at" not in have:
                 conn.execute("ALTER TABLE events ADD COLUMN "
@@ -345,7 +350,7 @@ class Store:
     def open_event(self, fingerprint: str, kind: str, severity: str,
                    subject: str = "", detail: dict | None = None,
                    now: float | None = None,
-                   parts: list[dict] | None = None) -> None:
+                   parts: list[dict] | None = None, seen: str = "") -> None:
         """Record that a condition is currently true.
 
         Called repeatedly while the condition persists; the open row is updated
@@ -353,6 +358,10 @@ class Store:
         duration, not one row per poll. A condition can have parts. If there
         is a new one, or it gets worse, it is told again like a new event, and
         nobody has acknowledged that yet.
+
+        `seen` names what the source looked at (see alerts.Finding.seen). It
+        is another occurrence only if that is another one: the poll that
+        sees the result of the same hourly check again is not.
         """
         now = now or time.time()
         d = detail or {}
@@ -365,9 +374,9 @@ class Store:
         if not old:
             self._exec(
                 "INSERT INTO events(severity, subject, detail_en, detail_fa, "
-                "parts, fingerprint, kind, started_at, last_seen) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (*told, fingerprint, kind, now, now))
+                "parts, fingerprint, kind, started_at, last_seen, observed) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (*told, fingerprint, kind, now, now, seen))
             return
         rank = ("info", "warning", "critical").index
         more = ({p["key"] for p in parts}
@@ -375,11 +384,12 @@ class Store:
                 or rank(severity) > rank(old[0]["severity"]))
         self._exec(
             "UPDATE events SET severity = ?, subject = ?, detail_en = ?, "
-            "detail_fa = ?, parts = ?, last_seen = ?, "
-            "occurrences = occurrences + 1"
+            "detail_fa = ?, parts = ?, last_seen = ?, observed = ?, "
+            "occurrences = occurrences + ?"
             + (", notified_at = NULL, acked_at = NULL" if more else "")
             + " WHERE fingerprint = ? AND resolved_at IS NULL",
-            (*told, now, fingerprint))
+            (*told, now, seen, int(seen != old[0].get("observed", "")),
+             fingerprint))
 
     def close_event(self, fingerprint: str, now: float | None = None) -> bool:
         """Mark a condition as no longer true. Returns True if one was open."""

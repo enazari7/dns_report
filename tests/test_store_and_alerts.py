@@ -72,12 +72,99 @@ def test_prune_drops_old_traffic(store):
 # --------------------------------------------------------------------------
 
 def test_a_continuing_condition_is_one_event_not_one_per_poll(store):
-    for _ in range(10):
+    """Seeing the same thing again on the next poll is not another
+    occurrence; what the source looked at being another one is."""
+    for i in range(10):
         store.open_event("service:sniproxy:down", "service", "critical",
-                         "sniproxy", i18n.M("down", "خاموش"))
+                         "sniproxy", i18n.M("down", "خاموش"),
+                         now=1000.0 + i, seen="failed/failed 1")
     open_ = store.open_events()
     assert len(open_) == 1
-    assert open_[0]["occurrences"] == 10
+    assert open_[0]["occurrences"] == 1
+    assert open_[0]["last_seen"] == 1009.0          # it is still seen
+    store.open_event("service:sniproxy:down", "service", "critical",
+                     "sniproxy", i18n.M("down", "خاموش"), seen="failed 2")
+    assert store.open_events()[0]["occurrences"] == 2
+
+
+def _occurrences(store, status, rate=None, peer=None, polls=20) -> dict:
+    """The status poll, many times over the same state of things."""
+    for _ in range(polls):
+        alerts.reconcile(store, alerts.evaluate(status, rate or {}, peer))
+    return {e["fingerprint"]: e["occurrences"] for e in store.open_events()}
+
+
+def _down(start_key="b:1", sub="failed", restarts=()):
+    return {"unit": "sniproxy", "state": "down", "healthy": False,
+            "active_state": "failed", "sub_state": sub,
+            "start_key": start_key, "restarts_1h": len(restarts),
+            "restart_times": list(restarts)}
+
+
+def test_a_service_counts_its_changes_not_the_polls(store):
+    assert _occurrences(store, {"services": [_down()]}) == {
+        "service:sniproxy:down": 1}
+    # Started again, and down again: another occurrence.
+    got = _occurrences(store, {"services": [_down("b:2")]})
+    assert got["service:sniproxy:down"] == 2
+    got = _occurrences(store, {"services": [_down("b:2", sub="dead")]})
+    assert got["service:sniproxy:down"] == 3
+
+
+def test_restarts_count_each_restart_once(store):
+    sv = [{**_down(), "state": "up", "healthy": True,
+           "restarts_1h": 3, "restart_times": [100.0, 200.0, 300.0]}]
+    assert _occurrences(store, {"services": sv}) == {
+        "service:sniproxy:restarts": 1}
+    sv[0].update(restarts_1h=4, restart_times=[100.0, 200.0, 300.0, 400.0])
+    assert _occurrences(store, {"services": sv}) == {
+        "service:sniproxy:restarts": 2}
+
+
+def test_an_old_config_counts_each_new_version_of_its_files(store):
+    st = {"stale": True, "unit": "sniproxy", "lag_s": 900,
+          "service": {"start_key": "b:1"},
+          "files": [{"path": "/etc/sniproxy.conf", "mtime": 10.0,
+                     "stale": True}]}
+    assert _occurrences(store, {"staleness": st}) == {"stale:sniproxy": 1}
+    st["files"][0]["mtime"] = 20.0
+    assert _occurrences(store, {"staleness": st}) == {"stale:sniproxy": 2}
+
+
+def test_invalid_lines_count_each_version_of_the_list(store):
+    d = {"invalid": 2, "mtime": 10.0}
+    assert _occurrences(store, {"domains": d}) == {"domains:invalid": 1}
+    d["mtime"] = 11.0
+    assert _occurrences(store, {"domains": d}) == {"domains:invalid": 2}
+
+
+def test_each_comparison_with_the_peer_is_one_occurrence(store):
+    diff = {"in_sync": False, "only_mine": ["a"], "only_theirs": [],
+            "their_name": "DNS-02", "compared_at": 1000.0}
+    assert _occurrences(store, {}, peer=diff) == {"peer:diverged": 1}
+    diff["compared_at"] = 1300.0                    # five minutes later
+    assert _occurrences(store, {}, peer=diff) == {"peer:diverged": 2}
+    # Another process takes the service's word for it: nothing new.
+    for _ in range(10):
+        alerts.reconcile(store, alerts.carried(store))
+    assert store.open_events()[0]["occurrences"] == 2
+
+
+def test_states_the_poll_sees_again_are_one_occurrence(store):
+    """The DNS answer, the console, the logs, the address, the share of
+    failures: a condition that goes on is one occurrence, with a duration."""
+    status = {
+        "dnsdist": {"dns_answers": False, "dns_asked": ["192.0.2.1"]},
+        "logs": [{"label": "sniproxy", "error": "permission denied"}],
+        "identity": {"mismatch": i18n.M("not ours", "مال ما نیست")},
+        "domains": {"error": "cannot read", "mtime": None},
+    }
+    got = _occurrences(store, status, rate={"conns": 100, "rate": 0.5})
+    assert got == {"dnsdist:dns": 1, "log:sniproxy": 1,
+                   "identity:public_ip": 1, "domains:unreadable": 1,
+                   "traffic:problem_rate": 1}
+    console = {"dnsdist": {"problem": "connection refused"}}
+    assert _occurrences(store, console)["dnsdist:console"] == 1
 
 
 def test_event_records_a_duration(store):
@@ -549,6 +636,34 @@ def test_ends_from_before_the_update_are_not_told(tmp_path):
     alerts.dispatch(again, [chat])
     again.close()
     assert chat.got == []
+
+
+def test_a_history_from_1_5_2_counts_on_and_can_go_back(tmp_path):
+    """An event open from before 1.5.3 goes on; the version before can write
+    to the file again after a rollback."""
+    import sqlite3
+    path = str(tmp_path / "history.db")
+    old = Store(path)
+    old.open_event("x", "health", "warning", "s", now=1000.0)
+    old.close()
+    conn = sqlite3.connect(path)
+    conn.execute("ALTER TABLE events DROP COLUMN observed")
+    conn.execute("UPDATE events SET occurrences = 3201")
+    conn.commit()
+    conn.close()
+    look = Store(path, read_only=True)          # `status`, before the service
+    assert look.open_events()[0]["occurrences"] == 3201
+    look.close()
+    s = Store(path)
+    for _ in range(5):
+        s.open_event("x", "health", "warning", "s", seen="run 1")
+    assert s.open_events()[0]["occurrences"] == 3202    # once, then no more
+    s._exec("INSERT INTO events(fingerprint, kind, severity, started_at, "
+            "last_seen) VALUES ('y', 'k', 'warning', 1, 1)")
+    s._exec("UPDATE events SET occurrences = occurrences + 1, last_seen = 2 "
+            "WHERE fingerprint = 'y'")
+    assert {e["fingerprint"] for e in s.open_events()} == {"x", "y"}
+    s.close()
 
 
 def test_telegram_says_that_it_is_over(monkeypatch):

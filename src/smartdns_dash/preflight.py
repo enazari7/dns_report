@@ -23,7 +23,7 @@ import socket
 import subprocess
 
 from . import i18n, identity
-from .config import copied_values
+from .config import PLAIN_HTTP, copied_values, plain_http
 
 # Ports the DNS/proxy stack owns. Taking one of these would break the service
 # this dashboard exists to observe, so it is a refusal, not a warning.
@@ -307,6 +307,9 @@ def report(cfg) -> int:
               "the DNS stack")
     for w in p["warnings"]:
         print(f"  warning        {w}")
+        warn += 1
+    if plain_http(cfg):
+        print(f"  warning        {i18n.pick(PLAIN_HTTP)}")
         warn += 1
 
     print("\n=== DNS machinery still owns its ports ===")

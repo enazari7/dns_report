@@ -166,6 +166,29 @@ def test_warning_for_plain_http_on_a_public_bind(deployment):
     assert "unencrypted" in cfgmod.PLAIN_HTTP["en"]
 
 
+def test_plain_http_is_said_by_check_and_doctor_but_not_on_every_page(
+        deployment, capsys):
+    """Plain HTTP is often the operator's choice: Settings > Access, `check`
+    and `doctor` say it, and the page-wide banner does not."""
+    _rewrite(deployment.config, bind="0.0.0.0", exposed="true")
+    c = load(deployment.config)
+    assert cfgmod.PLAIN_HTTP in cfgmod.warnings(c)          # check, the log
+    assert cfgmod.PLAIN_HTTP not in cfgmod.page_warnings(c)
+    assert [w for w in cfgmod.warnings(c) if w is not cfgmod.PLAIN_HTTP] \
+        == cfgmod.page_warnings(c)                          # nothing else
+    preflight.report(c)
+    assert "crosses the network unencrypted" in capsys.readouterr().out
+
+
+def test_the_page_banner_has_no_plain_http(client, cfg, monkeypatch):
+    monkeypatch.setattr(type(cfg), "is_public_bind", property(lambda s: True))
+    assert cfgmod.PLAIN_HTTP in cfgmod.warnings(cfg)      # it is the case
+    client.app.state.dash.status_cache = {}       # computed again, now
+    warns = client.get("/api/status").json()["config_warnings"]
+    assert cfgmod.PLAIN_HTTP not in warns
+    assert not any("unencrypted" in str(w) for w in warns)
+
+
 @pytest.mark.parametrize("trusted", ["*", "192.0.2.20, *"])
 def test_warning_for_wildcard_forwarded_allow_ips(deployment, trusted):
     _rewrite(deployment.config, bind="0.0.0.0", behind_proxy="true",
