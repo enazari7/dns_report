@@ -118,9 +118,19 @@ class HealthCenter:
         self._next = dict.fromkeys(self._next, 0.0)
 
     def poll(self) -> bool:
-        """Run what is due. True if something ran."""
+        """Run what is due, and what has changed since it last looked (its
+        config, say: a fix should not wait an hour). True if something ran."""
         due = self.due(time.time())
+        due += [c for c in self.checks() if c not in due and c.changed
+                and self._changed(c)]
         return bool(due) and self.run(due)
+
+    def _changed(self, check: Check) -> bool:
+        data = (self.results.get(check.id) or {}).get("data") or {}
+        try:
+            return bool(check.changed(data))
+        except Exception:  # noqa: BLE001 - then it waits for its turn
+            return False
 
     def start_manual(self) -> None:
         """May somebody start a run now? Raises Busy if not. Everybody may
