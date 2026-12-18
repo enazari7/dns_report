@@ -13,6 +13,7 @@ let ACCESS_NOTE = null;     // what came of the last one: () => html
 let TRIAL_ENDS = 0;         // when an unconfirmed change goes back, in ms
 let MOVED = false;          // ...and it can only be confirmed at a new address
 let TRIAL_SAID = null;      // the change on trial that the banner has announced
+let TRIAL_SEEN = null;      // the one this page showed: how did it end?
 let IDENTITY_OPEN = false;  // the preview of the detected values
 let PEER_DIRTY = false;     // somebody is typing there
 let UPD = null;             // GET /api/update
@@ -28,6 +29,16 @@ async function loadSettings() {
   SET = got;
   if (MOVED) ACCESS_NOTE = () => alertBox('ok', t('set.saved'));
   MOVED = false;
+  /* The server says how it ended, whichever tab or timer ended it. */
+  const last = got.last_trial;
+  if (!got.access.trial && TRIAL_SEEN && last && last.id === TRIAL_SEEN) {
+    const u = { u: esc(last.by) };
+    const how = { kept: () => alertBox('ok', t('set.keptBy', u)),
+                  undone: () => alertBox('ok', t('set.undoneBy', u)),
+                  reverted: () => alertBox('warn', t('set.wentBack')) }[last.outcome];
+    if (how) ACCESS_NOTE = how;
+  }
+  TRIAL_SEEN = got.access.trial ? got.access.trial.id : null;
   TRIAL_ENDS = got.access.trial ? Date.now() + got.access.trial.seconds_left * 1000 : 0;
   drawSettings();
 }
@@ -66,8 +77,7 @@ function tickTrial() {
   $('trialLeft').textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
   if (left < -2) {
     TRIAL_ENDS = 0;
-    ACCESS_NOTE = () => alertBox('warn', t('set.wentBack'));
-    loadSettings();
+    loadSettings();             /* which says how it ended */
   }
 }
 setInterval(tickTrial, 500);
@@ -76,6 +86,7 @@ async function endTrial(how) {
   $('trialKeep').disabled = $('trialUndo').disabled = true;
   try {
     await post(`/api/settings/access/${how}`, { id: SET.access.trial.id });
+    TRIAL_SEEN = null;
     ACCESS_NOTE = () => alertBox('ok', how === 'keep' ? t('set.kept') : t('set.undone'));
   } catch (e) {
     ACCESS_NOTE = () => alertBox('error', esc(e.message));
@@ -105,6 +116,24 @@ function drawAccess() {
   $('setAccessGo').disabled = !ACCESS_DIRTY || !!a.trial;
   $('setAccessReset').classList.toggle('hidden', !ACCESS_DIRTY);
   drawAccessOut();
+  drawFirewall();
+}
+
+/* The dashboard's own ufw rules, and where it should open. */
+function drawFirewall() {
+  const fw = SET.firewall;
+  if (!fw) { $('setFirewall').innerHTML = ''; return; }
+  const said = { inactive: t('set.fwOff'), missing: t('set.fwMissing') };
+  const rules = fw.rules.map((r) => t('set.fwRule', { p: ltr(esc(r.port)), s: ltr(esc(r.source)) }));
+  const head = fw.state === 'active'
+    ? `${t('set.fwActive')} ${rules.length ? rules.join(LANG === 'fa' ? '، ' : ', ') : t('set.fwNone')}`
+    : said[fw.state] || t('set.fwUnknown');
+  const warn = (fw.warnings || []).map((w) => alertBox('warn', esc(LANG === 'fa' ? w.fa : w.en)));
+  const failed = (fw.failed || []).map((e) => alertBox('error', t('set.fwFailed', { e: esc(e) })));
+  const urls = (fw.urls || []).map((u) => `<li><a class="mono" dir="ltr" href="${esc(u.url)}">${esc(u.url)}</a>
+    — ${esc(LANG === 'fa' ? u.note.fa : u.note.en)}</li>`);
+  $('setFirewall').innerHTML = `<h3>${t('set.fwTitle')}</h3><p>${head}</p>${warn.join('')}${failed.join('')}
+    ${urls.length ? `<p>${t('set.urlsTitle')}:</p><ul>${urls.join('')}</ul>` : ''}`;
 }
 
 /* What came of it, or whom it would lock out. */
@@ -413,6 +442,7 @@ document.addEventListener('sd:hello', (e) => {
   if (d.again || d.restarted || TRIAL_ENDS || MOVED) loadSettings();
 });
 document.addEventListener('sd:redraw', drawSettings);
+document.addEventListener('sd:trial', loadSettings);
 document.addEventListener('sd:tab', (e) => {
   if (e.detail === 'settings') { loadSettings(); loadUpdate(); }
 });

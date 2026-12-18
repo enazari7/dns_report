@@ -665,3 +665,67 @@ test('an address to listen on is "only this address"', () => {
       `<option value="192.0.2.10">${said} (\u2066192.0.2.10\u2069)</option>`), p.$('setListen').innerHTML);
   }
 });
+
+/* ================= v1.5.2 ================= */
+
+test('a page whose server runs another version says so', async () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  p.streams.at(-1).fire('hello', { started: 7, seq: 0, version: '0' });
+  assert.equal(p.$('newBanner').innerHTML, '');
+  p.streams.at(-1).fire('hello', { started: 8, seq: 0, version: '1.5.2' });
+  assert.match(p.$('newBanner').innerHTML, /A new version was installed — reload the page/);
+  assert.equal(p.$('newBanner').className, 'banner note');
+});
+
+const onTrial = JSON.stringify({ ...SETTINGS, access: { ...SETTINGS.access,
+  trial: { id: 't1', by: 'admin', seconds_left: 120, window: 120 } } });
+const ended = (outcome, by) => ({ ...SETTINGS, firewall: null,
+  last_trial: { id: 't1', outcome, by, ts: 1 } });
+
+test('a tab hears that another one kept the change', async () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  const [first] = await p.asked('loadSettings()');
+  await first.reply(JSON.parse(onTrial));
+  const [again] = await p.asked(() => p.streams.at(-1).fire('trial', { id: 't1', outcome: 'kept' }));
+  assert.equal(again.path, '/api/settings');
+  await again.reply(ended('kept', 'other'));
+  assert.match(p.$('setAccessOut').innerHTML, /other kept the new settings/);
+  assert.doesNotMatch(p.$('setAccessOut').innerHTML, /old settings are back/);
+});
+
+test('when the time is up the page says what the server did', async () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  const [first] = await p.asked('loadSettings()');
+  await first.reply(JSON.parse(onTrial));
+  p.later(125000);
+  const [again] = await p.asked('tickTrial()');
+  await again.reply(ended('kept', 'other'));
+  assert.match(p.$('setAccessOut').innerHTML, /other kept the new settings/);
+  const q = openPage();
+  q.run("LANG = 'en'");
+  const [one] = await q.asked('loadSettings()');
+  await one.reply(JSON.parse(onTrial));
+  q.later(125000);
+  const [two] = await q.asked('tickTrial()');
+  await two.reply(ended('reverted', 'dashboard'));
+  assert.match(q.$('setAccessOut').innerHTML, /old settings are back/);
+});
+
+test('Settings shows the firewall rules and where it opens', () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  const fw = { state: 'active', rules: [{ source: '192.0.2.5', port: 9443, proto: 'tcp' }],
+    warnings: [], failed: [], urls: [
+      { kind: 'local', url: 'http://192.0.2.10:9443', note: { en: 'From the local network.', fa: '' } },
+      { kind: 'public', url: 'http://203.0.113.10:9443', note: { en: 'needs a port forward (DNAT)', fa: '' } }] };
+  p.run(`SET = ${JSON.stringify({ ...SETTINGS, firewall: fw })}; drawSettings()`);
+  const html = p.$('setFirewall').innerHTML;
+  assert.match(html, /ufw is on/);
+  assert.match(html, /port .*9443.* from .*192\.0\.2\.5/);
+  assert.match(html, /href="http:\/\/203\.0\.113\.10:9443".*\n?.*DNAT/);
+  p.run(`SET = ${JSON.stringify({ ...SETTINGS, firewall: { ...fw, state: 'inactive', rules: [] } })}; drawSettings()`);
+  assert.match(p.$('setFirewall').innerHTML, /ufw is off/);
+});

@@ -28,6 +28,7 @@ const HISTORY_ENABLED = B.dataset.history === '1';
 const ALERTS_ENABLED = B.dataset.alerts === '1';
 
 const APP_SRC = document.currentScript.src;         // carries ?v=<version>
+const PAGE_VERSION = new URL(APP_SRC, location.href).searchParams.get('v') || '';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s == null ? '' : s)
@@ -37,6 +38,8 @@ const esc = (s) => String(s == null ? '' : s)
 /* ================= language ================= */
 
 const STR = {
+  'app.newVersion': ['A new version was installed — reload the page', 'نسخهٔ تازه‌ای نصب شد — صفحه را دوباره بارگذاری کنید'],
+  'app.reload':   ['Reload', 'بارگذاری دوباره'],
   'hdr.stream':        ['event stream', 'جریان رویدادها'],
   'hdr.events':        ['open alerts', 'هشدارهای باز'],
   'hdr.theme':         ['Toggle theme', 'تغییر تم'],
@@ -535,6 +538,18 @@ const STR = {
   'set.undone':   ['The old settings are back.', 'تنظیمات قبلی برگشت.'],
   'set.wentBack': ['Nobody confirmed the change in time, so the old settings are back.',
                    'کسی به‌موقع تأیید نکرد، پس تنظیمات قبلی برگشت.'],
+  'set.keptBy':   ['%u kept the new settings.', '%u تنظیمات جدید را نگه داشت.'],
+  'set.undoneBy': ['%u undid the change: the old settings are back.', '%u تغییر را برگرداند: تنظیمات قبلی برگشت.'],
+  'set.fwTitle':  ['Firewall (ufw)', 'فایروال (ufw)'],
+  'set.fwActive': ['ufw is on. The dashboard\'s own rules (comment smartdns-dashboard):',
+                   'ufw روشن است. قانون‌های خود داشبورد (با توضیح smartdns-dashboard):'],
+  'set.fwNone':   ['none', 'هیچ'],
+  'set.fwOff':    ['ufw is off: the dashboard adds no rule.', 'ufw خاموش است: داشبورد قانونی اضافه نمی‌کند.'],
+  'set.fwMissing': ['ufw is not installed: the dashboard adds no rule.', 'ufw نصب نیست: داشبورد قانونی اضافه نمی‌کند.'],
+  'set.fwUnknown': ['ufw did not answer: its rules are not known.', 'ufw جواب نداد: قانون‌هایش معلوم نیست.'],
+  'set.fwRule':   ['port %p from %s', 'پورت %p از %s'],
+  'set.fwFailed': ['Could not change: %e', 'تغییر داده نشد: %e'],
+  'set.urlsTitle': ['It should open at', 'باید از این نشانی‌ها باز شود'],
   'set.accessTitle': ['Access', 'دسترسی'],
   'set.listen':   ['Listen on', 'گوش دادن روی'],
   'set.listenLocal': ['only this machine', 'فقط همین ماشین'],
@@ -975,6 +990,7 @@ function connectSSE(again) {
   es.addEventListener('hello', (e) => {
     const h = JSON.parse(e.data), restarted = SERVER_STARTED !== null && h.started !== SERVER_STARTED;
     onHello(h);
+    newVersion(h.version);
     announce('hello', { again: after, restarted });
   });
   es.addEventListener('trouble', (e) => onTrouble(JSON.parse(e.data)));
@@ -998,6 +1014,8 @@ function connectSSE(again) {
     api('/api/changes').catch(() => {});
   });
   es.addEventListener('status', (e) => renderStatus(JSON.parse(e.data)));
+  /* A change on trial was kept, undone or ran out: every tab is told. */
+  es.addEventListener('trial', (e) => announce('trial', JSON.parse(e.data)));
   es.addEventListener('feed', (e) => onFeed(JSON.parse(e.data)));
   es.addEventListener('unproxied', (e) => onUnproxied(JSON.parse(e.data)));
   es.addEventListener('events', (e) => onEvents(JSON.parse(e.data)));
@@ -1039,6 +1057,19 @@ let SERVER_STARTED = null;
 
 /** A stream has opened: the first one, or one after a gap. Fetch the rows that
  *  no stream has carried. */
+/** The server runs another version than this page's scripts: they may not
+ *  fit its answers any more. Said, not done: something may be half typed. */
+let NEW_SAID = false;
+function newVersion(v) {
+  if (!v || !PAGE_VERSION || v === PAGE_VERSION || NEW_SAID) return;
+  NEW_SAID = true;
+  const box = $('newBanner');
+  box.className = 'banner note';
+  box.innerHTML = `<strong>${t('app.newVersion')}</strong>
+    <span class="banner-buttons"><button id="newReload" class="primary">${t('app.reload')}</button></span>`;
+  $('newReload').addEventListener('click', () => location.reload());
+}
+
 async function onHello(h) {
   const before = SERVER_STARTED;
   SERVER_STARTED = h.started;
