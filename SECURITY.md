@@ -63,6 +63,8 @@ a proxy. There is no bounty; this is a small self-hosted tool.
 | CSRF | token bound to the session `jti`, required on every state-changing POST |
 | Login throttle | per source address; `X-Forwarded-For` trusted only from an allowed proxy. Failed logins are in the audit log |
 | Pre-auth gate | `allow_ips` enforced in middleware before authentication |
+| Firewall | with ufw active, the dashboard's port is opened only for the allowed addresses or the trusted proxy, by rules with the comment `smartdns-dashboard`; never for everybody, never another rule, never ufw's state or default policy |
+| Audit | every change and every refusal, from the panel and from `reconfigure` (actor `cli/root`), and every firewall rule added or removed; never a secret's value |
 | CSP | `default-src 'none'`; no external origin, no CDN, no web fonts |
 | Other headers | `X-Frame-Options: DENY`, `nosniff`, `no-referrer`, HSTS when serving TLS |
 | Secrets | the dnsdist key is read fresh from `smartdns.env`, never cached, never echoed |
@@ -72,7 +74,7 @@ a proxy. There is no bounty; this is a small self-hosted tool.
 | Write path | backup, diff, typed confirmation, single-use 5-minute token, mtime check, write lock, mandatory restart |
 | Peer SSH | `BatchMode=yes`, `IdentitiesOnly=yes`; only the commands listed below |
 | Metrics | aggregate series only; no per-client counters; refused without a token |
-| File modes | config 600, backups 700, history 700 and 600 |
+| File modes | config 600, backups 700, history 700 and 600. Of config.ini the last 20 copies are kept (600); `--new-identity` deletes them all |
 
 Tests for most of these live in `tests/test_app.py`,
 `tests/test_config_and_ports.py` and `tests/test_features.py`.
