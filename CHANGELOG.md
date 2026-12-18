@@ -4,6 +4,86 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.5.2]
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`.
+Read these two first:
+
+- **ufw.** If ufw is active, the dashboard now opens its own port for the
+  addresses that may connect, at the first start after the update and whenever
+  the access settings change: one rule per allowed address (not `127.0.0.1`), or
+  only the trusted proxy's address, each with the comment `smartdns-dashboard`.
+  With no allowed addresses and no trusted proxy nothing is opened; the panel and
+  `reconfigure` show the command to open it yourself. Rules you added yourself,
+  ufw's state and its default policy are never touched. Without ufw, or with it
+  off, nothing changes. Every rule added or removed is in the audit log.
+- **A comment after a value in config.ini stops the start.** `port = 9450 ; x`
+  used to fall back to the default without a word; now a number, a `true`/`false`
+  or an allowed address that is not one is refused, with the line named. Put
+  comments on a line of their own. `smartdns-dashboard check` shows it before a
+  restart; an update that cannot start rolls back to the old version.
+
+Also:
+
+- `/healthz` tells only this machine, or a signed-in browser, how it is set up;
+  everybody else gets `{"status": "ok"}`.
+- `/logout` needs the CSRF token: a tab left open from before the update has to
+  be reloaded to sign out.
+- Of the copies of config.ini that are made before each change, the last 20 are
+  kept; `reconfigure --new-identity` deletes them all.
+
+### Added
+- **Firewall rules for the dashboard's port** (see above). Settings → Access
+  shows them, and the addresses it should open at: the local one, and the public
+  one, which needs a port forward (DNAT) on the router.
+- Telegram and the webhook are told when a problem has ended ("Resolved after
+  10 min."), once.
+- A check that cannot tell for three runs in a row is an event of its own.
+- Open pages say when the server was updated, and offer a reload.
+- `reconfigure` is in the audit log (actor `cli/root`), refusals included; so is
+  a change on trial that it ends.
+- CPU steal time is shown beside the processor use.
+
+### Changed
+- The unbound check asks unbound itself (`unbound-control get_option`,
+  `list_forwards`, read-only, with a timeout) and reads the files only when it
+  cannot: `unbound.conf`, its `include:` files and folders, as unbound does,
+  `*.conf` only. It runs again as soon as an unbound config file changes. Its
+  short titles say what is wrong, e.g. "unbound settings: client timeout".
+- A check that cannot tell (a timeout, an error) no longer closes or re-opens an
+  event, so a problem is not reported twice.
+- Times in check messages name their time zone, and are in Persian digits in
+  Persian.
+- Every tab hears how a change on trial ended; Keep after the time is up is
+  refused.
+- The 403 page says which address the server saw.
+- More changes ask for the typed lock-out confirmation: removing the trusted
+  proxy that brings you, and listening on another address than the one you came
+  in on.
+
+### Fixed
+- With alerts off, events that were open stayed open.
+- "Check now" could be swallowed by a run that was just starting.
+- A program that a check started, and whose child kept its output open, could
+  hang all checks.
+- A clock that jumped ahead could delete the resource history; a newer version's
+  extra column could stop an older one from writing it.
+- On cgroup hybrid hosts the dashboard check said it was not the systemd
+  service.
+- A restart from the Settings panel took every change waiting in config.ini, not
+  only those of the form; now it asks to restart first.
+- A revert after new settings did not start was recorded as "not confirmed in
+  time"; a revert that failed left the change on trial for ever.
+- The panel and `reconfigure` could overwrite each other's change of config.ini;
+  a key written in capitals got a second line.
+- The webhook URL could appear in a check's details.
+
+### Docs
+- The dnsdist console examples keep the key out of the process list; the viewer
+  example starts; the installer options, the config path, the commands the
+  dashboard runs on the other server, and the files it writes are listed as they
+  are.
+
 ## [1.5.1]
 
 **Upgrading:** from the Settings panel, or with `smartdns-dashboard update`. The
