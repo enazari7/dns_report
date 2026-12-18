@@ -257,6 +257,13 @@ html[dir="rtl"] .side-head .mono { text-align: right; }
 .tab svg.i { color: var(--fg-dim); }
 .tab.active, .tab.active:hover:not(:disabled) { background: var(--fg); color: var(--bg); font-weight: 600; }
 .tab.active svg.i { color: inherit; }
+/* A small number on a menu item: how many lines of the list need a look. */
+.nav-count {
+  margin-inline-start: auto; min-width: 18px; padding: 0 6px; border-radius: 9px;
+  font-size: 11px; line-height: 18px; text-align: center; font-weight: 500;
+  background: var(--warn-bg); color: var(--warn); border: 1px solid var(--warn-line);
+}
+.tab.active .nav-count { background: var(--bg); }
 .side-foot { padding: 10px 14px 12px; border-top: 1px solid var(--line); }
 .side-foot .chip { margin-bottom: 9px; display: inline-block; }
 .side-tools { display: flex; align-items: center; gap: 8px; }

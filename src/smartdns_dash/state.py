@@ -33,7 +33,7 @@ from . import (
 )
 from . import alerts as alertmod
 from .config import Config, copied_values
-from .config import warnings as cfgwarnings
+from .config import page_warnings as cfgwarnings
 from .i18n import Msg
 from .sources import dnsdist as dd
 from .sources import domains as dom

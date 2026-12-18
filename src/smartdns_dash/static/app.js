@@ -954,12 +954,17 @@ function renderStatus(s) {
   } else if (d.error) {
     banner.className = 'banner';
     banner.textContent = d.error;
-  } else if (d.duplicates || d.invalid) {
-    banner.className = 'banner note';
-    banner.textContent = t('sv.dupInvalid', { d: d.duplicates, i: d.invalid, p: ltr(d.path) });
   } else {
     banner.className = 'banner hidden';
   }
+  /* Duplicate or invalid lines are for the Domain list, where they can be
+     removed; elsewhere only their number, on its menu item. */
+  const odd = (d.duplicates || 0) + (d.invalid || 0), badge = $('allowBadge');
+  badge.textContent = odd ? num(odd) : '';
+  badge.classList.toggle('hidden', !odd);
+  const said = odd ? t('sv.dupInvalid', { d: num(d.duplicates || 0), i: num(d.invalid || 0), p: ltr(d.path) }) : '';
+  badge.title = said;
+  badge.setAttribute('aria-label', said);
 
   const cb = $('cfgBanner');
   const warns = s.config_warnings || [];

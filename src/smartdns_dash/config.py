@@ -730,8 +730,22 @@ PLAIN_HTTP = M(
     "پشت پروکسی خودت یا روی یک شبکهٔ خصوصی استفاده کن.")
 
 
+def plain_http(c: Config) -> bool:
+    """Reached from other machines without HTTPS: the password crosses the
+    network as it is. Often chosen on purpose, on a private network."""
+    return c.is_public_bind and not c.serving_https and not c.behind_proxy
+
+
+def page_warnings(c: Config) -> list[str | Msg]:
+    """The warnings every page shows. Plain HTTP is not one of them: it is a
+    choice of the operator, said in Settings > Access, `check` and `doctor`,
+    and not again on every page."""
+    return [w for w in warnings(c) if w is not PLAIN_HTTP]
+
+
 def warnings(c: Config) -> list[str | Msg]:
-    """Non-fatal advice, surfaced by `check` and in the UI header.
+    """Non-fatal advice, surfaced by `check` and (see page_warnings) in the UI
+    header.
 
     A dnsdist config that disagrees about the address is not in here: it
     concerns clients, so it is an alert rule (alerts.rule_identity)."""
@@ -743,7 +757,7 @@ def warnings(c: Config) -> list[str | Msg]:
             "and the network interfaces. The Lookup "
             "panel will still work but cannot confirm a spoofed answer. Set "
             "[server] public_ip explicitly to fix.")
-    if c.is_public_bind and not c.serving_https and not c.behind_proxy:
+    if plain_http(c):
         out.append(PLAIN_HTTP)
     if c.metrics_enabled and not c.metrics_token:
         out.append(

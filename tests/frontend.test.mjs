@@ -626,7 +626,7 @@ test('a path in a sentence keeps its slashes where they are', () => {
   const p = openPage();
   p.run("LANG = 'fa'");
   p.run(`renderStatus({ domains: { duplicates: 1, invalid: 2, path: '/etc/smartdns/domains.txt' } })`);
-  assert.match(p.$('staleBanner').textContent, /\u2066\/etc\/smartdns\/domains\.txt\u2069/);
+  assert.match(p.$('allowBadge').title, /\u2066\/etc\/smartdns\/domains\.txt\u2069/);
   p.run(`BACKUPS = { dir: '/var/backups/smartdns', backups: [] }; renderBackups()`);
   assert.match(p.$('bkMeta').textContent, /\u2066\/var\/backups\/smartdns\u2069/);
 });
@@ -728,4 +728,17 @@ test('Settings shows the firewall rules and where it opens', () => {
   assert.match(html, /href="http:\/\/203\.0\.113\.10:9443".*\n?.*DNAT/);
   p.run(`SET = ${JSON.stringify({ ...SETTINGS, firewall: { ...fw, state: 'inactive', rules: [] } })}; drawSettings()`);
   assert.match(p.$('setFirewall').innerHTML, /ufw is off/);
+});
+
+test('duplicate lines are no banner on every page, only a number on the Domain list', () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  p.run(`renderStatus({ domains: { duplicates: 40, invalid: 0, path: '/etc/smartdns/domains.txt' } })`);
+  assert.equal(p.$('staleBanner').className, 'banner hidden');
+  assert.equal(p.$('staleBanner').textContent, '');
+  assert.equal(p.$('allowBadge').textContent, '40');
+  assert.match(p.$('allowBadge').title, /^40 duplicate and 0 invalid/);
+  p.run(`renderStatus({ domains: { duplicates: 0, invalid: 0, path: '/etc/smartdns/domains.txt' } })`);
+  assert.equal(p.$('allowBadge').textContent, '');
+  assert.equal(p.$('allowBadge').title, '');
 });
