@@ -19,13 +19,18 @@ import re
 import shutil
 import subprocess
 import sys
+import textwrap
+import threading
 import time
+import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from smartdns_dash import __version__, update, updater
+from smartdns_dash import __version__, oplock, settings, update, updater
 from smartdns_dash.__main__ import main
+from smartdns_dash.config import load
+from smartdns_dash.store import Store
 
 CHANGELOG = f"""# Changelog
 
@@ -208,6 +213,22 @@ def test_without_room_for_the_copy_nothing_is_installed(world, monkeypatch):
     assert world.running.read_text() == "1.0.0"
 
 
+def test_a_copy_that_fails_half_way_leaves_nothing_behind(world,
+                                                          monkeypatch):
+    """On a full disk the half copy would keep it full."""
+    def half(src, dst, **kw):
+        os.makedirs(dst)
+        pathlib.Path(dst, "version").write_text("1.0")
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(updater.shutil, "copytree", half)
+    world.release()
+    _, state = world.run()
+    assert state["result"] == "failed" and "No space" in state["error"]
+    assert not world.app.with_name("app.previous.new").exists()
+    assert not world.app.with_name("app.previous").exists()
+    assert world.files() == ["version"] and world.commands == []
+
+
 def test_the_updater_needs_nothing_from_the_app_it_replaces(tmp_path):
     source = pathlib.Path(updater.__file__).read_text(encoding="utf-8")
     for node in ast.walk(ast.parse(source)):
@@ -226,11 +247,17 @@ def test_the_updater_needs_nothing_from_the_app_it_replaces(tmp_path):
 @pytest.mark.parametrize("ini, url", [
     ("bind = 0.0.0.0\nport = 9450\ntls_cert = c\ntls_key = k",
      "https://127.0.0.1:9450/healthz"),
-    ("bind = 10.0.0.5\nport =", "http://10.0.0.5:9443/healthz")])
+    ("bind = 10.0.0.5\nport =", "http://10.0.0.5:9443/healthz"),
+    ("bind = localhost", "http://127.0.0.1:9443/healthz"),
+    ("bind = ::\nport = 9450", "http://[::1]:9450/healthz"),
+    ("bind = ::1", "http://[::1]:9443/healthz"),
+    ("bind = 2001:db8::5, 127.0.0.1", "http://[2001:db8::5]:9443/healthz"),
+    ("bind = dash.example.net", "http://dash.example.net:9443/healthz")])
 def test_the_health_check_asks_where_the_dashboard_listens(tmp_path, ini, url):
     path = tmp_path / "c.ini"
     path.write_text("[server]\n" + ini + "\n")
     assert updater.health_url(str(path)) == url
+    assert urllib.parse.urlsplit(url).port    # a URL that urllib can open
 
 
 # ----------------------------------------------------------------------
@@ -516,6 +543,139 @@ def test_the_next_update_does_not_hide_how_the_last_one_ended(client, cfg,
 
 
 # ----------------------------------------------------------------------
+# one at a time: update, install.py, reconfigure
+# ----------------------------------------------------------------------
+
+@pytest.fixture
+def updating():
+    """The lock as the updater in its unit holds it, to the end."""
+    updater.take_lock("99.1.0", "admin", wait=0)
+    yield updater._lock_fd
+    os.close(updater._lock_fd)
+
+
+def test_no_update_starts_while_reconfigure_runs(cfg, systemd):
+    with oplock.held("reconfigure"), pytest.raises(oplock.Busy) as got:
+        update.start(cfg, "99.1.0", "admin")
+    en, fa = got.value.msg["en"], got.value.msg["fa"]
+    assert f"reconfigure is running (pid {os.getpid()}, since " in en
+    assert "در حال اجراست" in fa and str(os.getpid()) in fa
+    assert systemd == [] and update.last_run(cfg) is None
+    update.start(cfg, "99.1.0", "admin")    # and it was let go
+    assert len(systemd) == 1
+
+
+def test_no_update_starts_while_the_update_unit_runs(cfg, systemd,
+                                                     monkeypatch):
+    monkeypatch.setattr(update, "_unit_active", lambda: True)
+    with pytest.raises(updater.UpdateError, match="running already"):
+        update.start(cfg, "99.1.0", "admin")
+    assert systemd == [] and update.last_run(cfg) is None
+
+
+def test_reconfigure_is_refused_while_an_update_runs(deployment, updating,
+                                                     capsys):
+    before = pathlib.Path(deployment.config).read_bytes()
+    for args in (["--name", "other"], ["--reset-secret"],
+                 ["--password", "a-new-long-password"]):
+        assert main(["-c", deployment.config, "reconfigure", *args]) == 2
+        err = capsys.readouterr().err
+        assert "an update to 99.1.0 is running (pid" in err, err
+    assert pathlib.Path(deployment.config).read_bytes() == before
+    # Each refusal is in the audit log, with whom it waits for.
+    log = Store(load(deployment.config).history_path).audit_log()
+    assert [(e["actor"], e["action"], e["outcome"]) for e in log] == [
+        ("cli/root", "reconfigure", "refused")] * 3
+    assert "an update to 99.1.0 is running" in log[0]["detail"]
+    assert main(["-c", deployment.config, "reconfigure", "--show"]) == 0
+
+
+def test_reconfigure_that_install_py_hands_the_lock_goes_ahead(
+        deployment, updating, monkeypatch, capsys):
+    monkeypatch.setenv(updater.LOCK_FD_VAR, str(updating))
+    assert main(["-c", deployment.config, "reconfigure", "--name",
+                 "other"]) == 0
+    assert "name = other" in pathlib.Path(deployment.config).read_text()
+
+
+def test_a_number_in_the_environment_is_not_the_lock(deployment, updating,
+                                                     monkeypatch, tmp_path):
+    other = os.open(tmp_path / "x", os.O_RDWR | os.O_CREAT)
+    monkeypatch.setenv(updater.LOCK_FD_VAR, str(other))
+    assert main(["-c", deployment.config, "reconfigure", "--name",
+                 "other"]) == 2
+    os.close(other)
+
+
+def test_the_installer_the_updater_starts_has_its_lock(updating, own_lock,
+                                                       tmp_path):
+    script = tmp_path / "install.py"
+    script.write_text(textwrap.dedent(f"""
+        import fcntl, os, sys
+        fd = int(os.environ[{updater.LOCK_FD_VAR!r}])
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        other = os.open({own_lock!r}, os.O_RDWR)
+        try:
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("handed the lock, which nobody else gets")
+    """))
+    progress = updater.Progress(str(tmp_path))
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert updater.install(str(script), progress)
+    assert progress.data["log"] == ["  handed the lock, which nobody else gets"]
+
+
+def test_the_updater_does_not_run_while_something_else_holds_it(
+        world, monkeypatch, capsys):
+    world.release()
+    monkeypatch.setattr(updater, "LOCK_WAIT_S", 0)
+    with oplock.held("install"):
+        code = updater.main(["--version", "1.1.0", "--from", "1.0.0", "--by",
+                             "admin", "--dir", str(world.dir)])
+    state = json.loads((world.dir / "state.json").read_text())
+    assert code == 1 and state["result"] == "failed"
+    assert "install (pid" in state["error"]
+    assert world.files() == ["version"] and world.commands == []
+
+
+def test_the_command_line_waits_for_a_settings_change_on_trial(
+        deployment, systemd, capsys):
+    settings.begin(deployment.config, [("server", "name", "other")],
+                   "access", "admin")
+    assert main(["-c", deployment.config, "update", "--version",
+                 "99.1.0"]) == 2
+    assert "waiting to be kept or undone" in capsys.readouterr().err
+    assert systemd == []
+
+
+def test_a_start_and_a_look_at_the_same_time_note_the_end_once(
+        client, cfg, systemd, monkeypatch):
+    update.start(cfg, "99.0.0", "root (command line)")
+    updater.Progress(update.folder(cfg), version="99.0.0", by="root",
+                     **{"from": __version__}).finish("ok")
+    read = update.last_run
+
+    def slowly(cfg):
+        run = read(cfg)
+        time.sleep(0.2)         # time for the other to read the same
+        return run
+    monkeypatch.setattr(update, "last_run", slowly)
+    state = client.app.state.dash
+    starting = threading.Thread(target=update.start,
+                                args=(cfg, "99.1.0", "admin"))
+    starting.start()
+    state._note_update()
+    starting.join()
+    monkeypatch.setattr(update, "last_run", read)
+    state._note_update()
+    assert [(e["actor"], e["outcome"], e["target"])
+            for e in client.get("/api/audit").json()["entries"]
+            if e["action"] == "update"] == [("root", "applied", "99.0.0")]
+    assert update.last_run(cfg)["version"] == "99.1.0"
+
+
+# ----------------------------------------------------------------------
 # releasing
 # ----------------------------------------------------------------------
 
@@ -538,3 +698,37 @@ def test_the_release_is_checked_and_has_what_an_update_needs():
     assert 'python tools/check_tag.py "$GITHUB_REF_NAME"' in text
     files = re.search(r"files: \|\n((?: {12}\S+\n)+)", text).group(1).split()
     assert {"install.py", "install.py.sha256", "CHANGELOG.md"} <= set(files)
+
+
+def test_the_release_publishes_only_what_passed_every_check():
+    text = (ROOT / ".github/workflows/release.yml").read_text()
+    publish = text.index("action-gh-release")
+    for check in ("merge-base --is-ancestor \"$GITHUB_SHA\" origin/main",
+                  "pytest -q", "node --check", "check-i18n.mjs",
+                  "node --test tests/frontend.test.mjs",
+                  "bash tests/installer_sandbox.sh",
+                  "-r requirements.txt -c constraints.txt"):
+        assert -1 < text.find(check) < publish, check
+
+
+def test_actions_are_pinned_by_commit():
+    """A tag can be moved to other code; a commit cannot."""
+    for workflow in (ROOT / ".github/workflows").glob("*.yml"):
+        uses = re.findall(r"uses:\s*(\S+)(.*)", workflow.read_text())
+        assert uses, workflow
+        for action, comment in uses:
+            assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", action), \
+                (workflow.name, action)
+            assert re.fullmatch(r" # v\d+(\.\d+)*", comment), action
+
+
+def test_the_docs_say_what_an_update_needs_and_how_to_come_back():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert '--password "$(cat' not in readme     # the process list
+    deployment = (ROOT / "docs/DEPLOYMENT.md").read_text(encoding="utf-8")
+    fleet = (ROOT / "docs/FLEET.md").read_text(encoding="utf-8")
+    for text in (deployment, fleet):
+        assert "files.pythonhosted.org" in text
+    assert "### An update that was interrupted" in deployment
+    assert "update/previous.service" in deployment
+    assert "After a\n  rollback that copy is what runs again" in fleet

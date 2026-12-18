@@ -7,11 +7,14 @@ These used to be shell steps in CI. As tests they also run locally.
 from __future__ import annotations
 
 import importlib.util
+import io
 import os
 import pathlib
 import re
 import subprocess
 import sys
+import types
+import urllib.error
 
 import pytest
 
@@ -432,3 +435,212 @@ def test_an_edited_unit_is_kept_and_an_untouched_one_is_not(
     live.write_text("[Service]\nReadWritePaths=-/root/elsewhere\n")
     kept = installer_module.save_edited_unit()
     assert "elsewhere" in pathlib.Path(kept).read_text()
+
+
+# --------------------------------------------------------------------------
+# the dependencies
+# --------------------------------------------------------------------------
+
+def _pins(name: str) -> dict[str, str]:
+    """{package: version} of requirements.txt or constraints.txt."""
+    out = {}
+    for line in (ROOT / name).read_text().splitlines():
+        line = line.split("#")[0].strip()
+        if line:
+            package, version = line.split("==")
+            out[_canonical(package.split("[")[0])] = version
+    return out
+
+
+def _canonical(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def test_pip_gets_the_constraints_and_is_not_upgraded(
+        installer_module, tmp_path, monkeypatch):
+    tree = tmp_path / "tree"
+    installer_module.extract(str(tree))
+    assert (tree / "constraints.txt").read_text() == \
+        (ROOT / "constraints.txt").read_text()
+    calls = []
+    monkeypatch.setattr(installer_module, "venv_has_pip", lambda py: True)
+    monkeypatch.setattr(installer_module, "install_app", lambda *a: None)
+    monkeypatch.setattr(
+        installer_module, "run", lambda cmd, **kw: calls.append(cmd)
+        or subprocess.CompletedProcess(cmd, 0, "", ""))
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "bin" / "python").write_text("")
+    installer_module.fill_venv(str(tree), str(venv), str(venv / "bin/python"))
+    pip, = calls                    # and no `pip install --upgrade pip`
+    assert pip[1:4] == ["-m", "pip", "install"]
+    assert "--disable-pip-version-check" in pip
+    at = pip.index("-c")
+    assert pip[at + 1] == str(tree / "constraints.txt")
+    assert pip[pip.index("-r") + 1] == str(tree / "requirements.txt")
+
+
+def test_the_constraints_pin_everything_the_requirements_pull_in():
+    """With what is installed here: the same names, whatever the versions of
+    a contributor's machine."""
+    from importlib import metadata
+
+    from packaging.requirements import Requirement
+
+    constraints = _pins("constraints.txt")
+    requirements = _pins("requirements.txt")
+    for name, version in requirements.items():
+        assert constraints.get(name) == version, name
+    todo = [Requirement(line.split("#")[0]) for line in
+            (ROOT / "requirements.txt").read_text().splitlines()
+            if line.split("#")[0].strip()]
+    seen = set()
+    while todo:
+        req = todo.pop()
+        name = _canonical(req.name)
+        assert name in constraints, f"{name} is not in constraints.txt"
+        for extra in [None, *sorted(req.extras)]:
+            if (name, extra) in seen:
+                continue
+            seen.add((name, extra))
+            for line in metadata.requires(req.name) or []:
+                dep = Requirement(line)
+                if dep.marker is None or dep.marker.evaluate(
+                        {"extra": extra or ""}):
+                    todo.append(dep)
+    assert len(seen) > len(requirements)     # it did look further
+
+
+# --------------------------------------------------------------------------
+# is it there
+# --------------------------------------------------------------------------
+
+def _waiting(installer_module, tmp_path, monkeypatch, bind, answer):
+    """What wait_until_it_answers asks, and what it makes of the answer."""
+    from smartdns_dash import expose
+    from smartdns_dash.sources import sysinfo
+    asked = []
+
+    class Opener:
+        def open(self, url, timeout):
+            asked.append(url)
+            if answer == 200:
+                return io.BytesIO(b"ok")
+            raise urllib.error.HTTPError(url, answer, "no", {}, None)
+    monkeypatch.setattr(installer_module.urllib.request, "build_opener",
+                        lambda *a: Opener())
+    monkeypatch.setattr(installer_module.time, "sleep", lambda s: None)
+    monkeypatch.setattr(expose, "own_pid", lambda: 4242)
+    monkeypatch.setattr(sysinfo, "accepts_connections", lambda pid, n: True)
+    cfg = types.SimpleNamespace(bind=[bind], serving_https=False, port=9499)
+    tree = tmp_path / "tree"
+    installer_module.extract(str(tree))
+    return installer_module.wait_until_it_answers(str(tree), cfg,
+                                                  seconds=0.2), asked
+
+
+@pytest.mark.parametrize("bind, url", [
+    ("dash.example.net", "http://dash.example.net:9499/healthz"),
+    ("::", "http://[::1]:9499/healthz"),
+    ("0.0.0.0", "http://127.0.0.1:9499/healthz"),
+    ("2001:db8::5", "http://[2001:db8::5]:9499/healthz")])
+def test_it_asks_the_dashboard_where_it_listens(installer_module, tmp_path,
+                                                monkeypatch, bind, url):
+    answers, asked = _waiting(installer_module, tmp_path, monkeypatch, bind,
+                              200)
+    assert answers and asked == [url]
+
+
+@pytest.mark.parametrize("code, answers", [
+    (200, True), (403, True), (404, False), (500, False), (502, False)])
+def test_only_its_own_refusal_counts_as_an_answer(installer_module, tmp_path,
+                                                  monkeypatch, code, answers):
+    """403 is allow_ips without this machine. Anything else may be some
+    other program on the port, or a dashboard that is broken."""
+    got, asked = _waiting(installer_module, tmp_path, monkeypatch,
+                          "127.0.0.1", code)
+    assert got is answers and asked
+
+
+# --------------------------------------------------------------------------
+# one at a time: update, install.py, reconfigure
+# --------------------------------------------------------------------------
+
+def test_the_installer_and_the_app_use_the_same_lock(installer_module):
+    from smartdns_dash import oplock, updater
+    shipped = re.search(r'^LOCK = "(.+)"$', pathlib.Path(
+        updater.__file__).read_text(), re.M).group(1)
+    assert installer_module.LOCK == "/run/smartdns-dashboard.lock" == shipped
+    assert installer_module.LOCK_FD_VAR == updater.LOCK_FD_VAR \
+        == oplock.FD_VAR
+
+
+@pytest.fixture
+def updating(own_lock):
+    """The lock as the updater holds it while it runs."""
+    from smartdns_dash import updater
+    updater.take_lock("99.1.0", "admin", wait=0)
+    yield updater._lock_fd
+    os.close(updater._lock_fd)
+
+
+def test_an_install_by_hand_waits_for_the_update(
+        installer_module, own_lock, updating, monkeypatch, capsys):
+    monkeypatch.setattr(installer_module, "LOCK", own_lock)
+    with pytest.raises(SystemExit):
+        installer_module.take_lock()
+    err = capsys.readouterr().err
+    assert f"update 99.1.0 (pid {os.getpid()}, since " in err
+    assert "Nothing was done" in err
+
+
+def test_the_install_the_updater_starts_is_handed_its_lock(
+        installer_module, own_lock, updating, monkeypatch):
+    from smartdns_dash import updater
+    monkeypatch.setattr(installer_module, "LOCK", own_lock)
+    monkeypatch.setenv(updater.LOCK_FD_VAR, str(updating))
+    installer_module.take_lock()
+    assert updating == installer_module.LOCK_FD
+    # ...and hands it on to `reconfigure`.
+    calls = []
+    monkeypatch.setattr(
+        installer_module, "run", lambda cmd, **kw: calls.append(kw)
+        or subprocess.CompletedProcess(cmd, 0, "", ""))
+    installer_module.new_identity("python", {"A": "1"},
+                                  {"password": "pass-phrase-1"})
+    installer_module.expose("python", {"A": "1"}, {
+        "expose": "9443", "allow_ips": "", "trusted_proxy": "", "tls": ""})
+    for kw in calls:
+        assert kw["pass_fds"] == (updating,)
+        assert kw["env"] == {"A": "1", updater.LOCK_FD_VAR: str(updating)}
+
+
+def test_an_install_holds_the_lock_and_says_what_it_is(
+        installer_module, own_lock, monkeypatch):
+    from smartdns_dash import oplock
+    monkeypatch.setattr(installer_module, "LOCK", own_lock)
+    installer_module.take_lock()
+    try:
+        with pytest.raises(oplock.Busy, match="install.py is running"), \
+                oplock.held("reconfigure"):
+            pass
+    finally:
+        os.close(installer_module.LOCK_FD)
+
+
+def test_an_install_takes_the_lock_before_it_changes_anything(
+        installer_module, tmp_path, monkeypatch):
+    pw = tmp_path / "pw"
+    pw.write_text("a-long-demo-password\n")
+
+    def taken():
+        raise RuntimeError("the lock")
+
+    def changed(*a):
+        raise AssertionError("it went on without the lock")
+    monkeypatch.setattr(installer_module.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(installer_module, "take_lock", taken)
+    for step in ("check_python", "check_tools", "extract", "install"):
+        monkeypatch.setattr(installer_module, step, changed)
+    with pytest.raises(RuntimeError, match="the lock"):
+        installer_module.main(["--yes", "--password-file", str(pw)])

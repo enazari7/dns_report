@@ -59,6 +59,7 @@ import hashlib
 import importlib
 import io
 import ipaddress
+import json
 import os
 import re
 import shutil
@@ -79,6 +80,10 @@ UNIT = "/etc/systemd/system/smartdns-dashboard.service"
 BACKUP_DIR = "/root/smartdns-backups"
 HISTORY_DIR = "/var/lib/smartdns-dashboard"
 COMMAND = "/usr/local/bin/smartdns-dashboard"
+# One at a time with an update and `reconfigure`: see smartdns_dash/oplock.py.
+LOCK = "/run/smartdns-dashboard.lock"
+LOCK_FD_VAR = "SMARTDNS_DASH_LOCK_FD"
+LOCK_FD = None
 
 PAYLOAD_SHA256 = "@@PAYLOAD_SHA256@@"
 PAYLOAD_SIZE = int("@@PAYLOAD_SIZE@@")
@@ -122,6 +127,54 @@ def run(cmd, **kw):
     kw.setdefault("capture_output", True)
     kw.setdefault("text", True)
     return subprocess.run(cmd, **kw)
+
+
+# ---------------------------------------------------------------- the lock
+def take_lock():
+    """Refuse while an update, another install.py or `reconfigure` runs. An
+    install that the updater started is handed the updater's lock."""
+    global LOCK_FD
+    import fcntl
+    try:
+        fd = int(os.environ.get(LOCK_FD_VAR, ""))
+        mine, there = os.fstat(fd), os.stat(LOCK, follow_symlinks=False)
+        if (mine.st_dev, mine.st_ino) == (there.st_dev, there.st_ino):
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # it is ours
+            LOCK_FD = fd
+            return
+    except (ValueError, OSError):
+        pass
+    fd = os.open(LOCK, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW,
+                 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        die("another update, install.py or reconfigure is running:\n"
+            "        %s\n      Nothing was done. Try again when it has "
+            "finished." % holder(os.pread(fd, 4096, 0)))
+    os.ftruncate(fd, 0)
+    os.pwrite(fd, json.dumps({"op": "install", "pid": os.getpid(),
+                              "since": time.time()}).encode(), 0)
+    LOCK_FD = fd
+
+
+def holder(raw):
+    try:
+        h = json.loads(raw.decode("utf-8", "replace"))
+        return "%s (pid %d, since %s)" % (
+            " ".join(filter(None, (h["op"], h.get("detail")))), int(h["pid"]),
+            time.strftime("%Y-%m-%d %H:%M:%S",
+                          time.localtime(float(h["since"]))))
+    except (ValueError, KeyError, TypeError, OverflowError, OSError):
+        return "(it did not say what it is)"
+
+
+def handing_on_the_lock(env):
+    """For `reconfigure`, which would otherwise find the lock taken."""
+    if LOCK_FD is None:
+        return {"env": env}
+    return {"env": dict(env, **{LOCK_FD_VAR: str(LOCK_FD)}),
+            "pass_fds": (LOCK_FD,)}
 
 
 # ---------------------------------------------------------------- payload
@@ -597,7 +650,7 @@ def expose(venv_py, env, opts):
                              for p in value.split(","))
         if value.strip(","):
             cmd += ["--" + key.replace("_", "-"), value]
-    r = run(cmd, cwd="/", env=env)
+    r = run(cmd, cwd="/", **handing_on_the_lock(env))
     print((r.stdout or "").rstrip())
     if r.returncode != 0:
         die("not exposed, and the service was not restarted.\n      %s"
@@ -609,7 +662,8 @@ def new_identity(venv_py, env, opts):
     list, not in a file."""
     r = run([venv_py, "-m", "smartdns_dash", "reconfigure", "--new-identity",
              "--password-file", "/dev/stdin"],
-            cwd="/", env=env, input=opts["password"] + "\n")
+            cwd="/", input=opts["password"] + "\n",
+            **handing_on_the_lock(env))
     print((r.stdout or "").rstrip())
     if r.returncode != 0:
         die("no new identity, and the service was not restarted.\n      %s"
@@ -675,8 +729,9 @@ def install_app(tree, venv_dir):
     tmp = tempfile.mkdtemp(prefix="smartdns-dash-whl-")
     try:
         wheel, version = build_wheel(tree, tmp)
-        r = run([venv_py, "-m", "pip", "install", "--quiet", "--no-index",
-                 "--no-deps", "--force-reinstall", wheel])
+        r = run([venv_py, "-m", "pip", "install", "--quiet",
+                 "--disable-pip-version-check", "--no-index", "--no-deps",
+                 "--force-reinstall", wheel])
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if r.returncode != 0:
@@ -738,9 +793,13 @@ def fill_venv(tree, venv_dir, venv_py):
             % (venv_dir, venv_dir, install_hint()))
     ok("virtualenv at %s" % venv_dir)
 
-    run([venv_py, "-m", "pip", "install", "--quiet", "--upgrade", "pip"])
-    r = run([venv_py, "-m", "pip", "install", "--quiet", "-r",
-             os.path.join(tree, "requirements.txt")])
+    # The pip that came with the virtualenv: an upgrade of it would need PyPI
+    # even when the dependencies are there already. constraints.txt pins
+    # what they pull in, so every server runs the same versions.
+    r = run([venv_py, "-m", "pip", "install", "--quiet",
+             "--disable-pip-version-check",
+             "-r", os.path.join(tree, "requirements.txt"),
+             "-c", os.path.join(tree, "constraints.txt")])
     if r.returncode != 0:
         out = ((r.stdout or "") + (r.stderr or "")).strip()
         die("pip install failed.\n\n      %s\n\n"
@@ -809,7 +868,11 @@ def wait_until_it_answers(tree, cfg, seconds=60):
     exists, so ask the dashboard itself, and make sure that it is ours and not
     something else on the port."""
     host = cfg.bind[0]
-    if host != "localhost" and ipaddress.ip_address(host).is_unspecified:
+    try:
+        unspecified = ipaddress.ip_address(host).is_unspecified
+    except ValueError:
+        unspecified = False             # a name, which is asked as it is
+    if unspecified:
         host = "::1" if ":" in host else "127.0.0.1"
     url = "%s://%s:%d/healthz" % (
         "https" if cfg.serving_https else "http",
@@ -827,8 +890,9 @@ def wait_until_it_answers(tree, cfg, seconds=60):
             try:
                 opener.open(url, timeout=5).close()
                 return True
-            except urllib.error.HTTPError:
-                return True         # 403: allow_ips without this machine
+            except urllib.error.HTTPError as exc:
+                if exc.code == 403:     # allow_ips without this machine
+                    return True
             except OSError:
                 pass
         time.sleep(1)
@@ -920,7 +984,8 @@ def main(argv):
     need = ["smartdns_dash/app.py", "smartdns_dash/sources/domains.py",
             "smartdns_dash/templates/_panels.html",
             "smartdns_dash/static/app.js", "requirements.txt",
-            "config.example.ini", "smartdns-dashboard.service"]
+            "constraints.txt", "config.example.ini",
+            "smartdns-dashboard.service"]
     missing = [n for n in need if n not in names]
     if missing:
         die("payload is incomplete, missing: " + ", ".join(missing))
@@ -933,6 +998,7 @@ def main(argv):
 
     if os.geteuid() != 0:
         die("run as root:  sudo python3 install.py")
+    take_lock()
 
     say("Checking prerequisites")
     check_python()
@@ -955,8 +1021,8 @@ def install(tree, names, opts, ignored, extract_only, no_start):
     say("Installing application to %s" % APP_DIR)
     edited_unit = None if extract_only else save_edited_unit()
     os.makedirs(APP_DIR, exist_ok=True)
-    for name in ("requirements.txt", "config.example.ini", "README.md",
-                 "install.sh", "smartdns-dashboard.service"):
+    for name in ("requirements.txt", "constraints.txt", "config.example.ini",
+                 "README.md", "install.sh", "smartdns-dashboard.service"):
         src = os.path.join(tree, name)
         if os.path.exists(src):
             shutil.copy2(src, os.path.join(APP_DIR, name))

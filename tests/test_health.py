@@ -1355,9 +1355,10 @@ def test_a_viewer_may_check_now_but_not_twice(viewer_client, started,
     assert r.status_code == 429 and "دقیقه" in r.json()["detail"]["fa"]
     assert len(started) == 1
     log = c.app.state.dash.store.audit_log(action="health-check")
-    # The request without a token is refused, and that is recorded too.
+    # The request without a token is refused, and so is the second check:
+    # both are recorded too.
     assert [(e["actor"], e["outcome"]) for e in log] == [
-        ("viewer", "ok"), ("viewer", "refused")]
+        ("viewer", "refused"), ("viewer", "ok"), ("viewer", "refused")]
 
 
 def test_nobody_gets_the_results_without_a_session(anon_client):

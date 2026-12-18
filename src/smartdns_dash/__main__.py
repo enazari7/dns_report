@@ -30,6 +30,7 @@ from . import (
     firewall,
     i18n,
     identity,
+    oplock,
     settings,
     update,
 )
@@ -263,7 +264,16 @@ def main(argv: list[str] | None = None) -> int:
         return _make_cert(cfg, args)
 
     if cmd == "reconfigure":
-        return _reconfigure(cfg, args)
+        if args.show:
+            return _reconfigure(cfg, args)
+        try:
+            # Not while an update or install.py replaces things under it.
+            with oplock.held("reconfigure"):
+                return _reconfigure(cfg, args)
+        except oplock.Busy as exc:
+            print(f"refused, nothing was changed:\n  {exc}", file=sys.stderr)
+            _cli_audit(cfg, "refused", detail=i18n.pick(exc.msg))
+            return 2
 
     if cmd == "update":
         return update.command(cfg, args.check, args.to_version)
