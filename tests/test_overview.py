@@ -150,6 +150,31 @@ def test_every_panel_has_exactly_one_way_in(client):
     assert len(set(tabs)) == len(tabs) == 14
 
 
+def test_the_menu_has_eight_places_and_old_links_still_open_a_panel(client):
+    page = client.get("/").text
+    nav = page[page.index("<nav>"):page.index("</nav>")]
+    places = re.findall(r'class="(tab|navgrp)" data-(?:tab|group)="(\w+)"', nav)
+    assert [p for _, p in places] == [
+        "overview", "traffic", "domains", "investigate", "history", "health",
+        "tools", "settings"]
+    rows = dict(re.findall(
+        r'<div class="subtabs hidden" data-group="(\w+)">(.*?)</div>', page,
+        re.S))
+    assert {g: re.findall(r'data-tab="(\w+)"', r) for g, r in rows.items()} \
+        == {"traffic": ["feed", "traffic"],
+            "domains": ["allow", "peer", "backups"],
+            "investigate": ["debug", "lookup"],
+            "history": ["events", "audit"], "tools": ["ports", "logs"]}
+    # A place opens its first panel; the panels keep their #names.
+    for group, first in re.findall(
+            r'data-group="(\w+)" data-first="(\w+)"', nav):
+        assert re.findall(r'data-tab="(\w+)"', rows[group])[0] == first
+    for name in ("feed", "allow", "peer", "audit", "ports", "logs"):
+        assert f'id="tab-{name}"' in page
+    # The activity log is not the operator's.
+    assert "activity" not in nav and "activity.js" not in page
+
+
 def test_no_element_id_is_repeated(client):
     ids = re.findall(r'\sid="([^"]+)"', client.get("/").text)
     assert sorted(ids) == sorted(set(ids))
@@ -159,11 +184,26 @@ def test_every_id_the_scripts_ask_for_exists(client):
     """$('x') on a missing element throws and takes the whole page with it."""
     page = client.get("/").text
     scripts = "".join(p.read_text(encoding="utf-8")
-                      for p in (PACKAGE / "static").glob("*.js"))
+                      for p in (PACKAGE / "static").glob("*.js")
+                      if p.name != "activity.js")    # its own page, below
     have = set(re.findall(r'\bid="([\w-]+)"', page + scripts))
     wanted = set(re.findall(r"\$\('([\w-]+)'\)", scripts))
     assert len(wanted) > 50
     assert wanted - have == set()
+
+
+def test_every_id_the_activity_page_asks_for_exists():
+    page = (PACKAGE / "templates" / "activity.html").read_text(
+        encoding="utf-8")
+    script = (PACKAGE / "static" / "activity.js").read_text(encoding="utf-8")
+    have = set(re.findall(r'\bid="([\w-]+)"', page + script))
+    wanted = set(re.findall(r"\$\('([\w-]+)'\)", script))
+    assert len(wanted) > 10
+    assert wanted - have == set()
+    # It is a page of its own: none of the dashboard's scripts (theme.js
+    # comes with _head.html).
+    assert re.findall(r'src="[^"]*/static/(\w+)\.js', page) == ["activity"]
+    assert '{% include "_head.html" %}' in page
 
 
 # --------------------------------------------------------------------------
@@ -223,7 +263,7 @@ def test_the_home_screen_app_opens_the_dashboard(client):
 def test_no_shipped_script_or_style_names_an_external_origin():
     files = [p for p in (PACKAGE / "static").iterdir()
              if p.suffix in (".js", ".css", ".webmanifest")]
-    assert len(files) == 9
+    assert len(files) == 10
     for p in files:
         body = p.read_text(encoding="utf-8").replace(
             "https://api.telegram.org", "")     # a configured notifier target

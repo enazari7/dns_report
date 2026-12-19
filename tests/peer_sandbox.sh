@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
-# Two dashboards, installed by the real installer, paired with each other and
-# applying one change to both. As root, on a machine that is not there:
+# Two dashboards, installed by the real installer, paired with each other,
+# applying one change to both, then making one's file identical to the
+# other's. As root, on a machine that is not there:
 #
 #   sudo bash tests/peer_sandbox.sh
 #
@@ -156,7 +157,15 @@ if [ "$ME" = a ]; then
   has "regenerated" "$(cat "$W/regen-$ME")" "regenerated"
   has "and restarted" "$(cat "$B_/units.log")" "restart sniproxy"
   has "in the audit log" "$(audit)" "peer:BRAVO | mirror:add | applied | dl.newgame.net"
+  restarts="$(grep -c 'restart sniproxy' "$B_/units.log")"
   touch "$W/a.done"
+  wait_for b.synced
+  say "made identical to $OTHER's file"
+  is "byte for byte, comments and all" "$(cmp -s /etc/smartdns/domains.txt "$W/b-domains" && echo same)" same
+  is "a backup of its own" "$(ls /root/smartdns-backups/ | grep -c '\.sync$')" 1
+  is "and restarted" "$(grep -c 'restart sniproxy' "$B_/units.log")" "$((restarts + 1))"
+  has "in the audit log" "$(audit)" "peer:BRAVO | mirror:sync | applied | ALPHA"
+  touch "$W/a.synced"
   wait_for b.done
 else
   wait_for a.offered
@@ -189,6 +198,30 @@ else
   touch "$W/b.applied"
   wait_for a.done
   has "the two are the same" "$(web /api/peer/diff)" '"in_sync":true'
+
+  say "make $OTHER's file identical to this one"
+  cp /etc/smartdns/domains.txt "$W/b-before"
+  : > /etc/smartdns/domains.txt
+  has "an empty file is never sent" "$(web /api/peer/sync/preview -H "X-CSRF-Token: $csrf" \
+      -H 'Content-Type: application/json' -d '{"direction": "push"}')" "never emptied"
+  cp "$W/b-before" /etc/smartdns/domains.txt
+  printf '# kept only here\n#- old.example.net\nsync.example.org\n' >> /etc/smartdns/domains.txt
+  plan="$(web /api/peer/sync/preview -H "X-CSRF-Token: $csrf" -H 'Content-Type: application/json' \
+          -d '{"direction": "push"}')"
+  is "what changes there" "$("$PY" -c 'import json,sys; d=json.loads(sys.argv[1]); print(d["ok"], d["target"], d["start"], d["stop"], d["other"])' "$plan")" \
+     "True ALPHA ['sync.example.org'] [] 2"
+  token="$("$PY" -c 'import json,sys; print(json.loads(sys.argv[1])["token"])' "$plan")"
+  is "a wrong name is refused" "$(web /api/peer/sync/apply -o /dev/null -w '%{http_code}' -H "X-CSRF-Token: $csrf" \
+     -H 'Content-Type: application/json' -d "{\"token\": \"$token\", \"confirm\": \"BRAVO\"}")" 400
+  got="$(web /api/peer/sync/apply -H "X-CSRF-Token: $csrf" -H 'Content-Type: application/json' \
+         -d "{\"token\": \"$token\", \"confirm\": \"ALPHA\"}")"
+  is "applied there" "$("$PY" -c 'import json,sys; d=json.loads(sys.argv[1]); print(d["ok"], d["outcome"], d["state"])' "$got")" \
+     "True applied changed"
+  has "in the audit log here" "$(audit)" "admin | sync:push | applied | ALPHA"
+  cp /etc/smartdns/domains.txt "$W/b-domains"
+  touch "$W/b.synced"
+  wait_for a.synced
+  has "the two are the same again" "$(web /api/peer/diff)" '"in_sync":true'
 
   say "a signature opens nothing else"
   is "a session cannot call the peer API" "$(web /api/peer/v1/version -o /dev/null -w '%{http_code}')" 401

@@ -25,11 +25,13 @@ from .world import (
     Resolver,
     World,
     read_generated,
+    seed_activity,
     seed_history,
 )
 
 USER, PASSWORD = "admin", "demo-password"
 VIEWER, VIEWER_PASSWORD = "viewer", "demo-viewer"
+LOGS, LOGS_PASSWORD = "logs", "demo-logs-password"
 
 # Stands in for update-smartdns.sh: regenerate from domains.txt, then have the
 # proxy restarted. The loop at the end mirrors `systemctl restart`, which
@@ -91,6 +93,8 @@ username = {user}
 password_hash = {password_hash}
 viewer_username = {viewer}
 viewer_password_hash = {viewer_hash}
+logs_username = {logs}
+logs_password_hash = {logs_hash}
 secret_key = {secret}
 
 [paths]
@@ -130,6 +134,11 @@ status_ms = 5000
 [history]
 enabled = true
 path = {root}/history.db
+
+[activity]
+; Not recording: the demo cannot see packets. The rows are made up.
+enabled = false
+dir = {root}/activity
 
 [alerts]
 enabled = true
@@ -253,6 +262,7 @@ class Demo:
             forwarders=", ".join(UPSTREAMS),
             user=USER, password_hash=auth.hash_password(PASSWORD),
             viewer=VIEWER, viewer_hash=auth.hash_password(VIEWER_PASSWORD),
+            logs=LOGS, logs_hash=auth.hash_password(LOGS_PASSWORD),
             secret=auth.new_secret_key()))
 
         # The files predate the running proxy, so its config is not stale.
@@ -304,6 +314,9 @@ class Demo:
                      read_generated(self.path("etc/domains.proxy")),
                      self.clients, self.rate, days=self.days,
                      trouble=self.trouble)
+        seed_activity(self.path("activity"),
+                      read_generated(self.path("etc/domains.proxy")),
+                      self.clients)
         now = time.time()
         self.world.burst(200, now - 600, now)     # the feed opens populated
         self._start_proxy()
@@ -359,6 +372,7 @@ def run(port: int | None = None, clients: int = 12, rate: float = 8.0,
     open        http://127.0.0.1:{port}/
     operator    {USER} / {PASSWORD}
     read-only   {VIEWER} / {VIEWER_PASSWORD}
+    activity    {LOGS} / {LOGS_PASSWORD}  (made-up rows)
 
     traffic     {rate:g} connections/s from {clients} clients
     files       {demo.root}  (deleted on exit)

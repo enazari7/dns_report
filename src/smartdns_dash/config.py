@@ -70,6 +70,19 @@ class Config:
     # when someone else needs to look without being able to break anything.
     viewer_username: str = ""
     viewer_password_hash: str = ""
+    # The account that sees the activity log and nothing else (1.7.0).
+    # Made with `smartdns-dashboard logs-account set`.
+    logs_username: str = ""
+    logs_password_hash: str = ""
+
+    # [activity] the per-address activity log (1.7.0). Off by default.
+    activity_enabled: bool = False
+    activity_dir: str = "/var/lib/smartdns-dashboard/activity"
+    activity_hot_days: int = 30
+    activity_keep_days: int = 183
+    activity_max_disk_percent: float = 85.0
+    activity_max_gb: float = 0.0
+    activity_session_hours: int = 2
 
     # [history]
     history_enabled: bool = True
@@ -491,6 +504,18 @@ def load(path: str | None = None) -> Config:
     c.max_login_attempts = gi("auth", "max_login_attempts", c.max_login_attempts)
     c.viewer_username = g("auth", "viewer_username", "")
     c.viewer_password_hash = g("auth", "viewer_password_hash", "")
+    c.logs_username = g("auth", "logs_username", "")
+    c.logs_password_hash = g("auth", "logs_password_hash", "")
+
+    c.activity_enabled = gb("activity", "enabled", c.activity_enabled)
+    c.activity_dir = g("activity", "dir", c.activity_dir)
+    c.activity_hot_days = gi("activity", "hot_days", c.activity_hot_days)
+    c.activity_keep_days = gi("activity", "keep_days", c.activity_keep_days)
+    c.activity_max_disk_percent = gf("activity", "max_disk_percent",
+                                     c.activity_max_disk_percent)
+    c.activity_max_gb = gf("activity", "max_gb", c.activity_max_gb)
+    c.activity_session_hours = gi("activity", "session_hours",
+                                  c.activity_session_hours)
 
     c.history_enabled = gb("history", "enabled", c.history_enabled)
     c.history_path = g("history", "path", c.history_path)
@@ -638,6 +663,24 @@ def _validate(c: Config) -> None:
         problems.append(
             "[auth] viewer_username must differ from username, otherwise the "
             "read-only account would shadow the operator account.")
+    if c.logs_username and not c.logs_password_hash:
+        problems.append(
+            "[auth] logs_username is set but logs_password_hash is empty.\n"
+            "    Set both with:  smartdns-dashboard logs-account set")
+    if c.logs_username and c.logs_username in (c.username,
+                                               c.viewer_username):
+        problems.append(
+            "[auth] logs_username must differ from username and "
+            "viewer_username: the activity log has an account of its own.")
+    if not 1 <= c.activity_hot_days <= c.activity_keep_days <= 3660:
+        problems.append(
+            "[activity] needs 1 <= hot_days <= keep_days <= 3660.")
+    if not 10 <= c.activity_max_disk_percent <= 99:
+        problems.append("[activity] max_disk_percent must be 10 to 99.")
+    if c.activity_max_gb < 0:
+        problems.append("[activity] max_gb must be 0 (no limit) or more.")
+    if not 1 <= c.activity_session_hours <= 24:
+        problems.append("[activity] session_hours must be 1 to 24.")
     if c.alerts_min_severity not in ("critical", "warning", "info"):
         problems.append(
             "[alerts] min_severity must be critical, warning or info.")

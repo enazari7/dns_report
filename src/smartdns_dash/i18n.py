@@ -587,22 +587,24 @@ def triage_dns_only() -> Msg:
 # -- mirrored writes -------------------------------------------------------
 
 MIRROR_DIVERGED = M(
-    "The two servers' allow-lists already differ, so a mirrored write was "
-    "refused - it would have overwritten whatever is different on the peer. "
-    "Reconcile them on the Server diff panel first, then try again.",
-    "لیست دو سرور از قبل با هم تفاوت دارد، پس نوشتن آینه‌ای رد شد — وگرنه هر "
-    "چیزی که روی سرور دیگر متفاوت است پاک می‌شد. اول در پنل مقایسه سرورها "
-    "هم‌ترازشان کن، بعد دوباره امتحان کن.")
+    "Nothing was changed on either server, because the two servers' lists "
+    "already differ in which names they proxy. Writing the change to both "
+    "would have overwritten whatever is different on the other server. Make "
+    "the two files identical first (Compare servers), then try again.",
+    "روی هیچ‌کدام از دو سرور چیزی تغییر نکرد، چون فهرست دو سرور از قبل در "
+    "نام‌هایی که پروکسی می‌کنند با هم فرق دارد. نوشتن تغییر روی هر دو، هر چیزی "
+    "را که روی سرور دیگر متفاوت است پاک می‌کرد. اول دو فایل را یکسان کن "
+    "(مقایسهٔ سرورها)، بعد دوباره امتحان کن.")
 
 MIRROR_FILES_DIFFER = M(
-    "Both servers list the same names, but the two files are not the same: "
-    "comments, groups or disabled lines differ. Writing one over the other "
-    "would lose them, so nothing was changed. Apply the change on each server "
-    "separately, or first copy domains.txt from one to the other.",
-    "هر دو سرور نام‌های یکسانی دارند، اما خود دو فایل یکی نیستند: توضیح‌ها، "
-    "گروه‌ها یا خط‌های غیرفعال فرق دارند. نوشتن یکی روی دیگری آن‌ها را از بین "
-    "می‌برد، پس چیزی تغییر نکرد. تغییر را روی هر سرور جداگانه اعمال کن، یا اول "
-    "domains.txt را از یکی به دیگری کپی کن.")
+    "Nothing was changed on either server, because the two files are not the "
+    "same: both list the same names, but comments, groups or disabled lines "
+    "differ, and writing one over the other would lose them. Make the two "
+    "files identical first (Compare servers), then try again.",
+    "روی هیچ‌کدام از دو سرور چیزی تغییر نکرد، چون دو فایل یکی نیستند: هر دو "
+    "نام‌های یکسانی دارند، اما توضیح‌ها، گروه‌ها یا خط‌های غیرفعال فرق دارند و "
+    "نوشتن یکی روی دیگری آن‌ها را از بین می‌برد. اول دو فایل را یکسان کن "
+    "(مقایسهٔ سرورها)، بعد دوباره امتحان کن.")
 
 MIRROR_PEER_CHANGED = M(
     "The other server has the new list, but restarting its services did not "
@@ -615,11 +617,11 @@ MIRROR_PEER_CHANGED = M(
 
 MIRROR_PEER_UNKNOWN = M(
     "The connection to the other server ended before it reported the result, "
-    "so it is not known which list it has. Nothing was changed here. Check the "
-    "Server diff panel before you try again.",
+    "so it is not known which list it has. Nothing was changed here. Check "
+    "Domains > Compare servers before you try again.",
     "ارتباط با سرور دیگر پیش از اعلام نتیجه قطع شد، پس معلوم نیست کدام لیست "
-    "را دارد. اینجا چیزی تغییر نکرد. پیش از تلاش دوباره پنل مقایسه سرورها را "
-    "ببین.")
+    "را دارد. اینجا چیزی تغییر نکرد. پیش از تلاش دوباره «دامنه‌ها > "
+    "مقایسهٔ دو سرور» را ببین.")
 
 MIRROR_PEER_FAILED = M(
     "The change failed on the peer, so it was NOT applied here either. Both "
@@ -639,7 +641,7 @@ MIRROR_LOCAL_FAILED = M(
 PEER_LIST_CHANGED = M(
     "The other server's allow-list changed after it was read for this "
     "change, so nothing was written there or here. Compare the two again "
-    "(Server diff), then try again.",
+    "(Domains > Compare servers), then try again.",
     "لیست دامنه‌های سرور دیگر بعد از خوانده شدن برای این تغییر عوض شد؛ پس نه "
     "آن‌جا چیزی نوشته شد و نه این‌جا. دو سرور را دوباره مقایسه کن (مقایسهٔ "
     "سرورها) و بعد دوباره امتحان کن.")
@@ -726,3 +728,63 @@ def peer_said(why: object) -> Msg:
 def mirror_stopped(why: object) -> Msg:
     return M(f"Applying the change to both servers stopped: {why}",
              f"اعمال تغییر روی هر دو سرور متوقف شد: {ltr(why)}")
+
+
+# -- making the two files identical (1.7.0) ---------------------------------
+
+SYNC_EMPTY = M(
+    "The list it would be made identical to is empty. A list is never "
+    "emptied this way: nothing was changed.",
+    "فهرستی که قرار است این فایل مثل آن شود خالی است. هیچ فهرستی از این راه "
+    "خالی نمی‌شود: چیزی تغییر نکرد.")
+
+SYNC_SAME = M("The two files are already identical.",
+              "دو فایل از قبل یکسان‌اند.")
+
+SYNC_NEEDS_PAIRING = M(
+    "Making the two files identical needs the two dashboards to be paired "
+    "(Settings, The other server). Over SSH it is not offered.",
+    "یکسان کردن دو فایل نیاز دارد که دو داشبورد جفت شده باشند (تنظیمات، سرور "
+    "دیگر). از راه SSH این کار پیشنهاد نمی‌شود.")
+
+SYNC_SOURCE_CHANGED = M(
+    "The file it would be copied from changed after the preview, so nothing "
+    "was changed. Show the changes again.",
+    "فایلی که قرار بود از آن کپی شود بعد از پیش‌نمایش عوض شد، پس چیزی تغییر "
+    "نکرد. تغییرات را دوباره نشان بده.")
+
+
+def sync_shrink(guard: dict) -> Msg:
+    return M(
+        f"The new file is much smaller than the one it replaces "
+        f"({guard['source_lines']} lines and {guard['source_names']} names "
+        f"instead of {guard['target_lines']} and {guard['target_names']}). "
+        f"Type {SHRINK_CONFIRM!r} as well to confirm that this is intended.",
+        f"فایل تازه خیلی کوچک‌تر از فایلی است که جایش را می‌گیرد "
+        f"({guard['source_lines']} خط و {guard['source_names']} نام به جای "
+        f"{guard['target_lines']} و {guard['target_names']}). برای تأیید این "
+        f"که همین منظور است، {ltr(SHRINK_CONFIRM)} را هم تایپ کن.")
+
+
+SHRINK_CONFIRM = "shrink"
+
+
+def synced_from_me(name: str) -> str:
+    return f"{name} made its list identical to this server's"
+
+
+# -- the activity log (1.7.0) -------------------------------------------------
+
+ACTIVITY_NOTICE = M(
+    "An address is not a person. Addresses change hands: one user gets a new "
+    "address, another inherits the old one. What is here says what an "
+    "address did, at a time. Every search and export is recorded, with what "
+    "was searched for.",
+    "آدرس IP یک شخص نیست. آدرس‌ها دست‌به‌دست می‌شوند: یک کاربر آدرس تازه "
+    "می‌گیرد و کاربر دیگری آدرس قبلی را. آن‌چه این‌جاست می‌گوید یک آدرس در یک "
+    "زمان چه کرده است. هر جست‌وجو و هر خروجی، با آن‌چه جست‌وجو شده، ثبت می‌شود.")
+
+LOGS_ONLY = M(
+    "This account sees the activity log and nothing else.",
+    "این حساب فقط گزارش فعالیت را می‌بیند و چیز دیگری را نه.")
+

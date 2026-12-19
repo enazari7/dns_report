@@ -853,3 +853,87 @@ test('pairing sends the address, port and secret, and forgets the secret', async
   assert.match(p.$('setPairOut').innerHTML, /Paired with .*OTHER-01/);
   assert.match(p.$('setPeerHow').innerHTML, /signed API/);
 });
+
+/* ================= making the two lists identical (1.7.0) ================= */
+
+const SYNC = {
+  token: 'tok', target: 'OTHER-01', direction: 'push', blockers: [], warnings: [],
+  start: ['new.example.com'], stop: ['old.example.com'], other: 2, shrink: false,
+  shrink_word: 'shrink',
+  counts: { target_lines: 10, target_names: 6, source_lines: 11, source_names: 6 },
+  lines: [
+    { sign: '@', text: '@ -1,3 +1,3 @@', kind: '' },
+    { sign: '+', text: 'new.example.com', kind: 'start' },
+    { sign: '-', text: 'old.example.com', kind: 'stop' },
+    { sign: '+', text: '# a comment', kind: 'text' },
+    { sign: ' ', text: 'same.example.com', kind: '' },
+  ],
+};
+
+test('the sync preview tells names that change apart from comments', async () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  const [req] = await p.asked(() => p.$('syncPreview').dispatchEvent({ type: 'click' }));
+  assert.equal(req.path, '/api/peer/sync/preview');
+  await req.reply(SYNC);
+  const out = p.$('syncOut').innerHTML;
+  assert.match(out, /<span class="add name">\+new\.example\.com<\/span>/);
+  assert.match(out, /<span class="del name">-old\.example\.com<\/span>/);
+  assert.match(out, /<span class="txt">\+# a comment<\/span>/);
+  assert.match(out, /class="pill ok">1 start being proxied on .*OTHER-01/);
+  assert.match(out, /class="pill bad">1 stop being proxied on .*OTHER-01/);
+  assert.match(out, /class="pill">2 lines change only comments/);
+  assert.doesNotMatch(out, /id="syncShrink"/);
+});
+
+test('the sync waits for the other server\'s name, and a big cut for a second word', async () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  p.run(`renderSync(${JSON.stringify(SYNC)})`);
+  assert.equal(p.$('syncGo').disabled, true);
+  p.$('syncConfirm').value = 'OTHER-0';
+  p.$('syncConfirm').dispatchEvent({ type: 'input' });
+  assert.equal(p.$('syncGo').disabled, true);
+  p.$('syncConfirm').value = ' OTHER-01 ';
+  p.$('syncConfirm').dispatchEvent({ type: 'input' });
+  assert.equal(p.$('syncGo').disabled, false);
+
+  const q = openPage();
+  q.run("LANG = 'en'");
+  q.run(`renderSync(${JSON.stringify({ ...SYNC, shrink: true,
+    warnings: [{ en: 'much smaller', fa: 'خیلی کوچک‌تر' }] })})`);
+  assert.match(q.$('syncOut').innerHTML, /id="syncShrink"/);
+  assert.match(q.$('syncOut').innerHTML, /class="alert warn">much smaller/);
+  q.$('syncConfirm').value = 'OTHER-01';
+  q.$('syncConfirm').dispatchEvent({ type: 'input' });
+  assert.equal(q.$('syncGo').disabled, true);
+  q.$('syncShrink').value = 'shrink';
+  q.$('syncShrink').dispatchEvent({ type: 'input' });
+  assert.equal(q.$('syncGo').disabled, false);
+  const [req] = await q.asked(() => q.$('syncGo').dispatchEvent({ type: 'click' }));
+  assert.equal(req.path, '/api/peer/sync/apply');
+  assert.equal(req.method, 'POST');
+});
+
+test('a sync that would empty the file shows why, and no button', async () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  p.run(`renderSync(${JSON.stringify({ ...SYNC,
+    blockers: [{ en: 'A list is never emptied', fa: 'خالی' }] })})`);
+  assert.match(p.$('syncOut').innerHTML, /class="alert warn">A list is never emptied/);
+  assert.doesNotMatch(p.$('syncOut').innerHTML, /syncGo/);
+});
+
+test('"apply to both" refused for differing files is yellow and offers the sync', async () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  p.$('applyConfirm').value = 'x.example.com';
+  const [req] = await p.asked("applyPlan({ token: 't' }, true)");
+  assert.equal(req.path, '/api/domains/apply-both');
+  await req.reply({ ok: false, refused: true, can_sync: true,
+    error: { en: 'Nothing was changed on either server, because the files differ', fa: 'x' } });
+  const out = p.$('applyOut').innerHTML;
+  assert.match(out, /^<div class="alert warn">Nothing was changed on either server/);
+  assert.doesNotMatch(out, /alert error/);
+  assert.match(out, /id="openSync"/);
+});

@@ -273,7 +273,7 @@ function drawOvFeed() {
 
 function drawAll() {
   drawStrip(); drawProblems(); drawFailing(); drawComponents(); drawOvTraffic(); drawOvFeed();
-  $('phoneTab').textContent = TAB ? document.querySelector('.tab.active span').textContent : '';
+  $('phoneTab').textContent = TAB ? tabTitle() : '';
 }
 
 document.addEventListener('sd:overview', () => { drawStrip(); drawProblems(); drawFailing(); drawComponents(); });

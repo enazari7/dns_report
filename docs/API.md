@@ -272,7 +272,36 @@ error}`. `peer.state` is the list the peer has afterwards: `changed`,
 `unchanged`, or `unknown` when the connection ended before it answered.
 `peer.method` is `api` when the two are paired (since 1.6.0) and `ssh` when
 not. Through the API the peer puts its old list back if a restart fails
-there (`peer.rolled_back`), so the two stay the same.
+there (`peer.rolled_back`), so the two stay the same. `refused` is true when
+nothing was written on either server; `can_sync` then says that the two
+files differ and that they can be made identical (below).
+
+### `POST /api/peer/sync/preview` — operator, CSRF
+
+Since 1.7.0, paired servers only (400 otherwise), and only when the other
+server runs 1.7.0 or newer too (409 otherwise, nothing read or written). Body `{"direction": "push"}`
+(make the other server's file identical to this one) or `"pull"` (this
+server's file identical to the other's). Reads both files and returns a plan
+like `/api/domains/preview` (`token`, `ok`, `blockers`, `warnings`, `target`:
+the name of the server that would change) plus `start` and `stop` (names that
+start or stop being proxied there), `other` (changed lines that change no
+name: comments, groups, disabled lines, order), `lines` (the whole diff,
+each line `{sign, text, kind}` with `kind` `start`, `stop`, `text` or empty)
+and `counts`. An empty source is refused outright. A source with less than
+half the target's lines or proxied names sets `shrink`, which needs a second
+confirmation.
+
+### `POST /api/peer/sync/apply` — operator, CSRF
+
+`{"token": "...", "confirm": "<target name>", "shrink": "shrink"}` (`shrink`
+only when the plan says so). Each file is checked against the SHA-256 it had
+in the preview at the moment it is used. A push goes through the other
+server's `/api/peer/v1/apply` with `action: sync` (its own write lock,
+backup `*.sync`, hash check, write, regenerate, restart, old list back if a
+restart fails). A pull writes here the same way, then tells the other server
+through `/api/peer/v1/event`. Returns `{ok, outcome, state, steps, backup,
+rolled_back, error, told}`. In the audit log as `sync:push` or `sync:pull`,
+and on the other server as `mirror:sync` or `peer:synced-from-me`.
 
 ### `GET /api/changes` — session
 
@@ -352,7 +381,9 @@ the request's nonce, the status code and the SHA-256 of the body.
 | POST | `/api/peer/v1/hello` | signature | Pairing. Signed with the secret of an open offer, which it uses up. Body: the caller's `{name, port, https, hostname, public_ip, version, role}`. Answers the same about this server |
 | GET | `/api/peer/v1/version` | signature | `{version, name, hostname, public_ip, role}` |
 | GET | `/api/peer/v1/domains` | signature | `{content, sha256, lines}`: `domains.txt` as it is on disk, base64 |
-| POST | `/api/peer/v1/apply` | signature | "Apply to both", this server's half: `{content, sha256, expected_sha256, action, target, by}`. Written only if its file still has `expected_sha256`, with a backup, then regenerated and restarted; a failed restart puts the old list back. Answers `{ok, state, differs, steps, backup, rolled_back, error}`. Refused while another change runs here. In the audit log as `mirror:<action>` by `peer:<name>` |
+| POST | `/api/peer/v1/apply` | signature | "Apply to both", this server's half, or a whole-file sync (`action: sync`): `{content, sha256, expected_sha256, action, target, by, shrink}`. Written only if its file still has `expected_sha256`, with a backup, then regenerated and restarted; a failed restart puts the old list back. Never empties the file; a sync that cuts it below half needs `shrink: true`. Answers `{ok, state, differs, steps, backup, rolled_back, error}`. Refused while another change runs here. In the audit log as `mirror:<action>` by `peer:<name>` |
+| POST | `/api/peer/v1/event` | signature | `{kind, ...}`: something the other server did that concerns this one, for the audit log. The only kind is `synced-from-me` (it made its list identical to this one's), logged as `peer:synced-from-me` |
+| POST | `/api/peer/v1/moved` | signature | `{port, scheme}`: the other dashboard now answers there. Stored as `[peer] api_port` and `api_scheme`; the pairing is kept. Never a DNS-stack port. In the audit log as `peer:moved`. The other side retries once a minute until this is heard (`peer:tell-moved`) |
 
 While an offer to pair is open, the hello is let through the allow-list, so
 that the other server can say it from an address that is not on the list
@@ -411,6 +442,60 @@ Durable record of every attempted change, **including refusals**. Each entry:
 
 Every hostname ever observed, with a `first_seen` that survives restarts — the
 dnsdist ring forgets, this does not. Each row carries `matched_suffix`.
+
+---
+
+## The activity log (since 1.7.0)
+
+Only the **logs** account (`[auth] logs_username`, made with
+`smartdns-dashboard logs-account set`) may use these. The operator and the
+read-only account get 403, and the attempt is in the audit log as `activity`
+refused. The logs account in turn gets 403 from every other API, and its
+session lasts `[activity] session_hours` (default 2). Its page, `/`, is the
+activity log alone.
+
+An address is not a person: addresses change hands. Every search and every
+export is in the audit log with what was searched for, which the operator can
+read.
+
+Times in a query are the server's local time: `YYYY-MM-DDTHH:MM`, with `:SS`,
+or a date alone. `from` defaults to 24 hours before `to`, `to` to now. A query
+needs at least one of `ip` and `domain`, unless the range is at most 6 hours.
+A `domain` matches itself and every name under it.
+
+### `GET /api/activity/status` — logs
+
+`{enabled, hot_days, keep_days, days: [{day, kind, ...}], collector, timezone,
+now, day_ago, notice, limits: {page, all_hours, export}, off}`. `kind` is
+`hot` (fast to search) or `archive` (gzip, slower). `collector` is the
+recorder's last report (`state` `recording`, `capped` or `stopped`, rows it
+could not keep, the disk), or null.
+
+### `POST /api/activity/search` — logs, CSRF
+
+`{ip, domain, from, to, offset}`. Starts a search and answers its job:
+`{id, done, progress: [days done, days], result, error, cancelled}`; a search
+of recent days is usually done in the first answer. `result` is `{rows, total,
+offset, page, rows_shown, summary, summary_total, days, cancelled}`: up to 500
+rows in time order, and a summary (for an address, the names it used; for a
+domain, the addresses that used it). A domain over more than a day gives the
+summary alone (`rows_shown: false`). 400 on a bad address, name or range.
+
+### `GET /api/activity/jobs/{job_id}` — logs
+
+The job as above. 404 for a job of another session, or one older than ten
+minutes.
+
+### `POST /api/activity/jobs/{job_id}/cancel` — logs, CSRF
+
+Stops the search; what it found so far stays in `result`.
+
+### `POST /api/activity/export` — logs, CSRF
+
+`{ip, domain, from, to}` as a search, answered as CSV (at most 200,000 rows).
+It starts with `#` lines: the notice that an address is not a person, and the
+time zone. Then a header and one line per row. In the audit log as
+`activity:export` with the number of rows, once the download has ended.
 
 ---
 

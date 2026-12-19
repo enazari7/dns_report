@@ -58,6 +58,10 @@ WINDOW_S = 60
 OFFER_S = 15 * 60
 # The other server must run this for the API; SSH needs peer.MIN_VERSION.
 MIN_VERSION = "1.6.0"
+# Making the two files identical needs the receiving side's guards (never
+# empty, a big cut only when confirmed) and its event call: 1.7.0. Older
+# versions would take the file with fewer checks.
+SYNC_MIN_VERSION = "1.7.0"
 # Requests from one address in RATE_PER_S seconds.
 RATE = 120
 RATE_PER_S = 60
@@ -594,8 +598,31 @@ def test(link: Link) -> dict:
     return result(version, None, info)
 
 
+def sync_refusal(link: Link) -> Msg | None:
+    """Why the two files cannot be made identical with this other server,
+    or None when they can."""
+    try:
+        got = call(link, "GET", "version")
+    except Refused as exc:
+        return exc.msg
+    except PeerError as exc:
+        return M(f"The other server could not be asked: {exc}",
+                 f"از سرور دیگر نشد پرسید: {exc}")
+    version = str(got.get("version") or "")
+    if version_tuple(version) < version_tuple(SYNC_MIN_VERSION):
+        return M(
+            f"Nothing was changed. The other server runs version "
+            f"{version or '?'}; making the two files identical needs "
+            f"{SYNC_MIN_VERSION} or newer on both. Update it first.",
+            f"چیزی تغییر نکرد. سرور دیگر نسخهٔ {version or '?'} را اجرا "
+            f"می‌کند؛ یکسان کردن دو فایل روی هر دو سرور نسخهٔ "
+            f"{SYNC_MIN_VERSION} یا جدیدتر می‌خواهد. اول آن را به‌روز کن.")
+    return None
+
+
 def apply(link: Link, content: str, old_sha256: str, action: str,
-          target: str, by: str, timeout: float) -> dict:
+          target: str, by: str, timeout: float,
+          shrink: bool = False) -> dict:
     """"Apply to both", the other server's half. The answer of
     peer.apply_remote: {ok, host, steps, backup, error, raw, state,
     differs}; `state` is the list the other server has now: changed,
@@ -608,7 +635,8 @@ def apply(link: Link, content: str, old_sha256: str, action: str,
         got = call(link, "POST", "apply", {
             "content": base64.b64encode(data).decode(),
             "sha256": _sha(data), "expected_sha256": old_sha256,
-            "action": action, "target": target, "by": by}, timeout=timeout)
+            "action": action, "target": target, "by": by,
+            "shrink": shrink}, timeout=timeout)
     except Refused as exc:
         # Refused before anything was written, or it says what it did.
         d = exc.data
@@ -634,3 +662,30 @@ def apply(link: Link, content: str, old_sha256: str, action: str,
                     else str(err) if err else None)
     out["raw"] = json.dumps(got.get("steps") or [])[-4000:]
     return out
+
+
+# Things one server tells the other happened, for its audit log. A fixed set:
+# no free text from the other side lands in the log as a kind.
+EVENTS = ("synced-from-me",)
+
+# Ports the dashboard never takes: the DNS stack's and SSH.
+STACK_PORTS = frozenset({22, 53, 80, 443, 5199, 8083, 9100})
+
+
+def tell(link: Link, kind: str, detail: dict | None = None) -> dict:
+    """Tell the other server something it records: one of EVENTS."""
+    if kind not in EVENTS:
+        raise ValueError(kind)
+    return call(link, "POST", "event", {"kind": kind, **(detail or {})})
+
+
+def moved(link: Link, port: int, scheme: str) -> dict:
+    """This dashboard now answers on another port or scheme."""
+    return call(link, "POST", "moved", {"port": port, "scheme": scheme})
+
+
+def usable_move(port: object, scheme: object) -> bool:
+    return (isinstance(port, int) and not isinstance(port, bool)
+            and 1 <= port <= 65535 and port not in STACK_PORTS
+            and scheme in ("http", "https"))
+

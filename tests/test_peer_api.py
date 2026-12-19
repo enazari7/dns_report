@@ -748,3 +748,296 @@ def test_selftest_compares_through_the_api_when_paired(paired, capsys,
     out = capsys.readouterr().out
     assert "signed peer API http://192.0.2.1:19443" in out
     assert "in sync: True" in out
+
+
+# --------------------------------------------------------------------------
+# making one server's file identical to the other's (1.7.0)
+# --------------------------------------------------------------------------
+
+def _sync(side, direction: str, confirm: str | None = None,
+          shrink: str = "") -> tuple[dict, object]:
+    """Preview, then apply with the typed name (the preview's target unless
+    `confirm` says otherwise). (preview, apply response)."""
+    c, h = side.client, side.h
+    p = c.post("/api/peer/sync/preview", headers=h,
+               json={"direction": direction})
+    assert p.status_code == 200, p.text
+    p = p.json()
+    if not p["ok"]:
+        return p, None
+    r = c.post("/api/peer/sync/apply", headers=h, json={
+        "token": p["token"], "shrink": shrink,
+        "confirm": p["target"] if confirm is None else confirm})
+    return p, r
+
+
+def _differ_in_comments_and_disabled_lines(side) -> None:
+    side.domains.write_text(
+        side.domains.read_text().replace("# allow-list", "# allow-list v2")
+        + "#- old.example.net   # disabled\n# @group extra\n# @end\n")
+
+
+def test_push_makes_the_other_file_identical_lines_and_all(paired):
+    b, a = paired.b, paired.a
+    _differ_in_comments_and_disabled_lines(b)
+    b.domains.write_text(b.domains.read_text().replace(
+        "\nexample.com\n", "\n") + "start.example.org\n")
+    p, r = _sync(b, "push")
+    assert p["target"] == "ALPHA" and p["direction"] == "push"
+    assert p["start"] == ["start.example.org"]
+    assert p["stop"] == ["example.com"]
+    kinds = {x["kind"] for x in p["lines"] if x["sign"] in "+-"}
+    assert kinds == {"start", "stop", "text"}, p["lines"]
+    assert next(x for x in p["lines"]
+                if x["kind"] == "start")["text"] == "start.example.org"
+    assert p["other"] >= 3
+    assert r.status_code == 200 and r.json()["ok"] is True, r.text
+    assert a.domains.read_bytes() == b.domains.read_bytes()
+    there = next(e for e in _audit(a) if e["action"] == "mirror:sync")
+    assert there["actor"] == "peer:BRAVO" and there["outcome"] == "applied"
+    assert there["backup"].endswith(".sync")
+    assert "start.example.org" in there["diff"]
+    here = next(e for e in _audit(b) if e["action"] == "sync:push")
+    assert here["actor"] == "admin" and here["outcome"] == "applied"
+    assert "old.example.net" in here["diff"]
+    # The files are the same now: "apply to both" works again.
+    assert _apply_both(paired)["ok"] is True
+
+
+def test_pull_makes_this_file_identical_and_tells_the_other_server(paired):
+    b, a = paired.b, paired.a
+    _differ_in_comments_and_disabled_lines(a)
+    before_a = a.domains.read_bytes()
+    p, r = _sync(b, "pull")
+    assert p["target"] == "BRAVO" and p["start"] == p["stop"] == []
+    assert r.json()["ok"] is True and r.json()["told"] is True, r.text
+    assert b.domains.read_bytes() == before_a == a.domains.read_bytes()
+    here = next(e for e in _audit(b) if e["action"] == "sync:pull")
+    assert here["outcome"] == "applied" and here["backup"].endswith(".sync")
+    there = next(e for e in _audit(a)
+                 if e["action"] == "peer:synced-from-me")
+    assert there["actor"] == "peer:BRAVO" and "admin" in there["detail"]
+
+
+def test_the_typed_name_is_the_target_servers(paired):
+    _differ_in_comments_and_disabled_lines(paired.b)
+    before = paired.a.domains.read_bytes()
+    p, r = _sync(paired.b, "push", confirm="BRAVO")
+    assert r.status_code == 400 and "ALPHA" in r.text
+    assert paired.a.domains.read_bytes() == before
+    r = paired.b.client.post("/api/peer/sync/apply", headers=paired.b.h,
+                             json={"token": p["token"], "confirm": "ALPHA"})
+    assert r.json()["ok"] is True
+
+
+def test_a_file_is_never_emptied(paired):
+    a, b = paired.a, paired.b
+    b.domains.write_text("\n  \n")
+    before = a.domains.read_bytes()
+    p, r = _sync(b, "push")
+    assert p["ok"] is False and r is None
+    assert "never emptied" in p["blockers"][0]["en"]
+    assert any(e["action"] == "preview:sync" and e["outcome"] == "refused"
+               for e in _audit(b))
+    # Nor through the API directly, as a sync or as a change to both.
+    link = peerapi.link_of(b.cfg)
+    sha = hashlib.sha256(before).hexdigest()
+    for action, shrink in (("sync", True), ("add", False)):
+        got = peerapi.apply(link, "", sha, action, "x", "admin",
+                            timeout=30, shrink=shrink)
+        assert got["ok"] is False and got["state"] == "unchanged", got
+        assert "never emptied" in got["error"]["en"]
+    assert a.domains.read_bytes() == before
+    assert [e["outcome"] for e in _audit(a)
+            if e["action"] in ("mirror:sync", "mirror:add")] == [
+        "refused", "refused"]
+
+
+def test_cutting_a_file_down_needs_a_second_confirmation(paired):
+    a, b = paired.a, paired.b
+    b.domains.write_text("sg.msdkfaas.com\n")
+    before = a.domains.read_bytes()
+    p, r = _sync(b, "push")
+    assert p["ok"] is True and p["shrink"] is True
+    assert "much smaller" in p["warnings"][0]["en"]
+    assert r.status_code == 400 and "shrink" in r.text
+    assert a.domains.read_bytes() == before
+    r = b.client.post("/api/peer/sync/apply", headers=b.h, json={
+        "token": p["token"], "confirm": "ALPHA", "shrink": "shrink"})
+    assert r.json()["ok"] is True, r.text
+    assert a.domains.read_text() == "sg.msdkfaas.com\n"
+
+
+def test_the_receiver_refuses_a_shrink_nobody_confirmed(paired):
+    link = peerapi.link_of(paired.b.cfg)
+    before = paired.a.domains.read_bytes()
+    got = peerapi.apply(link, "sg.msdkfaas.com\n",
+                        hashlib.sha256(before).hexdigest(), "sync", "ALPHA",
+                        "admin", timeout=30, shrink=False)
+    assert got["ok"] is False and got["state"] == "unchanged"
+    assert "much smaller" in got["error"]["en"]
+    assert paired.a.domains.read_bytes() == before
+    # A change made to both may disable most names: that is no sync.
+    got = peerapi.apply(link, "# all off\n#- sg.msdkfaas.com\n",
+                        hashlib.sha256(before).hexdigest(), "group-disable",
+                        "x", "admin", timeout=30)
+    assert got["ok"] is True, got
+
+
+def test_a_target_changed_after_the_preview_is_not_overwritten(paired):
+    a, b = paired.a, paired.b
+    _differ_in_comments_and_disabled_lines(b)
+    p, _ = _sync(b, "push", confirm="?")
+    a.domains.write_text(a.domains.read_text() + "late.example.org\n")
+    late = a.domains.read_bytes()
+    r = b.client.post("/api/peer/sync/apply", headers=b.h,
+                      json={"token": p["token"], "confirm": "ALPHA"})
+    out = r.json()
+    assert out["ok"] is False and out["outcome"] == "refused", out
+    assert "changed after it was read" in out["error"]["en"]
+    assert a.domains.read_bytes() == late
+    # This server's own file, pulled over, changed after the preview.
+    _differ_in_comments_and_disabled_lines(a)
+    p, _ = _sync(b, "pull", confirm="?")
+    b.domains.write_text(b.domains.read_text() + "mine.example.org\n")
+    mine = b.domains.read_bytes()
+    out = b.client.post("/api/peer/sync/apply", headers=b.h, json={
+        "token": p["token"], "confirm": "BRAVO"}).json()
+    assert out["ok"] is False and "changed after" in out["error"]["en"]
+    assert b.domains.read_bytes() == mine
+
+
+def test_a_source_changed_after_the_preview_is_not_sent(paired):
+    a, b = paired.a, paired.b
+    _differ_in_comments_and_disabled_lines(b)
+    p, _ = _sync(b, "push", confirm="?")
+    b.domains.write_text(b.domains.read_text() + "newer.example.org\n")
+    before = a.domains.read_bytes()
+    out = b.client.post("/api/peer/sync/apply", headers=b.h, json={
+        "token": p["token"], "confirm": "ALPHA"}).json()
+    assert out["ok"] is False and "changed after the preview" in \
+        out["error"]["en"]
+    assert a.domains.read_bytes() == before
+    assert peerapi.PREFIX + "apply" not in [x for _, x in paired.net.sent]
+
+
+def test_a_failed_restart_here_puts_the_old_list_back_after_a_pull(
+        paired, tmp_path, monkeypatch):
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "systemctl").write_text(
+        "#!/bin/sh\n"
+        f'[ "$*" = "restart dnsdist" ] && [ ! -e {tmp_path}/failed ] '
+        f"&& touch {tmp_path}/failed && exit 1\n"
+        "exit 0\n")
+    (bin_ / "systemctl").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_}{os.pathsep}{os.environ['PATH']}")
+    paired.b.cfg.restart = ["dnsdist"]
+    _differ_in_comments_and_disabled_lines(paired.a)
+    before = paired.b.domains.read_bytes()
+    _, r = _sync(paired.b, "pull")
+    out = r.json()
+    assert out["ok"] is False and out["rolled_back"] is True, out
+    assert out["outcome"] == "failed" and out["told"] is None
+    assert paired.b.domains.read_bytes() == before
+    assert not any(e["action"] == "peer:synced-from-me"
+                   for e in _audit(paired.a))
+
+
+def test_sync_needs_a_pairing_and_an_operator(two, deployment):
+    r = two.b.client.post("/api/peer/sync/preview", headers=two.b.h,
+                          json={"direction": "push"})
+    assert r.status_code == 400 and "paired" in r.text
+    _pair(two)
+    c = two.b.client
+    c.cookies.clear()
+    c.post("/login", data={"username": "viewer",
+                           "password": "read only account password"})
+    h = {"X-CSRF-Token": c.get("/").text.split('data-csrf="')[1]
+         .split('"')[0]}
+    r = c.post("/api/peer/sync/preview", headers=h,
+               json={"direction": "push"})
+    assert r.status_code == 403
+
+
+def test_no_sync_with_a_server_too_old_to_check_it(paired, monkeypatch):
+    """1.6.0 takes any file it is sent, without the guards of 1.7.0, so a
+    sync with it is refused before anything is read or written."""
+    from smartdns_dash import peerapi
+    b, a = paired.b, paired.a
+    _differ_in_comments_and_disabled_lines(b)
+    before = a.domains.read_bytes()
+    real = peerapi.me
+    monkeypatch.setattr(peerapi, "me",
+                        lambda cfg: {**real(cfg), "version": "1.6.0"})
+    for direction in ("push", "pull"):
+        r = b.client.post("/api/peer/sync/preview", headers=b.h,
+                          json={"direction": direction})
+        assert r.status_code == 409, r.text
+        assert "1.6.0" in r.json()["detail"]["en"]
+        assert "1.7.0 or newer" in r.json()["detail"]["en"]
+    assert a.domains.read_bytes() == before
+    refusals = [e for e in b.state.store.audit_log(limit=50)
+                if e["action"] == "preview:sync"]
+    assert len(refusals) == 2 and {e["outcome"] for e in refusals} == {
+        "refused"}
+
+
+def test_the_apply_to_both_refusal_offers_the_sync(paired):
+    paired.a.domains.write_text(paired.a.domains.read_text() + "# x\n")
+    r = _apply_both(paired)
+    assert r["refused"] is True and r["can_sync"] is True
+    assert r["error"]["en"].startswith(
+        "Nothing was changed on either server, because")
+
+
+def test_the_other_server_learns_a_new_port_without_pairing_again(paired):
+    a, b = paired.a, paired.b
+    b.state.tell_peer_moved()                 # remembers the paired port
+    assert a.cfg.peer_port == B_PORT
+    # BRAVO comes back on another port.
+    new_port = 19555
+    b.cfg.port = new_port
+    paired.net.at[(B_ADDR, new_port)] = paired.net.at.pop((B_ADDR, B_PORT))
+    # ALPHA is down for a while: told later, logged once.
+    gone = paired.net.at.pop((A_ADDR, A_PORT))
+    b.state.tell_peer_moved()
+    b.state.tell_peer_moved()
+    assert b.state.peer_moved_pending["port"] == new_port
+    assert [e["outcome"] for e in _audit(b)
+            if e["action"] == "peer:tell-moved"] == ["failed"]
+    paired.net.at[(A_ADDR, A_PORT)] = gone
+    b.state.tell_peer_moved()
+    assert b.state.peer_moved_pending is None
+    assert a.cfg.peer_port == new_port
+    assert f"api_port = {new_port}" in a.path.read_text()
+    moved = next(e for e in _audit(a) if e["action"] == "peer:moved")
+    assert moved["actor"] == "peer:BRAVO" and moved["outcome"] == "applied"
+    # And ALPHA reaches BRAVO there, with the same pairing.
+    assert peerapi.test(peerapi.link_of(a.cfg))["ok"] is True
+    paired.net.sent.clear()
+    b.state.tell_peer_moved()                 # nothing more to say
+    assert paired.net.sent == []
+
+
+def test_a_move_to_a_dns_stack_port_is_refused(paired):
+    for port, scheme in ((53, "http"), (443, "https"), (0, "http"),
+                         (19555, "ftp"), ("19555", "http")):
+        body = json.dumps({"port": port, "scheme": scheme}).encode()
+        path = peerapi.PREFIX + "moved"
+        r = paired.a.client.post(path, content=body, headers={
+            **_signed(paired.secret, "POST", path, body),
+            "Content-Type": "application/json"})
+        assert r.status_code == 400, (port, r.text)
+    assert paired.a.cfg.peer_port == B_PORT
+
+
+def test_only_known_events_are_recorded(paired):
+    path = peerapi.PREFIX + "event"
+    body = json.dumps({"kind": "anything I like"}).encode()
+    r = paired.a.client.post(path, content=body, headers={
+        **_signed(paired.secret, "POST", path, body),
+        "Content-Type": "application/json"})
+    assert r.status_code == 400
+    assert not any(e["action"] == "peer:anything I like"
+                   for e in _audit(paired.a))

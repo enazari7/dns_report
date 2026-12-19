@@ -1,7 +1,9 @@
 """The receiving side of the signed peer API (see peerapi).
 
-Four calls, and nothing else: `hello` (pairing, with the offer's secret),
-`version`, `domains` and `apply`. None of them knows a session or a CSRF
+Six calls, and nothing else: `hello` (pairing, with the offer's secret),
+`version`, `domains`, `apply` (a change made to both, or a whole-file sync),
+`event` (an audit row: something the other server did that concerns this
+one) and `moved` (the other dashboard's new port). None of them knows a session or a CSRF
 token; each needs the signature. Every refusal and every write is in the
 audit log, with the other server's name as the actor.
 """
@@ -252,6 +254,9 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             return answer(caller, nonce, 400, {
                 "detail": why, "code": "body", "state": "unchanged"})
 
+        # A whole-file sync is never written smaller than half without
+        # the second confirmation the other side asked for.
+        sync = action == "sync"
         if busy := state.start_writing():
             await asyncio.to_thread(audit, who, act, "refused", target,
                                     ip=ip, detail=i18n.pick(busy))
@@ -269,12 +274,14 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             old_text = await asyncio.to_thread(before)
             result = await asyncio.to_thread(
                 dom.apply_from_peer, content, expected, cfg.domains,
-                cfg.backup_dir, cfg.update_script, cfg.restart)
+                cfg.backup_dir, cfg.update_script, cfg.restart,
+                suffix=".sync" if sync else ".peer",
+                allow_shrink=not sync or req.get("shrink") is True)
         finally:
             state.write_lock.release()
 
-        refused_here = result["differs"] or (
-            not result["steps"] and not result["ok"])
+        refused_here = result["differs"] or not result["ok"] and (
+            not result["steps"] or result["steps"][-1]["name"] == "guard")
         outcome = ("refused" if refused_here
                    else "applied" if result["ok"] else "failed")
         diff = "".join(difflib.unified_diff(
@@ -300,3 +307,87 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             "backup": result.get("backup"),
             "rolled_back": bool(result.get("rolled_back")),
             "error": result.get("error"), "version": __version__})
+
+    # -- what the other server did that concerns this one --------------
+    @app.post(peerapi.PREFIX + "event")
+    async def peer_event(request: Request):
+        got, refused = await gated(request, "event")
+        if refused:
+            return refused
+        caller, body = got
+        ip = client_addr(request)
+        try:
+            req = json.loads(body or b"{}")
+        except ValueError:
+            req = None
+        if not isinstance(req, dict) or req.get("kind") not in peerapi.EVENTS:
+            await asyncio.to_thread(
+                audit, f"peer:{caller.name}", "peer-api:event", "refused",
+                ip=ip, detail="not a known kind of event")
+            return answer(caller, nonce_of(request), 400, {
+                "detail": M("Not a known kind of event.",
+                            "نوع رویداد شناخته نیست."), "code": "event"})
+        kind = req["kind"]
+        sha = str(req.get("sha256") or "")
+        by = str(req.get("by") or "")[:60]
+        detail = ""
+        if kind == "synced-from-me":
+            detail = (f"{caller.name} made its list identical to this "
+                      f"server's, at the request of {by or '?'}"
+                      + (f"; SHA-256 {sha}" if _SHA.fullmatch(sha) else ""))
+        await asyncio.to_thread(audit, f"peer:{caller.name}",
+                                f"peer:{kind}", "applied", ip=ip,
+                                detail=detail)
+        return answer(caller, nonce_of(request), 200, {"ok": True})
+
+    # -- the other dashboard now answers on another port ---------------
+    @app.post(peerapi.PREFIX + "moved")
+    async def peer_moved(request: Request):
+        got, refused = await gated(request, "moved")
+        if refused:
+            return refused
+        caller, body = got
+        ip = client_addr(request)
+        nonce = nonce_of(request)
+        who = f"peer:{caller.name}"
+        try:
+            req = json.loads(body or b"{}")
+        except ValueError:
+            req = None
+        if not isinstance(req, dict):
+            req = {}
+        port, scheme = req.get("port"), req.get("scheme")
+        if not peerapi.usable_move(port, scheme):
+            await asyncio.to_thread(
+                audit, who, "peer:moved", "refused", ip=ip,
+                detail=f"not a usable port and scheme: {str(port)[:12]} "
+                       f"{str(scheme)[:12]}")
+            return answer(caller, nonce, 400, {
+                "detail": M("That port or scheme cannot be used.",
+                            "آن پورت یا پروتکل قابل استفاده نیست."),
+                "code": "moved"})
+        if port == cfg.peer_port and scheme == cfg.peer_scheme:
+            return answer(caller, nonce, 200, {"ok": True, "changed": False})
+
+        def store() -> str:
+            plain = [("peer", "api_port", str(port)),
+                     ("peer", "api_scheme", scheme)]
+            old = [(sct, k, settings.current(cfg, sct, k))
+                   for sct, k, _ in plain]
+            with state.trial.lock:
+                backup = state.trial.change(plain, who)
+            audit(who, "peer:moved", "applied", ip=ip,
+                  detail=f"{caller.name} now answers on {scheme} port "
+                         f"{port}; the pairing is kept",
+                  diff=settings.describe(old, plain), backup=backup)
+            return backup
+        try:
+            await asyncio.to_thread(store)
+        except (settings.SettingsError, OSError) as exc:
+            msg = getattr(exc, "msg", None) or i18n.plain(str(exc))
+            await asyncio.to_thread(audit, who, "peer:moved", "failed",
+                                    ip=ip, detail=i18n.pick(msg))
+            return answer(caller, nonce, 500, {"detail": msg,
+                                               "code": "moved"})
+        return answer(caller, nonce, 200, {"ok": True, "changed": True})
+

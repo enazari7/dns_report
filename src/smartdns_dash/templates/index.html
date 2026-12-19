@@ -2,6 +2,22 @@
    overview, and the panels from _panels.html. #}
 {% from "_icons.html" import icon, sprite %}
 {% include "_head.html" %}
+<body data-csrf="{{ csrf }}"
+      data-spoof-ip="{{ spoof_ip }}"
+      data-spoof-source="{{ spoof_source }}"
+      data-local-ip="{{ local_ip }}"
+      data-server-name="{{ server_name }}"
+      data-peer-name="{{ peer_name }}"
+      data-peer-enabled="{{ '1' if peer_enabled else '0' }}"
+      data-portwatch="{{ '1' if portwatch_enabled else '0' }}"
+      data-lang="{{ lang }}"
+      data-base="{{ base }}"
+      data-role="{{ role }}"
+      data-probe="{{ '1' if probe_enabled else '0' }}"
+      data-history="{{ '1' if history_enabled else '0' }}"
+      data-alerts="{{ '1' if alerts_enabled else '0' }}"
+      data-triage="{{ '1' if triage_enabled else '0' }}"
+      data-metrics="{{ '1' if metrics_enabled else '0' }}">
 {{ sprite() }}
 
 <header class="phonebar">
@@ -18,23 +34,17 @@
     <button id="eventsBtn" class="badge-btn hidden"
             data-i18n-title="hdr.events">{{ icon('events') }} <span id="eventsCount">0</span></button>
   </div>
+  {# Eight places. A place with more than one panel opens its first, and a
+     row of sub-tabs over the panel moves between them. The panels keep
+     their old #names, so old links still work. #}
   <nav>
     <button class="tab" data-tab="overview">{{ icon('overview') }}<span data-i18n="tab.overview"></span></button>
-    <h3 data-i18n="nav.watch"></h3>
-    <button class="tab" data-tab="feed">{{ icon('feed') }}<span data-i18n="tab.feed"></span></button>
-    <button class="tab" data-tab="debug">{{ icon('debug') }}<span data-i18n="tab.debug"></span></button>
-    <button class="tab" data-tab="traffic">{{ icon('traffic') }}<span data-i18n="tab.traffic"></span></button>
-    <button class="tab" data-tab="events">{{ icon('events') }}<span data-i18n="tab.events"></span></button>
-    <h3 data-i18n="nav.domains"></h3>
-    <button class="tab" data-tab="allow">{{ icon('allow') }}<span data-i18n="tab.allow"></span><span id="allowBadge" class="nav-count hidden"></span></button>
-    <button class="tab" data-tab="lookup">{{ icon('lookup') }}<span data-i18n="tab.lookup"></span></button>
-    <button class="tab" data-tab="peer">{{ icon('peer') }}<span data-i18n="tab.peer"></span></button>
-    <button class="tab" data-tab="backups">{{ icon('backups') }}<span data-i18n="tab.backups"></span></button>
-    <h3 data-i18n="nav.system"></h3>
+    <button class="navgrp" data-group="traffic" data-first="feed">{{ icon('feed') }}<span data-i18n="grp.traffic"></span></button>
+    <button class="navgrp" data-group="domains" data-first="allow">{{ icon('allow') }}<span data-i18n="grp.domains"></span><span id="allowBadge" class="nav-count hidden"></span></button>
+    <button class="navgrp" data-group="investigate" data-first="debug">{{ icon('debug') }}<span data-i18n="grp.investigate"></span></button>
+    <button class="navgrp" data-group="history" data-first="events">{{ icon('events') }}<span data-i18n="grp.history"></span></button>
     <button class="tab" data-tab="health">{{ icon('health') }}<span data-i18n="tab.health"></span></button>
-    <button class="tab" data-tab="ports">{{ icon('ports') }}<span data-i18n="tab.ports"></span></button>
-    <button class="tab" data-tab="logs">{{ icon('logs') }}<span data-i18n="tab.logs"></span></button>
-    <button class="tab" data-tab="audit">{{ icon('audit') }}<span data-i18n="tab.audit"></span></button>
+    <button class="navgrp" data-group="tools" data-first="ports">{{ icon('ports') }}<span data-i18n="grp.tools"></span></button>
     <button class="tab" data-tab="settings">{{ icon('settings') }}<span data-i18n="tab.settings"></span></button>
   </nav>
   <div class="side-foot">
@@ -64,6 +74,27 @@
   <div id="staleBanner" class="banner hidden"></div>
   <div id="cfgBanner" class="banner note hidden"></div>
 
+  <div class="subtabs hidden" data-group="traffic">
+    <button class="tab subtab" data-tab="feed"><span data-i18n="tab.feed"></span></button>
+    <button class="tab subtab" data-tab="traffic"><span data-i18n="tab.traffic"></span></button>
+  </div>
+  <div class="subtabs hidden" data-group="domains">
+    <button class="tab subtab" data-tab="allow"><span data-i18n="tab.allow"></span></button>
+    <button class="tab subtab" data-tab="peer"><span data-i18n="tab.peer"></span></button>
+    <button class="tab subtab" data-tab="backups"><span data-i18n="tab.backups"></span></button>
+  </div>
+  <div class="subtabs hidden" data-group="investigate">
+    <button class="tab subtab" data-tab="debug"><span data-i18n="tab.debug"></span></button>
+    <button class="tab subtab" data-tab="lookup"><span data-i18n="tab.lookup"></span></button>
+  </div>
+  <div class="subtabs hidden" data-group="history">
+    <button class="tab subtab" data-tab="events"><span data-i18n="tab.events"></span></button>
+    <button class="tab subtab" data-tab="audit"><span data-i18n="tab.audit"></span></button>
+  </div>
+  <div class="subtabs hidden" data-group="tools">
+    <button class="tab subtab" data-tab="ports"><span data-i18n="tab.ports"></span></button>
+    <button class="tab subtab" data-tab="logs"><span data-i18n="tab.logs"></span></button>
+  </div>
   <main>
     <section class="panel active" id="tab-overview">
       <div class="board">

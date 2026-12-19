@@ -1,53 +1,70 @@
-/* Verify the translation catalog.
+/* Verify the translation catalogs.
  *
  * A missing key renders as the raw key name in the UI, which looks broken and
  * is easy to miss in review. This check is cheap and catches it every build.
+ *
+ * Two pages, two catalogs: the dashboard (app.js, used by every template and
+ * script but the activity log's) and the activity log's page (activity.js
+ * with activity.html), which loads none of the dashboard's scripts.
  */
 import { readFileSync, readdirSync } from 'node:fs';
 
-const readAll = (dir, ext) => readdirSync(dir).filter((f) => f.endsWith(ext))
-  .map((f) => readFileSync(`${dir}/${f}`, 'utf8')).join('\n');
-const html = readAll('src/smartdns_dash/templates', '.html');
-const scripts = readAll('src/smartdns_dash/static', '.js');
-const js = readFileSync('src/smartdns_dash/static/app.js', 'utf8');
+const T = 'src/smartdns_dash/templates';
+const S = 'src/smartdns_dash/static';
+const ACTIVITY = { html: 'activity.html', js: 'activity.js' };
+const read = (dir, names) => names.map((f) => readFileSync(`${dir}/${f}`, 'utf8')).join('\n');
+const list = (dir, ext) => readdirSync(dir).filter((f) => f.endsWith(ext));
 
-// Keys referenced from the markup and from t() calls in the script.
-const used = new Set([
-  ...html.matchAll(/data-i18n(?:-html|-ph|-title)?="([^"]+)"/g),
-  ...scripts.matchAll(/\bt\('([^']+)'/g),
-].map((m) => m[1]));
-
-// Evaluate just the catalog literal.
-const start = js.indexOf('const STR = {');
-const end = js.indexOf('\n};', start);
-if (start < 0 || end < 0) {
-  console.error('could not locate the STR catalog in app.js');
-  process.exit(1);
-}
-const STR = eval('(' + js.slice(start + 'const STR = '.length, end + 2) + ')');
-
-const problems = [];
-
-for (const key of used) {
-  if (!(key in STR)) problems.push(`missing key: ${key}`);
-}
-for (const key of Object.keys(STR)) {
-  if (!used.has(key)) problems.push(`unused key: ${key}`);
-  const v = STR[key];
-  if (!Array.isArray(v) || v.length !== 2) {
-    problems.push(`${key}: expected [en, fa]`);
-  } else {
-    if (!v[0]) problems.push(`${key}: empty English string`);
-    if (!v[1]) problems.push(`${key}: empty Persian string`);
+function catalog(file) {
+  const js = readFileSync(`${S}/${file}`, 'utf8');
+  const start = js.indexOf('const STR = {');
+  const end = js.indexOf('\n};', start);
+  if (start < 0 || end < 0) {
+    console.error(`could not locate the STR catalog in ${file}`);
+    process.exit(1);
   }
+  // Evaluate just the catalog literal.
+  return eval('(' + js.slice(start + 'const STR = '.length, end + 2) + ')');
 }
 
-console.log(`catalog entries: ${Object.keys(STR).length}`);
-console.log(`referenced keys: ${used.size}`);
+function check(name, STR, html, scripts) {
+  // Keys referenced from the markup and from t() calls in the script,
+  // including either side of t(cond ? 'a' : 'b').
+  const used = new Set([
+    ...html.matchAll(/data-i18n(?:-html|-ph|-title)?="([^"]+)"/g),
+    ...scripts.matchAll(/\bt\('([^']+)'/g),
+    ...scripts.matchAll(/\bt\([^()']*\? '([^']+)' : '[^']+'/g),
+    ...scripts.matchAll(/\bt\([^()']*\? '[^']+' : '([^']+)'/g),
+  ].map((m) => m[1]));
+  const problems = [];
+  for (const key of used) {
+    if (!(key in STR)) problems.push(`missing key: ${key}`);
+  }
+  for (const key of Object.keys(STR)) {
+    if (!used.has(key)) problems.push(`unused key: ${key}`);
+    const v = STR[key];
+    if (!Array.isArray(v) || v.length !== 2) {
+      problems.push(`${key}: expected [en, fa]`);
+    } else {
+      if (!v[0]) problems.push(`${key}: empty English string`);
+      if (!v[1]) problems.push(`${key}: empty Persian string`);
+    }
+  }
+  console.log(`${name}: catalog entries: ${Object.keys(STR).length}, referenced keys: ${used.size}`);
+  return problems.map((p) => `${name}: ${p}`);
+}
+
+const problems = [
+  ...check('dashboard', catalog('app.js'),
+    read(T, list(T, '.html').filter((f) => f !== ACTIVITY.html)),
+    read(S, list(S, '.js').filter((f) => f !== ACTIVITY.js))),
+  ...check('activity log', catalog(ACTIVITY.js),
+    read(T, [ACTIVITY.html]), read(S, [ACTIVITY.js])),
+];
 
 if (problems.length) {
   console.error('\nproblems:');
   for (const p of problems) console.error('  ' + p);
   process.exit(1);
 }
-console.log('translation catalog is complete');
+console.log('translation catalogs are complete');

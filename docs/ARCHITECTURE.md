@@ -81,8 +81,17 @@ src/smartdns_dash/
 ├── resources.py     one sample a minute from /proc and the own cgroup
 ├── probe.py         active "can sniproxy route this?" test
 ├── state.py         in-memory feed ring, background pollers, SSE fan-out
-├── app.py           FastAPI routes; with settings_api.py the only module that
-│                    knows about HTTP
+├── app.py           FastAPI routes; with settings_api.py, peer_routes.py and
+│                    activity_routes.py the only modules that know about HTTP
+├── activity_routes.py  the activity log's routes, for the logs account only
+├── activity_cli.py  `activity on|off|status`, `logs-account set|remove`
+├── activity/        the per-address activity log (§8)
+│   ├── capture.py        DNS answers leaving the machine, read passively:
+│   │                     a packet ring with a kernel filter, and the parser
+│   ├── collector.py      the recorder: its own process (`collect`), a child
+│   │                     of the dashboard, in the same cgroup
+│   ├── store.py          day files: SQLite for recent days, gzip after
+│   └── search.py         searches and CSV, in a thread, cancellable
 ├── settings.py      writing config.ini; a change of access is on trial and
 │                    goes back by itself, after a restart too
 ├── settings_api.py  the Settings panel's routes
@@ -314,6 +323,12 @@ root on the box. Everything below follows from that.
   cached, and never echoed into an error message or a log line.
 - **Port safety**: ports belonging to the DNS/proxy stack are refused at config
   load and again before the server starts. See `preflight.RESERVED`.
+- **The activity log has its own account** (`logs`, made from the command
+  line by root). It sees the activity log and nothing else, and the operator
+  and the read-only account cannot see the activity log at all. Its sessions
+  are short. Every search and export is in the audit log, with what was
+  searched for, where the operator can read it. Recording is switched on from
+  the command line only, never from the panel.
 - **`/metrics`** exposes aggregate series only. Per-client byte counters there
   would be an accounting record by the back door, since Prometheus retains data
   far longer than the history window.
@@ -337,6 +352,29 @@ history, keep both properties.
 
 The resource samples are in the same file and are about the machine only: a
 minute's values for a day, averages over 5 minutes for a week.
+
+### The activity log (since 1.7.0)
+
+Up to 1.6 the rule was "no per-client log". The owner changed that on purpose
+in 1.7.0: an operator must be able to answer "this client says it opened that
+site at about 14:20 on the 5th". The history database above stays as it was;
+the activity log is a separate thing, off by default, with its own account.
+
+What it keeps, per client address: every DNS answer the server sends out (the
+name, the type, the result, and whether the answer was our address), collapsed
+to one row per minute with a count; and every proxied connection from the
+sniproxy access logs, to the second, with bytes and duration. It is read
+passively. Nothing in the DNS stack is configured for it: a packet socket with
+a kernel filter sees only DNS answers leaving the machine, so its cost is
+small and it adds nothing to the path of a query.
+
+An address is still not a person, and the page, the CSV and the archive files
+all say so. The files are per day: SQLite for the recent days (30 by default),
+fast to search; then gzip, sorted by address, with an index beside it, until
+they are deleted (after 183 days by default). An archive day is plain text
+after `zcat`, so it can be copied to another server and read there. A disk
+limit stops the recording, and raises a critical event, before the disk is
+full; nothing is deleted early to make room.
 
 ---
 
@@ -409,7 +447,9 @@ after a minute, for as long as the condition is open; the others do not.
   second store would drift.
 - **No automatic domain addition.** Ever. See §6.
 - **No JS build step, no CDN, no external fonts.** See §7.
-- **No per-connection traffic log.** See §8.
+- **No per-connection figures in the history database or `/metrics`.** See
+  §8. The activity log is the one place that has them, behind its own
+  account.
 - **No agent on the clients.** Everything is inferred from what the server can
   already see.
 - **It does not read the router.** The `Permited` address-list gates the DNAT

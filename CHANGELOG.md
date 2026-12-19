@@ -4,6 +4,69 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.7.0]
+
+Paired servers can make their domain files identical, the menu is shorter,
+and an optional activity log answers "which address opened which site, when".
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`.
+Nothing changes in dnsdist, unbound or sniproxy. The activity log is off until
+root switches it on (below). Making the two files identical needs both servers
+of a pair on 1.7.0; until then the panel says so and nothing is
+written. Going back to 1.6.0 works; it ignores the new `[activity]` and
+`logs_*` settings.
+
+### Added
+- **Make the other server's file identical to this one** (Domains > Compare
+  servers, when paired), or this one to the other's. It shows the whole diff,
+  comments, groups and disabled lines included, with the names that would
+  start or stop being proxied apart from the lines that change only text. It
+  asks for the other server's name typed in full, and goes through the signed
+  peer API to the same guarded write as every other change there: backup,
+  check that the file is still the one that was read, write, regenerate,
+  restart, and the old file back if that fails. A file is never emptied; one
+  that would lose more than half of its lines or names needs a second typed
+  word. Both servers record it in their audit logs.
+- **The other server learns a new dashboard port.** When one side's port or
+  scheme changes, it tells the other over the signed API, so the pairing goes
+  on working without pairing again. It retries once a minute until heard.
+- **The activity log** (off by default): every DNS answer the server sends and
+  every proxied connection, per client address, with real times. It is read
+  passively; nothing in the DNS stack is configured for it, and the recorder
+  runs as a child of the dashboard within its limits. Search by address, by
+  domain (and everything under it) and by date and time; export as CSV. The
+  last 30 days are fast to search, older days are kept compressed on the same
+  server up to 183 days, then deleted; the files can simply be copied
+  elsewhere. A disk limit stops the recording, with a critical event, before
+  the disk fills up; nothing is deleted early.
+- **The logs account**, the only one that sees the activity log, and it sees
+  nothing else: `smartdns-dashboard logs-account set --password-file F`, then
+  `smartdns-dashboard activity on`. The operator and the read-only account
+  cannot open it. Its sessions are short (2 hours by default), and every
+  search and export is in the audit log with what was searched for.
+- The demo has a logs account and made-up activity rows.
+
+### Changed
+- **The menu has eight places instead of fourteen:** Overview, Traffic (Live,
+  By client), Domains (Domain list, Compare servers, Backups), Investigate (A
+  client live, A name), History (Problems, Changes), Health, Tools (Blocked
+  ports, Service logs), Settings. A row of tabs moves between the panels of a
+  place, and a place opens the panel last used there. Old `#links` still
+  open their panel.
+- The longer explanation under a card's title folds behind a **?** next to
+  the title.
+- Panel names in plainer words, in English and Persian.
+- "Apply to both", refused because the two files differ, says in yellow that
+  nothing was changed on either server and why, with a button to make the
+  files identical.
+- Once paired, the box that shows a pairing secret is folded away.
+- The ARCHITECTURE and ROADMAP "no per-client log" rule is replaced by the
+  activity log's own rules (ARCHITECTURE §8): an address is not a person.
+
+### Security
+- Hardening of the receiving side of the peer API for whole-file writes, and
+  of what the activity log's account can reach.
+
 ## [1.6.0]
 
 The two servers of a pair talk through the dashboard's own API, not SSH.
