@@ -381,6 +381,46 @@ both lines into a **new** config (Step 2). On a server that already has one it
 leaves the config alone and says which options it ignored; there, use
 `hash-password` and the two lines above.
 
+### The activity log (1.7.0)
+
+Which address asked for which name, and when, kept for months. Off by
+default, and only root switches it on, from a shell:
+
+```sh
+# the one account that can see it; the password from a file, never argv
+sudo smartdns-dashboard logs-account set --password-file /root/logs-password
+sudo smartdns-dashboard activity on        # restarts the dashboard
+sudo smartdns-dashboard activity status    # recording? days kept? disk?
+```
+
+Nothing in dnsdist, unbound or sniproxy changes. The recorder is a child
+process of the dashboard, inside the same systemd unit and its limits. It
+reads DNS answers leaving the machine with a packet socket and a kernel
+filter, and the sniproxy access logs. Its files are under
+`/var/lib/smartdns-dashboard/activity` (mode 0700): `hot/` for the recent
+days, `archive/` for the compressed ones. An archive day is a `.tsv.gz` and a
+small `.idx`; `zcat` reads it, and both can simply be copied elsewhere.
+
+```ini
+[activity]
+enabled = false
+; days fast to search
+hot_days = 30
+; compressed after hot_days, deleted after this
+keep_days = 183
+; stop recording when the disk is this full
+max_disk_percent = 85
+; or when the log itself is this big, in GB (0: no limit of its own)
+max_gb = 0
+; how long a sign-in of the logs account lasts
+session_hours = 2
+```
+
+At the limit the recording stops and a critical event says so; nothing is
+deleted early. A warning comes first, at 90% of the limit. Removing the
+account (`logs-account remove`) or switching off (`activity off`) keeps the
+files until they expire.
+
 ---
 
 ## Step 9 — Know the daily workflow

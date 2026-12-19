@@ -1,0 +1,722 @@
+"""The activity log's files: one per day, nothing ever rewritten in place.
+
+    <dir>/hot/YYYY-MM-DD.db        the last `hot_days` days: fast to search
+    <dir>/archive/YYYY-MM-DD.tsv.gz  older ones, up to `keep_days`, plain text
+    <dir>/archive/YYYY-MM-DD.idx     which gzip member holds which addresses
+
+Days are UTC days; times are seconds since the epoch, shown in the server's
+time zone. Dropping a day is one unlink; archiving one writes one new file
+and then deletes the old one. An archived day is a plain gzip of
+tab-separated text, sorted by address and time: `zcat` reads it anywhere, and
+moving it to a storage server is a copy.
+
+A hot day (SQLite, one writer: the collector) holds, per address and hour,
+the rows of that hour packed and compressed in one blob:
+
+    dns   (ip, hour, part, rows)  rows: name id, minute, type, rcode and
+                                  "proxied", count (repeats in a minute
+                                  collapse into one row)
+    conn  (ip, hour, part, rows)  rows: second, SNI id, bytes down and up,
+                                  duration, result
+    seen  (name, ip, hours, n)    who used a name, in which hours of the day
+    ip, name                      the strings, once
+
+A blob is written every minute (`part`); once an hour is over its parts are
+merged into one. Measured: about 35 KB per user and day, against 146 KB for
+a plain indexed table.
+
+An address is not a person. Addresses change hands; what is in here says
+what an address did, at a time.
+"""
+
+from __future__ import annotations
+
+import calendar
+import gzip
+import heapq
+import ipaddress
+import json
+import os
+import re
+import sqlite3
+import struct
+import time
+import zlib
+from collections import Counter, defaultdict
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass, field
+
+from .capture import QTYPES, RCODES
+
+DNS_ROW = struct.Struct("<IBHBH")       # name id, minute, qtype, flags, count
+CONN_ROW = struct.Struct("<HIIIIB")     # second, sni id, down, up, dur*10, result
+PROXIED = 0x80
+RESULTS = {0: "ok", 1: "no-origin", 2: "no-sni"}
+DAY_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\.(db|tsv\.gz)$")
+COLUMNS = ["time", "ip", "kind", "name", "type", "rcode", "proxied", "count",
+           "bytes_down", "bytes_up", "seconds", "result"]
+
+SCHEMA = """
+PRAGMA journal_mode=WAL;
+PRAGMA synchronous=NORMAL;
+CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS ip (id INTEGER PRIMARY KEY, ip TEXT UNIQUE NOT NULL);
+CREATE TABLE IF NOT EXISTS name (id INTEGER PRIMARY KEY,
+                                 name TEXT UNIQUE NOT NULL);
+CREATE TABLE IF NOT EXISTS dns (ip INTEGER NOT NULL, hour INTEGER NOT NULL,
+    part INTEGER NOT NULL, rows BLOB NOT NULL,
+    PRIMARY KEY (ip, hour, part)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS conn (ip INTEGER NOT NULL, hour INTEGER NOT NULL,
+    part INTEGER NOT NULL, rows BLOB NOT NULL,
+    PRIMARY KEY (ip, hour, part)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS seen (name INTEGER NOT NULL, ip INTEGER NOT NULL,
+    hours INTEGER NOT NULL, n INTEGER NOT NULL,
+    PRIMARY KEY (name, ip)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS dns_hour ON dns(hour);
+CREATE INDEX IF NOT EXISTS conn_hour ON conn(hour);
+"""
+
+NOTICE = ("An address is not a person: addresses change hands. This says "
+          "what an address did, at a time.")
+
+
+def day_of(ts: float) -> str:
+    return time.strftime("%Y-%m-%d", time.gmtime(ts))
+
+
+def _utc_midnight(day: str) -> int:
+    return calendar.timegm(time.strptime(day, "%Y-%m-%d"))
+
+
+def hot_path(base: str, day: str) -> str:
+    return os.path.join(base, "hot", day + ".db")
+
+
+def archive_path(base: str, day: str) -> str:
+    return os.path.join(base, "archive", day + ".tsv.gz")
+
+
+def index_path(base: str, day: str) -> str:
+    return os.path.join(base, "archive", day + ".idx")
+
+
+def ensure_dirs(base: str) -> None:
+    for d in (base, os.path.join(base, "hot"), os.path.join(base, "archive")):
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        try:
+            os.chmod(d, 0o700)
+        except OSError:
+            pass
+
+
+def open_day(path: str, write: bool) -> sqlite3.Connection:
+    if write:
+        new = not os.path.exists(path)
+        db = sqlite3.connect(path, timeout=10, isolation_level=None)
+        if new:
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
+        db.executescript(SCHEMA)
+        db.execute("INSERT OR IGNORE INTO meta VALUES ('notice', ?)",
+                   (NOTICE,))
+        return db
+    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10,
+                         isolation_level=None)
+    return db
+
+
+# ----------------------------------------------------------------------
+# writing: the collector
+# ----------------------------------------------------------------------
+
+@dataclass
+class _Day:
+    db: sqlite3.Connection
+    ips: dict[str, int] = field(default_factory=dict)
+    names: dict[str, int] = field(default_factory=dict)
+
+    NAMES_KEPT = 200_000
+
+    def ip_id(self, ip: str) -> int:
+        i = self.ips.get(ip)
+        if i is None:
+            self.db.execute("INSERT OR IGNORE INTO ip(ip) VALUES (?)", (ip,))
+            i = self.db.execute("SELECT id FROM ip WHERE ip = ?",
+                                (ip,)).fetchone()[0]
+            if len(self.ips) > self.NAMES_KEPT:
+                self.ips.clear()
+            self.ips[ip] = i
+        return i
+
+    def name_id(self, name: str) -> int:
+        i = self.names.get(name)
+        if i is None:
+            self.db.execute("INSERT OR IGNORE INTO name(name) VALUES (?)",
+                            (name,))
+            i = self.db.execute("SELECT id FROM name WHERE name = ?",
+                                (name,)).fetchone()[0]
+            if len(self.names) > self.NAMES_KEPT:
+                self.names.clear()
+            self.names[name] = i
+        return i
+
+
+class Writer:
+    """Collects rows in memory for at most a minute or so, then `flush()`
+    writes them. Memory is bounded: past `max_pending` distinct rows in
+    memory, new ones are counted in `dropped` and not kept."""
+
+    def __init__(self, base: str, max_pending: int = 400_000):
+        self.base = base
+        ensure_dirs(base)
+        self.max_pending = max_pending
+        self._dns: dict[tuple[int, str], Counter] = defaultdict(Counter)
+        self._conn: dict[tuple[int, str], list] = defaultdict(list)
+        self._pending = 0
+        self._days: dict[str, _Day] = {}
+        self._part: dict[int, int] = {}
+        self.dropped = 0
+        self.written = {"dns": 0, "conn": 0}
+
+    # -- rows ----------------------------------------------------------
+    def add_dns(self, ts: int, ip: str, name: str, qtype: int, rcode: int,
+                proxied: bool) -> None:
+        hour, rest = divmod(int(ts), 3600)
+        key = (name, rest // 60, qtype & 0xFFFF,
+               (rcode & 0x0F) | (PROXIED if proxied else 0))
+        rows = self._dns[(hour, ip)]
+        if key not in rows:
+            if self._pending >= self.max_pending:
+                self.dropped += 1
+                return
+            self._pending += 1
+        rows[key] += 1
+
+    def add_conn(self, ts: float, ip: str, sni: str, down: int, up: int,
+                 seconds: float, result: int) -> None:
+        if self._pending >= self.max_pending:
+            self.dropped += 1
+            return
+        hour, rest = divmod(int(ts), 3600)
+        self._pending += 1
+        self._conn[(hour, ip)].append(
+            (rest, sni, min(down, 0xFFFFFFFF), min(up, 0xFFFFFFFF),
+             min(int(seconds * 10), 0xFFFFFFFF), result))
+
+    @property
+    def pending(self) -> int:
+        return self._pending
+
+    # -- files ---------------------------------------------------------
+    def day(self, day: str) -> _Day:
+        d = self._days.get(day)
+        if d is None:
+            d = _Day(open_day(hot_path(self.base, day), write=True))
+            self._days[day] = d
+        return d
+
+    def close_day(self, day: str) -> None:
+        d = self._days.pop(day, None)
+        if d:
+            try:
+                d.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            finally:
+                d.db.close()
+
+    def close(self) -> None:
+        for day in list(self._days):
+            self.close_day(day)
+
+    def open_days(self) -> list[str]:
+        return list(self._days)
+
+    def flush(self) -> int:
+        """Write what is in memory. Returns the number of rows written."""
+        by_day: dict[str, list] = defaultdict(list)
+        for (hour, ip), rows in self._dns.items():
+            by_day[day_of(hour * 3600)].append(("dns", hour, ip, rows))
+        for (hour, ip), rows in self._conn.items():
+            by_day[day_of(hour * 3600)].append(("conn", hour, ip, rows))
+        self._dns = defaultdict(Counter)
+        self._conn = defaultdict(list)
+        self._pending = 0
+        n = 0
+        for day, items in by_day.items():
+            d = self.day(day)
+            d.db.execute("BEGIN")
+            try:
+                n += self._write(d, items)
+                d.db.execute("COMMIT")
+            except BaseException:
+                d.db.execute("ROLLBACK")
+                raise
+        return n
+
+    def _write(self, d: _Day, items: list) -> int:
+        n = 0
+        seen: dict[tuple[int, int], list[int]] = {}
+        for kind, hour, ip, rows in items:
+            part = self._part.get(hour, 0) + 1
+            ipid = d.ip_id(ip)
+            bit = 1 << (hour % 24)
+            if kind == "dns":
+                packed = []
+                for (name, minute, qtype, flags), count in rows.items():
+                    nid = d.name_id(name)
+                    packed.append((nid, minute, qtype, flags,
+                                   min(count, 0xFFFF)))
+                    s = seen.setdefault((nid, ipid), [0, 0])
+                    s[0] |= bit
+                    s[1] += count
+                packed.sort()
+                blob = zlib.compress(b"".join(DNS_ROW.pack(*r)
+                                              for r in packed), 6)
+                self.written["dns"] += len(packed)
+            else:
+                packed = []
+                for sec, sni, down, up, dur, result in rows:
+                    nid = d.name_id(sni) if sni else 0
+                    packed.append((sec, nid, down, up, dur, result))
+                    if nid:
+                        s = seen.setdefault((nid, ipid), [0, 0])
+                        s[0] |= bit
+                        s[1] += 1
+                packed.sort()
+                blob = zlib.compress(b"".join(CONN_ROW.pack(*r)
+                                              for r in packed), 6)
+                self.written["conn"] += len(packed)
+            d.db.execute(f"INSERT OR REPLACE INTO {kind} VALUES (?,?,?,?)",
+                         (ipid, hour, part, blob))
+            n += len(packed)
+        for hour in {h for _, h, _, _ in items}:
+            self._part[hour] = self._part.get(hour, 0) + 1
+        d.db.executemany(
+            "INSERT INTO seen VALUES (?,?,?,?) ON CONFLICT(name, ip) DO "
+            "UPDATE SET hours = hours | excluded.hours, n = n + excluded.n",
+            [(nid, ipid, h, c) for (nid, ipid), (h, c) in seen.items()])
+        return n
+
+    def compact(self, before_hour: int) -> int:
+        """Merge the parts of every hour before `before_hour` into one blob
+        per address. Returns the number of hours merged."""
+        done = 0
+        for d in list(self._days.values()):
+            hours = [h for (h,) in d.db.execute(
+                "SELECT DISTINCT hour FROM dns WHERE part > 0 AND hour < ? "
+                "UNION SELECT DISTINCT hour FROM conn WHERE part > 0 AND "
+                "hour < ?", (before_hour, before_hour))]
+            for hour in hours:
+                d.db.execute("BEGIN")
+                try:
+                    _merge_hour(d.db, hour)
+                    d.db.execute("COMMIT")
+                except BaseException:
+                    d.db.execute("ROLLBACK")
+                    raise
+                self._part.pop(hour, None)
+                done += 1
+        return done
+
+
+def _merge_hour(db: sqlite3.Connection, hour: int) -> None:
+    for kind, row in (("dns", DNS_ROW), ("conn", CONN_ROW)):
+        by_ip: dict[int, list[bytes]] = defaultdict(list)
+        for ipid, blob in db.execute(
+                f"SELECT ip, rows FROM {kind} WHERE hour = ? ORDER BY ip, "
+                "part", (hour,)):
+            by_ip[ipid].append(zlib.decompress(blob))
+        db.execute(f"DELETE FROM {kind} WHERE hour = ?", (hour,))
+        out = []
+        for ipid, blobs in by_ip.items():
+            rows = [r for b in blobs for r in row.iter_unpack(b)]
+            if kind == "dns":
+                total: Counter = Counter()
+                for nid, minute, qtype, flags, count in rows:
+                    total[(nid, minute, qtype, flags)] += count
+                rows = [(*k, min(c, 0xFFFF)) for k, c in total.items()]
+            rows.sort()
+            out.append((ipid, hour, 0, zlib.compress(
+                b"".join(row.pack(*r) for r in rows), 6)))
+        db.executemany(f"INSERT INTO {kind} VALUES (?,?,?,?)", out)
+
+
+# ----------------------------------------------------------------------
+# reading
+# ----------------------------------------------------------------------
+
+@dataclass
+class Query:
+    """What a search asks for. Times are seconds since the epoch; t1 is
+    not included."""
+    t0: int
+    t1: int
+    ip: str = ""
+    domain: str = ""
+
+    def matches_name(self, name: str) -> bool:
+        d = self.domain
+        return not d or name == d or name.endswith("." + d)
+
+
+def _row(kind: str, ts: int, ip: str, name: str, a, b, c, d) -> dict:
+    if kind == "dns":
+        qtype, flags, count = a, b, c
+        return {"t": ts, "ip": ip, "kind": "dns", "name": name,
+                "type": QTYPES.get(qtype, str(qtype)),
+                "rcode": RCODES.get(flags & 0x0F, str(flags & 0x0F)),
+                "proxied": bool(flags & PROXIED), "count": count}
+    down, up, dur, result = a, b, c, d
+    return {"t": ts, "ip": ip, "kind": "conn", "name": name, "down": down,
+            "up": up, "seconds": dur / 10,
+            "result": RESULTS.get(result, str(result))}
+
+
+def _marks(n: int) -> str:
+    """(?,?,...): placeholders, never values."""
+    return "(" + ",".join("?" * n) + ")"
+
+
+def _like(domain: str) -> str:
+    return "%." + domain.replace("\\", "\\\\").replace("%", "\\%").replace(
+        "_", "\\_")
+
+
+class HotDay:
+    """One hot day, read only."""
+
+    def __init__(self, path: str, day: str):
+        self.db = open_day(path, write=False)
+        self.base_hour = _utc_midnight(day) // 3600
+        self._names: dict[int, str] = {}
+
+    def close(self) -> None:
+        self.db.close()
+
+    def name(self, nid: int) -> str:
+        n = self._names.get(nid)
+        if n is None:
+            r = self.db.execute("SELECT name FROM name WHERE id = ?",
+                                (nid,)).fetchone()
+            n = r[0] if r else "?"
+            self._names[nid] = n
+        return n
+
+    def _ip_id(self, ip: str) -> int | None:
+        r = self.db.execute("SELECT id FROM ip WHERE ip = ?", (ip,)).fetchone()
+        return r[0] if r else None
+
+    def name_ids(self, domain: str) -> dict[int, str]:
+        return dict(self.db.execute(
+            "SELECT id, name FROM name WHERE name = ? OR name LIKE ? "
+            "ESCAPE '\\'", (domain, _like(domain))))
+
+    def rows(self, q: Query) -> Iterator[dict]:
+        """Every row of `q`, address by address (not in time order)."""
+        h0, h1 = q.t0 // 3600, (q.t1 - 1) // 3600
+        wanted = self.name_ids(q.domain) if q.domain else None
+        if q.domain and not wanted:
+            return
+        where, args = "hour BETWEEN ? AND ?", [h0, h1]
+        if q.ip:
+            ipid = self._ip_id(q.ip)
+            if ipid is None:
+                return
+            where += " AND ip = ?"
+            args.append(ipid)
+        elif wanted is not None and len(wanted) <= 500:
+            # Only the addresses that used the name, in those hours.
+            ips = {ipid for (ipid,) in self.db.execute(
+                "SELECT DISTINCT ip FROM seen WHERE name IN "
+                + _marks(len(wanted)), list(wanted))}
+            if not ips:
+                return
+            if len(ips) <= 5000:
+                where += " AND ip IN " + _marks(len(ips))
+                args.extend(sorted(ips))
+        ipnames: dict[int, str] = {}
+
+        def ip_of(i: int) -> str:
+            s = ipnames.get(i)
+            if s is None:
+                s = self.db.execute("SELECT ip FROM ip WHERE id = ?",
+                                    (i,)).fetchone()[0]
+                ipnames[i] = s
+            return s
+        for ipid, hour, blob in self.db.execute(
+                f"SELECT ip, hour, rows FROM dns WHERE {where}", args):
+            base = hour * 3600
+            ip = ip_of(ipid)
+            for nid, minute, qtype, flags, count in DNS_ROW.iter_unpack(
+                    zlib.decompress(blob)):
+                ts = base + minute * 60
+                if not q.t0 - 59 <= ts < q.t1:
+                    continue
+                if wanted is not None and nid not in wanted:
+                    continue
+                yield _row("dns", ts, ip, wanted[nid] if wanted else
+                           self.name(nid), qtype, flags, count, 0)
+        for ipid, hour, blob in self.db.execute(
+                f"SELECT ip, hour, rows FROM conn WHERE {where}", args):
+            base = hour * 3600
+            ip = ip_of(ipid)
+            for sec, nid, down, up, dur, result in CONN_ROW.iter_unpack(
+                    zlib.decompress(blob)):
+                ts = base + sec
+                if not q.t0 <= ts < q.t1:
+                    continue
+                if wanted is not None and nid not in wanted:
+                    continue
+                yield _row("conn", ts, ip, (wanted[nid] if wanted else
+                                            self.name(nid)) if nid else "",
+                           down, up, dur, result)
+
+    def addresses(self, q: Query) -> list[dict]:
+        """Who used the domain on this day, from `seen`: per address the
+        first and last hour within the range, and how often that day."""
+        wanted = self.name_ids(q.domain)
+        if not wanted:
+            return []
+        lo, hi = q.t0 // 3600, (q.t1 - 1) // 3600
+        mask = sum(1 << h for h in range(24)
+                   if lo <= self.base_hour + h <= hi)
+        out: dict[str, list[int]] = {}
+        for ip, hours, n in self.db.execute(
+                "SELECT ip.ip, seen.hours, seen.n FROM seen JOIN ip ON "
+                "ip.id = seen.ip WHERE seen.name IN " + _marks(len(wanted)),
+                list(wanted)):
+            if not hours & mask:
+                continue
+            e = out.setdefault(ip, [0, 0])
+            e[0] |= hours & mask
+            e[1] += n
+        res = []
+        for ip, (hours, n) in out.items():
+            hs = [h for h in range(24) if hours >> h & 1]
+            res.append({"ip": ip, "first": (self.base_hour + hs[0]) * 3600,
+                        "last": (self.base_hour + hs[-1]) * 3600 + 3599,
+                        "n": n})
+        return res
+
+
+# -- archive -----------------------------------------------------------------
+
+MEMBER_BYTES = 4 << 20       # a gzip member every ~4 MB of text
+
+
+def _tsv(r: dict) -> str:
+    if r["kind"] == "dns":
+        vals = [r["t"], r["ip"], "dns", r["name"], r["type"], r["rcode"],
+                int(r["proxied"]), r["count"], "", "", "", ""]
+    else:
+        vals = [r["t"], r["ip"], "conn", r["name"], "", "", "", "",
+                r["down"], r["up"], r["seconds"], r["result"]]
+    return "\t".join(str(v) for v in vals) + "\n"
+
+
+def _from_tsv(line: str) -> dict | None:
+    f = line.rstrip("\n").split("\t")
+    if len(f) != 12:
+        return None
+    try:
+        if f[2] == "dns":
+            return {"t": int(f[0]), "ip": f[1], "kind": "dns", "name": f[3],
+                    "type": f[4], "rcode": f[5], "proxied": f[6] == "1",
+                    "count": int(f[7])}
+        return {"t": int(f[0]), "ip": f[1], "kind": "conn", "name": f[3],
+                "down": int(f[8]), "up": int(f[9]), "seconds": float(f[10]),
+                "result": f[11]}
+    except ValueError:
+        return None
+
+
+def _ip_key(ip: str) -> tuple:
+    try:
+        a = ipaddress.ip_address(ip)
+        return (a.version, int(a))
+    except ValueError:
+        return (9, 0)
+
+
+def archive_day(base: str, day: str, level: int = 6) -> dict:
+    """Write the hot day as text, sorted by address and time, then delete
+    the hot file. Returns sizes. The hot file stays if anything fails."""
+    src = hot_path(base, day)
+    out, idx = archive_path(base, day), index_path(base, day)
+    hd = HotDay(src, day)
+    try:
+        everything = Query(_utc_midnight(day), _utc_midnight(day) + 86400)
+        by_ip: dict[str, list[dict]] = defaultdict(list)
+        for r in hd.rows(everything):
+            by_ip[r["ip"]].append(r)
+    finally:
+        hd.close()
+    tmp = out + ".tmp"
+    members = []
+    with open(tmp, "wb") as fh:
+        os.chmod(tmp, 0o600)
+        buf: list[str] = []
+        size, first = 0, None
+        last = None
+
+        def cut() -> None:
+            nonlocal buf, size, first
+            if not buf:
+                return
+            at = fh.tell()
+            fh.write(gzip.compress("".join(buf).encode(), level))
+            members.append([first, last, at, fh.tell() - at])
+            buf, size, first = [], 0, None
+        for ip in sorted(by_ip, key=_ip_key):
+            rows = sorted(by_ip[ip], key=lambda r: (r["t"], r["kind"]))
+            if first is None:
+                first = ip
+            last = ip
+            for r in rows:
+                line = _tsv(r)
+                buf.append(line)
+                size += len(line)
+            if size >= MEMBER_BYTES:
+                cut()
+        cut()
+    with open(idx + ".tmp", "w", encoding="utf-8") as fh:
+        os.chmod(idx + ".tmp", 0o600)
+        json.dump({"columns": COLUMNS, "notice": NOTICE,
+                   "members": members}, fh)
+    os.replace(idx + ".tmp", idx)
+    os.replace(tmp, out)
+    hot_bytes = sum(os.path.getsize(p) for p in (src, src + "-wal")
+                    if os.path.exists(p))
+    for p in (src, src + "-wal", src + "-shm"):
+        try:
+            os.unlink(p)
+        except FileNotFoundError:
+            pass
+    return {"day": day, "hot_bytes": hot_bytes,
+            "archive_bytes": os.path.getsize(out)}
+
+
+def archived_rows(base: str, day: str, q: Query,
+                  cancelled: Callable[[], bool] = lambda: False
+                  ) -> Iterator[dict]:
+    """The rows of an archived day: only the members that can hold the
+    address when there is one."""
+    path, idx = archive_path(base, day), index_path(base, day)
+    try:
+        with open(idx, encoding="utf-8") as fh:
+            members = json.load(fh)["members"]
+    except (OSError, ValueError, KeyError):
+        members = None
+    want = _ip_key(q.ip) if q.ip else None
+    with open(path, "rb") as fh:
+        if members is None:
+            spans = [(0, os.path.getsize(path))]
+        else:
+            spans = [(at, ln) for first, last, at, ln in members
+                     if want is None or _ip_key(first) <= want
+                     <= _ip_key(last)]
+        for at, ln in spans:
+            if cancelled():
+                return
+            fh.seek(at)
+            text = gzip.decompress(fh.read(ln)).decode("utf-8", "replace")
+            for line in text.splitlines():
+                r = _from_tsv(line)
+                if r is None or not q.t0 - 59 <= r["t"] < q.t1:
+                    continue
+                if q.ip and r["ip"] != q.ip:
+                    continue
+                if not q.matches_name(r["name"]):
+                    continue
+                yield r
+
+
+# ----------------------------------------------------------------------
+# what is there, housekeeping and the disk
+# ----------------------------------------------------------------------
+
+def days(base: str) -> dict[str, dict]:
+    """day -> {"kind": hot|archive, "bytes": n}."""
+    out: dict[str, dict] = {}
+    for sub, kind in (("hot", "hot"), ("archive", "archive")):
+        try:
+            names = os.listdir(os.path.join(base, sub))
+        except OSError:
+            continue
+        for n in names:
+            m = DAY_RE.match(n)
+            if not m:
+                continue
+            day = m.group(1)
+            p = os.path.join(base, sub, n)
+            size = sum(os.path.getsize(x) for x in
+                       (p, p + "-wal", index_path(base, day))
+                       if os.path.exists(x) and (x != index_path(base, day)
+                                                 or kind == "archive"))
+            e = out.setdefault(day, {"kind": kind, "bytes": 0})
+            e["bytes"] += size
+            if kind == "hot":
+                e["kind"] = "hot"
+    return out
+
+
+def housekeeping(base: str, now: float, hot_days: int, keep_days: int,
+                 open_days: Iterable[str] = (),
+                 level: int = 6) -> list[dict]:
+    """Archive hot days older than `hot_days`, delete archived days older
+    than `keep_days`. Days still open for writing are left alone."""
+    done = []
+    today = _utc_midnight(day_of(now))
+    busy = set(open_days)
+    for day, info in sorted(days(base).items()):
+        age = (today - _utc_midnight(day)) // 86400
+        if age >= keep_days:
+            for p in (archive_path(base, day), index_path(base, day),
+                      hot_path(base, day), hot_path(base, day) + "-wal",
+                      hot_path(base, day) + "-shm"):
+                try:
+                    os.unlink(p)
+                except FileNotFoundError:
+                    pass
+            done.append({"day": day, "action": "deleted"})
+        elif age >= hot_days and info["kind"] == "hot" and day not in busy:
+            done.append({**archive_day(base, day, level),
+                         "action": "archived"})
+    return done
+
+
+def dir_bytes(base: str) -> int:
+    total = 0
+    for root, _dirs, files in os.walk(base):
+        for f in files:
+            try:
+                total += os.path.getsize(os.path.join(root, f))
+            except OSError:
+                pass
+    return total
+
+
+def disk(base: str, max_percent: float, max_gb: float) -> dict:
+    """How full the disk is, and whether recording must stop (`capped`) or
+    is close to it (`warn`, at 90% of the cap)."""
+    st = os.statvfs(base)
+    total = st.f_blocks * st.f_frsize
+    free = st.f_bavail * st.f_frsize
+    used_pct = 100.0 * (total - free) / total if total else 0.0
+    mine = dir_bytes(base)
+    cap_bytes = max_gb * (1 << 30) if max_gb > 0 else 0
+    capped = used_pct >= max_percent or bool(cap_bytes and mine >= cap_bytes)
+    warn = capped or used_pct >= max_percent * 0.9 or bool(
+        cap_bytes and mine >= cap_bytes * 0.9)
+    return {"percent": round(used_pct, 1), "max_percent": max_percent,
+            "bytes": mine, "max_bytes": int(cap_bytes), "capped": capped,
+            "warn": warn, "free_bytes": free}
+
+
+def first_n(rows: Iterable[dict], n: int, offset: int = 0) -> list[dict]:
+    """The first `offset + n` rows in time order, without sorting them all."""
+    top = heapq.nsmallest(offset + n, rows,
+                          key=lambda r: (r["t"], r["ip"], r["kind"],
+                                         r["name"]))
+    return top[offset:]

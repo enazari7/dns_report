@@ -182,6 +182,11 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             } if peerapi.paired(cfg) else None,
             "offer": {"until": offer["until"]} if offer else None,
             "test": state.last_peer_test(),
+            # This dashboard's new port, not yet known to the other one.
+            "moved_pending": ({k: v for k, v in
+                               state.peer_moved_pending.items()
+                               if k != "error"}
+                              if state.peer_moved_pending else None),
         }
 
     def firewall_now() -> dict:

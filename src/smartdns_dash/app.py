@@ -10,6 +10,7 @@ import asyncio
 import hashlib
 import os
 import re
+import secrets
 import time
 from contextlib import asynccontextmanager
 
@@ -26,6 +27,7 @@ from fastapi.templating import Jinja2Templates
 
 from . import (
     __version__,
+    activity_routes,
     auth,
     checks,
     healthcenter,
@@ -132,6 +134,9 @@ def create_app(cfg: Config) -> FastAPI:
     accounts = {"operator": (cfg.username, cfg.password_hash)}
     if cfg.viewer_username:
         accounts["viewer"] = (cfg.viewer_username, cfg.viewer_password_hash)
+    # Sees the activity log and nothing else (1.7.0).
+    if cfg.logs_username:
+        accounts["logs"] = (cfg.logs_username, cfg.logs_password_hash)
     marks = {role: auth.account_mark(cfg.secret_key, *account)
              for role, account in accounts.items()}
 
@@ -190,6 +195,10 @@ def create_app(cfg: Config) -> FastAPI:
         sess = session_of(request)
         if not sess:
             raise HTTPException(status_code=401, detail="not authenticated")
+        if sess.get("r") == "logs":
+            # The logs account sees the activity log (activity_routes) and
+            # nothing else of the dashboard.
+            raise HTTPException(status_code=403, detail=i18n.LOGS_ONLY)
         return sess
 
     def require_operator(request: Request) -> dict:
@@ -355,14 +364,16 @@ def create_app(cfg: Config) -> FastAPI:
                                     status_code=302)
 
         throttle.reset(ip)
-        token = auth.make_token(cfg.secret_key, username, cfg.session_hours,
+        hours = (cfg.activity_session_hours if role == "logs"
+                 else cfg.session_hours)
+        token = auth.make_token(cfg.secret_key, username, hours,
                                 role=role, mark=marks[role])
         await asyncio.to_thread(state.store.audit, username, "login", "ok",
                                 actor_ip=ip, detail=role)
         resp = RedirectResponse(cfg.root_path + "/", status_code=302)
         https = over_https(request)
         resp.set_cookie(cookies[https], token,
-                        max_age=cfg.session_hours * 3600,
+                        max_age=hours * 3600,
                         **auth.secure_cookie_kwargs(
                             https, (cfg.root_path or "") + "/"))
         return resp
@@ -385,6 +396,14 @@ def create_app(cfg: Config) -> FastAPI:
         sess = session_of(request)
         if not sess:
             return RedirectResponse(cfg.root_path + "/login", status_code=302)
+        if sess.get("r") == "logs":
+            return templates.TemplateResponse(request, "activity.html", {
+                "server_name": cfg.display_name,
+                "csrf": auth.csrf_token(cfg.secret_key, sess.get("jti", "")),
+                "lang": i18n.normalize_lang(cfg.language),
+                "base": cfg.root_path,
+                "user": sess.get("u") or "",
+            })
         return templates.TemplateResponse(request, "index.html", {
             "server_name": cfg.display_name,
             "spoof_ip": cfg.spoof_ip,
@@ -624,6 +643,8 @@ def create_app(cfg: Config) -> FastAPI:
         """Same data as the triage page. Operators may ask about any address;
         an anonymous caller only ever gets their own."""
         s = session_of(request)
+        if s and s.get("r") == "logs":
+            s = None                     # no other address for this one
         target = client_addr(request)
         if s and client_ip:
             if not _plausible_ip(client_ip):
@@ -1120,6 +1141,12 @@ def create_app(cfg: Config) -> FastAPI:
             state.store.audit, who, action, outcome, plan.target, actor_ip=ip,
             detail=detail[:2000], diff=plan.diff,
             backup=(out.get("local") or {}).get("backup") or "")
+        # Nothing was written on either server: shown as a note, not an
+        # error, with the way to make the two files identical.
+        out["refused"] = outcome == "refused"
+        out["can_sync"] = bool(
+            out["refused"] and peerapi.link_of(cfg) and out["error"] in (
+                i18n.MIRROR_FILES_DIFFER, i18n.MIRROR_DIVERGED))
         if out["ok"] and state.last_peer_diff:
             # They were the same before and got the same change.
             state.last_peer_diff = {
@@ -1127,6 +1154,178 @@ def create_app(cfg: Config) -> FastAPI:
             state.last_peer_diff["in_sync"] = True
         state.status_cache = await asyncio.to_thread(state._status_once)
         return out
+
+    # -- making one server's file identical to the other's --------------
+    def sync_files(link: peerapi.Link) -> tuple[bytes, bytes, str]:
+        """(this server's list, the other's, the other's SHA-256)."""
+        with open(cfg.domains, "rb") as fh:
+            here = fh.read()
+        there, there_sha = peerapi.fetch(link)
+        return here, there, there_sha
+
+    @app.post("/api/peer/sync/preview")
+    async def api_sync_preview(request: Request,
+                               sess: dict = Depends(require_operator)):
+        """What "make the other server's file identical to this one" (push)
+        or "make this server's file identical to the other's" (pull) would
+        change on the target. Paired servers only."""
+        require_csrf(request, sess)
+        body = await request.json()
+        direction = body.get("direction")
+        if direction not in ("push", "pull"):
+            raise HTTPException(400, i18n.plain("direction: push or pull"))
+        link = peerapi.link_of(cfg)
+        if not link:
+            raise await refused(request, sess, "preview:sync", "", 400,
+                                i18n.SYNC_NEEDS_PAIRING)
+        too_old = await asyncio.to_thread(peerapi.sync_refusal, link)
+        if too_old:
+            raise await refused(request, sess, "preview:sync",
+                                cfg.peer_name, 409, too_old)
+        try:
+            here, there, there_sha = await asyncio.to_thread(sync_files, link)
+        except peermod.PeerError as exc:
+            raise HTTPException(502, i18n.peer_failed(exc)) from None
+        except OSError as exc:
+            raise HTTPException(500, i18n.plain(str(exc))) from None
+        source, target = (here, there) if direction == "push" else (there,
+                                                                    here)
+        name = cfg.peer_name if direction == "push" else cfg.display_name
+        info = await asyncio.to_thread(dom.sync_changes, source, target)
+        plan = dom.Plan(token=secrets.token_urlsafe(18), action="sync",
+                        target=name, ok=False, direction=direction,
+                        file_sha256=hashlib.sha256(here).hexdigest(),
+                        peer_sha256=there_sha, shrink=info["shrink"],
+                        rendered=source.decode("utf-8", "surrogateescape"),
+                        diff=info["diff"][:200000])
+        if info["same"]:
+            plan.blockers.append(i18n.SYNC_SAME)
+        elif info["empty"]:
+            plan.blockers.append(i18n.SYNC_EMPTY)
+        else:
+            plan.ok = True
+            if info["shrink"]:
+                plan.warnings.append(i18n.sync_shrink(info))
+        who, ip = actor(sess, request)
+        if plan.ok:
+            state.plans.put(plan)
+        elif not info["same"]:
+            await asyncio.to_thread(
+                state.store.audit, who, "preview:sync", "refused", name,
+                actor_ip=ip, detail=" | ".join(
+                    i18n.pick(b) for b in plan.blockers)[:2000])
+        return {**plan.to_dict(), "direction": direction,
+                "here": cfg.display_name, "there": cfg.peer_name,
+                "start": info["start"], "stop": info["stop"],
+                "other": info["other"], "lines": info["lines"],
+                "shrink": info["shrink"], "shrink_word": dom.SHRINK_WORD,
+                "counts": {k: info[k] for k in (
+                    "source_lines", "target_lines", "source_names",
+                    "target_names")}}
+
+    def sync_now(plan: dom.Plan, link: peerapi.Link, who: str) -> dict:
+        """The write of a sync, in a thread. Each file is checked against
+        the hash it had in the preview, at the moment it is used."""
+        out: dict = {"ok": False, "state": "unchanged", "error": None,
+                     "steps": [], "backup": None, "told": None}
+        if plan.direction == "push":
+            with open(cfg.domains, "rb") as fh:
+                here = fh.read()
+            if hashlib.sha256(here).hexdigest() != plan.file_sha256:
+                out["error"] = i18n.SYNC_SOURCE_CHANGED
+                return out
+            got = peerapi.apply(
+                link, plan.rendered, plan.peer_sha256, "sync", plan.target, who,
+                timeout=180 + dom.RESTART_TIMEOUT_S * 2
+                * max(1, len(cfg.restart)), shrink=plan.shrink)
+            out.update({k: got.get(k) for k in (
+                "ok", "state", "steps", "backup", "error", "rolled_back",
+                "differs")})
+            if got.get("differs"):
+                out["error"] = i18n.PEER_LIST_CHANGED
+            return out
+        there, there_sha = peerapi.fetch(link)
+        if there_sha != plan.peer_sha256:
+            out["error"] = i18n.SYNC_SOURCE_CHANGED
+            return out
+        got = dom.apply_from_peer(
+            there, plan.file_sha256, cfg.domains, cfg.backup_dir,
+            cfg.update_script, cfg.restart, suffix=".sync",
+            allow_shrink=plan.shrink)
+        out.update(got)
+        if got["differs"]:
+            out["error"] = i18n.file_changed()
+        if got["ok"] and got["state"] == "changed":
+            try:
+                peerapi.tell(link, "synced-from-me",
+                             {"sha256": there_sha, "by": who})
+                out["told"] = True
+            except peermod.PeerError as exc:
+                out["told"] = False
+                out["told_error"] = str(exc)[:300]
+        return out
+
+    @app.post("/api/peer/sync/apply")
+    async def api_sync_apply(request: Request,
+                             sess: dict = Depends(require_operator)):
+        require_csrf(request, sess)
+        body = await request.json()
+        plan = state.plans.take(body.get("token") or "")
+        if plan is None or plan.action != "sync":
+            raise await refused(request, sess, "sync", "", 400,
+                                i18n.PLAN_EXPIRED)
+        action = f"sync:{plan.direction}"
+        if (body.get("confirm") or "").strip() != plan.target:
+            state.plans.put(plan)
+            raise await refused(request, sess, action, plan.target, 400,
+                                i18n.type_to_confirm(plan.target))
+        if plan.shrink and (body.get("shrink") or "").strip() != \
+                dom.SHRINK_WORD:
+            state.plans.put(plan)
+            raise await refused(request, sess, action, plan.target, 400,
+                                i18n.type_to_confirm(dom.SHRINK_WORD))
+        link = peerapi.link_of(cfg)
+        if not link:
+            raise await refused(request, sess, action, plan.target, 400,
+                                i18n.SYNC_NEEDS_PAIRING)
+        if busy := state.start_writing():
+            state.plans.put(plan)
+            raise await refused(request, sess, action, plan.target, 409, busy)
+        who, ip = actor(sess, request)
+        try:
+            out = await asyncio.to_thread(sync_now, plan, link, who)
+        except (peermod.PeerError, OSError) as exc:
+            out = {"ok": False, "state": "unknown", "steps": [],
+                   "error": i18n.mirror_stopped(exc)}
+        finally:
+            state.write_lock.release()
+        nothing = not out["ok"] and out.get("state") == "unchanged"
+        outcome = ("applied" if out["ok"] else
+                   "refused" if nothing and not out.get("rolled_back")
+                   and not any(st.get("name") == "write"
+                               for st in out.get("steps") or [])
+                   else "failed")
+        if outcome != "refused":
+            state.record_change({
+                "action": action, "target": plan.target, "ok": out["ok"],
+                "backup": out.get("backup") if plan.direction == "pull"
+                else None, "error": out.get("error"), "by": who})
+        detail = (i18n.pick(out["error"]) if isinstance(out.get("error"),
+                                                        dict)
+                  else str(out.get("error") or ""))
+        if out.get("told") is False:
+            detail += (" | the other server could not be told: "
+                       + out.get("told_error", ""))
+        await asyncio.to_thread(
+            state.store.audit, who, action, outcome, plan.target,
+            actor_ip=ip, detail=detail[:2000], diff=plan.diff,
+            backup=os.path.basename(out.get("backup") or "")
+            if plan.direction == "pull" else "")
+        if out["ok"]:
+            state.last_peer_diff = None
+        state.status_cache = await asyncio.to_thread(state._status_once)
+        return {**out, "outcome": outcome, "direction": plan.direction,
+                "target": plan.target}
 
     @app.get("/api/backups")
     def api_backups(sess: dict = Depends(require_session)):
@@ -1219,6 +1418,7 @@ def create_app(cfg: Config) -> FastAPI:
     settings_api.register(app, cfg, state, settings_api.Guards(
         require_session, require_operator, settings_csrf, actor, client_addr))
     peer_routes.register(app, cfg, state, client_addr)
+    activity_routes.register(app, cfg, state, session_of, actor, require_csrf)
 
     # -- SSE -----------------------------------------------------------
     @app.get("/events")

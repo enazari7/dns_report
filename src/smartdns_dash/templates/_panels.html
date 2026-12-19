@@ -195,6 +195,21 @@
     <h2 data-i18n="tab.peer"></h2>
     <p class="hint" data-i18n-html="peer.help"></p>
   </div>
+  <div class="card hidden" id="syncCard">
+    <h2 data-i18n="sync.title">Make the two files identical</h2>
+    <p class="hint" data-i18n="sync.help"></p>
+    <div class="toolbar">
+      <div class="field">
+        <label for="syncDir" data-i18n="sync.dir">Which way</label>
+        <select id="syncDir" data-writes>
+          <option value="push"></option>
+          <option value="pull"></option>
+        </select>
+      </div>
+      <button id="syncPreview" class="primary" data-writes data-i18n="sync.preview">Show what changes</button>
+    </div>
+    <div id="syncOut"></div>
+  </div>
   <div class="grid2">
     <div class="card">
       <h2 data-i18n="peer.sshMode">Over SSH</h2>

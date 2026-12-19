@@ -43,22 +43,32 @@ shortest description of what this tool promises not to do.
 
 ## 1. What each panel is for
 
-| Panel | What it answers |
-|---|---|
-| **Overview** | The first screen: what is failing now, the state of every component, traffic, the latest connections and the busiest clients. |
-| **Debug client** | Pick a client IP. One side: what sniproxy actually routed. Other side: what that client asked for that went upstream, i.e. **not** proxied. The candidate list when a game breaks. |
-| **Live feed** | Merged tail of `https_access.log` and `http_access.log`, streamed over SSE. Rows flagged when the origin is `NONE` or the SNI is empty. |
-| **Allow-list** | Every active suffix, plus duplicates, unparsable lines, and entries already covered by a broader suffix. Adding, disabling and removing duplicates go through the guarded flow. |
-| **Lookup** | Does this hostname match an active suffix, which one, and what does `dig` return from this server right now. |
-| **Server diff** | Normalized active list from both boxes, showing what exists on only one. SSH or paste. |
-| **Backups** | Everything in `/root/smartdns-backups/`, diffed against current, with one-click restore. |
-| **Port watch** | TCP SYNs to ports other than 53/80/443 that never got a SYN-ACK. Opt-in; runs a live capture. |
-| **Traffic** | Bandwidth and connection counts over time, top clients and top destinations. Inline SVG, no chart library. |
-| **Events** | Conditions currently true, with durations, plus history. A check that finds several things wrong is one event with a list. A service down for an hour is one event, not one row per poll. A service that was restarted 3 times within an hour is reported too. |
-| **Health** | Is the DNS setup as it should be: services, DNS answers, relay rules, timers, unbound, exit addresses, sniproxy errors, resources. Charts of what the server and this dashboard use on top, one tile per check below; what is wrong comes first and is open. Checks only read and show the command for a fix. See [docs/HEALTH.md](docs/HEALTH.md). |
-| **Audit** | Every attempt to change something, successful or refused, and every hostname the server has ever seen with its real first-seen time. |
-| **Logs** | `sniproxy` error log, `update.log`, and journals for sniproxy / dnsdist / unbound. |
-| **Settings** | Where the dashboard listens and who may open it, what this server is called and which addresses it has, the other server, what the server is for, and updates. |
+The menu has eight places (since 1.7.0). Where a place holds more than one
+panel, a row of tabs above the panel moves between them. Each card's longer
+explanation sits behind the **?** beside its title.
+
+| Menu | Panel | What it answers |
+|---|---|---|
+| **Overview** | | The first screen: what is failing now, the state of every component, traffic, the latest connections and the busiest clients. |
+| **Traffic** | Live | Merged tail of `https_access.log` and `http_access.log`, streamed over SSE. Rows flagged when the origin is `NONE` or the SNI is empty. |
+| | By client | Bandwidth and connection counts over time, top clients and top destinations. Inline SVG, no chart library. |
+| **Domains** | Domain list | Every active suffix, plus duplicates, unparsable lines, and entries already covered by a broader suffix. Adding, disabling and removing duplicates go through the guarded flow. |
+| | Compare servers | Normalized active list from both boxes, showing what exists on only one; through the paired API, SSH or paste. When paired, it can also make the other server's file identical to this one (or this one to the other's), comments and groups included. |
+| | Backups | Everything in `/root/smartdns-backups/`, diffed against current, with one-click restore. |
+| **Investigate** | A client, live | Pick a client IP. One side: what sniproxy actually routed. Other side: what that client asked for that went upstream, i.e. **not** proxied. The candidate list when a game breaks. |
+| | A name | Does this hostname match an active suffix, which one, and what does `dig` return from this server right now. |
+| **History** | Problems | Conditions currently true, with durations, plus history. A check that finds several things wrong is one event with a list. A service down for an hour is one event, not one row per poll. A service that was restarted 3 times within an hour is reported too. |
+| | Changes | Every attempt to change something, successful or refused, and every hostname the server has ever seen with its real first-seen time. |
+| **Health** | | Is the DNS setup as it should be: services, DNS answers, relay rules, timers, unbound, exit addresses, sniproxy errors, resources. Charts of what the server and this dashboard use on top, one tile per check below; what is wrong comes first and is open. Checks only read and show the command for a fix. See [docs/HEALTH.md](docs/HEALTH.md). |
+| **Tools** | Blocked ports | TCP SYNs to ports other than 53/80/443 that never got a SYN-ACK. Opt-in; runs a live capture. |
+| | Service logs | `sniproxy` error log, `update.log`, and journals for sniproxy / dnsdist / unbound. |
+| **Settings** | | Where the dashboard listens and who may open it, what this server is called and which addresses it has, the other server, what the server is for, and updates. |
+
+Old links to a panel (`#feed`, `#allow`, `#audit` …) still open it.
+
+The **activity log** is not in this menu. It answers "which address asked for
+which name, and when" for the last months, and only a separate account sees
+it; see [The activity log](#the-activity-log) below.
 
 A **status strip** stays on top of every panel and answers three questions: is
 this server healthy, is the proxy working, and what is failing right now. The
@@ -93,6 +103,35 @@ time, not a person. Accounting belongs in a system that knows about accounts.
 Retention is short for the same reason, and `/metrics` deliberately exposes no
 per-client counters — Prometheus would keep them far longer than the retention
 window.
+
+### The activity log
+
+Off by default. When root switches it on (`smartdns-dashboard activity on`),
+the dashboard records, per client address, every DNS answer the server sends
+(name, type, and whether it was answered with our address or passed upstream)
+and every proxied connection (time, name, bytes, duration, result). It reads
+these passively: nothing in dnsdist, unbound or sniproxy is configured for it.
+
+Only the **logs** account sees it, and it sees nothing else:
+
+```sh
+sudo smartdns-dashboard logs-account set --password-file /root/logs-password
+sudo smartdns-dashboard activity on
+sudo smartdns-dashboard activity status
+```
+
+Signing in as `logs` opens a page with one search: by address, by domain (and
+everything under it), and by a date and time range in the server's time; with
+a CSV export. The operator and the read-only account cannot open it, and every
+search and export is in the audit log with what was searched for.
+
+The recent 30 days are fast to search; older days are kept compressed on the
+same server until 183 days, then deleted (`[activity]` in
+`config.example.ini`). A disk limit stops the recording, with a critical
+event, before the disk fills up.
+
+**An address is not a person.** Addresses change hands, so a row says what an
+address did at a time, nothing more.
 
 ---
 

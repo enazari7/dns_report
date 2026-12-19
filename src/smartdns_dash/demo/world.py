@@ -456,3 +456,46 @@ def _seed_samples(store, now: float, days: int, rng: random.Random) -> None:
             "db_bytes": int(max(4e6, 3.4e7 - 2.2e6 * left)),
         })
     store.add_samples(rows)
+
+
+# Names a client also looks up that are not proxied: answered upstream.
+DIRECT = ["www.example.org", "news.example.net", "mail.example.com",
+          "cdn.example.net", "api.example.org"]
+
+
+def seed_activity(base: str, allowed: list[str], clients: int,
+                  days: int = 3, seed: int = 11) -> int:
+    """Made-up rows for the activity log of the last few days, so that its
+    page has something to show. Returns how many rows were written."""
+    from ..activity import store
+
+    rng = random.Random(seed)
+    hosts = [h for h, _, _ in HOSTS if any(dom.matches(h, s) for s in allowed)]
+    now = int(time.time())
+    w = store.Writer(base)
+    n = 0
+    for i in range(max(1, min(clients, 15))):
+        ip = client_ip(i)
+        busy = 1 / (i + 1)
+        for hour in range(now - days * 86400, now, 3600):
+            if rng.random() > 0.35 + busy:
+                continue
+            for _ in range(rng.randint(1, 6)):
+                t = hour + rng.randrange(3600)
+                if t >= now:
+                    continue
+                if hosts and rng.random() < 0.6:
+                    name = rng.choice(hosts)
+                    w.add_dns(t, ip, name, 1, 0, True)
+                    w.add_conn(t + rng.random() * 2, ip, name,
+                               rng.randint(2_000, 4_000_000),
+                               rng.randint(300, 40_000),
+                               rng.uniform(0.2, 90), 0)
+                    n += 2
+                else:
+                    w.add_dns(t, ip, rng.choice(DIRECT),
+                              rng.choice((1, 1, 28)), 0, False)
+                    n += 1
+        w.flush()
+    w.close()
+    return n

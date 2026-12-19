@@ -228,7 +228,7 @@ input:placeholder-shown { unicode-bidi: plaintext; }
 /* ================= the shell ================= */
 /* Never a fixed height on html or body: a sticky sidebar can only stay as long
    as the box it sits in, so it would leave after the first screen. */
-body:not(.login-body) {
+body:not(.login-body, .activity-page) {
   display: grid; grid-template-columns: 212px minmax(0, 1fr); min-height: 100vh;
 }
 .page { min-width: 0; }
@@ -264,6 +264,36 @@ html[dir="rtl"] .side-head .mono { text-align: right; }
   background: var(--warn-bg); color: var(--warn); border: 1px solid var(--warn-line);
 }
 .tab.active .nav-count { background: var(--bg); }
+.navgrp {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  border: 0; border-radius: 0; background: none; color: var(--fg-mid);
+  padding: 5px 14px; font-size: 13px; text-align: start; min-height: 0;
+}
+.navgrp svg.i { color: var(--fg-dim); }
+.navgrp.active, .navgrp.active:hover:not(:disabled) { background: var(--fg); color: var(--bg); font-weight: 600; }
+.navgrp.active svg.i { color: inherit; }
+.navgrp.active .nav-count { background: var(--bg); }
+.side nav > :is(.tab, .navgrp) { padding-block: 8px; }
+/* The panels of one place of the menu: a row of tabs over them. */
+.subtabs {
+  display: flex; gap: 2px; padding: 0 18px; overflow-x: auto;
+  border-bottom: 1px solid var(--line); background: var(--surface);
+}
+.subtabs .subtab {
+  width: auto; flex: none; border-bottom: 2px solid transparent;
+  padding: 9px 12px 7px; color: var(--fg-dim); white-space: nowrap;
+}
+.subtabs .subtab.active, .subtabs .subtab.active:hover:not(:disabled) {
+  background: none; color: var(--fg); border-bottom-color: var(--fg); font-weight: 600;
+}
+/* "?" next to a card's title: its explanation, folded. */
+.card.help-closed .help-text { display: none; }
+.help-q {
+  margin-inline-start: 8px; width: 20px; height: 20px; min-height: 0; padding: 0;
+  border-radius: 50%; border: 1px solid var(--line); background: none;
+  font-size: 12px; line-height: 1; color: var(--fg-dim); vertical-align: middle;
+}
+.card:not(.help-closed) .help-q { background: var(--fg); color: var(--bg); border-color: var(--fg); }
 .side-foot { padding: 10px 14px 12px; border-top: 1px solid var(--line); }
 .side-foot .chip { margin-bottom: 9px; display: inline-block; }
 .side-tools { display: flex; align-items: center; gap: 8px; }
@@ -411,6 +441,14 @@ pre.diff {
 }
 pre.diff .add { color: var(--ok); }
 pre.diff .del { color: var(--bad); }
+pre.diff .add.name, pre.diff .del.name { font-weight: 700; }
+pre.diff .add.name { background: var(--ok-bg); }
+pre.diff .del.name { background: var(--bad-bg); }
+pre.diff .txt { color: var(--fg-dim); }
+pre.diff .hunk { color: var(--fg-dim); font-style: italic; }
+.pills { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.pills .pill { padding: 2px 8px; }
+.pill.bad { color: var(--bad); border-color: var(--bad-line); background: var(--bad-bg); }
 
 details { margin: 12px 0 0; }
 summary {
@@ -659,7 +697,8 @@ html[dir="rtl"] .login-card .sub { text-align: right; }
   .menu-open .shade {
     display: block; position: fixed; inset: 0; z-index: 30; background: rgba(0,0,0,.5);
   }
-  .tab { padding: 9px 14px; min-height: 42px; }
+  .side .tab, .navgrp { padding: 9px 14px; min-height: 42px; }
+  .subtabs { padding: 0 8px; }
   .cell { grid-template-columns: auto minmax(0, 1fr); padding: 7px 8px; gap: 0 6px; min-height: 54px; }
   .cell svg.i { width: 20px; height: 20px; }
   .cell-label { font-size: 11px; grid-column: 2; }
@@ -717,3 +756,13 @@ html[dir="rtl"] .login-card .sub { text-align: right; }
 /* Settings > The other server: pairing. The secret is one long word. */
 details.pair h3 { font-size: 13px; margin: 14px 0 4px; }
 td.secret { word-break: break-all; user-select: all; }
+
+/* ---------- the activity log's page (the logs account) ---------- */
+.act-top {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 10px 18px; border-bottom: 1px solid var(--line); background: var(--surface);
+}
+.act-top .end { margin-inline-start: auto; }
+.act-main { max-width: 1200px; margin: 0 auto; padding: 16px 18px 40px; }
+.toolbar.wrap { flex-wrap: wrap; }
+.help-toggle { min-width: 28px; padding: 0 8px; font-weight: 700; }

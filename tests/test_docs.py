@@ -50,7 +50,8 @@ def _unknown_options(capsys, text: str) -> list[str]:
         if not (used := set(re.findall(r"(?<!\S)--[a-z-]+", rest))):
             continue
         words = [command]
-        if command == "peer":       # its options are those of a subcommand
+        # Their options are those of a subcommand.
+        if command in ("peer", "logs-account", "activity"):
             words += re.findall(r"^\s*([a-z]+)", rest)[:1]
         if used - _options(capsys, *words):
             bad.append(f"{' '.join(words)} {sorted(used)}")
@@ -85,6 +86,7 @@ def test_the_api_reference_lists_every_route_with_the_right_role(cfg):
         if isinstance(r, APIRoute):
             needs = {d.call.__name__ for d in r.dependant.dependencies}
             role = ("operator" if "require_operator" in needs
+                    else "logs" if "require_logs" in needs
                     else "session" if "require_session" in needs else "—")
             for method in r.methods:
                 real[method, r.path] = role

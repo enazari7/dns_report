@@ -11,6 +11,9 @@
     smartdns-dashboard update         # install the latest release
     smartdns-dashboard peer pair      # pair with the other server's dashboard
     smartdns-dashboard demo           # try it locally with simulated data
+    smartdns-dashboard activity on    # the per-address activity log
+    smartdns-dashboard logs-account set  # the account that may search it
+    smartdns-dashboard collect        # (started by the service itself)
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ import sys
 
 from . import (
     __version__,
+    activity_cli,
     auth,
     expose,
     firewall,
@@ -154,6 +158,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="list every row instead of the top 30")
 
     peer_cli.add_parser(sub)
+    activity_cli.add_parsers(sub)
+    sub.add_parser("collect", help="the activity log's collector; the "
+                                   "dashboard's service starts it itself")
 
     st = sub.add_parser("selftest", help="exercise one data source")
     st.add_argument("what", nargs="?", default="all",
@@ -281,6 +288,13 @@ def main(argv: list[str] | None = None) -> int:
 
     if cmd == "peer":
         return peer_cli.run(cfg, args, _cli_audit, _cli_firewall)
+
+    if cmd in ("activity", "logs-account"):
+        return activity_cli.run(cfg, args, _cli_audit)
+
+    if cmd == "collect":
+        from .activity import collector
+        return collector.main(cfg)
 
     if cmd == "update":
         return update.command(cfg, args.check, args.to_version)

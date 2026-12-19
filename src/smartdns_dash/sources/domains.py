@@ -266,6 +266,15 @@ def parse(path: str) -> ParsedFile:
     except OSError as exc:
         pf.error = f"{path}: {exc.strerror or exc}"
         return pf
+    return _parse_into(pf, content)
+
+
+def parse_bytes(content: bytes, path: str = "") -> ParsedFile:
+    """parse() of a list that is not on this disk: the other server's."""
+    return _parse_into(ParsedFile(path=path), content)
+
+
+def _parse_into(pf: ParsedFile, content: bytes) -> ParsedFile:
     pf.sha256 = hashlib.sha256(content).hexdigest()
 
     # Nothing is lost here, so that a change of one line changes one line.
@@ -357,6 +366,84 @@ def normalize_text(text: str) -> list[str]:
 
 
 # ----------------------------------------------------------------------
+# Making one server's list identical to the other's
+# ----------------------------------------------------------------------
+
+# A sync that leaves the target with less than this share of its lines, or
+# of its proxied names, needs a second typed confirmation.
+SHRINK_RATIO = 0.5
+SHRINK_WORD = i18n.SHRINK_CONFIRM
+
+
+def _filled(content: bytes) -> list[bytes]:
+    return [ln for ln in content.split(b"\n") if ln.strip()]
+
+
+def sync_guard(source: bytes, target: bytes) -> dict:
+    """Would writing `source` over `target` empty it, or cut it down a lot?
+
+    `empty`: the source has no line with anything on it. Never written,
+    whatever anybody confirms. `shrink`: it has less than SHRINK_RATIO of
+    the target's lines, or of its proxied names."""
+    src_lines, tgt_lines = len(_filled(source)), len(_filled(target))
+    src_names = len(parse_bytes(source).listed)
+    tgt_names = len(parse_bytes(target).listed)
+    empty = src_lines == 0 and tgt_lines > 0
+    shrink = not empty and (
+        src_lines < tgt_lines * SHRINK_RATIO
+        or src_names < tgt_names * SHRINK_RATIO)
+    return {"empty": empty, "shrink": shrink,
+            "source_lines": src_lines, "target_lines": tgt_lines,
+            "source_names": src_names, "target_names": tgt_names}
+
+
+def _line_name(line: str) -> str:
+    """The name an active line proxies, or "" for a comment, a group
+    marker, a disabled or a blank line."""
+    code = _readable(line).partition("#")[0].strip()
+    name = normalize(code) if code else ""
+    return name if name and valid_hostname(name) else ""
+
+
+def sync_changes(source: bytes, target: bytes) -> dict:
+    """What making `target` identical to `source` does on the target.
+
+    `start`/`stop`: names that start or stop being proxied there, decided
+    by the same parser as the list (a disabled line that moves is no
+    change; one that is switched on is). `lines`: the whole diff, each
+    changed line marked `start`, `stop` or `text` (a comment, a group, a
+    disabled line, the order: nothing that changes what is proxied)."""
+    src, tgt = parse_bytes(source), parse_bytes(target)
+    start = sorted(src.listed - tgt.listed)
+    stop = sorted(tgt.listed - src.listed)
+    s_start, s_stop = set(start), set(stop)
+    old = [_readable(x) for x in tgt.lines]
+    new = [_readable(x) for x in src.lines]
+    lines: list[dict] = []
+    other = 0
+    for row in difflib.unified_diff(old, new, "the target now",
+                                    "after the sync", n=2, lineterm=""):
+        if row.startswith(("---", "+++")):
+            continue
+        sign, text = row[:1], row[1:]
+        kind = ""
+        if sign in "+-":
+            name = _line_name(text)
+            if sign == "+" and name in s_start:
+                kind = "start"
+            elif sign == "-" and name in s_stop:
+                kind = "stop"
+            else:
+                kind = "text"
+                other += 1
+        lines.append({"sign": sign, "text": text[:400], "kind": kind})
+    diff = "\n".join(f"{x['sign']}{x['text']}" for x in lines)
+    return {"start": start, "stop": stop, "other": other,
+            "lines": lines[:5000], "diff": diff,
+            "same": source == target, **sync_guard(source, target)}
+
+
+# ----------------------------------------------------------------------
 # Guarded mutation
 # ----------------------------------------------------------------------
 
@@ -383,6 +470,11 @@ class Plan:
     # Exact file content the preview was generated from. Applied verbatim so
     # what you confirmed is byte-for-byte what gets written.
     rendered: str = ""
+    # A whole-file sync (action "sync"): which way, the other server's file
+    # hash at preview time, and whether it cuts the target down a lot.
+    direction: str = ""
+    peer_sha256: str = ""
+    shrink: bool = False
 
     def to_dict(self) -> dict:
         return {
@@ -912,7 +1004,8 @@ def _put_in_place(content: bytes, path: str, bak: str, update_script: str,
 def apply_from_peer(content: bytes, expected_sha256: str, path: str,
                     backup_dir: str, update_script: str,
                     restart_units: Sequence[str],
-                    timeout: int = 120) -> dict:
+                    timeout: int = 120, suffix: str = ".peer",
+                    allow_shrink: bool = True) -> dict:
     """The other server's half of "apply to both", received through the
     peer API. The same path as a change made here: the list's write lock,
     a backup, the file checked against the hash the other server read,
@@ -924,7 +1017,11 @@ def apply_from_peer(content: bytes, expected_sha256: str, path: str,
 
     `state` is the list this server has afterwards: changed or unchanged.
     `differs`: refused because the file is not the one the other server
-    read."""
+    read.
+
+    A list is never emptied this way, and with `allow_shrink` False (a
+    whole-file sync that nobody confirmed as a shrink) it is not cut to
+    less than half either: see sync_guard."""
     result = {"ok": False, "steps": [], "backup": None, "error": None,
               "state": "unchanged", "differs": False}
     with writing(path) as mine:
@@ -941,13 +1038,20 @@ def apply_from_peer(content: bytes, expected_sha256: str, path: str,
             result["differs"] = True
             result["error"] = i18n.PEER_LIST_CHANGED
             return result
+        guard = sync_guard(content, current)
+        if guard["empty"] or (guard["shrink"] and not allow_shrink):
+            result["error"] = (i18n.SYNC_EMPTY if guard["empty"]
+                               else i18n.sync_shrink(guard))
+            result["steps"].append({"name": "guard", "ok": False,
+                                    "detail": result["error"]["en"]})
+            return result
         if current == content:
             result.update(ok=True, state="unchanged")
             result["steps"].append({"name": "same", "ok": True,
                                     "detail": "already this list"})
             return result
         try:
-            bak = backup(path, backup_dir, ".peer")
+            bak = backup(path, backup_dir, suffix)
             result["backup"] = bak
             result["steps"].append({"name": "backup", "ok": True,
                                     "detail": bak})

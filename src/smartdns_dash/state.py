@@ -13,6 +13,7 @@ import functools
 import json
 import os
 import socket
+import sys
 import threading
 import time
 from collections import deque
@@ -290,6 +291,9 @@ class AppState:
         self._console_ok_until = 0.0
         self.last_peer_diff: dict | None = None
         self.peer_test: dict | None = None
+        # This dashboard's new port or scheme, while the other one has not
+        # been told yet (see tell_peer_moved).
+        self.peer_moved_pending: dict | None = None
         self._peer_lock = threading.Lock()
         self._noting = threading.Lock()
         self.alert_summary: dict = {"open": 0, "closed": 0}
@@ -392,14 +396,18 @@ class AppState:
             asyncio.create_task(self._poll_grepq()),
             asyncio.create_task(self._poll_status()),
             asyncio.create_task(self._poll_peer()),
+            asyncio.create_task(self._poll_peer_moved()),
         ]
         if self.cfg.health_enabled:
             self._tasks += [asyncio.create_task(self._poll_resources()),
                             asyncio.create_task(self._poll_health())]
+        if self.cfg.activity_enabled:
+            self._tasks.append(asyncio.create_task(self._run_collector()))
 
     async def stop(self) -> None:
         self.trial.stop()
         self.health.stop()
+        await self._stop_collector()
         for t in self._tasks:
             t.cancel()
         for t in self._tasks:
@@ -699,6 +707,7 @@ class AppState:
             problem_threshold=self.cfg.alerts_problem_threshold,
             restarts_per_hour=self.cfg.alerts_restarts)
         findings += self._peer_carried()
+        findings += self._activity_findings()
         # With dnsdist gone, the DNS checks only repeat it.
         silent = any(f.fingerprint in ("service:dnsdist:down", "dnsdist:dns")
                      for f in findings)
@@ -868,6 +877,156 @@ class AppState:
                 print(f"could not compare with the peer again: {exc}",
                       flush=True)
             await asyncio.sleep(self.PEER_RECHECK_S)
+
+    # -- the activity log's collector, a child process -------------------
+    COLLECTOR_BACKOFF_S = (5, 30, 120, 300)
+    collector_proc: asyncio.subprocess.Process | None = None
+    collector_starts = 0
+
+    async def _run_collector(self) -> None:
+        """Keep `smartdns-dashboard collect` running while the service
+        runs. Same cgroup, so the service's limits hold for both."""
+        fails = 0
+        while True:
+            started = time.time()
+            try:
+                self.collector_proc = await asyncio.create_subprocess_exec(
+                    sys.executable, "-m", "smartdns_dash", "--config",
+                    self.cfg.path, "collect", stdin=asyncio.subprocess.DEVNULL)
+                self.collector_starts += 1
+                code = await self.collector_proc.wait()
+            except asyncio.CancelledError:
+                raise
+            except OSError as exc:
+                code = f"could not start: {exc}"
+            self.collector_proc = None
+            print(f"activity collector ended ({code}); starting it again",
+                  flush=True)
+            fails = 0 if time.time() - started > 600 else fails + 1
+            await asyncio.sleep(self.COLLECTOR_BACKOFF_S[
+                min(fails, len(self.COLLECTOR_BACKOFF_S) - 1)])
+
+    async def _stop_collector(self) -> None:
+        proc = self.collector_proc
+        if proc is None or proc.returncode is not None:
+            return
+        proc.terminate()
+        try:
+            await asyncio.wait_for(proc.wait(), 15)
+        except (asyncio.TimeoutError, ProcessLookupError):
+            proc.kill()
+
+    def _activity_findings(self) -> list[alertmod.Finding]:
+        """The collector says how it is in its status file."""
+        if not self.cfg.activity_enabled:
+            return []
+        from .activity import collector as coll
+        st = coll.read_status(self.cfg)
+        subject = "activity log"
+        if not st or time.time() - float(st.get("updated") or 0) > 300:
+            return [alertmod.Finding(
+                "activity:collector", "activity", "warning", subject,
+                i18n.M("The activity log is on, but its collector has not "
+                       "reported for five minutes: nothing is being "
+                       "recorded. See the service's journal.",
+                       "گزارش فعالیت روشن است، اما جمع‌کنندهٔ آن پنج دقیقه است "
+                       "خبری نداده: چیزی ثبت نمی‌شود. ژورنال سرویس را ببین."))]
+        d = st.get("disk") or {}
+        if st.get("state") == "capped":
+            return [alertmod.Finding(
+                "activity:capped", "activity", "critical", subject,
+                i18n.M(f"The activity log stopped recording: the disk is "
+                       f"{d.get('percent')}% full (the limit is "
+                       f"{d.get('max_percent')}%) or its directory reached "
+                       "its size limit. Nothing was deleted to make room. "
+                       "Free some space, or raise the limit in [activity].",
+                       f"گزارش فعالیت دیگر ثبت نمی‌کند: دیسک {d.get('percent')}٪ "
+                       f"پر است (حد آن {d.get('max_percent')}٪) یا پوشهٔ آن به "
+                       "حد اندازه‌اش رسیده. برای جا باز کردن چیزی پاک نشد. کمی جا "
+                       "آزاد کن، یا حد را در [activity] بالا ببر."))]
+        if d.get("warn"):
+            return [alertmod.Finding(
+                "activity:disk", "activity", "warning", subject,
+                i18n.M(f"The disk is {d.get('percent')}% full; the activity "
+                       f"log stops recording at {d.get('max_percent')}%.",
+                       f"دیسک {d.get('percent')}٪ پر است؛ گزارش فعالیت در "
+                       f"{d.get('max_percent')}٪ ثبت را متوقف می‌کند."))]
+        return []
+
+    PEER_MOVED_S = 60
+
+    async def _poll_peer_moved(self) -> None:
+        await asyncio.sleep(5)
+        while True:
+            try:
+                await self._bg(self.tell_peer_moved)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - the next one may work
+                print(f"could not tell the peer the new port: {exc}",
+                      flush=True)
+            await asyncio.sleep(self.PEER_MOVED_S)
+
+    def told_path(self) -> str:
+        return os.path.join(os.path.dirname(self.cfg.history_path) or ".",
+                            "peer-told.json")
+
+    def tell_peer_moved(self) -> None:
+        """The other dashboard calls this one on the port it learned when
+        the two paired. When this one answers on another port or scheme
+        now, the other is told, over the signed API, until it has heard:
+        the pairing keeps working without pairing again. Not behind a
+        proxy, where the port the other server uses is the proxy's."""
+        cfg = self.cfg
+        link = peerapi.link_of(cfg)
+        if not link or cfg.behind_proxy:
+            self.peer_moved_pending = None
+            return
+        mine = {"port": cfg.port,
+                "scheme": "https" if cfg.serving_https else "http"}
+        pairing = peerapi.key_id(cfg.peer_api_secret)
+        path = self.told_path()
+        try:
+            with open(path, encoding="utf-8") as fh:
+                told = json.load(fh)
+        except (OSError, ValueError):
+            told = None
+
+        def remember() -> None:
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump({**mine, "pairing": pairing}, fh)
+            os.replace(tmp, path)
+
+        if not isinstance(told, dict) or told.get("pairing") != pairing:
+            # A new pairing: the other server learned this port in it.
+            remember()
+            self.peer_moved_pending = None
+            return
+        if (told.get("port"), told.get("scheme")) == (mine["port"],
+                                                      mine["scheme"]):
+            self.peer_moved_pending = None
+            return
+        try:
+            peerapi.moved(link, mine["port"], mine["scheme"])
+        except peermod.PeerError as exc:
+            first = self.peer_moved_pending is None
+            self.peer_moved_pending = {**mine, "since": (
+                (self.peer_moved_pending or {}).get("since") or time.time()),
+                "error": str(exc)[:300]}
+            if first:
+                self.store.audit(
+                    "dashboard", "peer:tell-moved", "failed", cfg.peer_name,
+                    detail=f"{cfg.peer_name} could not be told that this "
+                    f"dashboard now answers on {mine['scheme']} port "
+                    f"{mine['port']}: {exc}; trying again every minute")
+            return
+        remember()
+        self.peer_moved_pending = None
+        self.store.audit(
+            "dashboard", "peer:tell-moved", "applied", cfg.peer_name,
+            detail=f"told {cfg.peer_name} that this dashboard now answers "
+            f"on {mine['scheme']} port {mine['port']}")
 
     def _recheck_peer(self) -> None:
         if not (self.cfg.peer_enabled and self.cfg.peer_host):

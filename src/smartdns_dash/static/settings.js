@@ -289,6 +289,15 @@ function drawPeerForm() {
       + ` <button id="setUnpair" class="danger" data-writes>${t('set.unpair')}</button><span id="setUnpairAsk"></span>`
     : p.method === 'ssh' ? `${ssh}<br><strong>${t('set.peerSshHint')}</strong>` : ssh;
   if (paired) $('setUnpair').addEventListener('click', askUnpair);
+  /* Paired: the pairing is the line above; showing a new secret is for an
+     unpaired server only. */
+  $('setPairBox').classList.toggle('hidden', paired);
+  const mp = p.moved_pending;
+  if (paired && mp) {
+    $('setPeerHow').insertAdjacentHTML('beforeend', '<br>' + alertBox('warn',
+      t('set.peerMovedPending', { n: `<bdi>${esc(p.name)}</bdi>`, s: esc(mp.scheme),
+        p: String(mp.port) })));
+  }
   const need = paired ? p.api_min_version : p.min_version;
   $('setPeerResult').innerHTML = !r
     ? `<p class="hint">${paired ? t('set.peerApiUntested', { v: esc(need) })

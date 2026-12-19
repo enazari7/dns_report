@@ -46,19 +46,25 @@ const STR = {
   'hdr.signout':       ['Sign out', 'خروج'],
 
   'tab.overview': ['Overview', 'نمای کلی'],
-  'tab.debug':   ['Debug client', 'عیب‌یابی کلاینت'],
-  'tab.feed':    ['Live feed', 'فید زنده'],
-  'tab.allow':   ['Allow-list', 'لیست دامنه‌ها'],
-  'tab.lookup':  ['Lookup', 'جستجوی دامنه'],
-  'tab.peer':    ['Server diff', 'مقایسه سرورها'],
+  'tab.debug':   ['A client, live', 'یک کلاینت، زنده'],
+  'tab.feed':    ['Live', 'زنده'],
+  'tab.allow':   ['Domain list', 'لیست دامنه‌ها'],
+  'tab.lookup':  ['A name', 'یک نام'],
+  'tab.peer':    ['Compare servers', 'مقایسهٔ دو سرور'],
   'tab.backups': ['Backups', 'پشتیبان‌ها'],
-  'tab.ports':   ['Port watch', 'رصد پورت'],
+  'tab.ports':   ['Blocked ports', 'پورت‌های بسته'],
   'tab.health':  ['Health', 'سلامت'],
-  'tab.logs':    ['Logs', 'لاگ‌ها'],
+  'tab.logs':    ['Service logs', 'لاگ سرویس‌ها'],
   'tab.settings': ['Settings', 'تنظیمات'],
-  'tab.traffic': ['Traffic', 'ترافیک'],
-  'tab.events':  ['Events', 'رویدادها'],
-  'tab.audit':   ['Audit', 'حسابرسی'],
+  'tab.traffic': ['By client', 'به تفکیک کلاینت'],
+  'tab.events':  ['Problems', 'مشکلات'],
+  'tab.audit':   ['Changes', 'تغییرات'],
+  'grp.traffic': ['Traffic', 'ترافیک'],
+  'grp.domains': ['Domains', 'دامنه‌ها'],
+  'grp.investigate': ['Investigate', 'بررسی'],
+  'grp.history': ['History', 'تاریخچه'],
+  'grp.tools':   ['Tools', 'ابزارها'],
+  'help.toggle': ['What is this?', 'این چیست؟'],
 
   'word.yes': ['yes', 'بله'],
   'word.no':  ['no', 'نه'],
@@ -365,6 +371,36 @@ const STR = {
   'lk.noAnswer': ['(no answer)', '(بدون پاسخ)'],
   'lk.shouldSuppress': ['should be suppressed', 'باید حذف می‌شد'],
 
+  'sync.title':  ['Make the two files identical', 'یکسان کردن دو فایل'],
+  'sync.help': [
+    'Copies the whole domains.txt from one server to the other, comments, ' +
+    'groups and disabled lines included, through the paired connection. The ' +
+    'server that changes takes a backup first and puts its old file back if ' +
+    'a restart fails.',
+    'کل domains.txt را، با توضیح‌ها، گروه‌ها و خط‌های غیرفعال، از راه اتصال جفت‌شده ' +
+    'از یک سرور به دیگری کپی می‌کند. سروری که تغییر می‌کند اول نسخهٔ پشتیبان ' +
+    'می‌گیرد و اگر راه‌اندازی دوباره شکست بخورد، فایل قبلی را برمی‌گرداند.'],
+  'sync.dir':    ['Which way', 'کدام طرف'],
+  'sync.push':   ["Make %n's file identical to this one", 'فایل %n را مثل فایل این سرور کن'],
+  'sync.pull':   ["Make this server's file identical to %n's", 'فایل این سرور را مثل فایل %n کن'],
+  'sync.preview':['Show what changes', 'نشان بده چه تغییری می‌کند'],
+  'sync.reading':['Reading both files…', 'در حال خواندن هر دو فایل…'],
+  'sync.start':  ['%c start being proxied on %s', '%c نام روی %s پروکسی می‌شوند'],
+  'sync.stop':   ['%c stop being proxied on %s', '%c نام روی %s دیگر پروکسی نمی‌شوند'],
+  'sync.other':  ['%c lines change only comments, groups or disabled lines',
+                  '%c خط فقط توضیح، گروه یا خط غیرفعال را عوض می‌کند'],
+  'sync.counts': ['%s has %a lines and %b names now; it will have %c lines and %d names.',
+                  '%s الان %a خط و %b نام دارد؛ بعد از این %c خط و %d نام خواهد داشت.'],
+  'sync.confirm':['Type %s to confirm', 'برای تأیید %s را تایپ کن'],
+  'sync.shrinkConfirm': ['and type %w as well', 'و %w را هم تایپ کن'],
+  'sync.go':     ["Make %s's file identical", 'فایل %s را یکسان کن'],
+  'sync.running':['Writing… the target server regenerates and restarts.',
+                  'در حال نوشتن… سرور مقصد فایل‌ها را دوباره می‌سازد و راه‌اندازی می‌کند.'],
+  'sync.done':   ["%s's file is now identical.", 'فایل %s اکنون یکسان است.'],
+  'sync.failed': ['Not done.', 'انجام نشد.'],
+  'sync.notTold':['The other server could not be told; it is in this audit log only.',
+                  'به سرور دیگر خبر داده نشد؛ فقط در گزارش تغییرات همین سرور ثبت شد.'],
+  'sync.open':   ['Make the two files identical', 'دو فایل را یکسان کن'],
   'peer.probe':    ['Probe peer', 'بررسی اتصال'],
   'peer.fetch':    ['Fetch & diff over SSH', 'دریافت و مقایسه با SSH'],
   'peer.sshMode':  ['Over SSH', 'از راه SSH'],
@@ -417,7 +453,7 @@ const STR = {
                    'روی %i، %s ثانیه گذشته (حداکثر %m ثانیه)، %p بسته SYN در پرواز'],
   'pw.ignoring':  ['ignoring ports %p', 'نادیده‌گرفتن پورت‌های %p'],
   'pw.disabled': [
-    'Port watch is disabled in config.ini. It runs a continuous packet ' +
+    'Watching for blocked ports is off in config.ini. It runs a continuous packet ' +
     'capture, so it is opt-in: set <code>[portwatch] enabled = true</code> ' +
     'and restart the dashboard.',
     'رصد پورت در config.ini غیرفعال است. یک ضبط پیوسته‌ی بسته اجرا می‌کند، پس ' +
@@ -434,9 +470,6 @@ const STR = {
   'logs.noStop': ['%u has not been stopped since this server started.',
                   '%u از زمان روشن‌شدن این سرور متوقف نشده است.'],
 
-  'nav.watch':   ['Watch', 'پایش'],
-  'nav.domains': ['Domains', 'دامنه‌ها'],
-  'nav.system':  ['System', 'سامانه'],
   'nav.menu':    ['Menu', 'منو'],
 
   'u.s': ['%ns', '%n ثانیه'],
@@ -614,6 +647,9 @@ const STR = {
   'set.peerApiUntested': ['Not tested yet. “Apply to both servers” needs a successful test and version %v or newer over there.',
                    'هنوز آزمایش نشده. «اعمال روی هر دو سرور» یک آزمایش موفق و نسخهٔ %v یا تازه‌تر در آن سرور می‌خواهد.'],
   'set.pairTitle': ['Pair the two dashboards', 'جفت کردن دو داشبورد'],
+  'set.peerMovedPending': [
+    '%n does not know yet that this dashboard now answers on %s port %p. It is told once a minute until it answers; the pairing stays.',
+    '%n هنوز نمی‌داند که این داشبورد اکنون روی %s پورت %p جواب می‌دهد. هر دقیقه دوباره به آن گفته می‌شود تا جواب بدهد؛ جفت‌شدن سر جایش می‌ماند.'],
   'set.pairHelp': ['Paired, the two dashboards ask each other through a small signed API on the port they already use, instead of SSH as root. Do it once, after both run version 1.6.0: on one server show a pairing secret, on the other enter that server\'s address, port and secret.',
                    'وقتی جفت شوند، دو داشبورد از راه یک API کوچک و امضاشده روی همان پورتی که دارند از هم می‌پرسند، نه با SSH و root. یک بار انجامش بده، وقتی هر دو نسخهٔ 1.6.0 را دارند: روی یک سرور رمز جفت‌شدن را نشان بده و روی دیگری آدرس، پورت و رمز آن سرور را وارد کن.'],
   'set.pairHere': ['On the first server', 'روی سرور اول'],
@@ -944,16 +980,30 @@ document.addEventListener('mouseover', (e) => {
   if (cut && !cut.title && cut.scrollWidth > cut.clientWidth) cut.title = cut.textContent.trim();
 });
 
+/** The place in the menu a panel belongs to: its row of sub-tabs, if any. */
+function groupOf(name) {
+  const sub = document.querySelector(`.subtab[data-tab="${name}"]`);
+  return sub ? sub.parentElement.dataset.group : null;
+}
 function showTab(name) {
   if (!$('tab-' + name)) name = 'overview';
   if (name === TAB) return;
   TAB = name;
+  const group = groupOf(name);
   document.querySelectorAll('.tab').forEach((b) => {
     const on = b.dataset.tab === name;
     b.classList.toggle('active', on);
     if (on) b.setAttribute('aria-current', 'page');
     else b.removeAttribute('aria-current');
   });
+  document.querySelectorAll('.navgrp').forEach((b) => {
+    const on = b.dataset.group === group;
+    b.classList.toggle('active', on);
+    if (on) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+  });
+  document.querySelectorAll('.subtabs').forEach((bar) =>
+    bar.classList.toggle('hidden', bar.dataset.group !== group));
   document.querySelectorAll('.panel').forEach((p) =>
     p.classList.toggle('active', p.id === 'tab-' + name));
   if (location.hash.slice(1) !== name) location.hash = name;
@@ -963,6 +1013,61 @@ function showTab(name) {
 document.querySelectorAll('.tab').forEach((btn) => {
   btn.addEventListener('click', () => { showTab(btn.dataset.tab); window.scrollTo(0, 0); });
 });
+/* A place of the menu opens the panel of it last seen, else its first. */
+const LAST_IN = {};
+document.addEventListener('sd:tab', (e) => {
+  const g = groupOf(e.detail);
+  if (g) LAST_IN[g] = e.detail;
+});
+document.querySelectorAll('.navgrp').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    showTab(LAST_IN[btn.dataset.group] || btn.dataset.first);
+    window.scrollTo(0, 0);
+  });
+});
+/** What the phone's top bar says: the place, and the panel in it. */
+function tabTitle() {
+  const sub = document.querySelector('.subtab.active span');
+  const grp = document.querySelector('.navgrp.active span[data-i18n]');
+  if (sub && grp) return `${grp.textContent} · ${sub.textContent}`;
+  const one = document.querySelector('.side .tab.active span');
+  return one ? one.textContent : '';
+}
+
+/* The long explanation under a card's title folds behind a "?" next to the
+   title. Only the fixed explanations fold: a message a panel writes into its
+   hint at run time (a warning, a count) stays in view. */
+function foldHelp(root) {
+  root.querySelectorAll('.panel .card').forEach((card) => {
+    const h = card.querySelector(':scope > h2, :scope > .toolbar > h2');
+    const hints = [...card.querySelectorAll(':scope > p.hint, :scope > .toolbar + p.hint, :scope > div > p.hint')]
+      .filter((p) => (p.hasAttribute('data-i18n') || p.hasAttribute('data-i18n-html')) && !p.id);
+    if (!h || !hints.length || h.querySelector('.help-q')) return;
+    for (const attr of ['data-i18n', 'data-i18n-html']) {
+      if (!h.hasAttribute(attr)) continue;
+      const span = document.createElement('span');
+      span.setAttribute(attr, h.getAttribute(attr));
+      h.removeAttribute(attr);
+      h.textContent = '';
+      h.append(span);
+    }
+    hints.forEach((p) => p.classList.add('help-text'));
+    card.classList.add('help-closed');
+    const q = document.createElement('button');
+    q.type = 'button';
+    q.className = 'help-q';
+    q.textContent = '?';
+    q.title = t('help.toggle');
+    q.setAttribute('data-i18n-title', 'help.toggle');
+    q.setAttribute('aria-expanded', 'false');
+    q.addEventListener('click', () => {
+      const open = card.classList.toggle('help-closed') === false;
+      q.setAttribute('aria-expanded', String(open));
+    });
+    h.append(q);
+  });
+}
+foldHelp(document);
 window.addEventListener('hashchange', () => showTab(location.hash.slice(1)));
 
 /* ================= status header ================= */
@@ -1499,7 +1604,11 @@ async function applyPlan(p, both) {
       body: { token: p.token, confirm: $('applyConfirm').value.trim() },
     });
     const out = [];
-    if (both) {
+    if (both && r.refused) {
+      out.push(`<div class="alert warn">${esc(msg(r.error))}` +
+        (r.can_sync ? ` <button id="openSync" class="ghost">${t('sync.open')}</button>` : '') +
+        '</div>');
+    } else if (both) {
       const peer = r.peer || {};
       out.push(`<div class="alert ${peer.ok ? 'ok' : 'error'}">
         <strong>${peer.ok ? t('mirror.peerOk') : t('mirror.peerFail')}</strong>
@@ -1520,6 +1629,7 @@ async function applyPlan(p, both) {
         <ul>${stepList(r.steps)}</ul></div>`);
     }
     $('applyOut').innerHTML = out.join('');
+    if ($('openSync')) $('openSync').addEventListener('click', () => openSync('push'));
     LAST_PLAN = null;
     loadAllow(); loadChanges(); loadGroups();
   } catch (e) {
@@ -1615,6 +1725,7 @@ let LAST_PEER = null;
 async function peerProbe() {
   try {
     const d = await api('/api/peer/probe');
+    drawSyncCard(d);
     PASTE_HINT = d.paste_hint;
     $('peerPasteHint').textContent = msg(PASTE_HINT);
     $('peerMeta').textContent = d.enabled
@@ -1643,6 +1754,101 @@ function renderPeer(d) {
   $('peerOut').innerHTML = parts.join('');
 }
 
+/* ---- making the two files identical (paired servers) ---- */
+let SYNC_PLAN = null;
+function drawSyncCard(d) {
+  const paired = d.enabled && d.method === 'api';
+  $('syncCard').classList.toggle('hidden', !paired);
+  if (!paired) return;
+  const o = $('syncDir').options;
+  o[0].textContent = t('sync.push', { n: d.name });
+  o[1].textContent = t('sync.pull', { n: d.name });
+}
+
+function syncLine(x) {
+  const cls = x.kind === 'start' ? 'add name' : x.kind === 'stop' ? 'del name'
+    : x.kind === 'text' ? 'txt' : x.sign === '@' ? 'hunk' : '';
+  return `<span class="${cls}">${esc(x.sign + x.text)}</span>`;
+}
+
+function renderSync(p) {
+  SYNC_PLAN = p;
+  const parts = [];
+  if (p.blockers && p.blockers.length) {
+    parts.push(`<div class="alert warn">${p.blockers.map((b) => esc(msg(b))).join('<br>')}</div>`);
+    $('syncOut').innerHTML = parts.join('');
+    return;
+  }
+  const n = `<bdi>${esc(p.target)}</bdi>`;
+  parts.push('<div class="pills">' +
+    `<span class="pill ok">${t('sync.start', { c: p.start.length, s: n })}</span>` +
+    `<span class="pill bad">${t('sync.stop', { c: p.stop.length, s: n })}</span>` +
+    `<span class="pill">${t('sync.other', { c: p.other })}</span></div>`);
+  const c = p.counts;
+  parts.push(`<p class="meta">${t('sync.counts', { s: n, a: c.target_lines, b: c.target_names,
+    c: c.source_lines, d: c.source_names })}</p>`);
+  for (const w of p.warnings || []) parts.push(`<div class="alert warn">${esc(msg(w))}</div>`);
+  parts.push(`<pre class="diff" dir="ltr">${p.lines.map(syncLine).join('\n')}</pre>`);
+  parts.push(`<div class="toolbar"><div class="field">
+      <label for="syncConfirm">${t('sync.confirm', { s: n })}</label>
+      <input id="syncConfirm" type="text" size="18" dir="ltr" autocomplete="off" data-writes></div>` +
+    (p.shrink ? `<div class="field"><label for="syncShrink">${t('sync.shrinkConfirm',
+      { w: `<code>${esc(p.shrink_word)}</code>` })}</label>
+      <input id="syncShrink" type="text" size="10" dir="ltr" autocomplete="off" data-writes></div>` : '') +
+    `<button id="syncGo" class="danger" data-writes disabled>${t('sync.go', { s: n })}</button></div>
+    <div id="syncResult"></div>`);
+  $('syncOut').innerHTML = parts.join('');
+  const ready = () => {
+    $('syncGo').disabled = $('syncConfirm').value.trim() !== p.target
+      || (p.shrink && $('syncShrink').value.trim() !== p.shrink_word);
+  };
+  $('syncConfirm').addEventListener('input', ready);
+  if (p.shrink) $('syncShrink').addEventListener('input', ready);
+  ready();
+  $('syncGo').addEventListener('click', applySync);
+  applyRole();
+}
+
+async function previewSync() {
+  $('syncOut').innerHTML = `<div class="alert info">${t('sync.reading')}</div>`;
+  try {
+    renderSync(await api('/api/peer/sync/preview', {
+      method: 'POST', body: { direction: $('syncDir').value } }));
+  } catch (e) {
+    $('syncOut').innerHTML = `<div class="alert error">${esc(e.message)}</div>`;
+  }
+}
+
+async function applySync() {
+  const p = SYNC_PLAN;
+  $('syncGo').disabled = true;
+  $('syncResult').innerHTML = `<div class="alert info">${t('sync.running')}</div>`;
+  try {
+    const r = await api('/api/peer/sync/apply', { method: 'POST', body: {
+      token: p.token, confirm: $('syncConfirm').value.trim(),
+      shrink: p.shrink ? $('syncShrink').value.trim() : '' } });
+    const n = `<bdi>${esc(p.target)}</bdi>`;
+    $('syncResult').innerHTML = `<div class="alert ${r.ok ? 'ok' : r.outcome === 'refused' ? 'warn' : 'error'}">
+      <strong>${r.ok ? t('sync.done', { s: n }) : t('sync.failed')}</strong>
+      ${r.error ? esc(msg(r.error)) : ''}
+      ${r.told === false ? '<br>' + t('sync.notTold') : ''}
+      <ul>${stepList(r.steps)}</ul></div>`;
+    SYNC_PLAN = null;
+    loadChanges();
+  } catch (e) {
+    $('syncResult').innerHTML = `<div class="alert error">${esc(e.message)}</div>`;
+    $('syncGo').disabled = false;
+  }
+}
+
+function openSync(direction) {
+  location.hash = '#peer';
+  $('syncDir').value = direction;
+  previewSync();
+}
+
+$('syncPreview').addEventListener('click', previewSync);
+$('syncDir').addEventListener('change', () => { $('syncOut').innerHTML = ''; });
 $('peerProbe').addEventListener('click', peerProbe);
 $('peerFetch').addEventListener('click', async () => {
   $('peerOut').innerHTML = `<div class="card"><div class="alert info">${t('peer.fetching')}</div></div>`;

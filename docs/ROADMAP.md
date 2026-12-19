@@ -15,8 +15,14 @@ touches.
 **The dnsdist ring buffer is the only window on DNS queries.** It holds the
 recent past only. `grepq_limit` bounds how much is scanned, and a name's
 apparent first-seen time would walk forward as entries age out — which is why
-the domain registry exists. There is no query log, and adding one would be a
-privacy decision, not just an engineering one.
+the domain registry exists. Since 1.7.0 the activity log keeps every DNS
+answer and proxied connection per address, when root switches it on: that
+was a privacy decision, and the owner made it (ARCHITECTURE §8). It has its
+own account, and an address is not a person.
+
+**The activity log stays on the server.** Days older than the fast window are
+kept compressed on the same disk until they expire. Moving them to a storage
+server is planned; the files are made to be copied as they are.
 
 **The port watcher runs a continuous `tcpdump`.** Opt-in, time-bounded, and not
 something to leave on. A permanent version would want eBPF or conntrack rather
