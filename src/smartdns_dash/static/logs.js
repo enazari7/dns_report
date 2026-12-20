@@ -151,7 +151,7 @@
     'lg.s.ifaceHint': ['Leave empty to find it from the addresses dnsdist answers on.', 'خالی بگذار تا از آدرس‌هایی که dnsdist روی آن‌ها جواب می‌دهد پیدا شود.'],
     'lg.s.keeping': ['How much is kept', 'چقدر نگه داشته شود'],
     'lg.s.hot': ['Fast-search days', 'روزهای جست‌وجوی سریع'],
-    'lg.s.hotHint': ['The newest days, searched in a fraction of a second. Older days are archived: about half the size; an address there takes about 0.1 s a day, a name a few seconds a day.', 'تازه‌ترین روزها، در کسری از ثانیه جست‌وجو می‌شوند. روزهای قدیمی‌تر بایگانی می‌شوند: حدود نصف اندازه؛ یک آدرس در آن‌ها حدود ۰٫۱ ثانیه برای هر روز، یک نام چند ثانیه برای هر روز.'],
+    'lg.s.hotHint': ['Fast-search days: an address is found in under a second; a name that thousands use can take about 10 s a day. Archived days are about half the size and slower: an address about 0.1 s a day, a rare name under a second, a name thousands use about half a minute a day.', 'روزهای جست‌وجوی سریع: یک آدرس در کمتر از یک ثانیه پیدا می‌شود؛ نامی که هزاران نفر به کار می‌برند حدود ۱۰ ثانیه برای هر روز طول می‌کشد. روزهای بایگانی‌شده حدود نصف اندازه‌اند و کندتر: یک آدرس حدود ۰٫۱ ثانیه برای هر روز، یک نام کم‌کاربرد کمتر از یک ثانیه، و نامی که هزاران نفر به کار می‌برند حدود نیم دقیقه برای هر روز.'],
     'lg.s.keep': ['Days kept in all', 'کل روزهای نگه‌داری'],
     'lg.s.limit': ['Disk limit', 'حد دیسک'],
     'lg.s.gb': ['GB', 'گیگابایت'],

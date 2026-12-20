@@ -733,7 +733,9 @@ def archive_day(base: str, day: str, level: int = 6) -> dict:
     hd = HotDay(src, day)
     tmp = out + ".tmp"
     members: list[list] = []
-    names: dict[str, set[int]] = defaultdict(set)
+    # name -> the members that hold it, in order: a member is cut once, so
+    # each list is sorted as it grows (a set per name cost 200 bytes more).
+    names: dict[str, list[int]] = defaultdict(list)
     try:
         everything = Query(_utc_midnight(day), _utc_midnight(day) + 86400)
         ips = sorted(hd.db.execute("SELECT id, ip FROM ip"),
@@ -751,7 +753,7 @@ def archive_day(base: str, day: str, level: int = 6) -> dict:
                 at = fh.tell()
                 fh.write(gzip.compress("".join(buf).encode(), level))
                 for n in seen_here:
-                    names[n].add(len(members))
+                    names[n].append(len(members))
                 members.append([first, last, at, fh.tell() - at])
                 buf, size, first, seen_here = [], 0, None, set()
             for i in range(0, len(ips), ARCHIVE_BATCH):
@@ -785,7 +787,7 @@ def archive_day(base: str, day: str, level: int = 6) -> dict:
     finally:
         hd.close()
     with gzip.open(nidx + ".tmp", "wt", encoding="utf-8") as fh:
-        json.dump({n: sorted(m) for n, m in names.items()}, fh)
+        json.dump(names, fh)
     os.chmod(nidx + ".tmp", 0o600)
     with open(idx + ".tmp", "w", encoding="utf-8") as fh:
         os.chmod(idx + ".tmp", 0o600)
