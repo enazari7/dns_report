@@ -1,7 +1,9 @@
-"""`smartdns-dashboard activity on|off|status` and
-`smartdns-dashboard logs-account set|remove`: the activity log's two
-switches, for root on the server only. The panel has neither: recording
-who visited what is a decision taken on the machine, on purpose."""
+"""`smartdns-dashboard activity on|off|set|status` and
+`smartdns-dashboard logs-account set|remove`.
+
+Recording on and off and how much is kept are decided by activity.control,
+the same code the Logs place's settings use. The logs account stays a
+decision taken on the machine: the panel cannot make or remove it."""
 
 from __future__ import annotations
 
@@ -12,8 +14,7 @@ import time
 from collections.abc import Callable
 
 from . import auth, identity, settings
-from .activity import collector, interfaces, store
-from .activity.capture import CaptureError
+from .activity import collector, control, interfaces, store
 
 MIN_PASSWORD = 12
 
@@ -28,6 +29,21 @@ def add_parsers(sub) -> None:
     a.add_parser("off", help="stop recording; what is kept stays until "
                              "keep_days")
     a.add_parser("status", help="what is kept, and how much disk it takes")
+    se = a.add_parser("set", help="how much is kept: the same settings as "
+                                  "the Logs place (restarts the dashboard)")
+    se.add_argument("--hot-days", type=int, help="fast-search days")
+    se.add_argument("--keep-days", type=int, help="days kept in all")
+    se.add_argument("--max-gb", type=float,
+                    help="size limit in GB (0: none)")
+    se.add_argument("--max-share", type=float,
+                    help="size limit in %% of the disk (0: none)")
+    se.add_argument("--at-limit", choices=store.AT_LIMIT,
+                    help="at the limit: delete the oldest archived days, or "
+                         "stop recording")
+    se.add_argument("--interfaces", metavar="LIST",
+                    help="network interfaces to record on ('': find them)")
+    se.add_argument("--confirm", metavar="SERVER_NAME",
+                    help="needed when the change deletes days at once")
     la = sub.add_parser("logs-account",
                         help="the account that sees the activity log and "
                              "nothing else")
@@ -44,6 +60,8 @@ def run(cfg, args, audit: Callable) -> int:
     if args.cmd == "activity":
         if args.activity_cmd == "status":
             return _status(cfg)
+        if args.activity_cmd == "set":
+            return _set(cfg, args, audit)
         return _switch(cfg, args.activity_cmd == "on", audit)
     if args.logs_cmd == "remove":
         return _write(cfg, [("auth", "logs_username", ""),
@@ -53,35 +71,60 @@ def run(cfg, args, audit: Callable) -> int:
     return _set_account(cfg, args, audit)
 
 
-def self_test(cfg) -> tuple[bool, str]:
-    """Open the capture once, where the collector would, and close it."""
-    try:
-        cap, choice = collector.open_capture(cfg)
-    except CaptureError as exc:
-        return False, str(exc)
-    cap.close()
-    return True, (f"the network capture opens on "
-                  f"{', '.join(choice.interfaces)} ({choice.why()})")
-
-
 def _switch(cfg, on: bool, audit: Callable) -> int:
-    if on:
-        ok, said = self_test(cfg)
-        if not ok:
-            print(f"refused, nothing was changed: {said}", file=sys.stderr)
-            audit(cfg, "failed", cfg.activity_dir, action="activity:on",
-                  detail=f"self-test: {said}"[:2000])
-            return 2
-        print(f"  self-test: {said}")
+    action = "activity:" + ("on" if on else "off")
+    try:
+        ch = control.switch(cfg, on)
+    except control.Refusal as exc:
+        print(f"refused, nothing was changed: {exc.msg['en']}",
+              file=sys.stderr)
+        audit(cfg, "failed", cfg.activity_dir, action=action,
+              detail=f"self-test: {exc.msg['en']}"[:2000])
+        return 2
+    for line in ch.said:
+        print(f"  {line}")
     if on and not cfg.logs_username:
-        print("note: nobody can search it yet. Make the account with\n"
+        print("note: only the operator can search it in the panel. An "
+              "account that sees the log and nothing else:\n"
               "  smartdns-dashboard logs-account set", file=sys.stderr)
-    return _write(cfg, [("activity", "enabled", "true" if on else "false")],
-                  audit, "activity:" + ("on" if on else "off"),
-                  cfg.activity_dir,
-                  "the activity log is " + ("on: recording starts with the "
-                                            "dashboard" if on else
-                                            "off: nothing new is recorded"))
+    return _write(cfg, ch.changes, audit, ch.action, cfg.activity_dir,
+                  "; ".join([ch.detail, *ch.said]))
+
+
+def _set(cfg, args, audit: Callable) -> int:
+    now = store.Policy.of(cfg)
+    given = {"hot_days": args.hot_days, "keep_days": args.keep_days,
+             "max_gb": args.max_gb, "max_share": args.max_share,
+             "at_limit": args.at_limit}
+    values = {k: getattr(now, k) if v is None else v
+              for k, v in given.items()}
+    try:
+        pol = control.policy_from(values)
+        names = (control.interfaces_from(args.interfaces)
+                 if args.interfaces is not None else None)
+        ch = control.changes(cfg, pol, names)
+        pv = control.preview(cfg, pol)
+    except control.Refusal as exc:
+        print(f"refused, nothing was changed: {exc.msg['en']}",
+              file=sys.stderr)
+        audit(cfg, "failed", cfg.activity_dir, action="activity:settings",
+              detail=exc.msg["en"][:2000])
+        return 2
+    print(f"  keeps about {pv['steady_days']} days"
+          if pv["steady_days"] is not None else "  nothing recorded yet")
+    if pv["needs_confirm"]:
+        print(f"  deletes at once: {', '.join(pv['delete_now'])} "
+              f"({pv['delete_bytes'] / (1 << 20):.1f} MB)")
+        if not control.confirmed(cfg, args.confirm):
+            print(f"refused, nothing was changed: it deletes days; add "
+                  f"--confirm {cfg.display_name!r}", file=sys.stderr)
+            audit(cfg, "refused", cfg.activity_dir,
+                  action="activity:settings",
+                  detail="deletes days, and the server's name was not given")
+            return 2
+        ch.said.append(f"deletes {len(pv['delete_now'])} days at once")
+    return _write(cfg, ch.changes, audit, ch.action, cfg.activity_dir,
+                  "; ".join([ch.detail, *ch.said]))
 
 
 def _read_password(path: str | None) -> str:
@@ -122,18 +165,10 @@ def _set_account(cfg, args, audit: Callable) -> int:
                   "activity log and nothing else", secret=True)
 
 
-def _now(cfg, section: str, key: str) -> str:
-    """What the running config says, the way the file would say it."""
-    attr = f"activity_{key}" if section == "activity" else key
-    value = getattr(cfg, attr)
-    return ("true" if value else "false") if isinstance(value, bool) \
-        else str(value)
-
-
 def _write(cfg, changes: list, audit: Callable, action: str, target: str,
            detail: str, secret: bool = False) -> int:
     shown = [c for c in changes if c[1] != "logs_password_hash"]
-    before = [(s, k, _now(cfg, s, k)) for s, k, _ in shown]
+    before = [(s, k, control.current(cfg, s, k)) for s, k, _ in shown]
     try:
         new, backup = settings.write(cfg.path, changes)
     except settings.SettingsError as exc:
@@ -175,12 +210,20 @@ def _status(cfg) -> int:
           f"{total / (1 << 20):.1f} MB")
     if have:
         print(f"  from         {min(have)} to {max(have)}")
-    d = store.disk(cfg.activity_dir, cfg.activity_max_disk_percent,
-                   cfg.activity_max_gb)
+    pol = store.Policy.of(cfg)
+    d = store.disk(cfg.activity_dir, cfg.activity_max_disk_percent, pol)
     print(f"  disk         {d['percent']}% used, recording stops at "
-          f"{d['max_percent']}%"
-          + (f" or {d['max_bytes'] / (1 << 30):.0f} GB" if d["max_bytes"]
-             else ""))
+          f"{d['max_percent']}%")
+    print("  size limit   " + (f"{d['max_bytes'] / (1 << 30):.1f} GB "
+                               f"(the smaller of {pol.max_gb:g} GB and "
+                               f"{pol.max_share:g}% of the disk); at the "
+                               f"limit: {pol.at_limit}"
+                               if d["max_bytes"] else "none"))
+    pv = control.preview(cfg, pol)
+    if pv["steady_days"] is not None:
+        print(f"  keeps        about {pv['steady_days']} days at today's "
+              "rate" + (f"; recording would stop in {pv['stops_in']} days"
+                        if pv["stops_in"] else ""))
     if cfg.activity_enabled or cfg.activity_interfaces:
         choice = interfaces.find(cfg)
         print("  capture on   " + (f"{', '.join(choice.interfaces)} "

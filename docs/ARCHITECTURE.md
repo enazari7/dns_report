@@ -83,8 +83,9 @@ src/smartdns_dash/
 ├── state.py         in-memory feed ring, background pollers, SSE fan-out
 ├── app.py           FastAPI routes; with settings_api.py, peer_routes.py and
 │                    activity_routes.py the only modules that know about HTTP
-├── activity_routes.py  the activity log's routes, for the logs account only
-├── activity_cli.py  `activity on|off|status`, `logs-account set|remove`
+├── activity_routes.py  the Logs place's routes: the operator and the logs
+│                    account read, the operator changes; never the viewer
+├── activity_cli.py  `activity on|off|set|status`, `logs-account set|remove`
 ├── activity/        the per-address activity log (§8)
 │   ├── capture.py        DNS answers leaving the machine, read passively:
 │   │                     a packet ring per interface with a kernel filter,
@@ -93,8 +94,14 @@ src/smartdns_dash/
 │   │                     dnsdist answers on (or [activity] interfaces)
 │   ├── collector.py      the recorder: its own process (`collect`), a child
 │   │                     of the dashboard, in the same cgroup
-│   ├── store.py          day files: SQLite for recent days, gzip after
-│   └── search.py         searches and CSV, in a thread, cancellable
+│   ├── store.py          day files: SQLite for recent days, gzip after;
+│   │                     the size policy and housekeeping
+│   ├── search.py         searches and CSV, in a thread, cancellable
+│   ├── views.py          what Logs shows: an address, a name, a time
+│   │                     slice, a complaint
+│   ├── overview.py       the place's head: state, disk, days left, problems
+│   └── control.py        on/off and the settings: one implementation for
+│                         the panel and the command line
 ├── settings.py      writing config.ini; a change of access is on trial and
 │                    goes back by itself, after a restart too
 ├── settings_api.py  the Settings panel's routes
@@ -326,12 +333,16 @@ root on the box. Everything below follows from that.
   cached, and never echoed into an error message or a log line.
 - **Port safety**: ports belonging to the DNS/proxy stack are refused at config
   load and again before the server starts. See `preflight.RESERVED`.
-- **The activity log has its own account** (`logs`, made from the command
-  line by root). It sees the activity log and nothing else, and the operator
-  and the read-only account cannot see the activity log at all. Its sessions
-  are short. Every search and export is in the audit log, with what was
-  searched for, where the operator can read it. Recording is switched on from
-  the command line only, never from the panel.
+- **The activity log (Logs) is the operator's and the logs account's**, never
+  the read-only viewer's: no menu item, every route refuses (and the refusal
+  is audited), and the viewer's status, its live stream included, says only
+  whether it records. The optional `logs` account (made from the command line
+  by root) sees Logs and nothing else; its sessions are short. Every search,
+  export, download and change is in the audit log with what was asked.
+  Switching on runs the capture self-test and refuses with its reason;
+  switching off, and settings that delete days, take the server's name
+  typed; every change is a config write with a backup and a restart, the same
+  code as `activity on|off|set`.
 - **`/metrics`** exposes aggregate series only. Per-client byte counters there
   would be an accounting record by the back door, since Prometheus retains data
   far longer than the history window.
@@ -375,9 +386,19 @@ An address is still not a person, and the page, the CSV and the archive files
 all say so. The files are per day: SQLite for the recent days (30 by default),
 fast to search; then gzip, sorted by address, with an index beside it, until
 they are deleted (after 183 days by default). An archive day is plain text
-after `zcat`, so it can be copied to another server and read there. A disk
-limit stops the recording, and raises a critical event, before the disk is
-full; nothing is deleted early to make room.
+after `zcat`, so it can be copied to another server and read there. Beside
+it, a name index says which gzip members hold which names, so a domain on an
+archived day reads only those. Archiving reads 64 addresses at a time, so its
+memory does not grow with the day.
+
+The size limit is the smaller of `max_gb` and `max_share` of the disk. The
+recorder's hourly housekeeping deletes days past `keep_days`, archives days
+past `hot_days`, then, over the limit, deletes the oldest archived days
+(`at_limit = delete-oldest`) and archives the oldest fast days early (never
+today, never a day still being written). Fast days are never deleted to make
+room; if it still does not fit, recording stops with a critical event. The
+settings preview runs the same arithmetic forward at today's rate, so it says
+how many days a setting keeps before it is saved.
 
 The capture is one packet socket per interface, bound to it by name (Python
 looks the name up before binding, so there is no "every interface" form).
@@ -464,8 +485,8 @@ after a minute, for as long as the condition is open; the others do not.
 - **No automatic domain addition.** Ever. See §6.
 - **No JS build step, no CDN, no external fonts.** See §7.
 - **No per-connection figures in the history database or `/metrics`.** See
-  §8. The activity log is the one place that has them, behind its own
-  account.
+  §8. The activity log is the one place that has them, never for the
+  read-only account.
 - **No agent on the clients.** Everything is inferred from what the server can
   already see.
 - **It does not read the router.** The `Permited` address-list gates the DNAT

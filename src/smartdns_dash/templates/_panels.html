@@ -9,6 +9,7 @@
       </div>
       <button id="dbgGo" class="primary" data-i18n="dbg.watch">Watch</button>
       <button id="dbgStop" class="ghost" data-i18n="dbg.stop">Stop watching</button>
+      {% if role != 'viewer' %}<button id="dbgLogs" class="ghost" data-i18n="dbg.inLogs">In the log</button>{% endif %}
       <div class="field">
         <label for="dbgKnown" data-i18n="dbg.recent">Recent clients</label>
         <select id="dbgKnown"><option value=""></option></select>

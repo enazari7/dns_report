@@ -34,7 +34,7 @@
     <button id="eventsBtn" class="badge-btn hidden"
             data-i18n-title="hdr.events">{{ icon('events') }} <span id="eventsCount">0</span></button>
   </div>
-  {# Eight places. A place with more than one panel opens its first, and a
+  {# Nine places (eight for the read-only account, which has no Logs). A place with more than one panel opens its first, and a
      row of sub-tabs over the panel moves between them. The panels keep
      their old #names, so old links still work. #}
   <nav>
@@ -42,6 +42,7 @@
     <button class="navgrp" data-group="traffic" data-first="feed">{{ icon('feed') }}<span data-i18n="grp.traffic"></span></button>
     <button class="navgrp" data-group="domains" data-first="allow">{{ icon('allow') }}<span data-i18n="grp.domains"></span><span id="allowBadge" class="nav-count hidden"></span></button>
     <button class="navgrp" data-group="investigate" data-first="debug">{{ icon('debug') }}<span data-i18n="grp.investigate"></span></button>
+    {% if role != 'viewer' %}<button class="tab" data-tab="activity">{{ icon('activity') }}<span data-i18n="tab.activity"></span></button>{% endif %}
     <button class="navgrp" data-group="history" data-first="events">{{ icon('events') }}<span data-i18n="grp.history"></span></button>
     <button class="tab" data-tab="health">{{ icon('health') }}<span data-i18n="tab.health"></span></button>
     <button class="navgrp" data-group="tools" data-first="ports">{{ icon('ports') }}<span data-i18n="grp.tools"></span></button>
@@ -139,6 +140,7 @@
       </div>
     </section>
     {% include "_panels.html" %}
+    {% if role != 'viewer' %}{% include "_logs.html" %}{% endif %}
   </main>
 </div>
 
@@ -147,5 +149,6 @@
 <script src="{{ base }}/static/overview.js?v={{ version }}"></script>
 <script src="{{ base }}/static/health.js?v={{ version }}"></script>
 <script src="{{ base }}/static/settings.js?v={{ version }}"></script>
+{% if role != 'viewer' %}<script src="{{ base }}/static/logs.js?v={{ version }}"></script>{% endif %}
 </body>
 </html>

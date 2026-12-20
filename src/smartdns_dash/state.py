@@ -403,6 +403,8 @@ class AppState:
                             asyncio.create_task(self._poll_health())]
         if self.cfg.activity_enabled:
             self._tasks.append(asyncio.create_task(self._run_collector()))
+        elif os.path.isdir(self.cfg.activity_dir):
+            self._tasks.append(asyncio.create_task(self._tidy_activity()))
 
     async def stop(self) -> None:
         self.trial.stop()
@@ -573,6 +575,14 @@ class AppState:
         self._tasks = [t for t in self._tasks if not t.done()]
         self._tasks.append(asyncio.create_task(run()))
 
+    def _logs_summary(self) -> dict:
+        from .activity import overview
+        try:
+            return overview.summary(self.cfg)
+        except Exception as exc:  # noqa: BLE001 - the status goes on
+            return {"enabled": self.cfg.activity_enabled, "recording": False,
+                    "state": "unknown", "error": type(exc).__name__}
+
     def _status_once(self) -> dict:
         cfg = self.cfg
         watch = [cfg.domains]
@@ -610,6 +620,8 @@ class AppState:
             },
             "config_warnings": cfgwarnings(cfg),
             "history": self.store.stats(),
+            # The activity log (1.8.0). "logs" is the log files it reads.
+            "activity": self._logs_summary(),
             "alerts": {
                 "enabled": cfg.alerts_enabled,
                 "summary": self.alert_summary,
@@ -740,6 +752,8 @@ class AppState:
             # How this server reaches the other of its pair (since 1.6.0).
             "peer": {"method": peerapi.method(cfg),
                      "name": cfg.peer_name if cfg.peer_enabled else None},
+            # The activity log: whether it records and what is kept (1.8.0).
+            "logs": self._logs_summary(),
         }
 
     def _recent_failures(self, minutes: float) -> tuple[dict, list[dict]]:
@@ -928,6 +942,32 @@ class AppState:
             last_reason = reason
             await asyncio.sleep(wait)
 
+    ACTIVITY_TIDY_S = 3600
+
+    async def _tidy_activity(self) -> None:
+        """While nothing records, what is kept still follows the settings:
+        days past keep_days go, old fast days are archived, the size limit
+        holds. At start (a settings change restarts) and every hour."""
+        from .activity import search, store
+
+        def work() -> list[dict]:
+            search.low_priority()
+            return store.tidy(self.cfg)
+        # Its own thread: the lowest priority stays with it, not with a
+        # thread of the shared pool.
+        pool = ThreadPoolExecutor(1, "activity-tidy")
+        loop = asyncio.get_running_loop()
+        while True:
+            try:
+                done = await loop.run_in_executor(pool, work)
+                if done:
+                    print(f"activity log: housekeeping: {len(done)} days "
+                          "archived or deleted", flush=True)
+            except Exception as exc:  # noqa: BLE001 - said, tried again
+                print(f"activity log: housekeeping failed: "
+                      f"{type(exc).__name__}: {exc}", flush=True)
+            await asyncio.sleep(self.ACTIVITY_TIDY_S)
+
     async def _stop_collector(self) -> None:
         proc = self.collector_proc
         if proc is None or proc.returncode is not None:
@@ -975,18 +1015,39 @@ class AppState:
                        "گزارش فعالیت روشن است، اما جمع‌کنندهٔ آن پنج دقیقه است "
                        "خبری نداده: چیزی ثبت نمی‌شود. ژورنال سرویس را ببین."))]
         d = st.get("disk") or {}
+        if st.get("state") == "capped" and d.get("why") == "limit":
+            gb = (d.get("max_bytes") or 0) / (1 << 30)
+            return [alertmod.Finding(
+                "activity:capped", "activity", "critical", subject,
+                i18n.M(f"The activity log stopped recording: it reached its "
+                       f"size limit ({gb:.1f} GB) with only fast-search days "
+                       "left, which are never deleted to make room"
+                       + (", or it is set to stop at the limit" if
+                          self.cfg.activity_at_limit == "stop" else "")
+                       + ". Raise the limit or keep fewer fast-search days "
+                       "in Logs → Settings.",
+                       f"گزارش فعالیت دیگر ثبت نمی‌کند: به حد اندازه‌اش "
+                       f"({i18n.fa(round(gb, 1))} گیگابایت) رسیده و فقط روزهای "
+                       "جست‌وجوی سریع مانده‌اند که هیچ‌وقت برای جا باز کردن پاک "
+                       "نمی‌شوند"
+                       + ("، یا تنظیم شده که در حد متوقف شود" if
+                          self.cfg.activity_at_limit == "stop" else "")
+                       + ". حد را بالا ببر یا روزهای جست‌وجوی سریع را کم کن: "
+                       "لاگ‌ها ← تنظیمات."),
+                short=i18n.M("stopped at its size limit",
+                             "در حد اندازه متوقف شد"))]
         if st.get("state") == "capped":
             return [alertmod.Finding(
                 "activity:capped", "activity", "critical", subject,
                 i18n.M(f"The activity log stopped recording: the disk is "
                        f"{d.get('percent')}% full (the limit is "
-                       f"{d.get('max_percent')}%) or its directory reached "
-                       "its size limit. Nothing was deleted to make room. "
-                       "Free some space, or raise the limit in [activity].",
+                       f"{d.get('max_percent')}%). Nothing was deleted to make "
+                       "room. Free some space, or raise max_disk_percent in "
+                       "[activity].",
                        f"گزارش فعالیت دیگر ثبت نمی‌کند: دیسک {d.get('percent')}٪ "
-                       f"پر است (حد آن {d.get('max_percent')}٪) یا پوشهٔ آن به "
-                       "حد اندازه‌اش رسیده. برای جا باز کردن چیزی پاک نشد. کمی جا "
-                       "آزاد کن، یا حد را در [activity] بالا ببر."))]
+                       f"پر است (حد آن {d.get('max_percent')}٪). برای جا باز "
+                       "کردن چیزی پاک نشد. کمی جا آزاد کن، یا max_disk_percent "
+                       "را در [activity] بالا ببر."))]
         if d.get("warn"):
             return [alertmod.Finding(
                 "activity:disk", "activity", "warning", subject,

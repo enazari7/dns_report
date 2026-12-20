@@ -66,9 +66,10 @@ explanation sits behind the **?** beside its title.
 
 Old links to a panel (`#feed`, `#allow`, `#audit` …) still open it.
 
-The **activity log** is not in this menu. It answers "which address asked for
-which name, and when" for the last months, and only a separate account sees
-it; see [The activity log](#the-activity-log) below.
+**Logs** (since 1.8.0, after Investigate) is the activity log: "which address
+asked for which name, and when" for the last months, with its recording
+switch and its settings. The read-only account does not see it; see
+[The activity log](#the-activity-log) below.
 
 A **status strip** stays on top of every panel and answers three questions: is
 this server healthy, is the proxy working, and what is failing right now. The
@@ -112,12 +113,15 @@ the dashboard records, per client address, every DNS answer the server sends
 and every proxied connection (time, name, bytes, duration, result). It reads
 these passively: nothing in dnsdist, unbound or sniproxy is configured for it.
 
-Only the **logs** account sees it, and it sees nothing else:
+The operator switches it on in **Logs → Settings** (or `sudo
+smartdns-dashboard activity on`; the same self-test first, either way). An
+optional **logs** account sees the Logs place and nothing else; the read-only
+account never sees it.
 
 ```sh
-sudo smartdns-dashboard logs-account set --password-file /root/logs-password
 sudo smartdns-dashboard activity on       # tests the capture first
 sudo smartdns-dashboard activity status   # where it records, and whether
+sudo smartdns-dashboard logs-account set --password-file /root/logs-password
 ```
 
 It reads the interfaces that carry the addresses dnsdist answers on, found by
@@ -126,15 +130,24 @@ open, `activity on` refuses with the reason; on a running server, Health shows
 one critical condition with the reason and the dashboard tries again after 1,
 5 and 15 minutes, then every hour.
 
-Signing in as `logs` opens a page with one search: by address, by domain (and
-everything under it), and by a date and time range in the server's time; with
-a CSV export. The operator and the read-only account cannot open it, and every
-search and export is in the audit log with what was searched for.
+Its head says whether it records, where, the last answer seen, today's
+counts, how much disk it takes and how many days that keeps, with any problem
+first and its fix. One search box takes an address, a domain (and everything
+under it), both, or a time; it opens an address's profile (a day × hour map
+and the names it used), a domain's (which addresses asked), a time slice, or
+the rows, with a CSV of exactly what is shown. **Check a complaint** takes an
+address and a time and marks what went wrong ten minutes either side: names
+answered upstream although the site goes through us, failed connections,
+connections without a name, failed DNS answers, or silence. Every address in
+the live feed, Traffic, Tools and History opens it. Searches run in the
+background at the lowest priority and can be stopped; every search, export
+and change is in the audit log, so History shows who looked at what.
 
 The recent 30 days are fast to search; older days are kept compressed on the
-same server until 183 days, then deleted (`[activity]` in
-`config.example.ini`). A disk limit stops the recording, with a critical
-event, before the disk fills up.
+same server until 183 days, then deleted. A size limit (20 GB or 15% of the
+disk, the smaller) deletes the oldest archived days, or stops, as set; days
+still fast to search are never deleted to make room (`[activity]` in
+`config.example.ini`).
 
 **An address is not a person.** Addresses change hands, so a row says what an
 address did at a time, nothing more.

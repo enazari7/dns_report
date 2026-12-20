@@ -1,0 +1,344 @@
+"""The top of the Logs place: is it recording, how much is kept, how long
+the disk lasts, and what is wrong, in plain words with the fix.
+
+Everything here is cheap (a directory listing, a statvfs, three small reads
+of today's file): the header is refreshed while the place is open. The day
+files count their own rows as they are written (store.add_counts), so
+nothing is unpacked to say how much is in them.
+
+`plan()` is the one model of retention: what a set of settings keeps, how
+big that gets, and what it would delete now. The header, the settings
+preview and the collector's housekeeping all ask it.
+"""
+
+from __future__ import annotations
+
+import os
+import time
+
+from .. import i18n
+from ..config import Config
+from ..i18n import M
+from . import collector, interfaces, store
+
+GB = store.GB
+# Until a day has been archived here, an archived day is taken as this share
+# of a fast one (measured: 184 MB gzip from 372 MB SQLite at 10,000 users).
+ARCHIVE_RATIO = 0.5
+HEARTBEAT_LATE_S = 180
+WARN_AT = 0.9
+SIM_DAYS = 400
+
+
+Policy = store.Policy
+
+
+def _age(day: str, today: str) -> int:
+    return (store._utc_midnight(today) - store._utc_midnight(day)) // 86400
+
+
+def rates(have: dict[str, dict], today: str) -> dict:
+    """Bytes per day, from the last complete days: fast and archived."""
+    hot = [e["bytes"] for d, e in sorted(have.items())
+           if e["kind"] == "hot" and d < today][-7:]
+    arch = [e["bytes"] for d, e in sorted(have.items())
+            if e["kind"] == "archive"][-7:]
+    per_hot = sum(hot) / len(hot) if hot else 0
+    per_arch = sum(arch) / len(arch) if arch else per_hot * ARCHIVE_RATIO
+    return {"hot": int(per_hot), "archive": int(per_arch),
+            "measured": bool(hot), "archive_measured": bool(arch)}
+
+
+def plan(have: dict[str, dict], today: str, p: Policy, disk_bytes: int,
+         rate: dict | None = None) -> dict:
+    """What `p` does with what is kept now, and where it settles.
+
+    now      the days it would delete at once (too old, or over the limit
+             with delete-oldest), and the fast days it would archive
+    steady   days kept and bytes, once it has run long enough
+    stops_in days until recording would stop (stop, or only fast days
+             left over the limit); None if never"""
+    rate = rate or rates(have, today)
+    limit = p.limit(disk_bytes)
+    days = {d: dict(e) for d, e in have.items()}
+    delete, archive = [], []
+    for d, e in sorted(days.items()):
+        age = _age(d, today)
+        if age >= p.keep_days:
+            delete.append(d)
+        elif age >= p.hot_days and e["kind"] == "hot":
+            archive.append(d)
+    for d in delete:
+        days.pop(d)
+    for d in archive:
+        days[d] = {"kind": "archive",
+                   "bytes": int(days[d]["bytes"] * _shrink(rate))}
+    over, early = [], []
+    total = sum(e["bytes"] for e in days.values())
+    if limit and total > limit and p.at_limit == "delete-oldest":
+        for d in sorted(x for x, e in days.items() if e["kind"] ==
+                        "archive"):
+            if total <= limit:
+                break
+            total -= days.pop(d)["bytes"]
+            over.append(d)
+    if limit and total > limit:
+        # As housekeeping does: archive fast days early; delete none.
+        for d in sorted(x for x, e in days.items() if e["kind"] == "hot"
+                        and x < today):
+            if total <= limit:
+                break
+            small = int(days[d]["bytes"] * _shrink(rate))
+            total -= days[d]["bytes"] - small
+            days[d] = {"kind": "archive", "bytes": small}
+            early.append(d)
+    # Forward, a day at a time, at today's rate.
+    sim = [(_age(d, today), e["kind"], e["bytes"]) for d, e in days.items()]
+    stops_in = None
+    per_hot, per_arch = rate["hot"], rate["archive"]
+    for step in range(1, SIM_DAYS + 1):
+        if not per_hot:
+            break
+        sim = [(a + 1, k, b) for a, k, b in sim] + [(0, "hot", per_hot)]
+        sim = [(a, "archive", per_arch) if k == "hot" and a >= p.hot_days
+               else (a, k, b) for a, k, b in sim if a < p.keep_days]
+        total = sum(b for _, _, b in sim)
+        if limit and total > limit:
+            sim.sort(key=lambda x: -x[0])
+            if p.at_limit == "delete-oldest":
+                while total > limit and any(k == "archive" for _, k, _ in sim):
+                    i = next(i for i, x in enumerate(sim) if x[1] == "archive")
+                    total -= sim.pop(i)[2]
+            for i, (a, k, b) in enumerate(sim):
+                if total <= limit:
+                    break
+                if k == "hot" and a > 0:
+                    sim[i] = (a, "archive", per_arch)
+                    total -= b - per_arch
+            if total > limit:
+                stops_in = step
+                break
+    steady_days = len(sim)
+    steady_bytes = sum(b for _, _, b in sim)
+    return {
+        "limit": limit, "rate": rate,
+        "delete_now": sorted(delete + over), "too_old": sorted(delete),
+        "over_limit": sorted(over), "archive_now": sorted(archive + early),
+        "archive_early": sorted(early),
+        "steady_days": min(steady_days, p.keep_days) if per_hot else None,
+        "steady_bytes": steady_bytes if per_hot else None,
+        "stops_in": stops_in,
+        "fast_bytes": per_hot * p.hot_days,
+        "fast_fits": not limit or per_hot * p.hot_days <= limit,
+    }
+
+
+def _shrink(rate: dict) -> float:
+    """What archiving leaves of a fast day."""
+    return rate["archive"] / rate["hot"] if rate["hot"] else ARCHIVE_RATIO
+
+
+def _disk(base: str) -> tuple[int, int]:
+    path = base
+    while path and not os.path.exists(path):
+        path = os.path.dirname(path)
+    try:
+        st = os.statvfs(path or "/")
+    except (OSError, AttributeError):
+        return 0, 0
+    return st.f_blocks * st.f_frsize, st.f_bavail * st.f_frsize
+
+
+def header(cfg: Config, now: float | None = None) -> dict:
+    """Everything the status header of the Logs place shows."""
+    now = time.time() if now is None else now
+    base = cfg.activity_dir
+    today = store.day_of(now)
+    have = store.days(base) if os.path.isdir(base) else {}
+    disk_total, disk_free = _disk(base)
+    pol = Policy.of(cfg)
+    p = plan(have, today, pol, disk_total)
+    used = sum(e["bytes"] for e in have.values())
+    st = collector.read_status(cfg) or {}
+    counts = {}
+    if have.get(today, {}).get("kind") == "hot":
+        counts = store.day_counts(store.hot_path(base, today))
+    beat = float(st.get("updated") or 0)
+    state = ("off" if not cfg.activity_enabled else
+             st.get("state") or "starting")
+    where = st.get("interfaces") or {}
+    if not where and cfg.activity_interfaces:
+        where = {"interfaces": cfg.activity_interfaces, "source": "config"}
+    day_start = store._utc_midnight(today)
+    hot = sorted(d for d, e in have.items() if e["kind"] == "hot")
+    arch = sorted(d for d, e in have.items() if e["kind"] == "archive")
+    out = {
+        "enabled": cfg.activity_enabled, "state": state,
+        "interfaces": where.get("interfaces") or [],
+        "found_from": _why(where), "source": where.get("source") or "",
+        "addresses": where.get("addresses") or [],
+        "error": st.get("error") or "",
+        "capped_why": (st.get("disk") or {}).get("why") or "",
+        "disk_percent": (st.get("disk") or {}).get("percent"),
+        "disk_max_percent": cfg.activity_max_disk_percent,
+        "failed_since": st.get("failed_since"),
+        "last_answer": st.get("last_answer"),
+        "heartbeat": beat or None, "now": now,
+        "today": {**counts, "since": time.strftime(
+            "%H:%M", time.localtime(day_start)),
+            "since_ts": day_start},
+        "disk": {"used": used, "limit": p["limit"], "free": disk_free,
+                 "total": disk_total, "share": round(100 * used / p["limit"],
+                                                     1) if p["limit"] else
+                 None},
+        "rate": p["rate"],
+        "kept": {"hot": len(hot), "archived": len(arch),
+                 "from": min(have) if have else None},
+        "policy": {"hot_days": pol.hot_days, "keep_days": pol.keep_days,
+                   "max_gb": pol.max_gb, "max_share": pol.max_share,
+                   "at_limit": pol.at_limit},
+        "plan": {k: p[k] for k in ("steady_days", "steady_bytes", "stops_in",
+                                   "fast_fits", "fast_bytes")},
+        "sizes": [{"day": d, "kind": have[d]["kind"],
+                   "bytes": have[d]["bytes"]} for d in sorted(have)[-30:]],
+        "timezone": time.strftime("%Z", time.localtime(now)),
+    }
+    out["problems"] = problems(out, cfg)
+    return out
+
+
+def _why(where: dict) -> str:
+    if not where:
+        return ""
+    try:
+        return interfaces.Choice(
+            interfaces=list(where.get("interfaces") or []),
+            source=where.get("source") or "",
+            addresses=list(where.get("addresses") or []),
+            unmatched=list(where.get("unmatched") or [])).why()
+    except TypeError:
+        return ""
+
+
+def problems(h: dict, cfg: Config) -> list[dict]:
+    """What is wrong, worst first, each with what to do about it."""
+    out = []
+    d = h["disk"]
+    if h["state"] == "failed":
+        out.append({"level": "bad", "code": "capture", "text": M(
+            f"Not recording: {h['error']}",
+            f"ثبت نمی‌شود: {h['error']}"), "fix": M(
+            "Name the network interface the DNS answers leave by in the "
+            "settings below; the dashboard tries again after 1, 5 and 15 "
+            "minutes, then every hour.",
+            "در تنظیمات پایین، رابط شبکه‌ای را که جواب‌های DNS از آن خارج "
+            "می‌شوند نام ببر؛ داشبورد پس از ۱، ۵ و ۱۵ دقیقه و بعد هر ساعت "
+            "دوباره امتحان می‌کند."), "action": "settings"})
+    if h["state"] == "capped" and h.get("capped_why") == "disk":
+        out.append({"level": "bad", "code": "disk_full", "text": M(
+            f"Recording stopped: the disk is {h['disk_percent']}% full; it "
+            f"stops at {h['disk_max_percent']:g}%.",
+            f"ثبت متوقف شد: دیسک {i18n.fa(h['disk_percent'])}٪ پر است؛ در "
+            f"{i18n.fa(format(h['disk_max_percent'], 'g'))}٪ متوقف می‌شود."),
+            "fix": M("Free some space on the disk. Nothing of the log was "
+                     "deleted to make room.",
+                     "روی دیسک جا باز کن. چیزی از لاگ برای جا باز کردن پاک "
+                     "نشد.")})
+    elif h["state"] == "capped":
+        out.append({"level": "bad", "code": "capped", "text": M(
+            "Recording stopped: the log reached its limit"
+            + (" and only fast-search days are left" if
+               h["policy"]["at_limit"] == "delete-oldest" else "") + ".",
+            "ثبت متوقف شد: لاگ به حدش رسید"
+            + (" و فقط روزهای جست‌وجوی سریع مانده‌اند" if
+               h["policy"]["at_limit"] == "delete-oldest" else "") + "."),
+            "fix": M("Raise the limit, keep fewer days, or let it delete the "
+                     "oldest archived days.",
+                     "حد را بالا ببر، روزهای کمتری نگه دار، یا بگذار قدیمی‌ترین "
+                     "روزهای بایگانی پاک شوند."), "action": "settings"})
+    if (h["state"] == "recording" and h["heartbeat"]
+            and h["now"] - h["heartbeat"] > HEARTBEAT_LATE_S):
+        out.append({"level": "warn", "code": "late", "text": M(
+            "The recorder has not reported for "
+            f"{int((h['now'] - h['heartbeat']) // 60)} minutes.",
+            "ضبط‌کننده "
+            f"{i18n.fa(int((h['now'] - h['heartbeat']) // 60))} دقیقه است "
+            "خبری نداده."),
+            "fix": M("See Health; the service's journal says why.",
+                     "سلامت را ببین؛ ژورنال سرویس می‌گوید چرا.")})
+    if d["limit"] and d["used"] >= d["limit"] * WARN_AT and \
+            h["state"] != "capped":
+        stop = h["policy"]["at_limit"] == "stop"
+        out.append({"level": "warn", "code": "near", "text": M(
+            f"The log is at {d['share']}% of its limit."
+            + (" Recording stops when it is full." if stop else
+               " The oldest archived days are being deleted to stay under "
+               "it."),
+            f"لاگ به {i18n.fa(d['share'])}٪ حدش رسیده."
+            + (" وقتی پر شود ثبت متوقف می‌شود." if stop else
+               " قدیمی‌ترین روزهای بایگانی پاک می‌شوند تا زیر حد بماند.")),
+            "fix": M("Raise the limit or keep fewer days.",
+                     "حد را بالا ببر یا روزهای کمتری نگه دار."),
+            "action": "settings"})
+    pl = h["plan"]
+    if h["enabled"] and not pl["fast_fits"]:
+        out.append({"level": "warn", "code": "fast_too_big", "text": M(
+            f"{h['policy']['hot_days']} fast-search days take about "
+            f"{pl['fast_bytes'] / GB:.1f} GB at today's rate, more than the "
+            "limit.",
+            f"{i18n.fa(h['policy']['hot_days'])} روز جست‌وجوی سریع با آهنگ "
+            f"امروز حدود {i18n.fa(round(pl['fast_bytes'] / GB, 1))} گیگابایت "
+            "می‌شود، بیشتر از حد."),
+            "fix": M("Lower the fast-search days or raise the limit, or "
+                     "recording will stop.",
+                     "روزهای جست‌وجوی سریع را کم کن یا حد را بالا ببر، وگرنه ثبت "
+                     "متوقف می‌شود."), "action": "settings"})
+    if (h["enabled"] and pl["steady_days"] is not None
+            and pl["steady_days"] < h["policy"]["keep_days"]
+            and h["policy"]["at_limit"] == "delete-oldest"):
+        out.append({"level": "info", "code": "fewer_days", "text": M(
+            f"At today's rate the limit holds about {pl['steady_days']} days,"
+            f" not the {h['policy']['keep_days']} asked for.",
+            f"با آهنگ امروز حد حدود {i18n.fa(pl['steady_days'])} روز را نگه "
+            f"می‌دارد، نه {i18n.fa(h['policy']['keep_days'])} روزی که خواسته "
+            "شده."),
+            "fix": M("Raise the limit to keep them all.",
+                     "برای نگه داشتن همه، حد را بالا ببر."),
+            "action": "settings"})
+    if not h["enabled"]:
+        out.append({"level": "info", "code": "off", "text": M(
+            "Not recording. Nothing new is kept; what is kept stays until "
+            "it is older than the days to keep.",
+            "ثبت نمی‌شود. چیز تازه‌ای نگه داشته نمی‌شود؛ آن‌چه هست تا وقتی از "
+            "روزهای نگه‌داری قدیمی‌تر شود می‌ماند."),
+            "fix": M("Switch recording on: it tests the capture first.",
+                     "ثبت را روشن کن: اول ضبط را آزمایش می‌کند.")})
+    return out
+
+
+def summary(cfg: Config, now: float | None = None,
+            h: dict | None = None) -> dict:
+    """The `activity` block of the status: for `status --json`, the fleet loop,
+    Health and the Overview. Numbers about the log, none of its rows."""
+    h = h or header(cfg, now)
+    worst = next((p["level"] for p in h["problems"]
+                  if p["level"] in ("bad", "warn")), "")
+    return {
+        "enabled": h["enabled"],
+        "recording": h["state"] == "recording",
+        "state": h["state"],
+        "interface": ", ".join(h["interfaces"]),
+        "bytes": h["disk"]["used"], "limit": h["disk"]["limit"],
+        "days_kept": h["kept"]["hot"] + h["kept"]["archived"],
+        "keeps_days": h["plan"]["steady_days"],
+        "stops_in_days": h["plan"]["stops_in"],
+        "last_answer": h["last_answer"], "heartbeat": h["heartbeat"],
+        "problem": worst,
+        "problems": [p["code"] for p in h["problems"]
+                     if p["level"] in ("bad", "warn")],
+    }
+
+
+def viewer_summary(s: dict) -> dict:
+    """What the read-only account may see: whether it records, no more."""
+    return {k: s.get(k) for k in ("enabled", "recording", "state")}

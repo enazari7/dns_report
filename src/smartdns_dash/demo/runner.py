@@ -136,9 +136,13 @@ enabled = true
 path = {root}/history.db
 
 [activity]
-; Not recording: the demo cannot see packets. The rows are made up.
-enabled = false
+; The demo cannot see packets: a stand-in recorder (demo_recorder below)
+; writes made-up rows instead. A small limit, so the gauge has something
+; to show.
+enabled = true
 dir = {root}/activity
+hot_days = 14
+max_gb = 0.02
 
 [alerts]
 enabled = true
@@ -334,6 +338,92 @@ class Demo:
         shutil.rmtree(self.root, ignore_errors=True)
 
 
+async def demo_recorder(self) -> None:
+    """Stands in for `smartdns-dashboard collect`, which needs to see
+    packets: made-up answers and connections every few seconds, and the
+    status file the real one writes."""
+    import asyncio
+    import concurrent.futures
+    import random
+    import traceback
+
+    from ..activity import store
+
+    self.collector_since = time.time()
+    rng = random.Random()
+    # SQLite wants one thread for a connection: the writer gets its own.
+    one = concurrent.futures.ThreadPoolExecutor(1, "demo-recorder")
+    w = await asyncio.get_running_loop().run_in_executor(
+        one, store.Writer, self.cfg.activity_dir)
+    started, last = time.time(), None
+    tidied = 0.0
+    loop = asyncio.get_running_loop()
+
+    def tidy() -> None:
+        # What the real recorder's hour() does: housekeeping under the
+        # settings, with the day it writes left alone.
+        w.flush()
+        base = self.cfg.activity_dir
+        store.housekeeping(base, time.time(), store.Policy.of(self.cfg),
+                           store.disk(base, 99)["total_bytes"],
+                           w.open_days())
+    try:
+        while True:
+            try:
+                if time.time() - tidied > 3600:
+                    tidied = time.time()
+                    await loop.run_in_executor(one, tidy)
+                last = await _record_once(self.cfg, w, rng, started, last,
+                                          one)
+            except Exception:  # noqa: BLE001 - say why, and go on
+                traceback.print_exc()
+            await asyncio.sleep(5)
+    finally:
+        one.submit(w.close)
+        one.shutdown(wait=False)
+
+
+async def _record_once(cfg, w, rng, started: float, last: int | None,
+                       one) -> int | None:
+    import asyncio
+
+    from ..activity import collector as coll
+    from ..activity import store
+    from .world import DIRECT, HOSTS, client_ip
+
+    now = time.time()
+    events = []
+    # About as busy as the made-up days before it.
+    for _ in range(rng.choice((0,) * 8 + (1,))):
+        ip = client_ip(int(rng.expovariate(0.15)) % 40)
+        t = int(now - rng.random() * 5)
+        if rng.random() < 0.6:
+            name = rng.choice(HOSTS)[0]
+            events.append(("dns", (t, ip, name, 1, 0, True)))
+            events.append(("conn", (t + 1, ip, name,
+                                    rng.randint(2_000, 900_000),
+                                    rng.randint(300, 9_000),
+                                    rng.uniform(.2, 30), 0)))
+        else:
+            events.append(("dns", (t, ip, rng.choice(DIRECT), 1, 0, False)))
+        last = t
+
+    def write() -> None:
+        for kind, args in events:
+            (w.add_dns if kind == "dns" else w.add_conn)(*args)
+        w.flush()
+    await asyncio.get_running_loop().run_in_executor(one, write)
+    coll.write_file(cfg, {
+        "pid": os.getpid(), "started": started, "updated": now,
+        "state": "recording", "written": dict(w.written),
+        "dropped": 0, "not_kept": 0,
+        "disk": store.disk(cfg.activity_dir, 85, store.Policy.of(cfg)),
+        "interfaces": {"interfaces": ["eth0"], "source": "sockets",
+                       "addresses": ["192.0.2.53"], "unmatched": []},
+        "last_answer": last})
+    return last
+
+
 def run(port: int | None = None, clients: int = 12, rate: float = 8.0,
         trouble: bool = False) -> int:
     from .. import preflight, update
@@ -360,6 +450,8 @@ def run(port: int | None = None, clients: int = 12, rate: float = 8.0,
     try:
         demo.start()
         os.environ.update(demo.environ())
+        from ..state import AppState
+        AppState._run_collector = demo_recorder
         # The pretend systemd-run updates any copy, because it updates none.
         update.unavailable = lambda: None
         # Nor its name: a screenshot of the demo shows nothing real.

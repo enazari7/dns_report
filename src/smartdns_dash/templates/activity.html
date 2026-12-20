@@ -1,5 +1,6 @@
-{# The page of the logs account: the activity log and nothing else. None of
-   the dashboard's other panels or scripts are sent to it. #}
+{# The page of the logs account: the Logs place and nothing else. None of
+   the dashboard's other panels or scripts are sent to it; static/logs.js is
+   the same script the operator's panel runs. #}
 {% from "_icons.html" import icon, sprite %}
 {% include "_head.html" %}
 <body data-csrf="{{ csrf }}" data-base="{{ base }}" data-lang="{{ lang }}"
@@ -7,7 +8,7 @@
 {{ sprite() }}
 <header class="act-top">
   <strong class="mono">{{ server_name }}</strong>
-  <span data-i18n="act.title">Activity log</span>
+  <span data-i18n="act.title">Logs</span>
   <span class="chip warn mono">{{ user }}</span>
   <div class="side-tools end">
     <div class="seg" role="group" aria-label="Language">
@@ -22,41 +23,8 @@
   </div>
 </header>
 <main class="act-main">
-  <div id="actOff"></div>
-  <div class="card">
-    <div class="toolbar">
-      <h2 data-i18n="act.search">Search</h2>
-      <button id="actHelpBtn" class="ghost help-toggle" aria-expanded="false" aria-controls="actHelp">?</button>
-      <span id="actKept" class="meta end"></span>
-    </div>
-    <div id="actHelp" class="hint hidden">
-      <p data-i18n="act.notice"></p>
-      <p data-i18n="act.how"></p>
-    </div>
-    <form id="actForm" class="toolbar wrap" autocomplete="off">
-      <div class="field">
-        <label for="actIp" data-i18n="act.ip">IP address</label>
-        <input id="actIp" type="text" size="18" dir="ltr" inputmode="decimal" spellcheck="false">
-      </div>
-      <div class="field">
-        <label for="actDomain" data-i18n="act.domain">Domain</label>
-        <input id="actDomain" type="text" size="22" dir="ltr" spellcheck="false">
-      </div>
-      <div class="field">
-        <label for="actFrom" data-i18n="act.from">From</label>
-        <input id="actFrom" type="datetime-local" dir="ltr">
-      </div>
-      <div class="field">
-        <label for="actTo" data-i18n="act.to">To</label>
-        <input id="actTo" type="datetime-local" dir="ltr">
-      </div>
-      <button id="actGo" class="primary" type="submit" data-i18n="act.go">Search</button>
-      <button id="actCsv" class="ghost" type="button" data-i18n="act.csv">Export CSV</button>
-    </form>
-    <p class="meta" id="actTz"></p>
-  </div>
-  <div id="actOut"></div>
+  {% include "_logs.html" %}
 </main>
-<script src="{{ base }}/static/activity.js?v={{ version }}"></script>
+<script src="{{ base }}/static/logs.js?v={{ version }}"></script>
 </body>
 </html>

@@ -107,7 +107,8 @@ def shown(r: dict) -> dict:
 
 def search(base: str, q: Query, offset: int = 0,
            cancelled: Callable[[], bool] = lambda: False,
-           progress: Callable[[int, int], None] = lambda d, t: None) -> dict:
+           progress: Callable[[int, int], None] = lambda d, t: None,
+           keep: Callable[[dict], bool] | None = None) -> dict:
     """One page of rows in time order, the total, and a summary: per name
     for an address, per address for a domain."""
     want_rows = bool(q.ip) or not q.domain or (
@@ -120,6 +121,8 @@ def search(base: str, q: Query, offset: int = 0,
     def summarize(it: Iterator[dict]) -> Iterator[dict]:
         nonlocal total
         for r in it:
+            if keep is not None and not keep(r):
+                continue
             total += 1
             if q.ip:
                 e = by_name.setdefault(r["name"] or "(no SNI)", {
@@ -198,7 +201,8 @@ def cell(text: str) -> str:
 
 
 def csv_lines(base: str, q: Query, limit: int = EXPORT_MAX,
-              cancelled: Callable[[], bool] = lambda: False
+              cancelled: Callable[[], bool] = lambda: False,
+              keep: Callable[[dict], bool] | None = None
               ) -> tuple[Iterator[str], dict]:
     """The rows as CSV, a day at a time in time order. The dict counts the
     rows as they go out."""
@@ -218,7 +222,8 @@ def csv_lines(base: str, q: Query, limit: int = EXPORT_MAX,
             one = Query(max(q.t0, store._utc_midnight(day)),
                         min(q.t1, store._utc_midnight(day) + 86400),
                         q.ip, q.domain)
-            day_rows = sorted(rows(base, one, cancelled),
+            day_rows = sorted((r for r in rows(base, one, cancelled)
+                               if keep is None or keep(r)),
                               key=lambda r: (r["t"], r["ip"], r["kind"]))
             buf = io.StringIO()
             w = csv.writer(buf)
@@ -303,9 +308,46 @@ class Jobs:
                          daemon=True).start()
         return job
 
+    def run(self, owner: str, q: Query,
+            work: Callable[[Callable[[], bool],
+                            Callable[[int, int], None]], dict]) -> Job:
+        """Any search: `work(cancelled, progress)` returns the result. Two
+        at a time per session; a third cancels the oldest."""
+        with self._lock:
+            self._sweep()
+            mine = [j for j in self._jobs.values()
+                    if j.owner == owner and not j.done]
+            for j in mine[self.MAX_RUNNING - 1:]:
+                j.cancel.set()
+            job = Job(secrets.token_urlsafe(12), owner, q)
+            self._jobs[job.id] = job
+
+        def go() -> None:
+            low_priority()
+            try:
+                job.result = work(job.cancel.is_set, lambda d, t:
+                                  job.progress.__setitem__(slice(None),
+                                                           [d, t]))
+            except Exception as exc:  # noqa: BLE001 - said, not raised
+                job.error = f"the search failed ({type(exc).__name__})"
+            finally:
+                job.done = True
+        threading.Thread(target=go, name="logs-search", daemon=True).start()
+        return job
+
     def get(self, owner: str, job_id: str) -> Job | None:
         j = self._jobs.get(job_id)
         return j if j and j.owner == owner else None
+
+
+def low_priority() -> None:
+    """This thread at the lowest CPU priority (Linux: a thread has its own
+    nice value), under the service's own Nice and CPUQuota: a search waits
+    for the dashboard and for DNS, never the other way round."""
+    try:
+        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 19)
+    except (AttributeError, OSError):
+        pass
 
 
 def available(base: str) -> bool:
