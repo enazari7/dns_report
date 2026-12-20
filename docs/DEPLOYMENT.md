@@ -389,9 +389,14 @@ default, and only root switches it on, from a shell:
 ```sh
 # the one account that can see it; the password from a file, never argv
 sudo smartdns-dashboard logs-account set --password-file /root/logs-password
-sudo smartdns-dashboard activity on        # restarts the dashboard
-sudo smartdns-dashboard activity status    # recording? days kept? disk?
+sudo smartdns-dashboard activity on        # tests the capture, then restarts the dashboard
+sudo smartdns-dashboard activity status    # recording? where? days kept? disk?
 ```
+
+`activity on` first opens the capture once, where the recorder would, and
+prints `self-test: the network capture opens on eth0 (found from the
+addresses dnsdist listens on: …)`. If it cannot, it prints the reason and
+changes nothing.
 
 Nothing in dnsdist, unbound or sniproxy changes. The recorder is a child
 process of the dashboard, inside the same systemd unit and its limits. It
@@ -414,7 +419,24 @@ max_disk_percent = 85
 max_gb = 0
 ; how long a sign-in of the logs account lasts
 session_hours = 2
+; where to read the answers; empty: found by itself (below)
+interfaces =
 ```
+
+**Where it reads.** The interfaces that carry the addresses dnsdist answers
+on: the sockets on UDP port 53 outside loopback, or `SMARTDNS_BIND_IPS` while
+dnsdist is stopped. A wildcard (`0.0.0.0`, `::`) means every interface with an
+address of that kind. On a server whose answers leave by another interface
+than the one holding the address (two NICs, policy routing), name them:
+`interfaces = eth0, eth1`.
+
+**When it cannot.** If the capture does not open (no such interface, no
+permission), the recorder writes why and stops; the dashboard tries again
+after 1, 5 and 15 minutes, then every hour. One critical condition says so in
+Health and History, with the reason, and `activity status` shows
+`NOT RECORDING since …: cannot open the network capture on …`. A server with
+no DNS traffic at all is not an error: the recorder reports every minute
+regardless.
 
 At the limit the recording stops and a critical event says so; nothing is
 deleted early. A warning comes first, at 90% of the limit. Removing the

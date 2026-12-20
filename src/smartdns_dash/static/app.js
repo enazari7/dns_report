@@ -414,6 +414,14 @@ const STR = {
     'جابه‌جا می‌شوند، پس هر ناهمگونی به‌شکل رفتار متناوب ظاهر می‌شود — بازی‌ای ' +
     'که یک بار در میان کار می‌کند.'],
   'peer.fetching': ['fetching over SSH…', 'در حال دریافت با SSH…'],
+  'peer.apiMode':  ['Compared through the signed API', 'مقایسه از راه API امضاشده'],
+  'peer.apiAgain': ['Compare again', 'دوباره مقایسه کن'],
+  'peer.apiReading': ['reading the list of %n through the signed API…',
+                      'در حال خواندن لیست %n از راه API امضاشده…'],
+  'peer.apiMeta':  ['Paired with %n (%h): compared through the signed API, no SSH needed.',
+                    'جفت‌شده با %n (%h): از راه API امضاشده مقایسه شد، بدون نیاز به SSH.'],
+  'peer.apiDown':  ['Paired with %n (%h), but it does not answer: %m',
+                    'با %n (%h) جفت شده، اما جواب نمی‌دهد: %m'],
   'peer.onlyOn':   ['Only on %s (%n)', 'فقط روی %s (%n)'],
   'peer.counts':   ['%a: %x entries · %b: %y entries',
                     '%a: %x ورودی · %b: %y ورودی'],
@@ -1722,10 +1730,24 @@ function renderLookup(d) {
 let PASTE_HINT = null;
 let LAST_PEER = null;
 
+/* Paired, the comparison goes through the signed API by itself and the SSH
+   and paste ways are not offered: they are for servers that are not. */
 async function peerProbe() {
   try {
     const d = await api('/api/peer/probe');
     drawSyncCard(d);
+    const paired = !!(d.enabled && d.method === 'api');
+    $('peerApiCard').classList.toggle('hidden', !paired);
+    $('peerManual').classList.toggle('hidden', paired);
+    if (paired) {
+      const v = { n: d.name, h: d.host };
+      $('peerApiMeta').textContent = d.reachable ? t('peer.apiMeta', v)
+        : t('peer.apiDown', { ...v, m: msg(d.message) });
+      $('peerApiGo').disabled = !d.reachable;
+      if (d.reachable) await peerCompare(d.name);
+      else $('peerOut').innerHTML = '';
+      return;
+    }
     PASTE_HINT = d.paste_hint;
     $('peerPasteHint').textContent = msg(PASTE_HINT);
     $('peerMeta').textContent = d.enabled
@@ -1850,6 +1872,13 @@ function openSync(direction) {
 $('syncPreview').addEventListener('click', previewSync);
 $('syncDir').addEventListener('change', () => { $('syncOut').innerHTML = ''; });
 $('peerProbe').addEventListener('click', peerProbe);
+async function peerCompare(name) {
+  $('peerOut').innerHTML = `<div class="card"><div class="alert info">${esc(t('peer.apiReading', { n: name || PEER_NAME }))}</div></div>`;
+  try { LAST_PEER = await api('/api/peer/diff'); renderPeer(LAST_PEER); }
+  catch (e) { $('peerOut').innerHTML = `<div class="card"><div class="alert error">${esc(e.message)}</div></div>`; }
+}
+
+$('peerApiGo').addEventListener('click', () => peerCompare());
 $('peerFetch').addEventListener('click', async () => {
   $('peerOut').innerHTML = `<div class="card"><div class="alert info">${t('peer.fetching')}</div></div>`;
   try { LAST_PEER = await api('/api/peer/diff'); renderPeer(LAST_PEER); }

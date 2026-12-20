@@ -2,8 +2,9 @@ name: CI
 
 # One job, about two minutes. It installs exactly the versions a server gets
 # (requirements.txt with constraints.txt), lints, runs the test suite
-# offline, checks the frontend translation catalog, and runs the real
-# installer in a throwaway sandbox, also twice, paired with itself.
+# offline, checks the frontend translation catalog, runs the real
+# installer in a throwaway sandbox, also twice, paired with itself, and opens
+# the activity log's capture for real under the service's systemd settings.
 
 on:
   push:
@@ -74,3 +75,8 @@ jobs:
         # Two installs in network namespaces of their own, paired, and one
         # change applied to both through the signed peer API.
         run: sudo env "PATH=$PATH" "PYTHON=$(command -v python)" bash tests/peer_sandbox.sh
+
+      - name: Capture sandbox
+        # The activity log's capture opened for real on a veth interface of
+        # this machine, under the service unit's own systemd settings.
+        run: sudo env "PATH=$PATH" "PYTHON=$(command -v python)" bash tests/capture_sandbox.sh

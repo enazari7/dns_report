@@ -12,7 +12,8 @@ import time
 from collections.abc import Callable
 
 from . import auth, identity, settings
-from .activity import collector, store
+from .activity import collector, interfaces, store
+from .activity.capture import CaptureError
 
 MIN_PASSWORD = 12
 
@@ -22,7 +23,8 @@ def add_parsers(sub) -> None:
         "activity", help="the per-address activity log: switch it on or off, "
                          "or show what is kept")
     a = ac.add_subparsers(dest="activity_cmd", required=True)
-    a.add_parser("on", help="start recording (restarts the dashboard)")
+    a.add_parser("on", help="test the network capture, then start "
+                            "recording (restarts the dashboard)")
     a.add_parser("off", help="stop recording; what is kept stays until "
                              "keep_days")
     a.add_parser("status", help="what is kept, and how much disk it takes")
@@ -51,7 +53,26 @@ def run(cfg, args, audit: Callable) -> int:
     return _set_account(cfg, args, audit)
 
 
+def self_test(cfg) -> tuple[bool, str]:
+    """Open the capture once, where the collector would, and close it."""
+    try:
+        cap, choice = collector.open_capture(cfg)
+    except CaptureError as exc:
+        return False, str(exc)
+    cap.close()
+    return True, (f"the network capture opens on "
+                  f"{', '.join(choice.interfaces)} ({choice.why()})")
+
+
 def _switch(cfg, on: bool, audit: Callable) -> int:
+    if on:
+        ok, said = self_test(cfg)
+        if not ok:
+            print(f"refused, nothing was changed: {said}", file=sys.stderr)
+            audit(cfg, "failed", cfg.activity_dir, action="activity:on",
+                  detail=f"self-test: {said}"[:2000])
+            return 2
+        print(f"  self-test: {said}")
     if on and not cfg.logs_username:
         print("note: nobody can search it yet. Make the account with\n"
               "  smartdns-dashboard logs-account set", file=sys.stderr)
@@ -160,9 +181,29 @@ def _status(cfg) -> int:
           f"{d['max_percent']}%"
           + (f" or {d['max_bytes'] / (1 << 30):.0f} GB" if d["max_bytes"]
              else ""))
+    if cfg.activity_enabled or cfg.activity_interfaces:
+        choice = interfaces.find(cfg)
+        print("  capture on   " + (f"{', '.join(choice.interfaces)} "
+                                   f"({choice.why()})" if not choice.error
+                                   else f"nowhere: {choice.error}"))
     st = collector.read_status(cfg)
     if st:
-        age = time.time() - st.get("updated", 0)
-        print(f"  collector    {st.get('state')}, {age:.0f} s ago; "
-              f"rows not kept: {st.get('dropped', 0) + st.get('not_kept', 0)}")
+        age = time.time() - float(st.get("updated") or 0)
+        if st.get("state") == "failed":
+            since = time.strftime("%Y-%m-%d %H:%M", time.localtime(
+                float(st.get("failed_since") or 0)))
+            print(f"  collector    NOT RECORDING since {since}: "
+                  f"{st.get('error')}")
+            print("               the dashboard tries again after 1, 5 and "
+                  "15 minutes, then every hour")
+        else:
+            last = st.get("last_answer")
+            print(f"  collector    {st.get('state')}, {age:.0f} s ago; "
+                  f"rows not kept: "
+                  f"{st.get('dropped', 0) + st.get('not_kept', 0)}")
+            print("  last answer  " + (time.strftime(
+                "%Y-%m-%d %H:%M:%S", time.localtime(last)) if last else
+                "none seen yet"))
+    elif cfg.activity_enabled:
+        print("  collector    has not reported yet")
     return 0

@@ -4,6 +4,44 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.7.1]
+
+The activity log records. In 1.7.0 it could not start on any server.
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`.
+Nothing changes in dnsdist, unbound or sniproxy, and nothing to do on a server
+where the activity log is off. Where it is on, it starts recording after the
+update; `smartdns-dashboard activity status` says on which interface.
+
+### Fixed
+- **The activity log recorded nothing.** Its recorder asked the kernel for
+  the network interface with an empty name, which no machine has, so it ended
+  at once (`OSError: [Errno 19] No such device`) and was started again every
+  few minutes, on every server. It now opens one capture per interface, by
+  name.
+- **Which interfaces, found rather than assumed:** the ones carrying the
+  addresses dnsdist answers on (the sockets on UDP port 53, or
+  `SMARTDNS_BIND_IPS` while dnsdist is stopped). `[activity] interfaces`
+  names them instead, for a server whose answers leave by another interface.
+- **A capture that cannot open is said once, with the reason**
+  ("cannot open the network capture on eth1: …"), as one critical condition
+  in Health and History, and in `activity status`. The recorder is no longer
+  started again every few minutes: after 1, 5 and 15 minutes, then every
+  hour.
+- **Domains > Compare servers** on a paired server compares through the
+  signed API by itself, and no longer offers "Fetch & diff over SSH" or the
+  paste box; those stay for servers that are not paired.
+
+### Added
+- `activity on` opens the capture once before switching on, and says where
+  it opened or refuses with the exact error, changing nothing.
+- `activity status` says where it captures and why there, when it last saw an
+  answer, and since when it has not been recording, if it is not.
+- A sandbox test that opens the capture on a real interface under the same
+  systemd settings as the service, records answers through it, and checks the
+  report every minute with no traffic at all (`tests/capture_sandbox.sh`, also
+  in CI).
+
 ## [1.7.0]
 
 Paired servers can make their domain files identical, the menu is shorter,

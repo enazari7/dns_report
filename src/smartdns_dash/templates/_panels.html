@@ -210,7 +210,14 @@
     </div>
     <div id="syncOut"></div>
   </div>
-  <div class="grid2">
+  <div class="card hidden" id="peerApiCard">
+    <div class="toolbar">
+      <h2 data-i18n="peer.apiMode">Compared through the signed API</h2>
+      <button id="peerApiGo" class="ghost end" data-i18n="peer.apiAgain">Compare again</button>
+    </div>
+    <p id="peerApiMeta" class="hint"></p>
+  </div>
+  <div class="grid2" id="peerManual">
     <div class="card">
       <h2 data-i18n="peer.sshMode">Over SSH</h2>
       <div class="btn-line">

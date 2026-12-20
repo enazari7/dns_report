@@ -116,9 +116,15 @@ Only the **logs** account sees it, and it sees nothing else:
 
 ```sh
 sudo smartdns-dashboard logs-account set --password-file /root/logs-password
-sudo smartdns-dashboard activity on
-sudo smartdns-dashboard activity status
+sudo smartdns-dashboard activity on       # tests the capture first
+sudo smartdns-dashboard activity status   # where it records, and whether
 ```
+
+It reads the interfaces that carry the addresses dnsdist answers on, found by
+itself (`[activity] interfaces` names them instead). If the capture cannot
+open, `activity on` refuses with the reason; on a running server, Health shows
+one critical condition with the reason and the dashboard tries again after 1,
+5 and 15 minutes, then every hour.
 
 Signing in as `logs` opens a page with one search: by address, by domain (and
 everything under it), and by a date and time range in the server's time; with

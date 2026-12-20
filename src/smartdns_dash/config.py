@@ -83,6 +83,9 @@ class Config:
     activity_max_disk_percent: float = 85.0
     activity_max_gb: float = 0.0
     activity_session_hours: int = 2
+    # Where to read the answers. Empty: found from the addresses dnsdist
+    # answers on (activity/interfaces.py). 1.7.1.
+    activity_interfaces: list[str] = field(default_factory=list)
 
     # [history]
     history_enabled: bool = True
@@ -516,6 +519,8 @@ def load(path: str | None = None) -> Config:
     c.activity_max_gb = gf("activity", "max_gb", c.activity_max_gb)
     c.activity_session_hours = gi("activity", "session_hours",
                                   c.activity_session_hours)
+    c.activity_interfaces = _split_list(
+        (g("activity", "interfaces", "") or "").replace(" ", ","))
 
     c.history_enabled = gb("history", "enabled", c.history_enabled)
     c.history_path = g("history", "path", c.history_path)
@@ -681,6 +686,13 @@ def _validate(c: Config) -> None:
         problems.append("[activity] max_gb must be 0 (no limit) or more.")
     if not 1 <= c.activity_session_hours <= 24:
         problems.append("[activity] session_hours must be 1 to 24.")
+    for name in c.activity_interfaces:
+        if (len(name) > 15 or name in (".", "..") or name == "lo"
+                or not all(ch.isalnum() or ch in "-_." for ch in name)):
+            problems.append(
+                f"[activity] interfaces: {name!r} is not an interface name "
+                "that can be recorded (up to 15 letters, digits, - _ and .; "
+                "not lo).")
     if c.alerts_min_severity not in ("critical", "warning", "info"):
         problems.append(
             "[alerts] min_severity must be critical, warning or info.")
