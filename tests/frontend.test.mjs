@@ -937,3 +937,65 @@ test('"apply to both" refused for differing files is yellow and offers the sync'
   assert.doesNotMatch(out, /alert error/);
   assert.match(out, /id="openSync"/);
 });
+
+/* ================= Compare servers: paired or not ================= */
+
+/** The classes an element is given, for the elements a test looks at. */
+const classesOf = (el) => {
+  const s = new Set();
+  el.classList = {
+    add: (c) => s.add(c), remove: (c) => s.delete(c), contains: (c) => s.has(c),
+    toggle: (c, on) => ((on ?? !s.has(c)) ? s.add(c) : s.delete(c)),
+  };
+  return s;
+};
+const PROBE = { enabled: true, reachable: true, name: 'BRAVO', host: '192.0.2.2',
+  message: { en: 'ok', fa: 'ok' }, paste_hint: { en: 'paste', fa: 'paste' } };
+const SAME = { in_sync: true, message: { en: 'The two lists are identical', fa: 'x' },
+  my_name: 'ALPHA', my_count: 2, their_name: 'BRAVO', their_count: 2,
+  only_mine: [], only_theirs: [] };
+
+test('paired servers are compared through the API by themselves, without SSH or paste', async () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  p.$('syncDir').options = [{}, {}];      // the sync card's two directions
+  const manual = classesOf(p.$('peerManual')), card = classesOf(p.$('peerApiCard'));
+  const [probe] = await p.asked('peerProbe()');
+  assert.equal(probe.path, '/api/peer/probe');
+  const next = await p.asked(() => probe.reply({ ...PROBE, method: 'api' }));
+  assert.deepEqual(next.map((r) => r.path), ['/api/peer/diff']);
+  assert.ok(manual.has('hidden'), 'the SSH and paste cards are hidden');
+  assert.ok(!card.has('hidden'));
+  assert.match(p.$('peerApiMeta').textContent, /signed API, no SSH needed/);
+  await next[0].reply(SAME);
+  assert.match(p.$('peerOut').innerHTML, /class="alert ok"><strong>The two lists are identical/);
+  // And again on request, the same way.
+  const again = await p.asked('peerCompare()');
+  assert.deepEqual(again.map((r) => r.path), ['/api/peer/diff']);
+});
+
+test('a paired server that does not answer says so, and offers no SSH instead', async () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  p.$('syncDir').options = [{}, {}];
+  const manual = classesOf(p.$('peerManual'));
+  const [probe] = await p.asked('peerProbe()');
+  const next = await p.asked(() => probe.reply({ ...PROBE, method: 'api', reachable: false,
+    message: { en: 'timed out', fa: 'x' } }));
+  assert.deepEqual(next, []);
+  assert.ok(manual.has('hidden'));
+  assert.equal(p.$('peerApiGo').disabled, true);
+  assert.match(p.$('peerApiMeta').textContent, /does not answer: timed out/);
+});
+
+test('a server that is not paired keeps SSH and paste, and compares only when asked', async () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  const manual = classesOf(p.$('peerManual')), card = classesOf(p.$('peerApiCard'));
+  const [probe] = await p.asked('peerProbe()');
+  const next = await p.asked(() => probe.reply({ ...PROBE, method: 'ssh' }));
+  assert.deepEqual(next, []);
+  assert.ok(!manual.has('hidden'));
+  assert.ok(card.has('hidden'));
+  assert.equal(p.$('peerFetch').disabled, false);
+});

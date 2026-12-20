@@ -6,9 +6,11 @@ so the queries need not be seen at all. Nothing in dnsdist, unbound or
 sniproxy is touched or configured, and nothing binds to a port: an AF_PACKET
 socket reads copies of packets that are leaving the machine anyway.
 
-The kernel does the filtering (a classic BPF program, below): only outgoing
-UDP packets from port 53 on interfaces other than loopback reach this
-process. dnsdist talking to unbound on 127.0.0.1 is left out. The packets
+One socket per interface, bound to it by name: the interfaces that carry
+the addresses dnsdist answers on (interfaces.py finds them). The kernel does
+the filtering (a classic BPF program, below): only outgoing UDP packets from
+port 53, not on loopback, reach this process. dnsdist talking to unbound on
+127.0.0.1 is left out. The packets
 arrive through a TPACKET_V3 ring shared with the kernel, a block of many
 packets at a time, without a system call per packet. Measured at about 0.25%
 of a core per 1,000 queries a second.
@@ -284,13 +286,63 @@ def walk_block(ring: bytes | mmap.mmap | memoryview, base: int
         at += nxt
 
 
-class Capture:
-    """The socket and its ring. Needs root (CAP_NET_RAW). `read` hands every
-    answer of the blocks that are ready to `sink(second, Answer)`."""
+class CaptureError(Exception):
+    """The capture could not be opened: the message says on which interface
+    and why, in the operating system's words."""
 
-    def __init__(self, ours: frozenset[bytes],
+    where = None        # the interfaces.Choice it was opened with, if any
+
+
+class _Ring:
+    """One interface: its socket and the ring it shares with the kernel."""
+
+    def __init__(self, interface: str, prog: ctypes.Array, count: int):
+        # Protocol 0: the socket receives nothing until it is bound, so not a
+        # packet of another interface reaches the ring in between.
+        s = socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, 0)
+        try:
+            # The filter before anything can arrive: attached before the
+            # ring and before the bind.
+            s.setsockopt(socket.SOL_SOCKET, SO_ATTACH_FILTER, struct.pack(
+                "HL", count, ctypes.addressof(prog)))
+            s.setsockopt(SOL_PACKET, PACKET_VERSION, TPACKET_V3)
+            s.setsockopt(SOL_PACKET, PACKET_RX_RING, struct.pack(
+                "IIIIIII", BLOCK, BLOCKS, FRAME, BLOCK * BLOCKS // FRAME,
+                RETIRE_MS, 0, 0))
+            self.ring = mmap.mmap(s.fileno(), BLOCK * BLOCKS)
+            try:
+                # By name: Python looks the name up (SIOCGIFINDEX) before it
+                # binds, so an empty name is ENODEV, never "every interface".
+                s.bind((interface, ETH_P_ALL))
+            except BaseException:
+                self.ring.close()
+                raise
+        except BaseException:
+            s.close()
+            raise
+        self.interface = interface
+        self.sock = s
+        self.block = 0
+
+    def close(self) -> None:
+        try:
+            self.ring.close()
+        finally:
+            self.sock.close()
+
+
+class Capture:
+    """One socket and ring per interface. Needs root (CAP_NET_RAW). `read`
+    hands every answer of the blocks that are ready to
+    `sink(second, Answer)`. Opening any of the interfaces fails: nothing is
+    left open, and CaptureError says which one and why."""
+
+    def __init__(self, ours: frozenset[bytes], interfaces: list[str],
                  loopback: str = "lo"):
+        if not interfaces:
+            raise CaptureError("no interface to open the network capture on")
         self.ours = ours
+        self.interfaces = list(interfaces)
         try:
             lo = socket.if_nametoindex(loopback)
         except OSError:
@@ -298,44 +350,29 @@ class Capture:
         prog = bpf_program(lo)
         insns = b"".join(struct.pack("HBBI", *i) for i in prog)
         self._prog = ctypes.create_string_buffer(insns)
-        s = socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM,
-                          socket.htons(ETH_P_ALL))
-        try:
-            # The filter before anything can arrive unfiltered: attached
-            # before the ring and before the bind.
-            s.setsockopt(socket.SOL_SOCKET, SO_ATTACH_FILTER, struct.pack(
-                "HL", len(prog), ctypes.addressof(self._prog)))
-            s.setsockopt(SOL_PACKET, PACKET_VERSION, TPACKET_V3)
-            s.setsockopt(SOL_PACKET, PACKET_RX_RING, struct.pack(
-                "IIIIIII", BLOCK, BLOCKS, FRAME, BLOCK * BLOCKS // FRAME,
-                RETIRE_MS, 0, 0))
-            self.ring = mmap.mmap(s.fileno(), BLOCK * BLOCKS)
-            s.bind(("", ETH_P_ALL))
-        except BaseException:
-            s.close()
-            raise
-        self.sock = s
+        self.rings: list[_Ring] = []
+        for name in self.interfaces:
+            try:
+                self.rings.append(_Ring(name, self._prog, len(prog)))
+            except OSError as exc:
+                self.close()
+                raise CaptureError(
+                    f"cannot open the network capture on {name}: {exc}"
+                ) from None
         self._poll = select.poll()
-        self._poll.register(s, select.POLLIN)
-        self._block = 0
+        for r in self.rings:
+            self._poll.register(r.sock, select.POLLIN)
         self.packets = 0
         self.unreadable = 0
 
-    def read(self, sink: Callable[[int, Answer], None],
-             wait_ms: int = 500) -> int:
-        """Everything that is ready; waits up to `wait_ms` if nothing is."""
+    def _drain(self, r: _Ring, sink: Callable[[int, Answer], None]) -> int:
         got = 0
         while True:
-            base = self._block * BLOCK
-            status = struct.unpack_from("I", self.ring, base + 8)[0]
-            if not status & TP_STATUS_USER:
-                if got:
-                    return got
-                self._poll.poll(wait_ms)
-                status = struct.unpack_from("I", self.ring, base + 8)[0]
-                if not status & TP_STATUS_USER:
-                    return 0
-            for sec, pkt in walk_block(self.ring, base):
+            base = r.block * BLOCK
+            if not struct.unpack_from("I", r.ring, base + 8)[0] \
+                    & TP_STATUS_USER:
+                return got
+            for sec, pkt in walk_block(r.ring, base):
                 self.packets += 1
                 a = parse_answer(pkt, self.ours)
                 if a is None:
@@ -343,20 +380,33 @@ class Capture:
                 else:
                     sink(sec, a)
                     got += 1
-            struct.pack_into("I", self.ring, base + 8, 0)   # back to kernel
-            self._block = (self._block + 1) % BLOCKS
+            struct.pack_into("I", r.ring, base + 8, 0)     # back to kernel
+            r.block = (r.block + 1) % BLOCKS
+
+    def read(self, sink: Callable[[int, Answer], None],
+             wait_ms: int = 500) -> int:
+        """Everything that is ready; waits up to `wait_ms` if nothing is.
+        Returns, also with no traffic at all, after `wait_ms` at the most."""
+        got = sum(self._drain(r, sink) for r in self.rings)
+        if got:
+            return got
+        self._poll.poll(wait_ms)
+        return sum(self._drain(r, sink) for r in self.rings)
 
     def stats(self) -> dict:
         """The kernel's count since the last call: seen and dropped."""
-        seen, drops, _ = struct.unpack(
-            "III", self.sock.getsockopt(SOL_PACKET, PACKET_STATISTICS, 12))
+        seen = drops = 0
+        for r in self.rings:
+            a, b, _ = struct.unpack("III", r.sock.getsockopt(
+                SOL_PACKET, PACKET_STATISTICS, 12))
+            seen += a
+            drops += b
         return {"kernel_packets": seen, "kernel_drops": drops}
 
     def close(self) -> None:
-        try:
-            self.ring.close()
-        finally:
-            self.sock.close()
+        rings, self.rings = self.rings, []
+        for r in rings:
+            r.close()
 
 
 def our_addresses(addresses: list[str]) -> frozenset[bytes]:

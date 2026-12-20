@@ -1,0 +1,216 @@
+#!/usr/bin/env bash
+#
+# The activity log's capture, for real: the collector opens it on a veth
+# interface of this machine (not in a network namespace of its own), under
+# the same systemd settings as the dashboard's unit, and records the DNS
+# answers that leave by it. As root, on a machine with systemd:
+#
+#   sudo bash tests/capture_sandbox.sh
+#
+# What it shows:
+#   - `activity on` tests the capture first: it names the interface it found
+#     from the address the "dnsdist" here answers on, or refuses with the
+#     operating system's reason and changes nothing;
+#   - the collector, started by systemd-run with every setting of the
+#     [Service] section of deploy/smartdns-dashboard.service (PrivateTmp,
+#     ProtectHome, MemoryMax, CPUQuota, Nice, ...), finds that interface,
+#     reports every minute with no traffic at all, and records answers;
+#   - on an interface that does not exist it ends with exit code 3 and says
+#     why in its status file, without a traceback.
+#
+# The "dnsdist" is a few lines of Python answering on 198.51.100.1:53; the
+# client asks from a network namespace at the other end of the veth pair.
+# Nothing reaches the internet. Everything is removed at the end.
+set -euo pipefail
+
+[ "$(id -u)" = 0 ] || { echo "run as root: it makes interfaces and units"; exit 2; }
+[ -d /run/systemd/system ] || { echo "needs systemd (systemd-run)"; exit 2; }
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PY="$(command -v "${PYTHON:-python3}")"
+case "$PY" in /tmp/*|/var/tmp/*)
+  echo "the unit has PrivateTmp: use a Python that is not under /tmp ($PY)"; exit 2;;
+esac
+n=$$; NS=capns$n; VA=capa$n; VB=capb$n
+HERE=198.51.100.1; THERE=198.51.100.2; SPOOF=203.0.113.80
+W=/var/lib/smartdns-capsandbox-$n           # not /tmp: PrivateTmp hides it
+UNIT=smartdns-capsandbox-$n
+RESP=""
+
+cleanup() {
+  systemctl stop "$UNIT.service" "$UNIT-bad.service" 2>/dev/null || true
+  systemctl reset-failed "$UNIT.service" "$UNIT-bad.service" 2>/dev/null || true
+  [ -n "$RESP" ] && kill "$RESP" 2>/dev/null || true
+  ip link del "$VA" 2>/dev/null || true
+  ip netns del "$NS" 2>/dev/null || true
+  rm -rf "$W" "/var/lib/$UNIT" "/run/$UNIT"
+}
+trap cleanup EXIT
+fail() { echo "FAILED: $*"; [ -f "$W/collect.log" ] && { echo "--- collector output"; cat "$W/collect.log"; }; echo "CAPTURE SANDBOX FAILED"; exit 1; }
+
+mkdir -p "$W/etc" "$W/log" "$W/backups"
+cp -r "$REPO/src" "$W/src"
+export PYTHONPATH="$W/src" PYTHONDONTWRITEBYTECODE=1
+
+# -- the network: a veth pair, our end here, the client's in a namespace ----
+ip netns add "$NS"
+ip link add "$VA" type veth peer name "$VB" netns "$NS"
+ip addr add "$HERE/30" dev "$VA"; ip link set "$VA" up
+ip -n "$NS" addr add "$THERE/30" dev "$VB"
+ip -n "$NS" link set "$VB" up; ip -n "$NS" link set lo up
+
+# -- "dnsdist": one A answer per question; proxied.example gets our address --
+cat > "$W/answer.py" <<EOF
+import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind(("$HERE", 53))
+while True:
+    q, peer = s.recvfrom(512)
+    i = 12
+    while q[i]:
+        i += 1 + q[i]
+    ip = "$SPOOF" if b"\x07proxied" in q[12:i] else "203.0.113.20"
+    s.sendto(q[:2] + b"\x81\x80" + q[4:6] + b"\x00\x01\x00\x00\x00\x00"
+             + q[12:i + 5] + b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04"
+             + socket.inet_aton(ip), peer)
+EOF
+"$PY" "$W/answer.py" & RESP=$!
+for _ in $(seq 50); do grep -q ":0035 " /proc/net/udp && break; sleep 0.1; done
+
+# -- a config like an installed one, everything under $W ---------------------
+cat > "$W/etc/domains.txt" <<'EOF'
+# proxied
+proxied.example
+EOF
+echo "SMARTDNS_PUBLIC_IP=$SPOOF" > "$W/etc/smartdns.env"
+: > "$W/log/https_access.log"; : > "$W/log/http_access.log"
+"$PY" - "$REPO/config.example.ini" "$W" <<'EOF'
+import sys
+from smartdns_dash import auth, settings
+src, w = sys.argv[1], sys.argv[2]
+text = open(src).read()
+for s, k, v in [
+        ("server", "port", "19555"),
+        ("auth", "password_hash", auth.hash_password("a-long-sandbox-password")),
+        ("auth", "secret_key", auth.new_secret_key()),
+        ("paths", "domains", f"{w}/etc/domains.txt"),
+        ("paths", "generated_proxy", f"{w}/etc/domains.proxy"),
+        ("paths", "dnsdist_conf", f"{w}/etc/dnsdist.conf"),
+        ("paths", "env_file", f"{w}/etc/smartdns.env"),
+        ("paths", "backup_dir", f"{w}/backups"),
+        ("paths", "https_log", f"{w}/log/https_access.log"),
+        ("paths", "http_log", f"{w}/log/http_access.log"),
+        ("paths", "error_log", f"{w}/log/error.log"),
+        ("paths", "update_log", f"{w}/log/update.log"),
+        ("history", "path", f"{w}/history.db"),
+        ("activity", "dir", f"{w}/activity")]:
+    text = settings.set_ini(text, s, k, v)
+open(f"{w}/config.ini", "w").write(text)
+text = settings.set_ini(text, "activity", "interfaces", "nosuch0")
+text = settings.set_ini(text, "activity", "enabled", "true")
+text = settings.set_ini(text, "activity", "dir", f"{w}/activity-bad")
+text = settings.set_ini(text, "history", "path", f"{w}/history-bad.db")
+open(f"{w}/bad.ini", "w").write(text)
+EOF
+chmod 600 "$W/config.ini" "$W/bad.ini"
+dash() { "$PY" -m smartdns_dash "$@"; }
+
+echo "== activity on: the self-test"
+dash -c "$W/bad.ini" activity on > "$W/on-bad.out" 2>&1 && fail "accepted a missing interface"
+cat "$W/on-bad.out"
+grep -q "refused, nothing was changed: cannot open the network capture on nosuch0: \[Errno 19\] No such device" "$W/on-bad.out" \
+  || fail "the refusal does not give the reason"
+dash -c "$W/config.ini" activity on > "$W/on.out" 2>&1 || { cat "$W/on.out"; fail "activity on"; }
+cat "$W/on.out"
+grep -qE "self-test: the network capture opens on ([a-z0-9]+, )*$VA[ ,].*found from the addresses dnsdist listens on: .*$HERE" "$W/on.out" \
+  || fail "the self-test did not find $VA from $HERE"
+grep -q "^enabled = true" "$W/config.ini" || fail "not switched on"
+
+# -- the unit's settings, from the unit file itself --------------------------
+props=()
+while IFS= read -r line; do
+  case "$line" in ''|'#'*|'['*) continue ;; esac
+  key=${line%%=*}
+  case "$key" in
+    Type|ExecStart|Restart|RestartSec|WorkingDirectory|StandardOutput|StandardError|SyslogIdentifier) continue ;;
+    StateDirectory|RuntimeDirectory) line="$key=$UNIT" ;;
+    Environment) case "$line" in *SMARTDNS_DASH_CONFIG*) continue ;; esac ;;
+  esac
+  props+=(-p "$line")
+done < <(sed -n '/^\[Service\]/,/^\[Install\]/p' "$REPO/deploy/smartdns-dashboard.service")
+props+=(-p "WorkingDirectory=$W" -p "Environment=PYTHONPATH=$W/src"
+        -p "StandardOutput=append:$W/collect.log" -p "StandardError=append:$W/collect.log")
+echo "== the unit's settings: ${props[*]}"
+
+status() { "$PY" -c "import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2]))" "$1" "$2" 2>/dev/null || true; }
+
+echo "== the collector under systemd"
+systemd-run --quiet --unit="$UNIT" "${props[@]}" "$PY" -m smartdns_dash -c "$W/config.ini" collect
+ST="$W/activity/status.json"
+for _ in $(seq 150); do [ "$(status "$ST" state)" = recording ] && break; sleep 0.2; done
+[ "$(status "$ST" state)" = recording ] || fail "the collector did not start recording"
+systemctl show "$UNIT.service" -p PrivateTmp -p ProtectHome -p MemoryMax -p CPUQuotaPerSecUSec -p Nice -p ProtectKernelTunables
+"$PY" -c "import json,sys; i=json.load(open(sys.argv[1]))['interfaces']; print('captures on', i['interfaces'], 'from', i['source'], i['addresses']); sys.exit('$VA' not in i['interfaces'])" "$ST" \
+  || fail "$VA is not among the interfaces"
+
+echo "== no traffic: it still reports every minute"
+u0=$(status "$ST" updated)
+for i in $(seq 80); do
+  sleep 1
+  u=$(status "$ST" updated)
+  [ "$u" != "$u0" ] && [ "$(status "$ST" state)" = recording ] && { echo "reported again after ${i}s, with no packet"; break; }
+done
+[ "$u" != "$u0" ] || fail "no report in 80 s with no traffic"
+[ "$(status "$ST" last_answer)" = None ] || fail "an answer was seen before any was sent"
+
+echo "== traffic: questions from the namespace, answers out of $VA"
+ip netns exec "$NS" "$PY" - "$HERE" <<'EOF'
+import os, socket, struct, sys
+got = 0
+for name in ["a.sandbox.example", "proxied.example", "proxied.example",
+             "www.proxied.example"]:
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(3)
+    q = struct.pack(">HHHHHH", int.from_bytes(os.urandom(2), "big"), 0x0100,
+                    1, 0, 0, 0)
+    q += b"".join(bytes([len(p)]) + p.encode() for p in name.split("."))
+    q += b"\x00\x00\x01\x00\x01"
+    s.sendto(q, (sys.argv[1], 53))
+    s.recvfrom(512)
+    got += 1
+print(f"{got} answers came back")
+EOF
+sleep 2
+systemctl stop "$UNIT.service"
+[ "$(status "$ST" state)" = stopped ] || fail "the collector did not stop cleanly"
+"$PY" - "$W/activity" "$THERE" <<'EOF' || fail "the answers were not recorded"
+import json, sys, time
+from smartdns_dash.activity import search, store
+base, client = sys.argv[1], sys.argv[2]
+now = int(time.time())
+res = search.search(base, store.Query(now - 600, now + 60, ip=client))
+got = {(r["name"], r["proxied"]) for r in res["rows"] if r["kind"] == "dns"}
+st = json.load(open(f"{base}/status.json"))
+print("recorded:", sorted(got), "packets:", st["packets"],
+      "kernel drops:", st.get("kernel_drops"))
+want = {("a.sandbox.example", False), ("proxied.example", True),
+        ("www.proxied.example", True)}
+sys.exit(0 if got == want and st["packets"] == 4
+         and st.get("kernel_drops") == 0 else 1)
+EOF
+grep -q Traceback "$W/collect.log" && fail "a traceback in the collector's output"
+
+echo "== an interface that does not exist, under the same unit settings"
+set +e
+systemd-run --quiet --wait --unit="$UNIT-bad" "${props[@]}" "$PY" -m smartdns_dash -c "$W/bad.ini" collect
+rc=$?
+set -e
+echo "exit code $rc"
+[ "$rc" = 3 ] || fail "expected exit code 3, got $rc"
+err=$(status "$W/activity-bad/status.json" error)
+echo "status: $(status "$W/activity-bad/status.json" state): $err"
+[ "$err" = "cannot open the network capture on nosuch0: [Errno 19] No such device" ] \
+  || fail "the status file does not say why"
+grep -q Traceback "$W/collect.log" && fail "a traceback in the collector's output"
+echo "--- collector output"; cat "$W/collect.log"
+
+echo "CAPTURE SANDBOX OK"

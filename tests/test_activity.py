@@ -338,10 +338,12 @@ def test_the_disk_cap_stops_recording_and_warns_before(tmp_path, monkeypatch):
 # --------------------------------------------------------------------------
 
 class FakeCapture:
-    def __init__(self, ours):
+    def __init__(self, ours, interfaces=("eth-test",)):
         self.ours = ours
+        self.interfaces = list(interfaces)
         self.queue = []
         self.packets = 0
+        self.closed = False
 
     def read(self, sink, wait_ms=500):
         for sec, pkt in self.queue:
@@ -357,7 +359,14 @@ class FakeCapture:
         return {"kernel_packets": self.packets, "kernel_drops": 0}
 
     def close(self):
-        pass
+        self.closed = True
+
+
+def HERE(cfg):
+    """Where a test's collector captures: decided, not looked up."""
+    from smartdns_dash.activity import interfaces
+    return interfaces.Choice(["eth-test"], interfaces.FROM_SOCKETS,
+                             ["192.0.2.10"])
 
 
 @pytest.fixture
@@ -375,7 +384,7 @@ def act_cfg(deployment, tmp_path):
 
 def test_the_collector_records_answers_and_connections(act_cfg, deployment,
                                                        log_line):
-    c = coll.Collector(act_cfg, capture=FakeCapture)
+    c = coll.Collector(act_cfg, capture=FakeCapture, where=HERE)
     now = int(time.time())
     c.cap.queue = [
         (now, udp4(dns("sg.msdkfaas.com", answer=OURS))),          # ours
@@ -406,7 +415,7 @@ def test_the_collector_records_answers_and_connections(act_cfg, deployment,
 def test_when_capped_nothing_is_kept_and_an_event_says_so(act_cfg,
                                                           monkeypatch):
     from smartdns_dash.state import AppState
-    c = coll.Collector(act_cfg, capture=FakeCapture)
+    c = coll.Collector(act_cfg, capture=FakeCapture, where=HERE)
     monkeypatch.setattr(store, "disk", lambda *a: {
         "percent": 91.0, "max_percent": 85, "capped": True, "warn": True,
         "bytes": 1, "max_bytes": 0, "free_bytes": 1})
@@ -420,6 +429,20 @@ def test_when_capped_nothing_is_kept_and_an_event_says_so(act_cfg,
     assert [(f.fingerprint, f.severity) for f in found] == [
         ("activity:capped", "critical")]
     assert "Nothing was deleted" in found[0].detail["en"]
+
+
+def test_a_collector_that_just_started_has_five_minutes_to_report(act_cfg):
+    from smartdns_dash.state import AppState
+    act_cfg.activity_enabled = True
+    st = AppState(act_cfg)
+    st.collector_since = time.time()
+    assert st._activity_findings() == []           # no status file yet
+    # One left from before the start, even a failure, is not news.
+    coll.write_failed(act_cfg, ENODEV, {}, clock=lambda: time.time() - 9000)
+    assert st._activity_findings() == []
+    st.collector_since = time.time() - 301
+    assert [f.fingerprint for f in st._activity_findings()] == [
+        "activity:collector"]
 
 
 def test_a_silent_collector_is_an_event(act_cfg):
@@ -568,6 +591,8 @@ def test_the_logs_account_is_made_from_the_command_line(deployment, tmp_path,
     from smartdns_dash import identity
     from smartdns_dash.__main__ import main
     monkeypatch.setattr(identity, "service_active", lambda: False)
+    monkeypatch.setattr(coll, "open_capture",
+                        lambda cfg: (FakeCapture(frozenset()), HERE(cfg)))
     pw = tmp_path / "pw"
     pw.write_text("short\n")
     assert main(["-c", deployment.config, "logs-account", "set",
@@ -613,4 +638,341 @@ def test_a_bad_activity_config_is_refused(deployment, changes, words):
         text = settings.set_ini(text, s, k, v)
     path.write_text(text)
     with pytest.raises(ConfigError, match=re.escape(words)):
+        load(deployment.config)
+
+
+# --------------------------------------------------------------------------
+# where the capture opens (1.7.1)
+# --------------------------------------------------------------------------
+
+class FakeSocket:
+    """An AF_PACKET socket as CPython makes it: bind() looks the name up
+    first (SIOCGIFINDEX), so a name the machine does not have, the empty
+    one included, is ENODEV."""
+    HAVE = {"lo", "ens192", "ens224"}
+    made: list = []
+
+    def __init__(self, family, kind, proto):
+        self.proto = proto
+        self.calls = []
+        self.closed = False
+        FakeSocket.made.append(self)
+
+    def setsockopt(self, *a):
+        self.calls.append(("setsockopt", a[1]))
+
+    def bind(self, addr):
+        self.calls.append(("bind", addr))
+        if addr[0] not in self.HAVE:
+            raise OSError(19, "No such device")
+
+    def fileno(self):
+        return -1
+
+    def close(self):
+        self.closed = True
+
+
+class FakeRing(bytearray):
+    def close(self):
+        pass
+
+
+class FakePoll:
+    def register(self, *a):
+        pass
+
+    def poll(self, ms):
+        return []
+
+
+@pytest.fixture
+def fake_packet_socket(monkeypatch):
+    FakeSocket.made = []
+    monkeypatch.setattr(cap.socket, "socket", FakeSocket)
+    monkeypatch.setattr(cap.socket, "if_nametoindex", lambda n: 1)
+    monkeypatch.setattr(cap.mmap, "mmap",
+                        lambda fd, n: FakeRing(cap.BLOCK * cap.BLOCKS))
+    monkeypatch.setattr(cap.select, "poll", FakePoll)
+    return FakeSocket
+
+
+def test_the_capture_binds_to_each_interface_by_name(fake_packet_socket):
+    c = cap.Capture(frozenset(), ["ens192", "ens224"])
+    binds = [x for s in FakeSocket.made for x in s.calls if x[0] == "bind"]
+    assert binds == [("bind", ("ens192", cap.ETH_P_ALL)),
+                     ("bind", ("ens224", cap.ETH_P_ALL))]
+    for s in FakeSocket.made:
+        # Nothing arrives before the bind, and the filter comes first.
+        assert s.proto == 0
+        assert [x[1] for x in s.calls[:3]] == [
+            cap.SO_ATTACH_FILTER, cap.PACKET_VERSION, cap.PACKET_RX_RING]
+    assert c.read(lambda *a: None, wait_ms=0) == 0     # no traffic: returns
+    c.close()
+    assert all(s.closed for s in FakeSocket.made)
+
+
+def test_a_capture_that_cannot_open_says_where_and_why_and_leaves_nothing_open(
+        fake_packet_socket):
+    with pytest.raises(cap.CaptureError) as e:
+        cap.Capture(frozenset(), ["ens192", "ens9"])
+    assert str(e.value) == ("cannot open the network capture on ens9: "
+                            "[Errno 19] No such device")
+    assert len(FakeSocket.made) == 2 and all(s.closed for s in FakeSocket.made)
+    with pytest.raises(cap.CaptureError, match="no interface"):
+        cap.Capture(frozenset(), [])
+
+
+# /proc/net/udp and udp6 as an x86 machine writes them.
+UDP4 = """\
+  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops
+  101: 0100007F:0035 00000000:0000 07 00000000:00000000 00:00000000 00000000   102        0 1 2 0000000000000000 0
+  102: 0A0200C0:0035 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 2 2 0000000000000000 0
+  103: 0B0200C0:0035 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 3 2 0000000000000000 0
+  104: 0A0200C0:14E9 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 4 2 0000000000000000 0
+"""
+UDP6 = """\
+  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops
+  201: 00000000000000000000000001000000:0035 00000000000000000000000000000000:0000 07 00000000:00000000 00:00000000 00000000 0 0 5 2 0000000000000000 0
+  202: B80D0120000000000000000005000000:0035 00000000000000000000000000000000:0000 07 00000000:00000000 00:00000000 00000000 0 0 6 2 0000000000000000 0
+"""
+IP_ADDR = """\
+1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever preferred_lft forever
+1: lo    inet 192.0.2.254/32 brd 192.0.2.254 scope global lo\\       valid_lft forever preferred_lft forever
+1: lo    inet6 ::1/128 scope host noprefixroute \\       valid_lft forever preferred_lft forever
+2: ens192    inet 192.0.2.10/29 brd 192.0.2.15 scope global ens192\\       valid_lft forever preferred_lft forever
+2: ens192    inet 192.0.2.11/29 brd 192.0.2.15 scope global secondary ens192\\       valid_lft forever preferred_lft forever
+2: ens192    inet6 fe80::250:56ff:fe00:1/64 scope link \\       valid_lft forever preferred_lft forever
+3: ens224    inet6 2001:db8::5/64 scope global \\       valid_lft forever preferred_lft forever
+4: veth1@if3    inet 198.51.100.1/30 scope global veth1\\       valid_lft forever preferred_lft forever
+"""
+
+
+def test_the_addresses_dnsdist_answers_on_are_read_from_proc():
+    from smartdns_dash.activity import interfaces as itf
+    assert itf.parse_udp_table(UDP4) == ["127.0.0.1", "192.0.2.10",
+                                         "192.0.2.11"]
+    assert itf.parse_udp_table(UDP6) == ["::1", "2001:db8::5"]
+    assert itf.parse_udp_table("garbage\n x y z\n") == []
+    assert itf.parse_ip_addr(IP_ADDR) == {
+        "lo": ["127.0.0.1", "192.0.2.254", "::1"],
+        "ens192": ["192.0.2.10", "192.0.2.11", "fe80::250:56ff:fe00:1"],
+        "ens224": ["2001:db8::5"], "veth1": ["198.51.100.1"]}
+
+
+@pytest.mark.parametrize("listening, bind_ips, want, source", [
+    # Two addresses on one interface, as on a server with a secondary one.
+    (["127.0.0.1", "192.0.2.10", "192.0.2.11"], [], ["ens192"], "sockets"),
+    (["192.0.2.10", "2001:db8::5"], [], ["ens192", "ens224"], "sockets"),
+    # A local resolver's address on lo is not one to record.
+    (["192.0.2.10", "192.0.2.254"], [], ["ens192"], "sockets"),
+    # Everywhere: every interface with an address, loopback aside.
+    (["0.0.0.0", "127.0.0.1"], [], ["ens192", "veth1"], "sockets"),
+    (["::"], [], ["ens192", "ens224", "veth1"], "sockets"),
+    # dnsdist stopped: what smartdns.env says it listens on.
+    (["127.0.0.1"], ["198.51.100.1"], ["veth1"], "env"),
+])
+def test_the_interfaces_are_the_ones_carrying_those_addresses(
+        listening, bind_ips, want, source):
+    from smartdns_dash.activity import interfaces as itf
+    got = itf.choose([], listening, bind_ips, itf.parse_ip_addr(IP_ADDR))
+    assert (got.interfaces, got.source, got.error) == (want, source, "")
+
+
+def test_no_interface_to_find_is_said_and_the_config_can_name_it():
+    from smartdns_dash.activity import interfaces as itf
+    ifs = itf.parse_ip_addr(IP_ADDR)
+    got = itf.choose([], ["127.0.0.1", "::1"], [], ifs)
+    assert got.interfaces == [] and "nothing but loopback" in got.error
+    got = itf.choose([], ["192.0.2.254"], [], ifs)
+    assert got.interfaces == [] and "nothing but loopback" in got.error
+    got = itf.choose([], ["203.0.113.9"], [], ifs)
+    assert got.unmatched == ["203.0.113.9"]
+    assert "no interface of this server carries" in got.error
+    assert "[activity] interfaces" in got.error
+    got = itf.choose(["ens224"], ["192.0.2.10"], [], ifs)
+    assert (got.interfaces, got.source, got.error) == (["ens224"], "config",
+                                                       "")
+    assert got.why() == "set in [activity] interfaces"
+
+
+# --------------------------------------------------------------------------
+# a capture that cannot open: said once, tried again less and less often
+# --------------------------------------------------------------------------
+
+ENODEV = "cannot open the network capture on ens9: [Errno 19] No such device"
+
+
+def _refuse(cfg, ours=frozenset(), capture=None, where=None):
+    from smartdns_dash.activity import interfaces as itf
+    e = cap.CaptureError(ENODEV)
+    e.where = itf.Choice(["ens9"], itf.FROM_CONFIG)
+    raise e
+
+
+def test_open_capture_says_why_with_where_it_looked(act_cfg):
+    from smartdns_dash.activity import interfaces as itf
+    with pytest.raises(cap.CaptureError) as e:
+        coll.open_capture(act_cfg, where=lambda c: itf.Choice(
+            error="nothing but loopback answers DNS"))
+    assert "nothing but loopback" in str(e.value) and e.value.where
+
+    def refuse(ours, names):
+        raise cap.CaptureError(ENODEV)
+    with pytest.raises(cap.CaptureError) as e:
+        coll.open_capture(act_cfg, capture=refuse, where=HERE)
+    assert e.value.where.interfaces == ["eth-test"]
+
+
+def test_the_collector_ends_with_the_reason_instead_of_a_traceback(
+        act_cfg, monkeypatch, capsys):
+    act_cfg.activity_enabled = True
+    monkeypatch.setattr(coll, "open_capture", _refuse)
+    assert coll.main(act_cfg) == coll.EXIT_NO_CAPTURE
+    st = coll.read_status(act_cfg)
+    assert (st["state"], st["error"]) == ("failed", ENODEV)
+    assert st["interfaces"]["interfaces"] == ["ens9"]
+    assert "Traceback" not in capsys.readouterr().out
+    first = st["failed_since"]
+    time.sleep(0.01)
+    assert coll.main(act_cfg) == coll.EXIT_NO_CAPTURE
+    st = coll.read_status(act_cfg)
+    assert st["failed_since"] == first and st["updated"] > first
+
+
+def test_a_capture_that_cannot_open_is_one_event_with_the_reason(act_cfg):
+    from smartdns_dash.state import AppState
+    act_cfg.activity_enabled = True
+    coll.write_failed(act_cfg, ENODEV, {"interfaces": ["ens9"]},
+                      clock=lambda: time.time() - 7200)   # hours ago
+    found = AppState(act_cfg)._activity_findings()
+    assert [(f.fingerprint, f.severity) for f in found] == [
+        ("activity:capture", "critical")]
+    assert ENODEV in found[0].detail["en"] and ENODEV in found[0].detail["fa"]
+    assert "1, 5 and 15 minutes" in found[0].detail["en"]
+
+
+def test_the_service_tries_again_after_1_5_15_then_60_minutes(
+        act_cfg, monkeypatch, capsys):
+    import asyncio
+
+    from smartdns_dash.state import AppState
+
+    class Proc:
+        returncode = None
+
+        async def wait(self):
+            coll.write_failed(act_cfg, ENODEV, {})
+            self.returncode = coll.EXIT_NO_CAPTURE
+            return self.returncode
+
+    async def spawn(*a, **k):
+        return Proc()
+    waits = []
+
+    async def sleep(s):
+        waits.append(s)
+        if len(waits) == 6:
+            raise asyncio.CancelledError
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    st = AppState(act_cfg)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(st._run_collector())
+    assert waits == [60, 300, 900, 3600, 3600, 3600]
+    assert st.collector_starts == 6
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == f"activity collector: {ENODEV}; trying again in 1 min"
+    assert all("still the same" in x for x in lines[1:]), lines
+
+
+def test_an_idle_collector_still_reports_every_minute(act_cfg):
+    from smartdns_dash.state import AppState
+    t = [time.time()]
+
+    class Idle(FakeCapture):
+        def read(self, sink, wait_ms=500):
+            t[0] += 7                      # waited, and nothing came
+            return super().read(sink, wait_ms)
+    c = coll.Collector(act_cfg, capture=Idle, clock=lambda: t[0], where=HERE)
+    seen = []
+    write = c.write_status
+
+    def recording():
+        write()
+        seen.append(coll.read_status(act_cfg))
+    c.write_status = recording
+    start = t[0]
+    c.run(until=lambda: t[0] - start > 330)              # no packet at all
+    assert len(seen) >= 6
+    assert all(s["state"] == "recording" for s in seen)
+    gaps = [b["updated"] - a["updated"] for a, b in zip(seen[:-1], seen[1:], strict=True)]
+    assert max(gaps) <= coll.FLUSH_S + 7
+    assert seen[-1]["last_answer"] is None and seen[-1]["packets"] == 0
+    assert seen[-1]["interfaces"]["interfaces"] == ["eth-test"]
+    act_cfg.activity_enabled = True
+    coll.write_file(act_cfg, {**seen[-1], "updated": time.time()})
+    assert AppState(act_cfg)._activity_findings() == []  # idle is fine
+
+
+def test_activity_on_tests_the_capture_first_and_refuses_with_the_reason(
+        deployment, monkeypatch, capsys):
+    from smartdns_dash import identity
+    from smartdns_dash.__main__ import main
+    from smartdns_dash.config import load
+    from smartdns_dash.store import Store
+    monkeypatch.setattr(identity, "service_active", lambda: False)
+    monkeypatch.setattr(coll, "open_capture", _refuse)
+    assert main(["-c", deployment.config, "activity", "on"]) == 2
+    err = capsys.readouterr().err
+    assert f"refused, nothing was changed: {ENODEV}" in err
+    assert load(deployment.config).activity_enabled is False
+    s = Store(str(deployment.history), 14)
+    log = s.audit_log(limit=10)
+    s.close()
+    assert (log[0]["action"], log[0]["outcome"]) == ("activity:on", "failed")
+    assert ENODEV in log[0]["detail"]
+    monkeypatch.setattr(coll, "open_capture",
+                        lambda cfg: (FakeCapture(frozenset()), HERE(cfg)))
+    assert main(["-c", deployment.config, "activity", "on"]) == 0
+    assert ("self-test: the network capture opens on eth-test (found from "
+            "the addresses dnsdist listens on: 192.0.2.10)"
+            in capsys.readouterr().out)
+    assert load(deployment.config).activity_enabled is True
+
+
+def test_activity_status_says_why_nothing_is_recorded(act_cfg, monkeypatch,
+                                                      capsys):
+    from smartdns_dash.__main__ import main
+    path = pathlib.Path(act_cfg.path)
+    text = settings.set_ini(path.read_text(), "activity", "enabled", "true")
+    path.write_text(settings.set_ini(text, "activity", "interfaces", "ens9"))
+    coll.write_failed(act_cfg, ENODEV, {"interfaces": ["ens9"]})
+    assert main(["-c", str(path), "activity", "status"]) == 0
+    out = capsys.readouterr().out
+    assert "capture on   ens9 (set in [activity] interfaces)" in out
+    assert re.search(r"collector    NOT RECORDING since [-0-9 :]+: "
+                     + re.escape(ENODEV), out)
+    assert "1, 5 and 15 minutes, then every hour" in out
+
+
+@pytest.mark.parametrize("value, got", [
+    ("", []), ("ens192", ["ens192"]), ("ens192, ens224", ["ens192", "ens224"]),
+    ("ens192 ens224", ["ens192", "ens224"]),
+])
+def test_the_interfaces_can_be_named_in_the_config(deployment, value, got):
+    from smartdns_dash.config import load
+    path = pathlib.Path(deployment.config)
+    path.write_text(settings.set_ini(path.read_text(), "activity",
+                                     "interfaces", value))
+    assert load(deployment.config).activity_interfaces == got
+
+
+@pytest.mark.parametrize("value", ["lo", "a/b", "x" * 16, ".."])
+def test_a_bad_interface_name_is_refused(deployment, value):
+    from smartdns_dash.config import ConfigError, load
+    path = pathlib.Path(deployment.config)
+    path.write_text(settings.set_ini(path.read_text(), "activity",
+                                     "interfaces", value))
+    with pytest.raises(ConfigError, match="activity] interfaces"):
         load(deployment.config)

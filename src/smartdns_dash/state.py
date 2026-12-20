@@ -879,14 +879,25 @@ class AppState:
             await asyncio.sleep(self.PEER_RECHECK_S)
 
     # -- the activity log's collector, a child process -------------------
-    COLLECTOR_BACKOFF_S = (5, 30, 120, 300)
+    # After an end it did not choose: 1, 5 and 15 minutes, then every hour,
+    # until it has run for COLLECTOR_STEADY_S again. A capture that cannot
+    # open fails the same way each time; trying every few seconds would only
+    # fill the journal.
+    COLLECTOR_BACKOFF_S = (60, 300, 900, 3600)
+    COLLECTOR_STEADY_S = 600
     collector_proc: asyncio.subprocess.Process | None = None
     collector_starts = 0
+    # When this service started it: its status file from before that is
+    # not news, and it has five minutes to write a first one.
+    collector_since: float | None = None
 
     async def _run_collector(self) -> None:
         """Keep `smartdns-dashboard collect` running while the service
         runs. Same cgroup, so the service's limits hold for both."""
+        from .activity import collector as coll
+        self.collector_since = time.time()
         fails = 0
+        last_reason = None
         while True:
             started = time.time()
             try:
@@ -900,11 +911,22 @@ class AppState:
             except OSError as exc:
                 code = f"could not start: {exc}"
             self.collector_proc = None
-            print(f"activity collector ended ({code}); starting it again",
-                  flush=True)
-            fails = 0 if time.time() - started > 600 else fails + 1
-            await asyncio.sleep(self.COLLECTOR_BACKOFF_S[
-                min(fails, len(self.COLLECTOR_BACKOFF_S) - 1)])
+            if time.time() - started > self.COLLECTOR_STEADY_S:
+                fails = 0
+            wait = self.COLLECTOR_BACKOFF_S[
+                min(fails, len(self.COLLECTOR_BACKOFF_S) - 1)]
+            fails += 1
+            reason = f"ended ({code})"
+            if code == coll.EXIT_NO_CAPTURE:
+                st = coll.read_status(self.cfg) or {}
+                reason = st.get("error") or "cannot open the network capture"
+            # The reason once, then only that it is still so.
+            print(f"activity collector: {reason}; trying again in "
+                  f"{wait // 60} min" if reason != last_reason else
+                  f"activity collector: still the same; trying again in "
+                  f"{wait // 60} min", flush=True)
+            last_reason = reason
+            await asyncio.sleep(wait)
 
     async def _stop_collector(self) -> None:
         proc = self.collector_proc
@@ -923,7 +945,28 @@ class AppState:
         from .activity import collector as coll
         st = coll.read_status(self.cfg)
         subject = "activity log"
-        if not st or time.time() - float(st.get("updated") or 0) > 300:
+        since = self.collector_since or 0.0
+        updated = float(st.get("updated") or 0) if st else 0.0
+        if updated < since:
+            st = None                    # from before this start
+        if st and st.get("state") == "failed":
+            # One condition while it lasts, whatever the retries: one event.
+            err = str(st.get("error") or "")[:300]
+            return [alertmod.Finding(
+                "activity:capture", "activity", "critical", subject,
+                i18n.M(f"The activity log is on but records nothing: {err}. "
+                       "The dashboard tries again after 1, 5 and 15 minutes, "
+                       "then every hour; `smartdns-dashboard activity status` "
+                       "shows the same.",
+                       f"گزارش فعالیت روشن است اما چیزی ثبت نمی‌کند: {err}. "
+                       "داشبورد پس از ۱، ۵ و ۱۵ دقیقه و بعد هر ساعت دوباره "
+                       "امتحان می‌کند؛ `smartdns-dashboard activity status` "
+                       "هم همین را نشان می‌دهد."),
+                short=i18n.M("cannot open the network capture",
+                             "ضبط شبکه باز نمی‌شود"))]
+        if not st or time.time() - updated > 300:
+            if time.time() - max(updated, since) <= 300:
+                return []                # starting: not five minutes yet
             return [alertmod.Finding(
                 "activity:collector", "activity", "warning", subject,
                 i18n.M("The activity log is on, but its collector has not "

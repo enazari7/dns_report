@@ -87,7 +87,10 @@ src/smartdns_dash/
 ├── activity_cli.py  `activity on|off|status`, `logs-account set|remove`
 ├── activity/        the per-address activity log (§8)
 │   ├── capture.py        DNS answers leaving the machine, read passively:
-│   │                     a packet ring with a kernel filter, and the parser
+│   │                     a packet ring per interface with a kernel filter,
+│   │                     and the parser
+│   ├── interfaces.py     which interfaces: the ones carrying the addresses
+│   │                     dnsdist answers on (or [activity] interfaces)
 │   ├── collector.py      the recorder: its own process (`collect`), a child
 │   │                     of the dashboard, in the same cgroup
 │   ├── store.py          day files: SQLite for recent days, gzip after
@@ -375,6 +378,19 @@ they are deleted (after 183 days by default). An archive day is plain text
 after `zcat`, so it can be copied to another server and read there. A disk
 limit stops the recording, and raises a critical event, before the disk is
 full; nothing is deleted early to make room.
+
+The capture is one packet socket per interface, bound to it by name (Python
+looks the name up before binding, so there is no "every interface" form).
+The interfaces are found, not assumed: those holding the addresses on which
+something answers UDP port 53, outside loopback, read from /proc/net/udp and
+udp6, or `SMARTDNS_BIND_IPS` when nothing is listening. The recorder writes a
+status file at least once a minute, with no traffic too. When the capture
+cannot open it writes the reason instead and ends with exit code 3; the
+dashboard starts it again after 1, 5 and 15 minutes, then every hour, and
+turns that status into one condition (`activity:capture`) for as long as it
+lasts. `activity on` opens the capture once before it switches anything on.
+`tests/capture_sandbox.sh` opens it for real, on a veth interface, under the
+unit's own systemd settings.
 
 ---
 
