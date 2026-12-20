@@ -1182,6 +1182,57 @@ def logs(look: Look) -> Result:
         data=data)
 
 
+def _size(n: float) -> Msg:
+    """Bytes for people: 1.4 MB, 4.2 GB."""
+    unit, fa_unit, step = (("GB", "گیگابایت", 1 << 30) if n >= 1 << 30
+                           else ("MB", "مگابایت", 1 << 20))
+    v = round(n / step, 1)
+    return M(f"{v:g} {unit}", f"{_n(v)} {fa_unit}")
+
+
+ACTIVITY_SHORT = {
+    "capture": M("not recording", "ثبت نمی‌شود"),
+    "capped": M("stopped at its limit", "در حد متوقف شد"),
+    "disk_full": M("disk full", "دیسک پر"),
+    "late": M("no heartbeat", "بی‌ضربان"),
+    "near": M("near its limit", "نزدیک حد"),
+    "fast_too_big": M("limit too small", "حد کوچک است"),
+}
+
+
+def activity(look: Look) -> Result:
+    """Does the activity log record, and how long will its disk last? The
+    same numbers as the head of the Logs place; none of its rows."""
+    from .activity import overview
+    if not look.cfg.activity_enabled:
+        return skipped("The activity log is off.", "لاگ فعالیت خاموش است.")
+    h = overview.header(look.cfg, look.now)
+    s = overview.summary(look.cfg, look.now, h)
+    severity = {"bad": "critical", "warn": "warning"}
+    problems = [Problem(
+        p["code"], severity[p["level"]], "activity", p["text"],
+        ACTIVITY_SHORT.get(p["code"], M(p["code"], p["code"])),
+        fix="smartdns-dashboard activity status") for p in h["problems"]
+        if p["level"] in severity]
+    used, limit = _size(h["disk"]["used"]), _size(h["disk"]["limit"])
+    days = h["plan"]["steady_days"]
+    age = (int(look.now - h["heartbeat"]) if h["heartbeat"] else None)
+    where = s["interface"] or "?"
+    return _judged(problems, M(
+        f"Recording on {where}: {used['en']} of {limit['en']}, about {days} "
+        "days kept.",
+        f"در حال ثبت روی {_ltr(where)}: {used['fa']} از "
+        f"{limit['fa']}، حدود {i18n.fa(days)} روز نگه داشته می‌شود."), [
+        M(f"Last heartbeat {age} seconds ago" if age is not None else
+          "No heartbeat yet",
+          f"آخرین ضربان {i18n.fa(age)} ثانیه پیش" if age is not None
+          else "هنوز ضربانی نیامده"),
+        M(f"{h['kept']['hot']} fast-search days, {h['kept']['archived']} "
+          "archived", f"{i18n.fa(h['kept']['hot'])} روز جست‌وجوی سریع، "
+          f"{i18n.fa(h['kept']['archived'])} روز بایگانی")],
+        data={"recording": s["recording"]})
+
+
 # Single failures of these lookups mean nothing.
 SCATTERED = re.compile(r"SERVFAIL.*\b(TYPE65|HTTPS|PTR)\b"
                        r"|\b(TYPE65|HTTPS|PTR)\b.*SERVFAIL", re.I)
@@ -1251,5 +1302,6 @@ CHECKS = (
     Check("dashboard", dashboard, "fast"),
     Check("kernel", kernel, "slow"),
     Check("logs", logs, "slow"),
+    Check("activity", activity, "fast"),
     Check("warnings", warnings, "slow"),
 )

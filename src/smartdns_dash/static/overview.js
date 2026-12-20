@@ -143,6 +143,14 @@ function ovComponents(s) {
     d.error || t('sv.suffixes', { n: d.count || 0 }));
   (s.logs || []).forEach((l) => add(l.error ? 'warn' : 'ok', t('ov.logFile', { n: l.label }),
     l.error ? t('ov.unreadable') : t('ov.reading'), l.error || ''));
+  const a = s.activity;
+  if (a && !READONLY) {
+    /* One line, linked to the Logs place. */
+    const state = a.recording ? t('ov.act.recording') : a.enabled ? t('ov.act.stopped') : t('ov.act.off');
+    rows.push({ level: a.problem === 'bad' ? 'bad' : a.problem === 'warn' ? 'warn' : a.recording ? 'ok' : 'idle',
+      name: t('ov.activity'), state, goto: 'activity',
+      note: a.enabled ? t('ov.actNote', { b: bytes(a.bytes || 0), d: num(a.keeps_days || 0) }) : '' });
+  }
   const h = s.history || {};
   add(h.error ? 'warn' : h.enabled ? 'ok' : 'idle', t('ov.history'),
     h.error ? t('ov.unreadable') : h.enabled ? t('ov.collecting') : t('ov.off'), h.error || '');
@@ -237,7 +245,10 @@ function drawComponents() {
       <span class="comp-name"><bdi>${esc(c.name)}</bdi></span>
       <span class="comp-state"><bdi>${esc(c.state)}</bdi></span>
       <span class="comp-note${c.wrap ? ' wrap' : ''}"><bdi>${esc(c.note)}</bdi>${c.lastStop
-        ? ` <button class="link" data-laststop="${esc(c.lastStop)}">${t('ov.whyStopped')}</button>` : ''}</span></div>`).join('');
+        ? ` <button class="link" data-laststop="${esc(c.lastStop)}">${t('ov.whyStopped')}</button>` : ''}${c.goto
+        ? ` <button class="link" data-goto="${c.goto}">${t('ov.open')}</button>` : ''}</span></div>`).join('');
+  $('ovComp').querySelectorAll('[data-goto]').forEach((b) =>
+    b.addEventListener('click', () => showTab(b.dataset.goto)));
   $('ovComp').querySelectorAll('[data-laststop]').forEach((b) =>
     b.addEventListener('click', () => showLastStop(b.dataset.laststop)));
 }
@@ -266,7 +277,7 @@ function drawOvFeed() {
   if (TAB !== 'overview') return;
   const rows = feedRows.slice(-10).reverse();
   $('ovFeed').innerHTML = rows.length ? rows.map((r) => `<tr class="${r.problem ? 'problem' : ''}">
-      <td>${esc(r.time)}</td><td>${esc(r.client_ip)}</td><td class="name">${sniCell(r)}</td>
+      <td>${esc(r.time)}</td><td>${ipCell(r.client_ip)}</td><td class="name">${sniCell(r)}</td>
       <td>${originCell(r, false)}</td><td class="num">${bytes(r.from_origin)}</td></tr>`).join('')
     : emptyRow(5, t('feed.empty'));
 }

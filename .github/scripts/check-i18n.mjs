@@ -3,22 +3,25 @@
  * A missing key renders as the raw key name in the UI, which looks broken and
  * is easy to miss in review. This check is cheap and catches it every build.
  *
- * Two pages, two catalogs: the dashboard (app.js, used by every template and
- * script but the activity log's) and the activity log's page (activity.js
- * with activity.html), which loads none of the dashboard's scripts.
+ * Two catalogs: the dashboard's (app.js, used by every template and script
+ * but the Logs place's) and the Logs place's (logs.js, with _logs.html, which
+ * the operator's page includes, and activity.html, the logs account's page,
+ * which loads none of the dashboard's scripts).
  */
 import { readFileSync, readdirSync } from 'node:fs';
 
 const T = 'src/smartdns_dash/templates';
 const S = 'src/smartdns_dash/static';
-const ACTIVITY = { html: 'activity.html', js: 'activity.js' };
+const LOGS = { html: ['activity.html', '_logs.html'], js: 'logs.js' };
 const read = (dir, names) => names.map((f) => readFileSync(`${dir}/${f}`, 'utf8')).join('\n');
 const list = (dir, ext) => readdirSync(dir).filter((f) => f.endsWith(ext));
 
 function catalog(file) {
   const js = readFileSync(`${S}/${file}`, 'utf8');
   const start = js.indexOf('const STR = {');
-  const end = js.indexOf('\n};', start);
+  // It ends where a line with its own indent closes it (logs.js is in an IIFE).
+  const indent = js.slice(js.lastIndexOf('\n', start) + 1, start);
+  const end = js.indexOf('\n' + indent + '};', start) + indent.length;
   if (start < 0 || end < 0) {
     console.error(`could not locate the STR catalog in ${file}`);
     process.exit(1);
@@ -32,6 +35,7 @@ function check(name, STR, html, scripts) {
   // including either side of t(cond ? 'a' : 'b').
   const used = new Set([
     ...html.matchAll(/data-i18n(?:-html|-ph|-title)?="([^"]+)"/g),
+    ...html.matchAll(/data-lg(?:-ph)?="([^"]+)"/g),
     ...scripts.matchAll(/\bt\('([^']+)'/g),
     ...scripts.matchAll(/\bt\([^()']*\? '([^']+)' : '[^']+'/g),
     ...scripts.matchAll(/\bt\([^()']*\? '[^']+' : '([^']+)'/g),
@@ -56,10 +60,9 @@ function check(name, STR, html, scripts) {
 
 const problems = [
   ...check('dashboard', catalog('app.js'),
-    read(T, list(T, '.html').filter((f) => f !== ACTIVITY.html)),
-    read(S, list(S, '.js').filter((f) => f !== ACTIVITY.js))),
-  ...check('activity log', catalog(ACTIVITY.js),
-    read(T, [ACTIVITY.html]), read(S, [ACTIVITY.js])),
+    read(T, list(T, '.html').filter((f) => !LOGS.html.includes(f))),
+    read(S, list(S, '.js').filter((f) => f !== LOGS.js))),
+  ...check('logs', catalog(LOGS.js), read(T, LOGS.html), read(S, [LOGS.js])),
 ];
 
 if (problems.length) {

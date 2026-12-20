@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import os
 import signal
+import sqlite3
 import time
 from collections.abc import Callable
 
@@ -180,7 +181,7 @@ class Collector:
     # -- the minute and the hour ---------------------------------------
     def check_disk(self) -> None:
         self.disk = store.disk(self.base, self.cfg.activity_max_disk_percent,
-                               self.cfg.activity_max_gb)
+                               store.Policy.of(self.cfg))
         self.capped = self.disk["capped"]
 
     def minute(self) -> None:
@@ -195,9 +196,12 @@ class Collector:
         self.check_disk()
 
     def hour(self) -> None:
-        self.last_housekeeping = store.housekeeping(
-            self.base, self.clock(), self.cfg.activity_hot_days,
-            self.cfg.activity_keep_days, self.writer.open_days())
+        self.writer.flush()
+        total = (self.disk or {}).get("total_bytes") or store.disk(
+            self.base, self.cfg.activity_max_disk_percent)["total_bytes"]
+        self.last_housekeeping = (self.last_housekeeping + store.housekeeping(
+            self.base, self.clock(), store.Policy.of(self.cfg), total,
+            self.writer.open_days()))[-20:]
         self.check_disk()
 
     def status(self) -> dict:
@@ -274,6 +278,12 @@ def main(cfg: Config) -> int:
         choice = getattr(exc, "where", None)
         write_failed(cfg, str(exc), choice.as_dict() if choice else {})
         print(f"activity log: {exc}", flush=True)
+        # Not recording is no reason to keep what the settings say goes.
+        try:
+            store.tidy(cfg)
+        except (OSError, sqlite3.Error) as tidy_exc:
+            print(f"activity log: housekeeping failed: {tidy_exc}",
+                  flush=True)
         return EXIT_NO_CAPTURE
 
     def stop(*_a) -> None:

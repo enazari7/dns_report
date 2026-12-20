@@ -1,32 +1,40 @@
-"""The activity log's routes, for the `logs` account and nobody else.
+"""The Logs place's routes (1.8.0): the activity log in the panel.
 
-The operator and the viewer get 403 here, and the logs account gets 403
-everywhere else (app.require_session). Every search and every export is in
-the audit log with what was searched for and how many rows it found, so the
-operator sees who looked at what.
+Who sees what, checked here and not in the page:
+
+    operator   everything: the header, every search, the export, the
+               settings, recording on and off, an archived day's file
+    logs       the header, every search and the export: the log and
+               nothing else of the dashboard (app.require_session)
+    viewer     nothing; refused, and the refusal is in the audit log
+
+Every search, export, download and change is in the audit log with who did
+it and what was asked, so History shows who looked at what.
 """
 
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from collections.abc import Callable
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 
-from . import i18n
-from .activity import collector, search, store
+from . import i18n, settings
+from .activity import collector, control, interfaces, overview, search, store, views
 from .config import Config
 from .i18n import M
+from .sources import domains as dom
 from .state import AppState
 
-NOT_YOURS = M("Only the logs account can see the activity log.",
-              "فقط حساب «گزارش‌ها» می‌تواند گزارش فعالیت را ببیند.")
-OFF = M("The activity log is off on this server. Root switches it on with: "
-        "smartdns-dashboard activity on",
-        "گزارش فعالیت روی این سرور خاموش است. root آن را با این فرمان روشن "
-        "می‌کند: smartdns-dashboard activity on")
+NOT_YOURS = M("The read-only account cannot see the activity log.",
+              "حساب فقط‌خواندنی نمی‌تواند گزارش فعالیت را ببیند.")
+OPERATOR_ONLY = M("Only the operator can change how the log is kept.",
+                  "فقط اپراتور می‌تواند نحوهٔ نگه‌داری لاگ را عوض کند.")
+RANGES = ("1h", "today", "yesterday", "7d", "30d", "custom")
+VIEWS = ("ip", "domain", "slice", "rows", "complaint")
 
 
 def parse_local(value: str) -> int:
@@ -41,94 +49,174 @@ def parse_local(value: str) -> int:
                           "زمان به شکل 2026-12-05 14:20 نیست.")
 
 
+def midnight(now: float, days_back: int = 0) -> int:
+    t = time.localtime(now)
+    return int(time.mktime((t.tm_year, t.tm_mon, t.tm_mday - days_back, 0, 0,
+                            0, 0, 0, -1)))
+
+
+def time_range(body: dict, now: float) -> tuple[int, int]:
+    """The range a search asks for, by name or from-to, in the server's
+    time: 'today' is the server's today, not the browser's."""
+    r = body.get("range") or "today"
+    if r not in RANGES:
+        raise search.BadQuery("Unknown time range.", "بازهٔ زمانی ناشناخته.")
+    end = int(now) + 60
+    if r == "1h":
+        return int(now) - 3600, end
+    if r == "today":
+        return midnight(now), end
+    if r == "yesterday":
+        return midnight(now, 1), midnight(now)
+    if r == "7d":
+        return midnight(now, 6), end
+    if r == "30d":
+        return midnight(now, 29), end
+    t1 = parse_local(body.get("to")) if body.get("to") else end
+    t0 = parse_local(body.get("from")) if body.get("from") else t1 - 86400
+    return t0, t1
+
+
 def register(app: FastAPI, cfg: Config, state: AppState,
              session_of: Callable[[Request], dict | None],
              actor: Callable[[dict, Request], tuple],
              require_csrf: Callable[[Request, dict], None]) -> None:
     jobs = search.Jobs(cfg.activity_dir)
+    base = cfg.activity_dir
 
-    async def require_logs(request: Request) -> dict:
+    async def refuse(sess: dict, request: Request, why: str,
+                     detail: M) -> None:
+        who, ip = actor(sess, request)
+        path = request.url.path.removeprefix(cfg.root_path)
+        await asyncio.to_thread(
+            state.store.audit, who, "logs", "refused",
+            path.removeprefix("/api/")[:255], actor_ip=ip,
+            detail=f"{sess.get('r') or 'operator'} account: {why}")
+        raise HTTPException(403, detail)
+
+    async def reader(request: Request) -> dict:
         sess = session_of(request)
         if not sess:
             raise HTTPException(401, "not authenticated")
-        if sess.get("r") != "logs":
-            who, ip = actor(sess, request)
-            path = request.url.path.removeprefix(cfg.root_path)
-            await asyncio.to_thread(
-                state.store.audit, who, "activity", "refused",
-                path.removeprefix("/api/")[:255], actor_ip=ip,
-                detail=f"{sess.get('r') or '?'} account: the activity log "
-                       "is for the logs account only")
-            raise HTTPException(403, NOT_YOURS)
+        if sess.get("r") == "viewer":
+            await refuse(sess, request, "the read-only account does not see "
+                         "the activity log", NOT_YOURS)
         return sess
 
-    def query_of(body: dict) -> store.Query:
-        t1 = parse_local(body.get("to")) if body.get("to") else int(
-            time.time()) + 60
-        t0 = parse_local(body.get("from")) if body.get("from") else t1 - 86400
-        return search.make_query(str(body.get("ip") or ""),
-                                 str(body.get("domain") or ""), t0, t1)
+    async def operator(request: Request) -> dict:
+        sess = await reader(request)
+        if sess.get("r") == "logs":
+            await refuse(sess, request, "only the operator changes how the "
+                         "log is kept", OPERATOR_ONLY)
+        return sess
 
-    def describe(q: store.Query) -> str:
-        return (f"ip={q.ip or '*'} domain={q.domain or '*'} "
-                f"from={search._local(q.t0)} to={search._local(q.t1)}")
+    async def audit(sess: dict, request: Request, action: str, target: str,
+                    detail: str, outcome: str = "applied", **kw) -> None:
+        who, ip = actor(sess, request)
+        await asyncio.to_thread(state.store.audit, who, action, outcome,
+                                target[:255], actor_ip=ip,
+                                detail=detail[:2000], **kw)
 
-    @app.get("/api/activity/status")
-    async def activity_status(sess: dict = Depends(require_logs)):
-        def read() -> dict:
-            have = store.days(cfg.activity_dir) if search.available(
-                cfg.activity_dir) else {}
-            st = collector.read_status(cfg)
-            return {
-                "enabled": cfg.activity_enabled,
-                "hot_days": cfg.activity_hot_days,
-                "keep_days": cfg.activity_keep_days,
-                "days": [{"day": d, **e} for d, e in sorted(have.items())],
-                "collector": {k: st.get(k) for k in (
-                    "state", "updated", "dropped", "not_kept", "disk")}
-                if st else None,
-                "timezone": time.strftime("%Z"),
-                # The page's defaults, in the server's time, not the
-                # browser's.
-                "now": time.strftime("%Y-%m-%dT%H:%M"),
-                "day_ago": time.strftime("%Y-%m-%dT%H:%M", time.localtime(
-                    time.time() - 86400)),
-                "notice": i18n.ACTIVITY_NOTICE,
-                "limits": {"page": search.PAGE,
-                           "all_hours": search.MAX_ALL_HOURS,
-                           "export": search.EXPORT_MAX},
-                "off": None if cfg.activity_enabled else OFF,
-            }
-        return await asyncio.to_thread(read)
+    async def body_of(request: Request) -> dict:
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        return body if isinstance(body, dict) else {}
+
+    def listed() -> Callable[[str], bool]:
+        pf = dom.parse(cfg.domains)
+        active = frozenset(pf.active) if not pf.error else frozenset()
+
+        def test(name: str) -> bool:
+            parts = name.split(".")
+            return any(".".join(parts[i:]) in active
+                       for i in range(len(parts)))
+        return test
+
+    # -- the header ----------------------------------------------------
+    @app.get("/api/activity/header")
+    async def logs_header(sess: dict = Depends(reader)):
+        h = await asyncio.to_thread(overview.header, cfg)
+        h["role"] = sess.get("r") or "operator"
+        h["notice"] = i18n.ACTIVITY_NOTICE
+        h["limits"] = {"page": search.PAGE, "all_hours": search.MAX_ALL_HOURS,
+                       "export": search.EXPORT_MAX,
+                       "windows": list(views.COMPLAINT_WINDOWS)}
+        h["local_now"] = time.strftime("%Y-%m-%dT%H:%M")
+        return h
+
+    # -- searching -----------------------------------------------------
+    def plan_search(body: dict, now: float) -> tuple[str, store.Query,
+                                                    Callable, str]:
+        """(view, query, work, what the audit log says)."""
+        view = body.get("view")
+        if view not in VIEWS:
+            raise search.BadQuery("Unknown view.", "نمای ناشناخته.")
+        f = views.Filters.of(body.get("filters"))
+        offset = body.get("offset") if isinstance(body.get("offset"),
+                                                  int) else 0
+        offset = max(0, min(offset, search.EXPORT_MAX))
+        ip, domain = str(body.get("ip") or ""), str(body.get("domain") or "")
+        if view == "complaint":
+            at = parse_local(str(body.get("at") or ""))
+            window = body.get("window") if body.get("window") in \
+                views.COMPLAINT_WINDOWS else views.COMPLAINT_WINDOW_S
+            site = str(body.get("site") or "")[:253]
+            q = search.make_query(ip, site, at - window, at + window + 1)
+            if not q.ip:
+                raise search.BadQuery("A complaint needs the address.",
+                                      "برای شکایت آدرس لازم است.")
+            test = listed()
+            return view, q, lambda c, p: views.complaint(
+                base, q.ip, at, window, q.domain, test, c, p), (
+                f"complaint ip={q.ip} at={search._local(at)} "
+                f"+-{window // 60} min" + (f" site={q.domain}" if q.domain
+                                           else ""))
+        t0, t1 = time_range(body, now)
+        q = search.make_query(ip, domain, t0, t1)
+        if view == "ip" and not q.ip:
+            raise search.BadQuery("An address profile needs the address.",
+                                  "نمای آدرس به آدرس نیاز دارد.")
+        if view == "domain" and not q.domain:
+            raise search.BadQuery("A domain profile needs the domain.",
+                                  "نمای دامنه به دامنه نیاز دارد.")
+        what = (f"{view} ip={q.ip or '*'} domain={q.domain or '*'} "
+                f"from={search._local(q.t0)} to={search._local(q.t1)} "
+                f"{f.describe()}")
+        if view == "ip":
+            return view, q, lambda c, p: views.ip_profile(base, q, f, c, p), \
+                what
+        if view == "domain":
+            arch = body.get("archive") is True
+            return view, q, lambda c, p: views.domain_profile(
+                base, q, f, c, p, arch), what + (" with archive" if arch
+                                                 else "")
+        if view == "slice":
+            return view, q, lambda c, p: views.time_slice(
+                base, q, f, c, p, offset), what
+        return view, q, lambda c, p: {
+            "view": "rows", **search.search(base, q, offset, c, p, f.keep)}, \
+            what + (f", rows from {offset}" if offset else "")
 
     @app.post("/api/activity/search")
-    async def activity_search(request: Request,
-                              sess: dict = Depends(require_logs)):
+    async def logs_search(request: Request, sess: dict = Depends(reader)):
         require_csrf(request, sess)
-        body = await request.json()
-        who, ip = actor(sess, request)
+        body = await body_of(request)
         try:
-            q = query_of(body if isinstance(body, dict) else {})
+            view, q, work, what = plan_search(body, time.time())
         except search.BadQuery as exc:
             raise HTTPException(400, exc.msg) from None
-        offset = body.get("offset") or 0
-        if not isinstance(offset, int) or offset < 0:
-            offset = 0
-        job = jobs.start(sess.get("jti", ""), q, offset)
-        await asyncio.to_thread(
-            state.store.audit, who, "activity:search", "applied",
-            describe(q)[:255], actor_ip=ip,
-            detail=f"search {describe(q)}"
-                   + (f", rows from {offset}" if offset else ""))
-        # A search of hot days is usually done by now.
-        for _ in range(20):
+        job = jobs.run(sess.get("jti", ""), q, work)
+        await audit(sess, request, "logs:search", what, "search " + what)
+        for _ in range(20):          # a search of fast days is done by now
             if job.done:
                 break
             await asyncio.sleep(0.05)
         return job.public()
 
     @app.get("/api/activity/jobs/{job_id}")
-    async def activity_job(job_id: str, sess: dict = Depends(require_logs)):
+    async def logs_job(job_id: str, sess: dict = Depends(reader)):
         job = jobs.get(sess.get("jti", ""), job_id)
         if job is None:
             raise HTTPException(404, M("No such search (it may have expired).",
@@ -136,8 +224,8 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         return job.public()
 
     @app.post("/api/activity/jobs/{job_id}/cancel")
-    async def activity_cancel(job_id: str, request: Request,
-                              sess: dict = Depends(require_logs)):
+    async def logs_cancel(job_id: str, request: Request,
+                          sess: dict = Depends(reader)):
         require_csrf(request, sess)
         job = jobs.get(sess.get("jti", ""), job_id)
         if job:
@@ -145,17 +233,29 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         return {"ok": bool(job)}
 
     @app.post("/api/activity/export")
-    async def activity_export(request: Request,
-                              sess: dict = Depends(require_logs)):
+    async def logs_export(request: Request, sess: dict = Depends(reader)):
+        """CSV of exactly what the search shows, with its filters."""
         require_csrf(request, sess)
-        body = await request.json()
-        who, ip = actor(sess, request)
+        body = await body_of(request)
         try:
-            q = query_of(body if isinstance(body, dict) else {})
+            if body.get("view") == "complaint":
+                at = parse_local(str(body.get("at") or ""))
+                window = body.get("window") if body.get("window") in \
+                    views.COMPLAINT_WINDOWS else views.COMPLAINT_WINDOW_S
+                w = views.complaint_window(at, window)
+                q = search.make_query(str(body.get("ip") or ""), "", w.t0,
+                                      w.t1)
+            else:
+                t0, t1 = time_range(body, time.time())
+                q = search.make_query(str(body.get("ip") or ""),
+                                      str(body.get("domain") or ""), t0, t1)
         except search.BadQuery as exc:
             raise HTTPException(400, exc.msg) from None
-        lines, count = search.csv_lines(cfg.activity_dir, q)
-        done = asyncio.Event()
+        f = views.Filters.of(body.get("filters"))
+        lines, count = search.csv_lines(base, q, keep=f.keep)
+        what = (f"ip={q.ip or '*'} domain={q.domain or '*'} "
+                f"from={search._local(q.t0)} to={search._local(q.t1)} "
+                f"{f.describe()}")
 
         async def stream():
             try:
@@ -166,16 +266,161 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                         break
                     yield chunk
             finally:
-                done.set()
-                await asyncio.to_thread(
-                    state.store.audit, who, "activity:export", "applied",
-                    describe(q)[:255], actor_ip=ip,
-                    detail=f"CSV export {describe(q)}: {count['rows']} rows"
-                           + (" (stopped at the limit)" if count["capped"]
-                              else ""))
+                await audit(sess, request, "logs:export", what,
+                            f"CSV export {what}: {count['rows']} rows"
+                            + (" (stopped at the limit)" if count["capped"]
+                               else ""))
         stamp = time.strftime("%Y%m%d-%H%M")
         return StreamingResponse(stream(), media_type="text/csv", headers={
-            "Content-Disposition":
-                f'attachment; filename="activity-{stamp}.csv"',
+            "Content-Disposition": f'attachment; filename="logs-{stamp}.csv"',
             "Cache-Control": "no-store"})
 
+    # -- settings (the operator) ---------------------------------------
+    def settings_now() -> dict:
+        have = store.days(base) if os.path.isdir(base) else {}
+        today = store.day_of(time.time())
+        total, free = overview._disk(base)
+        pol = overview.Policy.of(cfg)
+        p = overview.plan(have, today, pol, total)
+        st = collector.read_status(cfg) or {}
+        if st.get("state") == "recording" and st.get("interfaces"):
+            # What the recorder uses now, rather than a new guess.
+            found = {**st["interfaces"], "error": ""}
+        else:
+            choice = interfaces.find(cfg)
+            found = {**choice.as_dict(), "error": choice.error}
+        return {
+            "enabled": cfg.activity_enabled,
+            "policy": {"hot_days": pol.hot_days, "keep_days": pol.keep_days,
+                       "max_gb": pol.max_gb, "max_share": pol.max_share,
+                       "at_limit": pol.at_limit},
+            "interfaces": cfg.activity_interfaces,
+            "found": found,
+            "disk": {"total": total, "free": free,
+                     "used": sum(e["bytes"] for e in have.values())},
+            "plan": p,
+            "days": [{"day": d, **e} for d, e in sorted(have.items(),
+                                                       reverse=True)],
+            "status": {k: v for k, v in st.items()
+                       if k in ("state", "updated", "error")},
+        }
+
+    @app.get("/api/activity/settings")
+    async def logs_settings(sess: dict = Depends(operator)):
+        return await asyncio.to_thread(settings_now)
+
+    @app.post("/api/activity/settings/preview")
+    async def logs_preview(request: Request, sess: dict = Depends(operator)):
+        """What the settings would keep, and what they would delete now.
+        Nothing is changed."""
+        require_csrf(request, sess)
+        body = await body_of(request)
+        try:
+            pol = control.policy_from(body)
+        except control.Refusal as exc:
+            raise HTTPException(400, exc.msg) from None
+        return await asyncio.to_thread(control.preview, cfg, pol)
+
+    async def write(sess: dict, request: Request, ch: control.Change,
+                    target: str) -> dict:
+        """The change through the running service: a backup of the config,
+        the audit entry with the diff, then the restart that applies it."""
+        if state.trial.restart is None:
+            raise control.Refusal(
+                "This change needs a restart, which this process cannot do.",
+                "این تغییر به راه‌اندازی دوباره نیاز دارد که این پردازه "
+                "نمی‌تواند انجام دهد.")
+        who, ip = actor(sess, request)
+        before = [(s_, k, control.current(cfg, s_, k))
+                  for s_, k, _ in ch.changes]
+        diff = settings.describe(before, ch.changes)
+
+        def work() -> str:
+            with state.trial.lock:
+                return state.trial.change(ch.changes, who or "?")
+        backup = await asyncio.to_thread(work)
+        await audit(sess, request, ch.action, target,
+                    "; ".join([ch.detail, *ch.said]), diff=diff,
+                    backup=os.path.basename(backup))
+        return {"ok": True, "restarting": True, "detail": ch.detail}
+
+    async def refused_change(sess: dict, request: Request, action: str,
+                             target: str, msg) -> None:
+        await audit(sess, request, action, target, i18n.pick(msg), "refused")
+        raise HTTPException(400, msg)
+
+    @app.post("/api/activity/switch")
+    async def logs_switch(request: Request, sess: dict = Depends(operator)):
+        """Recording on (after the capture self-test) or off (typed
+        confirmation: the server's name)."""
+        require_csrf(request, sess)
+        body = await body_of(request)
+        on = body.get("on")
+        action = "activity:" + ("on" if on else "off")
+        if not isinstance(on, bool):
+            raise HTTPException(400, "on must be true or false")
+        if on == cfg.activity_enabled:
+            await refused_change(sess, request, action, base, M(
+                "It is already " + ("on." if on else "off."),
+                "همین حالا " + ("روشن" if on else "خاموش") + " است."))
+        if not on and not control.confirmed(cfg, body.get("confirm")):
+            await refused_change(sess, request, action, base,
+                                 i18n.type_to_confirm(cfg.display_name))
+        try:
+            ch = await asyncio.to_thread(control.switch, cfg, on)
+            return await write(sess, request, ch, base)
+        except control.Refusal as exc:
+            await refused_change(sess, request, action, base, exc.msg)
+        except settings.SettingsError as exc:
+            await refused_change(sess, request, action, base, exc.msg)
+
+    @app.post("/api/activity/settings")
+    async def logs_settings_save(request: Request,
+                                 sess: dict = Depends(operator)):
+        """How much is kept. When it deletes days at once, the server's name
+        must be typed."""
+        require_csrf(request, sess)
+        body = await body_of(request)
+        action = "activity:settings"
+        try:
+            pol = control.policy_from(body)
+            names = (control.interfaces_from(body.get("interfaces"))
+                     if "interfaces" in body else None)
+            ch = control.changes(cfg, pol, names)
+            pv = await asyncio.to_thread(control.preview, cfg, pol)
+            if pv["needs_confirm"]:
+                if not control.confirmed(cfg, body.get("confirm")):
+                    await refused_change(
+                        sess, request, action, base,
+                        i18n.type_to_confirm(cfg.display_name))
+                ch.said.append(
+                    f"deletes {len(pv['delete_now'])} days at once "
+                    f"({', '.join(pv['delete_now'][:10])}"
+                    + (", ..." if len(pv["delete_now"]) > 10 else "")
+                    + f"; {pv['delete_bytes']} bytes)")
+            return await write(sess, request, ch, base)
+        except control.Refusal as exc:
+            await refused_change(sess, request, action, base, exc.msg)
+        except settings.SettingsError as exc:
+            await refused_change(sess, request, action, base, exc.msg)
+
+    @app.get("/api/activity/archive/{day}")
+    async def logs_archive(day: str, request: Request,
+                           sess: dict = Depends(operator)):
+        """One archived day, as it is on the disk: gzip of tab-separated
+        text. Fast days are not files to hand over; they are archived when
+        they get old."""
+        if not store.DAY_RE.match(day + ".tsv.gz"):
+            raise HTTPException(400, "not a day")
+        path = store.archive_path(base, day)
+        if not os.path.isfile(path):
+            await audit(sess, request, "logs:download", day,
+                        "no archived file for this day", "refused")
+            raise HTTPException(404, M("No archived file for that day.",
+                                       "برای آن روز فایل بایگانی نیست."))
+        await audit(sess, request, "logs:download", day,
+                    f"archived day {day} downloaded "
+                    f"({os.path.getsize(path)} bytes)")
+        return FileResponse(path, media_type="application/gzip",
+                            filename=f"activity-{day}.tsv.gz",
+                            headers={"Cache-Control": "no-store"})

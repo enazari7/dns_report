@@ -1,0 +1,74 @@
+{# The Logs place (1.8.0): the activity log. Included by index.html for the
+   operator and by activity.html for the logs account; static/logs.js draws
+   it. The read-only account never gets this markup. #}
+<section class="panel lg" id="tab-activity">
+  <div id="lgProblems" class="lg-problems"></div>
+  <div id="lgHead" class="lg-head"></div>
+  <div class="lg-modes" role="tablist">
+    <button class="lg-mode active" role="tab" data-lg-mode-btn="search"><span data-lg="lg.mode.search"></span></button>
+    <button class="lg-mode" role="tab" data-lg-mode-btn="complaint"><span data-lg="lg.mode.complaint"></span></button>
+    <button class="lg-mode" role="tab" data-lg-mode-btn="settings" id="lgModeSettings"><span data-lg="lg.mode.settings"></span></button>
+  </div>
+
+  <div id="lgSearchView">
+    <div class="card lg-searchcard">
+      <form id="lgForm" class="lg-box" autocomplete="off" role="search">
+        <input id="lgQ" type="search" dir="ltr" spellcheck="false" data-lg-ph="lg.q" aria-describedby="lgSays">
+        <button class="primary" type="submit" data-lg="lg.go"></button>
+      </form>
+      <p id="lgSays" class="lg-says" aria-live="polite"></p>
+      <div class="lg-chips">
+        <div class="seg" role="group">
+          <button type="button" data-lg-range="1h" data-lg="lg.r.1h"></button>
+          <button type="button" data-lg-range="today" class="active" data-lg="lg.r.today"></button>
+          <button type="button" data-lg-range="yesterday" data-lg="lg.r.yesterday"></button>
+          <button type="button" data-lg-range="7d" data-lg="lg.r.7d"></button>
+          <button type="button" data-lg-range="30d" data-lg="lg.r.30d"></button>
+          <button type="button" data-lg-range="custom" data-lg="lg.r.custom"></button>
+        </div>
+        <span id="lgCustom" class="hidden lg-custom">
+          <input id="lgFrom" type="datetime-local" dir="ltr"> – <input id="lgTo" type="datetime-local" dir="ltr">
+        </span>
+        <div class="seg" role="group">
+          <button type="button" data-lg-kind="all" class="active" data-lg="lg.f.all"></button>
+          <button type="button" data-lg-kind="dns" data-lg="lg.f.dns"></button>
+          <button type="button" data-lg-kind="conn" data-lg="lg.f.conn"></button>
+        </div>
+        <div class="seg" role="group">
+          <button type="button" data-lg-side="all" class="active" data-lg="lg.f.all"></button>
+          <button type="button" data-lg-side="ours" data-lg="lg.f.ours"></button>
+          <button type="button" data-lg-side="upstream" data-lg="lg.f.upstream"></button>
+        </div>
+        <label class="check"><input id="lgFailed" type="checkbox"> <span data-lg="lg.f.failed"></span></label>
+      </div>
+      <div id="lgRecent" class="lg-recents"></div>
+    </div>
+    <div id="lgOut"></div>
+  </div>
+
+  <div id="lgComplaintView" class="hidden">
+    <div class="card">
+      <p class="hint" data-lg="lg.c.intro"></p>
+      <form id="lgCForm" class="lg-cform" autocomplete="off">
+        <div class="field-col"><label for="lgCIp" data-lg="lg.c.ip"></label>
+          <input id="lgCIp" dir="ltr" size="18" spellcheck="false" required placeholder="192.0.2.10"></div>
+        <div class="field-col"><label for="lgCAt" data-lg="lg.c.when"></label>
+          <div class="lg-at"><input id="lgCAt" type="datetime-local" dir="ltr" required>
+            <button type="button" class="chip" data-lg-at="0" data-lg="lg.c.now"></button>
+            <button type="button" class="chip" data-lg-at="30" data-lg="lg.c.m30"></button>
+            <button type="button" class="chip" data-lg-at="60" data-lg="lg.c.h1"></button></div></div>
+        <div class="field-col"><span class="lbl" data-lg="lg.c.window"></span>
+          <div class="seg" role="group">
+            <button type="button" data-lg-win="300" data-lg-w></button>
+            <button type="button" data-lg-win="600" data-lg-w class="active"></button>
+            <button type="button" data-lg-win="1800" data-lg-w></button></div></div>
+        <div class="field-col"><label for="lgCSite" data-lg="lg.c.site"></label>
+          <input id="lgCSite" dir="ltr" size="22" spellcheck="false" placeholder="example.com"></div>
+        <button class="primary" type="submit" data-lg="lg.c.go"></button>
+      </form>
+    </div>
+    <div id="lgCOut"></div>
+  </div>
+
+  <div id="lgSettingsView" class="hidden"></div>
+</section>

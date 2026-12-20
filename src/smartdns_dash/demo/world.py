@@ -108,7 +108,11 @@ TROUBLE_FAILURES = 0.45
 
 
 def client_ip(i: int) -> str:
-    return f"10.66.{i // 250}.{i % 250 + 2}"
+    """Documentation addresses (RFC 5737): a screenshot shows nothing
+    real."""
+    if i < 250:
+        return f"192.0.2.{i + 2}"
+    return f"198.51.100.{i % 250 + 2}"
 
 
 def origin_ip(host: str) -> str:
@@ -464,38 +468,94 @@ DIRECT = ["www.example.org", "news.example.net", "mail.example.com",
 
 
 def seed_activity(base: str, allowed: list[str], clients: int,
-                  days: int = 3, seed: int = 11) -> int:
-    """Made-up rows for the activity log of the last few days, so that its
-    page has something to show. Returns how many rows were written."""
+                  days: int = 40, hot_days: int = 14, seed: int = 11) -> int:
+    """Made-up rows for the activity log of the last `days` days, the older
+    ones archived, so that the Logs place has something to show: busy and
+    quiet addresses, names answered with our address and upstream (some of
+    the same site), failed connections, connections without a name, and a
+    SERVFAIL now and then. Returns how many rows were written."""
     from ..activity import store
 
     rng = random.Random(seed)
     hosts = [h for h, _, _ in HOSTS if any(dom.matches(h, s) for s in allowed)]
+    # Siblings of proxied names that are not on the list: answered upstream.
+    siblings = sorted({"api." + h.split(".", 1)[1] for h in hosts if
+                       h.count(".") >= 2})
     now = int(time.time())
     w = store.Writer(base)
     n = 0
-    for i in range(max(1, min(clients, 15))):
+    people = max(clients, 40)
+    for i in range(people):
         ip = client_ip(i)
-        busy = 1 / (i + 1)
+        busy = 1 / (i + 1) ** 0.6
+        habit = rng.sample(range(24), 9)
         for hour in range(now - days * 86400, now, 3600):
-            if rng.random() > 0.35 + busy:
+            if time.localtime(hour).tm_hour not in habit or \
+                    rng.random() > 0.25 + busy:
                 continue
-            for _ in range(rng.randint(1, 6)):
+            for _ in range(rng.randint(1, 8)):
                 t = hour + rng.randrange(3600)
                 if t >= now:
                     continue
-                if hosts and rng.random() < 0.6:
+                r = rng.random()
+                if hosts and r < 0.55:
                     name = rng.choice(hosts)
                     w.add_dns(t, ip, name, 1, 0, True)
+                    bad = rng.random() < 0.03
                     w.add_conn(t + rng.random() * 2, ip, name,
-                               rng.randint(2_000, 4_000_000),
+                               0 if bad else rng.randint(2_000, 4_000_000),
                                rng.randint(300, 40_000),
-                               rng.uniform(0.2, 90), 0)
+                               rng.uniform(0.2, 90), 1 if bad else 0)
                     n += 2
+                elif siblings and r < 0.62:
+                    w.add_dns(t, ip, rng.choice(siblings), 1, 0, False)
+                    n += 1
+                elif r < 0.63:
+                    w.add_conn(t, ip, "", 0, 517, 0.1, 2)
+                    n += 1
                 else:
                     w.add_dns(t, ip, rng.choice(DIRECT),
-                              rng.choice((1, 1, 28)), 0, False)
+                              rng.choice((1, 1, 28)),
+                              2 if rng.random() < 0.01 else 0, False)
                     n += 1
         w.flush()
+    n += _complaint(w, hosts, now - 1800, rng)
+    w.flush()
     w.close()
+    store.housekeeping(base, now, store.Policy(hot_days, 183), 0)
     return n
+
+
+# The address of the demo's complaint: "the game did not work half an hour
+# ago". Its rows say why.
+COMPLAINT_IP = 8
+
+
+def _complaint(w, hosts: list[str], at: int, rng: random.Random) -> int:
+    """Twenty busy minutes of one address around `at`: a game's names
+    through us, one of its names answered upstream (not on the list), some
+    connections that failed, one without a name, one SERVFAIL."""
+    ip = client_ip(COMPLAINT_IP)
+    game = [h for h in hosts if "epicgames" in h] or hosts[:2]
+    # The game's site, not its listed suffix: a sibling that is not on the
+    # list is answered upstream.
+    site = ".".join(game[0].split(".")[-2:]) if game else "example.com"
+    n = 0
+    for t in range(at - 600, at + 420, 20):
+        name = rng.choice(game)
+        w.add_dns(t, ip, name, 1, 0, True)
+        failed = at - 120 <= t <= at + 120 and rng.random() < 0.6
+        w.add_conn(t + 1, ip, name, 0 if failed else rng.randint(4_000,
+                                                                 900_000),
+                   rng.randint(300, 9_000), 30.0 if failed else
+                   rng.uniform(1, 60), 1 if failed else 0)
+        n += 2
+        if rng.random() < 0.3:
+            w.add_dns(t + 3, ip, rng.choice(DIRECT), 1, 0, False)
+            n += 1
+    for t in (at - 90, at - 30, at + 40):
+        w.add_dns(t, ip, "party-service." + site, 1, 0, False)
+        n += 1
+    w.add_conn(at - 50, ip, "", 0, 517, 0.1, 2)
+    w.add_dns(at + 10, ip, "telemetry." + site, 1, 2, False)
+    return n + 2

@@ -54,6 +54,7 @@ const STR = {
   'tab.backups': ['Backups', 'پشتیبان‌ها'],
   'tab.ports':   ['Blocked ports', 'پورت‌های بسته'],
   'tab.health':  ['Health', 'سلامت'],
+  'tab.activity': ['Logs', 'لاگ‌ها'],
   'tab.logs':    ['Service logs', 'لاگ سرویس‌ها'],
   'tab.settings': ['Settings', 'تنظیمات'],
   'tab.traffic': ['By client', 'به تفکیک کلاینت'],
@@ -542,6 +543,19 @@ const STR = {
   'ov.logFile': ['Log: %n', 'لاگ %n'],
   'ov.reading': ['being read', 'در حال خواندن'],
   'ov.history': ['History', 'تاریخچه'],
+  'ov.activity': ['Activity log', 'لاگ فعالیت'],
+  'ov.act.recording': ['recording', 'در حال ثبت'],
+  'ov.act.stopped': ['not recording', 'ثبت نمی‌شود'],
+  'ov.act.off': ['off', 'خاموش'],
+  'ov.actNote': ['%b, about %d days kept', '%b، حدود %d روز نگه داشته می‌شود'],
+  'ov.open': ['Open', 'باز کن'],
+  'dbg.inLogs':  ['In the log', 'در لاگ'],
+  'lk.whoAsked': ['Who asked for it →', 'چه کسی پرسیده →'],
+  'audit.again': ['Search again →', 'دوباره بگرد →'],
+  'ipm.profile': ['Its activity in Logs', 'فعالیتش در لاگ‌ها'],
+  'ipm.complaint': ['Check a complaint, around now', 'بررسی شکایت، حوالی الان'],
+  'ipm.watch': ['Watch it live', 'تماشای زنده'],
+  'ipm.copy': ['Copy the address', 'کپی آدرس'],
   'ov.collecting': ['collecting', 'در حال ثبت'],
   'ov.off': ['off', 'خاموش'],
   'events.clone': ['Cloned server', 'سرور کلون‌شده'],
@@ -741,6 +755,10 @@ const STR = {
   'hc.kernel?':   ['Looks for a lack of memory and a full connection table in the last 24 hours.',
                    'در ۲۴ ساعت گذشته دنبال کمبود حافظه و جدول اتصال پر می‌گردد.'],
   'hc.logs':      ['Log files', 'فایل‌های لاگ'],
+  'hc.activity':  ['Activity log', 'لاگ فعالیت'],
+  'hc.open':      ['Open %p →', 'باز کردن %p ←'],
+  'hc.activity?': ['Whether the activity log records, how much disk it takes, and how long that lasts. The details are in Logs.',
+    'این‌که لاگ فعالیت ثبت می‌کند، چقدر دیسک گرفته و تا کی کافی است. جزئیات در لاگ‌ها.'],
   'hc.logs?':     ['The size of /var/log, and how fast it grows.', 'حجم \u2066/var/log\u2069 و سرعت بزرگ‌شدنش.'],
   'hc.warnings':  ['dnsdist and unbound warnings', 'هشدارهای dnsdist و unbound'],
   'hc.warnings?': ['Looks for a warning that keeps coming back in the journal.', 'در ژورنال دنبال هشداری می‌گردد که مدام تکرار شود.'],
@@ -994,8 +1012,14 @@ function groupOf(name) {
   return sub ? sub.parentElement.dataset.group : null;
 }
 function showTab(name) {
+  /* A place may take a route after its name: #activity/ip/192.0.2.10. */
+  const route = String(name || '');
+  name = route.split('/')[0];
   if (!$('tab-' + name)) name = 'overview';
-  if (name === TAB) return;
+  if (name === TAB) {
+    if (route !== name) announce('tab', route);
+    return;
+  }
   TAB = name;
   const group = groupOf(name);
   document.querySelectorAll('.tab').forEach((b) => {
@@ -1014,9 +1038,9 @@ function showTab(name) {
     bar.classList.toggle('hidden', bar.dataset.group !== group));
   document.querySelectorAll('.panel').forEach((p) =>
     p.classList.toggle('active', p.id === 'tab-' + name));
-  if (location.hash.slice(1) !== name) location.hash = name;
+  if (location.hash.slice(1).split('/')[0] !== name) location.hash = name;
   if (TAB_LOADERS[name]) TAB_LOADERS[name]();
-  announce('tab', name);
+  announce('tab', route.split('/')[0] === name ? route : name);
 }
 document.querySelectorAll('.tab').forEach((btn) => {
   btn.addEventListener('click', () => { showTab(btn.dataset.tab); window.scrollTo(0, 0); });
@@ -1198,6 +1222,7 @@ const CHECKS = {
   dashboard: { name: () => t('hc.dashboard'), help: () => t('hc.dashboard?') },
   kernel: { name: () => t('hc.kernel'), help: () => t('hc.kernel?') },
   logs: { name: () => t('hc.logs'), help: () => t('hc.logs?') },
+  activity: { name: () => t('hc.activity'), help: () => t('hc.activity?'), more: 'activity' },
   warnings: { name: () => t('hc.warnings'), help: () => t('hc.warnings?') },
 };
 
@@ -1261,11 +1286,92 @@ function originCell(r, withPort) {
   return esc(withPort ? r.origin_ip + ':' + (r.origin_port || '') : r.origin_ip);
 }
 
+/* ================= an address, wherever it appears ================= */
+/** A client address the operator can follow: its Logs profile, a complaint
+    check around now, the live watch. The read-only account gets the text. */
+function ipCell(ip) {
+  if (READONLY || !ip) return esc(ip);
+  return `<button class="link mono ipm" data-ipm="${esc(ip)}" aria-haspopup="menu">${esc(ip)}</button>`;
+}
+
+function ipMenuClose() {
+  const m = $('ipMenu');
+  if (m) m.remove();
+}
+
+function ipMenuOpen(btn) {
+  ipMenuClose();
+  const ip = btn.dataset.ipm;
+  const m = document.createElement('div');
+  m.id = 'ipMenu';
+  m.className = 'ipmenu';
+  m.setAttribute('role', 'menu');
+  const item = (k, label) => `<button role="menuitem" data-ipgo="${k}">${label}</button>`;
+  m.innerHTML = `<div class="ipmenu-head mono" dir="ltr">${esc(ip)}</div>`
+    + item('profile', t('ipm.profile')) + item('complaint', t('ipm.complaint'))
+    + item('watch', t('ipm.watch')) + item('copy', t('ipm.copy'));
+  document.body.appendChild(m);
+  const r = btn.getBoundingClientRect();
+  const w = m.offsetWidth;
+  const x = Math.max(8, Math.min(window.innerWidth - w - 8, LANG === 'fa' ? r.right - w : r.left));
+  m.style.left = x + 'px';
+  m.style.top = (r.bottom + window.scrollY + 4) + 'px';
+  m.querySelector('[data-ipgo]').focus();
+  m.addEventListener('click', (e) => {
+    const go = e.target.closest('[data-ipgo]');
+    if (!go) return;
+    ipMenuClose();
+    const now = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    if (go.dataset.ipgo === 'profile') location.hash = 'activity/ip/' + encodeURIComponent(ip) + '?r=7d';
+    if (go.dataset.ipgo === 'complaint') location.hash = 'activity/complaint/' + encodeURIComponent(ip) + '/' + encodeURIComponent(now);
+    if (go.dataset.ipgo === 'watch') { showTab('debug'); $('dbgClient').value = ip; dbgLoad(ip); }
+    if (go.dataset.ipgo === 'copy' && navigator.clipboard) navigator.clipboard.writeText(ip);
+  });
+  m.addEventListener('keydown', (e) => {
+    const items = [...m.querySelectorAll('[data-ipgo]')], i = items.indexOf(document.activeElement);
+    if (e.key === 'Escape') { ipMenuClose(); btn.focus(); }
+    if (e.key === 'ArrowDown') { e.preventDefault(); items[(i + 1) % items.length].focus(); }
+    if (e.key === 'ArrowUp') { e.preventDefault(); items[(i - 1 + items.length) % items.length].focus(); }
+  });
+}
+
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-ipm]');
+  if (b) { e.preventDefault(); ipMenuOpen(b); return; }
+  if (!e.target.closest('#ipMenu')) ipMenuClose();
+});
+window.addEventListener('hashchange', ipMenuClose);
+
+/** Where in Logs a thing is: an address's or a name's profile, or what the
+    search box understands. The read-only account has no Logs. */
+function logsHref(kind, value) {
+  return '#activity/' + kind + '/' + encodeURIComponent(value) + (kind === 'q' ? '' : '?r=7d');
+}
+function logsLink(kind, value, label) {
+  if (READONLY || !value) return '';
+  return ` <a class="link lg-xlink" href="${esc(logsHref(kind, value))}">${esc(label || t('ipm.profile'))}</a>`;
+}
+if ($('dbgLogs')) {
+  $('dbgLogs').addEventListener('click', () => {
+    const ip = ($('dbgClient').value || '').trim();
+    if (ip) location.hash = logsHref('ip', ip).slice(1);
+  });
+}
+
+/* What the Logs place asks of the other places: the normal, guarded flows. */
+document.addEventListener('sd:logs-go', (e) => {
+  const d = e.detail || {};
+  if (d.watch) { showTab('debug'); $('dbgClient').value = d.watch; dbgLoad(d.watch); }
+  if (d.probe) { showTab('allow'); $('addDomain').value = d.probe; $('probeBtn').click(); }
+  if (d.lookup) { showTab('lookup'); $('lkName').value = d.lookup; $('lkGo').click(); }
+  if (d.add) { showTab('allow'); $('addDomain').value = d.add; $('addDomain').focus(); }
+});
+
 function feedRowHtml(r, fresh) {
   const cls = (r.problem ? 'problem ' : '') + (fresh ? 'fresh' : '');
   return `<tr class="${cls}">
     <td>${esc(r.time)}</td><td>${esc(r.source)}</td>
-    <td>${esc(r.client_ip)}</td><td class="name">${sniCell(r)}</td>
+    <td>${ipCell(r.client_ip)}</td><td class="name">${sniCell(r)}</td>
     <td>${originCell(r, true)}</td>
     <td class="num">${bytes(r.from_origin)}</td>
     <td class="num">${bytes(r.to_origin)}</td>
@@ -1700,7 +1806,7 @@ function renderLookup(d) {
   parts.push('</div><div class="grid2"><div class="card">');
 
   parts.push('<dl class="kv">' +
-    `<dt>${t('lk.queryName')}</dt><dd>${esc(d.name)}</dd>` +
+    `<dt>${t('lk.queryName')}</dt><dd>${esc(d.name)}${logsLink('domain', d.name, t('lk.whoAsked'))}</dd>` +
     `<dt>${t('lk.matched')}</dt><dd>${d.matched_suffix ? esc(d.matched_suffix) : t('lk.none')}</dd>` +
     `<dt>${t('lk.bareRoot')}</dt><dd>${d.is_bare_root ? t('word.yes') : t('word.no')}</dd>` +
     `<dt>${t('lk.resolver')}</dt><dd>${esc(d.resolver)}</dd>` +
@@ -1986,7 +2092,7 @@ function renderPortwatch(d) {
       `<th class="num">${t('col.unans')}</th><th class="num">${t('col.ans')}</th><th>${t('col.reading')}</th>` +
       '</tr></thead><tbody>' +
       d.rows.map((r) => `<tr class="${r.unanswered ? 'problem' : ''}">
-        <td>${esc(r.client_ip)}</td><td>${esc(r.dst_ip)}</td>
+        <td>${ipCell(r.client_ip)}</td><td>${esc(r.dst_ip)}</td>
         <td class="num">${r.dport}</td><td class="num">${r.unanswered}</td>
         <td class="num">${r.answered}</td>
         <td class="wrap">${esc(msg(r.verdict))}</td></tr>`).join('') +
@@ -2187,7 +2293,7 @@ function renderEvents() {
       : e.severity === 'warning' ? 'warn' : ''}">${esc(severityWord(e.severity))}</span></td>
     ${timeCell(e.started_at)}
     <td>${esc(dur(e.started_at, e.resolved_at))}${e.resolved_at ? '' : ' …'}</td>
-    <td class="name">${esc(subjectOf(e.fingerprint, e.subject || e.kind))}</td>
+    <td class="name">${esc(subjectOf(e.fingerprint, e.subject || e.kind))}${e.kind === 'activity' && !READONLY ? ` <a class="link lg-xlink" href="#activity">${t('ov.open')}</a>` : ''}</td>
     <td class="wrap">${esc(LANG === 'fa' ? (e.detail_fa || e.detail_en) : e.detail_en)}</td>
   </tr>`).join('') : emptyRow(5, t('events.none'));
 
@@ -2234,7 +2340,7 @@ function renderTraffic() {
 
   $('trClients').innerHTML = (d.top_clients || []).length
     ? d.top_clients.map((r) => `<tr class="${unusual(r) ? 'problem' : ''}">
-        <td>${esc(r.client_ip)}</td>
+        <td>${ipCell(r.client_ip)}</td>
         <td class="num">${r.conns}</td>
         <td class="num">${r.problems}</td>
         <td class="num">${bytes((r.from_origin || 0) + (r.to_origin || 0))}</td>
@@ -2282,6 +2388,22 @@ async function loadAudit() {
   } catch (e) { if (current()) $('auBody').innerHTML = emptyRow(6, e.message); }
 }
 
+/** A search in the audit log, as the Logs box would take it again. */
+function auditAgain(a) {
+  if (READONLY || !/^logs:(search|export)$/.test(a.action || '')) return '';
+  const f = {};
+  (a.target || '').split(' ').forEach((w) => {
+    const i = w.indexOf('=');
+    if (i > 0) f[w.slice(0, i)] = w.slice(i + 1);
+  });
+  const q = [f.ip, f.domain].filter((v) => v && v !== '*').join(' ');
+  const at = /^complaint .*\bat=(\d{4}-\d\d-\d\d) (\d\d:\d\d)/.exec(a.target || '');
+  if (at && f.ip) {
+    return ` <a class="link lg-xlink" href="#activity/complaint/${encodeURIComponent(f.ip)}/${encodeURIComponent(at[1] + 'T' + at[2])}">${t('audit.again')}</a>`;
+  }
+  return q ? logsLink('q', q, t('audit.again')) : '';
+}
+
 function renderAudit() {
   if (!AUDIT) return;
   if (!AUDIT.history_enabled) {
@@ -2296,7 +2418,7 @@ function renderAudit() {
       ${timeCell(a.ts)}
       <td>${esc(a.actor)}${a.actor_ip ? ' <span class="dim">' + esc(a.actor_ip) + '</span>' : ''}</td>
       <td>${esc(a.action)}</td>
-      <td class="name">${esc(a.target)}</td>
+      <td class="name">${esc(a.target)}${auditAgain(a)}</td>
       <td><span class="tag ${cls}">${esc(a.outcome)}</span></td>
       <td class="wrap">${esc((a.detail || '').slice(0, 200))}</td>
     </tr>`;

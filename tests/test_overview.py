@@ -147,16 +147,16 @@ def test_every_panel_has_exactly_one_way_in(client):
     panels = re.findall(r'<section class="panel[^>]*id="tab-(\w+)"', page)
     tabs = re.findall(r'data-tab="(\w+)"', page)
     assert sorted(panels) == sorted(tabs)
-    assert len(set(tabs)) == len(tabs) == 14
+    assert len(set(tabs)) == len(tabs) == 15
 
 
-def test_the_menu_has_eight_places_and_old_links_still_open_a_panel(client):
+def test_the_menu_has_nine_places_and_old_links_still_open_a_panel(client):
     page = client.get("/").text
     nav = page[page.index("<nav>"):page.index("</nav>")]
     places = re.findall(r'class="(tab|navgrp)" data-(?:tab|group)="(\w+)"', nav)
     assert [p for _, p in places] == [
-        "overview", "traffic", "domains", "investigate", "history", "health",
-        "tools", "settings"]
+        "overview", "traffic", "domains", "investigate", "activity",
+        "history", "health", "tools", "settings"]
     rows = dict(re.findall(
         r'<div class="subtabs hidden" data-group="(\w+)">(.*?)</div>', page,
         re.S))
@@ -171,8 +171,9 @@ def test_the_menu_has_eight_places_and_old_links_still_open_a_panel(client):
         assert re.findall(r'data-tab="(\w+)"', rows[group])[0] == first
     for name in ("feed", "allow", "peer", "audit", "ports", "logs"):
         assert f'id="tab-{name}"' in page
-    # The activity log is not the operator's.
-    assert "activity" not in nav and "activity.js" not in page
+    # Logs is a place of the operator's (1.8.0), the fifth.
+    assert 'data-tab="activity"' in nav and "logs.js" in page
+    assert 'id="tab-activity"' in page
 
 
 def test_no_element_id_is_repeated(client):
@@ -184,26 +185,55 @@ def test_every_id_the_scripts_ask_for_exists(client):
     """$('x') on a missing element throws and takes the whole page with it."""
     page = client.get("/").text
     scripts = "".join(p.read_text(encoding="utf-8")
-                      for p in (PACKAGE / "static").glob("*.js")
-                      if p.name != "activity.js")    # its own page, below
+                      for p in (PACKAGE / "static").glob("*.js"))
     have = set(re.findall(r'\bid="([\w-]+)"', page + scripts))
+    # and those a script makes itself (the address menu)
+    have |= set(re.findall(r"\.id = '([\w-]+)'", scripts))
     wanted = set(re.findall(r"\$\('([\w-]+)'\)", scripts))
     assert len(wanted) > 50
     assert wanted - have == set()
 
 
-def test_every_id_the_activity_page_asks_for_exists():
+def test_every_id_the_logs_account_page_asks_for_exists():
+    """The logs account's page is the Logs place alone: the same part and
+    script the operator's page includes, and nothing else of the
+    dashboard."""
     page = (PACKAGE / "templates" / "activity.html").read_text(
         encoding="utf-8")
-    script = (PACKAGE / "static" / "activity.js").read_text(encoding="utf-8")
-    have = set(re.findall(r'\bid="([\w-]+)"', page + script))
+    part = (PACKAGE / "templates" / "_logs.html").read_text(encoding="utf-8")
+    script = (PACKAGE / "static" / "logs.js").read_text(encoding="utf-8")
+    have = set(re.findall(r'\bid="([\w-]+)"', page + part + script))
     wanted = set(re.findall(r"\$\('([\w-]+)'\)", script))
-    assert len(wanted) > 10
+    assert len(wanted) > 30
     assert wanted - have == set()
-    # It is a page of its own: none of the dashboard's scripts (theme.js
-    # comes with _head.html).
-    assert re.findall(r'src="[^"]*/static/(\w+)\.js', page) == ["activity"]
+    assert re.findall(r'src="[^"]*/static/(\w+)\.js', page) == ["logs"]
     assert '{% include "_head.html" %}' in page
+    assert '{% include "_logs.html" %}' in page
+    index = (PACKAGE / "templates" / "index.html").read_text(
+        encoding="utf-8")
+    assert '{% include "_logs.html" %}' in index
+
+
+def test_every_link_into_logs_is_a_route_the_place_follows():
+    """#activity/<what>/... from Overview, Traffic, Investigate, Health and
+    History: each <what> is one logs.js follow() handles."""
+    js = {p.name: p.read_text(encoding="utf-8")
+          for p in (PACKAGE / "static").glob("*.js")}
+    follows = set(re.findall(r"what === '(\w+)'", js["logs.js"]))
+    assert follows == {"settings", "complaint", "ip", "domain", "q"}
+    made = set()
+    for name, text in js.items():
+        if name == "logs.js":
+            continue
+        made |= set(re.findall(r"'#?activity/(\w+)/", text))
+        made |= set(re.findall(r"logs(?:Href|Link)\('(\w+)'", text))
+    assert made and made <= follows, made - follows
+    # Every place the brief names links in.
+    assert "ipCell(r.client_ip)" in js["app.js"]          # traffic, ports
+    assert "logsLink('domain'" in js["app.js"]            # Investigate
+    assert "auditAgain(a)" in js["app.js"]                # History
+    assert "goto: 'activity'" in js["overview.js"]        # Overview
+    assert "words.more && !READONLY" in js["health.js"]   # Health
 
 
 # --------------------------------------------------------------------------

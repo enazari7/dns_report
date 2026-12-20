@@ -67,6 +67,20 @@ CSRF_ACTIONS = {"/api/health/run": "health-check", "/api/events/ack": "ack-event
                 "/logout": "logout"}
 
 
+def viewer_status(data: dict) -> dict:
+    """The status as the read-only account sees it: whether the activity
+    log records, and nothing about what is in it."""
+    if not isinstance(data, dict) or "activity" not in data:
+        return data
+    from .activity import overview
+    return {**data, "activity": overview.viewer_summary(data["activity"])}
+
+
+def status_frame(data: dict, viewer: bool) -> str:
+    """The live stream's status event: every one goes through here."""
+    return _sse("status", viewer_status(data) if viewer else data)
+
+
 class CsrfRefused(HTTPException):
     """A missing or wrong CSRF token. Audited by the handler in create_app."""
 
@@ -190,6 +204,19 @@ def create_app(cfg: Config) -> FastAPI:
             if mark and sess.get("m") == mark:
                 return sess
         return None
+
+    def viewer_health(view: dict) -> dict:
+        """The Health panel for the read-only account: the activity log's
+        tile says whether it records, in one line, and nothing else."""
+        from .activity import overview
+        on = overview.viewer_summary(
+            (state.status_cache or {}).get("activity") or {})
+        line = (i18n.M("Recording.", "در حال ثبت.") if on.get("recording")
+                else i18n.M("Not recording.", "ثبت نمی‌شود."))
+        return {**view, "checks": [
+            {**c, "summary": line, "details": [], "problems": [],
+             "fixes": [], "stopped": []} if c.get("id") == "activity" else c
+            for c in view.get("checks", [])]}
 
     def require_session(request: Request) -> dict:
         sess = session_of(request)
@@ -478,7 +505,8 @@ def create_app(cfg: Config) -> FastAPI:
     # -- health checks -------------------------------------------------
     @app.get("/api/health")
     def api_health(sess: dict = Depends(require_session)):
-        return state.health.view()
+        view = state.health.view()
+        return viewer_health(view) if sess.get("r") == "viewer" else view
 
     @app.post("/api/health/run")
     async def api_health_run(request: Request,
@@ -669,6 +697,8 @@ def create_app(cfg: Config) -> FastAPI:
     async def api_status(sess: dict = Depends(require_session)):
         if not state.status_cache.get("ts"):
             state.status_cache = await asyncio.to_thread(state._status_once)
+        if sess.get("r") == "viewer":
+            return viewer_status(state.status_cache)
         return state.status_cache
 
     @app.get("/api/feed")
@@ -1423,6 +1453,9 @@ def create_app(cfg: Config) -> FastAPI:
     # -- SSE -----------------------------------------------------------
     @app.get("/events")
     async def events(request: Request, sess: dict = Depends(require_session)):
+        viewer = sess.get("r") == "viewer"
+
+
         async def gen():
             q = await state.broadcaster.subscribe()
             state.watches.connected(sess.get("jti", ""))
@@ -1434,7 +1467,7 @@ def create_app(cfg: Config) -> FastAPI:
                                      "seq": state.feed_seq,
                                      "version": __version__})
                 if state.status_cache.get("ts"):
-                    yield _sse("status", state.status_cache)
+                    yield status_frame(state.status_cache, viewer)
                 last_ping = time.time()
                 while not state.broadcaster.closing:
                     if await request.is_disconnected():
@@ -1446,8 +1479,11 @@ def create_app(cfg: Config) -> FastAPI:
                                 # Cut off, but welcome: no lost connection.
                                 yield _sse("again", {})
                             break
-                        # Made once in publish() for every tab.
-                        yield getattr(item, "frame", None) or _sse(*item)
+                        if viewer and item[0] == "status":
+                            yield status_frame(item[1], viewer)
+                        else:
+                            # Made once in publish() for every tab.
+                            yield getattr(item, "frame", None) or _sse(*item)
                     except asyncio.TimeoutError:
                         pass
                     if time.time() - last_ping > 15:

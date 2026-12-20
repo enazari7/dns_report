@@ -442,6 +442,17 @@ def _status(cfg, as_json: bool) -> int:
         print(f"  other server   {p['name']}   through " + (
             "the signed API" if p["method"] == "api"
             else "SSH (not paired: smartdns-dashboard peer pair)"))
+    lg = s["logs"]
+    if lg.get("enabled"):
+        print(f"  activity log   {lg['state']}"
+              + (f" on {lg['interface']}" if lg.get("interface") else "")
+              + (f", {lg['bytes'] / (1 << 30):.2f} GB kept, about "
+                 f"{lg['keeps_days']} days" if lg.get("keeps_days")
+                 else "")
+              + ("" if not lg.get("problems") else
+                 f"   problems: {', '.join(lg['problems'])}"))
+    else:
+        print("  activity log   off")
     if s["clone_warning"]:
         print(f"  WARNING        {s['clone_warning']}")
     for c in s["copied_values"]:

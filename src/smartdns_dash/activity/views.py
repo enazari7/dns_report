@@ -1,0 +1,509 @@
+"""What the Logs place shows, made from the rows of the activity log.
+
+    ip_profile      one address: when it was active (hours x days), the names
+                    it used, failures
+    domain_profile  one name or site: who used it, when, how it was answered;
+                    from the `seen` table alone, so a popular name over 30
+                    days is still quick
+    time_slice      every address in a short window
+    complaint       one address around one moment: what it asked, how it was
+                    answered, what failed, and what that means
+
+Times are seconds since the epoch; days and hours shown are the server's.
+Every function takes `cancelled` and `progress` and stops between days.
+"""
+
+from __future__ import annotations
+
+import time
+from collections import Counter
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+
+from ..i18n import M
+from . import search, store
+from .store import Query
+
+Cancel = Callable[[], bool]
+Progress = Callable[[int, int], None]
+_never: Cancel = lambda: False  # noqa: E731
+_quiet: Progress = lambda d, t: None  # noqa: E731
+
+NAMES_SHOWN = 500
+IPS_SHOWN = 2000
+COMPLAINT_ROWS = 3000
+# A complaint is about a moment: this much on each side of it, by default.
+COMPLAINT_WINDOW_S = 600
+COMPLAINT_WINDOWS = (300, 600, 1800)
+# Second-level labels under which a site is three labels long (example.co.uk).
+_SECOND = {"co", "com", "net", "org", "ac", "gov", "edu", "or", "ne", "go"}
+
+
+@dataclass(frozen=True)
+class Filters:
+    """What the chips under the search box ask for."""
+    kind: str = "all"           # all | dns | conn
+    side: str = "all"           # all | ours | upstream
+    failed: bool = False
+
+    @classmethod
+    def of(cls, d: dict | None) -> Filters:
+        d = d if isinstance(d, dict) else {}
+        kind = d.get("kind") if d.get("kind") in ("dns", "conn") else "all"
+        side = d.get("side") if d.get("side") in ("ours", "upstream") \
+            else "all"
+        return cls(kind, side, d.get("failed") is True)
+
+    def keep(self, r: dict) -> bool:
+        if self.kind != "all" and r["kind"] != self.kind:
+            return False
+        if self.side != "all":
+            # A proxied connection went through us by definition.
+            ours = r["proxied"] if r["kind"] == "dns" else True
+            if ours != (self.side == "ours"):
+                return False
+        return not self.failed or failed(r)
+
+    def describe(self) -> str:
+        return (f"kind={self.kind} side={self.side}"
+                + (" failed-only" if self.failed else ""))
+
+
+def failed(r: dict) -> bool:
+    if r["kind"] == "dns":
+        return r["rcode"] in ("SERVFAIL", "REFUSED")
+    return r["result"] != "ok"
+
+
+def site_of(name: str) -> str:
+    """The registrable part of a name, roughly: what an operator calls the
+    site. lobby.ol.epicgames.com -> epicgames.com, a.b.example.co.uk ->
+    example.co.uk."""
+    labels = [x for x in name.lower().strip(".").split(".") if x]
+    if len(labels) <= 2:
+        return ".".join(labels)
+    if labels[-2] in _SECOND and len(labels[-1]) == 2:
+        return ".".join(labels[-3:])
+    return ".".join(labels[-2:])
+
+
+def _local_day(ts: float) -> str:
+    return time.strftime("%Y-%m-%d", time.localtime(ts))
+
+
+def _hour(ts: float) -> int:
+    return time.localtime(ts).tm_hour
+
+
+def local_days(t0: int, t1: int) -> list[str]:
+    """The server's calendar days the range touches, oldest first."""
+    out, t = [], t0
+    while t < t1:
+        d = _local_day(t)
+        if not out or out[-1] != d:
+            out.append(d)
+        t += 3600
+    last = _local_day(t1 - 1)
+    if out[-1] != last:
+        out.append(last)
+    return out
+
+
+def _kinds(base: str, q: Query) -> dict:
+    days = search.days_of(base, q)
+    return {"days": [{"day": d, "kind": k} for d, k in days],
+            "archived": sum(1 for _, k in days if k == "archive"),
+            "missing": sum(1 for _, k in days if k == "missing")}
+
+
+# ----------------------------------------------------------------------
+# one address
+# ----------------------------------------------------------------------
+
+def ip_profile(base: str, q: Query, f: Filters = Filters(),
+               cancelled: Cancel = _never,
+               progress: Progress = _quiet) -> dict:
+    heat: dict[tuple[str, int], list[int]] = {}
+    names: dict[str, dict] = {}
+    tot = Counter()
+    first = last = None
+    for r in search.rows(base, q, cancelled, progress):
+        if not f.keep(r):
+            continue
+        t = r["t"]
+        first = t if first is None else min(first, t)
+        last = t if last is None else max(last, t)
+        cell = heat.setdefault((_local_day(t), _hour(t)), [0, 0, 0])
+        name = r["name"] or "(no SNI)"
+        e = names.get(name)
+        if e is None:
+            e = names[name] = {"name": name, "dns": 0, "conn": 0, "down": 0,
+                               "up": 0, "first": t, "last": t, "ours": 0,
+                               "upstream": 0, "failed": 0, "rcodes": Counter(),
+                               "site": site_of(name) if r["name"] else ""}
+        e["first"], e["last"] = min(e["first"], t), max(e["last"], t)
+        bad = failed(r)
+        if r["kind"] == "dns":
+            c = r["count"]
+            e["dns"] += c
+            e["ours" if r["proxied"] else "upstream"] += c
+            e["rcodes"][r["rcode"]] += c
+            cell[0] += c
+            tot["dns"] += c
+            tot["ours" if r["proxied"] else "upstream"] += c
+            if bad:
+                e["failed"] += c
+                tot["failed"] += c
+                cell[2] += c
+        else:
+            e["conn"] += 1
+            e["down"] += r["down"]
+            e["up"] += r["up"]
+            cell[1] += 1
+            tot["conn"] += 1
+            tot["down"] += r["down"]
+            tot["up"] += r["up"]
+            if bad:
+                e["failed"] += 1
+                tot["failed"] += 1
+                cell[2] += 1
+                tot["no_sni" if r["result"] == "no-sni" else
+                    "conn_failed"] += 1
+    rows = sorted(names.values(), key=lambda e: -(e["dns"] + e["conn"]))
+    for e in rows:
+        e["rcodes"] = dict(e["rcodes"])
+        e["first_when"] = search._local(e["first"])
+        e["last_when"] = search._local(e["last"])
+    days = local_days(q.t0, q.t1)
+    return {
+        "view": "ip", "ip": q.ip,
+        "totals": {**{k: tot.get(k, 0) for k in (
+            "dns", "conn", "ours", "upstream", "failed", "down", "up",
+            "conn_failed", "no_sni")}, "names": len(names),
+            "first_when": search._local(first) if first else "",
+            "last_when": search._local(last) if last else ""},
+        "heat": {"days": days, "cells": [
+            [days.index(d), h, v[0], v[1], v[2]]
+            for (d, h), v in sorted(heat.items()) if d in days]},
+        "names": rows[:NAMES_SHOWN], "names_total": len(rows),
+        **_kinds(base, q), "cancelled": cancelled(),
+    }
+
+
+# ----------------------------------------------------------------------
+# one name or site
+# ----------------------------------------------------------------------
+
+def domain_profile(base: str, q: Query, f: Filters = Filters(),
+                   cancelled: Cancel = _never, progress: Progress = _quiet,
+                   archive: bool = False) -> dict:
+    """From `seen` for the fast days; the archived days are read only when
+    asked (`archive`), as they are scanned whole."""
+    ips: dict[str, dict] = {}
+    names: Counter = Counter()
+    name_ips: Counter = Counter()
+    timeline: Counter = Counter()
+    days = search.days_of(base, q)
+    todo = [(d, k) for d, k in days if k == "hot" or (archive and
+                                                     k == "archive")]
+    for i, (day, kind) in enumerate(todo):
+        if cancelled():
+            break
+        progress(i, len(todo))
+        if kind == "hot":
+            hd = store.HotDay(store.hot_path(base, day), day)
+            try:
+                got = hd.who(q)
+            finally:
+                hd.close()
+            for ts, c in got["hours"].items():
+                timeline[ts] += c
+            for name, (n, k) in got["names"].items():
+                names[name] += n
+                name_ips[name] += k
+            for ip, e in got["ips"].items():
+                _merge_ip(ips, ip, e)
+        else:
+            per: dict[str, dict] = {}
+            seen_hours: dict[int, set] = {}
+            for r in store.archived_rows(base, day, q, cancelled):
+                if not f.keep(r):
+                    continue
+                h = r["t"] // 3600 * 3600
+                seen_hours.setdefault(h, set()).add(r["ip"])
+                names[r["name"]] += r.get("count", 1)
+                x = per.setdefault(r["ip"], {
+                    "first": r["t"], "last": r["t"], "n": 0, "hours": 0,
+                    "ours": False, "upstream": False, "failed": False,
+                    "known": True, "_h": set()})
+                x["first"], x["last"] = min(x["first"], r["t"]), max(
+                    x["last"], r["t"])
+                x["n"] += r.get("count", 1)
+                x["_h"].add(h)
+                if r["kind"] == "dns":
+                    x["ours" if r["proxied"] else "upstream"] = True
+                x["failed"] = x["failed"] or failed(r)
+            for h, s in seen_hours.items():
+                timeline[h] += len(s)
+            for ip, x in per.items():
+                x["hours"] = len(x.pop("_h"))
+                _merge_ip(ips, ip, x)
+    progress(len(todo), len(todo))
+    if f.side != "all" or f.failed:
+        ips = {ip: e for ip, e in ips.items() if not e["known"] or (
+            (f.side == "all" or e[f.side]) and (not f.failed or e["failed"]))}
+    listed = sorted(ips.values(), key=lambda e: -e["n"])
+    for e in listed:
+        e["first_when"] = search._local(e["first"])
+        e["last_when"] = search._local(e["last"])
+    known = [e for e in listed if e["known"]]
+    return {
+        "view": "domain", "domain": q.domain,
+        "totals": {"ips": len(listed), "n": sum(e["n"] for e in listed),
+                   "ours": sum(1 for e in known if e["ours"]),
+                   "upstream": sum(1 for e in known if e["upstream"]),
+                   "failed": sum(1 for e in known if e["failed"]),
+                   "names": len(names)},
+        "ips": listed[:IPS_SHOWN], "ips_total": len(listed),
+        "names": [{"name": n, "n": c, "ips": name_ips.get(n, 0)}
+                  for n, c in names.most_common(50)],
+        "timeline": sorted([ts, c] for ts, c in timeline.items()),
+        **_kinds(base, q), "archive_read": archive,
+        "cancelled": cancelled(),
+    }
+
+
+def _merge_ip(ips: dict, ip: str, e: dict) -> None:
+    x = ips.get(ip)
+    if x is None:
+        ips[ip] = {"ip": ip, **e}
+        return
+    x["first"], x["last"] = min(x["first"], e["first"]), max(x["last"],
+                                                              e["last"])
+    x["n"] += e["n"]
+    x["hours"] += e["hours"]
+    for k in ("ours", "upstream", "failed", "known"):
+        x[k] = x[k] or e[k]
+
+
+# ----------------------------------------------------------------------
+# every address, a short time
+# ----------------------------------------------------------------------
+
+def time_slice(base: str, q: Query, f: Filters = Filters(),
+               cancelled: Cancel = _never, progress: Progress = _quiet,
+               offset: int = 0) -> dict:
+    by_ip: dict[str, list[int]] = {}
+    by_name: dict[str, list[int]] = {}
+    tot = Counter()
+
+    def counted(it: Iterator[dict]) -> Iterator[dict]:
+        for r in it:
+            if not f.keep(r):
+                continue
+            n = r.get("count", 1)
+            bad = failed(r)
+            a = by_ip.setdefault(r["ip"], [0, 0, 0])
+            b = by_name.setdefault(r["name"] or "(no SNI)", [0, 0, 0])
+            i = 0 if r["kind"] == "dns" else 1
+            a[i] += n
+            b[i] += n
+            tot[r["kind"]] += n
+            tot["rows"] += 1
+            if bad:
+                a[2] += n
+                b[2] += n
+                tot["failed"] += n
+            yield r
+    page = store.first_n(counted(search.rows(base, q, cancelled, progress)),
+                         search.PAGE, offset)
+
+    def top(d: dict, key: str) -> list[dict]:
+        return [{key: k, "dns": v[0], "conn": v[1], "failed": v[2]}
+                for k, v in sorted(d.items(), key=lambda kv: -(
+                    kv[1][0] + kv[1][1]))[:50]]
+    return {"view": "slice", "rows": [search.shown(r) for r in page],
+            "total": tot["rows"], "offset": offset, "page": search.PAGE,
+            "totals": {"ips": len(by_ip), "names": len(by_name),
+                       "dns": tot["dns"], "conn": tot["conn"],
+                       "failed": tot["failed"]},
+            "top_ips": top(by_ip, "ip"), "top_names": top(by_name, "name"),
+            **_kinds(base, q), "cancelled": cancelled()}
+
+
+# ----------------------------------------------------------------------
+# a complaint
+# ----------------------------------------------------------------------
+
+def complaint_window(at: int, window: int) -> Query:
+    """The range a complaint looks at: `window` seconds on each side of
+    `at`. DNS rows are kept per minute, so the start is the minute's."""
+    window = window if window in COMPLAINT_WINDOWS else COMPLAINT_WINDOW_S
+    return Query(at - window, at + window + 1)
+
+
+def complaint(base: str, ip: str, at: int, window: int = COMPLAINT_WINDOW_S,
+              site: str = "", listed: Callable[[str], bool] = lambda n: False,
+              cancelled: Cancel = _never,
+              progress: Progress = _quiet) -> dict:
+    """What one address did around one moment, and what that suggests.
+
+    `listed(name)` says whether the name is on the domain list now."""
+    w = complaint_window(at, window)
+    q = Query(w.t0, w.t1, ip)
+    rows = sorted(search.rows(base, q, cancelled, progress),
+                  key=lambda r: (r["t"], r["kind"] == "conn"))
+    site = site.strip().lower().strip(".")
+    want_site = site_of(site) if site else ""
+    findings: list[dict] = []
+    dns = [r for r in rows if r["kind"] == "dns"]
+    conns = [r for r in rows if r["kind"] == "conn"]
+    ctx = {}
+    if not rows:
+        ctx = _around(base, ip, at, w, cancelled)
+        findings.append({
+            "level": "bad", "code": "silent",
+            "text": M("Nothing from this address in this window: no DNS "
+                      "question and no connection.",
+                      "در این بازه از این آدرس چیزی نیامده: نه پرسش DNS و نه "
+                      "اتصالی."),
+            "fix": M("Check that the address is in the MikroTik `Permited` "
+                     "list, and that the device uses this server for DNS "
+                     "(no Private DNS, no VPN, no DNS set by hand). If the "
+                     "address was different then, search by the time alone.",
+                     "ببین آدرس در فهرست `Permited` میکروتیک هست، و دستگاه برای "
+                     "DNS از همین سرور استفاده می‌کند (بدون Private DNS، بدون "
+                     "VPN، بدون DNS دستی). اگر آن موقع آدرس دیگری داشته، فقط با "
+                     "زمان جست‌وجو کن.")})
+    proxied_sites = {site_of(r["name"]) for r in dns if r["proxied"]}
+    upstream = Counter()
+    for r in dns:
+        if r["proxied"] or r["rcode"] != "NOERROR":
+            continue
+        s = site_of(r["name"])
+        if s in proxied_sites or (want_site and s == want_site):
+            upstream[r["name"]] += r["count"]
+    if upstream:
+        findings.append({
+            "level": "warn", "code": "upstream",
+            "text": M("Answered with the real address, not ours, although "
+                      "the same site goes through us: these may need to be "
+                      "on the list.",
+                      "با آدرس واقعی جواب داده شده، نه آدرس ما، در حالی که همان "
+                      "سایت از طریق ما می‌رود: شاید این‌ها باید در فهرست باشند."),
+            "fix": M("Probe the name, then add it through Domains if it "
+                     "should go through us.",
+                     "نام را بسنج، و اگر باید از طریق ما برود از بخش دامنه‌ها "
+                     "اضافه‌اش کن."),
+            "names": [{"name": n, "n": c, "listed": listed(n)}
+                      for n, c in upstream.most_common(20)]})
+    bad_conn = Counter(r["name"] or "(no SNI)" for r in conns
+                       if r["result"] == "no-origin")
+    if bad_conn:
+        findings.append({
+            "level": "bad", "code": "conn_failed",
+            "text": M("Connections through us that failed: the proxy could "
+                      "not reach the site.",
+                      "اتصال‌هایی از طریق ما که ناموفق بودند: پروکسی به سایت "
+                      "نرسید."),
+            "fix": M("Probe the name to see whether the site answers from "
+                     "this server now.",
+                     "نام را بسنج تا ببینی سایت حالا از این سرور جواب می‌دهد یا "
+                     "نه."),
+            "names": [{"name": n, "n": c, "listed": True}
+                      for n, c in bad_conn.most_common(20)]})
+    no_sni = sum(1 for r in conns if r["result"] == "no-sni")
+    if no_sni:
+        findings.append({
+            "level": "warn", "code": "no_sni", "n": no_sni,
+            "text": M(f"{no_sni} connection(s) came without a name (no SNI): "
+                      "the proxy cannot tell where they should go.",
+                      f"{no_sni} اتصال بدون نام (بدون SNI) آمد: پروکسی نمی‌داند "
+                      "باید به کجا برود."),
+            "fix": M("Usually an app that connects by address, or an old "
+                     "client. Not fixable by the list.",
+                     "معمولاً برنامه‌ای که با آدرس وصل می‌شود، یا کلاینت قدیمی. "
+                     "با فهرست درست نمی‌شود.")})
+    dns_bad = Counter(r["name"] for r in dns if failed(r))
+    if dns_bad:
+        findings.append({
+            "level": "bad", "code": "dns_failed",
+            "text": M("DNS questions that failed (SERVFAIL or REFUSED).",
+                      "پرسش‌های DNS که ناموفق بودند (SERVFAIL یا REFUSED)."),
+            "fix": M("Look the name up from Investigate; a failing upstream "
+                     "resolver shows in Health.",
+                     "نام را از بخش بررسی جست‌وجو کن؛ خرابی resolver بالادستی در "
+                     "سلامت دیده می‌شود."),
+            "names": [{"name": n, "n": c, "listed": listed(n)}
+                      for n, c in dns_bad.most_common(20)]})
+    if want_site and rows:
+        asked = [r for r in dns if site_of(r["name"]) == want_site]
+        went = [r for r in conns if r["name"] and
+                site_of(r["name"]) == want_site]
+        if not asked and not went:
+            findings.append({
+                "level": "warn", "code": "site_not_asked",
+                "text": M(f"The address was active, but never asked us for "
+                          f"{want_site} in this window.",
+                          f"آدرس فعال بوده، اما در این بازه هیچ‌وقت {want_site} "
+                          "را از ما نپرسیده."),
+                "fix": M("The app may use a cached answer or its own DNS "
+                         "(DoH). Try again after closing the app; widen the "
+                         "window.",
+                         "شاید برنامه جواب ذخیره‌شده یا DNS خودش (DoH) را به کار "
+                         "می‌برد. برنامه را ببند و دوباره امتحان کن؛ بازه را "
+                         "بزرگ‌تر کن.")})
+        elif asked and all(r["proxied"] for r in asked) and went and all(
+                r["result"] == "ok" for r in went):
+            findings.append({
+                "level": "ok", "code": "site_ok",
+                "text": M(f"{want_site} was answered with our address and its "
+                          "connections through us worked.",
+                          f"{want_site} با آدرس ما جواب داده شد و اتصال‌هایش از "
+                          "طریق ما کار کرد."),
+                "fix": M("From this server's side it worked. The problem is "
+                         "likely in the app or at the site.",
+                         "از سمت این سرور کار کرده. مشکل احتمالاً در برنامه یا "
+                         "در خود سایت است.")})
+    if rows and not findings:
+        findings.append({
+            "level": "ok", "code": "clean",
+            "text": M("Nothing failed in this window, and nothing that looks "
+                      "like it should go through us went past us.",
+                      "در این بازه چیزی ناموفق نبود، و چیزی که به نظر باید از "
+                      "طریق ما می‌رفت از کنار ما رد نشد."),
+            "fix": M("Ask which site and when exactly; then look again with "
+                     "the site.",
+                     "بپرس کدام سایت و دقیقاً کی؛ بعد با نام سایت دوباره نگاه "
+                     "کن.")})
+    shown = [search.shown(r) for r in rows[:COMPLAINT_ROWS]]
+    return {
+        "view": "complaint", "ip": ip, "at": at,
+        "at_when": search._local(at, True), "window": w.t1 - 1 - at,
+        "from_when": search._local(w.t0), "to_when": search._local(w.t1 - 1),
+        "site": want_site, "findings": findings,
+        "totals": {"dns": sum(r["count"] for r in dns),
+                   "ours": sum(r["count"] for r in dns if r["proxied"]),
+                   "conn": len(conns),
+                   "failed": sum(1 for r in rows if failed(r))},
+        "rows": shown, "rows_total": len(rows),
+        "dots": [[r["t"] - at, r["kind"], bool(r.get("proxied")) if
+                  r["kind"] == "dns" else r["result"] == "ok", failed(r)]
+                 for r in rows[:COMPLAINT_ROWS]],
+        "around": ctx, **_kinds(base, Query(w.t0, w.t1, ip)),
+        "cancelled": cancelled(),
+    }
+
+
+def _around(base: str, ip: str, at: int, w: Query, cancelled: Cancel) -> dict:
+    """When the address was last seen before the window and first after it,
+    the same day: it was active, just not then; or it was not here at all."""
+    q = Query(at - 43200, at + 43200, ip)
+    before = after = None
+    for r in search.rows(base, q, cancelled):
+        if r["t"] < w.t0:
+            before = r["t"] if before is None else max(before, r["t"])
+        elif r["t"] >= w.t1:
+            after = r["t"] if after is None else min(after, r["t"])
+    return {"before": search._local(before) if before else "",
+            "after": search._local(after) if after else ""}

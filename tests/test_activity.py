@@ -18,6 +18,7 @@ import re
 import socket
 import struct
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -236,7 +237,8 @@ def test_merging_an_hour_keeps_every_count(tmp_path):
     assert sorted((r["t"], r["kind"], r.get("count"))
                   for r in hd.rows(_q())) == before
     seen = db.execute("SELECT hours, n FROM seen").fetchone()
-    assert seen == (1 << 14, 6 + 3)
+    # The hour, and since 1.8.0 how the name was answered: upstream here.
+    assert seen == ((1 << 14) | store.SEEN_UPSTREAM, 6 + 3)
     hd.close()
     w.close()
 
@@ -312,7 +314,7 @@ def test_old_days_are_archived_then_deleted(tmp_path):
     _fill(base, T0)                          # 200 days old: gone
     _fill(base, now - 86400 * 40)            # 40 days old: archived
     _fill(base, now - 86400 * 2)             # 2 days old: stays hot
-    done = store.housekeeping(base, now, hot_days=30, keep_days=183)
+    done = store.housekeeping(base, now, store.Policy(30, 183), 0)
     assert sorted(d["action"] for d in done) == ["archived", "deleted"]
     kinds = {d: e["kind"] for d, e in store.days(base).items()}
     assert kinds == {store.day_of(now - 86400 * 40): "archive",
@@ -324,13 +326,15 @@ def test_the_disk_cap_stops_recording_and_warns_before(tmp_path, monkeypatch):
         f_frsize, f_blocks = 4096, 1000
         f_bavail = 100                       # 90% used
     monkeypatch.setattr(store.os, "statvfs", lambda p: St)
-    assert store.disk(str(tmp_path), 85, 0)["capped"] is True
-    d = store.disk(str(tmp_path), 95, 0)
+    assert store.disk(str(tmp_path), 85)["capped"] is True
+    assert store.disk(str(tmp_path), 85)["why"] == "disk"
+    d = store.disk(str(tmp_path), 95)
     assert d["capped"] is False and d["warn"] is True
     St.f_bavail = 500                        # 50% used
-    assert store.disk(str(tmp_path), 85, 0)["warn"] is False
+    assert store.disk(str(tmp_path), 85)["warn"] is False
     (tmp_path / "x").write_bytes(b"x" * 2000)
-    assert store.disk(str(tmp_path), 99, 1e-6)["capped"] is True
+    d = store.disk(str(tmp_path), 99, store.Policy(1, 1, 1e-6, 0))
+    assert d["capped"] is True and d["why"] == "limit"
 
 
 # --------------------------------------------------------------------------
@@ -488,60 +492,184 @@ def seeded(act_cfg):
     return act_cfg
 
 
-def test_the_logs_account_sees_the_activity_log_and_nothing_else(seeded):
+ADMIN = ("admin", "correct horse battery staple")
+VIEWER = ("viewer", "read only account password")
+LOGS = ("logs", LOGS_PASSWORD)
+
+
+def _wait(c, j):
+    for _ in range(200):
+        if j["done"]:
+            return j
+        time.sleep(0.05)
+        j = c.get(f"/api/activity/jobs/{j['id']}").json()
+    raise AssertionError("the search did not end")
+
+
+def _search(c, **body):
+    r = c.post("/api/activity/search", headers=c.h, json=body)
+    assert r.status_code == 200, r.text
+    return _wait(c, r.json())
+
+
+# Every route of the place, and who may use it: (method, path, body).
+EVERY_ROUTE = [
+    ("get", "/api/activity/header", None),
+    ("post", "/api/activity/search", {"view": "ip", "ip": CLIENT}),
+    ("get", "/api/activity/jobs/x", None),
+    ("post", "/api/activity/jobs/x/cancel", {}),
+    ("post", "/api/activity/export", {"ip": CLIENT}),
+    ("get", "/api/activity/settings", None),
+    ("post", "/api/activity/settings/preview", {}),
+    ("post", "/api/activity/settings", {}),
+    ("post", "/api/activity/switch", {"on": False}),
+    ("get", f"/api/activity/archive/{DAY}", None),
+]
+OPERATOR_ONLY = {"/api/activity/settings", "/api/activity/settings/preview",
+                 "/api/activity/switch", f"/api/activity/archive/{DAY}"}
+
+
+def _call(c, method, path, body):
+    if method == "get":
+        return c.get(path)
+    return c.post(path, headers=c.h, json=body)
+
+
+def test_the_logs_account_sees_the_log_and_nothing_else(seeded):
     with _app(seeded) as c:
-        _login(c, "logs", LOGS_PASSWORD)
+        _login(c, *LOGS)
         page = c.get("/").text
-        assert "activity.js" in page and 'id="tab-allow"' not in page
+        assert "logs.js" in page and 'id="tab-allow"' not in page
         assert "app.js" not in page
         for path in ("/api/status", "/api/overview", "/api/domains",
                      "/api/feed", "/api/audit", "/api/settings",
-                     "/api/backups", "/api/events"):
+                     "/api/backups", "/api/events", "/api/health"):
             assert c.get(path).status_code == 403, path
         r = c.post("/api/domains/preview", headers=c.h,
                    json={"action": "add", "domain": "x.example.com"})
         assert r.status_code == 403
-        assert c.get("/api/activity/status").status_code == 200
+        assert c.get("/api/activity/header").json()["role"] == "logs"
+        assert _search(c, view="ip", ip=CLIENT)["result"]["totals"]["dns"] \
+            == 1
+        # Searching is its job; how the log is kept is not.
+        for method, path, body in EVERY_ROUTE:
+            if path in OPERATOR_ONLY:
+                assert _call(c, method, path, body).status_code == 403, path
+        refused = [e for e in _audit(c) if e["action"] == "logs"]
+        assert len(refused) == sum(p in OPERATOR_ONLY
+                                   for _, p, _ in EVERY_ROUTE)
+        assert all(e["outcome"] == "refused" and e["actor"] == "logs"
+                   for e in refused)
         # A session of this account is short.
         token = next(v for k, v in c.cookies.items())
         exp = auth.read_token(seeded.secret_key, token)["exp"]
         assert exp - time.time() < 2 * 3600 + 5
 
 
-@pytest.mark.parametrize("user, password", [
-    ("admin", "correct horse battery staple"),
-    ("viewer", "read only account password")])
-def test_the_operator_and_the_viewer_cannot_see_it(seeded, user, password):
+def test_the_operator_has_the_whole_place(seeded):
     with _app(seeded) as c:
-        _login(c, user, password)
-        assert c.get("/api/activity/status").status_code == 403
-        r = c.post("/api/activity/search", headers=c.h, json={"ip": CLIENT})
-        assert r.status_code == 403
-        r = c.post("/api/activity/export", headers=c.h, json={"ip": CLIENT})
-        assert r.status_code == 403
-        refused = [e for e in _audit(c) if e["action"] == "activity"]
-        assert refused and all(e["outcome"] == "refused" for e in refused)
-        assert "activity.js" not in c.get("/").text
+        _login(c, *ADMIN)
+        page = c.get("/").text
+        assert 'data-tab="activity"' in page and "logs.js" in page
+        assert 'id="tab-activity"' in page
+        h = c.get("/api/activity/header").json()
+        assert h["role"] == "operator" and h["today"]["answers"] == 2
+        assert c.get("/api/activity/settings").status_code == 200
+        j = _search(c, view="domain", domain="example.com")
+        assert {e["ip"] for e in j["result"]["ips"]} == {CLIENT, OTHER}
+        assert not [e for e in _audit(c) if e["outcome"] == "refused"]
 
 
-def test_every_search_and_export_is_in_the_audit_log(seeded):
+def test_the_viewer_never_sees_the_log(seeded):
     with _app(seeded) as c:
-        _login(c, "logs", LOGS_PASSWORD)
-        j = c.post("/api/activity/search", headers=c.h,
-                   json={"ip": CLIENT}).json()
-        for _ in range(100):
-            if j["done"]:
-                break
-            time.sleep(0.05)
-            j = c.get(f"/api/activity/jobs/{j['id']}").json()
-        assert j["done"] and j["result"]["total"] == 2
+        _login(c, *VIEWER)
+        page = c.get("/").text
+        assert 'data-tab="activity"' not in page and "logs.js" not in page
+        assert 'id="tab-activity"' not in page and 'id="dbgLogs"' not in page
+        for method, path, body in EVERY_ROUTE:
+            assert _call(c, method, path, body).status_code == 403, path
+        refused = [e for e in _audit(c) if e["action"] == "logs"]
+        assert len(refused) == len(EVERY_ROUTE)
+        assert all(e["outcome"] == "refused" and e["actor"] == "viewer"
+                   for e in refused)
+        assert "read-only account" in refused[0]["detail"]
+        # Whether it records, and not one thing more.
+        st = c.get("/api/status").json()
+        assert set(st["activity"]) == {"enabled", "recording", "state"}
+
+
+def test_the_status_says_what_is_kept_but_not_to_the_viewer(seeded):
+    from smartdns_dash.app import create_app
+    app = create_app(seeded)
+    dash = app.state.dash
+    full = dash._status_once()["activity"]
+    assert {"bytes", "limit", "days_kept", "keeps_days", "stops_in_days",
+            "interface", "problems"} <= set(full)
+    assert full["days_kept"] == 1 and full["bytes"] > 0
+    from smartdns_dash.activity import overview
+    assert overview.viewer_summary(full) == {
+        "enabled": full["enabled"], "recording": full["recording"],
+        "state": full["state"]}
+
+
+def test_the_viewers_live_status_and_health_tile_carry_no_log_data(seeded):
+    """The live stream sends the same redacted status as /api/status, and
+    the Health tile is one line."""
+    from fastapi.testclient import TestClient
+
+    from smartdns_dash.app import create_app
+    seeded.activity_enabled = True
+    coll.write_file(seeded, {"state": "recording", "updated": time.time(),
+                             "interfaces": {"interfaces": ["eth-test"],
+                                            "source": "sockets"}})
+    app = create_app(seeded)
+    with TestClient(app) as c:
+        _login(c, *VIEWER)
+        dash = app.state.dash
+        dash.status_cache = dash._status_once()
+        assert "bytes" in dash.status_cache["activity"]
+        assert set(c.get("/api/status").json()["activity"]) == {
+            "enabled", "recording", "state"}
+        from smartdns_dash import app as appmod
+        got = json.loads(appmod.status_frame(dash.status_cache, True)
+                         .split("data: ", 1)[1].split("\n", 1)[0])
+        assert set(got["activity"]) == {"enabled", "recording", "state"}
+        full = json.loads(appmod.status_frame(dash.status_cache, False)
+                          .split("data: ", 1)[1].split("\n", 1)[0])
+        assert "bytes" in full["activity"]
+        # No status event leaves the stream but through status_frame.
+        src = pathlib.Path(appmod.__file__).read_text()
+        assert '_sse("status"' in src and src.count('_sse("status"') == 1
+        assert src.count("yield status_frame(") == 2
+        assert src.count("status_frame(state.status_cache, viewer)") == 1
+        tile = {"id": "activity", "level": "ok", "summary": {"en": "x"},
+                "details": [{"en": "Heartbeat 3 s ago; 14 fast days"}],
+                "problems": [{"severity": "warning", "detail": {"en": "y"},
+                              "short": {"en": "z"}}],
+                "fixes": ["smartdns-dashboard activity status"],
+                "stopped": []}
+        other = {"id": "disk", "level": "ok", "summary": {"en": "fine"},
+                 "details": [{"en": "kept"}], "problems": [], "fixes": [],
+                 "stopped": []}
+        dash.health.view = lambda: {"checks": [tile, other]}
+        got = c.get("/api/health").json()["checks"]
+        assert got[0]["summary"]["en"] == "Recording."
+        assert got[0]["details"] == got[0]["problems"] == got[0]["fixes"] \
+            == []
+        assert got[1] == other
+    with TestClient(app) as c:
+        _login(c, *ADMIN)
+        assert c.get("/api/health").json()["checks"][0] == tile
+
+
+def test_every_search_export_and_download_is_in_the_audit_log(seeded):
+    with _app(seeded) as c:
+        _login(c, *LOGS)
+        j = _search(c, view="rows", ip=CLIENT)
+        assert j["result"]["total"] == 2
         assert {r["kind"] for r in j["result"]["rows"]} == {"dns", "conn"}
-        j = c.post("/api/activity/search", headers=c.h,
-                   json={"domain": "example.com"}).json()
-        while not j["done"]:
-            time.sleep(0.05)
-            j = c.get(f"/api/activity/jobs/{j['id']}").json()
-        assert {e["ip"] for e in j["result"]["summary"]} == {CLIENT, OTHER}
+        j = _search(c, view="domain", domain="example.com")
+        assert {e["ip"] for e in j["result"]["ips"]} == {CLIENT, OTHER}
         r = c.post("/api/activity/export", headers=c.h, json={"ip": CLIENT})
         assert r.status_code == 200
         text = r.text
@@ -550,27 +678,51 @@ def test_every_search_and_export_is_in_the_audit_log(seeded):
                 if x and not x[0].startswith("#")]
         assert rows[0][:3] == ["when", "time", "ip"] and len(rows) == 3
         log = _audit(c)
-        searches = [e for e in log if e["action"] == "activity:search"]
+        searches = [e for e in log if e["action"] == "logs:search"]
         assert len(searches) == 2 and all(e["actor"] == "logs"
                                           for e in searches)
         assert any(f"ip={CLIENT}" in e["target"] for e in searches)
         assert any("domain=example.com" in e["target"] for e in searches)
-        export = next(e for e in log if e["action"] == "activity:export")
+        export = next(e for e in log if e["action"] == "logs:export")
         assert "2 rows" in export["detail"]
+    store.archive_day(seeded.activity_dir, store.day_of(time.time()))
+    with _app(seeded) as c:
+        _login(c, *ADMIN)
+        day = store.day_of(time.time())
+        r = c.get(f"/api/activity/archive/{day}")
+        assert r.status_code == 200 and gzip.decompress(r.content)
+        assert c.get("/api/activity/archive/2001-01-01").status_code == 404
+        assert c.get("/api/activity/archive/..%2Fx").status_code in (400, 404)
+        got = [(e["action"], e["outcome"], e["target"]) for e in _audit(c)
+               if e["action"] == "logs:download"]
+        assert ("logs:download", "applied", day) in got
+        assert ("logs:download", "refused", "2001-01-01") in got
 
 
 def test_a_search_needs_csrf_and_a_sane_query(seeded):
     with _app(seeded) as c:
         _login(c, "logs", LOGS_PASSWORD)
         assert c.post("/api/activity/search",
-                      json={"ip": CLIENT}).status_code == 403
-        for body in ({"ip": "not an address"}, {"domain": "a b"},
-                     {"from": "2026-12-05 10:00", "to": "2026-12-05 17:00"},
-                     {"ip": CLIENT, "from": "yesterday"},
-                     {"ip": CLIENT, "from": "2026-12-05 10:00",
-                      "to": "2026-12-05 09:00"}):
+                      json={"view": "ip", "ip": CLIENT}).status_code == 403
+        custom = {"view": "rows", "range": "custom"}
+        for body in ({"view": "ip", "ip": "not an address"},
+                     {"view": "domain", "domain": "a b"},
+                     {"view": "nonsense", "ip": CLIENT},
+                     {"view": "ip"}, {"view": "domain"},
+                     {**custom, "from": "2026-12-05 10:00",
+                      "to": "2026-12-05 17:00"},           # no ip, no name
+                     {**custom, "ip": CLIENT, "from": "yesterday"},
+                     {**custom, "ip": CLIENT, "from": "2026-12-05 10:00",
+                      "to": "2026-12-05 09:00"},
+                     {"view": "complaint", "at": "2026-12-05 10:00"},
+                     {"view": "complaint", "ip": CLIENT, "at": "noon"}):
             r = c.post("/api/activity/search", headers=c.h, json=body)
             assert r.status_code == 400, body
+        r = c.post("/api/activity/search", headers=c.h,
+                   json={"view": "slice", "range": "custom",
+                         "from": "2026-12-05 10:00",
+                         "to": "2026-12-05 10:30"})
+        assert r.status_code == 200          # a time alone is a slice
 
 
 def test_one_account_cannot_follow_another_ones_search(seeded):
@@ -578,8 +730,11 @@ def test_one_account_cannot_follow_another_ones_search(seeded):
         _login(a, "logs", LOGS_PASSWORD)
         _login(b, "logs", LOGS_PASSWORD)
         j = a.post("/api/activity/search", headers=a.h,
-                   json={"ip": CLIENT}).json()
+                   json={"view": "ip", "ip": CLIENT}).json()
+        assert a.get(f"/api/activity/jobs/{j['id']}").status_code == 200
         assert b.get(f"/api/activity/jobs/{j['id']}").status_code == 404
+        r = b.post(f"/api/activity/jobs/{j['id']}/cancel", headers=b.h)
+        assert r.json() == {"ok": False}
 
 
 # --------------------------------------------------------------------------
@@ -976,3 +1131,610 @@ def test_a_bad_interface_name_is_refused(deployment, value):
                                      "interfaces", value))
     with pytest.raises(ConfigError, match="activity] interfaces"):
         load(deployment.config)
+
+
+# --------------------------------------------------------------------------
+# the Logs place's controls (1.8.0): one implementation for panel and CLI
+# --------------------------------------------------------------------------
+
+def _operator(cfg, restarts):
+    c = _login(_app(cfg).__enter__(), *ADMIN)
+    c.app.state.dash.trial.restart = lambda: restarts.append(1)
+    return c
+
+
+def _policy_body(cfg, **kw):
+    p = store.Policy.of(cfg)
+    return {"hot_days": p.hot_days, "keep_days": p.keep_days,
+            "max_gb": p.max_gb, "max_share": p.max_share,
+            "at_limit": p.at_limit, **kw}
+
+
+def _entries(c, action):
+    return [e for e in _audit(c) if e["action"] == action]
+
+
+def test_switching_on_runs_the_self_test_and_refuses_with_its_reason(
+        seeded, monkeypatch):
+    from smartdns_dash.config import load
+    monkeypatch.setattr(coll, "open_capture", _refuse)
+    restarts = []
+    c = _operator(seeded, restarts)
+    try:
+        r = c.post("/api/activity/switch", headers=c.h, json={"on": True})
+        assert r.status_code == 400 and ENODEV in r.json()["detail"]["en"]
+        assert load(seeded.path).activity_enabled is False and not restarts
+        e = _entries(c, "activity:on")[0]
+        assert e["outcome"] == "refused" and ENODEV in e["detail"]
+        monkeypatch.setattr(coll, "open_capture",
+                            lambda cfg: (FakeCapture(frozenset()), HERE(cfg)))
+        assert c.post("/api/activity/switch",
+                      json={"on": True}).status_code == 403   # no CSRF
+        r = c.post("/api/activity/switch", headers=c.h, json={"on": True})
+        assert r.status_code == 200 and r.json()["restarting"]
+        assert load(seeded.path).activity_enabled is True and restarts == [1]
+        e = _entries(c, "activity:on")[0]
+        assert e["outcome"] == "applied" and e["actor"] == "admin"
+        assert "self-test: the network capture opens on eth-test" \
+            in e["detail"]
+        assert "enabled" in e["diff"] and e["backup"]
+    finally:
+        c.__exit__(None, None, None)
+
+
+def test_switching_off_takes_the_servers_name_typed(seeded):
+    from smartdns_dash.config import load
+    settings.write(seeded.path, [("activity", "enabled", "true")])
+    cfg = load(seeded.path)
+    restarts = []
+    c = _operator(cfg, restarts)
+    try:
+        for typed in (None, "", "wrong", cfg.display_name + "x"):
+            body = {"on": False} if typed is None else {"on": False,
+                                                        "confirm": typed}
+            r = c.post("/api/activity/switch", headers=c.h, json=body)
+            assert r.status_code == 400, typed
+            assert cfg.display_name in r.json()["detail"]["en"]
+        assert load(cfg.path).activity_enabled is True and not restarts
+        assert len(_entries(c, "activity:off")) == 4
+        r = c.post("/api/activity/switch", headers=c.h,
+                   json={"on": False, "confirm": cfg.display_name})
+        assert r.status_code == 200
+        assert load(cfg.path).activity_enabled is False and restarts == [1]
+        e = _entries(c, "activity:off")[0]
+        assert e["outcome"] == "applied" and "nothing new is recorded" \
+            in e["detail"]
+        # Switching on what is on is refused, and said.
+        r = c.post("/api/activity/switch", headers=c.h, json={"on": True})
+        assert r.status_code == 400 and "already" in r.json()["detail"]["en"]
+        assert c.post("/api/activity/switch", headers=c.h,
+                      json={"on": "yes"}).status_code == 400
+    finally:
+        c.__exit__(None, None, None)
+
+
+@pytest.mark.parametrize("bad, words", [
+    ({"keep_days": 10, "hot_days": 20}, "fewer than the fast-search"),
+    ({"max_share": 95}, "max_share must be 0 to 90"),
+    ({"hot_days": "abc"}, "hot_days is not a number"),
+    ({"hot_days": 2.5}, "whole number"),
+    ({"hot_days": 0}, "hot_days must be 1 to 3660"),
+    ({"max_gb": -1}, "max_gb must be 0"),
+    ({"at_limit": "shrug"}, "delete-oldest or stop"),
+    ({"interfaces": "lo"}, "not an interface name"),
+    ({"interfaces": "a/b"}, "not an interface name"),
+    ({}, "Nothing to change"),
+])
+def test_a_bad_setting_is_refused_and_nothing_changes(seeded, bad, words):
+    restarts = []
+    before = pathlib.Path(seeded.path).read_text()
+    c = _operator(seeded, restarts)
+    try:
+        r = c.post("/api/activity/settings", headers=c.h,
+                   json=_policy_body(seeded, **bad))
+        assert r.status_code == 400 and words in r.json()["detail"]["en"]
+        if "interfaces" not in bad and "Nothing" not in words:
+            r = c.post("/api/activity/settings/preview", headers=c.h,
+                       json=_policy_body(seeded, **bad))
+            assert r.status_code == 400
+        e = _entries(c, "activity:settings")[0]
+        assert e["outcome"] == "refused" and words in e["detail"]
+    finally:
+        c.__exit__(None, None, None)
+    assert pathlib.Path(seeded.path).read_text() == before and not restarts
+
+
+def test_settings_that_delete_days_take_the_name_and_say_which(seeded):
+    from smartdns_dash.config import load
+    base = seeded.activity_dir
+    now = time.time()
+    old = [store.day_of(now - 86400 * n) for n in (12, 11)]
+    for n in (12, 11):
+        _fill(base, int(now) - 86400 * n, n_ips=3)
+    restarts = []
+    c = _operator(seeded, restarts)
+    try:
+        body = _policy_body(seeded, hot_days=5, keep_days=10)
+        pv = c.post("/api/activity/settings/preview", headers=c.h,
+                    json=body).json()
+        assert pv["delete_now"] == old and pv["needs_confirm"]
+        assert pv["delete_bytes"] == sum(store.days(base)[d]["bytes"]
+                                         for d in old)
+        r = c.post("/api/activity/settings", headers=c.h, json=body)
+        assert r.status_code == 400 and not restarts
+        r = c.post("/api/activity/settings", headers=c.h,
+                   json={**body, "confirm": "nope"})
+        assert r.status_code == 400 and not restarts
+        assert set(store.days(base)) >= set(old)      # the preview deletes
+        r = c.post("/api/activity/settings", headers=c.h,
+                   json={**body, "confirm": seeded.display_name})
+        assert r.status_code == 200 and restarts == [1]
+        new = load(seeded.path)
+        assert (new.activity_hot_days, new.activity_keep_days) == (5, 10)
+        e = _entries(c, "activity:settings")[0]
+        assert e["outcome"] == "applied"
+        assert "deletes 2 days at once" in e["detail"] and old[0] in \
+            e["detail"]
+        assert "hot_days" in e["diff"] and "keep_days" in e["diff"]
+        refused = [x for x in _entries(c, "activity:settings")
+                   if x["outcome"] == "refused"]
+        assert len(refused) == 2
+        # The recorder deletes them when it starts again with the new
+        # settings; after that, a change that deletes nothing needs no name.
+        store.housekeeping(base, now, store.Policy.of(new), 0)
+        assert not set(store.days(base)) & set(old)
+        r = c.post("/api/activity/settings", headers=c.h,
+                   json={**_policy_body(new, max_gb=7.5),
+                         "interfaces": "eth1, eth2"})
+        assert r.status_code == 200
+        new = load(seeded.path)
+        assert new.activity_max_gb == 7.5
+        assert new.activity_interfaces == ["eth1", "eth2"]
+    finally:
+        c.__exit__(None, None, None)
+
+
+def test_the_command_line_and_the_panel_share_one_implementation(
+        seeded, monkeypatch, capsys):
+    from smartdns_dash import identity
+    from smartdns_dash.__main__ import main
+    from smartdns_dash.activity import control
+    from smartdns_dash.config import load
+    monkeypatch.setattr(identity, "service_active", lambda: False)
+    calls = []
+    for name in ("policy_from", "changes", "preview", "switch"):
+        real = getattr(control, name)
+        monkeypatch.setattr(control, name, lambda *a, _r=real, _n=name, **k:
+                            calls.append(_n) or _r(*a, **k))
+    now = int(time.time())
+    _fill(seeded.activity_dir, now - 86400 * 12, n_ips=3)
+    argv = ["-c", seeded.path, "activity", "set", "--hot-days", "5",
+            "--keep-days", "10"]
+    assert main(argv) == 2
+    assert "add --confirm" in capsys.readouterr().err
+    assert load(seeded.path).activity_keep_days == 183
+    assert main([*argv, "--confirm", seeded.display_name]) == 0
+    assert (load(seeded.path).activity_hot_days,
+            load(seeded.path).activity_keep_days) == (5, 10)
+    assert main(["-c", seeded.path, "activity", "set", "--max-share",
+                 "95"]) == 2
+    assert "max_share must be 0 to 90" in capsys.readouterr().err
+    assert {"policy_from", "changes", "preview"} <= set(calls)
+    from smartdns_dash.store import Store
+    s = Store(seeded.history_path, 14)
+    log = [e for e in s.audit_log(limit=20)
+           if e["action"] == "activity:settings"]
+    s.close()
+    assert [e["outcome"] for e in log][:3] == ["failed", "applied",
+                                               "refused"]
+    calls.clear()
+    store.housekeeping(seeded.activity_dir, now,
+                       store.Policy.of(load(seeded.path)), 0)
+    with _app(load(seeded.path)) as c:
+        _login(c, *ADMIN)
+        c.app.state.dash.trial.restart = lambda: None
+        c.post("/api/activity/settings", headers=c.h,
+               json=_policy_body(load(seeded.path), max_gb=3))
+    assert {"policy_from", "changes", "preview"} <= set(calls)
+    assert load(seeded.path).activity_max_gb == 3
+
+
+# --------------------------------------------------------------------------
+# at the size limit
+# --------------------------------------------------------------------------
+
+GB = 1 << 30
+
+
+def _kept(base, now, archived=(40, 39, 38), hot=(3, 2, 1, 0)):
+    for n in (*archived, *hot):
+        _fill(base, int(now) - 86400 * n, n_ips=20)
+    for n in archived:
+        store.archive_day(base, store.day_of(now - 86400 * n))
+    return store.days(base)
+
+
+def _limit_without(have, gone):
+    """A limit in GB that holds everything but the days `gone`."""
+    return (sum(e["bytes"] for e in have.values())
+            - sum(have[d]["bytes"] for d in gone)) / GB
+
+
+def test_delete_oldest_deletes_the_oldest_archived_days_and_no_fast_day(
+        tmp_path):
+    base, now = str(tmp_path), time.time()
+    have = _kept(base, now)
+    arch = sorted(d for d, e in have.items() if e["kind"] == "archive")
+    hot = sorted(d for d, e in have.items() if e["kind"] == "hot")
+    room = have[arch[2]]["bytes"] // 2 / GB     # not enough for a 3rd
+    pol = store.Policy(30, 183, _limit_without(have, arch[:2]) + room, 0,
+                       "delete-oldest")
+    from smartdns_dash.activity import overview
+    predicted = overview.plan(have, store.day_of(now), pol, 0)
+    done = store.housekeeping(base, now, pol, 0)
+    assert [(d["day"], d["action"], d["why"]) for d in done] == [
+        (arch[0], "deleted", "over the size limit"),
+        (arch[1], "deleted", "over the size limit")]
+    assert predicted["over_limit"] == arch[:2]
+    left = store.days(base)
+    assert sorted(left) == sorted(arch[2:] + hot)
+    assert all(left[d]["kind"] == "hot" for d in hot)
+    for d in arch[:2]:
+        assert not any(os.path.exists(p) for p in store.day_files(base, d))
+    assert not store.disk(base, 99, pol)["capped"]
+
+
+def test_the_stop_policy_deletes_nothing_and_archives_early(tmp_path):
+    base, now = str(tmp_path), time.time()
+    have = _kept(base, now)
+    arch = sorted(d for d, e in have.items() if e["kind"] == "archive")
+    hot = sorted(d for d, e in have.items() if e["kind"] == "hot")
+    today = store.day_of(now)
+    pol = store.Policy(30, 183, _limit_without(have, arch[:2]), 0, "stop")
+    done = store.housekeeping(base, now, pol, 0)
+    assert done and {d["action"] for d in done} == {"archived"}
+    assert all(d["why"] == "early, over the size limit" for d in done)
+    early = [d["day"] for d in done]
+    assert early == sorted(early) and early[0] == hot[0]
+    assert today not in early
+    left = store.days(base)
+    assert sorted(left) == sorted(have)                  # nothing deleted
+    assert left[today]["kind"] == "hot"
+
+
+def test_fast_days_are_never_deleted_to_make_room(tmp_path):
+    """Only fast days, and a limit nothing fits under: every one but today
+    is archived early, none is deleted, and recording stops."""
+    base, now = str(tmp_path), time.time()
+    have = _kept(base, now, archived=())
+    today = store.day_of(now)
+    for at_limit in ("delete-oldest", "stop"):
+        pol = store.Policy(30, 183, 1 / GB, 0, at_limit)      # one byte
+        store.housekeeping(base, now, pol, 0)
+        left = store.days(base)
+        assert sorted(left) == sorted(have)
+        assert {d for d, e in left.items() if e["kind"] == "hot"} == {today}
+        d = store.disk(base, 99, pol)
+        assert d["capped"] and d["why"] == "limit"
+
+
+def test_a_day_still_open_for_writing_is_not_archived_early(tmp_path):
+    base, now = str(tmp_path), time.time()
+    _kept(base, now, archived=())
+    yesterday = store.day_of(now - 86400)
+    pol = store.Policy(30, 183, 1 / GB, 0, "stop")
+    store.housekeeping(base, now, pol, 0, open_days=[yesterday])
+    assert store.days(base)[yesterday]["kind"] == "hot"
+
+
+def test_the_share_of_the_disk_is_a_limit_and_the_smaller_one_wins():
+    assert store.Policy(30, 183, 0, 0).limit(100 * GB) == 0
+    assert store.Policy(30, 183, 20, 0).limit(100 * GB) == 20 * GB
+    assert store.Policy(30, 183, 0, 15).limit(100 * GB) == 15 * GB
+    assert store.Policy(30, 183, 20, 15).limit(100 * GB) == 15 * GB
+    assert store.Policy(30, 183, 20, 15).limit(1000 * GB) == 20 * GB
+
+
+def test_a_capped_recorder_says_which_limit_stopped_it(act_cfg):
+    from smartdns_dash.state import AppState
+    act_cfg.activity_enabled = True
+    store.ensure_dirs(act_cfg.activity_dir)
+    coll.write_file(act_cfg, {
+        "state": "capped", "updated": time.time(),
+        "disk": {"percent": 40.0, "max_percent": 85, "capped": True,
+                 "why": "limit", "max_bytes": 2 * GB, "bytes": 2 * GB}})
+    f = AppState(act_cfg)._activity_findings()
+    assert [(x.fingerprint, x.severity) for x in f] == [
+        ("activity:capped", "critical")]
+    assert "size limit (2.0 GB)" in f[0].detail["en"]
+    assert "never deleted" in f[0].detail["en"]
+    from smartdns_dash.activity import overview
+    assert [p["code"] for p in overview.header(act_cfg)["problems"]
+            if p["level"] == "bad"] == ["capped"]
+
+
+# --------------------------------------------------------------------------
+# archiving in bounded memory, and the name index
+# --------------------------------------------------------------------------
+
+def test_archiving_reads_a_batch_of_addresses_at_a_time(tmp_path,
+                                                        monkeypatch):
+    def text_of(base):
+        store.archive_day(base, DAY)
+        return gzip.decompress(pathlib.Path(
+            store.archive_path(base, DAY)).read_bytes())
+    _fill(str(tmp_path / "a"), T0)
+    whole = text_of(str(tmp_path / "a"))
+    asked = []
+    real = store.HotDay.rows
+
+    def rows(self, q, ipids=None):
+        asked.append(ipids)
+        return real(self, q, ipids)
+    monkeypatch.setattr(store.HotDay, "rows", rows)
+    monkeypatch.setattr(store, "ARCHIVE_BATCH", 4)
+    _fill(str(tmp_path / "b"), T0)
+    assert text_of(str(tmp_path / "b")) == whole     # the same file
+    assert all(a is not None and 1 <= len(a) <= 4 for a in asked)
+    assert len(asked) == 8                           # 30 addresses
+    assert sorted(i for a in asked for i in a) == list(range(1, 31))
+
+
+def test_a_name_on_an_archived_day_reads_only_the_members_that_hold_it(
+        tmp_path, monkeypatch):
+    base = str(tmp_path)
+    _fill(base, T0)
+    monkeypatch.setattr(store, "MEMBER_BYTES", 300)
+    q = _q(domain="s3.example.com")
+    hot = store.HotDay(store.hot_path(base, DAY), DAY)
+    before = sorted(map(json.dumps, hot.rows(q)))
+    hot.close()
+    store.archive_day(base, DAY)
+    members = json.loads(pathlib.Path(
+        store.index_path(base, DAY)).read_text())["members"]
+    with gzip.open(store.names_path(base, DAY), "rt") as fh:
+        names = json.load(fh)
+    assert set(names) == {f"s{i}.example.com" for i in range(5)}
+    read = []
+    real = gzip.decompress
+    monkeypatch.setattr(store.gzip, "decompress",
+                        lambda b: read.append(1) or real(b))
+    got = sorted(map(json.dumps, store.archived_rows(base, DAY, q)))
+    assert got == before and before
+    assert len(read) == len(names["s3.example.com"]) < len(members)
+    # The parent domain finds the names under it.
+    read.clear()
+    assert len(list(store.archived_rows(base, DAY, _q(
+        domain="example.com")))) == 60
+    # A day archived by 1.7 has no index: every member is read, as then.
+    os.unlink(store.names_path(base, DAY))
+    read.clear()
+    assert sorted(map(json.dumps, store.archived_rows(base, DAY, q))) \
+        == before
+    assert len(read) == len(members)
+
+
+def test_the_name_index_is_counted_and_deleted_with_its_day(tmp_path):
+    base = str(tmp_path)
+    _fill(base, T0)
+    store.archive_day(base, DAY)
+    files = [store.archive_path(base, DAY), store.index_path(base, DAY),
+             store.names_path(base, DAY)]
+    assert store.days(base)[DAY]["bytes"] == sum(
+        os.path.getsize(p) for p in files)
+    assert oct(os.stat(files[2]).st_mode)[-3:] == "600"
+    store.delete_day(base, DAY)
+    assert not any(os.path.exists(p) for p in files)
+    assert store.days(base) == {}
+
+
+# --------------------------------------------------------------------------
+# checking a complaint
+# --------------------------------------------------------------------------
+
+def _complaint_day(base, at):
+    w = store.Writer(base)
+    w.add_dns(at - 300, CLIENT, "play.example.com", 1, 0, True)
+    w.add_dns(at - 240, CLIENT, "cdn.example.com", 1, 0, False)  # upstream
+    w.add_conn(at - 200, CLIENT, "play.example.com", 0, 300, 0.2, 1)
+    w.add_conn(at - 100, CLIENT, "", 0, 200, 0.1, 2)              # no SNI
+    w.add_dns(at - 60, CLIENT, "telemetry.example.net", 1, 2, False)
+    w.add_dns(at - 900, CLIENT, "early.example.org", 1, 0, False)  # outside
+    w.add_dns(at + 3600, CLIENT, "later.example.org", 1, 0, False)
+    w.flush()
+    w.close()
+
+
+def test_the_complaint_window_is_minutes_on_each_side():
+    from smartdns_dash.activity import views
+    at = T0
+    for window in (300, 600, 1800):
+        q = views.complaint_window(at, window)
+        assert (q.t0, q.t1) == (at - window, at + window + 1)
+    q = views.complaint_window(at, 999)                     # not offered
+    assert (q.t0, q.t1) == (at - 600, at + 601)
+
+
+def test_a_complaint_names_what_went_wrong_and_links_to_the_fix(tmp_path):
+    from smartdns_dash.activity import views
+    base, at = str(tmp_path), T0
+    _complaint_day(base, at)
+    r = views.complaint(base, CLIENT, at, 600,
+                        listed=lambda n: n.endswith("play.example.com"))
+    codes = [f["code"] for f in r["findings"]]
+    assert codes == ["upstream", "conn_failed", "no_sni", "dns_failed"]
+    by = {f["code"]: f for f in r["findings"]}
+    assert by["upstream"]["names"] == [{"name": "cdn.example.com", "n": 1,
+                                        "listed": False}]
+    assert by["conn_failed"]["names"][0]["name"] == "play.example.com"
+    assert by["dns_failed"]["names"][0]["name"] == "telemetry.example.net"
+    assert r["rows_total"] == 5                    # not the one at -15 min
+    assert r["totals"] == {"dns": 3, "ours": 1, "conn": 2, "failed": 3}
+    assert [d[0] for d in r["dots"]] == [-300, -240, -200, -100, -60]
+    # A site it never asked for in the window.
+    r = views.complaint(base, CLIENT, at, 600, site="www.example.org")
+    assert "site_not_asked" in [f["code"] for f in r["findings"]]
+    # Nothing then: silent, with when it was seen before and after.
+    r = views.complaint(base, CLIENT, at + 1800, 300)
+    assert [f["code"] for f in r["findings"]] == ["silent"]
+    assert r["around"]["before"] and r["around"]["after"]
+    r = views.complaint(base, OTHER, at, 600)
+    assert r["around"] == {"before": "", "after": ""}
+
+
+def test_a_complaint_whose_site_worked_says_so(tmp_path):
+    from smartdns_dash.activity import views
+    base, at = str(tmp_path), T0
+    w = store.Writer(base)
+    w.add_dns(at - 30, CLIENT, "play.example.com", 1, 0, True)
+    w.add_conn(at - 20, CLIENT, "play.example.com", 9000, 300, 4.0, 0)
+    w.flush()
+    w.close()
+    r = views.complaint(base, CLIENT, at, 600, site="play.example.com")
+    assert [f["code"] for f in r["findings"]] == ["site_ok"]
+    r = views.complaint(base, CLIENT, at, 600)
+    assert [f["code"] for f in r["findings"]] == ["clean"]
+
+
+def test_a_complaint_from_the_panel_is_audited_with_its_window(seeded):
+    with _app(seeded) as c:
+        _login(c, *ADMIN)
+        at = time.strftime("%Y-%m-%dT%H:%M")
+        j = _search(c, view="complaint", ip=CLIENT, at=at, window=300)
+        assert j["result"]["view"] == "complaint"
+        assert j["result"]["rows_total"] == 2      # its question, its conn
+        e = _entries(c, "logs:search")[0]
+        assert e["target"].startswith(f"complaint ip={CLIENT} at=")
+        assert "+-5 min" in e["target"]
+
+
+# --------------------------------------------------------------------------
+# searches run aside, and can be stopped
+# --------------------------------------------------------------------------
+
+def test_a_search_can_be_cancelled_and_stops_at_once(tmp_path):
+    jobs = search.Jobs(str(tmp_path))
+    seen = []
+
+    def work(cancelled, progress):
+        while not cancelled():
+            progress(1, 2)
+            time.sleep(0.01)
+        seen.append("stopped")
+        return {"rows": []}
+    job = jobs.run("me", _q(ip=CLIENT), work)
+    time.sleep(0.05)
+    assert not job.done
+    start = time.monotonic()
+    job.cancel.set()
+    while not job.done and time.monotonic() - start < 2:
+        time.sleep(0.01)
+    assert job.done and seen == ["stopped"]
+    assert time.monotonic() - start < 0.5
+    assert job.public()["cancelled"] is True
+    assert jobs.get("someone else", job.id) is None
+
+
+def test_the_cancel_route_stops_a_search(seeded, monkeypatch):
+    from smartdns_dash.activity import views
+    gate = []
+
+    def slow(base, q, f, cancelled, progress):
+        while not cancelled():
+            time.sleep(0.01)
+        gate.append(1)
+        return {"view": "ip", "cancelled": True}
+    monkeypatch.setattr(views, "ip_profile", slow)
+    with _app(seeded) as c:
+        _login(c, *ADMIN)
+        j = c.post("/api/activity/search", headers=c.h,
+                   json={"view": "ip", "ip": CLIENT}).json()
+        assert not j["done"]
+        assert c.post(f"/api/activity/jobs/{j['id']}/cancel",
+                      headers=c.h).json() == {"ok": True}
+        j = _wait(c, j)
+        assert j["cancelled"] and gate == [1]
+
+
+# --------------------------------------------------------------------------
+# Health
+# --------------------------------------------------------------------------
+
+def test_the_health_tile_is_quiet_when_the_log_is_off(act_cfg):
+    from smartdns_dash import checks
+    act_cfg.activity_enabled = False
+    r = checks.activity(SimpleNamespace(cfg=act_cfg, now=time.time()))
+    assert r.level == "idle" and not r.problems
+
+
+def test_the_health_tile_says_how_much_is_kept_and_what_is_wrong(act_cfg):
+    from smartdns_dash import checks
+    act_cfg.activity_enabled = True
+    _fill(act_cfg.activity_dir, int(time.time()), n_ips=3)
+    coll.write_file(act_cfg, {"state": "recording", "updated": time.time(),
+                              "interfaces": {"interfaces": ["eth-test"],
+                                             "source": "sockets"}})
+    r = checks.activity(SimpleNamespace(cfg=act_cfg, now=time.time()))
+    assert "Recording on eth-test" in r.summary["en"]
+    assert not [p for p in r.problems if p.severity == "critical"]
+    coll.write_file(act_cfg, {
+        "state": "capped", "updated": time.time(),
+        "disk": {"percent": 40.0, "capped": True, "why": "limit"}})
+    r = checks.activity(SimpleNamespace(cfg=act_cfg, now=time.time()))
+    assert [(p.key, p.severity) for p in r.problems] == [
+        ("capped", "critical")]
+    assert r.problems[0].fix == "smartdns-dashboard activity status"
+
+
+def test_what_is_kept_follows_the_settings_while_nothing_records(
+        act_cfg, monkeypatch):
+    """Recording off, or a capture that cannot open: days past keep_days
+    still go, and the size limit still holds."""
+    import asyncio
+
+    from smartdns_dash.state import AppState
+    now = time.time()
+    base = act_cfg.activity_dir
+    for n in (200, 40, 1):
+        _fill(base, int(now) - 86400 * n, n_ips=3)
+    act_cfg.activity_enabled = False
+    st = AppState(act_cfg)
+    st.ACTIVITY_TIDY_S = 3600
+
+    async def once():
+        task = asyncio.create_task(st._tidy_activity())
+        for _ in range(100):
+            await asyncio.sleep(0.05)
+            if len(store.days(base)) == 2:
+                break
+        task.cancel()
+    asyncio.run(once())
+    kinds = {d: e["kind"] for d, e in store.days(base).items()}
+    assert kinds == {store.day_of(now - 86400 * 40): "archive",
+                     store.day_of(now - 86400): "hot"}
+    # The recorder that cannot open its capture tidies before it ends.
+    _fill(base, int(now) - 86400 * 300, n_ips=3)
+    act_cfg.activity_enabled = True
+
+    def fail(*a, **k):
+        raise cap.CaptureError("no capture here")
+    monkeypatch.setattr(coll, "Collector", fail)
+    assert coll.main(act_cfg) == coll.EXIT_NO_CAPTURE
+    assert store.day_of(now - 86400 * 300) not in store.days(base)
+
+
+def test_two_housekeepings_never_run_at_once(tmp_path):
+    import fcntl
+    base = str(tmp_path)
+    _fill(base, T0, n_ips=3)
+    fd = os.open(os.path.join(base, ".housekeeping.lock"),
+                 os.O_RDWR | os.O_CREAT)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        assert store.housekeeping(base, T0 + 86400 * 400,
+                                  store.Policy(1, 2), 0) == []
+        assert DAY in store.days(base)
+    finally:
+        os.close(fd)
+    done = store.housekeeping(base, T0 + 86400 * 400, store.Policy(1, 2), 0)
+    assert [d["action"] for d in done] == ["deleted"]

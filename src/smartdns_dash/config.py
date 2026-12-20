@@ -33,6 +33,7 @@ LOOPBACK = ("127.0.0.1", "localhost", "::1", "0:0:0:0:0:0:0:1")
 # What a server is for, which decides what is expected of it: dnsdist answers
 # clients; the same with PlayStation names left alone; or only the proxy is
 # used, and nobody asks this server's DNS.
+AT_LIMIT = ("delete-oldest", "stop")
 ROLES = ("dns", "dns-psn-direct", "heavy-only")
 
 
@@ -81,7 +82,12 @@ class Config:
     activity_hot_days: int = 30
     activity_keep_days: int = 183
     activity_max_disk_percent: float = 85.0
-    activity_max_gb: float = 0.0
+    # The log's own size limit (1.8.0): the smaller of these two, each off at
+    # 0. max_share is a percent of the disk's size, not of what is free.
+    activity_max_gb: float = 20.0
+    activity_max_share: float = 15.0
+    # At the limit: delete the oldest archived days, or stop recording.
+    activity_at_limit: str = "delete-oldest"
     activity_session_hours: int = 2
     # Where to read the answers. Empty: found from the addresses dnsdist
     # answers on (activity/interfaces.py). 1.7.1.
@@ -517,6 +523,9 @@ def load(path: str | None = None) -> Config:
     c.activity_max_disk_percent = gf("activity", "max_disk_percent",
                                      c.activity_max_disk_percent)
     c.activity_max_gb = gf("activity", "max_gb", c.activity_max_gb)
+    c.activity_max_share = gf("activity", "max_share", c.activity_max_share)
+    c.activity_at_limit = (g("activity", "at_limit", c.activity_at_limit)
+                           or c.activity_at_limit).strip().lower()
     c.activity_session_hours = gi("activity", "session_hours",
                                   c.activity_session_hours)
     c.activity_interfaces = _split_list(
@@ -684,6 +693,12 @@ def _validate(c: Config) -> None:
         problems.append("[activity] max_disk_percent must be 10 to 99.")
     if c.activity_max_gb < 0:
         problems.append("[activity] max_gb must be 0 (no limit) or more.")
+    if not 0 <= c.activity_max_share <= 90:
+        problems.append("[activity] max_share must be 0 (no limit) to 90 "
+                        "(percent of the disk).")
+    if c.activity_at_limit not in AT_LIMIT:
+        problems.append("[activity] at_limit must be "
+                        + " or ".join(AT_LIMIT) + ".")
     if not 1 <= c.activity_session_hours <= 24:
         problems.append("[activity] session_hours must be 1 to 24.")
     for name in c.activity_interfaces:

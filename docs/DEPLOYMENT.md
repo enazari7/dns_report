@@ -381,22 +381,25 @@ both lines into a **new** config (Step 2). On a server that already has one it
 leaves the config alone and says which options it ignored; there, use
 `hash-password` and the two lines above.
 
-### The activity log (1.7.0)
+### The activity log: Logs (1.7.0, in the panel since 1.8.0)
 
 Which address asked for which name, and when, kept for months. Off by
-default, and only root switches it on, from a shell:
+default. The operator switches it on in **Logs → Settings**, or root from a
+shell; both are the same code and do the same thing:
 
 ```sh
-# the one account that can see it; the password from a file, never argv
-sudo smartdns-dashboard logs-account set --password-file /root/logs-password
 sudo smartdns-dashboard activity on        # tests the capture, then restarts the dashboard
 sudo smartdns-dashboard activity status    # recording? where? days kept? disk?
+sudo smartdns-dashboard activity set --hot-days 30 --keep-days 183 --max-gb 20
+# optional: an account that sees Logs and nothing else; the password from a file
+sudo smartdns-dashboard logs-account set --password-file /root/logs-password
 ```
 
-`activity on` first opens the capture once, where the recorder would, and
-prints `self-test: the network capture opens on eth0 (found from the
-addresses dnsdist listens on: …)`. If it cannot, it prints the reason and
-changes nothing.
+Switching on first opens the capture once, where the recorder would, and
+says `self-test: the network capture opens on eth0 (found from the
+addresses dnsdist listens on: …)`. If it cannot, it says the reason and
+changes nothing. Switching off in the panel takes the server's name typed,
+and so does a settings change that deletes days at once.
 
 Nothing in dnsdist, unbound or sniproxy changes. The recorder is a child
 process of the dashboard, inside the same systemd unit and its limits. It
@@ -413,10 +416,13 @@ enabled = false
 hot_days = 30
 ; compressed after hot_days, deleted after this
 keep_days = 183
+; size limit: the smaller of these (0 switches one off)
+max_gb = 20
+max_share = 15
+; at the limit: delete-oldest (archived days) or stop
+at_limit = delete-oldest
 ; stop recording when the disk is this full
 max_disk_percent = 85
-; or when the log itself is this big, in GB (0: no limit of its own)
-max_gb = 0
 ; how long a sign-in of the logs account lasts
 session_hours = 2
 ; where to read the answers; empty: found by itself (below)
@@ -438,10 +444,19 @@ Health and History, with the reason, and `activity status` shows
 no DNS traffic at all is not an error: the recorder reports every minute
 regardless.
 
-At the limit the recording stops and a critical event says so; nothing is
-deleted early. A warning comes first, at 90% of the limit. Removing the
-account (`logs-account remove`) or switching off (`activity off`) keeps the
-files until they expire.
+**At the size limit** (the smaller of `max_gb` and `max_share` percent of
+the disk; default 20 GB or 15%): with `delete-oldest` the oldest archived
+days are deleted until it fits; with `stop` none are. Then, either way, the
+oldest fast-search days are archived early (never today); they are never
+deleted to make room. If it still does not fit, recording stops and a
+critical event says which limit and what to change. A warning comes first, at
+90% of the limit. Logs → Settings shows, before you save, how many days the
+settings keep at today's rate and which days they would delete.
+
+A config from 1.7 that says `max_gb = 0` keeps no GB limit, but the new
+`max_share` (15% of the disk, when the line is absent) now applies; set
+`max_share = 0` too for no size limit at all. Removing the logs account
+(`logs-account remove`) or switching off keeps the files until they expire.
 
 ---
 

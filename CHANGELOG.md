@@ -4,6 +4,76 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.8.0]
+
+The activity log is a place of its own in the panel: **Logs**, after
+Investigate. Search it, check a complaint, see what it keeps and switch it on
+or off without a shell.
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`.
+Nothing changes in dnsdist, unbound or sniproxy, and recording stays off
+where it is off. Where it is on, the new size limit applies at once: the
+smaller of 20 GB and 15% of the disk. A config from 1.7 that says
+`max_gb = 0` keeps no GB limit, but the 15% does apply; add `max_share = 0`
+for no size limit at all.
+
+### Added
+- **Logs** in the menu, for the operator. Its head says whether it records
+  (with a switch), on which interface and why there, the last answer seen,
+  the recorder's heartbeat, today's counts, a disk gauge, how many days the
+  disk keeps at today's rate, and a chart of the last 30 days' sizes. A
+  problem comes first, with its fix.
+- **One search box** for an address, a domain, both, or a time, with time
+  chips (last hour, today, yesterday, 7 days, 30 days, from–to) and filters
+  (DNS or connections, ours or upstream, failed only). Recent searches are
+  kept in the browser only.
+- **Views:** an address's profile (a day × hour map, the sites and names it
+  used, ours against upstream), a domain's profile (the addresses that asked,
+  per day), a time slice, and the rows, paged, with copy and a CSV of exactly
+  what the filter shows.
+- **Check a complaint:** an address and a time; ten minutes either side (or
+  five, or thirty), it marks names answered upstream although the same site
+  goes through us, connections through us that failed, connections without a
+  name, failed DNS answers, a site that was never asked for, or silence (with
+  when the address was seen before and after). Each finding links to the
+  probe, the lookup or Domains.
+- **Links into Logs** from every address in the live feed, Traffic, Tools →
+  Blocked ports and the Overview, from Investigate (watch a client, look up a
+  name), from Health and from History (an audited search opens again).
+- **Settings in the panel:** recording on (the same capture self-test as
+  `activity on`, refused with its exact reason) and off (the server's name
+  typed); fast-search days, days kept, a size limit in GB and/or percent of
+  the disk, and what happens at the limit, with a live preview of how many
+  days that keeps and what it deletes. A change that deletes days takes the
+  server's name typed. An archived day can be downloaded.
+- `smartdns-dashboard activity set` changes the same settings from a shell,
+  with the same checks. The panel and the command line share one
+  implementation.
+- **At the size limit:** delete the oldest archived days (default), or
+  delete nothing; then, either way, the oldest fast-search days are archived
+  early. Fast-search days are never deleted to make room. If it still does
+  not fit, recording stops with a critical event that says which limit.
+- A **Health** tile for the activity log, an Overview line, and an
+  `activity` block in `/api/status` (`logs` in `status --json`).
+
+### Changed
+- The operator sees the activity log; the read-only account never does: no
+  menu item, every route refuses and the refusal is audited, and its status
+  says only whether it records. The `logs` account keeps working, Logs only.
+- Searches run in the background at the lowest CPU priority, at most two per
+  session, and can be stopped.
+- Audit actions for the place are `logs:search`, `logs:export`,
+  `logs:download`, `activity:on`, `activity:off` and `activity:settings`.
+- Archiving a day reads 64 addresses at a time, so its memory no longer grows
+  with the day; a name index beside each archived day lets a domain search
+  read only the parts that hold it.
+
+### Fixed
+- With recording off, or a capture that could not open, nothing expired:
+  days past `keep_days` were kept for ever. The dashboard now does the same
+  housekeeping at start and every hour while nothing records, one at a time
+  with the recorder.
+
 ## [1.7.1]
 
 The activity log records. In 1.7.0 it could not start on any server.

@@ -13,6 +13,8 @@ let HC_TIMER = null;
 const HC_OPEN = {};         // what the user opened or closed, by check
 let RES = null;             // GET /api/resources
 let RES_HOURS = 3;
+/* A tile that has a place of its own links to it. */
+const MORE_TAB = { activity: 'tab.activity' };
 
 /* ================= checks ================= */
 async function loadHealth() {
@@ -55,6 +57,8 @@ function drawHealth() {
   $('hcList').querySelectorAll('summary').forEach((s) => s.addEventListener('click', () => {
     HC_OPEN[s.parentElement.dataset.check] = !s.parentElement.open;
   }));
+  $('hcList').querySelectorAll('[data-goto]').forEach((b) =>
+    b.addEventListener('click', () => showTab(b.dataset.goto)));
   $('hcList').querySelectorAll('[data-laststop]').forEach((b) =>
     b.addEventListener('click', () => showLastStop(b.dataset.laststop)));
   /* Drawn again every minute: the keyboard stays where it was. */
@@ -80,6 +84,7 @@ function checkHtml(c) {
       </div><div>
       ${c.fixes.length ? `<h3>${t('hc.fix')}</h3>`
         + c.fixes.map((f) => `<pre class="diff">${esc(f)}</pre>`).join('') : ''}
+      ${words.more && !READONLY ? `<button class="link" data-goto="${words.more}">${t('hc.open', { p: t(MORE_TAB[words.more] || 'tab.health') })}</button>` : ''}
       ${READONLY ? '' : c.stopped.map((u) =>
         `<button class="link" data-laststop="${esc(u)}">${t('hc.whyStop', { u: esc(u) })}</button>`).join(' ')}
       <p class="hint">${words.help()} ${t('hc.every', { m: num(c.every_s / 60), w: dateTime(c.ran_at) })}</p>
