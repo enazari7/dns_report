@@ -632,17 +632,22 @@ def test_the_viewers_live_status_and_health_tile_carry_no_log_data(seeded):
         assert set(c.get("/api/status").json()["activity"]) == {
             "enabled", "recording", "state"}
         from smartdns_dash import app as appmod
-        got = json.loads(appmod.status_frame(dash.status_cache, True)
-                         .split("data: ", 1)[1].split("\n", 1)[0])
+        from smartdns_dash import viewer
+        got = json.loads(appmod.status_frame(
+            dash.status_cache, viewer.Filter(seeded))
+            .split("data: ", 1)[1].split("\n", 1)[0])
         assert set(got["activity"]) == {"enabled", "recording", "state"}
-        full = json.loads(appmod.status_frame(dash.status_cache, False)
+        full = json.loads(appmod.status_frame(dash.status_cache, None)
                           .split("data: ", 1)[1].split("\n", 1)[0])
         assert "bytes" in full["activity"]
-        # No status event leaves the stream but through status_frame.
+        # No status event leaves the stream but through status_frame: the
+        # first one of a stream, and the read-only account's copy of each
+        # one after (the others are the frames publish() made).
         src = pathlib.Path(appmod.__file__).read_text()
         assert '_sse("status"' in src and src.count('_sse("status"') == 1
-        assert src.count("yield status_frame(") == 2
-        assert src.count("status_frame(state.status_cache, viewer)") == 1
+        assert src.count("yield status_frame(") == 1
+        assert src.count("status_frame(state.status_cache,") == 1
+        assert src.count("status_frame(data, seen)") == 1
         tile = {"id": "activity", "level": "ok", "summary": {"en": "x"},
                 "details": [{"en": "Heartbeat 3 s ago; 14 fast days"}],
                 "problems": [{"severity": "warning", "detail": {"en": "y"},

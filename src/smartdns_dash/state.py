@@ -63,8 +63,12 @@ class _Stream(asyncio.Queue):
     """What one browser tab has not taken yet. Knows how many rows that is:
     one busy second can be a single item with thousands of them."""
 
-    def __init__(self, maxsize: int):
+    def __init__(self, maxsize: int, session: str = "",
+                 viewer: bool = False):
         self.rows = 0
+        # Whose it is: a signed-out session's stream ends, and the
+        # read-only account's gets its own copy of each event.
+        self.session, self.viewer = session, viewer
         super().__init__(maxsize)
 
     @staticmethod
@@ -101,6 +105,9 @@ class Broadcaster:
         self._subs: list[_Stream] = []
         self._lock = asyncio.Lock()
         self.closing = False
+        # (event, data) -> the frame the read-only account is sent instead;
+        # set by the app (viewer.py). Without it that account gets nothing.
+        self.for_viewer: Callable[[str, Any], str] | None = None
 
     def close(self) -> None:
         """End every live stream, because the server is shutting down.
@@ -120,8 +127,15 @@ class Broadcaster:
         for q in subs:
             q.end()
 
-    async def subscribe(self) -> _Stream:
-        q = _Stream(self.queue_size)
+    def end_session(self, session: str) -> None:
+        """End the streams of one session: it was signed out."""
+        for q in [q for q in self._subs if session and q.session == session]:
+            self._subs.remove(q)
+            q.end()
+
+    async def subscribe(self, session: str = "",
+                        viewer: bool = False) -> _Stream:
+        q = _Stream(self.queue_size, session, viewer)
         async with self._lock:
             self._subs.append(q)
         return q
@@ -136,13 +150,37 @@ class Broadcaster:
             subs = list(self._subs)
         item = _Item((event, data))
         item.frame = sse_frame(event, data)
+        seen = None
+        if any(q.viewer for q in subs):
+            seen = self.viewer_item(event, data)
         for q in subs:
-            waiting = q.rows and q.rows + q.weight(item) > self.max_rows
+            mine = seen if q.viewer else item
+            if mine is None:
+                continue
+            waiting = q.rows and q.rows + q.weight(mine) > self.max_rows
             if q.full() or waiting:
                 await self.unsubscribe(q)
                 q.end()
             else:
-                q.put_nowait(item)
+                q.put_nowait(mine)
+
+    def viewer_item(self, event: str, data: Any) -> _Item | None:
+        """The event as the read-only account gets it, made once for all
+        its tabs; None: not for it."""
+        if self.for_viewer is None:
+            return None
+        try:
+            frame = self.for_viewer(event, data)
+        except Exception as exc:  # noqa: BLE001 - better nothing than all
+            print(f"live stream: an event was not sent to the read-only "
+                  f"account: {exc}", flush=True)
+            return None
+        # Only the frame is sent; the data stays out of its queue, but for
+        # how many rows it counts.
+        item = _Item((event, [None] * len(data) if isinstance(data, list)
+                      else None))
+        item.frame = frame
+        return item
 
     @property
     def count(self) -> int:
@@ -686,7 +724,6 @@ class AppState:
         stale = sysinfo.staleness(
             cfg.staleness_unit, watch,
             next(s for s in services if s["unit"] == cfg.staleness_unit))
-        stats = dd.fetch_stats(cfg.api_url, cfg.dnsdist_api_key())
 
         return {
             "ts": time.time(),
@@ -733,7 +770,6 @@ class AppState:
                 # True, False, or None if it was not asked
                 "dns_answers": dns,
                 "dns_asked": cfg.dns_targets(),
-                "stats": stats,
             },
             "logs": self.tailer.stats(),
             "feed_len": len(self.feed),

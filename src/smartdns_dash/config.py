@@ -170,6 +170,8 @@ class Config:
     key_var: str = "SMARTDNS_DNSDIST_KEY"
     grepq_limit: int = 600
     dns_check: str = "auto"
+    # Read, so that a config that sets them still loads; nothing asks
+    # dnsdist's web API any more (1.9.2).
     api_url: str = ""
     api_key_var: str = "SMARTDNS_DNSDIST_API_KEY"
 
@@ -322,10 +324,6 @@ class Config:
 
     def dnsdist_key(self) -> str | None:
         return self.env().get(self.key_var) or None
-
-    def dnsdist_api_key(self) -> str | None:
-        env = self.env()
-        return env.get(self.api_key_var) or env.get(self.key_var) or None
 
 
 def _stamp(path: str) -> tuple:

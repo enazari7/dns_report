@@ -266,12 +266,15 @@ def test_every_refused_restore_is_in_the_audit_log(client, deployment):
     assert client.post("/api/domains/apply", headers=client.h, json={
         "token": p["token"], "confirm": p["target"]}).json()["ok"]
     name = client.get("/api/backups").json()["backups"][0]["name"]
+    plan = client.post("/api/backups/restore/preview", headers=client.h,
+                       json={"name": name}).json()
     r = client.post("/api/backups/restore", headers=client.h,
-                    json={"name": name, "confirm": "restore"})
-    assert r.status_code == 400 and r.json()["detail"] == i18n.TYPE_RESTORE
+                    json={"token": plan["token"], "confirm": "restore"})
+    assert r.status_code == 400 and r.json()["detail"] == \
+        i18n.type_to_confirm(name)
     with client.app.state.dash.write_lock:
         r = client.post("/api/backups/restore", headers=client.h,
-                        json={"name": name, "confirm": "RESTORE"})
+                        json={"token": plan["token"], "confirm": name})
     assert r.status_code == 409
     got = [(e["outcome"], e["target"]) for e in _audit(client, "restore")]
     assert got == [("refused", name)] * 2
@@ -396,6 +399,7 @@ BODY_ROUTES = {
     "/api/domains/preview": "domains/preview",
     "/api/domains/apply": "domains/apply",
     "/api/backups/restore": "restore",
+    "/api/backups/restore/preview": "preview:restore",
     "/api/probe": "probe",
     "/api/portwatch": "portwatch",
     "/api/watch": "watch",
@@ -427,10 +431,10 @@ def test_a_body_that_is_no_json_object_is_refused_and_written_down(cfg):
 
 
 def test_a_restore_of_a_name_that_is_no_backup_is_written_down(client):
-    r = client.post("/api/backups/restore", headers=client.h,
-                    json={"name": "../../etc/passwd", "confirm": "RESTORE"})
+    r = client.post("/api/backups/restore/preview", headers=client.h,
+                    json={"name": "../../etc/passwd"})
     assert r.status_code == 404
-    [e] = _audit(client, "restore")
+    [e] = _audit(client, "preview:restore")
     assert (e["outcome"], e["target"]) == ("refused", "../../etc/passwd")
     assert "not found" in e["detail"]
 

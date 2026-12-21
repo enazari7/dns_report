@@ -560,7 +560,9 @@ test('a backup that can be compared offers its restore', async () => {
   const [r] = await p.asked("showBackup('domains.txt.1.bak')");
   await r.reply('+a.example');
   assert.match(p.$('bkDiff').innerHTML, /<span class="add">\+a\.example<\/span>/);
-  assert.match(p.$('bkRestore').innerHTML, /<label for="bkConfirm" class="lbl">/);
+  /* A preview first, as for every other change. */
+  assert.match(p.$('bkRestore').innerHTML, /id="bkPlan"/);
+  assert.doesNotMatch(p.$('bkRestore').innerHTML, /bkGo/);
 });
 
 /* ================= the debug client ================= */
@@ -1374,4 +1376,48 @@ test('the day in the Logs head says from when it counts, with Persian digits in 
   const old = await label('fa', { basis: 'log', since: '03:30', zone: '+0330' });
   assert.match(old, /امروز از <span class="mono" dir="ltr">۰۳:۳۰<\/span>/);
   assert.doesNotMatch(old, /03:30/);
+});
+
+/* ================= 1.9.2: a restore goes through a preview ================= */
+
+const restorePlan = (more) => ({
+  token: 'tok-1', action: 'restore', target: 'domains.txt.1.bak', ok: true,
+  blockers: [], warnings: [], notes: [], diff: '-new.example\n+old.example',
+  restart_units: ['sniproxy'], update_script: '/usr/local/bin/update-smartdns.sh',
+  backup_dir: '/var/backups/smartdns', ...more,
+});
+
+test('a restore shows what it changes and asks for the backup\'s name', async () => {
+  const p = openPage();
+  const [r] = await p.asked("planRestore('domains.txt.1.bak')");
+  assert.equal(r.path, '/api/backups/restore/preview');
+  assert.equal(r.method, 'POST');
+  await r.reply(restorePlan());
+  const html = p.$('bkPlanOut').innerHTML;
+  assert.match(html, /<span class="add">\+old\.example<\/span>/);
+  assert.match(html, /<code>domains\.txt\.1\.bak<\/code>/);
+  assert.match(html, /id="bkGo"/);
+});
+
+test('a restore that is refused says why and offers no button', async () => {
+  const p = openPage();
+  const [r] = await p.asked("planRestore('domains.txt.1.bak')");
+  await r.reply(restorePlan({ ok: false, token: '', blockers: [words('would empty the list')] }));
+  assert.match(p.$('bkPlanOut').innerHTML, /would empty the list/);
+  assert.doesNotMatch(p.$('bkPlanOut').innerHTML, /bkGo/);
+});
+
+test('a wrong word keeps the restore ready to try again', async () => {
+  const p = openPage();
+  const [r] = await p.asked("planRestore('domains.txt.1.bak')");
+  await r.reply(restorePlan());
+  p.$('bkConfirm').value = 'domains.txt';
+  const [apply] = await p.asked(() => p.$('bkGo').dispatchEvent({ type: 'click' }));
+  assert.equal(apply.path, '/api/backups/restore');
+  await apply.reply({ detail: words("type 'domains.txt.1.bak' exactly to confirm") }, 400);
+  assert.match(p.$('bkOut').innerHTML, /class="alert error"/);
+  assert.equal(p.$('bkGo').disabled, false);
+  const [again] = await p.asked(() => p.$('bkGo').dispatchEvent({ type: 'click' }));
+  await again.reply({ ok: true, steps: [{ name: 'backup-current', ok: true, detail: 'x' }], error: null });
+  assert.match(p.$('bkOut').innerHTML, /class="alert ok"/);
 });
