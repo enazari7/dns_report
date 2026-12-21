@@ -873,6 +873,9 @@ const STR = {
   'upd.broken':   ['The update to %v failed, and the previous version could not be put back completely.',
                    'به‌روزرسانی به %v شکست خورد و نسخهٔ قبلی هم کامل برنگشت.'],
   'upd.interrupted': ['The update to %v was interrupted.', 'به‌روزرسانی به %v نیمه‌کاره ماند.'],
+  /* 1.9.1: what used to be asked of the server at every load */
+  'peer.pasteHint': ['Run this on the other server and paste the whole output:\n    cat /etc/smartdns/domains.txt',
+                     'این را روی سرور دیگر اجرا کن و تمام خروجی را اینجا بچسبان:\n    cat /etc/smartdns/domains.txt'],
 };
 
 let LANG = localStorage.getItem('sd_lang') || B.dataset.lang || 'fa';
@@ -927,7 +930,7 @@ function applyLang() {
   });
   const known = $('dbgKnown');
   if (known && known.options.length) known.options[0].textContent = t('dbg.recentPh');
-  $('peerPasteHint').textContent = PASTE_HINT ? msg(PASTE_HINT) : '';
+  $('peerPasteHint').textContent = t('peer.pasteHint');
   $('peerProbe').textContent = t('peer.probe') + ' ' + PEER_NAME;
   if (!$('bkDiff').dataset.loaded) $('bkDiff').textContent = t('bk.select');
   redrawAll();
@@ -1949,7 +1952,6 @@ function renderLookup(d) {
 }
 
 /* ================= peer diff ================= */
-let PASTE_HINT = null;
 let LAST_PEER = null;
 
 /* Paired, the comparison goes through the signed API by itself and the SSH
@@ -1970,8 +1972,6 @@ async function peerProbe() {
       else $('peerOut').innerHTML = '';
       return;
     }
-    PASTE_HINT = d.paste_hint;
-    $('peerPasteHint').textContent = msg(PASTE_HINT);
     $('peerMeta').textContent = d.enabled
       ? `${d.name} @ ${d.host}: ` +
         (d.reachable ? t('peer.reachable') : t('peer.unreachable') + ' — ' + msg(d.message))
@@ -2723,11 +2723,11 @@ api('/api/watch').then((d) => {
   $('dbgClient').value = d.client_ip;
   dbgLoad(d.client_ip);
 }).catch(() => {});
-api('/api/status').then(renderStatus).catch(() => {});
-api('/api/peer/probe').then((d) => {
-  PASTE_HINT = d.paste_hint;
-  $('peerPasteHint').textContent = msg(PASTE_HINT);
-}).catch(() => {});
+/* It also says whether a Settings change waits to be kept or undone: only
+   then does settings.js load the Settings before their tab is opened, for the
+   banner. A promise, because its answer may come before that script runs. */
+const STATUS_AT_OPEN = api('/api/status').catch(() => null);
+STATUS_AT_OPEN.then(renderStatus).catch(() => {});
 loadClients();
 setInterval(loadClients, 20000);
 applyRole();

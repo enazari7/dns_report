@@ -1,4 +1,5 @@
-"""One at a time: an update, install.py and `reconfigure`.
+"""One at a time: an update, install.py, `reconfigure` and the other
+commands that change the config and restart the dashboard.
 
 Each of them replaces the program, the config or the service, and none of
 them expects another to do the same at the same moment. So they share one
@@ -11,6 +12,12 @@ updater.py and install.py run without this package and do the same with
 their own few lines. The install that the updater starts, and the
 `reconfigure` that install.py starts, are handed the lock instead of waiting
 for it: the open file is inherited, and FD_VAR says which descriptor it is.
+
+A restart of the dashboard also ends what it is running: an apply of the
+allow-list, in the middle of update-smartdns.sh. So whatever restarts it from
+outside the panel first takes the list's write lock as well (list_held),
+after this one and never before it, and waits a while for it. Whoever was
+handed this lock does not: the one that handed it holds that one too.
 """
 
 from __future__ import annotations
@@ -18,7 +25,9 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import sys
 import time
+from collections.abc import Callable
 
 try:
     import fcntl
@@ -38,7 +47,24 @@ NAMES = {
     "install": ("install.py", "install.py"),
     "reconfigure": ("smartdns-dashboard reconfigure",
                     "smartdns-dashboard reconfigure"),
+    "peer": ("smartdns-dashboard peer", "smartdns-dashboard peer"),
+    "activity": ("smartdns-dashboard activity",
+                 "smartdns-dashboard activity"),
+    "logs-account": ("smartdns-dashboard logs-account",
+                     "smartdns-dashboard logs-account"),
+    "ping": ("smartdns-dashboard ping", "smartdns-dashboard ping"),
 }
+
+# How long a restart from outside the panel waits for a change of the list to
+# finish: update-smartdns.sh and the restarts after it.
+LIST_WAIT_S = 120
+
+LIST_BUSY = M("Not now: a change of the allow-list (update-smartdns.sh and "
+              "the restarts after it) is still running after 2 minutes. "
+              "Nothing was changed; try again when it has finished.",
+              "الان نه: یک تغییر فهرست مجاز (update-smartdns.sh و "
+              "راه‌اندازی‌های بعد از آن) بعد از ۲ دقیقه هنوز در حال اجراست. "
+              "چیزی تغییر نکرد؛ وقتی تمام شد دوباره امتحان کن.")
 
 
 class Busy(UpdateError):
@@ -123,5 +149,48 @@ def held(op: str, detail: str = ""):
             yield
         finally:
             os.ftruncate(fd, 0)
+    finally:
+        os.close(fd)
+
+
+def tell_waiting() -> None:
+    """What a command says while list_held waits."""
+    print("  waiting for a change of the allow-list to finish (at most "
+          f"{LIST_WAIT_S // 60} minutes) ...", file=sys.stderr, flush=True)
+
+
+@contextlib.contextmanager
+def list_held(domains: str, wait: float | None = None,
+              waiting: Callable[[], None] | None = None):
+    """Hold the allow-list's write lock (sources.domains.writing) around a
+    restart of the dashboard. Waits up to `wait` seconds (LIST_WAIT_S),
+    calling `waiting` once if it has to, then raises Busy. Take it inside
+    held(), never the other way round."""
+    if fcntl is None or _inherited():
+        yield
+        return
+    from .sources import domains as dom
+    try:
+        fd = os.open(dom.lock_path(domains),
+                     os.O_WRONLY | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    except OSError:
+        # As domains.writing: where the lock cannot be made, the list cannot
+        # be written either.
+        yield
+        return
+    try:
+        deadline = time.monotonic() + (LIST_WAIT_S if wait is None else wait)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise Busy(LIST_BUSY) from None
+                if waiting is not None:
+                    waiting()
+                    waiting = None
+                time.sleep(0.5)
+        yield
     finally:
         os.close(fd)

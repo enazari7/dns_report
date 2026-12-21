@@ -1074,3 +1074,42 @@ test('no redundant entry is chosen for the operator', () => {
   assert.match(html, /a\.example\.com.*example\.com/s);
   assert.doesNotMatch(html, /checked/);
 });
+
+/* ================= 1.9.1: what a page asks when it opens ================= */
+
+test('opening a page asks neither the other server nor the whole Settings', async () => {
+  const p = openPage();
+  const paths = p.opening.map((r) => r.path.split('?')[0]);
+  assert.ok(paths.includes('/api/status'), paths);
+  assert.ok(!paths.includes('/api/peer/probe'), paths);
+  assert.ok(!paths.includes('/api/settings'), paths);
+  /* The paste hint is the page's own text, in both languages. */
+  for (const [lang, said] of [['en', /Run this on the other server/], ['fa', /این را روی سرور دیگر اجرا کن/]]) {
+    p.run(`LANG = '${lang}'; applyLang()`);
+    assert.match(p.$('peerPasteHint').textContent, said);
+    assert.match(p.$('peerPasteHint').textContent, /cat \/etc\/smartdns\/domains\.txt/);
+  }
+  const status = p.opening.find((r) => r.path === '/api/status');
+  assert.deepEqual(await p.asked(() => status.reply({ trial: null })), []);
+});
+
+test('a change on trial at the opening of a page loads the Settings for its banner', async () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  const status = p.opening.find((r) => r.path === '/api/status');
+  const [settings] = await p.asked(() => status.reply({
+    trial: { id: 't1', by: 'admin', seconds_left: 120, window: 120 } }));
+  assert.equal(settings.path, '/api/settings');
+  await settings.reply(JSON.parse(onTrial));
+  assert.equal(p.$('trialBanner').className, 'banner note');
+  assert.match(p.$('trialBanner').innerHTML, /trialKeep/);
+});
+
+test('the Settings and the other server are asked when their tabs open', async () => {
+  const p = openPage();
+  const asked = async (code) => (await p.asked(code)).map((r) => r.path.split('?')[0]);
+  /* Every script that listens to the opening of a tab hears it. */
+  const opened = "document.listeners['sd:tab'].forEach((f) => { try { f({ detail: 'settings' }); } catch (e) {} })";
+  assert.ok((await asked(opened)).includes('/api/settings'));
+  assert.deepEqual(await asked('TAB_LOADERS.peer()'), ['/api/peer/probe']);
+});

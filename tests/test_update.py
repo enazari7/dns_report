@@ -745,3 +745,160 @@ def test_the_docs_say_what_an_update_needs_and_how_to_come_back():
     assert "### An update that was interrupted" in deployment
     assert "update/previous.service" in deployment
     assert "After a\n  rollback that copy is what runs again" in fleet
+
+
+# ----------------------------------------------------------------------
+# 1.9.1: what restarts the dashboard from outside the panel waits for a
+# change of the allow-list, and for the others that restart it
+# ----------------------------------------------------------------------
+
+@pytest.fixture
+def restarts(monkeypatch, deployment):
+    """The dashboard runs. Each restart is noted, with whether the list's
+    write lock was held by somebody at that moment."""
+    from smartdns_dash import identity
+    from smartdns_dash.sources import domains as dom
+    got = []
+
+    def restart():
+        with dom.writing(str(deployment.domains)) as free:
+            got.append("list locked" if not free else "list free")
+        return True
+    monkeypatch.setattr(identity, "service_active", lambda: True)
+    monkeypatch.setattr(identity, "restart_service", restart)
+    return got
+
+
+@pytest.fixture
+def commands(deployment, tmp_path):
+    """Commands that change the config and restart the dashboard, with what
+    the audit log calls each."""
+    pw = tmp_path / "pw"
+    pw.write_text("a long logs password\n")
+    return {
+        "ping set": (["ping", "set", "--slot", "1", "--host",
+                      "198.51.100.40"], "settings:ping"),
+        "logs-account set": (["logs-account", "set", "--password-file",
+                              str(pw)], "logs-account:set"),
+        "activity off": (["activity", "off"], "activity:off"),
+    }
+
+
+def _log(deployment) -> list[dict]:
+    store = Store(load(deployment.config).history_path)
+    try:
+        return store.audit_log()
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("op, said", [
+    ("peer", "smartdns-dashboard peer"),
+    ("activity", "smartdns-dashboard activity"),
+    ("ping", "smartdns-dashboard ping"),
+    ("logs-account", "smartdns-dashboard logs-account")])
+def test_the_lock_says_which_command_holds_it(op, said):
+    with oplock.held(op), pytest.raises(oplock.Busy) as got, \
+            oplock.held("reconfigure"):
+        pass
+    assert f"{said} is running (pid {os.getpid()}" in got.value.msg["en"]
+    assert said in got.value.msg["fa"] and "در حال اجراست" in got.value.msg[
+        "fa"]
+
+
+@pytest.mark.parametrize("name", ["ping set", "logs-account set",
+                                  "activity off"])
+def test_a_command_that_restarts_is_refused_while_another_runs(
+        name, commands, deployment, restarts, capsys):
+    args, action = commands[name]
+    before = pathlib.Path(deployment.config).read_bytes()
+    with oplock.held("reconfigure"):
+        assert main(["-c", deployment.config, *args]) == 2
+    assert "reconfigure is running (pid" in capsys.readouterr().err
+    assert pathlib.Path(deployment.config).read_bytes() == before
+    assert restarts == []
+    e = _log(deployment)[0]
+    assert (e["actor"], e["action"], e["outcome"]) == ("cli/root", action,
+                                                      "refused")
+    assert "reconfigure is running" in e["detail"]
+
+
+@pytest.mark.parametrize("name", ["ping set", "logs-account set",
+                                  "activity off"])
+def test_a_command_that_restarts_waits_for_a_change_of_the_list(
+        name, commands, deployment, restarts, monkeypatch, capsys):
+    from smartdns_dash.sources import domains as dom
+    args, action = commands[name]
+    monkeypatch.setattr(oplock, "LIST_WAIT_S", 0.3,
+                        raising=False)
+    before = pathlib.Path(deployment.config).read_bytes()
+    with dom.writing(str(deployment.domains)) as mine:
+        assert mine
+        assert main(["-c", deployment.config, *args]) == 2
+    err = capsys.readouterr().err
+    assert "waiting for a change of the allow-list" in err
+    assert "a change of the allow-list" in err and "Nothing was" in err
+    assert pathlib.Path(deployment.config).read_bytes() == before
+    assert restarts == []
+    e = _log(deployment)[0]
+    assert (e["action"], e["outcome"]) == (action, "refused")
+    assert "allow-list" in e["detail"]
+    # Free, it holds the lock through the restart.
+    assert main(["-c", deployment.config, *args]) == 0
+    assert restarts == ["list locked"]
+    assert pathlib.Path(deployment.config).read_bytes() != before
+
+
+def test_a_command_goes_on_when_the_change_of_the_list_has_finished(
+        commands, deployment, restarts, monkeypatch, capsys):
+    from smartdns_dash.sources import domains as dom
+    lock = os.open(dom.lock_path(str(deployment.domains)),
+                   os.O_WRONLY | os.O_CREAT)
+    import fcntl
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    threading.Timer(0.5, os.close, (lock,)).start()
+    assert main(["-c", deployment.config, *commands["ping set"][0]]) == 0
+    assert "waiting for a change" in capsys.readouterr().err
+    assert restarts == ["list locked"]
+
+
+def test_removing_a_logs_account_that_is_not_there_changes_nothing(
+        deployment, restarts, capsys):
+    before = pathlib.Path(deployment.config).read_bytes()
+    assert main(["-c", deployment.config, "logs-account", "remove"]) == 2
+    assert "there is no logs account" in capsys.readouterr().err
+    assert pathlib.Path(deployment.config).read_bytes() == before
+    assert restarts == [] and _log(deployment) == []
+
+
+def test_the_updater_finds_the_lists_lock_where_the_dashboard_does(
+        deployment, tmp_path):
+    from smartdns_dash.config import Config
+    from smartdns_dash.sources import domains as dom
+    assert updater.list_lock_path(deployment.config) == dom.lock_path(
+        str(deployment.domains))
+    assert updater.list_lock_path(str(tmp_path / "none.ini")) == \
+        dom.lock_path(Config(path="").domains)
+
+
+def test_the_updater_waits_for_a_change_of_the_list(
+        world, deployment, monkeypatch):
+    from smartdns_dash.sources import domains as dom
+    world.release()
+    monkeypatch.setattr(updater, "LIST_WAIT_S", 0.3,
+                        raising=False)
+    with dom.writing(str(deployment.domains)) as mine:
+        assert mine
+        code = updater.main(["--version", "1.1.0", "--from", "1.0.0", "--by",
+                             "admin", "--dir", str(world.dir), "--config",
+                             deployment.config])
+    os.close(updater._lock_fd)
+    state = json.loads((world.dir / "state.json").read_text())
+    assert code == 1 and state["result"] == "failed"
+    assert "a change of the allow-list" in state["error"]
+    assert world.files() == ["version"] and world.commands == []
+    # Taken, it is held to the end of the run.
+    fd = updater.take_list_lock(deployment.config, wait=0)
+    with dom.writing(str(deployment.domains)) as mine:
+        assert not mine
+    os.close(fd)

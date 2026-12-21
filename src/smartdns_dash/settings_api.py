@@ -131,7 +131,8 @@ async def body_of(request: Request) -> dict:
     except ValueError:
         body = None
     if not isinstance(body, dict):
-        raise HTTPException(400, "the request has no JSON object")
+        raise HTTPException(400, M("The request has no JSON object.",
+                                   "درخواست شیء JSON ندارد."))
     return body
 
 
@@ -550,12 +551,15 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             if a and not configmod.is_loopback(a)]
 
     async def save_pairing(entry: Entry, plain: list, secret: list) -> None:
-        """Like save, but the secret is never in the audit log's diff."""
+        """Like save, but the secret is never in the audit log's diff. Not
+        while a change of who may connect is on trial: a pairing changes the
+        allow-list too, and would end the trial without anybody deciding."""
         before = [(s, k, settings.current(cfg, s, k)) for s, k, _ in plain]
         entry.diff = settings.describe(before, plain)
 
         def work() -> None:
             with state.trial.lock:
+                settings.refuse_during_trial(cfg.path)
                 entry.backup = state.trial.change(plain + secret,
                                                   entry.actor or "?")
         await asyncio.to_thread(work)
@@ -567,6 +571,8 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         """Pairing, on the first server: a secret for the other one, shown
         this once."""
         async with recorded(request, sess, "settings:peer-offer") as entry:
+            # Its hello would be refused until the trial is decided.
+            await asyncio.to_thread(settings.refuse_during_trial, cfg.path)
             addresses = where_to_reach()
             if not addresses:
                 raise Refused(409, "The dashboard listens on this machine "
@@ -624,6 +630,8 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                               "a-f, as the other server showed it.",
                               "رمز ۶۴ نویسه است، از 0 تا 9 و a تا f، همان‌طور "
                               "که سرور دیگر نشان داد.")
+            # Before the other server is asked: it would keep the pairing.
+            await asyncio.to_thread(settings.refuse_during_trial, cfg.path)
             try:
                 scheme, them = await asyncio.to_thread(
                     peerapi.hello, host, port, secret, peerapi.me(cfg),
@@ -664,6 +672,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             if not peerapi.paired(cfg) and not cfg.peer_api_secret:
                 raise Refused(409, "This server is not paired.",
                               "این سرور جفت نشده است.")
+            await asyncio.to_thread(settings.refuse_during_trial, cfg.path)
             plain, secret = peerapi.unpair_changes(cfg)
             await save_pairing(entry, plain, secret)
             entry.detail = ("pairing removed; [peer] api_secret cleared. "

@@ -188,6 +188,15 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                 if not offer or offer["secret"] != caller.secret:
                     return no(M("This offer to pair was taken up already.",
                                 "این پیشنهاد جفت‌شدن قبلاً استفاده شده است."))
+                # A pairing changes the allow-list, and would end a change of
+                # it that waits to be kept or undone. The offer stays.
+                if settings.pending(cfg.path):
+                    return no(M("A settings change on this server is waiting "
+                                "to be kept or undone. Try again when that "
+                                "is decided.",
+                                "یک تغییر تنظیمات روی این سرور منتظر تأیید یا "
+                                "برگرداندن است. وقتی تکلیفش روشن شد دوباره "
+                                "امتحان کن."))
                 plain, secret = peerapi.pair_changes(
                     cfg, ip, port, name, caller.secret,
                     "https" if them.get("https") is True else "http",

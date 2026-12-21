@@ -1041,3 +1041,62 @@ def test_only_known_events_are_recorded(paired):
     assert r.status_code == 400
     assert not any(e["action"] == "peer:anything I like"
                    for e in _audit(paired.a))
+
+
+def test_no_pairing_while_a_change_of_who_may_connect_is_on_trial(two):
+    """The other server's hello would change the allow-list under the
+    trial and end it without anybody deciding."""
+    offer = two.a.client.post("/api/settings/peer/offer",
+                              headers=two.a.h).json()
+    settings.begin(str(two.paths["a"]),
+                   [("server", "allow_ips", f"{OPERATOR}, 127.0.0.1")],
+                   "access", "admin")
+    before = two.paths["a"].read_text()
+    r = two.b.client.post("/api/settings/peer/pair", headers=two.b.h, json={
+        "host": A_ADDR, "port": A_PORT, "secret": offer["secret"]})
+    assert r.status_code == 400, r.text
+    assert "waiting to be kept or undone" in r.json()["detail"]["en"]
+    assert two.paths["a"].read_text() == before
+    assert settings.pending(str(two.paths["a"]))
+    assert not peerapi.paired(two.b.cfg)
+    # The offer stays for when the trial is decided.
+    assert peerapi.read_offer(str(two.paths["a"]))
+    [row] = [e for e in _audit(two.a) if e["action"] == "peer:pair"]
+    assert row["outcome"] == "refused" and "waiting" in row["detail"]
+    assert [e["outcome"] for e in _audit(two.b)
+            if e["action"] == "settings:peer-pair"] == ["refused"]
+
+
+def test_the_command_line_pairs_neither_during_a_trial_nor_mid_change(
+        two, capsys, tmp_path, monkeypatch):
+    from smartdns_dash import oplock
+    from smartdns_dash.__main__ import main
+    from smartdns_dash.sources import domains as dom
+    offer = two.a.client.post("/api/settings/peer/offer",
+                              headers=two.a.h).json()
+    f = tmp_path / "secret"
+    f.write_text(offer["secret"] + "\n")
+    pair = ["-c", str(two.paths["b"]), "peer", "pair", "--host", A_ADDR,
+            "--port", str(A_PORT), "--secret-file", str(f)]
+    settings.begin(str(two.paths["b"]),
+                   [("server", "allow_ips", f"{OPERATOR}, 127.0.0.1")],
+                   "access", "admin")
+    before = two.paths["b"].read_text()
+    for args in (pair, ["-c", str(two.paths["b"]), "peer", "pair",
+                        "--show"]):
+        assert main(args) == 2
+        assert "waiting to be kept or undone" in capsys.readouterr().err
+    assert two.paths["b"].read_text() == before
+    assert two.net.sent == []                   # the other was not asked
+    settings.revert(str(two.paths["b"]))
+    # In the middle of a change of the list: the other server is not asked
+    # either, so that it does not keep a pairing that this one does not.
+    monkeypatch.setattr(oplock, "LIST_WAIT_S", 0.3)
+    before = two.paths["b"].read_text()
+    with dom.writing(str(two.b.domains)) as mine:
+        assert mine
+        assert main(pair) == 2
+    assert "allow-list" in capsys.readouterr().err
+    assert two.paths["b"].read_text() == before and two.net.sent == []
+    assert main(pair) == 0
+    assert load(str(two.paths["b"])).peer_api_secret == offer["secret"]

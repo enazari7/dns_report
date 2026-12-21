@@ -29,6 +29,7 @@ from . import (
     __version__,
     activity_routes,
     auth,
+    bodylimit,
     checks,
     healthcenter,
     i18n,
@@ -60,6 +61,10 @@ LOGIN_ERRORS = {
     "locked": i18n.M("Too many failed attempts. Try again in {n} minutes.",
                      "تلاش ناموفق بیش از حد. {n} دقیقهٔ دیگر دوباره امتحان کن."),
 }
+
+# The audit rows of the Logs place (activity_routes): what was searched for,
+# exported or downloaded.
+LOGS_AUDIT = "logs:"
 
 # A refused CSRF token is written down under the action's own name where it
 # has one; otherwise under its path, as a viewer's refusal is.
@@ -113,6 +118,9 @@ class Static(StaticFiles):
 def create_app(cfg: Config) -> FastAPI:
     state = AppState(cfg)
     throttle = auth.LoginThrottle(max_attempts=cfg.max_login_attempts)
+    # Refusals that anybody can cause as often as they like are written down
+    # once a minute for each address, not once a request.
+    once = auth.OncePer(60)
     templates = Jinja2Templates(directory=os.path.join(HERE, "templates"))
     templates.env.globals["version"] = __version__     # static files: ?v=
 
@@ -225,7 +233,13 @@ def create_app(cfg: Config) -> FastAPI:
             raise HTTPException(status_code=401, detail="not authenticated")
         if sess.get("r") == "logs":
             # The logs account sees the activity log (activity_routes) and
-            # nothing else of the dashboard.
+            # nothing else of the dashboard. A try to change something is
+            # written down, as the read-only account's is.
+            if request.method != "GET":
+                who, ip = actor(sess, request)
+                path = request.url.path.removeprefix(cfg.root_path)
+                state.store.audit(who, path.removeprefix("/api/"), "refused",
+                                  actor_ip=ip, detail="logs account")
             raise HTTPException(status_code=403, detail=i18n.LOGS_ONLY)
         return sess
 
@@ -279,6 +293,21 @@ def create_app(cfg: Config) -> FastAPI:
                                 detail=i18n.pick(why)[:2000])
         return HTTPException(status, why)
 
+    # Counted before anything else reads a body: a sign-in form is small, a
+    # whole list from the other server is not.
+    app.add_middleware(bodylimit.BodyLimit, root_path=cfg.root_path, limits=(
+        ("/login", bodylimit.LOGIN), ("/logout", bodylimit.LOGIN),
+        (peerapi.PREFIX, peerapi.MAX_BODY)))
+
+    async def json_object(request: Request, sess: dict, action: str) -> dict:
+        """The body, which has to be a JSON object; anything else is refused
+        with 400, and written down."""
+        try:
+            return await settings_api.body_of(request)
+        except HTTPException as exc:
+            raise await refused(request, sess, action, "", exc.status_code,
+                                exc.detail) from None
+
     @app.middleware("http")
     async def ip_allowlist(request: Request, call_next):
         """Reject disallowed source addresses before auth even runs.
@@ -288,32 +317,34 @@ def create_app(cfg: Config) -> FastAPI:
         never a replacement for it.
         """
         path = peer_routes.route_path(request, cfg)
-        if not path.startswith(peerapi.PREFIX) and any(
-                h in request.headers for h in peerapi.HEADERS):
-            # A signature opens the peer API and nothing else; whatever else
-            # the request carries, it is not looked at.
-            addr = client_addr(request)
-            await asyncio.to_thread(
-                state.store.audit, "peer:?", "peer-api:other", "refused",
-                path[:255], actor_ip=addr,
-                detail="a signed request outside the peer API")
-            return PlainTextResponse("forbidden: a signed request goes to "
-                                     f"{peerapi.PREFIX} only\n",
-                                     status_code=403)
         # While an offer to pair is open, the other server says hello from
         # an address that is not on the list yet. The hello needs the
         # offer's secret, and nothing else is let through.
         hello = (path == peerapi.PREFIX + "hello"
                  and request.method == "POST"
                  and peerapi.read_offer(cfg.path) is not None)
-        if cfg.allow_ips and not hello:
-            addr = client_addr(request)
-            if not configmod.allowed_client(cfg, addr):
-                # The address as this server sees it: behind a NAT or a proxy
-                # it is not the one the visitor thinks they have.
-                return PlainTextResponse(
-                    f"forbidden: this server sees you as {addr}, which is not "
-                    "on the dashboard's allow-list\n", status_code=403)
+        addr = client_addr(request)
+        if (cfg.allow_ips and not hello
+                and not configmod.allowed_client(cfg, addr)):
+            # The address as this server sees it: behind a NAT or a proxy it
+            # is not the one the visitor thinks they have.
+            return PlainTextResponse(
+                f"forbidden: this server sees you as {addr}, which is not on "
+                "the dashboard's allow-list\n", status_code=403)
+        if not path.startswith(peerapi.PREFIX) and any(
+                h in request.headers for h in peerapi.HEADERS):
+            # A signature opens the peer API and nothing else; whatever else
+            # the request carries, it is not looked at.
+            if once.first(("peer-api:other", addr)):
+                await asyncio.to_thread(
+                    state.store.audit, "peer:?", "peer-api:other", "refused",
+                    path[:255], actor_ip=addr,
+                    detail="a signed request outside the peer API (more "
+                    "from this address in the next minute are not written "
+                    "down)")
+            return PlainTextResponse("forbidden: a signed request goes to "
+                                     f"{peerapi.PREFIX} only\n",
+                                     status_code=403)
         return await call_next(request)
 
     @app.middleware("http")
@@ -363,9 +394,12 @@ def create_app(cfg: Config) -> FastAPI:
         if wait > 0:
             known = any(auth.constant_time_user_check(username, name)
                         for name, _ in accounts.values())
-            await asyncio.to_thread(
-                state.store.audit, username if known else "?", "login",
-                "refused", actor_ip=ip, detail="too many failed attempts")
+            if once.first(("login", ip)):
+                await asyncio.to_thread(
+                    state.store.audit, username if known else "?", "login",
+                    "refused", actor_ip=ip, detail="too many failed attempts "
+                    "(more from this address in the next minute are not "
+                    "written down)")
             return RedirectResponse(
                 cfg.root_path + "/login?error=locked"
                 f"&minutes={int(wait / 60) + 1}", status_code=302)
@@ -559,8 +593,8 @@ def create_app(cfg: Config) -> FastAPI:
     async def api_event_ack(request: Request,
                             sess: dict = Depends(require_operator)):
         require_csrf(request, sess)
-        body = await request.json()
-        raw = body.get("id") if isinstance(body, dict) else None
+        body = await json_object(request, sess, "ack-event")
+        raw = body.get("id")
         who, ip = actor(sess, request)
         if isinstance(raw, bool) or not isinstance(raw, int | str) or not (
                 str(raw).isascii() and str(raw).isdigit()):
@@ -576,10 +610,13 @@ def create_app(cfg: Config) -> FastAPI:
     @app.get("/api/audit")
     def api_audit(sess: dict = Depends(require_session),
                   limit: int = 200, action: str = "", who: str = ""):
+        # What was looked up in the activity log is not for the read-only
+        # account, whoever looked.
         return {
-            "entries": state.store.audit_log(max(1, min(int(limit), 1000)),
-                                             action=action.strip(),
-                                             actor=who.strip()),
+            "entries": state.store.audit_log(
+                max(1, min(int(limit), 1000)), action=action.strip(),
+                actor=who.strip(), hide_prefix=(
+                    LOGS_AUDIT if sess.get("r") == "viewer" else "")),
             "history_enabled": state.store.enabled,
         }
 
@@ -609,7 +646,7 @@ def create_app(cfg: Config) -> FastAPI:
         if not cfg.probe_enabled:
             raise await refused(request, sess, "probe", "", 403,
                                 i18n.PROBE_OFF)
-        body = await request.json()
+        body = await json_object(request, sess, "probe")
         name = dom.normalize(body.get("domain") or "")
         if not name or not dom.valid_hostname(name):
             raise await refused(request, sess, "probe", name[:255], 400,
@@ -704,9 +741,11 @@ def create_app(cfg: Config) -> FastAPI:
     async def api_status(sess: dict = Depends(require_session)):
         if not state.status_cache.get("ts"):
             state.status_cache = await asyncio.to_thread(state._status_once)
-        if sess.get("r") == "viewer":
-            return viewer_status(state.status_cache)
-        return state.status_cache
+        data = (viewer_status(state.status_cache) if sess.get("r") == "viewer"
+                else state.status_cache)
+        # A Settings change waiting to be kept or undone: every panel shows
+        # it, and the page need not load the whole Settings to find out.
+        return {**data, "trial": await asyncio.to_thread(state.trial.state)}
 
     @app.get("/api/feed")
     async def api_feed(sess: dict = Depends(require_session),
@@ -732,7 +771,7 @@ def create_app(cfg: Config) -> FastAPI:
     async def api_watch_set(request: Request,
                             sess: dict = Depends(require_session)):
         require_csrf(request, sess)
-        body = await request.json()
+        body = await json_object(request, sess, "watch")
         ip = (body.get("client_ip") or "").strip()
         if ip and not _plausible_ip(ip):
             raise HTTPException(400, i18n.NOT_AN_IP)
@@ -920,7 +959,7 @@ def create_app(cfg: Config) -> FastAPI:
     async def api_peer_paste(request: Request,
                              sess: dict = Depends(require_session)):
         require_csrf(request, sess)
-        body = await request.json()
+        body = await json_object(request, sess, "peer-paste")
         text = body.get("text") or ""
         if len(text) > 2_000_000:
             raise HTTPException(400, i18n.PASTE_TOO_LARGE)
@@ -936,7 +975,7 @@ def create_app(cfg: Config) -> FastAPI:
     async def api_preview(request: Request,
                           sess: dict = Depends(require_operator)):
         require_csrf(request, sess)
-        body = await request.json()
+        body = await json_object(request, sess, "domains/preview")
         action = (body.get("action") or "add").strip()
         target = (body.get("domain") or "").strip()
         note = (body.get("comment") or "").strip()
@@ -1000,7 +1039,7 @@ def create_app(cfg: Config) -> FastAPI:
     async def api_apply(request: Request,
                         sess: dict = Depends(require_operator)):
         require_csrf(request, sess)
-        body = await request.json()
+        body = await json_object(request, sess, "domains/apply")
         token = body.get("token") or ""
         confirm = (body.get("confirm") or "").strip()
 
@@ -1008,6 +1047,11 @@ def create_app(cfg: Config) -> FastAPI:
         if plan is None:
             raise await refused(request, sess, "domains/apply", "", 400,
                                 i18n.PLAN_EXPIRED)
+        if plan.action not in dom.LOCAL_ACTIONS:
+            # Made for another route (a sync): it stays for that one.
+            state.plans.put(plan)
+            raise await refused(request, sess, "domains/apply", plan.target,
+                                400, i18n.PLAN_OTHER_ROUTE)
         if confirm != plan.target:
             # A typo should not force a re-preview; put the plan back. It is
             # still CSRF-protected and expires on its own.
@@ -1133,7 +1177,7 @@ def create_app(cfg: Config) -> FastAPI:
         if not (cfg.peer_enabled and cfg.peer_host):
             raise await refused(request, sess, "domains/apply-both", "", 400,
                                 i18n.PEER_NOT_SET)
-        body = await request.json()
+        body = await json_object(request, sess, "domains/apply-both")
         token = body.get("token") or ""
         confirm = (body.get("confirm") or "").strip()
 
@@ -1141,6 +1185,10 @@ def create_app(cfg: Config) -> FastAPI:
         if plan is None:
             raise await refused(request, sess, "domains/apply-both", "", 400,
                                 i18n.PLAN_EXPIRED)
+        if plan.action not in dom.LOCAL_ACTIONS:
+            state.plans.put(plan)
+            raise await refused(request, sess, "domains/apply-both",
+                                plan.target, 400, i18n.PLAN_OTHER_ROUTE)
         action = f"mirror:{plan.action}"
         if confirm != plan.target:
             state.plans.put(plan)
@@ -1213,7 +1261,7 @@ def create_app(cfg: Config) -> FastAPI:
         or "make this server's file identical to the other's" (pull) would
         change on the target. Paired servers only."""
         require_csrf(request, sess)
-        body = await request.json()
+        body = await json_object(request, sess, "preview:sync")
         direction = body.get("direction")
         if direction not in ("push", "pull"):
             raise HTTPException(400, i18n.plain("direction: push or pull"))
@@ -1312,11 +1360,16 @@ def create_app(cfg: Config) -> FastAPI:
     async def api_sync_apply(request: Request,
                              sess: dict = Depends(require_operator)):
         require_csrf(request, sess)
-        body = await request.json()
+        body = await json_object(request, sess, "sync")
         plan = state.plans.take(body.get("token") or "")
-        if plan is None or plan.action != "sync":
+        if plan is None:
             raise await refused(request, sess, "sync", "", 400,
                                 i18n.PLAN_EXPIRED)
+        if plan.action != "sync":
+            # Made for another route: it stays for that one.
+            state.plans.put(plan)
+            raise await refused(request, sess, "sync", plan.target, 400,
+                                i18n.PLAN_OTHER_ROUTE)
         action = f"sync:{plan.direction}"
         if (body.get("confirm") or "").strip() != plan.target:
             state.plans.put(plan)
@@ -1385,12 +1438,16 @@ def create_app(cfg: Config) -> FastAPI:
     async def api_backup_restore(request: Request,
                                  sess: dict = Depends(require_operator)):
         require_csrf(request, sess)
-        body = await request.json()
-        name = body.get("name") or ""
+        body = await json_object(request, sess, "restore")
+        name = str(body.get("name") or "")
         if (body.get("confirm") or "") != "RESTORE":
-            raise await refused(request, sess, "restore", name, 400,
+            raise await refused(request, sess, "restore", name[:255], 400,
                                 i18n.TYPE_RESTORE)
-        path = await asyncio.to_thread(_backup_path, cfg, name)
+        try:
+            path = await asyncio.to_thread(_backup_path, cfg, name)
+        except HTTPException as exc:
+            raise await refused(request, sess, "restore", name[:255],
+                                exc.status_code, exc.detail) from None
         if busy := state.start_writing():
             raise await refused(request, sess, "restore", name, 409, busy)
         try:
@@ -1429,7 +1486,7 @@ def create_app(cfg: Config) -> FastAPI:
     async def api_portwatch_ctl(request: Request,
                                 sess: dict = Depends(require_operator)):
         require_csrf(request, sess)
-        body = await request.json()
+        body = await json_object(request, sess, "portwatch")
         action = body.get("action")
         who, addr = actor(sess, request)
         if action == "stop":

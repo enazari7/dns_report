@@ -694,6 +694,10 @@ LIST_BEING_WRITTEN = M(
 PLAN_EXPIRED = M(
     "plan not found or expired - re-run the preview",
     "این پیش‌نمایش پیدا نشد یا منقضی شده — پیش‌نمایش را دوباره بگیر")
+PLAN_OTHER_ROUTE = M(
+    "This preview was made for another kind of change and cannot be applied "
+    "here.",
+    "این پیش‌نمایش برای نوع دیگری از تغییر ساخته شده و اینجا اعمال نمی‌شود.")
 
 
 def type_to_confirm(target: str) -> Msg:
