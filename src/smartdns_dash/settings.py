@@ -35,7 +35,7 @@ except ImportError:                         # not on Windows
 
 from . import ping
 from .config import Config, ConfigError, load
-from .i18n import M, Msg
+from .i18n import M, Msg, failed_with
 
 WINDOW_S = 120
 # Keep is taken this long after the deadline, for a click that was on its way.
@@ -215,7 +215,10 @@ def _write(path: str, text: str, backup: str) -> Config:
         return load(path)
     except Exception as exc:  # noqa: BLE001 - whatever it is, put it back
         shutil.copy2(backup, path)
-        raise SettingsError(str(exc)) from exc
+        why = failed_with(
+            "The new settings do not load, so the old ones are back",
+            "تنظیمات تازه بار نمی‌شوند، پس تنظیمات قبلی برگشت", exc)
+        raise SettingsError(why["en"], why["fa"]) from exc
 
 
 def write(path: str, changes: list[Change]) -> tuple[Config, str]:

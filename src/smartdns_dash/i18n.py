@@ -52,6 +52,28 @@ def ltr(text: object) -> str:
     return f"\u2066{text}\u2069"
 
 
+def size(n: float) -> Msg:
+    """Bytes as the page writes them (static/common.js bytes()): 512 B,
+    1.4 MB, 120 KB, 5 GB. Units of 1024, one decimal under 10 and none
+    above; in Persian with Persian digits, kept together."""
+    units = ("B", "KB", "MB", "GB", "TB")
+    i, v = 0, abs(float(n))
+    while v >= 1024 and i < len(units) - 1:
+        v, i = v / 1024, i + 1
+    v = (round(v, 1) if v < 9.95 else round(v)) if i else round(v)
+    if v >= 1024 and i < len(units) - 1:
+        v, i = round(v / 1024, 1), i + 1
+    text = ("-" if n < 0 else "") + f"{v:g}"
+    persian = fa(text).replace(".", "٫")
+    return M(f"{text} {units[i]}", ltr(f"{persian} {units[i]}"))
+
+
+def failed_with(en: str, fa: str, why: object) -> Msg:
+    """A sentence of ours, then what a program or the system said, which
+    has no translation: isolated in the Persian one."""
+    return M(f"{en}: {why}", f"{fa}: {ltr(why)}")
+
+
 def pick(msg: Msg | str | None, lang: str = DEFAULT_LANG) -> str:
     if msg is None:
         return ""

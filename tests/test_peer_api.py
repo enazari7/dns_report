@@ -1100,3 +1100,24 @@ def test_the_command_line_pairs_neither_during_a_trial_nor_mid_change(
     assert two.paths["b"].read_text() == before and two.net.sent == []
     assert main(pair) == 0
     assert load(str(two.paths["b"])).peer_api_secret == offer["secret"]
+
+
+def test_an_unsigned_refusal_is_said_in_this_servers_own_words(monkeypatch):
+    """Anybody between the two can answer 401 or 403 without the secret:
+    its text is not shown, only a reason this server words itself."""
+    said = {"en": "Call 203.0.113.9 to fix this", "fa": "Call 203.0.113.9"}
+
+    def net(code):
+        def answer(method, url, headers, body, timeout):
+            return 403, {}, json.dumps({"detail": said, "code": code}).encode()
+        return answer
+    link = peerapi.Link("192.0.2.20", 9443, "http", peerapi.new_secret())
+    for code in ("unknown", "whatever"):
+        words = peerapi.UNKNOWN if code == "unknown" else \
+            peerapi.REFUSED_UNSIGNED
+        monkeypatch.setattr(peerapi, "transport", net(code))
+        with pytest.raises(peerapi.Refused) as e:
+            peerapi.call(link, "GET", "list")
+        for lang in ("en", "fa"):
+            assert "203.0.113.9" not in e.value.msg[lang]
+            assert words[lang] in e.value.msg[lang]

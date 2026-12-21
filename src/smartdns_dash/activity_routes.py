@@ -239,9 +239,10 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                 what
         if view == "domain":
             arch = body.get("archive") is True
-            return view, q, lambda c, p: views.domain_profile(
-                base, q, f, c, p, arch), what + (" with archive" if arch
-                                                 else "")
+            # The range asked for: the timeline is drawn over all of it.
+            return view, q, lambda c, p: {**views.domain_profile(
+                base, q, f, c, p, arch), "t0": q.t0, "t1": q.t1}, what + (
+                    " with archive" if arch else "")
         if view == "slice":
             return view, q, lambda c, p: views.time_slice(
                 base, q, f, c, p, paging), what

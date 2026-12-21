@@ -13,11 +13,8 @@
 const B = document.body;
 const CSRF = B.dataset.csrf;
 const BASE = B.dataset.base || '';
-const SPOOF_IP = B.dataset.spoofIp || '';
-const SPOOF_SOURCE = B.dataset.spoofSource || '';
 const LOCAL_IP = B.dataset.localIp || '127.0.0.1';
 const PEER_NAME = B.dataset.peerName || 'peer';
-const PEER_ENABLED = B.dataset.peerEnabled === '1';
 const ROLE = B.dataset.role || 'operator';
 const READONLY = ROLE === 'viewer';
 /* On every button that changes something. A courtesy to the read-only account:
@@ -31,9 +28,6 @@ const APP_SRC = document.currentScript.src;         // carries ?v=<version>
 const PAGE_VERSION = new URL(APP_SRC, location.href).searchParams.get('v') || '';
 
 const $ = (id) => document.getElementById(id);
-const esc = (s) => String(s == null ? '' : s)
-  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-  .replace(/"/g, '&quot;');
 
 /* ================= language ================= */
 
@@ -147,11 +141,11 @@ const STR = {
   'groups.mixed':    ['mixed', 'مختلط'],
   'groups.counts':  ['%a on / %d off', '%a روشن / %d خاموش'],
   'groups.entries': ['%n entries', '%n ورودی'],
-  'groups.turnOff':  ['turn off', 'خاموش کن'],
-  'groups.turnOn':   ['turn on', 'روشن کن'],
+  'groups.turnOff':  ['Turn off', 'خاموش کن'],
+  'groups.turnOn':   ['Turn on', 'روشن کن'],
   'groups.none':     ['No groups defined yet.', 'هنوز گروهی تعریف نشده است.'],
   'groups.ungrouped':['%n ungrouped entries', '%n ورودی بدون گروه'],
-  'groups.enableOne':['enable', 'فعال کن'],
+  'groups.enableOne':['Enable', 'فعال کن'],
   'groups.noneDisabled': ['Nothing is disabled.', 'چیزی غیرفعال نیست.'],
 
   'traffic.window':  ['Window', 'بازه'],
@@ -172,8 +166,8 @@ const STR = {
   'win.h24': ['24h', '۲۴ ساعت'],
   'win.d7': ['7d', '۷ روز'],
   'win.d14': ['14d', '۱۴ روز'],
-  'traffic.summary': ['%c connections, %p problems (%r%)',
-                      '%c اتصال، %p مشکل (%r%)'],
+  'traffic.summary': ['%c connections, %p problems (%r)',
+                      '%c اتصال، %p مشکل (%r)'],
   'traffic.empty':   ['No traffic recorded in this window yet.',
                       'در این بازه هنوز ترافیکی ثبت نشده است.'],
   'traffic.historyOff': [
@@ -198,7 +192,7 @@ const STR = {
   'sev.info':      ['info', 'اطلاع'],
   'events.failures': ['Failed connections', 'اتصال‌های ناموفق'],
   'events.none':        ['Nothing wrong right now.', 'در این لحظه مشکلی نیست.'],
-  'events.ack':         ['acknowledge', 'تأیید دیدن'],
+  'events.ack':         ['Acknowledge', 'تأیید دیدن'],
   'events.acked':       ['acknowledged', 'دیده شد'],
   'events.since':       ['for %d', 'به مدت %d'],
   'events.notifiers':   ['notifying via: %n', 'اطلاع‌رسانی از طریق: %n'],
@@ -273,7 +267,7 @@ const STR = {
   'dbg.grepqFailed': ['grepq failed', 'اجرای grepq شکست خورد'],
   'dbg.summary': ['%u unproxied / %p answered locally, from %r ring rows',
                   '%u پروکسی‌نشده / %p پاسخ محلی، از %r ردیف حلقه'],
-  'dbg.addBtn': ['add…', 'اضافه…'],
+  'dbg.addBtn': ['Add…', 'اضافه…'],
   'dbg.listedTag': ['listed?', 'در لیست؟'],
   'dbg.listedTitle': [
     'matches an active suffix but still went upstream - the running config may be stale',
@@ -285,8 +279,8 @@ const STR = {
 
   'feed.client':   ['Client IP', 'آی‌پی کلاینت'],
   'feed.sni':      ['SNI contains', 'SNI شامل'],
-  'feed.problems': ['problems only', 'فقط مشکل‌دارها'],
-  'feed.pause':    ['pause', 'توقف'],
+  'feed.problems': ['Problems only', 'فقط مشکل‌دارها'],
+  'feed.pause':    ['Pause', 'توقف'],
   'feed.clear':    ['Clear', 'پاک کن'],
   'feed.help': [
     'Rows are flagged when the origin is <code>NONE</code> (sniproxy could ' +
@@ -296,7 +290,7 @@ const STR = {
     'if <code>ss -ti</code> ever shows the opposite, flip ' +
     '<code>TX_IS_FROM_ORIGIN</code> in <code>sniproxy_log.py</code>.',
     'ردیف‌ها وقتی علامت‌گذاری می‌شوند که مقصد <code>NONE</code> باشد ' +
-    '(sniproxy نتوانسته resolve یا connect کند) یا SNI خالی باشد (کلاینت ' +
+    '(sniproxy نتوانسته نشانی را پیدا کند یا وصل شود) یا SNI خالی باشد (کلاینت ' +
     'چیزی نفرستاده — sniproxy مبنایی برای مسیریابی ندارد). ' +
     '<strong>از مقصد</strong> همان فیلد <code>tx</code> و ' +
     '<strong>به مقصد</strong> همان <code>rx</code> است؛ اگر ' +
@@ -327,7 +321,7 @@ const STR = {
   'allow.listTitle':['Active suffixes', 'پسوندهای فعال'],
   'allow.filterPh': ['filter…', 'فیلتر…'],
   'allow.history':  ['Change history (this process)', 'تاریخچه تغییرات (این پروسه)'],
-  'allow.disableBtn':['disable…', 'غیرفعال…'],
+  'allow.disableBtn':['Disable…', 'غیرفعال…'],
   'allow.disableNote':['disabled from dashboard', 'از داشبورد غیرفعال شد'],
   'allow.dupes':    ['%n duplicate line(s)', '%n خط تکراری'],
   'allow.dedupe':   ['Remove duplicates…', 'حذف تکراری‌ها…'],
@@ -358,7 +352,7 @@ const STR = {
   'allow.observedUnder': ['Subdomains already observed under %t (%n)',
                           'زیردامنه‌های مشاهده‌شده زیر %t (%n)'],
 
-  'lk.resolver': ['resolver', 'resolver'],
+  'lk.resolver': ['DNS server', 'سرور DNS'],
   'lk.check':    ['Check', 'بررسی'],
   'lk.help': [
     'Matching is on the <em>query name only</em> — CNAME targets are never ' +
@@ -411,7 +405,7 @@ const STR = {
   'peer.probe':    ['Probe peer', 'بررسی اتصال'],
   'peer.fetch':    ['Fetch & diff over SSH', 'دریافت و مقایسه با SSH'],
   'peer.sshMode':  ['Over SSH', 'از راه SSH'],
-  'peer.pasteMode':['Paste mode (no SSH needed)', 'حالت paste (بدون نیاز به SSH)'],
+  'peer.pasteMode':['Paste mode (no SSH needed)', 'حالت چسباندن (بدون نیاز به SSH)'],
   'peer.pasteGo':  ['Diff pasted list', 'مقایسه لیست چسبانده‌شده'],
   'peer.help': [
     'Both servers must carry an identical list. Clients alternate between ' +
@@ -438,11 +432,12 @@ const STR = {
   'bk.diffTitle': ['Diff vs current', 'مقایسه با نسخه فعلی'],
   'bk.select':    ['select a backup', 'یک پشتیبان انتخاب کن'],
   'bk.identical': ['(identical)', '(یکسان)'],
-  'bk.count':     ['%n backup(s) in %d', '%n پشتیبان در %d'],
-  'bk.none':      ['none yet', 'هنوز هیچ'],
-  'bk.diffBtn':   ['diff', 'مقایسه'],
+  'bk.count':     ['%n backups in %d', '%n پشتیبان در %d'],
+  'bk.none':      ['No backup yet. One is taken before every change of the domain list.',
+                   'هنوز پشتیبانی نیست. پیش از هر تغییر لیست دامنه‌ها یکی گرفته می‌شود.'],
+  'bk.diffBtn':   ['Compare', 'مقایسه'],
   'bk.planBtn':   ['Prepare restoring %n', 'آماده‌سازی بازگردانی %n'],
-  'bk.planning':  ['comparing with the list now…', 'در حال مقایسه با لیست فعلی…'],
+  'bk.planning':  ['Comparing with the list now…', 'در حال مقایسه با لیست فعلی…'],
   'bk.planWhat':  ['Restoring %n makes these changes to the list as it is now:',
                    'بازگردانی %n این تغییرها را در لیست فعلی می‌دهد:'],
   'bk.restoreBtn':['Restore %n', 'بازگردانی %n'],
@@ -478,7 +473,7 @@ const STR = {
   'pw.noneYet': ['No unanswered SYNs yet. Reproduce the failure on the device now.',
                  'هنوز هیچ SYN بی‌پاسخی نیست. الان خرابی را روی دستگاه بازتولید کن.'],
 
-  'logs.lines': ['lines', 'تعداد خط'],
+  'logs.lines': ['Lines', 'تعداد خط'],
   'logs.load':  ['Load', 'بارگذاری'],
   'logs.loading': ['loading…', 'در حال بارگذاری…'],
   'logs.lastStop': ['%u was last stopped at %w. The journal just before that:',
@@ -487,12 +482,6 @@ const STR = {
                   '%u از زمان روشن‌شدن این سرور متوقف نشده است.'],
 
   'nav.menu':    ['Menu', 'منو'],
-
-  'u.s': ['%ns', '%n ثانیه'],
-  'u.m': ['%nm', '%n دقیقه'],
-  'u.h': ['%nh', '%n ساعت'],
-  'u.d': ['%nd', '%n روز'],
-  'u.pct': ['%n%', '%n٪'],
 
   'ov.server': ['Server', 'سرور'],
   'ov.proxy':  ['Proxy', 'پروکسی'],
@@ -557,8 +546,8 @@ const STR = {
   'ov.actNote': ['%b, about %d days kept', '%b، حدود %d روز نگه داشته می‌شود'],
   'ov.open': ['Open', 'باز کن'],
   'dbg.inLogs':  ['In the log', 'در لاگ'],
-  'lk.whoAsked': ['Who asked for it →', 'چه کسی پرسیده →'],
-  'audit.again': ['Search again →', 'دوباره بگرد →'],
+  'lk.whoAsked': ['Who asked for it →', 'چه کسی پرسیده ←'],
+  'audit.again': ['Search again →', 'دوباره بگرد ←'],
   'ipm.profile': ['Its activity in Logs', 'فعالیتش در لاگ‌ها'],
   'ipm.complaint': ['Check a complaint, around now', 'بررسی شکایت، حوالی الان'],
   'ipm.watch': ['Watch it live', 'تماشای زنده'],
@@ -574,7 +563,6 @@ const STR = {
   'ov.trafficTitle': ['Traffic', 'ترافیک'],
   'pg.title':  ['Network quality', 'کیفیت شبکه'],
   'pg.sub':    ['ping from this server', 'پینگ از همین سرور'],
-  'pg.ms':     ['%n ms', '\u2066%n ms\u2069'],
   'pg.now3':   ['Now · 3 min', 'الان · ۳ دقیقه'],
   'pg.lost3':  ['Lost · 3 min', 'گم‌شده · ۳ دقیقه'],
   'pg.lost15': ['Lost · 15 min', 'گم‌شده · ۱۵ دقیقه'],
@@ -804,7 +792,7 @@ const STR = {
   'hc.psn':       ['PSN directly', 'PSN مستقیم'],
   'hc.psn?':      ['Asks for a PSN name, which must not get the address of this server.',
                    'یک اسم PSN می‌پرسد که نباید آدرس این سرور را بگیرد.'],
-  'hc.relay':     ['Relay and direct rules', 'قانون‌های relay و direct'],
+  'hc.relay':     ['Relay and direct rules', 'قانون‌های رله و مسیر مستقیم'],
   'hc.relay?':    ['Runs setup-udp-relay.sh --check, which compares the rules and applies nothing.',
                    'دستور setup-udp-relay.sh --check را اجرا می‌کند که قانون‌ها را مقایسه می‌کند و چیزی اعمال نمی‌کند.'],
   'hc.timers':    ['Timers', 'تایمرها'],
@@ -812,7 +800,7 @@ const STR = {
                    'از systemd می‌پرسد کدام تایمرها روشن‌اند. فقط تایمرهای لیست تنظیمات مجازند.'],
   'hc.unbound':   ['unbound settings', 'تنظیمات unbound'],
   'hc.unbound?':  ['Asks unbound what it uses now (forwarders, client timeout), and looks for the Quad9 file and the provider file in its config. Runs again as soon as a config file changes.',
-                   'از خود unbound می‌پرسد الان چه چیزی به کار می‌برد (forwarderها، client timeout) و در تنظیماتش دنبال فایل Quad9 و فایل provider می‌گردد. با تغییر هر فایل تنظیمات دوباره اجرا می‌شود.'],
+                   'از خود unbound می‌پرسد الان چه چیزی به کار می‌برد (سرورهای بالادستی، مهلت پاسخ به کلاینت) و در تنظیماتش دنبال فایل Quad9 و فایل ارائه‌دهنده می‌گردد. با تغییر هر فایل تنظیمات دوباره اجرا می‌شود.'],
   'hc.unboundStats': ['unbound load', 'فشار روی unbound'],
   'hc.unboundStats?': ['Reads its counters without resetting them.', 'شمارنده‌هایش را می‌خواند و صفرشان نمی‌کند.'],
   'hc.exit':      ['Exit addresses', 'آدرس‌های خروجی'],
@@ -892,6 +880,71 @@ const STR = {
   /* 1.9.1: what used to be asked of the server at every load */
   'peer.pasteHint': ['Run this on the other server and paste the whole output:\n    cat /etc/smartdns/domains.txt',
                      'این را روی سرور دیگر اجرا کن و تمام خروجی را اینجا بچسبان:\n    cat /etc/smartdns/domains.txt'],
+  /* 1.9.2: one way for every panel, and no English left in the Persian page */
+  'bk.countOne':  ['1 backup in %d', '۱ پشتیبان در %d'],
+  'chg.done':     ['Done', 'انجام شد'],
+  'lk.name':      ['Name', 'نام'],
+  'lk.empty':     ['Type a name and press Check: it says whether this server proxies it, what this server answers for it, and which entries of the list cover it.',
+                   'یک نام بنویس و «بررسی» را بزن: می‌گوید این سرور آن را پروکسی می‌کند یا نه، این سرور برایش چه جوابی می‌دهد و کدام ورودی‌های لیست آن را پوشش می‌دهند.'],
+  'pw.waiting':   ['Asking whether a capture can run here…', 'در حال پرسیدن این‌که ضبط این‌جا ممکن است یا نه…'],
+  'logs.journal': ['journal of %u', 'ژورنال %u'],
+  'hc.loading':   ['Reading the results of the checks…', 'در حال خواندن نتیجهٔ بررسی‌ها…'],
+  'res.loading':  ['Reading the samples…', 'در حال خواندن نمونه‌ها…'],
+  'set.loadFailed': ['The settings could not be read: %e', 'تنظیمات خوانده نشد: %e'],
+  'au.add':       ['Add', 'افزودن'],
+  'au.disable':   ['Disable', 'غیرفعال کردن'],
+  'au.enable':    ['Enable', 'فعال کردن'],
+  'au.dedupe':    ['Remove duplicates', 'حذف تکراری‌ها'],
+  'au.redundant': ['Comment out covered entries', 'توضیح کردن ورودی‌های پوشش‌داده‌شده'],
+  'au.groupOff':  ['Turn a group off', 'خاموش کردن یک گروه'],
+  'au.groupOn':   ['Turn a group on', 'روشن کردن یک گروه'],
+  'au.sync':      ['Make the two lists identical', 'یکسان کردن دو لیست'],
+  'au.restore':   ['Restore a backup', 'بازگردانی پشتیبان'],
+  'au.login':     ['Sign in', 'ورود'],
+  'au.logout':    ['Sign out', 'خروج'],
+  'au.check':     ['Run the checks', 'اجرای بررسی‌ها'],
+  'au.ack':       ['Acknowledge an alert', 'تأیید دیدن یک هشدار'],
+  'au.probe':     ['Test a name', 'تست یک نام'],
+  'au.pwStart':   ['Start the port watch', 'شروع رصد پورت'],
+  'au.pwStop':    ['Stop the port watch', 'توقف رصد پورت'],
+  'au.logsSearch': ['Search the logs', 'جست‌وجو در لاگ‌ها'],
+  'au.logsExport': ['Export from the logs', 'خروجی از لاگ‌ها'],
+  'au.logsDownload': ['Download a day of the logs', 'دانلود یک روز از لاگ‌ها'],
+  'au.logsNow':   ['Open the logs', 'باز کردن لاگ‌ها'],
+  'au.logs':      ['Change, from the logs account', 'تغییر، از حساب لاگ‌ها'],
+  'au.update':    ['Update the dashboard', 'به‌روزرسانی داشبورد'],
+  'au.reconfigure': ['Reconfigure', 'پیکربندی دوباره'],
+  'au.firewall':  ['Firewall rule', 'قانون فایروال'],
+  'au.access':    ['Who may open the dashboard', 'دسترسی به داشبورد'],
+  'au.identity':  ['Who this server is', 'هویت این سرور'],
+  'au.acceptId':  ['Accept the identity', 'پذیرفتن هویت'],
+  'au.role':      ['What this server is for', 'کار این سرور'],
+  'au.peer':      ['The other server', 'سرور دیگر'],
+  'au.pair':      ['Pair the two dashboards', 'جفت کردن دو داشبورد'],
+  'au.unpair':    ['Unpair', 'برداشتن جفت'],
+  'au.offer':     ['Show a pairing secret', 'نشان دادن رمز جفت‌شدن'],
+  'au.peerTest':  ['Test the other server', 'آزمایش سرور دیگر'],
+  'au.peerMoved': ['The other server moved', 'جابه‌جایی سرور دیگر'],
+  'au.ping':      ['Ping settings', 'تنظیمات پینگ'],
+  'au.pingTest':  ['Test a ping target', 'تست یک مقصد پینگ'],
+  'au.activity':  ['Activity log settings', 'تنظیمات لاگ فعالیت'],
+  'au.gapSeen':   ['Notice read', 'اطلاعیه دیده شد'],
+  'au.logsAccount': ['Logs account', 'حساب لاگ‌ها'],
+  'au.o.ok':      ['Done', 'انجام شد'],
+  'au.o.failed':  ['Failed', 'شکست خورد'],
+  'au.o.refused': ['Refused', 'رد شد'],
+  'au.o.started': ['Started', 'شروع شد'],
+  'au.o.kept':    ['Kept', 'نگه داشته شد'],
+  'au.o.undone':  ['Undone', 'برگردانده شد'],
+  'au.o.reverted': ['Went back by itself', 'خودش برگشت'],
+  'au.o.peerFailed': ['Failed on the other server', 'روی سرور دیگر شکست خورد'],
+  'au.o.dismissed': ['Dismissed', 'کنار گذاشته شد'],
+  'au.o.notFound': ['Not found', 'پیدا نشد'],
+  'au.o.superseded': ['Replaced', 'جایگزین شد'],
+  'allow.none':      ['The list is empty: nothing goes through this server.', 'لیست خالی است: چیزی از این سرور نمی‌گذرد.'],
+  'allow.noneMatch': ['No suffix on the list contains this.', 'هیچ پسوندی در لیست این را ندارد.'],
+  'audit.none':      ['Nothing recorded with these filters.', 'با این فیلترها چیزی ثبت نشده است.'],
+  'reg.none':        ['No name seen yet. Names appear here once a client asks for them.', 'هنوز نامی دیده نشده. نام‌ها وقتی کلاینتی آن‌ها را بپرسد اینجا می‌آیند.'],
   /* 1.9.2: what the read-only account is not shown */
   'ro.hidden':    ['••• stands for an address of this server or of the other one: hidden from the read-only account.',
                    '••• جای آدرسی از این سرور یا سرور دیگر است: برای حساب فقط‌خواندنی پنهان است.'],
@@ -908,36 +961,8 @@ const STR = {
   'peer.other':   ['the other server', 'سرور دیگر'],
 };
 
-let LANG = localStorage.getItem('sd_lang') || B.dataset.lang || 'fa';
-if (LANG !== 'fa') LANG = 'en';
-
-function t(key, vars) {
-  const row = STR[key];
-  let s = row ? (LANG === 'fa' ? row[1] : row[0]) : key;
-  if (vars) {
-    for (const k in vars) {
-      const v = vars[k];
-      s = s.split('%' + k).join(typeof v === 'number' ? num(v) : v);
-    }
-  }
-  return s;
-}
-
-/** A count in prose. Addresses, ports and log times stay in Latin digits. */
-function num(n) {
-  return Number(n).toLocaleString(LANG === 'fa' ? 'fa-IR' : 'en-US');
-}
-function pct(rate) {
-  const p = rate * 100;
-  return t('u.pct', { n: p > 0 && p < 10 ? Math.round(p * 10) / 10 : Math.round(p) });
-}
-
-/** Server-generated bilingual message -> current language. */
-function msg(m) {
-  if (m == null) return '';
-  if (typeof m === 'string') return m;
-  return m[LANG] || m.en || '';
-}
+/* The language, the numbers and the times are common.js's. */
+const t = translator(STR);
 
 function applyLang() {
   document.documentElement.lang = LANG;
@@ -958,6 +983,9 @@ function applyLang() {
   document.querySelectorAll('.seg-btn').forEach((b) => {
     b.classList.toggle('active', b.dataset.lang === LANG);
   });
+  document.querySelectorAll('#logWhich option[data-unit]').forEach((o) => {
+    o.textContent = t('logs.journal', { u: o.dataset.unit });
+  });
   const known = $('dbgKnown');
   if (known && known.options.length) known.options[0].textContent = t('dbg.recentPh');
   $('peerPasteHint').textContent = t('peer.pasteHint');
@@ -975,68 +1003,28 @@ function announce(what, detail) {
 document.querySelectorAll('.seg-btn').forEach((b) => {
   b.addEventListener('click', () => {
     LANG = b.dataset.lang;
-    localStorage.setItem('sd_lang', LANG);
+    prefs.set('sd_lang', LANG);
     applyLang();
   });
 });
 
 /* ================= theme ================= */
-let THEME = document.documentElement.dataset.theme;       // set by theme.js
-function applyTheme() {
-  document.documentElement.dataset.theme = THEME;
-}
-$('themeBtn').addEventListener('click', () => {
-  THEME = THEME === 'dark' ? 'light' : 'dark';
-  localStorage.setItem('sd_theme', THEME);
-  applyTheme();
-});
+bindTheme($('themeBtn'));
 
 /* ================= helpers ================= */
-function hhmmss(ts) {
-  if (!ts) return '-';
-  return new Date(ts * 1000).toTimeString().slice(0, 8);
-}
-/** The time, with the date unless it was today: the one way a time is shown
- *  in a list (Events, Audit, Backups, Health, Debug, Registry, changes).
- *  Isolated, so that a Persian sentence does not turn the two around. */
-function dateTime(ts) {
-  if (!ts) return '-';
-  const d = new Date(ts * 1000), p = (n) => String(n).padStart(2, '0');
-  const day = d.toDateString() === new Date().toDateString() ? ''
-    : `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} `;
-  return `\u2066${day}${hhmmss(ts)}\u2069`;
-}
 /** A table cell with a time in it; how long ago, on hover. `now`: the
  *  server's clock, where the page has it. */
 function timeCell(ts, now) {
   const before = ts ? t('hc.ago', { a: span((now || Date.now() / 1000) - ts) }) : '';
   return `<td title="${esc(before)}">${dateTime(ts)}</td>`;
 }
-/** A path or an address in a sentence: isolated, so that a Persian one does
- *  not move its slashes and dots around. */
-function ltr(text) {
-  return `\u2066${text}\u2069`;
-}
-function span(secs) {
-  const d = Math.max(0, secs);
-  if (d < 90) return t('u.s', { n: Math.round(d) });
-  if (d < 5400) return t('u.m', { n: Math.round(d / 60) });
-  if (d < 172800) return t('u.h', { n: Math.round(d / 360) / 10 });
-  return t('u.d', { n: Math.round(d / 8640) / 10 });
-}
 function ago(ts) {
   return ts ? span(Date.now() / 1000 - ts) : '-';
 }
-function bytes(n) {
-  if (n == null) return '-';
-  const [d, unit] = n < 1024 ? [1, 'B'] : n < 1048576 ? [1024, 'KB']
-    : n < 1073741824 ? [1048576, 'MB'] : [1073741824, 'GB'];
-  const s = `${d === 1 ? n : (n / d).toFixed(1)} ${unit}`;
-  /* Kept together in Persian text, where the unit would come first. */
-  return LANG === 'fa' ? `\u2066${s}\u2069` : s;
-}
-function emptyRow(cols, text) {
-  return `<tr><td colspan="${cols}"><div class="empty">${esc(text)}</div></td></tr>`;
+/** A table that is loading, empty or failed: the state across its row.
+ *  `kind`: 'loading', 'error', or empty. */
+function emptyRow(cols, text, kind) {
+  return `<tr><td colspan="${cols}" class="state-cell">${stateHtml(kind || 'empty', text)}</td></tr>`;
 }
 
 /** `plain`: the answer is text (a log, a diff), not JSON. A refusal is JSON
@@ -1068,6 +1056,18 @@ const ASKED = {};
 function asking(kind) {
   const n = ASKED[kind] = (ASKED[kind] || 0) + 1;
   return () => ASKED[kind] === n;
+}
+
+/** Every `ms`, `fn` again: only while the page is in view and, if `tabs` are
+ *  given, one of those panels is open. Once more when the page comes back
+ *  into view, if it is a while since the last time. */
+function poll(ms, tabs, fn) {
+  let last = 0;
+  const shown = () => !document.hidden && (!tabs || tabs.includes(TAB));
+  const run = () => { last = Date.now(); fn(); };
+  setInterval(() => { if (shown()) run(); }, ms);
+  document.addEventListener('visibilitychange', () => { if (shown() && Date.now() - last >= ms) run(); });
+  return run;
 }
 
 function diffHtml(text) {
@@ -1432,7 +1432,7 @@ function ipMenuOpen(btn) {
     /* The address alone: the Logs fill in the server's own time, not this browser's. */
     if (go.dataset.ipgo === 'complaint') location.hash = 'logs/complaint/' + encodeURIComponent(ip);
     if (go.dataset.ipgo === 'watch') { showTab('debug'); $('dbgClient').value = ip; dbgLoad(ip); }
-    if (go.dataset.ipgo === 'copy' && navigator.clipboard) navigator.clipboard.writeText(ip);
+    if (go.dataset.ipgo === 'copy') copyText(ip).then((done) => { if (!done) btn.title = copyNo(); });
   });
   m.addEventListener('keydown', (e) => {
     const items = [...m.querySelectorAll('[data-ipgo]')], i = items.indexOf(document.activeElement);
@@ -1474,6 +1474,9 @@ document.addEventListener('sd:logs-go', (e) => {
   if (d.add) { showTab('allow'); $('addDomain').value = d.add; $('addDomain').focus(); }
 });
 
+/** The seconds a connection took, in a column of them. */
+const seconds = (v) => num(v, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
 function feedRowHtml(r, fresh) {
   const cls = (r.problem ? 'problem ' : '') + (fresh ? 'fresh' : '');
   return `<tr class="${cls}">
@@ -1482,7 +1485,7 @@ function feedRowHtml(r, fresh) {
     <td>${originCell(r, true)}</td>
     <td class="num">${bytes(r.from_origin)}</td>
     <td class="num">${bytes(r.to_origin)}</td>
-    <td class="num">${r.duration.toFixed(2)}</td></tr>`;
+    <td class="num">${seconds(r.duration)}</td></tr>`;
 }
 
 function onFeed(batch) {
@@ -1541,12 +1544,12 @@ function dbgProxiedRow(r, fresh) {
   return `<tr class="${cls}"><td>${esc(r.time)}</td><td class="name">${sniCell(r)}</td>
     <td>${originCell(r, false)}</td><td class="num">${bytes(r.from_origin)}</td>
     <td class="num">${bytes(r.to_origin)}</td>
-    <td class="num">${r.duration.toFixed(2)}</td></tr>`;
+    <td class="num">${seconds(r.duration)}</td></tr>`;
 }
 
 function onUnproxied(d) {
-  const cur = ($('dbgClient').value || '').trim();
-  if (!d || d.client_ip !== cur) return;
+  /* The client the server watches, not what is being typed in the field. */
+  if (!d || !WATCHED || d.client_ip !== WATCHED) return;
   LAST_GREPQ = d;
   renderUnproxied(d);
 }
@@ -1555,7 +1558,7 @@ function renderUnproxied(d) {
   if (!d) return;
   const tb = $('dbgUnproxied');
   if (d.error) {
-    tb.innerHTML = emptyRow(5, t('dbg.grepqFailed') + ': ' + d.error);
+    tb.innerHTML = emptyRow(5, t('dbg.grepqFailed') + ': ' + d.error, 'error');
     return;
   }
   const rows = d.unproxied || [];
@@ -1572,7 +1575,7 @@ function renderUnproxied(d) {
       return `<tr>
         ${timeCell(e.first_seen)}
         <td class="name">${esc(e.name)}${listed}${seen}</td>
-        <td class="num">${e.count}</td>
+        <td class="num">${num(e.count)}</td>
         <td>${esc((e.qtypes || []).join(','))}</td>
         <td><button class="ghost" ${WRITES} data-add="${esc(e.name)}">${t('dbg.addBtn')}</button></td>
       </tr>`;
@@ -1606,8 +1609,8 @@ async function dbgLoad(ip) {
   /* Until the server watches this one, no rows of the last one come in. */
   WATCHED = '';
   LAST_CLIENT_ROWS = null;
-  $('dbgProxied').innerHTML = emptyRow(6, t('dbg.loading'));
-  $('dbgUnproxied').innerHTML = emptyRow(5, t('dbg.loading'));
+  $('dbgProxied').innerHTML = emptyRow(6, t('dbg.loading'), 'loading');
+  $('dbgUnproxied').innerHTML = emptyRow(5, t('dbg.loading'), 'loading');
   try {
     await api('/api/watch', { method: 'POST', body: { client_ip: ip } });
     if (!current()) return;
@@ -1628,7 +1631,7 @@ async function dbgLoad(ip) {
       hint.className = 'alert info hidden';
     }
   } catch (e) {
-    if (current()) $('dbgUnproxied').innerHTML = emptyRow(5, e.message);
+    if (current()) $('dbgUnproxied').innerHTML = emptyRow(5, e.message, 'error');
   }
 }
 
@@ -1639,8 +1642,12 @@ $('dbgClient').addEventListener('keydown', (e) => {
 $('dbgStop').addEventListener('click', async () => {
   asking('client');
   WATCHED = $('dbgClient').value = '';
-  await api('/api/watch', { method: 'POST', body: { client_ip: '' } });
-  $('dbgMeta').textContent = t('dbg.notWatching');
+  try {
+    await api('/api/watch', { method: 'POST', body: { client_ip: '' } });
+    $('dbgMeta').textContent = t('dbg.notWatching');
+  } catch (e) {
+    $('dbgMeta').textContent = e.message;
+  }
 });
 $('dbgKnown').addEventListener('change', (e) => {
   if (!e.target.value) return;
@@ -1655,8 +1662,8 @@ async function loadClients() {
     const cur = sel.value;
     sel.innerHTML = `<option value="">${esc(t('dbg.recentPh'))}</option>` +
       d.clients.map((c) =>
-        `<option value="${esc(c.client_ip)}">${esc(c.client_ip)} — ${c.count}` +
-        (c.problems ? ' / ' + c.problems + '!' : '') + '</option>'
+        `<option value="${esc(c.client_ip)}">${esc(c.client_ip)} — ${num(c.count)}` +
+        (c.problems ? ' / ' + num(c.problems) + '!' : '') + '</option>'
       ).join('');
     sel.value = cur;
   } catch (e) { /* transient */ }
@@ -1755,7 +1762,7 @@ function renderAllow() {
     <td class="name">${esc(e.suffix)}</td>
     <td class="name">${esc(e.comment)}</td>
     <td><button class="ghost" ${WRITES} data-dis="${esc(e.suffix)}">${t('allow.disableBtn')}</button></td>
-  </tr>`).join('') : emptyRow(4, '—');
+  </tr>`).join('') : emptyRow(4, f ? t('allow.noneMatch') : t('allow.none'));
   $('allowBody').querySelectorAll('button[data-dis]').forEach((b) => {
     b.addEventListener('click', () =>
       preview('disable', b.dataset.dis, t('allow.disableNote')));
@@ -1768,7 +1775,7 @@ let LAST_PLAN = null;
 
 async function preview(action, domain, note, more) {
   const box = $('planBox');
-  box.innerHTML = `<div class="alert info">${t('allow.building')}</div>`;
+  box.innerHTML = stateHtml('loading', t('allow.building'));
   let p;
   try {
     p = await api('/api/domains/preview', {
@@ -1917,9 +1924,9 @@ async function loadChanges() {
 function renderChanges() {
   $('changeCard').classList.toggle('hidden', !CHANGES.length);
   $('changeBody').innerHTML = CHANGES.map((c) => `<tr>
-    ${timeCell(c.ts)}<td>${esc(c.action)}</td>
+    ${timeCell(c.ts)}<td class="phrase" title="${esc(c.action)}">${esc(actionWord(c.action))}</td>
     <td class="name">${esc(c.target)}</td>
-    <td>${c.ok ? '<span class="tag ok">ok</span>'
+    <td>${c.ok ? `<span class="tag ok">${t('chg.done')}</span>`
                : '<span class="tag bad">' + esc(msg(c.error) || '!') + '</span>'}</td>
     <td class="name">${esc(c.backup || '')}</td></tr>`).join('');
 }
@@ -1936,7 +1943,8 @@ async function doLookup() {
   const name = $('lkName').value.trim();
   if (!name) return;
   const current = asking('lookup');
-  $('lkOut').innerHTML = `<div class="card"><div class="alert info">${t('lk.querying')}</div></div>`;
+  $('lkOut').dataset.asked = '1';
+  $('lkOut').innerHTML = `<div class="card">${stateHtml('loading', t('lk.querying'))}</div>`;
   try {
     const d = await api('/api/lookup?name=' + encodeURIComponent(name) +
       '&resolver=' + encodeURIComponent($('lkResolver').value.trim()));
@@ -1944,12 +1952,16 @@ async function doLookup() {
     LAST_LOOKUP = d;
     renderLookup(LAST_LOOKUP);
   } catch (e) {
-    if (current()) $('lkOut').innerHTML = `<div class="card"><div class="alert error">${esc(e.message)}</div></div>`;
+    if (current()) $('lkOut').innerHTML = `<div class="card">${stateHtml('error', e.message)}</div>`;
   }
 }
 
 function renderLookup(d) {
-  if (!d) return;
+  /* Before the first name: what this place answers. */
+  if (!d) {
+    if (!$('lkOut').dataset.asked) $('lkOut').innerHTML = `<div class="card">${stateHtml('empty', t('lk.empty'))}</div>`;
+    return;
+  }
   const parts = ['<div class="card">'];
   parts.push(`<div class="alert ${d.is_proxied ? 'ok' : 'info'}"><strong>${esc(msg(d.verdict))}</strong></div>`);
   d.warnings.forEach((w) => parts.push(`<div class="alert warn">${esc(msg(w))}</div>`));
@@ -2085,7 +2097,7 @@ function renderSync(p) {
 }
 
 async function previewSync() {
-  $('syncOut').innerHTML = `<div class="alert info">${t('sync.reading')}</div>`;
+  $('syncOut').innerHTML = stateHtml('loading', t('sync.reading'));
   try {
     renderSync(await api('/api/peer/sync/preview', {
       method: 'POST', body: { direction: $('syncDir').value } }));
@@ -2126,16 +2138,16 @@ $('syncPreview').addEventListener('click', previewSync);
 $('syncDir').addEventListener('change', () => { $('syncOut').innerHTML = ''; });
 $('peerProbe').addEventListener('click', peerProbe);
 async function peerCompare(name) {
-  $('peerOut').innerHTML = `<div class="card"><div class="alert info">${esc(t('peer.apiReading', { n: name || PEER_NAME }))}</div></div>`;
+  $('peerOut').innerHTML = `<div class="card">${stateHtml('loading', t('peer.apiReading', { n: name || PEER_NAME }))}</div>`;
   try { LAST_PEER = await api('/api/peer/diff'); renderPeer(LAST_PEER); }
-  catch (e) { $('peerOut').innerHTML = `<div class="card"><div class="alert error">${esc(e.message)}</div></div>`; }
+  catch (e) { $('peerOut').innerHTML = `<div class="card">${stateHtml('error', e.message)}</div>`; }
 }
 
 $('peerApiGo').addEventListener('click', () => peerCompare());
 $('peerFetch').addEventListener('click', async () => {
-  $('peerOut').innerHTML = `<div class="card"><div class="alert info">${t('peer.fetching')}</div></div>`;
+  $('peerOut').innerHTML = `<div class="card">${stateHtml('loading', t('peer.fetching'))}</div>`;
   try { LAST_PEER = await api('/api/peer/diff'); renderPeer(LAST_PEER); }
-  catch (e) { $('peerOut').innerHTML = `<div class="card"><div class="alert error">${esc(e.message)}</div></div>`; }
+  catch (e) { $('peerOut').innerHTML = `<div class="card">${stateHtml('error', e.message)}</div>`; }
 });
 $('peerPasteGo').addEventListener('click', async () => {
   try {
@@ -2159,7 +2171,8 @@ async function loadBackups() {
 function renderBackups() {
   if (!BACKUPS) return;
   const d = BACKUPS;
-  $('bkMeta').textContent = t('bk.count', { n: d.backups.length, d: ltr(d.dir) });
+  $('bkMeta').textContent = d.backups.length === 1 ? t('bk.countOne', { d: ltr(d.dir) })
+    : t('bk.count', { n: d.backups.length, d: ltr(d.dir) });
   $('bkBody').innerHTML = d.backups.length ? d.backups.map((b) => `<tr>
     <td class="name">${esc(b.name)}</td>${timeCell(b.mtime)}
     <td class="num">${bytes(b.size)}</td>
@@ -2195,12 +2208,12 @@ async function showBackup(name) {
 
 async function planRestore(name) {
   const box = $('bkPlanOut');
-  box.innerHTML = `<div class="alert info">${t('bk.planning')}</div>`;
+  box.innerHTML = stateHtml('loading', t('bk.planning'));
   let p;
   try {
     p = await api('/api/backups/restore/preview', { method: 'POST', body: { name } });
   } catch (e) {
-    box.innerHTML = `<div class="alert error">${esc(e.message)}</div>`;
+    box.innerHTML = stateHtml('error', e.message);
     return;
   }
   const parts = [];
@@ -2249,8 +2262,9 @@ let pwTimer = null;
 let LAST_PW = null;
 
 async function pollPortwatch() {
+  if (!LAST_PW) $('pwOut').innerHTML = `<div class="card">${stateHtml('loading', t('pw.waiting'))}</div>`;
   try { LAST_PW = await api('/api/portwatch'); renderPortwatch(LAST_PW); }
-  catch (e) { $('pwOut').innerHTML = `<div class="card"><div class="alert error">${esc(e.message)}</div></div>`; }
+  catch (e) { $('pwOut').innerHTML = `<div class="card">${stateHtml('error', e.message)}</div>`; }
 }
 
 function renderPortwatch(d) {
@@ -2277,21 +2291,26 @@ function renderPortwatch(d) {
       '</tr></thead><tbody>' +
       d.rows.map((r) => `<tr class="${r.unanswered ? 'problem' : ''}">
         <td>${ipCell(r.client_ip)}</td><td>${esc(r.dst_ip)}</td>
-        <td class="num">${r.dport}</td><td class="num">${r.unanswered}</td>
-        <td class="num">${r.answered}</td>
+        <td class="num">${r.dport}</td><td class="num">${num(r.unanswered)}</td>
+        <td class="num">${num(r.answered)}</td>
         <td class="wrap">${esc(msg(r.verdict))}</td></tr>`).join('') +
       '</tbody></table></div>');
   } else if (d.running) {
-    parts.push(`<p class="meta">${t('pw.noneYet')}</p>`);
+    parts.push(stateHtml('empty', t('pw.noneYet')));
   }
   parts.push('</div>');
   $('pwOut').innerHTML = parts.join('');
 
   clearTimeout(pwTimer);
-  if (d.running && $('tab-ports').classList.contains('active')) {
+  if (d.running && TAB === 'ports' && !document.hidden) {
     pwTimer = setTimeout(pollPortwatch, 2000);
   }
 }
+
+/* Hidden, the 2 s rounds stop; back in view, they go on where they were. */
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && TAB === 'ports' && LAST_PW && LAST_PW.running) pollPortwatch();
+});
 
 $('pwStart').addEventListener('click', async () => {
   try {
@@ -2443,15 +2462,15 @@ $('eventsBtn').addEventListener('click', () => {
 
 async function loadEvents() {
   try { EVENTS = await api('/api/events?limit=200'); renderEvents(); }
-  catch (e) { $('evOpen').innerHTML = `<div class="alert error">${esc(e.message)}</div>`; }
+  catch (e) { $('evOpen').innerHTML = stateHtml('error', e.message); }
 }
 
 function renderEvents() {
   if (!EVENTS) return;
   const d = EVENTS;
   if (!d.enabled) {
-    $('evOpen').innerHTML = `<div class="alert info">${t('events.disabled')}</div>`;
-    $('evHistory').innerHTML = emptyRow(5, '—');
+    $('evOpen').innerHTML = stateHtml('empty', t('events.disabled'));
+    $('evHistory').innerHTML = emptyRow(5, t('events.disabled'));
     return;
   }
   const open = d.open || [];
@@ -2477,7 +2496,7 @@ function renderEvents() {
       : e.severity === 'warning' ? 'warn' : ''}">${esc(severityWord(e.severity))}</span></td>
     ${timeCell(e.started_at)}
     <td>${esc(dur(e.started_at, e.resolved_at))}${e.resolved_at ? '' : ' …'}</td>
-    <td class="name">${esc(subjectOf(e.fingerprint, e.subject || e.kind))}${e.kind === 'activity' && !READONLY ? ` <a class="link lg-xlink" href="#activity">${t('ov.open')}</a>` : ''}</td>
+    <td class="name">${esc(subjectOf(e.fingerprint, e.subject || e.kind))}${e.kind === 'activity' && !READONLY ? ` <a class="link lg-xlink" href="#logs">${t('ov.open')}</a>` : ''}</td>
     <td class="wrap">${esc(LANG === 'fa' ? (e.detail_fa || e.detail_en) : e.detail_en)}</td>
   </tr>`).join('') : emptyRow(5, t('events.none'));
 
@@ -2493,9 +2512,9 @@ let TRAFFIC = null;
 
 async function loadTraffic() {
   if (!HISTORY_ENABLED) {
-    $('trChart').innerHTML = `<div class="alert info">${t('traffic.historyOff')}</div>`;
-    $('trClients').innerHTML = emptyRow(5, '—');
-    $('trSnis').innerHTML = emptyRow(4, '—');
+    $('trChart').innerHTML = stateHtml('empty', t('traffic.historyOff'));
+    $('trClients').innerHTML = emptyRow(5, t('traffic.historyOff'));
+    $('trSnis').innerHTML = emptyRow(4, t('traffic.historyOff'));
     return;
   }
   const hours = $('trHours').value;
@@ -2508,7 +2527,7 @@ async function loadTraffic() {
     TRAFFIC = d;
     renderTraffic();
   } catch (e) {
-    if (current()) $('trChart').innerHTML = `<div class="alert error">${esc(e.message)}</div>`;
+    if (current()) $('trChart').innerHTML = stateHtml('error', e.message);
   }
 }
 
@@ -2518,15 +2537,14 @@ function renderTraffic() {
   drawTraffic($('trChart'), d, 260, true);
   const pr = d.problem_rate || {};
   $('trMeta').textContent = t('traffic.summary', {
-    c: pr.conns || 0, p: pr.problems || 0,
-    r: Math.round((pr.rate || 0) * 1000) / 10,
+    c: pr.conns || 0, p: pr.problems || 0, r: pct(pr.rate || 0),
   });
 
   $('trClients').innerHTML = (d.top_clients || []).length
     ? d.top_clients.map((r) => `<tr class="${unusual(r) ? 'problem' : ''}">
         <td>${ipCell(r.client_ip)}</td>
-        <td class="num">${r.conns}</td>
-        <td class="num">${r.problems}</td>
+        <td class="num">${num(r.conns)}</td>
+        <td class="num">${num(r.problems)}</td>
         <td class="num">${bytes((r.from_origin || 0) + (r.to_origin || 0))}</td>
         <td><button class="ghost" data-dbg="${esc(r.client_ip)}">${t('dbg.watch')}</button></td>
       </tr>`).join('')
@@ -2542,8 +2560,8 @@ function renderTraffic() {
   $('trSnis').innerHTML = (d.top_snis || []).length
     ? d.top_snis.map((r) => `<tr class="${unusual(r) ? 'problem' : ''}">
         <td class="name">${esc(r.sni)}</td>
-        <td class="num">${r.conns}</td>
-        <td class="num">${r.problems}</td>
+        <td class="num">${num(r.conns)}</td>
+        <td class="num">${num(r.problems)}</td>
         <td class="num">${bytes((r.from_origin || 0) + (r.to_origin || 0))}</td>
       </tr>`).join('')
     : emptyRow(4, t('traffic.empty'));
@@ -2569,8 +2587,39 @@ async function loadAudit() {
     if (!current()) return;
     AUDIT = d;
     renderAudit();
-  } catch (e) { if (current()) $('auBody').innerHTML = emptyRow(6, e.message); }
+  } catch (e) { if (current()) $('auBody').innerHTML = emptyRow(6, e.message, 'error'); }
 }
+
+/** What was done, in words; the log's own name of it on hover. Names this
+ *  page does not know (a newer server) are shown as they are. */
+const ACTIONS = {
+  add: () => t('au.add'), disable: () => t('au.disable'), enable: () => t('au.enable'),
+  dedupe: () => t('au.dedupe'), redundant: () => t('au.redundant'),
+  'group-disable': () => t('au.groupOff'), 'group-enable': () => t('au.groupOn'),
+  sync: () => t('au.sync'), restore: () => t('au.restore'), login: () => t('au.login'),
+  logout: () => t('au.logout'), 'health-check': () => t('au.check'), 'ack-event': () => t('au.ack'),
+  probe: () => t('au.probe'), 'portwatch:start': () => t('au.pwStart'), 'portwatch:stop': () => t('au.pwStop'),
+  'logs:search': () => t('au.logsSearch'), 'logs:export': () => t('au.logsExport'),
+  'logs:download': () => t('au.logsDownload'), 'logs:now': () => t('au.logsNow'), logs: () => t('au.logs'),
+  update: () => t('au.update'), reconfigure: () => t('au.reconfigure'), firewall: () => t('au.firewall'),
+  'settings:access': () => t('au.access'), 'settings:identity': () => t('au.identity'),
+  'settings:accept-identity': () => t('au.acceptId'), 'settings:health': () => t('au.role'),
+  'settings:peer': () => t('au.peer'), 'settings:peer-pair': () => t('au.pair'),
+  'settings:peer-unpair': () => t('au.unpair'), 'settings:peer-offer': () => t('au.offer'),
+  'peer-test': () => t('au.peerTest'), 'peer:moved': () => t('au.peerMoved'),
+  'peer:tell-moved': () => t('au.peerMoved'), 'settings:ping': () => t('au.ping'),
+  'settings:ping-test': () => t('au.pingTest'), 'activity:settings': () => t('au.activity'),
+  'activity:gap-notice': () => t('au.gapSeen'), 'logs-account:set': () => t('au.logsAccount'),
+  'logs-account:remove': () => t('au.logsAccount'),
+};
+const OUTCOMES = {
+  ok: () => t('au.o.ok'), applied: () => t('au.o.ok'), failed: () => t('au.o.failed'),
+  refused: () => t('au.o.refused'), started: () => t('au.o.started'), kept: () => t('au.o.kept'),
+  undone: () => t('au.o.undone'), reverted: () => t('au.o.reverted'), 'peer-failed': () => t('au.o.peerFailed'),
+  dismissed: () => t('au.o.dismissed'), 'not-found': () => t('au.o.notFound'), superseded: () => t('au.o.superseded'),
+};
+const actionWord = (a) => (ACTIONS[a] ? ACTIONS[a]() : a);
+const outcomeWord = (o) => (OUTCOMES[o] ? OUTCOMES[o]() : o);
 
 /** A search in the audit log, as the Logs box would take it again. */
 function auditAgain(a) {
@@ -2601,12 +2650,12 @@ function renderAudit() {
     return `<tr>
       ${timeCell(a.ts)}
       <td>${esc(a.actor)}${a.actor_ip ? ' <span class="dim">' + esc(a.actor_ip) + '</span>' : ''}</td>
-      <td>${esc(a.action)}</td>
+      <td class="phrase" title="${esc(a.action)}">${esc(actionWord(a.action))}</td>
       <td class="name">${esc(a.target)}${auditAgain(a)}</td>
-      <td><span class="tag ${cls}">${esc(a.outcome)}</span></td>
+      <td><span class="tag ${cls}" title="${esc(a.outcome)}">${esc(outcomeWord(a.outcome))}</span></td>
       <td class="wrap">${esc((a.detail || '').slice(0, 200))}</td>
     </tr>`;
-  }).join('') : emptyRow(6, '—');
+  }).join('') : emptyRow(6, t('audit.none'));
   $('auMeta').textContent = t('audit.count', { n: num(rows.length) });
 }
 $('auReload').addEventListener('click', loadAudit);
@@ -2622,7 +2671,7 @@ async function loadRegistry() {
     if (!current()) return;
     REGISTRY = d;
     renderRegistry();
-  } catch (e) { if (current()) $('regBody').innerHTML = emptyRow(5, e.message); }
+  } catch (e) { if (current()) $('regBody').innerHTML = emptyRow(5, e.message, 'error'); }
 }
 
 function renderRegistry() {
@@ -2636,11 +2685,11 @@ function renderRegistry() {
     <td class="name">${esc(r.name)}</td>
     ${timeCell(r.first_seen)}
     ${timeCell(r.last_seen)}
-    <td class="num">${r.times_seen}</td>
+    <td class="num">${num(r.times_seen)}</td>
     <td>${r.matched_suffix
       ? '<span class="tag ok">' + esc(r.matched_suffix) + '</span>'
       : '<span class="dim">—</span>'}</td>
-  </tr>`).join('') : emptyRow(5, '—');
+  </tr>`).join('') : emptyRow(5, t('reg.none'));
 }
 $('regReload').addEventListener('click', loadRegistry);
 $('regFilter').addEventListener('input', () => { clearTimeout(window.__rt);
@@ -2652,7 +2701,7 @@ let GROUPS = null;
 
 async function loadGroups() {
   try { GROUPS = await api('/api/groups'); renderGroups(); }
-  catch (e) { $('groupsBox').innerHTML = `<div class="alert error">${esc(e.message)}</div>`; }
+  catch (e) { $('groupsBox').innerHTML = stateHtml('error', e.message); }
 }
 
 function renderGroups() {
@@ -2678,7 +2727,7 @@ function renderGroups() {
           .concat(x.disabled.map((s) => '- ' + s)).join('\n'))}</pre></details>
     </div>`;
   }).join('') + '</div>'
-    : `<div class="empty">${t('groups.none')}</div>`;
+    : stateHtml('empty', t('groups.none'));
 
   if (GROUPS.ungrouped) {
     $('groupsBox').insertAdjacentHTML('beforeend',
@@ -2699,7 +2748,7 @@ function renderGroups() {
       <td class="dim">${esc(e.group || '')}</td>
       <td><button class="ghost" ${WRITES} data-en="${esc(e.suffix)}">${t('groups.enableOne')}</button></td>
     </tr>`).join('')}</tbody></table></div>`
-    : `<div class="empty">${t('groups.noneDisabled')}</div>`;
+    : stateHtml('empty', t('groups.noneDisabled'));
   $('disabledBox').querySelectorAll('button[data-en]').forEach((b) => {
     b.addEventListener('click', () => preview('enable', b.dataset.en, ''));
   });
@@ -2718,7 +2767,7 @@ async function runProbe() {
     $('probeBox').innerHTML = `<div class="alert info">${t('probe.disabled')}</div>`;
     return;
   }
-  $('probeBox').innerHTML = `<div class="alert info">${t('probe.running')}</div>`;
+  $('probeBox').innerHTML = stateHtml('loading', t('probe.running'));
   try { PROBE = await api('/api/probe', { method: 'POST', body: { domain: name } }); renderProbe(); }
   catch (e) { $('probeBox').innerHTML = `<div class="alert error">${esc(e.message)}</div>`; }
 }
@@ -2788,7 +2837,6 @@ if (READONLY) {
     $(id).insertAdjacentHTML('afterbegin', `<p class="hint ro-hint" data-i18n="ro.hidden">${t('ro.hidden')}</p>`);
   });
 }
-applyTheme();
 applyLang();
 connectSSE();
 /* The watch belongs to the session, so it outlives a reload of the page. */
@@ -2802,8 +2850,7 @@ api('/api/watch').then((d) => {
    banner. A promise, because its answer may come before that script runs. */
 const STATUS_AT_OPEN = api('/api/status').catch(() => null);
 STATUS_AT_OPEN.then(renderStatus).catch(() => {});
-loadClients();
-setInterval(loadClients, 20000);
+TAB_LOADERS.debug = poll(20000, ['debug'], loadClients);
 applyRole();
 
 /* Install to a phone home screen. Only over a secure context, which a service

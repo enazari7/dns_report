@@ -19,8 +19,17 @@ const MORE_TAB = { logs: 'tab.logs' };
 /* ================= checks ================= */
 async function loadHealth() {
   const current = asking('health');
-  const got = await api('/api/health').catch(() => null);
-  if (!got || !current()) return;
+  if (!HC) $('hcList').innerHTML = stateHtml('loading', t('hc.loading'));
+  let got;
+  try {
+    got = await api('/api/health');
+  } catch (e) {
+    /* What was shown stays; beside the button, why it is not new. */
+    if (current() && HC) $('hcNote').textContent = e.message;
+    else if (current()) $('hcList').innerHTML = stateHtml('error', e.message);
+    return;
+  }
+  if (!current()) return;
   HC = got;
   drawHealth();
   /* The button comes back by itself. */
@@ -46,7 +55,7 @@ function drawHealth() {
   if (!HC) return;
   drawCheckNow();
   if (!HC.checks.length) {
-    $('hcList').innerHTML = `<p class="empty">${HC.enabled ? t('hc.none') : t('hc.off')}</p>`;
+    $('hcList').innerHTML = stateHtml('empty', HC.enabled ? t('hc.none') : t('hc.off'));
     return;
   }
   const rank = (c) => ['bad', 'warn'].indexOf(c.level) + 1 || 3;
@@ -107,13 +116,20 @@ $('hcNow').addEventListener('click', async () => {
 /* ================= resources ================= */
 async function loadResources() {
   const current = asking('resources');
-  const got = await api('/api/resources?hours=' + RES_HOURS).catch(() => null);
-  if (!got || !current()) return;
+  if (!RES) $('resCharts').innerHTML = stateHtml('loading', t('res.loading'));
+  let got;
+  try {
+    got = await api('/api/resources?hours=' + RES_HOURS);
+  } catch (e) {
+    if (current()) $('resCharts').innerHTML = stateHtml('error', e.message);
+    return;
+  }
+  if (!current()) return;
   RES = Object.assign(got, { ts: got.ts || Date.now() / 1000 });   // the server's clock
   drawResources();
 }
 
-const asPercent = (v) => t('u.pct', { n: Math.round(v * 10) / 10 });
+const asPercent = percent;
 const asBytes = bytes;
 const asNumber = (v) => num(Math.round(v * 100) / 100);
 
@@ -150,7 +166,7 @@ function drawResources() {
   });
   $('resNote').textContent = HISTORY_ENABLED ? '' : t('res.short');
   if (!RES.series.length) {
-    $('resCharts').innerHTML = `<p class="empty">${RES.enabled ? t('res.wait') : t('hc.off')}</p>`;
+    $('resCharts').innerHTML = stateHtml('empty', RES.enabled ? t('res.wait') : t('hc.off'));
     return;
   }
   const charts = resourceCharts();
@@ -170,7 +186,7 @@ function drawResources() {
   }).join('');
   $('resCharts').querySelectorAll('.plot').forEach((el, i) => {
     if (RES.series.some((r) => charts[i].lines.some((l) => r[l.field] != null))) drawLines(el, RES, charts[i]);
-    else el.innerHTML = `<p class="empty">${t('res.none')}</p>`;
+    else el.innerHTML = stateHtml('empty', t('res.none'));
   });
   drawResourceTable();
 }
@@ -182,7 +198,7 @@ function drawResourceTable() {
     field: l.field, show: c.show, name: c.title + (l.name ? ' ' + l.name : ''),
   })));
   $('resHead').innerHTML = `<th>${t('col.time')}</th>` + columns.map((c) => `<th class="num">${esc(c.name)}</th>`).join('');
-  $('resBody').innerHTML = [...RES.series].reverse().map((r) => `<tr><td>${esc(chartWhen(r.ts, RES.hours))}</td>${columns.map((c) =>
+  $('resBody').innerHTML = [...RES.series].reverse().map((r) => `<tr><td>${esc(tableWhen(r.ts, RES.hours))}</td>${columns.map((c) =>
     `<td class="num"><bdi>${r[c.field] == null ? '-' : esc(c.show(r[c.field]))}</bdi></td>`).join('')}</tr>`).join('');
 }
 $('resTable').addEventListener('toggle', drawResourceTable);
@@ -193,9 +209,8 @@ $('resSpan').querySelectorAll('button').forEach((b) => b.addEventListener('click
 }));
 
 function loadHealthTab() { loadHealth(); loadResources(); }
-document.addEventListener('sd:tab', (e) => { if (e.detail === 'health') loadHealthTab(); });
+/* Every minute while it is open and in view; at once when it is opened. */
+const healthNow = poll(RES_REFRESH_MS, ['health'], loadHealthTab);
+document.addEventListener('sd:tab', (e) => { if (e.detail === 'health') healthNow(); });
 document.addEventListener('sd:health', () => { if (TAB === 'health') loadHealth(); });
 document.addEventListener('sd:redraw', () => { drawHealth(); drawResources(); });
-setInterval(() => {
-  if (TAB === 'health' && !document.hidden) loadHealthTab();
-}, RES_REFRESH_MS);

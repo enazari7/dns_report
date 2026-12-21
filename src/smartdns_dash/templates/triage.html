@@ -36,10 +36,12 @@
     <dt>{% if lang == 'fa' %}آدرس تو{% else %}Your address{% endif %}</dt>
     <dd>{{ d.client_ip }}</dd>
     <dt>{% if lang == 'fa' %}اتصال‌های اخیر{% else %}Recent connections{% endif %}</dt>
-    <dd>{{ d.proxied_count }}{% if d.failed_count %} ({{ d.failed_count }}
+    {%- set n, bad = d.proxied_count|string, d.failed_count|string %}
+    {%- if lang == 'fa' %}{% set n, bad = n|fa_digits, bad|fa_digits %}{% endif %}
+    <dd>{{ n }}{% if d.failed_count %} ({{ bad }}
         {% if lang == 'fa' %}ناموفق{% else %}failed{% endif %}){% endif %}</dd>
     <dt>{% if lang == 'fa' %}پرسش DNS دیده شد{% else %}DNS seen{% endif %}</dt>
-    <dd>{{ 'yes' if d.dns_seen else 'no' }}</dd>
+    <dd>{% if lang == 'fa' %}{{ 'بله' if d.dns_seen else 'نه' }}{% else %}{{ 'Yes' if d.dns_seen else 'No' }}{% endif %}</dd>
     <dt>{% if lang == 'fa' %}سرور{% else %}Server{% endif %}</dt>
     <dd>{{ d.server }}</dd>
   </dl>

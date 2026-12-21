@@ -137,7 +137,8 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             raw = await asyncio.to_thread(read)
         except OSError as exc:
             return answer(caller, nonce_of(request), 500, {
-                "detail": i18n.plain(f"cannot read the list: {exc}"),
+                "detail": i18n.failed_with("The list cannot be read",
+                                           "لیست خوانده نمی‌شود", exc),
                 "code": "read"})
         return answer(caller, nonce_of(request), 200, {
             "content": base64.b64encode(raw).decode(),
@@ -218,7 +219,9 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         try:
             return await asyncio.to_thread(store)
         except (settings.SettingsError, OSError) as exc:
-            msg = getattr(exc, "msg", None) or i18n.plain(str(exc))
+            msg = getattr(exc, "msg", None) or i18n.failed_with(
+                "The settings could not be written",
+                "تنظیمات نوشته نشد", exc)
             await asyncio.to_thread(
                 audit, f"peer:{name or '?'}", "peer:pair", "failed", ip,
                 ip=ip, detail=i18n.pick(msg))
@@ -393,7 +396,9 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         try:
             await asyncio.to_thread(store)
         except (settings.SettingsError, OSError) as exc:
-            msg = getattr(exc, "msg", None) or i18n.plain(str(exc))
+            msg = getattr(exc, "msg", None) or i18n.failed_with(
+                "The settings could not be written",
+                "تنظیمات نوشته نشد", exc)
             await asyncio.to_thread(audit, who, "peer:moved", "failed",
                                     ip=ip, detail=i18n.pick(msg))
             return answer(caller, nonce, 500, {"detail": msg,

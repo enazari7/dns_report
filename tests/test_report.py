@@ -54,6 +54,11 @@ def test_cli_report(deployment, capsys):
     assert "games and vendors" in capsys.readouterr().out
 
 
+def test_volumes_are_in_units_of_1024_as_in_the_page():
+    assert report._vol(9_000_000) == "8.6 MB"
+    assert report._vol(5 * (1 << 30)) == "5 GB"
+
+
 def test_without_the_allow_list_nothing_is_called_unmatched(
         tmp_path, deployment):
     now = time.time()

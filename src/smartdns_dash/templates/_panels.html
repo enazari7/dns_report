@@ -176,11 +176,11 @@
     <div class="toolbar">
       <h2 data-i18n="tab.lookup"></h2>
       <div class="field">
-        <label for="lkName" data-i18n="col.name">name</label>
+        <label for="lkName" data-i18n="lk.name">Name</label>
         <input id="lkName" type="text" placeholder="west-tdm.codmwest.com" size="32" dir="ltr">
       </div>
       <div class="field">
-        <label for="lkResolver" data-i18n="lk.resolver">resolver</label>
+        <label for="lkResolver" data-i18n="lk.resolver">DNS server</label>
         <input id="lkResolver" type="text" size="16" dir="ltr">
       </div>
       <button id="lkGo" class="primary" data-i18n="lk.check">Check</button>
@@ -277,7 +277,7 @@
         <label for="pwClient" data-i18n="pw.client">Client IP</label>
         <input id="pwClient" type="text" size="16" dir="ltr">
       </div>
-      <button id="pwStart" data-writes class="primary" data-i18n="pw.start">Start capture</button>
+      <button id="pwStart" data-writes class="primary" disabled data-i18n="pw.start">Start capture</button>
       <button id="pwStop" data-writes class="ghost hidden" data-i18n="pw.stop">Stop</button>
       <span id="pwMeta" class="meta"></span>
     </div>
@@ -294,12 +294,12 @@
       <select id="logWhich" data-i18n-title="tab.service-logs">
         <option value="sniproxy-error">sniproxy error.log</option>
         <option value="update">smartdns update.log</option>
-        <option value="sniproxy">journal: sniproxy</option>
-        <option value="dnsdist">journal: dnsdist</option>
-        <option value="unbound">journal: unbound</option>
+        <option value="sniproxy" data-unit="sniproxy">journal of sniproxy</option>
+        <option value="dnsdist" data-unit="dnsdist">journal of dnsdist</option>
+        <option value="unbound" data-unit="unbound">journal of unbound</option>
       </select>
       <div class="field">
-        <label for="logLines" data-i18n="logs.lines">lines</label>
+        <label for="logLines" data-i18n="logs.lines">Lines</label>
         <input id="logLines" type="number" value="200" min="10" max="2000" size="5" dir="ltr">
       </div>
       <button id="logGo" class="primary" data-i18n="logs.load">Load</button>
@@ -485,6 +485,7 @@
 
 <!-- ================= SETTINGS ================= -->
 <section class="panel" id="tab-settings">
+  <div id="setState"></div>
   <div class="cols">
   <div>
     <div class="card">
@@ -515,6 +516,10 @@
       <p class="hint" data-i18n="set.roleHelp"></p>
       <div id="setRole" class="choices"></div>
       <div id="setRoleOut"></div>
+      <div class="btn-line">
+        <button id="setRoleGo" data-writes class="primary" disabled data-i18n="set.save">Save</button>
+        <button id="setRoleReset" class="ghost hidden" data-i18n="set.discard">Discard</button>
+      </div>
     </div>
   </div>
   <div>

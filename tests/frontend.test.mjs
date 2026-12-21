@@ -8,7 +8,7 @@
  * seen by reading the HTML, and hardly by clicking around.
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 
@@ -53,8 +53,8 @@ class Element extends Target {
 
 /** A freshly loaded page. `run` evaluates an expression in it, `asked` does
  *  something and returns the requests that came of it. */
-function openPage() {
-  const byId = {}, requests = [], streams = [], visited = [], timers = [];
+function openPage(opts = {}) {
+  const byId = {}, requests = [], streams = [], visited = [], timers = [], intervals = [];
   let now = Date.UTC(2026, 11, 18, 12);
   class Clock extends Date {
     constructor(...a) { super(...(a.length ? a : [now])); }
@@ -68,9 +68,11 @@ function openPage() {
     hidden: false,
     getElementById: $,
     querySelector: () => new Element(),
-    querySelectorAll: () => [],
+    /* `opts.all`: what a selector finds, for a test that needs it. */
+    querySelectorAll: (sel) => (opts.all && opts.all[sel]) || [],
   });
-  Object.assign(document.body.dataset, { csrf: 'x', history: '1', alerts: '1' });
+  /* The server is three and a half hours east of UTC, whatever this machine's zone. */
+  Object.assign(document.body.dataset, { csrf: 'x', history: '1', alerts: '1', utcOffset: '12600' }, opts.body);
 
   const context = vm.createContext(Object.assign({ window: new Target() }, {
     document, console, URL,
@@ -98,11 +100,11 @@ function openPage() {
     location: { hash: '', assign: (to) => visited.push(to) },
     navigator: {},
     matchMedia: () => ({ matches: false, addEventListener() {} }),
-    setTimeout: (f, ms) => timers.push({ f, ms }), setInterval: () => 0,
+    setTimeout: (f, ms) => timers.push({ f, ms }), setInterval: (f, ms) => intervals.push({ f, ms }),
     clearTimeout() {}, clearInterval() {}, Date: Clock,
     requestAnimationFrame: () => 0, scrollTo() {},
   }));
-  for (const name of ['app.js', 'chart.js', 'overview.js', 'health.js', 'settings.js', 'ping.js']) {
+  for (const name of ['common.js', 'app.js', 'chart.js', 'overview.js', 'health.js', 'settings.js', 'ping.js']) {
     vm.runInContext(readFileSync(new URL(name, STATIC), 'utf8'), context, { filename: name });
   }
 
@@ -115,7 +117,7 @@ function openPage() {
     return requests.slice(before);
   };
   const later = (ms) => { now += ms; };
-  return { $, run, asked, streams, visited, timers, later, opening: [...requests] };
+  return { $, run, asked, streams, visited, timers, intervals, later, document, opening: [...requests] };
 }
 
 /* ================= an ended session ================= */
@@ -369,9 +371,12 @@ test('a restarted server is told again which client is watched', async () => {
 
 /* ================= events ================= */
 
+/* 03:04:05 on the server, which is at +03:30: the browser's zone plays no part. */
+const SERVER_AT = Date.UTC(2026, 0, 2, 3, 4, 5) / 1000 - 12600;
+
 test('an event of another day has its date', async () => {
   const p = openPage();
-  const at = new Date(2026, 0, 2, 3, 4, 5).getTime() / 1000;
+  const at = SERVER_AT;
   p.run(`EVENTS = { enabled: true, open: [], notifiers: [], recent: [{ id: 1, severity: 'warning',
     started_at: ${at}, resolved_at: ${at + 60}, fingerprint: 'x', subject: 'x', detail_en: 'x' }] };
     renderEvents()`);
@@ -455,7 +460,7 @@ test('the form shows the list of allowed addresses as it is saved', () => {
 
 test('no script replaces a function of another one', () => {
   /* They share one scope, so the later one would win without a word. */
-  const names = ['app.js', 'chart.js', 'overview.js', 'health.js', 'settings.js'].flatMap((f) =>
+  const names = ['common.js', 'app.js', 'chart.js', 'overview.js', 'health.js', 'settings.js', 'ping.js'].flatMap((f) =>
     [...readFileSync(new URL(f, STATIC), 'utf8').matchAll(/^(?:async )?function (\w+)/gm)].map((m) => m[1]));
   assert.deepEqual(names.filter((n, i) => names.indexOf(n) !== i), []);
 });
@@ -607,7 +612,7 @@ test("how long ago a check ran is the server's time", async () => {
   await r.reply({ ts: server, enabled: true, running: false, manual_in: 0, checks: [
     { ...check('dns', 'ok'), ran_at: server - 120 }] });
   // The time it ran, as in every list; how long ago is the server's.
-  assert.match(p.$('hcList').innerHTML, /<span class="meta" title="2m ago">\u2066(\d{4}-\d{2}-\d{2} )?\d{2}:\d{2}:\d{2}\u2069<\/span>/);
+  assert.match(p.$('hcList').innerHTML, /<span class="meta" title="2 min ago">\u2066(\d{4}-\d{2}-\d{2} )?\d{2}:\d{2}:\d{2}\u2069<\/span>/);
 });
 
 test("a chart ends at the server's time", () => {
@@ -622,7 +627,7 @@ test("a chart ends at the server's time", () => {
 
 test('the change history has the date of another day', () => {
   const p = openPage();
-  const at = new Date(2026, 0, 2, 3, 4, 5).getTime() / 1000;
+  const at = SERVER_AT;
   p.run(`CHANGES = [{ ts: ${at}, action: 'add', target: 'a.example', ok: true }]; renderChanges()`);
   assert.match(p.$('changeBody').innerHTML, /2026-01-02 03:04:05/);
 });
@@ -779,7 +784,7 @@ test('every list shows a time the same way: today the time, before that the date
   const [first, last] = cells(p.$('regBody').innerHTML);
   assert.match(first, dated); assert.match(last, clock);
   // How long ago is there on hover.
-  assert.match(p.$('auBody').innerHTML, /<td title="60s ago">/);
+  assert.match(p.$('auBody').innerHTML, /<td title="60 s ago">/);
 });
 
 test('no Health tile is left alone on the last row, at any width', () => {
@@ -1025,9 +1030,9 @@ test('a size always has its unit, also in Persian text', () => {
   const p = openPage();
   p.run("LANG = 'en'");
   assert.deepEqual([...p.run('[0, 1023, 122880, 1468006, 5368709120].map(bytes)')],
-    ['0 B', '1023 B', '120.0 KB', '1.4 MB', '5.0 GB']);
+    ['0 B', '1023 B', '120 KB', '1.4 MB', '5 GB']);
   p.run("LANG = 'fa'");
-  assert.equal(p.run('bytes(122880)'), '\u2066120.0 KB\u2069');
+  assert.equal(p.run('bytes(122880)'), '\u2066۱۲۰ KB\u2069');
 });
 
 const pingTarget = (more) => ({ slot: 1, label: 'Tunnel exit', method: 'icmp', port: 443, enabled: true,
@@ -1140,9 +1145,10 @@ test('the badge and the big number are the same verdict, in the same colour', ()
   const waiting = pingTarget({ now: null, now_age: null, state: { level: 'unknown', why: 'waiting', value: null, loss: null, loss_level: 'ok' } });
   ({ html } = pingPage('en', slow, lossy, waiting));
   assert.deepEqual(levelsOf(html), { word: ['warn', 'bad', 'unknown'], number: ['warn', 'bad', 'unknown'] });
-  assert.match(html, /Lost · 15 min<\/span><b><bdi>16\.7%/);
+  /* One decimal under 10, none above: as every percentage of the page. */
+  assert.match(html, /Lost · 15 min<\/span><b><bdi>17%/);
   /* The Lost cell is the judged loss, in the colour of its verdict. */
-  assert.match(html, /<div class="pg-c-bad" title="[^"]*"><span>Lost · 15 min<\/span><b><bdi>16\.7%/);
+  assert.match(html, /<div class="pg-c-bad" title="[^"]*"><span>Lost · 15 min<\/span><b><bdi>17%/);
   assert.match(html, /No packet in the last 5 minutes/);
 });
 
@@ -1243,13 +1249,13 @@ test('each zone of a lane has a line at its top, for the colour to be carried at
 /** logs.js alone, as the logs account's page or the panel's place runs it:
  *  `open(hash, header)` opens the place and answers its header. */
 function openLogs(lang = 'en') {
-  const byId = {}, requests = [];
+  const byId = {}, requests = [], intervals = [];
   const $ = (id) => (byId[id] ||= new Element());
   const document = Object.assign(new Target(), {
     body: new Element(), documentElement: new Element(), hidden: false,
     getElementById: $, querySelector: () => new Element(), querySelectorAll: () => [],
   });
-  Object.assign(document.body.dataset, { csrf: 'x', lang });
+  Object.assign(document.body.dataset, { csrf: 'x', lang, utcOffset: '12600' });
   $('tab-logs').contains = () => true;
   const settle = async () => { for (let i = 0; i < 10; i++) await new Promise(setImmediate); };
   const context = vm.createContext({
@@ -1268,9 +1274,11 @@ function openLogs(lang = 'en') {
     history: { replaceState(a, b, to) { context.location.hash = to; } },
     location: { hash: '', href: '' },
     navigator: {}, alert() {},
-    setTimeout: () => 0, setInterval: () => 0, clearInterval() {}, clearTimeout() {},
+    setTimeout: () => 0, setInterval: (f, ms) => intervals.push({ f, ms }), clearInterval() {}, clearTimeout() {},
   });
-  vm.runInContext(readFileSync(new URL('logs.js', STATIC), 'utf8'), context, { filename: 'logs.js' });
+  for (const name of ['common.js', 'logs.js']) {
+    vm.runInContext(readFileSync(new URL(name, STATIC), 'utf8'), context, { filename: name });
+  }
   const header = (more) => Object.assign({
     enabled: true, state: 'recording', role: 'operator', interfaces: [], addresses: [], problems: [],
     disk: { used: 0, limit: 0, free: 0, total: 0 }, rate: { hot: 0 }, kept: { hot: 1, archived: 0 },
@@ -1284,7 +1292,7 @@ function openLogs(lang = 'en') {
     await settle();
     await pending('/api/activity/header').reply(header(more));
   };
-  return { $, requests, open, header, pending, settle, run: (code) => vm.runInContext(code, context) };
+  return { $, requests, open, header, pending, settle, document, intervals, run: (code) => vm.runInContext(code, context) };
 }
 
 test('"check a complaint, around now" from an address passes the address alone', () => {
@@ -1376,6 +1384,302 @@ test('the day in the Logs head says from when it counts, with Persian digits in 
   const old = await label('fa', { basis: 'log', since: '03:30', zone: '+0330' });
   assert.match(old, /امروز از <span class="mono" dir="ltr">۰۳:۳۰<\/span>/);
   assert.doesNotMatch(old, /03:30/);
+});
+
+/* ================= 1.9.2: one formatter, one look ================= */
+
+/** common.js alone, in a page of `lang` whose server is +03:30. */
+function openCommon(lang = 'en', storage) {
+  const document = Object.assign(new Target(), { body: new Element(), documentElement: new Element() });
+  Object.assign(document.body.dataset, { lang, utcOffset: '12600' });
+  const context = vm.createContext({ document, window: {}, navigator: {}, console,
+    localStorage: storage || { getItem: () => null, setItem() {} } });
+  vm.runInContext(readFileSync(new URL('common.js', STATIC), 'utf8'), context, { filename: 'common.js' });
+  /* Plain values of this side, so that they compare. */
+  return (code) => {
+    const v = vm.runInContext(code, context);
+    return v === undefined ? v : JSON.parse(JSON.stringify(v));
+  };
+}
+
+test('sizes, durations, percentages, counts and times are written one way, in English', () => {
+  const run = openCommon('en');
+  assert.deepEqual(run("[0, 1023, 122880, 1468006, 5 * 2 ** 30, 12.34 * 2 ** 30, null].map(bytes)"),
+    ['0 B', '1023 B', '120 KB', '1.4 MB', '5 GB', '12 GB', '—']);
+  assert.deepEqual(run('[45, 600, 9000, 86400, 3 * 86400].map(span)'), ['45 s', '10 min', '2.5 h', '24 h', '3 days']);
+  assert.deepEqual(run('[percent(16.66), percent(4.25), pct(0.5), ms(4.24), ms(87.4)]'), ['17%', '4.3%', '50%', '4.2 ms', '87 ms']);
+  assert.deepEqual(run('[num(12345), compact(45210), compact(12345678)]'), ['12,345', '45 k', '12.3 M']);
+  /* The server's clock, not this machine's: 08:30 UTC is 12:00 there. */
+  const ts = Date.UTC(2026, 11, 21, 8, 30, 5) / 1000;
+  assert.deepEqual(run(`[clock(${ts}), clock(${ts}, true), serverDay(${ts}), dayMonth(${ts}), dayWords('2026-12-21')]`),
+    ['12:00', '12:00:05', '2026-12-21', '21 Dec', '21 Dec 2026']);
+});
+
+test('in Persian, counts, sizes, durations and percentages have Persian digits; dates stay Gregorian', () => {
+  const run = openCommon('fa');
+  assert.equal(run('bytes(1468006)'), '\u2066۱٫۴ MB\u2069');
+  assert.equal(run('bytes(5 * 2 ** 30)'), '\u2066۵ GB\u2069');
+  assert.deepEqual(run('[span(9000), span(45), percent(16.66), ms(87.4)]'), ['۲٫۵ ساعت', '۴۵ ثانیه', '۱۷٪', '\u2066۸۷ ms\u2069']);
+  assert.deepEqual(run('[num(12345), compact(45210)]'), ['۱۲٬۳۴۵', '۴۵ ه']);
+  assert.equal(run("dayWords('2026-12-21')"), '۲۱ دسامبر ۲۰۲۶');
+  /* A time in a table stays Latin; on an axis, it is given Persian digits. */
+  const ts = Date.UTC(2026, 11, 21, 8, 30) / 1000;
+  assert.equal(run(`clock(${ts})`), '12:00');
+  assert.equal(run(`digits(clock(${ts}))`), '۱۲:۰۰');
+});
+
+test('t() puts each value in once: a value that holds a placeholder is left as it is', () => {
+  const run = openCommon('en');
+  assert.equal(run("translator({ k: ['%a then %b', ''] })('k', { a: '%b', b: 'x' })"), '%b then x');
+  assert.equal(run("translator({ k: ['%n of %nn', ''] })('k', { n: 1, nn: 2 })"), '1 of 2');
+  assert.equal(run("translator({ k: ['%n%', ''] })('k', { n: '%n' })"), '%n%');
+});
+
+test('a browser that refuses storage does not stop the page', () => {
+  const refuses = { getItem() { throw new Error('denied'); }, setItem() { throw new Error('denied'); } };
+  const run = openCommon('fa', refuses);
+  assert.equal(run('LANG'), 'fa');
+  assert.equal(run("prefs.set('sd_lang', 'en'); prefs.get('sd_lang')"), null);
+});
+
+test('the formatter, esc(), t(), the storage and the clock live in common.js alone', () => {
+  const files = readdirSync(STATIC).filter((f) => f.endsWith('.js') && !['common.js', 'theme.js', 'sw.js'].includes(f));
+  assert.ok(files.includes('app.js') && files.includes('logs.js'));
+  const copies = [];
+  for (const f of files) {
+    const src = readFileSync(new URL(f, STATIC), 'utf8');
+    const own = [
+      /function\s+(esc|num|bytes|span|ltr|msg|digits|percent|pct|ms|compact|clock|dateTime|dayWords|translator)\s*\(/,
+      /(const|let)\s+(esc|num|bytes|ltr|msg|digits|dateWords|MONTHS|LANG)\s*=/,
+      /const\s+t\s*=(?!\s*translator\(STR\))/, /localStorage\./, /toLocale\w*String\(/, /getTimezoneOffset|\.get(Hours|Minutes|Date|Month)\(\)/,
+    ];
+    for (const re of own) if (re.test(src)) copies.push(`${f}: ${src.match(re)[0]}`);
+  }
+  assert.deepEqual(copies, []);
+  for (const page of ['index.html', 'activity.html']) {
+    const html = readFileSync(new URL(`../templates/${page}`, STATIC), 'utf8');
+    const scripts = [...html.matchAll(/<script src="[^"]*static\/(\w+)\.js/g)].map((m) => m[1]).filter((s) => s !== 'theme');
+    assert.equal(scripts[0], 'common', page);
+  }
+});
+
+/** Every Persian string of a catalog: the Latin words left in it, besides
+ *  names of programs, protocols, files and settings. */
+const LATIN_OK = new Set(('API CIDR CNAME CSV DNS HTTP HTTPS ICMP IP PSN Quad9 RESTORE SNI SSH SYN SYN-ACK TCP TLS UDP UTC ' +
+  'NONE CODM GCloud Tencent Host sniproxy dnsdist unbound systemd ufw nginx gzip zcat cat smartdns smartdns-dashboard ' +
+  'root ss grepq portwatch ms KB MB GB B enabled true health history ping').split(' '));
+function latinLeft(src, at) {
+  const i = src.indexOf('const STR = {', at);
+  const end = src.indexOf('};', src.indexOf(src.slice(src.lastIndexOf('\n', i) + 1, i) + '};', i));
+  const STR = vm.runInNewContext('(' + src.slice(src.indexOf('{', i), end + 1) + ')');
+  const left = [];
+  for (const [k, [, fa]] of Object.entries(STR)) {
+    const rest = String(fa)
+      .replace(/<code>.*?<\/code>|\u2066.*?\u2069|\[[^\]]*\]|%[a-z]+|<\/?[a-z]+[^>]*>/gi, ' ')
+      .replace(/[\w.-]+\.(ini|txt|py|sh|com)\b|\/[\w/.-]+|\w+_\w+|-{1,2}\w+/g, ' ');
+    for (const w of rest.match(/[A-Za-z][A-Za-z0-9-]*/g) || []) if (!LATIN_OK.has(w)) left.push(`${k}: ${w}`);
+  }
+  return left;
+}
+
+test('no English is left in the Persian strings', () => {
+  for (const f of ['app.js', 'logs.js']) {
+    assert.deepEqual(latinLeft(readFileSync(new URL(f, STATIC), 'utf8'), 0), [], f);
+  }
+});
+
+test('an arrow in a Persian sentence points the way it reads', () => {
+  const p = openPage();
+  p.run("LANG = 'fa'");
+  for (const key of ['lk.whoAsked', 'audit.again']) assert.doesNotMatch(p.run(`t('${key}')`), /→/, key);
+});
+
+test("the audit log's actions and outcomes are words of the page; the log's own on hover", () => {
+  const p = openPage();
+  p.run("LANG = 'fa'");
+  const html = Array.from(p.run("[actionWord('group-disable'), outcomeWord('refused'), actionWord('some-new-thing')]"));
+  assert.deepEqual(html, [p.run("t('au.groupOff')"), p.run("t('au.o.refused')"), 'some-new-thing']);
+  assert.doesNotMatch(html[0] + html[1], /[A-Za-z]/);
+});
+
+test('the clients list, the Traffic chart, the ping lanes and Health are read only while in view', async () => {
+  const p = openPage();
+  const every = (ms) => p.intervals.filter((i) => i.ms === ms).map((i) => i.f);
+  const ran = async (fn) => (await p.asked(fn)).map((r) => r.path.split('?')[0]);
+  for (const [ms, tab, path] of [[20000, 'debug', '/api/clients'], [60000, 'overview', '/api/traffic'],
+    [15000, 'overview', '/api/ping'], [60000, 'health', '/api/health']]) {
+    p.run(`TAB = '${tab}'`);
+    p.document.hidden = true;
+    assert.ok(!(await ran(() => every(ms).forEach((f) => f()))).includes(path), `${path} while hidden`);
+    p.document.hidden = false;
+    p.run("TAB = 'audit'");
+    assert.ok(!(await ran(() => every(ms).forEach((f) => f()))).includes(path), `${path} in another panel`);
+    p.run(`TAB = '${tab}'`);
+    assert.ok((await ran(() => every(ms).forEach((f) => f()))).includes(path), `${path} in view`);
+  }
+  /* Back in view after a while: read once at once. */
+  p.later(61000);
+  p.run("TAB = 'overview'");
+  const back = await ran(() => p.document.dispatchEvent({ type: 'visibilitychange' }));
+  assert.ok(back.includes('/api/traffic') && back.includes('/api/ping'), back.join());
+});
+
+test('the port watch does not go on asking while the page is hidden, and does when it is back', async () => {
+  const p = openPage();
+  p.run("TAB = 'ports'");
+  const [r] = await p.asked('pollPortwatch()');
+  p.document.hidden = true;
+  await r.reply({ running: true, available: true, config_enabled: true, rows: [] });
+  assert.ok(!p.timers.some((x) => x.ms === 2000), 'no round while hidden');
+  p.document.hidden = false;
+  const back = await p.asked(() => p.document.dispatchEvent({ type: 'visibilitychange' }));
+  assert.deepEqual(back.map((x) => x.path), ['/api/portwatch']);
+});
+
+test('Start of the port watch waits for the first word of the server', async () => {
+  const html = readFileSync(new URL('../templates/_panels.html', STATIC), 'utf8');
+  assert.match(html, /<button id="pwStart"[^>]*\bdisabled\b/);
+  const p = openPage();
+  const [r] = await p.asked('pollPortwatch()');
+  assert.match(p.$('pwOut').innerHTML, /state-loading/);
+  await r.reply({ running: false, available: true, config_enabled: true, rows: [] });
+  assert.equal(p.$('pwStart').disabled, false);
+});
+
+test('without the history, a new range still draws the ping lanes again', async () => {
+  const hour = new Element();
+  hour.dataset.h = '24';
+  const p = openPage({ body: { history: '' }, all: { '.hour': [hour] } });
+  const asked = await p.asked(() => { hour.listeners.click[0](); });
+  assert.deepEqual(asked.map((r) => r.path), ['/api/ping?hours=24']);
+});
+
+test("the live debug view follows the client the server watches, not what is typed", () => {
+  const p = openPage();
+  p.run("WATCHED = '192.0.2.10'");
+  p.$('dbgClient').value = '192.0.2.1';                   // being typed
+  p.run("onUnproxied({ client_ip: '192.0.2.10', unproxied: [{ ts: 1, sni: 'cdn.example.net', count: 2 }] })");
+  assert.match(p.$('dbgUnproxied').innerHTML, /<tr/);
+  p.$('dbgUnproxied').innerHTML = '';
+  p.$('dbgClient').value = '192.0.2.10';
+  p.run("WATCHED = ''");
+  p.run("onUnproxied({ client_ip: '192.0.2.10', unproxied: [{ ts: 1, sni: 'cdn.example.net', count: 2 }] })");
+  assert.equal(p.$('dbgUnproxied').innerHTML, '', 'nothing is watched');
+});
+
+test('an older answer of the Overview does not replace a newer one', async () => {
+  const p = openPage();
+  const [a] = await p.asked('loadOverview()');
+  const [b] = await p.asked('loadOverview()');
+  const ov = (which) => ({ which, window_minutes: 15, failing: [],
+    server: { level: 'ok', findings: [] }, proxy: { level: 'ok', findings: [], conns: 0, problems: 0 } });
+  await b.reply(ov('new'));
+  await a.reply(ov('old'));
+  assert.equal(p.run('OV.which'), 'new');
+});
+
+test('stopping the watch says so when it fails, and is not left waiting', async () => {
+  const p = openPage();
+  const [r] = await p.asked(() => { p.$('dbgStop').listeners.click[0](); });
+  await r.reply({ detail: 'the watch could not be stopped' }, 500);
+  assert.match(p.$('dbgMeta').textContent, /could not be stopped/);
+});
+
+test('Health and Resources show loading, then the reason when they fail', async () => {
+  const p = openPage();
+  const asked = await p.asked('loadHealth(); loadResources()');
+  assert.match(p.$('hcList').innerHTML, /state-loading/);
+  assert.match(p.$('resCharts').innerHTML, /state-loading/);
+  for (const r of asked) await r.reply({ detail: 'the server is restarting' }, 503);
+  assert.match(p.$('hcList').innerHTML, /state-error[^]*restarting/);
+  assert.match(p.$('resCharts').innerHTML, /state-error[^]*restarting/);
+});
+
+test('Settings that cannot be read say why instead of staying empty', async () => {
+  const p = openPage();
+  const [r] = await p.asked('loadSettings()');
+  assert.match(p.$('setState').innerHTML, /state-loading/);
+  await r.reply({ detail: 'the server is restarting' }, 503);
+  assert.match(p.$('setState').innerHTML, /state-error[^]*restarting/);
+});
+
+test('the role card is chosen, then saved; its present choice cannot be saved', async () => {
+  const p = openPage();
+  p.run("SET = { health: { role: 'dns', enabled: true } }; drawRole()");
+  assert.equal(p.$('setRoleGo').disabled, true);
+  p.run("ROLE_PICK = 'dns'; roleButtons()");
+  assert.equal(p.$('setRoleGo').disabled, true, 'the role it has now');
+  assert.deepEqual(await p.asked('saveRole(SET.health.role)'), []);
+  p.run("ROLE_PICK = 'heavy-only'; roleButtons()");
+  assert.equal(p.$('setRoleGo').disabled, false);
+  const [r] = await p.asked(() => { p.$('setRoleGo').listeners.click[0](); });
+  assert.equal(r.path, '/api/settings/health');
+  assert.equal(r.method, 'POST');
+});
+
+test('copying works over plain HTTP the older way, or says why it cannot', async () => {
+  const p = openPage();
+  p.run(`document.createElement = () => ({ select() {}, remove() {}, setAttribute() {} });
+    document.body.appendChild = () => {};`);
+  p.run('document.execCommand = () => true');
+  assert.equal(await p.run("copyText('192.0.2.10')"), true);
+  p.run("document.execCommand = () => { throw new Error('no'); }");
+  assert.equal(await p.run("copyText('192.0.2.10')"), false);
+  assert.match(p.run('copyNo()'), /HTTPS/);
+});
+
+test("a domain's timeline: a bar per hour at the server's time, each time named once", async () => {
+  const L = openLogs();
+  await L.open('logs/domain/cdn.example.net?r=6h');
+  /* The log counts by the hour of UTC: at +03:30, 08:00 UTC is 11:30 there. */
+  const t0 = Date.UTC(2026, 11, 21, 8, 0) / 1000;
+  await L.pending('/api/activity/search').reply({ id: 'D', done: true, progress: [1, 1], result: {
+    view: 'domain', domain: 'cdn.example.net', totals: { names: 1, ips: 2, n: 8, ours: 2, upstream: 0, failed: 0 },
+    ips: [], names: [], t0, t1: t0 + 6 * 3600, timeline: [[t0, 3], [t0 + 7200, 5]] } });
+  const svg = L.$('lgOut').innerHTML.match(/<svg class="lg-tlsvg"[^]*?<\/svg>/)[0];
+  const bars = [...svg.matchAll(/<rect class="lg-tl"[^>]*width="([\d.]+)"/g)].map((m) => +m[1]);
+  assert.equal(bars.length, 2);
+  assert.ok(bars.every((w) => w <= 28), 'a short range is a few bars, not a block');
+  const labels = [...svg.matchAll(/class="lg-axis" text-anchor="(?:start|middle)">([^<]+)</g)].map((m) => m[1]);
+  assert.ok(labels.includes('11:30'), labels.join());
+  assert.ok(!labels.includes('08:00'), 'not UTC');
+  assert.equal(new Set(labels).size, labels.length, 'each label once');
+});
+
+test('switching the language after picking a name keeps the address profile', async () => {
+  const L = openLogs();
+  await L.open('logs/ip/192.0.2.10');
+  await L.pending('/api/activity/search').reply({ id: 'P', done: true, progress: [1, 1],
+    result: { view: 'ip', ip: '192.0.2.10', totals: {}, heat: { days: [], cells: [] }, names: [] } });
+  assert.match(L.$('lgOut').innerHTML, /lg-ipsplit/);
+  L.$('tab-logs').listeners.click[0]({ target: { closest: () => ({ dataset: { lgPick: 'cdn.example.net' }, id: '' }) } });
+  await L.settle();
+  await L.pending('/api/activity/search').reply({ id: 'R', done: true, progress: [1, 1], result: {
+    view: 'rows', rows: [{ when: '2026-12-21 12:00:00', ip: '192.0.2.10', kind: 'dns', name: 'cdn.example.net', type: 'A', rcode: 'NOERROR', count: 1 }], total: 1 } });
+  L.run("LANG = 'fa'");
+  L.document.dispatchEvent({ type: 'sd:redraw' });
+  assert.match(L.$('lgOut').innerHTML, /lg-ipsplit/, 'the profile is still there');
+  assert.match(L.$('lgOut').innerHTML, /id="lgPicked">[^]*cdn\.example\.net/, 'with the rows of the name under it');
+});
+
+test('the Logs head is read every 15 s only while its panel is open and in view, and once on coming back', async () => {
+  const L = openLogs();
+  let open = true;
+  L.$('tab-logs').classList = { add() {}, remove() {}, toggle() {}, contains: (c) => c === 'active' && open };
+  await L.open('logs');
+  const heads = () => L.requests.filter((r) => r.path === '/api/activity/header').length;
+  const tick = async () => { L.intervals.filter((i) => i.ms === 15000).forEach((i) => i.f()); await L.settle(); };
+  const before = heads();
+  L.document.hidden = true;
+  await tick();
+  assert.equal(heads(), before, 'not while hidden');
+  L.document.hidden = false;
+  L.document.dispatchEvent({ type: 'visibilitychange' });
+  await L.settle();
+  assert.equal(heads(), before + 1, 'once on coming back');
+  open = false;
+  await tick();
+  assert.equal(heads(), before + 1, 'not while another panel is open');
 });
 
 /* ================= 1.9.2: a restore goes through a preview ================= */

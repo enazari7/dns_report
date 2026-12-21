@@ -3,21 +3,16 @@
 {% from "_icons.html" import icon, sprite %}
 {% include "_head.html" %}
 <body data-csrf="{{ csrf }}"
-      data-spoof-ip="{{ spoof_ip }}"
-      data-spoof-source="{{ spoof_source }}"
       data-local-ip="{{ local_ip }}"
       data-server-name="{{ server_name }}"
       data-peer-name="{{ peer_name }}"
-      data-peer-enabled="{{ '1' if peer_enabled else '0' }}"
-      data-portwatch="{{ '1' if portwatch_enabled else '0' }}"
       data-lang="{{ lang }}"
       data-base="{{ base }}"
       data-role="{{ role }}"
       data-probe="{{ '1' if probe_enabled else '0' }}"
       data-history="{{ '1' if history_enabled else '0' }}"
       data-alerts="{{ '1' if alerts_enabled else '0' }}"
-      data-triage="{{ '1' if triage_enabled else '0' }}"
-      data-metrics="{{ '1' if metrics_enabled else '0' }}">
+      data-utc-offset="{{ utc_offset }}">
 {{ sprite() }}
 
 <header class="phonebar">
@@ -152,6 +147,7 @@
   </main>
 </div>
 
+<script src="{{ base }}/static/common.js?v={{ version }}"></script>
 <script src="{{ base }}/static/app.js?v={{ version }}"></script>
 <script src="{{ base }}/static/chart.js?v={{ version }}"></script>
 <script src="{{ base }}/static/overview.js?v={{ version }}"></script>
