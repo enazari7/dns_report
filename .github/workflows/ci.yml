@@ -1,10 +1,11 @@
 name: CI
 
-# One job, about two minutes. It installs exactly the versions a server gets
-# (requirements.txt with constraints.txt), lints, runs the test suite
-# offline, checks the frontend translation catalog, runs the real
-# installer in a throwaway sandbox, also twice, paired with itself, and opens
-# the activity log's capture for real under the service's systemd settings.
+# One job, about fifteen minutes. It installs exactly the versions a server
+# gets (requirements.txt with constraints.txt), lints, runs the test suite
+# offline, checks the frontend scripts and translation catalog, runs the real
+# installer in a throwaway sandbox, also twice, paired with itself, opens the
+# activity log's capture for real under the service's systemd settings, and
+# runs the suite once more on Python 3.12, the version the servers run.
 
 on:
   push:
@@ -22,7 +23,7 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -51,7 +52,7 @@ jobs:
 
       - name: Frontend
         run: |
-          node --check src/smartdns_dash/static/app.js
+          for f in src/smartdns_dash/static/*.js; do node --check "$f"; done
           node .github/scripts/check-i18n.mjs
           node --test tests/frontend.test.mjs
 
@@ -80,3 +81,18 @@ jobs:
         # The activity log's capture opened for real on a veth interface of
         # this machine, under the service unit's own systemd settings.
         run: sudo env "PATH=$PATH" "PYTHON=$(command -v python)" bash tests/capture_sandbox.sh
+
+      - name: Tests on Python 3.12
+        # The servers run Ubuntu 24.04's Python. A second step of the same
+        # job, not a matrix: the sandboxes above need to run only once.
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Tests on Python 3.12 (run)
+        run: |
+          python -m venv /tmp/v312
+          /tmp/v312/bin/pip install -q -r requirements.txt -c constraints.txt
+          /tmp/v312/bin/pip install -q -e ".[dev]" -c constraints.txt
+          /tmp/v312/bin/python -m pytest -q

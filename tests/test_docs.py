@@ -109,12 +109,14 @@ def test_the_api_reference_lists_every_route_with_the_right_role(cfg):
     assert listed == real
 
 
-def test_the_readme_names_the_python_version_that_ci_uses():
+def test_the_readme_names_the_python_versions_that_ci_uses():
     ci = _read(ROOT / ".github/workflows/ci.yml")
-    version, = set(re.findall(r'python-version: "([\d.]+)"', ci))
+    versions = sorted(set(re.findall(r'python-version: "([\d.]+)"', ci)),
+                      key=lambda v: tuple(map(int, v.split("."))))
+    assert versions
     line, = re.findall(r"^.*─ workflows/ci\.yml.*$",
                        _read(ROOT / "README.md"), re.M)
-    assert f"tests on {version}," in line
+    assert f"tests on {' and '.join(versions)}," in line
 
 
 def test_the_example_config_has_one_port():

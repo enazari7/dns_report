@@ -866,7 +866,7 @@ smartdns-dashboard/
 ├── config.example.ini          every option, commented
 ├── requirements.txt            pinned set for the deployed venv
 ├── .github/
-│   ├── workflows/ci.yml        tests on 3.10, lint, frontend, installer sandbox
+│   ├── workflows/ci.yml        tests on 3.10 and 3.12, lint, frontend, installer sandbox
 │   └── scripts/check-i18n.mjs  fails the build on a missing translation
 ├── deploy/
 │   ├── smartdns-dashboard.service
