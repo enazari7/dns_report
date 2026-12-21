@@ -1097,3 +1097,7 @@ svg.chart .pg-loss { fill: var(--q-loss); }
    box's, the full stop of a Persian one lands on its wrong side. */
 [dir="rtl"] input[dir="ltr"]:placeholder-shown { direction: rtl; text-align: start; }
 [dir="rtl"] input[dir="ltr"]::placeholder { unicode-bidi: plaintext; }
+
+/* 1.9.2: what ••• stands for, at the top of a panel the read-only account
+   sees with something left out. */
+.ro-hint { padding: 8px 14px; border-bottom: 1px solid var(--line); }

@@ -486,12 +486,15 @@ def test_nothing_is_changed_while_an_update_may_restart_the_dashboard(
     backup.parent.mkdir(exist_ok=True)
     backup.write_text("other.example.net\n")
     ini = pathlib.Path(deployment.config).read_bytes()
-    update.start(cfg, "99.1.0", "admin")
     name = client.get("/api/backups").json()["backups"][0]["name"]
+    restore = client.post("/api/backups/restore/preview", headers=client.h,
+                          json={"name": name}).json()
+    update.start(cfg, "99.1.0", "admin")
     for path, body in (
             ("domains/apply", {"token": plan["token"],
                                "confirm": "dl.newgame.net"}),
-            ("backups/restore", {"name": name, "confirm": "RESTORE"}),
+            ("backups/restore", {"token": restore["token"],
+                                 "confirm": name}),
             ("settings/access/apply", {"allow_ips": [
                 "203.0.113.4"], "confirm": "testclient"})):
         r = client.post("/api/" + path, headers=client.h, json=body)

@@ -1,0 +1,66 @@
+"""The last answer of a call that starts a process, kept a few seconds.
+
+Some panels ask the system (ufw, dig, the dnsdist console, the other server)
+every time they are opened. Reloading a page twenty times then starts twenty
+processes. With this, calls for the same thing within `seconds` share one
+answer, and while one is being made the others wait for it instead of
+starting their own.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections.abc import Callable, Hashable
+from typing import Any
+
+
+class Recent:
+    def __init__(self, seconds: float = 5, most: int = 256):
+        self.seconds = seconds
+        self.most = most
+        self._got: dict[Hashable, tuple[float, Any]] = {}
+        self._turns: dict[Hashable, threading.Lock] = {}
+        self._lock = threading.Lock()
+        self.calls = 0                   # how many times `fn` really ran
+
+    def _fresh(self, key: Hashable) -> tuple[bool, Any]:
+        hit = self._got.get(key)
+        if hit is not None and hit[0] > time.monotonic():
+            return True, hit[1]
+        return False, None
+
+    def get(self, key: Hashable, fn: Callable[[], Any]) -> Any:
+        """`fn()`, or its answer from less than `seconds` ago. Blocking:
+        from a thread. An exception is not kept."""
+        with self._lock:
+            ok, value = self._fresh(key)
+            if ok:
+                return value
+            turn = self._turns.setdefault(key, threading.Lock())
+        with turn:
+            try:
+                with self._lock:
+                    ok, value = self._fresh(key)
+                    if ok:
+                        return value
+                    self.calls += 1
+                value = fn()
+                with self._lock:
+                    now = time.monotonic()
+                    self._got[key] = (now + self.seconds, value)
+                    if len(self._got) > self.most:
+                        self._got = {k: v for k, v in self._got.items()
+                                     if v[0] > now}
+                        while len(self._got) > self.most:
+                            del self._got[min(self._got,
+                                              key=lambda k: self._got[k][0])]
+                return value
+            finally:
+                with self._lock:
+                    if self._turns.get(key) is turn:
+                        del self._turns[key]
+
+    def clear(self) -> None:
+        with self._lock:
+            self._got.clear()

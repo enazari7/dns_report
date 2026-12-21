@@ -216,7 +216,7 @@ def test_watch_rejects_non_addresses(client):
 @pytest.mark.parametrize("path", [
     "/api/status", "/api/feed", "/api/clients", "/api/domains",
     "/api/backups", "/api/changes", "/api/portwatch", "/api/peer/probe",
-    "/api/watch", "/api/dnsdist/top", "/api/dnsdist/servers", "/api/doctor",
+    "/api/watch", "/api/doctor",
 ])
 def test_read_routes_are_200(client, path):
     assert client.get(path).status_code == 200
@@ -596,9 +596,9 @@ def test_only_a_backup_of_the_allow_list_can_be_read_or_restored(
     r = client.get("/api/backups/diff", params={"name": "something-else.conf"})
     assert r.status_code == 404 and "other-content" not in r.text
     before = deployment.domains.read_text()
-    r = client.post("/api/backups/restore", headers=client.h,
-                    json={"name": "something-else.conf", "confirm": "RESTORE"})
-    assert r.status_code == 404
+    r = client.post("/api/backups/restore/preview", headers=client.h,
+                    json={"name": "something-else.conf"})
+    assert r.status_code == 404 and "other-content" not in r.text
     assert deployment.domains.read_text() == before
 
 

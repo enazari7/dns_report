@@ -102,7 +102,7 @@ const isLoopback = (host) => /^(127\.|localhost$|::1$|\[::1\]$)/.test(host);
 function drawAccess() {
   const a = SET.access, listen = $('setListen');
   if (!ACCESS_DIRTY) {
-    const own = [...new Set([...a.addresses, a.listen])].filter((x) => !isLoopback(x) && x !== '0.0.0.0');
+    const own = [...new Set([...a.addresses, a.listen])].filter((x) => x && !isLoopback(x) && x !== '0.0.0.0');
     listen.innerHTML = [[isLoopback(a.listen) ? a.listen : '127.0.0.1', t('set.listenLocal')],
       ['0.0.0.0', t('set.listenAll')], ...own.map((x) => [x, t('set.listenOne')])]
       .map(([x, words]) => `<option value="${esc(x)}">${words} (${ltr(esc(x))})</option>`).join('');
@@ -110,6 +110,7 @@ function drawAccess() {
     $('setPort').value = a.port;
     $('setAllow').value = a.allow_ips.join(', ');
     $('setProxy').value = a.trusted_proxy;
+    if (a.withheld) withheldAccess(a.withheld);
   }
   $('setYou').innerHTML = t('set.you', { ip: `<bdi class="mono">${esc(SET.you)}</bdi>` });
   $('setPlain').classList.toggle('hidden', isLoopback(listen.value)
@@ -120,12 +121,23 @@ function drawAccess() {
   drawFirewall();
 }
 
+/* The read-only account is told whether these are set, not what they are. */
+function withheldAccess(w) {
+  if (w.listen) {
+    $('setListen').insertAdjacentHTML('beforeend', `<option value="">${t('set.listenOne')} (${t('set.hidden')})</option>`);
+    $('setListen').value = '';
+  }
+  $('setAllow').placeholder = w.allow_ips ? t('set.hiddenN', { n: num(w.allow_ips) }) : t('set.notSet');
+  $('setProxy').placeholder = w.trusted_proxy ? t('set.hiddenSet') : t('set.notSet');
+}
+
 /* The dashboard's own ufw rules, and where it should open. */
 function drawFirewall() {
   const fw = SET.firewall;
   if (!fw) { $('setFirewall').innerHTML = ''; return; }
   const said = { inactive: t('set.fwOff'), missing: t('set.fwMissing') };
   const rules = fw.rules.map((r) => t('set.fwRule', { p: ltr(esc(r.port)), s: ltr(esc(r.source)) }));
+  if (fw.rules_withheld) rules.push(t('set.hiddenN', { n: num(fw.rules_withheld) }));
   const head = fw.state === 'active'
     ? `${t('set.fwActive')} ${rules.length ? rules.join(LANG === 'fa' ? '، ' : ', ') : t('set.fwNone')}`
     : said[fw.state] || t('set.fwUnknown');
@@ -229,7 +241,8 @@ function drawIdentity() {
   $('setIdWarn').innerHTML = warn.join('');
 
   const changed = fields.filter((f) => id.now[f] !== id.auto[f]);
-  const cell = (from, f, differs) => `<td class="name ${differs ? 'differs' : ''}"><bdi>${esc(from[f] || '—')}</bdi>
+  const hidden = id.withheld || [];
+  const cell = (from, f, differs) => `<td class="name ${differs ? 'differs' : ''}"><bdi>${hidden.includes(f) ? t('set.hidden') : esc(from[f] || '—')}</bdi>
     <div class="meta"><bdi>${esc(from[f + '_source'])}</bdi></div></td>`;
   $('setIdHead').innerHTML = `<th></th><th>${t('set.nowUsed')}</th>`
     + (IDENTITY_OPEN ? `<th>${t('set.detected')}</th>` : '');
@@ -270,6 +283,7 @@ async function saveIdentity(what, body) {
 /* ================= the other server ================= */
 let PAIR_OFFER = null;      // the secret this page was shown, until it is used
 function drawPeerForm() {
+  if (SET.peer.withheld) { drawPeerWithheld(); return; }
   const p = SET.peer, r = p.test, paired = p.method === 'api';
   if (!PEER_DIRTY) {
     $('setPeerOn').checked = p.enabled;
@@ -311,6 +325,23 @@ function drawPeerForm() {
     $('setPairBox').dataset.seen = '1';
   }
   drawOffer();
+  applyRole();
+}
+
+/* The read-only account: that there is another server, its name, and
+   whether it answered; how it is reached is the operator's. */
+function drawPeerWithheld() {
+  const p = SET.peer, r = p.test;
+  $('setPeerOn').checked = p.enabled;
+  $('setPeerHost').value = '';
+  $('setPeerHost').placeholder = p.host_set ? t('set.hiddenSet') : t('set.notSet');
+  $('setPeerName').value = p.name;
+  $('setPeerTest').disabled = true;
+  $('setPeerHow').innerHTML = esc(t('set.peerHidden'));
+  $('setPairBox').classList.add('hidden');
+  $('setPeerResult').innerHTML = !r ? `<p class="hint">${t('set.peerNotTested')}</p>`
+    : alertBox(r.ok ? 'ok' : 'warn', t(r.ok ? 'set.peerAnswers' : 'set.peerSilent')
+      + (r.ts ? ` <span class="meta">${dateTime(r.ts)}</span>` : ''));
   applyRole();
 }
 

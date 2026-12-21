@@ -9,8 +9,11 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
+import os
 import secrets
+import threading
 import time
 from collections import defaultdict
 
@@ -117,35 +120,170 @@ def read_token(secret_key: str, token: str | None) -> dict | None:
     return payload
 
 
+def source_of(addr: str) -> str:
+    """Whom a failed login is counted for: an IPv4 address, or the /64 of an
+    IPv6 one (one machine usually has a whole /64 to pick from)."""
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        return addr[:100]
+    if ip.version == 6:
+        if ip.ipv4_mapped:
+            return str(ip.ipv4_mapped)
+        return str(ipaddress.ip_network(f"{ip}/64", strict=False))
+    return str(ip)
+
+
 class LoginThrottle:
-    """Per-source-IP failed-login counter with a sliding window."""
+    """Failed logins, counted by where they come from and by account.
+
+    By source (see source_of): `max_attempts` failures in `window_s` lock
+    that source out for `lockout_s`.
+
+    By account: `account_max` failures for one account in `window_s`, from
+    anywhere, and that account is checked at most once every
+    `account_lock_s` - except from a source that has signed in to it before
+    (within `known_s`). Somebody with many addresses is slowed down to a
+    guess a minute, and still cannot keep the operator out from where they
+    usually sign in.
+
+    Bounded: what is older than the window goes, and never more than `most`
+    sources are kept.
+    """
 
     def __init__(self, max_attempts: int = 5, window_s: int = 900,
-                 lockout_s: int = 900):
+                 lockout_s: int = 900, account_max: int = 20,
+                 account_lock_s: int = 60, known_s: int = 30 * 86400,
+                 most: int = 10000):
         self.max_attempts = max_attempts
         self.window_s = window_s
         self.lockout_s = lockout_s
+        self.account_max = max(account_max, max_attempts)
+        self.account_lock_s = account_lock_s
+        self.known_s = known_s
+        self.most = most
         self._fails: dict[str, list] = defaultdict(list)
+        self._accounts: dict[str, list] = defaultdict(list)
+        self._known: dict[tuple, float] = {}
+        self._swept = 0.0
 
-    def _prune(self, ip: str) -> None:
-        cutoff = time.time() - self.window_s
-        self._fails[ip] = [t for t in self._fails[ip] if t > cutoff]
+    def _recent(self, fails: dict, key: str, keep: int,
+                now: float) -> list:
+        got = [t for t in fails.get(key, ()) if t > now - self.window_s]
+        if got:
+            fails[key] = got[-keep:]
+        else:
+            fails.pop(key, None)
+        return got[-keep:]
 
-    def locked_for(self, ip: str) -> float:
-        """Seconds remaining in a lockout, or 0."""
-        self._prune(ip)
-        fails = self._fails[ip]
-        if len(fails) < self.max_attempts:
-            return 0.0
-        remaining = (fails[-1] + self.lockout_s) - time.time()
-        return max(0.0, remaining)
+    def _sweep(self, now: float) -> None:
+        """Everything old goes; then, if there are still too many, the
+        sources whose last failure is oldest."""
+        if len(self._fails) <= self.most and now - self._swept < 60:
+            return
+        self._swept = now
+        gone = now - max(self.window_s, self.lockout_s)
+        self._fails = defaultdict(list, {
+            k: v for k, v in self._fails.items() if v and v[-1] > gone})
+        if len(self._fails) > self.most:
+            keep = sorted(self._fails, key=lambda k: self._fails[k][-1])
+            for k in keep[:len(keep) - self.most]:
+                del self._fails[k]
+        self._accounts = defaultdict(list, {
+            k: v for k, v in self._accounts.items() if v and v[-1] > gone})
+        self._known = {k: t for k, t in self._known.items()
+                       if t > now - self.known_s}
+        if len(self._known) > self.most:
+            newest = sorted(self._known, key=self._known.get)[-self.most:]
+            self._known = {k: self._known[k] for k in newest}
 
-    def record_failure(self, ip: str) -> None:
-        self._prune(ip)
-        self._fails[ip].append(time.time())
+    def known(self, ip: str, account: str | None) -> bool:
+        return bool(account) and (account, source_of(ip)) in self._known
+
+    def locked_for(self, ip: str, account: str | None = None,
+                   now: float | None = None) -> float:
+        """Seconds remaining in a lockout, or 0. `account`: the account the
+        name typed belongs to, if any."""
+        now = time.time() if now is None else now
+        fails = self._recent(self._fails, source_of(ip), self.max_attempts,
+                             now)
+        wait = 0.0
+        if len(fails) >= self.max_attempts:
+            wait = fails[-1] + self.lockout_s - now
+        if account and not self.known(ip, account):
+            got = self._recent(self._accounts, account, self.account_max, now)
+            if len(got) >= self.account_max:
+                wait = max(wait, got[-1] + self.account_lock_s - now)
+        return max(0.0, wait)
+
+    def record_failure(self, ip: str, account: str | None = None,
+                       now: float | None = None) -> None:
+        now = time.time() if now is None else now
+        self._sweep(now)
+        key = source_of(ip)
+        self._recent(self._fails, key, self.max_attempts, now)
+        self._fails[key].append(now)
+        if account:
+            self._recent(self._accounts, account, self.account_max, now)
+            self._accounts[account].append(now)
+
+    def succeeded(self, ip: str, account: str,
+                  now: float | None = None) -> None:
+        """A login that worked: its source starts again from nothing, and
+        is no longer slowed down for this account."""
+        now = time.time() if now is None else now
+        self.reset(ip)
+        self._known[(account, source_of(ip))] = now
+        self._sweep(now)
 
     def reset(self, ip: str) -> None:
-        self._fails.pop(ip, None)
+        self._fails.pop(source_of(ip), None)
+
+
+class Revoked:
+    """Sessions that were signed out: refused until they would have expired
+    anyway. Kept in a small file too, so that a restart does not bring one
+    back; never more than `most` (the ones that expire first go)."""
+
+    def __init__(self, path: str | None, most: int = 10000):
+        self.path, self.most = path, most
+        self._until: dict[str, float] = {}
+        self._lock = threading.Lock()
+        if path:
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    got = json.load(fh)
+                now = time.time()
+                self._until = {str(k): float(v) for k, v in got.items()
+                               if float(v) > now} if isinstance(got,
+                                                                dict) else {}
+            except (OSError, ValueError, TypeError, AttributeError):
+                self._until = {}
+
+    def __contains__(self, jti) -> bool:
+        until = self._until.get(jti) if jti else None
+        return until is not None and until > time.time()
+
+    def add(self, jti: str, until: float) -> None:
+        """Blocking (it writes the file): from a thread."""
+        with self._lock:
+            now = time.time()
+            self._until = {k: t for k, t in self._until.items() if t > now}
+            self._until[jti] = float(until)
+            while len(self._until) > self.most:
+                del self._until[min(self._until, key=self._until.get)]
+            if not self.path:
+                return
+            tmp = self.path + ".tmp"
+            try:
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+                             0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    json.dump(self._until, fh)
+                os.replace(tmp, self.path)
+            except OSError as exc:
+                print(f"could not keep the signed-out sessions in "
+                      f"{self.path}: {exc}", flush=True)
 
 
 class OncePer:
@@ -210,7 +348,8 @@ def check_csrf(secret_key: str, session_jti: str, given: str | None) -> bool:
 
 __all__ = [
     "cookie_name", "account_mark", "hash_password", "verify_password",
-    "make_token", "read_token", "LoginThrottle", "OncePer",
+    "make_token", "read_token", "LoginThrottle", "OncePer", "Revoked",
+    "source_of",
     "constant_time_user_check",
     "new_secret_key", "secure_cookie_kwargs", "csrf_token", "check_csrf",
 ]
