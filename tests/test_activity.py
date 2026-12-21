@@ -2974,11 +2974,24 @@ def test_long_lists_of_values_fit_an_old_sqlite(tmp_path, monkeypatch):
     w.close()
     real = store.open_day
 
-    def old_sqlite(path, write):
-        db = real(path, write)
-        db.setlimit(store.sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
-        return db
-    monkeypatch.setattr(store, "open_day", old_sqlite)
+    class OldSqlite:
+        """A day file as an old SQLite reads it: more than 999 values in one
+        statement fail. (Connection.setlimit is there from Python 3.11 on
+        only; CI runs 3.10 too.)"""
+
+        def __init__(self, db):
+            self._db = db
+
+        def __getattr__(self, name):
+            return getattr(self._db, name)
+
+        def execute(self, sql, params=()):
+            if len(params) > 999:
+                raise store.sqlite3.OperationalError("too many SQL variables")
+            return self._db.execute(sql, params)
+
+    monkeypatch.setattr(store, "open_day",
+                        lambda path, write: OldSqlite(real(path, write)))
     from smartdns_dash.activity import views
     q = store.Query(T0 - 600, T0 + 3600, domain="example.com")
     prof = views.domain_profile(base, q)
