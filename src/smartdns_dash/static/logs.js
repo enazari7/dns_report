@@ -34,8 +34,8 @@
     'lg.todayHint': ['All four are of this server\'s day, from 00:00 its time (%z), as “Today” in a search.',
       'هر چهار عدد مال روز همین سرور است، از 00:00 به وقت آن (%z)، مثل «امروز» در جست‌وجو.'],
     'lg.todayEarly': ['Today, counted from %t yesterday', 'امروز، شمرده از %t دیروز'],
-    'lg.todayEarlyHint': ['The log counts by whole hours of UTC. In this server\'s time zone (%z) such an hour begins at %t, so today\'s numbers include the minutes from %t to midnight.',
-      'لاگ با ساعت‌های کامل UTC می‌شمارد. در منطقهٔ زمانی این سرور (%z) چنین ساعتی در %t شروع می‌شود، پس عددهای امروز دقیقه‌های %t تا نیمه‌شب را هم دارند.'],
+    'lg.todayEarlyHint': ['The log counts by half hours of UTC. In this server\'s time zone (%z) such a half hour begins at %t, so today\'s numbers include the minutes from %t to midnight.',
+      'لاگ با نیم‌ساعت‌های UTC می‌شمارد. در منطقهٔ زمانی این سرور (%z) چنین نیم‌ساعتی در %t شروع می‌شود، پس عددهای امروز دقیقه‌های %t تا نیمه‌شب را هم دارند.'],
     'lg.todayLog': ['Today since %t, when the log\'s day began', 'امروز از %t، وقتی روز لاگ شروع شد'],
     'lg.todayLogHint': ['Today\'s log file was begun by an older version, which did not count by the hour: these numbers start at midnight UTC, %t in this server\'s time. From tomorrow they are of this server\'s day.',
       'فایل امروز لاگ را نسخهٔ قدیمی‌تری شروع کرده که ساعت‌به‌ساعت نمی‌شمرد: این عددها از نیمه‌شب UTC شروع می‌شوند، %t به وقت این سرور. از فردا مال روز همین سرور‌اند.'],
@@ -398,10 +398,11 @@
   /* "21 Dec 2026"; in Persian with Persian digits and month names. */
   const MONTHS = [['Jan', 'ژانویه'], ['Feb', 'فوریه'], ['Mar', 'مارس'], ['Apr', 'آوریل'], ['May', 'مه'], ['Jun', 'ژوئن'],
     ['Jul', 'ژوئیه'], ['Aug', 'اوت'], ['Sep', 'سپتامبر'], ['Oct', 'اکتبر'], ['Nov', 'نوامبر'], ['Dec', 'دسامبر']];
+  /* Digits as the language writes them: a time or a date in a sentence. */
+  const digits = (v) => (LANG === 'fa' ? String(v).replace(/\d/g, (c) => '۰۱۲۳۴۵۶۷۸۹'[c]) : String(v));
   function dateWords(iso) {
     const [y, m, d] = String(iso || '').split('-').map(Number);
     if (!y || !m || !d) return iso || '';
-    const digits = (v) => (LANG === 'fa' ? String(v).replace(/\d/g, (c) => '۰۱۲۳۴۵۶۷۸۹'[c]) : String(v));
     return `${digits(d)} ${MONTHS[m - 1][LANG === 'fa' ? 1 : 0]} ${digits(y)}`;
   }
 
@@ -465,8 +466,8 @@
     $('lgProblems').innerHTML = gap + probs;
     /* Whose day the numbers are of: the server's (from tomorrow on, always),
        or, for a file begun by an older version, the log's UTC day. */
-    const since = mono(td.since || '00:00');
-    const zone = mono(td.zone || '');
+    const since = mono(digits(td.since || '00:00'));
+    const zone = mono(digits(td.zone || ''));
     const dayLabel = td.basis === 'log' ? t('lg.todayLog', { t: since })
       : td.early ? t('lg.todayEarly', { t: since }) : t('lg.today');
     const dayHint = td.basis === 'log' ? t('lg.todayLogHint', { t: since })

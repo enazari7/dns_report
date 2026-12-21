@@ -1191,3 +1191,26 @@ test('the notice about days that may miss rows is shown to the operator, with it
   await V.open('logs', { role: 'logs', gap: { date: '2026-12-21', days: 3 } });
   assert.doesNotMatch(V.$('lgProblems').innerHTML, /data-lg-gap/);
 });
+
+test('the day in the Logs head says from when it counts, with Persian digits in Persian', async () => {
+  const label = async (lang, today) => {
+    const L = openLogs(lang);
+    await L.open('logs', { today });
+    return L.$('lgHead').innerHTML;
+  };
+  /* A zone at a whole or half hour: the server's day, from its midnight. */
+  const exact = await label('en', { basis: 'local', early: false, since: '00:00', zone: '+0330' });
+  assert.match(exact, /<span>Today<\/span>/);
+  /* At a quarter hour: from the half hour in which midnight falls. */
+  assert.match(await label('en', { basis: 'local', early: true, since: '23:45', zone: '+0545' }),
+    /Today, counted from <span class="mono" dir="ltr">23:45<\/span> yesterday/);
+  const fa = await label('fa', { basis: 'local', early: true, since: '23:45', zone: '+0545' });
+  assert.match(fa, /۲۳:۴۵/);
+  assert.doesNotMatch(fa, /23:45|\+0545/);
+  /* A day begun by an older version: the log's day, in words. */
+  assert.match(await label('en', { basis: 'log', since: '03:30', zone: '+0330' }),
+    /Today since <span class="mono" dir="ltr">03:30<\/span>, when the log's day began/);
+  const old = await label('fa', { basis: 'log', since: '03:30', zone: '+0330' });
+  assert.match(old, /امروز از <span class="mono" dir="ltr">۰۳:۳۰<\/span>/);
+  assert.doesNotMatch(old, /03:30/);
+});

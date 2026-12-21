@@ -165,7 +165,7 @@ def local_midnight(now: float) -> int:
 
 class LocalDay:
     """How many addresses and names the server's day saw: the union over
-    the UTC day files it overlaps, from `seen` (a scan of each). Kept for
+    the UTC day files it overlaps, from `active` and `active_name`. Kept for
     KEEP_S, longer if it took long (100 times what it took), never longer
     than MAX_S."""
     KEEP_S = 20
@@ -186,7 +186,7 @@ class LocalDay:
             names: set[str] = set()
             for path, mask in parts:
                 try:
-                    a, b = store.seen_in(path, mask)
+                    a, b = store.active_in(path, mask)
                 except sqlite3.Error:
                     continue
                 ips |= a
@@ -202,17 +202,19 @@ LOCAL_DAY = LocalDay()
 
 
 def today_counts(base: str, have: dict[str, dict], now: float) -> dict:
-    """The header's "today": the server's day, counted by whole UTC hours
-    from the one in which it began (east or west of UTC by a part of an
-    hour, that is a little before its midnight). A day file begun before
-    1.9.1 has no hourly counts: then, as before, the UTC day of the log,
-    since its start, and `basis` says so."""
+    """The header's "today": the server's day, counted by the half hours of
+    the log from its midnight: exact in every zone at a whole or half hour.
+    In a zone at a quarter hour (+05:45) it begins with the half hour in
+    which midnight falls, a quarter of an hour early, and `early` says so.
+    A day file begun before 1.9.1 has no such counts: then, as before, the
+    UTC day of the log, since its start, and `basis` says so."""
+    slot = store.SLOT_S
     midnight = local_midnight(now)
-    first, last = midnight // 3600, int(now) // 3600
-    files: list[tuple[str, int]] = []           # (day, its first hour)
-    day = store._utc_midnight(store.day_of(first * 3600))
-    while day <= last * 3600:
-        files.append((store.day_of(day), day // 3600))
+    first, last = midnight // slot, int(now) // slot
+    files: list[tuple[str, int]] = []           # (day, its first slot)
+    day = store._utc_midnight(store.day_of(first * slot))
+    while day <= last * slot:
+        files.append((store.day_of(day), day // slot))
         day += 86400
     sums = dict.fromkeys(store.COUNTS, 0)
     parts: list[tuple[str, int]] = []
@@ -222,19 +224,19 @@ def today_counts(base: str, have: dict[str, dict], now: float) -> dict:
         if e is None:
             continue                           # nothing recorded that day
         path = store.hot_path(base, d)
-        hours = store.hour_counts(path) if e["kind"] == "hot" else None
-        if hours is None:
+        got = store.slot_counts(path) if e["kind"] == "hot" else None
+        if got is None:
             local = False
             break
-        span = [h for h in range(24) if first <= h0 + h <= last]
+        span = [i for i in range(store.SLOTS) if first <= h0 + i <= last]
         for k in store.COUNTS:
-            sums[k] += sum(hours[k][h] for h in span)
-        parts.append((path, sum(1 << h for h in span)))
+            sums[k] += sum(got[k][i] for i in span)
+        parts.append((path, sum(1 << i for i in span)))
     zone = time.strftime("%z", time.localtime(now))
     if local:
         ips, names = LOCAL_DAY.distinct(
             (first, tuple(parts)), parts) if parts else (0, 0)
-        since = first * 3600
+        since = first * slot
         return {**sums, "ips": ips, "names": names, "whole": True,
                 "basis": "local", "since_ts": since, "midnight_ts": midnight,
                 "early": since < midnight,

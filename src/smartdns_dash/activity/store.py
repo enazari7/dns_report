@@ -19,8 +19,10 @@ the rows of that hour packed and compressed in one blob:
     conn  (ip, hour, part, rows)  rows: second, SNI id, bytes down and up,
                                   duration, result
     seen  (name, ip, hours, n)    who used a name, in which hours of the day
-    active (ip, hours)            in which hours an address did anything
-                                  (since 1.9.1)
+    active (ip, slots)            in which half hours of the day an address
+                                  did anything (since 1.9.1)
+    active_name (name, slots)     in which half hours a name was asked for
+                                  or connected to (since 1.9.1)
     ip, name                      the strings, once
 
 A blob is written every minute (`part`); once an hour is over its parts are
@@ -78,7 +80,9 @@ CREATE TABLE IF NOT EXISTS seen (name INTEGER NOT NULL, ip INTEGER NOT NULL,
     hours INTEGER NOT NULL, n INTEGER NOT NULL,
     PRIMARY KEY (name, ip)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS active (ip INTEGER PRIMARY KEY,
-    hours INTEGER NOT NULL) WITHOUT ROWID;
+    slots INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS active_name (name INTEGER PRIMARY KEY,
+    slots INTEGER NOT NULL) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS dns_hour ON dns(hour);
 CREATE INDEX IF NOT EXISTS conn_hour ON conn(hour);
 """
@@ -97,9 +101,14 @@ DNS_FAILED = {2, 5}          # SERVFAIL, REFUSED
 # header never has to unpack a day to say how much is in it.
 COUNTS = ("answers", "ours", "upstream", "dns_failed", "conns",
           "conn_failed", "no_sni", "down", "up")
-# Since 1.9.1 the same, per hour of the day (meta 'hourly': {count: [24]}),
-# so that the header can count the server's own day, which is not a UTC day.
-# A file begun by an older version has none: its hours cannot be told apart.
+# Since 1.9.1 the same per half hour of the day (meta 'slot_counts':
+# {count: [48]}, meta 'slot_minutes' = 30), and the half hours in which each
+# address and each name was active (tables `active`, `active_name`): the
+# header counts the server's own day, which is not a UTC day, exactly from
+# its midnight in any zone at a whole or half hour. A file begun by an older
+# version has none of these: its hours cannot be told apart.
+SLOT_S = 1800
+SLOTS = 86400 // SLOT_S
 
 
 GB = 1 << 30
@@ -134,7 +143,7 @@ class Policy:
 
 
 def add_counts(db: sqlite3.Connection, more: Counter,
-               hourly: dict[int, Counter] | None = None) -> None:
+               slots: dict[int, Counter] | None = None) -> None:
     if more:
         got = db.execute("SELECT v FROM meta WHERE k = 'counts'").fetchone()
         try:
@@ -145,37 +154,40 @@ def add_counts(db: sqlite3.Connection, more: Counter,
             have[k] = int(have.get(k, 0)) + int(v)
         db.execute("INSERT OR REPLACE INTO meta VALUES ('counts', ?)",
                    (json.dumps(have, sort_keys=True),))
-    if not hourly:
+    if not slots:
         return
-    # Only in a file that has counted its hours from its start.
-    got = db.execute("SELECT v FROM meta WHERE k = 'hourly'").fetchone()
+    # Only in a file that has counted its half hours from its start.
+    got = db.execute("SELECT v FROM meta WHERE k = 'slot_counts'").fetchone()
     if got is None:
         return
     try:
-        hours = json.loads(got[0])
+        have = json.loads(got[0])
     except ValueError:
         return
-    for h, c in hourly.items():
+    for i, c in slots.items():
         for k, v in c.items():
-            row = hours.setdefault(k, [0] * 24)
-            row[h] = int(row[h]) + int(v)
-    db.execute("INSERT OR REPLACE INTO meta VALUES ('hourly', ?)",
-               (json.dumps(hours, sort_keys=True),))
+            row = have.setdefault(k, [0] * SLOTS)
+            row[i] = int(row[i]) + int(v)
+    db.execute("INSERT OR REPLACE INTO meta VALUES ('slot_counts', ?)",
+               (json.dumps(have, sort_keys=True),))
 
 
-def hour_counts(path: str) -> dict[str, list[int]] | None:
-    """What a hot day counted in each of its hours; None for a file that
-    did not count its hours from its start (begun before 1.9.1)."""
+def slot_counts(path: str) -> dict[str, list[int]] | None:
+    """What a hot day counted in each of its half hours; None for a file
+    that did not count them from its start (begun before 1.9.1)."""
     try:
         db = open_day(path, write=False)
     except sqlite3.Error:
         return None
     try:
-        got = db.execute("SELECT v FROM meta WHERE k = 'hourly'").fetchone()
-        if got is None:
+        size = db.execute("SELECT v FROM meta WHERE k = 'slot_minutes'"
+                          ).fetchone()
+        got = db.execute("SELECT v FROM meta WHERE k = 'slot_counts'"
+                         ).fetchone()
+        if got is None or size is None or int(size[0]) * 60 != SLOT_S:
             return None
-        hours = json.loads(got[0])
-        return {k: [int(x) for x in (hours.get(k) or [0] * 24)]
+        have = json.loads(got[0])
+        return {k: [int(x) for x in (have.get(k) or [0] * SLOTS)]
                 for k in COUNTS}
     except (sqlite3.Error, ValueError, TypeError):
         return None
@@ -183,20 +195,19 @@ def hour_counts(path: str) -> dict[str, list[int]] | None:
         db.close()
 
 
-def seen_in(path: str, mask: int) -> tuple[set[str], set[str]]:
-    """The addresses and the names of a hot day in the hours of `mask`
-    (bit h: hour h of the day): addresses from `active` (one row each),
-    names from `seen`. Nothing is unpacked. A file of 1.9.1 or later."""
-    mask &= HOURS
+def active_in(path: str, mask: int) -> tuple[set[str], set[str]]:
+    """The addresses and the names of a hot day in the half hours of `mask`
+    (bit i: the half hour from i * 30 min), one row each from `active` and
+    `active_name`. Nothing is unpacked. A file of 1.9.1 or later."""
     db = open_day(path, write=False)
     try:
         ips = {r[0] for r in db.execute(
             "SELECT ip.ip FROM active JOIN ip ON ip.id = active.ip "
-            "WHERE active.hours & ? != 0", (mask,))}
-        # Names: by the key, one row each is enough.
+            "WHERE active.slots & ? != 0", (mask,))}
         names = {r[0] for r in db.execute(
-            "SELECT name FROM name WHERE EXISTS (SELECT 1 FROM seen WHERE "
-            "seen.name = name.id AND hours & ? != 0)", (mask,))}
+            "SELECT name.name FROM active_name JOIN name ON "
+            "name.id = active_name.name WHERE active_name.slots & ? != 0",
+            (mask,))}
         return ips, names
     finally:
         db.close()
@@ -326,7 +337,8 @@ def open_day(path: str, write: bool) -> sqlite3.Connection:
             # Which version began the file, and that it counts its hours.
             db.executemany("INSERT OR IGNORE INTO meta VALUES (?, ?)",
                            [("counted", "whole"), ("writer", __version__),
-                            ("hourly", "{}")])
+                            ("slot_minutes", str(SLOT_S // 60)),
+                            ("slot_counts", "{}")])
         return db
     db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10,
                          isolation_level=None)
@@ -561,18 +573,26 @@ class Writer:
     def _write(self, d: _Day, items: list) -> int:
         n = 0
         seen: dict[tuple[int, int], list[int]] = {}
-        hourly: dict[int, Counter] = defaultdict(Counter)
+        # Per half hour of the day: the counts, and who was active.
+        slots: dict[int, Counter] = defaultdict(Counter)
         active: dict[int, int] = defaultdict(int)
+        named: dict[int, int] = defaultdict(int)
         for kind, hour, ip, rows in items:
             part = self._part.get(hour, 0) + 1
             ipid = d.ip_id(ip)
             bit = 1 << (hour % 24)
-            active[ipid] |= bit
-            counts = hourly[hour % 24]
+            first = (hour % 24) * 2
+            halves = (slots[first], slots[first + 1])
+            sbits = (1 << first, 1 << (first + 1))
+            used = 0
             if kind == "dns":
                 packed = []
                 for (name, minute, qtype, flags), count in rows.items():
                     nid = d.name_id(name)
+                    half = minute >= 30
+                    counts = halves[half]
+                    used |= sbits[half]
+                    named[nid] |= sbits[half]
                     packed.append((nid, minute, qtype, flags,
                                    min(count, 0xFFFF)))
                     s = seen.setdefault((nid, ipid), [0, 0])
@@ -593,6 +613,11 @@ class Writer:
                 packed = []
                 for sec, sni, down, up, dur, result in rows:
                     nid = d.name_id(sni) if sni else 0
+                    half = sec >= SLOT_S
+                    counts = halves[half]
+                    used |= sbits[half]
+                    if nid:
+                        named[nid] |= sbits[half]
                     packed.append((sec, nid, down, up, dur, result))
                     counts["conns"] += 1
                     counts["down"] += down
@@ -610,6 +635,7 @@ class Writer:
                 self.written["conn"] += len(packed)
             d.db.execute(f"INSERT OR REPLACE INTO {kind} VALUES (?,?,?,?)",
                          (ipid, hour, part, blob))
+            active[ipid] |= used
             n += len(packed)
         for hour in {h for _, h, _, _ in items}:
             self._part[hour] = self._part.get(hour, 0) + 1
@@ -619,8 +645,11 @@ class Writer:
             [(nid, ipid, h, c) for (nid, ipid), (h, c) in seen.items()])
         d.db.executemany(
             "INSERT INTO active VALUES (?,?) ON CONFLICT(ip) DO UPDATE SET "
-            "hours = hours | excluded.hours", list(active.items()))
-        add_counts(d.db, sum(hourly.values(), Counter()), hourly)
+            "slots = slots | excluded.slots", list(active.items()))
+        d.db.executemany(
+            "INSERT INTO active_name VALUES (?,?) ON CONFLICT(name) DO "
+            "UPDATE SET slots = slots | excluded.slots", list(named.items()))
+        add_counts(d.db, sum(slots.values(), Counter()), slots)
         return n
 
     def compact(self, before_hour: int) -> int:

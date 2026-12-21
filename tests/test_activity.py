@@ -1829,16 +1829,17 @@ def test_the_last_answer_is_known_after_a_restart(act_cfg):
 
 
 def test_the_header_says_whose_day_it_is(act_cfg, monkeypatch):
-    """1.9.1: "today" is the server's day, counted by whole hours of the
-    log from the one in which it began; a day begun by 1.9.0 cannot be
-    split by hour, and is counted from the log's day start, as it says."""
+    """1.9.1: "today" is the server's day, counted by the log's half hours
+    from its midnight; at a quarter hour (+05:45) from the half hour in
+    which midnight falls, as it says. A day begun by 1.9.0 cannot be split,
+    and is counted from the log's day start, as it says."""
     from smartdns_dash.activity import overview
     monkeypatch.setattr(overview, "LOCAL_DAY", overview.LocalDay())
     monkeypatch.setenv("TZ", "Asia/Kathmandu")          # +05:45
     time.tzset()
     try:
-        # 20:05 there: the day began at 18:15 UTC, in the hour from 18:00,
-        # which is 23:45 the evening before.
+        # 20:05 there: the day began at 18:15 UTC, in the half hour from
+        # 18:00, which is 23:45 the evening before.
         today = overview.header(act_cfg, now=T0)["today"]
         assert (today["basis"], today["since"], today["zone"],
                 today["early"]) == ("local", "23:45", "+0545", True)
@@ -1846,7 +1847,7 @@ def test_the_header_says_whose_day_it_is(act_cfg, monkeypatch):
         w = store.Writer(act_cfg.activity_dir)
         w.add_dns(T0, CLIENT, "a.example.com", 1, 0, True)
         w.flush()
-        w.day(DAY).db.execute("DELETE FROM meta WHERE k = 'hourly'")
+        w.day(DAY).db.execute("DELETE FROM meta WHERE k = 'slot_counts'")
         w.close()
         today = overview.header(act_cfg, now=T0)["today"]
         assert (today["basis"], today["since"], today["zone"],
@@ -2343,13 +2344,21 @@ def _at(text):
 
 
 @pytest.mark.parametrize("zone, now, rows, want", [
-    # East, half an hour: the day began 20:30 UTC, in the hour from 20:00.
+    # East, half an hour: the day began 20:30 UTC, and is counted from then.
     ("IRT-3:30", "2026-12-05 10:00",
      [("2026-12-04 19:10", "198.51.100.1", "n1"),          # before
-      ("2026-12-04 20:40", "198.51.100.2", "n2"),
+      ("2026-12-04 20:10", "198.51.100.5", "n5"),          # 23:40 there
+      ("2026-12-04 20:40", "198.51.100.2", "n2"),          # 00:10 there
       ("2026-12-04 23:00", "198.51.100.3", "n3"),
       ("2026-12-05 09:59", "198.51.100.2", "n2")],
-     ("23:30", True, 3, 2, 2)),
+     ("00:00", False, 3, 2, 2)),
+    # West, half an hour: the day began 03:30 UTC.
+    ("NST+3:30", "2026-12-06 01:00",
+     [("2026-12-05 03:20", "198.51.100.1", "n1"),          # 23:50 there
+      ("2026-12-05 03:30", "198.51.100.2", "n2"),          # 00:00 there
+      ("2026-12-05 23:30", "198.51.100.3", "n3"),
+      ("2026-12-06 00:59", "198.51.100.4", "n2")],
+     ("00:00", False, 3, 3, 2)),
     # West: the day began 05:00 UTC; now is in the next UTC day.
     ("EST+5", "2026-12-06 02:00",
      [("2026-12-05 04:30", "198.51.100.1", "n1"),          # before
@@ -2385,7 +2394,7 @@ def test_today_is_the_servers_day_summed_over_two_log_days(
 
 def test_the_days_addresses_are_counted_once_in_a_while(act_cfg,
                                                        monkeypatch):
-    """Counting them reads `seen` of two days; the header asks every 15 s."""
+    """Counting them reads two days' files; the header asks every 15 s."""
     from smartdns_dash.activity import overview
     monkeypatch.setattr(overview, "LOCAL_DAY", overview.LocalDay())
     w = store.Writer(act_cfg.activity_dir)
@@ -2395,13 +2404,13 @@ def test_the_days_addresses_are_counted_once_in_a_while(act_cfg,
     clock = [5000.0]
     monkeypatch.setattr(time, "monotonic", lambda: clock[0])
     scans = []
-    real = store.seen_in
+    real = store.active_in
 
     def slow(path, mask):
         scans.append(path)
         clock[0] += 10                         # a busy day: 10 s
         return real(path, mask)
-    monkeypatch.setattr(store, "seen_in", slow)
+    monkeypatch.setattr(store, "active_in", slow)
     assert overview.header(act_cfg, now=T0)["today"]["ips"] == 1
     n = len(scans)
     clock[0] += 290
@@ -2418,7 +2427,8 @@ def _old_day(base, day_ts):
     """A day as 1.9.0 wrote it: no writer, no hourly counts."""
     _fill(base, day_ts, n_ips=2)
     db = store.open_day(store.hot_path(base, store.day_of(day_ts)), True)
-    db.execute("DELETE FROM meta WHERE k IN ('writer', 'hourly')")
+    db.execute("DELETE FROM meta WHERE k IN ('writer', 'slot_counts', "
+               "'slot_minutes')")
     db.close()
 
 
