@@ -59,11 +59,10 @@ def add_parsers(sub) -> None:
 def run(cfg, args, audit: Callable) -> int:
     if args.cmd == "activity" and args.activity_cmd == "status":
         return _status(cfg)
-    if (args.cmd == "activity" and args.activity_cmd in ("on", "off")
-            and cfg.activity_enabled == (args.activity_cmd == "on")):
+    if (args.cmd == "activity" and args.activity_cmd == "on"
+            and cfg.activity_enabled):
         # Nothing to do: no self-test, no write, no restart.
-        print(f"the activity log is {args.activity_cmd} already; nothing "
-              "was changed")
+        print("the activity log is on already; nothing was changed")
         return 0
     if (args.cmd == "logs-account" and args.logs_cmd == "remove"
             and not (cfg.logs_username or cfg.logs_password_hash)):

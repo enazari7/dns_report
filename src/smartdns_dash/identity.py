@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import subprocess
 import time
@@ -139,6 +140,47 @@ def forget(cfg: Config) -> list[str]:
         os.unlink(path)
     record(cfg)
     return files
+
+
+# What the activity log keeps in its folder: nothing else is deleted there.
+_ACTIVITY_FILES = ("status.json", "notes.json", "recorder.lock",
+                   ".housekeeping.lock", "status.json.tmp", "notes.json.tmp")
+_ACTIVITY_DAY = re.compile(
+    r"^\d{4}-\d{2}-\d{2}(\.db(-wal|-shm|-journal)?|\.tsv\.gz|\.idx"
+    r"|\.names\.json\.gz)(\.tmp)?$")
+
+
+def forget_activity(cfg: Config) -> tuple[int, list[str]]:
+    """Delete the original server's activity log: who used it, and when,
+    is the original's. Only the files the log is made of (its days and its
+    own small files); anything else in the folder is left, and listed.
+    Returns (days deleted, what was left)."""
+    base = cfg.activity_dir
+    if not base or not os.path.isdir(base) or os.path.islink(base):
+        return 0, []
+    days: set[str] = set()
+    left: list[str] = []
+    for sub in ("hot", "archive"):
+        folder = os.path.join(base, sub)
+        if not os.path.isdir(folder) or os.path.islink(folder):
+            continue
+        for name in os.listdir(folder):
+            path = os.path.join(folder, name)
+            if _ACTIVITY_DAY.match(name) and os.path.isfile(path) \
+                    and not os.path.islink(path):
+                os.unlink(path)
+                days.add(name[:10])
+            else:
+                left.append(path)
+        if not os.listdir(folder):
+            os.rmdir(folder)
+    for name in os.listdir(base):
+        path = os.path.join(base, name)
+        if name in _ACTIVITY_FILES and os.path.isfile(path):
+            os.unlink(path)
+        elif name not in ("hot", "archive"):
+            left.append(path)
+    return len(days), sorted(left)
 
 
 def service_active() -> bool:

@@ -25,6 +25,7 @@ import shutil
 import ssl
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -34,6 +35,17 @@ CONFIG = "/etc/smartdns-dashboard/config.ini"
 SERVICE = "smartdns-dashboard"
 UNIT_FILE = f"/etc/systemd/system/{SERVICE}.service"
 HEALTHY_WITHIN_S = 60
+# A new version is kept only after it has run this long as one process,
+# not restarted by systemd, answering all along: one that answers once and
+# then crashes is put back.
+WATCH_S = 60
+WATCH_EVERY_S = 5
+# The whole update, download to the end of the watch: past it, what was
+# being done is stopped and the previous version put back. RUNTIME_MAX_S on
+# its unit ends the updater itself (and with it, the lock) if even that
+# hangs.
+DEADLINE_S = 1800
+RUNTIME_MAX_S = 2700
 REPOSITORY = "https://github.com/enazari7/dns_report"
 # For tests and the demo: a directory with a file `latest` and one directory
 # per release. Only root can set it for the service.
@@ -185,6 +197,13 @@ def main_pid() -> int:
     return int(m.group(1)) if m else 0
 
 
+def n_restarts() -> int:
+    """How often systemd has restarted the service (Restart=)."""
+    out = systemctl("show", SERVICE, "-p", "NRestarts").stdout
+    m = re.search(r"^NRestarts=(\d+)$", out, re.M)
+    return int(m.group(1)) if m else 0
+
+
 def health_url(config: str) -> str:
     cp = configparser.ConfigParser(interpolation=None)
     cp.read(config, encoding="utf-8")
@@ -230,6 +249,23 @@ def comes_up(config: str, seconds: float = HEALTHY_WITHIN_S) -> bool:
         if time.monotonic() > deadline:
             return False
         time.sleep(1)
+
+
+def stays_up(config: str, seconds: float = WATCH_S,
+             every: float = WATCH_EVERY_S) -> str | None:
+    """After it first answered: the same process, never restarted, and
+    answering, for `seconds`. Returns what went wrong, if anything."""
+    pid, restarts = main_pid(), n_restarts()
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        time.sleep(min(every, max(0.0, end - time.monotonic())))
+        if main_pid() != pid:
+            return "the new version did not keep running (its process changed)"
+        if n_restarts() != restarts:
+            return "the new version was restarted by systemd"
+        if not answers(config):
+            return "the new version stopped answering"
+    return None
 
 
 # ----------------------------------------------------------------------
@@ -278,9 +314,28 @@ def keep_previous(app: str, unit: str, folder: str) -> str:
     return previous
 
 
+class TooLong(Exception):
+    """The update ran past DEADLINE_S."""
+
+
+_deadline: float | None = None
+
+
+def _left() -> float:
+    """Seconds left of the whole update; raises TooLong past it."""
+    if _deadline is None:
+        return float("inf")
+    left = _deadline - time.monotonic()
+    if left <= 0:
+        raise TooLong(f"the update took longer than {DEADLINE_S // 60} "
+                      "minutes")
+    return left
+
+
 def install(installer: str, progress: Progress) -> bool:
     """Never with an option that touches the config, password or history.
-    The installer is handed the lock, which it would otherwise wait for."""
+    The installer is handed the lock, which it would otherwise wait for.
+    Stopped at the update's deadline (TooLong)."""
     env = {**os.environ, "PYTHONUNBUFFERED": "1"}
     handed = ()
     if _lock_fd is not None:
@@ -290,10 +345,27 @@ def install(installer: str, progress: Progress) -> bool:
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
         encoding="utf-8", errors="replace", cwd="/", env=env,
         pass_fds=handed)
-    for line in proc.stdout:
-        if line.strip():
-            progress.say("  " + line.rstrip())
-    return proc.wait() == 0
+    left = _left()
+    late = threading.Event()
+
+    def stop() -> None:
+        late.set()
+        proc.kill()
+    timer = threading.Timer(left, stop) if left != float("inf") else None
+    if timer:
+        timer.daemon = True
+        timer.start()
+    try:
+        for line in proc.stdout:
+            if line.strip():
+                progress.say("  " + line.rstrip())
+        done = proc.wait() == 0
+    finally:
+        if timer:
+            timer.cancel()
+    if late.is_set():
+        _left()                         # raises TooLong
+    return done
 
 
 def installed_version(app: str) -> str:
@@ -336,7 +408,13 @@ def replace(version: str, installer: str, progress: Progress, config: str,
         return "the installer failed"
     progress.stage("check", "waiting for the new version to answer")
     if not comes_up(config):
+        _left()
         return "the new version does not answer"
+    progress.stage("watch", f"watching the new version for {WATCH_S} s: the "
+                   "same process, no restart, answering")
+    if why := stays_up(config, min(WATCH_S, _left()), WATCH_EVERY_S):
+        return why
+    _left()
     if (got := installed_version(app)) != version:
         return f"the installed version is {got or 'unknown'}"
     return None
@@ -344,6 +422,8 @@ def replace(version: str, installer: str, progress: Progress, config: str,
 
 def run(version: str, folder: str, progress: Progress, config: str = CONFIG,
         app: str = APP_DIR, unit: str = UNIT_FILE) -> int:
+    global _deadline
+    _deadline = time.monotonic() + DEADLINE_S
     replacing = False
     try:
         progress.stage("download", f"downloading v{version}")

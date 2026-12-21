@@ -618,3 +618,46 @@ def test_status_lists_the_copied_values(copied, capsys):
         "name", "public_ip", "local_ip", "peer.host"]
     assert all(v["fix"] and isinstance(v["detail"], str)
                for v in s["copied_values"])
+
+
+def test_new_identity_deletes_the_originals_activity_log_and_logs_account(
+        original, tmp_path, password_file, systemctl, capsys):
+    """Who used the original server, and the account that reads it, are
+    the original's: a new identity deletes the one and removes the other,
+    says so, and the audit log has it."""
+    from smartdns_dash import auth, settings
+    from smartdns_dash.activity import store as act
+    base = tmp_path / "activity"
+    with open(original.path) as fh:
+        text = fh.read()
+    for s, k, v in (("activity", "dir", str(base)),
+                    ("auth", "logs_username", "logs"),
+                    ("auth", "logs_password_hash",
+                     auth.hash_password("logs account password 1"))):
+        text = settings.set_ini(text, s, k, v)
+    with open(original.path, "w") as fh:
+        fh.write(text)
+    w = act.Writer(str(base))
+    for day in (1765000000, 1765090000):
+        w.add_dns(day, "198.51.100.23", "a.example.com", 1, 0, True)
+    w.flush()
+    w.close()
+    (base / "status.json").write_text("{}")
+    (base / "mine.txt").write_text("not the log's")
+    Store(original.history_path).close()
+    assert main(["-c", original.path, "reconfigure", "--new-identity",
+                 "--password-file", password_file]) == 0
+    out = capsys.readouterr().out
+    assert "logs account 'logs' = (removed" in out
+    assert f"deleted the original server's activity log: 2 day(s) in {base}" \
+        in out
+    assert f"note: {base / 'mine.txt'} is not part of the activity log" in out
+    assert sorted(os.listdir(base)) == ["mine.txt"]
+    new = load(original.path)
+    assert (new.logs_username, new.logs_password_hash) == ("", "")
+    log = Store(new.history_path).audit_log()
+    assert [(e["action"], e["outcome"]) for e in log] == [
+        ("reconfigure", "applied")]
+    assert ("the original server's logs account 'logs' removed; the "
+            "original server's activity log deleted (2 days)"
+            in log[0]["detail"])

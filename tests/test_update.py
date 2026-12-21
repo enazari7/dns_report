@@ -121,6 +121,7 @@ def world(tmp_path, monkeypatch):
 
     monkeypatch.setenv(updater.SOURCE_VAR, str(w.releases))
     monkeypatch.setattr(updater, "HEALTHY_WITHIN_S", 0)
+    monkeypatch.setattr(updater, "WATCH_S", 0)
     monkeypatch.setattr(updater, "systemctl", systemctl)
     monkeypatch.setattr(updater, "main_pid",
                         lambda: int(w.running.read_text().replace(".", "")))
@@ -902,3 +903,90 @@ def test_the_updater_waits_for_a_change_of_the_list(
     with dom.writing(str(deployment.domains)) as mine:
         assert not mine
     os.close(fd)
+
+
+# -- watched before it is kept; a time limit for the whole update -----------
+
+def _watching(world, monkeypatch, after):
+    """The new version answers at once; `after(n)` says, at the n-th look
+    while it is watched, what systemd and the health check say then."""
+    looks = []
+    monkeypatch.setattr(updater, "WATCH_S", 0.3)
+    monkeypatch.setattr(updater, "WATCH_EVERY_S", 0.01)
+    real_pid, real_answers = updater.main_pid, updater.answers
+
+    def now() -> dict:
+        st = json.loads((world.dir / "state.json").read_text())
+        return after(len(looks)) if st.get("stage") == "watch" else {}
+
+    def pid():
+        if json.loads((world.dir / "state.json").read_text()).get(
+                "stage") == "watch":
+            looks.append(1)
+        return now().get("pid", real_pid())
+    monkeypatch.setattr(updater, "main_pid", pid)
+    monkeypatch.setattr(updater, "n_restarts",
+                        lambda: now().get("restarts", 0))
+    monkeypatch.setattr(updater, "answers", lambda config: now().get(
+        "answers", True) and real_answers(config))
+    return looks
+
+
+@pytest.mark.parametrize("after, says", [
+    (lambda n: {"pid": 999} if n > 5 else {}, "its process changed"),
+    (lambda n: {"restarts": 1} if n > 5 else {}, "restarted by systemd"),
+    (lambda n: {"answers": False} if n > 5 else {}, "stopped answering"),
+])
+def test_a_version_that_answers_once_then_fails_is_put_back(
+        world, monkeypatch, after, says):
+    looks = _watching(world, monkeypatch, after)
+    world.release()
+    code, state = world.run()
+    assert code == 1 and state["result"] == "rolled-back", state
+    assert says in state["error"]
+    assert world.running.read_text() == "1.0.0"
+    assert len(looks) > 5
+
+
+def test_a_version_is_kept_after_a_minute_of_running_and_answering(
+        world, monkeypatch):
+    looks = _watching(world, monkeypatch, lambda n: {})
+    world.release()
+    code, state = world.run()
+    assert code == 0 and state["result"] == "ok", state
+    assert len(looks) >= 10                   # looked at all along
+    assert any(line.startswith("watching the new version for")
+               for line in state["log"])
+    assert updater.WATCH_S == 0.3 and updater.n_restarts() == 0
+
+
+def test_the_settings_say_while_the_new_version_is_watched():
+    js = (pathlib.Path(updater.__file__).parent / "static" /
+          "settings.js").read_text(encoding="utf-8")
+    assert "watch: t('upd.watch')" in js
+
+
+def test_an_update_that_takes_too_long_puts_the_old_one_back(
+        world, monkeypatch):
+    world.release()
+    path = world.releases / "v1.1.0" / "install.py"
+    text = path.read_text().replace(
+        'print("installing")', 'print("installing", flush=True)\n'
+        'import time\ntime.sleep(60)')
+    path.write_text(text)
+    (world.releases / "v1.1.0" / "install.py.sha256").write_text(
+        hashlib.sha256(text.encode()).hexdigest() + "  install.py\n")
+    monkeypatch.setattr(updater, "DEADLINE_S", 2)
+    began = time.monotonic()
+    code, state = world.run()
+    assert time.monotonic() - began < 20
+    assert code == 1 and state["result"] == "rolled-back", state
+    assert "took longer than" in state["error"]
+    assert world.running.read_text() == "1.0.0"
+
+
+def test_the_update_unit_ends_itself_if_even_that_hangs(cfg, systemd):
+    update.start(cfg, "99.1.0", "admin")
+    cmd, = systemd
+    assert f"--property=RuntimeMaxSec={updater.RUNTIME_MAX_S}" in cmd
+    assert updater.RUNTIME_MAX_S > updater.DEADLINE_S

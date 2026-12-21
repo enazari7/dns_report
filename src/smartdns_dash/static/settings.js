@@ -455,7 +455,7 @@ async function loadUpdate(force) {
 
 function updStage(stage) {
   return { start: t('upd.start'), download: t('upd.download'), backup: t('upd.backup'),
-    install: t('upd.install'), check: t('upd.check'), rollback: t('upd.rollback') }[stage] || esc(stage);
+    install: t('upd.install'), check: t('upd.check'), watch: t('upd.watch'), rollback: t('upd.rollback') }[stage] || esc(stage);
 }
 
 function updResult(run) {

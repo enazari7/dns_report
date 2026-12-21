@@ -626,6 +626,15 @@ def _reconfigure(cfg, args) -> int:
     if dropped:
         print("  [peer] pairing = (removed - it was the original server's; "
               "pair this one: smartdns-dashboard peer pair)")
+    # The account that reads the original's activity log goes with it.
+    logs_account = cfg.logs_username or cfg.logs_password_hash
+    if args.new_identity and logs_account:
+        dropped += [("auth", "logs_username", ""),
+                    ("auth", "logs_password_hash", "")]
+        print(f"  [auth] logs account {cfg.logs_username!r} = (removed - it "
+              "was the original server's; make one for this server: "
+              "smartdns-dashboard logs-account set)")
+    forgot_days: int | None = None
 
     before = [(s, k, settings.current(cfg, s, k)) for s, k, _ in todo]
     target = ", ".join([k for _, k, _ in todo] + [k for _, k, _ in secrets])
@@ -647,7 +656,13 @@ def _reconfigure(cfg, args) -> int:
                    detail="; ".join(
                        ["new identity"] * bool(args.new_identity)
                        + [f"[{s}] {k} renewed" for s, k, _ in secrets]
-                       + ["the copied peer pairing removed"] * bool(dropped)),
+                       + ["the copied peer pairing removed"]
+                       * bool(dropped and cfg.peer_api_secret)
+                       + [f"the original server's logs account "
+                          f"{cfg.logs_username!r} removed"]
+                       * bool(args.new_identity and logs_account)
+                       + [f"the original server's activity log deleted "
+                          f"({forgot_days} days)"] * bool(forgot_days)),
                    backup=os.path.basename(backup))
     if not args.new_identity:
         applied()
@@ -672,6 +687,22 @@ def _reconfigure(cfg, args) -> int:
             if restart:
                 identity.start_service()
             return 1
+        # Who used the original, and when: the original's, not this one's.
+        try:
+            forgot_days, left = identity.forget_activity(new)
+        except OSError as exc:
+            print(f"\nthe config has its new secret and password, but the "
+                  f"original's activity log could not be deleted: {exc}\n"
+                  "Run the same command again.", file=sys.stderr)
+            if restart:
+                identity.start_service()
+            return 1
+        if forgot_days:
+            print(f"  deleted the original server's activity log: "
+                  f"{forgot_days} day(s) in {new.activity_dir}")
+        for path in left:
+            print(f"  note: {path} is not part of the activity log; it was "
+                  "left as it is")
         # They hold the secrets of the server this one was cloned from.
         gone = settings.drop_backups(new.path)
         if gone:
