@@ -31,6 +31,18 @@
   --bad: #f5776d; --bad-bg: #351716; --bad-line: #6b2b27;
   --bad-fill: #c4312b;
   --s1: #338ced; --s2: #00a888; --sbad: #eb6263;         /* chart series */
+  /* Ping (static/ping.js): one colour per state, for its marks, its band (a
+     fill under the line) and its words. Checked for contrast and colour
+     blindness against --surface of each theme. */
+  --q-ok: #4cc267; --q-warn: #ecd23a; --q-bad: #f58a1f; --q-loss: #f0507e;
+  --q-z-ok: color-mix(in srgb, #4cc267 16%, transparent);
+  /* On a near-black card a yellow or orange fill turns olive or brown: here
+     they are only a faint warm tint, and the colour is carried by the strip
+     along the axis and the line at the top of each zone, at full strength. */
+  --q-z-warn: color-mix(in srgb, #ffeb3b 9%, transparent);
+  --q-z-bad: color-mix(in srgb, #ff8c00 10%, transparent);
+  --q-l-ok: #4cc267; --q-l-warn: #ecd23a; --q-l-bad: #f58a1f; --q-l-a: 1;
+  --q-ok-t: #4cc267; --q-warn-t: #ecd23a; --q-bad-t: #f58a1f; --q-loss-t: #f0507e;
   --radius: 3px; --shadow: 0 8px 24px rgba(0,0,0,.4);
 
   --font: "Vazirmatn", system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -48,6 +60,13 @@ html[data-theme="light"] {
   --bad: #b9281f; --bad-bg: #fdeae8; --bad-line: #f0bab5;
   --bad-fill: #b9281f;
   --s1: #257de0; --s2: #00a888; --sbad: #dc3c3d;
+  --q-ok: #1f9d50; --q-warn: #d6ad00; --q-bad: #e65a00; --q-loss: #c2185b;
+  --q-z-ok: color-mix(in srgb, #1f9d50 13%, transparent);
+  --q-z-warn: color-mix(in srgb, #f5c800 24%, transparent);
+  --q-z-bad: color-mix(in srgb, #ff7a00 16%, transparent);
+  --q-l-ok: var(--line-strong); --q-l-warn: var(--line-strong); --q-l-bad: var(--line-strong); --q-l-a: .7;
+  /* Darker steps of the same hues, readable as words on white. */
+  --q-ok-t: #15803d; --q-warn-t: #8f6c00; --q-bad-t: #b34d00; --q-loss-t: #b0164f;
   --shadow: 0 8px 24px rgba(16,24,32,.16);
 }
 
@@ -972,13 +991,8 @@ html[dir="rtl"] .lg-sbar { transform: scaleX(-1); }
 .ipmenu button:hover, .ipmenu button:focus-visible { background: var(--surface-2); outline: none; }
 
 /* ---------- ping (static/ping.js) ---------- */
-/* A state is a colour and a place: each lies between the lines it means. */
-:root {
-  --q-ok: #3fae5f; --q-warn: #e8cf3a; --q-bad: #e87a22; --q-loss: #d42a4e;
-  }
-html[data-theme="light"] {
-  --q-ok: #1f9d50; --q-warn: #d6ae00; --q-bad: #dd6b00; --q-loss: #c0102f;
-  }
+/* A state is a colour and a place: each lies between the lines it means.
+   The colours are the --q-* tokens of the themes, at the top. */
 .board { grid-template-areas: "fail comp" "ping ping" "chart clients" "feed feed"; }
 .p-ping { grid-area: ping; padding-bottom: 6px; }
 /* The same two columns as the board, so the plots line up with Traffic. */
@@ -989,25 +1003,39 @@ html[data-theme="light"] {
 #ovPing > .pg-stats { padding: 0 14px 0 15px; }
 #ovPing > :nth-child(n+3) { border-top: 1px solid var(--line-soft); padding-top: 6px; }
 .pg-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-.pg-head .meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; }
+.pg-head strong { font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.pg-addr { font-size: 12.5px; color: var(--fg-mid); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .pg-word { margin-inline-start: auto; white-space: nowrap; font-size: 12px; color: var(--fg-mid); }
-.pg-head.lv-warn .pg-word { color: var(--warn); font-weight: 600; }
-.pg-head.lv-bad .pg-word { color: var(--bad); font-weight: 600; }
+.pg-word svg.i { color: inherit; }
+.pg-s-ok { color: var(--q-ok-t); }
+.pg-word:is(.pg-s-warn, .pg-s-bad) { font-weight: 600; }
+.pg-s-warn { color: var(--q-warn-t); }
+.pg-s-bad { color: var(--q-bad-t); }
 .pg-stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); align-items: center; gap: 4px; }
 .pg-stats span { display: block; font-size: 11.5px; color: var(--fg-dim); white-space: nowrap; }
 .pg-stats b { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .pg-stats .pg-now b { font-size: 19px; line-height: 1.3; }
-.pg-c-warn b { color: var(--warn); }
-.pg-c-bad b { color: var(--q-bad); }
+.pg-c-ok b { color: var(--q-ok-t); }
+.pg-c-warn b { color: var(--q-warn-t); }
+.pg-c-bad b { color: var(--q-bad-t); }
+.pg-now[title], .pg-stats > [title] { cursor: help; }
 .pane h2 .pg-legend { margin: 0 0 0 0; margin-inline-start: 14px; font-weight: 400; font-size: 11.5px; }
 #ovHoursLow, #ovHoursHigh { margin-inline-start: auto; }
-.pg-c-loss b { color: var(--q-loss); }
-svg.chart .pg-zone { opacity: .1; }
-svg.chart .pg-z-ok { fill: var(--q-ok); opacity: .06; }
-.pg-z-warn { fill: var(--q-warn); }
-.pg-z-bad { fill: var(--q-bad); }
-svg.chart .pg-limit { stroke: var(--line-strong); stroke-dasharray: 2 4; opacity: .7; }
-svg.chart .pg-area { fill: var(--fg); opacity: .1; }
+.pg-c-loss b { color: var(--q-loss-t); }
+svg.chart .pg-z-ok { fill: var(--q-z-ok); }
+svg.chart .pg-z-warn { fill: var(--q-z-warn); }
+svg.chart .pg-z-bad { fill: var(--q-z-bad); }
+/* The band's own colour, at full strength, along the axis. */
+svg.chart .pg-e-ok { fill: var(--q-ok); }
+svg.chart .pg-e-warn { fill: var(--q-warn); }
+svg.chart .pg-e-bad { fill: var(--q-bad); }
+svg.chart .pg-limit { stroke: var(--line-strong); stroke-dasharray: 2 4; opacity: var(--q-l-a); }
+svg.chart .pg-l-ok { stroke: var(--q-l-ok); }
+svg.chart .pg-l-warn { stroke: var(--q-l-warn); }
+svg.chart .pg-l-bad { stroke: var(--q-l-bad); }
+html[data-theme="light"] svg.chart .pg-ceil { display: none; }
+svg.chart .pg-area { fill: var(--fg); opacity: .05; }
+svg.chart .pg-over { fill: var(--q-bad); }
 svg.chart .pg-ok { stroke: var(--q-ok); }
 svg.chart .pg-warn { stroke: var(--q-warn); }
 svg.chart .pg-bad { stroke: var(--q-bad); }
@@ -1040,6 +1068,14 @@ svg.chart .pg-loss { fill: var(--q-loss); }
 .pg-f-warn { fill: var(--q-warn); }
 .pg-f-bad { fill: var(--q-bad); }
 .pg-pin { fill: var(--fg); }
+.pg-every { margin: 4px 0 2px; }
+/* The Overview at 1366x768 shows the ping lanes too: a healthy component is
+   one line, and the destinations with failures the worst five. */
+.comp.brief { padding: 3px 0; }
+.comp.brief .comp-name .link { font: inherit; font-weight: 500; color: inherit; min-height: 0; }
+#ovFailing tr.more td { border-bottom: 0; padding-top: 4px; }
+.pg-every input { width: 72px; }
+.pg-every-help { margin-top: 2px; }
 
 @media (max-width: 1060px) {
   .board { grid-template-areas: "fail" "ping" "chart" "comp" "clients" "feed"; }

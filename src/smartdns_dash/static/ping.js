@@ -2,9 +2,11 @@
  * Overview, above Traffic and on the same time axis, and its Settings card.
  *
  * A lane per target, because each has thresholds of its own. In a lane the
- * line's colour is its height: green in the normal zone, yellow in the
- * warning zone, orange above. Lost packets hang from the top in red, longer
- * the more were lost: a minute without any answer is red from top to bottom.
+ * line is the median of each point, and its colour is its height: green in
+ * the normal zone, yellow in the warning zone, orange above. Lost packets hang
+ * from the top in red, longer the more were lost: a minute without any answer
+ * is red from top to bottom. The badge, the big number and the Lost cell are
+ * the server's judge(), the same verdict as Health and the events.
  */
 'use strict';
 
@@ -23,10 +25,25 @@ async function loadPing() {
 
 const pingMs = (v) => (v == null ? '—' : t('pg.ms', { n: num(v < 10 ? Math.round(v * 10) / 10 : Math.round(v)) }));
 const pingPct = (v) => (v == null ? '—' : t('u.pct', { n: num(v ? Math.max(0.1, Math.round(v * 10) / 10) : 0) }));
+/* One palette for a state: the badge, the number, the Lost cell, the line and
+ * the dots of Settings all take the --q-* colour of their level. */
 const PING_LEVEL = { ok: 'ok', warn: 'warn', bad: 'bad', unknown: 'unknown', off: 'idle' };
+
+/** Where it is: the address, with the port of a TCP connect. Not sent to the
+ *  read-only account. */
+function pingWhere(x) {
+  return x.host ? x.host + (x.method === 'tcp' ? ':' + x.port : '') : '';
+}
+
+/** What it is called: its label, else its address, else (for the read-only
+ *  account) its number, in the page's language. */
+function pingTitle(x) {
+  return x.label || pingWhere(x) || t('pg.targetN', { n: num(x.slot) });
+}
 
 function pingWord(x) {
   const s = x.state;
+  if (s.why === 'unreachable') return t('pg.unreachable');
   if (s.why === 'down') return t('pg.down');
   if (s.why === 'loss') return t('pg.losing');
   if (s.why === 'slow') return s.level === 'bad' ? t('pg.verySlow') : t('pg.slow');
@@ -35,6 +52,17 @@ function pingWord(x) {
 
 function pingZone(x, v) {
   return v == null ? 'loss' : v <= x.ok_ms ? 'ok' : v <= x.warn_ms ? 'warn' : 'bad';
+}
+
+/** The big number: what judge() judged, the way the badge did. [label, value, help]. */
+function pingNow(x) {
+  const s = x.state;
+  const last = x.now_age == null ? t('pg.noLast')
+    : x.now == null ? t('pg.lastLost', { a: num(x.now_age) })
+    : t('pg.lastAnswer', { v: pingMs(x.now), a: num(x.now_age) });
+  if (s.why === 'loss') return [t('pg.lost15'), pingPct(s.value), t('pg.lossHelp') + '\n' + last];
+  if (s.why === 'down') return [t('pg.lost3'), pingPct(s.value), t('pg.nowHelp') + '\n' + last];
+  return [t('pg.now3'), pingMs(s.value), t('pg.nowHelp') + '\n' + last];
 }
 
 /* ================= the chart ================= */
@@ -48,9 +76,12 @@ function pingAxis(width) {
   return { left, right, plotW, width, start, end, x: (ts) => left + ((ts - start) / (end - start)) * plotW };
 }
 
-/** High enough for the start of the warning zone: how far away is trouble? */
-function pingTop(xs) {
-  return Math.max(...xs.map((x) => x.ok_ms * 1.25), ...xs.flatMap((x) => x.series.map((p) => (p.avg || 0) * 1.12)));
+/** High enough for the start of the warning zone (how far away is trouble?),
+ *  and no higher than a bit over the warning limit: one slow minute must not
+ *  make the rest a flat line at the bottom. What is above is marked at the top. */
+function pingTop(x) {
+  const peak = Math.max(0, ...x.series.map((p) => p.med || 0)) * 1.12;
+  return Math.max(x.ok_ms * 1.25, Math.min(x.warn_ms * 1.6, peak));
 }
 
 function pingTimes(ax, y) {
@@ -65,12 +96,19 @@ function pingTimes(ax, y) {
 function pingZones(ax, y, x, max) {
   return [['ok', 0, x.ok_ms], ['warn', x.ok_ms, x.warn_ms], ['bad', x.warn_ms, max]]
     .filter((z) => z[1] < max)
-    .map(([name, from, to]) => ({ name, box: `x="${ax.left}" width="${ax.plotW}" y="${y(to)}" height="${y(from) - y(to)}"` }));
+    .map(([name, from, to]) => ({ name, top: y(to), ceil: to >= max, box: `x="${ax.left}" width="${ax.plotW}" y="${y(to)}" height="${y(from) - y(to)}"` }));
 }
 
+/** The top of each zone, a thin line in its own colour: with the strip along
+ *  the axis it carries the colour, so that the fill itself can stay faint. */
+function pingBounds(zones, ax) {
+  return zones.map((z) => `<line class="pg-limit pg-l-${z.name}${z.ceil ? ' pg-ceil' : ''}" x1="${ax.left}" x2="${ax.left + ax.plotW}" y1="${z.top}" y2="${z.top}"/>`).join('');
+}
+
+/** The median of each point: a single slow answer is not a bend. */
 function pingLine(x, ax, y, cls, clip) {
-  return linePieces(x.series, 'avg', PING.step).map((piece) => {
-    const pts = piece.map((p) => `${ax.x(p.ts + PING.step / 2).toFixed(1)} ${y(p.avg).toFixed(1)}`);
+  return linePieces(x.series, 'med', PING.step).map((piece) => {
+    const pts = piece.map((p) => `${ax.x(p.ts + PING.step / 2).toFixed(1)} ${y(p.med).toFixed(1)}`);
     return `<path class="line ${cls}" ${clip ? `clip-path="url(#${clip})"` : ''} d="M${pts.length > 1 ? pts.join('L') : pts[0] + 'h1'}"/>`;
   }).join('');
 }
@@ -86,10 +124,18 @@ function pingLoss(x, ax, top, h) {
 /** From the fastest to the slowest answer. */
 function pingArea(x, ax, y) {
   const at = (p) => ax.x(p.ts + PING.step / 2).toFixed(1);
-  return linePieces(x.series, 'avg', PING.step).filter((p) => p.length > 1).map((piece) => {
+  return linePieces(x.series, 'med', PING.step).filter((p) => p.length > 1).map((piece) => {
     const up = piece.map((p) => `${at(p)} ${y(p.max).toFixed(1)}`);
     const down = [...piece].reverse().map((p) => `${at(p)} ${y(p.min).toFixed(1)}`);
     return `<path class="pg-area" d="M${up.join('L')}L${down.join('L')}Z"/>`;
+  }).join('');
+}
+
+/** Answers above the top of the chart: a small mark at its edge. */
+function pingOver(x, ax, top, max) {
+  return x.series.filter((p) => p.max > max).map((p) => {
+    const at = ax.x(p.ts + PING.step / 2);
+    return `<path class="pg-over" d="M${(at - 3).toFixed(1)} ${top}h6l-3 4z"/>`;
   }).join('');
 }
 
@@ -121,32 +167,37 @@ function pingSvg(ax, height, top, h, label, inside) {
 function drawPingLane(el, x, last) {
   drawFitting(el, (width) => {
     const ax = pingAxis(width), top = 4, h = 58, base = top + h, height = base + (last ? 18 : 5);
-    const max = pingTop([x]), y = (v) => base - (Math.min(v, max) / max) * h;
+    const max = pingTop(x), y = (v) => base - (Math.min(v, max) / max) * h;
     const zones = pingZones(ax, y, x, max), id = (z) => `pg${x.slot}${z.name}`;
     const marks = [0, x.ok_ms, x.warn_ms].filter((v, i) => v < max && (i < 2 || y(x.ok_ms) - y(v) > 11));
-    el.innerHTML = pingSvg(ax, height, top, h, x.label, `
+    el.innerHTML = pingSvg(ax, height, top, h, pingTitle(x), `
       <defs>${zones.map((z) => `<clipPath id="${id(z)}"><rect ${z.box}/></clipPath>`).join('')}</defs>
-      ${zones.map((z) => `<rect class="pg-zone pg-z-${z.name}" ${z.box}/>`).join('')}
-      ${marks.map((v) => `<line class="${v ? 'pg-limit' : 'axis'}" x1="${ax.left}" x2="${width - ax.right}" y1="${y(v)}" y2="${y(v)}"/>
-        <text x="${ax.left - 8}" y="${y(v) + 4}" text-anchor="end">${num(v)}</text>`).join('')}
+      ${zones.map((z) => `<rect class="pg-zone pg-z-${z.name}" ${z.box}/>
+        <rect class="pg-edge pg-e-${z.name}" x="${ax.left - 3}" width="3" ${z.box.replace(/^x="[^"]*" width="[^"]*" /, '')}/>`).join('')}
+      ${pingBounds(zones, ax)}<line class="axis" x1="${ax.left}" x2="${width - ax.right}" y1="${y(0)}" y2="${y(0)}"/>
+      ${marks.map((v) => `<text x="${ax.left - 8}" y="${y(v) + 4}" text-anchor="end">${num(v)}</text>`).join('')}
       ${pingArea(x, ax, y)}${pingLoss(x, ax, top, h)}
-      ${zones.map((z) => pingLine(x, ax, y, 'pg-' + z.name, id(z))).join('')}${last ? pingTimes(ax, height - 2) : ''}`);
+      ${zones.map((z) => pingLine(x, ax, y, 'pg-' + z.name, id(z))).join('')}${pingOver(x, ax, top, max)}
+      ${last ? pingTimes(ax, height - 2) : ''}`);
     if (!x.series.length) return;
     pingHover(el, ax, x.series, (p) => [pingWhen(p.ts),
-      ['pg-k-' + pingZone(x, p.avg), pingMs(p.avg), t('pg.avg')],
-      ['', `${pingMs(p.min)} – ${pingMs(p.max)}`, t('pg.range')],
+      ['pg-k-' + pingZone(x, p.med), pingMs(p.med), t('pg.median')],
+      ['', pingMs(p.avg), t('pg.avg')],
+      [p.max > max ? 'pg-k-bad' : '', `${pingMs(p.min)} – ${pingMs(p.max)}`, p.max > max ? t('pg.over') : t('pg.range')],
       ['', pingMs(p.p95), t('pg.p95')], ['', pingMs(p.jitter), t('pg.jitter')],
       [p.lost ? 'pg-k-loss' : '', pingLostOf(p), t('pg.lost')]]);
   });
 }
 
 function pingStats(x) {
-  const s = x.stats;
-  const cell = (name, value, cls) => `<div class="${cls || ''}"><span>${name}</span><b><bdi>${value}</bdi></b></div>`;
-  const loss = !s.lost ? '' : s.loss >= x.loss_bad ? 'pg-c-bad' : s.loss >= x.loss_warn ? 'pg-c-warn' : '';
-  return cell(t('pg.now'), pingMs(x.now), 'pg-now pg-c-' + pingZone(x, x.now))
+  const s = x.stats, st = x.state, level = PING_LEVEL[st.level] || 'unknown';
+  const cell = (name, value, cls, help) => `<div class="${cls || ''}"${help ? ` title="${esc(help)}"` : ''}><span>${name}</span><b><bdi>${value}</bdi></b></div>`;
+  const [label, value, help] = pingNow(x);
+  /* The loss that is judged, over the same 15 minutes, in the colour of its verdict. */
+  const lost = st.loss_level && st.loss_level !== 'ok' ? 'pg-c-' + st.loss_level : '';
+  return cell(label, value, 'pg-now pg-c-' + level, help)
     + cell(t('pg.avg'), pingMs(s.avg)) + cell(t('pg.p95'), pingMs(s.p95))
-    + cell(t('pg.jitter'), pingMs(s.jitter)) + cell(t('pg.lost'), pingPct(s.loss), loss);
+    + cell(t('pg.jitter'), pingMs(s.jitter)) + cell(t('pg.lost15'), pingPct(st.loss), lost, t('pg.lossHelp'));
 }
 
 function drawPing() {
@@ -156,11 +207,15 @@ function drawPing() {
   /* One range for both charts, on the upper one. */
   $(xs.length ? 'ovHoursHigh' : 'ovHoursLow').append($('ovHours'));
   if (!xs.length) return;
-  $('ovPing').innerHTML = xs.map((x) => `<div class="pg-lane"><div class="pg-head lv-${PING_LEVEL[x.state.level]}">
-    <strong><bdi>${esc(x.label)}</bdi></strong>
-    <span class="meta mono">${esc((x.host || '') + (x.host && x.method === 'tcp' ? ':' + x.port : ''))}</span>
-    <span class="pg-word" title="${esc(x.error || '')}">${icon(PING_LEVEL[x.state.level])} ${pingWord(x)}</span></div>
-    <div class="pg-plot"></div></div><div class="pg-stats">${pingStats(x)}</div>`).join('');
+  $('pgEveryNote').textContent = ' · ' + t('pg.legend', { n: num(PING.interval) });
+  $('ovPing').innerHTML = xs.map((x) => {
+    const level = PING_LEVEL[x.state.level] || 'unknown', where = pingWhere(x);
+    return `<div class="pg-lane"><div class="pg-head">
+    <strong><bdi>${esc(pingTitle(x))}</bdi></strong>
+    ${x.label && where ? `<span class="pg-addr mono">${esc(where)}</span>` : ''}
+    <span class="pg-word pg-s-${level}" title="${esc(x.error || '')}">${icon(level)} ${pingWord(x)}</span></div>
+    <div class="pg-plot"></div></div><div class="pg-stats">${pingStats(x)}</div>`;
+  }).join('');
   $('ovPing').querySelectorAll('.pg-plot').forEach((el, i) => drawPingLane(el, xs[i], i === xs.length - 1));
 }
 
@@ -175,7 +230,7 @@ function pingRows() {
 function pingRowHtml(r) {
   const id = (k) => `pg-${r.slot}-${k}`;
   const input = (k, more) => `<input id="${id(k)}" data-k="${k}" value="${esc(String(r[k]))}" data-writes ${more}>`;
-  const number = (k, min, max, words) => input(k, `type="number" min="${min}" max="${max}" step="any" dir="ltr" aria-label="${words}"`);
+  const number = (k, min, max, words, cls) => input(k, `type="number" min="${min}" max="${max}" step="any" dir="ltr" aria-label="${words}"${cls ? ` class="${cls}"` : ''}`);
   const field = (k, words, html) => `<div class="pg-f pg-f-${k}"><label for="${id(k)}">${words}</label>${html}</div>`;
   const dot = (level, sign) => `<i class="pg-dot pg-b-${level}"></i>${sign}`;
   return `<fieldset class="pg-row" data-slot="${r.slot}">
@@ -185,7 +240,7 @@ function pingRowHtml(r) {
     ${field('host', t('pg.target'), input('host', `type="text" dir="ltr" spellcheck="false" autocomplete="off" placeholder="${esc(t('pg.targetPh'))}"`))}
     ${field('method', t('pg.method'), `<span class="pg-pair"><select id="${id('method')}" data-k="method" data-writes>
       <option value="icmp">${t('pg.icmp')}</option><option value="tcp" ${r.method === 'tcp' ? 'selected' : ''}>${t('pg.tcp')}</option></select>
-      ${r.method === 'tcp' ? number('port', 1, 65535, t('pg.port')) : ''}</span>`)}
+      ${number('port', 1, 65535, t('pg.port'), r.method === 'tcp' ? '' : 'hidden')}</span>`)}
     ${field('source', t('pg.source'), `<select id="${id('source')}" data-k="source" data-writes><option value="">${t('pg.auto')}</option>${
       PING_FORM.sources.map((s) => `<option ${s === r.source ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>`)}
     ${field('ok_ms', t('pg.latency'), `<span class="pg-pair">${dot('ok', '≤')}${number('ok_ms', 1, 1900, t('pg.okMs'))}
@@ -216,40 +271,72 @@ function pingResultHtml(r) {
       t('pg.use', { o: num(got.ok_ms), w: num(got.warn_ms) })}</button>` : ''}`;
 }
 
-function drawPingForm() {
+function pingCost() {
+  const n = PING_FORM.rows.filter((r) => r.enabled && r.host).length, every = PING_FORM.interval;
+  $('pgCost').textContent = n && every >= 5 ? t('pg.cost', { d: num(Math.round((n * 86400) / every)) }) : '';
+}
+
+/** The form, drawn whole: when it comes from the server, or in another
+ *  language. Not while somebody types in it: that would take the focus away. */
+function drawPingForm(again) {
   if (!SET) return;
   $('setPingCard').classList.toggle('hidden', !SET.ping);
   if (!SET.ping) return;
+  const drawn = $('setPing').dataset.lang === LANG && $('setPing').innerHTML;
+  if (PING_DIRTY && drawn && again !== true) { pingCost(); return; }
   if (!PING_DIRTY) PING_FORM = pingRows();
   $('setPing').innerHTML = PING_FORM.rows.map(pingRowHtml).join('');
+  $('setPing').dataset.lang = LANG;
   $('pgEvery').value = PING_FORM.interval;
-  const n = PING_FORM.rows.filter((r) => r.enabled && r.host).length;
-  $('pgCost').textContent = n ? t('pg.cost', { d: num(Math.round((n * 86400) / PING_FORM.interval)) }) : '';
+  pingCost();
   applyRole();
 }
 
+/** What depends on a row's values, changed where it is: the field being
+ *  edited keeps its focus and its caret, and Tab goes on to the next one. */
+function pingRowRefresh(el, r) {
+  const at = (sel) => el.querySelector(sel) || {};
+  at('[data-k="enabled"]').checked = r.enabled;
+  if (at('[data-k="port"]').classList) at('[data-k="port"]').classList.toggle('hidden', r.method !== 'tcp');
+  at('.pg-test').disabled = !r.host;
+  at('.pg-result').innerHTML = pingResultHtml(r);
+  pingCost();
+}
+
 $('setPing').addEventListener('change', (e) => {
-  const r = PING_FORM.rows[e.target.closest('.pg-row').dataset.slot - 1], k = e.target.dataset.k;
+  const el = e.target.closest('.pg-row');
+  if (!el) return;
+  const r = PING_FORM.rows[el.dataset.slot - 1], k = e.target.dataset.k;
   PING_DIRTY = true;
   r[k] = e.target.type === 'checkbox' ? e.target.checked : e.target.value.trim();
   if (k === 'host') r.enabled = !!r.host;
   if (['host', 'method', 'port', 'source'].includes(k)) delete PING_TESTS[r.slot];
-  drawPingForm();
+  pingRowRefresh(el, r);
 });
-$('pgEvery').addEventListener('change', () => { PING_DIRTY = true; PING_FORM.interval = +$('pgEvery').value; drawPingForm(); });
+$('pgEvery').addEventListener('change', () => {
+  PING_DIRTY = true;
+  PING_FORM.interval = +$('pgEvery').value;
+  pingCost();
+});
 $('setPing').addEventListener('click', async (e) => {
-  const row = e.target.closest('.pg-row');
-  if (!row) return;
-  const r = PING_FORM.rows[row.dataset.slot - 1], got = PING_TESTS[r.slot];
-  if (e.target.closest('.pg-use')) { PING_DIRTY = true; r.ok_ms = got.ok_ms; r.warn_ms = got.warn_ms; drawPingForm(); }
+  const el = e.target.closest('.pg-row');
+  if (!el) return;
+  const r = PING_FORM.rows[el.dataset.slot - 1], got = PING_TESTS[r.slot];
+  if (e.target.closest('.pg-use')) {
+    PING_DIRTY = true;
+    r.ok_ms = got.ok_ms; r.warn_ms = got.warn_ms;
+    (el.querySelector('[data-k="ok_ms"]') || {}).value = r.ok_ms;
+    (el.querySelector('[data-k="warn_ms"]') || {}).value = r.warn_ms;
+    pingRowRefresh(el, r);
+  }
   if (!e.target.closest('.pg-test')) return;
   PING_TESTS[r.slot] = { busy: true };
   PING_DIRTY = true;          // the result belongs to what is in the form
-  drawPingForm();
+  pingRowRefresh(el, r);
   try {
     PING_TESTS[r.slot] = await post('/api/settings/ping/test', r);
   } catch (err) { PING_TESTS[r.slot] = { error: err.message }; }
-  drawPingForm();
+  pingRowRefresh(el, r);
 });
 
 $('pgSave').addEventListener('click', async () => {
@@ -263,14 +350,14 @@ $('pgSave').addEventListener('click', async () => {
     loadPing();
   } catch (e) { $('pgOut').innerHTML = alertBox('error', esc(e.message)); }
   $('pgSave').disabled = false;
-  drawPingForm();
+  drawPingForm(true);
 });
 
 document.addEventListener('sd:traffic', () => {
   if (!PING || PING.hours !== OV_HOURS) loadPing(); else drawPing();
 });
 document.addEventListener('sd:tab', drawPing);
-document.addEventListener('sd:redraw', () => { drawPing(); drawPingForm(); });
-document.addEventListener('sd:settings', drawPingForm);
+document.addEventListener('sd:redraw', () => { drawPing(); drawPingForm(true); });
+document.addEventListener('sd:settings', () => drawPingForm());
 setInterval(() => { if (TAB === 'overview' && !document.hidden) loadPing(); }, 15000);
 loadPing();
