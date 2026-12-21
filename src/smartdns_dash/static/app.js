@@ -1395,9 +1395,9 @@ function ipMenuOpen(btn) {
     const go = e.target.closest('[data-ipgo]');
     if (!go) return;
     ipMenuClose();
-    const now = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
     if (go.dataset.ipgo === 'profile') location.hash = 'logs/ip/' + encodeURIComponent(ip) + '?r=7d';
-    if (go.dataset.ipgo === 'complaint') location.hash = 'logs/complaint/' + encodeURIComponent(ip) + '/' + encodeURIComponent(now);
+    /* The address alone: the Logs fill in the server's own time, not this browser's. */
+    if (go.dataset.ipgo === 'complaint') location.hash = 'logs/complaint/' + encodeURIComponent(ip);
     if (go.dataset.ipgo === 'watch') { showTab('debug'); $('dbgClient').value = ip; dbgLoad(ip); }
     if (go.dataset.ipgo === 'copy' && navigator.clipboard) navigator.clipboard.writeText(ip);
   });

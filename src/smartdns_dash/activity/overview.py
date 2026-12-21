@@ -1,10 +1,13 @@
 """The top of the Logs place: is it recording, how much is kept, how long
 the disk lasts, and what is wrong, in plain words with the fix.
 
-Everything here is cheap (a directory listing, a statvfs, three small reads
-of today's file): the header is refreshed while the place is open. The day
-files count their own rows as they are written (store.add_counts), so
-nothing is unpacked to say how much is in them.
+Everything here is cheap (a directory listing, a statvfs, a few small reads
+of the day files): the header is refreshed while the place is open. The day
+files count their own rows as they are written (store.add_counts), per hour
+since 1.9.1, so nothing is unpacked to say how much is in them. "Today" is
+the server's own day: the hours of the UTC day files that overlap it. How
+many addresses and names it saw comes from `seen` of those files, and is
+kept for a while (LocalDay).
 
 `plan()` is the one model of retention: what a set of settings keeps, how
 big that gets, and what it would delete now. The header, the settings
@@ -14,6 +17,7 @@ preview and the collector's housekeeping all ask it.
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -152,6 +156,102 @@ def _disk(base: str) -> tuple[int, int]:
     return st.f_blocks * st.f_frsize, st.f_bavail * st.f_frsize
 
 
+def local_midnight(now: float) -> int:
+    """The start of the server's own day."""
+    t = time.localtime(now)
+    return int(time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0,
+                            -1)))
+
+
+class LocalDay:
+    """How many addresses and names the server's day saw: the union over
+    the UTC day files it overlaps, from `seen` (a scan of each). Kept for
+    KEEP_S, longer if it took long (100 times what it took), never longer
+    than MAX_S."""
+    KEEP_S = 20
+    MAX_S = 300
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._got: dict = {}
+
+    def distinct(self, key: tuple, parts: list[tuple[str, int]]
+                 ) -> tuple[int, int]:
+        with self._lock:
+            got = self._got.get(key)
+            if got and time.monotonic() < got[0]:
+                return got[1]
+            began = time.monotonic()
+            ips: set[str] = set()
+            names: set[str] = set()
+            for path, mask in parts:
+                try:
+                    a, b = store.seen_in(path, mask)
+                except sqlite3.Error:
+                    continue
+                ips |= a
+                names |= b
+            took = time.monotonic() - began
+            out = (len(ips), len(names))
+            self._got = {key: (time.monotonic() + min(
+                self.MAX_S, max(self.KEEP_S, 100 * took)), out)}
+            return out
+
+
+LOCAL_DAY = LocalDay()
+
+
+def today_counts(base: str, have: dict[str, dict], now: float) -> dict:
+    """The header's "today": the server's day, counted by whole UTC hours
+    from the one in which it began (east or west of UTC by a part of an
+    hour, that is a little before its midnight). A day file begun before
+    1.9.1 has no hourly counts: then, as before, the UTC day of the log,
+    since its start, and `basis` says so."""
+    midnight = local_midnight(now)
+    first, last = midnight // 3600, int(now) // 3600
+    files: list[tuple[str, int]] = []           # (day, its first hour)
+    day = store._utc_midnight(store.day_of(first * 3600))
+    while day <= last * 3600:
+        files.append((store.day_of(day), day // 3600))
+        day += 86400
+    sums = dict.fromkeys(store.COUNTS, 0)
+    parts: list[tuple[str, int]] = []
+    local = True
+    for d, h0 in files:
+        e = have.get(d)
+        if e is None:
+            continue                           # nothing recorded that day
+        path = store.hot_path(base, d)
+        hours = store.hour_counts(path) if e["kind"] == "hot" else None
+        if hours is None:
+            local = False
+            break
+        span = [h for h in range(24) if first <= h0 + h <= last]
+        for k in store.COUNTS:
+            sums[k] += sum(hours[k][h] for h in span)
+        parts.append((path, sum(1 << h for h in span)))
+    zone = time.strftime("%z", time.localtime(now))
+    if local:
+        ips, names = LOCAL_DAY.distinct(
+            (first, tuple(parts)), parts) if parts else (0, 0)
+        since = first * 3600
+        return {**sums, "ips": ips, "names": names, "whole": True,
+                "basis": "local", "since_ts": since, "midnight_ts": midnight,
+                "early": since < midnight,
+                "since": time.strftime("%H:%M", time.localtime(since)),
+                "zone": zone}
+    # The log's own day, as 1.9.0 counted it.
+    today = store.day_of(now)
+    counts = {}
+    if have.get(today, {}).get("kind") == "hot":
+        counts = store.day_counts(store.hot_path(base, today))
+    since = store._utc_midnight(today)
+    return {**counts, "basis": "log", "since_ts": since,
+            "midnight_ts": midnight, "early": False,
+            "since": time.strftime("%H:%M", time.localtime(since)),
+            "zone": time.strftime("%z", time.localtime(since))}
+
+
 def header(cfg: Config, now: float | None = None) -> dict:
     """Everything the status header of the Logs place shows."""
     now = time.time() if now is None else now
@@ -163,16 +263,12 @@ def header(cfg: Config, now: float | None = None) -> dict:
     p = plan(have, today, pol, disk_total)
     used = sum(e["bytes"] for e in have.values())
     st = collector.read_status(cfg) or {}
-    counts = {}
-    if have.get(today, {}).get("kind") == "hot":
-        counts = store.day_counts(store.hot_path(base, today))
     beat = float(st.get("updated") or 0)
     state = ("off" if not cfg.activity_enabled else
              st.get("state") or "starting")
     where = st.get("interfaces") or {}
     if not where and cfg.activity_interfaces:
         where = {"interfaces": cfg.activity_interfaces, "source": "config"}
-    day_start = store._utc_midnight(today)
     hot = sorted(d for d, e in have.items() if e["kind"] == "hot")
     arch = sorted(d for d, e in have.items() if e["kind"] == "archive")
     out = {
@@ -187,10 +283,7 @@ def header(cfg: Config, now: float | None = None) -> dict:
         "failed_since": st.get("failed_since"),
         "last_answer": st.get("last_answer"),
         "heartbeat": beat or None, "now": now,
-        "today": {**counts, "since": time.strftime(
-            "%H:%M", time.localtime(day_start)),
-            "since_ts": day_start,
-            "zone": time.strftime("%z", time.localtime(day_start))},
+        "today": today_counts(base, have, now),
         "disk": {"used": used, "limit": p["limit"], "free": disk_free,
                  "total": disk_total, "share": round(100 * used / p["limit"],
                                                      1) if p["limit"] else
@@ -225,13 +318,16 @@ class Now:
         self._got: dict = {}
         self._until = 0.0
 
+    MAX_S = 60
+
     def view(self) -> dict:
         with self._lock:
             if time.monotonic() >= self._until:
                 began = time.monotonic()
                 self._got = self._read()
                 took = time.monotonic() - began
-                self._until = time.monotonic() + max(self.KEEP_S, 100 * took)
+                self._until = time.monotonic() + min(
+                    self.MAX_S, max(self.KEEP_S, 100 * took))
             return self._got
 
     def _read(self) -> dict:
@@ -250,6 +346,52 @@ class Now:
         finally:
             day.close()
         return out
+
+
+# -- days that may miss rows -------------------------------------------------
+# Until 1.9.0 a restart of the dashboard wrote over what the recorder had
+# written earlier in the same hour. Day files say which version began them
+# since 1.9.1 (meta 'writer'); for older ones only the date tells.
+GAP_FROM = (1, 9, 0)
+
+
+def _version(v: str) -> tuple[int, ...]:
+    return tuple(int(x) for x in re.findall(r"\d+", str(v or ""))[:3])
+
+
+def gap_cutoff(cfg: Config, updates: list[dict]) -> float | None:
+    """When this server first ran 1.9.0 or newer: the first update to such
+    a version in the audit log; else when 1.9.1 first ran here, which is
+    later, so no day that may miss rows is left out."""
+    done = [float(u["ts"]) for u in updates
+            if u.get("action") == "update" and u.get("outcome") == "applied"
+            and _version(u.get("target")) >= GAP_FROM]
+    if done:
+        return min(done)
+    first = collector.note_first_start(cfg).get("first_start") or {}
+    return float(first["ts"]) if first.get("ts") else None
+
+
+def gap_notice(cfg: Config, updates: list[dict]) -> dict | None:
+    """For the operator, once: days recorded before this server ran 1.9.0
+    may miss rows. None when dismissed, or when no such day is kept."""
+    base = cfg.activity_dir
+    if not os.path.isdir(base):
+        return None
+    if collector.read_notes(cfg).get("gap_dismissed"):
+        return None
+    cutoff = gap_cutoff(cfg, updates)
+    if cutoff is None:
+        return None
+    last = store.day_of(cutoff)
+    days = [d for d, e in store.days(base).items() if d <= last and not (
+        e["kind"] == "hot"
+        and store.meta(store.hot_path(base, d), "writer"))]
+    if not days:
+        return None
+    t = time.localtime(cutoff)
+    return {"since_ts": cutoff, "date": time.strftime("%Y-%m-%d", t),
+            "days": len(days), "first": min(days)}
 
 
 def _why(where: dict) -> str:

@@ -1829,12 +1829,29 @@ def test_the_last_answer_is_known_after_a_restart(act_cfg):
 
 
 def test_the_header_says_whose_day_it_is(act_cfg, monkeypatch):
+    """1.9.1: "today" is the server's day, counted by whole hours of the
+    log from the one in which it began; a day begun by 1.9.0 cannot be
+    split by hour, and is counted from the log's day start, as it says."""
     from smartdns_dash.activity import overview
+    monkeypatch.setattr(overview, "LOCAL_DAY", overview.LocalDay())
     monkeypatch.setenv("TZ", "Asia/Kathmandu")          # +05:45
     time.tzset()
     try:
+        # 20:05 there: the day began at 18:15 UTC, in the hour from 18:00,
+        # which is 23:45 the evening before.
         today = overview.header(act_cfg, now=T0)["today"]
-        assert (today["since"], today["zone"]) == ("05:45", "+0545")
+        assert (today["basis"], today["since"], today["zone"],
+                today["early"]) == ("local", "23:45", "+0545", True)
+        assert today["midnight_ts"] - today["since_ts"] == 15 * 60
+        w = store.Writer(act_cfg.activity_dir)
+        w.add_dns(T0, CLIENT, "a.example.com", 1, 0, True)
+        w.flush()
+        w.day(DAY).db.execute("DELETE FROM meta WHERE k = 'hourly'")
+        w.close()
+        today = overview.header(act_cfg, now=T0)["today"]
+        assert (today["basis"], today["since"], today["zone"],
+                today["early"]) == ("log", "05:45", "+0545", False)
+        assert today["answers"] == 1
     finally:
         monkeypatch.undo()
         time.tzset()
@@ -1898,3 +1915,562 @@ def test_thirty_days_never_reach_an_archived_day(tmp_path, monkeypatch, zone,
     finally:
         monkeypatch.undo()
         time.tzset()
+
+
+# --------------------------------------------------------------------------
+# 1.9.1: the recorder never stops reading, the log's limits, the searches
+# --------------------------------------------------------------------------
+
+def test_the_reader_keeps_reading_while_housekeeping_is_slow(act_cfg,
+                                                             monkeypatch):
+    """Archiving a busy day takes a minute or more; the kernel's ring holds
+    a few seconds. The capture goes on, and so does the status file."""
+    import threading
+    t = [time.time()]
+    busy = threading.Event()
+    done = threading.Event()
+    seen = {"packets": [], "status": 0, "nice": None}
+
+    def slow(*a, **kw):
+        seen["nice"] = os.getpriority(os.PRIO_PROCESS,
+                                      threading.get_native_id())
+        busy.set()
+        done.wait(5)
+        busy.clear()
+        return []
+    monkeypatch.setattr(store, "housekeeping", slow)
+
+    class Steady(FakeCapture):
+        def read(self, sink, wait_ms=500):
+            t[0] += 1
+            self.queue = [(int(t[0]), udp4(dns()))]
+            time.sleep(0.002)
+            return super().read(sink, wait_ms)
+    c = coll.Collector(act_cfg, capture=Steady, clock=lambda: t[0],
+                       where=HERE)
+    write = c.write_status
+
+    def counted():
+        if busy.is_set():
+            seen["status"] += 1
+        write()
+    c.write_status = counted
+    start = {}
+    first = t[0]
+
+    def until():
+        if t[0] - first > 4000:            # it never got to read meanwhile
+            done.set()
+            return True
+        if busy.is_set():
+            start.setdefault("t", t[0])
+            seen["packets"].append(c.cap.packets)
+            if t[0] - start["t"] > 200:
+                done.set()
+                return True
+        return t[0] - (start.get("t") or t[0]) > 200 or done.is_set()
+    c.run(until=until)
+    grew = seen["packets"]
+    assert grew and grew[-1] - grew[0] >= 150          # read all along
+    assert seen["status"] >= 3                         # every minute
+    main = os.getpriority(os.PRIO_PROCESS, 0)
+    assert seen["nice"] is not None and seen["nice"] > main
+    assert coll.read_status(act_cfg)["state"] == "stopped"
+
+
+def test_kernel_drops_are_added_up_since_the_start(act_cfg):
+    class Lossy(FakeCapture):
+        def stats(self):                 # since the last call, as the kernel
+            return {"kernel_packets": 100, "kernel_drops": 3}
+    c = coll.Collector(act_cfg, capture=Lossy, where=HERE)
+    c.write_status()
+    c.write_status()
+    st = coll.read_status(act_cfg)
+    assert st["kernel_drops"] == 3
+    assert (st["kernel_drops_total"], st["kernel_packets_total"]) == (6, 200)
+
+
+def test_a_second_recorder_ends_at_once(act_cfg, capsys):
+    act_cfg.activity_enabled = True
+    fd = coll.take_lock(act_cfg)
+    assert fd is not None
+    try:
+        assert coll.take_lock(act_cfg) is None
+        # It ends before it opens anything: no capture, no status written.
+        assert coll.main(act_cfg) == coll.EXIT_BUSY
+        assert "another recorder is running already" in \
+            capsys.readouterr().out
+        assert coll.read_status(act_cfg) is None
+    finally:
+        os.close(fd)
+    fd = coll.take_lock(act_cfg)
+    assert fd is not None
+    os.close(fd)
+
+
+def test_a_day_file_says_which_version_began_it(tmp_path):
+    from smartdns_dash import __version__
+    w = store.Writer(str(tmp_path))
+    w.add_dns(T0, CLIENT, "a.example.com", 1, 0, True)
+    w.flush()
+    w.close()
+    assert store.meta(store.hot_path(str(tmp_path), DAY), "writer") == \
+        __version__
+
+
+def _big_day(base, minutes, names=20):
+    """One address, `names` names every minute: rows grow with the minutes,
+    and the addresses and names stay the same."""
+    w = store.Writer(base)
+    day0 = store._utc_midnight(DAY)
+    for m in range(minutes):
+        for n in range(names):
+            w.add_dns(day0 + m * 60, CLIENT, f"n{n}.example.com", 1, 0, True)
+        if m % 60 == 59:
+            w.flush()
+    w.flush()
+    w.close()
+    return store.Query(day0, day0 + 86400, CLIENT)
+
+
+def test_an_export_holds_its_limit_not_the_day(tmp_path):
+    import tracemalloc
+    peaks = []
+    for minutes in (60, 600):
+        base = str(tmp_path / str(minutes))
+        q = _big_day(base, minutes)
+        tracemalloc.start()
+        lines, count = search.csv_lines(base, q, limit=50)
+        text = "".join(lines)
+        peaks.append(tracemalloc.get_traced_memory()[1])
+        tracemalloc.stop()
+        rows = [r for r in csv.reader(io.StringIO(text))
+                if r and not r[0].startswith("#")][1:]
+        assert len(rows) == 50 and count == {"rows": 50, "capped": True}
+        assert [int(r[1]) for r in rows] == sorted(int(r[1]) for r in rows)
+        assert rows[0][4] == "n0.example.com"           # the first minute
+    small, big = peaks
+    assert big < small * 1.5 + 100_000, peaks
+
+
+def test_an_export_is_a_job_that_stops_when_its_reader_goes_away(tmp_path):
+    base = str(tmp_path)
+    q = _big_day(base, 240)
+    jobs = search.Jobs(base)
+    exp = search.Export(jobs, "me", base, q, limit=10)
+    text = []
+    while (chunk := exp.next()) is not None:
+        text.append(chunk)
+    assert exp.count == {"rows": 10, "capped": True}
+    assert "# stopped at 10 rows" in "".join(text)
+    # Gone after the first chunk: the job is cancelled and ends.
+    exp = search.Export(jobs, "me", base, q, limit=4000)
+    assert exp.next().startswith("# An address is not a person")
+    exp.stop()
+    for _ in range(100):
+        if exp.job.done:
+            break
+        time.sleep(0.05)
+    assert exp.job.done and exp.job.cancel.is_set()
+    assert exp.count["rows"] < 4000
+    # It is one of the session's jobs: a third one cancels it, the oldest.
+    exp = search.Export(jobs, "me", base, q, limit=4000)
+    a = jobs.run("me", q, lambda c, p: (time.sleep(0.3), {})[1])
+    jobs.run("me", q, lambda c, p: {})
+    assert exp.job.cancel.is_set() and not a.cancel.is_set()
+
+
+def test_an_export_is_audited_when_it_starts(seeded, monkeypatch):
+    started = []
+    real = search.Export.__init__
+
+    def spy(self, *a, **kw):
+        started.append([(e["action"], e["outcome"]) for e in log()])
+        real(self, *a, **kw)
+    monkeypatch.setattr(search.Export, "__init__", spy)
+    with _app(seeded) as c:
+        _login(c, *LOGS)
+
+        def log():
+            return _audit(c)
+        r = c.post("/api/activity/export", headers=c.h, json={"ip": CLIENT})
+        assert r.status_code == 200
+        # Before a row was read, the audit log had it.
+        assert ("logs:export", "started") in started[0]
+        got = [(e["outcome"], e["detail"]) for e in _audit(c)
+               if e["action"] == "logs:export"]
+        assert [o for o, _ in got] == ["applied", "started"]
+        assert "2 rows" in got[0][1]
+
+
+def _slow_blobs(monkeypatch, s=0.004):
+    """A slow disk: every blob takes a while to read."""
+    import zlib as real
+
+    class Slow:
+        error = real.error
+
+        @staticmethod
+        def decompress(b):
+            time.sleep(s)
+            return real.decompress(b)
+
+        compress = staticmethod(real.compress)
+    monkeypatch.setattr(store, "zlib", Slow)
+
+
+def _many_ips(base, n=300):
+    w = store.Writer(base)
+    for i in range(n):
+        ip = f"198.51.{100 + i // 250}.{i % 250 + 1}"
+        w.add_dns(T0 + i % 60, ip, "game.example.com", 1, 0, True)
+    w.flush()
+    w.close()
+
+
+def test_a_search_of_a_fast_day_stops_when_cancelled(tmp_path, monkeypatch):
+    import threading
+
+    from smartdns_dash.activity import views
+    base = str(tmp_path)
+    _many_ips(base)
+    _slow_blobs(monkeypatch)
+    q = search.make_query("", "", T0 - 1800, T0 + 1800)
+    stop = threading.Event()
+    threading.Timer(0.1, stop.set).start()
+    began = time.monotonic()
+    got = views.time_slice(base, q, cancelled=stop.is_set)
+    assert time.monotonic() - began < 0.6              # not 300 blobs
+    assert got["cancelled"] and got["total"] < 300
+
+
+def test_a_third_search_cancels_the_oldest(tmp_path, monkeypatch):
+    from smartdns_dash.activity import views
+    base = str(tmp_path)
+    _many_ips(base)
+    _slow_blobs(monkeypatch, 0.002)
+    q = search.make_query("", "", T0 - 1800, T0 + 1800)
+    jobs = search.Jobs(base)
+
+    def work(c, p):
+        return views.time_slice(base, q, views.Filters(), c, p)
+    a = jobs.run("me", q, work)
+    time.sleep(0.05)
+    b = jobs.run("me", q, work)
+    time.sleep(0.05)
+    c = jobs.run("me", q, work)
+    for j in (a, b, c):
+        for _ in range(200):
+            if j.done:
+                break
+            time.sleep(0.02)
+    assert a.result["cancelled"] is True
+    assert b.result["cancelled"] is False and c.result["cancelled"] is False
+    assert b.result["total"] == c.result["total"] == 300
+    assert jobs.run("other", q, lambda c_, p: {}).cancel.is_set() is False
+    assert not hasattr(search.Jobs, "start") and \
+        not hasattr(search, "available")
+
+
+def test_at_the_limit_the_oldest_archived_day_goes_at_once(act_cfg):
+    """With delete-oldest, crossing the limit frees room in the minute,
+    not at the next hour; it stops only when no archived day is left."""
+    base, now = act_cfg.activity_dir, time.time()
+    have = _kept(base, now, archived=(40, 39, 38), hot=(0,))
+    arch = sorted(d for d, e in have.items() if e["kind"] == "archive")
+    c = coll.Collector(act_cfg, capture=FakeCapture, where=HERE)
+    act_cfg.activity_at_limit = "delete-oldest"
+    act_cfg.activity_max_gb = (store.dir_bytes(base)
+                               - have[arch[0]]["bytes"] // 2) / GB
+    c.minute()
+    assert not c.capped
+    assert arch[0] not in store.days(base) and arch[1] in store.days(base)
+    assert [(e["day"], e["why"]) for e in c.last_housekeeping] == [
+        (arch[0], "over the size limit")]
+    act_cfg.activity_max_gb = 1 / GB                    # nothing fits
+    c.minute()
+    assert c.capped and c.disk["why"] == "limit"
+    assert not [d for d, e in store.days(base).items()
+                if e["kind"] == "archive"]
+    c.writer.close()
+
+
+def test_a_late_row_for_an_archived_day_is_refused(tmp_path):
+    """It made a new hot file that hid the archive; the next housekeeping
+    then archived it over the old archive (the day's rows were lost)."""
+    base = str(tmp_path)
+    day0 = store._utc_midnight(DAY)
+    w = store.Writer(base)
+    for i in range(100):
+        w.add_dns(day0 + 3600 + i, CLIENT, f"n{i}.example.com", 1, 0, True)
+    w.flush()
+    w.close()
+    hot = store.hot_path(base, DAY)
+    legacy = pathlib.Path(hot).read_bytes()             # as 1.9.0 could leave it
+    store.archive_day(base, DAY)
+    q = search.make_query(CLIENT, "", day0, day0 + 86400)
+    assert search.search(base, q)["total"] == 100
+    w = store.Writer(base)                      # a late row: a clock step
+    w.add_conn(day0 + 86399, CLIENT, "late.example.com", 1, 1, 1.0, 0)
+    w.add_dns(day0 + 86399, CLIENT, "late.example.com", 1, 0, True)
+    w.add_dns(day0 + 86399, CLIENT, "late.example.com", 1, 0, True)
+    w.flush()
+    assert w.late == 3 and w.open_days() == []
+    w.close()
+    assert store.days(base)[DAY]["kind"] == "archive"
+    assert not os.path.exists(store.hot_path(base, DAY))
+    store.housekeeping(base, day0 + 3 * 86400 + 7200, store.Policy(1, 30), 0)
+    assert search.search(base, q)["total"] == 100
+    # And an archive is never written over by a hot file of its day.
+    with open(hot, "wb") as fh:
+        fh.write(legacy)
+    before = pathlib.Path(store.archive_path(base, DAY)).read_bytes()
+    with pytest.raises(store.ArchiveExists):
+        store.archive_day(base, DAY)
+    done = store.housekeeping(base, day0 + 3 * 86400 + 7200,
+                              store.Policy(1, 30), 0)
+    assert [(d["day"], d["action"]) for d in done] == [(DAY, "kept")]
+    assert pathlib.Path(store.archive_path(base, DAY)).read_bytes() == before
+
+
+def test_an_archive_cut_short_after_it_was_put_in_place_is_finished(
+        tmp_path, monkeypatch):
+    base = str(tmp_path)
+    _fill(base, T0, n_ips=5)
+    real = store._drop_hot
+    monkeypatch.setattr(store, "_drop_hot", lambda src: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        store.archive_day(base, DAY)             # cut before the hot goes
+    monkeypatch.setattr(store, "_drop_hot", real)
+    before = pathlib.Path(store.archive_path(base, DAY)).read_bytes()
+    store.archive_day(base, DAY)                 # finishes: the hot goes
+    assert not os.path.exists(store.hot_path(base, DAY))
+    assert pathlib.Path(store.archive_path(base, DAY)).read_bytes() == before
+
+
+def test_the_archive_is_on_the_disk_before_the_hot_day_goes(tmp_path,
+                                                           monkeypatch):
+    base = str(tmp_path)
+    _fill(base, T0, n_ips=5)
+    order = []
+    fsync, unlink = os.fsync, os.unlink
+
+    def synced(fd):
+        order.append(("fsync", os.readlink(f"/proc/self/fd/{fd}")))
+        fsync(fd)
+
+    def gone(p, *a, **kw):
+        order.append(("unlink", os.path.realpath(p)))
+        unlink(p, *a, **kw)
+    monkeypatch.setattr(store.os, "fsync", synced)
+    monkeypatch.setattr(store.os, "unlink", gone)
+    store.archive_day(base, DAY)
+    monkeypatch.undo()
+    hot = ("unlink", os.path.realpath(store.hot_path(base, DAY)))
+    at = order.index(hot)
+    synced_before = {p for what, p in order[:at] if what == "fsync"}
+    arch = os.path.realpath(os.path.join(base, "archive"))
+    for p in (store.archive_path(base, DAY), store.index_path(base, DAY),
+              store.names_path(base, DAY)):
+        assert os.path.realpath(p) + ".tmp" in synced_before, order
+    assert arch in synced_before
+
+
+def test_housekeeping_removes_what_an_archiving_cut_short_left(tmp_path):
+    base = str(tmp_path)
+    _fill(base, T0, n_ips=3)
+    junk = store.archive_path(base, "2026-12-01") + ".tmp"
+    with open(junk, "wb") as fh:
+        fh.write(b"x" * 50_000)
+    before = store.dir_bytes(base)
+    assert before < 50_000 + sum(e["bytes"] for e in
+                                 store.days(base).values())
+    store.housekeeping(base, T0, store.Policy(30, 183), 0)
+    assert not os.path.exists(junk)
+
+
+def test_newest_holds_the_rows_it_shows_not_the_hour(tmp_path):
+    import tracemalloc
+    peaks = []
+    for minutes in (6, 60):
+        base = str(tmp_path / str(minutes))
+        w = store.Writer(base)
+        day0 = store._utc_midnight(DAY)
+        for m in range(minutes):
+            for n in range(40):
+                w.add_dns(day0 + m * 60, f"198.51.100.{n % 9 + 1}",
+                          f"n{n}.example.com", 1, 0, True)
+        w.flush()
+        w.compact(day0 // 3600 + 24)             # one merged hour
+        w.close()
+        hd = store.HotDay(store.hot_path(base, DAY), DAY)
+        tracemalloc.start()
+        got = hd.newest(20)
+        peaks.append(tracemalloc.get_traced_memory()[1])
+        tracemalloc.stop()
+        hd.close()
+        assert len(got) == 20
+        assert all(r["t"] == day0 + (minutes - 1) * 60 for r in got)
+    small, big = peaks
+    assert big < small * 1.5 + 50_000, peaks
+
+
+def test_before_a_search_is_read_again_within_a_minute(act_cfg, monkeypatch):
+    from smartdns_dash.activity import overview
+    clock = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    now = overview.Now(act_cfg)
+    reads = []
+
+    def slow():
+        reads.append(clock[0])
+        clock[0] += 5                       # it took 5 s
+        return {"ips": [], "names": [], "rows": []}
+    monkeypatch.setattr(now, "_read", slow)
+    now.view()
+    clock[0] += 50
+    now.view()
+    assert len(reads) == 1
+    clock[0] += 11                          # 61 s after it was read
+    now.view()
+    assert len(reads) == 2
+
+
+# -- the server's own day ----------------------------------------------------
+
+def _at(text):
+    return calendar.timegm(time.strptime(text, "%Y-%m-%d %H:%M"))
+
+
+@pytest.mark.parametrize("zone, now, rows, want", [
+    # East, half an hour: the day began 20:30 UTC, in the hour from 20:00.
+    ("IRT-3:30", "2026-12-05 10:00",
+     [("2026-12-04 19:10", "198.51.100.1", "n1"),          # before
+      ("2026-12-04 20:40", "198.51.100.2", "n2"),
+      ("2026-12-04 23:00", "198.51.100.3", "n3"),
+      ("2026-12-05 09:59", "198.51.100.2", "n2")],
+     ("23:30", True, 3, 2, 2)),
+    # West: the day began 05:00 UTC; now is in the next UTC day.
+    ("EST+5", "2026-12-06 02:00",
+     [("2026-12-05 04:30", "198.51.100.1", "n1"),          # before
+      ("2026-12-05 05:10", "198.51.100.2", "n2"),
+      ("2026-12-05 23:30", "198.51.100.3", "n3"),
+      ("2026-12-06 01:30", "198.51.100.4", "n2")],
+     ("00:00", False, 3, 3, 2)),
+])
+def test_today_is_the_servers_day_summed_over_two_log_days(
+        act_cfg, monkeypatch, zone, now, rows, want):
+    from smartdns_dash.activity import overview
+    monkeypatch.setattr(overview, "LOCAL_DAY", overview.LocalDay())
+    w = store.Writer(act_cfg.activity_dir)
+    for when, ip, name in rows:
+        w.add_dns(_at(when), ip, f"{name}.example.com", 1, 0, True)
+        w.add_conn(_at(when), ip, f"{name}.example.com", 100, 10, 1.0, 0)
+    w.flush()
+    w.close()
+    monkeypatch.setenv("TZ", zone)
+    time.tzset()
+    try:
+        today = overview.header(act_cfg, now=_at(now))["today"]
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+    since, early, answers, ips, names = want
+    assert (today["basis"], today["since"], today["early"]) == (
+        "local", since, early)
+    assert (today["answers"], today["conns"], today["down"]) == (
+        answers, answers, 100 * answers)
+    assert (today["ips"], today["names"]) == (ips, names)
+
+
+def test_the_days_addresses_are_counted_once_in_a_while(act_cfg,
+                                                       monkeypatch):
+    """Counting them reads `seen` of two days; the header asks every 15 s."""
+    from smartdns_dash.activity import overview
+    monkeypatch.setattr(overview, "LOCAL_DAY", overview.LocalDay())
+    w = store.Writer(act_cfg.activity_dir)
+    w.add_dns(T0, CLIENT, "a.example.com", 1, 0, True)
+    w.flush()
+    w.close()
+    clock = [5000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    scans = []
+    real = store.seen_in
+
+    def slow(path, mask):
+        scans.append(path)
+        clock[0] += 10                         # a busy day: 10 s
+        return real(path, mask)
+    monkeypatch.setattr(store, "seen_in", slow)
+    assert overview.header(act_cfg, now=T0)["today"]["ips"] == 1
+    n = len(scans)
+    clock[0] += 290
+    overview.header(act_cfg, now=T0)
+    assert len(scans) == n                     # kept, not 100 x 10 s
+    clock[0] += 20                             # past MAX_S
+    overview.header(act_cfg, now=T0)
+    assert len(scans) == 2 * n
+
+
+# -- the notice about days recorded before 1.9.0 -----------------------------
+
+def _old_day(base, day_ts):
+    """A day as 1.9.0 wrote it: no writer, no hourly counts."""
+    _fill(base, day_ts, n_ips=2)
+    db = store.open_day(store.hot_path(base, store.day_of(day_ts)), True)
+    db.execute("DELETE FROM meta WHERE k IN ('writer', 'hourly')")
+    db.close()
+
+
+def test_the_operator_is_told_once_of_days_that_may_miss_rows(seeded):
+    base = seeded.activity_dir
+    upgraded = time.time() - 5 * 86400
+    _old_day(base, upgraded - 3 * 86400)
+    with _app(seeded) as c:
+        _login(c, *ADMIN)
+        c.app.state.dash.store.audit("admin", "update", "applied", "1.9.0",
+                                     now=upgraded)
+        c.app.state.dash.store.audit("admin", "update", "applied", "1.8.0",
+                                     now=upgraded - 30 * 86400)
+        gap = c.get("/api/activity/header").json()["gap"]
+        assert gap["date"] == time.strftime("%Y-%m-%d",
+                                            time.localtime(upgraded))
+        assert gap["days"] == 1
+        # Without the token: refused, and the refusal is in the audit log.
+        assert c.post("/api/activity/notice/gap").status_code == 403
+        assert c.get("/api/activity/header").json()["gap"]
+        r = c.post("/api/activity/notice/gap", headers=c.h)
+        assert r.status_code == 200
+        assert c.get("/api/activity/header").json()["gap"] is None
+        assert c.post("/api/activity/notice/gap",
+                      headers=c.h).status_code == 400
+        got = [(e["action"], e["outcome"]) for e in _audit(c)
+               if "gap" in e["action"]]
+        assert got == [("activity:gap-notice", "refused"),
+                       ("activity:gap-notice", "applied"),
+                       ("activity/notice/gap", "refused")]
+    # For this server, for good: a new start does not bring it back.
+    with _app(seeded) as c:
+        _login(c, *ADMIN)
+        assert c.get("/api/activity/header").json()["gap"] is None
+
+
+def test_the_gap_notice_is_not_shown_without_old_days_nor_to_others(seeded):
+    base = seeded.activity_dir
+    with _app(seeded) as c:
+        _login(c, *ADMIN)
+        # No update in the audit log: from when 1.9.1 first ran here. The
+        # only day there was begun by it.
+        assert c.get("/api/activity/header").json()["gap"] is None
+        notes = coll.read_notes(seeded)
+        assert notes["first_start"]["ts"] <= time.time()
+    _old_day(base, time.time() - 9 * 86400)
+    with _app(seeded) as c:
+        _login(c, *ADMIN)
+        assert c.get("/api/activity/header").json()["gap"]["days"] == 1
+    with _app(seeded) as c:
+        _login(c, *LOGS)
+        assert "gap" not in c.get("/api/activity/header").json()
+        assert c.post("/api/activity/notice/gap",
+                      headers=c.h).status_code == 403
+        assert coll.read_notes(seeded).get("gap_dismissed") is None
