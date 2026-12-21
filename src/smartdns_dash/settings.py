@@ -33,6 +33,7 @@ try:
 except ImportError:                         # not on Windows
     fcntl = None                            # type: ignore[assignment]
 
+from . import ping
 from .config import Config, ConfigError, load
 from .i18n import M, Msg
 
@@ -61,7 +62,10 @@ LIVE = {("server", "name"): "name",
         ("peer", "remote_public_ip"): "peer_remote_public_ip",
         ("peer", "paired_at"): "peer_paired_at",
         ("peer", "added_allow"): "peer_added_allow",
-        ("health", "role"): "health_role"}
+        ("health", "role"): "health_role",
+        ("ping", "interval"): "ping_interval",
+        **{(f"ping{n}", k): "ping_targets"
+           for n in range(1, ping.MAX_TARGETS + 1) for k in ping.KEYS}}
 
 
 class SettingsError(Exception):
@@ -259,6 +263,9 @@ def staged(cfg: Config) -> bool:
 
 def current(cfg: Config, section: str, key: str) -> str:
     """The running value, the way the file would say it."""
+    if LIVE.get((section, key)) == "ping_targets":
+        return ping.shown(next((t for t in cfg.ping_targets
+                                if t.slot == int(section[4:])), None), key)
     value = getattr(cfg, LIVE.get((section, key), key))
     if isinstance(value, bool):
         return "true" if value else "false"

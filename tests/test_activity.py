@@ -515,6 +515,7 @@ def _search(c, **body):
 # Every route of the place, and who may use it: (method, path, body).
 EVERY_ROUTE = [
     ("get", "/api/activity/header", None),
+    ("get", "/api/activity/now", None),
     ("post", "/api/activity/search", {"view": "ip", "ip": CLIENT}),
     ("get", "/api/activity/jobs/x", None),
     ("post", "/api/activity/jobs/x/cancel", {}),
@@ -570,8 +571,8 @@ def test_the_operator_has_the_whole_place(seeded):
     with _app(seeded) as c:
         _login(c, *ADMIN)
         page = c.get("/").text
-        assert 'data-tab="activity"' in page and "logs.js" in page
-        assert 'id="tab-activity"' in page
+        assert 'data-tab="logs"' in page and "logs.js" in page
+        assert 'id="tab-logs"' in page
         h = c.get("/api/activity/header").json()
         assert h["role"] == "operator" and h["today"]["answers"] == 2
         assert c.get("/api/activity/settings").status_code == 200
@@ -584,8 +585,8 @@ def test_the_viewer_never_sees_the_log(seeded):
     with _app(seeded) as c:
         _login(c, *VIEWER)
         page = c.get("/").text
-        assert 'data-tab="activity"' not in page and "logs.js" not in page
-        assert 'id="tab-activity"' not in page and 'id="dbgLogs"' not in page
+        assert 'data-tab="logs"' not in page and "logs.js" not in page
+        assert 'id="tab-logs"' not in page and 'id="dbgLogs"' not in page
         for method, path, body in EVERY_ROUTE:
             assert _call(c, method, path, body).status_code == 403, path
         refused = [e for e in _audit(c) if e["action"] == "logs"]
@@ -1738,3 +1739,162 @@ def test_two_housekeepings_never_run_at_once(tmp_path):
         os.close(fd)
     done = store.housekeeping(base, T0 + 86400 * 400, store.Policy(1, 2), 0)
     assert [d["action"] for d in done] == ["deleted"]
+
+
+# --------------------------------------------------------------------------
+# 1.9.0: a restart, the header's numbers, before a search
+# --------------------------------------------------------------------------
+
+def _rows(base, day=DAY):
+    d = store.HotDay(store.hot_path(base, day), day)
+    try:
+        return list(d.rows(store.Query(T0 - 86400, T0 + 86400)))
+    finally:
+        d.close()
+
+
+def test_a_restart_within_the_hour_writes_over_nothing(tmp_path):
+    """The recorder numbered its parts from 1 again and replaced what the
+    same address had done earlier in the hour."""
+    base = str(tmp_path)
+    for i in range(4):                          # a start each
+        w = store.Writer(base)
+        w.add_dns(T0 + 60 * i, CLIENT, f"n{i}.example.com", 1, 0, True)
+        w.add_conn(T0 + 60 * i, CLIENT, f"n{i}.example.com", 10, 5, 1.0, 0)
+        w.flush()
+        w.close()
+    got = _rows(base)
+    assert sorted(r["name"] for r in got if r["kind"] == "dns") == [
+        f"n{i}.example.com" for i in range(4)]
+    assert sum(r["kind"] == "conn" for r in got) == 4
+    counts = store.day_counts(store.hot_path(base, DAY))
+    assert (counts["answers"], counts["conns"]) == (4, 4)
+
+
+def _begun_by_17(base):
+    """A day with rows and without counts, as 1.7 wrote it."""
+    w = store.Writer(base)
+    for i in range(3):
+        w.add_dns(T0 + 60 * i, CLIENT, "a.example.com", 1, 2 * (i == 2),
+                  i == 0)
+    w.add_conn(T0, CLIENT, "a.example.com", 1000, 50, 1.0, 0)
+    w.add_conn(T0 + 1, OTHER, "", 0, 0, 1.0, 2)
+    w.flush()
+    d = w.day(DAY)
+    d.db.execute("DELETE FROM meta WHERE k IN ('counts', 'counted')")
+    w.close()
+
+
+def test_every_number_of_the_header_is_of_the_same_day(tmp_path):
+    """They came from three windows: answers and connections since an
+    update, addresses and names since midnight UTC."""
+    base = str(tmp_path)
+    _begun_by_17(base)
+    path = store.hot_path(base, DAY)
+    assert store.day_counts(path)["whole"] is False
+    w = store.Writer(base)
+    w.add_dns(T0 + 600, OTHER, "b.example.com", 1, 0, True)
+    w.flush()
+    for r in list(w._recounts.values()):
+        r.join(10)
+    w.flush()                                   # takes the result over
+    w.close()
+    got = store.day_counts(path)
+    assert got.pop("whole") is True
+    rows = _rows(base)
+    dns = [r for r in rows if r["kind"] == "dns"]
+    conn = [r for r in rows if r["kind"] == "conn"]
+    assert got == {
+        "answers": sum(r["count"] for r in dns), "ours": 2, "upstream": 2,
+        "dns_failed": 1, "conns": len(conn), "conn_failed": 0, "no_sni": 1,
+        "down": 1000, "up": 50, "ips": len({r["ip"] for r in rows}),
+        "names": len({r["name"] for r in rows if r["name"]})}
+    # Counted once, not at every start.
+    w = store.Writer(base)
+    w.day(DAY)
+    assert not w._recounts
+    w.close()
+    assert store.day_counts(path)["answers"] == 4
+
+
+def test_the_last_answer_is_known_after_a_restart(act_cfg):
+    w = store.Writer(act_cfg.activity_dir)
+    w.add_dns(T0 + 65, CLIENT, "a.example.com", 1, 0, True)
+    w.add_dns(T0 - 7200, CLIENT, "a.example.com", 1, 0, True)
+    w.flush()
+    w.close()
+    assert store.last_answer(act_cfg.activity_dir) == T0 + 60
+    c = coll.Collector(act_cfg, capture=FakeCapture, where=HERE)
+    assert c.status()["last_answer"] == T0 + 60
+
+
+def test_the_header_says_whose_day_it_is(act_cfg, monkeypatch):
+    from smartdns_dash.activity import overview
+    monkeypatch.setenv("TZ", "Asia/Kathmandu")          # +05:45
+    time.tzset()
+    try:
+        today = overview.header(act_cfg, now=T0)["today"]
+        assert (today["since"], today["zone"]) == ("05:45", "+0545")
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+def test_before_a_search_the_place_shows_today(seeded):
+    now = int(time.time())
+    w = store.Writer(seeded.activity_dir)
+    for i in range(30):
+        w.add_dns(now, CLIENT, "busy.example.com", 1, 0, True)
+        w.add_conn(now, OTHER, f"n{i}.example.com", 10, 5, 1.0, 0)
+    w.flush()
+    w.close()
+    with _app(seeded) as c:
+        _login(c, *ADMIN)
+        got = c.get("/api/activity/now").json()
+        assert c.get("/api/activity/now").status_code == 200
+        assert [e["ip"] for e in got["ips"]][:2] in (
+            [CLIENT, OTHER], [OTHER, CLIENT])
+        assert got["names"][0]["name"] == "busy.example.com"
+        assert got["names"][0]["n"] >= 30
+        assert len(got["rows"]) == 20
+        ts = [r["t"] for r in got["rows"]]
+        assert ts == sorted(ts, reverse=True) and got["rows"][0]["when"]
+        # Who looked is noted, and not again at every refresh.
+        assert len([e for e in _audit(c) if e["action"] == "logs:now"]) == 1
+
+
+def test_nothing_recorded_today_is_an_empty_view(act_cfg):
+    from smartdns_dash.activity import overview
+    got = overview.Now(act_cfg).view()
+    assert (got["ips"], got["names"], got["rows"]) == ([], [], [])
+
+
+@pytest.mark.parametrize("zone", ["Asia/Kathmandu", "UTC",
+                                  "America/St_Johns"])
+@pytest.mark.parametrize("clock", ["00:05", "03:00", "12:00", "23:55"])
+def test_thirty_days_never_reach_an_archived_day(tmp_path, monkeypatch, zone,
+                                                 clock):
+    """With 30 fast days, "30 days" east of UTC began in a 31st one."""
+    from smartdns_dash.activity_routes import time_range
+    base = str(tmp_path)
+    store.ensure_dirs(base)
+    monkeypatch.setenv("TZ", zone)
+    time.tzset()
+    try:
+        now = time.mktime(time.strptime(f"2026-12-05 {clock}",
+                                        "%Y-%m-%d %H:%M"))
+        for back in range(34):
+            db = store.open_day(store.hot_path(base, store.day_of(
+                now - back * 86400)), write=True)
+            db.close()
+        store.housekeeping(base, now, store.Policy(30, 183), 0)
+        t0, t1 = time_range({"range": "30d"}, now)
+        kinds = {kind for _, kind in search.days_of(
+            base, store.Query(t0, t1))}
+        assert kinds <= {"hot"}
+        archived = [d for d, e in store.days(base).items()
+                    if e["kind"] == "archive"]
+        assert len(archived) == 3               # and not more than one later
+    finally:
+        monkeypatch.undo()
+        time.tzset()

@@ -196,7 +196,7 @@ def test_every_health_check_has_something_to_say_in_the_demo(
         del levels[name]
     wrong = {name for name, level in levels.items() if level != "ok"}
     assert wrong == ({"services", "dns", "relay", "timers", "unbound", "exit",
-                      "kernel", "warnings"} if trouble else set())
+                      "kernel", "ping", "warnings"} if trouble else set())
 
 
 def test_only_documentation_and_private_addresses_are_used(demo):

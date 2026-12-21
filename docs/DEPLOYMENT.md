@@ -412,7 +412,7 @@ small `.idx`; `zcat` reads it, and both can simply be copied elsewhere.
 ```ini
 [activity]
 enabled = false
-; days fast to search
+; days fast to search (kept one more: a log day is a UTC day)
 hot_days = 30
 ; compressed after hot_days, deleted after this
 keep_days = 183

@@ -4,6 +4,64 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.9.0]
+
+**Network quality:** the dashboard pings up to three places and shows, above
+Traffic on the Overview, how well this server reaches them.
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`.
+Nothing is pinged until a target is set in Settings. Nothing changes in
+dnsdist, unbound or sniproxy. 1.8 ignores the new config sections and the two
+new tables of the history, so going back works.
+
+### Added
+- **Settings → Network quality (Ping):** up to three targets, an IPv4 address
+  or a hostname each, with a label, ICMP or a TCP connect to a port, one of
+  this server's own addresses to send from, and limits of its own for latency
+  and loss. **Test now** sends four packets before anything is saved and
+  offers limits that fit the distance. Saving takes effect at once, without a
+  restart, and is in the audit log with a backup of the config.
+- **A chart above Traffic,** on the same time axis and with the same range: a
+  lane per target with its own limits. The line is green, yellow or orange by
+  its height; lost packets are red, a minute without any answer red from top
+  to bottom. Beside it: now, average, 95% under, jitter and loss over the
+  range. Pointing at a time marks it in every chart of the Overview.
+- **A Health tile,** an event when a target is slow, loses packets or stops
+  answering for three minutes or more, and one when that is over, through the
+  notifiers that are set up already. It does not make the server itself look
+  unhealthy.
+- `smartdns-dashboard ping show|set|remove|test`, with the same checks as the
+  panel, to give several servers the same targets. `status` lists them, and
+  `status --json` has a `ping` block.
+- **Domains:** the entries that a broader one covers can be reviewed, each
+  with what covers it, and the chosen ones commented out through the usual
+  preview, typed confirmation and backup. Nothing is chosen for you, and a
+  name that would stop being proxied stops the whole change.
+- **Logs** shows something before a search: today's busiest addresses, the
+  names asked most, and the newest rows. Seeing it is in the audit log.
+
+### Changed
+- The Logs place is now at `#logs`, and Tools → Service logs at
+  `#service-logs`. Links to `#activity` still open Logs. An old `#logs` link
+  opens the Logs place too, and the service logs for the read-only account.
+- A fast-search day is archived one day later. A log day is a UTC day, so
+  east of UTC "30 days" reached into a day that was archived already. It
+  takes the space of one more fast day instead of an archived one.
+- Sizes are written as KB, MB and GB everywhere.
+
+### Fixed
+- **Activity log:** after a restart of the recorder, what it had written
+  earlier in the same hour was replaced, address by address, by what came
+  after. Rows lost that way (since 1.7.0) cannot be brought back.
+- The numbers at the head of Logs are all of the same log day, which is named
+  with its time zone. On a day begun by 1.7 the answers and connections were
+  counted from the update on only; they are now counted once from the start of
+  the day. The last answer is known after a restart.
+- A Persian placeholder in a left-to-right box had its full stop on the wrong
+  side. On a phone, rows of the activity log now show the address and are not
+  cut off.
+- The tests no longer depend on the proxy settings of the machine.
+
 ## [1.8.0]
 
 The activity log is a place of its own in the panel: **Logs**, after

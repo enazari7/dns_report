@@ -124,7 +124,7 @@ table.t button { padding: 1px 9px; font-size: 12px; }
 .link:hover:not(:disabled) { background: none; color: var(--fg); }
 table.t td.name .link {
   display: block; max-width: 42ch; overflow: hidden; text-overflow: ellipsis;
-  vertical-align: bottom;
+  vertical-align: bottom; padding-bottom: 3px;      /* room for the underline */
 }
 
 .icon-btn { width: 30px; height: 28px; padding: 0; font-size: 14px; display: grid; place-items: center; }
@@ -153,7 +153,9 @@ input:focus, select:focus, textarea:focus {
 }
 textarea { width: 100%; font-family: var(--mono); font-size: 12px; resize: vertical; }
 /* Typed values are left to right; a Persian placeholder still reads its way. */
-input:placeholder-shown { unicode-bidi: plaintext; }
+input:placeholder-shown { unicode-bidi: plaintext; text-overflow: ellipsis; }
+/* Every table begins its column names the same way. */
+table.t th::first-letter { text-transform: uppercase; }
 
 .toolbar { display: flex; gap: 8px 12px; align-items: center; flex-wrap: wrap; }
 .toolbar > h2 { margin: 0; }
@@ -874,6 +876,9 @@ svg.lg-heat { width: 100%; max-width: 760px; height: auto; }
 .tag.lg-both { color: var(--fg-mid); border-style: dashed; }
 table.t tr.lg-failrow td:first-child { box-shadow: inset 3px 0 0 var(--sbad); }
 html[dir="rtl"] table.t tr.lg-failrow td:first-child { box-shadow: inset -3px 0 0 var(--sbad); }
+/* A name reads left to right, but stands under its column's head. */
+html[dir="rtl"] table.lg-rows td.name { text-align: right; }
+html[dir="rtl"] table.lg-rows td.name .link { margin-left: auto; }
 .lg-names td.name .link { max-width: 34ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; vertical-align: bottom; }
 .lg-tlsvg, .lg-strip { width: 100%; height: 120px; display: block; }
 .lg-strip { height: 92px; }
@@ -934,20 +939,23 @@ html[dir="rtl"] .lg-sbar { transform: scaleX(-1); }
   .lg-head { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .lg-head > .lg-sizes { display: none; }
   .lg-head > .lg-disk { grid-column: 1 / -1; }
-  /* Raw rows as two lines each: when and name; what happened. */
+  /* Raw rows as three lines each: when and who; which name; what happened. */
   .lg-rows thead { display: none; }
-  .lg-rows tr { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 2px 10px; padding: 6px 0; border-bottom: 1px solid var(--line); }
-  .lg-rows td { border: 0; padding: 0 4px; white-space: normal; max-width: none; overflow: visible; text-overflow: clip; }
-  .lg-rows td:nth-child(3) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  table.lg-rows tr { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 2px 10px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+  table.lg-rows td { border: 0; padding: 0 4px; white-space: normal; max-width: none; overflow: visible; text-overflow: clip; }
+  table.lg-rows td:is(:nth-child(3), :nth-child(4)) { grid-column: 1 / 3; }
+  table.lg-rows td:nth-child(3) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  table.lg-rows tr { align-items: baseline; }
+  table.lg-rows td.name .link { max-width: 100%; }
+  table.lg-top td.name .link { max-width: 34ch; }
   /* The ±window strip keeps its size and scrolls sideways. */
   .lg-stripwrap svg.lg-strip { min-width: 620px; }
-  .lg-rows td:nth-child(4) { grid-column: 1 / 3; }
   .lg-rows td:nth-child(5) { display: none; }
-  .lg-rows td:nth-child(6) { grid-row: 1 / 3; grid-column: 3; align-self: center; }
+  .lg-rows td:nth-child(6) { grid-row: 1 / 4; grid-column: 3; align-self: center; }
   .lg-box { flex-direction: column; }
   .lg-chips .seg { flex-wrap: wrap; }
   .lg-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .lg-rows :is(th, td):nth-child(2), .lg-names :is(th, td):is(:nth-child(4), :nth-child(5), :nth-child(6)) { display: none; }
+  .lg-names :is(th, td):is(:nth-child(4), :nth-child(5), :nth-child(6)) { display: none; }
   .lg-names td.name .link { max-width: 18ch; }
   .lg-cform > * { flex: 1 1 100%; }
   .lg-title .btn-line { flex-wrap: wrap; }
@@ -962,3 +970,94 @@ html[dir="rtl"] .lg-sbar { transform: scaleX(-1); }
 .ipmenu-head { padding: 6px 12px; font-size: 12px; color: var(--fg-dim); border-bottom: 1px solid var(--line); text-align: start; }
 .ipmenu button { display: block; width: 100%; text-align: start; background: none; border: 0; border-radius: 0; padding: 7px 12px; color: var(--fg); font-size: 13px; }
 .ipmenu button:hover, .ipmenu button:focus-visible { background: var(--surface-2); outline: none; }
+
+/* ---------- ping (static/ping.js) ---------- */
+/* A state is a colour and a place: each lies between the lines it means. */
+:root {
+  --q-ok: #3fae5f; --q-warn: #e8cf3a; --q-bad: #e87a22; --q-loss: #d42a4e;
+  }
+html[data-theme="light"] {
+  --q-ok: #1f9d50; --q-warn: #d6ae00; --q-bad: #dd6b00; --q-loss: #c0102f;
+  }
+.board { grid-template-areas: "fail comp" "ping ping" "chart clients" "feed feed"; }
+.p-ping { grid-area: ping; padding-bottom: 6px; }
+/* The same two columns as the board, so the plots line up with Traffic. */
+#ovPing {
+  display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 3fr); margin: 0 -14px;
+}
+.pg-lane { padding: 0 14px; min-width: 0; }
+#ovPing > .pg-stats { padding: 0 14px 0 15px; }
+#ovPing > :nth-child(n+3) { border-top: 1px solid var(--line-soft); padding-top: 6px; }
+.pg-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.pg-head .meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; }
+.pg-word { margin-inline-start: auto; white-space: nowrap; font-size: 12px; color: var(--fg-mid); }
+.pg-head.lv-warn .pg-word { color: var(--warn); font-weight: 600; }
+.pg-head.lv-bad .pg-word { color: var(--bad); font-weight: 600; }
+.pg-stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); align-items: center; gap: 4px; }
+.pg-stats span { display: block; font-size: 11.5px; color: var(--fg-dim); white-space: nowrap; }
+.pg-stats b { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pg-stats .pg-now b { font-size: 19px; line-height: 1.3; }
+.pg-c-warn b { color: var(--warn); }
+.pg-c-bad b { color: var(--q-bad); }
+.pane h2 .pg-legend { margin: 0 0 0 0; margin-inline-start: 14px; font-weight: 400; font-size: 11.5px; }
+#ovHoursLow, #ovHoursHigh { margin-inline-start: auto; }
+.pg-c-loss b { color: var(--q-loss); }
+svg.chart .pg-zone { opacity: .1; }
+svg.chart .pg-z-ok { fill: var(--q-ok); opacity: .06; }
+.pg-z-warn { fill: var(--q-warn); }
+.pg-z-bad { fill: var(--q-bad); }
+svg.chart .pg-limit { stroke: var(--line-strong); stroke-dasharray: 2 4; opacity: .7; }
+svg.chart .pg-area { fill: var(--fg); opacity: .1; }
+svg.chart .pg-ok { stroke: var(--q-ok); }
+svg.chart .pg-warn { stroke: var(--q-warn); }
+svg.chart .pg-bad { stroke: var(--q-bad); }
+svg.chart .pg-loss { fill: var(--q-loss); }
+.pg-k-ok, .pg-b-ok { background: var(--q-ok); }
+.pg-k-warn, .pg-b-warn { background: var(--q-warn); }
+.pg-k-bad, .pg-b-bad { background: var(--q-bad); }
+.pg-k-loss { background: var(--q-loss); }
+
+.pg-row {
+  display: grid; align-items: end; gap: 4px 12px; min-width: 0; margin: 0; padding: 10px 0;
+  grid-template-columns: 20px minmax(80px, 1fr) minmax(120px, 1.3fr) minmax(180px, 1.5fr) minmax(105px, .9fr) auto auto auto;
+  border: 0; border-top: 1px solid var(--line-soft);
+}
+.pg-row :is(input, select) { width: 100%; min-width: 0; }
+.pg-row input[type="checkbox"] { width: auto; }
+.pg-row :is(input:not([type="checkbox"]), select, .pg-test) { height: 32px; }
+.pg-on { min-height: 30px; align-items: center; margin: 0; }
+.pg-f { min-width: 0; }
+.pg-f > label { display: block; font-size: 11.5px; color: var(--fg-dim); white-space: nowrap; }
+.pg-pair { display: flex; align-items: center; gap: 4px; color: var(--fg-dim); }
+.pg-pair input[type="number"] { width: 58px; flex: none; }
+.pg-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.pg-pair input + .pg-dot { margin-inline-start: 6px; }
+.pg-result { grid-column: 2 / -1; display: flex; align-items: center; gap: 6px 14px; flex-wrap: wrap; font-size: 12.5px; }
+.pg-result:empty { display: none; }
+.pg-ruler { direction: ltr; overflow: visible; max-width: 100%; }
+.pg-ruler text { fill: var(--fg-dim); font: 10px var(--font); }
+.pg-f-ok { fill: var(--q-ok); }
+.pg-f-warn { fill: var(--q-warn); }
+.pg-f-bad { fill: var(--q-bad); }
+.pg-pin { fill: var(--fg); }
+
+@media (max-width: 1060px) {
+  .board { grid-template-areas: "fail" "ping" "chart" "comp" "clients" "feed"; }
+  #ovPing { grid-template-columns: minmax(0, 1fr); }
+  #ovPing > .pg-stats { border-top: 0; padding: 0 14px 8px; gap: 4px 10px; }
+  .pg-row { grid-template-columns: 20px repeat(2, minmax(0, 1fr)); }
+  .pg-f:is(.pg-f-label, .pg-f-method, .pg-f-ok_ms) { grid-column: 2; }
+  .pg-test { grid-column: 2 / -1; }
+}
+@media (max-width: 640px) {
+  .pg-stats span { font-size: 11px; }
+  .pg-stats b { font-size: 13px; }
+  .pg-stats .pg-now b { font-size: 16px; }
+  .pg-row > .pg-f { grid-column: 2 / -1; }
+  .pg-pair input[type="number"] { width: 78px; }
+}
+
+/* A placeholder in a left-to-right box reads in its own direction: with the
+   box's, the full stop of a Persian one lands on its wrong side. */
+[dir="rtl"] input[dir="ltr"]:placeholder-shown { direction: rtl; text-align: start; }
+[dir="rtl"] input[dir="ltr"]::placeholder { unicode-bidi: plaintext; }

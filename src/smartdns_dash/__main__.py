@@ -37,6 +37,7 @@ from . import (
     identity,
     oplock,
     peer_cli,
+    pingset,
     settings,
     update,
 )
@@ -159,6 +160,7 @@ def main(argv: list[str] | None = None) -> int:
 
     peer_cli.add_parser(sub)
     activity_cli.add_parsers(sub)
+    pingset.add_parser(sub)
     sub.add_parser("collect", help="the activity log's collector; the "
                                    "dashboard's service starts it itself")
 
@@ -291,6 +293,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if cmd in ("activity", "logs-account"):
         return activity_cli.run(cfg, args, _cli_audit)
+
+    if cmd == "ping":
+        return pingset.run(cfg, args, _cli_audit)
 
     if cmd == "collect":
         from .activity import collector
@@ -453,6 +458,8 @@ def _status(cfg, as_json: bool) -> int:
                  f"   problems: {', '.join(lg['problems'])}"))
     else:
         print("  activity log   off")
+    for i, p in enumerate(s["ping"]["targets"]):
+        print(f"  {'' if i else 'ping':<15}{pingset.line(p)}")
     if s["clone_warning"]:
         print(f"  WARNING        {s['clone_warning']}")
     for c in s["copied_values"]:

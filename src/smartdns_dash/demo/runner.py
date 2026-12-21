@@ -20,6 +20,8 @@ from .stubs import PEER_HOST, PROGRAMS
 from .world import (
     DOMAINS_TXT,
     LOCAL_IP,
+    PING,
+    PING_SHIFT,
     SPOOF_IP,
     UPSTREAMS,
     Resolver,
@@ -27,6 +29,7 @@ from .world import (
     read_generated,
     seed_activity,
     seed_history,
+    seed_ping,
 )
 
 USER, PASSWORD = "admin", "demo-password"
@@ -144,6 +147,9 @@ dir = {root}/activity
 hot_days = 14
 max_gb = 0.02
 
+[ping]
+interval = 10
+{ping}
 [alerts]
 enabled = true
 log = false
@@ -264,6 +270,9 @@ class Demo:
         self._put("config.ini", CONFIG_INI.format(
             root=self.root, port=port, local_ip=LOCAL_IP, peer=PEER_HOST,
             forwarders=", ".join(UPSTREAMS),
+            ping="".join(f"[ping{n}]\n" + "".join(
+                f"{k} = {v}\n" for k, v in conf.items())
+                for n, (conf, _, _) in enumerate(PING, 1)),
             user=USER, password_hash=auth.hash_password(PASSWORD),
             viewer=VIEWER, viewer_hash=auth.hash_password(VIEWER_PASSWORD),
             logs=LOGS, logs_hash=auth.hash_password(LOGS_PASSWORD),
@@ -318,6 +327,8 @@ class Demo:
                      read_generated(self.path("etc/domains.proxy")),
                      self.clients, self.rate, days=self.days,
                      trouble=self.trouble)
+        PING_SHIFT[0] = 34 if self.trouble else 0
+        seed_ping(self.path("history.db"))
         seed_activity(self.path("activity"),
                       read_generated(self.path("etc/domains.proxy")),
                       self.clients)
@@ -336,6 +347,21 @@ class Demo:
         self.dns.stop()
         self._stop_proxy()
         shutil.rmtree(self.root, ignore_errors=True)
+
+
+async def demo_probe(self, t) -> None:
+    """Stands in for ping.Prober.probe: nothing leaves this machine."""
+    import random
+
+    from .world import ping_answer
+    now = time.time()
+    got = ping_answer(t.slot - 1, now, now, random.Random())
+    self.address[t.key] = "192.0.2.80" if t.method == "tcp" else t.host
+    self._note(t, None if got is None else got / 1000)
+
+
+async def demo_resolve(self, t) -> None:
+    self.address[t.key] = "192.0.2.80" if t.method == "tcp" else t.host
 
 
 async def demo_recorder(self) -> None:
@@ -426,7 +452,7 @@ async def _record_once(cfg, w, rng, started: float, last: int | None,
 
 def run(port: int | None = None, clients: int = 12, rate: float = 8.0,
         trouble: bool = False) -> int:
-    from .. import preflight, update
+    from .. import ping, preflight, update
     from ..__main__ import main
     from ..sources import dnsdist
 
@@ -452,6 +478,7 @@ def run(port: int | None = None, clients: int = 12, rate: float = 8.0,
         os.environ.update(demo.environ())
         from ..state import AppState
         AppState._run_collector = demo_recorder
+        ping.Prober.probe, ping.Prober._resolve = demo_probe, demo_resolve
         # The pretend systemd-run updates any copy, because it updates none.
         update.unavailable = lambda: None
         # Nor its name: a screenshot of the demo shows nothing real.

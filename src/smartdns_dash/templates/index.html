@@ -42,7 +42,7 @@
     <button class="navgrp" data-group="traffic" data-first="feed">{{ icon('feed') }}<span data-i18n="grp.traffic"></span></button>
     <button class="navgrp" data-group="domains" data-first="allow">{{ icon('allow') }}<span data-i18n="grp.domains"></span><span id="allowBadge" class="nav-count hidden"></span></button>
     <button class="navgrp" data-group="investigate" data-first="debug">{{ icon('debug') }}<span data-i18n="grp.investigate"></span></button>
-    {% if role != 'viewer' %}<button class="tab" data-tab="activity">{{ icon('activity') }}<span data-i18n="tab.activity"></span></button>{% endif %}
+    {% if role != 'viewer' %}<button class="tab" data-tab="logs">{{ icon('activity') }}<span data-i18n="tab.logs"></span></button>{% endif %}
     <button class="navgrp" data-group="history" data-first="events">{{ icon('events') }}<span data-i18n="grp.history"></span></button>
     <button class="tab" data-tab="health">{{ icon('health') }}<span data-i18n="tab.health"></span></button>
     <button class="navgrp" data-group="tools" data-first="ports">{{ icon('ports') }}<span data-i18n="grp.tools"></span></button>
@@ -94,7 +94,7 @@
   </div>
   <div class="subtabs hidden" data-group="tools">
     <button class="tab subtab" data-tab="ports"><span data-i18n="tab.ports"></span></button>
-    <button class="tab subtab" data-tab="logs"><span data-i18n="tab.logs"></span></button>
+    <button class="tab subtab" data-tab="service-logs"><span data-i18n="tab.service-logs"></span></button>
   </div>
   <main>
     <section class="panel active" id="tab-overview">
@@ -110,15 +110,23 @@
           <h2 data-i18n="ov.components"></h2>
           <div id="ovComp"></div>
         </div>
+        <div class="pane p-ping hidden" id="ovPingPane">
+          <h2><span data-i18n="pg.title"></span> <span class="meta" data-i18n="pg.sub"></span>
+            <span class="legend pg-legend"><span><i class="sw pg-b-ok"></i><span data-i18n="pg.normal"></span></span>
+              <span><i class="sw pg-b-warn"></i><span data-i18n="hc.warn"></span></span>
+              <span><i class="sw pg-b-bad"></i><span data-i18n="pg.critical"></span></span>
+              <span><i class="sw pg-k-loss"></i><span data-i18n="pg.lostKey"></span></span></span>
+            <span id="ovHoursHigh"></span></h2>
+          <div id="ovPing"></div>
+        </div>
         <div class="pane p-chart">
           <h2><span data-i18n="ov.trafficTitle"></span>
-            <span class="seg hours" id="ovHours">
-
+            <span id="ovHoursLow"><span class="seg hours" id="ovHours">
               <button class="hour" data-h="1" data-i18n="win.h1"></button>
               <button class="hour" data-h="6" data-i18n="win.h6"></button>
               <button class="hour" data-h="24" data-i18n="win.h24"></button>
               <button class="hour" data-h="168" data-i18n="win.d7"></button>
-            </span></h2>
+            </span></span></h2>
           <div id="ovChart"></div>
         </div>
         <div class="pane p-feed">
@@ -149,6 +157,7 @@
 <script src="{{ base }}/static/overview.js?v={{ version }}"></script>
 <script src="{{ base }}/static/health.js?v={{ version }}"></script>
 <script src="{{ base }}/static/settings.js?v={{ version }}"></script>
+<script src="{{ base }}/static/ping.js?v={{ version }}"></script>
 {% if role != 'viewer' %}<script src="{{ base }}/static/logs.js?v={{ version }}"></script>{% endif %}
 </body>
 </html>

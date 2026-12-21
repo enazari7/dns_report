@@ -44,7 +44,10 @@ def assess(findings: list[Finding], rate: dict, proxy_unit: str) -> dict:
     if level == "ok" and not rate.get("conns"):
         level = "idle"
     return {
-        "server": {"level": _level(server), "findings": _public(server)},
+        # A slow place outside is a problem, but not one of this server.
+        "server": {"level": _level([f for f in server
+                                    if f.fingerprint != "health:ping"]),
+                   "findings": _public(server)},
         "proxy": {"level": level, "findings": _public(proxy),
                   "conns": rate.get("conns") or 0,
                   "problems": rate.get("problems") or 0,

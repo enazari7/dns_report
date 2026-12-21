@@ -29,6 +29,8 @@ from . import (
     i18n,
     identity,
     peerapi,
+    ping,
+    pingset,
     resources,
     settings,
     update,
@@ -305,6 +307,16 @@ class AppState:
             frozenset([*cfg.restart, cfg.staleness_unit]),
             lambda: (self.last_change or {}).get("ts", 0.0))
 
+        # Ping. None while nothing is to be probed.
+        self.pinger: ping.Prober | None = None
+        self._pinging: tuple = ([], cfg.ping_interval)
+        self._ping_levels: dict[str, str] = {}
+        self._ping_turn = asyncio.Lock()
+        self._ping_seen: dict[tuple, tuple[float, dict]] = {}
+        self._ping_seen_lock = threading.Lock()
+        self.health.ping_errors = lambda: (dict(self.pinger.error)
+                                           if self.pinger else {})
+
         # Port watcher
         self.portwatcher = pw.PortWatcher(
             interface=cfg.pw_interface, ignore_ports=cfg.pw_ignore_ports,
@@ -401,6 +413,7 @@ class AppState:
         if self.cfg.health_enabled:
             self._tasks += [asyncio.create_task(self._poll_resources()),
                             asyncio.create_task(self._poll_health())]
+        await self._start_ping()
         if self.cfg.activity_enabled:
             self._tasks.append(asyncio.create_task(self._run_collector()))
         elif os.path.isdir(self.cfg.activity_dir):
@@ -410,6 +423,8 @@ class AppState:
         self.trial.stop()
         self.health.stop()
         await self._stop_collector()
+        if self.pinger:
+            await self.pinger.stop()
         for t in self._tasks:
             t.cancel()
         for t in self._tasks:
@@ -422,6 +437,67 @@ class AppState:
         self.portwatcher.stop()
         self.sampler.flush()
         self.store.close()
+
+    async def _start_ping(self) -> None:
+        """Probe what the settings say, from now on."""
+        async with self._ping_turn:
+            want = (list(self.cfg.ping_targets), self.cfg.ping_interval)
+            if want == self._pinging:
+                return
+            old, self.pinger, self._pinging = self.pinger, None, want
+            if old:
+                await old.stop()
+            if not any(t.enabled for t in want[0]):
+                return
+            mine = await asyncio.to_thread(pingset.own_addresses, self.cfg)
+            new = ping.Prober(*want, self._keep_ping, mine,
+                              self.cfg.probe_resolver)
+            if old:
+                new.carry_on(old)
+            self.pinger = new
+            await new.start()
+
+    def ping_view(self, hours: int, public: bool) -> dict:
+        """ping.view(), kept a moment: a week is 30,000 rows, and every open
+        tab asks for the same."""
+        with self._ping_seen_lock:
+            key = (hours, public, tuple(self.cfg.ping_targets))
+            now = time.time()
+            self._ping_seen = {k: v for k, v in self._ping_seen.items()
+                               if v[0] > now}
+            if key not in self._ping_seen:
+                got = ping.view(self.cfg, self.store, self.pinger, hours,
+                                public)
+                self._ping_seen[key] = (
+                    now + min(60, got["step"] / 12), got)
+            return self._ping_seen[key][1]
+
+    def _ping_changed(self) -> None:
+        self._tasks = [t for t in self._tasks if not t.done()]
+        self._tasks.append(asyncio.ensure_future(self._start_ping()))
+
+    async def _keep_ping(self, rows: list) -> None:
+        """Every minute: keep it, and look at once if a target is now better
+        or worse than the check in Health last found."""
+        def work() -> bool:
+            self.store.add_ping([(t.key, m.ts, m.rtts.tobytes())
+                                 for t, m in rows])
+            if not self.cfg.health_enabled:
+                return False
+            now = {t.key: j["level"] for t, j, _ in ping.levels(
+                self.cfg, self.store, time.time())}
+            if now == self._ping_levels:
+                return False
+            ran = self.health.run([c for c in self.health.checks()
+                                   if c.id == "ping"])
+            if ran:             # else another check runs: in a minute
+                self._ping_levels = now
+            return ran
+        try:
+            if await self._bg(work):
+                await self.broadcaster.publish("health", {})
+        except Exception as exc:  # noqa: BLE001 - the next minute may work
+            print(f"ping: {exc}", flush=True)
 
     async def _poll_logs(self) -> None:
         interval = max(0.2, self.cfg.log_ms / 1000.0)
@@ -754,6 +830,8 @@ class AppState:
                      "name": cfg.peer_name if cfg.peer_enabled else None},
             # The activity log: whether it records and what is kept (1.8.0).
             "logs": self._logs_summary(),
+            # The ping targets and their last hour (1.9.0).
+            "ping": ping.brief(cfg, self.store, time.time()),
         }
 
     def _recent_failures(self, minutes: float) -> tuple[dict, list[dict]]:
@@ -1193,6 +1271,8 @@ class AppState:
             self.peer_test = self.last_peer_diff = None
         # A stream that is open already does not ask again who may connect.
         self.in_loop(self.broadcaster.end_all)
+        if self._loop:
+            self.in_loop(self._ping_changed)
 
     def _note_update(self) -> None:
         """How an update ended: the process that started it is gone."""

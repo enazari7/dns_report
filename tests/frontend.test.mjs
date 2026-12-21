@@ -42,6 +42,7 @@ class Element extends Target {
   }
   deleteRow(i) { this.rows.splice(i, 1); }
   focus() {}
+  append() {}
   closest() { return null; }
   /* A class is there if the HTML has it; anything else always is. */
   querySelector(sel) {
@@ -93,6 +94,7 @@ function openPage() {
       });
     }),
     localStorage: { getItem: () => null, setItem() {} },
+    history: { replaceState(a, b, to) { context.location.hash = to; } },
     location: { hash: '', assign: (to) => visited.push(to) },
     navigator: {},
     matchMedia: () => ({ matches: false, addEventListener() {} }),
@@ -100,7 +102,7 @@ function openPage() {
     clearTimeout() {}, clearInterval() {}, Date: Clock,
     requestAnimationFrame: () => 0, scrollTo() {},
   }));
-  for (const name of ['app.js', 'chart.js', 'overview.js', 'health.js', 'settings.js']) {
+  for (const name of ['app.js', 'chart.js', 'overview.js', 'health.js', 'settings.js', 'ping.js']) {
     vm.runInContext(readFileSync(new URL(name, STATIC), 'utf8'), context, { filename: name });
   }
 
@@ -998,4 +1000,77 @@ test('a server that is not paired keeps SSH and paste, and compares only when as
   assert.ok(!manual.has('hidden'));
   assert.ok(card.has('hidden'));
   assert.equal(p.$('peerFetch').disabled, false);
+});
+
+/* ================= 1.9.0 ================= */
+
+test('an old link to the logs opens what it opened before', () => {
+  const p = openPage();
+  const to = (hash, hasLogs) => p.run(`routeOf(${JSON.stringify(hash)}, ${hasLogs})`);
+  assert.equal(to('activity', true), 'logs');
+  assert.equal(to('activity/ip/192.0.2.10?r=7d', true), 'logs/ip/192.0.2.10?r=7d');
+  assert.equal(to('logs', true), 'logs');
+  assert.equal(to('logs', false), 'service-logs');      // the read-only account
+  assert.equal(to('service-logs', true), 'service-logs');
+  assert.equal(to('settings', true), 'settings');
+  /* And the address of the page says the new name, without a step back. */
+  p.run("groupOf = () => null; location.hash = '#activity/ip/192.0.2.10?r=7d'; showTab(location.hash.slice(1))");
+  assert.equal(p.run('TAB'), 'logs');
+  assert.equal(p.run('location.hash'), '#logs/ip/192.0.2.10?r=7d');
+});
+
+test('a size always has its unit, also in Persian text', () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  assert.deepEqual([...p.run('[0, 1023, 122880, 1468006, 5368709120].map(bytes)')],
+    ['0 B', '1023 B', '120.0 KB', '1.4 MB', '5.0 GB']);
+  p.run("LANG = 'fa'");
+  assert.equal(p.run('bytes(122880)'), '\u2066120.0 KB\u2069');
+});
+
+const pingTarget = (more) => ({ slot: 1, label: 'Tunnel exit', method: 'icmp', port: 443, enabled: true,
+  ok_ms: 80, warn_ms: 150, loss_warn: 2, loss_bad: 10, now: 60, series: [],
+  state: { level: 'ok', why: '', value: 60 },
+  stats: { sent: 100, lost: 0, loss: 0, min: 50, avg: 60, max: 70, p95: 66, jitter: 1.5 }, ...more });
+
+test('the colour of a ping is its zone, and the limit itself still belongs to the better one', () => {
+  const p = openPage();
+  const zone = (v) => p.run(`pingZone(${JSON.stringify(pingTarget())}, ${v})`);
+  assert.deepEqual([80, 80.1, 150, 150.1, null].map(zone), ['ok', 'warn', 'warn', 'bad', 'loss']);
+});
+
+test('a lost packet is a red mark as long as its share, and a dead minute is all red', () => {
+  const p = openPage();
+  const x = pingTarget({ series: [{ ts: 0, sent: 6, lost: 0 }, { ts: 60, sent: 6, lost: 3 }, { ts: 120, sent: 6, lost: 6 }] });
+  p.run('PING = { step: 60 }');
+  const html = p.run(`pingLoss(${JSON.stringify(x)}, { start: 0, end: 180, plotW: 180, x: (t) => t }, 4, 58)`);
+  assert.deepEqual([...html.matchAll(/ height="([\d.]+)"/g)].map((m) => +m[1]), [29, 58]);
+});
+
+test('a target without a label or an address is drawn, for the read-only account', () => {
+  const p = openPage();
+  p.run(`PING = { ts: 1790000000, hours: 6, step: 120, targets: [${JSON.stringify(pingTarget({ label: 'Target 1' }))}] }; drawPing()`);
+  const html = p.$('ovPing').innerHTML;
+  assert.match(html, /Target 1/);
+  assert.doesNotMatch(html, /undefined|null|NaN/);
+});
+
+test('the Ping form is sent whole, and its error stays beside it', async () => {
+  const p = openPage();
+  p.run("LANG = 'en'; SET = { ping: { interval: 10, sources: [], targets: [] } }; drawPingForm()");
+  p.run("PING_FORM.rows[0].host = '198.51.100.40'; PING_DIRTY = true");
+  const [r] = await p.asked(() => { p.$('pgSave').listeners.click[0](); });
+  assert.equal(r.path, '/api/settings/ping');
+  assert.equal(r.method, 'POST');
+  await r.reply({ detail: { en: 'Target 1: no', fa: 'x' } }, 400);
+  assert.match(p.$('pgOut').innerHTML, /Target 1: no/);
+  assert.equal(p.run('PING_FORM.rows[0].host'), '198.51.100.40');
+});
+
+test('no redundant entry is chosen for the operator', () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  const html = p.run("redundantHtml([['a.example.com', 'example.com']])");
+  assert.match(html, /a\.example\.com.*example\.com/s);
+  assert.doesNotMatch(html, /checked/);
 });

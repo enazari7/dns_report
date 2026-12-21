@@ -41,6 +41,7 @@ import os
 import re
 import sqlite3
 import struct
+import threading
 import time
 import zlib
 from collections import Counter, defaultdict
@@ -94,6 +95,9 @@ COUNTS = ("answers", "ours", "upstream", "dns_failed", "conns",
 
 
 GB = 1 << 30
+# A log day is a UTC day. East of UTC "the last 30 days" of a clock on the
+# wall begin in the UTC day before: that one stays fast too.
+HOT_EXTRA = 1
 AT_LIMIT = ("delete-oldest", "stop")
 
 
@@ -150,11 +154,33 @@ def day_counts(path: str) -> dict:
                 pass
         out["ips"] = db.execute("SELECT count(*) FROM ip").fetchone()[0]
         out["names"] = db.execute("SELECT count(*) FROM name").fetchone()[0]
+        # False while rows from before the counting are still being counted.
+        out["whole"] = db.execute("SELECT 1 FROM meta WHERE k = 'counted'"
+                                  ).fetchone() is not None
         return out
     except sqlite3.Error:
         return {}
     finally:
         db.close()
+
+
+def last_answer(base: str) -> int | None:
+    """When the newest DNS answer in the log came, to the minute."""
+    for day in sorted((d for d, e in days(base).items()
+                       if e["kind"] == "hot"), reverse=True)[:2]:
+        db = open_day(hot_path(base, day), write=False)
+        try:
+            hour, = db.execute("SELECT max(hour) FROM dns").fetchone()
+            if hour is not None:
+                return hour * 3600 + 60 * max(
+                    r[1] for (blob,) in db.execute(
+                        "SELECT rows FROM dns WHERE hour = ?", (hour,))
+                    for r in DNS_ROW.iter_unpack(zlib.decompress(blob)))
+        except (sqlite3.Error, ValueError, zlib.error):
+            continue
+        finally:
+            db.close()
+    return None
 
 
 def day_of(ts: float) -> str:
@@ -218,6 +244,9 @@ def open_day(path: str, write: bool) -> sqlite3.Connection:
         db.executescript(SCHEMA)
         db.execute("INSERT OR IGNORE INTO meta VALUES ('notice', ?)",
                    (NOTICE,))
+        if new:
+            db.execute("INSERT OR IGNORE INTO meta VALUES ('counted', "
+                       "'whole')")
         return db
     db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10,
                          isolation_level=None)
@@ -260,6 +289,53 @@ class _Day:
         return i
 
 
+class _Recount(threading.Thread):
+    """Counts what a day file held before its rows were counted as they came
+    (it was begun by 1.7), beside the writer, once. Its connection sees the
+    file as it was when this was made: what is written later is counted by
+    the writer."""
+
+    def __init__(self, path: str):
+        super().__init__(daemon=True, name="recount")
+        self.db = sqlite3.connect(f"file:{path}?mode=ro", uri=True,
+                                  timeout=10, isolation_level=None,
+                                  check_same_thread=False)
+        self.db.execute("BEGIN")
+        self.db.execute("SELECT count(*) FROM meta").fetchone()
+        self.counts: Counter | None = None
+        self.stop = False
+
+    def run(self) -> None:
+        got: Counter = Counter()
+        try:
+            for (blob,) in self.db.execute("SELECT rows FROM dns"):
+                for _, _, _, flags, n in DNS_ROW.iter_unpack(
+                        zlib.decompress(blob)):
+                    got["answers"] += n
+                    got["ours" if flags & PROXIED else "upstream"] += n
+                    if (flags & 0x0F) in DNS_FAILED:
+                        got["dns_failed"] += n
+                if self.stop:
+                    return
+                time.sleep(0)               # the recorder goes first
+            for (blob,) in self.db.execute("SELECT rows FROM conn"):
+                for _, _, down, up, _, result in CONN_ROW.iter_unpack(
+                        zlib.decompress(blob)):
+                    got["conns"] += 1
+                    got["down"] += down
+                    got["up"] += up
+                    if result:
+                        got["conn_failed" if result == 1 else "no_sni"] += 1
+                if self.stop:
+                    return
+                time.sleep(0)
+            self.counts = got
+        except (sqlite3.Error, zlib.error, struct.error):
+            return                          # the next start tries again
+        finally:
+            self.db.close()
+
+
 class Writer:
     """Collects rows in memory for at most a minute or so, then `flush()`
     writes them. Memory is bounded: past `max_pending` distinct rows in
@@ -274,6 +350,7 @@ class Writer:
         self._pending = 0
         self._days: dict[str, _Day] = {}
         self._part: dict[int, int] = {}
+        self._recounts: dict[str, _Recount] = {}
         self.dropped = 0
         self.written = {"dns": 0, "conn": 0}
 
@@ -310,11 +387,41 @@ class Writer:
     def day(self, day: str) -> _Day:
         d = self._days.get(day)
         if d is None:
-            d = _Day(open_day(hot_path(self.base, day), write=True))
+            path = hot_path(self.base, day)
+            d = _Day(open_day(path, write=True))
             self._days[day] = d
+            # After a restart the hour goes on: a part that is there already
+            # must not be written over.
+            for kind in ("dns", "conn"):
+                for hour, part in d.db.execute(
+                        f"SELECT hour, max(part) FROM {kind} GROUP BY hour"):
+                    self._part[hour] = max(part, self._part.get(hour, 0))
+            if not d.db.execute("SELECT 1 FROM meta WHERE k = 'counted'"
+                                ).fetchone():
+                self._recounts[day] = r = _Recount(path)
+                d.db.execute("DELETE FROM meta WHERE k = 'counts'")
+                r.start()
         return d
 
+    def _recounted(self) -> None:
+        for day, r in list(self._recounts.items()):
+            if r.is_alive():
+                continue
+            del self._recounts[day]
+            d = self._days.get(day)
+            if d and r.counts is not None:
+                d.db.execute("BEGIN")
+                add_counts(d.db, r.counts)
+                d.db.execute("INSERT OR REPLACE INTO meta VALUES "
+                             "('counted', 'whole')")
+                d.db.execute("COMMIT")
+
     def close_day(self, day: str) -> None:
+        r = self._recounts.get(day)
+        if r:
+            r.stop = True
+            r.join()
+            self._recounted()
         d = self._days.pop(day, None)
         if d:
             try:
@@ -349,6 +456,7 @@ class Writer:
             except BaseException:
                 d.db.execute("ROLLBACK")
                 raise
+        self._recounted()
         return n
 
     def _write(self, d: _Day, items: list) -> int:
@@ -590,6 +698,46 @@ class HotDay:
                 yield _row("conn", ts, ip, (wanted[nid] if wanted else
                                             self.name(nid)) if nid else "",
                            down, up, dur, result)
+
+    def busiest(self, n: int) -> tuple[list[dict], list[dict]]:
+        """(addresses, names) with the most rows of the day."""
+        ips = [{"ip": self.db.execute("SELECT ip FROM ip WHERE id = ?",
+                                      (i,)).fetchone()[0], "n": c}
+               for i, c in self.db.execute(
+                   "SELECT ip, sum(n) FROM seen GROUP BY ip "
+                   "ORDER BY 2 DESC LIMIT ?", (n,))]
+        names = [{"name": self.name(i), "n": c, "ips": k,
+                  "failed": bool(bad)}
+                 for i, c, k, bad in self.db.execute(
+                     "SELECT name, sum(n), count(*), max(hours & ?) FROM "
+                     "seen GROUP BY name ORDER BY 2 DESC LIMIT ?",
+                     (SEEN_FAILED, n))]
+        return ips, names
+
+    def newest(self, n: int) -> list[dict]:
+        """The last `n` rows: from the parts that were written last."""
+        got: list[dict] = []
+        parts = self.db.execute(
+            "SELECT DISTINCT hour, part FROM dns UNION "
+            "SELECT DISTINCT hour, part FROM conn "
+            "ORDER BY hour DESC, part DESC").fetchall()
+        for hour, part in parts:
+            if len(got) >= n:
+                break
+            for kind, row in (("dns", DNS_ROW), ("conn", CONN_ROW)):
+                for ip, blob in self.db.execute(
+                        f"SELECT ip.ip, rows FROM {kind} JOIN ip ON "
+                        f"ip.id = {kind}.ip WHERE hour = ? AND part = ?",
+                        (hour, part)):
+                    for r in row.iter_unpack(zlib.decompress(blob)):
+                        ts = hour * 3600 + (r[1] * 60 if kind == "dns"
+                                            else r[0])
+                        nid = r[0] if kind == "dns" else r[1]
+                        got.append((ts, kind, ip, nid, r[2:]))
+            got = heapq.nlargest(n, got, key=lambda x: x[0])
+        return [_row(kind, ts, ip, self.name(nid) if nid else "",
+                     *(rest if kind == "conn" else (*rest, 0)))
+                for ts, kind, ip, nid, rest in got]
 
     def addresses(self, q: Query) -> list[dict]:
         """Who used the domain on this day, from `seen`: per address the
@@ -917,7 +1065,7 @@ def _housekeeping(base: str, now: float, pol: Policy, disk_total: int,
     """What the policy says to do with what is kept, in this order:
 
     1. delete days older than `keep_days`;
-    2. archive fast days older than `hot_days`;
+    2. archive fast days older than `hot_days`, a day late (HOT_EXTRA);
     3. over the size limit, with delete-oldest: delete the oldest archived
        days until it fits;
     4. still over it (only fast days left, or the stop policy): archive the
@@ -936,7 +1084,7 @@ def _housekeeping(base: str, now: float, pol: Policy, disk_total: int,
             delete_day(base, day)
             done.append({"day": day, "action": "deleted",
                          "why": "older than the days to keep"})
-        elif age >= pol.hot_days and info["kind"] == "hot" \
+        elif age >= pol.hot_days + HOT_EXTRA and info["kind"] == "hot" \
                 and day not in busy:
             done.append({**archive_day(base, day, level),
                          "action": "archived", "why": "older than the fast "

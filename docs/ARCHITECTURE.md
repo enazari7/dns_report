@@ -79,6 +79,10 @@ src/smartdns_dash/
 ├── checks.py        the health checks; each reads and returns a result
 ├── healthcenter.py  their schedule, lock and memory, and what becomes a finding
 ├── resources.py     one sample a minute from /proc and the own cgroup
+├── ping.py          the ping targets: probing in the event loop, the numbers
+│                    and the verdict
+├── pingset.py       checking and changing them: one implementation for
+│                    Settings and `ping show|set|remove|test`
 ├── probe.py         active "can sniproxy route this?" test
 ├── state.py         in-memory feed ring, background pollers, SSE fan-out
 ├── app.py           FastAPI routes; with settings_api.py, peer_routes.py and
@@ -121,7 +125,7 @@ src/smartdns_dash/
 │                    inputs only; nothing in the app imports or checks for it
 ├── templates/       index.html (with _head, _icons, _panels), login.html,
 │                    triage.html
-└── static/          app.js (panels, i18n), overview.js (first screen, strip),
+└── static/          app.js (panels, i18n), overview.js (first screen, strip), ping.js,
                      health.js, settings.js, chart.js, theme.js, style.css, sw.js, manifest, icon, font
 ```
 
@@ -271,8 +275,8 @@ them, is the one change this project should refuse.**
 
 ### Actions
 
-`add`, `disable`, `enable`, `tag`, `group-disable`, `group-enable`, `dedupe`.
-All of them produce a `Plan` and go through the same apply path. `dedupe` is the
+`add`, `disable`, `enable`, `tag`, `group-disable`, `group-enable`, `dedupe`,
+`redundant`. All of them produce a `Plan` and go through the same apply path. `dedupe` is the
 only one that cannot be applied to both servers: each file has its own
 duplicates. `restore_backup` is
 separate but equally guarded.
@@ -393,7 +397,7 @@ memory does not grow with the day.
 
 The size limit is the smaller of `max_gb` and `max_share` of the disk. The
 recorder's hourly housekeeping deletes days past `keep_days`, archives days
-past `hot_days`, then, over the limit, deletes the oldest archived days
+past `hot_days` and one more, then, over the limit, deletes the oldest archived days
 (`at_limit = delete-oldest`) and archives the oldest fast days early (never
 today, never a day still being written). Fast days are never deleted to make
 room; if it still does not fit, recording stops with a critical event. The
@@ -414,6 +418,30 @@ lasts. `activity on` opens the capture once before it switches anything on.
 unit's own systemd settings.
 
 ---
+
+### Network quality (since 1.9.0)
+
+`ping.Prober` runs in the dashboard's own event loop: no thread, no `ping`
+process. ICMP goes through the kernel's ping socket, or a raw one that is given
+echo replies only. The time of an answer is the kernel's (`SO_TIMESTAMPNS`, and
+`TCP_INFO` for a TCP target), so a busy dashboard does not look like a slow
+network. Targets are spread over the interval, and a target that is down is not
+asked more often.
+
+A minute is one row per target holding every answer (`ping_minutes`, 16 bits
+each, `0xFFFF` for a lost one), not an average: with six answers a minute, a
+95th percentile made from averages would be wrong, and all of them are 0.1 MB a
+day. They go with the history's retention.
+
+`ping.judge` decides: latency by the median of each minute, over three minutes,
+coming and going; loss over the last 90 probes, at least 15 minutes, with four
+or more lost in three or more minutes. The Health check uses it, and is run at
+once when a verdict changes. Settings are taken over without a restart
+(`settings.LIVE`).
+
+A hostname that leads to this server itself, as every proxied name does when
+the server uses its own DNS, is asked at `[probe] resolver` instead. The
+read-only account gets labels and numbers, not addresses.
 
 ## 9. Internationalisation
 

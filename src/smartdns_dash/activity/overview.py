@@ -14,12 +14,14 @@ preview and the collector's housekeeping all ask it.
 from __future__ import annotations
 
 import os
+import sqlite3
+import threading
 import time
 
 from .. import i18n
 from ..config import Config
 from ..i18n import M
-from . import collector, interfaces, store
+from . import collector, interfaces, search, store
 
 GB = store.GB
 # Until a day has been archived here, an archived day is taken as this share
@@ -66,7 +68,7 @@ def plan(have: dict[str, dict], today: str, p: Policy, disk_bytes: int,
         age = _age(d, today)
         if age >= p.keep_days:
             delete.append(d)
-        elif age >= p.hot_days and e["kind"] == "hot":
+        elif age >= p.hot_days + store.HOT_EXTRA and e["kind"] == "hot":
             archive.append(d)
     for d in delete:
         days.pop(d)
@@ -100,7 +102,7 @@ def plan(have: dict[str, dict], today: str, p: Policy, disk_bytes: int,
         if not per_hot:
             break
         sim = [(a + 1, k, b) for a, k, b in sim] + [(0, "hot", per_hot)]
-        sim = [(a, "archive", per_arch) if k == "hot" and a >= p.hot_days
+        sim = [(a, "archive", per_arch) if k == "hot" and a >= p.hot_days + store.HOT_EXTRA
                else (a, k, b) for a, k, b in sim if a < p.keep_days]
         total = sum(b for _, _, b in sim)
         if limit and total > limit:
@@ -120,6 +122,7 @@ def plan(have: dict[str, dict], today: str, p: Policy, disk_bytes: int,
                 break
     steady_days = len(sim)
     steady_bytes = sum(b for _, _, b in sim)
+    fast = per_hot * min(p.hot_days + store.HOT_EXTRA, p.keep_days)
     return {
         "limit": limit, "rate": rate,
         "delete_now": sorted(delete + over), "too_old": sorted(delete),
@@ -128,8 +131,8 @@ def plan(have: dict[str, dict], today: str, p: Policy, disk_bytes: int,
         "steady_days": min(steady_days, p.keep_days) if per_hot else None,
         "steady_bytes": steady_bytes if per_hot else None,
         "stops_in": stops_in,
-        "fast_bytes": per_hot * p.hot_days,
-        "fast_fits": not limit or per_hot * p.hot_days <= limit,
+        "fast_bytes": fast,
+        "fast_fits": not limit or fast <= limit,
     }
 
 
@@ -186,7 +189,8 @@ def header(cfg: Config, now: float | None = None) -> dict:
         "heartbeat": beat or None, "now": now,
         "today": {**counts, "since": time.strftime(
             "%H:%M", time.localtime(day_start)),
-            "since_ts": day_start},
+            "since_ts": day_start,
+            "zone": time.strftime("%z", time.localtime(day_start))},
         "disk": {"used": used, "limit": p["limit"], "free": disk_free,
                  "total": disk_total, "share": round(100 * used / p["limit"],
                                                      1) if p["limit"] else
@@ -205,6 +209,47 @@ def header(cfg: Config, now: float | None = None) -> dict:
     }
     out["problems"] = problems(out, cfg)
     return out
+
+
+class Now:
+    """What the Logs place shows before anything is searched: the busiest
+    addresses and names of today's file, and the newest rows. Read at most
+    every KEEP_S, and less often if it takes long."""
+    KEEP_S = 20
+    ROWS = 20
+    TOP = 8
+
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        self._lock = threading.Lock()
+        self._got: dict = {}
+        self._until = 0.0
+
+    def view(self) -> dict:
+        with self._lock:
+            if time.monotonic() >= self._until:
+                began = time.monotonic()
+                self._got = self._read()
+                took = time.monotonic() - began
+                self._until = time.monotonic() + max(self.KEEP_S, 100 * took)
+            return self._got
+
+    def _read(self) -> dict:
+        now = time.time()
+        out = {"ts": now, "ips": [], "names": [], "rows": []}
+        base, today = self.cfg.activity_dir, store.day_of(now)
+        try:
+            day = store.HotDay(store.hot_path(base, today), today)
+        except sqlite3.Error:
+            return out                  # nothing today yet
+        try:
+            out["ips"], out["names"] = day.busiest(self.TOP)
+            out["rows"] = [search.shown(r) for r in day.newest(self.ROWS)]
+        except sqlite3.Error:
+            pass
+        finally:
+            day.close()
+        return out
 
 
 def _why(where: dict) -> str:

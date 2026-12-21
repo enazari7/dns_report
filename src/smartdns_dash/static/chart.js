@@ -148,6 +148,11 @@ function renderBars(el, data, height, withTable, width) {
     pick: (x) => (x < left ? -1 : Math.floor((x - left) / slot)),
     at: (i) => left + (i + 0.5) * slot,
     cursor: (i) => left + i * slot,
+    time: (i) => (bars[i].ts + bars[i].end) / 2,
+    find: (ts) => {
+      const i = bars.findIndex((b) => ts >= b.ts && ts < b.end);
+      return i < 0 ? null : left + i * slot;
+    },
     tip: (i) => {
       const b = bars[i];
       return [chartWhen(b.ts, data.hours) + ` – ${chartTime(b.end, 1)}` + (b.open ? ` (${t('ov.partial')})` : ''),
@@ -176,19 +181,35 @@ function chartTable(bars, hours) {
   </table></div></details>`;
 }
 
+/* Charts over the same time: the pointer in one marks that time in the others.
+ * element -> { cursor, find(ts) -> x or null } */
+const LINKED = new Map();
+function markTime(from, ts) {
+  LINKED.forEach((c, el) => {
+    if (!c.cursor.isConnected) { LINKED.delete(el); return; }
+    if (el === from) return;
+    const x = ts == null ? null : c.find(ts);
+    c.cursor.classList.toggle('hidden', x == null);
+    if (x != null) c.cursor.setAttribute('x', x);
+  });
+}
+
 /** What lies under the pointer, or the arrow keys. `g` says where things are:
- *  pick(x) -> index, at(index) -> x, and tip(index) -> [when, ...rows]. */
+ *  pick(x) -> index, at(index) -> x, and tip(index) -> [when, ...rows].
+ *  time(index) and find(time) link it to the others over the same time. */
 function chartHover(el, g) {
   const svg = el.querySelector('svg.chart');
   const tip = el.querySelector('.tip');
   const cursor = el.querySelector('.cursor');
   let cur = -1;
+  if (g.time) LINKED.set(el, { cursor, find: g.find });
 
   function show(i) {
     cur = Math.max(0, Math.min(g.count - 1, i));
     const [time, ...rows] = g.tip(cur);
     cursor.setAttribute('x', g.cursor(cur));
     cursor.classList.remove('hidden');
+    if (g.time) markTime(el, g.time(cur));
     tip.textContent = '';
     tip.dir = LANG === 'fa' ? 'rtl' : 'ltr';
     const row = ([key, value, name]) => {
@@ -215,6 +236,7 @@ function chartHover(el, g) {
   }
   function hide() {
     cur = -1;
+    if (g.time) markTime(el, null);
     tip.classList.add('hidden');
     cursor.classList.add('hidden');
   }

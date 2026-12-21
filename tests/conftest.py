@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import datetime
 import ipaddress
+import os
 import re
 import socket
 import textwrap
@@ -278,6 +279,15 @@ def own_lock(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(updater, "_lock_fd", None)
     monkeypatch.delenv(updater.LOCK_FD_VAR, raising=False)
     return path
+
+
+@pytest.fixture(autouse=True)
+def no_proxy(monkeypatch):
+    """A proxy of the machine that runs the tests would answer in place of
+    the network, which no test may reach."""
+    for name in list(os.environ):
+        if name.lower().endswith("_proxy"):
+            monkeypatch.delenv(name)
 
 
 @pytest.fixture(autouse=True)

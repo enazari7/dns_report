@@ -46,6 +46,7 @@ async function loadSettings() {
 function drawSettings() {
   if (!SET) return;
   drawTrial(); drawAccess(); drawIdentity(); drawPeerForm(); drawRole(); drawUpdate();
+  announce('settings');
   applyRole();
 }
 
