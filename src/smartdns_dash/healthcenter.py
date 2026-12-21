@@ -3,9 +3,10 @@
 Only the service runs them. Every other process (`status`) reads the results
 it left in the history.
 
-Two runs never overlap: a lock file keeps out another process as well. A run
-that finds it taken is dropped, not put in a queue, because a check that
-answers late is worth no more than the next one.
+Two runs never overlap: a lock file keeps out another process as well. A
+scheduled round that finds it taken (by the ping check run again on its
+own, say) runs right after, at the next look; only checks that ran in the
+meantime are left out.
 """
 
 from __future__ import annotations
@@ -98,6 +99,9 @@ class HealthCenter:
             except ValueError:
                 continue
         self._next: dict[str, float] = {}
+        # A scheduled round that found the run taken: (check, when it was
+        # due), run at the next look.
+        self._owed: dict[str, tuple[Check, float]] = {}
         self.ping_errors: Callable[[], dict] = dict
         self.ping_live: Callable[[], dict] = dict
 
@@ -143,10 +147,22 @@ class HealthCenter:
     def poll(self) -> bool:
         """Run what is due, and what has changed since it last looked (its
         config, say: a fix should not wait an hour). True if something ran."""
-        due = self.due(time.time())
+        now = time.time()
+        due = self.due(now)
+        # Owed from a round that found the run taken, unless it has run since.
+        due += [c for c, at in self._owed.values() if c not in due
+                and (self.results.get(c.id) or {}).get("ran_at", 0) < at]
         due += [c for c in self.checks() if c not in due and c.changed
                 and self._changed(c)]
-        return bool(due) and self.run(due)
+        if not due:
+            self._owed = {}
+            return False
+        if self.run(due):
+            self._owed = {}
+            return True
+        for c in due:
+            self._owed.setdefault(c.id, (c, now))
+        return False
 
     def _changed(self, check: Check) -> bool:
         data = (self.results.get(check.id) or {}).get("data") or {}

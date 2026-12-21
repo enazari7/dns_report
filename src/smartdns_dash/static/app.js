@@ -878,6 +878,7 @@ const STR = {
   'upd.backup':   ['keeping a copy of the version that runs now', 'نگه داشتن یک کپی از نسخهٔ فعلی'],
   'upd.install':  ['installing', 'نصب'],
   'upd.check':    ['waiting for the new version to answer', 'انتظار برای جواب نسخهٔ تازه'],
+  'upd.watch':    ['watching the new version for a minute: it is kept only if it keeps running and answering', 'نسخهٔ تازه یک دقیقه زیر نظر است: فقط اگر اجرا بماند و جواب بدهد نگه داشته می‌شود'],
   'upd.rollback': ['putting the previous version back', 'برگرداندن نسخهٔ قبلی'],
   'upd.log':      ['Details', 'جزئیات'],
   'upd.ok':       ['Updated from %o to %v.', 'از %o به %v به‌روز شد.'],

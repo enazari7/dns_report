@@ -1175,7 +1175,26 @@ class AppState:
                        f"پر است (حد آن {d.get('max_percent')}٪). برای جا باز "
                        "کردن چیزی پاک نشد. کمی جا آزاد کن، یا max_disk_percent "
                        "را در [activity] بالا ببر."))]
-        if d.get("warn"):
+        near = d.get("near")
+        if near is None and d.get("warn"):
+            # A status file from before 1.9.2 does not say which.
+            near = ("disk" if float(d.get("percent") or 0) >= float(
+                d.get("max_percent") or 100) * 0.9 else "limit")
+        if near == "limit":
+            gb = (d.get("max_bytes") or 0) / (1 << 30)
+            pct = round(100 * (d.get("bytes") or 0)
+                        / max(1, d.get("max_bytes") or 1))
+            return [alertmod.Finding(
+                "activity:disk", "activity", "warning", subject,
+                i18n.M(f"The activity log is at {pct}% of its size limit "
+                       f"({gb:.1f} GB); it stops recording when it reaches "
+                       "it. Raise the limit or keep fewer days in Logs → "
+                       "Settings.",
+                       f"گزارش فعالیت به {i18n.fa(pct)}٪ حد اندازه‌اش "
+                       f"({i18n.fa(round(gb, 1))} گیگابایت) "
+                       "رسیده؛ وقتی به آن برسد ثبت را متوقف می‌کند. حد را بالا "
+                       "ببر یا روزهای کمتری نگه دار: لاگ‌ها ← تنظیمات."))]
+        if near == "disk":
             return [alertmod.Finding(
                 "activity:disk", "activity", "warning", subject,
                 i18n.M(f"The disk is {d.get('percent')}% full; the activity "

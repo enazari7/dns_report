@@ -109,6 +109,13 @@ COUNTS = ("answers", "ours", "upstream", "dns_failed", "conns",
 # version has none of these: its hours cannot be told apart.
 SLOT_S = 1800
 SLOTS = 86400 // SLOT_S
+# The proxy writes a connection's line when it ends. Since 1.9.2 a day file
+# (meta 'conn_time') and its archive (index 'conn_time') say "start": the
+# time kept is when the connection began (the end less its duration). Days
+# begun by an older version keep when it ended; their rows say so ("ended").
+CONN_START = "start"
+# SQLite before 3.32 takes at most 999 values in one statement.
+MAX_VARS = 900
 
 
 GB = 1 << 30
@@ -334,11 +341,13 @@ def open_day(path: str, write: bool) -> sqlite3.Connection:
         db.execute("INSERT OR IGNORE INTO meta VALUES ('notice', ?)",
                    (NOTICE,))
         if new:
-            # Which version began the file, and that it counts its hours.
+            # Which version began the file, that it counts its hours, and
+            # that a connection's time is when it began (since 1.9.2).
             db.executemany("INSERT OR IGNORE INTO meta VALUES (?, ?)",
                            [("counted", "whole"), ("writer", __version__),
                             ("slot_minutes", str(SLOT_S // 60)),
-                            ("slot_counts", "{}")])
+                            ("slot_counts", "{}"),
+                            ("conn_time", CONN_START)])
         return db
     db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10,
                          isolation_level=None)
@@ -453,6 +462,10 @@ class Writer:
         # file would hide the archive), only counted.
         self.late = 0
         self.written = {"dns": 0, "conn": 0}
+        # day -> whether its file keeps a connection's start (conn_time).
+        self._conn_start: dict[str, bool] = {}
+        # Connections as the proxy logged them, until they are written.
+        self._ended: list[tuple] = []
 
     # -- rows ----------------------------------------------------------
     def add_dns(self, ts: int, ip: str, name: str, qtype: int, rcode: int,
@@ -470,16 +483,56 @@ class Writer:
             rows[key] += 1
 
     def add_conn(self, ts: float, ip: str, sni: str, down: int, up: int,
-                 seconds: float, result: int) -> None:
-        hour, rest = divmod(int(ts), 3600)
-        row = (rest, sni, min(down, 0xFFFFFFFF), min(up, 0xFFFFFFFF),
+                 seconds: float, result: int, ended: bool = False) -> None:
+        """A connection kept at `ts`. `ended`: `ts` is when the proxy logged
+        it, at its end; the time kept is decided when it is written
+        (conn_time), by the thread that writes the day files."""
+        row = (min(down, 0xFFFFFFFF), min(up, 0xFFFFFFFF),
                min(int(seconds * 10), 0xFFFFFFFF), result)
         with self._lock:
             if self._pending >= self.max_pending:
                 self.dropped += 1
                 return
             self._pending += 1
-            self._conn[(hour, ip)].append(row)
+            if ended:
+                self._ended.append((ts, ip, sni, seconds, row))
+                return
+            hour, rest = divmod(int(ts), 3600)
+            self._conn[(hour, ip)].append((rest, sni, *row))
+
+    def conn_time(self, end: float, seconds: float) -> float:
+        """The time to keep for a connection the proxy logged at `end`:
+        when it began, in a day file that keeps that; when it ended, in one
+        begun by an older version (the day stays one or the other). One
+        that began on such a day and ended on a newer one is kept at the
+        newer day's midnight, the nearest time that day can hold."""
+        start = end - max(0.0, seconds)
+        if self._starts(day_of(start)):
+            return start
+        day = day_of(end)
+        if day != day_of(start) and self._starts(day):
+            return float(_utc_midnight(day))
+        return end
+
+    def _starts(self, day: str) -> bool:
+        got = self._conn_start.get(day)
+        if got is None:
+            path = hot_path(self.base, day)
+            d = self._days.get(day)
+            if d is not None:
+                r = d.db.execute("SELECT v FROM meta WHERE k = 'conn_time'"
+                                 ).fetchone()
+                got = bool(r) and r[0] == CONN_START
+            elif os.path.exists(path):
+                got = meta(path, "conn_time") == CONN_START
+            else:
+                # This writer begins it, unless it is archived already (a
+                # late row: refused anyway).
+                got = not os.path.exists(archive_path(self.base, day))
+            if len(self._conn_start) > 8:
+                self._conn_start.clear()
+            self._conn_start[day] = got
+        return got
 
     @property
     def pending(self) -> int:
@@ -541,10 +594,14 @@ class Writer:
     def flush(self) -> int:
         """Write what is in memory. Returns the number of rows written."""
         with self._lock:
-            dns, conn = self._dns, self._conn
+            dns, conn, ended = self._dns, self._conn, self._ended
             self._dns = defaultdict(Counter)
             self._conn = defaultdict(list)
+            self._ended = []
             self._pending = 0
+        for end, ip, sni, seconds, row in ended:
+            hour, rest = divmod(int(self.conn_time(end, seconds)), 3600)
+            conn[(hour, ip)].append((rest, sni, *row))
         by_day: dict[str, list] = defaultdict(list)
         for (hour, ip), rows in dns.items():
             by_day[day_of(hour * 3600)].append(("dns", hour, ip, rows))
@@ -714,7 +771,8 @@ class Query:
         return not d or name == d or name.endswith("." + d)
 
 
-def _row(kind: str, ts: int, ip: str, name: str, a, b, c, d) -> dict:
+def _row(kind: str, ts: int, ip: str, name: str, a, b, c, d,
+         ended: bool = False) -> dict:
     if kind == "dns":
         qtype, flags, count = a, b, c
         return {"t": ts, "ip": ip, "kind": "dns", "name": name,
@@ -722,9 +780,18 @@ def _row(kind: str, ts: int, ip: str, name: str, a, b, c, d) -> dict:
                 "rcode": RCODES.get(flags & 0x0F, str(flags & 0x0F)),
                 "proxied": bool(flags & PROXIED), "count": count}
     down, up, dur, result = a, b, c, d
-    return {"t": ts, "ip": ip, "kind": "conn", "name": name, "down": down,
-            "up": up, "seconds": dur / 10,
-            "result": RESULTS.get(result, str(result))}
+    r = {"t": ts, "ip": ip, "kind": "conn", "name": name, "down": down,
+         "up": up, "seconds": dur / 10,
+         "result": RESULTS.get(result, str(result))}
+    if ended:
+        r["ended"] = True           # `t` is when it ended (an older day)
+    return r
+
+
+def _chunks(items: list, n: int = MAX_VARS) -> Iterator[list]:
+    """`items` in slices small enough for one statement's values."""
+    for i in range(0, len(items), n):
+        yield items[i:i + n]
 
 
 def _marks(n: int) -> str:
@@ -744,6 +811,13 @@ class HotDay:
         self.db = open_day(path, write=False)
         self.base_hour = _utc_midnight(day) // 3600
         self._names: dict[int, str] = {}
+        try:
+            got = self.db.execute(
+                "SELECT v FROM meta WHERE k = 'conn_time'").fetchone()
+        except sqlite3.Error:
+            got = None
+        # Begun before 1.9.2: a connection's time is when it ended.
+        self.ended = not (got and got[0] == CONN_START)
 
     def close(self) -> None:
         self.db.close()
@@ -779,27 +853,31 @@ class HotDay:
         if q.domain and not wanted:
             return
         where, args = "hour BETWEEN ? AND ?", [h0, h1]
+        # The addresses to read, in slices of at most MAX_VARS: None, all.
+        some: list[int] | None = None
         if ipids is not None:
             if not ipids:
                 return
-            where += " AND ip IN " + _marks(len(ipids))
-            args.extend(ipids)
+            some = list(ipids)
         elif q.ip:
             ipid = self._ip_id(q.ip)
             if ipid is None:
                 return
-            where += " AND ip = ?"
-            args.append(ipid)
+            some = [ipid]
         elif wanted is not None and len(wanted) <= 500:
             # Only the addresses that used the name, in those hours.
-            ips = {ipid for (ipid,) in self.db.execute(
-                "SELECT DISTINCT ip FROM seen WHERE name IN "
-                + _marks(len(wanted)), list(wanted))}
+            ips: set[int] = set()
+            for part in _chunks(list(wanted)):
+                ips.update(ipid for (ipid,) in self.db.execute(
+                    "SELECT DISTINCT ip FROM seen WHERE name IN "
+                    + _marks(len(part)), part))
             if not ips:
                 return
             if len(ips) <= 5000:
-                where += " AND ip IN " + _marks(len(ips))
-                args.extend(sorted(ips))
+                some = sorted(ips)
+        slices = ([(where, args)] if some is None else
+                  [(where + " AND ip IN " + _marks(len(part)), args + part)
+                   for part in _chunks(some)])
         ipnames: dict[int, str] = {}
 
         def ip_of(i: int) -> str:
@@ -816,37 +894,39 @@ class HotDay:
             blobs += 1
             return (cancelled is not None
                     and blobs % self.CANCEL_EVERY == 0 and cancelled())
-        for ipid, hour, blob in self.db.execute(
-                f"SELECT ip, hour, rows FROM dns WHERE {where}", args):
-            if stop():
-                return
-            base = hour * 3600
-            ip = ip_of(ipid)
-            for nid, minute, qtype, flags, count in DNS_ROW.iter_unpack(
-                    zlib.decompress(blob)):
-                ts = base + minute * 60
-                if not q.t0 - 59 <= ts < q.t1:
-                    continue
-                if wanted is not None and nid not in wanted:
-                    continue
-                yield _row("dns", ts, ip, wanted[nid] if wanted else
-                           self.name(nid), qtype, flags, count, 0)
-        for ipid, hour, blob in self.db.execute(
-                f"SELECT ip, hour, rows FROM conn WHERE {where}", args):
-            if stop():
-                return
-            base = hour * 3600
-            ip = ip_of(ipid)
-            for sec, nid, down, up, dur, result in CONN_ROW.iter_unpack(
-                    zlib.decompress(blob)):
-                ts = base + sec
-                if not q.t0 <= ts < q.t1:
-                    continue
-                if wanted is not None and nid not in wanted:
-                    continue
-                yield _row("conn", ts, ip, (wanted[nid] if wanted else
-                                            self.name(nid)) if nid else "",
-                           down, up, dur, result)
+        for where_, args_ in slices:
+            for ipid, hour, blob in self.db.execute(
+                    f"SELECT ip, hour, rows FROM dns WHERE {where_}", args_):
+                if stop():
+                    return
+                base = hour * 3600
+                ip = ip_of(ipid)
+                for nid, minute, qtype, flags, count in DNS_ROW.iter_unpack(
+                        zlib.decompress(blob)):
+                    ts = base + minute * 60
+                    if not q.t0 - 59 <= ts < q.t1:
+                        continue
+                    if wanted is not None and nid not in wanted:
+                        continue
+                    yield _row("dns", ts, ip, wanted[nid] if wanted else
+                               self.name(nid), qtype, flags, count, 0)
+        for where_, args_ in slices:
+            for ipid, hour, blob in self.db.execute(
+                    f"SELECT ip, hour, rows FROM conn WHERE {where_}", args_):
+                if stop():
+                    return
+                base = hour * 3600
+                ip = ip_of(ipid)
+                for sec, nid, down, up, dur, result in CONN_ROW.iter_unpack(
+                        zlib.decompress(blob)):
+                    ts = base + sec
+                    if not q.t0 <= ts < q.t1:
+                        continue
+                    if wanted is not None and nid not in wanted:
+                        continue
+                    yield _row("conn", ts, ip, (wanted[nid] if wanted else
+                                                self.name(nid)) if nid
+                               else "", down, up, dur, result, self.ended)
 
     def busiest(self, n: int) -> tuple[list[dict], list[dict]]:
         """(addresses, names) with the most rows of the day."""
@@ -894,8 +974,14 @@ class HotDay:
                         else:
                             heapq.heapreplace(top, item)
         return [_row(kind, ts, ip, self.name(nid) if nid else "",
-                     *(rest if kind == "conn" else (*rest, 0)))
+                     *(rest if kind == "conn" else (*rest, 0)),
+                     ended=self.ended)
                 for ts, _, kind, ip, nid, rest in sorted(top, reverse=True)]
+
+    def _seen_of(self, sql: str, names: list[int]) -> Iterator[tuple]:
+        """`sql` ending in "IN ", for `names`, a slice of them at a time."""
+        for part in _chunks(names):
+            yield from self.db.execute(sql + _marks(len(part)), part)
 
     def addresses(self, q: Query) -> list[dict]:
         """Who used the domain on this day, from `seen`: per address the
@@ -907,10 +993,9 @@ class HotDay:
         mask = sum(1 << h for h in range(24)
                    if lo <= self.base_hour + h <= hi)
         out: dict[str, list[int]] = {}
-        for ip, hours, n in self.db.execute(
+        for ip, hours, n in self._seen_of(
                 "SELECT ip.ip, seen.hours, seen.n FROM seen JOIN ip ON "
-                "ip.id = seen.ip WHERE seen.name IN " + _marks(len(wanted)),
-                list(wanted)):
+                "ip.id = seen.ip WHERE seen.name IN ", list(wanted)):
             if not hours & mask:
                 continue
             e = out.setdefault(ip, [0, 0])
@@ -937,7 +1022,6 @@ class HotDay:
                    if lo <= self.base_hour + h <= hi)
         if not mask:
             return out
-        marks = _marks(len(wanted))
         # Addresses per hour. With one name a row is one address, and SQLite
         # adds the bits up; with several, an address counts once, below.
         row = self.db.execute(
@@ -946,10 +1030,9 @@ class HotDay:
             + " FROM seen WHERE name = ?", list(wanted)).fetchone() \
             if len(wanted) == 1 else None
         ips: dict[str, list[int]] = {}
-        for ip, hours, n, nid in self.db.execute(
+        for ip, hours, n, nid in self._seen_of(
                 "SELECT ip.ip, seen.hours, seen.n, seen.name FROM seen JOIN "
-                f"ip ON ip.id = seen.ip WHERE seen.name IN {marks}",
-                list(wanted)):
+                "ip ON ip.id = seen.ip WHERE seen.name IN ", list(wanted)):
             if not hours & mask:
                 continue
             e = ips.setdefault(ip, [0, 0, 0])
@@ -1071,6 +1154,7 @@ def archive_day(base: str, day: str, level: int = 6) -> dict:
                     "archive_bytes": os.path.getsize(out)}
         raise ArchiveExists(f"{day} is archived already")
     hd = HotDay(src, day)
+    conn_start = not hd.ended
     tmp = out + ".tmp"
     members: list[list] = []
     # name -> the members that hold it, in order: a member is cut once, so
@@ -1137,7 +1221,8 @@ def archive_day(base: str, day: str, level: int = 6) -> dict:
     with open(idx + ".tmp", "w", encoding="utf-8") as fh:
         os.chmod(idx + ".tmp", 0o600)
         json.dump({"columns": COLUMNS, "notice": NOTICE,
-                   "members": members}, fh)
+                   "members": members,
+                   **({"conn_time": CONN_START} if conn_start else {})}, fh)
         fh.flush()
         os.fsync(fh.fileno())
     # From here the hot file is a copy of the archive: if what follows is
@@ -1171,6 +1256,18 @@ def _members_with(base: str, day: str, domain: str) -> set[int] | None:
     return out
 
 
+def conn_ended(base: str, day: str, kind: str) -> bool:
+    """Whether a kept day keeps a connection's end (recorded before
+    1.9.2) rather than its start."""
+    if kind == "hot":
+        return meta(hot_path(base, day), "conn_time") != CONN_START
+    try:
+        with open(index_path(base, day), encoding="utf-8") as fh:
+            return json.load(fh).get("conn_time") != CONN_START
+    except (OSError, ValueError, AttributeError):
+        return True
+
+
 def archived_rows(base: str, day: str, q: Query,
                   cancelled: Callable[[], bool] = lambda: False
                   ) -> Iterator[dict]:
@@ -1179,9 +1276,11 @@ def archived_rows(base: str, day: str, q: Query,
     path, idx = archive_path(base, day), index_path(base, day)
     try:
         with open(idx, encoding="utf-8") as fh:
-            members = json.load(fh)["members"]
-    except (OSError, ValueError, KeyError):
-        members = None
+            index = json.load(fh)
+        members = index["members"]
+        ended = index.get("conn_time") != CONN_START
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        members, ended = None, True
     want = _ip_key(q.ip) if q.ip else None
     holding = (_members_with(base, day, q.domain)
                if q.domain and members is not None else None)
@@ -1201,12 +1300,17 @@ def archived_rows(base: str, day: str, q: Query,
             text = gzip.decompress(fh.read(ln)).decode("utf-8", "replace")
             for line in text.splitlines():
                 r = _from_tsv(line)
-                if r is None or not q.t0 - 59 <= r["t"] < q.t1:
+                # As a fast day: a DNS row is its minute's, a connection
+                # its second's.
+                if r is None or not (q.t0 - 59 if r["kind"] == "dns"
+                                     else q.t0) <= r["t"] < q.t1:
                     continue
                 if q.ip and r["ip"] != q.ip:
                     continue
                 if not q.matches_name(r["name"]):
                     continue
+                if ended and r["kind"] == "conn":
+                    r["ended"] = True
                 yield r
 
 
@@ -1368,9 +1472,15 @@ def tidy(cfg, now: float | None = None) -> list[dict]:
 
 def disk(base: str, max_percent: float, pol: Policy | None = None) -> dict:
     """How full the disk is, and whether recording must stop (`capped`) or
-    is close to it (`warn`, at 90%). Two reasons to stop: the disk itself
-    is `max_percent` full ("disk"), or the log is over its size limit after
-    housekeeping did what it may ("limit")."""
+    is close to it (`warn`, at 90%; `near` says which: "disk" or "limit").
+    Two reasons to stop: the disk itself is `max_percent` full ("disk"), or
+    the log is over its size limit after housekeeping did what it may
+    ("limit").
+
+    With delete-oldest the log stays just under its limit for good, by
+    design, while archived days are left to delete: that is no warning.
+    Near the limit warns only when reaching it would stop the recording
+    (the stop policy, or only fast-search days left)."""
     st = os.statvfs(base)
     total = st.f_blocks * st.f_frsize
     free = st.f_bavail * st.f_frsize
@@ -1380,12 +1490,25 @@ def disk(base: str, max_percent: float, pol: Policy | None = None) -> dict:
     full = used_pct >= max_percent
     over = bool(cap_bytes and mine >= cap_bytes)
     capped = full or over
-    warn = capped or used_pct >= max_percent * 0.9 or bool(
-        cap_bytes and mine >= cap_bytes * 0.9)
+    near_disk = used_pct >= max_percent * 0.9
+    near_limit = bool(cap_bytes and mine >= cap_bytes * 0.9) and not (
+        pol.at_limit == "delete-oldest" and _has_archive(base))
+    warn = capped or near_disk or near_limit
     return {"percent": round(used_pct, 1), "max_percent": max_percent,
             "bytes": mine, "max_bytes": int(cap_bytes), "capped": capped,
             "why": "disk" if full else "limit" if over else "",
-            "warn": warn, "free_bytes": free, "total_bytes": total}
+            "warn": warn,
+            "near": "disk" if near_disk else "limit" if near_limit else "",
+            "free_bytes": free, "total_bytes": total}
+
+
+def _has_archive(base: str) -> bool:
+    """Whether an archived day is kept: one delete-oldest can delete."""
+    try:
+        return any(DAY_RE.match(n) and n.endswith(".tsv.gz")
+                   for n in os.listdir(os.path.join(base, "archive")))
+    except OSError:
+        return False
 
 
 def first_n(rows: Iterable[dict], n: int, offset: int = 0) -> list[dict]:

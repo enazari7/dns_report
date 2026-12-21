@@ -33,6 +33,14 @@ GB = store.GB
 ARCHIVE_RATIO = 0.5
 HEARTBEAT_LATE_S = 180
 WARN_AT = 0.9
+# Answers lost in the last quarter hour (collector.RECENT_S) that make a
+# warning: at least 1% of what the kernel saw, and at least 100. The ring
+# holds a few seconds; a lone burst on a busy server (some hundreds of a
+# hundred thousand or more) is not news, while one answer in a hundred
+# missing is what makes a complaint's answer go unfound. The 100 keeps a
+# quiet server (3 lost of 200) from warning.
+LOST_SHARE = 0.01
+LOST_LEAST = 100
 SIM_DAYS = 400
 
 
@@ -98,34 +106,59 @@ def plan(have: dict[str, dict], today: str, p: Policy, disk_bytes: int,
             total -= days[d]["bytes"] - small
             days[d] = {"kind": "archive", "bytes": small}
             early.append(d)
-    # Forward, a day at a time, at today's rate.
-    sim = [(_age(d, today), e["kind"], e["bytes"]) for d, e in days.items()]
+    # Forward, a day at a time, at today's rate, until it settles: as long
+    # as the days kept take (keep_days, up to ten years), not a fixed span.
+    # The days recorded from now on are alike, and the oldest of them go
+    # first, so they are counted (n of them, the h youngest still fast),
+    # not listed; the days kept now are listed, oldest first.
+    old = sorted(([_age(d, today), e["kind"], e["bytes"]]
+                  for d, e in days.items()), key=lambda x: -x[0])
     stops_in = None
     per_hot, per_arch = rate["hot"], rate["archive"]
-    for step in range(1, SIM_DAYS + 1):
-        if not per_hot:
-            break
-        sim = [(a + 1, k, b) for a, k, b in sim] + [(0, "hot", per_hot)]
-        sim = [(a, "archive", per_arch) if k == "hot" and a >= p.hot_days + store.HOT_EXTRA
-               else (a, k, b) for a, k, b in sim if a < p.keep_days]
-        total = sum(b for _, _, b in sim)
+    fast_n = p.hot_days + store.HOT_EXTRA
+    n = h = 0
+    total = 0
+    steps = max(SIM_DAYS, p.keep_days + fast_n + 2)
+    for step in range(1, steps + 1 if per_hot else 1):
+        was = (n, h, len(old))
+        for x in old:
+            x[0] += 1
+            if x[1] == "hot" and x[0] >= fast_n:
+                x[1], x[2] = "archive", per_arch
+        old = [x for x in old if x[0] < p.keep_days]
+        n = min(n + 1, p.keep_days)
+        h = min(h + 1, fast_n, n)
+        total = sum(x[2] for x in old) + h * per_hot + (n - h) * per_arch
         if limit and total > limit:
-            sim.sort(key=lambda x: -x[0])
             if p.at_limit == "delete-oldest":
-                while total > limit and any(k == "archive" for _, k, _ in sim):
-                    i = next(i for i, x in enumerate(sim) if x[1] == "archive")
-                    total -= sim.pop(i)[2]
-            for i, (a, k, b) in enumerate(sim):
+                while total > limit and old and any(
+                        x[1] == "archive" for x in old):
+                    i = next(i for i, x in enumerate(old)
+                             if x[1] == "archive")
+                    total -= old.pop(i)[2]
+                if total > limit:
+                    gone = (min(n - h, -(-(total - limit) // per_arch))
+                            if per_arch else n - h)
+                    n -= gone
+                    total -= gone * per_arch
+            # Then fast days archived early, the oldest first; never today.
+            for x in old:
                 if total <= limit:
                     break
-                if k == "hot" and a > 0:
-                    sim[i] = (a, "archive", per_arch)
-                    total -= b - per_arch
+                if x[1] == "hot" and x[0] > 0:
+                    total -= x[2] - per_arch
+                    x[1], x[2] = "archive", per_arch
+            while total > limit and h > 1:
+                h -= 1
+                total -= per_hot - per_arch
             if total > limit:
                 stops_in = step
                 break
-    steady_days = len(sim)
-    steady_bytes = sum(b for _, _, b in sim)
+        if not old and (n, h, 0) == was:
+            break                           # settled
+    steady_days = len(old) + n
+    steady_bytes = (sum(x[2] for x in old) + h * per_hot
+                    + (n - h) * per_arch)
     fast = per_hot * min(p.hot_days + store.HOT_EXTRA, p.keep_days)
     return {
         "limit": limit, "rate": rate,
@@ -283,6 +316,7 @@ def header(cfg: Config, now: float | None = None) -> dict:
         "disk_percent": (st.get("disk") or {}).get("percent"),
         "disk_max_percent": cfg.activity_max_disk_percent,
         "failed_since": st.get("failed_since"),
+        "losses": losses(st) if cfg.activity_enabled else None,
         "last_answer": st.get("last_answer"),
         "heartbeat": beat or None, "now": now,
         "today": today_counts(base, have, now),
@@ -409,6 +443,31 @@ def _why(where: dict) -> str:
         return ""
 
 
+def losses(st: dict) -> dict:
+    """What the recorder could not keep since it started, and lately:
+    answers the kernel dropped before they were read, rows over its memory
+    bound, rows for a day already archived, rows not kept while stopped."""
+    recent = st.get("recent") if isinstance(st.get("recent"), dict) else {}
+
+    def n(d: dict, k: str) -> int:
+        try:
+            return max(0, int(d.get(k) or 0))
+        except (TypeError, ValueError):
+            return 0
+    out = {"kernel_drops": n(st, "kernel_drops_total"),
+           "kernel_packets": n(st, "kernel_packets_total"),
+           "dropped": n(st, "dropped"), "late": n(st, "late"),
+           "not_kept": n(st, "not_kept"),
+           "recent_s": n(recent, "s"),
+           "recent_lost": n(recent, "kernel_drops") + n(recent, "dropped"),
+           "recent_packets": n(recent, "kernel_packets")}
+    out["any"] = any(out[k] for k in ("kernel_drops", "dropped", "late",
+                                      "not_kept"))
+    out["warn"] = (out["recent_lost"] >= LOST_LEAST and out["recent_lost"]
+                   >= LOST_SHARE * max(out["recent_packets"], 1))
+    return out
+
+
 def problems(h: dict, cfg: Config) -> list[dict]:
     """What is wrong, worst first, each with what to do about it."""
     out = []
@@ -455,20 +514,41 @@ def problems(h: dict, cfg: Config) -> list[dict]:
             "خبری نداده."),
             "fix": M("See Health; the service's journal says why.",
                      "سلامت را ببین؛ ژورنال سرویس می‌گوید چرا.")})
+    stop = h["policy"]["at_limit"] == "stop"
+    # With delete-oldest the log sits just under its limit for good while
+    # archived days are left to delete: that is how it is meant to work.
     if d["limit"] and d["used"] >= d["limit"] * WARN_AT and \
-            h["state"] != "capped":
-        stop = h["policy"]["at_limit"] == "stop"
+            h["state"] != "capped" and (stop or not h["kept"]["archived"]):
         out.append({"level": "warn", "code": "near", "text": M(
             f"The log is at {d['share']}% of its limit."
             + (" Recording stops when it is full." if stop else
-               " The oldest archived days are being deleted to stay under "
-               "it."),
+               " Only fast-search days are left, which are never deleted "
+               "to make room: recording stops when it is full."),
             f"لاگ به {i18n.fa(d['share'])}٪ حدش رسیده."
             + (" وقتی پر شود ثبت متوقف می‌شود." if stop else
-               " قدیمی‌ترین روزهای بایگانی پاک می‌شوند تا زیر حد بماند.")),
+               " فقط روزهای جست‌وجوی سریع مانده‌اند که هیچ‌وقت برای جا باز "
+               "کردن پاک نمی‌شوند: وقتی پر شود ثبت متوقف می‌شود.")),
             "fix": M("Raise the limit or keep fewer days.",
                      "حد را بالا ببر یا روزهای کمتری نگه دار."),
             "action": "settings"})
+    lost = h.get("losses") or {}
+    if h["state"] == "recording" and lost.get("warn"):
+        mins = max(1, round(lost["recent_s"] / 60))
+        share = round(100 * lost["recent_lost"]
+                      / max(lost["recent_packets"], 1), 1)
+        out.append({"level": "warn", "code": "drops", "text": M(
+            f"{lost['recent_lost']} DNS answers were lost in the last "
+            f"{mins} minutes ({share:g}% of what the kernel saw): they are "
+            "not in the log.",
+            f"{i18n.fa(lost['recent_lost'])} جواب DNS در {i18n.fa(mins)} "
+            f"دقیقهٔ اخیر از دست رفت ({i18n.fa(format(share, 'g'))}٪ از "
+            "آن‌چه کرنل دید): در لاگ نیستند."),
+            "fix": M("The recorder reads slower than answers come: the "
+                     "server is short of CPU (see Resources). It clears by "
+                     "itself a quarter of an hour after the losses stop.",
+                     "ضبط‌کننده کندتر از رسیدن جواب‌ها می‌خواند: سرور کم‌پردازنده "
+                     "است (منابع را ببین). یک ربع پس از قطع شدن این از دست "
+                     "رفتن‌ها خودش پاک می‌شود.")})
     pl = h["plan"]
     if h["enabled"] and not pl["fast_fits"]:
         out.append({"level": "warn", "code": "fast_too_big", "text": M(
