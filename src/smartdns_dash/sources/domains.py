@@ -931,11 +931,18 @@ def diff_backup(backup_path: str, current_path: str) -> str:
         tofile="current " + os.path.basename(current_path), n=3))
 
 
+# What a plan written by apply_plan may be. A sync has a route of its own.
+LOCAL_ACTIONS = ("add", "disable", "enable", "tag", "group-disable",
+                 "group-enable", "dedupe", "redundant")
+
+
 def not_applicable(plan: Plan, path: str) -> dict | None:
     """Why this plan must not be written to `path`, or None. Above all: the
     file changed since the plan was built."""
     if not plan.ok:
         return i18n.apply_blocked()
+    if plan.action not in LOCAL_ACTIONS:
+        return i18n.PLAN_OTHER_ROUTE
     try:
         current_mtime = os.path.getmtime(path)
     except OSError as exc:
@@ -1151,9 +1158,7 @@ def _rebuild(plan: Plan, path: str) -> str:
     """
     if not plan.rendered:
         raise ValueError("plan carries no rendered content - re-run preview")
-    if plan.action not in ("add", "disable", "enable", "tag",
-                           "group-disable", "group-enable", "dedupe",
-                           "redundant"):
+    if plan.action not in LOCAL_ACTIONS:
         raise ValueError(f"unknown action {plan.action!r}")
     return plan.rendered
 

@@ -328,6 +328,24 @@ def test_no_change_of_any_kind_while_another_one_is_on_trial(cfg, signed_in):
         # This one would need no trial of its own.
         r = c.do("access/apply", trusted_proxy="192.0.2.20")
         assert r.status_code == 400 and "waiting" in r.json()["detail"]["en"]
+        # Pairing changes the allow-list too: neither offered, nor taken up
+        # (the other server is not asked), nor ended.
+        for path, body in (
+                ("peer/offer", {}),
+                ("peer/pair", {"host": "192.0.2.77", "port": 9443,
+                               "secret": "ab" * 32})):
+            r = c.do(path, **body)
+            assert r.status_code == 400, (path, r.text)
+            assert "waiting" in r.json()["detail"]["en"]
+        cfg.peer_api_secret = "cd" * 32         # as if paired
+        r = c.do("peer/unpair")
+        assert r.status_code == 400 and "waiting" in r.json()["detail"]["en"]
+        log = [(e["action"], e["outcome"]) for e in
+               c.get("/api/audit").json()["entries"]]
+        assert log[:3] == [("settings:peer-unpair", "refused"),
+                           ("settings:peer-pair", "refused"),
+                           ("settings:peer-offer", "refused")]
+        assert settings.pending(cfg.path)
     assert _ini(cfg.path) == now
 
 
@@ -839,3 +857,17 @@ def test_reconfigure_that_ends_a_trial_says_so(cfg, signed_in, deployment):
            for e in Store(cfg.history_path).audit_log()]
     assert log[:2] == [("cli/root", "settings:access", "superseded"),
                        ("cli/root", "reconfigure", "applied")]
+
+
+def test_the_status_says_whether_a_change_waits_to_be_kept(
+        cfg, client, viewer_client):
+    """So that the page does not load the whole Settings at every start to
+    find out."""
+    assert client.get("/api/status").json()["trial"] is None
+    _, p = settings.begin(cfg.path, [("server", "allow_ips",
+                                      f"{OUTSIDE}, 127.0.0.1")],
+                          "access", "admin")
+    for c in (client, viewer_client):
+        trial = c.get("/api/status").json()["trial"]
+        assert trial["id"] == p["id"] and trial["by"] == "admin"
+        assert 0 < trial["seconds_left"] <= trial["window"]

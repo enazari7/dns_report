@@ -509,7 +509,16 @@ for anything that needs an action, then run `smartdns-dashboard doctor`.
 An update, `install.py` and `smartdns-dashboard reconfigure` run one at a time:
 while one runs, the others refuse and say which one runs, since when, and its
 pid. The command-line `update` also waits for a settings change on trial to be
-kept or undone, as the Settings panel does.
+kept or undone, as the Settings panel does; `install.py` refuses while one is on
+trial.
+
+Since 1.9.1 so do the other commands that change the config and restart the
+dashboard: `activity on/off/set`, `ping set/remove`, `logs-account set/remove`
+and `peer pair/unpair`. Each of them, and the update and `install.py`, also
+waits up to two minutes for a change of the allow-list that is being applied
+(the panel's apply runs `update-smartdns.sh`, which restarts dnsdist), so that
+no restart of the dashboard cuts it in half; after that it refuses and says
+so. `logs-account remove` without a logs account changes nothing and exits 2.
 
 ### An update that was interrupted
 

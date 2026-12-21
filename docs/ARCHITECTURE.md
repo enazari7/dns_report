@@ -400,8 +400,10 @@ recorder's hourly housekeeping deletes days past `keep_days`, archives days
 past `hot_days` and one more, then, over the limit, deletes the oldest archived days
 (`at_limit = delete-oldest`) and archives the oldest fast days early (never
 today, never a day still being written). Fast days are never deleted to make
-room; if it still does not fit, recording stops with a critical event. The
-settings preview runs the same arithmetic forward at today's rate, so it says
+room; if it still does not fit, recording stops with a critical event. Since
+1.9.1, crossing the limit runs that housekeeping at once instead of at the next
+hour, so with `delete-oldest` recording stops only when no archived day is left
+to delete. The settings preview runs the same arithmetic forward at today's rate, so it says
 how many days a setting keeps before it is saved.
 
 The capture is one packet socket per interface, bound to it by name (Python
@@ -416,6 +418,19 @@ turns that status into one condition (`activity:capture`) for as long as it
 lasts. `activity on` opens the capture once before it switches anything on.
 `tests/capture_sandbox.sh` opens it for real, on a veth interface, under the
 unit's own systemd settings.
+
+Since 1.9.1 the recorder has two threads. The capture thread only reads: the
+kernel's ring holds a few seconds of answers, so it must never wait for a
+disk. It hands what it read to the writer thread under a lock held only for
+that, and writes the status file. The writer thread, at the lowest CPU
+priority, writes every minute, merges the hours and does the housekeeping,
+which for a busy day takes a minute or more. Only one recorder runs at a time:
+it holds a lock on `recorder.lock`, and a second one ends at once with exit
+code 2. Each fast day also keeps counts and the addresses and names seen per
+half hour (UTC), so the head of the place can count the server's own day from
+local midnight across two log days; the archive is written to the disk
+(`fsync`) before the fast day is removed, and is never replaced by a late
+row of its day.
 
 ---
 
@@ -433,10 +448,14 @@ each, `0xFFFF` for a lost one), not an average: with six answers a minute, a
 95th percentile made from averages would be wrong, and all of them are 0.1 MB a
 day. They go with the history's retention.
 
-`ping.judge` decides: latency by the median of each minute, over three minutes,
-coming and going; loss over the last 90 probes, at least 15 minutes, with four
-or more lost in three or more minutes. The Health check uses it, and is run at
-once when a verdict changes. Settings are taken over without a restart
+`ping.judge` decides, and everything shows its verdict (`ping.state_of`: the
+Overview's badge and number, the Health check, the events): latency by the
+median of each finished minute, over three minutes, coming and going; loss over
+the last 15 minutes whatever the interval, once 10 probes were sent, with four
+or more lost in three or more minutes and more than chance would lose at half
+the warning share; "no answer" after three minutes and six probes, all lost.
+The Health check is run at once when a verdict changes, and judges the prober's
+own minutes when the history is off. Settings are taken over without a restart
 (`settings.LIVE`).
 
 A hostname that leads to this server itself, as every proxied name does when

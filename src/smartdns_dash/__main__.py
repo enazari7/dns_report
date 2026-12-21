@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import getpass
 import ipaddress
@@ -280,8 +281,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.show:
             return _reconfigure(cfg, args)
         try:
-            # Not while an update or install.py replaces things under it.
-            with oplock.held("reconfigure"):
+            # Not while an update or install.py replaces things under it. A
+            # new identity restarts the dashboard: not in the middle of a
+            # change of the list either.
+            with oplock.held("reconfigure"), (
+                    oplock.list_held(cfg.domains, waiting=oplock.tell_waiting)
+                    if args.new_identity else contextlib.nullcontext()):
                 return _reconfigure(cfg, args)
         except oplock.Busy as exc:
             print(f"refused, nothing was changed:\n  {exc}", file=sys.stderr)

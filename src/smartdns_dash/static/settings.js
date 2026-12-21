@@ -542,7 +542,9 @@ document.addEventListener('sd:hello', (e) => {
 });
 document.addEventListener('sd:redraw', drawSettings);
 document.addEventListener('sd:trial', loadSettings);
+/* Loaded when the tab is opened; before that only for a change on trial,
+   which every panel shows. */
+STATUS_AT_OPEN.then((d) => { if (d && d.trial && !TRIAL_ENDS) loadSettings(); });
 document.addEventListener('sd:tab', (e) => {
   if (e.detail === 'settings') { loadSettings(); loadUpdate(); }
 });
-loadSettings();

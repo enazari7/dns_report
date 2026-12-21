@@ -607,9 +607,14 @@ class Store:
                               backup))))
 
     def audit_log(self, limit: int = 200, action: str = "",
-                  actor: str = "") -> list[dict]:
+                  actor: str = "", hide_prefix: str = "") -> list[dict]:
+        """The newest rows first. `hide_prefix` leaves out every action
+        that starts with it, before the limit is counted."""
         sql = "SELECT * FROM audit WHERE 1=1"
         params: list[Any] = []
+        if hide_prefix:
+            sql += " AND substr(action, 1, ?) != ?"
+            params += [len(hide_prefix), hide_prefix]
         if action:
             sql += " AND action = ?"
             params.append(action)

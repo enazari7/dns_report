@@ -314,8 +314,8 @@ class AppState:
         self._ping_turn = asyncio.Lock()
         self._ping_seen: dict[tuple, tuple[float, dict]] = {}
         self._ping_seen_lock = threading.Lock()
-        self.health.ping_errors = lambda: (dict(self.pinger.error)
-                                           if self.pinger else {})
+        self.health.ping_errors = self._ping_errors
+        self.health.ping_live = lambda: ping.live_of(self.pinger)
 
         # Port watcher
         self.portwatcher = pw.PortWatcher(
@@ -457,11 +457,17 @@ class AppState:
             self.pinger = new
             await new.start()
 
+    def _ping_errors(self) -> dict:
+        # Read once: the settings may swap it for another meanwhile.
+        pinger = self.pinger
+        return dict(pinger.error) if pinger else {}
+
     def ping_view(self, hours: int, public: bool) -> dict:
         """ping.view(), kept a moment: a week is 30,000 rows, and every open
         tab asks for the same."""
         with self._ping_seen_lock:
-            key = (hours, public, tuple(self.cfg.ping_targets))
+            key = (hours, public, tuple(self.cfg.ping_targets),
+                   self.cfg.ping_interval)
             now = time.time()
             self._ping_seen = {k: v for k, v in self._ping_seen.items()
                                if v[0] > now}
@@ -479,13 +485,19 @@ class AppState:
     async def _keep_ping(self, rows: list) -> None:
         """Every minute: keep it, and look at once if a target is now better
         or worse than the check in Health last found."""
+        # Without a history, what is in memory is all there is.
+        live = ping.live_of(self.pinger)
+        for t, m in rows:
+            live.setdefault(t.key, []).append(m)
+        errors = self._ping_errors()
+
         def work() -> bool:
             self.store.add_ping([(t.key, m.ts, m.rtts.tobytes())
                                  for t, m in rows])
             if not self.cfg.health_enabled:
                 return False
             now = {t.key: j["level"] for t, j, _ in ping.levels(
-                self.cfg, self.store, time.time())}
+                self.cfg, self.store, time.time(), live, errors)}
             if now == self._ping_levels:
                 return False
             ran = self.health.run([c for c in self.health.checks()
@@ -831,7 +843,8 @@ class AppState:
             # The activity log: whether it records and what is kept (1.8.0).
             "logs": self._logs_summary(),
             # The ping targets and their last hour (1.9.0).
-            "ping": ping.brief(cfg, self.store, time.time()),
+            "ping": ping.brief(cfg, self.store, time.time(),
+                               ping.live_of(self.pinger)),
         }
 
     def _recent_failures(self, minutes: float) -> tuple[dict, list[dict]]:

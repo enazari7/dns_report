@@ -19,6 +19,9 @@ _SCRYPT_N = 16384
 _SCRYPT_R = 8
 _SCRYPT_P = 1
 _SCRYPT_DKLEN = 32
+# Longer than any password anybody types, and checked before scrypt: its
+# work grows with the length of what it is given.
+MAX_PASSWORD = 1024
 
 
 def hash_password(password: str) -> str:
@@ -29,6 +32,8 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password: str, stored: str) -> bool:
+    if len(password) > MAX_PASSWORD:
+        return False
     try:
         scheme, n, r, p, salt_b64, dk_b64 = stored.split("$")
         if scheme != "scrypt":
@@ -143,6 +148,30 @@ class LoginThrottle:
         self._fails.pop(ip, None)
 
 
+class OncePer:
+    """At most one of a kind in `seconds`: for audit rows of refusals that
+    anybody can cause again and again. `first(key)` says whether this one is
+    to be written down."""
+
+    def __init__(self, seconds: float = 60, most: int = 10000):
+        self.seconds = seconds
+        self.most = most
+        self._last: dict = {}
+
+    def first(self, key, now: float | None = None) -> bool:
+        now = time.time() if now is None else now
+        if now - self._last.get(key, float("-inf")) < self.seconds:
+            return False
+        if len(self._last) >= self.most:
+            # Never more than `most` keys held: the old ones go first.
+            self._last = {k: t for k, t in self._last.items()
+                          if now - t < self.seconds}
+            if len(self._last) >= self.most:
+                return False
+        self._last[key] = now
+        return True
+
+
 def constant_time_user_check(given: str, expected: str) -> bool:
     return hmac.compare_digest(given.encode(), expected.encode())
 
@@ -181,6 +210,7 @@ def check_csrf(secret_key: str, session_jti: str, given: str | None) -> bool:
 
 __all__ = [
     "cookie_name", "account_mark", "hash_password", "verify_password",
-    "make_token", "read_token", "LoginThrottle", "constant_time_user_check",
+    "make_token", "read_token", "LoginThrottle", "OncePer",
+    "constant_time_user_check",
     "new_secret_key", "secure_cookie_kwargs", "csrf_token", "check_csrf",
 ]

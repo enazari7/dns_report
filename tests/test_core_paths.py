@@ -386,3 +386,101 @@ def test_sqlite_refuses_lone_surrogates():
     """Why the store cleans text up first."""
     with pytest.raises(UnicodeEncodeError):
         sqlite3.connect(":memory:").execute("SELECT ?", ("\udce9",))
+
+
+# --------------------------------------------------------------------------
+# 1.9.1: refusals that are written down, and plans that keep to their route
+# --------------------------------------------------------------------------
+
+BODY_ROUTES = {
+    "/api/domains/preview": "domains/preview",
+    "/api/domains/apply": "domains/apply",
+    "/api/backups/restore": "restore",
+    "/api/probe": "probe",
+    "/api/portwatch": "portwatch",
+    "/api/watch": "watch",
+    "/api/events/ack": "ack-event",
+    "/api/peer/paste": "peer-paste",
+    "/api/peer/sync/preview": "preview:sync",
+    "/api/peer/sync/apply": "sync",
+}
+
+
+def test_a_body_that_is_no_json_object_is_refused_and_written_down(cfg):
+    from fastapi.testclient import TestClient
+
+    from smartdns_dash.app import create_app
+    with TestClient(create_app(cfg), raise_server_exceptions=False) as c:
+        c.post("/login", data={"username": "admin",
+                               "password": "correct horse battery staple"})
+        h = {"X-CSRF-Token": c.get("/").text.split('data-csrf="')[1]
+             .split('"')[0]}
+        for path, action in BODY_ROUTES.items():
+            for body in ({"json": [1]}, {"json": "x"},
+                         {"content": b"{not json"}):
+                r = c.post(path, headers=h, **body)
+                assert r.status_code == 400, (path, body, r.text)
+                assert r.json()["detail"]["fa"], path
+            got = [e["outcome"] for e in c.get("/api/audit", params={
+                "action": action}).json()["entries"]]
+            assert got == ["refused"] * 3, (path, got)
+
+
+def test_a_restore_of_a_name_that_is_no_backup_is_written_down(client):
+    r = client.post("/api/backups/restore", headers=client.h,
+                    json={"name": "../../etc/passwd", "confirm": "RESTORE"})
+    assert r.status_code == 404
+    [e] = _audit(client, "restore")
+    assert (e["outcome"], e["target"]) == ("refused", "../../etc/passwd")
+    assert "not found" in e["detail"]
+
+
+def _sync_plan(deployment) -> dom.Plan:
+    import hashlib
+    import secrets
+    here = deployment.domains.read_bytes()
+    return dom.Plan(token=secrets.token_urlsafe(18), action="sync",
+                    target="PEER-01", ok=True, direction="pull",
+                    file_sha256=hashlib.sha256(here).hexdigest(),
+                    peer_sha256="0" * 64, rendered="other.example\n",
+                    diff="x")
+
+
+def test_a_plan_is_applied_only_by_the_route_it_was_made_for(
+        client, cfg, deployment):
+    import os
+    st = client.app.state.dash
+    before = deployment.domains.read_bytes()
+    cfg.peer_enabled, cfg.peer_host = True, "192.0.2.2"
+    sync = _sync_plan(deployment)
+    st.plans.put(sync)
+    for path in ("/api/domains/apply", "/api/domains/apply-both"):
+        r = client.post(path, headers=client.h,
+                        json={"token": sync.token, "confirm": "PEER-01"})
+        assert r.status_code == 400, path
+        assert r.json()["detail"] == i18n.PLAN_OTHER_ROUTE
+    # Still there for its own route.
+    assert st.plans.take(sync.token) is sync
+    add = _preview(client)
+    r = client.post("/api/peer/sync/apply", headers=client.h,
+                    json={"token": add["token"], "confirm": add["target"]})
+    assert r.status_code == 400 and r.json()["detail"] == i18n.PLAN_OTHER_ROUTE
+    assert deployment.domains.read_bytes() == before
+    assert os.listdir(deployment.backups) == []
+    got = [(e["action"], e["outcome"]) for e in client.get(
+        "/api/audit").json()["entries"] if e["action"] != "login"]
+    assert got == [("sync", "refused"), ("domains/apply-both", "refused"),
+                   ("domains/apply", "refused")]
+    # ...and the plan of an addition is still good for its own.
+    r = client.post("/api/domains/apply", headers=client.h,
+                    json={"token": add["token"], "confirm": add["target"]})
+    assert r.status_code == 200 and r.json()["ok"] is True
+
+
+def test_no_backup_is_made_for_a_plan_of_another_kind(deployment):
+    import os
+    got = dom.apply_plan(_sync_plan(deployment), str(deployment.domains),
+                         str(deployment.backups), str(deployment.update_script),
+                         [])
+    assert got["ok"] is False and os.listdir(deployment.backups) == []
+    assert got["steps"] == [] and got["error"] == i18n.PLAN_OTHER_ROUTE

@@ -57,10 +57,13 @@ def assess(findings: list[Finding], rate: dict, proxy_unit: str) -> dict:
 
 def verdict(overview: dict) -> dict:
     """An overview in a few words, the way the strip on every page shows it:
-    the two levels, and how bad the worst current problem is."""
+    the two levels, and how bad the worst current problem is. A slow place
+    outside is listed, but is not a problem of this server's: like in
+    assess(), it does not make the level."""
     problems = [f for part in ("server", "proxy")
                 for f in overview[part]["findings"] if f["severity"] != "info"]
-    levels = {_LEVEL.get(f["severity"], "ok") for f in problems}
+    levels = {_LEVEL.get(f["severity"], "ok") for f in problems
+              if f["id"] != "health:ping"}
     return {
         "level": next((lv for lv in ("bad", "warn") if lv in levels), "ok"),
         "server": overview["server"]["level"],

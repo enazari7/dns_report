@@ -99,6 +99,7 @@ class HealthCenter:
                 continue
         self._next: dict[str, float] = {}
         self.ping_errors: Callable[[], dict] = dict
+        self.ping_live: Callable[[], dict] = dict
 
     # -- which, and when -----------------------------------------------
     def checks(self) -> list[Check]:
@@ -214,7 +215,8 @@ class HealthCenter:
         look = Look(self.cfg, self.commands.run, self.console, self.sampler,
                     self.errors, self._ask, old.get("data") or {},
                     self.watched, self.applied_at(),
-                    ping_errors=self.ping_errors())
+                    ping_errors=self.ping_errors(),
+                    ping_live=self.ping_live())
         try:
             result = check.look(look)
         except Stopped:

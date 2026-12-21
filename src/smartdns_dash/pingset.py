@@ -233,7 +233,19 @@ def run(cfg: Config, args, audit: Callable) -> int:
             audit(cfg, "refused", what, action="settings:ping",
                   detail=exc.msg["en"][:2000])
         return 2
-    return _write(cfg, todo, said(targets, interval), audit)
+    # Not while an update, install.py or another command changes the config
+    # or restarts the dashboard; and the restart must not cut a change of
+    # the list in half.
+    from . import i18n, oplock
+    try:
+        with oplock.held("ping"), oplock.list_held(
+                cfg.domains, waiting=oplock.tell_waiting):
+            return _write(cfg, todo, said(targets, interval), audit)
+    except oplock.Busy as exc:
+        print(f"refused, nothing was changed:\n  {exc}", file=sys.stderr)
+        audit(cfg, "refused", what, action="settings:ping",
+              detail=i18n.pick(exc.msg)[:2000])
+        return 2
 
 
 def _write(cfg: Config, todo: list, detail: str, audit: Callable) -> int:

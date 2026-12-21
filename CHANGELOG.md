@@ -4,6 +4,86 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.9.1]
+
+A patch release: fixes, no new features. The ping numbers on the Overview,
+the Health tile and the events now say the same thing, and the activity log
+no longer loses answers while it archives a day.
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`.
+Nothing changes in dnsdist, unbound or sniproxy, and there are no new config
+keys. Log days begun by 1.9.1 keep a little more (counts and who was seen per
+half hour); days begun earlier are read as before. Going back to 1.9.0
+works: it reads and extends the days 1.9.1 began. Its rows are then not in
+1.9.1's half-hour counts, so after coming forward again "Today" reads a little
+low for that day only.
+
+### Changed
+- **Network quality, one verdict:** the badge, the big number and its colour,
+  the Health tile and the events all come from the same judgement: the median
+  of the last three finished minutes. The newest single answer is in the
+  number's tooltip. The line is drawn on the median, and "Lost" is the loss
+  over the last 15 minutes, the one that is judged.
+- **Ping rules that do not depend on the interval:** loss is judged over the
+  last 15 minutes, once 10 packets were sent, and only when more are lost than
+  chance would lose; "no answer" needs three minutes and six packets. A long
+  interval therefore finds small losses later, as Settings now says.
+- **Ping, on the page:** a target is titled by its label, else by its address,
+  with the address readable beside a label. One palette, the bands clearly
+  green, yellow and orange in both themes, and the top of a lane capped so one
+  slow answer does not fill it. The legend says how often each is pinged.
+- **Settings → Network quality:** "Ping every … seconds" comes first, as a
+  number from 5 to 60, with its daily cost and what it means for detection.
+  Typing in the form no longer loses the field.
+- **Overview:** a component that is fine takes one line (its detail is on
+  hover), and "Destinations with failures" shows the five worst with a link to
+  the rest, so all three ping lanes fit at 1366×768.
+- **Logs:** "Today" is the server's own day, counted from local midnight. A
+  day begun before 1.9.1 is still counted from the log's own day, and says so.
+- **Logs:** a one-time notice for the operator, on servers that recorded
+  before 1.9.0, that those days may miss rows. "Got it" hides it for good.
+- **Logs:** a new search, or a new range, stops the one the page no longer
+  waits for. A CSV export is a job like a search, and is in the audit log when
+  it starts.
+- `status --json`: a ping target's problem is listed in `health.problems` but
+  no longer raises `health.level`, as HEALTH.md said.
+- The page asks less when it opens: the other server is asked only when
+  Compare servers is opened, the Settings only when their tab is.
+
+### Fixed
+- **Activity log:** the recorder stopped reading while it archived a day, and
+  the kernel dropped answers meanwhile. Reading now goes on in its own thread.
+- **Activity log:** a CSV export held a whole day in memory; it now holds no
+  more than its limit.
+- **Activity log:** with `delete-oldest`, recording stopped for up to an hour
+  at the size limit; room is now made at once.
+- **Activity log:** a late row for a day that was already archived could hide
+  that archive and then replace it. Such rows are now counted, not written.
+  Archives are on the disk before the fast day is removed, and leftovers of an
+  interrupted archiving are cleaned up.
+- **Activity log:** "before a search" no longer reads a whole hour into memory,
+  and only one recorder runs at a time.
+- **Logs:** "Check a complaint, around now" from an address uses the server's
+  time, not the browser's. The logs account's Settings link shows the search.
+- **Ping:** a target that cannot be asked is a warning, not "Waiting" forever.
+  Test now works on a switched-off target. Without a history, Health still
+  judges the targets. A clock set back, a resolver that does not answer, a
+  changed interval and a stop no longer lose or mislabel minutes. An unnamed
+  target is named in Persian too.
+- Hardening of what the read-only account sees in History → Changes.
+- A size limit for request bodies, counted before anyone is signed in.
+- Refusals that anyone can repeat are written down at most once a minute per
+  address.
+- More refusals are in the audit log, and a body that is not what a route
+  expects is answered 400 instead of 500.
+- A preview is applied only through the route it was made for.
+- Pairing waits until a change of who may connect, on trial, is kept or undone.
+- The commands that restart the dashboard (`update`, `install.py`, `activity`,
+  `ping`, `logs-account`, `peer pair/unpair`) wait for a change of the
+  allow-list that is being applied, and for each other. `install.py` refuses
+  while a Settings change is on trial. `logs-account remove` without one
+  changes nothing.
+
 ## [1.9.0]
 
 **Network quality:** the dashboard pings up to three places and shows, above

@@ -13,7 +13,7 @@ import sys
 import time
 from collections.abc import Callable
 
-from . import auth, identity, settings
+from . import auth, i18n, identity, oplock, settings
 from .activity import collector, control, interfaces, store
 
 MIN_PASSWORD = 12
@@ -57,9 +57,36 @@ def add_parsers(sub) -> None:
 
 
 def run(cfg, args, audit: Callable) -> int:
+    if args.cmd == "activity" and args.activity_cmd == "status":
+        return _status(cfg)
+    if (args.cmd == "logs-account" and args.logs_cmd == "remove"
+            and not (cfg.logs_username or cfg.logs_password_hash)):
+        print("refused, nothing was changed: there is no logs account",
+              file=sys.stderr)
+        return 2
+    # Not while an update, install.py or another command changes the config
+    # or restarts the dashboard.
+    try:
+        with oplock.held(args.cmd):
+            return _changing(cfg, args, audit)
+    except oplock.Busy as exc:
+        print(f"refused, nothing was changed:\n  {exc}", file=sys.stderr)
+        audit(cfg, "refused", cfg.activity_dir if args.cmd == "activity"
+              else cfg.logs_username or getattr(args, "username", ""),
+              action=_action(args), detail=i18n.pick(exc.msg))
+        return 2
+
+
+def _action(args) -> str:
+    """The audit log's name for what the command does."""
+    if args.cmd == "logs-account":
+        return f"logs-account:{args.logs_cmd}"
+    return {"set": "activity:settings"}.get(args.activity_cmd,
+                                             f"activity:{args.activity_cmd}")
+
+
+def _changing(cfg, args, audit: Callable) -> int:
     if args.cmd == "activity":
-        if args.activity_cmd == "status":
-            return _status(cfg)
         if args.activity_cmd == "set":
             return _set(cfg, args, audit)
         return _switch(cfg, args.activity_cmd == "on", audit)
@@ -169,6 +196,15 @@ def _write(cfg, changes: list, audit: Callable, action: str, target: str,
            detail: str, secret: bool = False) -> int:
     shown = [c for c in changes if c[1] != "logs_password_hash"]
     before = [(s, k, control.current(cfg, s, k)) for s, k, _ in shown]
+    # The restart below must not cut a change of the list in half.
+    with oplock.list_held(cfg.domains, waiting=oplock.tell_waiting):
+        return _write_held(cfg, changes, audit, action, target, detail,
+                           secret, shown, before)
+
+
+def _write_held(cfg, changes: list, audit: Callable, action: str,
+                target: str, detail: str, secret: bool, shown: list,
+                before: list) -> int:
     try:
         new, backup = settings.write(cfg.path, changes)
     except settings.SettingsError as exc:

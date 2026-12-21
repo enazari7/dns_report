@@ -54,6 +54,7 @@ for what --expose and --new-identity set.
 
 import base64
 import binascii
+import configparser
 import getpass
 import hashlib
 import importlib
@@ -84,6 +85,12 @@ COMMAND = "/usr/local/bin/smartdns-dashboard"
 LOCK = "/run/smartdns-dashboard.lock"
 LOCK_FD_VAR = "SMARTDNS_DASH_LOCK_FD"
 LOCK_FD = None
+# The allow-list's write lock (smartdns_dash/sources/domains.py lock_path):
+# an apply holds it while update-smartdns.sh runs and the services restart,
+# and restarting the dashboard then would cut that in half.
+DOMAINS = "/etc/smartdns/domains.txt"
+LIST_WAIT_S = 120
+LIST_FD = None
 
 PAYLOAD_SHA256 = "@@PAYLOAD_SHA256@@"
 PAYLOAD_SIZE = int("@@PAYLOAD_SIZE@@")
@@ -141,7 +148,7 @@ def take_lock():
         if (mine.st_dev, mine.st_ino) == (there.st_dev, there.st_ino):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # it is ours
             LOCK_FD = fd
-            return
+            return      # ...and the updater holds the list's lock as well
     except (ValueError, OSError):
         pass
     fd = os.open(LOCK, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW,
@@ -156,6 +163,70 @@ def take_lock():
     os.pwrite(fd, json.dumps({"op": "install", "pid": os.getpid(),
                               "since": time.time()}).encode(), 0)
     LOCK_FD = fd
+    take_list_lock()
+
+
+def list_lock_path(config):
+    """The lock file of the allow-list that `config` names, or of the
+    default one."""
+    cp = configparser.ConfigParser(interpolation=None)
+    try:
+        cp.read(config, encoding="utf-8")
+        path = cp.get("paths", "domains", fallback="").strip()
+    except (OSError, UnicodeDecodeError, configparser.Error):
+        path = ""
+    real = os.path.realpath(path or DOMAINS)
+    return os.path.join(os.path.dirname(real),
+                        "." + os.path.basename(real) + ".dash.lock")
+
+
+def take_list_lock(wait=None):
+    """Wait a while for a change of the allow-list to finish, then hold its
+    lock to the end. After the lock above, never before it."""
+    global LIST_FD
+    import fcntl
+    wait = LIST_WAIT_S if wait is None else wait
+    try:
+        fd = os.open(list_lock_path(CFG),
+                     os.O_WRONLY | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    except OSError:
+        return              # where it cannot be made, nobody writes the list
+    deadline = time.monotonic() + wait
+    said = False
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            LIST_FD = fd
+            return
+        except BlockingIOError:
+            if time.monotonic() > deadline:
+                os.close(fd)
+                die("a change of the allow-list (update-smartdns.sh and the "
+                    "restarts after it)\n      is still running after %g "
+                    "minutes. Nothing was done. Try again when it\n      has "
+                    "finished." % (wait / 60))
+            if not said:
+                say("Waiting for a change of the allow-list to finish (at "
+                    "most %g minutes)" % (wait / 60))
+                said = True
+            time.sleep(0.5)
+
+
+def refuse_during_trial():
+    """A Settings change waits to be kept or undone: when it is undone, the
+    config as it was before comes back, over whatever this install wrote."""
+    try:
+        with open(CFG + ".pending", encoding="utf-8") as fh:
+            p = json.load(fh)
+        what, by = str(p["what"]), str(p["by"])
+        until = time.strftime("%H:%M:%S", time.localtime(float(p["deadline"])))
+        if not (p["id"] and p["sha256"]):
+            return
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
+        return
+    die("a settings change (%s, by %s) is waiting to be kept or undone, until "
+        "%s.\n      Nothing was done. Decide about it in the Settings panel "
+        "first, or wait\n      until it is undone." % (what, by, until))
 
 
 def holder(raw):
@@ -999,6 +1070,8 @@ def main(argv):
     if os.geteuid() != 0:
         die("run as root:  sudo python3 install.py")
     take_lock()
+    if not extract_only:
+        refuse_during_trial()
 
     say("Checking prerequisites")
     check_python()

@@ -48,14 +48,31 @@ def run(cfg, args, audit: Callable, firewall: Callable) -> int:
         return _test(cfg, audit)
     try:
         with oplock.held("peer"):
-            if args.peer_cmd == "unpair":
-                return _unpair(cfg, audit, firewall)
-            if args.show:
-                if args.host or args.port or args.secret_file:
-                    print("--show takes no other option", file=sys.stderr)
-                    return 2
+            offer = args.peer_cmd == "pair" and args.show
+            if offer and (args.host or args.port or args.secret_file):
+                print("--show takes no other option", file=sys.stderr)
+                return 2
+            if trial := settings.pending(cfg.path):
+                # A pairing changes the allow-list, and would end a change
+                # of it that waits to be kept or undone.
+                why = (f"a settings change ({trial['what']}, by "
+                       f"{trial['by']}) is waiting to be kept or undone; "
+                       "decide about it in the Settings panel first")
+                print(f"refused, nothing was changed: {why}",
+                      file=sys.stderr)
+                audit(cfg, "refused", cfg.peer_host, action=(
+                    "settings:peer-offer" if offer
+                    else f"settings:peer-{args.peer_cmd}"), detail=why)
+                return 2
+            if offer:
                 return _offer(cfg, audit)
-            return _pair(cfg, args, audit, firewall)
+            # Both restart the dashboard: not in the middle of a change of
+            # the list. Taken before the other server is asked, so that a
+            # pairing it keeps is kept here too.
+            with oplock.list_held(cfg.domains, waiting=oplock.tell_waiting):
+                if args.peer_cmd == "unpair":
+                    return _unpair(cfg, audit, firewall)
+                return _pair(cfg, args, audit, firewall)
     except oplock.Busy as exc:
         print(f"refused, nothing was changed:\n  {exc}", file=sys.stderr)
         audit(cfg, "refused", action=f"peer:{args.peer_cmd}",

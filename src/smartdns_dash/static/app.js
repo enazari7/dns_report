@@ -574,7 +574,23 @@ const STR = {
   'pg.title':  ['Network quality', 'کیفیت شبکه'],
   'pg.sub':    ['ping from this server', 'پینگ از همین سرور'],
   'pg.ms':     ['%n ms', '\u2066%n ms\u2069'],
-  'pg.now':    ['Now', 'الان'],
+  'pg.now3':   ['Now · 3 min', 'الان · ۳ دقیقه'],
+  'pg.lost3':  ['Lost · 3 min', 'گم‌شده · ۳ دقیقه'],
+  'pg.lost15': ['Lost · 15 min', 'گم‌شده · ۱۵ دقیقه'],
+  'pg.nowHelp': ['The median of the last three minutes that are over: what the badge, Health and the events judge.',
+    'میانهٔ سه دقیقهٔ کامل آخر: همان که نشان وضعیت، سلامت و رویدادها با آن داوری می‌کنند.'],
+  'pg.lossHelp': ['Lost in the last 15 minutes: what the badge, Health and the events judge.',
+    'گم‌شده در ۱۵ دقیقهٔ آخر: همان که نشان وضعیت، سلامت و رویدادها با آن داوری می‌کنند.'],
+  'pg.lastAnswer': ['Newest answer: %v, %a s ago', 'تازه‌ترین جواب: %v، %a ثانیه پیش'],
+  'pg.lastLost': ['Newest packet: lost, %a s ago', 'تازه‌ترین بسته: گم شد، %a ثانیه پیش'],
+  'pg.noLast': ['No packet in the last 5 minutes', 'در ۵ دقیقهٔ اخیر بسته‌ای نبود'],
+  'pg.median': ['Median', 'میانه'],
+  'pg.over':   ['Above the top of the chart', 'بالاتر از سقف نمودار'],
+  'pg.unreachable': ['Unreachable', 'در دسترس نیست'],
+  'pg.targetN': ['Target %n', 'مقصد %n'],
+  'pg.legend': ['every %n s · judged over 3 min', 'هر %n ثانیه · داوری روی ۳ دقیقه'],
+  'ov.failAll': ['Show all %n', 'نمایش همهٔ %n مورد'],
+  'ov.failFewer': ['Show the %n worst', 'فقط %n مورد بدتر'],
   'pg.avg':    ['Average', 'میانگین'],
   'pg.p95':    ['95% under', '۹۵٪ زیرِ'],
   'pg.jitter': ['Jitter', 'نوسان'],
@@ -615,12 +631,10 @@ const STR = {
   'pg.testing': ['Sending four packets…', 'در حال فرستادن چهار بسته…'],
   'pg.answered': ['%n of %s answered, %a on average, jitter %j.', '%n از %s جواب آمد، میانگین %a، نوسان %j.'],
   'pg.use':    ['Use %o / %w ms for this distance', 'برای این فاصله %o / %w میلی‌ثانیه بگذار'],
-  'pg.every':  ['One packet to each, every', 'به هر کدام یک بسته، هر'],
-  'pg.s5':     ['5 seconds', '۵ ثانیه'],
-  'pg.s10':    ['10 seconds', '۱۰ ثانیه'],
-  'pg.s15':    ['15 seconds', '۱۵ ثانیه'],
-  'pg.s30':    ['30 seconds', '۳۰ ثانیه'],
-  'pg.s60':    ['60 seconds', '۶۰ ثانیه'],
+  'pg.every':  ['Ping every', 'پینگ هر'],
+  'pg.everyUnit': ['seconds (5 to 60), to every target', 'ثانیه (۵ تا ۶۰)، به هر مقصد'],
+  'pg.everyHelp': ['Slow, or no answer at all: reported after 3 minutes (4 at 60 s). Lost packets are counted over the last 15 minutes: at 5 or 10 s a loss of 10% is reported in about 5 to 7 minutes; at 60 s only 15 packets are sent in that time, so a loss below about 25% may not be reported at all.',
+    'کند یا کاملاً بی‌جواب: پس از ۳ دقیقه گزارش می‌شود (در ۶۰ ثانیه پس از ۴ دقیقه). بستهٔ گم‌شده روی ۱۵ دقیقهٔ آخر شمرده می‌شود: در فاصلهٔ ۵ یا ۱۰ ثانیه گم‌شدنِ ۱۰٪ در حدود ۵ تا ۷ دقیقه گزارش می‌شود؛ در ۶۰ ثانیه در این مدت فقط ۱۵ بسته فرستاده می‌شود، پس گم‌شدنِ کمتر از حدود ۲۵٪ شاید اصلاً گزارش نشود.'],
   'pg.cost':   ['About %d small packets a day in all.', 'روی هم حدود %d بستهٔ کوچک در روز.'],
   'hc.ping':   ['Network quality', 'کیفیت شبکه'],
   'hc.ping?':  ['The ping targets of Settings: how long they take to answer, and how many packets are lost.',
@@ -873,6 +887,9 @@ const STR = {
   'upd.broken':   ['The update to %v failed, and the previous version could not be put back completely.',
                    'به‌روزرسانی به %v شکست خورد و نسخهٔ قبلی هم کامل برنگشت.'],
   'upd.interrupted': ['The update to %v was interrupted.', 'به‌روزرسانی به %v نیمه‌کاره ماند.'],
+  /* 1.9.1: what used to be asked of the server at every load */
+  'peer.pasteHint': ['Run this on the other server and paste the whole output:\n    cat /etc/smartdns/domains.txt',
+                     'این را روی سرور دیگر اجرا کن و تمام خروجی را اینجا بچسبان:\n    cat /etc/smartdns/domains.txt'],
 };
 
 let LANG = localStorage.getItem('sd_lang') || B.dataset.lang || 'fa';
@@ -927,7 +944,7 @@ function applyLang() {
   });
   const known = $('dbgKnown');
   if (known && known.options.length) known.options[0].textContent = t('dbg.recentPh');
-  $('peerPasteHint').textContent = PASTE_HINT ? msg(PASTE_HINT) : '';
+  $('peerPasteHint').textContent = t('peer.pasteHint');
   $('peerProbe').textContent = t('peer.probe') + ' ' + PEER_NAME;
   if (!$('bkDiff').dataset.loaded) $('bkDiff').textContent = t('bk.select');
   redrawAll();
@@ -1395,9 +1412,9 @@ function ipMenuOpen(btn) {
     const go = e.target.closest('[data-ipgo]');
     if (!go) return;
     ipMenuClose();
-    const now = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
     if (go.dataset.ipgo === 'profile') location.hash = 'logs/ip/' + encodeURIComponent(ip) + '?r=7d';
-    if (go.dataset.ipgo === 'complaint') location.hash = 'logs/complaint/' + encodeURIComponent(ip) + '/' + encodeURIComponent(now);
+    /* The address alone: the Logs fill in the server's own time, not this browser's. */
+    if (go.dataset.ipgo === 'complaint') location.hash = 'logs/complaint/' + encodeURIComponent(ip);
     if (go.dataset.ipgo === 'watch') { showTab('debug'); $('dbgClient').value = ip; dbgLoad(ip); }
     if (go.dataset.ipgo === 'copy' && navigator.clipboard) navigator.clipboard.writeText(ip);
   });
@@ -1949,7 +1966,6 @@ function renderLookup(d) {
 }
 
 /* ================= peer diff ================= */
-let PASTE_HINT = null;
 let LAST_PEER = null;
 
 /* Paired, the comparison goes through the signed API by itself and the SSH
@@ -1970,8 +1986,6 @@ async function peerProbe() {
       else $('peerOut').innerHTML = '';
       return;
     }
-    PASTE_HINT = d.paste_hint;
-    $('peerPasteHint').textContent = msg(PASTE_HINT);
     $('peerMeta').textContent = d.enabled
       ? `${d.name} @ ${d.host}: ` +
         (d.reachable ? t('peer.reachable') : t('peer.unreachable') + ' — ' + msg(d.message))
@@ -2723,11 +2737,11 @@ api('/api/watch').then((d) => {
   $('dbgClient').value = d.client_ip;
   dbgLoad(d.client_ip);
 }).catch(() => {});
-api('/api/status').then(renderStatus).catch(() => {});
-api('/api/peer/probe').then((d) => {
-  PASTE_HINT = d.paste_hint;
-  $('peerPasteHint').textContent = msg(PASTE_HINT);
-}).catch(() => {});
+/* It also says whether a Settings change waits to be kept or undone: only
+   then does settings.js load the Settings before their tab is opened, for the
+   banner. A promise, because its answer may come before that script runs. */
+const STATUS_AT_OPEN = api('/api/status').catch(() => null);
+STATUS_AT_OPEN.then(renderStatus).catch(() => {});
 loadClients();
 setInterval(loadClients, 20000);
 applyRole();

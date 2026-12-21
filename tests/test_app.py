@@ -97,14 +97,18 @@ def test_login_is_rate_limited_per_source(anon_client):
 
 
 def test_a_login_during_a_lockout_is_recorded(anon_client, client):
-    for name in ["admin"] * 4 + ["hunter2-my-password"]:
+    """Once a minute for each address: the attempts during a lockout are
+    as many as anybody likes."""
+    for name in ["admin"] * 3 + ["hunter2-my-password"] + ["admin"] * 20:
         anon_client.post("/login", data={"username": name,
                                          "password": "wrong"})
     got = client.get("/api/audit", params={"action": "login"}).json()
     newest = [(e["actor"], e["outcome"], e["detail"])
-              for e in got["entries"]][:3]
-    assert newest[0] == ("?", "refused", "too many failed attempts")
-    assert newest[1] == ("admin", "refused", "too many failed attempts")
+              for e in got["entries"]]
+    assert [o for _, o, _ in newest][:4] == ["refused"] + ["failed"] * 3
+    assert newest[0][:2] == ("?", "refused")
+    assert newest[0][2].startswith("too many failed attempts")
+    assert newest[1][:2] == ("admin", "failed")
     assert "hunter2" not in str(got)
 
 
@@ -724,3 +728,186 @@ def test_a_console_key_that_is_not_base64_is_refused_and_not_shown(
         c.run("showVersion()")
     assert "Base64" in str(e.value) and "os.exit" not in str(e.value)
     assert not (fake_dnsdist / "args").exists()
+
+
+# --------------------------------------------------------------------------
+# hardening of the HTTP layer (1.9.1)
+# --------------------------------------------------------------------------
+
+def _store(c):
+    """The store behind a TestClient, also through a wrapper of the app."""
+    app = c.app
+    while not hasattr(app, "state"):
+        app = app.app
+    return app.state.dash.store
+
+
+def test_the_read_only_account_sees_nothing_of_what_was_looked_up(
+        client, viewer_client):
+    st = _store(client)
+    for who, action in (("admin", "logs:search"), ("logs", "logs:export"),
+                        ("admin", "logs:download"), ("logs", "logs:now")):
+        st.audit(who, action, "applied", "ip ip=198.51.100.23 domain=*",
+                 actor_ip="127.0.0.1", detail="search ip=198.51.100.23")
+    st.audit("admin", "add", "applied", "example.org", actor_ip="127.0.0.1")
+    for params in ({}, {"action": "logs:search"}, {"who": "logs"},
+                   {"limit": 1}):
+        got = viewer_client.get("/api/audit", params=params).json()
+        assert not [e for e in got["entries"]
+                    if e["action"].startswith("logs:")], params
+        assert "198.51.100.23" not in str(got), params
+    # Left out before the limit is counted, not after.
+    one = viewer_client.get("/api/audit", params={"limit": 1}).json()
+    assert [e["target"] for e in one["entries"]] == ["example.org"]
+    # The operator sees every one of them.
+    seen = {e["action"] for e in client.get("/api/audit").json()["entries"]}
+    assert {"logs:search", "logs:export", "logs:download",
+            "logs:now"} <= seen
+
+
+class _Counting:
+    """ASGI wrapper: how many bytes of the body the app has read."""
+
+    def __init__(self, app):
+        self.app, self.read = app, 0
+
+    async def __call__(self, scope, receive, send):
+        async def counted():
+            m = await receive()
+            self.read += len(m.get("body") or b"")
+            return m
+        await self.app(scope, counted, send)
+
+
+def test_a_sign_in_form_over_its_size_is_refused_before_it_is_read(cfg):
+    from fastapi.testclient import TestClient
+
+    from smartdns_dash.app import create_app
+    app = _Counting(create_app(cfg))
+    with TestClient(app) as c:
+        body = b"username=admin&password=" + b"x" * (1 << 20)
+        r = c.post("/login", content=body, follow_redirects=False, headers={
+            "content-type": "application/x-www-form-urlencoded"})
+        assert r.status_code == 413, r.text
+        assert app.read == 0
+        assert "set-cookie" not in r.headers
+        assert r.json()["detail"]["fa"]
+        # One of a usual size is read and answered as always.
+        r = c.post("/login", data={"username": "admin", "password": "no"},
+                   follow_redirects=False)
+        assert r.status_code == 302 and "error=bad" in r.headers["location"]
+
+
+def test_a_body_without_a_length_is_counted_as_it_arrives(cfg, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from smartdns_dash import peerapi
+    from smartdns_dash.app import create_app
+    monkeypatch.setattr(peerapi, "MAX_BODY", 1024)
+    with TestClient(create_app(cfg)) as c:
+        def chunks():
+            for _ in range(64):
+                yield b"x" * 1024
+        for name in ("apply", "hello", "event"):
+            r = c.post(peerapi.PREFIX + name, content=chunks())
+            assert r.status_code == 413, (name, r.text)
+        # Below the limit it reaches the API, which wants a signature.
+        r = c.post(peerapi.PREFIX + "apply", content=iter([b"{}"]))
+        assert r.status_code == 401
+
+
+def test_a_streamed_body_is_not_read_past_its_limit():
+    import asyncio
+
+    from smartdns_dash.bodylimit import BodyLimit
+
+    pulled, sent = [], []
+
+    async def app(scope, receive, send):
+        while True:                     # reads all that comes
+            m = await receive()
+            if not m.get("more_body"):
+                break
+        await send({"type": "http.response.start", "status": 200,
+                    "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    async def receive():
+        pulled.append(1)
+        return {"type": "http.request", "body": b"x" * 1024,
+                "more_body": len(pulled) < 100000}
+
+    async def send(m):
+        sent.append(m)
+
+    asyncio.run(BodyLimit(app, default=16 * 1024)(
+        {"type": "http", "path": "/api/x", "headers": []}, receive, send))
+    assert sent[0]["status"] == 413
+    assert len(pulled) == 17
+
+
+def test_the_largest_paste_of_another_list_still_fits(client):
+    text = ("ä.example.com\n" * 150000)[:2_000_000]
+    r = client.post("/api/peer/paste", headers=client.h,
+                    json={"text": text})
+    assert r.status_code == 200, r.text[:200]
+
+
+def test_a_password_too_long_to_be_one_is_not_hashed(monkeypatch):
+    from smartdns_dash import auth
+    stored = auth.hash_password("x" * auth.MAX_PASSWORD)
+    assert auth.verify_password("x" * auth.MAX_PASSWORD, stored)
+
+    def slow(*a, **k):
+        raise AssertionError("scrypt ran")
+    monkeypatch.setattr(auth.hashlib, "scrypt", slow)
+    assert auth.verify_password("x" * (auth.MAX_PASSWORD + 1), stored) is False
+
+
+def test_signed_requests_elsewhere_write_one_row_a_minute(deployment,
+                                                          client_from):
+    import pathlib
+
+    from smartdns_dash import settings
+    from smartdns_dash.config import load
+    p = pathlib.Path(deployment.config)
+    p.write_text(settings.set_ini(p.read_text(), "server", "allow_ips",
+                                  "192.0.2.10, 127.0.0.1"))
+    cfg = load(str(p))
+    for addr, rows in (("203.0.113.45", 0), ("192.0.2.10", 1)):
+        with client_from(cfg, addr) as c:
+            before = len(_store(c).audit_log(limit=1000))
+            for i in range(50):
+                r = c.get(f"/x{i}", headers={"X-Peer-Key": "x"})
+                assert r.status_code == 403
+            assert len(_store(c).audit_log(limit=1000)) - before == rows, addr
+
+
+def test_a_try_of_the_logs_account_to_change_something_is_written_down(
+        deployment, cfg):
+    import pathlib
+
+    from fastapi.testclient import TestClient
+
+    from smartdns_dash import auth, settings
+    from smartdns_dash.app import create_app
+    from smartdns_dash.config import load
+    p = pathlib.Path(deployment.config)
+    text = p.read_text()
+    for k, v in (("logs_username", "logs"), ("logs_password_hash",
+                                              auth.hash_password("logs pw 1"))):
+        text = settings.set_ini(text, "auth", k, v)
+    p.write_text(text)
+    with TestClient(create_app(load(str(p)))) as c:
+        c.post("/login", data={"username": "logs", "password": "logs pw 1"})
+        csrf = re.search(r'data-csrf="([^"]+)"', c.get("/").text).group(1)
+        for path in ("/api/domains/preview", "/api/settings/peer/unpair",
+                     "/api/events/ack"):
+            r = c.post(path, headers={"X-CSRF-Token": csrf}, json={})
+            assert r.status_code == 403, path
+        assert c.get("/api/status").status_code == 403
+        rows = [(e["actor"], e["action"], e["outcome"], e["detail"])
+                for e in _store(c).audit_log(limit=50)
+                if e["action"] != "login"]
+    assert rows == [("logs", a, "refused", "logs account") for a in (
+        "events/ack", "settings/peer/unpair", "domains/preview")]
