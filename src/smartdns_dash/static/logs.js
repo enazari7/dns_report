@@ -215,7 +215,8 @@
     'k.conn': ['connection', 'اتصال'],
     'k.bytes': ['↓%d ↑%u in %s s', '↓%d ↑%u در %s ثانیه'],
     'k.failed': ['failed: %r', 'ناموفق: %r'],
-    'k.ended': ['the time is when it ended', 'زمان، پایان اتصال است'],
+    'k.ended': ['A day recorded before version 1.9.2: the time is when the connection ended.', 'روزی که پیش از نسخهٔ 1.9.2 ثبت شده: زمان، پایان اتصال است.'],
+    'k.endedShort': ['ended', 'پایان'],
     'lg.c.ended': ['On days recorded before version 1.9.2 a connection\'s time is when it ended: connections that ended up to %h hours after this window were read, and those that began in it are shown.',
       'در روزهایی که پیش از نسخهٔ 1.9.2 ثبت شده‌اند زمان یک اتصال، پایان آن است: اتصال‌هایی که تا %h ساعت پس از این بازه تمام شده‌اند خوانده شدند و آن‌هایی که در آن شروع شده‌اند نشان داده می‌شوند.'],
     'lg.lost': ['Lost', 'از دست رفته'],
@@ -905,14 +906,13 @@
     }
     return `${t('k.conn')} · ` + (r.result === 'ok'
       ? esc(t('k.bytes', { d: size(r.down), u: size(r.up), s: r.seconds }))
-      : `<span class="tag bad">${esc(t('k.failed', { r: r.result }))}</span>`)
-      + (r.ended ? ` · <span class="meta">${t('k.ended')}</span>` : '');
+      : `<span class="tag bad">${esc(t('k.failed', { r: r.result }))}</span>`);
   }
 
   const rowsHead = (more) => `<thead><tr><th>${t('col.when')}</th><th>${t('col.ip')}</th><th>${t('col.name')}</th>
     <th>${t('col.what')}</th><th class="num">${t('col.n')}</th>${more ? '<th></th>' : ''}</tr></thead>`;
   /** `link(kind, value)`: how an address or a name leads to its profile. */
-  const rowCells = (r, link) => `<td dir="ltr" class="mono">${esc(r.when)}</td>
+  const rowCells = (r, link) => `<td dir="ltr" class="mono">${esc(r.when)}${r.ended ? ` <span class="meta" title="${esc(t('k.ended'))}">${t('k.endedShort')}</span>` : ''}</td>
     <td dir="ltr" class="mono">${link ? link('ip', r.ip) : esc(r.ip)}</td>
     <td dir="ltr" class="name mono">${link && r.name ? link('domain', r.name) : esc(r.name || '-')}</td><td>${what(r)}</td>
     <td class="num">${r.kind === 'dns' ? num(r.count) : ''}</td>`;
