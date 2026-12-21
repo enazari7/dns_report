@@ -18,14 +18,23 @@ let IDENTITY_OPEN = false;  // the preview of the detected values
 let PEER_DIRTY = false;     // somebody is typing there
 let UPD = null;             // GET /api/update
 let UPD_WATCHING = false;
+let ROLE_PICK = null;       // the role chosen in its card, not saved yet
 
 function alertBox(kind, html) { return `<div class="alert ${kind}">${html}</div>`; }
 function post(path, body) { return api(path, { method: 'POST', body: body || {} }); }
 
 async function loadSettings() {
   const current = asking('settings');
-  const got = await api('/api/settings').catch(() => null);
-  if (!got || !current()) return;
+  if (!SET) $('setState').innerHTML = stateHtml('loading');
+  let got;
+  try {
+    got = await api('/api/settings');
+  } catch (e) {
+    if (current()) $('setState').innerHTML = stateHtml('error', t('set.loadFailed', { e: e.message }));
+    return;
+  }
+  if (!current()) return;
+  $('setState').innerHTML = '';
   SET = got;
   if (MOVED) ACCESS_NOTE = () => alertBox('ok', t('set.saved'));
   MOVED = false;
@@ -406,24 +415,44 @@ $('setPairGo').addEventListener('click', async () => {
 });
 
 /* ================= what this server is for ================= */
+/* Chosen, then saved, as in every other card: the choice it has now cannot
+   be saved again. */
 function drawRole() {
-  const h = SET.health;
+  const h = SET.health, pick = ROLE_PICK || h.role;
   $('setRole').innerHTML = [['dns', t('set.roleDns')], ['dns-psn-direct', t('set.rolePsn')],
     ['heavy-only', t('set.roleHeavy')]].map(([role, words]) => `<label class="check">
-      <input type="radio" name="role" value="${role}" ${WRITES} ${role === h.role ? 'checked' : ''}>
+      <input type="radio" name="role" value="${role}" ${WRITES} ${role === pick ? 'checked' : ''}>
       <span>${words}</span></label>`).join('') + (h.enabled ? '' : alertBox('warn', t('set.roleOff')));
-  $('setRole').querySelectorAll('input').forEach((i) => i.addEventListener('change', () => saveRole(i.value)));
+  $('setRole').querySelectorAll('input').forEach((i) => i.addEventListener('change', () => {
+    ROLE_PICK = i.value;
+    $('setRoleOut').innerHTML = '';
+    roleButtons();
+  }));
+  roleButtons();
 }
 
+function roleButtons() {
+  const changed = !!ROLE_PICK && ROLE_PICK !== SET.health.role;
+  $('setRoleGo').disabled = READONLY || !changed;
+  $('setRoleReset').classList.toggle('hidden', !changed);
+}
+
+$('setRoleGo').addEventListener('click', () => saveRole(ROLE_PICK));
+$('setRoleReset').addEventListener('click', () => { ROLE_PICK = null; $('setRoleOut').innerHTML = ''; drawRole(); });
+
 async function saveRole(role) {
+  if (!role || role === SET.health.role) return;
+  $('setRoleGo').disabled = true;
   let out;
   try {
     await post('/api/settings/health', { role });
+    ROLE_PICK = null;
     out = alertBox('ok', t('set.saved'));
   } catch (e) {
     out = alertBox('error', esc(e.message));
   }
   await loadSettings();
+  roleButtons();
   $('setRoleOut').innerHTML = out;
 }
 

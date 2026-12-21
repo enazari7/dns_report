@@ -16,6 +16,7 @@ import os
 import sqlite3
 import time
 
+from . import i18n
 from .sources import domains as dom
 
 # Name-based heuristic, independent of @group markers so it works before any
@@ -150,7 +151,8 @@ def collect(history_path: str, domains_path: str, days: float = 14,
 
 
 def _vol(b: int) -> str:
-    return f"{b / 1e9:,.1f} GB" if b >= 1e9 else f"{b / 1e6:,.1f} MB"
+    """KB, MB and GB of 1024, as the dashboard writes them."""
+    return i18n.size(b)["en"]
 
 
 def render(data: dict, top: int = 30) -> str:

@@ -52,3 +52,8 @@ def test_cli_report(deployment, capsys):
     _history(cfg.history_path, time.time())
     assert main(["-c", str(deployment.config), "report", "--days", "1"]) == 0
     assert "games and vendors" in capsys.readouterr().out
+
+
+def test_volumes_are_in_units_of_1024_as_in_the_page():
+    assert report._vol(9_000_000) == "8.6 MB"
+    assert report._vol(5 * (1 << 30)) == "5 GB"

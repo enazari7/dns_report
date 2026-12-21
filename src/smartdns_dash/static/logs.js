@@ -2,10 +2,12 @@
  *
  * One implementation for the operator's panel and for the logs account's
  * page: everything is inside this function, so it neither needs app.js nor
- * collides with it. Plain JS, no build step; charts are inline SVG.
+ * collides with it; what both pages share (t(), the formatter, esc(), the
+ * theme) is common.js's, loaded first. Plain JS, no build step; charts are
+ * inline SVG.
  *
  * Times come from the server, already in its time zone. Recent searches are
- * kept in this browser only (localStorage), never on the server.
+ * kept in this browser only (its storage), never on the server.
  */
 (function () {
   'use strict';
@@ -193,7 +195,7 @@
     'lg.s.switchOffNow': ['Switch recording off', 'خاموش کردن ثبت'],
     'lg.s.typeName': ['Type %s to confirm', 'برای تأیید %s را تایپ کن'],
     'lg.s.days': ['Days kept', 'روزهای نگه‌داری‌شده'],
-    'lg.s.daysHint': ['An archived day is one gzip file of tab-separated text; zcat reads it anywhere. Every download is recorded.', 'هر روز بایگانی یک فایل gzip از متن جداشده با tab است؛ zcat همه‌جا آن را می‌خواند. هر دانلود ثبت می‌شود.'],
+    'lg.s.daysHint': ['An archived day is one gzip file of tab-separated text; zcat reads it anywhere. Every download is recorded.', 'هر روز بایگانی یک فایل gzip از متن جداشده با تب است؛ zcat همه‌جا آن را می‌خواند. هر دانلود ثبت می‌شود.'],
     'lg.s.download': ['Download', 'دانلود'],
     'col.day': ['Day', 'روز'],
     'col.kind': ['Kept as', 'نوع'],
@@ -218,9 +220,15 @@
     'act.theme': ['Light or dark', 'روشن یا تیره'],
     'act.signout': ['Sign out', 'خروج'],
     'act.title': ['Logs', 'لاگ‌ها'],
+    /* 1.9.2: words that were English in the Persian page too */
+    'lg.noSni': ['%n without a site name', '%n بدون نام سایت'],
+    'lg.noSniName': ['(no site name)', '(بدون نام سایت)'],
+    'lg.res.noSni': ['no site name (SNI)', 'بدون نام سایت (SNI)'],
+    'lg.res.noOrigin': ['could not reach the site', 'به سایت نرسید'],
+    'lg.copied': ['Copied', 'کپی شد'],
   };
 
-  let LANG = localStorage.getItem('sd_lang') || B.dataset.lang || 'fa';
+  const t = translator(STR);
   let H = null;          // the header
   let MODE = 'search';
   let RANGE = 'today';
@@ -229,46 +237,12 @@
   let JOB = null;
   let SET = null;        // the settings, for the operator
   let PREVIEW = null;
-  let PICKED = null;     // a name picked in a profile: its rows
+  let PICKED = null;     // a name picked in a profile: { name, req, res }, its rows
 
-  function t(key, vars) {
-    const row = STR[key];
-    let s = row ? (LANG === 'fa' ? row[1] : row[0]) : key;
-    for (const k in vars || {}) {
-      const v = vars[k];
-      s = s.split('%' + k).join(typeof v === 'number' ? num(v) : v);
-    }
-    return s;
-  }
-  const msg = (m) => (m == null ? '' : typeof m === 'string' ? m : (m[LANG] || m.en || ''));
-  const num = (n) => Number(n).toLocaleString(LANG === 'fa' ? 'fa-IR' : 'en-US');
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => (
-      { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  }
-  /* A number and its unit in Persian text: without this the unit comes first. */
-  const ltr = (s) => (LANG === 'fa' ? `\u2066${s}\u2069` : s);
-  function size(n) {
-    if (n == null) return '–';
-    const u = [[1 << 30, 'GB'], [1 << 20, 'MB'], [1 << 10, 'KB']];
-    for (const [d, s] of u) {
-      if (n >= d) return ltr(`${num(Math.round(n / d * 10) / 10)} ${s}`);
-    }
-    return ltr(`${num(n)} B`);
-  }
-  function short(n) {
-    if (n >= 1e6) return num(Math.round(n / 1e5) / 10) + (LANG === 'fa' ? ' م' : ' M');
-    if (n >= 1e4) return num(Math.round(n / 1e3)) + (LANG === 'fa' ? ' ه' : ' k');
-    return num(n);
-  }
-  function span(s) {
-    s = Math.max(0, Math.round(s));
-    if (s < 90) return LANG === 'fa' ? `${num(s)} ثانیه` : `${s} s`;
-    if (s < 5400) return LANG === 'fa' ? `${num(Math.round(s / 60))} دقیقه` : `${Math.round(s / 60)} min`;
-    if (s < 172800) return LANG === 'fa' ? `${num(Math.round(s / 3600))} ساعت` : `${Math.round(s / 3600)} h`;
-    return LANG === 'fa' ? `${num(Math.round(s / 86400))} روز` : `${Math.round(s / 86400)} days`;
-  }
   const mono = (s) => `<span class="mono" dir="ltr">${esc(s)}</span>`;
+  /* A connection that named no site: its rows are under this name. */
+  const NO_SNI = '(no SNI)';
+  const nameOf = (n) => (n === NO_SNI ? t('lg.noSniName') : n);
 
   async function api(path, opts) {
     const o = Object.assign({ headers: {} }, opts || {});
@@ -375,12 +349,12 @@
   /* ================= recent searches: this browser only ================= */
   const RECENT_KEY = `sd_logs_recent:${B.dataset.serverName || ''}`;
   function recent() {
-    try { return JSON.parse(localStorage.getItem(RECENT_KEY) || '[]').slice(0, 8); } catch (e) { return []; }
+    try { return JSON.parse(prefs.get(RECENT_KEY) || '[]').slice(0, 8); } catch (e) { return []; }
   }
   function remember(text) {
     const r = recent().filter((x) => x !== text);
     r.unshift(text);
-    localStorage.setItem(RECENT_KEY, JSON.stringify(r.slice(0, 8)));
+    prefs.set(RECENT_KEY, JSON.stringify(r.slice(0, 8)));
   }
 
   /* ================= the header ================= */
@@ -388,22 +362,11 @@
     try {
       H = await api('/api/activity/header');
     } catch (e) {
-      $('lgHead').innerHTML = `<div class="alert error">${esc(e.message)}</div>`;
+      $('lgHead').innerHTML = stateHtml('error', e.message);
       return;
     }
     drawHeader();
     if (H.role !== 'operator') $('lgModeSettings').classList.add('hidden');
-  }
-
-  /* "21 Dec 2026"; in Persian with Persian digits and month names. */
-  const MONTHS = [['Jan', 'ژانویه'], ['Feb', 'فوریه'], ['Mar', 'مارس'], ['Apr', 'آوریل'], ['May', 'مه'], ['Jun', 'ژوئن'],
-    ['Jul', 'ژوئیه'], ['Aug', 'اوت'], ['Sep', 'سپتامبر'], ['Oct', 'اکتبر'], ['Nov', 'نوامبر'], ['Dec', 'دسامبر']];
-  /* Digits as the language writes them: a time or a date in a sentence. */
-  const digits = (v) => (LANG === 'fa' ? String(v).replace(/\d/g, (c) => '۰۱۲۳۴۵۶۷۸۹'[c]) : String(v));
-  function dateWords(iso) {
-    const [y, m, d] = String(iso || '').split('-').map(Number);
-    if (!y || !m || !d) return iso || '';
-    return `${digits(d)} ${MONTHS[m - 1][LANG === 'fa' ? 1 : 0]} ${digits(y)}`;
   }
 
   async function gapSeen() {
@@ -436,7 +399,7 @@
       const bh = Math.max(2, (s.bytes / max) * (h - 4));
       const y = h - bh;
       return `<rect class="${s.kind === 'archive' ? 'lg-bar-arch' : 'lg-bar-hot'}" x="${(x + 1).toFixed(1)}" y="${y.toFixed(1)}"
-        width="${Math.max(1, bw - 2).toFixed(1)}" height="${bh.toFixed(1)}" rx="1"><title>${esc(s.day)} · ${esc(size(s.bytes))} · ${esc(t(s.kind === 'archive' ? 'lg.archived' : 'lg.fast'))}</title></rect>`;
+        width="${Math.max(1, bw - 2).toFixed(1)}" height="${bh.toFixed(1)}" rx="1"><title>${esc(s.day)} · ${esc(bytes(s.bytes))} · ${esc(t(s.kind === 'archive' ? 'lg.archived' : 'lg.fast'))}</title></rect>`;
     }).join('');
     return `<svg class="lg-spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" role="img"
       aria-label="${esc(t('lg.sizes'))}">${bars}</svg>`;
@@ -461,7 +424,7 @@
         ${p.action === 'settings' && isOp ? `<button class="ghost end" data-lg-mode="settings">${t('lg.openSettings')}</button>` : ''}
       </div>`).join('');
     const gap = isOp && H.gap ? `<div class="problem-row lv-warn lg-gap">
-        <div><b>${esc(t('lg.gap', { d: dateWords(H.gap.date) }))}</b></div>
+        <div><b>${esc(t('lg.gap', { d: dayWords(H.gap.date) }))}</b></div>
         <button class="ghost end" data-lg-gap="1">${t('lg.gapOk')}</button></div>` : '';
     $('lgProblems').innerHTML = gap + probs;
     /* Whose day the numbers are of: the server's (from tomorrow on, always),
@@ -472,7 +435,7 @@
       : td.early ? t('lg.todayEarly', { t: since }) : t('lg.today');
     const dayHint = td.basis === 'log' ? t('lg.todayLogHint', { t: since })
       : td.early ? t('lg.todayEarlyHint', { t: since, z: zone }) : t('lg.todayHint', { z: zone });
-    const counted = (n) => (td.whole === false ? `<span title="${esc(t('lg.counting'))}">…</span>` : short(n || 0));
+    const counted = (n) => (td.whole === false ? `<span title="${esc(t('lg.counting'))}">…</span>` : compact(n || 0));
     $('lgHead').innerHTML = `
       <div class="lg-blk lg-state lv-${lv}">
         <div class="lg-big"><span class="dot ${lv === 'ok' ? 'live' : lv}"></span>${esc(stateWord())}
@@ -493,8 +456,8 @@
         <div class="lg-nums">
           <div><b>${counted(td.answers)}</b><span>${t('lg.answers')}</span></div>
           <div><b>${counted(td.conns)}</b><span>${t('lg.conns')}</span></div>
-          <div><b>${short(td.ips || 0)}</b><span>${t('lg.ips')}</span></div>
-          <div><b>${short(td.names || 0)}</b><span>${t('lg.names')}</span></div>
+          <div><b>${compact(td.ips || 0)}</b><span>${t('lg.ips')}</span></div>
+          <div><b>${compact(td.names || 0)}</b><span>${t('lg.names')}</span></div>
         </div>
       </div>
       <div class="lg-blk lg-disk">
@@ -502,8 +465,8 @@
         <svg class="lg-gauge lv-${gaugeLv}" viewBox="0 0 100 8" preserveAspectRatio="none" role="meter"
           aria-valuenow="${Math.round(pct)}" aria-valuemin="0" aria-valuemax="100"><rect class="lg-track" width="100" height="8" rx="4"/>
           ${pct > 0 ? `<rect class="lg-fill" x="${LANG === 'fa' ? (100 - Math.max(pct, 2)).toFixed(2) : 0}" width="${Math.max(pct, 2).toFixed(2)}" height="8" rx="4"/>` : ''}</svg>
-        <div class="lg-line"><b>${size(d.used)}</b> ${d.limit ? t('lg.ofLimit', { l: size(d.limit) }) : `· ${t('lg.noLimit')}`}</div>
-        <div class="meta">${t('lg.free', { f: size(d.free) })}${H.rate.hot ? ' · ' + t('lg.perDay', { s: size(H.rate.hot) }) : ''}</div>
+        <div class="lg-line"><b>${bytes(d.used)}</b> ${d.limit ? t('lg.ofLimit', { l: bytes(d.limit) }) : `· ${t('lg.noLimit')}`}</div>
+        <div class="meta">${t('lg.free', { f: bytes(d.free) })}${H.rate.hot ? ' · ' + t('lg.perDay', { s: bytes(H.rate.hot) }) : ''}</div>
         ${future ? `<div class="meta">${esc(future)}</div>` : ''}
       </div>
       <div class="lg-blk lg-sizes">
@@ -600,18 +563,26 @@
 
   /* ================= before any search ================= */
   let NOW = null, NOW_ON = false;
+  let NOW_ERROR = '';
   async function loadNow() {
     NOW_ON = true;
-    try { NOW = await api('/api/activity/now'); } catch (e) { NOW = null; }
+    if (!NOW) $('lgOut').innerHTML = stateHtml('loading');
+    try {
+      NOW = await api('/api/activity/now');
+      NOW_ERROR = '';
+    } catch (e) { NOW = null; NOW_ERROR = e.message; }
     if (NOW_ON) drawNow();
   }
 
   function drawNow() {
-    if (!NOW) return;
+    if (!NOW) {
+      if (NOW_ERROR) $('lgOut').innerHTML = stateHtml('error', NOW_ERROR);
+      return;
+    }
     const pick = (kind, v) => `<button class="link mono" dir="ltr" data-lg-${kind}="${esc(v)}">${esc(v)}</button>`;
     const table = (title, name, rows) => `<div class="card"><h2>${title}</h2><table class="t lg-top"><thead><tr>
       <th>${t(name)}</th><th class="num">${t('col.n')}</th></tr></thead><tbody>${rows}</tbody></table></div>`;
-    $('lgOut').innerHTML = !NOW.rows.length ? `<div class="card"><div class="empty">${t('lg.nowNone')}</div></div>`
+    $('lgOut').innerHTML = !NOW.rows.length ? `<div class="card">${stateHtml('empty', t('lg.nowNone'))}</div>`
       : `<div class="split">${table(t('lg.nowIps'), 'col.ip', NOW.ips.map((e) => `<tr><td>${pick('ip', e.ip)}</td>
           <td class="num">${num(e.n)}</td></tr>`).join(''))}
         ${table(t('lg.nowNames'), 'col.name', NOW.names.map((e) => `<tr><td class="name">${pick('domain', e.name)}</td>
@@ -622,7 +593,7 @@
 
   function drawSays() {
     const q = parse($('lgQ').value, H && H.local_now);
-    $('lgSays').innerHTML = $('lgQ').value.trim() ? '→ ' + says(q) : '';
+    $('lgSays').innerHTML = $('lgQ').value.trim() ? (LANG === 'fa' ? '← ' : '→ ') + says(q) : '';
     $('lgSays').classList.toggle('bad', !!$('lgQ').value.trim() && !q.view);
   }
 
@@ -638,7 +609,6 @@
     if (req.view !== 'complaint' && $('lgQ').value.trim()) remember($('lgQ').value.trim());
     drawRecent();
     req = Object.assign({}, req, { offset: offset || 0 });
-    PICKED = null;
     if (req.view === 'complaint') {
       setMode('complaint');
       $('lgCIp').value = req.ip;
@@ -666,11 +636,13 @@
     const busy = JOB && !JOB.done && !JOB.dropped && JOB.view !== 'complaint';
     if ((LAST && LAST.req.view !== 'complaint') || busy) run();
   }
-  async function job(req, out, draw) {
+  /** `keep`: the answer becomes what is shown (LAST); a name picked in a
+      profile draws its rows under the profile and keeps its own. */
+  async function job(req, out, draw, keep = true) {
     dropJob();
     NOW_ON = false;
     const me = JOB = { dropped: false, id: null, done: false, view: req.view };
-    out.innerHTML = `<div class="alert info lg-busy"><span>${t('lg.working', { p: '' })}</span>
+    out.innerHTML = `<div class="state-loading lg-busy" role="status"><span>${t('lg.working', { p: '' })}</span>
       <button class="ghost" id="lgStop">${t('lg.cancel')}</button></div>`;
     try {
       let j = await api('/api/activity/search', { method: 'POST', body: req });
@@ -692,10 +664,10 @@
       me.done = true;
       if (me.dropped) return;
       if (j.error) throw new Error(msg(j.error));
-      LAST = { req, res: j.result };
+      if (keep) { LAST = { req, res: j.result }; PICKED = null; }
       draw(j.result, req, out);
     } catch (e) {
-      if (!me.dropped) out.innerHTML = `<div class="alert error">${esc(e.message)}</div>`;
+      if (!me.dropped) out.innerHTML = stateHtml('error', e.message);
     }
   }
 
@@ -731,15 +703,15 @@
     const max = Math.max(1, ...heat.cells.map((c) => c[2] + c[3]));
     const step = (v) => (v <= 0 ? 0 : Math.min(5, 1 + Math.floor((4 * Math.log1p(v)) / Math.log1p(max))));
     const hours = [0, 3, 6, 9, 12, 15, 18, 21].map((hh) =>
-      `<text x="${left + hh * cw + 1}" y="11" class="lg-axis">${pad(hh)}</text>`).join('');
-    const labels = days.map((d, i) => `<text x="${left - 6}" y="${top + i * ch + 10}" class="lg-axis" text-anchor="end">${d.slice(5)}</text>`).join('');
+      `<text x="${left + hh * cw + 1}" y="11" class="lg-axis">${digits(pad(hh))}</text>`).join('');
+    const labels = days.map((d, i) => `<text x="${left - 6}" y="${top + i * ch + 10}" class="lg-axis" text-anchor="end">${esc(dayWords(d, false))}</text>`).join('');
     const empty = [];
     for (let i = 0; i < days.length; i++) {
       for (let hh = 0; hh < 24; hh++) empty.push(`<rect class="lg-h0" x="${left + hh * cw}" y="${top + i * ch}" width="${cw - 2}" height="${ch - 2}" rx="2"/>`);
     }
     const cells = heat.cells.map(([di, hh, dns, conn, bad]) => {
       const x = left + hh * cw, y = top + di * ch;
-      const tip = `${days[di]} ${pad(hh)}:00 · ${num(dns)} ${t('lg.answers')} · ${num(conn)} ${t('lg.b.conn')}` + (bad ? ` · ${num(bad)} ✕` : '');
+      const tip = `${dayWords(days[di])} ${digits(pad(hh) + ':00')} · ${num(dns)} ${t('lg.answers')} · ${num(conn)} ${t('lg.b.conn')}` + (bad ? ` · ${num(bad)} ✕` : '');
       return `<g><rect class="lg-h${step(dns + conn)}" x="${x}" y="${y}" width="${cw - 2}" height="${ch - 2}" rx="2"><title>${esc(tip)}</title></rect>` +
         (bad ? `<path class="lg-hbad" d="M${x + cw - 8} ${y}h6v6z"/>` : '') + '</g>';
     }).join('');
@@ -762,22 +734,22 @@
       by.set(k, x);
     }
     const top = [...by.values()].sort((a, b) => b.n - a.n).slice(0, 9);
-    if (!top.length) return `<div class="empty">${t('lg.nothing')}</div>`;
+    if (!top.length) return stateHtml('empty', t('lg.nothing'));
     const max = top[0].n;
     return `<table class="t lg-sites"><tbody>${top.map((x) => `<tr>
-      <td class="mono" dir="ltr">${esc(x.site)}</td>
+      <td class="mono" dir="ltr">${esc(nameOf(x.site))}</td>
       <td class="lg-barcell"><svg viewBox="0 0 100 10" preserveAspectRatio="none" class="lg-sbar">
         <rect class="lg-sb-up" width="${(100 * x.n / max).toFixed(1)}" height="10" rx="2"/>
         <rect class="lg-sb-ours" width="${(100 * Math.min(x.ours, x.n) / max).toFixed(1)}" height="10" rx="2"/></svg></td>
-      <td class="num">${short(x.n)}</td><td class="num">${x.failed ? `<span class="tag bad">${num(x.failed)}</span>` : ''}</td></tr>`).join('')}
+      <td class="num">${compact(x.n)}</td><td class="num">${x.failed ? `<span class="tag bad">${num(x.failed)}</span>` : ''}</td></tr>`).join('')}
       </tbody></table><div class="legend"><span><i class="sw lg-sw-ours"></i>${t('lg.b.ours')}</span><span><i class="sw lg-sw-up"></i>${t('lg.b.upstream')}</span></div>`;
   }
 
   function nameRows(res) {
     return res.names.map((e) => `<tr class="${e.failed ? 'lg-failrow' : ''}">
-      <td class="name"><button class="link mono" dir="ltr" data-lg-pick="${esc(e.name)}">${esc(e.name)}</button></td>
+      <td class="name"><button class="link mono" dir="ltr" data-lg-pick="${esc(e.name)}">${esc(nameOf(e.name))}</button></td>
       <td class="num">${num(e.dns)}</td><td class="num">${num(e.conn)}</td>
-      <td class="num">${e.down || e.up ? esc(size(e.down + e.up)) : ''}</td>
+      <td class="num">${e.down || e.up ? esc(bytes(e.down + e.up)) : ''}</td>
       <td dir="ltr">${esc(e.first_when.slice(5))}</td><td dir="ltr">${esc(e.last_when.slice(5))}</td>
       <td>${badge(e)}</td><td class="num">${e.failed ? `<span class="tag bad">${num(e.failed)}</span>` : ''}</td></tr>`).join('');
   }
@@ -792,11 +764,11 @@
           <button class="ghost" data-lg-complain="${esc(res.ip)}">${t('lg.checkThis')}</button>
           <button class="ghost" data-lg-csv>${t('lg.csv')}</button></div></div>`);
       o.push(tiles([
-        [t('lg.t.dns'), short(T.dns), t('lg.t.ours', { n: short(T.ours) })],
-        [t('lg.t.conn'), short(T.conn), ''],
-        [t('lg.t.data'), esc(size(T.down + T.up)), `↓ ${esc(size(T.down))} · ↑ ${esc(size(T.up))}`],
+        [t('lg.t.dns'), compact(T.dns), t('lg.t.ours', { n: compact(T.ours) })],
+        [t('lg.t.conn'), compact(T.conn), ''],
+        [t('lg.t.data'), esc(bytes(T.down + T.up)), `↓ ${esc(bytes(T.down))} · ↑ ${esc(bytes(T.up))}`],
         [t('lg.t.names'), num(T.names), ''],
-        [t('lg.t.failed'), num(T.failed), T.failed ? `${num(T.conn_failed)} ${t('lg.b.conn')} · ${num(T.no_sni)} no-SNI` : '', T.failed ? 'bad' : ''],
+        [t('lg.t.failed'), num(T.failed), T.failed ? `${num(T.conn_failed)} ${t('lg.b.conn')} · ${t('lg.noSni', { n: num(T.no_sni) })}` : '', T.failed ? 'bad' : ''],
       ]));
       o.push(`<div class="split lg-ipsplit">
         <div class="card"><h2>${t('lg.heat')} <button class="help-q" aria-expanded="false" data-lg-fold="lgHeatWhy">?</button></h2>
@@ -808,7 +780,7 @@
           <th>${t('col.name')}</th><th class="num">${t('col.answers')}</th><th class="num">${t('col.conns')}</th>
           <th class="num">${t('col.data')}</th><th>${t('col.first')}</th><th>${t('col.last')}</th><th>${t('col.how')}</th><th class="num">${t('col.failed')}</th>
           </tr></thead><tbody>${nameRows(res)}</tbody></table></div></div>
-        <div id="lgPicked"></div>`);
+        <div id="lgPicked">${PICKED && PICKED.res ? pickedHtml() : ''}</div>`);
     } else if (res.view === 'domain') {
       const T = res.totals;
       o.push(`<div class="card lg-title"><h2>${mono(res.domain)} <span class="meta">${t('lg.subnames')}: ${num(T.names)}</span></h2>
@@ -819,12 +791,12 @@
         </div></div>`);
       o.push(tiles([
         [t('lg.t.ips'), num(T.ips), ''],
-        [t('lg.t.dns'), short(T.n), ''],
+        [t('lg.t.dns'), compact(T.n), ''],
         [t('lg.t.oursIps'), num(T.ours), t('lg.t.ips')],
         [t('lg.t.upIps'), num(T.upstream), t('lg.t.ips'), T.upstream && T.ours ? 'warn' : ''],
         [t('lg.t.failed'), num(T.failed), t('lg.t.ips'), T.failed ? 'bad' : ''],
       ]));
-      o.push(`<div class="card"><h2>${timelineTitle(res)}</h2>${timeline(res.timeline)}</div>`);
+      o.push(`<div class="card"><h2>${timelineTitle(res)}</h2>${timeline(res)}</div>`);
       o.push(`<div class="split lg-domsplit">
         <div class="card"><h2>${t('lg.ipsOf')} <span class="meta">${num(res.ips_total)}</span></h2>
           <div class="scroll"><table class="t"><thead><tr><th>${t('col.ip')}</th><th class="num">${t('col.n')}</th>
@@ -840,8 +812,8 @@
     } else if (res.view === 'slice') {
       const T = res.totals;
       o.push(tiles([
-        [t('lg.t.ips'), num(T.ips), ''], [t('lg.t.dns'), short(T.dns), ''],
-        [t('lg.t.conn'), short(T.conn), ''], [t('lg.t.names'), num(T.names), ''],
+        [t('lg.t.ips'), num(T.ips), ''], [t('lg.t.dns'), compact(T.dns), ''],
+        [t('lg.t.conn'), compact(T.conn), ''], [t('lg.t.names'), num(T.names), ''],
         [t('lg.t.failed'), num(T.failed), '', T.failed ? 'bad' : ''],
       ]));
       const top = (rows, key, link) => rows.map((e) => `<tr class="${e.failed ? 'lg-failrow' : ''}">
@@ -857,37 +829,65 @@
     out.innerHTML = o.join('');
   }
 
-  function timelineTitle(res) {
-    return res.timeline.length > 72 ? t('lg.timelineDay') : t('lg.timeline');
+  /** The range the timeline covers: the one asked for, in hours or, past
+      three days, in the server's days. */
+  function timelineSpan(res) {
+    const pts = res.timeline;
+    const t0 = res.t0 != null ? res.t0 : (pts.length ? pts[0][0] : 0);
+    const t1 = res.t1 != null ? res.t1 : (pts.length ? pts[pts.length - 1][0] + 3600 : t0 + 3600);
+    const byDay = t1 - t0 > 72 * 3600;
+    const step = byDay ? 86400 : 3600;
+    /* Hours as the log counts them; days from the server's midnight. */
+    const align = (ts) => (byDay ? Math.floor((ts + SERVER_TZ) / 86400) * 86400 - SERVER_TZ : Math.floor(ts / 3600) * 3600);
+    const first = align(t0);
+    return { byDay, step, align, first, n: Math.max(1, Math.round((align(Math.max(t0, t1 - 1)) - first) / step) + 1) };
   }
-  function timeline(pts) {
-    if (!pts.length) return `<div class="empty">${t('lg.nothing')}</div>`;
-    let series = pts;
-    if (pts.length > 72) {
-      const by = new Map();
-      for (const [ts, c] of pts) {
-        const d = Math.floor(ts / 86400) * 86400;
-        by.set(d, Math.max(by.get(d) || 0, c));
-      }
-      series = [...by.entries()].sort((a, b) => a[0] - b[0]);
+  function pickedHtml() {
+    return `<h2 class="lg-sub">${t('lg.rowsOf', { v: mono(nameOf(PICKED.name)) })}</h2>` + rowsCard(PICKED.res, true);
+  }
+  function timelineTitle(res) {
+    return timelineSpan(res).byDay ? t('lg.timelineDay') : t('lg.timeline');
+  }
+  /** A bar per hour (or day) of the range, at its time: an hour without
+      anybody is a gap, and a short range is a few bars, not a block. The
+      times are the server's. */
+  function timeline(res) {
+    const pts = res.timeline;
+    if (!pts.length) return stateHtml('empty', t('lg.nothing'));
+    const { byDay, step, align, first, n } = timelineSpan(res);
+    const at = new Map();
+    for (const [ts, c] of pts) {
+      const k = align(ts);
+      at.set(k, byDay ? Math.max(at.get(k) || 0, c) : (at.get(k) || 0) + c);
     }
-    const w = 900, h = 120, left = 40, bottom = 18;
-    const max = Math.max(...series.map((p) => p[1]), 1);
-    const t0 = series[0][0], t1 = series[series.length - 1][0];
-    const n = series.length;
-    const bw = (w - left) / Math.max(n, 1);
-    const bars = series.map(([ts, c], i) => {
+    const w = 900, h = 120, left = 40, bottom = 18, right = 4;
+    const max = Math.max(...at.values(), 1);
+    const slot = (w - left - right) / n;
+    const bw = Math.max(1, Math.min(28, slot - Math.min(4, slot * 0.25)));
+    const x = (ts) => left + ((ts - first) / step) * slot;
+    const when = (ts) => (byDay ? dayWords(serverDay(ts))
+      : `${dayMonth(ts)} ${digits(clock(ts))}–${digits(clock(ts + step))}`);
+    const bars = [...at.entries()].filter(([ts]) => ts >= first && ts < first + n * step).map(([ts, c]) => {
       const bh = Math.max(1.5, (c / max) * (h - bottom - 8));
-      const label = new Date(ts * 1000);
-      return `<rect class="lg-tl" x="${(left + i * bw + 1).toFixed(1)}" y="${(h - bottom - bh).toFixed(1)}" width="${Math.max(1, bw - 2).toFixed(1)}" height="${bh.toFixed(1)}" rx="1.5">
-        <title>${esc(label.toISOString().slice(0, 16).replace('T', ' '))} UTC · ${num(c)} ${t('lg.ips')}</title></rect>`;
+      return `<rect class="lg-tl" x="${(x(ts) + (slot - bw) / 2).toFixed(1)}" y="${(h - bottom - bh).toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="1.5">
+        <title>${esc(when(ts))} · ${esc(num(c))} ${esc(t('lg.ips'))}</title></rect>`;
     }).join('');
-    const fmt = (ts) => new Date(ts * 1000).toISOString().slice(5, 16).replace('T', ' ');
-    return `<svg class="lg-tlsvg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" dir="ltr">
-      <text x="${left - 6}" y="12" class="lg-axis" text-anchor="end">${num(max)}</text>
-      <line x1="${left}" x2="${w}" y1="${h - bottom}" y2="${h - bottom}" class="lg-base"/>${bars}
-      <text x="${left}" y="${h - 4}" class="lg-axis">${fmt(t0)}</text>
-      <text x="${w}" y="${h - 4}" class="lg-axis" text-anchor="end">${fmt(t1)}</text></svg>`;
+    /* Labels at round times of the server's clock, as many as there is room
+       for, each one once. */
+    const every = (byDay ? [1, 2, 7, 14, 30] : [1, 2, 3, 6, 12, 24]).find((k) => k * slot >= 64) || (byDay ? 30 : 24);
+    const labels = [];
+    for (let i = 0; i <= n; i++) {
+      const ts = first + i * step;
+      const hour = Math.floor((ts + SERVER_TZ) / 3600);
+      const due = byDay ? i % every === 0 : hour % every === 0;
+      if (!due || x(ts) > w - 30) continue;
+      const text = byDay || (hour % 24 === 0 && n > 24) ? dayMonth(ts) : digits(clock(ts));
+      labels.push(`<line x1="${x(ts).toFixed(1)}" x2="${x(ts).toFixed(1)}" y1="${h - bottom}" y2="${h - bottom + 3}" class="lg-base"/>
+        <text x="${x(ts).toFixed(1)}" y="${h - 4}" class="lg-axis" text-anchor="${i ? 'middle' : 'start'}">${esc(text)}</text>`);
+    }
+    return `<svg class="lg-tlsvg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" dir="ltr" role="img" aria-label="${esc(timelineTitle(res))}">
+      <text x="${left - 6}" y="12" class="lg-axis" text-anchor="end">${esc(num(max))}</text>
+      <line x1="${left}" x2="${w - right}" y1="${h - bottom}" y2="${h - bottom}" class="lg-base"/>${bars}${labels.join('')}</svg>`;
   }
 
   function what(r) {
@@ -897,10 +897,12 @@
         `<span class="tag ${r.proxied ? 'lg-ours' : 'lg-up'}">${t(r.proxied ? 'lg.b.ours' : 'lg.b.upstream')}</span>`;
     }
     return `${t('k.conn')} · ` + (r.result === 'ok'
-      ? esc(t('k.bytes', { d: size(r.down), u: size(r.up), s: r.seconds }))
-      : `<span class="tag bad">${esc(t('k.failed', { r: r.result }))}</span>`);
+      ? esc(t('k.bytes', { d: bytes(r.down), u: bytes(r.up), s: r.seconds }))
+      : `<span class="tag bad" title="${esc(r.result)}">${esc(t('k.failed', { r: resultWord(r.result) }))}</span>`);
   }
 
+  /** Why a connection failed, in words; the log's own word on hover. */
+  const resultWord = (r) => (r === 'no-sni' ? t('lg.res.noSni') : r === 'no-origin' ? t('lg.res.noOrigin') : r);
   const rowsHead = (more) => `<thead><tr><th>${t('col.when')}</th><th>${t('col.ip')}</th><th>${t('col.name')}</th>
     <th>${t('col.what')}</th><th class="num">${t('col.n')}</th>${more ? '<th></th>' : ''}</tr></thead>`;
   /** `link(kind, value)`: how an address or a name leads to its profile. */
@@ -909,7 +911,7 @@
     <td dir="ltr" class="name mono">${link && r.name ? link('domain', r.name) : esc(r.name || '-')}</td><td>${what(r)}</td>
     <td class="num">${r.kind === 'dns' ? num(r.count) : ''}</td>`;
   function rowsCard(res, paged) {
-    if (!res.rows || !res.rows.length) return `<div class="card"><div class="empty">${t('lg.nothing')}</div></div>`;
+    if (!res.rows || !res.rows.length) return `<div class="card">${stateHtml('empty', t('lg.nothing'))}</div>`;
     const a = (res.offset || 0) + 1, b = (res.offset || 0) + res.rows.length;
     const total = res.total != null ? res.total : res.rows_total;
     return `<div class="card"><div class="toolbar"><h2>${t('lg.rows', { a, b, n: total })}</h2>
@@ -936,7 +938,7 @@
     const win = res.window;
     const x = (dt) => left + ((dt + win) / (2 * win)) * (w - left - right);
     const ticks = [-win, -win / 2, 0, win / 2, win].map((dt) =>
-      `<line x1="${x(dt)}" x2="${x(dt)}" y1="12" y2="${h - 18}" class="lg-grid"/><text x="${x(dt)}" y="${h - 4}" class="lg-axis" text-anchor="middle">${dt === 0 ? '0' : (dt > 0 ? '+' : '−') + Math.abs(dt / 60) + "'"}</text>`).join('');
+      `<line x1="${x(dt)}" x2="${x(dt)}" y1="12" y2="${h - 18}" class="lg-grid"/><text x="${x(dt)}" y="${h - 4}" class="lg-axis" text-anchor="middle">${dt === 0 ? digits(0) : (dt > 0 ? '+' : '−') + digits(Math.abs(dt / 60)) + "'"}</text>`).join('');
     const dots = res.dots.map(([dt, kind, good, bad]) => {
       const cx = x(dt).toFixed(1);
       if (kind === 'dns') {
@@ -950,7 +952,7 @@
       <text x="${left - 8}" y="34" class="lg-axis" text-anchor="end">${t('lg.c.lane.dns')}</text>
       <text x="${left - 8}" y="64" class="lg-axis" text-anchor="end">${t('lg.c.lane.conn')}</text>
       <line x1="${mid}" x2="${mid}" y1="6" y2="${h - 18}" class="lg-now"/>
-      <text x="${mid + 4}" y="12" class="lg-axis lg-nowt">${t('lg.c.reported')} ${esc(res.at_when.slice(11, 16))}</text>
+      <text x="${mid + 4}" y="12" class="lg-axis lg-nowt">${t('lg.c.reported')} ${esc(digits(res.at_when.slice(11, 16)))}</text>
       ${dots}</svg>
       <div class="legend"><span><i class="lg-k lg-d-ours"></i>${t('lg.c.legend.ours')}</span><span><i class="lg-k lg-d-up"></i>${t('lg.c.legend.up')}</span>
       <span><i class="lg-k sq lg-d-ok"></i>${t('lg.c.legend.ok')}</span><span><i class="lg-k lg-d-bad"></i>${t('lg.c.legend.bad')}</span></div>`;
@@ -988,10 +990,11 @@
 
   /* ================= settings: the operator ================= */
   async function loadSettings() {
+    if (!SET) $('lgSettingsView').innerHTML = stateHtml('loading');
     try {
       SET = await api('/api/activity/settings');
     } catch (e) {
-      $('lgSettingsView').innerHTML = `<div class="alert error">${esc(e.message)}</div>`;
+      $('lgSettingsView').innerHTML = stateHtml('error', e.message);
       return;
     }
     drawSettings();
@@ -1039,7 +1042,7 @@
         <div class="scroll short"><table class="t"><thead><tr><th>${t('col.day')}</th><th>${t('col.kind')}</th><th class="num">${t('col.size')}</th><th></th></tr></thead>
         <tbody>${s.days.map((d) => `<tr><td dir="ltr" class="mono">${esc(d.day)}</td>
           <td><span class="tag ${d.kind === 'hot' ? 'lg-ours' : ''}">${t(d.kind === 'hot' ? 'lg.fast' : 'lg.archived')}</span></td>
-          <td class="num">${esc(size(d.bytes))}</td>
+          <td class="num">${esc(bytes(d.bytes))}</td>
           <td>${d.kind === 'archive' ? `<a class="link" href="${BASE}/api/activity/archive/${esc(d.day)}" download>${t('lg.s.download')}</a>` : ''}</td></tr>`).join('')}</tbody></table></div></div>`;
     ['lgHot', 'lgKeep', 'lgGb', 'lgShare'].forEach((id) => $(id).addEventListener('input', preview));
     document.querySelectorAll('input[name="lgAt"]').forEach((el) => el.addEventListener('change', preview));
@@ -1058,23 +1061,23 @@
         PREVIEW = await api('/api/activity/settings/preview', { method: 'POST', body: policyForm() });
         drawPreview();
       } catch (e) {
-        $('lgPreview').innerHTML = `<div class="alert error">${esc(e.message)}</div>`;
+        $('lgPreview').innerHTML = stateHtml('error', e.message);
       }
     }, 200);
   }
 
   function drawPreview() {
     const p = PREVIEW, s = SET;
-    $('lgLimitIs').innerHTML = t('lg.s.limitIs', { l: `<b>${p.limit ? size(p.limit) : t('lg.noLimit')}</b>`, d: size(s.disk.total) });
+    $('lgLimitIs').innerHTML = t('lg.s.limitIs', { l: `<b>${p.limit ? bytes(p.limit) : t('lg.noLimit')}</b>`, d: bytes(s.disk.total) });
     const lines = [];
     if (p.rate.hot) {
-      lines.push(t('lg.s.keepAbout', { n: `<b>${num(p.steady_days)}</b>`, s: `<b>${size(p.steady_bytes)}</b>`, r: size(p.rate.hot) }));
+      lines.push(t('lg.s.keepAbout', { n: `<b>${num(p.steady_days)}</b>`, s: `<b>${bytes(p.steady_bytes)}</b>`, r: bytes(p.rate.hot) }));
     } else lines.push(t('lg.s.noRate'));
-    if (!p.fast_fits) lines.push(`<span class="bad-text">${t('lg.s.fastBig', { s: size(p.fast_bytes) })}</span>`);
+    if (!p.fast_fits) lines.push(`<span class="bad-text">${t('lg.s.fastBig', { s: bytes(p.fast_bytes) })}</span>`);
     if (p.stops_in) lines.push(`<span class="warn-text">${t('lg.s.stops', { n: p.stops_in })}</span>`);
     if (p.archive_now.length) lines.push(t('lg.s.archNow', { n: p.archive_now.length }));
     lines.push(p.delete_now.length
-      ? `<span class="bad-text">${t('lg.s.delNow', { n: p.delete_now.length, s: size(p.delete_bytes),
+      ? `<span class="bad-text">${t('lg.s.delNow', { n: p.delete_now.length, s: bytes(p.delete_bytes),
         d: mono(p.delete_now.length > 3 ? `${p.delete_now[0]} … ${p.delete_now[p.delete_now.length - 1]}` : p.delete_now.join(', ')) })}</span>`
       : t('lg.s.delNone'));
     const name = B.dataset.serverName || '';
@@ -1144,19 +1147,35 @@
   }
 
   /* ================= wiring ================= */
-  function copyRow(i) {
-    const rows = LAST && (LAST.res.rows || []);
-    const r = rows[i];
+  /** The rows of a name picked in a profile, under the profile. */
+  function picked(name, req) {
+    PICKED = { name: name || NO_SNI, req, res: null };
+    const me = PICKED;
+    job(req, $('lgPicked'), (res, rq, out) => {
+      if (PICKED !== me) return;
+      PICKED.res = res;
+      PICKED.req = rq;
+      out.innerHTML = pickedHtml();
+      out.scrollIntoView({ block: 'nearest' });
+    }, false);
+  }
+
+  /** A row as tab-separated text. Over plain HTTP a browser may refuse the
+      clipboard: then the button says why. */
+  async function copyRow(res, i, btn) {
+    const r = res && (res.rows || [])[i];
     if (!r) return;
     const text = [r.when, r.ip, r.kind, r.name, r.type || '', r.rcode || '', r.kind === 'dns' ? (r.proxied ? 'ours' : 'upstream') : r.result,
       r.count || '', r.down || '', r.up || '', r.seconds || ''].join('\t');
-    navigator.clipboard.writeText(text).catch(() => {});
+    const done = await copyText(text);
+    btn.textContent = done ? '✓' : '✕';
+    btn.title = done ? t('lg.copied') : copyNo();
   }
 
-  async function exportCsv() {
-    if (!LAST) return;
+  async function exportCsv(req) {
+    if (!req) return;
     try {
-      const r = await api('/api/activity/export', { method: 'POST', body: LAST.req, raw: true });
+      const r = await api('/api/activity/export', { method: 'POST', body: req, raw: true });
       const blob = await r.blob();
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
@@ -1192,18 +1211,16 @@
     if (d.lgDomain) { e.preventDefault(); setMode('search'); $('lgQ').value = d.lgDomain; drawSays(); run(); return; }
     if (d.lgIp) { e.preventDefault(); setMode('search'); $('lgQ').value = d.lgIp; drawSays(); run(); return; }
     if (d.lgPick && LAST) {
-      const req = Object.assign({}, LAST.req, { view: 'rows', domain: d.lgPick === '(no SNI)' ? '' : d.lgPick });
-      PICKED = d.lgPick;
-      job(req, $('lgPicked'), (res, rq, out) => {
-        LAST = { req: rq, res };
-        out.innerHTML = `<h2 class="lg-sub">${t('lg.rowsOf', { v: mono(PICKED) })}</h2>` + rowsCard(res, true);
-        out.scrollIntoView({ block: 'nearest' });
-      });
+      const name = d.lgPick === NO_SNI ? '' : d.lgPick;
+      picked(name, Object.assign({}, LAST.req, { view: 'rows', domain: name }));
       return;
     }
-    if (d.lgPage !== undefined && LAST) { job(Object.assign({}, LAST.req, { offset: +d.lgPage }), el.closest('#lgPicked') || $('lgOut'), drawResult); return; }
-    if (d.lgCopy !== undefined) { copyRow(+d.lgCopy); el.textContent = '✓'; return; }
-    if ('lgCsv' in d) { exportCsv(); return; }
+    /* Paging, copying and the CSV of the rows of a picked name are its own. */
+    const inPicked = !!el.closest('#lgPicked') && PICKED;
+    if (d.lgPage !== undefined && inPicked) { picked(PICKED.name, Object.assign({}, PICKED.req, { offset: +d.lgPage })); return; }
+    if (d.lgPage !== undefined && LAST) { job(Object.assign({}, LAST.req, { offset: +d.lgPage }), $('lgOut'), drawResult); return; }
+    if (d.lgCopy !== undefined) { copyRow(inPicked ? PICKED.res : LAST && LAST.res, +d.lgCopy, el); return; }
+    if ('lgCsv' in d) { exportCsv(inPicked ? PICKED.req : LAST && LAST.req); return; }
     if (d.lgGap) { gapSeen(); return; }
     if (d.lgComplain) { setMode('complaint', true); $('lgCIp').value = d.lgComplain; if (H) $('lgCAt').value = H.local_now; return; }
     if (d.lgWatch || d.lgProbe || d.lgLookup || d.lgAdd) {
@@ -1217,7 +1234,8 @@
       return;
     }
     if (d.lgAt) {
-      const base = new Date((H ? H.local_now : new Date().toISOString().slice(0, 16)) + ':00Z');
+      const now = Date.now() / 1000;
+      const base = new Date((H ? H.local_now : `${serverDay(now)}T${clock(now)}`) + ':00Z');
       $('lgCAt').value = new Date(base.getTime() - (+d.lgAt) * 60000).toISOString().slice(0, 16);
     }
   });
@@ -1251,16 +1269,27 @@
   /* In the panel: open when the place opens, redraw with the language. */
   let timer = null;
   function opened(hash) {
+    if (!H) $('lgHead').innerHTML = stateHtml('loading');
     if (!H) loadHeader().then(() => { applyStrings(); follow(hash); });
     else { loadHeader(); follow(hash); }
     clearInterval(timer);
-    timer = setInterval(() => { if (!ROOT.classList.contains('active') && !STANDALONE) { clearInterval(timer); return; } loadHeader(); if (NOW_ON && !document.hidden) loadNow(); }, 15000);
+    timer = setInterval(() => {
+      if (!shown()) { if (!STANDALONE && !ROOT.classList.contains('active')) clearInterval(timer); return; }
+      refresh();
+    }, 15000);
   }
+  /* Read again every 15 s while it is in view, and once when it comes back:
+     not for a tab in the background, nor while another panel is open. */
+  const shown = () => !document.hidden && (STANDALONE || ROOT.classList.contains('active'));
+  function refresh() {
+    loadHeader();
+    if (NOW_ON) loadNow();
+  }
+  document.addEventListener('visibilitychange', () => { if (shown() && H) refresh(); });
   document.addEventListener('sd:tab', (e) => {
     if (String(e.detail).split('/')[0] === 'logs') opened(location.hash.slice(1));
   });
-  document.addEventListener('sd:redraw', () => { LANG = localStorage.getItem('sd_lang') || LANG; applyStrings(); });
-  window.LogsPlace = { parse, says, open: opened };
+  document.addEventListener('sd:redraw', applyStrings);
 
   if (STANDALONE) {
     /* The logs account's page has no app.js: its own language and theme. */
@@ -1273,15 +1302,11 @@
       applyStrings();
     };
     document.querySelectorAll('.seg-btn').forEach((b) => b.addEventListener('click', () => {
-      LANG = b.dataset.lang;
-      localStorage.setItem('sd_lang', LANG);
+      LANG = b.dataset.lang === 'fa' ? 'fa' : 'en';
+      prefs.set('sd_lang', LANG);
       applyLang();
     }));
-    $('themeBtn').addEventListener('click', () => {
-      const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
-      document.documentElement.dataset.theme = next;
-      localStorage.setItem('sd_theme', next);
-    });
+    bindTheme($('themeBtn'));
     applyLang();
     ROOT.classList.add('active');
     opened(location.hash.slice(1) || 'logs');

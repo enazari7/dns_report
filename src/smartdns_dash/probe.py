@@ -304,7 +304,8 @@ def probe(name: str, resolver: str = "1.1.1.1",
         "proxyable": None,
     }
     if not name or "." not in name:
-        result["verdict"] = i18n.plain("not a hostname")
+        result["verdict"] = i18n.M("This is not a host name.",
+                                   "این نام میزبان نیست.")
         return result
 
     # Resolve upstream, not locally: the local resolver would hand back the

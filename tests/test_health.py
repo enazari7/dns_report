@@ -1451,3 +1451,28 @@ def test_dns_problems_are_not_repeated_while_dnsdist_is_down(
             for status in ({}, down)]
     state.store.close()
     assert both == [{"health:dns"}, {"service:dnsdist:down"}]
+
+
+def test_memory_and_disk_sizes_are_written_as_everywhere_in_the_page(
+        look, monkeypatch):
+    """KB, MB and GB of 1024, one decimal under 10: not GiB."""
+    gb = 1 << 30
+    monkeypatch.setattr(resources, "memory", lambda: {
+        "percent": 40, "used": 3.2 * gb, "total": 16 * gb})
+    monkeypatch.setattr(resources, "disks", lambda: [
+        {"path": "/", "percent": 50, "used": 512 * (1 << 20), "size": gb}])
+    monkeypatch.setattr(resources, "conntrack", lambda: None)
+    said = [d["en"] for d in checks.server(look).details]
+    assert any("(3.2 GB / 16 GB)" in d for d in said), said
+    assert any("(512 MB / 1 GB)" in d for d in said), said
+    assert not any("GiB" in d for d in said)
+    fa = [d["fa"] for d in checks.server(look).details]
+    assert any("\u2066۳٫۲ GB\u2069" in d for d in fa), fa
+
+
+def test_a_size_is_the_same_as_the_pages():
+    from smartdns_dash import i18n
+    got = [i18n.size(n)["en"] for n in (0, 1023, 122880, 1468006,
+                                         5 * (1 << 30), 12.34 * (1 << 30))]
+    assert got == ["0 B", "1023 B", "120 KB", "1.4 MB", "5 GB", "12 GB"]
+    assert i18n.size(1468006)["fa"] == "\u2066۱٫۴ MB\u2069"

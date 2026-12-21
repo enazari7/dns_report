@@ -20,11 +20,13 @@ async function loadPing() {
   const got = await api('/api/ping?hours=' + OV_HOURS).catch(() => null);
   if (!got || !current()) return;
   PING = got;
+  PING_AT = Date.now();
   drawPing();
 }
 
-const pingMs = (v) => (v == null ? '—' : t('pg.ms', { n: num(v < 10 ? Math.round(v * 10) / 10 : Math.round(v)) }));
-const pingPct = (v) => (v == null ? '—' : t('u.pct', { n: num(v ? Math.max(0.1, Math.round(v * 10) / 10) : 0) }));
+const pingMs = ms;
+/* A loss that is there is never written as 0. */
+const pingPct = (v) => (v == null ? '—' : percent(v ? Math.max(0.1, v) : 0));
 /* One palette for a state: the badge, the number, the Lost cell, the line and
  * the dots of Settings all take the --q-* colour of their level. */
 const PING_LEVEL = { ok: 'ok', warn: 'warn', bad: 'bad', unknown: 'unknown', off: 'idle' };
@@ -86,7 +88,7 @@ function pingTop(x) {
 
 function pingTimes(ax, y) {
   const every = LABEL_STEPS.find((s) => (s / (ax.end - ax.start)) * ax.plotW >= 62) || 604800;
-  const off = new Date().getTimezoneOffset() * 60, out = [];
+  const off = -SERVER_TZ, out = [];
   for (let ts = Math.ceil((ax.start - off) / every) * every + off; ts < ax.end; ts += every) {
     if (ax.x(ts) < ax.width - 34) out.push(`<text x="${ax.x(ts)}" y="${y}">${esc(chartTime(ts, PING.hours))}</text>`);
   }
@@ -356,8 +358,11 @@ $('pgSave').addEventListener('click', async () => {
 document.addEventListener('sd:traffic', () => {
   if (!PING || PING.hours !== OV_HOURS) loadPing(); else drawPing();
 });
-document.addEventListener('sd:tab', drawPing);
 document.addEventListener('sd:redraw', () => { drawPing(); drawPingForm(true); });
 document.addEventListener('sd:settings', () => drawPingForm());
-setInterval(() => { if (TAB === 'overview' && !document.hidden) loadPing(); }, 15000);
-loadPing();
+/* Every 15 s while the Overview is open and in view; once on coming back. */
+const pingAgain = poll(15000, ['overview'], loadPing);
+let PING_AT = 0;
+document.addEventListener('sd:tab', (e) => {
+  if (e.detail === 'overview' && Date.now() - PING_AT >= 15000) pingAgain(); else drawPing();
+});

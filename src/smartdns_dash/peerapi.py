@@ -167,6 +167,15 @@ TOO_MANY = M("Too many requests from this address. Wait a minute.",
              "درخواست‌های زیادی از این آدرس آمده است. یک دقیقه صبر کن.")
 
 
+REFUSED_UNSIGNED = M(
+    "it gave no reason that this server can check.",
+    "دلیلی نداد که این سرور بتواند وارسی کند.")
+CLOCKS = M("the clocks of the two servers differ. Set both to the right time "
+           "(timedatectl set-ntp true) and try again.",
+           "ساعت دو سرور با هم فرق دارد. ساعت هر دو را درست کن (timedatectl "
+           "set-ntp true) و دوباره امتحان کن.")
+
+
 def clocks_differ(skew: int) -> Msg:
     return M(f"The clocks of the two servers differ by {skew} seconds (at "
              f"most {WINDOW_S} are allowed). Set both to the right time "
@@ -536,14 +545,25 @@ def call(link: Link, method: str, name: str, payload: dict | None = None,
                 "آیا آن‌جا جفت‌شدن برداشته شده؟ پس این‌جا هم بردار و دو سرور "
                 "را دوباره جفت کن."), {})
         if status in (401, 403) and isinstance(detail, dict):
-            raise Refused(status, str(answer.get("code") or ""),
-                          M(f"the other server refused: {detail.get('en')}",
-                            f"سرور دیگر نپذیرفت: {detail.get('fa')}"), answer)
+            # Its reason, in words of this server's own: the text of an
+            # answer nobody signed is not shown.
+            code = str(answer.get("code") or "")
+            why = UNSIGNED_REASONS.get(code, REFUSED_UNSIGNED)
+            raise Refused(status, code,
+                          M(f"the other server refused: {why['en']}",
+                            f"سرور دیگر نپذیرفت: {why['fa']}"), answer)
         raise PeerError(f"the answer from {link.url('')} (HTTP {status}) is "
                         "not signed with this pairing's secret")
     raise Refused(status, str(answer.get("code") or ""),
                   msg or M(f"the other server answered HTTP {status}",
                            f"سرور دیگر با HTTP {status} جواب داد"), answer)
+
+
+# The reasons a refusal may give without a signature, by its code: what
+# this page says for each is its own.
+UNSIGNED_REASONS = {"unsigned": UNSIGNED, "unknown": UNKNOWN,
+                    "address": WRONG_ADDR, "signature": BAD_SIG,
+                    "replay": REPLAYED, "clock": CLOCKS}
 
 
 def hello(host: str, port: int, secret: str, mine: dict,

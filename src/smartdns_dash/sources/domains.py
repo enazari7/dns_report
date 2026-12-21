@@ -528,7 +528,9 @@ def build_add_plan(path: str, candidate: str,
 
     pf = parse(path)
     if pf.error:
-        plan.blockers.append(i18n.plain(pf.error))
+        plan.blockers.append(i18n.failed_with(
+            "The domain list cannot be read", "لیست دامنه‌ها خوانده نمی‌شود",
+            pf.error))
         return plan
     plan.file_mtime = pf.mtime
     plan.file_sha256 = pf.sha256
@@ -615,7 +617,9 @@ def build_disable_plan(path: str, target: str, reason: str = "") -> Plan:
                 target=target, ok=False)
     pf = parse(path)
     if pf.error:
-        plan.blockers.append(i18n.plain(pf.error))
+        plan.blockers.append(i18n.failed_with(
+            "The domain list cannot be read", "لیست دامنه‌ها خوانده نمی‌شود",
+            pf.error))
         return plan
     plan.file_mtime = pf.mtime
     plan.file_sha256 = pf.sha256
@@ -655,7 +659,9 @@ def build_enable_plan(path: str, target: str, reason: str = "") -> Plan:
                 target=target, ok=False)
     pf = parse(path)
     if pf.error:
-        plan.blockers.append(i18n.plain(pf.error))
+        plan.blockers.append(i18n.failed_with(
+            "The domain list cannot be read", "لیست دامنه‌ها خوانده نمی‌شود",
+            pf.error))
         return plan
     plan.file_mtime = pf.mtime
     plan.file_sha256 = pf.sha256
@@ -695,7 +701,8 @@ def build_group_plan(path: str, group: str, action: str,
     plan = Plan(token=secrets.token_urlsafe(18),
                 action=f"group-{action}", target=group, ok=False)
     if action not in ("disable", "enable"):
-        plan.blockers.append(i18n.plain(f"unknown group action {action!r}"))
+        plan.blockers.append(i18n.M(f"Unknown group action {action!r}.",
+                                    f"کار ناشناخته برای گروه: {i18n.ltr(repr(action))}."))
         return plan
     if not group:
         plan.blockers.append(i18n.no_group_named())
@@ -703,7 +710,9 @@ def build_group_plan(path: str, group: str, action: str,
 
     pf = parse(path)
     if pf.error:
-        plan.blockers.append(i18n.plain(pf.error))
+        plan.blockers.append(i18n.failed_with(
+            "The domain list cannot be read", "لیست دامنه‌ها خوانده نمی‌شود",
+            pf.error))
         return plan
     plan.file_mtime = pf.mtime
     plan.file_sha256 = pf.sha256
@@ -748,7 +757,8 @@ def build_group_plan(path: str, group: str, action: str,
     plan.notes.append(i18n.MIRROR_PEER)
     plan.ok = bool(touched)
     if not plan.ok:
-        plan.blockers.append(i18n.plain("nothing to change"))
+        plan.blockers.append(i18n.M("Nothing to change.",
+                                    "چیزی برای تغییر نیست."))
     return plan
 
 
@@ -767,7 +777,9 @@ def build_dedupe_plan(path: str) -> Plan:
                 target=DEDUPE_TARGET, ok=False)
     pf = parse(path)
     if pf.error:
-        plan.blockers.append(i18n.plain(pf.error))
+        plan.blockers.append(i18n.failed_with(
+            "The domain list cannot be read", "لیست دامنه‌ها خوانده نمی‌شود",
+            pf.error))
         return plan
     plan.file_mtime = pf.mtime
     plan.file_sha256 = pf.sha256
@@ -784,8 +796,9 @@ def build_dedupe_plan(path: str) -> Plan:
 
     _render(plan, pf, new_lines)
     if normalize_text(plan.rendered) != pf.normalized():
-        plan.blockers.append(i18n.plain("this would change which names are "
-                                        "listed - not doing it"))
+        plan.blockers.append(i18n.M(
+            "This would change which names are listed: not done.",
+            "این کار نام‌های لیست را عوض می‌کرد: انجام نشد."))
         plan.diff = plan.rendered = ""
         return plan
     plan.notes.append(i18n.dedupe_note(len(pf.duplicates), len(pf.entries)))
@@ -806,7 +819,9 @@ def build_redundant_plan(path: str, names: Sequence[str]) -> Plan:
                 target=REDUNDANT_TARGET, ok=False)
     pf = parse(path)
     if pf.error:
-        plan.blockers.append(i18n.plain(pf.error))
+        plan.blockers.append(i18n.failed_with(
+            "The domain list cannot be read", "لیست دامنه‌ها خوانده نمی‌شود",
+            pf.error))
         return plan
     plan.file_mtime = pf.mtime
     plan.file_sha256 = pf.sha256
@@ -849,7 +864,9 @@ def build_tag_plan(path: str, target: str, group: str) -> Plan:
 
     pf = parse(path)
     if pf.error:
-        plan.blockers.append(i18n.plain(pf.error))
+        plan.blockers.append(i18n.failed_with(
+            "The domain list cannot be read", "لیست دامنه‌ها خوانده نمی‌شود",
+            pf.error))
         return plan
     plan.file_mtime = pf.mtime
     plan.file_sha256 = pf.sha256
@@ -946,7 +963,8 @@ def not_applicable(plan: Plan, path: str) -> dict | None:
     try:
         current_mtime = os.path.getmtime(path)
     except OSError as exc:
-        return i18n.plain(f"cannot stat {path}: {exc}")
+        return i18n.failed_with(f"Cannot look at {path}",
+                                f"{i18n.ltr(path)} دیده نمی‌شود", exc)
     if plan.file_mtime and abs(current_mtime - plan.file_mtime) > 0.001:
         return i18n.file_changed()
     if plan.file_sha256:
@@ -954,7 +972,8 @@ def not_applicable(plan: Plan, path: str) -> dict | None:
             with open(path, "rb") as fh:
                 current_sha = hashlib.sha256(fh.read()).hexdigest()
         except OSError as exc:
-            return i18n.plain(f"cannot read {path}: {exc}")
+            return i18n.failed_with(f"Cannot read {path}",
+                                    f"{i18n.ltr(path)} خوانده نمی‌شود", exc)
         if current_sha != plan.file_sha256:
             return i18n.file_changed()
     return None
@@ -1003,7 +1022,9 @@ def _apply_locked(plan: Plan, path: str, backup_dir: str,
     try:
         new_content = _rebuild(plan, path)
     except Exception as exc:  # noqa: BLE001 - surfaced to the user
-        result["error"] = i18n.plain(f"could not rebuild file content: {exc}")
+        result["error"] = i18n.failed_with(
+            "The new content of the file could not be made",
+            "محتوای تازهٔ فایل ساخته نشد", exc)
         step("write", False, str(exc))
         return result
     return _put_in_place(to_bytes(new_content), path, bak,
@@ -1022,7 +1043,8 @@ def _put_in_place(content: bytes, path: str, bak: str, update_script: str,
         _atomic_write(path, content)
         step("write", True, f"{len(content.splitlines())} lines")
     except OSError as exc:
-        result["error"] = i18n.plain(f"write failed: {exc}")
+        result["error"] = i18n.failed_with("Writing failed", "نوشتن شکست خورد",
+                                           exc)
         step("write", False, str(exc))
         _restore(bak, path, result)
         return result
@@ -1079,7 +1101,8 @@ def apply_from_peer(content: bytes, expected_sha256: str, path: str,
             with open(path, "rb") as fh:
                 current = fh.read()
         except OSError as exc:
-            result["error"] = i18n.plain(f"cannot read {path}: {exc}")
+            result["error"] = i18n.failed_with(
+                f"Cannot read {path}", f"{i18n.ltr(path)} خوانده نمی‌شود", exc)
             return result
         if hashlib.sha256(current).hexdigest() != expected_sha256:
             result["differs"] = True

@@ -2484,3 +2484,12 @@ def test_the_gap_notice_is_not_shown_without_old_days_nor_to_others(seeded):
         assert c.post("/api/activity/notice/gap",
                       headers=c.h).status_code == 403
         assert coll.read_notes(seeded).get("gap_dismissed") is None
+
+
+def test_a_domain_profile_says_the_range_its_timeline_covers(seeded):
+    """The page draws the whole range asked for, not only its busy hours."""
+    with _app(seeded) as c:
+        _login(c, *ADMIN)
+        j = _search(c, view="domain", domain="example.com", range="7d")
+        res = j["result"]
+        assert res["t1"] - res["t0"] >= 6 * 86400, res

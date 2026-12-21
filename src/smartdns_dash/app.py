@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import math
 import os
 import re
 import secrets
@@ -58,9 +59,16 @@ FAILED_LOGIN_DELAY = 0.5
 LOGIN_ERRORS = {
     "bad": i18n.M("Invalid credentials.",
                   "نام کاربری یا رمز عبور درست نیست."),
-    "locked": i18n.M("Too many failed attempts. Try again in {n} minutes.",
-                     "تلاش ناموفق بیش از حد. {n} دقیقهٔ دیگر دوباره امتحان کن."),
+    "locked": i18n.M("Too many failed attempts. Try again in {n}.",
+                     "تلاش ناموفق بیش از حد. {n} دیگر دوباره امتحان کن."),
 }
+
+
+def minutes_said(n: int, lang: str) -> str:
+    """1 minute, 15 minutes; in Persian with Persian digits."""
+    if lang == "fa":
+        return f"{i18n.fa(n)} دقیقهٔ"
+    return "1 minute" if n == 1 else f"{n} minutes"
 
 # The audit rows of the Logs place (activity_routes): what was searched for,
 # exported or downloaded.
@@ -71,6 +79,12 @@ LOGS_AUDIT = "logs:"
 CSRF_ACTIONS = {"/api/health/run": "health-check", "/api/events/ack": "ack-event",
                 "/api/probe": "probe", "/api/backups/restore": "restore",
                 "/logout": "logout"}
+
+
+def _utc_offset() -> int:
+    """Seconds east of UTC on this server now: the page writes every time
+    in the server's zone, not in the browser's."""
+    return int(time.localtime().tm_gmtoff or 0)
 
 
 def viewer_status(data: dict) -> dict:
@@ -87,12 +101,21 @@ def status_frame(data: dict, viewer: bool) -> str:
     return _sse("status", viewer_status(data) if viewer else data)
 
 
+# What the page says to a refused token; the audit log keeps its own words.
+CSRF_REFUSED = i18n.M(
+    "Refused: this page's security token is missing or out of date. Reload "
+    "the page and try again.",
+    "رد شد: نشانهٔ امنیتی این صفحه نیست یا کهنه شده است. صفحه را دوباره "
+    "بارگذاری کن و دوباره امتحان کن.")
+
+
 class CsrfRefused(HTTPException):
     """A missing or wrong CSRF token. Audited by the handler in create_app."""
 
     def __init__(self, who: str, ip: str, action: str):
-        super().__init__(status_code=403, detail="bad or missing CSRF token")
+        super().__init__(status_code=403, detail=CSRF_REFUSED)
         self.who, self.ip, self.action = who, ip, action
+        self.why = "bad or missing CSRF token"
 
 
 class Static(StaticFiles):
@@ -122,6 +145,7 @@ def create_app(cfg: Config) -> FastAPI:
     # once a minute for each address, not once a request.
     once = auth.OncePer(60)
     templates = Jinja2Templates(directory=os.path.join(HERE, "templates"))
+    templates.env.filters["fa_digits"] = i18n.fa
     templates.env.globals["version"] = __version__     # static files: ?v=
 
     @asynccontextmanager
@@ -280,7 +304,7 @@ def create_app(cfg: Config) -> FastAPI:
     @app.exception_handler(CsrfRefused)
     async def csrf_refused(request: Request, exc: CsrfRefused):
         await asyncio.to_thread(state.store.audit, exc.who, exc.action,
-                                "refused", actor_ip=exc.ip, detail=exc.detail)
+                                "refused", actor_ip=exc.ip, detail=exc.why)
         return await http_exception_handler(request, exc)
 
     async def refused(request: Request, sess: dict, action: str,
@@ -373,10 +397,11 @@ def create_app(cfg: Config) -> FastAPI:
         if session_of(request):
             return RedirectResponse(cfg.root_path + "/", status_code=302)
         lang = i18n.normalize_lang(cfg.language)
+        # Whole minutes, rounded up: never more than the lockout itself.
         n = max(1, min(int(minutes) if minutes.isdigit() else 1,
-                       throttle.lockout_s // 60 + 1))
+                       math.ceil(throttle.lockout_s / 60)))
         said = i18n.pick(LOGIN_ERRORS.get(error), lang).format(
-            n=i18n.fa(n) if lang == "fa" else n)
+            n=minutes_said(n, lang))
         return templates.TemplateResponse(request, "login.html", {
             "error": said,
             "server_name": cfg.display_name,
@@ -402,7 +427,7 @@ def create_app(cfg: Config) -> FastAPI:
                     "written down)")
             return RedirectResponse(
                 cfg.root_path + "/login?error=locked"
-                f"&minutes={int(wait / 60) + 1}", status_code=302)
+                f"&minutes={max(1, math.ceil(wait / 60))}", status_code=302)
 
         role, stored = None, cfg.password_hash
         for r, (name, hashed) in accounts.items():
@@ -465,15 +490,13 @@ def create_app(cfg: Config) -> FastAPI:
                 "lang": i18n.normalize_lang(cfg.language),
                 "base": cfg.root_path,
                 "user": sess.get("u") or "",
+                "utc_offset": _utc_offset(),
             })
         return templates.TemplateResponse(request, "index.html", {
             "server_name": cfg.display_name,
             "spoof_ip": cfg.spoof_ip,
-            "spoof_source": cfg.spoof_source,
             "local_ip": cfg.resolved_local_ip,
             "peer_name": cfg.peer_name,
-            "peer_enabled": cfg.peer_enabled,
-            "portwatch_enabled": cfg.pw_enabled,
             "csrf": auth.csrf_token(cfg.secret_key, sess.get("jti", "")),
             "lang": i18n.normalize_lang(cfg.language),
             "base": cfg.root_path,
@@ -482,8 +505,7 @@ def create_app(cfg: Config) -> FastAPI:
             "probe_enabled": cfg.probe_enabled,
             "history_enabled": state.store.enabled,
             "alerts_enabled": cfg.alerts_enabled,
-            "triage_enabled": cfg.triage_enabled,
-            "metrics_enabled": cfg.metrics_enabled,
+            "utc_offset": _utc_offset(),
         })
 
     @app.get("/api/overview")
@@ -1264,7 +1286,9 @@ def create_app(cfg: Config) -> FastAPI:
         body = await json_object(request, sess, "preview:sync")
         direction = body.get("direction")
         if direction not in ("push", "pull"):
-            raise HTTPException(400, i18n.plain("direction: push or pull"))
+            raise HTTPException(400, i18n.M(
+                "The direction is push or pull.",
+                "جهت یا push است یا pull."))
         link = peerapi.link_of(cfg)
         if not link:
             raise await refused(request, sess, "preview:sync", "", 400,
@@ -1278,7 +1302,9 @@ def create_app(cfg: Config) -> FastAPI:
         except peermod.PeerError as exc:
             raise HTTPException(502, i18n.peer_failed(exc)) from None
         except OSError as exc:
-            raise HTTPException(500, i18n.plain(str(exc))) from None
+            raise HTTPException(500, i18n.failed_with(
+                "The two files could not be read",
+                "دو فایل خوانده نشد", exc)) from None
         source, target = (here, there) if direction == "push" else (there,
                                                                     here)
         name = cfg.peer_name if direction == "push" else cfg.display_name

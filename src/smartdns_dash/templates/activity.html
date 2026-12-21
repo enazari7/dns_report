@@ -4,7 +4,7 @@
 {% from "_icons.html" import icon, sprite %}
 {% include "_head.html" %}
 <body data-csrf="{{ csrf }}" data-base="{{ base }}" data-lang="{{ lang }}"
-      data-server-name="{{ server_name }}" class="activity-page">
+      data-server-name="{{ server_name }}" data-utc-offset="{{ utc_offset }}" class="activity-page">
 {{ sprite() }}
 <header class="act-top">
   <strong class="mono">{{ server_name }}</strong>
@@ -25,6 +25,7 @@
 <main class="act-main">
   {% include "_logs.html" %}
 </main>
+<script src="{{ base }}/static/common.js?v={{ version }}"></script>
 <script src="{{ base }}/static/logs.js?v={{ version }}"></script>
 </body>
 </html>

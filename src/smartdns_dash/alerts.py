@@ -288,7 +288,9 @@ def rule_allowlist_issues(status: dict) -> list[Finding]:
         out.append(Finding(
             fingerprint="domains:unreadable", kind="config",
             severity="critical", subject="domains.txt",
-            detail=i18n.plain(str(d["error"])),
+            detail=i18n.failed_with("The domain list cannot be read",
+                                    "لیست دامنه‌ها خوانده نمی‌شود",
+                                    d["error"]),
             short=M("unreadable", "خوانده نمی‌شود"),
             seen=str(d.get("mtime") or "")))
     invalid = d.get("invalid") or 0
@@ -314,7 +316,8 @@ def rule_log_unreadable(status: dict) -> list[Finding]:
                 fingerprint=f"log:{lg.get('label', '?')}",
                 kind="datasource", severity="warning",
                 subject=lg.get("label", "log"),
-                detail=i18n.plain(str(lg["error"])),
+                detail=i18n.failed_with("The log cannot be read",
+                                        "لاگ خوانده نمی‌شود", lg["error"]),
                 short=M("unreadable", "خوانده نمی‌شود")))
     return out
 
