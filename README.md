@@ -164,10 +164,14 @@ latency, red where packets were lost.
 
 A packet every 10 seconds to each (5 to 60 can be set), ICMP or a TCP connect,
 from the address you choose if the server has several. It costs the dashboard
-about 13 seconds of CPU time and 0.1 MB of disk a day for three targets. A
-problem becomes an event once it has lasted three minutes; loss is judged over
-the last 90 packets, because in a minute of six packets one lost packet is
-already 17%.
+about 13 seconds of CPU time and 0.1 MB of disk a day for three targets.
+
+The badge, the big number and the event say the same thing: the median of the
+last three finished minutes, and a level changes only once it has lasted three
+minutes. Loss is judged over the last 15 minutes, whatever the interval, and
+only when more packets are lost than chance would lose; "no answer" needs three
+minutes and at least six packets, all lost. A longer interval therefore finds
+small losses later: at 60 seconds there are only 15 packets in that window.
 
 The same from a shell, for several servers in a loop:
 

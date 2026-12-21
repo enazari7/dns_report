@@ -63,10 +63,12 @@ a proxy. There is no bounty; this is a small self-hosted tool.
 |---|---|
 | Password | scrypt, n=16384; never stored or logged in plaintext |
 | Session | HMAC-SHA256-signed token, HttpOnly, `SameSite=Lax`, `Secure` when the browser's connection is HTTPS. Ends when the user's password changes |
-| Role | inside the signed payload, so a cookie edit cannot grant operator |
+| Role | inside the signed payload, so a cookie edit cannot grant operator. The read-only account sees no row of the audit log about the activity log (what was searched, exported or downloaded) |
 | CSRF | token bound to the session `jti`, required on every state-changing POST |
 | Login throttle | per source address; `X-Forwarded-For` trusted only from an allowed proxy. Failed logins are in the audit log |
 | Pre-auth gate | `allow_ips` enforced in middleware before authentication |
+| Request size | counted as the bytes arrive, before anything is authenticated: 16 KiB for sign-in, the peer API's own limit for it, 8 MiB for everything else; over it the answer is 413 and the rest is not read. A password longer than 1024 characters is refused before it is hashed |
+| Repeated refusals | refusals that anyone can repeat without signing in (a sign-in during a lockout, a signed request outside the peer API) are written down at most once a minute per address and kind |
 | Firewall | with ufw active, the dashboard's port is opened only for the allowed addresses or the trusted proxy, by rules with the comment `smartdns-dashboard`; never for everybody, never another rule, never ufw's state or default policy |
 | Audit | every change and every refusal, from the panel and from `reconfigure` (actor `cli/root`), and every firewall rule added or removed; never a secret's value |
 | CSP | `default-src 'none'`; no external origin, no CDN, no web fonts |

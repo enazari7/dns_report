@@ -39,7 +39,7 @@ server is one line (wrapped here):
 | Field | Meaning |
 |---|---|
 | `service` | systemd's state of the dashboard itself. Anything but `active` means nobody is watching that server |
-| `health.level` | the worst current problem: `ok`, `warn` or `bad`. The same verdict as the strip at the top of every page |
+| `health.level` | the worst current problem: `ok`, `warn` or `bad`. The same verdict as the strip at the top of every page; a ping target's problem is in `problems` but not in the level |
 | `health.server`, `health.proxy` | the strip's first two answers. `idle` means no connections to judge the proxy by |
 | `health.problems` | the ids behind it, one per check that found something; the Events panel explains each. Up to 1.5.0 they named the single finding, e.g. `health:relay:wrong` |
 | `health.checks` | the last result of each [health check](HEALTH.md), and when it ran. `level` is also `idle` (does not apply here) or `unknown` |
