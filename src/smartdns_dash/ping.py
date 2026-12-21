@@ -503,9 +503,12 @@ RANK = {"ok": 0, "warn": 1, "bad": 2}
 
 
 def _news(lost: int, seen: int, warn: float) -> bool:
-    """More lost than chance would lose: at a loss of half the warning
-    share, as many are lost in about one window of a thousand. With many
-    probes, a few more than the warning share are not enough by chance."""
+    """More lost than chance would lose at half the warning share: three
+    standard deviations above it, and at least LOSS_LEAST. A steady random
+    loss of half the warning share still crosses it in about one window of
+    a hundred at 5 or 10 s (a few alerts a day). With few probes, at 30 s
+    and 60 s, LOSS_LEAST is more than the warning share of the window, so a
+    loss is first seen as critical (4 of 30 is 13%, 4 of 15 is 27%)."""
     m = seen * warn / 200
     return lost >= max(LOSS_LEAST, m + 3 * m ** 0.5)
 

@@ -82,6 +82,14 @@ connection table are critical from 97% on.
 more than 70% of its memory limit for 10 minutes. Copies of files that the
 kernel can drop at any time do not count for that; the chart shows them.
 
+**Activity log.** Only when it is on: the same problems as the head of the
+Logs place, none of its rows. It is critical when the recorder cannot capture,
+has stopped writing or has stopped at its size limit, and a warning when the
+disk will not hold the days it should, when it is near its limit (not with
+`delete-oldest` while that is making room as meant, since 1.9.2), and since
+1.9.2 when the recorder lost answers lately: 100 or more in the last 15
+minutes and at least 1% of those the kernel saw.
+
 **Network quality.** The ping targets of Settings, if there are any: slow, losing
 packets or not answering for three minutes or more (and for six packets or
 more, so at a 60-second interval six minutes). It is the same verdict as the

@@ -491,7 +491,10 @@ smartdns-dashboard update
 ```
 
 Both check the download, keep the version that runs now, and put it back if the
-new one does not answer. That needs version 1.4.0 and access to github.com, and
+new one does not answer. Since 1.9.2 the new one is kept only after it has run
+for a minute without being restarted and kept answering (the Settings panel
+says it is watching), and a whole update has 30 minutes: past that the old
+version is put back and the update ends. That needs version 1.4.0 and access to github.com, and
 to PyPI (pypi.org and files.pythonhosted.org) whenever the release pins other
 versions of the Python packages (`requirements.txt`, `constraints.txt`), or
 when the virtualenv has to be rebuilt (an OS upgrade replaced its Python).

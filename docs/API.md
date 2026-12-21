@@ -543,6 +543,11 @@ numbers are of the log's own day, which starts at midnight UTC (`basis: "log"`,
 `since` in the server's `zone`). `whole` is false while rows from before an
 update are still being counted.
 
+`losses`, for the operator only (since 1.9.2): what the recorder could not keep
+since it started (`kernel_drops`, `dropped`, `late`, `not_kept`) and in the
+last 15 minutes (`recent_lost` of `recent_packets`); `warn` is true from 100
+lost answers and 1% of those the kernel saw in that time.
+
 `gap`, for the operator only, is `null` or `{since_ts, date, days, first}`: days
 recorded on this server before it first ran 1.9.0 are still kept, and may miss
 rows (until 1.9.0 a restart of the dashboard overwrote what had been recorded
@@ -555,7 +560,7 @@ audit log as `activity:gap-notice`; refused (400, audited) once dismissed.
 
 ### `POST /api/activity/search` — reader, CSRF
 
-`{view, ip, domain, range, from, to, filters, offset}` starts a search and
+`{view, ip, domain, range, from, to, filters, offset, after, back}` starts a search and
 answers its job: `{id, done, progress: [days done, days], result, error,
 cancelled}`; a search of the fast days is usually done in the first answer.
 Searches run in a background thread at the lowest CPU priority, at most two
@@ -565,7 +570,10 @@ search when it starts a new one.
 - `view`: `ip` (an address's profile: totals, a day × hour heat map, the names
   it used), `domain` (a name's profile: the addresses that asked, per day;
   `archive: true` reads archived days too), `slice` (everything in a range of
-  at most 6 hours), `rows` (the rows, 500 a page from `offset`) or
+  at most 6 hours), `rows` (the rows, 500 a page; since 1.9.2 the next page is
+  asked with `after`, the `next` cursor of the page before, and `back`, the
+  `prev` cursors, so a deep page is not counted again from the start; `offset`
+  alone skips at most 5,000 rows) or
   `complaint` (below).
 - `range`: `1h`, `today`, `yesterday`, `7d`, `30d` or `custom` with `from`
   and `to`.
@@ -574,7 +582,10 @@ search when it starts a new one.
   seconds (300, 600 or 1800; default 600) on each side of `at`, with findings
   (`upstream`, `conn_failed`, `no_sni`, `dns_failed`, `site_not_asked`,
   `site_ok`, `clean`, `silent`) and, when it was silent, when it was last
-  seen before and first after.
+  seen before and first after. A connection's time is when it began on days
+  begun by 1.9.2 or later; on older days it is when it ended (sniproxy writes
+  a line at the end), the row says so, and the check reads up to 6 hours
+  further for them.
 
 400 on a bad view, address, name or range.
 
