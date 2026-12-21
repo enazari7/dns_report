@@ -1182,3 +1182,17 @@ test('a healthy component is one line with its detail on hover, a problem keeps 
   assert.doesNotMatch(html, /comp-note"><bdi>127\.0\.0\.1/);
   assert.match(html, /<div class="comp lv-warn">[\s\S]*comp-note[^>]*><bdi>13 suffixes/);
 });
+
+test('each zone of a lane has a line at its top, for the colour to be carried at full strength', () => {
+  const p = openPage();
+  const x = pingTarget({ series: [{ ts: 1789999000, med: 353, avg: 353, max: 360, min: 340, sent: 6, lost: 0 }] });
+  p.run(`LANG = 'en'; PING = { ts: 1790000000, hours: 1, step: 60, interval: 10, targets: [] }`);
+  const el = p.$('lane');
+  el.clientWidth = 600;
+  p.run(`drawPingLane($('lane'), ${JSON.stringify(x)}, true)`);
+  const lines = [...el.innerHTML.matchAll(/<line class="pg-limit ([^"]+)"[^>]*y1="([\d.]+)"/g)].map((m) => [m[1], +m[2]]);
+  /* Top 240 (1.6 times the warning limit): green at 80, yellow at 150, orange at the top. */
+  assert.deepEqual(lines.map((l) => l[0]), ['pg-l-ok', 'pg-l-warn', 'pg-l-bad pg-ceil']);
+  assert.ok(lines[0][1] > lines[1][1] && lines[1][1] > lines[2][1]);
+  assert.equal(lines[2][1], 4);
+});

@@ -36,8 +36,12 @@
      blindness against --surface of each theme. */
   --q-ok: #4cc267; --q-warn: #ecd23a; --q-bad: #f58a1f; --q-loss: #f0507e;
   --q-z-ok: color-mix(in srgb, #4cc267 16%, transparent);
-  --q-z-warn: color-mix(in srgb, #ffeb3b 30%, transparent);
-  --q-z-bad: color-mix(in srgb, #ff8c00 32%, transparent);
+  /* On a near-black card a yellow or orange fill turns olive or brown: here
+     they are only a faint warm tint, and the colour is carried by the strip
+     along the axis and the line at the top of each zone, at full strength. */
+  --q-z-warn: color-mix(in srgb, #ffeb3b 9%, transparent);
+  --q-z-bad: color-mix(in srgb, #ff8c00 10%, transparent);
+  --q-l-ok: #4cc267; --q-l-warn: #ecd23a; --q-l-bad: #f58a1f; --q-l-a: 1;
   --q-ok-t: #4cc267; --q-warn-t: #ecd23a; --q-bad-t: #f58a1f; --q-loss-t: #f0507e;
   --radius: 3px; --shadow: 0 8px 24px rgba(0,0,0,.4);
 
@@ -60,6 +64,7 @@ html[data-theme="light"] {
   --q-z-ok: color-mix(in srgb, #1f9d50 13%, transparent);
   --q-z-warn: color-mix(in srgb, #f5c800 24%, transparent);
   --q-z-bad: color-mix(in srgb, #ff7a00 16%, transparent);
+  --q-l-ok: var(--line-strong); --q-l-warn: var(--line-strong); --q-l-bad: var(--line-strong); --q-l-a: .7;
   /* Darker steps of the same hues, readable as words on white. */
   --q-ok-t: #15803d; --q-warn-t: #8f6c00; --q-bad-t: #b34d00; --q-loss-t: #b0164f;
   --shadow: 0 8px 24px rgba(16,24,32,.16);
@@ -1024,7 +1029,11 @@ svg.chart .pg-z-bad { fill: var(--q-z-bad); }
 svg.chart .pg-e-ok { fill: var(--q-ok); }
 svg.chart .pg-e-warn { fill: var(--q-warn); }
 svg.chart .pg-e-bad { fill: var(--q-bad); }
-svg.chart .pg-limit { stroke: var(--line-strong); stroke-dasharray: 2 4; opacity: .7; }
+svg.chart .pg-limit { stroke: var(--line-strong); stroke-dasharray: 2 4; opacity: var(--q-l-a); }
+svg.chart .pg-l-ok { stroke: var(--q-l-ok); }
+svg.chart .pg-l-warn { stroke: var(--q-l-warn); }
+svg.chart .pg-l-bad { stroke: var(--q-l-bad); }
+html[data-theme="light"] svg.chart .pg-ceil { display: none; }
 svg.chart .pg-area { fill: var(--fg); opacity: .05; }
 svg.chart .pg-over { fill: var(--q-bad); }
 svg.chart .pg-ok { stroke: var(--q-ok); }

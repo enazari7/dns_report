@@ -1264,9 +1264,12 @@ def ping(look: Look) -> Result:
                      f"{fa} پینگ نمی‌شود: {_ltr(why)}.")
             short = M(f"{en}: not pinged", f"{fa}: پینگ نمی‌شود")
         elif severity and j["why"] == "down":
-            text = M(f"{en} has not answered for three minutes"
+            # As long as it has been: three minutes at least, more at a
+            # long interval, which needs six packets too.
+            gone = j.get("minutes") or pinger.LASTS_MIN
+            text = M(f"{en} has not answered for at least {gone} minutes"
                      + (f": {why}." if why else "."),
-                     f"{fa} سه دقیقه است جواب نمی‌دهد"
+                     f"{fa} دست‌کم {i18n.fa(gone)} دقیقه است جواب نمی‌دهد"
                      + (f": {_ltr(why)}." if why else "."))
             short = M(f"{en}: no answer", f"{fa}: بی‌پاسخ")
         elif severity and j["why"] == "loss":

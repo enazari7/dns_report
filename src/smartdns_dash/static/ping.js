@@ -96,7 +96,13 @@ function pingTimes(ax, y) {
 function pingZones(ax, y, x, max) {
   return [['ok', 0, x.ok_ms], ['warn', x.ok_ms, x.warn_ms], ['bad', x.warn_ms, max]]
     .filter((z) => z[1] < max)
-    .map(([name, from, to]) => ({ name, box: `x="${ax.left}" width="${ax.plotW}" y="${y(to)}" height="${y(from) - y(to)}"` }));
+    .map(([name, from, to]) => ({ name, top: y(to), ceil: to >= max, box: `x="${ax.left}" width="${ax.plotW}" y="${y(to)}" height="${y(from) - y(to)}"` }));
+}
+
+/** The top of each zone, a thin line in its own colour: with the strip along
+ *  the axis it carries the colour, so that the fill itself can stay faint. */
+function pingBounds(zones, ax) {
+  return zones.map((z) => `<line class="pg-limit pg-l-${z.name}${z.ceil ? ' pg-ceil' : ''}" x1="${ax.left}" x2="${ax.left + ax.plotW}" y1="${z.top}" y2="${z.top}"/>`).join('');
 }
 
 /** The median of each point: a single slow answer is not a bend. */
@@ -168,8 +174,8 @@ function drawPingLane(el, x, last) {
       <defs>${zones.map((z) => `<clipPath id="${id(z)}"><rect ${z.box}/></clipPath>`).join('')}</defs>
       ${zones.map((z) => `<rect class="pg-zone pg-z-${z.name}" ${z.box}/>
         <rect class="pg-edge pg-e-${z.name}" x="${ax.left - 3}" width="3" ${z.box.replace(/^x="[^"]*" width="[^"]*" /, '')}/>`).join('')}
-      ${marks.map((v) => `<line class="${v ? 'pg-limit' : 'axis'}" x1="${ax.left}" x2="${width - ax.right}" y1="${y(v)}" y2="${y(v)}"/>
-        <text x="${ax.left - 8}" y="${y(v) + 4}" text-anchor="end">${num(v)}</text>`).join('')}
+      ${pingBounds(zones, ax)}<line class="axis" x1="${ax.left}" x2="${width - ax.right}" y1="${y(0)}" y2="${y(0)}"/>
+      ${marks.map((v) => `<text x="${ax.left - 8}" y="${y(v) + 4}" text-anchor="end">${num(v)}</text>`).join('')}
       ${pingArea(x, ax, y)}${pingLoss(x, ax, top, h)}
       ${zones.map((z) => pingLine(x, ax, y, 'pg-' + z.name, id(z))).join('')}${pingOver(x, ax, top, max)}
       ${last ? pingTimes(ax, height - 2) : ''}`);

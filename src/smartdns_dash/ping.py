@@ -521,7 +521,8 @@ def judge(minutes: list[Minute], t: Target, interval: float,
     lost packet of a minute of six is 17%), and only once LOSS_SEEN probes
     were sent in them: `loss` is its share there, `loss_level` its verdict.
     "No answer" needs LASTS_MIN minutes and DOWN_PROBES probes, all lost:
-    at a long interval three minutes are only three packets."""
+    at a long interval three minutes are only three packets. `minutes`
+    then says for how many of the minutes kept nothing has answered."""
     rows = [m for m in minutes
             if now - KEEP_MINUTES * 60 < m.ts <= now and m.rtts]
     if not rows or rows[-1].ts < now - STALE_S:
@@ -543,7 +544,8 @@ def judge(minutes: list[Minute], t: Target, interval: float,
             break
         dead, probes = dead + 1, probes + len(m.rtts)
     if dead >= LASTS_MIN and probes >= DOWN_PROBES:
-        return {"level": "bad", "why": "down", "value": 100.0, **loss}
+        return {"level": "bad", "why": "down", "value": 100.0,
+                "minutes": dead, **loss}
     level, run = "ok", []
     for m in rows:
         mid = _median(m.rtts)

@@ -443,7 +443,7 @@ def test_a_lasting_problem_is_looked_at_at_once_and_so_is_its_end(
     bad = pass_minutes(*[50] * 7, None, None, None)
     assert bad["level"] == "bad"
     assert bad["problems"][0]["severity"] == "critical"
-    assert "three minutes" in bad["problems"][0]["detail"]["en"]
+    assert "for at least 3 minutes" in bad["problems"][0]["detail"]["en"]
     assert pass_minutes(*[50] * 10)["level"] == "ok"
 
 
@@ -822,3 +822,23 @@ def test_a_slow_place_does_not_make_the_level_of_status(cfg):
     got = verdict("health:ping")
     assert (got["level"], got["problems"]) == ("ok", ["health:ping"])
     assert verdict("health:ping", "health:dns")["level"] == "bad"
+
+
+@pytest.mark.parametrize("interval, dead, says", [(10, 3, 3), (60, 6, 6),
+                                                   (60, 9, 9)])
+def test_no_answer_says_how_long_as_the_rule_counts(cfg, interval, dead,
+                                                     says):
+    """At 60 s "no answer" needs six minutes: the words say so."""
+    from smartdns_dash.store import NullStore
+    cfg.ping_targets, cfg.ping_interval = [T], interval
+    n = 60 // interval
+    now = time.time()
+    rows, _ = minutes(*[[50] * n] * 10 + [[None] * n] * dead,
+                      end=now // 60 * 60)
+    p, = checks.ping(checks.Look(cfg, None, None,
+                                 resources.Sampler(NullStore()),
+                                 checks.ErrorCounter(), now=now,
+                                 ping_live={T.key: rows})).problems
+    assert f"for at least {says} minutes" in p.detail["en"]
+    assert f"دست‌کم {'۰۱۲۳۴۵۶۷۸۹'[says]} دقیقه" in p.detail["fa"]
+    assert "three" not in p.detail["en"] and "سه دقیقه" not in p.detail["fa"]
