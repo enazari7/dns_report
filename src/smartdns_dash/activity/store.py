@@ -19,6 +19,10 @@ the rows of that hour packed and compressed in one blob:
     conn  (ip, hour, part, rows)  rows: second, SNI id, bytes down and up,
                                   duration, result
     seen  (name, ip, hours, n)    who used a name, in which hours of the day
+    active (ip, slots)            in which half hours of the day an address
+                                  did anything (since 1.9.1)
+    active_name (name, slots)     in which half hours a name was asked for
+                                  or connected to (since 1.9.1)
     ip, name                      the strings, once
 
 A blob is written every minute (`part`); once an hour is over its parts are
@@ -48,6 +52,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 
+from .. import __version__
 from .capture import QTYPES, RCODES
 
 DNS_ROW = struct.Struct("<IBHBH")       # name id, minute, qtype, flags, count
@@ -74,6 +79,10 @@ CREATE TABLE IF NOT EXISTS conn (ip INTEGER NOT NULL, hour INTEGER NOT NULL,
 CREATE TABLE IF NOT EXISTS seen (name INTEGER NOT NULL, ip INTEGER NOT NULL,
     hours INTEGER NOT NULL, n INTEGER NOT NULL,
     PRIMARY KEY (name, ip)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS active (ip INTEGER PRIMARY KEY,
+    slots INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS active_name (name INTEGER PRIMARY KEY,
+    slots INTEGER NOT NULL) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS dns_hour ON dns(hour);
 CREATE INDEX IF NOT EXISTS conn_hour ON conn(hour);
 """
@@ -92,6 +101,14 @@ DNS_FAILED = {2, 5}          # SERVFAIL, REFUSED
 # header never has to unpack a day to say how much is in it.
 COUNTS = ("answers", "ours", "upstream", "dns_failed", "conns",
           "conn_failed", "no_sni", "down", "up")
+# Since 1.9.1 the same per half hour of the day (meta 'slot_counts':
+# {count: [48]}, meta 'slot_minutes' = 30), and the half hours in which each
+# address and each name was active (tables `active`, `active_name`): the
+# header counts the server's own day, which is not a UTC day, exactly from
+# its midnight in any zone at a whole or half hour. A file begun by an older
+# version has none of these: its hours cannot be told apart.
+SLOT_S = 1800
+SLOTS = 86400 // SLOT_S
 
 
 GB = 1 << 30
@@ -125,18 +142,90 @@ class Policy:
         return min(got) if got else 0
 
 
-def add_counts(db: sqlite3.Connection, more: Counter) -> None:
-    if not more:
+def add_counts(db: sqlite3.Connection, more: Counter,
+               slots: dict[int, Counter] | None = None) -> None:
+    if more:
+        got = db.execute("SELECT v FROM meta WHERE k = 'counts'").fetchone()
+        try:
+            have = json.loads(got[0]) if got else {}
+        except ValueError:
+            have = {}
+        for k, v in more.items():
+            have[k] = int(have.get(k, 0)) + int(v)
+        db.execute("INSERT OR REPLACE INTO meta VALUES ('counts', ?)",
+                   (json.dumps(have, sort_keys=True),))
+    if not slots:
         return
-    got = db.execute("SELECT v FROM meta WHERE k = 'counts'").fetchone()
+    # Only in a file that has counted its half hours from its start.
+    got = db.execute("SELECT v FROM meta WHERE k = 'slot_counts'").fetchone()
+    if got is None:
+        return
     try:
-        have = json.loads(got[0]) if got else {}
+        have = json.loads(got[0])
     except ValueError:
-        have = {}
-    for k, v in more.items():
-        have[k] = int(have.get(k, 0)) + int(v)
-    db.execute("INSERT OR REPLACE INTO meta VALUES ('counts', ?)",
+        return
+    for i, c in slots.items():
+        for k, v in c.items():
+            row = have.setdefault(k, [0] * SLOTS)
+            row[i] = int(row[i]) + int(v)
+    db.execute("INSERT OR REPLACE INTO meta VALUES ('slot_counts', ?)",
                (json.dumps(have, sort_keys=True),))
+
+
+def slot_counts(path: str) -> dict[str, list[int]] | None:
+    """What a hot day counted in each of its half hours; None for a file
+    that did not count them from its start (begun before 1.9.1)."""
+    try:
+        db = open_day(path, write=False)
+    except sqlite3.Error:
+        return None
+    try:
+        size = db.execute("SELECT v FROM meta WHERE k = 'slot_minutes'"
+                          ).fetchone()
+        got = db.execute("SELECT v FROM meta WHERE k = 'slot_counts'"
+                         ).fetchone()
+        if got is None or size is None or int(size[0]) * 60 != SLOT_S:
+            return None
+        have = json.loads(got[0])
+        return {k: [int(x) for x in (have.get(k) or [0] * SLOTS)]
+                for k in COUNTS}
+    except (sqlite3.Error, ValueError, TypeError):
+        return None
+    finally:
+        db.close()
+
+
+def active_in(path: str, mask: int) -> tuple[set[str], set[str]]:
+    """The addresses and the names of a hot day in the half hours of `mask`
+    (bit i: the half hour from i * 30 min), one row each from `active` and
+    `active_name`. Nothing is unpacked. A file of 1.9.1 or later."""
+    db = open_day(path, write=False)
+    try:
+        ips = {r[0] for r in db.execute(
+            "SELECT ip.ip FROM active JOIN ip ON ip.id = active.ip "
+            "WHERE active.slots & ? != 0", (mask,))}
+        names = {r[0] for r in db.execute(
+            "SELECT name.name FROM active_name JOIN name ON "
+            "name.id = active_name.name WHERE active_name.slots & ? != 0",
+            (mask,))}
+        return ips, names
+    finally:
+        db.close()
+
+
+def meta(path: str, key: str) -> str | None:
+    """One value of a hot day's meta table; None if it has none."""
+    try:
+        db = open_day(path, write=False)
+    except sqlite3.Error:
+        return None
+    try:
+        got = db.execute("SELECT v FROM meta WHERE k = ?", (key,)).fetchone()
+        return got[0] if got else None
+    except sqlite3.Error:
+        return None
+    finally:
+        db.close()
 
 
 def day_counts(path: str) -> dict:
@@ -245,8 +334,11 @@ def open_day(path: str, write: bool) -> sqlite3.Connection:
         db.execute("INSERT OR IGNORE INTO meta VALUES ('notice', ?)",
                    (NOTICE,))
         if new:
-            db.execute("INSERT OR IGNORE INTO meta VALUES ('counted', "
-                       "'whole')")
+            # Which version began the file, and that it counts its hours.
+            db.executemany("INSERT OR IGNORE INTO meta VALUES (?, ?)",
+                           [("counted", "whole"), ("writer", __version__),
+                            ("slot_minutes", str(SLOT_S // 60)),
+                            ("slot_counts", "{}")])
         return db
     db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10,
                          isolation_level=None)
@@ -339,12 +431,17 @@ class _Recount(threading.Thread):
 class Writer:
     """Collects rows in memory for at most a minute or so, then `flush()`
     writes them. Memory is bounded: past `max_pending` distinct rows in
-    memory, new ones are counted in `dropped` and not kept."""
+    memory, new ones are counted in `dropped` and not kept.
+
+    The rows may come from another thread than the one that flushes (the
+    recorder's capture and its writer): taking them in is all that the two
+    share, under a lock held for no longer than that."""
 
     def __init__(self, base: str, max_pending: int = 400_000):
         self.base = base
         ensure_dirs(base)
         self.max_pending = max_pending
+        self._lock = threading.Lock()
         self._dns: dict[tuple[int, str], Counter] = defaultdict(Counter)
         self._conn: dict[tuple[int, str], list] = defaultdict(list)
         self._pending = 0
@@ -352,6 +449,9 @@ class Writer:
         self._part: dict[int, int] = {}
         self._recounts: dict[str, _Recount] = {}
         self.dropped = 0
+        # Rows of a day that is archived already: never written (a new hot
+        # file would hide the archive), only counted.
+        self.late = 0
         self.written = {"dns": 0, "conn": 0}
 
     # -- rows ----------------------------------------------------------
@@ -360,24 +460,26 @@ class Writer:
         hour, rest = divmod(int(ts), 3600)
         key = (name, rest // 60, qtype & 0xFFFF,
                (rcode & 0x0F) | (PROXIED if proxied else 0))
-        rows = self._dns[(hour, ip)]
-        if key not in rows:
+        with self._lock:
+            rows = self._dns[(hour, ip)]
+            if key not in rows:
+                if self._pending >= self.max_pending:
+                    self.dropped += 1
+                    return
+                self._pending += 1
+            rows[key] += 1
+
+    def add_conn(self, ts: float, ip: str, sni: str, down: int, up: int,
+                 seconds: float, result: int) -> None:
+        hour, rest = divmod(int(ts), 3600)
+        row = (rest, sni, min(down, 0xFFFFFFFF), min(up, 0xFFFFFFFF),
+               min(int(seconds * 10), 0xFFFFFFFF), result)
+        with self._lock:
             if self._pending >= self.max_pending:
                 self.dropped += 1
                 return
             self._pending += 1
-        rows[key] += 1
-
-    def add_conn(self, ts: float, ip: str, sni: str, down: int, up: int,
-                 seconds: float, result: int) -> None:
-        if self._pending >= self.max_pending:
-            self.dropped += 1
-            return
-        hour, rest = divmod(int(ts), 3600)
-        self._pending += 1
-        self._conn[(hour, ip)].append(
-            (rest, sni, min(down, 0xFFFFFFFF), min(up, 0xFFFFFFFF),
-             min(int(seconds * 10), 0xFFFFFFFF), result))
+            self._conn[(hour, ip)].append(row)
 
     @property
     def pending(self) -> int:
@@ -438,16 +540,25 @@ class Writer:
 
     def flush(self) -> int:
         """Write what is in memory. Returns the number of rows written."""
+        with self._lock:
+            dns, conn = self._dns, self._conn
+            self._dns = defaultdict(Counter)
+            self._conn = defaultdict(list)
+            self._pending = 0
         by_day: dict[str, list] = defaultdict(list)
-        for (hour, ip), rows in self._dns.items():
+        for (hour, ip), rows in dns.items():
             by_day[day_of(hour * 3600)].append(("dns", hour, ip, rows))
-        for (hour, ip), rows in self._conn.items():
+        for (hour, ip), rows in conn.items():
             by_day[day_of(hour * 3600)].append(("conn", hour, ip, rows))
-        self._dns = defaultdict(Counter)
-        self._conn = defaultdict(list)
-        self._pending = 0
         n = 0
         for day, items in by_day.items():
+            if day not in self._days and os.path.exists(
+                    archive_path(self.base, day)):
+                # A late row (a clock set back): its day is archived.
+                self.late += sum(sum(rows.values()) if kind == "dns"
+                                 else len(rows)
+                                 for kind, _, _, rows in items)
+                continue
             d = self.day(day)
             d.db.execute("BEGIN")
             try:
@@ -462,15 +573,26 @@ class Writer:
     def _write(self, d: _Day, items: list) -> int:
         n = 0
         seen: dict[tuple[int, int], list[int]] = {}
-        counts: Counter = Counter()
+        # Per half hour of the day: the counts, and who was active.
+        slots: dict[int, Counter] = defaultdict(Counter)
+        active: dict[int, int] = defaultdict(int)
+        named: dict[int, int] = defaultdict(int)
         for kind, hour, ip, rows in items:
             part = self._part.get(hour, 0) + 1
             ipid = d.ip_id(ip)
             bit = 1 << (hour % 24)
+            first = (hour % 24) * 2
+            halves = (slots[first], slots[first + 1])
+            sbits = (1 << first, 1 << (first + 1))
+            used = 0
             if kind == "dns":
                 packed = []
                 for (name, minute, qtype, flags), count in rows.items():
                     nid = d.name_id(name)
+                    half = minute >= 30
+                    counts = halves[half]
+                    used |= sbits[half]
+                    named[nid] |= sbits[half]
                     packed.append((nid, minute, qtype, flags,
                                    min(count, 0xFFFF)))
                     s = seen.setdefault((nid, ipid), [0, 0])
@@ -491,6 +613,11 @@ class Writer:
                 packed = []
                 for sec, sni, down, up, dur, result in rows:
                     nid = d.name_id(sni) if sni else 0
+                    half = sec >= SLOT_S
+                    counts = halves[half]
+                    used |= sbits[half]
+                    if nid:
+                        named[nid] |= sbits[half]
                     packed.append((sec, nid, down, up, dur, result))
                     counts["conns"] += 1
                     counts["down"] += down
@@ -508,6 +635,7 @@ class Writer:
                 self.written["conn"] += len(packed)
             d.db.execute(f"INSERT OR REPLACE INTO {kind} VALUES (?,?,?,?)",
                          (ipid, hour, part, blob))
+            active[ipid] |= used
             n += len(packed)
         for hour in {h for _, h, _, _ in items}:
             self._part[hour] = self._part.get(hour, 0) + 1
@@ -515,7 +643,13 @@ class Writer:
             "INSERT INTO seen VALUES (?,?,?,?) ON CONFLICT(name, ip) DO "
             "UPDATE SET hours = hours | excluded.hours, n = n + excluded.n",
             [(nid, ipid, h, c) for (nid, ipid), (h, c) in seen.items()])
-        add_counts(d.db, counts)
+        d.db.executemany(
+            "INSERT INTO active VALUES (?,?) ON CONFLICT(ip) DO UPDATE SET "
+            "slots = slots | excluded.slots", list(active.items()))
+        d.db.executemany(
+            "INSERT INTO active_name VALUES (?,?) ON CONFLICT(name) DO "
+            "UPDATE SET slots = slots | excluded.slots", list(named.items()))
+        add_counts(d.db, sum(slots.values(), Counter()), slots)
         return n
 
     def compact(self, before_hour: int) -> int:
@@ -632,10 +766,14 @@ class HotDay:
             "SELECT id, name FROM name WHERE name = ? OR name LIKE ? "
             "ESCAPE '\\'", (domain, _like(domain))))
 
-    def rows(self, q: Query, ipids: list[int] | None = None
-             ) -> Iterator[dict]:
+    # How many blobs are unpacked between two looks at `cancelled`.
+    CANCEL_EVERY = 16
+
+    def rows(self, q: Query, ipids: list[int] | None = None,
+             cancelled: Callable[[], bool] | None = None) -> Iterator[dict]:
         """Every row of `q`, address by address (not in time order).
-        `ipids`: only these addresses, by their id in this day."""
+        `ipids`: only these addresses, by their id in this day. Stops when
+        `cancelled()` says so, every few blobs."""
         h0, h1 = q.t0 // 3600, (q.t1 - 1) // 3600
         wanted = self.name_ids(q.domain) if q.domain else None
         if q.domain and not wanted:
@@ -671,8 +809,17 @@ class HotDay:
                                     (i,)).fetchone()[0]
                 ipnames[i] = s
             return s
+        blobs = 0
+
+        def stop() -> bool:
+            nonlocal blobs
+            blobs += 1
+            return (cancelled is not None
+                    and blobs % self.CANCEL_EVERY == 0 and cancelled())
         for ipid, hour, blob in self.db.execute(
                 f"SELECT ip, hour, rows FROM dns WHERE {where}", args):
+            if stop():
+                return
             base = hour * 3600
             ip = ip_of(ipid)
             for nid, minute, qtype, flags, count in DNS_ROW.iter_unpack(
@@ -686,6 +833,8 @@ class HotDay:
                            self.name(nid), qtype, flags, count, 0)
         for ipid, hour, blob in self.db.execute(
                 f"SELECT ip, hour, rows FROM conn WHERE {where}", args):
+            if stop():
+                return
             base = hour * 3600
             ip = ip_of(ipid)
             for sec, nid, down, up, dur, result in CONN_ROW.iter_unpack(
@@ -715,14 +864,17 @@ class HotDay:
         return ips, names
 
     def newest(self, n: int) -> list[dict]:
-        """The last `n` rows: from the parts that were written last."""
-        got: list[dict] = []
+        """The last `n` rows: from the parts that were written last. Holds
+        `n` rows and one blob, also when the newest part is a whole merged
+        hour."""
+        top: list[tuple] = []             # a heap of the newest n so far
+        seq = 0
         parts = self.db.execute(
             "SELECT DISTINCT hour, part FROM dns UNION "
             "SELECT DISTINCT hour, part FROM conn "
             "ORDER BY hour DESC, part DESC").fetchall()
         for hour, part in parts:
-            if len(got) >= n:
+            if len(top) >= n:
                 break
             for kind, row in (("dns", DNS_ROW), ("conn", CONN_ROW)):
                 for ip, blob in self.db.execute(
@@ -732,12 +884,18 @@ class HotDay:
                     for r in row.iter_unpack(zlib.decompress(blob)):
                         ts = hour * 3600 + (r[1] * 60 if kind == "dns"
                                             else r[0])
-                        nid = r[0] if kind == "dns" else r[1]
-                        got.append((ts, kind, ip, nid, r[2:]))
-            got = heapq.nlargest(n, got, key=lambda x: x[0])
+                        if len(top) >= n and ts <= top[0][0]:
+                            continue
+                        seq += 1
+                        item = (ts, seq, kind, ip,
+                                r[0] if kind == "dns" else r[1], r[2:])
+                        if len(top) < n:
+                            heapq.heappush(top, item)
+                        else:
+                            heapq.heapreplace(top, item)
         return [_row(kind, ts, ip, self.name(nid) if nid else "",
                      *(rest if kind == "conn" else (*rest, 0)))
-                for ts, kind, ip, nid, rest in got]
+                for ts, _, kind, ip, nid, rest in sorted(top, reverse=True)]
 
     def addresses(self, q: Query) -> list[dict]:
         """Who used the domain on this day, from `seen`: per address the
@@ -869,15 +1027,49 @@ def _ip_key(ip: str) -> tuple:
 ARCHIVE_BATCH = 64
 
 
+class ArchiveExists(FileExistsError):
+    """The day has an archive already, and the hot file is not a copy of
+    it: neither is touched."""
+
+
+def _fsync_dir(path: str) -> None:
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _drop_hot(src: str) -> int:
+    hot_bytes = sum(os.path.getsize(p) for p in (src, src + "-wal")
+                    if os.path.exists(p))
+    for p in (src, src + "-wal", src + "-shm"):
+        try:
+            os.unlink(p)
+        except FileNotFoundError:
+            pass
+    return hot_bytes
+
+
 def archive_day(base: str, day: str, level: int = 6) -> dict:
     """Write the hot day as text, sorted by address and time, then delete
     the hot file. Returns sizes. The hot file stays if anything fails.
 
     Address by address, a batch at a time: memory holds one batch's lines
-    and the name index, whatever the size of the day."""
+    and the name index, whatever the size of the day.
+
+    An archive that is there already is never written over: only when the
+    hot file says it was archived (the end of an earlier run was cut) is
+    the hot file deleted; otherwise ArchiveExists. The archive is on the
+    disk (fsync) before the hot day is deleted."""
     src = hot_path(base, day)
     out, idx, nidx = (archive_path(base, day), index_path(base, day),
                       names_path(base, day))
+    if os.path.exists(out):
+        if meta(src, "archived") == "1":
+            return {"day": day, "hot_bytes": _drop_hot(src),
+                    "archive_bytes": os.path.getsize(out)}
+        raise ArchiveExists(f"{day} is archived already")
     hd = HotDay(src, day)
     tmp = out + ".tmp"
     members: list[list] = []
@@ -926,6 +1118,8 @@ def archive_day(base: str, day: str, level: int = 6) -> dict:
                     if size >= MEMBER_BYTES:
                         cut()
             cut()
+            fh.flush()
+            os.fsync(fh.fileno())
     except BaseException:
         try:
             os.unlink(tmp)
@@ -934,24 +1128,30 @@ def archive_day(base: str, day: str, level: int = 6) -> dict:
         raise
     finally:
         hd.close()
-    with gzip.open(nidx + ".tmp", "wt", encoding="utf-8") as fh:
-        json.dump(names, fh)
-    os.chmod(nidx + ".tmp", 0o600)
+    with open(nidx + ".tmp", "wb") as raw:
+        os.chmod(nidx + ".tmp", 0o600)
+        with gzip.GzipFile(fileobj=raw, mode="wb") as gz:
+            gz.write(json.dumps(names).encode())
+        raw.flush()
+        os.fsync(raw.fileno())
     with open(idx + ".tmp", "w", encoding="utf-8") as fh:
         os.chmod(idx + ".tmp", 0o600)
         json.dump({"columns": COLUMNS, "notice": NOTICE,
                    "members": members}, fh)
+        fh.flush()
+        os.fsync(fh.fileno())
+    # From here the hot file is a copy of the archive: if what follows is
+    # cut, the next run deletes it instead of archiving it again.
+    db = sqlite3.connect(src, timeout=10, isolation_level=None)
+    try:
+        db.execute("INSERT OR REPLACE INTO meta VALUES ('archived', '1')")
+    finally:
+        db.close()
     os.replace(nidx + ".tmp", nidx)
     os.replace(idx + ".tmp", idx)
     os.replace(tmp, out)
-    hot_bytes = sum(os.path.getsize(p) for p in (src, src + "-wal")
-                    if os.path.exists(p))
-    for p in (src, src + "-wal", src + "-shm"):
-        try:
-            os.unlink(p)
-        except FileNotFoundError:
-            pass
-    return {"day": day, "hot_bytes": hot_bytes,
+    _fsync_dir(os.path.dirname(out))
+    return {"day": day, "hot_bytes": _drop_hot(src),
             "archive_bytes": os.path.getsize(out)}
 
 
@@ -1077,7 +1277,18 @@ def _housekeeping(base: str, now: float, pol: Policy, disk_total: int,
     done: list[dict] = []
     today = _utc_midnight(day_of(now))
     busy = set(open_days)
+    _drop_tmp(base)
     have = days(base)
+
+    def archive(day: str, why: str) -> dict | None:
+        try:
+            r = archive_day(base, day, level)
+        except ArchiveExists:
+            done.append({"day": day, "action": "kept",
+                         "why": "an archive of this day exists already"})
+            return None
+        done.append({**r, "action": "archived", "why": why})
+        return r
     for day, info in sorted(have.items()):
         age = (today - _utc_midnight(day)) // 86400
         if age >= pol.keep_days:
@@ -1086,14 +1297,14 @@ def _housekeeping(base: str, now: float, pol: Policy, disk_total: int,
                          "why": "older than the days to keep"})
         elif age >= pol.hot_days + HOT_EXTRA and info["kind"] == "hot" \
                 and day not in busy:
-            done.append({**archive_day(base, day, level),
-                         "action": "archived", "why": "older than the fast "
-                                                     "days"})
+            archive(day, "older than the fast days")
     limit = pol.limit(disk_total)
     if not limit:
         return done
     have = days(base)
-    total = sum(e["bytes"] for e in have.values())
+    # As store.disk counts: everything of the log, so that what this frees
+    # is what the recorder needs to go on.
+    total = dir_bytes(base)
     if total > limit and pol.at_limit == "delete-oldest":
         for day in sorted(d for d, e in have.items()
                           if e["kind"] == "archive"):
@@ -1108,17 +1319,36 @@ def _housekeeping(base: str, now: float, pol: Policy, disk_total: int,
                           and d not in busy and d < day_of(now)):
             if total <= limit:
                 break
-            r = archive_day(base, day, level)
-            total -= r["hot_bytes"] - r["archive_bytes"]
-            done.append({**r, "action": "archived",
-                         "why": "early, over the size limit"})
+            r = archive(day, "early, over the size limit")
+            if r:
+                total -= r["hot_bytes"] - r["archive_bytes"]
     return done
 
 
+def _drop_tmp(base: str) -> None:
+    """What an archiving cut short left behind. Only housekeeping archives,
+    and it holds the lock: any of these is stale."""
+    folder = os.path.join(base, "archive")
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return
+    for n in names:
+        if n.endswith(".tmp"):
+            try:
+                os.unlink(os.path.join(folder, n))
+            except OSError:
+                pass
+
+
 def dir_bytes(base: str) -> int:
+    """What the log takes; a file still being written (.tmp) is not part
+    of it yet."""
     total = 0
     for root, _dirs, files in os.walk(base):
         for f in files:
+            if f.endswith(".tmp"):
+                continue
             try:
                 total += os.path.getsize(os.path.join(root, f))
             except OSError:

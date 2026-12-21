@@ -1235,3 +1235,143 @@ test('each zone of a lane has a line at its top, for the colour to be carried at
   assert.ok(lines[0][1] > lines[1][1] && lines[1][1] > lines[2][1]);
   assert.equal(lines[2][1], 4);
 });
+
+/* ================= 1.9.1: the Logs place ================= */
+
+/** logs.js alone, as the logs account's page or the panel's place runs it:
+ *  `open(hash, header)` opens the place and answers its header. */
+function openLogs(lang = 'en') {
+  const byId = {}, requests = [];
+  const $ = (id) => (byId[id] ||= new Element());
+  const document = Object.assign(new Target(), {
+    body: new Element(), documentElement: new Element(), hidden: false,
+    getElementById: $, querySelector: () => new Element(), querySelectorAll: () => [],
+  });
+  Object.assign(document.body.dataset, { csrf: 'x', lang });
+  $('tab-logs').contains = () => true;
+  const settle = async () => { for (let i = 0; i < 10; i++) await new Promise(setImmediate); };
+  const context = vm.createContext({
+    window: new Target(), document, console, URL, URLSearchParams,
+    CustomEvent: class { constructor(type, o) { this.type = type; this.detail = o && o.detail; } },
+    fetch: (path, opts) => new Promise((resolve) => {
+      requests.push({
+        path, method: opts.method || 'GET', body: opts.body ? JSON.parse(opts.body) : null,
+        async reply(body, status = 200) {
+          resolve({ status, ok: status < 400, json: async () => body, headers: { get: () => '' } });
+          await settle();
+        },
+      });
+    }),
+    localStorage: { getItem: () => null, setItem() {} },
+    history: { replaceState(a, b, to) { context.location.hash = to; } },
+    location: { hash: '', href: '' },
+    navigator: {}, alert() {},
+    setTimeout: () => 0, setInterval: () => 0, clearInterval() {}, clearTimeout() {},
+  });
+  vm.runInContext(readFileSync(new URL('logs.js', STATIC), 'utf8'), context, { filename: 'logs.js' });
+  const header = (more) => Object.assign({
+    enabled: true, state: 'recording', role: 'operator', interfaces: [], addresses: [], problems: [],
+    disk: { used: 0, limit: 0, free: 0, total: 0 }, rate: { hot: 0 }, kept: { hot: 1, archived: 0 },
+    policy: { hot_days: 30, keep_days: 183 }, plan: { steady_days: null }, sizes: [],
+    today: { basis: 'local', since: '00:00', zone: '+0330' }, now: 0, local_now: '2026-12-18T15:30',
+  }, more || {});
+  const pending = (path) => requests.find((r) => !r.answered && r.path.startsWith(path) && (r.answered = true));
+  const open = async (hash, more) => {
+    context.location.hash = '#' + hash;
+    document.dispatchEvent({ type: 'sd:tab', detail: hash });
+    await settle();
+    await pending('/api/activity/header').reply(header(more));
+  };
+  return { $, requests, open, header, pending, settle, run: (code) => vm.runInContext(code, context) };
+}
+
+test('"check a complaint, around now" from an address passes the address alone', () => {
+  const p = openPage();
+  p.$('ipMenu').remove = () => {};
+  p.run("document.createElement = () => document.getElementById('madeMenu'); document.body.appendChild = () => {}");
+  const btn = p.$('anAddress');
+  btn.dataset.ipm = '192.0.2.10';
+  btn.getBoundingClientRect = () => ({ left: 0, right: 0, bottom: 0 });
+  p.run("ipMenuOpen(document.getElementById('anAddress'))");
+  p.$('madeMenu').listeners.click[0]({ target: { closest: () => ({ dataset: { ipgo: 'complaint' } }) } });
+  /* No time from this browser's clock: it may be in another time zone. */
+  assert.equal(p.run('location.hash'), 'logs/complaint/192.0.2.10');
+});
+
+test("a complaint around now is checked at the server's time, read fresh", async () => {
+  const L = openLogs();
+  await L.open('logs/complaint/192.0.2.10', { local_now: '2026-12-18T09:00' });
+  /* The place asks for the server's time again before it looks. */
+  await L.pending('/api/activity/header').reply(L.header({ local_now: '2026-12-18T15:31' }));
+  const s = L.requests.find((r) => r.path === '/api/activity/search');
+  assert.ok(s, 'the complaint was checked');
+  assert.equal(s.body.ip, '192.0.2.10');
+  assert.equal(s.body.at, '2026-12-18T15:31');
+});
+
+test('the logs account sent to the settings gets the search, with what is there before a search', async () => {
+  const L = openLogs();
+  await L.open('logs/settings', { role: 'logs' });
+  assert.ok(L.requests.some((r) => r.path === '/api/activity/now'));
+  assert.ok(!L.requests.some((r) => r.path === '/api/activity/settings'));
+});
+
+test('a new search, or a new range, stops the one the page no longer waits for', async () => {
+  const L = openLogs();
+  await L.open('logs');
+  await L.pending('/api/activity/now').reply({ ips: [], names: [], rows: [] });
+  const submit = async (q) => {
+    L.$('lgQ').value = q;
+    L.$('lgForm').listeners.submit[0]({ preventDefault() {} });
+    await L.settle();
+  };
+  await submit('192.0.2.10');
+  await L.pending('/api/activity/search').reply({ id: 'A', done: false, progress: [0, 3] });
+  await submit('192.0.2.11');
+  const cancels = () => L.requests.filter((r) => r.method === 'POST' && /\/jobs\/\w+\/cancel$/.test(r.path)).map((r) => r.path);
+  assert.deepEqual(cancels(), ['/api/activity/jobs/A/cancel']);
+  await L.pending('/api/activity/search').reply({ id: 'B', done: false, progress: [0, 3] });
+  L.$('tab-logs').listeners.click[0]({ target: { closest: () => ({ dataset: { lgRange: '7d' }, id: '' }) } });
+  await L.settle();
+  assert.deepEqual(cancels(), ['/api/activity/jobs/A/cancel', '/api/activity/jobs/B/cancel']);
+  /* One that is done is not cancelled. */
+  await L.pending('/api/activity/search').reply({ id: 'C', done: true, progress: [1, 1], result: { view: 'ip', totals: {}, heat: { days: [], cells: [] }, names: [] } });
+  await submit('192.0.2.12');
+  assert.equal(cancels().length, 2);
+});
+
+test('the notice about days that may miss rows is shown to the operator, with its date in words', async () => {
+  const L = openLogs();
+  await L.open('logs', { gap: { date: '2026-12-21', days: 3 } });
+  assert.match(L.$('lgProblems').innerHTML, /21 Dec 2026/);
+  assert.match(L.$('lgProblems').innerHTML, /data-lg-gap/);
+  const F = openLogs('fa');
+  await F.open('logs', { gap: { date: '2026-12-21', days: 3 } });
+  assert.match(F.$('lgProblems').innerHTML, /۲۱ دسامبر ۲۰۲۶/);
+  const V = openLogs();
+  await V.open('logs', { role: 'logs', gap: { date: '2026-12-21', days: 3 } });
+  assert.doesNotMatch(V.$('lgProblems').innerHTML, /data-lg-gap/);
+});
+
+test('the day in the Logs head says from when it counts, with Persian digits in Persian', async () => {
+  const label = async (lang, today) => {
+    const L = openLogs(lang);
+    await L.open('logs', { today });
+    return L.$('lgHead').innerHTML;
+  };
+  /* A zone at a whole or half hour: the server's day, from its midnight. */
+  const exact = await label('en', { basis: 'local', early: false, since: '00:00', zone: '+0330' });
+  assert.match(exact, /<span>Today<\/span>/);
+  /* At a quarter hour: from the half hour in which midnight falls. */
+  assert.match(await label('en', { basis: 'local', early: true, since: '23:45', zone: '+0545' }),
+    /Today, counted from <span class="mono" dir="ltr">23:45<\/span> yesterday/);
+  const fa = await label('fa', { basis: 'local', early: true, since: '23:45', zone: '+0545' });
+  assert.match(fa, /۲۳:۴۵/);
+  assert.doesNotMatch(fa, /23:45|\+0545/);
+  /* A day begun by an older version: the log's day, in words. */
+  assert.match(await label('en', { basis: 'log', since: '03:30', zone: '+0330' }),
+    /Today since <span class="mono" dir="ltr">03:30<\/span>, when the log's day began/);
+  const old = await label('fa', { basis: 'log', since: '03:30', zone: '+0330' });
+  assert.match(old, /امروز از <span class="mono" dir="ltr">۰۳:۳۰<\/span>/);
+  assert.doesNotMatch(old, /03:30/);
+});

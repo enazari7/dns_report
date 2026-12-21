@@ -135,6 +135,9 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         return test
 
     # -- the header ----------------------------------------------------
+    def updates() -> list[dict]:
+        return state.store.audit_log(limit=1000, action="update")
+
     @app.get("/api/activity/header")
     async def logs_header(sess: dict = Depends(reader)):
         h = await asyncio.to_thread(overview.header, cfg)
@@ -144,7 +147,34 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                        "export": search.EXPORT_MAX,
                        "windows": list(views.COMPLAINT_WINDOWS)}
         h["local_now"] = time.strftime("%Y-%m-%dT%H:%M")
+        if h["role"] == "operator":
+            h["gap"] = await asyncio.to_thread(
+                lambda: overview.gap_notice(cfg, updates()))
         return h
+
+    @app.post("/api/activity/notice/gap")
+    async def logs_gap_seen(request: Request,
+                            sess: dict = Depends(operator)):
+        """The notice about days that may miss rows: "Got it", for this
+        server, for good."""
+        require_csrf(request, sess)
+        action = "activity:gap-notice"
+        if collector.read_notes(cfg).get("gap_dismissed"):
+            await refused_change(sess, request, action, "dismissed", M(
+                "The notice was dismissed already.",
+                "این اعلان پیش‌تر کنار گذاشته شده."))
+        who, _ip = actor(sess, request)
+
+        def note() -> None:
+            notes = collector.read_notes(cfg)
+            notes["gap_dismissed"] = {"by": who or "?", "ts": time.time()}
+            store.ensure_dirs(base)
+            collector.write_notes(cfg, notes)
+        await asyncio.to_thread(note)
+        await audit(sess, request, action, "dismissed",
+                    "the notice that days recorded before this server ran "
+                    "1.9.0 may miss rows was dismissed for this server")
+        return {"ok": True}
 
     now_view, seen_now = overview.Now(cfg), set()
 
@@ -268,24 +298,40 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         except search.BadQuery as exc:
             raise HTTPException(400, exc.msg) from None
         f = views.Filters.of(body.get("filters"))
-        lines, count = search.csv_lines(base, q, keep=f.keep)
         what = (f"ip={q.ip or '*'} domain={q.domain or '*'} "
                 f"from={search._local(q.t0)} to={search._local(q.t1)} "
                 f"{f.describe()}")
+        # Who asked is written down before anything is read: an export cut
+        # short is in the audit log too.
+        await audit(sess, request, "logs:export", what,
+                    f"CSV export {what}: started", "started")
+        # A job like a search: counted among the session's, at the lowest
+        # priority, and stopped when the client goes away.
+        exp = search.Export(jobs, sess.get("jti", ""), base, q, f.keep)
 
         async def stream():
+            ended = False
             try:
-                it = iter(lines)
                 while True:
-                    chunk = await asyncio.to_thread(next, it, None)
+                    chunk = await asyncio.to_thread(exp.next)
                     if chunk is None:
+                        ended = True
+                        if exp.job.cancel.is_set():
+                            yield "# stopped before the end: cancelled\n"
                         break
                     yield chunk
             finally:
-                await audit(sess, request, "logs:export", what,
+                if not ended:
+                    exp.stop()
+                count = exp.count
+                end = audit(sess, request, "logs:export", what,
                             f"CSV export {what}: {count['rows']} rows"
                             + (" (stopped at the limit)" if count["capped"]
-                               else ""))
+                               else "")
+                            + (" (cancelled)" if not ended
+                               or exp.job.cancel.is_set() else ""))
+                # Also when the stream was cancelled: the row is written.
+                await asyncio.shield(asyncio.ensure_future(end))
         stamp = time.strftime("%Y%m%d-%H%M")
         return StreamingResponse(stream(), media_type="text/csv", headers={
             "Content-Disposition": f'attachment; filename="logs-{stamp}.csv"',

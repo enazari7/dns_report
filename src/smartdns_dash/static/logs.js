@@ -30,9 +30,18 @@
     'lg.heartbeat': ['Heartbeat', 'ضربان'],
     'lg.never': ['none yet', 'هنوز هیچ'],
     'lg.ago': ['%s ago', '%s پیش'],
-    'lg.today': ['Today, since %t', 'امروز، از %t'],
-    'lg.todayHint': ['All four are of the log\'s own day, which starts at midnight UTC: %t in this server\'s time zone. “Today” in a search is the server\'s day, from 00:00.',
-      'هر چهار عدد مال روز خود لاگ است که از نیمه‌شب UTC شروع می‌شود: %t به وقت همین سرور. «امروز» در جست‌وجو روز سرور است، از 00:00.'],
+    'lg.today': ['Today', 'امروز'],
+    'lg.todayHint': ['All four are of this server\'s day, from 00:00 its time (%z), as “Today” in a search.',
+      'هر چهار عدد مال روز همین سرور است، از 00:00 به وقت آن (%z)، مثل «امروز» در جست‌وجو.'],
+    'lg.todayEarly': ['Today, counted from %t yesterday', 'امروز، شمرده از %t دیروز'],
+    'lg.todayEarlyHint': ['The log counts by half hours of UTC. In this server\'s time zone (%z) such a half hour begins at %t, so today\'s numbers include the minutes from %t to midnight.',
+      'لاگ با نیم‌ساعت‌های UTC می‌شمارد. در منطقهٔ زمانی این سرور (%z) چنین نیم‌ساعتی در %t شروع می‌شود، پس عددهای امروز دقیقه‌های %t تا نیمه‌شب را هم دارند.'],
+    'lg.todayLog': ['Today since %t, when the log\'s day began', 'امروز از %t، وقتی روز لاگ شروع شد'],
+    'lg.todayLogHint': ['Today\'s log file was begun by an older version, which did not count by the hour: these numbers start at midnight UTC, %t in this server\'s time. From tomorrow they are of this server\'s day.',
+      'فایل امروز لاگ را نسخهٔ قدیمی‌تری شروع کرده که ساعت‌به‌ساعت نمی‌شمرد: این عددها از نیمه‌شب UTC شروع می‌شوند، %t به وقت این سرور. از فردا مال روز همین سرور‌اند.'],
+    'lg.gap': ['Days recorded before this server first ran version 1.9.0 (%d) may miss some rows: until then, a restart of the dashboard overwrote what had been recorded earlier in that hour.',
+      'روزهایی که پیش از نخستین اجرای نسخهٔ 1.9.0 روی این سرور (%d) ثبت شده‌اند ممکن است چند ردیف کم داشته باشند: تا آن موقع، راه‌اندازی دوبارهٔ داشبورد آن‌چه را پیش‌تر در همان ساعت ثبت شده بود رونویسی می‌کرد.'],
+    'lg.gapOk': ['Got it', 'متوجه شدم'],
     'lg.counting': ['Still being counted: this day was begun by an older version.', 'هنوز در حال شمارش: این روز را نسخهٔ قدیمی‌تر شروع کرده.'],
     'lg.answers': ['DNS answers', 'جواب DNS'],
     'lg.conns': ['proxied connections', 'اتصال از طریق ما'],
@@ -386,6 +395,25 @@
     if (H.role !== 'operator') $('lgModeSettings').classList.add('hidden');
   }
 
+  /* "21 Dec 2026"; in Persian with Persian digits and month names. */
+  const MONTHS = [['Jan', 'ژانویه'], ['Feb', 'فوریه'], ['Mar', 'مارس'], ['Apr', 'آوریل'], ['May', 'مه'], ['Jun', 'ژوئن'],
+    ['Jul', 'ژوئیه'], ['Aug', 'اوت'], ['Sep', 'سپتامبر'], ['Oct', 'اکتبر'], ['Nov', 'نوامبر'], ['Dec', 'دسامبر']];
+  /* Digits as the language writes them: a time or a date in a sentence. */
+  const digits = (v) => (LANG === 'fa' ? String(v).replace(/\d/g, (c) => '۰۱۲۳۴۵۶۷۸۹'[c]) : String(v));
+  function dateWords(iso) {
+    const [y, m, d] = String(iso || '').split('-').map(Number);
+    if (!y || !m || !d) return iso || '';
+    return `${digits(d)} ${MONTHS[m - 1][LANG === 'fa' ? 1 : 0]} ${digits(y)}`;
+  }
+
+  async function gapSeen() {
+    try {
+      await api('/api/activity/notice/gap', { method: 'POST' });
+      if (H) H.gap = null;
+      drawHeader();
+    } catch (e) { alert(e.message); }
+  }
+
   function stateWord() {
     return { recording: t('lg.recording'), capped: t('lg.stopped'), failed: t('lg.notRecording'),
       off: t('lg.notRecording'), stopped: t('lg.notRecording'), starting: t('lg.starting') }[H.state] || H.state;
@@ -432,8 +460,18 @@
         <div><b>${esc(msg(p.text))}</b><div class="meta">${t('lg.fix')} ${esc(msg(p.fix))}</div></div>
         ${p.action === 'settings' && isOp ? `<button class="ghost end" data-lg-mode="settings">${t('lg.openSettings')}</button>` : ''}
       </div>`).join('');
-    $('lgProblems').innerHTML = probs;
-    const dayStart = `${td.since || '00:00'} ${td.zone || ''}`.trim();
+    const gap = isOp && H.gap ? `<div class="problem-row lv-warn lg-gap">
+        <div><b>${esc(t('lg.gap', { d: dateWords(H.gap.date) }))}</b></div>
+        <button class="ghost end" data-lg-gap="1">${t('lg.gapOk')}</button></div>` : '';
+    $('lgProblems').innerHTML = gap + probs;
+    /* Whose day the numbers are of: the server's (from tomorrow on, always),
+       or, for a file begun by an older version, the log's UTC day. */
+    const since = mono(digits(td.since || '00:00'));
+    const zone = mono(digits(td.zone || ''));
+    const dayLabel = td.basis === 'log' ? t('lg.todayLog', { t: since })
+      : td.early ? t('lg.todayEarly', { t: since }) : t('lg.today');
+    const dayHint = td.basis === 'log' ? t('lg.todayLogHint', { t: since })
+      : td.early ? t('lg.todayEarlyHint', { t: since, z: zone }) : t('lg.todayHint', { z: zone });
     const counted = (n) => (td.whole === false ? `<span title="${esc(t('lg.counting'))}">…</span>` : short(n || 0));
     $('lgHead').innerHTML = `
       <div class="lg-blk lg-state lv-${lv}">
@@ -449,9 +487,9 @@
         </dl>
       </div>
       <div class="lg-blk lg-today">
-        <div class="lg-label"><span>${t('lg.today', { t: mono(dayStart) })}</span>
+        <div class="lg-label"><span>${dayLabel}</span>
           <button class="help-q" aria-expanded="false" data-lg-fold="lgDayWhy">?</button></div>
-        <div id="lgDayWhy" class="meta hidden">${t('lg.todayHint', { t: mono(dayStart) })}</div>
+        <div id="lgDayWhy" class="meta hidden">${dayHint}</div>
         <div class="lg-nums">
           <div><b>${counted(td.answers)}</b><span>${t('lg.answers')}</span></div>
           <div><b>${counted(td.conns)}</b><span>${t('lg.conns')}</span></div>
@@ -506,6 +544,12 @@
     const params = new URLSearchParams(qs || '');
     if (RANGE_KEY[params.get('r')]) setRange(params.get('r'));
     const [what, a, b] = parts;
+    if (what === 'settings' && H && H.role !== 'operator') {
+      /* The logs account has no settings: the search, as before a search. */
+      setMode('search');
+      if (!LAST) loadNow();
+      return;
+    }
     if (what === 'settings') { setMode('settings'); return; }
     if (what === 'complaint') {
       setMode('complaint');
@@ -513,6 +557,15 @@
       if (b) $('lgCAt').value = b;
       if (params.get('site')) $('lgCSite').value = params.get('site');
       if (a && b) runComplaint();
+      /* "Around now" with the address alone: now is the server's time,
+         read fresh (the page may have been left open for hours). */
+      else if (a) {
+        loadHeader().then(() => {
+          if (!H) return;
+          $('lgCAt').value = H.local_now;
+          runComplaint();
+        });
+      }
       return;
     }
     setMode('search');
@@ -599,14 +652,32 @@
     await job(req, $('lgOut'), drawResult);
   }
 
+  /* A search the page no longer waits for is stopped on the server too:
+     it would go on reading days for nobody. */
+  const cancelJob = (id) => api(`/api/activity/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST' }).catch(() => {});
+  function dropJob() {
+    if (!JOB) return;
+    JOB.dropped = true;
+    if (JOB.id && !JOB.done) cancelJob(JOB.id);
+  }
+  /* The range or a filter changed: the search shown, or the one still
+     running, again with it. */
+  function rerun() {
+    const busy = JOB && !JOB.done && !JOB.dropped && JOB.view !== 'complaint';
+    if ((LAST && LAST.req.view !== 'complaint') || busy) run();
+  }
   async function job(req, out, draw) {
-    if (JOB) JOB.dropped = true;
+    dropJob();
     NOW_ON = false;
-    const me = JOB = { dropped: false };
+    const me = JOB = { dropped: false, id: null, done: false, view: req.view };
     out.innerHTML = `<div class="alert info lg-busy"><span>${t('lg.working', { p: '' })}</span>
       <button class="ghost" id="lgStop">${t('lg.cancel')}</button></div>`;
     try {
       let j = await api('/api/activity/search', { method: 'POST', body: req });
+      me.id = j.id;
+      me.done = j.done;
+      /* Replaced while it was being asked for. */
+      if (me.dropped) { if (!j.done) cancelJob(j.id); return; }
       const stop = $('lgStop');
       if (stop) stop.addEventListener('click', () => api(`/api/activity/jobs/${j.id}/cancel`, { method: 'POST' }).catch(() => {}));
       while (!j.done) {
@@ -616,7 +687,9 @@
         if (p && n) p.textContent = t('lg.working', { p: `${num(d)}/${num(n)}` });
         await new Promise((res) => setTimeout(res, 400));
         j = await api(`/api/activity/jobs/${j.id}`);
+        me.done = j.done;
       }
+      me.done = true;
       if (me.dropped) return;
       if (j.error) throw new Error(msg(j.error));
       LAST = { req, res: j.result };
@@ -1105,9 +1178,9 @@
     if (el.id === 'lgOffGo') { doSwitch(false); return; }
     if (el.id === 'lgSave') { save(); return; }
     if (d.lgMode) { setMode(d.lgMode, true); return; }
-    if (d.lgRange) { setRange(d.lgRange); if (LAST && LAST.req.view !== 'complaint') run(); return; }
-    if (d.lgKind) { FILTERS.kind = d.lgKind; segOn('lgKind', d.lgKind); if (LAST && LAST.req.view !== 'complaint') run(); return; }
-    if (d.lgSide) { FILTERS.side = d.lgSide; segOn('lgSide', d.lgSide); if (LAST && LAST.req.view !== 'complaint') run(); return; }
+    if (d.lgRange) { setRange(d.lgRange); rerun(); return; }
+    if (d.lgKind) { FILTERS.kind = d.lgKind; segOn('lgKind', d.lgKind); rerun(); return; }
+    if (d.lgSide) { FILTERS.side = d.lgSide; segOn('lgSide', d.lgSide); rerun(); return; }
     if (d.lgWin) { segOn('lgWin', d.lgWin); return; }
     if (d.lgRecent) { $('lgQ').value = d.lgRecent; drawSays(); run(); return; }
     if (d.lgFold) {
@@ -1131,6 +1204,7 @@
     if (d.lgPage !== undefined && LAST) { job(Object.assign({}, LAST.req, { offset: +d.lgPage }), el.closest('#lgPicked') || $('lgOut'), drawResult); return; }
     if (d.lgCopy !== undefined) { copyRow(+d.lgCopy); el.textContent = '✓'; return; }
     if ('lgCsv' in d) { exportCsv(); return; }
+    if (d.lgGap) { gapSeen(); return; }
     if (d.lgComplain) { setMode('complaint', true); $('lgCIp').value = d.lgComplain; if (H) $('lgCAt').value = H.local_now; return; }
     if (d.lgWatch || d.lgProbe || d.lgLookup || d.lgAdd) {
       document.dispatchEvent(new CustomEvent('sd:logs-go', { detail: { watch: d.lgWatch, probe: d.lgProbe, lookup: d.lgLookup, add: d.lgAdd } }));
@@ -1156,7 +1230,7 @@
   $('lgQ').addEventListener('input', drawSays);
   /* The box was emptied with its own ✕: back to what is there before a search. */
   $('lgQ').addEventListener('search', () => { if (!$('lgQ').value) { LAST = null; route(''); loadNow(); } });
-  $('lgFailed').addEventListener('change', () => { FILTERS.failed = $('lgFailed').checked; if (LAST && LAST.req.view !== 'complaint') run(); });
+  $('lgFailed').addEventListener('change', () => { FILTERS.failed = $('lgFailed').checked; rerun(); });
   $('lgCForm').addEventListener('submit', (e) => { e.preventDefault(); runComplaint(); });
 
   function applyStrings() {
