@@ -144,8 +144,8 @@ def test_a_viewer_gets_the_overview(viewer_client):
 
 def test_every_panel_has_exactly_one_way_in(client):
     page = client.get("/").text
-    panels = re.findall(r'<section class="panel[^>]*id="tab-(\w+)"', page)
-    tabs = re.findall(r'data-tab="(\w+)"', page)
+    panels = re.findall(r'<section class="panel[^>]*id="tab-([\w-]+)"', page)
+    tabs = re.findall(r'data-tab="([\w-]+)"', page)
     assert sorted(panels) == sorted(tabs)
     assert len(set(tabs)) == len(tabs) == 15
 
@@ -155,25 +155,25 @@ def test_the_menu_has_nine_places_and_old_links_still_open_a_panel(client):
     nav = page[page.index("<nav>"):page.index("</nav>")]
     places = re.findall(r'class="(tab|navgrp)" data-(?:tab|group)="(\w+)"', nav)
     assert [p for _, p in places] == [
-        "overview", "traffic", "domains", "investigate", "activity",
+        "overview", "traffic", "domains", "investigate", "logs",
         "history", "health", "tools", "settings"]
     rows = dict(re.findall(
         r'<div class="subtabs hidden" data-group="(\w+)">(.*?)</div>', page,
         re.S))
-    assert {g: re.findall(r'data-tab="(\w+)"', r) for g, r in rows.items()} \
+    assert {g: re.findall(r'data-tab="([\w-]+)"', r) for g, r in rows.items()} \
         == {"traffic": ["feed", "traffic"],
             "domains": ["allow", "peer", "backups"],
             "investigate": ["debug", "lookup"],
-            "history": ["events", "audit"], "tools": ["ports", "logs"]}
+            "history": ["events", "audit"], "tools": ["ports", "service-logs"]}
     # A place opens its first panel; the panels keep their #names.
     for group, first in re.findall(
             r'data-group="(\w+)" data-first="(\w+)"', nav):
-        assert re.findall(r'data-tab="(\w+)"', rows[group])[0] == first
-    for name in ("feed", "allow", "peer", "audit", "ports", "logs"):
+        assert re.findall(r'data-tab="([\w-]+)"', rows[group])[0] == first
+    for name in ("feed", "allow", "peer", "audit", "ports", "service-logs"):
         assert f'id="tab-{name}"' in page
     # Logs is a place of the operator's (1.8.0), the fifth.
-    assert 'data-tab="activity"' in nav and "logs.js" in page
-    assert 'id="tab-activity"' in page
+    assert 'data-tab="logs"' in nav and "logs.js" in page
+    assert 'id="tab-logs"' in page
 
 
 def test_no_element_id_is_repeated(client):
@@ -215,7 +215,7 @@ def test_every_id_the_logs_account_page_asks_for_exists():
 
 
 def test_every_link_into_logs_is_a_route_the_place_follows():
-    """#activity/<what>/... from Overview, Traffic, Investigate, Health and
+    """#logs/<what>/... from Overview, Traffic, Investigate, Health and
     History: each <what> is one logs.js follow() handles."""
     js = {p.name: p.read_text(encoding="utf-8")
           for p in (PACKAGE / "static").glob("*.js")}
@@ -225,14 +225,14 @@ def test_every_link_into_logs_is_a_route_the_place_follows():
     for name, text in js.items():
         if name == "logs.js":
             continue
-        made |= set(re.findall(r"'#?activity/(\w+)/", text))
+        made |= set(re.findall(r"'#?logs/(\w+)/", text))
         made |= set(re.findall(r"logs(?:Href|Link)\('(\w+)'", text))
     assert made and made <= follows, made - follows
     # Every place the brief names links in.
     assert "ipCell(r.client_ip)" in js["app.js"]          # traffic, ports
     assert "logsLink('domain'" in js["app.js"]            # Investigate
     assert "auditAgain(a)" in js["app.js"]                # History
-    assert "goto: 'activity'" in js["overview.js"]        # Overview
+    assert "goto: 'logs'" in js["overview.js"]        # Overview
     assert "words.more && !READONLY" in js["health.js"]   # Health
 
 
@@ -293,7 +293,7 @@ def test_the_home_screen_app_opens_the_dashboard(client):
 def test_no_shipped_script_or_style_names_an_external_origin():
     files = [p for p in (PACKAGE / "static").iterdir()
              if p.suffix in (".js", ".css", ".webmanifest")]
-    assert len(files) == 10
+    assert len(files) == 11
     for p in files:
         body = p.read_text(encoding="utf-8").replace(
             "https://api.telegram.org", "")     # a configured notifier target

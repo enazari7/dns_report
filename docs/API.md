@@ -69,6 +69,14 @@ Starts all checks and returns `{"ok": true}` at once; the stream sends `health`
 when they are done. 429 if one runs already, or within a minute of the last
 request by anyone. 409 if the checks are switched off.
 
+### `GET /api/ping?hours=` — session
+
+`hours` is 1, 6, 24 or 168. `{ts, hours, step, interval, targets}`; each target
+has its limits, `state: {level, why, value}`, `now` (ms, null if lost), `stats`
+over the range (`{sent, lost, loss, min, avg, max, p95, jitter}`) and `series`,
+the same per `step` seconds. `host`, `address`, `source` and `error` are not
+sent to the read-only account.
+
 ### `GET /api/resources?hours=` — session
 
 `hours` is 3, 24 or 168. `{enabled, hours, step, series, now, peaks, limits}`:
@@ -120,7 +128,19 @@ Every component's state. Also pushed over SSE every `status_ms`.
 }
 ```
 
-`smartdns-dashboard status --json` carries the same block as `logs`.
+`smartdns-dashboard status --json` carries the same block as `logs`,
+and one for the ping targets and their last hour (since 1.9.0):
+
+```jsonc
+"ping": { "interval": 10, "targets": [
+  { "slot": 1, "label": "Tunnel exit", "method": "icmp", "host": "198.51.100.40",
+    "port": null, "source": "", "enabled": true, "level": "ok", "why": "",
+    "avg_ms": 61.2, "p95_ms": 66.0, "jitter_ms": 1.4, "loss_percent": 0.0,
+    "ok_ms": 80.0, "warn_ms": 150.0, "loss_warn": 2.0, "loss_bad": 10.0 } ] }
+```
+
+A target's `level` is `ok`, `warn`, `bad`, `unknown` (nothing measured) or
+`off`; `why` is `slow`, `loss`, `down`, `waiting` or empty.
 
 A service's `state`, from what systemd says and from asking it:
 
@@ -235,9 +255,11 @@ Builds a plan. Nothing is written.
 ```
 
 `action` ∈ `add` | `disable` | `enable` | `tag` | `group-disable` |
-`group-enable` | `dedupe`. For the group actions, `domain` is the group name.
+`group-enable` | `dedupe` | `redundant`. For the group actions, `domain` is the group name.
 `dedupe` takes no `domain`; its `target`, and so the word to confirm with, is
-`remove-duplicates`.
+`remove-duplicates`. `redundant` takes `names`, a list of entries that a broader
+suffix covers (`redundant` in `GET /api/domains`), and is confirmed with
+`disable-redundant`; one name that nothing covers refuses the whole plan.
 
 ```jsonc
 // response
@@ -475,17 +497,27 @@ download and change is in the audit log with what was asked
 Times are the server's local time: `YYYY-MM-DDTHH:MM`, with `:SS`, or a date
 alone. A `domain` matches itself and every name under it.
 
+### `GET /api/activity/now` — reader
+
+Before any search (since 1.9.0): `{ts, ips: [{ip, n}], names: [{name, n, ips,
+failed}], rows}`: the eight busiest addresses and names of today's log day, and
+the newest 20 rows. Read at most every 20 seconds. In the audit log as
+`logs:now`, once a day for each sign-in.
+
 ### `GET /api/activity/header` — reader
 
 What the head of the place shows: `{enabled, state, interfaces, found_from,
 source, addresses, error, last_answer, heartbeat, now, today: {answers, ours,
-upstream, dns_failed, conns, conn_failed, no_sni, down, up, since},
+upstream, dns_failed, conns, conn_failed, no_sni, down, up, ips, names,
+whole, since, since_ts, zone},
 disk: {used, limit, free, total, share}, rate, kept: {hot, archived, from},
 policy: {hot_days, keep_days, max_gb, max_share, at_limit},
 plan: {steady_days, steady_bytes, stops_in, ...}, sizes: [{day, kind, bytes}]
 (the last 30), problems: [{level, code, text, fix, action}], role, notice,
 limits: {page, all_hours, export, windows}, local_now, timezone}`. `state` is
-`recording`, `capped`, `failed`, `stopped` or `off`.
+`recording`, `capped`, `failed`, `stopped` or `off`. All numbers of `today` are of
+the log's own day, which starts at midnight UTC: `since` in the server's `zone`.
+`whole` is false while rows from before an update are still being counted.
 
 ### `POST /api/activity/search` — reader, CSRF
 
@@ -647,6 +679,8 @@ restart first, so that nothing comes in unseen.
 | POST | `/api/settings/peer/offer/cancel` | operator, CSRF | Withdraws the open offer. 409 if there is none |
 | POST | `/api/settings/peer/pair` | operator, CSRF | Pairing, on the second server: `{"host": "192.0.2.10", "port": 9443, "secret": "..."}`. Says hello to the first server with it; if that works, both keep the pairing. Returns `peer` as in `/api/settings`. 502 if the other server cannot be reached |
 | POST | `/api/settings/peer/unpair` | operator, CSRF | Forgets the pairing here (the other server is not told). 409 if not paired |
+| POST | `/api/settings/ping` | operator, CSRF | `{"interval": 10, "targets": [{slot, host, label, method, port, source, enabled, ok_ms, warn_ms, loss_warn, loss_bad}]}`, all of them: one that is missing is removed. Takes effect without a restart. Returns `ping` as in `/api/settings` |
+| POST | `/api/settings/ping/test` | operator, CSRF | One target as above. Sends four packets now and changes nothing: `{sent, lost, loss, min, avg, max, p95, jitter, address, error, ok_ms, warn_ms}`, the last two being limits that would fit |
 | POST | `/api/settings/health` | operator, CSRF | `{"role": "dns"}`, or `dns-psn-direct` or `heavy-only`: what the health checks expect |
 
 ### `GET /api/update` — session

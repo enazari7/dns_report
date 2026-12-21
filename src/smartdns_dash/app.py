@@ -34,6 +34,7 @@ from . import (
     i18n,
     peer_routes,
     peerapi,
+    ping,
     settings_api,
 )
 from . import config as configmod
@@ -527,6 +528,12 @@ def create_app(cfg: Config) -> FastAPI:
                                 actor_ip=ip)
         return {"ok": True}
 
+    @app.get("/api/ping")
+    def api_ping(sess: dict = Depends(require_session), hours: int = 6):
+        if hours not in ping.STEPS:
+            raise HTTPException(400, "hours must be 1, 6, 24 or 168")
+        return state.ping_view(hours, sess.get("r") == "viewer")
+
     @app.get("/api/resources")
     def api_resources(sess: dict = Depends(require_session),
                       hours: int = 3):
@@ -954,6 +961,12 @@ def create_app(cfg: Config) -> FastAPI:
                 (body.get("group") or "").strip())
         elif action == "dedupe":
             plan = await asyncio.to_thread(dom.build_dedupe_plan, cfg.domains)
+            target = plan.target
+        elif action == "redundant":
+            names = body.get("names")
+            plan = await asyncio.to_thread(
+                dom.build_redundant_plan, cfg.domains,
+                names if isinstance(names, list) else [])
             target = plan.target
         else:
             raise await refused(request, sess, str(action)[:40], target[:255],

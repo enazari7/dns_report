@@ -93,6 +93,9 @@ class Config:
     # answers on (activity/interfaces.py). 1.7.1.
     activity_interfaces: list[str] = field(default_factory=list)
 
+    ping_interval: int = 10
+    ping_targets: list = field(default_factory=list)    # of ping.Target
+
     # [history]
     history_enabled: bool = True
     history_path: str = "/var/lib/smartdns-dashboard/history.db"
@@ -531,6 +534,19 @@ def load(path: str | None = None) -> Config:
     c.activity_interfaces = _split_list(
         (g("activity", "interfaces", "") or "").replace(" ", ","))
 
+    from . import ping
+    c.ping_interval = gi("ping", "interval", c.ping_interval)
+    for n in range(1, ping.MAX_TARGETS + 1):
+        s = f"ping{n}"
+        if not g(s, "host", ""):
+            continue
+        c.ping_targets.append(ping.Target(
+            n, g(s, "host", "").lower(), g(s, "label", ""),
+            (g(s, "method", "") or "icmp").lower(), gi(s, "tcp_port", 443),
+            g(s, "source", ""), gb(s, "enabled", True),
+            gf(s, "ok_ms", 80), gf(s, "warn_ms", 150),
+            gf(s, "loss_warn", 2), gf(s, "loss_bad", 10)))
+
     c.history_enabled = gb("history", "enabled", c.history_enabled)
     c.history_path = g("history", "path", c.history_path)
     c.history_retention_days = gi("history", "retention_days",
@@ -708,6 +724,17 @@ def _validate(c: Config) -> None:
                 f"[activity] interfaces: {name!r} is not an interface name "
                 "that can be recorded (up to 15 letters, digits, - _ and .; "
                 "not lo).")
+    from . import ping
+    if not ping.INTERVAL_MIN <= c.ping_interval <= ping.INTERVAL_MAX:
+        problems.append(f"[ping] interval must be {ping.INTERVAL_MIN} to "
+                        f"{ping.INTERVAL_MAX} seconds.")
+    for t in c.ping_targets:
+        why = ping.problem(t)
+        if why:
+            problems.append(f"[ping{t.slot}] {why['en']}")
+    if len({t.key for t in c.ping_targets}) != len(c.ping_targets):
+        problems.append("[ping1] to [ping3]: two of them are the same place, "
+                        "probed the same way.")
     if c.alerts_min_severity not in ("critical", "warning", "info"):
         problems.append(
             "[alerts] min_severity must be critical, warning or info.")

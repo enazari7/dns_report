@@ -43,16 +43,16 @@ shortest description of what this tool promises not to do.
 
 ## 1. What each panel is for
 
-The menu has eight places (since 1.7.0). Where a place holds more than one
+The menu has nine places. Where a place holds more than one
 panel, a row of tabs above the panel moves between them. Each card's longer
 explanation sits behind the **?** beside its title.
 
 | Menu | Panel | What it answers |
 |---|---|---|
-| **Overview** | | The first screen: what is failing now, the state of every component, traffic, the latest connections and the busiest clients. |
+| **Overview** | | The first screen: what is failing now, the state of every component, network quality, traffic, the latest connections and the busiest clients. |
 | **Traffic** | Live | Merged tail of `https_access.log` and `http_access.log`, streamed over SSE. Rows flagged when the origin is `NONE` or the SNI is empty. |
 | | By client | Bandwidth and connection counts over time, top clients and top destinations. Inline SVG, no chart library. |
-| **Domains** | Domain list | Every active suffix, plus duplicates, unparsable lines, and entries already covered by a broader suffix. Adding, disabling and removing duplicates go through the guarded flow. |
+| **Domains** | Domain list | Every active suffix, plus duplicates, unparsable lines, and entries already covered by a broader suffix. Adding, disabling, removing duplicates and commenting out covered entries go through the guarded flow. |
 | | Compare servers | Normalized active list from both boxes, showing what exists on only one; through the paired API, SSH or paste. When paired, it can also make the other server's file identical to this one (or this one to the other's), comments and groups included. |
 | | Backups | Everything in `/root/smartdns-backups/`, diffed against current, with one-click restore. |
 | **Investigate** | A client, live | Pick a client IP. One side: what sniproxy actually routed. Other side: what that client asked for that went upstream, i.e. **not** proxied. The candidate list when a game breaks. |
@@ -62,9 +62,10 @@ explanation sits behind the **?** beside its title.
 | **Health** | | Is the DNS setup as it should be: services, DNS answers, relay rules, timers, unbound, exit addresses, sniproxy errors, resources. Charts of what the server and this dashboard use on top, one tile per check below; what is wrong comes first and is open. Checks only read and show the command for a fix. See [docs/HEALTH.md](docs/HEALTH.md). |
 | **Tools** | Blocked ports | TCP SYNs to ports other than 53/80/443 that never got a SYN-ACK. Opt-in; runs a live capture. |
 | | Service logs | `sniproxy` error log, `update.log`, and journals for sniproxy / dnsdist / unbound. |
-| **Settings** | | Where the dashboard listens and who may open it, what this server is called and which addresses it has, the other server, what the server is for, and updates. |
+| **Settings** | | Where the dashboard listens and who may open it, what this server is called and which addresses it has, the other server, what the server is for, which places it pings, and updates. |
 
-Old links to a panel (`#feed`, `#allow`, `#audit` …) still open it.
+Old links to a panel (`#feed`, `#allow`, `#audit` …) still open it. Since 1.9.0
+`#logs` is the Logs place, and the service logs are `#service-logs`.
 
 **Logs** (since 1.8.0, after Investigate) is the activity log: "which address
 asked for which name, and when" for the last months, with its recording
@@ -132,7 +133,8 @@ one critical condition with the reason and the dashboard tries again after 1,
 
 Its head says whether it records, where, the last answer seen, today's
 counts, how much disk it takes and how many days that keeps, with any problem
-first and its fix. One search box takes an address, a domain (and everything
+first and its fix. Before a search it shows today's busiest addresses, the
+names asked most and the newest rows. One search box takes an address, a domain (and everything
 under it), both, or a time; it opens an address's profile (a day × hour map
 and the names it used), a domain's (which addresses asked), a time slice, or
 the rows, with a CSV of exactly what is shown. **Check a complaint** takes an
@@ -151,6 +153,29 @@ still fast to search are never deleted to make room (`[activity]` in
 
 **An address is not a person.** Addresses change hands, so a row says what an
 address did at a time, nothing more.
+
+### Network quality (ping)
+
+Up to three places this server pings all the time (since 1.9.0): the exit of a
+tunnel, an upstream DNS server, a game server. Set them in **Settings →
+Network quality**; until then nothing is pinged. Each has its own limits, and a
+lane of its own above Traffic on the Overview: green, yellow or orange by
+latency, red where packets were lost.
+
+A packet every 10 seconds to each (5 to 60 can be set), ICMP or a TCP connect,
+from the address you choose if the server has several. It costs the dashboard
+about 13 seconds of CPU time and 0.1 MB of disk a day for three targets. A
+problem becomes an event once it has lasted three minutes; loss is judged over
+the last 90 packets, because in a minute of six packets one lost packet is
+already 17%.
+
+The same from a shell, for several servers in a loop:
+
+```sh
+sudo smartdns-dashboard ping test --host 198.51.100.40      # changes nothing
+sudo smartdns-dashboard ping set --slot 1 --host 198.51.100.40 --label "Tunnel exit" --ok-ms 80 --warn-ms 150
+sudo smartdns-dashboard ping show
+```
 
 ---
 
@@ -868,6 +893,7 @@ smartdns-dashboard/
 │   ├── test_health.py          the health checks, their schedule and alert rules
 │   ├── test_resources.py       what is used: reading it, keeping a week of it
 │   ├── test_live.py            what open pages are sent
+│   ├── test_ping.py            the ping monitor: numbers, verdicts, settings
 │   ├── test_docs.py            examples, commands and routes in the docs are real
 │   ├── installer_sandbox.sh    the real installer, as root, in a throwaway box
 │   ├── frontend.test.mjs       the page's scripts, with a pretend page (node)

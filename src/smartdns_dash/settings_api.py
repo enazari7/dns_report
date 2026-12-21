@@ -12,13 +12,24 @@ import dataclasses
 import os
 import socket
 from collections.abc import Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 
 from . import config as configmod
-from . import expose, firewall, i18n, identity, oplock, peerapi, settings, update
+from . import (
+    expose,
+    firewall,
+    i18n,
+    identity,
+    oplock,
+    peerapi,
+    ping,
+    pingset,
+    settings,
+    update,
+)
 from .config import Config
 from .i18n import M
 from .sources import peer as peermod
@@ -103,6 +114,15 @@ def recorder(state: AppState, guards: Guards):
         if not only_refusals:
             note(entry.outcome, entry.detail)
     return recorded
+
+
+@contextmanager
+def refusals():
+    """What pingset refuses, as an answer to the page."""
+    try:
+        yield
+    except pingset.Refusal as exc:
+        raise HTTPException(400, exc.msg) from None
 
 
 async def body_of(request: Request) -> dict:
@@ -198,14 +218,51 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                 "failed": last.get("failed", []), "checked": last.get("ts"),
                 "urls": firewall.urls(cfg)}
 
+    def ping_now() -> dict:
+        return {"interval": cfg.ping_interval,
+                "targets": [dataclasses.asdict(t) for t in cfg.ping_targets],
+                "sources": configmod.local_addresses()}
+
     @app.get("/api/settings")
     def api_settings(request: Request, sess: dict = Depends(session)):
         return {"you": guards.client_addr(request), "access": access_now(),
                 "firewall": firewall_now(),
                 "last_trial": state.last_trial,
                 "identity": identity_now(), "peer": peer_now(),
+                # Whom this server watches is not for the read-only account.
+                "ping": None if sess.get("r") == "viewer" else ping_now(),
                 "health": {"enabled": cfg.health_enabled,
                            "role": cfg.health_role}}
+
+    @app.post("/api/settings/ping/test")
+    async def api_ping_test(request: Request, sess: dict = Depends(operator)):
+        async with recorded(request, sess, "settings:ping-test") as entry:
+            body = await body_of(request)
+            entry.target = str(body.get("host") or "")[:80]
+            with refusals():
+                target = await asyncio.to_thread(
+                    pingset.target_from, body.get("slot"), body, cfg)
+            entry.target, entry.outcome = target.key, "ran"
+            mine = await asyncio.to_thread(pingset.own_addresses, cfg)
+            got = await ping.test(target, mine, cfg.probe_resolver)
+            entry.detail = (f"{got['sent'] - got['lost']} of {got['sent']} "
+                            f"answered")
+            return got
+
+    @app.post("/api/settings/ping")
+    async def api_ping_save(request: Request, sess: dict = Depends(operator)):
+        async with recorded(request, sess, "settings:ping") as entry:
+            body = await body_of(request)
+            with refusals():
+                interval = pingset.interval_from(body.get("interval"))
+                targets = await asyncio.to_thread(
+                    pingset.targets_from, body.get("targets"), cfg)
+                changes = pingset.changes(cfg, targets, interval)
+            entry.target = ", ".join(dict.fromkeys(s for s, *_ in changes))
+            entry.detail = pingset.said(targets, interval)
+            # Taken over as it is: no restart, and nothing else changes.
+            await save(entry, changes)
+            return await asyncio.to_thread(ping_now)
 
     # -- who may open it -----------------------------------------------
     def access_plan(body: dict, addr: str, local: str = "") -> dict:

@@ -793,6 +793,46 @@ def build_dedupe_plan(path: str) -> Plan:
     return plan
 
 
+REDUNDANT_TARGET = "disable-redundant"
+
+
+def build_redundant_plan(path: str, names: Sequence[str]) -> Plan:
+    """Comment out the chosen entries that a broader suffix covers anyway.
+
+    Only those: a name that is not covered, or would not be once the others
+    are gone, stops the whole plan, so nothing stops being proxied.
+    """
+    plan = Plan(token=secrets.token_urlsafe(18), action="redundant",
+                target=REDUNDANT_TARGET, ok=False)
+    pf = parse(path)
+    if pf.error:
+        plan.blockers.append(i18n.plain(pf.error))
+        return plan
+    plan.file_mtime = pf.mtime
+    plan.file_sha256 = pf.sha256
+    chosen = {normalize(n) for n in names if isinstance(n, str)}
+    if not chosen:
+        plan.blockers.append(i18n.NOTHING_CHOSEN)
+        return plan
+    covers = dict(_still_covered(pf, chosen))
+    left_out = sorted(chosen - (covers.keys() & pf.listed))
+    if left_out:
+        plan.blockers.append(i18n.not_redundant(left_out))
+        return plan
+
+    new_lines = list(pf.lines)
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    for name, cover in covers.items():
+        for n in _copies(pf, {name}):
+            new_lines[n - 1] = (f"{DISABLED_PREFIX} {stamp} - covered by "
+                                f"{cover}{DISABLED_DELIM}{pf.lines[n - 1]}")
+    plan.would_capture = sorted(chosen)
+    _render(plan, pf, new_lines)
+    plan.notes.append(i18n.redundant_note(len(chosen)))
+    plan.ok = True
+    return plan
+
+
 def build_tag_plan(path: str, target: str, group: str) -> Plan:
     """Move an existing entry into a group by adding an inline marker.
 
@@ -1112,7 +1152,8 @@ def _rebuild(plan: Plan, path: str) -> str:
     if not plan.rendered:
         raise ValueError("plan carries no rendered content - re-run preview")
     if plan.action not in ("add", "disable", "enable", "tag",
-                           "group-disable", "group-enable", "dedupe"):
+                           "group-disable", "group-enable", "dedupe",
+                           "redundant"):
         raise ValueError(f"unknown action {plan.action!r}")
     return plan.rendered
 

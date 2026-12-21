@@ -287,11 +287,11 @@
 </section>
 
 <!-- ================= LOGS ================= -->
-<section class="panel" id="tab-logs">
+<section class="panel" id="tab-service-logs">
   <div class="card">
     <div class="toolbar">
-      <h2 data-i18n="tab.logs"></h2>
-      <select id="logWhich" data-i18n-title="tab.logs">
+      <h2 data-i18n="tab.service-logs"></h2>
+      <select id="logWhich" data-i18n-title="tab.service-logs">
         <option value="sniproxy-error">sniproxy error.log</option>
         <option value="update">smartdns update.log</option>
         <option value="sniproxy">journal: sniproxy</option>
@@ -582,5 +582,20 @@
       </details>
     </div>
   </div>
+  </div>
+  <div class="card" id="setPingCard">
+    <h2 data-i18n="pg.setTitle">Network quality (Ping)</h2>
+    <p class="hint" data-i18n="pg.setHelp"></p>
+    <div id="setPing"></div>
+    <div class="btn-line">
+      <button id="pgSave" class="primary" data-writes data-i18n="set.save">Save</button>
+      <label for="pgEvery" class="lbl" data-i18n="pg.every">One packet to each, every</label>
+      <select id="pgEvery" data-writes>
+        <option value="5" data-i18n="pg.s5">5 s</option><option value="10" data-i18n="pg.s10">10 s</option>
+        <option value="15" data-i18n="pg.s15">15 s</option><option value="30" data-i18n="pg.s30">30 s</option>
+        <option value="60" data-i18n="pg.s60">60 s</option></select>
+      <span id="pgCost" class="hint"></span>
+    </div>
+    <div id="pgOut"></div>
   </div>
 </section>

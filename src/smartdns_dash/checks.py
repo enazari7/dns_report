@@ -19,6 +19,7 @@ import secrets
 import shutil
 import subprocess
 import time
+import zlib
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -91,6 +92,8 @@ class Look:
     applied_at: float = 0.0             # last change made in the dashboard
     now: float = field(default_factory=time.time)
     pause: Callable = time.sleep
+    # why a ping target cannot be asked at all, by its key
+    ping_errors: dict = field(default_factory=dict)
 
 
 def skipped(en: str, fa: str) -> Result:
@@ -1233,6 +1236,62 @@ def activity(look: Look) -> Result:
         data={"recording": s["recording"]})
 
 
+def ping(look: Look) -> Result:
+    """Do the ping targets answer, fast enough and without losses?"""
+    from . import ping as pinger
+    found = pinger.levels(look.cfg, look.sampler.store, look.now)
+    if not found:
+        return skipped("No ping target is set (Settings).",
+                       "هیچ مقصد پینگی تنظیم نشده (تنظیمات).")
+
+    def ms(v: float | None) -> str:
+        return "–" if v is None else f"{v:.0f}" if v >= 10 else f"{v:g}"
+    problems, details, fine_en, fine_fa = [], [], [], []
+    for t, j, n in found:
+        severity = {"warn": "warning", "bad": "critical"}.get(j["level"])
+        why = look.ping_errors.get(t.key, "")
+        if j["why"] == "waiting" and why:
+            severity = "warning"
+        v = j["value"]
+        en, fa = t.name, _ltr(t.name)
+        if severity and j["why"] == "waiting":
+            text = M(f"{en} is not pinged: {why}.",
+                     f"{fa} پینگ نمی‌شود: {_ltr(why)}.")
+            short = M(f"{en}: not pinged", f"{fa}: پینگ نمی‌شود")
+        elif severity and j["why"] == "down":
+            text = M(f"{en} has not answered for three minutes"
+                     + (f": {why}." if why else "."),
+                     f"{fa} سه دقیقه است جواب نمی‌دهد"
+                     + (f": {_ltr(why)}." if why else "."))
+            short = M(f"{en}: no answer", f"{fa}: بی‌پاسخ")
+        elif severity and j["why"] == "loss":
+            text = M(f"{en}: {v:g}% of the packets were lost.",
+                     f"{fa}: {i18n.fa(f'{v:g}')}٪ بسته‌ها گم شد.")
+            short = M(f"{en}: {v:g}% lost",
+                      f"{fa}: {i18n.fa(f'{v:g}')}٪ گم شد")
+        elif severity:
+            text = M(f"{en} takes {ms(v)} ms, normal is up to "
+                     f"{t.ok_ms:g} ms.",
+                     f"{fa} {i18n.fa(ms(v))} میلی‌ثانیه طول می‌کشد؛ عادی تا "
+                     f"{i18n.fa(f'{t.ok_ms:g}')} است.")
+            short = M(f"{en}: {ms(v)} ms", f"{fa}: {i18n.fa(ms(v))} میلی‌ثانیه")
+        if severity:
+            # Named after the place, without saying which one it is.
+            key = f"{t.slot}-{zlib.crc32(t.key.encode()):08x}"
+            problems.append(Problem(key, severity, en, text, short))
+        fine_en.append(f"{en} {ms(n['avg'])} ms")
+        fine_fa.append(f"{fa} {i18n.fa(ms(n['avg']))} میلی‌ثانیه")
+        loss = f"{round(n['loss'] or 0, 1):g}"
+        details.append(M(
+            f"{en}: {ms(n['avg'])} ms on average, 95% under "
+            f"{ms(n['p95'])} ms, {loss}% lost in the last hour",
+            f"{fa}: میانگین {i18n.fa(ms(n['avg']))} و ۹۵٪ زیرِ "
+            f"{i18n.fa(ms(n['p95']))} میلی‌ثانیه، {i18n.fa(loss)}٪ گم‌شده در یک ساعت "
+            "گذشته"))
+    return _judged(problems, M(", ".join(fine_en) + ".",
+                               "، ".join(fine_fa) + "."), details)
+
+
 # Single failures of these lookups mean nothing.
 SCATTERED = re.compile(r"SERVFAIL.*\b(TYPE65|HTTPS|PTR)\b"
                        r"|\b(TYPE65|HTTPS|PTR)\b.*SERVFAIL", re.I)
@@ -1303,5 +1362,6 @@ CHECKS = (
     Check("kernel", kernel, "slow"),
     Check("logs", logs, "slow"),
     Check("activity", activity, "fast"),
+    Check("ping", ping, "fast"),
     Check("warnings", warnings, "slow"),
 )

@@ -135,7 +135,7 @@ class Collector:
         self.not_kept = 0          # rows not kept while capped
         self.last_housekeeping: list[dict] = []
         self.error = ""
-        self.last_answer: int | None = None
+        self.last_answer: int | None = store.last_answer(self.base)
         self.stopping = False
 
     # -- what counts as proxied ----------------------------------------

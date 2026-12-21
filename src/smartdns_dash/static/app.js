@@ -54,8 +54,8 @@ const STR = {
   'tab.backups': ['Backups', 'پشتیبان‌ها'],
   'tab.ports':   ['Blocked ports', 'پورت‌های بسته'],
   'tab.health':  ['Health', 'سلامت'],
-  'tab.activity': ['Logs', 'لاگ‌ها'],
-  'tab.logs':    ['Service logs', 'لاگ سرویس‌ها'],
+  'tab.logs':    ['Logs', 'لاگ‌ها'],
+  'tab.service-logs': ['Service logs', 'لاگ سرویس‌ها'],
   'tab.settings': ['Settings', 'تنظیمات'],
   'tab.traffic': ['By client', 'به تفکیک کلاینت'],
   'tab.events':  ['Problems', 'مشکلات'],
@@ -332,6 +332,12 @@ const STR = {
   'allow.dupes':    ['%n duplicate line(s)', '%n خط تکراری'],
   'allow.dedupe':   ['Remove duplicates…', 'حذف تکراری‌ها…'],
   'allow.invalid':  ['%n unparsable line(s)', '%n خط غیرقابل تفسیر'],
+  'allow.redReview': ['Review…', 'بررسی…'],
+  'allow.redHint': ['Each is proxied anyway through the broader suffix beside it. Commenting them out changes nothing for clients; it only makes the list shorter.',
+    'هر کدام با پسوند گسترده‌تر کنارش به هر حال پروکسی می‌شود. توضیح کردنشان برای کلاینت‌ها چیزی را عوض نمی‌کند؛ فقط لیست کوتاه‌تر می‌شود.'],
+  'allow.redCover': ['Covered by', 'پوشش با'],
+  'allow.redAll':  ['Choose all', 'انتخاب همه'],
+  'allow.redGo':   ['Preview commenting out %n…', 'پیش‌نمایش توضیح کردن %n مورد…'],
   'allow.redundant':['%n entr(ies) already covered by a broader suffix',
                      '%n ورودی که از قبل توسط پسوند گسترده‌تری پوشش داده شده'],
   'allow.building': ['building plan…', 'در حال ساخت طرح…'],
@@ -565,6 +571,60 @@ const STR = {
   'ov.peer': ['Other server', 'سرور دیگر'],
   'ov.latest': ['Latest connections', 'آخرین اتصال‌ها'],
   'ov.trafficTitle': ['Traffic', 'ترافیک'],
+  'pg.title':  ['Network quality', 'کیفیت شبکه'],
+  'pg.sub':    ['ping from this server', 'پینگ از همین سرور'],
+  'pg.ms':     ['%n ms', '\u2066%n ms\u2069'],
+  'pg.now':    ['Now', 'الان'],
+  'pg.avg':    ['Average', 'میانگین'],
+  'pg.p95':    ['95% under', '۹۵٪ زیرِ'],
+  'pg.jitter': ['Jitter', 'نوسان'],
+  'pg.lost':   ['Lost', 'گم‌شده'],
+  'pg.range':  ['fastest – slowest', 'سریع‌ترین – کندترین'],
+  'pg.lostOf': ['%l of %s', '%l از %s'],
+  'pg.normal': ['Normal', 'عادی'],
+  'pg.slow':   ['Slow', 'کند'],
+  'pg.verySlow': ['Very slow', 'خیلی کند'],
+  'pg.losing': ['Losing packets', 'بسته گم می‌شود'],
+  'pg.down':   ['No answer', 'بی‌پاسخ'],
+  'pg.critical': ['Critical', 'بحرانی'],
+  'pg.lostKey': ['Packets lost', 'بستهٔ گم‌شده'],
+  'pg.waiting': ['Waiting for the first minutes', 'منتظر دقیقه‌های اول'],
+  'pg.setTitle': ['Network quality (Ping)', 'کیفیت شبکه (پینگ)'],
+  'pg.setHelp': ['Up to three places this server pings all the time. They get a chart on the Overview, and an event when a problem lasts three minutes.',
+    'تا سه مقصد که این سرور همیشه پینگ می‌کند. نمودارشان در نمای کلی می‌آید و اگر مشکلی سه دقیقه بماند، رویداد ثبت می‌شود.'],
+  'pg.enable': ['Ping this target', 'این مقصد پینگ شود'],
+  'pg.label':  ['Label', 'نام'],
+  'pg.ph1':    ['Tunnel exit', 'خروجی تونل'],
+  'pg.ph2':    ['Upstream DNS', 'DNS بالادستی'],
+  'pg.ph3':    ['Game server', 'سرور بازی'],
+  'pg.target': ['Address or hostname', 'آدرس یا نام دامنه'],
+  'pg.targetPh': ['IP or hostname', 'آدرس IP یا نام دامنه'],
+  'pg.method': ['Method', 'روش'],
+  'pg.icmp':   ['Ping (ICMP)', 'پینگ (ICMP)'],
+  'pg.tcp':    ['TCP connect', 'اتصال TCP'],
+  'pg.port':   ['Port', 'پورت'],
+  'pg.source': ['Sent from', 'از آدرسِ'],
+  'pg.auto':   ['Automatic', 'خودکار'],
+  'pg.latency': ['Latency (ms)', 'تأخیر (میلی‌ثانیه)'],
+  'pg.okMs':   ['Normal up to, ms', 'عادی تا، میلی‌ثانیه'],
+  'pg.warnMs': ['Warning up to, ms', 'هشدار تا، میلی‌ثانیه'],
+  'pg.lossPct': ['Loss (%)', 'گم‌شده (٪)'],
+  'pg.lossWarn': ['Loss: warning from, %', 'گم‌شدن: هشدار از، درصد'],
+  'pg.lossBad': ['Loss: critical from, %', 'گم‌شدن: بحرانی از، درصد'],
+  'pg.test':   ['Test now', 'الان تست کن'],
+  'pg.testing': ['Sending four packets…', 'در حال فرستادن چهار بسته…'],
+  'pg.answered': ['%n of %s answered, %a on average, jitter %j.', '%n از %s جواب آمد، میانگین %a، نوسان %j.'],
+  'pg.use':    ['Use %o / %w ms for this distance', 'برای این فاصله %o / %w میلی‌ثانیه بگذار'],
+  'pg.every':  ['One packet to each, every', 'به هر کدام یک بسته، هر'],
+  'pg.s5':     ['5 seconds', '۵ ثانیه'],
+  'pg.s10':    ['10 seconds', '۱۰ ثانیه'],
+  'pg.s15':    ['15 seconds', '۱۵ ثانیه'],
+  'pg.s30':    ['30 seconds', '۳۰ ثانیه'],
+  'pg.s60':    ['60 seconds', '۶۰ ثانیه'],
+  'pg.cost':   ['About %d small packets a day in all.', 'روی هم حدود %d بستهٔ کوچک در روز.'],
+  'hc.ping':   ['Network quality', 'کیفیت شبکه'],
+  'hc.ping?':  ['The ping targets of Settings: how long they take to answer, and how many packets are lost.',
+    'مقصدهای پینگِ تنظیمات: چقدر طول می‌کشد جواب بدهند و چند بسته گم می‌شود.'],
   'ov.failShare': ['Share failed', 'سهم ناموفق'],
   'ch.table': ['Show as a table', 'نمایش به‌صورت جدول'],
   'ov.partial': ['still filling', 'در حال تکمیل'],
@@ -936,10 +996,11 @@ function ago(ts) {
 }
 function bytes(n) {
   if (n == null) return '-';
-  if (n < 1024) return String(n);
-  if (n < 1048576) return (n / 1024).toFixed(1) + 'K';
-  if (n < 1073741824) return (n / 1048576).toFixed(1) + 'M';
-  return (n / 1073741824).toFixed(1) + 'G';
+  const [d, unit] = n < 1024 ? [1, 'B'] : n < 1048576 ? [1024, 'KB']
+    : n < 1073741824 ? [1048576, 'MB'] : [1073741824, 'GB'];
+  const s = `${d === 1 ? n : (n / d).toFixed(1)} ${unit}`;
+  /* Kept together in Persian text, where the unit would come first. */
+  return LANG === 'fa' ? `\u2066${s}\u2069` : s;
 }
 function emptyRow(cols, text) {
   return `<tr><td colspan="${cols}"><div class="empty">${esc(text)}</div></td></tr>`;
@@ -993,7 +1054,7 @@ const TAB_LOADERS = {
   backups: () => loadBackups(),
   ports: () => pollPortwatch(),
   peer: () => peerProbe(),
-  logs: () => { if ($('logOut').textContent === '—') loadLog(); },
+  'service-logs': () => { if ($('logOut').textContent === '—') loadLog(); },
   traffic: () => loadTraffic(),
   events: () => loadEvents(),
   audit: () => { loadAudit(); loadRegistry(); },
@@ -1011,10 +1072,17 @@ function groupOf(name) {
   const sub = document.querySelector(`.subtab[data-tab="${name}"]`);
   return sub ? sub.parentElement.dataset.group : null;
 }
+/** Up to 1.8 the Logs place was #activity, and #logs the service logs. The
+ *  read-only account has no Logs place: its old link still opens those. */
+function routeOf(hash, hasLogs) {
+  const route = String(hash || '').replace(/^activity(?=\/|\?|$)/, 'logs');
+  return !hasLogs && /^logs(\/|\?|$)/.test(route) ? 'service-logs' : route;
+}
+
 function showTab(name) {
-  /* A place may take a route after its name: #activity/ip/192.0.2.10. */
-  const route = String(name || '');
-  name = route.split('/')[0];
+  /* A place may take a route after its name: #logs/ip/192.0.2.10. */
+  const route = routeOf(name, !!$('tab-logs'));
+  name = route.split(/[/?]/)[0];
   if (!$('tab-' + name)) name = 'overview';
   if (name === TAB) {
     if (route !== name) announce('tab', route);
@@ -1038,9 +1106,14 @@ function showTab(name) {
     bar.classList.toggle('hidden', bar.dataset.group !== group));
   document.querySelectorAll('.panel').forEach((p) =>
     p.classList.toggle('active', p.id === 'tab-' + name));
-  if (location.hash.slice(1).split('/')[0] !== name) location.hash = name;
+  const at = location.hash.slice(1);
+  if (at !== route && at.split(/[/?]/)[0] !== name) {
+    /* An old link is replaced, so that Back does not come through it again. */
+    if (/^(activity|logs)(\/|\?|$)/.test(at)) history.replaceState(null, '', '#' + route);
+    else location.hash = name;
+  }
   if (TAB_LOADERS[name]) TAB_LOADERS[name]();
-  announce('tab', route.split('/')[0] === name ? route : name);
+  announce('tab', route.split(/[/?]/)[0] === name ? route : name);
 }
 document.querySelectorAll('.tab').forEach((btn) => {
   btn.addEventListener('click', () => { showTab(btn.dataset.tab); window.scrollTo(0, 0); });
@@ -1222,7 +1295,8 @@ const CHECKS = {
   dashboard: { name: () => t('hc.dashboard'), help: () => t('hc.dashboard?') },
   kernel: { name: () => t('hc.kernel'), help: () => t('hc.kernel?') },
   logs: { name: () => t('hc.logs'), help: () => t('hc.logs?') },
-  activity: { name: () => t('hc.activity'), help: () => t('hc.activity?'), more: 'activity' },
+  activity: { name: () => t('hc.activity'), help: () => t('hc.activity?'), more: 'logs' },
+  ping: { name: () => t('hc.ping'), help: () => t('hc.ping?') },
   warnings: { name: () => t('hc.warnings'), help: () => t('hc.warnings?') },
 };
 
@@ -1322,8 +1396,8 @@ function ipMenuOpen(btn) {
     if (!go) return;
     ipMenuClose();
     const now = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-    if (go.dataset.ipgo === 'profile') location.hash = 'activity/ip/' + encodeURIComponent(ip) + '?r=7d';
-    if (go.dataset.ipgo === 'complaint') location.hash = 'activity/complaint/' + encodeURIComponent(ip) + '/' + encodeURIComponent(now);
+    if (go.dataset.ipgo === 'profile') location.hash = 'logs/ip/' + encodeURIComponent(ip) + '?r=7d';
+    if (go.dataset.ipgo === 'complaint') location.hash = 'logs/complaint/' + encodeURIComponent(ip) + '/' + encodeURIComponent(now);
     if (go.dataset.ipgo === 'watch') { showTab('debug'); $('dbgClient').value = ip; dbgLoad(ip); }
     if (go.dataset.ipgo === 'copy' && navigator.clipboard) navigator.clipboard.writeText(ip);
   });
@@ -1345,7 +1419,7 @@ window.addEventListener('hashchange', ipMenuClose);
 /** Where in Logs a thing is: an address's or a name's profile, or what the
     search box understands. The read-only account has no Logs. */
 function logsHref(kind, value) {
-  return '#activity/' + kind + '/' + encodeURIComponent(value) + (kind === 'q' ? '' : '?r=7d');
+  return '#logs/' + kind + '/' + encodeURIComponent(value) + (kind === 'q' ? '' : '?r=7d');
 }
 function logsLink(kind, value, label) {
   if (READONLY || !value) return '';
@@ -1585,11 +1659,12 @@ function renderAllowIssues(d) {
       esc(d.invalid.map((x) => x[0]).join(', ')) + '</div>');
   }
   if (d.redundant.length) {
-    issues.push(`<div class="alert info">${t('allow.redundant', { n: d.redundant.length })}: ` +
-      esc(d.redundant.slice(0, 8).map((x) => `${x[0]} ⊂ ${x[1]}`).join(', ')) +
-      (d.redundant.length > 8 ? ' …' : '') + '</div>');
+    issues.push(`<div class="alert info">${t('allow.redundant', { n: d.redundant.length })}
+      <button class="ghost" id="redOpen" aria-expanded="${RED_OPEN}">${t('allow.redReview')}</button></div>
+      <div id="redBox" class="${RED_OPEN ? '' : 'hidden'}">${redundantHtml(d.redundant)}</div>`);
   }
   $('allowIssues').innerHTML = issues.join('');
+  redundantState();
   if ($('dedupe')) {
     $('dedupe').addEventListener('click', async () => {
       await preview('dedupe', '', '');
@@ -1597,6 +1672,47 @@ function renderAllowIssues(d) {
     });
   }
 }
+
+/** Entries that a broader one covers. Nothing is chosen for the operator, and
+ *  what they choose goes through the preview like every other change. */
+let RED_OPEN = false;
+const RED_CHOSEN = new Set();
+function redundantHtml(pairs) {
+  const have = new Set(pairs.map((x) => x[0]));
+  RED_CHOSEN.forEach((n) => { if (!have.has(n)) RED_CHOSEN.delete(n); });
+  return `<p class="hint">${t('allow.redHint')}</p>
+    <div class="scroll short"><table class="t"><thead><tr>
+      <th><input type="checkbox" id="redAll" ${WRITES} aria-label="${esc(t('allow.redAll'))}" ${RED_CHOSEN.size === pairs.length ? 'checked' : ''}></th>
+      <th>${t('col.suffix')}</th><th>${t('allow.redCover')}</th></tr></thead><tbody>
+    ${pairs.map(([name, cover]) => `<tr><td><input type="checkbox" data-red="${esc(name)}" ${WRITES}
+        aria-label="${esc(name)}" ${RED_CHOSEN.has(name) ? 'checked' : ''}></td>
+      <td class="name">${esc(name)}</td><td class="name">${esc(cover)}</td></tr>`).join('')}
+    </tbody></table></div>
+    <div class="btn-line"><button id="redGo" ${WRITES}></button></div>`;
+}
+function redundantState() {
+  if (!$('redGo')) return;
+  $('redGo').textContent = t('allow.redGo', { n: num(RED_CHOSEN.size) });
+  $('redGo').disabled = READONLY || !RED_CHOSEN.size;
+}
+$('allowIssues').addEventListener('click', async (e) => {
+  if (e.target.id === 'redOpen') {
+    RED_OPEN = !RED_OPEN;
+    $('redBox').classList.toggle('hidden', !RED_OPEN);
+    e.target.setAttribute('aria-expanded', String(RED_OPEN));
+  }
+  if (e.target.id === 'redGo') {
+    await preview('redundant', '', '', { names: [...RED_CHOSEN] });
+    $('planBox').scrollIntoView({ block: 'nearest' });
+  }
+});
+$('allowIssues').addEventListener('change', (e) => {
+  const boxes = [...$('allowIssues').querySelectorAll('[data-red]')];
+  if (e.target.id === 'redAll') boxes.forEach((b) => { b.checked = e.target.checked; });
+  boxes.forEach((b) => (b.checked ? RED_CHOSEN.add(b.dataset.red) : RED_CHOSEN.delete(b.dataset.red)));
+  if ($('redAll')) $('redAll').checked = boxes.length > 0 && boxes.every((b) => b.checked);
+  redundantState();
+});
 
 function renderAllow() {
   const f = $('allowFilter').value.trim().toLowerCase();
@@ -1617,14 +1733,14 @@ $('allowReload').addEventListener('click', loadAllow);
 
 let LAST_PLAN = null;
 
-async function preview(action, domain, note) {
+async function preview(action, domain, note, more) {
   const box = $('planBox');
   box.innerHTML = `<div class="alert info">${t('allow.building')}</div>`;
   let p;
   try {
     p = await api('/api/domains/preview', {
       method: 'POST',
-      body: { action, domain, comment: note !== undefined ? note : $('addNote').value },
+      body: { action, domain, comment: note !== undefined ? note : $('addNote').value, ...more },
     });
   } catch (e) {
     box.innerHTML = `<div class="alert error">${esc(e.message)}</div>`;
@@ -2150,7 +2266,7 @@ async function showLastStop(unit) {
   const out = $('logOut'), current = asking('log');
   out.textContent = t('logs.loading');
   $('logErr').innerHTML = '';
-  showTab('logs');
+  showTab('service-logs');
   try {
     const r = await api(`/api/services/${encodeURIComponent(unit)}/last-stop`);
     if (!current()) return;
@@ -2399,7 +2515,7 @@ function auditAgain(a) {
   const q = [f.ip, f.domain].filter((v) => v && v !== '*').join(' ');
   const at = /^complaint .*\bat=(\d{4}-\d\d-\d\d) (\d\d:\d\d)/.exec(a.target || '');
   if (at && f.ip) {
-    return ` <a class="link lg-xlink" href="#activity/complaint/${encodeURIComponent(f.ip)}/${encodeURIComponent(at[1] + 'T' + at[2])}">${t('audit.again')}</a>`;
+    return ` <a class="link lg-xlink" href="#logs/complaint/${encodeURIComponent(f.ip)}/${encodeURIComponent(at[1] + 'T' + at[2])}">${t('audit.again')}</a>`;
   }
   return q ? logsLink('q', q, t('audit.again')) : '';
 }

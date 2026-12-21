@@ -51,7 +51,7 @@ def _unknown_options(capsys, text: str) -> list[str]:
             continue
         words = [command]
         # Their options are those of a subcommand.
-        if command in ("peer", "logs-account", "activity"):
+        if command in ("peer", "logs-account", "activity", "ping"):
             words += re.findall(r"^\s*([a-z]+)", rest)[:1]
         if used - _options(capsys, *words):
             bad.append(f"{' '.join(words)} {sorted(used)}")

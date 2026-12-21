@@ -146,6 +146,22 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         h["local_now"] = time.strftime("%Y-%m-%dT%H:%M")
         return h
 
+    now_view, seen_now = overview.Now(cfg), set()
+
+    @app.get("/api/activity/now")
+    async def logs_now(request: Request, sess: dict = Depends(reader)):
+        """Before any search. In the audit log once a day for each sign-in:
+        the page asks again by itself."""
+        who = (sess.get("jti", ""), store.day_of(time.time()))
+        if who not in seen_now:
+            seen_now.difference_update(
+                [w for w in seen_now if w[1] != who[1]])
+            seen_now.add(who)
+            await audit(sess, request, "logs:now", "today",
+                        "today's busiest addresses and names, and the "
+                        "newest rows")
+        return await asyncio.to_thread(now_view.view)
+
     # -- searching -----------------------------------------------------
     def plan_search(body: dict, now: float) -> tuple[str, store.Query,
                                                     Callable, str]:

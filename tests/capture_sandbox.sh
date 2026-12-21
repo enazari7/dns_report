@@ -15,6 +15,7 @@
 #     [Service] section of deploy/smartdns-dashboard.service (PrivateTmp,
 #     ProtectHome, MemoryMax, CPUQuota, Nice, ...), finds that interface,
 #     reports every minute with no traffic at all, and records answers;
+#   - the ping monitor may ping, and connect, from inside those settings;
 #   - on an interface that does not exist it ends with exit code 3 and says
 #     why in its status file, without a traceback.
 #
@@ -37,8 +38,8 @@ UNIT=smartdns-capsandbox-$n
 RESP=""
 
 cleanup() {
-  systemctl stop "$UNIT.service" "$UNIT-bad.service" 2>/dev/null || true
-  systemctl reset-failed "$UNIT.service" "$UNIT-bad.service" 2>/dev/null || true
+  systemctl stop "$UNIT.service" "$UNIT-bad.service" "$UNIT-ping.service" 2>/dev/null || true
+  systemctl reset-failed "$UNIT.service" "$UNIT-bad.service" "$UNIT-ping.service" 2>/dev/null || true
   [ -n "$RESP" ] && kill "$RESP" 2>/dev/null || true
   ip link del "$VA" 2>/dev/null || true
   ip netns del "$NS" 2>/dev/null || true
@@ -198,6 +199,17 @@ sys.exit(0 if got == want and st["packets"] == 4
          and st.get("kernel_drops") == 0 else 1)
 EOF
 grep -q Traceback "$W/collect.log" && fail "a traceback in the collector's output"
+
+echo "== the ping monitor, under the same unit settings"
+for how in "--method icmp" "--method icmp --source $HERE" "--method tcp --port 9"; do
+  rm -f "$W/ping.log"
+  # shellcheck disable=SC2086 - the words of $how are options
+  systemd-run --quiet --wait --unit="$UNIT-ping" "${props[@]}" -p "StandardOutput=append:$W/ping.log" \
+    -p "StandardError=append:$W/ping.log" "$PY" -m smartdns_dash -c "$W/config.ini" \
+    ping test --host "$THERE" $how || { cat "$W/ping.log"; fail "ping $how"; }
+  cat "$W/ping.log"
+  grep -q "4 of 4 answered" "$W/ping.log" || fail "not every ping was answered ($how)"
+done
 
 echo "== an interface that does not exist, under the same unit settings"
 set +e

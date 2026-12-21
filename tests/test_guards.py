@@ -555,3 +555,81 @@ def test_a_dedupe_preview_of_bytes_that_are_not_utf_8(client, deployment):
     [row] = client.get("/api/audit", params={"action": "dedupe"}).json()[
         "entries"]
     assert row["outcome"] == "applied" and "again \ufffd" in row["diff"]
+
+
+# --------------------------------------------------------------------------
+# entries that a broader one covers (1.9.0)
+# --------------------------------------------------------------------------
+
+COVERED = """\
+example.com
+a.example.com
+b.a.example.com   # note
+# @group games
+c.example.com
+# @endgroup
+c.example.com
+other.example.net
+"""
+
+
+@pytest.mark.parametrize("names", [
+    ["a.example.com"], ["b.a.example.com"], ["c.example.com"],
+    # the nearest cover goes too: the root still covers both
+    ["a.example.com", "b.a.example.com"],
+    ["a.example.com", "b.a.example.com", "c.example.com"]])
+def test_covered_entries_go_and_nothing_stops_being_proxied(
+        deployment, names):
+    path = str(deployment.domains)
+    deployment.domains.write_text(COVERED)
+    before = dom.parse(path)
+    p = dom.build_redundant_plan(path, names)
+    assert p.ok, p.blockers
+    assert dom.apply_plan(p, path, str(deployment.backups),
+                          str(deployment.update_script), [])["ok"]
+    after = dom.parse(path)
+    assert set(after.active) == set(before.active) - set(names)
+    for name in before.active:
+        assert dom.match_suffix(name, after) or name == "other.example.net"
+        assert dom.match_suffix("x." + name, after)
+    # Commented out, with what covers it: nothing is lost.
+    text = deployment.domains.read_text()
+    assert all(line in text for line in COVERED.splitlines())
+    assert "covered by " in text
+
+
+@pytest.mark.parametrize("names", [
+    ["example.com"], ["other.example.net"], ["not.in.the.list"], [],
+    ["a.example.com", "example.com"],
+    ["a.example.com", "other.example.net"], [None, 7], ["", " "]])
+def test_an_entry_that_nothing_covers_is_never_taken_out(deployment, names):
+    deployment.domains.write_text(COVERED)
+    p = dom.build_redundant_plan(str(deployment.domains), names)
+    assert p.ok is False and p.blockers and not p.rendered
+
+
+def test_the_review_of_covered_entries_goes_through_every_guard(
+        client, deployment):
+    deployment.domains.write_text(COVERED)
+    listed = client.get("/api/domains").json()["redundant"]
+    assert ["a.example.com", "example.com"] in listed
+    body = {"action": "redundant", "names": ["a.example.com"]}
+    assert client.post("/api/domains/preview", json=body).status_code == 403
+    p = client.post("/api/domains/preview", headers=client.h, json=body
+                    ).json()
+    assert p["ok"] and "a.example.com" in p["diff"]
+    assert deployment.domains.read_text() == COVERED        # a preview only
+
+    def apply(confirm):
+        return client.post("/api/domains/apply", headers=client.h, json={
+            "token": p["token"], "confirm": confirm})
+    assert apply("yes").status_code == 400
+    assert deployment.domains.read_text() == COVERED
+    assert apply("disable-redundant").json()["ok"] is True
+    assert apply("disable-redundant").status_code == 400    # single use
+    assert "a.example.com" not in dom.parse(
+        str(deployment.domains)).active
+    assert len(list(deployment.backups.iterdir())) == 1
+    bad = client.post("/api/domains/preview", headers=client.h, json={
+        "action": "redundant", "names": "a.example.com"}).json()
+    assert bad["ok"] is False

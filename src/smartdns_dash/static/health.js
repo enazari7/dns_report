@@ -14,7 +14,7 @@ const HC_OPEN = {};         // what the user opened or closed, by check
 let RES = null;             // GET /api/resources
 let RES_HOURS = 3;
 /* A tile that has a place of its own links to it. */
-const MORE_TAB = { activity: 'tab.activity' };
+const MORE_TAB = { logs: 'tab.logs' };
 
 /* ================= checks ================= */
 async function loadHealth() {
@@ -114,7 +114,7 @@ async function loadResources() {
 }
 
 const asPercent = (v) => t('u.pct', { n: Math.round(v * 10) / 10 });
-const asBytes = (v) => bytes(v) + (v < 1024 ? 'B' : '');
+const asBytes = bytes;
 const asNumber = (v) => num(Math.round(v * 100) / 100);
 
 /** One chart per unit: first the server's, then the dashboard's own. */

@@ -20,6 +20,7 @@ import socket
 import sqlite3
 import threading
 import time
+from array import array
 from collections import deque
 
 from ..sources import domains as dom
@@ -460,6 +461,64 @@ def _seed_samples(store, now: float, days: int, rng: random.Random) -> None:
             "db_bytes": int(max(4e6, 3.4e7 - 2.2e6 * left)),
         })
     store.add_samples(rows)
+
+
+# Three places to ping: the config, the usual answer in ms, how much it varies.
+PING = (
+    ({"host": "198.51.100.40", "label": "Tunnel exit", "source": LOCAL_IP,
+      "ok_ms": 80, "warn_ms": 150}, 58, 2.5),
+    ({"host": "203.0.113.53", "label": "Upstream DNS",
+      "ok_ms": 40, "warn_ms": 80}, 21, 1.0),
+    ({"host": "game.example.net", "label": "Game server", "method": "tcp",
+      "tcp_port": 443, "ok_ms": 120, "warn_ms": 180}, 96, 3.5),
+)
+
+
+PING_SHIFT = [0]            # with trouble: the bad quarter is now
+
+
+def ping_answer(slot: int, ts: float, now: float,
+                rng: random.Random) -> float | None:
+    """One made-up answer in ms, or None. The evening is slower through the
+    tunnel, and the game server had a bad quarter of an hour."""
+    base, vary = PING[slot][1:]
+    hour, ago = ts % 86400 / 3600 + 3.5, (now - ts) / 60
+    rtt = base + abs(rng.gauss(0, vary)) + (
+        rng.uniform(5, 30) if rng.random() < 0.01 else 0)
+    loss = 0.0015
+    if slot == 0:
+        rtt += 13 * max(0, 1 - abs(hour - 21) / 2.2)
+        if 95 < ago < 125:                      # one congested half hour
+            rtt += 75 * (1 - abs(ago - 110) / 15) + rng.uniform(0, 22)
+            loss = 0.05
+    if slot == 1 and 200 < ago < 206:
+        loss = 0.4
+    if slot == 2:
+        ago += PING_SHIFT[0]
+        if 34 < ago < 48:
+            rtt, loss = rtt + 62 + rng.uniform(0, 50), 0.22
+        if 30 < ago <= 34:
+            loss = 1.0
+    return None if rng.random() < loss else rtt
+
+
+def seed_ping(path: str, days: int = 7, seed: int = 11) -> None:
+    from .. import ping
+    from ..store import Store
+    rng, now = random.Random(seed), time.time()
+    first = int(now // 60) * 60 - days * 86400
+    rows = []
+    for i, (conf, _, _) in enumerate(PING):
+        key = ping.Target(i + 1, conf["host"], method=conf.get("method", "icmp"),
+                          source=conf.get("source", "")).key
+        for ts in range(first, int(now // 60) * 60, 60):
+            got = [ping_answer(i, ts + 10 * n, now, rng) for n in range(6)]
+            rows.append((key, ts, array("H", [
+                ping.LOST if a is None else round(a * ping.UNIT)
+                for a in got]).tobytes()))
+    store = Store(path)
+    store.add_ping(rows)
+    store.close()
 
 
 # Names a client also looks up that are not proxied: answered upstream.

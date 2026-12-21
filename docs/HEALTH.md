@@ -82,6 +82,11 @@ connection table are critical from 97% on.
 more than 70% of its memory limit for 10 minutes. Copies of files that the
 kernel can drop at any time do not count for that; the chart shows them.
 
+**Network quality.** The ping targets of Settings, if there are any: slow, losing
+packets or not answering for three minutes or more. It is also run at once when
+that changes. It does not count for the verdict on the server. A target that
+cannot be pinged at all, for example a name that does not resolve, is a warning.
+
 ### Every 10 minutes (`relay_minutes`)
 
 **Relay and direct rules.** Runs `setup-udp-relay.sh --check`, never without

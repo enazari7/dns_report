@@ -10,7 +10,7 @@
 (function () {
   'use strict';
   const B = document.body;
-  const ROOT = document.getElementById('tab-activity');
+  const ROOT = document.getElementById('tab-logs');
   if (!ROOT) return;
   const CSRF = B.dataset.csrf;
   const BASE = B.dataset.base || '';
@@ -31,7 +31,9 @@
     'lg.never': ['none yet', 'هنوز هیچ'],
     'lg.ago': ['%s ago', '%s پیش'],
     'lg.today': ['Today, since %t', 'امروز، از %t'],
-    'lg.todayHint': ['A log day starts at midnight UTC: %t here.', 'هر روز لاگ از نیمه‌شب UTC شروع می‌شود: این‌جا %t.'],
+    'lg.todayHint': ['All four are of the log\'s own day, which starts at midnight UTC: %t in this server\'s time zone. “Today” in a search is the server\'s day, from 00:00.',
+      'هر چهار عدد مال روز خود لاگ است که از نیمه‌شب UTC شروع می‌شود: %t به وقت همین سرور. «امروز» در جست‌وجو روز سرور است، از 00:00.'],
+    'lg.counting': ['Still being counted: this day was begun by an older version.', 'هنوز در حال شمارش: این روز را نسخهٔ قدیمی‌تر شروع کرده.'],
     'lg.answers': ['DNS answers', 'جواب DNS'],
     'lg.conns': ['proxied connections', 'اتصال از طریق ما'],
     'lg.ips': ['addresses', 'آدرس'],
@@ -101,6 +103,10 @@
     'lg.timeline': ['Addresses per hour', 'آدرس در هر ساعت'],
     'lg.timelineDay': ['Addresses per day', 'آدرس در هر روز'],
     'lg.subnames': ['Names under it', 'نام‌های زیرمجموعه'],
+    'lg.nowIps': ['Busiest addresses today', 'شلوغ‌ترین آدرس‌های امروز'],
+    'lg.nowNames': ['Most asked names today', 'پرتکرارترین نام‌های امروز'],
+    'lg.nowRows': ['Newest rows', 'تازه‌ترین ردیف‌ها'],
+    'lg.nowNone': ['Nothing recorded today yet.', 'امروز هنوز چیزی ثبت نشده.'],
     'lg.topIps': ['Busiest addresses', 'شلوغ‌ترین آدرس‌ها'],
     'lg.topNames': ['Most used names', 'پرکاربردترین نام‌ها'],
     'lg.rows': ['Rows %a–%b of %n, in time order', 'ردیف‌های %a تا %b از %n، به ترتیب زمان'],
@@ -231,13 +237,15 @@
     return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => (
       { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
+  /* A number and its unit in Persian text: without this the unit comes first. */
+  const ltr = (s) => (LANG === 'fa' ? `\u2066${s}\u2069` : s);
   function size(n) {
     if (n == null) return '–';
     const u = [[1 << 30, 'GB'], [1 << 20, 'MB'], [1 << 10, 'KB']];
     for (const [d, s] of u) {
-      if (n >= d) return `${num(Math.round(n / d * 10) / 10)} ${s}`;
+      if (n >= d) return ltr(`${num(Math.round(n / d * 10) / 10)} ${s}`);
     }
-    return `${num(n)} B`;
+    return ltr(`${num(n)} B`);
   }
   function short(n) {
     if (n >= 1e6) return num(Math.round(n / 1e5) / 10) + (LANG === 'fa' ? ' م' : ' M');
@@ -425,6 +433,8 @@
         ${p.action === 'settings' && isOp ? `<button class="ghost end" data-lg-mode="settings">${t('lg.openSettings')}</button>` : ''}
       </div>`).join('');
     $('lgProblems').innerHTML = probs;
+    const dayStart = `${td.since || '00:00'} ${td.zone || ''}`.trim();
+    const counted = (n) => (td.whole === false ? `<span title="${esc(t('lg.counting'))}">…</span>` : short(n || 0));
     $('lgHead').innerHTML = `
       <div class="lg-blk lg-state lv-${lv}">
         <div class="lg-big"><span class="dot ${lv === 'ok' ? 'live' : lv}"></span>${esc(stateWord())}
@@ -439,12 +449,12 @@
         </dl>
       </div>
       <div class="lg-blk lg-today">
-        <div class="lg-label">${t('lg.today', { t: mono(td.since || '00:00') })}
-          ${td.since && td.since !== '00:00' ? `<button class="help-q" aria-expanded="false" data-lg-fold="lgDayWhy">?</button>` : ''}</div>
-        <div id="lgDayWhy" class="meta hidden">${t('lg.todayHint', { t: mono(td.since || '') })}</div>
+        <div class="lg-label"><span>${t('lg.today', { t: mono(dayStart) })}</span>
+          <button class="help-q" aria-expanded="false" data-lg-fold="lgDayWhy">?</button></div>
+        <div id="lgDayWhy" class="meta hidden">${t('lg.todayHint', { t: mono(dayStart) })}</div>
         <div class="lg-nums">
-          <div><b>${short(td.answers || 0)}</b><span>${t('lg.answers')}</span></div>
-          <div><b>${short(td.conns || 0)}</b><span>${t('lg.conns')}</span></div>
+          <div><b>${counted(td.answers)}</b><span>${t('lg.answers')}</span></div>
+          <div><b>${counted(td.conns)}</b><span>${t('lg.conns')}</span></div>
           <div><b>${short(td.ips || 0)}</b><span>${t('lg.ips')}</span></div>
           <div><b>${short(td.names || 0)}</b><span>${t('lg.names')}</span></div>
         </div>
@@ -484,12 +494,12 @@
   }
 
   function route(r) {
-    const h = 'activity' + (r ? '/' + r : '');
+    const h = 'logs' + (r ? '/' + r : '');
     if (location.hash.slice(1) !== h) history.replaceState(null, '', '#' + h);
   }
 
-  /** #activity/ip/192.0.2.10?r=7d, #activity/domain/example.com,
-      #activity/complaint/192.0.2.10/2026-12-05T14:20, #activity/settings */
+  /** #logs/ip/192.0.2.10?r=7d, #logs/domain/example.com,
+      #logs/complaint/192.0.2.10/2026-12-05T14:20, #logs/settings */
   function follow(hash) {
     const [path, qs] = String(hash || '').split('?');
     const parts = path.split('/').slice(1).map(decodeURIComponent);
@@ -510,6 +520,7 @@
     if (what === 'domain' && a) { $('lgQ').value = a; run(); }
     /* Anything else the box understands: a time slice, an address and a name. */
     if (what === 'q' && a) { $('lgQ').value = a; run(); }
+    if (!what && !LAST) loadNow();
   }
 
   /* ================= search ================= */
@@ -532,6 +543,28 @@
     }
     if (q.range) req.range = q.range;
     return req;
+  }
+
+  /* ================= before any search ================= */
+  let NOW = null, NOW_ON = false;
+  async function loadNow() {
+    NOW_ON = true;
+    try { NOW = await api('/api/activity/now'); } catch (e) { NOW = null; }
+    if (NOW_ON) drawNow();
+  }
+
+  function drawNow() {
+    if (!NOW) return;
+    const pick = (kind, v) => `<button class="link mono" dir="ltr" data-lg-${kind}="${esc(v)}">${esc(v)}</button>`;
+    const table = (title, name, rows) => `<div class="card"><h2>${title}</h2><table class="t lg-top"><thead><tr>
+      <th>${t(name)}</th><th class="num">${t('col.n')}</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    $('lgOut').innerHTML = !NOW.rows.length ? `<div class="card"><div class="empty">${t('lg.nowNone')}</div></div>`
+      : `<div class="split">${table(t('lg.nowIps'), 'col.ip', NOW.ips.map((e) => `<tr><td>${pick('ip', e.ip)}</td>
+          <td class="num">${num(e.n)}</td></tr>`).join(''))}
+        ${table(t('lg.nowNames'), 'col.name', NOW.names.map((e) => `<tr><td class="name">${pick('domain', e.name)}</td>
+          <td class="num">${num(e.n)}</td></tr>`).join(''))}</div>
+      <div class="card"><h2>${t('lg.nowRows')}</h2><div class="scroll-x"><table class="t lg-rows">${rowsHead(false)}
+        <tbody>${NOW.rows.map((r) => `<tr class="${failedRow(r) ? 'lg-failrow' : ''}">${rowCells(r, pick)}</tr>`).join('')}</tbody></table></div></div>`;
   }
 
   function drawSays() {
@@ -568,6 +601,7 @@
 
   async function job(req, out, draw) {
     if (JOB) JOB.dropped = true;
+    NOW_ON = false;
     const me = JOB = { dropped: false };
     out.innerHTML = `<div class="alert info lg-busy"><span>${t('lg.working', { p: '' })}</span>
       <button class="ghost" id="lgStop">${t('lg.cancel')}</button></div>`;
@@ -794,6 +828,13 @@
       : `<span class="tag bad">${esc(t('k.failed', { r: r.result }))}</span>`);
   }
 
+  const rowsHead = (more) => `<thead><tr><th>${t('col.when')}</th><th>${t('col.ip')}</th><th>${t('col.name')}</th>
+    <th>${t('col.what')}</th><th class="num">${t('col.n')}</th>${more ? '<th></th>' : ''}</tr></thead>`;
+  /** `link(kind, value)`: how an address or a name leads to its profile. */
+  const rowCells = (r, link) => `<td dir="ltr" class="mono">${esc(r.when)}</td>
+    <td dir="ltr" class="mono">${link ? link('ip', r.ip) : esc(r.ip)}</td>
+    <td dir="ltr" class="name mono">${link && r.name ? link('domain', r.name) : esc(r.name || '-')}</td><td>${what(r)}</td>
+    <td class="num">${r.kind === 'dns' ? num(r.count) : ''}</td>`;
   function rowsCard(res, paged) {
     if (!res.rows || !res.rows.length) return `<div class="card"><div class="empty">${t('lg.nothing')}</div></div>`;
     const a = (res.offset || 0) + 1, b = (res.offset || 0) + res.rows.length;
@@ -803,12 +844,8 @@
       ${paged ? `<button class="ghost" data-lg-page="${Math.max(0, (res.offset || 0) - (res.page || 500))}" ${res.offset ? '' : 'disabled'}>${t('lg.prev')}</button>
       <button class="ghost" data-lg-page="${b}" ${b < total ? '' : 'disabled'}>${t('lg.next')}</button>` : ''}
       <button class="ghost" data-lg-csv>${t('lg.csv')}</button></div></div>
-      <div class="scroll tall"><table class="t lg-rows"><thead><tr>
-      <th>${t('col.when')}</th><th>${t('col.ip')}</th><th>${t('col.name')}</th><th>${t('col.what')}</th><th class="num">${t('col.n')}</th><th></th>
-      </tr></thead><tbody>${res.rows.map((r, i) => `<tr class="${failedRow(r) ? 'lg-failrow' : ''}">
-        <td dir="ltr" class="mono">${esc(r.when)}</td><td dir="ltr" class="mono">${esc(r.ip)}</td>
-        <td dir="ltr" class="name mono">${esc(r.name || '-')}</td><td>${what(r)}</td>
-        <td class="num">${r.kind === 'dns' ? num(r.count) : ''}</td>
+      <div class="scroll tall"><table class="t lg-rows">${rowsHead(true)}<tbody>${res.rows.map((r, i) => `<tr class="${failedRow(r) ? 'lg-failrow' : ''}">
+        ${rowCells(r)}
         <td><button class="icon-btn lg-copy" data-lg-copy="${i}" title="${esc(t('lg.copy'))}">⧉</button></td></tr>`).join('')}</tbody></table></div></div>`;
   }
   const failedRow = (r) => (r.kind === 'dns' ? (r.rcode === 'SERVFAIL' || r.rcode === 'REFUSED') : r.result !== 'ok');
@@ -1079,6 +1116,7 @@
       el.setAttribute('aria-expanded', String(open));
       return;
     }
+    if (d.lgDomain) { e.preventDefault(); setMode('search'); $('lgQ').value = d.lgDomain; drawSays(); run(); return; }
     if (d.lgIp) { e.preventDefault(); setMode('search'); $('lgQ').value = d.lgIp; drawSays(); run(); return; }
     if (d.lgPick && LAST) {
       const req = Object.assign({}, LAST.req, { view: 'rows', domain: d.lgPick === '(no SNI)' ? '' : d.lgPick });
@@ -1116,6 +1154,8 @@
 
   $('lgForm').addEventListener('submit', (e) => { e.preventDefault(); run(); });
   $('lgQ').addEventListener('input', drawSays);
+  /* The box was emptied with its own ✕: back to what is there before a search. */
+  $('lgQ').addEventListener('search', () => { if (!$('lgQ').value) { LAST = null; route(''); loadNow(); } });
   $('lgFailed').addEventListener('change', () => { FILTERS.failed = $('lgFailed').checked; if (LAST && LAST.req.view !== 'complaint') run(); });
   $('lgCForm').addEventListener('submit', (e) => { e.preventDefault(); runComplaint(); });
 
@@ -1126,6 +1166,7 @@
     drawHeader();
     drawSays();
     drawRecent();
+    if (NOW_ON) drawNow();
     if (LAST && MODE !== 'settings') {
       if (LAST.req.view === 'complaint') drawComplaint(LAST.res, LAST.req, $('lgCOut'));
       else drawResult(LAST.res, LAST.req, $('lgOut'));
@@ -1139,10 +1180,10 @@
     if (!H) loadHeader().then(() => { applyStrings(); follow(hash); });
     else { loadHeader(); follow(hash); }
     clearInterval(timer);
-    timer = setInterval(() => { if (!ROOT.classList.contains('active') && !STANDALONE) { clearInterval(timer); return; } loadHeader(); }, 15000);
+    timer = setInterval(() => { if (!ROOT.classList.contains('active') && !STANDALONE) { clearInterval(timer); return; } loadHeader(); if (NOW_ON && !document.hidden) loadNow(); }, 15000);
   }
   document.addEventListener('sd:tab', (e) => {
-    if (String(e.detail).split('/')[0] === 'activity') opened(location.hash.slice(1));
+    if (String(e.detail).split('/')[0] === 'logs') opened(location.hash.slice(1));
   });
   document.addEventListener('sd:redraw', () => { LANG = localStorage.getItem('sd_lang') || LANG; applyStrings(); });
   window.LogsPlace = { parse, says, open: opened };
@@ -1169,7 +1210,7 @@
     });
     applyLang();
     ROOT.classList.add('active');
-    opened(location.hash.slice(1) || 'activity');
+    opened(location.hash.slice(1) || 'logs');
     window.addEventListener('hashchange', () => follow(location.hash.slice(1)));
   }
 })();

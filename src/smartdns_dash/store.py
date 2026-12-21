@@ -174,6 +174,19 @@ CREATE TABLE IF NOT EXISTS sample_peaks (
     ts    INTEGER NOT NULL,
     PRIMARY KEY (day, field)
 );
+
+-- Ping (1.9.0): one row per target and minute, with every answer of that
+-- minute as two bytes. See ping.py. An older version leaves both alone.
+CREATE TABLE IF NOT EXISTS ping_targets (
+    id  INTEGER PRIMARY KEY,
+    key TEXT NOT NULL UNIQUE
+);
+CREATE TABLE IF NOT EXISTS ping_minutes (
+    target INTEGER NOT NULL,
+    ts     INTEGER NOT NULL,
+    rtts   BLOB NOT NULL,
+    PRIMARY KEY (target, ts)
+) WITHOUT ROWID;
 """.replace("@FIELDS@", ", ".join(f"{f} REAL" for f in FIELDS))
 
 MINUTES_KEPT_S = 86400
@@ -553,6 +566,30 @@ class Store:
         return {r["field"]: {"value": r["value"], "ts": r["ts"]}
                 for r in rows}
 
+    # -- ping ----------------------------------------------------------
+    def add_ping(self, rows: list[tuple[str, int, bytes]]) -> None:
+        """[(target key, minute, answers)], in one transaction."""
+        if not self.enabled or self._conn is None:
+            return
+        try:
+            with self._lock, self._conn:
+                self._conn.executemany(
+                    "INSERT OR IGNORE INTO ping_targets(key) VALUES (?)",
+                    [(k,) for k in {k for k, *_ in rows}])
+                self._conn.executemany(
+                    "INSERT OR REPLACE INTO ping_minutes(target, ts, rtts) "
+                    "SELECT id, ?, ? FROM ping_targets WHERE key = ?",
+                    [(ts, blob, key) for key, ts, blob in rows])
+        except (sqlite3.Error, ValueError) as exc:
+            self.error = str(exc)
+
+    def ping_minutes(self, key: str, since: float) -> list[tuple[int, bytes]]:
+        rows = self._read(
+            "SELECT ts, rtts FROM ping_minutes WHERE ts >= ? AND target = "
+            "(SELECT id FROM ping_targets WHERE key = ?) ORDER BY ts",
+            (int(since), key))
+        return [(r["ts"], r["rtts"]) for r in rows]
+
     # -- audit ---------------------------------------------------------
     def audit(self, actor: str, action: str, outcome: str, target: str = "",
               actor_ip: str = "", detail: str = "", diff: str = "",
@@ -783,6 +820,7 @@ class Store:
             ("traffic", "bucket", bucket_cutoff),
             ("sni_traffic", "bucket", bucket_cutoff),
             ("audit", "ts", cutoff),
+            ("ping_minutes", "ts", bucket_cutoff),
         ):
             cur = self._exec(f"DELETE FROM {table} WHERE {col} < ?", (val,))
             out[table] = cur.rowcount if cur is not None else 0

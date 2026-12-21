@@ -473,6 +473,26 @@ def dedupe_note(lines: int, names: int) -> Msg:
         "می‌شوند.")
 
 
+NOTHING_CHOSEN = M("No entry was chosen.", "هیچ موردی انتخاب نشده.")
+
+
+def not_redundant(names: list[str]) -> Msg:
+    shown = ", ".join(names[:20]) + (" ..." if len(names) > 20 else "")
+    return M(
+        f"No other entry covers these, so they would stop being proxied: "
+        f"{shown}. Nothing was changed; load the list again.",
+        f"هیچ مورد دیگری این‌ها را پوشش نمی‌دهد و از پروکسی می‌افتادند: {shown}. "
+        "چیزی تغییر نکرد؛ لیست را دوباره بارگذاری کن.")
+
+
+def redundant_note(n: int) -> Msg:
+    return M(
+        f"{n} covered entries are commented out, not deleted. Every one stays "
+        "proxied through the broader suffix named in its line.",
+        f"{fa(n)} مورد تکراری به توضیح تبدیل می‌شود و حذف نمی‌شود. همه همچنان با "
+        "پسوند گسترده‌تری که در خطشان نوشته می‌شود پروکسی می‌شوند.")
+
+
 DEDUPE_ONE_SERVER = M(
     "The other server's file may have different duplicates. Remove them "
     "there, in its own dashboard.",
@@ -697,9 +717,9 @@ PASTE_TOO_LARGE = M("pasted list is implausibly large",
                     "لیست چسبانده‌شده بیش از اندازه بزرگ است")
 PREVIEW_ACTIONS = M(
     "action must be add, disable, enable, tag, group-disable, group-enable "
-    "or dedupe",
+    "dedupe or redundant",
     "action باید یکی از add، disable، enable، tag، group-disable، "
-    "group-enable یا dedupe باشد")
+    "group-enable، dedupe یا redundant باشد")
 BACKUP_NOT_FOUND = M("backup not found", "این پشتیبان پیدا نشد")
 PW_ACTIONS = M("action must be 'start' or 'stop'",
                "action باید 'start' یا 'stop' باشد")
