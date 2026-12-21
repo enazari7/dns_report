@@ -17,9 +17,9 @@ Implementation notes:
   pure-Python way to do this without raw sockets and a lot more code.
 * A capture is bounded by ``max_runtime_s`` so a forgotten watcher cannot run
   forever on a box that also carries live traffic.
-* The BPF filter is built from a validated client IP only - never from free
-  text, and never with an IPv6 scope id, which is free text after the `%` -
-  so there is no filter-injection surface.
+* SYNs over IPv4 and IPv6. The BPF filter is built from a validated client
+  IP only - never from free text, and never with an IPv6 scope id, which is
+  free text after the `%` - so there is no filter-injection surface.
 """
 
 from __future__ import annotations
@@ -55,8 +55,15 @@ def available() -> str | None:
     return None
 
 
+# A SYN (or SYN-ACK), over IPv4 or IPv6. libpcap reads tcp[] of IPv4 only;
+# for IPv6 the flags are at 40 + 13 when TCP follows the fixed header (next
+# header 6): no extension headers, as SYNs have.
+SYN = ("(tcp[tcpflags] & tcp-syn != 0 or "
+       "(ip6 and ip6[6] == 6 and ip6[53] & 0x02 != 0))")
+
+
 def build_filter(client_ip: str | None, ignore_ports: Sequence[int]) -> str:
-    parts = ["tcp[tcpflags] & tcp-syn != 0"]
+    parts = [SYN]
     if client_ip:
         ip = ipaddress.ip_address(client_ip)  # raises on anything unsafe
         if getattr(ip, "scope_id", None) is not None:

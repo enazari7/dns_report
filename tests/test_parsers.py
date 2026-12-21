@@ -391,7 +391,8 @@ def test_bpf_filter_shape():
     f = pw.build_filter("1.2.3.4", [53, 80, 443])
     assert "host 1.2.3.4" in f
     assert "not port 443" in f
-    assert f.startswith("tcp[tcpflags] & tcp-syn != 0")
+    # A SYN over IPv4 or over IPv6 (1.9.2; it was IPv4 alone).
+    assert f.startswith("(tcp[tcpflags] & tcp-syn != 0 or (ip6 and ")
 
 
 def test_unanswered_syn_is_reported_with_a_verdict():
@@ -496,3 +497,59 @@ def test_tcpdump_is_asked_for_lines_with_flags(tcpdump):
     _until(lambda: tcpdump.exists() and tcpdump.read_text())
     w.stop()
     assert "-q" not in tcpdump.read_text().split()
+
+
+def test_lines_written_to_the_old_file_after_a_rename_are_read(tmp_path,
+                                                               monkeypatch):
+    """The proxy keeps writing to the renamed file until it is told to
+    reopen: those lines are read too, then the old file is let go."""
+    log = tmp_path / "https_access.log"
+    old = tmp_path / "https_access.log.1"
+    log.write_text("")
+    t = slog.Tailer(str(log), from_end=True)
+    t.read_new()
+    _write(log, REFERENCE_LINE.replace("sg.msdkfaas.com", "a.example.com"))
+    log.rename(old)
+    log.write_text("")
+    # Into the old one, half a line of it before the tailer looks.
+    _write(old, REFERENCE_LINE.replace("sg.msdkfaas.com", "b.example.com"))
+    with open(old, "a", encoding="utf-8") as fh:
+        fh.write(REFERENCE_LINE.replace("sg.msdkfaas.com", "c.example.com")
+                 [:30])
+    _write(log, REFERENCE_LINE.replace("sg.msdkfaas.com", "new.example.com"))
+    got = [r["sni"] for r in t.read_new()]
+    assert sorted(got) == ["a.example.com", "b.example.com",
+                           "new.example.com"]
+    # The rest of the half line, and more, before the proxy reopens.
+    with open(old, "a", encoding="utf-8") as fh:
+        fh.write(REFERENCE_LINE.replace("sg.msdkfaas.com", "c.example.com")
+                 [30:] + "\n")
+    _write(old, REFERENCE_LINE.replace("sg.msdkfaas.com", "d.example.com"))
+    assert [r["sni"] for r in t.read_new()] == ["c.example.com",
+                                                "d.example.com"]
+    assert t._old is not None
+    # Quiet for long enough: closed, and nothing read twice.
+    monkeypatch.setattr(slog.Tailer, "OLD_QUIET_S", 0)
+    _write(log, REFERENCE_LINE.replace("sg.msdkfaas.com", "e.example.com"))
+    assert [r["sni"] for r in t.read_new()] == ["e.example.com"]
+    assert t._old is None and t.rotations == 1
+    _write(old, REFERENCE_LINE.replace("sg.msdkfaas.com", "late.example.com"))
+    assert t.read_new() == []
+
+
+def test_the_port_watch_sees_ipv6_too():
+    f = pw.build_filter("2001:db8::23", [53])
+    assert f == ("(tcp[tcpflags] & tcp-syn != 0 or (ip6 and ip6[6] == 6 and "
+                 "ip6[53] & 0x02 != 0)) and host 2001:db8::23 and not port 53")
+    with pytest.raises(ValueError):
+        pw.build_filter("fe80::1%eth0", [53])
+    w = pw.PortWatcher(timeout_s=0)
+    w._handle("15:17:14.1 IP6 2001:db8::23.40000 > 2001:db8::53.8080: "
+              "Flags [S], seq 1, win 64800, length 0")
+    w._handle("15:17:14.2 IP6 2001:db8::23.40001 > 2001:db8::53.9999: "
+              "Flags [S], seq 1, win 64800, length 0")
+    w._handle("15:17:14.3 IP6 2001:db8::53.9999 > 2001:db8::23.40001: "
+              "Flags [S.], seq 2, ack 2, win 64800, length 0")
+    rows = {r["dport"]: r for r in w.snapshot()["rows"]}
+    assert rows[8080]["unanswered"] == 1 and 9999 not in rows
+    assert rows[8080]["dst_ip"] == "2001:db8::53"

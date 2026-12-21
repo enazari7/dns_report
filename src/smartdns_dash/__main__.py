@@ -201,6 +201,12 @@ def main(argv: list[str] | None = None) -> int:
             if pw != again:
                 print("passwords do not match", file=sys.stderr)
                 return 1
+        if len(pw) < identity.MIN_PASSWORD or len(pw) > auth.MAX_PASSWORD:
+            # The same bounds as a new identity's password and the login.
+            print(f"refused: a password needs {identity.MIN_PASSWORD} to "
+                  f"{auth.MAX_PASSWORD} characters; nothing was made",
+                  file=sys.stderr)
+            return 2
         if len(pw) < 12:
             print("warning: shorter than 12 characters. If this dashboard is "
                   "reachable from outside, use a long random password.",

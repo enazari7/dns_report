@@ -52,3 +52,38 @@ def test_cli_report(deployment, capsys):
     _history(cfg.history_path, time.time())
     assert main(["-c", str(deployment.config), "report", "--days", "1"]) == 0
     assert "games and vendors" in capsys.readouterr().out
+
+
+def test_without_the_allow_list_nothing_is_called_unmatched(
+        tmp_path, deployment):
+    now = time.time()
+    db = tmp_path / "h.db"
+    _history(db, now)
+    d = report.collect(str(db), str(tmp_path / "gone.txt"), days=14, now=now)
+    assert d["list_error"] and "gone.txt" in d["list_error"]
+    assert d["unmatched"] == [] and d["entries"] == []
+    assert d["total_conns"] == 11                  # the rest is all there
+    text = report.render(d)
+    assert "NOT matched" not in text
+    assert "the allow-list cannot be read" in text
+
+
+def test_an_empty_window_is_said_and_is_no_failure(deployment, capsys):
+    from smartdns_dash.config import load
+    cfg = load(str(deployment.config))
+    _history(cfg.history_path, time.time() - 5 * 86400)
+    assert main(["-c", str(deployment.config), "report", "--days", "1"]) == 0
+    out = capsys.readouterr().out
+    assert "no proxied connection recorded in the last 1 days" in out
+
+
+def test_hash_password_refuses_an_empty_or_short_one(capsys, monkeypatch):
+    import getpass
+    monkeypatch.setattr(getpass, "getpass", lambda prompt="": "")
+    assert main(["hash-password"]) == 2                 # typed nothing
+    assert "refused: a password needs 8 to 1024" in capsys.readouterr().err
+    assert main(["hash-password", "--password", "short"]) == 2
+    assert main(["hash-password", "--password", "x" * 2000]) == 2
+    assert "password_hash" not in capsys.readouterr().out
+    assert main(["hash-password", "--password", "a long pass phrase"]) == 0
+    assert "password_hash = " in capsys.readouterr().out

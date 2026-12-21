@@ -1451,3 +1451,29 @@ def test_dns_problems_are_not_repeated_while_dnsdist_is_down(
             for status in ({}, down)]
     state.store.close()
     assert both == [{"health:dns"}, {"service:dnsdist:down"}]
+
+
+def test_a_round_that_finds_the_run_taken_runs_right_after(center,
+                                                          monkeypatch):
+    """The ping check run again on its own held the lock when the round was
+    due: the round runs at the next look, not five minutes later."""
+    center.run()
+    t = [time.time()]
+    monkeypatch.setattr(healthcenter.time, "time", lambda: t[0])
+    center.due(t[0])                         # the clock begins
+    t[0] += 3600                             # a round is due
+    ran = []
+    one = center._one
+    center._one = lambda c: (ran.append(c.id), one(c))
+    center._taken.acquire()                  # the ping re-run
+    try:
+        assert center.poll() is False and ran == []
+    finally:
+        center._taken.release()
+    t[0] += 15                               # the next look
+    assert center.poll() is True
+    fast = {c.id for c in center.checks() if c.every == "fast"}
+    assert fast and fast <= set(ran)
+    ran.clear()
+    t[0] += 15
+    assert center.poll() is False and ran == []   # owed once, not for ever
