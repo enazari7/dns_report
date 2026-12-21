@@ -45,6 +45,11 @@ LOCK = "/run/smartdns-dashboard.lock"
 LOCK_FD_VAR = "SMARTDNS_DASH_LOCK_FD"
 LOCK_WAIT_S = 60
 _lock_fd: int | None = None
+# The allow-list's write lock (sources/domains.py lock_path). An apply holds
+# it while update-smartdns.sh runs and the services restart; stopping the
+# dashboard then would cut that in half. Waited for this long.
+DOMAINS = "/etc/smartdns/domains.txt"
+LIST_WAIT_S = 120
 
 
 class UpdateError(Exception):
@@ -395,6 +400,47 @@ def take_lock(version: str, by: str, wait: float = LOCK_WAIT_S) -> None:
     _lock_fd = fd
 
 
+def list_lock_path(config: str) -> str:
+    """The lock file of the allow-list that `config` names. The same place
+    as sources/domains.py lock_path()."""
+    cp = configparser.ConfigParser(interpolation=None)
+    try:
+        cp.read(config, encoding="utf-8")
+        path = cp.get("paths", "domains", fallback="").strip()
+    except (OSError, UnicodeDecodeError, configparser.Error):
+        path = ""
+    real = os.path.realpath(path or DOMAINS)
+    return os.path.join(os.path.dirname(real),
+                        "." + os.path.basename(real) + ".dash.lock")
+
+
+def take_list_lock(config: str, wait: float | None = None) -> int | None:
+    """Hold the allow-list's write lock to the end of the run, after the
+    shared lock and never before it. The install that this run starts is
+    handed the shared lock, and so knows that this one is held too."""
+    import fcntl
+    try:
+        fd = os.open(list_lock_path(config),
+                     os.O_WRONLY | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    except OSError:
+        return None             # where it cannot be made, nobody writes
+    wait = LIST_WAIT_S if wait is None else wait
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except BlockingIOError:
+            if time.monotonic() > deadline:
+                os.close(fd)
+                raise UpdateError(
+                    "a change of the allow-list (update-smartdns.sh and the "
+                    f"restarts after it) was still running after "
+                    f"{wait / 60:g} minutes, so nothing was installed. Try "
+                    "again when it has finished.") from None
+            time.sleep(0.5)
+
+
 def _holder(raw: str) -> str:
     try:
         h = json.loads(raw)
@@ -417,6 +463,7 @@ def main(argv: list[str]) -> int:
                         **{"from": args["from"]})
     try:
         take_lock(args["version"], args["by"])
+        take_list_lock(args["config"])
     except (UpdateError, OSError) as exc:
         progress.finish("failed", str(exc))
         return 1

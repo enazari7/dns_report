@@ -644,3 +644,83 @@ def test_an_install_takes_the_lock_before_it_changes_anything(
         monkeypatch.setattr(installer_module, step, changed)
     with pytest.raises(RuntimeError, match="the lock"):
         installer_module.main(["--yes", "--password-file", str(pw)])
+
+
+# --------------------------------------------------------------------------
+# 1.9.1: not in the middle of a change of the list, nor of a settings trial
+# --------------------------------------------------------------------------
+
+def test_the_installer_finds_the_lists_lock_where_the_app_does(
+        installer_module, deployment, tmp_path):
+    from smartdns_dash.config import Config
+    from smartdns_dash.sources import domains as dom
+    assert installer_module.list_lock_path(deployment.config) == \
+        dom.lock_path(str(deployment.domains))
+    assert installer_module.list_lock_path(str(tmp_path / "none.ini")) == \
+        dom.lock_path(Config(path="").domains)
+
+
+def test_an_install_by_hand_waits_for_a_change_of_the_list(
+        installer_module, own_lock, deployment, monkeypatch, capsys):
+    from smartdns_dash.sources import domains as dom
+    monkeypatch.setattr(installer_module, "LOCK", own_lock)
+    monkeypatch.setattr(installer_module, "CFG", deployment.config)
+    monkeypatch.setattr(installer_module, "LIST_WAIT_S", 0.3,
+                        raising=False)
+    with dom.writing(str(deployment.domains)) as mine:
+        assert mine
+        try:
+            with pytest.raises(SystemExit):
+                installer_module.take_lock()
+        finally:
+            os.close(installer_module.LOCK_FD)
+    err = capsys.readouterr().err
+    assert "a change of the allow-list" in err and "Nothing was done" in err
+    # Free, it is held from then on.
+    installer_module.take_lock()
+    try:
+        with dom.writing(str(deployment.domains)) as mine:
+            assert not mine
+    finally:
+        os.close(installer_module.LOCK_FD)
+        os.close(installer_module.LIST_FD)
+
+
+def test_the_install_the_updater_starts_does_not_wait_for_the_list(
+        installer_module, own_lock, updating, deployment, monkeypatch):
+    """The updater holds it, from before it started this install."""
+    from smartdns_dash import updater
+    from smartdns_dash.sources import domains as dom
+    monkeypatch.setattr(installer_module, "LOCK", own_lock)
+    monkeypatch.setattr(installer_module, "CFG", deployment.config)
+    monkeypatch.setattr(installer_module, "LIST_WAIT_S", 0,
+                        raising=False)
+    monkeypatch.setenv(updater.LOCK_FD_VAR, str(updating))
+    with dom.writing(str(deployment.domains)) as mine:
+        assert mine
+        installer_module.take_lock()
+    assert updating == installer_module.LOCK_FD
+    assert getattr(installer_module, "LIST_FD", None) is None
+
+
+def test_an_install_waits_for_a_settings_change_on_trial(
+        installer_module, deployment, tmp_path, monkeypatch, capsys):
+    from smartdns_dash import settings
+    pw = tmp_path / "pw"
+    pw.write_text("a-long-demo-password\n")
+    monkeypatch.setattr(installer_module, "CFG", deployment.config)
+    installer_module.refuse_during_trial()          # none: nothing said
+    settings.begin(deployment.config, [("server", "name", "other")],
+                   "access", "admin")
+
+    def changed(*a):
+        raise AssertionError("it went on during the trial")
+    monkeypatch.setattr(installer_module.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(installer_module, "take_lock", lambda: None)
+    for step in ("check_python", "check_tools", "extract", "install"):
+        monkeypatch.setattr(installer_module, step, changed)
+    with pytest.raises(SystemExit):
+        installer_module.main(["--yes", "--password-file", str(pw)])
+    err = capsys.readouterr().err
+    assert "(access, by admin) is waiting to be kept or undone" in err
+    assert "Nothing was done" in err
