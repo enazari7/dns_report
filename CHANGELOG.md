@@ -13,7 +13,10 @@ no longer loses answers while it archives a day.
 **Upgrading:** from the Settings panel, or with `smartdns-dashboard update`.
 Nothing changes in dnsdist, unbound or sniproxy, and there are no new config
 keys. Log days begun by 1.9.1 keep a little more (counts and who was seen per
-half hour); days begun earlier are read as before.
+half hour); days begun earlier are read as before. Going back to 1.9.0
+works: it reads and extends the days 1.9.1 began. Its rows are then not in
+1.9.1's half-hour counts, so after coming forward again "Today" reads a little
+low for that day only.
 
 ### Changed
 - **Network quality, one verdict:** the badge, the big number and its colour,
