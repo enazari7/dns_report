@@ -215,6 +215,12 @@
     'k.conn': ['connection', 'اتصال'],
     'k.bytes': ['↓%d ↑%u in %s s', '↓%d ↑%u در %s ثانیه'],
     'k.failed': ['failed: %r', 'ناموفق: %r'],
+    'k.ended': ['the time is when it ended', 'زمان، پایان اتصال است'],
+    'lg.c.ended': ['On days recorded before version 1.9.2 a connection\'s time is when it ended: connections that ended up to %h hours after this window were read, and those that began in it are shown.',
+      'در روزهایی که پیش از نسخهٔ 1.9.2 ثبت شده‌اند زمان یک اتصال، پایان آن است: اتصال‌هایی که تا %h ساعت پس از این بازه تمام شده‌اند خوانده شدند و آن‌هایی که در آن شروع شده‌اند نشان داده می‌شوند.'],
+    'lg.lost': ['Lost', 'از دست رفته'],
+    'lg.lostVal': ['%k answers dropped by the kernel, %m rows over memory, %l late (since the recorder started)',
+      '%k جواب را کرنل دور ریخت، %m ردیف بیش از حافظه، %l دیررس (از شروع ضبط‌کننده)'],
     'act.theme': ['Light or dark', 'روشن یا تیره'],
     'act.signout': ['Sign out', 'خروج'],
     'act.title': ['Logs', 'لاگ‌ها'],
@@ -484,6 +490,7 @@
         <dl class="lg-kv">
           <dt>${t('lg.lastAnswer')}</dt><dd>${H.last_answer ? t('lg.ago', { s: span(now - H.last_answer) }) : t('lg.never')}</dd>
           <dt>${t('lg.heartbeat')}</dt><dd>${H.heartbeat ? t('lg.ago', { s: span(now - H.heartbeat) }) : t('lg.never')}</dd>
+          ${isOp && H.losses && H.losses.any ? `<dt>${t('lg.lost')}</dt><dd class="${H.losses.warn ? 'bad' : ''}">${t('lg.lostVal', { k: num(H.losses.kernel_drops), m: num(H.losses.dropped), l: num(H.losses.late) })}</dd>` : ''}
         </dl>
       </div>
       <div class="lg-blk lg-today">
@@ -898,7 +905,8 @@
     }
     return `${t('k.conn')} · ` + (r.result === 'ok'
       ? esc(t('k.bytes', { d: size(r.down), u: size(r.up), s: r.seconds }))
-      : `<span class="tag bad">${esc(t('k.failed', { r: r.result }))}</span>`);
+      : `<span class="tag bad">${esc(t('k.failed', { r: r.result }))}</span>`)
+      + (r.ended ? ` · <span class="meta">${t('k.ended')}</span>` : '');
   }
 
   const rowsHead = (more) => `<thead><tr><th>${t('col.when')}</th><th>${t('col.ip')}</th><th>${t('col.name')}</th>
@@ -914,8 +922,8 @@
     const total = res.total != null ? res.total : res.rows_total;
     return `<div class="card"><div class="toolbar"><h2>${t('lg.rows', { a, b, n: total })}</h2>
       <div class="end btn-line">
-      ${paged ? `<button class="ghost" data-lg-page="${Math.max(0, (res.offset || 0) - (res.page || 500))}" ${res.offset ? '' : 'disabled'}>${t('lg.prev')}</button>
-      <button class="ghost" data-lg-page="${b}" ${b < total ? '' : 'disabled'}>${t('lg.next')}</button>` : ''}
+      ${paged ? `<button class="ghost" data-lg-page="prev" ${res.prev ? '' : 'disabled'}>${t('lg.prev')}</button>
+      <button class="ghost" data-lg-page="next" ${res.next ? '' : 'disabled'}>${t('lg.next')}</button>` : ''}
       <button class="ghost" data-lg-csv>${t('lg.csv')}</button></div></div>
       <div class="scroll tall"><table class="t lg-rows">${rowsHead(true)}<tbody>${res.rows.map((r, i) => `<tr class="${failedRow(r) ? 'lg-failrow' : ''}">
         ${rowCells(r)}
@@ -958,6 +966,7 @@
 
   function drawComplaint(res, req, out) {
     const o = [notes(res)];
+    if (res.conn_ended) o.push(`<p class="meta">${t('lg.c.ended', { h: num(res.ended_extra_s / 3600) })}</p>`);
     const icon = { bad: '✕', warn: '!', ok: '✓' };
     o.push(`<div class="card"><h2>${t('lg.c.found')} <span class="meta">${mono(res.ip)} · ${mono(res.from_when.slice(11))} – ${mono(res.to_when.slice(11))}</span>
       <span class="btn-line end">${STANDALONE ? '' : `<button class="ghost" data-lg-watch="${esc(res.ip)}">${t('lg.watch')}</button>`}
@@ -1201,7 +1210,8 @@
       });
       return;
     }
-    if (d.lgPage !== undefined && LAST) { job(Object.assign({}, LAST.req, { offset: +d.lgPage }), el.closest('#lgPicked') || $('lgOut'), drawResult); return; }
+    /* The server says where the next and the previous pages begin. */
+    if (d.lgPage !== undefined && LAST && LAST.res[d.lgPage]) { job(Object.assign({}, LAST.req, LAST.res[d.lgPage]), el.closest('#lgPicked') || $('lgOut'), drawResult); return; }
     if (d.lgCopy !== undefined) { copyRow(+d.lgCopy); el.textContent = '✓'; return; }
     if ('lgCsv' in d) { exportCsv(); return; }
     if (d.lgGap) { gapSeen(); return; }

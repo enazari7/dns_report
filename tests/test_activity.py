@@ -2484,3 +2484,494 @@ def test_the_gap_notice_is_not_shown_without_old_days_nor_to_others(seeded):
         assert c.post("/api/activity/notice/gap",
                       headers=c.h).status_code == 403
         assert coll.read_notes(seeded).get("gap_dismissed") is None
+
+
+# -- 1.9.2: the limit in the steady state, what was lost, connection times ---
+
+def _status_of(cfg, disk):
+    coll.write_file(cfg, {"state": "recording", "updated": time.time(),
+                          "disk": disk})
+
+
+def test_delete_oldest_at_its_limit_is_how_it_works_not_a_warning(act_cfg):
+    """With delete-oldest the log sits just under its limit for good; that
+    warns only once no archived day is left to delete, or with stop."""
+    from smartdns_dash.activity import overview
+    from smartdns_dash.state import AppState
+    base, now = act_cfg.activity_dir, time.time()
+    have = _kept(base, now, archived=(40, 39), hot=(1, 0))
+    limit = sum(e["bytes"] for e in have.values()) / 0.995 / GB
+    text = pathlib.Path(act_cfg.path).read_text()
+    for k, v in (("enabled", "true"), ("max_gb", f"{limit:.12f}")):
+        text = settings.set_ini(text, "activity", k, v)
+    pathlib.Path(act_cfg.path).write_text(text)
+    from smartdns_dash.config import load
+    cfg = load(act_cfg.path)
+    pol = store.Policy.of(cfg)
+    d = store.disk(base, 99, pol)
+    assert not d["capped"] and d["bytes"] >= 0.99 * d["max_bytes"]
+    assert (d["warn"], d["near"]) == (False, "")
+    _status_of(cfg, d)
+    assert AppState(cfg)._activity_findings() == []
+    assert "near" not in [p["code"] for p in overview.header(cfg)["problems"]]
+    # The stop policy: it will stop at the limit, so near it is news.
+    stop = store.Policy(pol.hot_days, pol.keep_days, pol.max_gb, 0, "stop")
+    assert store.disk(base, 99, stop)["near"] == "limit"
+    # No archived day left: delete-oldest cannot make room either.
+    for day, e in have.items():
+        if e["kind"] == "archive":
+            store.delete_day(base, day)
+    left = store.dir_bytes(base) / 0.95 / GB
+    d = store.disk(base, 99, store.Policy(pol.hot_days, pol.keep_days, left,
+                                          0))
+    assert (d["capped"], d["warn"], d["near"]) == (False, True, "limit")
+
+
+def test_the_near_limit_warning_names_the_limit_not_the_disk(act_cfg):
+    from smartdns_dash.state import AppState
+    act_cfg.activity_enabled = True
+    store.ensure_dirs(act_cfg.activity_dir)
+    _status_of(act_cfg, {"percent": 40.0, "max_percent": 85, "warn": True,
+                         "near": "limit", "capped": False, "why": "",
+                         "bytes": int(1.9 * GB), "max_bytes": 2 * GB})
+    f = AppState(act_cfg)._activity_findings()
+    assert [x.fingerprint for x in f] == ["activity:disk"]
+    assert "95% of its size limit (2.0 GB)" in f[0].detail["en"]
+    assert "disk is" not in f[0].detail["en"]
+    _status_of(act_cfg, {"percent": 80.0, "max_percent": 85, "warn": True,
+                         "near": "disk", "capped": False, "why": "",
+                         "bytes": 1, "max_bytes": 0})
+    f = AppState(act_cfg)._activity_findings()
+    assert "The disk is 80.0% full" in f[0].detail["en"]
+
+
+class _Clock:
+    def __init__(self, t):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+def test_what_the_recorder_lost_lately_is_counted_and_shown(act_cfg):
+    from smartdns_dash.activity import overview
+    lost = {"packets": 0, "drops": 0}
+
+    class Lossy(FakeCapture):
+        def stats(self):
+            got = {"kernel_packets": lost["packets"],
+                   "kernel_drops": lost["drops"]}
+            lost.update(packets=0, drops=0)
+            return got
+    clock = _Clock(time.time())
+    c = coll.Collector(act_cfg, capture=Lossy, where=HERE, clock=clock)
+    c.write_status()
+    for _ in range(20):                    # 20 minutes, 1000 answers each
+        clock.t += 60
+        lost.update(packets=1000, drops=20)
+        c.write_status()
+    st = coll.read_status(act_cfg)
+    assert st["kernel_drops_total"] == 400
+    r = st["recent"]
+    assert 900 <= r["s"] <= 960 and r["kernel_drops"] in (300, 320)
+    act_cfg.activity_enabled = True
+    h = overview.header(act_cfg, now=clock.t)
+    assert h["losses"]["kernel_drops"] == 400 and h["losses"]["warn"]
+    p = [p for p in h["problems"] if p["code"] == "drops"]
+    assert p and p[0]["level"] == "warn"
+    assert "lost in the last 15 minutes (2% of" in p[0]["text"]["en"]
+    # Quiet again for a quarter of an hour: no warning, the totals stay.
+    for _ in range(16):
+        clock.t += 60
+        lost.update(packets=1000, drops=0)
+        c.write_status()
+    h = overview.header(act_cfg, now=clock.t)
+    assert not h["losses"]["warn"] and h["losses"]["kernel_drops"] == 400
+    assert "drops" not in [p["code"] for p in h["problems"]]
+
+
+@pytest.mark.parametrize("packets, drops, warn", [
+    (100_000, 999, False),        # under 1%
+    (100_000, 1000, True),
+    (200, 99, False),             # a quiet server: under 100 lost
+    (0, 0, False),
+])
+def test_losses_warn_when_recent_and_significant(packets, drops, warn):
+    from smartdns_dash.activity import overview
+    st = {"recent": {"s": 900, "kernel_packets": packets,
+                     "kernel_drops": drops, "dropped": 0}}
+    assert overview.losses(st)["warn"] is warn
+
+
+def test_the_operator_sees_the_losses_the_logs_account_does_not(seeded,
+                                                                monkeypatch):
+    from smartdns_dash.state import AppState
+
+    async def nothing(self):
+        return None
+    monkeypatch.setattr(AppState, "_run_collector", nothing)
+    coll.write_file(seeded, {
+        "state": "recording", "updated": time.time(),
+        "kernel_drops_total": 5000, "kernel_packets_total": 90000,
+        "dropped": 2, "late": 1, "recent": {
+            "s": 900, "kernel_packets": 20000, "kernel_drops": 5000,
+            "dropped": 0}})
+    seeded.activity_enabled = True
+    with _app(seeded) as c:
+        _login(c, *ADMIN)
+        h = c.get("/api/activity/header").json()
+        assert h["losses"]["kernel_drops"] == 5000
+        assert "drops" in [p["code"] for p in h["problems"]]
+    with _app(seeded) as c:
+        _login(c, *LOGS)
+        h = c.get("/api/activity/header").json()
+        assert "losses" not in h
+        assert "drops" not in [p["code"] for p in h["problems"]]
+
+
+def test_activity_status_says_what_was_lost(act_cfg, capsys):
+    from smartdns_dash.__main__ import main
+    store.ensure_dirs(act_cfg.activity_dir)
+    coll.write_file(act_cfg, {
+        "state": "recording", "updated": time.time(),
+        "kernel_drops_total": 37, "kernel_packets_total": 9000,
+        "dropped": 4, "late": 2, "not_kept": 0, "recent": {
+            "s": 900, "kernel_packets": 3000, "kernel_drops": 30,
+            "dropped": 0}})
+    assert main(["-c", act_cfg.path, "activity", "status"]) == 0
+    out = capsys.readouterr().out
+    assert ("lost         37 answers dropped by the kernel of 9000 since the "
+            "start; 4 rows over the memory bound, 2 for a day already "
+            "archived, 0 while stopped") in out
+    assert "last 15 min: 30 lost of 3000" in out
+
+
+def test_activity_on_when_on_changes_nothing(act_cfg, monkeypatch, capsys):
+    from smartdns_dash import identity
+    from smartdns_dash.__main__ import main
+    from smartdns_dash.store import Store
+    path = pathlib.Path(act_cfg.path)
+    path.write_text(settings.set_ini(path.read_text(), "activity", "enabled",
+                                     "true"))
+    before = path.read_text()
+
+    def never(*a, **k):
+        raise AssertionError("must not run")
+    monkeypatch.setattr(coll, "open_capture", never)
+    monkeypatch.setattr(settings, "write", never)
+    monkeypatch.setattr(identity, "restart_service", never)
+    assert main(["-c", str(path), "activity", "on"]) == 0
+    assert "the activity log is on already; nothing was changed" in \
+        capsys.readouterr().out
+    assert path.read_text() == before
+    s = Store(str(act_cfg.history_path), 14)
+    assert [e for e in s.audit_log(limit=10)
+            if e["action"].startswith("activity:")] == []
+    s.close()
+
+
+# -- a connection's time: its start, from 1.9.2 -------------------------------
+
+def _as_191(base, day):
+    """A day file as 1.9.1 began it: a connection's time is its end."""
+    db = store.open_day(store.hot_path(base, day), True)
+    db.execute("DELETE FROM meta WHERE k = 'conn_time'")
+    db.close()
+
+
+def test_a_connection_is_kept_at_its_start_on_a_new_day(act_cfg, deployment,
+                                                        log_line):
+    c = coll.Collector(act_cfg, capture=FakeCapture, where=HERE)
+    line = log_line(0, "sg.msdkfaas.com", 4000, 300, client=CLIENT).replace(
+        "0.751 seconds", "1800.0 seconds")
+    with open(deployment.https_log, "a") as fh:
+        fh.write(line)
+    end = int(time.time())
+    assert c.read_log() == 1
+    c.minute()
+    day = store.day_of(end - 1800)
+    assert store.meta(store.hot_path(act_cfg.activity_dir, day),
+                      "conn_time") == "start"
+    got = [r for r in search.rows(act_cfg.activity_dir, store.Query(
+        end - 7200, end + 60, CLIENT)) if r["kind"] == "conn"]
+    assert len(got) == 1 and "ended" not in got[0]
+    assert abs(got[0]["t"] - (end - 1800)) <= 2
+
+
+def test_a_day_begun_by_191_keeps_the_end_and_says_so(tmp_path):
+    base = str(tmp_path)
+    w = store.Writer(base)
+    w.add_dns(T0, CLIENT, "a.example.com", 1, 0, True)
+    w.flush()
+    w.close()
+    _as_191(base, DAY)
+    w = store.Writer(base)
+    w.add_conn(T0 + 600, CLIENT, "a.example.com", 10, 20, 300.0, 0,
+               ended=True)
+    w.flush()
+    w.close()
+    rows = [r for r in search.rows(base, _q(ip=CLIENT))
+            if r["kind"] == "conn"]
+    assert [(r["t"], r.get("ended")) for r in rows] == [(T0 + 600, True)]
+    text = "".join(search.csv_lines(base, _q(ip=CLIENT))[0])
+    assert "conn_time: a connection's time is when it began" in text
+    table = [r for r in csv.reader(io.StringIO(text))
+             if r and not r[0].startswith("#")]
+    assert table[0][-1] == "conn_time"
+    assert [r[-1] for r in table[1:]] == ["", "end"]
+    # Archived, it still says so; a new day's archive says "start".
+    store.archive_day(base, DAY)
+    rows = [r for r in search.rows(base, _q(ip=CLIENT))
+            if r["kind"] == "conn"]
+    assert [r.get("ended") for r in rows] == [True]
+    other = time.strftime("%Y-%m-%d", time.gmtime(T0 + 86400))
+    w = store.Writer(base)
+    w.add_conn(T0 + 86400, CLIENT, "a.example.com", 10, 20, 3.0, 0,
+               ended=True)
+    w.flush()
+    w.close()
+    store.archive_day(base, other)
+    rows = [r for r in search.rows(base, _q(ip=CLIENT, t1=T0 + 2 * 86400))
+            if r["kind"] == "conn"]
+    assert [(r["t"], r.get("ended")) for r in rows] == [
+        (T0 + 600, True), (T0 + 86400 - 3, None)]
+
+
+def test_a_connection_that_began_on_an_old_day_stays_in_the_new_one(
+        tmp_path):
+    base = str(tmp_path)
+    w = store.Writer(base)
+    w.add_dns(T0, CLIENT, "a.example.com", 1, 0, True)
+    w.flush()
+    w.close()
+    _as_191(base, DAY)
+    midnight = store._utc_midnight(DAY) + 86400
+    w = store.Writer(base)
+    w.add_conn(midnight + 60, CLIENT, "a.example.com", 1, 2, 600.0, 0,
+               ended=True)
+    w.flush()
+    w.close()
+    rows = [r for r in search.rows(base, store.Query(
+        midnight - 3600, midnight + 3600, CLIENT)) if r["kind"] == "conn"]
+    assert [(r["t"], r.get("ended")) for r in rows] == [(midnight, None)]
+
+
+def test_a_complaint_over_an_old_day_finds_the_long_connection(tmp_path):
+    """On a day recorded before 1.9.2 a connection is kept at its end: the
+    complaint reads past its window for those that began in it."""
+    from smartdns_dash.activity import views
+    for old in (True, False):
+        base = str(tmp_path / str(old))
+        w = store.Writer(base)
+        w.add_dns(T0 - 400, CLIENT, "play.example.com", 1, 0, True)
+        w.flush()
+        w.close()
+        if old:
+            _as_191(base, DAY)
+        w = store.Writer(base)
+        # Began 5 minutes before the complaint, lasted two hours.
+        w.add_conn(T0 - 300 + 7200, CLIENT, "play.example.com", 9, 9,
+                   7200.0, 1, ended=True)
+        w.flush()
+        w.close()
+        r = views.complaint(base, CLIENT, T0, 600)
+        conns = [x for x in r["rows"] if x["kind"] == "conn"]
+        assert len(conns) == 1, old
+        assert "conn_failed" in [f["code"] for f in r["findings"]]
+        assert all(-600 <= d[0] <= 600 for d in r["dots"])
+        if old:
+            assert conns[0]["t"] == T0 + 6900 and conns[0]["ended"]
+            assert r["conn_ended"] == 1
+            assert r["ended_extra_s"] == views.COMPLAINT_ENDED_S
+        else:
+            assert conns[0]["t"] == T0 - 300 and "ended" not in conns[0]
+            assert r["conn_ended"] == 0 and r["ended_extra_s"] == 0
+    # One that ended before the window began is not in it.
+    base = str(tmp_path / "before")
+    w = store.Writer(base)
+    w.add_conn(T0 - 700, CLIENT, "play.example.com", 9, 9, 60.0, 0)
+    w.flush()
+    w.close()
+    _as_191(base, DAY)
+    assert views.complaint(base, CLIENT, T0, 600)["rows"] == []
+
+
+# -- retention to ten years, filters, archived seconds, paging, SQLite -------
+
+def test_ten_years_kept_with_no_limit_are_ten_years(act_cfg):
+    from smartdns_dash.activity import overview
+    pol = store.Policy(30, 3660, 0, 0, "delete-oldest")
+    rate = {"hot": 100 << 20, "archive": 50 << 20}
+    began = time.monotonic()
+    p = overview.plan({}, DAY, pol, 0, rate)
+    assert time.monotonic() - began < 1
+    assert (p["steady_days"], p["stops_in"]) == (3660, None)
+    assert p["steady_bytes"] == 31 * (100 << 20) + 3629 * (50 << 20)
+    # A limit reached after the first 400 days is still found.
+    stop = store.Policy(30, 3660, 100, 0, "stop")
+    p = overview.plan({}, DAY, stop, 0, rate)
+    # Today fast, every other day archived early (50 MB): over 100 GB on
+    # the day 100 + 50 * (n - 1) MB passes 102400 MB.
+    assert p["stops_in"] == 2048
+    dele = store.Policy(30, 3660, 100, 0, "delete-oldest")
+    p = overview.plan({}, DAY, dele, 0, rate)
+    assert p["stops_in"] is None and 1900 < p["steady_days"] < 2100
+    h = {"enabled": True, "state": "recording", "heartbeat": 0, "now": 0,
+         "disk": {"limit": 0, "used": 0}, "kept": {"archived": 0},
+         "policy": {"at_limit": "delete-oldest", "keep_days": 3660,
+                    "hot_days": 30},
+         "plan": overview.plan({}, DAY, pol, 0, rate)}
+    assert [p["code"] for p in overview.problems(h, act_cfg)] == []
+
+
+def _kinds_day(base, day_ts):
+    w = store.Writer(base)
+    w.add_dns(day_ts + 10, CLIENT, "only-dns.example.com", 1, 0, True)
+    w.add_conn(day_ts + 20, OTHER, "only-conn.example.com", 5, 5, 1.0, 0)
+    w.flush()
+    w.close()
+
+
+@pytest.mark.parametrize("kind, ips", [("dns", [CLIENT]), ("conn", [OTHER]),
+                                       ("all", [CLIENT, OTHER])])
+def test_the_dns_or_connection_filter_holds_on_every_day(tmp_path, kind,
+                                                         ips):
+    """The same rows answer the same, fast or archived, one day or many."""
+    from smartdns_dash.activity import views
+    f = views.Filters(kind=kind)
+    got = {}
+    for archived in (False, True):
+        base = str(tmp_path / f"{kind}{archived}")
+        _kinds_day(base, T0)
+        if archived:
+            store.archive_day(base, DAY)
+        q = store.Query(T0 - 86400 * 3, T0 + 3600, domain="example.com")
+        prof = views.domain_profile(base, q, f, archive=True)
+        many = search.search(base, q, keep=None if kind == "all"
+                             else f.keep)
+        got[archived] = (sorted(e["ip"] for e in prof["ips"]),
+                         sorted(e["ip"] for e in many["summary"]))
+    assert got[False] == got[True] == (sorted(ips), sorted(ips))
+
+
+def test_an_archived_day_holds_no_connection_from_before_the_start(
+        tmp_path):
+    base = str(tmp_path)
+    w = store.Writer(base)
+    w.add_conn(T0 + 10, CLIENT, "a.example.com", 1, 1, 1.0, 0)
+    w.add_dns(T0 + 10, CLIENT, "a.example.com", 1, 0, True)
+    w.flush()
+    w.close()
+    q = store.Query(T0 + 30, T0 + 600, CLIENT)
+    hot = sorted(r["kind"] for r in search.rows(base, q))
+    store.archive_day(base, DAY)
+    archived = sorted(r["kind"] for r in search.rows(base, q))
+    assert hot == archived == ["dns"]         # its minute; not the second
+
+
+def _rows_day(base, n):
+    """`n` rows, many with the same second, some exactly alike."""
+    w = store.Writer(base)
+    for i in range(n):
+        w.add_conn(T0 + i // 7, CLIENT, f"n{i % 3}.example.com", i % 2, 0,
+                   1.0, 0)
+    w.flush()
+    w.close()
+
+
+def test_pages_follow_one_another_by_cursor_not_by_counting(tmp_path,
+                                                            monkeypatch):
+    base, n = str(tmp_path), 1234
+    _rows_day(base, n)
+    q = store.Query(T0 - 60, T0 + 3600, CLIENT)
+    everything = sorted(search.order(r) for r in search.rows(base, q))
+    held = []
+    real = search.heapq.nsmallest
+    monkeypatch.setattr(search.heapq, "nsmallest",
+                        lambda k, it, key=None: (held.append(k),
+                                                 real(k, it, key=key))[1])
+    seen, pages, req = [], [], {}
+    while True:
+        res = search.search(base, q, search.Paging.of(req))
+        seen += [search.order(r) for r in res["rows"]]
+        pages.append(res)
+        if not res["next"]:
+            break
+        assert res["next"]["offset"] == len(seen)
+        req = res["next"]
+    assert seen == everything and len(pages) == 3
+    assert max(held) <= search.PAGE + 1 + 7      # a page, not the depth
+    # Back again, page by page, to the first.
+    res = pages[-1]
+    back = [res]
+    while res["prev"]:
+        res = search.search(base, q, search.Paging.of(res["prev"]))
+        back.append(res)
+    assert [r["offset"] for r in back] == [1000, 500, 0]
+    assert back[-1]["rows"] == pages[0]["rows"]
+    assert back[1]["rows"] == pages[1]["rows"]
+    with pytest.raises(search.BadQuery):
+        search.Paging.of({"after": "bm90IGEgY3Vyc29y"})
+
+
+def test_paging_from_the_page_goes_by_the_servers_links(seeded):
+    with _app(seeded) as c:
+        _login(c, *LOGS)
+        j = _search(c, view="rows", ip=CLIENT, range="today")
+        assert j["result"]["next"] is None and j["result"]["prev"] is None
+        r = c.post("/api/activity/search", headers=c.h, json={
+            "view": "rows", "ip": CLIENT, "after": "%%%"})
+        assert r.status_code == 400
+
+
+def test_searches_kept_are_bounded_in_number_and_age(tmp_path, monkeypatch):
+    jobs = search.Jobs(str(tmp_path))
+    q = _q(ip=CLIENT)
+    done = [jobs.run("me", q, lambda c, p: {"rows": []}) for _ in range(20)]
+    for j in done:
+        while not j.done:
+            time.sleep(0.01)
+    jobs.run("me", q, lambda c, p: {"rows": []})
+    mine = [j for j in jobs._jobs.values() if j.owner == "me"]
+    assert len(mine) <= search.Jobs.MAX_KEPT + 1
+    assert done[-1].id in jobs._jobs and done[0].id not in jobs._jobs
+    for i in range(80):
+        jobs.run(f"s{i}", q, lambda c, p: {"rows": []})
+    assert len(jobs._jobs) <= search.Jobs.MAX_JOBS + 1
+    # Finished long ago: gone. Running for too long: told to stop.
+    hang = jobs.run("slow", q, lambda c, p: (
+        [time.sleep(0.01) for _ in iter(lambda: c(), True)], {})[1])
+    later = time.time() + search.Jobs.MAX_RUN_S + 1
+    monkeypatch.setattr(search.time, "time", lambda: later)
+    jobs.run("x", q, lambda c, p: {})
+    assert hang.cancel.is_set()
+    assert all(j.owner in ("x", "slow") for j in jobs._jobs.values())
+
+
+def test_long_lists_of_values_fit_an_old_sqlite(tmp_path, monkeypatch):
+    """SQLite before 3.32 takes 999 values in a statement at most."""
+    base = str(tmp_path)
+    w = store.Writer(base)
+    for i in range(1200):
+        ip = f"198.51.{100 + i // 250}.{i % 250 + 1}"
+        w.add_dns(T0 + i % 60, ip, f"h{i}.example.com", 1, 0, True)
+        w.add_dns(T0 + i % 60, ip, "popular.example.net", 1, 0, True)
+    w.flush()
+    w.close()
+    real = store.open_day
+
+    def old_sqlite(path, write):
+        db = real(path, write)
+        db.setlimit(store.sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
+        return db
+    monkeypatch.setattr(store, "open_day", old_sqlite)
+    from smartdns_dash.activity import views
+    q = store.Query(T0 - 600, T0 + 3600, domain="example.com")
+    prof = views.domain_profile(base, q)
+    assert prof["totals"]["ips"] == 1200 and prof["totals"]["names"] == 1200
+    many = search.search(base, store.Query(T0 - 86400 * 2, T0 + 3600,
+                                           domain="example.com"))
+    assert many["summary_total"] == 1200
+    rows = search.search(base, store.Query(T0 - 600, T0 + 3600,
+                                           domain="popular.example.net"))
+    assert rows["total"] == 1200
