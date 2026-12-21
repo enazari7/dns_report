@@ -222,25 +222,46 @@ function drawProblems() {
     : nothingWrong();
 }
 
+/* The worst few, so that the ping lanes below fit on a laptop's screen; the
+ * rest one click away. */
+const OV_FAIL_FEW = 5;
+let OV_FAIL_ALL = false;
+
 function drawFailing() {
   if (!OV) return;
   $('ovWindow').textContent = t('ov.failingSub', { m: OV.window_minutes });
-  const rows = ovFailing();
+  const all = ovFailing(), rows = OV_FAIL_ALL ? all : all.slice(0, OV_FAIL_FEW);
+  const more = all.length > OV_FAIL_FEW ? `<tr class="more"><td colspan="4"><button class="link" data-more>${
+    OV_FAIL_ALL ? t('ov.failFewer', { n: OV_FAIL_FEW }) : t('ov.failAll', { n: all.length })}</button></td></tr>` : '';
   const body = $('ovFailing');
   body.innerHTML = rows.length ? rows.map((r, i) => `<tr>
       <td class="name ${r.sni === '(none)' ? 'phrase' : ''}"><button class="link ${r.sni === '(none)' ? '' : 'mono'}"
         data-row="${i}" title="${esc(r.sni === '(none)' ? t('ov.noNameHelp') : t('ov.seeInFeed'))}">${esc(ovName(r.sni))}</button></td>
       <td class="phrase">${esc(t('ov.failedOf', { p: r.problems, c: r.of }))}</td>
       <td class="meter-cell"><meter min="0" max="1" value="${r.share}"></meter></td>
-      <td class="num">${Math.round(100 * r.share)}%</td></tr>`).join('')
+      <td class="num">${Math.round(100 * r.share)}%</td></tr>`).join('') + more
     : emptyRow(4, t('ov.failingNone', { m: OV.window_minutes }));
   body.querySelectorAll('[data-row]').forEach((b) => b.addEventListener('click', () =>
     ovOpenFeed(rows[b.dataset.row].sni, true)));
+  body.querySelectorAll('[data-more]').forEach((b) => b.addEventListener('click', () => {
+    OV_FAIL_ALL = !OV_FAIL_ALL;
+    drawFailing();
+  }));
+}
+
+/** A part that is fine is one line, its detail on hover; a problem, or a
+ *  stop to explain, says it all. */
+function ovBrief(c, level) {
+  return !['warn', 'bad'].includes(level) && !c.lastStop;
 }
 
 function drawComponents() {
   const level = (c) => (ovLost() ? 'unknown' : c.level);
-  $('ovComp').innerHTML = ovComponents(LAST_STATUS).map((c) => `
+  $('ovComp').innerHTML = ovComponents(LAST_STATUS).map((c) => ovBrief(c, level(c)) ? `
+    <div class="comp brief lv-${level(c)}"${c.note ? ` title="${esc(c.note)}"` : ''}>${icon(level(c))}
+      <span class="comp-name">${c.goto ? `<button class="link" data-goto="${c.goto}" title="${t('ov.open')}">${esc(c.name)}</button>`
+        : `<bdi>${esc(c.name)}</bdi>`}</span>
+      <span class="comp-state"><bdi>${esc(c.state)}</bdi></span></div>` : `
     <div class="comp lv-${level(c)}">${icon(level(c))}
       <span class="comp-name"><bdi>${esc(c.name)}</bdi></span>
       <span class="comp-state"><bdi>${esc(c.state)}</bdi></span>

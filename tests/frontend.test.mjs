@@ -1049,7 +1049,7 @@ test('a lost packet is a red mark as long as its share, and a dead minute is all
 
 test('a target without a label or an address is drawn, for the read-only account', () => {
   const p = openPage();
-  p.run(`PING = { ts: 1790000000, hours: 6, step: 120, targets: [${JSON.stringify(pingTarget({ label: 'Target 1' }))}] }; drawPing()`);
+  p.run(`LANG = 'en'; PING = { ts: 1790000000, hours: 6, step: 120, interval: 10, targets: [${JSON.stringify(pingTarget({ label: '' }))}] }; drawPing()`);
   const html = p.$('ovPing').innerHTML;
   assert.match(html, /Target 1/);
   assert.doesNotMatch(html, /undefined|null|NaN/);
@@ -1073,4 +1073,112 @@ test('no redundant entry is chosen for the operator', () => {
   const html = p.run("redundantHtml([['a.example.com', 'example.com']])");
   assert.match(html, /a\.example\.com.*example\.com/s);
   assert.doesNotMatch(html, /checked/);
+});
+
+/* ================= 1.9.1: ping ================= */
+
+const pingPage = (lang, ...targets) => {
+  const p = openPage();
+  p.run(`LANG = '${lang}'; PING = { ts: 1790000000, hours: 1, step: 60, interval: 30, targets: ${JSON.stringify(targets)} }; drawPing()`);
+  return { p, html: p.$('ovPing').innerHTML };
+};
+const levelsOf = (html) => ({
+  word: [...html.matchAll(/pg-word pg-s-(\w+)/g)].map((m) => m[1]),
+  number: [...html.matchAll(/pg-now pg-c-(\w+)/g)].map((m) => m[1]),
+});
+
+test('the badge and the big number are the same verdict, in the same colour', () => {
+  /* The owner's case: one 353 ms answer among 40 ms ones, and the newest. */
+  const ok = pingTarget({ now: 353, now_age: 4, state: { level: 'ok', why: '', value: 40, loss: 0, loss_level: 'ok' } });
+  let { html } = pingPage('en', ok);
+  assert.deepEqual(levelsOf(html), { word: ['ok'], number: ['ok'] });
+  assert.match(html, /Now · 3 min<\/span><b><bdi>40 ms</);
+  assert.match(html, /title="[^"]*Newest answer: 353 ms, 4 s ago/);
+  const slow = pingTarget({ state: { level: 'warn', why: 'slow', value: 120, loss: 0, loss_level: 'ok' } });
+  const lossy = pingTarget({ state: { level: 'bad', why: 'loss', value: 16.7, loss: 16.7, loss_level: 'bad' } });
+  const waiting = pingTarget({ now: null, now_age: null, state: { level: 'unknown', why: 'waiting', value: null, loss: null, loss_level: 'ok' } });
+  ({ html } = pingPage('en', slow, lossy, waiting));
+  assert.deepEqual(levelsOf(html), { word: ['warn', 'bad', 'unknown'], number: ['warn', 'bad', 'unknown'] });
+  assert.match(html, /Lost · 15 min<\/span><b><bdi>16\.7%/);
+  /* The Lost cell is the judged loss, in the colour of its verdict. */
+  assert.match(html, /<div class="pg-c-bad" title="[^"]*"><span>Lost · 15 min<\/span><b><bdi>16\.7%/);
+  assert.match(html, /No packet in the last 5 minutes/);
+});
+
+test('a target is named by its label, else its address, else its number in the page\'s language', () => {
+  const named = pingTarget({ host: '198.51.100.40' });
+  const bare = pingTarget({ slot: 2, label: '', host: 'game.example.net', method: 'tcp', port: 443 });
+  const hidden = pingTarget({ slot: 3, label: '' });
+  const { html } = pingPage('en', named, bare, hidden);
+  assert.match(html, /<strong><bdi>Tunnel exit<\/bdi><\/strong>\s*<span class="pg-addr mono">198\.51\.100\.40<\/span>/);
+  assert.match(html, /<strong><bdi>game\.example\.net:443<\/bdi><\/strong>\s*<span class="pg-word/);
+  assert.match(html, /<strong><bdi>Target 3<\/bdi>/);
+  assert.match(pingPage('fa', hidden).html, /<strong><bdi>مقصد ۳<\/bdi>/);
+  assert.doesNotMatch(pingPage('fa', hidden).html, /Target/);
+  const unreachable = pingTarget({ state: { level: 'warn', why: 'unreachable', value: null, loss: null, loss_level: 'ok' } });
+  assert.match(pingPage('en', unreachable).html, /pg-s-warn"[^>]*>.*Unreachable/s);
+});
+
+test('the legend says how often, and the line is the median, its top capped and marked', () => {
+  const { p } = pingPage('en', pingTarget());
+  assert.match(p.$('pgEveryNote').textContent, /every 30 s · judged over 3 min/);
+  const x = pingTarget({ series: [{ ts: 0, med: 40, avg: 100, max: 353, min: 39, sent: 6, lost: 0 },
+    { ts: 60, med: 41, avg: 41, max: 45, min: 39, sent: 6, lost: 0 }] });
+  assert.equal(p.run(`pingTop(${JSON.stringify(x)})`), 100);          // the normal limit and a bit
+  const high = pingTarget({ series: [{ ts: 0, med: 353, max: 360 }] });
+  assert.equal(p.run(`pingTop(${JSON.stringify(high)})`), 240);       // 1.6 times the warning limit
+  p.run('PING.step = 60');
+  const ax = '{ start: 0, end: 120, plotW: 120, x: (t) => t }';
+  const line = p.run(`pingLine(${JSON.stringify(x)}, ${ax}, (v) => 100 - v, 'pg-ok', '')`);
+  assert.match(line, /d="M30\.0 60\.0L90\.0 59\.0"/);                 // 100 - med, not avg
+  assert.equal((p.run(`pingOver(${JSON.stringify(x)}, ${ax}, 4, 100)`).match(/pg-over/g) || []).length, 1);
+});
+
+/** A field of the Ping form, as the browser hands it to the listener. */
+const pingField = (p, slot, k, value, type = 'text') => ({
+  dataset: { k }, value, type, checked: value,
+  closest: () => Object.assign(p.$('row' + slot), { dataset: { slot: String(slot) } }),
+});
+
+test('typing in the Ping form does not draw it again, so the focus and Tab stay', () => {
+  const p = openPage();
+  p.run("LANG = 'en'; SET = { ping: { interval: 20, sources: [], targets: [] } }; drawPingForm()");
+  assert.equal(p.$('pgEvery').value, 20);                          // not a blank select
+  p.$('setPing').innerHTML = 'drawn';
+  for (const [k, v] of [['host', '198.51.100.40'], ['label', 'Exit'], ['method', 'tcp'], ['port', '443']]) {
+    p.$('setPing').listeners.change[0]({ target: pingField(p, 1, k, v) });
+  }
+  assert.equal(p.$('setPing').innerHTML, 'drawn');
+  assert.deepEqual([...p.run('[PING_FORM.rows[0].host, PING_FORM.rows[0].label, PING_FORM.rows[0].method, PING_FORM.rows[0].enabled]')],
+    ['198.51.100.40', 'Exit', 'tcp', true]);
+  p.$('pgEvery').value = '45';
+  p.$('pgEvery').listeners.change[0]();
+  assert.equal(p.run('PING_FORM.interval'), 45);
+  assert.match(p.$('pgCost').textContent, /1,920 small packets/);
+  p.run('drawPingForm()');                                         // another tab saved something
+  assert.equal(p.$('setPing').innerHTML, 'drawn');
+  p.run('drawPingForm(true)');                                     // another language
+  assert.match(p.$('setPing').innerHTML, /value="Exit"/);
+});
+
+test('the Overview shows the five worst destinations, and the rest on request', () => {
+  const p = openPage();
+  p.run("LANG = 'en'; OV = { window_minutes: 15, proxy: { conns: 1000 }, failing: " + JSON.stringify(
+    Array.from({ length: 8 }, (_, i) => ({ sni: `s${i}.example.com`, conns: 100, problems: 50 - i }))) + ' }; drawFailing()');
+  const body = p.$('ovFailing');
+  assert.equal((body.innerHTML.match(/data-row=/g) || []).length, 5);
+  assert.match(body.innerHTML, /Show all 8/);
+  p.run('OV_FAIL_ALL = true; drawFailing()');
+  assert.equal((body.innerHTML.match(/data-row=/g) || []).length, 8);
+  assert.match(body.innerHTML, /Show the 5 worst/);
+});
+
+test('a healthy component is one line with its detail on hover, a problem keeps its detail', () => {
+  const p = openPage();
+  p.run(`LANG = 'en'; LAST_STATUS = { dnsdist: { dns_answers: true, console: '127.0.0.1:5199' },
+    domains: { count: 13 }, staleness: { stale: true }, history: { enabled: true }, server: { single_server: true } }; drawComponents()`);
+  const html = p.$('ovComp').innerHTML;
+  assert.match(html, /comp brief lv-ok" title="127\.0\.0\.1:5199"/);
+  assert.doesNotMatch(html, /comp-note"><bdi>127\.0\.0\.1/);
+  assert.match(html, /<div class="comp lv-warn">[\s\S]*comp-note[^>]*><bdi>13 suffixes/);
 });

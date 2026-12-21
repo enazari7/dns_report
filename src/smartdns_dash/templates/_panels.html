@@ -586,15 +586,16 @@
   <div class="card" id="setPingCard">
     <h2 data-i18n="pg.setTitle">Network quality (Ping)</h2>
     <p class="hint" data-i18n="pg.setHelp"></p>
+    <div class="btn-line pg-every">
+      <label for="pgEvery" class="lbl" data-i18n="pg.every">Ping every</label>
+      <input id="pgEvery" type="number" min="5" max="60" step="1" dir="ltr" inputmode="numeric" data-writes>
+      <span data-i18n="pg.everyUnit">seconds (5 to 60), to every target</span>
+      <span id="pgCost" class="hint"></span>
+    </div>
+    <p class="hint pg-every-help" id="pgEveryHelp" data-i18n="pg.everyHelp"></p>
     <div id="setPing"></div>
     <div class="btn-line">
       <button id="pgSave" class="primary" data-writes data-i18n="set.save">Save</button>
-      <label for="pgEvery" class="lbl" data-i18n="pg.every">One packet to each, every</label>
-      <select id="pgEvery" data-writes>
-        <option value="5" data-i18n="pg.s5">5 s</option><option value="10" data-i18n="pg.s10">10 s</option>
-        <option value="15" data-i18n="pg.s15">15 s</option><option value="30" data-i18n="pg.s30">30 s</option>
-        <option value="60" data-i18n="pg.s60">60 s</option></select>
-      <span id="pgCost" class="hint"></span>
     </div>
     <div id="pgOut"></div>
   </div>
