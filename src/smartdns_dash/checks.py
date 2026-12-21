@@ -94,6 +94,8 @@ class Look:
     pause: Callable = time.sleep
     # why a ping target cannot be asked at all, by its key
     ping_errors: dict = field(default_factory=dict)
+    # the minutes the prober has not handed over yet, by key
+    ping_live: dict = field(default_factory=dict)
 
 
 def skipped(en: str, fa: str) -> Result:
@@ -1237,9 +1239,12 @@ def activity(look: Look) -> Result:
 
 
 def ping(look: Look) -> Result:
-    """Do the ping targets answer, fast enough and without losses?"""
+    """Do the ping targets answer, fast enough and without losses? Judged
+    like the Overview judges them, also from what the prober has not handed
+    over yet: without a history, that is all there is."""
     from . import ping as pinger
-    found = pinger.levels(look.cfg, look.sampler.store, look.now)
+    found = pinger.levels(look.cfg, look.sampler.store, look.now,
+                          look.ping_live, look.ping_errors)
     if not found:
         return skipped("No ping target is set (Settings).",
                        "هیچ مقصد پینگی تنظیم نشده (تنظیمات).")
@@ -1250,11 +1255,11 @@ def ping(look: Look) -> Result:
     for t, j, n in found:
         severity = {"warn": "warning", "bad": "critical"}.get(j["level"])
         why = look.ping_errors.get(t.key, "")
-        if j["why"] == "waiting" and why:
-            severity = "warning"
         v = j["value"]
-        en, fa = t.name, _ltr(t.name)
-        if severity and j["why"] == "waiting":
+        # Not its address: the read-only account reads this too.
+        en = t.label or f"Target {t.slot}"
+        fa = _ltr(t.label) if t.label else f"مقصد {i18n.fa(t.slot)}"
+        if j["why"] == "unreachable":
             text = M(f"{en} is not pinged: {why}.",
                      f"{fa} پینگ نمی‌شود: {_ltr(why)}.")
             short = M(f"{en}: not pinged", f"{fa}: پینگ نمی‌شود")
@@ -1279,12 +1284,26 @@ def ping(look: Look) -> Result:
             # Named after the place, without saying which one it is.
             key = f"{t.slot}-{zlib.crc32(t.key.encode()):08x}"
             problems.append(Problem(key, severity, en, text, short))
-        fine_en.append(f"{en} {ms(n['avg'])} ms")
-        fine_fa.append(f"{fa} {i18n.fa(ms(n['avg']))} میلی‌ثانیه")
+        if not n["sent"]:
+            fine_en.append(f"{en}: nothing measured yet")
+            fine_fa.append(f"{fa}: هنوز چیزی اندازه گرفته نشده")
+            details.append(M(f"{en}: nothing measured in the last hour",
+                             f"{fa}: در یک ساعت گذشته چیزی اندازه گرفته نشده"))
+            continue
+        if n["avg"] is None:
+            fine_en.append(f"{en}: no answer")
+            fine_fa.append(f"{fa}: بی‌پاسخ")
+        else:
+            fine_en.append(f"{en} {ms(n['avg'])} ms")
+            fine_fa.append(f"{fa} {i18n.fa(ms(n['avg']))} میلی‌ثانیه")
         loss = f"{round(n['loss'] or 0, 1):g}"
         details.append(M(
+            f"{en}: no answer, {loss}% lost in the last hour"
+            if n["avg"] is None else
             f"{en}: {ms(n['avg'])} ms on average, 95% under "
             f"{ms(n['p95'])} ms, {loss}% lost in the last hour",
+            f"{fa}: بی‌پاسخ، {i18n.fa(loss)}٪ گم‌شده در یک ساعت گذشته"
+            if n["avg"] is None else
             f"{fa}: میانگین {i18n.fa(ms(n['avg']))} و ۹۵٪ زیرِ "
             f"{i18n.fa(ms(n['p95']))} میلی‌ثانیه، {i18n.fa(loss)}٪ گم‌شده در یک ساعت "
             "گذشته"))

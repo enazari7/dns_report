@@ -399,7 +399,9 @@ def test_the_read_only_account_sees_no_address(cfg, viewer_client,
     for path in ("/api/ping?hours=1", "/api/settings", "/api/status"):
         text = viewer_client.get(path).text
         assert "198.51.100.40" not in text, path
-    assert "Target 1" in viewer_client.get("/api/ping").text
+    # No name in English either: the page says "Target 1" in its language.
+    got, = viewer_client.get("/api/ping").json()["targets"]
+    assert (got["slot"], got["label"]) == (1, "")
     assert "198.51.100.40" not in json.dumps(state._status_once())
 
 
@@ -528,3 +530,295 @@ def test_status_says_how_the_targets_do(cfg, capsys):
         "Tunnel exit", "198.51.100.40", "unknown")
     assert main(["-c", cfg.path, "status"]) == 0
     assert "Tunnel exit (icmp 198.51.100.40)" in capsys.readouterr().out
+
+
+# -- 1.9.1: one rule for the state of a target --------------------------
+
+class Live:
+    """Instead of a running prober: its minutes, what it knows and the
+    newest answer of each target."""
+
+    def __init__(self, t, rows, latest=None, error=None, address=None):
+        from collections import deque
+        self.minutes = {t.key: deque(rows)}
+        self.error = {t.key: error} if error else {}
+        self.address = {t.key: address}
+        self.latest = {t.key: latest} if latest else {}
+
+    async def stop(self):
+        return None
+
+
+class Cfg:
+    def __init__(self, *targets, interval=10):
+        self.ping_targets, self.ping_interval = list(targets), interval
+
+
+@pytest.mark.parametrize("interval", [5, 10, 60])
+def test_one_slow_answer_is_the_same_news_everywhere(interval):
+    """The owner's case: a single 353 ms answer among 40 ms ones. The badge,
+    the number, the check in Health and the events say the same: normal,
+    40 ms. The 353 ms is the newest answer, in the number's tooltip."""
+    from smartdns_dash.store import NullStore
+    n = 60 // interval
+    now = 1_800_000_030.0
+    rows, end = minutes(*[[40] * n] * 19 + [[40] * (n - 1) + [353]],
+                        end=now // 60 * 60)
+    live = Live(T, rows + [ping.Minute(int(end), array("H", [400]))],
+                latest=(now - 4, 0.0400))
+    cfg = Cfg(T, interval=interval)
+    got = ping.view(cfg, NullStore(), live, 1, now=now)["targets"][0]
+    assert (got["state"]["level"], got["state"]["value"]) == ("ok", 40.0)
+    assert (got["now"], got["now_age"]) == (40.0, 4)
+    (t, judged, _), = ping.levels(cfg, NullStore(), now, ping.live_of(live))
+    assert judged == got["state"]
+    # The line is the median of its minutes: the slow answer is no bend,
+    # unless it is the only answer of its minute.
+    assert {p["med"] for p in got["series"]} == (
+        {40.0} if n > 1 else {40.0, 353.0})
+    assert max(p["max"] for p in got["series"]) == 353.0
+
+
+def test_the_loss_shown_is_the_loss_that_is_judged():
+    """Not over the whole range of the chart: a burst of an hour ago is in
+    the range, and over."""
+    from smartdns_dash.store import NullStore
+    now = 1_800_000_030.0
+    rows, _ = minutes(*[FINE] * 30 + [[None] * 6] * 5 + [FINE] * 60,
+                      end=now // 60 * 60)
+    got = ping.view(Cfg(T), NullStore(), Live(T, rows), 6, now=now)
+    x = got["targets"][0]
+    assert x["stats"]["lost"] == 30
+    assert (x["state"]["loss"], x["state"]["loss_level"]) == (0.0, "ok")
+    rows, _ = minutes(*[FINE] * 80 + [[50] * 5 + [None]] * 15,
+                      end=now // 60 * 60)
+    x = ping.view(Cfg(T), NullStore(), Live(T, rows), 6, now=now)["targets"][0]
+    assert x["state"]["loss"] == 16.7
+    assert x["state"]["level"] == x["state"]["loss_level"] == "bad"
+
+
+def lossy(interval: int, lost_ago: set, total: int = 40) -> list:
+    """`total` minutes of answers at this interval, one lost in each minute
+    that many minutes ago (1: the newest)."""
+    n = 60 // interval
+    return [[50] * (n - 1) + [None] if total - i in lost_ago else [50] * n
+            for i in range(total)]
+
+
+@pytest.mark.parametrize("interval, rows, level, why", [
+    # "No answer": three minutes and six probes, all lost.
+    (5, [[50] * 12] * 17 + [[None] * 12] * 3, "bad", "down"),
+    (60, [[50]] * 17 + [[None]] * 3, "ok", ""),
+    (60, [[50]] * 14 + [[None]] * 5, "bad", "loss"),      # 5 of 15 lost
+    (60, [[50]] * 14 + [[None]] * 6, "bad", "down"),
+    # Loss over the last 15 minutes, whatever the interval: not 90 probes.
+    (60, lossy(60, {1, 2, 3, 4}), "bad", "loss"),
+    (60, lossy(60, {20, 21, 22, 23}), "ok", ""),
+    (5, lossy(5, {20, 21, 22, 23}), "ok", ""),
+    # Not before enough probes were sent: a restart at 60 s.
+    (60, [[50], [None], [None], [50], [None], [None]], "ok", ""),
+    # A few more lost than the warning share is chance with many probes:
+    # 4 of 180 is 2.2%, over the 2% of a warning.
+    (5, lossy(5, {1, 4, 7, 10}), "ok", ""),
+    (5, lossy(5, set(range(1, 16))), "warn", "loss"),     # 15 of 180
+    (10, lossy(10, {1, 4, 7, 10}), "warn", "loss"),       # 4 of 90
+])
+def test_the_rules_do_not_depend_on_the_interval(interval, rows, level, why):
+    got = ping.judge(*[(m := minutes(*rows))[0], T, interval, m[1]])
+    assert (got["level"], got["why"]) == (level, why)
+
+
+def test_a_target_that_cannot_be_asked_is_not_waiting():
+    """A name that does not resolve: a warning with its reason, not
+    "Waiting" for ever. The read-only account gets the word only."""
+    from smartdns_dash.store import NullStore
+    t = ping.Target(1, "nowhere.example.net")
+    live = Live(t, [], error="cannot resolve: no such name")
+    for public in (False, True):
+        x = ping.view(Cfg(t), NullStore(), live, 1, public)["targets"][0]
+        assert (x["state"]["level"], x["state"]["why"]) == ("warn",
+                                                           "unreachable")
+        assert ("error" in x) is not public
+        assert ("nowhere" in json.dumps(x)) is not public
+
+
+def test_test_now_of_a_switched_off_target(client, cfg, quiet, monkeypatch):
+    """Whether to switch it on is what the button is for."""
+    monkeypatch.setattr(ping.asyncio, "sleep", _no_wait)
+    r = client.post("/api/settings/ping/test", headers=client.h,
+                    json={**PLACE, "enabled": False})
+    assert r.status_code == 200, r.text
+    assert (r.json()["sent"], r.json()["avg"]) == (4, 42.0)
+
+
+def test_without_a_history_health_judges_what_is_in_memory(cfg):
+    from smartdns_dash.store import NullStore
+    cfg.ping_targets = [T]
+    now = time.time()
+    rows, _ = minutes(*[FINE] * 7 + [[200] * 6] * 3, end=now // 60 * 60)
+    look = checks.Look(cfg, None, None, resources.Sampler(NullStore()),
+                       checks.ErrorCounter(), now=now,
+                       ping_live={T.key: rows})
+    p, = checks.ping(look).problems
+    assert p.severity == "critical" and "200 ms" in p.detail["en"]
+
+
+def test_without_a_history_a_lasting_problem_is_looked_at_too(
+        client, cfg, monkeypatch):
+    from smartdns_dash.store import NullStore
+    state = client.app.state.dash
+    monkeypatch.setattr(state.cfg, "ping_targets", [T])
+    monkeypatch.setattr(state, "store", NullStore())
+    monkeypatch.setattr(state.health, "store", NullStore(), raising=False)
+    monkeypatch.setattr(state.health.sampler, "store", NullStore())
+    monkeypatch.setattr(state.broadcaster, "publish", _publish)
+    now = time.time()
+    rows, _ = minutes(*[FINE] * 7 + [[None] * 6] * 3, end=now // 60 * 60)
+    state.pinger = Live(T, rows)
+    asyncio.run(state._keep_ping([(T, m) for m in rows[-1:]]))
+    got = next(r for r in state.health.current() if r["id"] == "ping")
+    assert got["level"] == "bad"
+
+
+def test_now_is_not_an_answer_of_long_ago():
+    from smartdns_dash.store import NullStore
+    now = 1_800_000_030.0
+    rows, _ = minutes(*[FINE] * 20, end=now // 60 * 60 - 2400)
+    old = Live(T, rows, latest=(now - 2400, 0.0353))
+    x = ping.view(Cfg(T), NullStore(), old, 1, now=now)["targets"][0]
+    assert (x["now"], x["now_age"], x["state"]["level"]) == (
+        None, None, "unknown")
+    x = ping.view(Cfg(T), NullStore(), Live(T, rows, latest=(now - 9, None)),
+                  1, now=now)["targets"][0]
+    assert (x["now"], x["now_age"]) == (None, 9)           # lost, 9 s ago
+
+
+def test_a_clock_set_back_does_not_send_answers_into_the_future(
+        monkeypatch):
+    clock = [int(time.time() // 60 * 60) + 30.0]
+    monkeypatch.setattr(ping.time, "time", lambda: clock[0])
+    got = []
+
+    async def keep(rows):
+        got.extend(m.ts for _, m in rows)
+
+    async def go():
+        p = ping.Prober([T], on_minute=keep)
+        for _ in range(3):
+            p._note(T, 0.03)
+            clock[0] += 60
+        await p.keep()
+        before = list(got)
+        clock[0] -= 3600                    # set back an hour
+        for _ in range(6):
+            p._note(T, 0.03)
+        clock[0] += 60
+        await p.keep()
+        return p, before
+    p, before = asyncio.run(go())
+    back = int((clock[0] - 60) // 60 * 60)
+    assert [m.ts for m in p.minutes[T.key]] == [back]
+    assert len(p.minutes[T.key][-1].rtts) == 6
+    assert got == before + [back]           # and it is kept
+    rows = list(p.minutes[T.key])
+    assert ping.judge(rows, T, 10, clock[0])["level"] == "ok"
+
+
+def test_a_resolver_that_does_not_answer_is_said(monkeypatch):
+    from smartdns_dash import probe
+    monkeypatch.setattr(probe, "resolve_via", lambda name, r, timeout=3.0: {
+        "addresses": [], "error": "timed out"})
+    t = ping.Target(1, "game.example.net")
+
+    async def go():
+        p = ping.Prober([t], mine={"203.0.113.7"}, resolver="192.0.2.53")
+
+        async def getaddrinfo(*a, **kw):
+            return [(2, 2, 17, "", ("203.0.113.7", 0))]
+        asyncio.get_running_loop().getaddrinfo = getaddrinfo
+        await p._resolve(t)
+        return p
+    p = asyncio.run(go())
+    assert "did not answer" in p.error[t.key]
+    assert "itself" not in p.error[t.key]
+
+
+def test_a_new_interval_is_not_answered_from_the_old_one(client, cfg,
+                                                        monkeypatch):
+    state = client.app.state.dash
+    monkeypatch.setattr(state.cfg, "ping_targets", [T])
+    assert state.ping_view(1, False)["interval"] == 10
+    monkeypatch.setattr(state.cfg, "ping_interval", 30)
+    assert state.ping_view(1, False)["interval"] == 30
+
+
+def test_the_prober_is_read_once_while_it_may_be_swapped(client):
+    state = client.app.state.dash
+    seen = iter([Live(T, [], error="x"), None, None, None])
+    state.__class__ = type("Swapping", (type(state),), {
+        "pinger": property(lambda self: next(seen))})
+    assert state.health.ping_errors() == {T.key: "x"}
+
+
+def test_nothing_measured_yet_is_said_in_words(cfg, tmp_path):
+    cfg.ping_targets = [T]
+    store = Store(str(tmp_path / "h.db"))
+    found = checks.ping(checks.Look(cfg, None, None,
+                                    resources.Sampler(store),
+                                    checks.ErrorCounter()))
+    assert "nothing measured yet" in found.summary["en"]
+    assert "هنوز چیزی اندازه گرفته نشده" in found.summary["fa"]
+    assert "–" not in found.summary["en"] + repr(found.details)
+    assert "% lost" not in repr(found.details)
+    store.close()
+
+
+def test_an_unnamed_target_is_named_in_persian_too(cfg, tmp_path):
+    cfg.ping_targets = [T]
+    store = Store(str(tmp_path / "h.db"))
+    now = int(time.time() // 60 * 60)
+    store.add_ping([(T.key, now - 60 * i, array("H", [2000] * 6).tobytes())
+                    for i in range(1, 6)])
+    found = checks.ping(checks.Look(cfg, None, None, resources.Sampler(store),
+                                    checks.ErrorCounter()))
+    p, = found.problems
+    assert p.detail["en"].startswith("Target 1 ")
+    assert "Target" not in p.detail["fa"] + p.short["fa"]
+    assert "مقصد ۱" in p.detail["fa"]
+    store.close()
+
+
+def test_a_minute_is_handed_over_once_it_is_kept_and_at_the_end():
+    async def go():
+        got, fail = [], [True]
+
+        async def keep(rows):
+            if fail[0]:
+                raise asyncio.CancelledError    # a swap, half way
+            got.extend(m.ts for _, m in rows)
+        p = ping.Prober([T], on_minute=keep)
+        now = int(time.time() // 60 * 60)
+        p._kept = now - 300
+        for ts in (now - 240, now - 120):
+            p._note(T, 0.05, ts)
+        with pytest.raises(asyncio.CancelledError):
+            await p.keep()
+        fail[0] = False
+        p._note(T, 0.05, now - 60)
+        await p.stop()                          # and what is over goes too
+        return [ts - now for ts in got]
+    assert asyncio.run(go()) == [-240, -120, -60]
+
+
+def test_a_slow_place_does_not_make_the_level_of_status(cfg):
+    """`status --json` health.level, like the strip: listed, not the level."""
+    from smartdns_dash import health
+    from smartdns_dash.alerts import Finding
+
+    def verdict(*fingerprints):
+        found = [Finding(f, "health", "critical", "x") for f in fingerprints]
+        return health.verdict(health.assess(
+            found, {"conns": 5, "problems": 0, "rate": 0.0}, "sniproxy"))
+    got = verdict("health:ping")
+    assert (got["level"], got["problems"]) == ("ok", ["health:ping"])
+    assert verdict("health:ping", "health:dns")["level"] == "bad"

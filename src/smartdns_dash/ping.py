@@ -23,7 +23,7 @@ import struct
 import time
 from array import array
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from .i18n import M, Msg
 
@@ -34,9 +34,12 @@ RESOLVE_S = 300
 RESOLVE_RETRY_S = 60
 KEEP_MINUTES = 120              # in memory
 LASTS_MIN = 3                   # so long, before anybody is told
-LOSS_PROBES = 90                # loss is judged over so many probes,
-LOSS_MINUTES = 15               # and never over less time than this,
-LOSS_LEAST = 4                  # if so many are lost, in LASTS_MIN minutes
+LOSS_MINUTES = 15               # loss is judged over the last so many minutes,
+LOSS_SEEN = 10                  # once at least so many probes were sent in them,
+LOSS_LEAST = 4                  # and is news only with at least so many lost,
+                                # in LASTS_MIN different minutes or more
+DOWN_PROBES = 6                 # "no answer": all lost for LASTS_MIN minutes,
+                                # and for at least so many probes
 METHODS = ("icmp", "tcp")
 STALE_S = 300                   # older than this says nothing about now
 LIMIT_MS = 1900                 # below the timeout: later is lost anyway
@@ -233,6 +236,8 @@ class Prober:
             t.key: deque(maxlen=KEEP_MINUTES) for t in self.targets}
         self.address: dict[str, str | None] = {}
         self.error: dict[str, str] = {}
+        # the newest answer of each: (when, seconds or None if lost)
+        self.latest: dict[str, tuple[float, float | None]] = {}
         self.sent = 0
         self._resolved: dict[str, float] = {}
         self._socks: dict[str, tuple[socket.socket, bool]] = {}
@@ -247,6 +252,8 @@ class Prober:
         """Take over what another one has measured of the same targets."""
         for key in self.minutes.keys() & old.minutes.keys():
             self.minutes[key] = old.minutes[key]
+            if key in old.latest:
+                self.latest[key] = old.latest[key]
         self._kept = old._kept
 
     async def start(self) -> None:
@@ -256,6 +263,8 @@ class Prober:
         self._tasks.append(asyncio.create_task(self._flusher()))
 
     async def stop(self) -> None:
+        """Also hands over the minutes that are over and were not yet: the
+        next prober, or the next start, begins after them."""
         for t in self._tasks:
             t.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
@@ -265,6 +274,8 @@ class Prober:
         for s, _ in self._socks.values():
             loop.remove_reader(s.fileno())
             s.close()
+        self._socks.clear()
+        await self.keep()
 
     async def _loop(self, t: Target, phase: float) -> None:
         """At fixed times and not `interval` after the last one, each target
@@ -316,8 +327,12 @@ class Prober:
         found = [a[4][0] for a in got]
         if self.resolver and not set(found) - set(self.mine):
             from .probe import resolve_via
-            found = (await asyncio.to_thread(
-                resolve_via, name, self.resolver))["addresses"]
+            got = await asyncio.to_thread(resolve_via, name, self.resolver)
+            if got.get("error") and not got["addresses"]:
+                # Not an answer, so nothing is known about where it leads.
+                raise OSError(f"the resolver asked instead did not answer "
+                              f"({got['error']})")
+            found = got["addresses"]
         return [a for a in dict.fromkeys(found) if a not in self.mine
                 and not ipaddress.IPv4Address(a).is_loopback]
 
@@ -418,13 +433,21 @@ class Prober:
     # -- results -------------------------------------------------------
     def _note(self, t: Target, took: float | None,
               minute: int | None = None) -> None:
-        ts = minute or int(time.time() // 60 * 60)
+        now = time.time()
+        ts = minute or int(now // 60 * 60)
         rows = self.minutes[t.key]
-        if not rows or rows[-1].ts < ts:
-            rows.append(Minute(ts))
-        row = next((m for m in reversed(rows) if m.ts == ts), rows[-1])
+        row = next((m for m in reversed(rows) if m.ts == ts), None)
+        if row is None:
+            # The clock was set back: the minutes after it are in the future
+            # now. They would take every answer until it gets there again.
+            while rows and rows[-1].ts > ts:
+                rows.pop()
+            self._kept = min(self._kept, ts - 60)
+            row = Minute(ts)
+            rows.append(row)
         row.rtts.append(LOST if took is None
                         else min(TOP, round(took * 1000 * UNIT)))
+        self.latest[t.key] = (now, took)
 
     async def _flusher(self) -> None:
         while True:
@@ -434,13 +457,16 @@ class Prober:
             await self.keep()
 
     async def keep(self) -> None:
-        """Hand over every minute that is over, also after a pause."""
-        over = int(time.time() // 60 * 60)
+        """Hand over every minute that is over, also after a pause. Counted
+        as handed over once on_minute is done with them: if it is cancelled
+        on the way, they go with the next call, or with stop()."""
+        over, kept = int(time.time() // 60 * 60), self._kept
         rows = [(t, m) for t in self.targets for m in self.minutes[t.key]
-                if self._kept < m.ts < over]
-        self._kept = over - 60
+                if kept < m.ts < over]
         if rows and self.on_minute:
             await self.on_minute(rows)
+        if self._kept == kept:          # else _note() found it must go back
+            self._kept = over - 60
 
 
 # ----------------------------------------------------------------------
@@ -453,12 +479,13 @@ def numbers(rtts: array | list) -> dict:
     out = {"sent": len(rtts), "lost": len(rtts) - len(got),
            "loss": round(100 * (len(rtts) - len(got)) / len(rtts), 2)
            if len(rtts) else None,
-           "min": None, "avg": None, "max": None, "p95": None,
+           "min": None, "avg": None, "med": None, "max": None, "p95": None,
            "jitter": None}
     if got:
         s = sorted(got)
         out.update(min=s[0] / UNIT, max=s[-1] / UNIT,
                    avg=round(sum(s) / len(s) / UNIT, 1),
+                   med=s[len(s) // 2] / UNIT,
                    p95=s[min(len(s) - 1, -(-len(s) * 95 // 100) - 1)] / UNIT)
         if len(got) > 1:
             out["jitter"] = round(sum(
@@ -475,19 +502,48 @@ def _median(rtts: array) -> float | None:
 RANK = {"ok": 0, "warn": 1, "bad": 2}
 
 
+def _news(lost: int, seen: int, warn: float) -> bool:
+    """More lost than chance would lose: at a loss of half the warning
+    share, as many are lost in about one window of a thousand. With many
+    probes, a few more than the warning share are not enough by chance."""
+    m = seen * warn / 200
+    return lost >= max(LOSS_LEAST, m + 3 * m ** 0.5)
+
+
 def judge(minutes: list[Minute], t: Target, interval: float,
           now: float) -> dict:
-    """{level, why, value}. A level has to last LASTS_MIN minutes to come and
-    to go, so one slow answer is no news. Loss is judged over the last
-    LOSS_PROBES probes: in a single minute of six, one lost packet is 17%."""
+    """{level, why, value, loss, loss_level}: the one verdict that the
+    Overview, Health and the events all show.
+
+    A level has to last LASTS_MIN minutes to come and to go, so one slow
+    answer is no news; `value` is the median of the last LASTS_MIN minutes.
+    Loss is judged over the last LOSS_MINUTES, whatever the interval (one
+    lost packet of a minute of six is 17%), and only once LOSS_SEEN probes
+    were sent in them: `loss` is its share there, `loss_level` its verdict.
+    "No answer" needs LASTS_MIN minutes and DOWN_PROBES probes, all lost:
+    at a long interval three minutes are only three packets."""
     rows = [m for m in minutes
             if now - KEEP_MINUTES * 60 < m.ts <= now and m.rtts]
     if not rows or rows[-1].ts < now - STALE_S:
-        return {"level": "unknown", "why": "waiting", "value": None}
-    last = rows[-LASTS_MIN:]
-    if (len(last) == LASTS_MIN
-            and all(r == LOST for m in last for r in m.rtts)):
-        return {"level": "bad", "why": "down", "value": 100.0}
+        return {"level": "unknown", "why": "waiting", "value": None,
+                "loss": None, "loss_level": "ok"}
+    span = int(now) // 60 * 60 - LOSS_MINUTES * 60
+    seen = [r for m in rows if m.ts >= span for r in m.rtts]
+    hurt = sum(LOST in m.rtts for m in rows if m.ts >= span)
+    lost = sum(r == LOST for r in seen)
+    share = 100 * lost / len(seen) if seen else 0.0
+    by_loss = ("ok" if len(seen) < LOSS_SEEN or not _news(lost, len(seen),
+                                                          t.loss_warn)
+               or hurt < LASTS_MIN or share < t.loss_warn
+               else "warn" if share < t.loss_bad else "bad")
+    loss = {"loss": round(share, 1) if seen else None, "loss_level": by_loss}
+    dead, probes = 0, 0
+    for m in reversed(rows):
+        if any(r != LOST for r in m.rtts):
+            break
+        dead, probes = dead + 1, probes + len(m.rtts)
+    if dead >= LASTS_MIN and probes >= DOWN_PROBES:
+        return {"level": "bad", "why": "down", "value": 100.0, **loss}
     level, run = "ok", []
     for m in rows:
         mid = _median(m.rtts)
@@ -501,20 +557,20 @@ def judge(minutes: list[Minute], t: Target, interval: float,
                 level = low
             elif RANK[high] < RANK[level]:
                 level = high
-    span = max(LOSS_MINUTES * 60, LOSS_PROBES * interval)
-    judged = [m for m in rows if m.ts >= now - span - 60]
-    seen = [r for m in judged for r in m.rtts]
-    hurt = sum(LOST in m.rtts for m in judged)
-    lost = sum(r == LOST for r in seen)
-    share = 100 * lost / len(seen) if seen else 0.0
-    by_loss = ("ok" if lost < LOSS_LEAST or hurt < LASTS_MIN
-               or share < t.loss_warn
-               else "warn" if share < t.loss_bad else "bad")
     if RANK[by_loss] > RANK[level] or (by_loss == level != "ok"):
-        return {"level": by_loss, "why": "loss", "value": round(share, 1)}
-    mid = _median(array("H", [r for m in last for r in m.rtts]))
+        return {"level": by_loss, "why": "loss", "value": loss["loss"],
+                **loss}
+    mid = _median(array("H", [r for m in rows[-LASTS_MIN:] for r in m.rtts]))
     return {"level": level, "why": "slow" if level != "ok" else "",
-            "value": mid}
+            "value": mid, **loss}
+
+
+def settled(j: dict, error: str | None) -> dict:
+    """A target that cannot be asked at all, a name that does not resolve
+    for example, is not waiting for its first minutes: it is a warning."""
+    if j["why"] == "waiting" and error:
+        return {**j, "level": "warn", "why": "unreachable"}
+    return j
 
 
 def buckets(rows: list[tuple[int, bytes]], start: int, end: int,
@@ -532,71 +588,102 @@ def buckets(rows: list[tuple[int, bytes]], start: int, end: int,
 STEPS = {1: 60, 6: 120, 24: 600, 168: 3600}
 
 
+def live_of(prober: Prober | None) -> dict[str, list[Minute]]:
+    """What a prober has in memory, by target: a copy, so that another
+    thread can read it while the probes go on."""
+    if prober is None:
+        return {}
+    return {k: list(v) for k, v in list(prober.minutes.items())}
+
+
+def _rows(t: Target, store, live: dict, since: float) -> list[tuple[int, bytes]]:
+    """What is kept of a target since then, with the prober's minutes: the
+    one that is not over yet, and all of them without a history."""
+    rows = dict(store.ping_minutes(t.key, since))
+    rows.update((m.ts, m.rtts.tobytes()) for m in live.get(t.key, ())
+                if m.ts >= since)
+    return sorted(rows.items())
+
+
+OFF = {"level": "off", "why": "", "value": None, "loss": None,
+       "loss_level": "ok"}
+
+
+def state_of(t: Target, rows: list[tuple[int, bytes]], interval: float,
+             now: float, error: str | None = None) -> dict:
+    """judge() over the minutes that are over: the same for the Overview and
+    for the check in Health, which is also what makes the events."""
+    if not t.enabled:
+        return dict(OFF)
+    over = int(now) // 60 * 60
+    return settled(judge([Minute(ts, array("H", b)) for ts, b in rows
+                          if ts < over], t, interval, now), error)
+
+
 def view(cfg, store, prober: Prober | None, hours: int,
          public: bool = False, now: float | None = None) -> dict:
     """For the chart. `public`: for the read-only account, which gets the
-    names and the numbers but no addresses."""
+    names and the numbers but no addresses. `label` is the one that was
+    given, maybe none: the page names the target itself."""
     now = now or time.time()
     step = STEPS[hours]
     start = int(now - max(hours, 2) * 3600) // step * step
     first = int(now - hours * 3600) // step * step
+    live = live_of(prober)
     out = []
     for t in cfg.ping_targets:
-        live = list(prober.minutes.get(t.key, ())) if prober else []
-        rows = dict(store.ping_minutes(t.key, start))
-        # The minute that is not over yet, and all of them without a history.
-        rows.update((m.ts, m.rtts.tobytes()) for m in live if m.ts >= start)
-        rows = sorted(rows.items())
+        rows = _rows(t, store, live, start)
         every = array("H", b"".join(b for ts, b in rows if ts >= first))
-        # Judged by the minutes that are over, like the check in Health.
-        recent = [Minute(ts, array("H", b)) for ts, b in rows
-                  if ts < int(now) // 60 * 60]
-        last = every[-1] if every else None
+        error = prober.error.get(t.key) if prober else None
+        # The newest answer, if it still says something about now.
+        at, took = (prober.latest.get(t.key) if prober else None) or (0, None)
+        fresh = now - at <= STALE_S
         row = {
-            "slot": t.slot, "label": t.name,
+            "slot": t.slot, "label": t.label,
             "method": t.method, "port": t.port, "enabled": t.enabled,
             "ok_ms": t.ok_ms, "warn_ms": t.warn_ms,
             "loss_warn": t.loss_warn, "loss_bad": t.loss_bad,
-            "state": judge(recent, t, cfg.ping_interval, now)
-            if t.enabled else {"level": "off", "why": "", "value": None},
-            "now": None if last in (None, LOST) else last / UNIT,
+            "state": state_of(t, rows, cfg.ping_interval, now, error),
+            "now": min(TOP, round(took * 1000 * UNIT)) / UNIT
+            if fresh and took is not None else None,
+            "now_age": max(0, round(now - at)) if fresh else None,
             "stats": numbers(every),
             "series": buckets(rows, first, int(now) + 60, step),
         }
         if not public:
             row.update(host=t.host, source=t.source,
                        address=prober.address.get(t.key) if prober else None,
-                       error=prober.error.get(t.key) if prober else None)
+                       error=error)
         out.append(row)
     return {"ts": now, "hours": hours, "step": step,
             "interval": cfg.ping_interval, "targets": out}
 
 
-def levels(cfg, store, now: float) -> list[tuple[Target, dict, dict]]:
-    """[(target, judgement, numbers of the last hour)] from what is stored:
-    also for a command that runs beside the service."""
+def levels(cfg, store, now: float, live: dict | None = None,
+           errors: dict | None = None) -> list[tuple[Target, dict, dict]]:
+    """[(target, judgement, numbers of the last hour)] from what is stored,
+    and from what the prober has not handed over yet (`live`, by key; all of
+    it without a history). Also for a command that runs beside the
+    service."""
     out = []
     for t in cfg.ping_targets:
         if not t.enabled:
             continue
-        rows = [Minute(ts, array("H", blob)) for ts, blob in
-                store.ping_minutes(t.key, now - KEEP_MINUTES * 60)]
-        hour = array("H", b"".join(m.rtts.tobytes() for m in rows
-                                   if m.ts > now - 3600))
-        out.append((t, judge(rows, t, cfg.ping_interval, now),
-                    numbers(hour)))
+        rows = _rows(t, store, live or {}, now - KEEP_MINUTES * 60)
+        hour = array("H", b"".join(b for ts, b in rows if ts > now - 3600))
+        out.append((t, state_of(t, rows, cfg.ping_interval, now,
+                                (errors or {}).get(t.key)), numbers(hour)))
     return out
 
 
-def brief(cfg, store, now: float) -> dict:
+def brief(cfg, store, now: float, live: dict | None = None) -> dict:
     """For `status --json` and `ping show`: every target with its last hour,
     in words that mean the same on every server. A page over many servers
     can put the same `method`, `host` and `port` side by side."""
-    known = {t.slot: (j, n) for t, j, n in levels(cfg, store, now)}
+    known = {t.slot: (j, n) for t, j, n in levels(cfg, store, now, live)}
     out = []
     for t in cfg.ping_targets:
-        j, n = known.get(t.slot) or (
-            {"level": "off", "why": "", "value": None}, numbers([]))
+        j, n = known.get(t.slot) or (dict(OFF), numbers([]))
         out.append({
             "slot": t.slot, "label": t.name, "method": t.method,
             "host": t.host, "port": t.port if t.method == "tcp" else None,
@@ -611,7 +698,9 @@ def brief(cfg, store, now: float) -> dict:
 
 async def test(t: Target, mine: set[str] = frozenset(), resolver: str = "",
                n: int = 4, gap: float = 0.5) -> dict:
-    """A few packets now, and limits that would fit what they found."""
+    """A few packets now, and limits that would fit what they found. Also of
+    a target that is switched off: whether to switch it on is the question."""
+    t = replace(t, enabled=True)
     p = Prober([t], mine=mine, resolver=resolver)
     try:
         await p._resolve(t)
