@@ -31,6 +31,7 @@ ends at once with EXIT_BUSY.
 
 from __future__ import annotations
 
+import collections
 import fcntl
 import json
 import os
@@ -48,6 +49,9 @@ from . import interfaces, search, store
 from .capture import Answer, Capture, CaptureError, our_addresses, safe_name
 
 FLUSH_S = 60
+# What was lost lately (answers the kernel dropped before they were read,
+# rows over the memory bound): over this long, in the status file.
+RECENT_S = 900
 EXIT_NO_CAPTURE = 3
 # Another recorder runs: refused, as the command line refuses.
 EXIT_BUSY = 2
@@ -214,6 +218,8 @@ class Collector:
         # What the kernel counted since the start (stats() says it since
         # the last call): answers lost before they were read.
         self.kernel_total = {"packets": 0, "drops": 0}
+        # (when, kernel packets, kernel drops, rows dropped) at each status.
+        self._marks: collections.deque = collections.deque()
         self.last_housekeeping: list[dict] = []
         self.error = ""
         self.last_answer: int | None = store.last_answer(self.base)
@@ -257,10 +263,12 @@ class Collector:
             if self.capped:
                 self.not_kept += 1
                 continue
+            # The proxy logs a connection when it ends; the day file says
+            # whether its start or its end is kept (store.conn_time).
             self.writer.add_conn(rec["ts"], rec["client_ip"],
                                  safe_name(rec["sni"] or ""),
                                  rec["from_origin"], rec["to_origin"],
-                                 rec["duration"], _result(rec))
+                                 rec["duration"], _result(rec), ended=True)
             n += 1
         return n
 
@@ -311,6 +319,13 @@ class Collector:
                 pass
         self.kernel_total["packets"] += int(kernel.get("kernel_packets", 0))
         self.kernel_total["drops"] += int(kernel.get("kernel_drops", 0))
+        now = self.clock()
+        mark = (now, self.kernel_total["packets"], self.kernel_total["drops"],
+                self.writer.dropped)
+        self._marks.append(mark)
+        while len(self._marks) > 1 and self._marks[1][0] <= now - RECENT_S:
+            self._marks.popleft()
+        first = self._marks[0]
         return {
             "pid": os.getpid(), "started": self.started,
             "updated": self.clock(),
@@ -323,6 +338,12 @@ class Collector:
             **kernel,
             "kernel_packets_total": self.kernel_total["packets"],
             "kernel_drops_total": self.kernel_total["drops"],
+            # Since the oldest mark not older than RECENT_S (or the start).
+            "recent": {"s": round(now - first[0]) if len(self._marks) > 1
+                       else 0,
+                       "kernel_packets": mark[1] - first[1],
+                       "kernel_drops": mark[2] - first[2],
+                       "dropped": mark[3] - first[3]},
             "disk": self.disk,
             "housekeeping": self.last_housekeeping[-20:],
             "error": self.error,

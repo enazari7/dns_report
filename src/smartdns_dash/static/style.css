@@ -1089,8 +1089,8 @@ svg.chart .pg-loss { fill: var(--q-loss); }
 
 /* A placeholder in a left-to-right box reads in its own direction: with the
    box's, the full stop of a Persian one lands on its wrong side. */
-[dir="rtl"] input[dir="ltr"]:placeholder-shown { direction: rtl; text-align: start; }
-[dir="rtl"] input[dir="ltr"]::placeholder { unicode-bidi: plaintext; }
+[dir="rtl"] :is(input, textarea)[dir="ltr"]:placeholder-shown { direction: rtl; text-align: start; }
+[dir="rtl"] :is(input, textarea)[dir="ltr"]::placeholder { unicode-bidi: plaintext; font-family: var(--font); }
 
 /* ---------- 1.9.2: one look for every panel ---------- */
 /* Loading, empty, failed: the same three everywhere (common.js stateHtml). */
@@ -1116,3 +1116,6 @@ table.t td:has(> button:only-child) { width: 1%; max-width: none; overflow: visi
 @media (max-width: 640px) {
   .lg-tiles > :last-child:nth-child(odd) { grid-column: 1 / -1; }
 }
+/* 1.9.2: what ••• stands for, at the top of a panel the read-only account
+   sees with something left out. */
+.ro-hint { padding: 8px 14px; border-bottom: 1px solid var(--line); }

@@ -1,5 +1,4 @@
-"""dnsdist console wrapper: grepq, topQueries, showServers, plus the
-Prometheus/JSON stats endpoint.
+"""dnsdist console wrapper: grepq, topQueries, showServers.
 
 The ring buffer is the single most useful data source in this system. The
 question it answers is: *what did this client ask for that we are NOT
@@ -24,7 +23,6 @@ does.
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import secrets
@@ -34,8 +32,6 @@ import socket
 import struct
 import subprocess
 import time
-import urllib.error
-import urllib.request
 from collections.abc import Callable
 
 from .domains import valid_hostname
@@ -340,24 +336,6 @@ class FirstSeenTracker:
 
 
 # ----------------------------------------------------------------------
-def fetch_stats(api_url: str, api_key: str | None,
-                timeout: float = 4.0) -> dict:
-    """Pull dnsdist's JSON stats. Returns {} on any failure - the stats panel
-    is a nice-to-have and must never break the page."""
-    if not api_url:
-        return {}
-    url = api_url.rstrip("/") + "/jsonstat?command=stats"
-    req = urllib.request.Request(url)
-    if api_key:
-        req.add_header("X-API-Key", api_key)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            body = resp.read().decode("utf-8", errors="replace")
-        return json.loads(body)
-    except (urllib.error.URLError, OSError, ValueError, json.JSONDecodeError):
-        return {}
-
-
 def answers(name: str, servers: list[str], port: int = 0,
             timeout: float = 1.5) -> bool:
     """Does a DNS server at any of these addresses answer at all?

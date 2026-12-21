@@ -436,9 +436,10 @@ const STR = {
   'bk.none':      ['No backup yet. One is taken before every change of the domain list.',
                    'هنوز پشتیبانی نیست. پیش از هر تغییر لیست دامنه‌ها یکی گرفته می‌شود.'],
   'bk.diffBtn':   ['Compare', 'مقایسه'],
-  'bk.restoreHint': [
-    'Type <code>RESTORE</code> to put this back, regenerate and restart:',
-    'برای برگرداندن این نسخه، بازتولید و ری‌استارت، <code>RESTORE</code> را تایپ کن:'],
+  'bk.planBtn':   ['Prepare restoring %n', 'آماده‌سازی بازگردانی %n'],
+  'bk.planning':  ['Comparing with the list now…', 'در حال مقایسه با لیست فعلی…'],
+  'bk.planWhat':  ['Restoring %n makes these changes to the list as it is now:',
+                   'بازگردانی %n این تغییرها را در لیست فعلی می‌دهد:'],
   'bk.restoreBtn':['Restore %n', 'بازگردانی %n'],
   'bk.restored':  ['Restored, regenerated and restarted.',
                    'بازگردانی شد، بازتولید و ری‌استارت انجام شد.'],
@@ -865,6 +866,7 @@ const STR = {
   'upd.backup':   ['keeping a copy of the version that runs now', 'نگه داشتن یک کپی از نسخهٔ فعلی'],
   'upd.install':  ['installing', 'نصب'],
   'upd.check':    ['waiting for the new version to answer', 'انتظار برای جواب نسخهٔ تازه'],
+  'upd.watch':    ['watching the new version for a minute: it is kept only if it keeps running and answering', 'نسخهٔ تازه یک دقیقه زیر نظر است: فقط اگر اجرا بماند و جواب بدهد نگه داشته می‌شود'],
   'upd.rollback': ['putting the previous version back', 'برگرداندن نسخهٔ قبلی'],
   'upd.log':      ['Details', 'جزئیات'],
   'upd.ok':       ['Updated from %o to %v.', 'از %o به %v به‌روز شد.'],
@@ -943,6 +945,20 @@ const STR = {
   'allow.noneMatch': ['No suffix on the list contains this.', 'هیچ پسوندی در لیست این را ندارد.'],
   'audit.none':      ['Nothing recorded with these filters.', 'با این فیلترها چیزی ثبت نشده است.'],
   'reg.none':        ['No name seen yet. Names appear here once a client asks for them.', 'هنوز نامی دیده نشده. نام‌ها وقتی کلاینتی آن‌ها را بپرسد اینجا می‌آیند.'],
+  /* 1.9.2: what the read-only account is not shown */
+  'ro.hidden':    ['••• stands for an address of this server or of the other one: hidden from the read-only account.',
+                   '••• جای آدرسی از این سرور یا سرور دیگر است: برای حساب فقط‌خواندنی پنهان است.'],
+  'set.hidden':   ['hidden', 'پنهان'],
+  'set.hiddenN':  ['%n set, hidden from the read-only account', '%n مورد تنظیم شده، برای حساب فقط‌خواندنی پنهان'],
+  'set.hiddenSet': ['set, hidden from the read-only account', 'تنظیم شده، برای حساب فقط‌خواندنی پنهان'],
+  'set.notSet':   ['not set', 'تنظیم نشده'],
+  'set.peerHidden': ['How this server reaches the other one is hidden from the read-only account.',
+                   'این‌که این سرور چطور به سرور دیگر وصل می‌شود برای حساب فقط‌خواندنی پنهان است.'],
+  'set.peerAnswers': ['The other server answered the last test.', 'سرور دیگر به آخرین آزمایش جواب داد.'],
+  'set.peerSilent': ['The other server did not answer the last test.', 'سرور دیگر به آخرین آزمایش جواب نداد.'],
+  'set.peerNotTested': ['The connection to the other server has not been tested yet.',
+                   'اتصال به سرور دیگر هنوز آزمایش نشده است.'],
+  'peer.other':   ['the other server', 'سرور دیگر'],
 };
 
 /* The language, the numbers and the times are common.js's. */
@@ -1917,7 +1933,8 @@ function renderChanges() {
 
 /* ================= lookup ================= */
 let LAST_LOOKUP = null;
-$('lkResolver').value = LOCAL_IP;
+/* The read-only account asks this server's own resolver, by no address. */
+$('lkResolver').value = READONLY ? '' : LOCAL_IP;
 $('lkResolver').disabled = READONLY;   // the server refuses another one
 $('lkGo').addEventListener('click', doLookup);
 $('lkName').addEventListener('keydown', (e) => { if (e.key === 'Enter') doLookup(); });
@@ -1954,7 +1971,7 @@ function renderLookup(d) {
     `<dt>${t('lk.queryName')}</dt><dd>${esc(d.name)}${logsLink('domain', d.name, t('lk.whoAsked'))}</dd>` +
     `<dt>${t('lk.matched')}</dt><dd>${d.matched_suffix ? esc(d.matched_suffix) : t('lk.none')}</dd>` +
     `<dt>${t('lk.bareRoot')}</dt><dd>${d.is_bare_root ? t('word.yes') : t('word.no')}</dd>` +
-    `<dt>${t('lk.resolver')}</dt><dd>${esc(d.resolver)}</dd>` +
+    `<dt>${t('lk.resolver')}</dt><dd>${d.resolver ? esc(d.resolver) : t('set.hidden')}</dd>` +
     `<dt>${t('lk.expected')}</dt><dd>${esc(d.spoof_ip || '—')}</dd>` +
     `<dt>${t('lk.spoofedTo')}</dt><dd>${d.spoofed_now ? esc((d.spoofed_to || []).join(', ')) : t('word.no')}</dd>` +
     '</dl>');
@@ -1999,7 +2016,7 @@ async function peerProbe() {
       return;
     }
     $('peerMeta').textContent = d.enabled
-      ? `${d.name} @ ${d.host}: ` +
+      ? `${d.host ? `${d.name} @ ${d.host}` : d.name || t('peer.other')}: ` +
         (d.reachable ? t('peer.reachable') : t('peer.unreachable') + ' — ' + msg(d.message))
       : msg(d.message);
     $('peerFetch').disabled = !(d.enabled && d.reachable);
@@ -2181,25 +2198,62 @@ async function showBackup(name) {
   if (!current()) return;
   el.dataset.loaded = '1';
   el.innerHTML = text.trim() ? diffHtml(text) : esc(t('bk.identical'));
-  $('bkRestore').innerHTML = `<div class="confirm-row">
-    <label for="bkConfirm" class="lbl">${t('bk.restoreHint')}</label>
-    <input id="bkConfirm" size="12" autocomplete="off" dir="ltr">
-    <button id="bkGo" class="danger" ${WRITES}>${esc(t('bk.restoreBtn', { n: name }))}</button>
-  </div><div id="bkOut"></div>`;
-  $('bkGo').addEventListener('click', async () => {
+  /* Like any other change: a preview against the list now, then the
+     backup's name typed to confirm. */
+  $('bkRestore').innerHTML = `<div class="btn-line">
+    <button id="bkPlan" class="danger" ${WRITES}>${esc(t('bk.planBtn', { n: name }))}</button></div>
+    <div id="bkPlanOut"></div>`;
+  $('bkPlan').addEventListener('click', () => planRestore(name));
+}
+
+async function planRestore(name) {
+  const box = $('bkPlanOut');
+  box.innerHTML = stateHtml('loading', t('bk.planning'));
+  let p;
+  try {
+    p = await api('/api/backups/restore/preview', { method: 'POST', body: { name } });
+  } catch (e) {
+    box.innerHTML = stateHtml('error', e.message);
+    return;
+  }
+  const parts = [];
+  if (p.blockers.length) {
+    parts.push(`<div class="alert error"><strong>${t('allow.refused')}</strong><ul>` +
+      p.blockers.map((b) => `<li>${esc(msg(b))}</li>`).join('') + '</ul></div>');
+  }
+  p.warnings.forEach((w) => parts.push(`<div class="alert warn">${esc(msg(w))}</div>`));
+  if (p.ok) {
+    parts.push(`<p>${esc(t('bk.planWhat', { n: name }))}</p><pre class="diff">${diffHtml(p.diff)}</pre>`);
+    parts.push('<div class="alert warn">' + t('allow.applyWarn', {
+      b: esc(p.backup_dir), s: esc(p.update_script), u: esc((p.restart_units || []).join(' ')),
+    }) + '</div>');
+    parts.push(`<div class="confirm-row">
+      <label for="bkConfirm" class="lbl">${t('allow.typeToConfirm', { t: esc(p.target) })}</label>
+      <input id="bkConfirm" size="28" autocomplete="off" dir="ltr">
+      <button id="bkGo" class="danger" ${WRITES}>${esc(t('bk.restoreBtn', { n: name }))}</button>
+    </div><div id="bkOut"></div>`);
+  }
+  box.innerHTML = parts.join('');
+  if (!p.ok) return;
+  const go = async () => {
     $('bkGo').disabled = true;
     try {
-      const r2 = await api('/api/backups/restore', {
-        method: 'POST', body: { name, confirm: $('bkConfirm').value.trim() },
+      const r = await api('/api/backups/restore', {
+        method: 'POST', body: { token: p.token, confirm: $('bkConfirm').value.trim() },
       });
-      $('bkOut').innerHTML = `<div class="alert ${r2.ok ? 'ok' : 'error'}">` +
-        (r2.ok ? t('bk.restored') : esc(msg(r2.error) || t('allow.failed'))) + '</div>';
-      loadBackups();
+      $('bkOut').innerHTML = `<div class="alert ${r.ok ? 'ok' : 'error'}">
+        <strong>${r.ok ? t('bk.restored') : t('allow.failed')}</strong>
+        ${r.error ? esc(msg(r.error)) : ''}<ul>${stepList(r.steps)}</ul></div>`;
+      loadBackups(); loadChanges();
     } catch (e) {
+      /* A typo keeps the preview: the server holds the plan a while. */
       $('bkOut').innerHTML = `<div class="alert error">${esc(e.message)}</div>`;
       $('bkGo').disabled = false;
     }
-  });
+  };
+  $('bkGo').addEventListener('click', go);
+  $('bkConfirm').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !$('bkGo').disabled) go(); });
+  $('bkConfirm').focus();
 }
 $('bkReload').addEventListener('click', loadBackups);
 
@@ -2777,6 +2831,12 @@ function redrawAll() {
 }
 
 /* ================= boot ================= */
+/* What ••• stands for, where the read-only account meets it (1.9.2). */
+if (READONLY) {
+  ['tab-settings', 'tab-health', 'tab-events', 'tab-audit'].forEach((id) => {
+    $(id).insertAdjacentHTML('afterbegin', `<p class="hint ro-hint" data-i18n="ro.hidden">${t('ro.hidden')}</p>`);
+  });
+}
 applyLang();
 connectSSE();
 /* The watch belongs to the session, so it outlives a reload of the page. */

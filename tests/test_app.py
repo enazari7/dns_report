@@ -218,7 +218,7 @@ def test_watch_rejects_non_addresses(client):
 @pytest.mark.parametrize("path", [
     "/api/status", "/api/feed", "/api/clients", "/api/domains",
     "/api/backups", "/api/changes", "/api/portwatch", "/api/peer/probe",
-    "/api/watch", "/api/dnsdist/top", "/api/dnsdist/servers", "/api/doctor",
+    "/api/watch", "/api/doctor",
 ])
 def test_read_routes_are_200(client, path):
     assert client.get(path).status_code == 200
@@ -598,9 +598,9 @@ def test_only_a_backup_of_the_allow_list_can_be_read_or_restored(
     r = client.get("/api/backups/diff", params={"name": "something-else.conf"})
     assert r.status_code == 404 and "other-content" not in r.text
     before = deployment.domains.read_text()
-    r = client.post("/api/backups/restore", headers=client.h,
-                    json={"name": "something-else.conf", "confirm": "RESTORE"})
-    assert r.status_code == 404
+    r = client.post("/api/backups/restore/preview", headers=client.h,
+                    json={"name": "something-else.conf"})
+    assert r.status_code == 404 and "other-content" not in r.text
     assert deployment.domains.read_text() == before
 
 
@@ -921,7 +921,7 @@ def test_a_lockout_says_the_minutes_it_lasts_rounded_up(anon_client,
     from smartdns_dash import auth
     for wait, minutes in ((900.0, 15), (60.0, 1), (61.0, 2), (0.5, 1)):
         monkeypatch.setattr(auth.LoginThrottle, "locked_for",
-                            lambda self, ip, w=wait: w)
+                            lambda self, ip, *more, w=wait, **kw: w)
         r = anon_client.post("/login", data={"username": "admin",
                                              "password": "x"},
                              follow_redirects=False)

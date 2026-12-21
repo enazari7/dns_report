@@ -1476,3 +1476,29 @@ def test_a_size_is_the_same_as_the_pages():
                                          5 * (1 << 30), 12.34 * (1 << 30))]
     assert got == ["0 B", "1023 B", "120 KB", "1.4 MB", "5 GB", "12 GB"]
     assert i18n.size(1468006)["fa"] == "\u2066۱٫۴ MB\u2069"
+
+
+def test_a_round_that_finds_the_run_taken_runs_right_after(center,
+                                                          monkeypatch):
+    """The ping check run again on its own held the lock when the round was
+    due: the round runs at the next look, not five minutes later."""
+    center.run()
+    t = [time.time()]
+    monkeypatch.setattr(healthcenter.time, "time", lambda: t[0])
+    center.due(t[0])                         # the clock begins
+    t[0] += 3600                             # a round is due
+    ran = []
+    one = center._one
+    center._one = lambda c: (ran.append(c.id), one(c))
+    center._taken.acquire()                  # the ping re-run
+    try:
+        assert center.poll() is False and ran == []
+    finally:
+        center._taken.release()
+    t[0] += 15                               # the next look
+    assert center.poll() is True
+    fast = {c.id for c in center.checks() if c.every == "fast"}
+    assert fast and fast <= set(ran)
+    ran.clear()
+    t[0] += 15
+    assert center.poll() is False and ran == []   # owed once, not for ever

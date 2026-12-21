@@ -1204,6 +1204,7 @@ ACTIVITY_SHORT = {
     "late": M("no heartbeat", "بی‌ضربان"),
     "near": M("near its limit", "نزدیک حد"),
     "fast_too_big": M("limit too small", "حد کوچک است"),
+    "drops": M("answers lost", "جواب‌ها از دست رفت"),
 }
 
 

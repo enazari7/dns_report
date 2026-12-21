@@ -28,6 +28,7 @@ from . import (
     ping,
     pingset,
     settings,
+    shortcache,
     update,
 )
 from .config import Config
@@ -45,6 +46,8 @@ class Guards:
     csrf: Callable
     actor: Callable
     client_addr: Callable
+    # (session, kind, data) -> what that session may see; blocking.
+    shown: Callable = lambda sess, kind, data: data
 
 
 class Refused(HTTPException):
@@ -88,31 +91,33 @@ def recorder(state: AppState, guards: Guards):
         who, ip = guards.actor(sess, request)
         entry.actor = who
 
-        def note(outcome: str, detail: str) -> None:
-            state.store.audit(who, action, outcome, entry.target, actor_ip=ip,
-                              detail=detail[:2000], diff=entry.diff,
-                              backup=os.path.basename(entry.backup))
+        async def note(outcome: str, detail: str) -> None:
+            # The history is SQLite: not on the event loop.
+            await asyncio.to_thread(
+                state.store.audit, who, action, outcome, entry.target,
+                actor_ip=ip, detail=detail[:2000], diff=entry.diff,
+                backup=os.path.basename(entry.backup))
         try:
             guards.csrf(request, sess)
             yield entry
         except HTTPException as exc:
-            note("refused", i18n.pick(exc.detail))
+            await note("refused", i18n.pick(exc.detail))
             raise
         except (settings.SettingsError, expose.ExposeError) as exc:
-            note("refused", i18n.pick(exc.msg))
+            await note("refused", i18n.pick(exc.msg))
             raise HTTPException(400, exc.msg) from None
         except oplock.Busy as exc:
             # Not a failure: an install, an update or reconfigure is running.
-            note("refused", i18n.pick(exc.msg))
+            await note("refused", i18n.pick(exc.msg))
             raise HTTPException(409, exc.msg) from None
         except UpdateError as exc:
-            note("failed", str(exc))
+            await note("failed", str(exc))
             raise HTTPException(502, str(exc)) from None
         except Exception as exc:
-            note("failed", str(exc))
+            await note("failed", str(exc))
             raise
         if not only_refusals:
-            note(entry.outcome, entry.detail)
+            await note(entry.outcome, entry.detail)
     return recorded
 
 
@@ -140,6 +145,11 @@ def register(app: FastAPI, cfg: Config, state: AppState,
              guards: Guards) -> None:
     session, operator = guards.session, guards.operator
     recorded = recorder(state, guards)
+    # ufw and `ip` are processes: a few seconds of their answers are kept.
+    recent = shortcache.Recent(5)
+
+    def addresses() -> list[str]:
+        return recent.get("addresses", configmod.local_addresses)
 
     # -- what is set ---------------------------------------------------
     def access_now() -> dict:
@@ -148,7 +158,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             "trusted_proxy": (cfg.forwarded_allow_ips if cfg.behind_proxy
                               else ""),
             "allow_ips": cfg.allow_ips,
-            "addresses": configmod.local_addresses(),
+            "addresses": addresses(),
             "can_restart": state.trial.restart is not None,
             "trial": state.trial.state(),
         }
@@ -213,8 +223,10 @@ def register(app: FastAPI, cfg: Config, state: AppState,
     def firewall_now() -> dict:
         """The dashboard's own ufw rules as they are now (read only), and
         what the last change of them said."""
-        now = firewall.status().public()
         last = state.firewall_report or {}
+        # A change of the rules is seen at once: it makes a new report.
+        now = recent.get(("ufw", last.get("ts")),
+                         lambda: firewall.status().public())
         return {**now, "warnings": last.get("warnings", []),
                 "failed": last.get("failed", []), "checked": last.get("ts"),
                 "urls": firewall.urls(cfg)}
@@ -222,18 +234,19 @@ def register(app: FastAPI, cfg: Config, state: AppState,
     def ping_now() -> dict:
         return {"interval": cfg.ping_interval,
                 "targets": [dataclasses.asdict(t) for t in cfg.ping_targets],
-                "sources": configmod.local_addresses()}
+                "sources": addresses()}
 
     @app.get("/api/settings")
     def api_settings(request: Request, sess: dict = Depends(session)):
-        return {"you": guards.client_addr(request), "access": access_now(),
-                "firewall": firewall_now(),
-                "last_trial": state.last_trial,
-                "identity": identity_now(), "peer": peer_now(),
-                # Whom this server watches is not for the read-only account.
-                "ping": None if sess.get("r") == "viewer" else ping_now(),
-                "health": {"enabled": cfg.health_enabled,
-                           "role": cfg.health_role}}
+        return guards.shown(sess, "settings", {
+            "you": guards.client_addr(request), "access": access_now(),
+            "firewall": firewall_now(),
+            "last_trial": state.last_trial,
+            "identity": identity_now(), "peer": peer_now(),
+            # Whom this server watches is not for the read-only account.
+            "ping": None if sess.get("r") == "viewer" else ping_now(),
+            "health": {"enabled": cfg.health_enabled,
+                       "role": cfg.health_role}})
 
     @app.post("/api/settings/ping/test")
     async def api_ping_test(request: Request, sess: dict = Depends(operator)):
@@ -707,7 +720,8 @@ def register(app: FastAPI, cfg: Config, state: AppState,
 
     @app.get("/api/update")
     async def api_update(sess: dict = Depends(session)):
-        return await asyncio.to_thread(update_now)
+        return await asyncio.to_thread(
+            lambda: guards.shown(sess, "update", update_now()))
 
     @app.post("/api/update/check")
     async def api_update_check(request: Request,

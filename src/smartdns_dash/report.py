@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import sys
 import time
 
 from . import i18n
@@ -118,6 +119,9 @@ def collect(history_path: str, domains_path: str, days: float = 14,
         db.close()
 
     pf = dom.parse(domains_path)
+    # Without the list nothing can be matched against it: that is said, and
+    # no hostname is called unmatched.
+    list_error = pf.error
     group_of = {e.suffix: e.group for e in pf.entries}
     entries: dict = {}
     vendors: dict = {}
@@ -128,6 +132,8 @@ def collect(history_path: str, domains_path: str, days: float = 14,
         host_rows.append({"label": sni, "conns": conns, "problems": problems,
                           "bytes": volume, "last_seen": last})
         _fold(vendors, vendor(sni), conns, problems, volume, sni)
+        if list_error:
+            continue
         suffix = dom.match_suffix(sni, pf) if sni != NO_SNI else None
         if suffix is None:
             unmatched.append(host_rows[-1])
@@ -147,6 +153,7 @@ def collect(history_path: str, domains_path: str, days: float = 14,
         "vendors": _rows(vendors),
         "groups": _rows(groups) if any(group_of.values()) else [],
         "unmatched": sorted(unmatched, key=lambda r: -r["bytes"]),
+        "list_error": list_error,
     }
 
 
@@ -183,8 +190,13 @@ def render(data: dict, top: int = 30) -> str:
     table("hostnames, by volume",
           sorted(data["hosts"], key=lambda r: -r["bytes"]), "hostname",
           with_hosts=False, limit=min(top, 15))
-    table("allow-list entries (which line in domains.txt carries the traffic)",
-          data["entries"], "entry")
+    if data.get("list_error"):
+        out.append(f"\n== allow-list ==\nthe allow-list cannot be read "
+                   f"({data['list_error']}): which entry carries the traffic, "
+                   "and which hostnames it does not match, are left out")
+    else:
+        table("allow-list entries (which line in domains.txt carries the "
+              "traffic)", data["entries"], "entry")
     if data["groups"]:
         table("@group markers", data["groups"], "group")
     if data["unmatched"]:
@@ -207,7 +219,12 @@ def run(cfg, days: float = 14, show_all: bool = False) -> int:
         print(f"cannot read history: {exc}")
         return 1
     if not data["hosts"]:
-        print("no traffic recorded in that window yet")
-        return 1
+        # Nothing went through the proxy then: an answer, not a failure.
+        print(f"no proxied connection recorded in the last {days:g} days "
+              f"(the history covers {data['covered_days']:.1f} days)")
+        return 0
     print(render(data, top=10_000 if show_all else 30))
+    if data.get("list_error"):
+        print(f"\nnote: the allow-list cannot be read: {data['list_error']}",
+              file=sys.stderr)
     return 0

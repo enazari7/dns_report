@@ -7,10 +7,12 @@ page asks the first time.
 
 from __future__ import annotations
 
+import base64
 import csv
 import heapq
 import io
 import ipaddress
+import json
 import os
 import queue
 import secrets
@@ -32,6 +34,11 @@ EXPORT_MAX = 200_000
 # Rows of a CSV export written at a time.
 EXPORT_CHUNK = 5000
 MAX_RANGE_S = 200 * 86400
+# Paging without a cursor (a page from before 1.9.2) goes this deep at most;
+# with one, any depth holds one page of rows.
+MAX_OFFSET = 10 * PAGE
+# Pages a search can be followed back through.
+MAX_BACK = EXPORT_MAX // PAGE
 
 
 class BadQuery(ValueError):
@@ -109,12 +116,122 @@ def shown(r: dict) -> dict:
     return {**r, "when": _local(r["t"], r["kind"] == "conn")}
 
 
-def search(base: str, q: Query, offset: int = 0,
+# -- pages ---------------------------------------------------------------
+
+def order(r: dict) -> tuple:
+    """Rows in time order, and every field after the time: one total
+    order, so that a page can begin right after the last row shown."""
+    if r["kind"] == "dns":
+        rest = (r["type"], r["rcode"], int(bool(r["proxied"])), r["count"])
+    else:
+        rest = (r["down"], r["up"], r["seconds"], r["result"])
+    return (r["t"], r["ip"], r["kind"], r["name"], *rest)
+
+
+def _key_ok(k) -> bool:
+    if not (isinstance(k, list) and len(k) == 8
+            and type(k[0]) is int and all(isinstance(x, str)
+                                          for x in k[1:4])):
+        return False
+    if k[2] == "dns":
+        return (isinstance(k[4], str) and isinstance(k[5], str)
+                and type(k[6]) is int and type(k[7]) is int)
+    return (k[2] == "conn" and type(k[4]) is int and type(k[5]) is int
+            and type(k[6]) in (int, float) and isinstance(k[7], str))
+
+
+def _cursor(key: tuple, same: int) -> str:
+    raw = json.dumps([list(key), same], separators=(",", ":"))
+    return base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
+
+
+def _uncursor(text: str) -> tuple[tuple, int]:
+    try:
+        raw = base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+        key, same = json.loads(raw)
+    except (ValueError, TypeError):
+        key = same = None
+    if not _key_ok(key) or type(same) is not int or not 0 <= same <= \
+            EXPORT_MAX:
+        raise BadQuery("That page of the search is not known; search again.",
+                       "آن صفحهٔ جست‌وجو شناخته نیست؛ دوباره جست‌وجو کن.")
+    return tuple(key), same
+
+
+@dataclass
+class Paging:
+    """Which page: the first, or the one right after a row (`after`, a
+    cursor the last page gave). `back` holds the cursors of the pages
+    before, so that "Earlier" goes back without counting rows again.
+    `offset` only numbers the rows; without a cursor it is how many to
+    skip, as before 1.9.2, and no more than MAX_OFFSET."""
+    offset: int = 0
+    after: str = ""
+    back: list[str] = field(default_factory=list)
+
+    @classmethod
+    def of(cls, body: dict) -> Paging:
+        offset = body.get("offset")
+        offset = offset if type(offset) is int else 0
+        offset = max(0, min(offset, EXPORT_MAX))
+        after = body.get("after")
+        after = after if isinstance(after, str) and len(after) < 2048 else ""
+        back = body.get("back")
+        back = [b for b in back if isinstance(b, str) and len(b) < 2048][
+            -MAX_BACK:] if isinstance(back, list) else []
+        if after:
+            _uncursor(after)
+        for b in back:
+            if b:
+                _uncursor(b)
+        return cls(offset, after, back)
+
+    def page(self, rows: Iterator[dict], n: int = PAGE
+             ) -> tuple[list[dict], dict]:
+        """The page, and where the next and the previous ones begin."""
+        if not self.after:
+            skip = min(self.offset, MAX_OFFSET)
+            top = heapq.nsmallest(skip + n + 1, rows, key=order)[skip:]
+            start, skipped, key = skip, 0, None
+        else:
+            key, same = _uncursor(self.after)
+            top = heapq.nsmallest(same + n + 1, (r for r in rows
+                                                 if order(r) >= key),
+                                  key=order)
+            skipped = 0
+            while (skipped < min(same, len(top))
+                   and order(top[skipped]) == key):
+                skipped += 1
+            top = top[skipped:]
+            start = self.offset
+        more = len(top) > n
+        page = top[:n]
+        links: dict = {"next": None, "prev": None}
+        if more and page:
+            last = order(page[-1])
+            same = sum(1 for r in page if order(r) == last)
+            if key is not None and last == key:
+                same += skipped
+            links["next"] = {"offset": start + len(page),
+                             "after": _cursor(last, same),
+                             "back": [*self.back, self.after][-MAX_BACK:]}
+        if start > 0:
+            links["prev"] = (
+                {"offset": max(0, start - n), "after": self.back[-1],
+                 "back": self.back[:-1]} if self.after and self.back else
+                {"offset": max(0, start - n), "after": "", "back": []})
+        return page, {**links, "offset": start}
+
+
+def search(base: str, q: Query, offset: int | Paging = 0,
            cancelled: Callable[[], bool] = lambda: False,
            progress: Callable[[int, int], None] = lambda d, t: None,
            keep: Callable[[dict], bool] | None = None) -> dict:
     """One page of rows in time order, the total, and a summary: per name
-    for an address, per address for a domain."""
+    for an address, per address for a domain. `keep`: only the rows it
+    says (the filters); None, every row."""
+    paging = offset if isinstance(offset, Paging) else Paging(offset)
+    links: dict = {"next": None, "prev": None, "offset": paging.offset}
     want_rows = bool(q.ip) or not q.domain or (
         q.t1 - q.t0 <= MAX_DOMAIN_ROWS_S)
     by_name: dict[str, dict] = {}
@@ -149,8 +266,20 @@ def search(base: str, q: Query, offset: int = 0,
 
     days = days_of(base, q)
     if want_rows:
-        page = store.first_n(summarize(rows(base, q, cancelled, progress)),
-                             PAGE, offset)
+        page, links = paging.page(summarize(rows(base, q, cancelled,
+                                                 progress)))
+    elif keep is not None:
+        # A domain over many days, with filters: who used it, from the rows
+        # of every day, fast or archived alike (`seen` does not know a DNS
+        # answer from a connection).
+        for r in rows(base, q, cancelled, progress):
+            if not keep(r):
+                continue
+            x = by_ip.setdefault(r["ip"], {
+                "ip": r["ip"], "first": r["t"], "last": r["t"], "n": 0})
+            x["first"] = min(x["first"], r["t"])
+            x["last"] = max(x["last"], r["t"])
+            x["n"] += r.get("count", 1)
     else:
         # A domain over many days: who used it, not every row.
         hot = [d for d, k in days if k == "hot"]
@@ -188,7 +317,8 @@ def search(base: str, q: Query, offset: int = 0,
         e["last_when"] = _local(e["last"])
     return {
         "rows": [shown(r) for r in page], "total": total if want_rows
-        else None, "offset": offset, "page": PAGE,
+        else None, "offset": links["offset"], "page": PAGE,
+        "next": links["next"], "prev": links["prev"],
         "rows_shown": want_rows, "summary": summary[:2000],
         "summary_total": len(summary),
         "days": [{"day": d, "kind": k} for d, k in days],
@@ -205,13 +335,19 @@ def cell(text: str) -> str:
 
 
 def _line(r: dict) -> tuple:
-    """A row as the CSV has it (store.COLUMNS), small: a tuple, not a
-    dict. Rows of one kind compare field by field."""
+    """A row as the CSV has it (store.COLUMNS, then CONN_TIME), small: a
+    tuple, not a dict. Rows of one kind compare field by field."""
     if r["kind"] == "dns":
         return (r["t"], r["ip"], "dns", r["name"], r["type"], r["rcode"],
-                int(r["proxied"]), r["count"], "", "", "", "")
+                int(r["proxied"]), r["count"], "", "", "", "", "")
     return (r["t"], r["ip"], "conn", r["name"], "", "", "", "", r["down"],
-            r["up"], r["seconds"], r["result"])
+            r["up"], r["seconds"], r["result"],
+            "end" if r.get("ended") else store.CONN_START)
+
+
+# The CSV's last column: for a connection, whether `time` is when it began
+# or, on a day recorded before 1.9.2, when it ended.
+CONN_TIME = "conn_time"
 
 
 def csv_lines(base: str, q: Query, limit: int = EXPORT_MAX,
@@ -231,7 +367,10 @@ def csv_lines(base: str, q: Query, limit: int = EXPORT_MAX,
         buf.write("# " + store.NOTICE + "\n")
         buf.write(f"# times: {time.strftime('%Z')} (the server's time zone)"
                   "\n")
-        w.writerow(["when", *store.COLUMNS])
+        buf.write(f"# {CONN_TIME}: a connection's time is when it began "
+                  "(start) or, on a day recorded before 1.9.2, when it "
+                  "ended (end)\n")
+        w.writerow(["when", *store.COLUMNS, CONN_TIME])
         yield buf.getvalue()
         for day, kind in days_of(base, q):
             if kind == "missing":
@@ -276,6 +415,7 @@ class Job:
     owner: str
     query: Query
     created: float = field(default_factory=time.time)
+    finished: float = 0.0
     done: bool = False
     progress: list[int] = field(default_factory=lambda: [0, 0])
     result: dict | None = None
@@ -289,8 +429,15 @@ class Job:
 
 
 class Jobs:
+    """Searches and exports, each in a thread. Bounded: a finished one is
+    kept KEEP_S for the page to fetch, a session keeps at most MAX_KEPT,
+    all sessions together MAX_JOBS; one still running after MAX_RUN_S is
+    stopped."""
     KEEP_S = 600
     MAX_RUNNING = 2
+    MAX_KEPT = 8
+    MAX_JOBS = 64
+    MAX_RUN_S = 1800
 
     def __init__(self, base: str):
         self.base = base
@@ -298,10 +445,27 @@ class Jobs:
         self._lock = threading.Lock()
 
     def _sweep(self) -> None:
-        cutoff = time.time() - self.KEEP_S
-        for k in [k for k, j in self._jobs.items()
-                  if j.done and j.created < cutoff]:
-            self._jobs.pop(k, None)
+        now = time.time()
+        for k, j in list(self._jobs.items()):
+            if j.done and (j.finished or j.created) < now - self.KEEP_S:
+                self._jobs.pop(k, None)
+            elif not j.done and j.created < now - self.MAX_RUN_S:
+                j.cancel.set()          # ends at its next look
+        # Oldest first: a dict keeps the order they were made in.
+        by_owner: dict[str, list[Job]] = {}
+        for j in self._jobs.values():
+            by_owner.setdefault(j.owner, []).append(j)
+        for mine in by_owner.values():
+            done = [j for j in mine if j.done]
+            for j in done[:max(0, len(mine) - self.MAX_KEPT)]:
+                self._jobs.pop(j.id, None)
+        over = len(self._jobs) - self.MAX_JOBS
+        for j in list(self._jobs.values()):
+            if over <= 0:
+                break
+            j.cancel.set()
+            self._jobs.pop(j.id, None)
+            over -= 1
 
     def run(self, owner: str, q: Query,
             work: Callable[[Callable[[], bool],
@@ -329,6 +493,7 @@ class Jobs:
             except Exception as exc:  # noqa: BLE001 - said, not raised
                 job.error = f"the search failed ({type(exc).__name__})"
             finally:
+                job.finished = time.time()
                 job.done = True
         threading.Thread(target=go, name="logs-search", daemon=True).start()
         return job

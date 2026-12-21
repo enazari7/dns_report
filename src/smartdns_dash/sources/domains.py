@@ -1254,6 +1254,90 @@ def _restore(bak: str, path: str, result: dict) -> None:
                                 "detail": str(exc)})
 
 
+RESTORE_ACTION = "restore"
+
+
+def build_restore_plan(backup_path: str, path: str, name: str) -> Plan:
+    """Putting a backup back, previewed like any other change: what it would
+    change in the list as it is now, the list's hash and mtime to check at
+    apply, and the backup's name to type. Refused if it would leave the list
+    empty, or would change nothing."""
+    plan = Plan(token=secrets.token_urlsafe(18), action=RESTORE_ACTION,
+                target=name, ok=False)
+    try:
+        with open(backup_path, "rb") as fh:
+            content = fh.read()
+        mtime = os.path.getmtime(path)
+        with open(path, "rb") as fh:
+            current = fh.read()
+    except OSError as exc:
+        plan.blockers.append(i18n.failed_with(
+            "The files cannot be read", "فایل‌ها خوانده نمی‌شوند", exc))
+        return plan
+    plan.file_mtime = mtime
+    plan.file_sha256 = hashlib.sha256(current).hexdigest()
+    plan.rendered = content.decode("utf-8", "surrogateescape")
+    plan.diff = "".join(difflib.unified_diff(
+        _readable(current.decode("utf-8", "surrogateescape")).splitlines(True),
+        _readable(plan.rendered).splitlines(True),
+        fromfile="the list now", tofile=name, n=2))[:200000]
+    guard = sync_guard(content, current)
+    if content == current:
+        plan.blockers.append(i18n.RESTORE_SAME)
+    elif guard["empty"]:
+        plan.blockers.append(i18n.RESTORE_EMPTY)
+    else:
+        plan.ok = True
+        if guard["shrink"]:
+            plan.warnings.append(i18n.restore_shrink(guard))
+    return plan
+
+
+def apply_restore_plan(plan: Plan, path: str, backup_dir: str,
+                       update_script: str, restart_units: Sequence[str],
+                       timeout: int = 120) -> dict:
+    """Write what the preview showed, under the list's write lock, only if
+    the list is still the one the preview was made from: a backup of it
+    first, then regenerate and restart, as for every other change."""
+    result = {"ok": False, "steps": [], "backup": None, "error": None}
+    if plan.action != RESTORE_ACTION or not plan.ok:
+        result["error"] = (i18n.PLAN_OTHER_ROUTE if plan.ok
+                           else i18n.apply_blocked())
+        return result
+    with writing(path) as mine:
+        if not mine:
+            result["error"] = i18n.LIST_BEING_WRITTEN
+            return result
+        try:
+            current_mtime = os.path.getmtime(path)
+            with open(path, "rb") as fh:
+                current = fh.read()
+        except OSError as exc:
+            result["error"] = i18n.failed_with(
+                f"Cannot read {path}", f"{i18n.ltr(path)} خوانده نمی‌شود", exc)
+            return result
+        if (abs(current_mtime - plan.file_mtime) > 0.001
+                or hashlib.sha256(current).hexdigest() != plan.file_sha256):
+            result["error"] = i18n.file_changed()
+            return result
+        content = to_bytes(plan.rendered)
+        if sync_guard(content, current)["empty"]:
+            result["error"] = i18n.RESTORE_EMPTY
+            return result
+        try:
+            pre = backup(path, backup_dir)
+            result["backup"] = pre
+            result["steps"].append({"name": "backup-current", "ok": True,
+                                    "detail": pre})
+        except OSError as exc:
+            result["error"] = i18n.backup_failed(str(exc))
+            result["steps"].append({"name": "backup-current", "ok": False,
+                                    "detail": str(exc)})
+            return result
+        return _put_in_place(content, path, pre, update_script,
+                             restart_units, timeout, result)
+
+
 def restore_backup(backup_path: str, path: str, backup_dir: str,
                    update_script: str, restart_units: Sequence[str],
                    timeout: int = 120) -> dict:
@@ -1262,10 +1346,13 @@ def restore_backup(backup_path: str, path: str, backup_dir: str,
     real_backup_dir = os.path.realpath(backup_dir)
     real_target = os.path.realpath(backup_path)
     if os.path.commonpath([real_backup_dir, real_target]) != real_backup_dir:
-        result["error"] = i18n.plain("refusing to restore from outside the backup dir")
+        result["error"] = i18n.M(
+            "Refused: that file is outside the backup folder.",
+            "رد شد: این فایل بیرون از پوشهٔ پشتیبان‌ها است.")
         return result
     if not os.path.isfile(real_target):
-        result["error"] = i18n.plain("backup file not found")
+        result["error"] = i18n.M("That backup no longer exists.",
+                                 "این پشتیبان دیگر وجود ندارد.")
         return result
     with writing(path) as mine:
         if not mine:
@@ -1286,7 +1373,8 @@ def _restore_locked(real_target: str, path: str, backup_dir: str,
         with open(real_target, "rb") as fh:
             content = fh.read()
     except OSError as exc:
-        result["error"] = i18n.plain(str(exc))
+        result["error"] = i18n.failed_with(
+            "The backup could not be read", "پشتیبان خوانده نشد", exc)
         return result
     return _put_in_place(content, path, pre, update_script, restart_units,
                          timeout, result)

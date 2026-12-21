@@ -488,3 +488,46 @@ def test_an_allow_list_behind_an_untrusted_local_proxy_is_warned_about(
     _rewrite(deployment.config, allow_ips="")
     assert not any("keeps nobody out" in str(w)
                    for w in cfgmod.warnings(load(deployment.config)))
+
+
+@pytest.mark.parametrize("key, value, says", [
+    ("port", "0", "[server] port must be 1 to 65535"),
+    ("port", "70000", "[server] port must be 1 to 65535"),
+    ("port", "-5", "[server] port must be 1 to 65535"),
+    ("problem_threshold", "0", "[alerts] problem_threshold must be"),
+    ("problem_threshold", "1.5", "[alerts] problem_threshold must be"),
+    ("problem_threshold", "-0.1", "[alerts] problem_threshold must be"),
+    ("feed_ring", "0", "[poll] feed_ring must be 100 to 50000"),
+    ("feed_ring", "-1", "[poll] feed_ring must be 100 to 50000"),
+    ("feed_ring", "10000000", "[poll] feed_ring must be 100 to 50000"),
+])
+def test_numbers_out_of_range_are_refused_when_the_config_loads(
+        deployment, key, value, says, capsys):
+    from smartdns_dash import settings
+    from smartdns_dash.__main__ import main
+    section = {"port": "server", "problem_threshold": "alerts",
+               "feed_ring": "poll"}[key]
+    with open(deployment.config, encoding="utf-8") as fh:
+        text = settings.set_ini(fh.read(), section, key, value)
+    with open(deployment.config, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    with pytest.raises(ConfigError) as e:
+        load(deployment.config)
+    assert says in str(e.value)
+    assert main(["-c", deployment.config, "check"]) == 2
+    assert says in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("key, value", [
+    ("port", "1"), ("port", "65535"), ("problem_threshold", "1"),
+    ("problem_threshold", "0.01"), ("feed_ring", "100"),
+    ("feed_ring", "50000")])
+def test_numbers_at_the_ends_of_their_range_load(deployment, key, value):
+    from smartdns_dash import settings
+    section = {"port": "server", "problem_threshold": "alerts",
+               "feed_ring": "poll"}[key]
+    with open(deployment.config, encoding="utf-8") as fh:
+        text = settings.set_ini(fh.read(), section, key, value)
+    with open(deployment.config, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    load(deployment.config)

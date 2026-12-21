@@ -150,6 +150,11 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         if h["role"] == "operator":
             h["gap"] = await asyncio.to_thread(
                 lambda: overview.gap_notice(cfg, updates()))
+        else:
+            # What the recorder lost is the operator's to act on.
+            h.pop("losses", None)
+            h["problems"] = [p for p in h["problems"]
+                             if p["code"] != "drops"]
         return h
 
     @app.post("/api/activity/notice/gap")
@@ -200,9 +205,8 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         if view not in VIEWS:
             raise search.BadQuery("Unknown view.", "نمای ناشناخته.")
         f = views.Filters.of(body.get("filters"))
-        offset = body.get("offset") if isinstance(body.get("offset"),
-                                                  int) else 0
-        offset = max(0, min(offset, search.EXPORT_MAX))
+        paging = search.Paging.of(body)
+        offset = paging.offset
         ip, domain = str(body.get("ip") or ""), str(body.get("domain") or "")
         if view == "complaint":
             at = parse_local(str(body.get("at") or ""))
@@ -241,9 +245,10 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                     " with archive" if arch else "")
         if view == "slice":
             return view, q, lambda c, p: views.time_slice(
-                base, q, f, c, p, offset), what
+                base, q, f, c, p, paging), what
+        keep = None if f == views.Filters() else f.keep
         return view, q, lambda c, p: {
-            "view": "rows", **search.search(base, q, offset, c, p, f.keep)}, \
+            "view": "rows", **search.search(base, q, paging, c, p, keep)}, \
             what + (f", rows from {offset}" if offset else "")
 
     @app.post("/api/activity/search")
