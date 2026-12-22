@@ -948,14 +948,16 @@ def create_app(cfg: Config) -> FastAPI:
         # needs no config change.
         ours = cfg.self_ips()
         spoofed_to = [a for a in a_answers if a in ours]
-        spoofed = bool(spoofed_to)
+        # None: dig got no answer, so that is not known.
+        spoofed = bool(spoofed_to) if a_answers or not (
+            results["A"]["error"]) else None
         spoof_ip = cfg.spoof_ip
 
         verdict = (i18n.verdict_proxied(matched, spoof_ip) if matched
                    else i18n.verdict_not_proxied())
 
         warns = []
-        if matched and not spoofed:
+        if matched and spoofed is False:
             warns.append(i18n.warn_matched_not_spoofed(target, matched,
                                                        spoof_ip))
         if not matched and spoofed:
@@ -1774,7 +1776,9 @@ def _render_metrics(cfg, state) -> str:
            "answers.",
            [({"server": server, "unit": sv.get("unit", "?")},
              1 if sv.get("healthy") else 0)
-            for sv in st.get("services") or []])
+            for sv in st.get("services") or []
+            # Not known is neither; there is no sample then.
+            if sv.get("healthy") or sv.get("state") != "unknown"])
 
     stale = (st.get("staleness") or {})
     metric("smartdns_config_stale", "gauge",

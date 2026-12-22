@@ -70,8 +70,16 @@ def size(n: float) -> Msg:
 
 def failed_with(en: str, fa: str, why: object) -> Msg:
     """A sentence of ours, then what a program or the system said, which
-    has no translation: isolated in the Persian one."""
-    return M(f"{en}: {why}", f"{fa}: {ltr(why)}")
+    has no translation: isolated in the Persian one. `why` may be a message
+    of ours as well."""
+    return M(f"{en}: {pick(why) if isinstance(why, dict) else why}",
+             f"{fa}: {fa_part(why)}")
+
+
+def fa_part(what: object) -> str:
+    """Something inside a Persian sentence: a message of ours in Persian,
+    anything else as it is, isolated."""
+    return what["fa"] if isinstance(what, dict) else ltr(what)
 
 
 def pick(msg: Msg | str | None, lang: str = DEFAULT_LANG) -> str:

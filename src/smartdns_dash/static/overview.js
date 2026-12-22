@@ -92,6 +92,8 @@ function ovAnswers() {
 
   const proxy = { level: p.level, label: t('ov.proxy') };
   if (p.level === 'bad') proxy.word = t('ov.proxyBad');
+  /* All there is against it is that nobody could look. */
+  else if (p.level === 'warn' && p.findings.every((f) => f.severity === 'info' || f.id.endsWith(':unknown'))) proxy.word = t('ov.proxyUnsure');
   else if (p.level === 'warn') proxy.word = t('ov.proxyWarn');
   else if (p.level === 'idle') proxy.word = t('ov.proxyIdle');
   else proxy.word = t('ov.proxyOk');
@@ -126,12 +128,16 @@ const OV_STATES = {
   mute: ['bad', () => t('ov.noAnswer')],
   unmanaged: ['warn', () => t('ov.unmanaged')],
   down: ['bad', () => t('ov.down')],
+  unknown: ['unknown', () => t('ov.notChecked')],
 };
 
 function ovService(sv) {
-  const [level, word] = OV_STATES[sv.state] || OV_STATES.down;
+  const [known, word] = OV_STATES[sv.state] || OV_STATES.down;
+  const level = sv.state === 'unknown' && sv.unsure ? 'warn' : known;
   const note = [];
-  if (sv.state !== 'up') note.push(`${sv.active_state}/${sv.sub_state}`);
+  if (sv.answering && sv.state === 'unknown') note.push(t('ov.answering'));
+  if (sv.known_at && sv.misses) note.push(t('ov.lastAnswer', { w: dateTime(sv.known_at) }));
+  if (sv.state !== 'up' && sv.state !== 'unknown') note.push(`${sv.active_state}/${sv.sub_state}`);
   if (sv.last_start) note.push(t('ov.lastStart', { w: dateTime(sv.last_start) }));
   note.push(t('ov.restarts', { h: num(sv.restarts_1h || 0), d: num(sv.restarts_24h || 0) }));
   return {
@@ -147,9 +153,10 @@ function ovComponents(s) {
   const rows = [];
   const add = (level, name, state, note) => rows.push({ level, name, state, note: note || '' });
   const dns = s.dnsdist || {}, mute = dns.dns_answers === false;
+  const why = msg(dns.problem);
   add(mute && dns.problem ? 'bad' : mute || dns.problem ? 'warn' : 'ok', t('ov.dnsdist'),
     mute || (dns.problem && !dns.dns_answers) ? t('ov.noAnswer') : t('ov.answering'),
-    dns.problem || (mute ? t('ov.noDns', { a: (dns.dns_asked || []).join(', ') }) : dns.console));
+    why || (mute ? t('ov.noDns', { a: (dns.dns_asked || []).join(', ') }) : dns.console));
   (s.services || []).forEach((sv) => rows.push(ovService(sv)));
   const d = s.domains || {}, st = s.staleness || {};
   add(d.error ? 'bad' : st.stale ? 'warn' : 'ok', t('ov.list'),

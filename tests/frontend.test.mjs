@@ -2516,3 +2516,64 @@ test('after a pause the badge, the number and the Lost cell say that too little 
   assert.deepEqual(all.map((title) => /Too little/.test(title)), [false, false, true]);
   assert.ok(titles('en', held(null)).every((title) => !/Too little/.test(title)));
 });
+
+test('a service whose state is not known is not shown as down', () => {
+  const draw = (sv, lang = 'en') => {
+    const p = openPage();
+    p.run(`LANG = '${lang}'; LAST_STATUS = { dnsdist: { dns_answers: true }, services: [${JSON.stringify(sv)}],
+      domains: {}, history: { enabled: true }, server: { single_server: true } }; drawComponents()`);
+    return p.$('ovComp').innerHTML.split('<div class="comp').find((h) => h.includes('sniproxy'));
+  };
+  const sv = { unit: 'sniproxy', state: 'unknown', active_state: 'unknown', sub_state: '', misses: 1, unsure: false, known_at: null };
+  let html = draw(sv);
+  assert.match(html, /lv-unknown/);
+  assert.match(html, /could not be checked/);
+  assert.doesNotMatch(html, /lv-bad|unknown\/|>down</);
+  html = draw({ ...sv, misses: 4, unsure: true, known_at: 1790000000, answering: true });
+  assert.match(html, /lv-warn/);
+  assert.match(html, /answering · systemd last answered/);
+  assert.match(draw(sv, 'fa'), /وضعیت نامعلوم/);
+  assert.match(draw({ ...sv, state: 'down', active_state: 'failed', sub_state: 'failed' }), /lv-bad[\s\S]*failed\/failed/);
+});
+
+test('the strip says that the proxy could not be checked, and not that it is degraded', () => {
+  const word = (findings) => {
+    const p = openPage();
+    p.run(`LANG = 'en'; OV = ${JSON.stringify({ window_minutes: 15, failing: [], server: { level: 'ok', findings: [] },
+      proxy: { level: 'warn', conns: 5, problems: 0, findings } })}; OV_AT = Date.now() / 1000`);
+    return p.run('ovAnswers()[1].word');
+  };
+  const f = (id, severity = 'warning') => ({ id, severity, subject: 'sniproxy' });
+  assert.equal(word([f('service:sniproxy:unknown')]), 'Could not be checked');
+  assert.equal(word([f('service:sniproxy:unknown'), f('x', 'info')]), 'Could not be checked');
+  assert.equal(word([f('service:sniproxy:unknown'), f('stale:sniproxy')]), 'Degraded');
+  assert.equal(word([f('traffic:problem_rate')]), 'Degraded');
+});
+
+test('"Test now" says that the port is closed, although that is an answer too', () => {
+  const p = openPage();
+  const said = (lang, got) => p.run(`LANG = '${lang}'; PING_TESTS[1] = ${JSON.stringify(got)}; pingResultHtml({ slot: 1, host: '198.51.100.40', ok_ms: 80, warn_ms: 150 })`);
+  const got = { avg: 42, jitter: 0, sent: 4, lost: 0, address: '198.51.100.40', ok_ms: 80, warn_ms: 150,
+    error: { en: 'port 8443 is closed there', fa: 'پورت 8443 آنجا بسته است' } };
+  assert.match(said('en', got), /4 of 4 answered[\s\S]*bad-text[\s\S]*port 8443 is closed there/);
+  assert.match(said('fa', got), /پورت 8443 آنجا بسته است/);
+  assert.doesNotMatch(said('en', { ...got, error: null }), /bad-text/);
+  assert.match(said('en', { ...got, avg: null }), /port 8443 is closed there/);
+  assert.match(said('en', { avg: null, error: 'HTTP 500' }), /HTTP 500/);
+});
+
+test('our own reasons are in the language of the page', () => {
+  const x = (error) => pingTarget({ error, state: { level: 'warn', why: 'unreachable', value: null } });
+  const why = { en: 'cannot resolve: x', fa: 'آدرس این نام پیدا نشد' };
+  assert.match(pingPage('fa', x(why)).html, /title="آدرس این نام پیدا نشد"/);
+  assert.match(pingPage('en', x(why)).html, /title="cannot resolve: x"/);
+  const p = openPage();
+  p.run(`LANG = 'fa'; LAST_STATUS = { dnsdist: { problem: ${JSON.stringify(why)} }, domains: {}, history: {}, server: {} }; drawComponents()`);
+  assert.match(p.$('ovComp').innerHTML, /آدرس این نام پیدا نشد/);
+  p.run(`renderUnproxied({ error: ${JSON.stringify(why)} })`);
+  assert.match(p.$('dbgUnproxied').innerHTML, /آدرس این نام پیدا نشد/);
+  p.run(`renderLookup({ name: 'a.example', verdict: 'x', warnings: [], spoofed_now: null, covering_candidates: [],
+    dig: { A: { error: ${JSON.stringify(why)}, answers: [] } } })`);
+  assert.match(p.$('lkOut').innerHTML, /<dd>نامعلوم<\/dd>/);
+  assert.match(p.$('lkOut').innerHTML, /آدرس این نام پیدا نشد<br>/);
+});

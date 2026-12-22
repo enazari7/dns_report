@@ -260,11 +260,6 @@ def test_first_seen_survives_the_ring_ageing_out():
     assert later[0]["first_seen"] == 1000.0
 
 
-def test_top_queries_parsing():
-    out = dd.parse_top("1  example.com.  1234  12.3%\n2  b.example.com.  9  1%\n")
-    assert out == [("example.com", 1234), ("b.example.com", 9)]
-
-
 # --------------------------------------------------------------------------
 # suffix matching
 # --------------------------------------------------------------------------

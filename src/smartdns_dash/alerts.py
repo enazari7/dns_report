@@ -51,11 +51,15 @@ class Finding:
 # rules
 # ---------------------------------------------------------------------------
 
+NOT_CHECKED = M("could not be checked", "وضعیتش معلوم نیست")
+
+
 def rule_services_down(status: dict) -> list[Finding]:
     """Clients of a service are failing - or only systemd thinks so.
 
     See sysinfo.unit_state for the states. One that is up, or is still running
-    its post-start scripts, is no finding at all.
+    its post-start scripts, is no finding at all. One whose state is not
+    known is a warning, and only once systemd has said nothing for a while.
     """
     out = []
     for sv in status.get("services") or []:
@@ -74,6 +78,33 @@ def rule_services_down(status: dict) -> list[Finding]:
                          "کلاینت‌هایی که به آن وابسته‌اند همین حالا خطا "
                          "می‌گیرند."),
                 short=M("not running", "در حال اجرا نیست"), seen=seen))
+        elif what == "mute" and sv.get("active_state") == "unknown":
+            out.append(Finding(
+                fingerprint=f"service:{unit}:down",
+                kind="service", severity="critical", subject=unit,
+                detail=M(f"{unit} does not answer, and systemctl did not say "
+                         "whether it runs. Clients depending on it are "
+                         "failing right now.",
+                         f"{unit} جواب نمی‌دهد و systemctl هم نگفت که در حال "
+                         "اجراست یا نه. کلاینت‌هایی که به آن وابسته‌اند همین "
+                         "حالا خطا می‌گیرند."),
+                short=M("no answer", "جواب نمی‌دهد"), seen=seen))
+        elif what == "unknown" and sv.get("unsure"):
+            at = sv.get("known_at") and i18n.at(sv["known_at"])
+            serves = bool(sv.get("answering"))
+            out.append(Finding(
+                fingerprint=f"service:{unit}:unknown",
+                kind="service", severity="warning", subject=unit,
+                detail=M(f"It could not be checked whether {unit} is running: "
+                         + (f"systemctl has not answered since {at['en']}."
+                            if at else "systemctl does not answer.")
+                         + (" The service itself does answer." if serves
+                            else ""),
+                         f"معلوم نیست {unit} در حال اجراست یا نه: "
+                         + (f"systemctl از ساعت {at['fa']} جواب نداده است."
+                            if at else "systemctl جواب نمی‌دهد.")
+                         + (" خود سرویس جواب می‌دهد." if serves else "")),
+                short=NOT_CHECKED, seen=what))
         elif what == "mute":
             out.append(Finding(
                 fingerprint=f"service:{unit}:down",
@@ -175,6 +206,36 @@ def rule_config_stale(status: dict) -> list[Finding]:
                          if f.get("stale")]))]
 
 
+def standing(status: dict, store, findings: list[Finding]) -> list[Finding]:
+    """`findings`, and what was found about a service before, for as long as
+    systemd does not say whether it is still so. Not known is not over: the
+    event is neither closed nor told again when systemd answers."""
+    services = {sv.get("unit", "?"): sv for sv in status.get("services") or []
+                if sv.get("state") == "unknown"}
+    if not services:
+        return findings
+    stands = {}
+    for unit, sv in services.items():
+        stands[f"service:{unit}:unmanaged"] = unit
+        if not sv.get("answering"):
+            stands[f"service:{unit}:down"] = unit
+        if not sv.get("started_at"):
+            stands[f"stale:{unit}"] = unit
+    have = {f.fingerprint for f in findings}
+    kept = [_as_recorded(ev) for ev in store.open_events()
+            if ev["fingerprint"] in stands and ev["fingerprint"] not in have]
+    # One of them says more than that it could not be checked.
+    said = {f"service:{stands[f.fingerprint]}:unknown" for f in kept
+            if f.kind == "service"}
+    return [f for f in findings if f.fingerprint not in said] + kept
+
+
+def _as_recorded(ev: dict) -> Finding:
+    return Finding(ev["fingerprint"], ev["kind"], ev["severity"],
+                   ev["subject"], M(ev["detail_en"], ev["detail_fa"]),
+                   seen=ev.get("observed", ""))
+
+
 def rule_console_unreachable(status: dict) -> list[Finding]:
     problem = (status.get("dnsdist") or {}).get("problem")
     if not problem:
@@ -186,9 +247,10 @@ def rule_console_unreachable(status: dict) -> list[Finding]:
     return [Finding(
         fingerprint="dnsdist:console",
         kind="datasource", severity="warning", subject="dnsdist console",
-        detail=M(f"The dnsdist console is unreachable: {problem}. The "
-                 "unproxied-domains panel cannot work without it.",
-                 f"کنسول dnsdist در دسترس نیست: {problem}. پنل دامنه‌های "
+        detail=M(f"The dnsdist console is unreachable: {i18n.pick(problem)}. "
+                 "The unproxied-domains panel cannot work without it.",
+                 "کنسول dnsdist در دسترس نیست: "
+                 f"{i18n.fa_part(problem)}. پنل دامنه‌های "
                  "پروکسی‌نشده بدون آن کار نمی‌کند."),
         short=M("console unreachable", "کنسول در دسترس نیست"))]
 
@@ -365,10 +427,7 @@ def carried(store) -> list[Finding]:
     Comparing with the peer takes an SSH session and happens in the service;
     another process has to take its word for the result.
     """
-    return [Finding(ev["fingerprint"], ev["kind"], ev["severity"],
-                    ev["subject"], M(ev["detail_en"], ev["detail_fa"]),
-                    seen=ev.get("observed", ""))
-            for ev in store.open_events()
+    return [_as_recorded(ev) for ev in store.open_events()
             if ev["fingerprint"] == "peer:diverged"]
 
 

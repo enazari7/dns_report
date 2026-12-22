@@ -492,8 +492,11 @@ def _status(cfg, as_json: bool) -> int:
                  f"   problems: {', '.join(lg['problems'])}"))
     else:
         print("  activity log   off")
-    for i, p in enumerate(s["ping"]["targets"]):
-        print(f"  {'' if i else 'ping':<15}{pingset.line(p)}")
+    lines = [pingset.line(p) for p in s["ping"]["targets"]]
+    if lines and not s["ping"]["history"]:
+        lines.insert(0, pingset.no_history(state.store.error))
+    for i, text in enumerate(lines):
+        print(f"  {'' if i else 'ping':<15}{text}")
     if s["clone_warning"]:
         print(f"  WARNING        {s['clone_warning']}")
     for c in s["copied_values"]:
@@ -809,12 +812,12 @@ def _cli_audit(cfg, outcome: str, target: str = "", *,
     from .store import Store
     store = Store(cfg.history_path, cfg.history_retention_days)
     try:
-        store.audit(CLI_ACTOR, action, outcome, target, detail=detail,
-                    diff=diff, backup=backup)
+        why = store.audit(CLI_ACTOR, action, outcome, target, detail=detail,
+                          diff=diff, backup=backup)
     finally:
         store.close()
-    if store.error:
-        print(f"  note: not in the audit log: {store.error}", file=sys.stderr)
+    if why:
+        print(f"  note: not in the audit log: {why}", file=sys.stderr)
 
 
 def _cli_firewall(cfg) -> None:

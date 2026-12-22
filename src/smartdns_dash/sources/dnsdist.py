@@ -1,4 +1,4 @@
-"""dnsdist console wrapper: grepq, topQueries, showServers.
+"""dnsdist console wrapper: grepq, showServers.
 
 The ring buffer is the single most useful data source in this system. The
 question it answers is: *what did this client ask for that we are NOT
@@ -32,8 +32,10 @@ import socket
 import struct
 import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
+from .. import i18n
+from ..i18n import M, Msg
 from .domains import valid_hostname
 
 IPPORT_RE = re.compile(
@@ -52,7 +54,21 @@ DNS_PORT = 53
 
 
 class DnsdistError(Exception):
-    pass
+    """`msg`: the reason in both languages. What dnsdist itself said has
+    only one."""
+
+    def __init__(self, why: Msg | str):
+        self.msg: Msg = i18n.plain(why) if isinstance(why, str) else why
+        super().__init__(self.msg["en"])
+
+
+class NoAnswer(DnsdistError):
+    """The console client did not end, or could not be started, in time: a
+    busy machine does that too. It says nothing about dnsdist."""
+
+
+def _not_found(binary: str) -> Msg:
+    return M(f"{binary} not found in PATH", f"{i18n.ltr(binary)} در PATH نیست")
 
 
 class DnsdistConsole:
@@ -63,35 +79,43 @@ class DnsdistConsole:
         self.timeout = timeout
         self.binary = binary
         self._run = run
+        # The last problem() was only that nothing came in time.
+        self.no_answer = False
 
-    def available(self) -> str | None:
+    def available(self) -> Msg | None:
         """Return None if usable, else a human-readable reason."""
         if shutil.which(self.binary) is None:
-            return f"{self.binary} not found in PATH"
+            return _not_found(self.binary)
         if not self._key_getter():
-            return ("console key not readable - check that the env file "
-                    "exists and contains the key variable")
+            return M("console key not readable - check that the env file "
+                     "exists and contains the key variable",
+                     "کلید کنسول خوانده نمی‌شود؛ ببین فایل env هست و متغیر کلید "
+                     "در آن هست یا نه")
         return None
 
-    def problem(self) -> str | None:
+    def problem(self) -> Msg | None:
         """None if the console answers, else the reason. Unlike `available`
         this really asks, so it costs a process."""
+        self.no_answer = False
         reason = self.available()
         if reason:
             return reason
         try:
             self.run("showVersion()", timeout=3)
         except DnsdistError as exc:
-            return str(exc)
+            self.no_answer = isinstance(exc, NoAnswer)
+            return exc.msg
         return None
 
     def run(self, lua: str, timeout: float | None = None) -> str:
         timeout = timeout or self.timeout
         key = self._key_getter()
         if not key:
-            raise DnsdistError("dnsdist console key unavailable")
+            raise DnsdistError(M("dnsdist console key unavailable",
+                                 "کلید کنسول dnsdist در دسترس نیست"))
         if not KEY_RE.fullmatch(key):
-            raise DnsdistError("the dnsdist console key is not Base64")
+            raise DnsdistError(M("the dnsdist console key is not Base64",
+                                 "کلید کنسول dnsdist به‌شکل Base64 نیست"))
         # The console client takes its key from the config it is given. That
         # is a pipe here: one line, read once, and nothing left on the disk.
         source, sink = os.pipe()
@@ -104,16 +128,26 @@ class DnsdistConsole:
                 capture_output=True, text=True, timeout=timeout,
                 pass_fds=(source,))
         except FileNotFoundError:
-            raise DnsdistError(f"{self.binary} not found")
+            raise DnsdistError(_not_found(self.binary)) from None
         except subprocess.TimeoutExpired:
-            raise DnsdistError(f"console timed out after {timeout}s")
+            raise NoAnswer(M(
+                f"the console did not answer within {timeout:g} s",
+                f"کنسول در {i18n.fa(f'{timeout:g}')} ثانیه جواب نداد"
+            )) from None
+        except OSError as exc:
+            raise NoAnswer(i18n.failed_with(
+                f"{self.binary} could not be started",
+                f"{i18n.ltr(self.binary)} اجرا نشد",
+                exc.strerror or exc)) from None
         finally:
             os.close(source)
         out = (proc.stdout or "")
         err = (proc.stderr or "").strip()
         if proc.returncode != 0:
             # Never echo the key back into an error message.
-            raise DnsdistError(err or f"dnsdist exited {proc.returncode}")
+            raise DnsdistError(err or M(
+                f"dnsdist exited {proc.returncode}",
+                f"dnsdist با کد {i18n.fa(proc.returncode)} تمام شد"))
         if err and not out.strip():
             raise DnsdistError(err)
         return out
@@ -124,10 +158,6 @@ class DnsdistConsole:
         limit = max(1, min(int(limit), 20000))
         raw = self.run(f'grepq("{needle}", {limit})')
         return parse_grepq(raw)
-
-    def top_queries(self, n: int = 50) -> list[tuple[str, int]]:
-        raw = self.run(f"topQueries({int(n)})")
-        return parse_top(raw)
 
     def show_servers(self) -> list[dict]:
         return parse_show_servers(self.run("showServers()"))
@@ -199,23 +229,6 @@ def parse_grepq(raw: str) -> list[dict]:
             "raw": line,
         })
     return rows
-
-
-def parse_top(raw: str) -> list[tuple[str, int]]:
-    """topQueries() prints roughly:  1   example.com.   1234   12.3%"""
-    out = []
-    for line in raw.splitlines():
-        t = line.split()
-        if len(t) < 3:
-            continue
-        name = t[1].lower().rstrip(".")
-        count = t[2].replace(",", "")
-        if not count.isdigit():
-            continue
-        if not name or name in ("name",):
-            continue
-        out.append((name, int(count)))
-    return out
 
 
 def parse_show_servers(raw: str) -> list[dict]:
@@ -424,27 +437,31 @@ def dig(name: str, server: str, qtype: str = "A",
 
     The name must be a host name: dig reads its arguments for options first.
     """
-    if not valid_hostname(name):
-        return {"error": "not a host name", "answers": [], "qtype": qtype,
+    def got(error: Msg | None, answers: Sequence[str] = ()) -> dict:
+        return {"error": error, "answers": list(answers), "qtype": qtype,
                 "server": server}
+
+    if not valid_hostname(name):
+        return got(M("not a host name", "نام میزبان نیست"))
     if shutil.which("dig") is None:
-        return {"error": "dig not installed (apt install dnsutils)",
-                "answers": [], "qtype": qtype, "server": server}
+        return got(M("dig not installed (apt install dnsutils)",
+                     "dig نصب نیست (\u2066apt install dnsutils\u2069)"))
     cmd = ["dig", "+time=2", "+tries=1", "+short", f"@{server}",
            "-q", name, "-t", qtype]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True,
                               timeout=timeout)
     except subprocess.TimeoutExpired:
-        return {"error": "dig timed out", "answers": [], "qtype": qtype,
-                "server": server}
-    answers = [l.strip() for l in (proc.stdout or "").splitlines() if l.strip()]
-    return {
-        "error": (proc.stderr or "").strip() or None,
-        "answers": answers,
-        "qtype": qtype,
-        "server": server,
-    }
+        return got(M("dig timed out", "dig به‌موقع جواب نداد"))
+    except OSError as exc:
+        return got(i18n.failed_with("dig could not be started", "dig اجرا نشد",
+                                    exc.strerror or exc))
+    lines = [l.strip() for l in (proc.stdout or "").splitlines() if l.strip()]
+    # That no server answered is a comment among the answers.
+    said = (proc.stderr or "").strip() or "\n".join(
+        l.lstrip("; ") for l in lines if l.startswith(";"))
+    return got(i18n.plain(said) if said else None,
+               [l for l in lines if not l.startswith(";")])
 
 
 def selftest(console: str, key: str | None, client_ip: str | None,

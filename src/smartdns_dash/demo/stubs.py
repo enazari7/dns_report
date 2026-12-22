@@ -73,14 +73,6 @@ def dnsdist(root: str, args: list[str]) -> int:
                   f"{r['qtype']}  {answer}")
         return 0
 
-    m = re.fullmatch(r"topQueries\((\d+)\)", lua)
-    if m:
-        counts = Counter(r["name"] for r in _rows(root) if "upstream" not in r)
-        total = sum(counts.values()) or 1
-        for i, (name, n) in enumerate(counts.most_common(int(m.group(1))), 1):
-            print(f"{i:4}  {name + '.':<40} {n:7} {100 * n / total:5.1f}%")
-        return 0
-
     if lua == "showServers()":
         counts = Counter(r["upstream"] for r in _rows(root) if "upstream" in r)
         print("#   Name         Address          State  Queries  Lat")

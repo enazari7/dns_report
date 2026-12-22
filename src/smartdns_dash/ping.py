@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import ipaddress
+import json
 import os
 import re
 import socket
@@ -25,6 +26,7 @@ from array import array
 from collections import deque
 from dataclasses import dataclass, field, replace
 
+from . import i18n
 from .i18n import M, Msg
 
 MAX_TARGETS = 3
@@ -238,18 +240,35 @@ class Prober:
         self.minutes: dict[str, deque[Minute]] = {
             t.key: deque(maxlen=KEEP_MINUTES) for t in self.targets}
         self.address: dict[str, str | None] = {}
-        self.error: dict[str, str] = {}
+        # Why a name has no address, and why the last probe could not be
+        # sent or was turned down.
+        self._name_error: dict[str, Msg] = {}
+        self._send_error: dict[str, Msg] = {}
         # the newest answer of each: (when, seconds or None if lost)
         self.latest: dict[str, tuple[float, float | None]] = {}
         self.sent = 0
         self._resolved: dict[str, float] = {}
         self._socks: dict[str, tuple[socket.socket, bool]] = {}
         self._waiting: dict[int, tuple[Target, float, asyncio.TimerHandle,
-                                       int]] = {}
+                                       int, str]] = {}
+        self._lookups: dict[str, asyncio.Task] = {}
         self._seq = int.from_bytes(os.urandom(2), "big")
         self._run = os.urandom(8)
         self._tasks: list[asyncio.Task] = []
         self._kept = int(time.time() // 60 * 60) - 60
+
+    @property
+    def error(self) -> dict[str, Msg]:
+        """What is wrong with a target now, by its key: our own words, or
+        the system's as they are."""
+        return {**self._name_error, **self._send_error}
+
+    def take_up(self, key: str, minute: int, rtts: bytes) -> None:
+        """What the run before this one has kept of the minute that goes on
+        now: the answers to come are added to it."""
+        rows = self.minutes.get(key)
+        if rows is not None and not any(m.ts == minute for m in rows):
+            rows.append(Minute(minute, array("H", rtts)))
 
     def carry_on(self, old: Prober) -> None:
         """Take over what another one has measured of the same targets."""
@@ -266,19 +285,21 @@ class Prober:
         self._tasks.append(asyncio.create_task(self._flusher()))
 
     async def stop(self) -> None:
-        """Also hands over the minutes that are over and were not yet: the
-        next prober, or the next start, begins after them."""
-        for t in self._tasks:
+        """Also hands over the minutes that were not yet, and what there is
+        of the one that goes on: the next prober, or the next start, begins
+        after them and takes that one up."""
+        tasks = [*self._tasks, *self._lookups.values()]
+        for t in tasks:
             t.cancel()
-        await asyncio.gather(*self._tasks, return_exceptions=True)
+        await asyncio.gather(*tasks, return_exceptions=True)
         loop = asyncio.get_running_loop()
-        for _, _, handle, _ in self._waiting.values():
-            handle.cancel()
+        for w in self._waiting.values():
+            w[2].cancel()
         for s, _ in self._socks.values():
             loop.remove_reader(s.fileno())
             s.close()
         self._socks.clear()
-        await self.keep()
+        await self.keep(also_now=True)
 
     async def _loop(self, t: Target, phase: float) -> None:
         """At fixed times and not `interval` after the last one, each target
@@ -286,7 +307,15 @@ class Prober:
         await asyncio.sleep(self.interval * phase + 0.1)
         nxt = time.monotonic()
         while True:
-            await self._resolve(t)
+            if not self.address.get(t.key):
+                await self._resolve(t)
+            elif self._due(t) and t.key not in self._lookups:
+                # It may take many seconds, and the address in use is still
+                # as good as it was.
+                look = asyncio.create_task(self._resolve(t))
+                self._lookups[t.key] = look
+                look.add_done_callback(
+                    lambda done, key=t.key: self._looked_up(key, done))
             if self.address.get(t.key):
                 await self.probe(t)
             nxt += self.interval
@@ -295,9 +324,17 @@ class Prober:
                 nxt = now + self.interval
             await asyncio.sleep(nxt - now)
 
+    def _due(self, t: Target) -> bool:
+        return time.monotonic() >= self._resolved.get(t.key, float("-inf"))
+
+    def _looked_up(self, key: str, done: asyncio.Task) -> None:
+        self._lookups.pop(key, None)
+        if not done.cancelled() and done.exception():
+            print(f"ping: {done.exception()}", flush=True)
+
     async def _resolve(self, t: Target) -> None:
         now = time.monotonic()
-        if t.key in self._resolved and now < self._resolved[t.key]:
+        if not self._due(t):
             return
         try:
             ipaddress.IPv4Address(t.host)
@@ -310,17 +347,22 @@ class Prober:
             found = await self._ask(t.host)
             if not found:
                 self.address[t.key] = None
-                self.error[t.key] = "the name leads to this server itself"
+                self._name_error[t.key] = M(
+                    "the name leads to this server itself",
+                    "این نام به خود همین سرور می‌رسد")
                 self._resolved[t.key] = now + RESOLVE_S
                 return
             # The one in use stays while the name still has it: another
             # address may be another machine, with another distance.
             if self.address.get(t.key) not in found:
                 self.address[t.key] = found[0]
-            self.error.pop(t.key, None)
+            self._name_error.pop(t.key, None)
             self._resolved[t.key] = now + RESOLVE_S
         except OSError as exc:
-            self.error[t.key] = f"cannot resolve: {exc.strerror or exc}"
+            why = exc.args[0] if exc.args and isinstance(
+                exc.args[0], dict) else exc.strerror or exc
+            self._name_error[t.key] = i18n.failed_with(
+                "cannot resolve", "آدرس این نام پیدا نشد", why)
             self._resolved[t.key] = now + RESOLVE_RETRY_S
 
     async def _ask(self, name: str) -> list[str]:
@@ -333,8 +375,11 @@ class Prober:
             got = await asyncio.to_thread(resolve_via, name, self.resolver)
             if got.get("error") and not got["addresses"]:
                 # Not an answer, so nothing is known about where it leads.
-                raise OSError(f"the resolver asked instead did not answer "
-                              f"({got['error']})")
+                raise OSError(M(
+                    "the resolver asked instead did not answer "
+                    f"({got['error']})",
+                    "resolverی که به‌جایش پرسیده شد جواب نداد "
+                    f"({i18n.ltr(got['error'])})"))
             found = got["addresses"]
         return [a for a in dict.fromkeys(found) if a not in self.mine
                 and not ipaddress.IPv4Address(a).is_loopback]
@@ -361,11 +406,13 @@ class Prober:
             at = time.time()
             s.sendto(data, (addr, 0))
         except OSError as exc:
-            self.error[t.key] = exc.strerror or str(exc)
+            self._send_error[t.key] = i18n.plain(exc.strerror or str(exc))
             self._note(t, None)
             return
+        # It was sent, so that is not why there is no answer.
+        self._send_error.pop(t.key, None)
         self._waiting[seq] = (t, at, loop.call_later(
-            TIMEOUT_S, self._late, seq), int(at // 60 * 60))
+            TIMEOUT_S, self._late, seq), int(at // 60 * 60), addr)
 
     def _readable(self, s: socket.socket, raw: bool) -> None:
         for _ in range(8):
@@ -385,11 +432,11 @@ class Prober:
                 continue
             seq = int.from_bytes(data[6:8], "big")
             w = self._waiting.get(seq)
-            if w is None or self.address.get(w[0].key) != src[0]:
+            if w is None or w[4] != src[0]:
                 continue
             del self._waiting[seq]
             w[2].cancel()
-            self.error.pop(w[0].key, None)
+            self._answered(w[0])
             took = (kernel_time(anc) or time.time()) - w[1]
             # Else the clock was set in between, and this is not known.
             if 0 <= took <= TIMEOUT_S * 1.5:
@@ -399,6 +446,10 @@ class Prober:
         w = self._waiting.pop(seq, None)
         if w:
             self._note(w[0], None, w[3])
+
+    def _answered(self, t: Target) -> None:
+        self._name_error.pop(t.key, None)
+        self._send_error.pop(t.key, None)
 
     # -- TCP -----------------------------------------------------------
     async def _tcp(self, t: Target) -> None:
@@ -421,14 +472,19 @@ class Prober:
                 # The first packet was lost, and the second one answered.
                 self._note(t, None if again else
                            rtt / 1e6 or time.perf_counter() - t0, minute)
-                self.error.pop(t.key, None)
+                self._answered(t)
             except ConnectionRefusedError:
                 # It answered, if only to say no.
                 self._note(t, time.perf_counter() - t0, minute)
-                self.error[t.key] = f"port {t.port} is closed there"
+                self._answered(t)
+                self._send_error[t.key] = M(
+                    f"port {t.port} is closed there",
+                    f"پورت {t.port} آنجا بسته است")
         except (OSError, asyncio.TimeoutError) as exc:
+            # Nothing came back: what an earlier try said is over.
+            self._send_error.pop(t.key, None)
             if isinstance(exc, OSError) and exc.strerror:
-                self.error[t.key] = exc.strerror
+                self._send_error[t.key] = i18n.plain(exc.strerror)
             self._note(t, None, minute)
         finally:
             s.close()
@@ -459,13 +515,14 @@ class Prober:
             await asyncio.sleep(60 - now % 60 + TIMEOUT_S + 0.5)
             await self.keep()
 
-    async def keep(self) -> None:
+    async def keep(self, also_now: bool = False) -> None:
         """Hand over every minute that is over, also after a pause. Counted
         as handed over once on_minute is done with them: if it is cancelled
-        on the way, they go with the next call, or with stop()."""
+        on the way, they go with the next call, or with stop(). `also_now`:
+        and the one that is not over; it is handed over again when it is."""
         over, kept = int(time.time() // 60 * 60), self._kept
         rows = [(t, m) for t in self.targets for m in self.minutes[t.key]
-                if kept < m.ts < over]
+                if kept < m.ts < over + (60 if also_now else 0)]
         if rows and self.on_minute:
             await self.on_minute(rows)
         if self._kept == kept:          # else _note() found it must go back
@@ -561,8 +618,7 @@ class _Loss:
             self.next = lower
 
 
-def judge(minutes: list[Minute], t: Target, interval: float,
-          now: float) -> dict:
+def judge(minutes: list[Minute], t: Target, now: float) -> dict:
     """{level, why, value, loss, loss_level, loss_next, grade, few}: the one
     verdict that the Overview, Health and the events all show.
 
@@ -662,7 +718,7 @@ def judge(minutes: list[Minute], t: Target, interval: float,
     return {"level": worst, "why": why, "value": mid, **end}
 
 
-def settled(j: dict, error: str | None) -> dict:
+def settled(j: dict, error: Msg | None) -> dict:
     """A target that cannot be asked at all, a name that does not resolve
     for example, is not waiting for its first minutes: it is a warning."""
     if j["why"] == "waiting" and error:
@@ -707,32 +763,48 @@ OFF = {"level": "off", "why": "", "value": None, "loss": None,
        "loss_level": "ok", "loss_next": None, "grade": 0, "few": False}
 
 
-def state_of(t: Target, rows: list[tuple[int, bytes]], interval: float,
-             now: float, error: str | None = None) -> dict:
+def state_of(t: Target, rows: list[tuple[int, bytes]], now: float,
+             error: Msg | None = None) -> dict:
     """judge() over the minutes that are over: the same for the Overview and
     for the check in Health, which is also what makes the events."""
     if not t.enabled:
         return dict(OFF)
     over = int(now) // 60 * 60
     return settled(judge([Minute(ts, array("H", b)) for ts, b in rows
-                          if ts < over], t, interval, now), error)
+                          if ts < over], t, now), error)
+
+
+def series(cfg, store, prober: Prober | None, hours: int,
+           now: float) -> dict:
+    """The part of view() that may be kept a moment: the lines and their
+    numbers, by slot, and when the dashboard was off."""
+    step = STEPS[hours]
+    first = int(now - hours * 3600) // step * step
+    live = live_of(prober)
+    lines = {}
+    for t in cfg.ping_targets:
+        rows = _rows(t, store, live, first)
+        lines[t.slot] = {
+            "stats": numbers(array("H", b"".join(b for _, b in rows))),
+            "series": buckets(rows, first, int(now) + 60, step)}
+    return {"lines": lines, "down": store.pauses(first, now)}
 
 
 def view(cfg, store, prober: Prober | None, hours: int,
-         public: bool = False, now: float | None = None) -> dict:
+         public: bool = False, now: float | None = None,
+         kept: dict | None = None) -> dict:
     """For the chart. `public`: for the read-only account, which gets the
     names and the numbers but no addresses. `label` is the one that was
-    given, maybe none: the page names the target itself."""
+    given, maybe none: the page names the target itself. `kept`: a series()
+    of a moment ago. The verdict is always of now, and the one that Health
+    comes to: levels()."""
     now = now or time.time()
-    step = STEPS[hours]
-    start = int(now - max(hours, 2) * 3600) // step * step
-    first = int(now - hours * 3600) // step * step
-    live = live_of(prober)
+    kept = kept or series(cfg, store, prober, hours, now)
+    errors = prober.error if prober else {}
+    states = {t.slot: j for t, j, _ in levels(
+        cfg, store, now, live_of(prober), errors)}
     out = []
     for t in cfg.ping_targets:
-        rows = _rows(t, store, live, start)
-        every = array("H", b"".join(b for ts, b in rows if ts >= first))
-        error = prober.error.get(t.key) if prober else None
         # The newest answer, if it still says something about now.
         at, took = (prober.latest.get(t.key) if prober else None) or (0, None)
         fresh = now - at <= STALE_S
@@ -741,21 +813,22 @@ def view(cfg, store, prober: Prober | None, hours: int,
             "method": t.method, "port": t.port, "enabled": t.enabled,
             "ok_ms": t.ok_ms, "warn_ms": t.warn_ms,
             "loss_warn": t.loss_warn, "loss_bad": t.loss_bad,
-            "state": state_of(t, rows, cfg.ping_interval, now, error),
+            "state": states.get(t.slot) or dict(OFF),
             "now": min(TOP, round(took * 1000 * UNIT)) / UNIT
             if fresh and took is not None else None,
             "now_age": max(0, round(now - at)) if fresh else None,
-            "stats": numbers(every),
-            "series": buckets(rows, first, int(now) + 60, step),
+            # Not there: added this very moment.
+            **(kept["lines"].get(t.slot)
+               or {"stats": numbers([]), "series": []}),
         }
         if not public:
             row.update(host=t.host, source=t.source,
                        address=prober.address.get(t.key) if prober else None,
-                       error=error)
+                       error=errors.get(t.key))
         out.append(row)
-    return {"ts": now, "hours": hours, "step": step,
+    return {"ts": now, "hours": hours, "step": STEPS[hours],
             "interval": cfg.ping_interval, "targets": out,
-            "down": store.pauses(first, now)}
+            "down": kept["down"]}
 
 
 def levels(cfg, store, now: float, live: dict | None = None,
@@ -770,29 +843,57 @@ def levels(cfg, store, now: float, live: dict | None = None,
             continue
         rows = _rows(t, store, live or {}, now - KEEP_MINUTES * 60)
         hour = array("H", b"".join(b for ts, b in rows if ts > now - 3600))
-        out.append((t, state_of(t, rows, cfg.ping_interval, now,
-                                (errors or {}).get(t.key)), numbers(hour)))
+        out.append((t, state_of(t, rows, now, (errors or {}).get(t.key)),
+                    numbers(hour)))
     return out
+
+
+def recorded_errors(cfg, store, now: float) -> dict[str, Msg]:
+    """Why a target cannot be asked, for a command that runs beside the
+    service: what the check in Health has last noted, by target key."""
+    from .checks import ping_key
+    for row in store.saved_checks():
+        if row["id"] != "ping" or not (
+                0 <= now - row["ran_at"] <= 180 * cfg.health_fast_minutes):
+            continue
+        try:
+            noted = json.loads(row["result"])["data"]["errors"]
+            return {t.key: noted[k] for t in cfg.ping_targets
+                    if (k := ping_key(cfg.secret_key, t)) in noted}
+        except (ValueError, KeyError, TypeError):
+            pass                    # of a version before 1.9.6
+    return {}
 
 
 def brief(cfg, store, now: float, live: dict | None = None) -> dict:
     """For `status --json` and `ping show`: every target with its last hour,
     in words that mean the same on every server. A page over many servers
-    can put the same `method`, `host` and `port` side by side."""
-    known = {t.slot: (j, n) for t, j, n in levels(cfg, store, now, live)}
+    can put the same `method`, `host` and `port` side by side.
+
+    Without a history only the service knows the numbers, in its memory:
+    then `history` is false and each `why` is "no_history"."""
+    known = bool(store.enabled or live)
+    errors = recorded_errors(cfg, store, now)
+    found = {t.slot: (j, n) for t, j, n in levels(cfg, store, now, live,
+                                                  errors)}
     out = []
     for t in cfg.ping_targets:
-        j, n = known.get(t.slot) or (dict(OFF), numbers([]))
+        j, n = found.get(t.slot) or (dict(OFF), numbers([]))
         out.append({
             "slot": t.slot, "label": t.name, "method": t.method,
             "host": t.host, "port": t.port if t.method == "tcp" else None,
             "source": t.source, "enabled": t.enabled,
-            "level": j["level"], "why": j["why"],
+            "level": j["level"],
+            "why": j["why"] if known or not t.enabled else "no_history",
+            # What the level is about, as the panel shows it: ms, or the
+            # percentage lost.
+            "value": j["value"],
+            "error": i18n.pick(errors.get(t.key)) or None,
             "avg_ms": n["avg"], "p95_ms": n["p95"],
             "jitter_ms": n["jitter"], "loss_percent": n["loss"],
             "ok_ms": t.ok_ms, "warn_ms": t.warn_ms,
             "loss_warn": t.loss_warn, "loss_bad": t.loss_bad})
-    return {"interval": cfg.ping_interval, "targets": out}
+    return {"interval": cfg.ping_interval, "history": known, "targets": out}
 
 
 async def test(t: Target, mine: set[str] = frozenset(), resolver: str = "",

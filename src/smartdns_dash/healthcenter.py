@@ -27,7 +27,15 @@ except ImportError:                         # not on Windows
 
 from . import __version__, i18n, resources
 from .alerts import SEVERITIES, Finding
-from .checks import CHECKS, Check, ErrorCounter, Look, Result, hidden_key
+from .checks import (
+    CHECKS,
+    Check,
+    ErrorCounter,
+    Look,
+    Result,
+    hidden_key,
+    ping_key,
+)
 from .config import Config
 from .i18n import M, Msg
 from .sources import dnsdist
@@ -114,6 +122,13 @@ class HealthCenter:
         for p in (r.get("problems") or []) + (r.get("carried") or []):
             p["key"] = renamed(p["key"])
         self.store.rename_parts("health:ping", renamed)
+
+    def ping_gone(self) -> bool:
+        """Is there a problem of a target that is not pinged any more?"""
+        now = {ping_key(self.cfg.secret_key, t)
+               for t in self.cfg.ping_targets if t.enabled}
+        return any(p["key"] not in now
+                   for p in _standing(self.results.get("ping") or {}))
 
     # -- which, and when -----------------------------------------------
     def checks(self) -> list[Check]:
