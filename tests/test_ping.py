@@ -315,7 +315,8 @@ def save(c, *targets, interval=10):
         "interval": interval, "targets": list(targets)})
 
 
-def test_saving_takes_effect_at_once(client, cfg, quiet, monkeypatch):
+def test_saving_takes_effect_at_once(client, cfg, quiet, monkeypatch,
+                                     wait_for):
     state = client.app.state.dash
     monkeypatch.setattr(state.trial, "restart", lambda: pytest.fail(
         "a new ping target needs no restart"))
@@ -325,9 +326,7 @@ def test_saving_takes_effect_at_once(client, cfg, quiet, monkeypatch):
     t, = load(cfg.path).ping_targets
     assert (t.host, t.label, t.warn_ms) == ("198.51.100.40", "Tunnel exit",
                                             160.0)
-    until = time.monotonic() + 5
-    while state.pinger is None and time.monotonic() < until:
-        time.sleep(0.02)
+    assert wait_for(lambda: state.pinger is not None)
     assert (state.pinger.targets, state.pinger.interval) == ([t], 15)
     entry = client.get("/api/audit").json()["entries"][0]
     assert (entry["action"], entry["outcome"]) == ("settings:ping", "applied")
@@ -339,9 +338,9 @@ def test_saving_takes_effect_at_once(client, cfg, quiet, monkeypatch):
     first = state.pinger
     assert save(client).status_code == 200
     assert load(cfg.path).ping_targets == []
-    while state.pinger is not None and time.monotonic() < until:
-        time.sleep(0.02)
-    assert state.pinger is None and all(t.done() for t in first._tasks)
+    # With a time of its own: what the first wait took is not taken off it.
+    assert wait_for(lambda: state.pinger is None)
+    assert wait_for(lambda: all(t.done() for t in first._tasks))
 
 
 @pytest.mark.parametrize("interval", [4, 61, "x", None])

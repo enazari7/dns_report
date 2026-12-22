@@ -13,8 +13,8 @@ import re
 
 import pytest
 
-from smartdns_dash import auth, i18n, peerapi, settings
 from smartdns_dash import app as appmod
+from smartdns_dash import auth, i18n, peerapi, settings
 from smartdns_dash.activity_routes import NOT_YOURS, OPERATOR_ONLY
 
 READS = {"GET", "HEAD", "OPTIONS"}

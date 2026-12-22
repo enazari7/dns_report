@@ -244,12 +244,45 @@ def test_plan_tokens_are_single_use():
     assert store.take("tok") is None
 
 
-def test_plans_expire():
-    store = dom.PlanStore(ttl_s=0)
-    p = dom.Plan(token="tok", action="add", target="a.com", ok=True)
-    p.created = time.time() - 10
+def test_plans_expire(monkeypatch):
+    """Good to the last second of its time, and not one longer: also when
+    it was put back after a typo, which does not start its time again."""
+    now = [1_800_000_000.0]
+    monkeypatch.setattr(dom.time, "time", lambda: now[0])
+    store = dom.PlanStore(ttl_s=300)
+    p, q = (dom.Plan(token=t, action="add", target="a.com", ok=True,
+                     created=now[0]) for t in "pq")
     store.put(p)
-    assert store.take("tok") is None
+    store.put(q)
+    now[0] += 299
+    assert store.take("p") is p
+    store.put(p)
+    now[0] += 2
+    assert store.take("p") is None and store.take("q") is None
+
+
+def test_a_preview_is_good_for_five_minutes(client, deployment, monkeypatch):
+    before = deployment.domains.read_text()
+    real, late = time.time, [0.0]
+
+    def preview(name):
+        p = client.post("/api/domains/preview", headers=client.h, json={
+            "action": "add", "domain": name}).json()
+        return {"token": p["token"], "confirm": name}
+    old, new = preview("one.example.net"), preview("two.example.net")
+    monkeypatch.setattr(dom.time, "time", lambda: real() + late[0])
+    late[0] = 330.0
+    r = client.post("/api/domains/apply", headers=client.h, json=old)
+    assert r.status_code == 400 and "expired" in r.json()["detail"]["en"]
+    assert deployment.domains.read_text() == before
+    # All the plans of that time are gone, not only the one asked for.
+    late[0] = 0.0
+    assert client.post("/api/domains/apply", headers=client.h,
+                       json=new).status_code == 400
+    again = preview("one.example.net")
+    late[0] = 270.0
+    assert client.post("/api/domains/apply", headers=client.h,
+                       json=again).json()["ok"] is True
 
 
 # --------------------------------------------------------------------------
