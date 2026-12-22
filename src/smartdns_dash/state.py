@@ -1057,11 +1057,11 @@ class AppState:
         """Keep `smartdns-dashboard collect` running while the service
         runs. Same cgroup, so the service's limits hold for both."""
         from .activity import collector as coll
-        self.collector_since = time.time()
+        self.collector_since = coll.service_started()
         fails = 0
         last_reason = None
         while True:
-            started = time.time()
+            started = time.monotonic()
             try:
                 self.collector_proc = await asyncio.create_subprocess_exec(
                     sys.executable, "-m", "smartdns_dash", "--config",
@@ -1073,7 +1073,7 @@ class AppState:
             except OSError as exc:
                 code = f"could not start: {exc}"
             self.collector_proc = None
-            if time.time() - started > self.COLLECTOR_STEADY_S:
+            if time.monotonic() - started > self.COLLECTOR_STEADY_S:
                 fails = 0
             wait = self.COLLECTOR_BACKOFF_S[
                 min(fails, len(self.COLLECTOR_BACKOFF_S) - 1)]
@@ -1082,6 +1082,9 @@ class AppState:
             if code == coll.EXIT_NO_CAPTURE:
                 st = coll.read_status(self.cfg) or {}
                 reason = st.get("error") or "cannot open the network capture"
+            elif code == coll.EXIT_NO_FOLDER:
+                reason = "could not use its folder"
+            coll.SERVICE["ended"] = reason
             # The reason once, then only that it is still so.
             print(f"activity collector: {reason}; trying again in "
                   f"{wait // 60} min" if reason != last_reason else
@@ -1139,7 +1142,9 @@ class AppState:
         subject = "activity log"
         since = self.collector_since or 0.0
         updated = float(st.get("updated") or 0) if st else 0.0
-        if updated < since:
+        now = time.time()
+        # A time ahead of now is from before the clock was set back.
+        if updated < since <= now + 60:
             st = None                    # from before this start
         if st and st.get("state") == "failed":
             # One condition while it lasts, whatever the retries: one event.
@@ -1156,8 +1161,8 @@ class AppState:
                        "هم همین را نشان می‌دهد."),
                 short=i18n.M("cannot open the network capture",
                              "ضبط شبکه باز نمی‌شود"))]
-        if not st or time.time() - updated > 300:
-            if time.time() - max(updated, since) <= 300:
+        if not st or not -60 <= now - updated <= 300:
+            if any(-60 <= now - t <= 300 for t in (updated, since)):
                 return []                # starting: not five minutes yet
             return [alertmod.Finding(
                 "activity:collector", "activity", "warning", subject,

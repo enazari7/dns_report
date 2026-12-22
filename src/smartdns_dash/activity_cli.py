@@ -318,5 +318,7 @@ def _status(cfg) -> int:
                 "%Y-%m-%d %H:%M:%S", time.localtime(last)) if last else
                 "none seen yet"))
     elif cfg.activity_enabled:
-        print("  collector    has not reported yet")
+        print("  collector    has not reported yet; if the dashboard has "
+              "run for more than five\n               minutes, nothing is "
+              "recorded: journalctl -u smartdns-dashboard says why")
     return 0

@@ -32,6 +32,11 @@ GB = store.GB
 # of a fast one (measured: 184 MB gzip from 372 MB SQLite at 10,000 users).
 ARCHIVE_RATIO = 0.5
 HEARTBEAT_LATE_S = 180
+# A report from further ahead than this was made before the clock was set
+# back: nothing has come since.
+HEARTBEAT_AHEAD_S = 60
+# A recorder has this long to report for the first time.
+START_S = 300
 WARN_AT = 0.9
 # Answers lost in the last quarter hour (collector.RECENT_S) that make a
 # warning: at least 1% of what the kernel saw, and at least 100. The ring
@@ -207,6 +212,7 @@ class LocalDay:
     def __init__(self):
         self._lock = threading.Lock()
         self._got: dict = {}
+        self.unread = ""            # a day that could not be read, last time
 
     def distinct(self, key: tuple, parts: list[tuple[str, int]]
                  ) -> tuple[int, int]:
@@ -214,13 +220,14 @@ class LocalDay:
             got = self._got.get(key)
             if got and time.monotonic() < got[0]:
                 return got[1]
-            began = time.monotonic()
+            began, self.unread = time.monotonic(), ""
             ips: set[str] = set()
             names: set[str] = set()
             for path, mask in parts:
                 try:
                     a, b = store.active_in(path, mask)
                 except sqlite3.Error:
+                    self.unread = os.path.basename(path)[:10]
                     continue
                 ips |= a
                 names |= b
@@ -240,7 +247,8 @@ def today_counts(base: str, have: dict[str, dict], now: float) -> dict:
     In a zone at a quarter hour (+05:45) it begins with the half hour in
     which midnight falls, a quarter of an hour early, and `early` says so.
     A day file begun before 1.9.1 has no such counts: then, as before, the
-    UTC day of the log, since its start, and `basis` says so."""
+    UTC day of the log, since its start, and `basis` says so. A file that is
+    damaged counts for nothing, and `unread` names it."""
     slot = store.SLOT_S
     midnight = local_midnight(now)
     first, last = midnight // slot, int(now) // slot
@@ -251,13 +259,16 @@ def today_counts(base: str, have: dict[str, dict], now: float) -> dict:
         day += 86400
     sums = dict.fromkeys(store.COUNTS, 0)
     parts: list[tuple[str, int]] = []
-    local = True
+    local, unread = True, ""
     for d, h0 in files:
         e = have.get(d)
         if e is None:
             continue                           # nothing recorded that day
         path = store.hot_path(base, d)
         got = store.slot_counts(path) if e["kind"] == "hot" else None
+        if got is None and e["kind"] == "hot" and not store.day_counts(path):
+            unread = d
+            continue
         if got is None:
             local = False
             break
@@ -269,10 +280,11 @@ def today_counts(base: str, have: dict[str, dict], now: float) -> dict:
     if local:
         ips, names = LOCAL_DAY.distinct(
             (first, tuple(parts)), parts) if parts else (0, 0)
+        unread = unread or (LOCAL_DAY.unread if parts else "")
         since = first * slot
         return {**sums, "ips": ips, "names": names, "whole": True,
                 "basis": "local", "since_ts": since, "midnight_ts": midnight,
-                "early": since < midnight,
+                "early": since < midnight, "unread": unread,
                 "since": time.strftime("%H:%M", time.localtime(since)),
                 "zone": zone}
     # The log's own day, as 1.9.0 counted it.
@@ -282,7 +294,7 @@ def today_counts(base: str, have: dict[str, dict], now: float) -> dict:
         counts = store.day_counts(store.hot_path(base, today))
     since = store._utc_midnight(today)
     return {**counts, "basis": "log", "since_ts": since,
-            "midnight_ts": midnight, "early": False,
+            "midnight_ts": midnight, "early": False, "unread": unread,
             "since": time.strftime("%H:%M", time.localtime(since)),
             "zone": time.strftime("%z", time.localtime(since))}
 
@@ -307,18 +319,23 @@ def recorder_state(st: dict | None, enabled: bool, now: float) -> dict:
 
     A recorder that was stopped in order (the dashboard restarts) is
     "starting" for as long as a start may take; one that ended by an error,
-    or without a word, or did not come back, is "stopped"."""
+    or without a word, or did not come back, or has not reported at all
+    START_S after the dashboard started it, is "stopped"."""
     if not enabled:
         return {"state": "off", "since": None, "error": ""}
     if not st:
-        return {"state": "starting", "since": None, "error": ""}
+        up = collector.SERVICE
+        if up["mono"] is None or time.monotonic() - up["mono"] <= START_S:
+            return {"state": "starting", "since": None, "error": ""}
+        return {"state": "stopped", "since": up["since"], "error": "",
+                "never": up["ended"] or "?"}
     state, error = st.get("state") or "starting", str(st.get("error") or "")
     beat = float(st.get("updated") or 0)
     if state in ("recording", "capped") and not _alive(st.get("pid")):
         return {"state": "stopped", "since": beat, "error": "", "gone": True}
     if state == "stopped":
         since = float(st.get("stopped_since") or beat)
-        if not error and now - beat <= HEARTBEAT_LATE_S:
+        if not error and abs(now - beat) <= HEARTBEAT_LATE_S:
             state = "starting"
         return {"state": state, "since": since, "error": error}
     return {"state": state, "since": None, "error": error}
@@ -346,6 +363,7 @@ def header(cfg: Config, now: float | None = None) -> dict:
         "enabled": cfg.activity_enabled, "state": is_now["state"],
         # When it stopped, and whether it ended without a word.
         "since": is_now["since"], "gone": is_now.get("gone", False),
+        "never": is_now.get("never", ""),
         "interfaces": where.get("interfaces") or [],
         "found_from": _why(where), "source": where.get("source") or "",
         "addresses": where.get("addresses") or [],
@@ -381,7 +399,7 @@ def header(cfg: Config, now: float | None = None) -> dict:
         "timezone": time.strftime("%Z", time.localtime(now)),
     }
     out["problems"] = problems(out, cfg)
-    for k in ("trouble", "bad_days", "waiting", "aside", "dir"):
+    for k in ("trouble", "bad_days", "waiting", "aside", "dir", "never"):
         out.pop(k)              # said in the problems
     return out
 
@@ -420,17 +438,25 @@ class Now:
 
     def _read(self) -> dict:
         now = time.time()
-        out = {"ts": now, "ips": [], "names": [], "rows": []}
+        out = {"ts": now, "ips": [], "names": [], "rows": [], "warnings": []}
         base, today = self.cfg.activity_dir, store.day_of(now)
-        try:
-            day = store.HotDay(store.hot_path(base, today), today)
-        except sqlite3.Error:
+        path = store.hot_path(base, today)
+        if not os.path.exists(path):
             return out                  # nothing today yet
+        broken = M(
+            f"The log file of {today} could not be read in full: what is "
+            "here may not be all, or not the newest.",
+            f"فایل لاگ \u2066{today}\u2069 کامل خوانده نشد: شاید این‌ها همه "
+            "یا تازه‌ترین‌ها نباشند.")
+        try:
+            day = store.HotDay(path, today)
+        except sqlite3.Error:
+            return {**out, "warnings": [broken]}
         try:
             out["ips"], out["names"] = day.busiest(self.TOP)
             out["rows"] = [search.shown(r) for r in day.newest(self.ROWS)]
         except store.ERRORS:
-            pass
+            out["warnings"] = [broken]
         finally:
             day.close()
         return out
@@ -530,6 +556,22 @@ def stopped_text(h: dict) -> M:
     if h.get("error"):
         return M(f"{en}: the recorder ended with an error: {h['error']}.",
                  f"{fa}: ضبط‌کننده با خطا تمام شد: \u2066{h['error']}\u2069.")
+    if h.get("never"):
+        folder = h.get("dir") or ""
+        why_en, why_fa = [], []
+        if h["never"] != "?":
+            why_en.append(f"its last start {h['never']}")
+            why_fa.append(f"آخرین شروعش \u2066{h['never']}\u2069")
+        if folder and not os.path.isdir(folder):
+            why_en.append(f"its folder {folder} does not exist")
+            why_fa.append(f"پوشه‌اش \u2066{folder}\u2069 وجود ندارد")
+        elif folder:
+            why_en.append(f"its folder is {folder}")
+            why_fa.append(f"پوشه‌اش \u2066{folder}\u2069 است")
+        return M(f"{en}: the recorder has not reported since the dashboard "
+                 f"started it ({'; '.join(why_en)}).",
+                 f"{fa}: ضبط‌کننده از وقتی داشبورد شروعش کرده خبری نداده "
+                 f"({'؛ '.join(why_fa)}).")
     if h.get("gone"):
         return M(f"{en}: the recorder ended without saying why (killed, or "
                  "out of memory).",
@@ -674,6 +716,18 @@ def problems(h: dict, cfg: Config) -> list[dict]:
                      "oldest archived days.",
                      "حد را بالا ببر، روزهای کمتری نگه دار، یا بگذار قدیمی‌ترین "
                      "روزهای بایگانی پاک شوند."), "action": "settings"})
+    ahead = (h["heartbeat"] or 0) - h["now"]
+    if h["state"] == "recording" and ahead > HEARTBEAT_AHEAD_S:
+        mins = max(1, round(ahead / 60))
+        out.append({"level": "warn", "code": "late", "text": M(
+            f"The recorder's last report is dated {mins} minutes ahead: the "
+            "clock was set back, and it has not reported since.",
+            f"آخرین گزارش ضبط‌کننده {i18n.fa(mins)} دقیقه جلوتر است: ساعت عقب "
+            "کشیده شده و از آن وقت خبری نداده."),
+            "fix": M("It reports every minute. If this stays, restart the "
+                     "dashboard; the service's journal says why.",
+                     "هر دقیقه گزارش می‌دهد. اگر این پیام ماند، داشبورد را "
+                     "دوباره راه‌اندازی کن؛ ژورنال سرویس می‌گوید چرا.")})
     if (h["state"] == "recording" and h["heartbeat"]
             and h["now"] - h["heartbeat"] > HEARTBEAT_LATE_S):
         out.append({"level": "warn", "code": "late", "text": M(

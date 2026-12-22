@@ -342,7 +342,9 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                                else "")
                             + (f" (stopped by an error: {exp.error})"
                                if exp.error else " (cancelled)" if not ended
-                               or exp.job.cancel.is_set() else ""),
+                               or exp.job.cancel.is_set() else "")
+                            + "".join(f" ({w['en']})" for w in
+                                      search.warnings(q)),
                             "failed" if exp.error else "applied")
                 # Also when the stream was cancelled: the row is written.
                 await asyncio.shield(asyncio.ensure_future(end))
@@ -500,7 +502,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                                        "برای آن روز فایل بایگانی نیست."))
         await audit(sess, request, "logs:download", day,
                     f"archived day {day} downloaded "
-                    f"({os.path.getsize(path)} bytes)")
+                    f"({store.size_of(path)} bytes)")
         return FileResponse(path, media_type="application/gzip",
                             filename=f"activity-{day}.tsv.gz",
                             headers={"Cache-Control": "no-store"})

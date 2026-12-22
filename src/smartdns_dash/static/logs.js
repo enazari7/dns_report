@@ -221,6 +221,7 @@
     'k.failed': ['failed: %r', 'ناموفق: %r'],
     'lg.c.before': ['%n of these connections began before this window and were still on in it: they are at the time they began. One that went on for more than %h hours after the window is not found here.',
       '%n تا از این اتصال‌ها پیش از این بازه شروع شده‌اند و در آن هنوز برقرار بوده‌اند: با زمان شروعشان آمده‌اند. اتصالی که بیش از %h ساعت پس از بازه ادامه داشته این‌جا پیدا نمی‌شود.'],
+    'lg.todayUnread': ['Not all of it: the log file of %d could not be read.', 'همه‌اش نیست: فایل لاگ %d خوانده نشد.'],
     'lg.countsAll': ['The numbers are not filtered. The filter picks the addresses, those with at least one such answer or connection, and shows everything they did; the names and the chart count every address.',
       'عددها فیلتر نشده‌اند. فیلتر آدرس‌ها را انتخاب می‌کند، آن‌هایی که دست‌کم یک جواب یا اتصال این‌چنینی داشته‌اند، و همهٔ کارهایشان را نشان می‌دهد؛ نام‌ها و نمودار همهٔ آدرس‌ها را می‌شمارند.'],
     'lg.lost': ['Lost', 'از دست رفته'],
@@ -463,7 +464,7 @@
           ${helpText('lgWhy', foundFrom())}` : ''}
         <dl class="lg-kv">
           <dt>${t('lg.lastAnswer')}</dt><dd>${H.last_answer ? t('lg.ago', { s: span(now - H.last_answer) }) : t('lg.never')}</dd>
-          <dt>${t('lg.heartbeat')}</dt><dd>${H.heartbeat ? t('lg.ago', { s: span(now - H.heartbeat) }) : t('lg.never')}</dd>
+          <dt>${t('lg.heartbeat')}</dt><dd>${H.heartbeat ? t('lg.ago', { s: span(Math.max(0, now - H.heartbeat)) }) : t('lg.never')}</dd>
           ${isOp && H.losses && H.losses.any ? `<dt>${t('lg.lost')}</dt><dd class="${H.losses.warn ? 'bad' : ''}">${t('lg.lostVal', { k: num(H.losses.kernel_drops), m: num(H.losses.dropped + (H.losses.unwritten || 0)), l: num(H.losses.late) })}</dd>` : ''}
         </dl>
       </div>
@@ -471,6 +472,7 @@
         <div class="lg-label"><span>${dayLabel}</span>
           ${helpButton('lgDayWhy')}</div>
         ${helpText('lgDayWhy', dayHint)}
+        ${td.unread ? `<p class="meta"><b>${t('lg.todayUnread', { d: mono(td.unread) })}</b></p>` : ''}
         <div class="lg-nums">
           <div><b>${counted(td.answers)}</b><span>${t('lg.answers')}</span></div>
           <div><b>${counted(td.conns)}</b><span>${t('lg.conns')}</span></div>
@@ -608,13 +610,13 @@
     const pick = (kind, v) => `<button class="link mono" dir="ltr" data-lg-${kind}="${esc(v)}">${esc(v)}</button>`;
     const table = (title, name, rows) => `<div class="card"><h2>${title}</h2><table class="t lg-top"><thead><tr>
       <th>${t(name)}</th><th class="num">${t('col.n')}</th></tr></thead><tbody>${rows}</tbody></table></div>`;
-    $('lgOut').innerHTML = !NOW.rows.length ? `<div class="card">${stateHtml('empty', t('lg.nowNone'))}</div>`
+    $('lgOut').innerHTML = warnings(NOW) + (!NOW.rows.length ? ((NOW.warnings || []).length ? '' : `<div class="card">${stateHtml('empty', t('lg.nowNone'))}</div>`)
       : `<div class="split">${table(t('lg.nowIps'), 'col.ip', NOW.ips.map((e) => `<tr><td>${pick('ip', e.ip)}</td>
           <td class="num">${num(e.n)}</td></tr>`).join(''))}
         ${table(t('lg.nowNames'), 'col.name', NOW.names.map((e) => `<tr><td class="name">${pick('domain', e.name)}</td>
           <td class="num">${num(e.n)}</td></tr>`).join(''))}</div>
       <div class="card"><h2>${t('lg.nowRows')}</h2><div class="scroll-x"><table class="t lg-rows">${rowsHead(false)}
-        <tbody>${NOW.rows.map((r) => `<tr class="${failedRow(r) ? 'lg-failrow' : ''}">${rowCells(r, pick)}</tr>`).join('')}</tbody></table></div></div>`;
+        <tbody>${NOW.rows.map((r) => `<tr class="${failedRow(r) ? 'lg-failrow' : ''}">${rowCells(r, pick)}</tr>`).join('')}</tbody></table></div></div>`);
   }
 
   function drawSays() {
@@ -740,9 +742,12 @@
       from: dayAfter(v.day, -back) + 'T00:00', to: dayAfter(v.day, 1 - back) + 'T00:00' });
   }
 
+  /** What an answer is without, or counts too much: the server's words. */
+  const warnings = (res) => (res.warnings || []).map((w) => `<div class="alert warn">${esc(msg(w))}</div>`).join('');
   function notes(res) {
     const o = [];
     if (res.cancelled) o.push(`<div class="alert warn">${t('lg.cancelled')}</div>`);
+    o.push(warnings(res));
     if (res.view === 'domain' && !res.archive_read && res.archived) {
       o.push(`<div class="alert info">${t('lg.skipped', { n: res.archived })}
         <button class="ghost" data-lg-arch="1">${t('lg.readArchive')}</button></div>`);
@@ -868,6 +873,7 @@
         [t('lg.t.upIps'), num(T.upstream), t('lg.t.ips'), T.upstream && T.ours ? 'warn' : ''],
         [t('lg.t.failed'), num(T.failed), t('lg.t.ips'), T.failed ? 'bad' : ''],
       ]));
+      (res.notes || []).forEach((n) => o.push(`<div class="card"><p class="hint">${esc(msg(n))}</p></div>`));
       if (res.counts_all) o.push(`<div class="card"><p class="hint">${t('lg.countsAll')}</p></div>`);
       o.push(`<div class="card"><h2>${timelineTitle(res)}</h2>${timeline(res)}</div>`);
       o.push(`<div class="split lg-domsplit">
@@ -1059,7 +1065,8 @@
         <div><b>${esc(msg(f.text))}</b><div class="meta">${t('lg.fix')} ${esc(msg(f.fix))}</div>
         ${f.code === 'silent' ? `<div class="lg-around">${res.around.before ? t('lg.c.lastBefore', { t: `<button class="link mono" dir="ltr" data-lg-recheck="${esc(res.around.before)}">${esc(res.around.before)}</button>` }) : ''}
           ${res.around.after ? t('lg.c.firstAfter', { t: `<button class="link mono" dir="ltr" data-lg-recheck="${esc(res.around.after)}">${esc(res.around.after)}</button>` }) : ''}
-          ${!res.around.before && !res.around.after ? `<span class="meta">${t('lg.c.notToday')}</span>` : ''}</div>` : ''}
+          ${warnings(res.around)}
+          ${!res.around.before && !res.around.after && !(res.around.warnings || []).length ? `<span class="meta">${t('lg.c.notToday')}</span>` : ''}</div>` : ''}
         ${f.names ? `<div class="lg-fnames">${f.names.map((n) => `<span class="lg-fname"><span class="mono" dir="ltr">${esc(n.name)}</span>
           <span class="meta">×${num(n.n)}</span>${STANDALONE ? '' : `
           <button class="link" data-lg-probe="${esc(n.name)}">${t('lg.probe')}</button>

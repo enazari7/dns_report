@@ -1237,7 +1237,8 @@ def activity(look: Look) -> Result:
         if p["level"] in severity]
     used, limit = _size(h["disk"]["used"]), _size(h["disk"]["limit"])
     days = h["plan"]["steady_days"]
-    age = (int(look.now - h["heartbeat"]) if h["heartbeat"] else None)
+    age = (max(0, int(look.now - h["heartbeat"])) if h["heartbeat"]
+           else None)
     where = s["interface"] or "?"
     if h["state"] == "starting" and not problems:
         since = i18n.at(h["since"]) if h["since"] else None

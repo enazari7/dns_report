@@ -22,6 +22,7 @@ import sys
 import threading
 import time
 import zlib
+from collections import Counter
 from types import SimpleNamespace
 
 import pytest
@@ -2781,7 +2782,8 @@ def test_a_complaint_finds_what_was_on_at_any_moment(tmp_path, at, by,
           (t1 + 10800, 10800.0): "began in its last second",
           (at + 9 * 3600, 18 * 3600.0): "hours on both sides",
           (at, 1.0): "all inside"}
-    off = {(t0 - 1, 3600.0): "ended a second before",
+    # (1.9.4 kept the end to a second or so.)
+    off = {(t0 - (2 if by == "1.9.4" else 1), 3600.0): "ended before",
            (t1 + 10, 9.0): "began a second after"}
     _logged(base, by, [(e, s, 1) for e, s in [*on, *off]])
     if archived:
@@ -2797,6 +2799,14 @@ def test_a_complaint_finds_what_was_on_at_any_moment(tmp_path, at, by,
     lines = _csv_rows("".join(search.csv_lines(
         base, views.complaint_window(at, 600, CLIENT))[0]))
     assert [(int(x[1]), float(x[11])) for x in lines] == got
+
+
+def test_a_day_of_194_loses_no_connection_to_its_rounding(tmp_path):
+    from smartdns_dash.activity import views
+    base = str(tmp_path)
+    ends = [(T0 - 600, s) for s in (0.05, 0.96, 85.25, 11691.058, 24.06)]
+    _logged(base, "1.9.4", [(e, s, 0) for e, s in ends])
+    assert views.complaint(base, CLIENT, T0, 600)["totals"]["conn"] == 5
 
 
 def test_a_complaint_looks_a_day_past_its_window_and_no_further(tmp_path):
@@ -3819,3 +3829,457 @@ def test_a_filtered_domain_profile_is_one_kind_of_number(tmp_path, f, ips):
         assert views.domain_profile(base, store.Query(
             DAY0, DAY1, domain="example.com"), views.Filters.of(f2),
             archive=True)["counts_all"] is False
+
+
+# -- a day that cannot be read, midnight, and the clock (1.9.5) --------------
+
+def _ruin(base, day, kind="hot"):
+    """A day's file that no query can read any more."""
+    path = store.hot_path(base, day)
+    if kind == "archive":
+        store.archive_day(base, day)
+        path = store.archive_path(base, day)
+    else:
+        db = sqlite3.connect(path)
+        db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        db.close()
+    raw = bytearray(pathlib.Path(path).read_bytes())
+    at = 4096 if kind == "hot" else 12
+    raw[at:] = b"Z" * (len(raw) - at)
+    pathlib.Path(path).write_bytes(raw)
+
+
+def _evening(base):
+    """The evening before a UTC midnight: DNS answers of CLIENT, and a
+    connection that began at 23:50, failed, and ended after midnight. The
+    noon after it, something else."""
+    w = store.Writer(base)
+    w.add_dns(DAY1 - 600, CLIENT, NAME, 1, 0, True)
+    w.add_conn(DAY1 + 300, CLIENT, NAME, 1000, 10, 900.0, 1, ended=True)
+    w.add_dns(DAY1 + 43200, CLIENT, "noon.example.com", 1, 0, True)
+    w.flush()
+    w.close()
+    return store.day_of(DAY1)
+
+
+@pytest.mark.parametrize("kind", ["hot", "archive"])
+def test_a_day_beside_the_range_that_cannot_be_read_is_said(tmp_path, kind):
+    from smartdns_dash.activity import views
+    base = str(tmp_path)
+    after = _evening(base)
+    at = DAY1 - 900
+
+    def views_of(q):
+        q2 = store.Query(q.t0, q.t1, domain="example.com")
+        yield search.search(base, store.Query(q.t0, q.t1, CLIENT))
+        yield search.search(base, store.Query(q.t0 - 86400, q.t1,
+                                              domain="example.com"))
+        yield views.ip_profile(base, store.Query(q.t0, q.t1, CLIENT))
+        yield views.time_slice(base, store.Query(q.t0, q.t1))
+        for f in ({}, {"kind": "conn"}, {"failed": True}):
+            yield views.domain_profile(base, store.Query(
+                q2.t0, q2.t1, domain="example.com"), views.Filters.of(f),
+                archive=True)
+    q = store.Query(DAY1 - 3600, DAY1, CLIENT)
+    for r in views_of(q):
+        assert r["warnings"] == []
+    r = views.complaint(base, CLIENT, at, 600)
+    assert "conn_failed" in [f["code"] for f in r["findings"]]
+    _ruin(base, after, kind)
+    for r in views_of(q):
+        (text,) = r["warnings"]
+        assert after in text["en"] and after in text["fa"]
+    # The complaint: no "nothing failed", with a row or without any.
+    # (The index of an archived day knows that OTHER is not in it.)
+    for ip, site in ((CLIENT, ""), (CLIENT, "example.com"),
+                     (CLIENT, "example.org"), (OTHER, ""))[
+                         :4 if kind == "hot" else 3]:
+        r = views.complaint(base, ip, at, 600, site=site)
+        assert [f["code"] for f in r["findings"]] == ["unread"]
+        assert after in r["findings"][0]["text"]["en"]
+        assert r["totals"]["dns"] == (ip == CLIENT)
+    # The CSV: every row it has, and a line that says so.
+    text = "".join(search.csv_lines(base, q)[0])
+    assert len(_csv_rows(text)) == 1
+    assert text.splitlines()[-1].startswith(f"# The log file of {after} could"
+                                            " not be read")
+
+
+def test_last_seen_beside_a_day_that_cannot_be_read(tmp_path):
+    """The window is whole, but not the hours around it: said there, and
+    the complaint does not fail."""
+    from smartdns_dash.activity import views
+    base = str(tmp_path)
+    w = store.Writer(base)
+    w.add_dns(DAY0 + 1200, OTHER, NAME, 1, 0, True)
+    w.add_dns(DAY0 + 2 * 86400 + 600, OTHER, NAME, 1, 0, True)
+    w.flush()
+    w.close()
+    at = DAY0 + 72000                    # the day after is read, not two on
+    r = views.complaint(base, CLIENT, at, 600)
+    assert [f["code"] for f in r["findings"]] == ["silent"]
+    assert "warnings" not in r["around"]
+    _ruin(base, store.day_of(DAY0 + 2 * 86400))
+    r = views.complaint(base, CLIENT, at, 600)
+    assert [f["code"] for f in r["findings"]] == ["silent"]
+    assert "2026-12-07" in r["around"]["warnings"][0]["en"]
+
+
+@pytest.mark.parametrize("by, code", [("1.9.4", "unread"), ("now", "silent")])
+def test_a_damaged_day_before_matters_only_where_it_can_hold_something(
+        tmp_path, by, code):
+    """A day that keeps ends holds nothing of a window after it, and says so
+    as long as its first page is there; one of 1.9.4 may."""
+    from smartdns_dash.activity import views
+    base = str(tmp_path)
+    if by == "1.9.4":
+        _as(base, DAY, "start")
+    w = store.Writer(base)
+    for i in range(300):
+        w.add_conn(DAY0 + 3600 + i, f"198.51.100.{i % 250 + 1}",
+                   f"n{i}.example.com", 1, 1, 1.0, 0, ended=True)
+    w.flush()
+    w.close()
+    path = store.hot_path(base, DAY)
+    db = sqlite3.connect(path)
+    db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    page, = db.execute("SELECT rootpage FROM sqlite_master WHERE name = "
+                       "'ip'").fetchone()
+    size, = db.execute("PRAGMA page_size").fetchone()
+    db.close()
+    raw = bytearray(pathlib.Path(path).read_bytes())
+    raw[(page - 1) * size:page * size] = b"Z" * size
+    pathlib.Path(path).write_bytes(raw)
+    r = views.complaint(base, "198.51.100.9", DAY1 + 3600, 600)
+    assert [f["code"] for f in r["findings"]] == [code]
+
+
+def test_an_archive_without_its_index_says_its_times_are_unsure(tmp_path):
+    base = str(tmp_path)
+    _logged(base, "1.9.4", [(T0, 600.0, 0)])
+    store.archive_day(base, DAY)
+    q = store.Query(DAY0, DAY1, CLIENT)
+    assert search.search(base, q)["warnings"] == []
+    pathlib.Path(store.index_path(base, DAY)).write_text("{")
+    r = search.search(base, q)
+    assert len(r["rows"]) == 1
+    assert "index of the archived day" in r["warnings"][0]["en"]
+
+
+def test_an_export_gives_out_the_day_before_a_damaged_one(tmp_path):
+    base = str(tmp_path)
+    w = store.Writer(base)
+    for d in range(4):
+        for i in range(40):
+            w.add_dns(DAY0 + d * 86400 + 36000 + i * 60, CLIENT,
+                      f"n{i}.example.com", 1, 0, True)
+    w.flush()
+    w.close()
+    _ruin(base, store.day_of(DAY0 + 2 * 86400))
+    out = []
+    lines, count = search.csv_lines(base, store.Query(
+        DAY0, DAY0 + 4 * 86400, CLIENT))
+    with pytest.raises(sqlite3.DatabaseError):
+        out.extend(lines)
+    got = Counter(store.day_of(int(r[1])) for r in _csv_rows("".join(out)))
+    assert got == {DAY: 40, store.day_of(DAY1): 40}
+    assert count["rows"] == 80
+
+
+def test_an_export_beside_a_damaged_day_is_noted_in_the_audit_log(
+        seeded, monkeypatch):
+    c = _login(_app(seeded), *ADMIN)
+    beside = store.day_of(time.time() + 86400)
+    w = store.Writer(seeded.activity_dir)
+    w.add_dns(int(time.time()) + 86400, CLIENT, NAME, 1, 0, True)
+    w.flush()
+    w.close()
+    _ruin(seeded.activity_dir, beside)
+    got = c.post("/api/activity/export", headers=c.h, json={
+        "range": "today", "ip": CLIENT})
+    assert f"# The log file of {beside}" in got.text
+    end = _audit(c)[0]
+    assert end["outcome"] == "applied" and beside in end["detail"]
+
+
+def test_a_damaged_today_is_not_an_empty_one(act_cfg):
+    from smartdns_dash.activity import overview
+    act_cfg.activity_enabled = True
+    assert overview.Now(act_cfg).view()["warnings"] == []
+    now = int(time.time())
+    today = store.day_of(now)
+    w = store.Writer(act_cfg.activity_dir)
+    w.add_dns(now, CLIENT, NAME, 1, 0, True)
+    w.flush()
+    w.close()
+    assert overview.Now(act_cfg).view()["warnings"] == []
+    assert overview.header(act_cfg, now)["today"]["unread"] == ""
+    _ruin(act_cfg.activity_dir, today)
+    (text,) = overview.Now(act_cfg).view()["warnings"]
+    assert today in text["en"] and today in text["fa"]
+    got = overview.header(act_cfg, now)["today"]
+    assert got["unread"] == today and got["basis"] == "local"
+
+
+def _used(base, domain, t0, t1, archive=True, **f):
+    from smartdns_dash.activity import views
+    r = views.domain_profile(base, store.Query(t0, t1, domain=domain),
+                             views.Filters.of(f), archive=archive)
+    return ({e["ip"]: (e["n"], e["hours"], store.day_of(e["first"]))
+             for e in r["ips"]},
+            {(ts - DAY1) // 3600: c for ts, c in r["timeline"]}, r)
+
+
+@pytest.mark.parametrize("archived", [False, True], ids=["fast", "archived"])
+def test_a_connection_over_midnight_is_in_the_profile_of_its_start(
+        tmp_path, archived):
+    """In the day and the hour in which it began, as in the rows, and an
+    address in two files for one hour is one address."""
+    base = str(tmp_path)
+    w = store.Writer(base)
+    w.add_conn(DAY1 + 300, CLIENT, NAME, 1, 1, 900.0, 1, ended=True)
+    w.add_conn(DAY1 - 60, CLIENT, NAME, 1, 1, 60.0, 0, ended=True)
+    w.add_conn(DAY1 + 60, OTHER, NAME, 1, 1, 3 * 3600.0, 0, ended=True)
+    w.add_dns(DAY1 + 7200, OTHER, NAME, 1, 0, True)
+    # Longer than a day: two days before the one it ended on.
+    w.add_conn(DAY1 + 90000, "198.51.100.9", NAME, 1, 1, 100000.0, 0,
+               ended=True)
+    w.flush()
+    w.close()
+    if archived:
+        for day in sorted(store.days(base)):
+            store.archive_day(base, day)
+    for f in ({}, {"kind": "conn"}):
+        ips, hours, _ = _used(base, "example.com", DAY0, DAY1, **f)
+        assert ips == {CLIENT: (2, 1, DAY), OTHER: (1, 1, DAY)}
+        assert hours == {-1: 1, -3: 1}
+        both = _used(base, "example.com", DAY0, DAY1 + 2 * 86400, **f)
+        assert both[0]["198.51.100.9"] == (1, 1, DAY)
+        assert both[0][CLIENT] == (2, 1, DAY)
+    ips, hours, _ = _used(base, "example.com", DAY1, DAY1 + 86400)
+    assert ips == {OTHER: (1, 1, store.day_of(DAY1))} and hours == {2: 1}
+    # The many-day list of the search says the same.
+    got = search.search(base, store.Query(DAY0 - 86400, DAY1,
+                                          domain="example.com"))["summary"]
+    assert {e["ip"]: e["n"] for e in got} == {CLIENT: 2, OTHER: 1}
+    # Failures only: the one that broke after midnight began before it.
+    ips, _, _ = _used(base, "example.com", DAY0, DAY1, failed=True)
+    assert set(ips) == {CLIENT}
+
+
+def test_profiles_agree_with_the_rows_on_every_kind_of_day(tmp_path):
+    """Three days of made-up connections, all of them, fast and archived:
+    who, in which hours, against the rows of the same search."""
+    rng = random.Random(195)
+    base = str(tmp_path)
+    w = store.Writer(base)
+    for i in range(400):
+        end = DAY0 + rng.randrange(3 * 86400)
+        w.add_conn(end, f"198.51.100.{rng.randrange(6) + 1}",
+                   f"{rng.choice('ab')}.example.com", 1, 1,
+                   rng.choice((1, 600, 7200, 50000, 110000)) * rng.random(),
+                   0, ended=True)
+        if i % 100 == 0:
+            w.flush()
+    w.flush()
+    w.close()
+    ranges = [(DAY0 + a * 1800, DAY0 + b * 1800) for a, b in (
+        (0, 48), (48, 96), (0, 144), (7, 55), (41, 89), (50, 52), (94, 142))]
+
+    def check():
+        for t0, t1 in ranges:
+            t0, t1 = t0 // 3600 * 3600, (t1 + 1800) // 3600 * 3600
+            for domain in ("example.com", "a.example.com"):
+                q = store.Query(t0, t1, domain=domain)
+                ends = Counter()
+                hours = {}
+                for r in search.rows(base, q):
+                    ends[r["ip"]] += 1
+                    hours.setdefault(r["t"] // 3600, set()).add(r["ip"])
+                for f in ({}, {"kind": "conn"}):
+                    ips, line, _ = _used(base, domain, t0, t1, **f)
+                    # A fast day also knows of one that went on for more
+                    # than a day after the range, and counts whole days.
+                    assert set(ends) <= set(ips)
+                    if f:
+                        assert set(ends) == set(ips)
+                        assert {k: v[0] for k, v in ips.items()} == ends
+                        assert line == {h - DAY1 // 3600: len(s) for h, s in
+                                        hours.items()}
+                    if (t0, t1) == (DAY0, DAY0 + 3 * 86400):
+                        assert {k: v[0] for k, v in ips.items()} == ends
+                        assert {k: v[1] for k, v in ips.items()} == Counter(
+                            ip for s in hours.values() for ip in s)
+    check()
+    store.archive_day(base, DAY)
+    check()
+    store.archive_day(base, store.day_of(DAY1))
+    check()
+
+
+def test_counts_of_whole_log_days_are_said_to_be_so(tmp_path, monkeypatch):
+    base = str(tmp_path)
+    w = store.Writer(base)
+    w.add_dns(DAY0 + 7200, CLIENT, NAME, 1, 2, True)
+    w.add_dns(DAY0 + 72000, CLIENT, NAME, 1, 0, True)
+    w.flush()
+    w.close()
+
+    def notes(t0, t1, **f):
+        return _used(base, NAME, t0, t1, **f)[2]["notes"]
+    try:
+        monkeypatch.setenv("TZ", "Asia/Tehran")
+        time.tzset()
+        (text,) = notes(DAY0 + 72000, DAY0 + 75600)
+        assert "03:30" in text["en"] and "03:30" in text["fa"]
+        assert notes(DAY0, DAY1) == []
+        assert len(notes(DAY0 - 12600, DAY1 - 12600)) == 1   # a day there
+        # Its rows are read: they are of the range.
+        assert notes(DAY0 + 72000, DAY0 + 75600, kind="dns") == []
+        # What is still to come is no part that is left out.
+        monkeypatch.setattr(search.time, "time", lambda: DAY0 + 75000.0)
+        assert notes(DAY0, DAY0 + 75060) == []
+        store.archive_day(base, DAY)
+        assert notes(DAY0 + 72000, DAY0 + 75600) == []
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+def test_a_clock_set_back_stops_no_timer(act_cfg, deployment, log_line):
+    """NTP after a start: an hour back. What comes is written and reported
+    every minute by a clock that is never set."""
+    wall, ticks = [T0 + 0.0], [100.0]
+
+    class Steady(FakeCapture):
+        def read(self, sink, wait_ms=500):
+            ticks[0] += 1
+            wall[0] += 1
+            if ticks[0] == 200:
+                wall[0] -= 3600
+            self.queue = [(int(wall[0]), udp4(dns()))]
+            return super().read(sink, wait_ms)
+    c = coll.Collector(act_cfg, capture=Steady, clock=lambda: wall[0],
+                       timer=lambda: ticks[0], where=HERE)
+    said, logs = [], []
+    write = c.write_status
+    c.write_status = lambda: (said.append((ticks[0], wall[0])), write())
+    c.read_log = lambda: logs.append(ticks[0])
+    c.run(until=lambda: ticks[0] > 520)
+    assert [t for t, _ in said] == [100, 160, 220, 280, 340, 400, 460, 520]
+    assert len(logs) >= 400
+    st = coll.read_status(act_cfg)
+    assert st["written"]["dns"] > 0 and st["recent"]["s"] == 421
+    assert _answers(act_cfg.activity_dir, DAY) == 421
+    # By default the timer is not the wall clock.
+    assert coll.Collector(act_cfg, capture=FakeCapture,
+                          where=HERE).timer is time.monotonic
+
+
+def test_a_heartbeat_in_the_future_is_late(act_cfg):
+    from smartdns_dash.state import AppState
+    now = time.time()
+    store.ensure_dirs(act_cfg.activity_dir)
+    for ahead, late in ((0, False), (50, False), (600, True)):
+        coll.write_file(act_cfg, {"state": "recording", "pid": os.getpid(),
+                                  "updated": now + ahead})
+        found, tile, _ = _problems(act_cfg, now)
+        assert ("late" in found) == late
+        assert "seconds ago" not in tile["en"] and "-" not in tile["en"][:9]
+        got = AppState(act_cfg)._activity_findings()
+        assert [f.fingerprint for f in got] == (
+            ["activity:collector"] if late else [])
+    assert "10 minutes ahead" in found["late"]["text"]["en"]
+    # The service was started before the clock was set back: a report of now
+    # is not from before that.
+    coll.write_file(act_cfg, {"state": "recording", "pid": os.getpid(),
+                              "updated": now})
+    st = AppState(act_cfg)
+    st.collector_since = now + 3600
+    assert st._activity_findings() == []
+
+
+def test_a_recorder_that_never_reports_is_not_starting_for_good(
+        act_cfg, monkeypatch, capsys):
+    up = time.monotonic()
+    monkeypatch.setattr(coll, "SERVICE", {
+        "since": T0, "mono": up - 200, "ended": "could not use its folder"})
+    found, tile, h = _problems(act_cfg)
+    assert h["state"] == "starting" and found == {}
+    coll.SERVICE["mono"] = up - 301
+    found, tile, h = _problems(act_cfg)
+    assert h["state"] == "stopped" and found["stopped"]["level"] == "bad"
+    for lang in ("en", "fa"):
+        assert "could not use its folder" in tile[lang]
+        assert act_cfg.activity_dir in tile[lang]
+        assert time.strftime("%Y-%m-%d %H:%M", time.localtime(T0)) \
+            in tile[lang]
+    assert "does not exist" in tile["en"]
+    # Its folder cannot be made: a line, not a traceback, and a code of its
+    # own for the service.
+    pathlib.Path(act_cfg.activity_dir).write_text("a file is in the way")
+    assert coll.main(act_cfg) == coll.EXIT_NO_FOLDER
+    assert "cannot use" in capsys.readouterr().out
+
+
+def test_a_file_that_goes_while_it_is_counted_is_nothing(act_cfg,
+                                                         monkeypatch):
+    """The other thread closes a day (its -wal goes), archives or deletes
+    one between the look and the count."""
+    from smartdns_dash.activity import control, overview
+    base = act_cfg.activity_dir
+    real = os.path.getsize
+    gone = []
+
+    def going(path, ends):
+        if str(path).endswith(ends):
+            gone.append(path)
+            os.unlink(path)
+        return real(path)
+    pol = store.Policy(30, 183, max_gb=1.0)
+    looks = (lambda: store.days(base), lambda: store.dir_bytes(base),
+             lambda: store.disk(base, 85, pol),
+             lambda: overview.header(act_cfg, T0),
+             lambda: control.preview(act_cfg, pol, T0),
+             lambda: store.housekeeping(base, T0, pol, 1 << 40),
+             lambda: store._drop_hot(store.hot_path(base, DAY)))
+    for ends in ("-wal", ".db"):
+        for look in looks:
+            w = store.Writer(base)
+            w.add_dns(T0, CLIENT, NAME, 1, 0, True)
+            w.flush()                       # the writer is open: a -wal
+            gone.clear()
+            monkeypatch.setattr(store.os.path, "getsize",
+                                lambda p, ends=ends: going(p, ends))
+            look()
+            monkeypatch.undo()
+            assert gone
+            w.close()
+            store.delete_day(base, DAY)
+
+
+def test_a_day_archived_or_deleted_after_it_was_listed(tmp_path,
+                                                       monkeypatch):
+    from smartdns_dash.activity import views
+    base = str(tmp_path)
+    w = store.Writer(base)
+    w.add_dns(T0, CLIENT, NAME, 1, 0, True)
+    w.flush()
+    w.close()
+    listed = store.days(base)
+    monkeypatch.setattr(store, "days", lambda b: listed)
+    q = {"ip": CLIENT}, {"domain": NAME}
+
+    def look():
+        a = search.search(base, store.Query(DAY0, DAY1, **q[0]))
+        b = search.search(base, store.Query(DAY0 - 86400, DAY1, **q[1]))
+        c = views.domain_profile(base, store.Query(DAY0, DAY1, **q[1]))
+        return [(len(a["rows"]), a["warnings"]),
+                (len(b["summary"]), b["warnings"]),
+                (len(c["ips"]), c["warnings"])]
+    assert look() == [(1, [])] * 3
+    store.archive_day(base, DAY)
+    assert look() == [(1, [])] * 3
+    store.delete_day(base, DAY)
+    for n, said in look():
+        assert n == 0 and DAY in said[0]["en"]

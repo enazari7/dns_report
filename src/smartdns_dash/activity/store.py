@@ -20,6 +20,11 @@ the rows of that hour packed and compressed in one blob:
                                   duration, result; the hour and second in
                                   which the connection ended (CONN_END)
     seen  (name, ip, hours, n)    who used a name, in which hours of the day
+    seen_before (name, ip, back, hours, n)
+                                  the same for connections that began on
+                                  the day `back` days before: its hours
+                                  (since 1.9.5; in `seen` they count, in no
+                                  hour)
     active (ip, slots)            in which half hours of the day an address
                                   did anything (since 1.9.1)
     active_name (name, slots)     in which half hours a name was asked for
@@ -83,6 +88,9 @@ CREATE TABLE IF NOT EXISTS conn (ip INTEGER NOT NULL, hour INTEGER NOT NULL,
 CREATE TABLE IF NOT EXISTS seen (name INTEGER NOT NULL, ip INTEGER NOT NULL,
     hours INTEGER NOT NULL, n INTEGER NOT NULL,
     PRIMARY KEY (name, ip)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS seen_before (name INTEGER NOT NULL,
+    ip INTEGER NOT NULL, back INTEGER NOT NULL, hours INTEGER NOT NULL,
+    n INTEGER NOT NULL, PRIMARY KEY (name, ip, back)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS active (ip INTEGER PRIMARY KEY,
     slots INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS active_name (name INTEGER PRIMARY KEY,
@@ -250,8 +258,11 @@ def meta(path: str, key: str) -> str | None:
 
 def day_counts(path: str) -> dict:
     """What a hot day counted, and how many addresses and names it holds.
-    Cheap: three small reads, nothing unpacked."""
-    db = open_day(path, write=False)
+    Cheap: three small reads, nothing unpacked. {} when it cannot be read."""
+    try:
+        db = open_day(path, write=False)
+    except sqlite3.Error:
+        return {}
     try:
         got = db.execute("SELECT v FROM meta WHERE k = 'counts'").fetchone()
         out = dict.fromkeys(COUNTS, 0)
@@ -318,6 +329,26 @@ def index_path(base: str, day: str) -> str:
 def names_path(base: str, day: str) -> str:
     """Which members of an archived day hold which names."""
     return os.path.join(base, "archive", f"{day}.names.json.gz")
+
+
+def size_of(path: str) -> int:
+    """0 for a file that is not there, or no longer: the recorder's two
+    threads and the dashboard look at the same folder, and a -wal, a .tmp or
+    a whole day goes while another counts."""
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+def kind_now(base: str, day: str, kind: str) -> str:
+    """A listed fast day may have been archived, or deleted, since it was
+    listed: "hot", "archive", or "" when there is nothing left of it."""
+    if kind == "hot" and not os.path.exists(hot_path(base, day)):
+        kind = "archive"
+    if kind == "archive" and not os.path.exists(archive_path(base, day)):
+        return ""
+    return kind
 
 
 def day_files(base: str, day: str) -> list[str]:
@@ -706,11 +737,15 @@ class Writer:
             to += "x"
         try:
             os.replace(src, to)
-            for end in ("-wal", "-shm"):
-                if os.path.exists(src + end):
-                    os.replace(src + end, to + end)
         except OSError:
             return False
+        for end in ("-wal", "-shm"):
+            try:
+                os.replace(src + end, to + end)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                return False        # a new file must not find the old -wal
         return True
 
     def _keep(self, items: list) -> None:
@@ -735,6 +770,7 @@ class Writer:
     def _write(self, d: _Day, items: list) -> int:
         n = 0
         seen: dict[tuple[int, int], list[int]] = {}
+        before: dict[tuple[int, int, int], list[int]] = {}
         # Per half hour of the day: the counts, and who was active.
         slots: dict[int, Counter] = defaultdict(Counter)
         active: dict[int, int] = defaultdict(int)
@@ -787,12 +823,18 @@ class Writer:
                         counts["conn_failed" if result == 1 else "no_sni"] \
                             += 1
                     if nid:
-                        # The hour in which it began, or the day's first.
-                        began = bit if d.starts else 1 << max(
-                            0, (hour % 24 * 36000 + sec * 10 - dur) // 36000)
+                        # The hour in which it began, of this day or of
+                        # one before.
+                        back, h = (0, hour % 24) if d.starts else divmod(
+                            (hour % 24 * 36000 + sec * 10 - dur) // 36000,
+                            24)
+                        bad = SEEN_FAILED if result else 0
                         s = seen.setdefault((nid, ipid), [0, 0])
-                        s[0] |= began | (SEEN_FAILED if result else 0)
                         s[1] += 1
+                        if back:
+                            s = before.setdefault((nid, ipid, -back), [0, 0])
+                            s[1] += 1
+                        s[0] |= 1 << h | bad
                 packed.sort()
                 blob = zlib.compress(b"".join(CONN_ROW.pack(*r)
                                               for r in packed), 6)
@@ -806,6 +848,11 @@ class Writer:
             "INSERT INTO seen VALUES (?,?,?,?) ON CONFLICT(name, ip) DO "
             "UPDATE SET hours = hours | excluded.hours, n = n + excluded.n",
             [(nid, ipid, h, c) for (nid, ipid), (h, c) in seen.items()])
+        d.db.executemany(
+            "INSERT INTO seen_before VALUES (?,?,?,?,?) ON CONFLICT(name, ip,"
+            " back) DO UPDATE SET hours = hours | excluded.hours, "
+            "n = n + excluded.n",
+            [(*k, h, c) for k, (h, c) in before.items()])
         d.db.executemany(
             "INSERT INTO active VALUES (?,?) ON CONFLICT(ip) DO UPDATE SET "
             "slots = slots | excluded.slots", list(active.items()))
@@ -935,6 +982,11 @@ class Query:
     ip: str = ""
     domain: str = ""
     on: bool = False
+    # What a search went on without: {day: "day"}, its file could not be
+    # read; {day: "index"}, an archive that no longer says whether its times
+    # are starts or ends. Filled as the rows are read; whoever shows the
+    # rows shows this too (search.warnings).
+    unread: dict[str, str] = field(default_factory=dict, compare=False)
 
     def conn_start(self, stored: int, dur: int, starts: bool) -> int | None:
         """When a connection began that a day keeps at `stored` and that
@@ -945,8 +997,10 @@ class Query:
             if t >= self.t1:
                 return None
             if self.on:
+                # The start was cut to a second and the duration to a tenth:
+                # it ended up to 1.1 s after what the two make.
                 return t if t >= self.t0 - LONG_S and \
-                    t * 10 + dur >= self.t0 * 10 else None
+                    t * 10 + dur + 11 > self.t0 * 10 else None
             return t if t >= self.t0 else None
         t = (stored * 10 - dur) // 10
         if t >= self.t1 or stored >= self.t1 + LONG_S or \
@@ -1005,8 +1059,12 @@ class HotDay:
         try:
             meta = dict(self.db.execute(
                 "SELECT k, v FROM meta WHERE k IN ('conn_time', 'writer')"))
+            self.before = self.db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name = 'seen_before'"
+                ).fetchone() is not None
         except sqlite3.Error:
-            meta = {}
+            self.db.close()             # damaged: not to be guessed at
+            raise
         # Begun by 1.9.2-1.9.4: a connection's time is when it began.
         self.starts = meta.get("conn_time") == CONN_START
         # Begun by 1.9.1 or later: every row of `seen` says how it was
@@ -1024,6 +1082,13 @@ class HotDay:
             n = r[0] if r else "?"
             self._names[nid] = n
         return n
+
+    def _ip(self, ipid: int) -> str:
+        r = self.db.execute("SELECT ip FROM ip WHERE id = ?",
+                            (ipid,)).fetchone()
+        if r is None:
+            raise sqlite3.DatabaseError("malformed: an address is missing")
+        return r[0]
 
     def _ip_id(self, ip: str) -> int | None:
         r = self.db.execute("SELECT id FROM ip WHERE ip = ?", (ip,)).fetchone()
@@ -1045,6 +1110,10 @@ class HotDay:
         `cancelled()` says so, every few blobs. `stored`: every row of the
         day, with a connection's time as the file keeps it (the archive
         keeps the same)."""
+        first, starts = self.base_hour * 3600, self.starts
+        span = q.conn_span(starts)
+        if first >= span[1] or first + 86400 <= span[0]:
+            return                  # nothing of it can be asked for
         wanted = self.name_ids(q.domain) if q.domain else None
         if q.domain and not wanted:
             return
@@ -1082,9 +1151,7 @@ class HotDay:
         def ip_of(i: int) -> str:
             s = ipnames.get(i)
             if s is None:
-                s = self.db.execute("SELECT ip FROM ip WHERE id = ?",
-                                    (i,)).fetchone()[0]
-                ipnames[i] = s
+                s = ipnames[i] = self._ip(i)
             return s
         blobs = 0
 
@@ -1109,9 +1176,8 @@ class HotDay:
                         continue
                     yield _row("dns", ts, ip, wanted[nid] if wanted else
                                self.name(nid), qtype, flags, count, 0)
-        starts, t0, t1 = self.starts, q.t0, q.t1
-        for where_, args_ in slices(*((t0, t1) if stored else
-                                      q.conn_span(starts))):
+        t0, t1 = q.t0, q.t1
+        for where_, args_ in slices(*((t0, t1) if stored else span)):
             for ipid, hour, blob in self.db.execute(
                     f"SELECT ip, hour, rows FROM conn WHERE {where_}", args_):
                 if stop():
@@ -1138,8 +1204,7 @@ class HotDay:
 
     def busiest(self, n: int) -> tuple[list[dict], list[dict]]:
         """(addresses, names) with the most rows of the day."""
-        ips = [{"ip": self.db.execute("SELECT ip FROM ip WHERE id = ?",
-                                      (i,)).fetchone()[0], "n": c}
+        ips = [{"ip": self._ip(i), "n": c}
                for i, c in self.db.execute(
                    "SELECT ip, sum(n) FROM seen GROUP BY ip "
                    "ORDER BY 2 DESC LIMIT ?", (n,))]
@@ -1218,82 +1283,98 @@ class HotDay:
         for part in _chunks(names):
             yield from self.db.execute(sql + _marks(len(part)), part)
 
-    def addresses(self, q: Query) -> list[dict]:
-        """Who used the domain on this day, from `seen`: per address the
-        first and last hour within the range, and how often that day."""
-        wanted = self.name_ids(q.domain)
-        if not wanted:
-            return []
+    def _mask(self, q: Query, back: int = 0) -> int:
+        """The hours of this day, or of the one `back` days before, that the
+        range touches: bit h, the hour from h."""
         lo, hi = q.t0 // 3600, (q.t1 - 1) // 3600
-        mask = sum(1 << h for h in range(24)
-                   if lo <= self.base_hour + h <= hi)
-        out: dict[str, list[int]] = {}
-        for ip, hours, n in self._seen_of(
-                "SELECT ip.ip, seen.hours, seen.n FROM seen JOIN ip ON "
-                "ip.id = seen.ip WHERE seen.name IN ", list(wanted)):
-            if not hours & mask:
-                continue
-            e = out.setdefault(ip, [0, 0])
-            e[0] |= hours & mask
-            e[1] += n
-        res = []
-        for ip, (hours, n) in out.items():
-            hs = [h for h in range(24) if hours >> h & 1]
-            res.append({"ip": ip, "first": (self.base_hour + hs[0]) * 3600,
-                        "last": (self.base_hour + hs[-1]) * 3600 + 3599,
-                        "n": n})
-        return res
+        base = self.base_hour - 24 * back
+        return sum(1 << h for h in range(24) if lo <= base + h <= hi)
 
     def who(self, q: Query) -> dict:
-        """Who used the domain in the range, from `seen` alone: per address
-        its hours, how often and how it was answered; per hour how many
-        addresses; per name how often. Nothing is unpacked."""
+        """Who used the domain in the range, from `seen` alone: nothing is
+        unpacked. A connection counts in the hour in which it began, also
+        when that was on a day before (`seen_before`).
+
+        ips     per address its first and last hour, how often, and how it
+                was answered; `n` is of the whole log day
+        hours   {day: {address: the hours, as bits}}, this day and others
+        counts  how many addresses in each hour of this day
+        names   per name how often, and how many addresses"""
         wanted = self.name_ids(q.domain)
-        out = {"ips": {}, "hours": {}, "names": {}}
+        out: dict = {"ips": {}, "hours": {}, "counts": [0] * 24, "names": {}}
         if not wanted:
             return out
-        lo, hi = q.t0 // 3600, (q.t1 - 1) // 3600
-        mask = sum(1 << h for h in range(24)
-                   if lo <= self.base_hour + h <= hi)
-        if not mask:
-            return out
-        # Addresses per hour. With one name a row is one address, and SQLite
-        # adds the bits up; with several, an address counts once, below.
-        row = self.db.execute(
-            "SELECT " + ", ".join(f"sum((hours >> {h}) & 1)"
-                                  for h in range(24))
-            + " FROM seen WHERE name = ?", list(wanted)).fetchone() \
-            if len(wanted) == 1 else None
-        ips: dict[str, list[int]] = {}
-        for ip, hours, n, nid in self._seen_of(
-                "SELECT ip.ip, seen.hours, seen.n, seen.name FROM seen JOIN "
-                "ip ON ip.id = seen.ip WHERE seen.name IN ", list(wanted)):
-            if not hours & mask:
-                continue
-            e = ips.setdefault(ip, [0, 0, 0])
-            e[0] |= hours & mask
-            e[1] |= hours & ~HOURS
-            e[2] += n
-            nm = out["names"].setdefault(wanted[nid], [0, 0])
-            nm[0] += n
-            nm[1] += 1
-        if row is None:
-            counts = [0] * 24
-            for hours, _flags, _n in ips.values():
-                for h in range(24):
-                    if hours >> h & 1:
-                        counts[h] += 1
+        mask = self._mask(q)
+        ips: dict[str, list[int]] = {}      # first, last, flags, n
+        # What began on a day before: counted there, not here.
+        crossed: Counter = Counter()
+        if self.before:
+            for ip, hours, n, nid, back in self._seen_of(
+                    "SELECT ip.ip, b.hours, b.n, b.name, b.back FROM "
+                    "seen_before b JOIN ip ON ip.id = b.ip WHERE b.name IN ",
+                    list(wanted)):
+                crossed[(ip, nid)] += n
+                got = hours & self._mask(q, back)
+                if not got:
+                    continue
+                base = self.base_hour - 24 * back
+                day = out["hours"].setdefault(day_of(base * 3600), {})
+                day[ip] = day.get(ip, 0) | got
+                first = base + (got & -got).bit_length() - 1
+                last = base + got.bit_length() - 1
+                e = ips.setdefault(ip, [first, last, 0, 0])
+                e[0], e[1] = min(e[0], first), max(e[1], last)
+                e[2] |= hours & ~HOURS
+                e[3] += n
+                nm = out["names"].setdefault(wanted[nid], [0, 0])
+                nm[0] += n
+                nm[1] += 1
+        own: dict[str, int] = {}
+        mine: dict[str, list[int]] = {}     # flags, n
+        if mask:
+            for ip, hours, n, nid in self._seen_of(
+                    "SELECT ip.ip, seen.hours, seen.n, seen.name FROM seen "
+                    "JOIN ip ON ip.id = seen.ip WHERE seen.name IN ",
+                    list(wanted)):
+                if not hours & mask:
+                    continue
+                if crossed:
+                    n -= crossed.get((ip, nid), 0)
+                e = mine.get(ip)
+                if e is None:
+                    own[ip] = hours & mask
+                    mine[ip] = [hours & ~HOURS, n]
+                else:
+                    own[ip] |= hours & mask
+                    e[0] |= hours & ~HOURS
+                    e[1] += n
+                nm = out["names"].setdefault(wanted[nid], [0, 0])
+                nm[0] += n
+                nm[1] += 1
+        out["hours"][day_of(self.base_hour * 3600)] = own
+        for ip, (flags, n) in mine.items():
+            m = own[ip]
+            first = self.base_hour + (m & -m).bit_length() - 1
+            last = self.base_hour + m.bit_length() - 1
+            e = ips.get(ip)
+            if e is None:
+                ips[ip] = [first, last, flags, n]
+            else:
+                ips[ip] = [min(e[0], first), max(e[1], last), e[2] | flags,
+                           e[3] + n]
+        if len(wanted) == 1 and own:
+            # With one name a row is one address, and SQLite adds the bits.
+            row = self.db.execute(
+                "SELECT " + ", ".join(f"sum((hours >> {h}) & 1)"
+                                      for h in range(24))
+                + " FROM seen WHERE name = ?", list(wanted)).fetchone()
+            out["counts"] = [int(c or 0) if mask >> h & 1 else 0
+                             for h, c in enumerate(row)]
         else:
-            counts = [int(c or 0) if mask >> h & 1 else 0
-                      for h, c in enumerate(row)]
-        out["hours"] = {(self.base_hour + h) * 3600: c
-                        for h, c in enumerate(counts) if c}
-        for ip, (hours, flags, n) in ips.items():
-            hs = [h for h in range(24) if hours >> h & 1]
+            out["counts"] = hour_counts(own.values())
+        for ip, (first, last, flags, n) in ips.items():
             out["ips"][ip] = {
-                "first": (self.base_hour + hs[0]) * 3600,
-                "last": (self.base_hour + hs[-1]) * 3600 + 3599,
-                "n": n, "hours": len(hs),
+                "first": first * 3600, "last": last * 3600 + 3599, "n": n,
                 # Connections alone: they came through us.
                 "ours": bool(flags & SEEN_OURS) or (
                     self.answered and not flags & SEEN_UPSTREAM),
@@ -1301,6 +1382,17 @@ class HotDay:
                 "failed": bool(flags & SEEN_FAILED),
                 "known": self.answered or bool(flags)}
         return out
+
+
+def hour_counts(masks: Iterable[int]) -> list[int]:
+    """Of so many addresses' hours, how many are in each."""
+    counts = [0] * 24
+    for m in masks:
+        while m:
+            low = m & -m
+            counts[low.bit_length() - 1] += 1
+            m ^= low
+    return counts
 
 
 # -- archive -----------------------------------------------------------------
@@ -1361,8 +1453,7 @@ def _fsync_dir(path: str) -> None:
 
 
 def _drop_hot(src: str) -> int:
-    hot_bytes = sum(os.path.getsize(p) for p in (src, src + "-wal")
-                    if os.path.exists(p))
+    hot_bytes = size_of(src) + size_of(src + "-wal")
     for p in (src, src + "-wal", src + "-shm"):
         try:
             os.unlink(p)
@@ -1396,7 +1487,7 @@ def archive_day(base: str, day: str, level: int = 6,
     if os.path.exists(out):
         if meta(src, "archived") == "1":
             return {"day": day, "hot_bytes": _drop_hot(src),
-                    "archive_bytes": os.path.getsize(out)}
+                    "archive_bytes": size_of(out)}
         raise ArchiveExists(f"{day} is archived already")
     hd = HotDay(src, day)
     conn_time = CONN_START if hd.starts else CONN_END
@@ -1483,7 +1574,7 @@ def archive_day(base: str, day: str, level: int = 6,
     os.replace(tmp, out)
     _fsync_dir(os.path.dirname(out))
     return {"day": day, "hot_bytes": _drop_hot(src),
-            "archive_bytes": os.path.getsize(out)}
+            "archive_bytes": size_of(out)}
 
 
 def _members_with(base: str, day: str, domain: str) -> set[int] | None:
@@ -1516,6 +1607,7 @@ def archived_rows(base: str, day: str, q: Query,
         starts = index.get("conn_time") == CONN_START
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         members, starts = None, False
+        q.unread[day] = "index"     # the whole of it is read, as ends
     first = _utc_midnight(day)
     span = q.conn_span(starts)
     if first >= span[1] or first + 86400 <= span[0]:
@@ -1579,8 +1671,9 @@ def days(base: str) -> dict[str, dict]:
             p = os.path.join(base, sub, n)
             extra = ((index_path(base, day), names_path(base, day))
                      if kind == "archive" else ())
-            size = sum(os.path.getsize(x) for x in (p, p + "-wal", *extra)
-                       if os.path.exists(x))
+            size = sum(size_of(x) for x in (p, p + "-wal", *extra))
+            if not os.path.exists(p):
+                continue                    # it went since it was listed
             e = out.setdefault(day, {"kind": kind, "bytes": 0})
             e["bytes"] += size
             if kind == "hot":
@@ -1744,10 +1837,7 @@ def dir_bytes(base: str) -> int:
         for f in files:
             if f.endswith(".tmp"):
                 continue
-            try:
-                total += os.path.getsize(os.path.join(root, f))
-            except OSError:
-                pass
+            total += size_of(os.path.join(root, f))
     return total
 
 
