@@ -83,8 +83,9 @@ request by anyone. 409 if the checks are switched off.
 `hours` is 1, 6, 24 or 168. `{ts, hours, step, interval, targets}`; each target
 has `label` as it was given (`""` if none: the page names it by its address, or
 "Target N"), its limits, `state: {level, why, value, loss, loss_level}` (the
-verdict of Health and the events; `why` is `slow`, `loss`, `down`, `waiting` or
-`unreachable`; `value` is the median of the last three finished minutes, or the
+verdict of Health and the events; `why` is `slow`, `loss`, `down`, `waiting`
+(nothing measured yet), `silent` (since 1.9.4: no answer in three minutes, and
+too few packets yet for `down` or `loss`) or `unreachable`; `value` is the median of the last three finished minutes, or the
 loss in percent; `loss` is the loss of the last 15 minutes), `now` and `now_age`
 (the newest answer in ms and its age in seconds, null when lost or older than
 five minutes), `stats` over the range (`{sent, lost, loss, min, avg, med, max,
@@ -157,7 +158,7 @@ and one for the ping targets and their last hour (since 1.9.0):
 ```
 
 A target's `level` is `ok`, `warn`, `bad`, `unknown` (nothing measured) or
-`off`; `why` is `slow`, `loss`, `down`, `waiting` or empty.
+`off`; `why` is `slow`, `loss`, `down`, `waiting`, `silent` or empty.
 
 A service's `state`, from what systemd says and from asking it:
 

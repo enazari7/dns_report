@@ -525,7 +525,9 @@ def judge(minutes: list[Minute], t: Target, interval: float,
     were sent in them: `loss` is its share there, `loss_level` its verdict.
     "No answer" needs LASTS_MIN minutes and DOWN_PROBES probes, all lost:
     at a long interval three minutes are only three packets. `minutes`
-    then says for how many of the minutes kept nothing has answered."""
+    then says for how many of the minutes kept nothing has answered.
+    Until there are so many, a target whose last LASTS_MIN minutes have no
+    answer is "silent": not normal, and not a problem yet."""
     rows = [m for m in minutes
             if now - KEEP_MINUTES * 60 < m.ts <= now and m.rtts]
     if not rows or rows[-1].ts < now - STALE_S:
@@ -550,7 +552,8 @@ def judge(minutes: list[Minute], t: Target, interval: float,
         return {"level": "bad", "why": "down", "value": 100.0,
                 "minutes": dead, **loss}
     level, run = "ok", []
-    for m in rows:
+    # Silent: what it was before stays, for no answer is not a fast one.
+    for m in rows[:-dead] if dead >= LASTS_MIN else rows:
         mid = _median(m.rtts)
         run.append("ok" if mid is None or mid <= t.ok_ms
                    else "warn" if mid <= t.warn_ms else "bad")
@@ -566,6 +569,9 @@ def judge(minutes: list[Minute], t: Target, interval: float,
         return {"level": by_loss, "why": "loss", "value": loss["loss"],
                 **loss}
     mid = _median(array("H", [r for m in rows[-LASTS_MIN:] for r in m.rtts]))
+    if mid is None:
+        return {"level": "unknown" if level == "ok" else level,
+                "why": "silent", "value": None, **loss}
     return {"level": level, "why": "slow" if level != "ok" else "",
             "value": mid, **loss}
 

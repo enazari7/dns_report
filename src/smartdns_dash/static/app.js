@@ -594,6 +594,7 @@ const STR = {
   'pg.critical': ['Critical', 'بحرانی'],
   'pg.lostKey': ['Packets lost', 'بستهٔ گم‌شده'],
   'pg.waiting': ['Waiting for the first minutes', 'منتظر دقیقه‌های اول'],
+  'pg.silent': ['Waiting for an answer', 'منتظر جواب'],
   'pg.setTitle': ['Network quality (Ping)', 'کیفیت شبکه (پینگ)'],
   'pg.setHelp': ['Up to three places this server pings all the time. They get a chart on the Overview, and an event when a problem lasts three minutes.',
     'تا سه مقصد که این سرور همیشه پینگ می‌کند. نمودارشان در نمای کلی می‌آید و اگر مشکلی سه دقیقه بماند، رویداد ثبت می‌شود.'],

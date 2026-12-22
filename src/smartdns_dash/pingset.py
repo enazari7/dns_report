@@ -319,6 +319,10 @@ def line(t: dict) -> str:
     if t["avg_ms"] is None and t["loss_percent"] is None:
         return f"{t['label']} ({where}): {t['level']}, nothing measured yet"
     avg = "no answer" if t["avg_ms"] is None else f"{t['avg_ms']:g} ms"
-    return (f"{t['label']} ({where}): {t['level']}, {avg}, "
+    level = t["level"]
+    if t["why"] == "silent":
+        level = ("" if level == "unknown" else f"{level}, ") + \
+            "waiting for an answer"
+    return (f"{t['label']} ({where}): {level}, {avg}, "
             f"{t['loss_percent']:g}% lost in the last hour")
 

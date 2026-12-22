@@ -93,7 +93,8 @@ minutes and at least 1% of those the kernel saw.
 
 **Network quality.** The ping targets of Settings, if there are any: slow, losing
 packets or not answering for three minutes or more (and for six packets or
-more, so at a 60-second interval six minutes). It is the same verdict as the
+more, so at a 60-second interval six minutes; until then the target is shown as
+waiting for an answer, which is no problem yet). It is the same verdict as the
 Overview's. It is also run at once when that changes, and works without the
 history too. It does not count for the verdict on the server, nor for
 `health.level` in `status --json`. A target that cannot be pinged at all, for
