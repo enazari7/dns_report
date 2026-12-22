@@ -170,7 +170,8 @@ function ovComponents(s) {
     const state = a.recording ? t('ov.act.recording') : a.enabled ? t('ov.act.stopped') : t('ov.act.off');
     rows.push({ level: a.problem === 'bad' ? 'bad' : a.problem === 'warn' ? 'warn' : a.recording ? 'ok' : 'idle',
       name: t('ov.activity'), state, goto: 'logs',
-      note: a.enabled ? t('ov.actNote', { b: bytes(a.bytes || 0), d: num(a.keeps_days || 0) }) : '' });
+      /* How long it lasts is not known before the first full day. */
+      note: !a.enabled ? '' : a.keeps_days ? t('ov.actNote', { b: bytes(a.bytes || 0), d: num(a.keeps_days) }) : bytes(a.bytes || 0) });
   }
   const h = s.history || {};
   add(h.error ? 'warn' : h.enabled ? 'ok' : 'idle', t('ov.history'),

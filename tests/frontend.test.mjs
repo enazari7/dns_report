@@ -3353,3 +3353,12 @@ test('our own reasons are in the language of the page', () => {
   assert.match(p.$('lkOut').innerHTML, /<dd>نامعلوم<\/dd>/);
   assert.match(p.$('lkOut').innerHTML, /آدرس این نام پیدا نشد<br>/);
 });
+
+test('the Overview does not say that the activity log keeps 0 days before it can know', () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  const note = (keeps_days) => p.run(`ovComponents(${JSON.stringify({ server: {}, services: [], domains: {}, dnsdist: {}, logs: [], history: {},
+    activity: { enabled: true, recording: true, problem: '', bytes: 2048, keeps_days } })})`).find((r) => r.goto === 'logs').note;
+  assert.match(note(183), /about 183 days kept/);
+  for (const none of [null, 0]) assert.doesNotMatch(note(none), /days/);
+});
