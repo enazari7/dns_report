@@ -358,9 +358,13 @@ def _settings(f: Filter, d: dict) -> dict:
 
 
 def _peer(f: Filter, p: dict) -> dict:
-    """That there is another server, its name if that is no address, and
-    whether it answered the last test."""
-    test = p.get("test")
+    """That there is another server, its name if that is no address,
+    whether it answered the last test, and how the two lists compared: that
+    it failed, but not why."""
+    test, compared = p.get("test"), p.get("compared")
+    if isinstance(compared, dict) and compared.get("failed"):
+        compared = {**compared, "failed": {
+            k: compared["failed"].get(k) for k in ("ts", "age_s")}}
     name = str(p.get("name") or "")
     return {
         "enabled": bool(p.get("enabled")),
@@ -373,6 +377,8 @@ def _peer(f: Filter, p: dict) -> dict:
         "test": ({"ok": bool(test.get("ok")), "ts": test.get("ts"),
                   "age_s": test.get("age_s")}
                  if isinstance(test, dict) else None),
+        "compared": compared if isinstance(compared, dict) else None,
+        "compares": bool(p.get("compares")),
         "withheld": True,
     }
 

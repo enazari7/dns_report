@@ -15,6 +15,7 @@ import pathlib
 import re
 import shutil
 import subprocess
+import threading
 import time
 import urllib.parse
 from types import SimpleNamespace
@@ -1230,9 +1231,10 @@ def test_nothing_is_read_from_somebody_who_cannot_be_the_other_server(two):
     assert [(st, a["code"], n) for st, a, n in got] == [
         (401, "unsigned", 0), (403, "unknown", 0)] + [
         (401, "unsigned", 0)] * 3
-    # Every one of them is written down, as before.
+    # Written down once for each reason in this minute, not once a call.
     refused = [e for e in _audit(two.a) if e["action"].startswith("peer-api:")]
-    assert len(refused) == 13
+    assert sorted(e["detail"].split(":")[0] for e in refused) == [
+        "unknown", "unsigned"]
 
 
 def test_the_small_calls_take_a_small_body(paired):
@@ -1501,3 +1503,284 @@ def test_a_server_only_known_by_name_is_not_asked_again_and_again(
     assert asked == [] and a.state._compare_due is False
     assert "Compare servers afterwards" in plan["peer_reminder"]["en"]
     assert "by themselves" not in plan["peer_reminder"]["en"]
+
+
+# --------------------------------------------------------------------------
+# what is written down, and what a call may hold (1.9.6)
+# --------------------------------------------------------------------------
+
+def test_what_anybody_can_cause_is_written_down_once_a_minute(paired):
+    c, path = paired.a.client, peerapi.PREFIX + "version"
+    paired.a.cfg.allow_ips = []
+
+    def rows():
+        return [e for e in _audit(paired.a)
+                if e["action"].startswith("peer-api:")
+                and e["outcome"] == "refused"]
+
+    def ask(addr, headers=None, name="version"):
+        c.get(peerapi.PREFIX + name,
+              headers={**(headers or {}), "x-test-from": addr})
+    other = peerapi.new_secret()
+    # The pair's key from elsewhere is still anybody.
+    for _ in range(5):
+        for name in ("version", "domains"):
+            ask("203.0.113.9", name=name)
+            ask("203.0.113.9", _signed(other, "GET", path), name)
+            ask("203.0.113.9", _signed(paired.secret, "GET", path), name)
+    assert sorted(e["detail"].split(":")[0] for e in rows()) == [
+        "address", "unknown", "unsigned"]
+    assert all("not written down" in e["detail"] for e in rows())
+    # A whole /64 is one source, and another one is another.
+    for host in ("1", "2", "a:b"):
+        ask(f"2001:db8:1:2::{host}")
+    assert len(rows()) == 4
+    ask("2001:db8:1:3::1")
+    assert len(rows()) == 5
+    # Every refusal of the paired server itself stays visible.
+    for _ in range(3):
+        ask(B_ADDR, _signed(paired.secret, "GET", path,
+                            now=time.time() - 300))
+    [*theirs] = [e for e in rows() if e["actor"] == "peer:BRAVO"
+                 and e["actor_ip"] == B_ADDR]
+    assert len(theirs) == 3
+    assert not any("not written down" in e["detail"] for e in theirs)
+
+
+@pytest.mark.parametrize("name", ["apply", "event", "moved"])
+def test_a_signed_call_of_the_wrong_shape_is_a_400(paired, name):
+    c, path = paired.a.client, peerapi.PREFIX + name
+    before = paired.a.domains.read_bytes()
+    fields = {"apply": ("content", "sha256", "expected_sha256", "action",
+                        "target", "by", "shrink"),
+              "event": ("kind", "sha256", "by"),
+              "moved": ("port", "scheme")}[name]
+    bodies = ["[]", "7", "null", "{", "[" * 10_000, '{"by": "\\ud800"}']
+    bodies += [json.dumps({f: v}) for f in fields for v in (
+        7, True, 1.5, [], [[]], {"a": 1}, "\ud800", "x")]
+    for body in bodies:
+        n = len(_audit(paired.a))
+        raw = body.encode()
+        r = c.post(path, content=raw, headers=_signed(
+            paired.secret, "POST", path, raw))
+        assert r.status_code == 400, (body[:60], r.text)
+        assert len(_audit(paired.a)) == n + 1, body[:60]
+        time.sleep(0)
+        if len(bodies) > 60 and n > peerapi.RATE - 5:
+            break
+    assert paired.a.domains.read_bytes() == before
+
+
+def test_a_hello_with_a_port_that_is_no_number_is_refused(two):
+    two.a.client.post("/api/settings/peer/offer", headers=two.a.h)
+    secret = peerapi.read_offer(two.a.cfg.path)["secret"]
+    path = peerapi.PREFIX + "hello"
+    for port in (True, "9443", 0, 70000, None, [9443]):
+        body = json.dumps({"name": "BRAVO", "port": port}).encode()
+        r = two.a.client.post(path, content=body, headers=_signed(
+            secret, "POST", path, body))
+        assert r.status_code == 400 and r.json()["code"] == "pair", port
+    assert not peerapi.paired(two.a.cfg)
+
+
+def test_an_address_allowed_during_the_pairing_stays(two, monkeypatch):
+    """The other server is asked, which takes a moment; then the settings
+    are taken as they are, not as they were."""
+    b, new = two.b, "198.51.100.77"
+    real = peerapi.hello
+
+    def slow(*a, **k):
+        got = real(*a, **k)
+        with b.state.trial.lock:
+            b.state.trial.change([("server", "allow_ips",
+                                   f"{OPERATOR}, {new}")], "admin")
+        return got
+    monkeypatch.setattr(peerapi, "hello", slow)
+    _pair(two)
+    assert b.cfg.allow_ips == [OPERATOR, new, A_ADDR]
+    # And at the end of the pairing, a change that waits for the same lock.
+    pair_changes, unpair = peerapi.unpair_changes, b.client.post
+    b.state.trial.lock.acquire()
+    done = []
+    t = threading.Thread(target=lambda: done.append(unpair(
+        "/api/settings/peer/unpair", headers=b.h)))
+    t.start()
+    time.sleep(0.3)
+    b.state.trial.change([("server", "allow_ips", ", ".join(
+        [OPERATOR, new, A_ADDR, "203.0.113.5"]))], "admin")
+    b.state.trial.lock.release()
+    t.join(10)
+    assert done[0].status_code == 200, done[0].text
+    assert b.cfg.allow_ips == [OPERATOR, new, "203.0.113.5"]
+    assert pair_changes is peerapi.unpair_changes
+
+
+# --------------------------------------------------------------------------
+# the pair compares itself (1.9.6)
+# --------------------------------------------------------------------------
+
+def _settled(side) -> None:
+    """The list was written long enough ago."""
+    at = time.time() - 3600
+    os.utime(side.domains, (at, at))
+
+
+def _card(side, who=None) -> dict:
+    return side.client.get("/api/settings").json()["peer"]
+
+
+def test_an_edit_by_hand_is_noticed_within_the_hour(paired):
+    a, b = paired.a, paired.b
+    assert a.client.get("/api/peer/diff").json()["in_sync"] is True
+    card = _card(a)
+    assert card["compares"] is True and card["compared"]["in_sync"] is True
+    assert card["compared"]["same_file"] and card["compared"]["age_s"] < 5
+    _settled(a)
+    n, rows = len(paired.net.sent), len(_audit(a)) + len(_audit(b))
+    # Not at the same moment on both, and never more than an hour on.
+    waits = set()
+    for _ in range(20):
+        a.state.peer_diff()
+        waits.add(round(a.state._compare_at - time.monotonic()))
+    assert min(waits) >= 2800 and max(waits) <= 3600 and len(waits) > 5
+    n = len(paired.net.sent)
+    b.domains.write_text(b.domains.read_text() + NEW + "\n")
+    a.state._recheck_peer()
+    assert len(paired.net.sent) == n, "the hour is not up"
+    a.state._compare_at = 0
+    a.state._recheck_peer()
+    # One signed call, and no row in either audit log.
+    assert paired.net.sent[n:] == [("GET", peerapi.PREFIX + "domains")]
+    assert len(_audit(a)) + len(_audit(b)) == rows
+    assert _differ(a)
+    got = _card(a)["compared"]
+    assert (got["in_sync"], got["only_here"], got["only_there"]) == (
+        False, 0, 1)
+    # Different: every few minutes until they are the same, as before.
+    b.domains.write_text(a.domains.read_text())
+    a.state._recheck_peer()
+    assert not _differ(a)
+    # Only a comment: the same names, and not the same file.
+    b.domains.write_text(b.domains.read_text() + "# by hand\n")
+    a.state._compare_at = 0
+    a.state._recheck_peer()
+    got = _card(a)["compared"]
+    assert got["in_sync"] is True and got["same_file"] is False
+
+
+def test_the_hourly_look_waits_for_a_change_that_is_on_its_way(paired):
+    """"Apply to both" writes the other server first: this one is asked
+    neither while it writes nor shortly after."""
+    a = paired.a
+    a.state.peer_diff()
+    n = len(paired.net.sent)
+    a.state._compare_at = 0
+    os.utime(a.domains)                             # written just now
+    a.state._recheck_peer()
+    assert len(paired.net.sent) == n
+    _settled(a)
+    with a.state.write_lock:
+        a.state._recheck_peer()
+    assert len(paired.net.sent) == n
+    a.state._recheck_peer()
+    assert len(paired.net.sent) == n + 1
+
+
+def test_a_server_that_is_down_is_asked_once_an_hour_and_the_card_says_so(
+        paired):
+    a = paired.a
+    a.state.peer_diff()
+    _settled(a)
+    tries = []
+    there = paired.net.at.pop((B_ADDR, B_PORT))
+    real = peerapi.fetch
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(peerapi, "fetch",
+                  lambda link: tries.append(1) or real(link))
+        a.state._compare_at = 0
+        with pytest.raises(peermod.PeerError):
+            a.state._recheck_peer()
+        for _ in range(12):                         # an hour of the poller
+            a.state._recheck_peer()
+        assert len(tries) == 1
+    assert not _differ(a), "that it is down is no difference"
+    got = _card(a)["compared"]
+    assert got["in_sync"] is True and got["ts"]     # how it was before
+    assert "cannot reach" in got["failed"]["reason"]["en"]
+    paired.net.at[(B_ADDR, B_PORT)] = there
+    a.state.peer_diff()
+    assert "failed" not in _card(a)["compared"]
+
+
+def test_nobody_is_asked_where_only_pasting_works(two, monkeypatch):
+    a, asked = two.a, []
+    monkeypatch.setattr(peermod, "fetch_via_ssh",
+                        lambda *x: asked.append(x) or "")
+    a.cfg.peer_enabled, a.cfg.peer_host = True, B_ADDR
+    _settled(a)
+    a.state._compare_at = 0
+    a.state._recheck_peer()
+    assert asked == [] and _card(a)["compares"] is False
+    assert _card(a)["compared"] is None
+    # Once SSH has worked, it is asked.
+    a.state.peer_test = {"ok": True, "args": a.state._peer_args(),
+                         "ts": time.time(), "version": "1.9.6",
+                         "reason": None}
+    a.state._recheck_peer()
+    assert len(asked) == 1 and _card(a)["compares"] is True
+
+
+def test_a_new_pairing_is_compared_without_waiting_an_hour(two):
+    _pair(two)
+    _settled(two.a)
+    two.a.state._compare_at = time.monotonic() + 3000     # of another one
+    two.a.state._recheck_peer()
+    assert two.a.state.last_peer_diff["in_sync"] is True
+
+
+def test_after_a_change_to_both_the_card_says_they_are_the_same(paired):
+    b = paired.b
+    b.client.get("/api/peer/diff")
+    b.state.last_peer_diff.update(their_sha256="x", compared_at=1.0,
+                                  only_mine=["x"])
+    assert _apply_both(paired)["ok"]
+    got = _card(b)["compared"]
+    assert got["in_sync"] and got["same_file"] and got["age_s"] < 60
+    assert got["only_here"] == got["only_there"] == 0
+
+
+def test_a_change_of_one_server_leads_to_the_sync_and_no_further(paired):
+    a, b = paired.a, paired.b
+    there = b.domains.read_bytes()
+    r = _apply_here(a)
+    assert r["can_sync"] is True
+    _, r = _restore(a, os.path.basename(r["backup"]))
+    assert r["can_sync"] is True
+    _apply_here(a)
+    assert b.domains.read_bytes() == there, "nothing is written by the offer"
+    # Where it leads: the preview, and the other server's name to type.
+    p = a.client.post("/api/peer/sync/preview", headers=a.h,
+                      json={"direction": "push"}).json()
+    assert p["ok"] and p["target"] == "BRAVO"
+    r = a.client.post("/api/peer/sync/apply", headers=a.h, json={
+        "token": p["token"], "confirm": "ALPHA"})
+    assert r.status_code == 400 and b.domains.read_bytes() == there
+    r = a.client.post("/api/peer/sync/apply", headers=a.h, json={
+        "token": p["token"], "confirm": "BRAVO"}).json()
+    assert r["ok"] and b.domains.read_bytes() == a.domains.read_bytes()
+
+
+def test_no_sync_is_offered_without_a_pairing_or_after_a_failure(
+        client, paired, deployment):
+    p = client.post("/api/domains/preview", headers=client.h, json={
+        "action": "add", "domain": NEW}).json()
+    r = client.post("/api/domains/apply", headers=client.h, json={
+        "token": p["token"], "confirm": NEW}).json()
+    assert r["ok"] and r["can_sync"] is False
+    a = paired.a
+    pathlib.Path(a.cfg.update_script).write_text("#!/bin/sh\nexit 1\n")
+    p = a.client.post("/api/domains/preview", headers=a.h, json={
+        "action": "add", "domain": "other.example.net"}).json()
+    r = a.client.post("/api/domains/apply", headers=a.h, json={
+        "token": p["token"], "confirm": "other.example.net"}).json()
+    assert not r["ok"] and r["can_sync"] is False

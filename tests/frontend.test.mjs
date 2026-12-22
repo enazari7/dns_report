@@ -796,7 +796,8 @@ test('every list shows a time the same way: today the time, before that the date
     { ts: ${before}, actor: 'admin', action: 'add', outcome: 'ok', target: 'b.example' }] }; renderAudit()`);
   two('auBody');
   p.run(`BACKUPS = { dir: '/var/backups/smartdns', backups: [
-    { name: 'a', mtime: ${today}, size: 1 }, { name: 'b', mtime: ${before}, size: 1 }] }; renderBackups()`);
+    { name: 'a', at: ${today}, at_from: 'file', mtime: ${today}, size: 1 },
+    { name: 'b', at: ${before}, at_from: 'name', mtime: ${before}, size: 1 }] }; renderBackups()`);
   two('bkBody');
   p.run(`renderUnproxied({ unproxied: [
     { first_seen: ${today}, name: 'a.example', count: 1, qtypes: ['A'] },
@@ -2515,4 +2516,106 @@ test('after a pause the badge, the number and the Lost cell say that too little 
   all = titles('en', held('ok', { why: 'slow', value: 200 }));
   assert.deepEqual(all.map((title) => /Too little/.test(title)), [false, false, true]);
   assert.ok(titles('en', held(null)).every((title) => !/Too little/.test(title)));
+});
+
+/* ================= 1.9.6: when a backup was made, the pair compares itself, the way to the sync ================= */
+const plain = (html) => html.replace(/<\/(?:p|div|td)>/g, ' ').replace(/<[^>]*>/g, '').replace(/[\u2066\u2069]/g, '').replace(/\s+/g, ' ').trim();
+
+test('Backups says when each was made, and the date of the list in it where it helps', async () => {
+  for (const lang of ['en', 'fa']) {
+    const p = openPage();
+    p.run(`LANG = '${lang}'`);
+    const now = p.run('Date.now() / 1000');
+    p.run(`BACKUPS = { dir: '/b', backups: [
+      { name: 'domains.txt.20261218-150000', at: ${now - 1740}, at_from: 'name', mtime: ${now - 5 * 86400}, size: 1 },
+      { name: 'domains.txt.bak', at: ${now - 6 * 86400}, at_from: 'file', mtime: ${now - 6 * 86400}, size: 1 }] }; renderBackups()`);
+    const [first, second] = p.$('bkBody').innerHTML.split('</tr>');
+    assert.match(plain(first), /^domains\.txt\.20261218-150000 15:01:00/, 'when it was made, not the list\'s date');
+    assert.match(first, /title="2026-12-18 15:01:00 · [^"]*2026-12-13 15:30:00/);
+    assert.match(second, /title="2026-12-12 15:30:00 · [^"]*"/);
+    /* Open: said in the page, for a phone has no hover. */
+    const [diff] = await p.asked("showBackup('domains.txt.20261218-150000')");
+    await diff.reply('');
+    assert.match(plain(p.$('bkRestore').innerHTML), /15:01:00.*2026-12-13 15:30:00/);
+    const [other] = await p.asked("showBackup('domains.txt.bak')");
+    await other.reply('');
+    assert.match(plain(p.$('bkRestore').innerHTML), lang === 'en' ? /name does not say.*2026-12-12/ : /نامش نمی‌گوید.*2026-12-12/);
+  }
+});
+
+test('the pair card says when the lists were compared and what came of it', () => {
+  const p = openPage();
+  const card = (compared, more = {}) => {
+    p.run(`SET = ${JSON.stringify({ ...SETTINGS, peer: { ...PAIRED, test: null, compares: true, compared, ...more } })}; drawPeerForm()`);
+    return p.$('setPeerCompared').innerHTML;
+  };
+  const now = p.run('Date.now() / 1000');
+  const c = { ts: now - 600, age_s: 600, in_sync: true, same_file: true, only_here: 0, only_there: 0, unknown: false };
+  p.run("LANG = 'en'");
+  let html = card(c);
+  assert.match(plain(html), /^Lists last compared: 15:20:00\. They are the same\. This server compares them by itself about once an hour\.$/);
+  assert.doesNotMatch(html, /alert/);
+  html = card({ ...c, same_file: false });
+  assert.match(html, /alert warn/); assert.match(plain(html), /same names, but the two files differ/);
+  html = card({ ...c, in_sync: false, only_here: 3, only_there: 1 });
+  assert.match(html, /alert warn.*href="#peer"/s);
+  assert.match(plain(html), /They differ: 3 names only here, 1 only on the other server/);
+  assert.match(plain(card({ ...c, in_sync: false, unknown: true })), /stopped half-way at 15:20:00/);
+  /* Later it did not answer: both are said. */
+  html = card({ ...c, failed: { ts: now - 60, age_s: 60, reason: { en: 'cannot <reach>', fa: 'نرسید' } } });
+  assert.match(plain(html), /They are the same\. The last try, at 15:29:00, did not work: cannot &lt;reach&gt;/);
+  assert.match(plain(card({ ts: null, failed: { ts: now - 60, age_s: 60 } }, { withheld: true, host: '', host_set: true })),
+    /^The last try to compare the lists, at 15:29:00, did not work\. This server/);
+  assert.match(plain(card(null)), /have not been compared since/);
+  assert.match(card(null, { compares: false, method: 'ssh' }), /href="#peer"/);
+  assert.equal(card(null, { enabled: false }), '');
+  p.run("LANG = 'fa'");
+  assert.match(plain(card({ ...c, in_sync: false, only_here: 3, only_there: 1 })), /۳ نام فقط اینجا، ۱ نام/);
+});
+
+test('after a change of this server alone the page offers the sync, if the two differ', async () => {
+  const done = { ok: true, can_sync: true, steps: [], error: null };
+  const restored = async (answer) => {
+    const p = openPage({ body: { peerName: 'BRAVO' } });
+    p.run("LANG = 'en'");
+    const [r] = await p.asked("planRestore('domains.txt.1.bak')");
+    await r.reply(restorePlan());
+    const [apply] = await p.asked(() => p.$('bkGo').dispatchEvent({ type: 'click' }));
+    const asked = await p.asked(() => apply.reply(answer));
+    return [p, asked.find((x) => x.path === '/api/peer/diff')];
+  };
+  let [p, diff] = await restored({ ...done, can_sync: false });
+  assert.equal(diff, undefined, 'nothing to offer');
+  [p, diff] = await restored({ ...done, ok: false });
+  assert.equal(diff, undefined, 'not after a failure');
+  [p, diff] = await restored(done);
+  await diff.reply({ in_sync: true, my_sha256: 'a', their_sha256: 'a' });
+  assert.match(p.$('bkOutSync').innerHTML, /alert ok">BRAVO&#39;s file is the same/);
+  assert.doesNotMatch(p.$('bkOutSync').innerHTML, /<button/);
+  for (const [answer, status, says] of [
+    [{ in_sync: false, my_sha256: 'a', their_sha256: 'b' }, 200, /BRAVO has another list now/],
+    [{ in_sync: true, my_sha256: 'a', their_sha256: 'b' }, 200, /the same names, but its file differs/],
+    [{ detail: words('no answer') }, 502, /could not be asked for its list: no answer/]]) {
+    [p, diff] = await restored(done);
+    await diff.reply(answer, status);
+    const html = p.$('bkOutSync').innerHTML;
+    assert.match(html, says);
+    assert.match(html, /Make the other server the same…<\/button>/);
+    /* It leads to the preview of Compare servers, and writes nothing. */
+    const went = await p.asked(() => p.$('bkOutSyncGo').dispatchEvent({ type: 'click' }));
+    assert.equal(p.run('location.hash'), '#peer');
+    assert.equal(p.$('syncDir').value, 'push');
+    assert.deepEqual(went.filter((r) => r.method === 'POST').map((r) => r.path), ['/api/peer/sync/preview']);
+  }
+});
+
+test('applying to one server alone offers the sync too, applying to both does not', async () => {
+  for (const both of [false, true]) {
+    const p = openPage({ body: { peerName: 'BRAVO' } });
+    p.run("LANG = 'en'");
+    const [apply] = await p.asked(`applyPlan({ token: 't', target: 'a.example' }, ${both})`);
+    const steps = { ok: true, steps: [], error: null };
+    const asked = await p.asked(() => apply.reply(both ? { ...steps, peer: steps, local: steps } : { ...steps, can_sync: true }));
+    assert.equal(asked.some((r) => r.path === '/api/peer/diff'), !both);
+  }
 });

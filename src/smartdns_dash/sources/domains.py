@@ -26,6 +26,7 @@ token to act. Choosing what to add stays a human decision.
 
 from __future__ import annotations
 
+import datetime
 import difflib
 import hashlib
 import os
@@ -913,7 +914,36 @@ def backup(path: str, backup_dir: str, suffix: str = "") -> str:
     return dest
 
 
+# When a backup was made, as its name says it, in this server's time:
+# `.20261220-161225` (backup() and REMOTE_APPLY; `.1` after it is the second
+# one in that second), and by hand `.2026-11-23-1448`. Before or after it may
+# be anything: `.before-sync.`, `.peer`, `.sync`.
+_MADE = re.compile(r"(?<!\d)(20\d\d)(-?)(\d\d)\2(\d\d)[-_T]?(\d\d):?(\d\d)"
+                   r"(?::?(\d\d))?(?!\d)(?:\.(\d{1,4})(?=\.|$))?")
+
+
+def backup_made(name: str) -> tuple[float, int] | None:
+    """(seconds, which one of that second) from a backup's name; None if it
+    has no time, or none that exists."""
+    for m in _MADE.finditer(name):
+        y, _, mo, d, h, mi, sec, nth = m.groups()
+        try:
+            when = datetime.datetime(int(y), int(mo), int(d), int(h), int(mi),
+                                     int(sec or 0))
+            return when.timestamp(), int(nth or 0)
+        except (ValueError, OverflowError):
+            continue
+    return None
+
+
 def list_backups(backup_dir: str, base: str = "domains.txt") -> list[dict]:
+    """The backups of the list, the last one made first. `at`: when it was
+    made, by its name; `at_from` is `file` where the name does not say it
+    and the file's own time stands in. `mtime`: that time, which is mostly
+    when the list in it was last changed (backup() keeps it).
+
+    A link that leads out of the folder is no backup."""
+    folder = os.path.realpath(backup_dir)
     try:
         names = os.listdir(backup_dir)
     except OSError:
@@ -927,12 +957,15 @@ def list_backups(backup_dir: str, base: str = "domains.txt") -> list[dict]:
             st = os.stat(full)
         except OSError:
             continue
-        if not os.path.isfile(full):
+        if not os.path.isfile(full) or os.path.commonpath(
+                [folder, os.path.realpath(full)]) != folder:
             continue
-        out.append({"name": n, "path": full, "mtime": st.st_mtime,
-                    "size": st.st_size})
-    out.sort(key=lambda x: x["mtime"], reverse=True)
-    return out
+        made = backup_made(n[len(base):])
+        out.append((made or (st.st_mtime, 0), n, {
+            "name": n, "path": full, "mtime": st.st_mtime,
+            "at": made[0] if made else st.st_mtime,
+            "at_from": "name" if made else "file", "size": st.st_size}))
+    return [b for *_, b in sorted(out, key=lambda x: x[:2], reverse=True)]
 
 
 def diff_backup(backup_path: str, current_path: str) -> str:
@@ -1017,8 +1050,8 @@ def _apply_locked(plan: Plan, path: str, backup_dir: str,
         step("backup", False, str(exc))
         return result
 
-    # Rebuild the new content from the plan's diff target rather than trusting
-    # a cached copy: re-derive it the same way build_*_plan did.
+    # What the preview rendered, and not made again: the file is still the
+    # one it was made from (not_applicable, above, looked at its hash).
     try:
         new_content = _rebuild(plan, path)
     except Exception as exc:  # noqa: BLE001 - surfaced to the user
@@ -1336,48 +1369,6 @@ def apply_restore_plan(plan: Plan, path: str, backup_dir: str,
             return result
         return _put_in_place(content, path, pre, update_script,
                              restart_units, timeout, result)
-
-
-def restore_backup(backup_path: str, path: str, backup_dir: str,
-                   update_script: str, restart_units: Sequence[str],
-                   timeout: int = 120) -> dict:
-    """Put a backup back, in the same way as any other change."""
-    result = {"ok": False, "steps": [], "backup": None, "error": None}
-    real_backup_dir = os.path.realpath(backup_dir)
-    real_target = os.path.realpath(backup_path)
-    if os.path.commonpath([real_backup_dir, real_target]) != real_backup_dir:
-        result["error"] = i18n.M(
-            "Refused: that file is outside the backup folder.",
-            "رد شد: این فایل بیرون از پوشهٔ پشتیبان‌ها است.")
-        return result
-    if not os.path.isfile(real_target):
-        result["error"] = i18n.M("That backup no longer exists.",
-                                 "این پشتیبان دیگر وجود ندارد.")
-        return result
-    with writing(path) as mine:
-        if not mine:
-            result["error"] = i18n.LIST_BEING_WRITTEN
-            return result
-        return _restore_locked(real_target, path, backup_dir, update_script,
-                               restart_units, timeout, result)
-
-
-def _restore_locked(real_target: str, path: str, backup_dir: str,
-                    update_script: str, restart_units: Sequence[str],
-                    timeout: int, result: dict) -> dict:
-    try:
-        pre = backup(path, backup_dir)
-        result["backup"] = pre
-        result["steps"].append({"name": "backup-current", "ok": True,
-                                "detail": pre})
-        with open(real_target, "rb") as fh:
-            content = fh.read()
-    except OSError as exc:
-        result["error"] = i18n.failed_with(
-            "The backup could not be read", "پشتیبان خوانده نشد", exc)
-        return result
-    return _put_in_place(content, path, pre, update_script, restart_units,
-                         timeout, result)
 
 
 def _run(cmd: Sequence[str], timeout: int) -> tuple[int, str]:

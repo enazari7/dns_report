@@ -321,6 +321,42 @@ def test_the_read_only_account_still_sees_the_clients_and_the_public_address(
         assert {r["actor_ip"] for r in rows} == {""}
 
 
+def test_how_the_lists_compared_is_shown_without_the_other_servers_address(
+        setup, deployment, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from smartdns_dash import peerapi
+    from smartdns_dash.app import create_app
+    from smartdns_dash.sources.peer import PeerError
+    text = pathlib.Path(setup.domains).read_bytes()
+
+    def compared(c):
+        return c.get("/api/settings").json()["peer"]["compared"]
+    with TestClient(create_app(setup)) as c:
+        state = c.app.state.dash
+
+        def gone(method, url, *a, **k):
+            raise PeerError(f"cannot reach {url.split('/api/')[0]}: refused")
+        monkeypatch.setattr(peerapi, "transport", gone)
+        monkeypatch.setattr(peerapi, "fetch", lambda link: (
+            text + b"theirs.example.net\n", ""))
+        state.peer_diff()
+        monkeypatch.undo()
+        monkeypatch.setattr(peerapi, "transport", gone)
+        with pytest.raises(PeerError):
+            state.peer_diff()
+        _signed_in(c, "admin", deployment.password)
+        seen = compared(c)
+        assert "192.0.2.66:18443" in seen["failed"]["reason"]["en"]
+        _signed_in(c, "viewer", deployment.viewer_password)
+        peer = c.get("/api/settings").json()["peer"]
+        got = peer["compared"]
+        assert (got["in_sync"], got["only_there"]) == (False, 1)
+        assert got["ts"] == seen["ts"] and peer["compares"] is True
+        assert set(got["failed"]) == {"ts", "age_s"}
+        assert "192.0.2.66" not in json.dumps(peer)
+
+
 def test_a_peer_named_by_its_address_is_not_named_to_the_read_only_account(
         setup, deployment):
     from fastapi.testclient import TestClient

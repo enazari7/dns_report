@@ -31,6 +31,7 @@ from . import (
     shortcache,
     update,
 )
+from .bodylimit import NUMBER, body_of
 from .config import Config
 from .i18n import M
 from .sources import peer as peermod
@@ -130,17 +131,6 @@ def refusals():
         raise HTTPException(400, exc.msg) from None
 
 
-async def body_of(request: Request) -> dict:
-    try:
-        body = await request.json()
-    except ValueError:
-        body = None
-    if not isinstance(body, dict):
-        raise HTTPException(400, M("The request has no JSON object.",
-                                   "درخواست شیء JSON ندارد."))
-    return body
-
-
 def register(app: FastAPI, cfg: Config, state: AppState,
              guards: Guards) -> None:
     session, operator = guards.session, guards.operator
@@ -213,6 +203,12 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             } if peerapi.paired(cfg) else None,
             "offer": {"until": offer["until"]} if offer else None,
             "test": state.last_peer_test(),
+            # How the two lists compared the last time, and whether they are
+            # compared by themselves (about once an hour).
+            "compared": (state.last_comparison()
+                         if cfg.peer_enabled and cfg.peer_host else None),
+            "compares": bool(cfg.peer_enabled and cfg.peer_host
+                             and state.compares_itself()),
             # This dashboard's new port, not yet known to the other one.
             "moved_pending": ({k: v for k, v in
                                state.peer_moved_pending.items()
@@ -251,7 +247,10 @@ def register(app: FastAPI, cfg: Config, state: AppState,
     @app.post("/api/settings/ping/test")
     async def api_ping_test(request: Request, sess: dict = Depends(operator)):
         async with recorded(request, sess, "settings:ping-test") as entry:
-            body = await body_of(request)
+            body = await body_of(
+                request, slot=int, host=str, label=str, method=str,
+                port=NUMBER, source=str, enabled=bool, ok_ms=NUMBER,
+                warn_ms=NUMBER, loss_warn=NUMBER, loss_bad=NUMBER)
             entry.target = str(body.get("host") or "")[:80]
             with refusals():
                 target = await asyncio.to_thread(
@@ -266,7 +265,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
     @app.post("/api/settings/ping")
     async def api_ping_save(request: Request, sess: dict = Depends(operator)):
         async with recorded(request, sess, "settings:ping") as entry:
-            body = await body_of(request)
+            body = await body_of(request, interval=NUMBER, targets=list)
             with refusals():
                 interval = pingset.interval_from(body.get("interval"))
                 targets = await asyncio.to_thread(
@@ -385,7 +384,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         addr = guards.client_addr(request)
         local = local_addr(request)
         async with recorded(request, sess, "settings:access") as entry:
-            body = await body_of(request)
+            body = await body_of(request, confirm=str)
 
             def work() -> dict:
                 if busy := state.updating():
@@ -415,7 +414,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
 
     async def decide(request: Request, sess: dict, how: str) -> dict:
         async with recorded(request, sess, "settings:access") as entry:
-            trial_id = str((await body_of(request)).get("id"))
+            trial_id = str((await body_of(request, id=str)).get("id"))
             entry.outcome = how
 
             def work() -> None:
@@ -465,7 +464,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
     async def api_identity_auto(request: Request,
                                 sess: dict = Depends(operator)):
         async with recorded(request, sess, "settings:identity") as entry:
-            body = await body_of(request)
+            body = await body_of(request, expected=dict)
             auto = (await asyncio.to_thread(identity_now))["auto"]
             shown = body.get("expected")
             if not isinstance(shown, dict) or any(
@@ -502,7 +501,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
     @app.post("/api/settings/health")
     async def api_role_save(request: Request, sess: dict = Depends(operator)):
         async with recorded(request, sess, "settings:health") as entry:
-            role = str((await body_of(request)).get("role"))
+            role = str((await body_of(request, role=str)).get("role"))
             entry.target = role[:40]
             if role not in configmod.ROLES:
                 raise HTTPException(400, "role must be one of: "
@@ -518,7 +517,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
     @app.post("/api/settings/peer")
     async def api_peer_save(request: Request, sess: dict = Depends(operator)):
         async with recorded(request, sess, "settings:peer") as entry:
-            body = await body_of(request)
+            body = await body_of(request, enabled=bool, host=str, name=str)
             on = body.get("enabled") is True
             host = str(body.get("host") or "").strip()
             name = str(body.get("name") or "").strip()
@@ -559,16 +558,20 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             [cfg.resolved_local_ip, *configmod.local_addresses()])
             if a and not configmod.is_loopback(a)]
 
-    async def save_pairing(entry: Entry, plain: list, secret: list) -> None:
+    async def save_pairing(entry: Entry, make: Callable[[], tuple]) -> None:
         """Like save, but the secret is never in the audit log's diff. Not
         while a change of who may connect is on trial: a pairing changes the
-        allow-list too, and would end the trial without anybody deciding."""
-        before = [(s, k, settings.current(cfg, s, k)) for s, k, _ in plain]
-        entry.diff = settings.describe(before, plain)
-
+        allow-list too, and would end the trial without anybody deciding.
+        `make` gives (plain, secret) from the settings as they are when
+        nobody else can change them any more: the allow-list of a moment ago
+        would undo what was allowed meanwhile."""
         def work() -> None:
             with state.trial.lock:
                 settings.refuse_during_trial(cfg.path)
+                plain, secret = make()
+                before = [(s, k, settings.current(cfg, s, k))
+                          for s, k, _ in plain]
+                entry.diff = settings.describe(before, plain)
                 entry.backup = state.trial.change(plain + secret,
                                                   entry.actor or "?")
         await asyncio.to_thread(work)
@@ -616,7 +619,8 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         secret. It says hello with them; if that works, both keep the
         pairing."""
         async with recorded(request, sess, "settings:peer-pair") as entry:
-            body = await body_of(request)
+            body = await body_of(request, host=str, port=(int, str),
+                                 secret=str)
             host = str(body.get("host") or "").strip()
             port = body.get("port")
             secret = str(body.get("secret") or "").strip().lower()
@@ -660,11 +664,10 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             name = str(them.get("name") or "").strip()[:60]
             if not peerapi.valid_name(name):
                 name = host
-            plain, secret_change = peerapi.pair_changes(
+            await save_pairing(entry, lambda: peerapi.pair_changes(
                 cfg, host, port, name, secret, scheme,
                 str(them.get("hostname") or "")[:253],
-                str(them.get("public_ip") or "")[:64])
-            await save_pairing(entry, plain, secret_change)
+                str(them.get("public_ip") or "")[:64]))
             entry.detail = (f"paired with {name} "
                             f"({them.get('hostname') or '?'}, "
                             f"{them.get('public_ip') or '?'}, version "
@@ -684,8 +687,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                 raise Refused(409, "This server is not paired.",
                               "این سرور جفت نشده است.")
             await asyncio.to_thread(settings.refuse_during_trial, cfg.path)
-            plain, secret = peerapi.unpair_changes(cfg)
-            await save_pairing(entry, plain, secret)
+            await save_pairing(entry, lambda: peerapi.unpair_changes(cfg))
             entry.detail = ("pairing removed; [peer] api_secret cleared. "
                             "Unpair the other server as well.")
             state.peer_test = None
@@ -734,7 +736,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
     async def api_update_start(request: Request,
                                sess: dict = Depends(operator)):
         async with recorded(request, sess, "update") as entry:
-            body = await body_of(request)
+            body = await body_of(request, version=str, confirm=str)
             version = entry.target = str(body.get("version") or "")[:20]
             latest = (await asyncio.to_thread(state.releases.check))["latest"]
             if not version or version != latest:

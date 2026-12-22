@@ -737,3 +737,21 @@ def test_an_install_is_refused_during_a_settings_trial(
     err = capsys.readouterr().err
     assert "(access, by admin) is waiting to be kept or undone" in err
     assert "Nothing was done" in err
+
+
+@pytest.mark.parametrize("key", ["session_hours", "max_login_attempts"])
+def test_a_config_nobody_could_sign_in_with_stops_an_update_first(
+        installer_module, deployment, monkeypatch, capsys, key):
+    """The new version asks before anything is replaced: the old one goes
+    on, and the reason names the line's key."""
+    from smartdns_dash import settings
+    config = pathlib.Path(deployment.config)
+    config.write_text(settings.set_ini(config.read_text(), "auth", key, "0"))
+    before = config.read_bytes()
+    monkeypatch.setattr(installer_module, "CFG", str(config))
+    with pytest.raises(SystemExit):
+        installer_module.check_current_config(str(ROOT / "src"))
+    out = capsys.readouterr()
+    assert "nothing was changed" in out.out + out.err
+    assert f"[auth] {key} must be 1 or more" in out.out + out.err
+    assert config.read_bytes() == before
