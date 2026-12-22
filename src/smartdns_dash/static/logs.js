@@ -217,13 +217,13 @@
     'k.conn': ['connection', 'اتصال'],
     'k.bytes': ['↓%d ↑%u in %s s', '↓%d ↑%u در %s ثانیه'],
     'k.failed': ['failed: %r', 'ناموفق: %r'],
-    'k.ended': ['A day recorded before version 1.9.2: the time is when the connection ended.', 'روزی که پیش از نسخهٔ 1.9.2 ثبت شده: زمان، پایان اتصال است.'],
-    'k.endedShort': ['ended', 'پایان'],
-    'lg.c.ended': ['On days recorded before version 1.9.2 a connection\'s time is when it ended: connections that ended up to %h hours after this window were read, and those that began in it are shown.',
-      'در روزهایی که پیش از نسخهٔ 1.9.2 ثبت شده‌اند زمان یک اتصال، پایان آن است: اتصال‌هایی که تا %h ساعت پس از این بازه تمام شده‌اند خوانده شدند و آن‌هایی که در آن شروع شده‌اند نشان داده می‌شوند.'],
+    'lg.c.before': ['%n of these connections began before this window and were still on in it: they are at the time they began. One that went on for more than %h hours after the window is not found here.',
+      '%n تا از این اتصال‌ها پیش از این بازه شروع شده‌اند و در آن هنوز برقرار بوده‌اند: با زمان شروعشان آمده‌اند. اتصالی که بیش از %h ساعت پس از بازه ادامه داشته این‌جا پیدا نمی‌شود.'],
+    'lg.countsAll': ['The numbers are not filtered. The filter picks the addresses, those with at least one such answer or connection, and shows everything they did; the names and the chart count every address.',
+      'عددها فیلتر نشده‌اند. فیلتر آدرس‌ها را انتخاب می‌کند، آن‌هایی که دست‌کم یک جواب یا اتصال این‌چنینی داشته‌اند، و همهٔ کارهایشان را نشان می‌دهد؛ نام‌ها و نمودار همهٔ آدرس‌ها را می‌شمارند.'],
     'lg.lost': ['Lost', 'از دست رفته'],
-    'lg.lostVal': ['%k answers dropped by the kernel, %m rows over memory, %l late (since the recorder started)',
-      '%k جواب را کرنل دور ریخت، %m ردیف بیش از حافظه، %l دیررس (از شروع ضبط‌کننده)'],
+    'lg.lostVal': ['%k answers dropped by the kernel, %m rows over memory or not written, %l late (since the recorder started)',
+      '%k جواب را کرنل دور ریخت، %m ردیف بیش از حافظه یا نوشته‌نشده، %l دیررس (از شروع ضبط‌کننده)'],
     'act.theme': ['Light or dark', 'روشن یا تیره'],
     'act.signout': ['Sign out', 'خروج'],
     'act.title': ['Logs', 'لاگ‌ها'],
@@ -454,7 +454,7 @@
         <dl class="lg-kv">
           <dt>${t('lg.lastAnswer')}</dt><dd>${H.last_answer ? t('lg.ago', { s: span(now - H.last_answer) }) : t('lg.never')}</dd>
           <dt>${t('lg.heartbeat')}</dt><dd>${H.heartbeat ? t('lg.ago', { s: span(now - H.heartbeat) }) : t('lg.never')}</dd>
-          ${isOp && H.losses && H.losses.any ? `<dt>${t('lg.lost')}</dt><dd class="${H.losses.warn ? 'bad' : ''}">${t('lg.lostVal', { k: num(H.losses.kernel_drops), m: num(H.losses.dropped), l: num(H.losses.late) })}</dd>` : ''}
+          ${isOp && H.losses && H.losses.any ? `<dt>${t('lg.lost')}</dt><dd class="${H.losses.warn ? 'bad' : ''}">${t('lg.lostVal', { k: num(H.losses.kernel_drops), m: num(H.losses.dropped + (H.losses.unwritten || 0)), l: num(H.losses.late) })}</dd>` : ''}
         </dl>
       </div>
       <div class="lg-blk lg-today">
@@ -804,6 +804,7 @@
         [t('lg.t.upIps'), num(T.upstream), t('lg.t.ips'), T.upstream && T.ours ? 'warn' : ''],
         [t('lg.t.failed'), num(T.failed), t('lg.t.ips'), T.failed ? 'bad' : ''],
       ]));
+      if (res.counts_all) o.push(`<div class="card"><p class="hint">${t('lg.countsAll')}</p></div>`);
       o.push(`<div class="card"><h2>${timelineTitle(res)}</h2>${timeline(res)}</div>`);
       o.push(`<div class="split lg-domsplit">
         <div class="card"><h2>${t('lg.ipsOf')} <span class="meta">${num(res.ips_total)}</span></h2>
@@ -914,7 +915,7 @@
   const rowsHead = (more) => `<thead><tr><th>${t('col.when')}</th><th>${t('col.ip')}</th><th>${t('col.name')}</th>
     <th>${t('col.what')}</th><th class="num">${t('col.n')}</th>${more ? '<th></th>' : ''}</tr></thead>`;
   /** `link(kind, value)`: how an address or a name leads to its profile. */
-  const rowCells = (r, link) => `<td dir="ltr" class="mono">${esc(r.when)}${r.ended ? ` <span class="meta" title="${esc(t('k.ended'))}">${t('k.endedShort')}</span>` : ''}</td>
+  const rowCells = (r, link) => `<td dir="ltr" class="mono">${esc(r.when)}</td>
     <td dir="ltr" class="mono">${link ? link('ip', r.ip) : esc(r.ip)}</td>
     <td dir="ltr" class="name mono">${link && r.name ? link('domain', r.name) : esc(r.name || '-')}</td><td>${what(r)}</td>
     <td class="num">${r.kind === 'dns' ? num(r.count) : ''}</td>`;
@@ -968,7 +969,7 @@
 
   function drawComplaint(res, req, out) {
     const o = [notes(res)];
-    if (res.conn_ended) o.push(`<p class="meta">${t('lg.c.ended', { h: num(res.ended_extra_s / 3600) })}</p>`);
+    if (res.conn_before) o.push(`<div class="card"><p class="hint">${t('lg.c.before', { n: num(res.conn_before), h: num(res.long_s / 3600) })}</p></div>`);
     const icon = { bad: '✕', warn: '!', ok: '✓' };
     o.push(`<div class="card"><h2>${t('lg.c.found')} <span class="meta">${mono(res.ip)} · ${mono(res.from_when.slice(11))} – ${mono(res.to_when.slice(11))}</span>
       <span class="btn-line end">${STANDALONE ? '' : `<button class="ghost" data-lg-watch="${esc(res.ip)}">${t('lg.watch')}</button>`}

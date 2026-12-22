@@ -1205,6 +1205,12 @@ ACTIVITY_SHORT = {
     "near": M("near its limit", "نزدیک حد"),
     "fast_too_big": M("limit too small", "حد کوچک است"),
     "drops": M("answers lost", "جواب‌ها از دست رفت"),
+    "stopped": M("not recording", "ثبت نمی‌شود"),
+    "write": M("cannot write", "نوشته نمی‌شود"),
+    "files": M("its files need a look", "فایل‌هایش را ببین"),
+    "day_damaged": M("a damaged day", "یک روز خراب"),
+    "day_left": M("a day not archived", "یک روز بایگانی نشد"),
+    "day_aside": M("a damaged file", "یک فایل خراب"),
 }
 
 
@@ -1226,6 +1232,15 @@ def activity(look: Look) -> Result:
     days = h["plan"]["steady_days"]
     age = (int(look.now - h["heartbeat"]) if h["heartbeat"] else None)
     where = s["interface"] or "?"
+    if h["state"] == "starting" and not problems:
+        since = i18n.at(h["since"]) if h["since"] else None
+        return _judged([], M(
+            "The recorder is starting; nothing is recorded until it reports"
+            + (f" (the last one stopped at {since['en']})." if since
+               else "."),
+            "ضبط‌کننده در حال شروع است؛ تا خبر ندهد چیزی ثبت نمی‌شود"
+            + (f" (قبلی ساعت {since['fa']} متوقف شد)." if since else ".")),
+            data={"recording": False})
     return _judged(problems, M(
         f"Recording on {where}: {used['en']} of {limit['en']}, about {days} "
         "days kept.",

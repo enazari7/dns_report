@@ -35,7 +35,7 @@ HEARTBEAT_LATE_S = 180
 WARN_AT = 0.9
 # Answers lost in the last quarter hour (collector.RECENT_S) that make a
 # warning: at least 1% of what the kernel saw, and at least 100. The ring
-# holds a few seconds; a lone burst on a busy server (some hundreds of a
+# holds several seconds; a lone burst on a busy server (some hundreds of a
 # hundred thousand or more) is not news, while one answer in a hundred
 # missing is what makes a complaint's answer go unfound. The 100 keeps a
 # quiet server (3 lost of 200) from warning.
@@ -287,6 +287,43 @@ def today_counts(base: str, have: dict[str, dict], now: float) -> dict:
             "zone": time.strftime("%z", time.localtime(since))}
 
 
+def _alive(pid) -> bool:
+    """Whether the recorder that wrote the status file still runs. True
+    when that cannot be told."""
+    if type(pid) is not int or pid <= 0:
+        return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        pass
+    return True
+
+
+def recorder_state(st: dict | None, enabled: bool, now: float) -> dict:
+    """What the status file says now: `state`, `since` (when it stopped) and
+    `error`.
+
+    A recorder that was stopped in order (the dashboard restarts) is
+    "starting" for as long as a start may take; one that ended by an error,
+    or without a word, or did not come back, is "stopped"."""
+    if not enabled:
+        return {"state": "off", "since": None, "error": ""}
+    if not st:
+        return {"state": "starting", "since": None, "error": ""}
+    state, error = st.get("state") or "starting", str(st.get("error") or "")
+    beat = float(st.get("updated") or 0)
+    if state in ("recording", "capped") and not _alive(st.get("pid")):
+        return {"state": "stopped", "since": beat, "error": "", "gone": True}
+    if state == "stopped":
+        since = float(st.get("stopped_since") or beat)
+        if not error and now - beat <= HEARTBEAT_LATE_S:
+            state = "starting"
+        return {"state": state, "since": since, "error": error}
+    return {"state": state, "since": None, "error": error}
+
+
 def header(cfg: Config, now: float | None = None) -> dict:
     """Everything the status header of the Logs place shows."""
     now = time.time() if now is None else now
@@ -299,19 +336,26 @@ def header(cfg: Config, now: float | None = None) -> dict:
     used = sum(e["bytes"] for e in have.values())
     st = collector.read_status(cfg) or {}
     beat = float(st.get("updated") or 0)
-    state = ("off" if not cfg.activity_enabled else
-             st.get("state") or "starting")
+    is_now = recorder_state(st, cfg.activity_enabled, now)
     where = st.get("interfaces") or {}
     if not where and cfg.activity_interfaces:
         where = {"interfaces": cfg.activity_interfaces, "source": "config"}
     hot = sorted(d for d, e in have.items() if e["kind"] == "hot")
     arch = sorted(d for d, e in have.items() if e["kind"] == "archive")
     out = {
-        "enabled": cfg.activity_enabled, "state": state,
+        "enabled": cfg.activity_enabled, "state": is_now["state"],
+        # When it stopped, and whether it ended without a word.
+        "since": is_now["since"], "gone": is_now.get("gone", False),
         "interfaces": where.get("interfaces") or [],
         "found_from": _why(where), "source": where.get("source") or "",
         "addresses": where.get("addresses") or [],
-        "error": st.get("error") or "",
+        "error": is_now["error"],
+        "trouble": _dicts(st.get("trouble")),
+        "bad_days": _dicts(st.get("bad_days")),
+        "waiting": st.get("waiting") or 0,
+        "aside": [{"day": d, "path": p} for d, p in store.aside(base)
+                  if not p.endswith(("-wal", "-shm"))],
+        "dir": base,
         "capped_why": (st.get("disk") or {}).get("why") or "",
         "disk_percent": (st.get("disk") or {}).get("percent"),
         "disk_max_percent": cfg.activity_max_disk_percent,
@@ -337,7 +381,15 @@ def header(cfg: Config, now: float | None = None) -> dict:
         "timezone": time.strftime("%Z", time.localtime(now)),
     }
     out["problems"] = problems(out, cfg)
+    for k in ("trouble", "bad_days", "waiting", "aside", "dir"):
+        out.pop(k)              # said in the problems
     return out
+
+
+def _dicts(got) -> dict[str, dict]:
+    """A {name: {...}} of the status file, whatever is in it."""
+    return {str(k): v for k, v in got.items() if isinstance(v, dict)} \
+        if isinstance(got, dict) else {}
 
 
 class Now:
@@ -377,7 +429,7 @@ class Now:
         try:
             out["ips"], out["names"] = day.busiest(self.TOP)
             out["rows"] = [search.shown(r) for r in day.newest(self.ROWS)]
-        except sqlite3.Error:
+        except store.ERRORS:
             pass
         finally:
             day.close()
@@ -446,7 +498,8 @@ def _why(where: dict) -> str:
 def losses(st: dict) -> dict:
     """What the recorder could not keep since it started, and lately:
     answers the kernel dropped before they were read, rows over its memory
-    bound, rows for a day already archived, rows not kept while stopped."""
+    bound, rows for a day already archived, rows not kept while stopped,
+    rows lost to a write that failed."""
     recent = st.get("recent") if isinstance(st.get("recent"), dict) else {}
 
     def n(d: dict, k: str) -> int:
@@ -457,14 +510,122 @@ def losses(st: dict) -> dict:
     out = {"kernel_drops": n(st, "kernel_drops_total"),
            "kernel_packets": n(st, "kernel_packets_total"),
            "dropped": n(st, "dropped"), "late": n(st, "late"),
-           "not_kept": n(st, "not_kept"),
+           "not_kept": n(st, "not_kept"), "unwritten": n(st, "unwritten"),
            "recent_s": n(recent, "s"),
            "recent_lost": n(recent, "kernel_drops") + n(recent, "dropped"),
            "recent_packets": n(recent, "kernel_packets")}
     out["any"] = any(out[k] for k in ("kernel_drops", "dropped", "late",
-                                      "not_kept"))
+                                      "not_kept", "unwritten"))
     out["warn"] = (out["recent_lost"] >= LOST_LEAST and out["recent_lost"]
                    >= LOST_SHARE * max(out["recent_packets"], 1))
+    return out
+
+
+def stopped_text(h: dict) -> M:
+    """Why nothing is recorded, and since when, in a sentence."""
+    en, fa = "Not recording", "ثبت نمی‌شود"
+    if h.get("since"):
+        t = time.strftime("%Y-%m-%d %H:%M", time.localtime(h["since"]))
+        en, fa = f"{en} since {t}", f"از \u2066{t}\u2069 {fa}"
+    if h.get("error"):
+        return M(f"{en}: the recorder ended with an error: {h['error']}.",
+                 f"{fa}: ضبط‌کننده با خطا تمام شد: \u2066{h['error']}\u2069.")
+    if h.get("gone"):
+        return M(f"{en}: the recorder ended without saying why (killed, or "
+                 "out of memory).",
+                 f"{fa}: ضبط‌کننده بی‌آن‌که دلیلش را بگوید تمام شد (متوقفش "
+                 "کرده‌اند یا حافظه کم بوده).")
+    return M(f"{en}: the recorder was stopped, and has not started again.",
+             f"{fa}: ضبط‌کننده متوقف شد و دوباره شروع نشده.")
+
+
+def _file_problems(h: dict) -> list[dict]:
+    """What is wrong with the log's files while it records."""
+    out = []
+
+    def add(level: str, code: str, text: M, fix: M) -> None:
+        out.append({"level": level, "code": code, "text": text, "fix": fix})
+    w = h.get("trouble", {}).get("write")
+    if w and h["state"] == "recording":
+        since = time.strftime("%H:%M", time.localtime(
+            float(w.get("since") or h["now"])))
+        lost = (h.get("losses") or {}).get("unwritten", 0)
+        add("bad", "write", M(
+            f"The log cannot be written since {since}: {w.get('why')}. "
+            f"{h['waiting']} rows wait in memory"
+            + (f"; {lost} were lost." if lost else "."),
+            f"از \u2066{since}\u2069 لاگ نوشته نمی‌شود: "
+            f"\u2066{w.get('why')}\u2069. {i18n.fa(h['waiting'])} ردیف در "
+            "حافظه منتظرند"
+            + (f"؛ {i18n.fa(lost)} ردیف از دست رفت." if lost else ".")),
+            M("It is tried again every minute. Look at the disk: free space, "
+              "and its errors in the system's journal.",
+              "هر دقیقه دوباره امتحان می‌شود. دیسک را ببین: جای خالی، و "
+              "خطاهایش در ژورنال سیستم."))
+    other = next((e for k, e in h.get("trouble", {}).items()
+                  if k != "write"), None)
+    if other and h["state"] == "recording":
+        since = time.strftime("%H:%M", time.localtime(
+            float(other.get("since") or h["now"])))
+        add("warn", "files", M(
+            f"Looking after the log's files fails since {since}: "
+            f"{other.get('why')}. What comes is recorded.",
+            f"از \u2066{since}\u2069 رسیدگی به فایل‌های لاگ خطا می‌دهد: "
+            f"\u2066{other.get('why')}\u2069. آن‌چه می‌آید ثبت می‌شود."),
+            M("It is tried again by itself. Look at the disk, and at the "
+              "service's journal.",
+              "خودش دوباره امتحان می‌شود. دیسک و ژورنال سرویس را ببین."))
+    bad = h.get("bad_days") or {}
+
+    def names(days: list[str]) -> str:
+        return ", ".join(days[:3]) + (", ..." if len(days) > 3 else "")
+    broken = sorted(d for d, e in bad.items() if e.get("damaged"))
+    if broken:
+        path = store.hot_path(h["dir"], broken[0])
+        today = broken[0] >= store.day_of(h["now"])      # still written
+        why = bad[broken[0]].get("why")
+        add("warn", "day_damaged", M(
+            f"The log file of {names(broken)} is damaged ({why}). It is left "
+            "as it is; the recording and the other days go on.",
+            f"فایل لاگ \u2066{names(broken)}\u2069 خراب است "
+            f"(\u2066{why}\u2069). همان‌طور که هست می‌ماند؛ ثبت و روزهای دیگر "
+            "ادامه دارند."),
+            M("A search over that day may fail. "
+              + ("When the day is over, move " if today else "Move ")
+              + f"{path} to another folder (with its -wal file, if there is "
+              "one): `sqlite3 FILE .recover` reads most of a damaged file.",
+              "جست‌وجو در آن روز شاید خطا بدهد. "
+              + ("وقتی روز تمام شد، " if today else "")
+              + f"\u2066{path}\u2069 را (با فایل -wal آن، اگر هست) به پوشهٔ "
+              "دیگری ببر: `sqlite3 FILE .recover` بیشتر یک فایل خراب را "
+              "می‌خواند."))
+    left = sorted(d for d, e in bad.items() if not e.get("damaged"))
+    if left:
+        why = bad[left[0]].get("why")
+        add("warn", "day_left", M(
+            f"{names(left)} could not be archived or deleted: {why}. "
+            "Nothing of it is lost.",
+            f"\u2066{names(left)}\u2069 بایگانی یا پاک نشد: "
+            f"\u2066{why}\u2069. چیزی از آن از دست نرفته."),
+            M("It is tried again every hour. With no space left: free some "
+              "on the disk.",
+              "هر ساعت دوباره امتحان می‌شود. اگر جا نیست: روی دیسک جا باز "
+              "کن."))
+    if h.get("aside"):
+        a = h["aside"][-1]
+        add("warn", "day_aside", M(
+            f"The log file of {a['day']} was found damaged while it was "
+            "written, and set aside; a new one was begun. What that day held "
+            "before is not in the searches.",
+            f"فایل لاگ \u2066{a['day']}\u2069 هنگام نوشتن خراب بود و کنار "
+            "گذاشته شد؛ فایل تازه‌ای شروع شد. آن‌چه آن روز پیش از آن ثبت شده "
+            "بود در جست‌وجوها نیست."),
+            M(f"It is kept as {a['path']}: `sqlite3 FILE .recover` reads most "
+              "of a damaged file. This goes away when the file is moved or "
+              "deleted, or with its day.",
+              f"با نام \u2066{a['path']}\u2069 نگه داشته شده: `sqlite3 FILE "
+              ".recover` بیشتر یک فایل خراب را می‌خواند. وقتی فایل جابه‌جا یا "
+              "پاک شود، یا با روزش، این پیام می‌رود."))
     return out
 
 
@@ -472,6 +633,15 @@ def problems(h: dict, cfg: Config) -> list[dict]:
     """What is wrong, worst first, each with what to do about it."""
     out = []
     d = h["disk"]
+    if h["state"] == "stopped":
+        out.append({"level": "bad", "code": "stopped",
+                    "text": stopped_text(h), "fix": M(
+            "The dashboard starts it again by itself, after 1, 5 and 15 "
+            "minutes, then every hour; restarting the dashboard does it now. "
+            "The service's journal has the details.",
+            "داشبورد خودش دوباره شروعش می‌کند، پس از ۱، ۵ و ۱۵ دقیقه و بعد "
+            "هر ساعت؛ راه‌اندازی دوبارهٔ داشبورد همین حالا این کار را می‌کند. "
+            "جزئیات در ژورنال سرویس است.")})
     if h["state"] == "failed":
         out.append({"level": "bad", "code": "capture", "text": M(
             f"Not recording: {h['error']}",
@@ -514,6 +684,7 @@ def problems(h: dict, cfg: Config) -> list[dict]:
             "خبری نداده."),
             "fix": M("See Health; the service's journal says why.",
                      "سلامت را ببین؛ ژورنال سرویس می‌گوید چرا.")})
+    out += _file_problems(h)
     stop = h["policy"]["at_limit"] == "stop"
     # With delete-oldest the log sits just under its limit for good while
     # archived days are left to delete: that is how it is meant to work.

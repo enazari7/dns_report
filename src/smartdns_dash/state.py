@@ -1089,6 +1089,10 @@ class AppState:
         while True:
             try:
                 done = await loop.run_in_executor(pool, work)
+                for e in (e for e in done if e["action"] == "failed"):
+                    print(f"activity log: {e['day']} is left as it is: "
+                          f"{e['why']}", flush=True)
+                done = [e for e in done if e["action"] != "failed"]
                 if done:
                     print(f"activity log: housekeeping: {len(done)} days "
                           "archived or deleted", flush=True)
