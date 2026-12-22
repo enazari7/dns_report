@@ -521,7 +521,8 @@ def restore_one_server(peer_name: str) -> Msg:
         "changed. Afterwards the two lists are compared by themselves, and "
         "a difference shows as a problem. Compare servers is where the two "
         "are made the same again.",
-        f"این کار پشتیبان را فقط روی همین سرور برمی‌گرداند؛ {peer_name} تغییر "
+        "این کار پشتیبان را فقط روی همین سرور برمی‌گرداند؛ "
+        f"{ltr(peer_name)} تغییر "
         "نمی‌کند. بعد از آن دو لیست خودبه‌خود با هم مقایسه می‌شوند و اگر فرق "
         "داشته باشند به‌عنوان مشکل نشان داده می‌شود. یکی کردن دوبارهٔ آن‌ها در "
         "«مقایسهٔ دو سرور» است.")

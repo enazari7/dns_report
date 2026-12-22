@@ -952,8 +952,8 @@ const STR = {
   'audit.none':      ['Nothing recorded with these filters.', 'با این فیلترها چیزی ثبت نشده است.'],
   'reg.none':        ['No name seen yet. Names appear here once a client asks for them.', 'هنوز نامی دیده نشده. نام‌ها وقتی کلاینتی آن‌ها را بپرسد اینجا می‌آیند.'],
   /* 1.9.2: what the read-only account is not shown */
-  'ro.hidden':    ['••• stands for an address of this server or of the other one: hidden from the read-only account.',
-                   '••• جای آدرسی از این سرور یا سرور دیگر است: برای حساب فقط‌خواندنی پنهان است.'],
+  'ro.hidden':    ['••• stands for an address of this server or of the other one, or for a detail that may name one: hidden from the read-only account.',
+                   '••• جای آدرسی از این سرور یا سرور دیگر است، یا جزئیاتی که شاید آن را بگوید: برای حساب فقط‌خواندنی پنهان است.'],
   'set.hidden':   ['hidden', 'پنهان'],
   'set.hiddenN':  ['%n set, hidden from the read-only account', '%n مورد تنظیم شده، برای حساب فقط‌خواندنی پنهان'],
   'set.hiddenSet': ['set, hidden from the read-only account', 'تنظیم شده، برای حساب فقط‌خواندنی پنهان'],
