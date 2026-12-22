@@ -54,9 +54,8 @@ too. An operator can see the last journal lines from before a stop. A restart of
 dnsdist that came from a change made in this dashboard is shown, but is no
 warning. If systemctl itself does not answer, as on a very busy machine, that is
 not "not running": after four looks in a row it is a warning that the service
-could not be checked. A service that is found silent (no DNS answers and no
-console, or no sniproxy process and nothing on port 443) is critical at once
-anyway.
+could not be checked. A service that is really down is critical at once anyway:
+the kernel says that none of its processes is left, or it does not answer.
 
 **DNS.** Five queries for random names under `example.com`, to the address
 dnsdist listens on ([dnsdist] `dns_check`). No cache can know them, so they take

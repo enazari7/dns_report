@@ -39,8 +39,9 @@ line. Going back to 1.9.5 works.
 ### Health and alerts
 - **"Could not be checked" is not "not running".** When systemctl does not answer
   on a busy machine, the last known state stands for a minute, then a warning says
-  that it could not be checked. A service that is down is told as fast as before.
-  The same for the dnsdist console, dig, unbound-control, curl and the journal.
+  that it could not be checked. A service that is down is told as fast as before:
+  then the dashboard sees for itself that it has no process or does not answer.
+  The same care for the dnsdist console, dig, unbound-control and the journal.
 - About 15,800 fewer short processes a day with the default settings.
 - `ping show` and `status` say what the panel says, with the reason. "Test now"
   says that a port is closed. A target given by name is pinged on while its name is
