@@ -24,12 +24,14 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import gzip
 import hashlib
 import os
 import re
 import secrets
 import stat
 import time
+import zlib
 from collections.abc import Callable, Iterable
 from datetime import datetime
 
@@ -136,6 +138,14 @@ def parse_line(line: str, source: str = "") -> dict | None:
 
 MAX_LINE = 8192
 HEAD_BYTES = 256
+# The last bytes before a position are remembered too (their hash). After a
+# power cut a log may come back shorter than it was read, and grow over it.
+TAIL_BYTES = 128
+# So many zeroes at the beginning are looked past, no more.
+ZEROES_MAX = 4 << 20
+# A copy of a truncated log that logrotate has compressed already is read
+# for its last lines, up to this size.
+GZ_MAX_BYTES = 8 << 20
 # How much of what was written while nobody read is read afterwards, of each
 # log: at most so many hours up to its last line, and so many bytes.
 BACK_MAX_S = 86400
@@ -163,25 +173,114 @@ def _ts_from(fd: int, at: int, to: int,
              parse: Callable[..., dict | None] = parse_line
              ) -> tuple[float | None, int]:
     """The time of the first whole line from `at` on that is one, and where
-    it begins. At `at` a line begins, or the rest of one that is none."""
-    data = os.pread(fd, max(0, min(8 * MAX_LINE, to - at)), at)
-    for line in data.split(b"\n")[:-1]:
-        rec = parse(line.decode("utf-8", "replace"))
-        if rec:
-            return rec["ts"], at
-        at += len(line) + 1
+    it begins; what is before a line, zeroes or the rest of another, may be
+    taken for its beginning. Not far on: only over zeroes."""
+    last = min(to, at + ZEROES_MAX)
+    while at < last:
+        data = os.pread(fd, min(8 * MAX_LINE, to - at), at)
+        if not data:
+            break
+        if b"\n" not in data:
+            # Zeroes, and a line may begin behind the last of them.
+            at += data.rfind(b"\0") + 1 or len(data)
+            continue
+        for line in data.split(b"\n")[:-1]:
+            rec = _parsed(parse, line.replace(b"\0", b"").decode(
+                "utf-8", "replace"))
+            if rec:
+                return rec["ts"], at
+            at += len(line) + 1
+        break
     return None, at
 
 
-def _head(fd: int) -> dict:
+def _head_of(fd: int) -> bytes:
+    """The first bytes of a file, without the zeroes a power cut may leave
+    in it."""
     head = os.pread(fd, HEAD_BYTES, 0)
+    if b"\0" in head:
+        head, at = b"", 0
+        while len(head) < HEAD_BYTES and at < ZEROES_MAX and (
+                more := os.pread(fd, 1 << 16, at)):
+            head += more.replace(b"\0", b"")
+            at += len(more)
+    return head[:HEAD_BYTES]
+
+
+def _tail(fd: int, at: int) -> bytes:
+    lo = max(0, at - TAIL_BYTES)
+    return os.pread(fd, at - lo, lo)
+
+
+def _seek_time(fd: int, lo: int, hi: int, first: float,
+               parse: Callable[..., dict | None] = parse_line) -> int:
+    """Where, from `lo` on, the first line begins that is not older than
+    `first`; `hi` if there is none."""
+    start, end = lo, hi
+    while hi - lo > 4 * MAX_LINE:
+        mid = (lo + hi) // 2
+        ts, _ = _ts_from(fd, mid, end, parse)
+        lo, hi = (mid, hi) if ts and ts < first else (lo, mid)
+    at = lo
+    if at > start:                      # in the middle of a line
+        at += os.pread(fd, MAX_LINE, at).find(b"\n") + 1
+    while at < end:
+        ts, begin = _ts_from(fd, at, end, parse)
+        if ts is None:                  # nothing readable for a good while
+            at += 8 * MAX_LINE
+        elif ts >= first:
+            return begin
+        else:
+            # Always on: a line may be longer than that, with zeroes in it.
+            step = os.pread(fd, MAX_LINE, begin).find(b"\n") + 1
+            at = begin + (step or MAX_LINE)
+    return end
+
+
+def _known_by(head: bytes) -> dict:
+    """What a file is known by. The beginning of a first line, not finished
+    yet, says nothing: every log begins like that."""
+    if b"\n" not in head and len(head) < HEAD_BYTES:
+        return {"n": 0, "h": ""}
     return {"n": len(head), "h": _digest(head)}
+
+
+def _first_line(head: bytes) -> str:
+    """The first line alone, for a file that was cut short in its head."""
+    line, end, _ = head.partition(b"\n")
+    return _digest(line) if end else ""
+
+
+def _begins_like(mark: dict, fd: int) -> bool:
+    head = _head_of(fd)
+    return bool(mark["n"]) and (
+        _digest(head[:mark["n"]]) == mark["h"]
+        or bool(mark.get("f")) and _first_line(head) == mark["f"])
+
+
+def _head(fd: int) -> dict:
+    return _known_by(_head_of(fd))
 
 
 def _new_id(fd: int) -> str:
     """A name for a file, for good, also after a restart: its inode may be
     used again, and the hash of its head grows with the file."""
     return f"{os.fstat(fd).st_ino:x}.{secrets.token_hex(4)}"
+
+
+_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s")
+
+
+def _parsed(parse: Callable[..., dict | None], line: str, **kw
+            ) -> dict | None:
+    """The record of a line, also when it follows one that was cut off in
+    the middle, as by a power cut: the last that begins in it."""
+    rec = parse(line, **kw)
+    if rec is None or " " in rec.get("sni", ""):
+        at = [m.start() for m in _STAMP.finditer(line)]
+        if at and at[-1] > 0:
+            rec = parse(line[at[-1]:], **kw)
+    return rec
 
 
 class _Held:
@@ -206,19 +305,24 @@ class _File(_Held):
         self.fd = fd
         st = os.fstat(fd)
         self.ino = (st.st_dev, st.st_ino)
-        self.pos, self.buf = at, b""
         self.id = name or _new_id(fd)
-        self.head, self.hash = b"", ""
+        self.head = b""
+        self.seek(at)
         self.grow()
+
+    def seek(self, at: int) -> None:
+        """Read on from there. `tail` is what is before the next line."""
+        self.pos, self.buf, self.tail = at, b"", _tail(self.fd, at)
 
     def grow(self) -> None:
         """The fingerprint, as long as the file is short."""
         if len(self.head) < HEAD_BYTES:
-            self.head = os.pread(self.fd, HEAD_BYTES, 0)
-            self.hash = _digest(self.head)
+            self.head = _head_of(self.fd)
 
     def same_head(self) -> bool:
-        now = os.pread(self.fd, len(self.head), 0)
+        if self.pos and not self.head:          # nothing but zeroes so far
+            return os.pread(self.fd, 1, 0) == b"\0"
+        now = _head_of(self.fd)
         n = min(len(self.head), len(now))
         return now[:n] == self.head[:n]
 
@@ -232,8 +336,9 @@ class _File(_Held):
 
     def mark(self) -> dict:
         """Where it is read to, by whole lines."""
-        return {"id": self.id, "ino": self.ino[1], "n": len(self.head),
-                "h": self.hash, "at": self.pos - len(self.buf)}
+        return {"id": self.id, "ino": self.ino[1], **_known_by(self.head),
+                "f": _first_line(self.head),
+                "at": self.pos - len(self.buf), "t": _digest(self.tail)}
 
 
 class _Piece(_Held):
@@ -241,18 +346,24 @@ class _Piece(_Held):
 
     def __init__(self, fd: int, mark: dict, at: int, to: int, parse=parse_line):
         self.fd = fd
-        self.at, self.to = at, to
-        self.id, self.ino = mark["id"], mark["ino"]
+        self.at, self.to, self.tail = at, to, _tail(fd, at)
+        self.id, self.ino = mark["id"], os.fstat(fd).st_ino
         # By the head it was found by, not by what is there now: the file
         # may be truncated at any moment.
         self.n, self.hash = mark.get("n") or 0, mark.get("h") or ""
+        self.first = mark.get("f") or ""
         if not self.n:
-            self.n, self.hash = _head(fd).values()
-        self.ts = _ts_from(fd, at, to, parse)[0] or 0.0
+            head = _head_of(fd)
+            self.n, self.hash = len(head), _digest(head)
+            self.first = _first_line(head)
+        ts, begin = _ts_from(fd, at, to, parse)
+        # Nothing in it is a line: zeroes. Its file could not be told from
+        # the one that comes in its place.
+        self.ts, self.empty = ts or 0.0, ts is None and begin >= to
 
     def mark(self) -> dict:
         return {"id": self.id, "ino": self.ino, "n": self.n, "h": self.hash,
-                "at": self.at, "to": self.to}
+                "f": self.first, "at": self.at, "to": self.to, "t": _digest(self.tail)}
 
     def read(self, limit: int) -> bytes | None:
         """The next whole lines, about `limit` bytes; None: the file is not
@@ -260,12 +371,15 @@ class _Piece(_Held):
         data = os.pread(self.fd, min(max(limit, 2 * MAX_LINE),
                                      self.to - self.at), self.at)
         # After the read: if its head is still there, so was what was read.
-        if _digest(os.pread(self.fd, self.n, 0)) != self.hash or not data:
+        if not data or self.n and not _begins_like(self.mark(), self.fd):
             return None
         if self.at + len(data) < self.to:
-            # A line longer than all this is corruption, not a record.
-            data = data[:data.rfind(b"\n") + 1] or data
+            # A line longer than all this is corruption, not a record; but
+            # one may begin after the zeroes of a power cut.
+            data = data[:data.rfind(b"\n") + 1] \
+                or data[:data.rfind(b"\0") + 1] or data
         self.at += len(data)
+        self.tail = (self.tail + data)[-TAIL_BYTES:]
         return data
 
 
@@ -312,7 +426,10 @@ def read_between(old: dict, new: dict) -> dict[str, list[dict]]:
             if name in b and b[name][0]["n"] > mark["n"]:
                 mark = b[name][0]
             for lo, hi in _without(xs, b[name][1] if name in b else []):
-                out.setdefault(label, []).append({**mark, "at": lo, "to": hi})
+                m = {**mark, "at": lo, "to": hi}
+                if lo != mark["at"]:
+                    m.pop("t", None)            # that is of another place
+                out.setdefault(label, []).append(m)
     return out
 
 
@@ -374,6 +491,12 @@ class Tailer:
         # The heads ({"n", "h"}) of the files beside it that were there
         # already, or that it was: none of them is a new one to a next run.
         self._known: list[dict] = []
+        # The file was cut short (_find): lines up to this time are read.
+        self.cut: float | None = None
+        # What was lost as the log turned, while this read it: a few
+        # {"from", "to", "why"}, for whoever says so.
+        self.left: list[dict] = []
+        self._looked = time.time()
 
     # -- internals -----------------------------------------------------
     def _open(self, seek_end: bool) -> None:
@@ -390,15 +513,20 @@ class Tailer:
         if was is not None:
             if was.ino == f.ino and size >= was.pos and \
                     f.head[:len(was.head)] == was.head:
-                f.pos, f.id = was.pos - len(was.buf), was.id
+                f.seek(was.pos - len(was.buf))
+                f.id = was.id
         elif seek_end:
-            f.pos = _line_end(fd, size)
+            f.seek(_line_end(fd, size))
         self._cur, self.error = f, None
         if self.last_ts is None:
             self.last_ts = self._last_before(fd, f.pos) or time.time()
             beside = self._beside()
             self._know([_head(x) for x in beside])
             _close_all(beside)
+
+    def _is_known(self, head: bytes) -> bool:
+        return any(len(head) >= k["n"] and _digest(head[:k["n"]]) == k["h"]
+                   for k in self._known)
 
     def _know(self, heads: list[dict]) -> None:
         for h in heads:
@@ -447,9 +575,17 @@ class Tailer:
             self._old[1] = grew = now
         if now - grew >= self.OLD_QUIET_S or now - since >= self.OLD_MAX_S:
             out += self._last_line(f)
-            f.close()
-            self._old = None
+            self._let_go()
         return out
+
+    def _let_go(self) -> None:
+        """The file before a rename is done with: read to its end, and not a
+        new one to a next run. (Its head is noted now: it may have been
+        empty when it was renamed.)"""
+        f = self._old[0]
+        self._know([_known_by(f.head)])
+        f.close()
+        self._old = None
 
     def _last_line(self, f: _File) -> list[dict]:
         """The end of a file nobody writes any more, without a line's end."""
@@ -459,15 +595,20 @@ class Tailer:
         """The records of the whole lines in `data`, and what is left."""
         cut = data.rfind(b"\n") + 1
         rest = data[cut:]  # incomplete trailing line
+        rest = rest[rest.rfind(b"\0") + 1:]
         if len(rest) > self.max_line:
             # A line this long is corruption, not a record. Drop it.
             rest = b""
         out: list[dict] = []
+        if b"\0" in data:
+            # What a power cut leaves where the end of the file was.
+            data = data[:cut].replace(b"\0", b"")
+            cut = len(data)
         for line in data[:cut].decode("utf-8", "replace").split("\n"):
             if not line.strip():
                 continue
             self.lines_seen += 1
-            rec = self.parse(line, source=self.label)
+            rec = _parsed(self.parse, line, source=self.label)
             if rec is None:
                 self.lines_unparsed += 1
                 continue
@@ -481,7 +622,9 @@ class Tailer:
         f.pos += len(chunk)
         f.grow()
         self.bytes_read += len(chunk)
-        out, f.buf = self._records(f.buf + chunk)
+        data = f.buf + chunk
+        out, f.buf = self._records(data)
+        f.tail = (f.tail + data[:len(data) - len(f.buf)])[-TAIL_BYTES:]
         if out:
             self.last_ts = out[-1].get("ts") or self.last_ts
         return out
@@ -490,6 +633,7 @@ class Tailer:
     def read_new(self) -> list[dict]:
         """Return records appended since the last call."""
         out = self._drain_old()
+        looked, self._looked = self._looked, time.time()
         try:
             if self._cur is None:
                 self._open(seek_end=self.from_end)
@@ -505,20 +649,28 @@ class Tailer:
             if how is None:
                 return out
             self.rotations += 1
-            self._know([{"n": len(f.head), "h": f.hash}])
             if how == "moved":
                 # Still written to until the writer reopens: kept, and read.
                 # A second rename while the first file is still kept: that
                 # one is let go (it has been read up to now).
                 if self._old is not None:
-                    self._old[0].close()
+                    self._let_go()
                 now = time.monotonic()
                 self._old = [f, now, now]
             else:
-                out += self._rest_of_copy(f)
-                f.close()
+                rest = self._rest_of_copy(f)
+                if rest is None:
+                    # Nobody knows what came between the last look and the
+                    # truncation.
+                    self.left = [*self.left[-7:], {
+                        "from": looked, "to": time.time(), "why": "gone"}]
+                out += rest or []
+            self._know([_known_by(f.head)])
             self._cur = None
             self._open(seek_end=False)
+            if how == "replaced":
+                self._not_twice(f)
+                f.close()
             if self._cur:
                 out += self._take(self._cur, self._cur.read())
         except OSError as exc:
@@ -528,20 +680,95 @@ class Tailer:
                 self._again.close()
         return out
 
-    def _rest_of_copy(self, f: _File) -> list[dict]:
+    def _not_twice(self, was: _File) -> None:
+        """The file at the path is shorter than it was. If it is the same
+        one all the same (its end was cut, an older copy was put back), only
+        what is newer in it is read."""
+        f = self._cur
+        if f and f.head and f.head == was.head[:len(f.head)]:
+            size = os.fstat(f.fd).st_size
+            f.seek(_seek_time(f.fd, 0, _line_end(f.fd, size),
+                              (self.last_ts or 0) + 1, self.parse))
+
+    def _rest_of_copy(self, f: _File) -> list[dict] | None:
         """Of a file that was copied and truncated: what was written to it
-        before, and not read yet."""
+        before, and not read yet. None: no copy is found."""
         beside = self._beside()
-        fd = self._find({**f.mark(), "at": f.pos}, beside)
-        out: list[dict] = []
-        if fd is not None:
+        # A copy begins like it. If that was half a line, the last copy that
+        # is not of an earlier file.
+        got = [(os.fstat(x).st_mtime, x) for x in beside
+               if f.head and os.fstat(x).st_size >= f.pos
+               and _head_of(x)[:len(f.head)] == f.head
+               and (_known_by(f.head)["n"]
+                    or not self._is_known(_head_of(x)))]
+        fd = max(got)[1] if got else None
+        out: list[dict] | None = None
+        if fd is None:
+            rest = self._rest_of_gz(f)
+            if rest is not None:
+                out, end = self._records(f.buf + rest)
+                if end.strip():
+                    out += self._records(end + b"\n")[0]
+        else:
             g = _File(os.dup(fd), f.pos, f.id)
             g.buf = f.buf
             out = self._take(g, g.read())
             out += self._last_line(g)
             g.close()
+            # The copy's own: what was looked at may have been half a line.
+            self._know([_head(fd)])
         _close_all(beside)
         return out
+
+    def _packed(self) -> list[str]:
+        """The compressed files beside it, the newest first."""
+        folder, base = os.path.split(self.path)
+        got = []
+        for name, _ino in self._look():
+            if name.endswith(".gz") and _ROTATED.fullmatch(name[:-3],
+                                                           len(base)):
+                path = os.path.join(folder, name)
+                with contextlib.suppress(OSError):
+                    got.append((os.stat(path).st_mtime, path))
+        return [path for _, path in sorted(got, reverse=True)]
+
+    def _packed_unread(self, since: float, heads: set[bytes]) -> bool:
+        """Whether there is a compressed file that nobody has read, by its
+        first line: turned and compressed while nothing ran. `heads`: of
+        the files that are read."""
+        for path in self._packed()[:16]:
+            try:
+                with gzip.open(path) as fh:
+                    text = fh.read(MAX_LINE)
+            except (OSError, EOFError, zlib.error):
+                continue
+            rec = self.parse(text.split(b"\n")[0].decode("utf-8", "replace"))
+            head = text[:HEAD_BYTES]
+            if rec and rec["ts"] >= since and head not in heads \
+                    and not self._is_known(head):
+                return True
+        return False
+
+    def _rest_of_gz(self, f: _File) -> bytes | None:
+        """The same from a copy that is compressed already, if it is small:
+        a big one is there uncompressed for as long as that takes."""
+        for path in self._packed():
+            try:
+                if os.path.getsize(path) > GZ_MAX_BYTES:
+                    continue
+                with gzip.open(path) as fh:
+                    head = fh.read(HEAD_BYTES)
+                    if not f.head or head[:len(f.head)] != f.head or (
+                            not _known_by(f.head)["n"]
+                            and self._is_known(head)):
+                        continue
+                    fh.seek(f.pos)
+                    if fh.tell() == f.pos:
+                        self._know([_known_by(head)])
+                        return fh.read()
+            except (OSError, EOFError, zlib.error):
+                continue
+        return None
 
     def tail_last(self, n: int) -> list[dict]:
         """Read the last n parsable records without disturbing the follow
@@ -609,20 +836,31 @@ class Tailer:
         return out
 
     @staticmethod
-    def _find(mark: dict, fds: list[int]) -> int | None:
-        """The file of a mark: its head is the same, and it is at least as
-        long as it was. The one with its inode first, then the longest."""
+    def _find(mark: dict, fds: list[int]) -> tuple[int | None, bool]:
+        """The file of a mark: its head is the same, it is at least as long
+        as it was, and has before the mark's place what it had. The one with
+        its inode first, then the longest.
+
+        Without one, a file with its head or its inode, and True: it was cut
+        short, as by a power cut (what the mark says was on the disk before
+        the log was), or truncated, and has grown again. Where the mark is,
+        there is something else now."""
         got = []
         for fd in fds:
             st = os.fstat(fd)
-            if mark["n"]:
-                ok = st.st_size >= mark["at"] and _digest(
-                    os.pread(fd, mark["n"], 0)) == mark["h"]
-            else:
-                ok = st.st_ino == mark["ino"]       # it was empty then
-            if ok:
-                got.append((st.st_ino != mark["ino"], -st.st_size, fd))
-        return min(got)[2] if got else None
+            here = st.st_ino == mark["ino"]
+            # (Without a head it was empty then.)
+            same = _begins_like(mark, fd) if mark["n"] else here
+            whole = same and st.st_size >= mark["at"] and (
+                "t" not in mark
+                or _digest(_tail(fd, mark["at"])) == mark["t"])
+            if whole or same or here:
+                got.append((0 if whole else 1 if same else 2, not here,
+                            -st.st_size, fd))
+        if not got:
+            return None, False
+        how, *_, fd = min(got)
+        return fd, how > 0
 
     def pieces(self, marks: list[dict]) -> tuple[list[_Piece], bool]:
         """The stretches `marks` say, open to be read, and whether all were
@@ -634,8 +872,8 @@ class Tailer:
         except OSError:
             pass
         for m in marks:
-            fd = self._find(m, fds)
-            if fd is None:
+            fd, cut = self._find(m, fds)
+            if fd is None or cut:
                 whole = False
                 continue
             size = os.fstat(fd).st_size
@@ -694,12 +932,14 @@ class Tailer:
         if cur:
             fds.insert(0, cur.fd)
         used: list[int] = []
+        self.cut, older = None, False
         follow = None               # the newest file that is not at the path
 
-        def upto_end(fd: int, m: dict) -> None:
+        def upto_end(fd: int, m: dict, end: int | None = None) -> None:
             nonlocal follow
-            end = cur.pos if cur and fd == cur.fd else _line_end(
-                fd, os.fstat(fd).st_size)
+            if end is None:
+                end = cur.pos if cur and fd == cur.fd else _line_end(
+                    fd, os.fstat(fd).st_size)
             if m["at"] < end:
                 got.append(_Piece(os.dup(fd), m, m["at"], end, self.parse))
             if cur and fd == cur.fd:
@@ -707,19 +947,48 @@ class Tailer:
             else:
                 follow = (fd, end, m["id"])
         for m in was.get("files") or []:
-            fd = self._find(m, [x for x in fds if x not in used])
+            fd, cut = self._find(m, [x for x in fds if x not in used])
             if fd is None:
                 whole = False
-            else:
-                used.append(fd)
-                upto_end(fd, m)
+                continue
+            used.append(fd)
+            upto = None
+            if cut:
+                size = os.fstat(fd).st_size
+                end = _line_end(fd, size)
+                first, name = _ts_from(fd, 0, end, self.parse)[0], m["id"]
+                other = bool(m["n"]) and not _begins_like(m, fd)
+                if other:
+                    # Not even the beginning is the same: truncated, or
+                    # another file in its inode.
+                    whole = False
+                    name = cur.id if cur and fd == cur.fd else _new_id(fd)
+                at = 0
+                if first is not None and (not other or first < since):
+                    # Of the same time, though: what is newer than the last
+                    # line that was read.
+                    older = older or other
+                    self.cut = since
+                    at = _seek_time(fd, 0, end, since + 1, self.parse)
+                    last = _parsed(self.parse, os.pread(
+                        fd, size - end, end).replace(b"\0", b"").decode(
+                        "utf-8", "replace"))
+                    if last and last["ts"] <= since:
+                        # Only the end of its last line is gone.
+                        upto = size
+                        if at == end:
+                            at = size
+                        if cur and fd == cur.fd:
+                            cur.seek(size)
+                m = {"id": name, "ino": m["ino"], "at": at}
+            upto_end(fd, m, upto)
         # Files nobody has read a line of, by their first line.
-        heads = {os.pread(fd, HEAD_BYTES, 0) for fd in used}
-        fresh, older = [], False
+        heads = {_head_of(fd) for fd in used}
+        fresh = []
         for fd in fds:
             if fd in used:
                 continue
-            head = os.pread(fd, HEAD_BYTES, 0)
+            head = _head_of(fd)
             size = os.fstat(fd).st_size
             first = _ts_from(fd, 0, size, self.parse)[0]
             here = bool(cur) and fd == cur.fd
@@ -727,8 +996,8 @@ class Tailer:
                 continue                        # a copy of one of those
             if first is None and not here:
                 continue                        # not a log
-            if first is not None and (first < since - BACK_SLACK_S or any(
-                    _digest(head[:k["n"]]) == k["h"] for k in self._known)):
+            if first is not None and (first < since - BACK_SLACK_S
+                                      or self._is_known(head)):
                 older = older or here           # put in its place
                 continue
             heads.add(head)
@@ -744,10 +1013,12 @@ class Tailer:
         self._know([_head(fd) for fd in fds if not (cur and fd == cur.fd)])
         _close_all([fd for fd in fds if not (cur and fd == cur.fd)])
         left = []
+        if whole and self._packed_unread(since, heads):
+            whole = False
         if not whole or older:
             left.append({"from": since, "why": "older" if older else "gone",
-                         "to": got[0].ts if got and not older else
-                         time.time()})
+                         "to": got and not older and got[0].ts
+                         or time.time()})
         self.last_ts = (cur and self._last_before(cur.fd, cur.pos)) or (
             got and self._last_before(got[-1].fd, got[-1].to)) or since
         got, cut = self._bounded(got)
@@ -772,24 +1043,14 @@ class Tailer:
             at = p.at
             if p.to - at > room:
                 at = p.to - room
-            if p.ts < first or at > p.at:
-                # Where the first line begins that is not too old.
-                lo, hi = at, p.to
-                while hi - lo > 4 * MAX_LINE:
-                    mid = (lo + hi) // 2
-                    ts, _ = _ts_from(p.fd, mid, p.to, self.parse)
-                    lo, hi = (mid, hi) if ts and ts < first else (lo, mid)
-                at = lo + os.pread(p.fd, MAX_LINE, lo).find(b"\n") + 1 \
-                    if lo > p.at else p.at
-                while at < p.to:
-                    ts, begin = _ts_from(p.fd, at, p.to, self.parse)
-                    if ts is None or ts >= first:
-                        break
-                    at = begin + len(os.pread(p.fd, MAX_LINE, begin).split(
-                        b"\n")[0]) + 1
+            # (0: no line in it can be read, so none of it is too old.)
+            if 0 < p.ts < first or at > p.at:
+                # Where the first line begins that is not too old. (In the
+                # middle of a line, that one is none.)
+                at = _seek_time(p.fd, at, p.to, first, self.parse)
                 if at > p.at:
                     cut = True
-                    p.at = min(at, p.to)
+                    p.at, p.tail = at, _tail(p.fd, at)
                     p.ts = _ts_from(p.fd, p.at, p.to, self.parse)[0] or last
             room -= p.to - p.at
             if p.at < p.to:
@@ -869,6 +1130,9 @@ class MultiTailer:
         """More to read back; stretches of a file that meet become one."""
         by_file: dict[str, list[_Piece]] = {}
         for p in [*pieces, *self._back.get(label, [])]:
+            if p.empty:
+                p.close()
+                continue
             by_file.setdefault(p.id, []).append(p)
         out = []
         for ps in by_file.values():
@@ -898,9 +1162,20 @@ class MultiTailer:
         """The records in these stretches, at once."""
         other = MultiTailer({t.label: t.path for t in self.tailers})
         other.read_again(marks)
+        cut = {t.label: t.cut for t in self.tailers if t.cut is not None}
         out: list[dict] = []
         while other.behind:
-            out += other.read_back(1 << 20)
+            # Of a file that was cut short, what is newer is read back
+            # already (Tailer.resume).
+            out += [r for r in other.read_back(1 << 20)
+                    if r["ts"] <= cut.get(r["source"], r["ts"])]
+        return out
+
+    def live_left(self) -> list[dict]:
+        """What was lost as a log turned, since the last call."""
+        out = [{"log": t.label, **e} for t in self.tailers for e in t.left]
+        for t in self.tailers:
+            t.left = []
         return out
 
     @property
@@ -931,8 +1206,11 @@ class MultiTailer:
         if data is None:
             # Truncated in place meanwhile: the copy beside it has the rest.
             pieces.pop(0)
-            p.close()
             rest, found = t.pieces([p.mark()])
+            if rest and os.fstat(rest[0].fd).st_ino == p.ino:
+                # The same file, which could not be read: not for ever.
+                rest, found = [], False
+            p.close()
             pieces[:0] = rest
             if not found:
                 self.left.append({"log": t.label, "from": p.ts,

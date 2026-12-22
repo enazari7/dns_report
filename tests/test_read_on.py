@@ -1042,3 +1042,529 @@ def test_nothing_that_resuming_meets_stops_the_recording(cfg, monkeypatch,
     dashboard(cfg)
     assert recorded(cfg) == Counter(proxy.names[n:])
     assert counted(cfg)[3] == Counter(proxy.names[n + 3:])
+
+
+# --------------------------------------------------------------------------
+# after a power cut, and other rare ends
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("after", [2, 3, 60])
+@pytest.mark.parametrize("nuls", [0, 700, 9000, 300_000])
+def test_a_log_that_a_power_cut_made_shorter(cfg, after, nuls):
+    """How far it was read was on the disk, its last lines were not. It is
+    shorter then, or longer again with other lines; both readers go on with
+    the first line that is newer."""
+    proxy = Proxy(cfg)
+    record(cfg)
+    dashboard(cfg)
+    proxy.log(100)
+    record(cfg)
+    dashboard(cfg)
+    p = pathlib.Path(cfg.https_log)
+    p.write_text("".join(p.read_text().splitlines(True)[:-30])
+                 + "\0" * nuls)
+    proxy.log(after)
+    c = record(cfg, proxy.t)
+    dashboard(cfg)
+    assert recorded(cfg) == each_once(proxy) and c.left == []
+    all_counted(cfg, proxy)
+    proxy.log(5)
+    record(cfg, proxy.t)
+    dashboard(cfg)
+    assert recorded(cfg) == each_once(proxy)
+    all_counted(cfg, proxy)
+
+
+def test_a_power_cut_with_rows_still_to_be_read_back(cfg):
+    """The logs were being read back when it came: what is still there of
+    that is read, and what is new, each once."""
+    proxy = Proxy(cfg)
+    record(cfg)
+    dashboard(cfg)
+    proxy.log(300)
+    c = recorder(cfg, proxy.t)
+    st = AppState(cfg)
+    st.resume_logs()
+    proxy.log(20)
+    c.read_log()
+    c.tail.read_back = lambda limit=0: slog.MultiTailer.read_back(
+        c.tail, 20_000)
+    c._step_back()
+    c.minute()
+    st._count_logs(st.tailer.read_new())
+    st._count_logs(st.tailer.read_back(20_000), old=True)
+    assert c.tail.behind and st.tailer.behind
+    st.store.close()
+    c.writer.close()
+    had = recorded(cfg) + Counter()
+    p = pathlib.Path(cfg.https_log)
+    lines = p.read_text().splitlines(True)
+    p.write_text("".join(lines[:200]))      # 56 lines are gone for good
+    proxy.log(90)
+    there = in_the_logs(cfg)
+    record(cfg, proxy.t)
+    dashboard(cfg)
+    got = recorded(cfg)
+    assert max(got.values()) == 1
+    assert got.keys() == there.keys() | had.keys()
+    assert max(counted(cfg)[3].values()) == 1
+    assert counted(cfg)[3].keys() >= there.keys()
+
+
+def test_the_same_log_put_back_shorter_while_it_is_read(cfg):
+    proxy = Proxy(cfg)
+    record(cfg)
+    proxy.log(40)
+    c = recorder(cfg, T0 + 3600)
+    while c.tail.behind:
+        c._step_back()
+    p = pathlib.Path(cfg.https_log)
+    text = p.read_text()
+    p.write_text("".join(text.splitlines(True)[:-9]))
+    c.read_log()
+    proxy.log(5)
+    c.read_log()
+    c.minute()
+    c.writer.close()
+    assert recorded(cfg) == each_once(proxy)
+
+
+def test_a_line_in_a_log_that_was_renamed_empty(cfg, monkeypatch):
+    """Its head was not known when it was renamed, and is when it is let
+    go: to the next start it is no new file."""
+    proxy = Proxy(cfg)
+    c = recorder(cfg, T0 + 3600)
+    st = AppState(cfg)
+    st.resume_logs()
+
+    def read():
+        c.read_log()
+        st._count_logs(st.tailer.read_new())
+    renamed(cfg.https_log)
+    read()
+    with open(cfg.https_log + ".1", "a") as fh:
+        fh.write(proxy.line())
+    read()
+    monkeypatch.setattr(slog.Tailer, "OLD_QUIET_S", 0)
+    read()
+    read()
+    assert c.tail.tailers[0]._old is None
+    c.minute()
+    c.writer.close()
+    st.store.close()
+    record(cfg)
+    dashboard(cfg)
+    assert recorded(cfg) == each_once(proxy)
+    all_counted(cfg, proxy)
+
+
+@pytest.mark.parametrize("size", ["small", "big"])
+def test_a_truncated_log_whose_copy_is_compressed_already(cfg, monkeypatch,
+                                                          size):
+    """Between two looks: its last lines are in the .gz. If that is too big
+    to be read, it is said."""
+    import gzip
+
+    from smartdns_dash.activity import overview
+    if size == "big":
+        monkeypatch.setattr(slog, "GZ_MAX_BYTES", 10)
+    proxy = Proxy(cfg)
+    c = recorder(cfg, T0 + 3600)
+    proxy.log(20)
+    c.read_log()
+    n = len(proxy.names)
+    proxy.log(4)
+    for p in proxy.paths.values():
+        data = pathlib.Path(p).read_bytes()
+        pathlib.Path(p + ".1.gz").write_bytes(gzip.compress(data))
+        os.truncate(p, 0)
+    c.read_log()
+    proxy.log(4)
+    c.read_log()
+    c.minute()
+    c.write_status()
+    c.writer.close()
+    cfg.activity_enabled = True
+    codes = [p["code"] for p in overview.header(cfg, T0 + 3600)["problems"]]
+    if size == "small":
+        assert recorded(cfg) == each_once(proxy) and c.left == []
+        assert "left_out" not in codes
+    else:
+        assert recorded(cfg) == Counter(proxy.names[:n] + proxy.names[n + 4:])
+        assert {e["why"] for e in c.left} == {"gone"} and "left_out" in codes
+        # Also to the recorder after this one.
+        assert record(cfg).left == c.left
+
+
+def test_yesterday_is_not_archived_before_it_is_read_back(cfg):
+    """Off over midnight, with the log over its size limit."""
+    proxy = Proxy(cfg)
+    record(cfg)
+    proxy.log(400)
+    record(cfg, proxy.t)
+    proxy.log(900)
+    cfg.activity_max_gb, cfg.activity_max_share = 1e-5, 0
+    c = recorder(cfg, proxy.t + 5)
+    c.check_disk()                          # as it starts
+    c.hour()
+    assert c.capped and c.disk["why"] == "limit"
+    while c.tail.behind:
+        assert c._step_back()               # it does not wait for room
+    c.minute()
+    assert store.days(cfg.activity_dir)[store.day_of(T0)]["kind"] == "archive"
+    c.writer.close()
+    assert c.writer.late == 0 and recorded(cfg) == each_once(proxy)
+
+
+def test_nor_while_the_capture_does_not_open(cfg):
+    """No recorder runs, the dashboard tidies: the next one still has to
+    read it back."""
+    proxy = Proxy(cfg)
+    proxy.log(5)
+    record(cfg)
+    proxy.log(400)
+    record(cfg, proxy.t)
+    proxy.log(900)
+    cfg.activity_max_gb, cfg.activity_max_share = 1e-5, 0
+    store.tidy(cfg, proxy.t + 5)
+    cfg.activity_max_gb = 0
+    record(cfg, proxy.t)
+    got = recorded(cfg)
+    assert got == Counter(proxy.names[5:])
+    # Switched off, nothing waits for it.
+    cfg.activity_max_gb = 1e-5
+    store.forget_position(cfg.activity_dir)
+    store.tidy(cfg, proxy.t + 5)
+    assert store.days(cfg.activity_dir)[store.day_of(T0)]["kind"] == "archive"
+
+
+def test_a_disk_full_as_a_day_is_begun(cfg, monkeypatch):
+    """A file with its tables and nothing else is a new one: nobody else
+    began it, and what does not fit stays in memory."""
+    base, day = cfg.activity_dir, store.day_of(T0)
+    proxy = Proxy(cfg)
+    record(cfg)
+    proxy.log(20)
+    path = store.hot_path(base, day)
+    db = sqlite3.connect(path)
+    db.executescript(store.SCHEMA)
+    db.close()
+    c = recorder(cfg, T0 + 3600)
+    real, full = store.open_day, [2]
+
+    class Db:
+        def __init__(self, db):
+            self.db = db
+
+        def __getattr__(self, name):
+            return getattr(self.db, name)
+
+        def execute(self, sql, *a):
+            if full[0] and sql.startswith(("DELETE FROM meta", "BEGIN")):
+                full[0] -= 1
+                raise sqlite3.OperationalError("database or disk is full")
+            return self.db.execute(sql, *a)
+    monkeypatch.setattr(store, "open_day", lambda p, write: Db(
+        real(p, write)) if write else real(p, write))
+    while c.tail.behind:
+        c._step_back()
+    for _ in range(3):
+        c.minute()                          # and never an error of its own
+    c.writer.close()
+    assert store.meta(path, "writer") and store.meta(path, "counted")
+    proxy.log(5)
+    record(cfg)
+    assert recorded(cfg) == each_once(proxy)
+
+
+def test_a_recount_that_never_began_is_no_error(tmp_path, monkeypatch):
+    """A day of 1.7 is counted beside the writer; the disk is full."""
+    w = store.Writer(str(tmp_path))
+    w.add_conn(T0, CLIENTS[0], "a.example.com", 1, 1, 1, 0, ended=True)
+    w.flush()
+    w.close()
+    path = store.hot_path(str(tmp_path), store.day_of(T0))
+    with contextlib.closing(sqlite3.connect(path)) as db, db:
+        db.execute("DELETE FROM meta WHERE k IN ('counted', 'writer')")
+    monkeypatch.setattr(store._Recount, "start", lambda self: (
+        _ for _ in ()).throw(sqlite3.OperationalError("disk is full")))
+    w = store.Writer(str(tmp_path))
+    w.add_conn(T0, CLIENTS[0], "b.example.com", 1, 1, 1, 0, ended=True)
+    with pytest.raises(sqlite3.OperationalError):
+        w.flush()
+    assert w.pending == 1 and w.open_days() == []
+
+
+def test_a_day_of_17_that_is_counted_is_not_somebody_elses(cfg):
+    base = cfg.activity_dir
+    proxy = Proxy(cfg)
+    w = store.Writer(base)
+    w.add_conn(T0, CLIENTS[0], "old.example.com", 1, 1, 1, 0, ended=True)
+    w.flush()
+    w.close()
+    path = store.hot_path(base, store.day_of(T0))
+    with contextlib.closing(sqlite3.connect(path)) as db, db:
+        db.execute("DELETE FROM meta WHERE k IN ('counted', 'counts')")
+    c = recorder(cfg, T0 + 3600)
+    proxy.log(5)
+    c.read_log()
+    c.minute()
+    c.writer.close()
+    assert store.day_counts(path)["conns"] == 6
+    proxy.log(5)
+    record(cfg)
+    got = recorded(cfg)
+    assert got == each_once(proxy) + Counter(["old.example.com"])
+
+
+def test_what_was_left_out_is_said_for_a_week_and_gap_by_gap(cfg):
+    from smartdns_dash.activity import overview
+    t = [T0]
+    c = coll.Collector(cfg, capture=NoPackets, where=here,
+                       clock=lambda: t[0])
+    c._note_left([
+        {"log": "https", "from": T0 - 9000, "to": T0 - 8000, "why": "gone"},
+        {"log": "http", "from": T0 - 8500, "to": T0 - 7900, "why": "gone"},
+        {"log": "https", "from": T0 - 500, "to": T0 - 400, "why": "long"}])
+    cfg.activity_enabled = True
+
+    def said():
+        c.write_status()
+        h = overview.header(cfg, t[0])
+        return [p["text"]["en"] for p in h["problems"]
+                if p["code"] == "left_out"]
+    two = said()
+    assert len(two) == 2 and "compressed" in two[0] and "longer" in two[1]
+    t[0] += coll.LEFT_KEPT_S - 450          # it never stopped meanwhile
+    assert len(said()) == 1
+    t[0] += 100
+    assert said() == []
+    c.writer.close()
+
+
+def test_newest_rows_while_older_ones_are_read_back(cfg):
+    first = (T0 // 3600) * 3600
+    w = store.Writer(cfg.activity_dir)
+    ip = CLIENTS[0]
+    for i in range(8):
+        w.add_dns(first + 1805, ip, f"dns{i}.example.com", 1, 0, True)
+    w.add_conns([(first + 1800 + i, ip, f"now{i}.example.com", 1, 1, 0.1, 0)
+                 for i in range(30)], live={})
+    w.flush()
+    w.add_conns([(first + 300 + i, ip, f"old{i}.example.com", 1, 1, 0.1, 0)
+                 for i in range(300)], back={})
+    w.flush()
+    w.close()
+    day = store.day_of(first)
+    hd = store.HotDay(store.hot_path(cfg.activity_dir, day), day)
+    assert [r["name"] for r in hd.newest(5)] == [
+        f"now{i}.example.com" for i in range(29, 24, -1)]
+    hd.close()
+
+
+def test_the_position_outlives_the_rows_that_were_pruned(cfg):
+    """A quiet server: its newest row gets too old for the history."""
+    proxy = Proxy(cfg, time.time() - 20 * DAY)
+    dashboard(cfg)
+    proxy.log(5)
+    st = dashboard(cfg)
+    st = AppState(cfg)
+    st.store.begin_run()
+    assert st.resume_logs()
+    assert st.store.prune(force=True)["traffic"] > 0
+    st.store.close()
+    proxy.t = time.time() - 5
+    proxy.log(4, 1)
+    st = AppState(cfg)
+    st.store.begin_run()
+    assert st.resume_logs() and st.tailer.behind
+    st._read_logs_back(5)
+    st.store.close()
+    assert counted(cfg)[3] == Counter(proxy.names[-4:])
+    # One that did not fit does not begin to: an older version counted.
+    an_older_version(cfg, proxy, 2)
+    s = Store(cfg.history_path)
+    s.prune(force=True)
+    assert s.log_position() is None
+    s.close()
+
+
+def test_a_check_says_what_is_not_in_the_log_yet(cfg, monkeypatch):
+    """No all-clear and no "nothing" about a time that is not written yet,
+    was not recorded, or is still being read back."""
+    from smartdns_dash.activity import overview
+    now = T0 + 600
+    proxy = Proxy(cfg, T0 - 3600)
+    record(cfg, now - 60)
+    proxy.log(600)
+    c = recorder(cfg, now)
+    c.minute()
+    c.write_status()
+    cfg.activity_enabled = True
+
+    def check(at, ip=CLIENTS[0], **kw):
+        gaps = overview.gaps_in(overview.log_gaps(cfg, now), at - 300,
+                                at + 301)
+        return [(f["code"], f["text"]["en"] + f["fix"]["en"])
+                for f in views.complaint(cfg.activity_dir, ip, at, 300,
+                                         gaps=gaps, **kw)["findings"]]
+    # Now: written until a moment ago. An hour ago: still being read back.
+    for ip in (CLIENTS[0], "192.0.2.99"):
+        got = check(now, ip)
+        assert {code for code, _ in got} == {"gap"}
+        assert "again in a minute" in got[0][1]
+        (code, text), = check(T0 - 3000, ip)
+        assert code == "gap" and "read from" in text
+    while c.tail.behind:
+        c._step_back()
+    c.minute()
+    c.write_status()
+    assert [f for f, _ in check(T0 - 3000)] == ["clean"]
+    assert [f for f, _ in check(T0 - 3000, "192.0.2.99")] == ["silent"]
+    # What it did find stays.
+    c.writer.add_conn(now - 5, CLIENTS[0], "bad.example.com", 1, 1, 1, 1)
+    c.minute()
+    assert [f for f, _ in check(now)] == ["gap", "conn_failed"]
+    # Nothing is recorded any more.
+    c.writer.close()
+    coll.write_stopped(cfg, c.status(), "it broke", clock=lambda: now)
+    assert "log ends at" in check(now)[0][1]
+    # A server that never recorded, and a status file of 1.9.5.
+    os.unlink(coll.status_path(cfg))
+    assert overview.log_gaps(cfg, now) == []
+    pathlib.Path(coll.status_path(cfg)).write_text(json.dumps(
+        {"state": "recording", "updated": now - 20, "pid": os.getpid()}))
+    assert overview.log_gaps(cfg, now)[0].t0 == now - 140
+
+
+def test_a_torn_line_does_not_hide_what_is_before_it(cfg):
+    """A log that ends in the middle of a line, after a power cut: what was
+    still to be read back of it is no longer time ago for that. And the next
+    line, in the same line of the file, is read."""
+    proxy = Proxy(cfg)
+    record(cfg)
+    dashboard(cfg)
+    proxy.log(200)
+    c = recorder(cfg, proxy.t)              # it reads nothing back
+    proxy.log(5)
+    c.read_log()
+    c.minute()
+    c.writer.close()
+    p = pathlib.Path(cfg.https_log)
+    lines = p.read_text().splitlines(True)
+    # Cut in the name, which so looks like one that goes on.
+    p.write_text("".join(lines[:-1]) + lines[-1].split(".example")[0])
+    proxy.log(1, 30, to=cfg.https_log)
+    proxy.log(1, 30, to=cfg.https_log)
+    c = record(cfg, proxy.t)
+    assert c.left == [] and recorded(cfg) == each_once(proxy)
+    dashboard(cfg)
+    torn = lines[-1].split("[")[-1].split("]")[0]        # nobody had read it
+    assert counted(cfg)[3] == each_once(proxy) - Counter([torn])
+
+
+def test_a_log_that_begins_with_zeroes_is_known_by_what_follows(cfg):
+    proxy = Proxy(cfg)
+    record(cfg)
+    dashboard(cfg)
+    for path in proxy.paths.values():
+        pathlib.Path(path).write_bytes(b"\0" * 3000)
+    proxy.log(30)
+    record(cfg)
+    dashboard(cfg)
+    proxy.log(5)
+    for path in proxy.paths.values():
+        truncated(path)
+    proxy.log(5)
+    c = record(cfg)
+    dashboard(cfg)
+    assert recorded(cfg) == each_once(proxy) and c.left == []
+    all_counted(cfg, proxy)
+
+
+def test_a_log_that_was_empty_then_turned_and_compressed(cfg):
+    """While nothing ran: the file at the path is the same, and empty again.
+    Only the .gz beside it says that there was more."""
+    import gzip
+    proxy = Proxy(cfg)
+    record(cfg)
+    proxy.log(20)
+    for p in proxy.paths.values():
+        data = pathlib.Path(p).read_bytes()
+        pathlib.Path(p + ".1.gz").write_bytes(gzip.compress(data))
+        os.truncate(p, 0)
+    n = len(proxy.names)
+    proxy.log(5)
+    c = record(cfg)
+    assert {e["why"] for e in c.left} == {"gone"}
+    assert recorded(cfg) == Counter(proxy.names[n:])
+    # One that was read before it was compressed is no news.
+    left = c.left
+    for p in proxy.paths.values():
+        data = pathlib.Path(p).read_bytes()
+        os.rename(p + ".1.gz", p + ".2.gz")
+        pathlib.Path(p + ".1.gz").write_bytes(gzip.compress(data))
+    assert record(cfg).left == left
+
+
+def test_a_log_turned_when_half_a_line_of_it_was_read(cfg):
+    """Every log begins like that half line: the copy is told from the ones
+    before it, and is not read again at the next start."""
+    proxy = Proxy(cfg)
+    proxy.log(5)
+    truncated(cfg.https_log)
+    c = recorder(cfg, T0 + 3600)
+    n = len(proxy.names)
+    line = proxy.line()
+    with open(cfg.https_log, "a") as fh:
+        fh.write(line[:11])
+    c.read_log()
+    with open(cfg.https_log, "a") as fh:
+        fh.write(line[11:])
+    os.rename(cfg.https_log + ".1", cfg.https_log + ".2")
+    truncated(cfg.https_log)
+    c.read_log()
+    c.minute()
+    c.writer.close()
+    record(cfg)
+    assert recorded(cfg) == Counter(proxy.names[n:])
+
+
+def test_a_stretch_that_cannot_be_read_is_not_tried_for_ever(cfg,
+                                                             monkeypatch):
+    proxy = Proxy(cfg)
+    record(cfg)
+    proxy.log(20)
+    c = recorder(cfg, T0 + 3600)
+    monkeypatch.setattr(slog._Piece, "read", lambda self, limit: None)
+    steps = 0
+    while c.tail.behind:
+        c._step_back()
+        steps += 1
+        assert steps < 10
+    assert {e["why"] for e in c.left} == {"gone"}
+    c.writer.close()
+
+
+def test_zeroes_alone_are_nothing_to_read_back(cfg):
+    """A log that a power cut made all zeroes, more than are looked past in
+    one go: the next file in its place is read once, not once more for
+    them."""
+    proxy = Proxy(cfg)
+    record(cfg)
+    dashboard(cfg)
+    for path in proxy.paths.values():
+        pathlib.Path(path).write_bytes(b"\0" * 300_000)
+    c = recorder(cfg, T0 + 3600)            # killed before it reads back
+    st = AppState(cfg)
+    st.resume_logs()
+    assert not c.tail.behind and not st.tailer.behind
+    c.writer.close()
+    st.store.close()
+    for path in proxy.paths.values():
+        os.truncate(path, 0)
+    proxy.log(40)
+    record(cfg)
+    dashboard(cfg)
+    assert recorded(cfg) == each_once(proxy)
+    all_counted(cfg, proxy)

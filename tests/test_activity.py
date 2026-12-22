@@ -4176,7 +4176,10 @@ def test_a_clock_set_back_stops_no_timer(act_cfg, deployment, log_line):
     c.write_status = lambda: (said.append((ticks[0], wall[0])), write())
     c.read_log = lambda: logs.append(ticks[0])
     c.run(until=lambda: ticks[0] > 520)
-    assert [t for t, _ in said] == [100, 160, 220, 280, 340, 400, 460, 520]
+    minutes = [100, 160, 220, 280, 340, 400, 460, 520]
+    # Each minute, and once more as soon as the minute is in the files.
+    assert [t for t, _ in said if t in minutes] == minutes
+    assert len(said) <= 2 * len(minutes) + 1
     assert len(logs) >= 400
     st = coll.read_status(act_cfg)
     assert st["written"]["dns"] > 0 and st["recent"]["s"] == 421
@@ -4710,3 +4713,59 @@ def test_a_refusal_in_fixed_words_comes_in_both_languages(seeded):
     two = i18n.PLAN_EXPIRED["en"] + " | " + i18n.PLAN_OTHER_ROUTE["en"]
     assert i18n.other_words(two).count(" | ") == 1
     assert i18n.other_words(two + " | dns-02 did not answer") == ""
+
+
+@pytest.mark.parametrize("ago", [(40, 41), (3, 4)])
+def test_an_old_gap_in_the_log_is_no_jump_of_the_clock(act_cfg, ago):
+    """The first start of 1.9.6 on a log with days missing, long ago or
+    lately: nothing waits, and nothing is said."""
+    base, now = act_cfg.activity_dir, time.time()
+    for n in range(0, 46):
+        if n not in ago:
+            _fill(base, int(now) - 86400 * n, n_ips=1)
+    c = coll.Collector(act_cfg, capture=FakeCapture, where=HERE)
+    c.hour()
+    c.write_status()
+    assert "clock" not in _problems(act_cfg, now)[0]
+    assert store.Clock(base).look(now) == now
+    # Nor of a day that a clock long put right has left behind.
+    os.unlink(os.path.join(base, store.Clock.FILE))
+    _fill(base, int(now) + 86400 * 400, n_ips=1)
+    assert store.Clock(base).now(now, store.days(base)) == now
+
+
+def test_a_first_look_after_a_long_time_off_is_no_news(act_cfg):
+    """It waits its day all the same; a jump after that is news."""
+    base, now = act_cfg.activity_dir, time.time()
+    for n in (60, 50, 40):
+        _fill(base, int(now) - 86400 * n, n_ips=1)
+    act_cfg.activity_keep_days = 30
+    act_cfg.activity_hot_days = 10
+    clock = store.Clock(base, lambda: t[0])
+    t = [0.0]
+    store.housekeeping(base, now, store.Policy.of(act_cfg), 0,
+                       pace=store.Pace(), clock=clock)
+    assert store.Clock(base).look(now) < now - 30 * 86400
+    assert "clock" not in _problems(act_cfg, now)[0]
+    t[0] = 60
+    assert clock.now(now + 60 + 90 * 86400) < now
+    assert "clock" in _problems(act_cfg, now + 60 + 90 * 86400)[0]
+
+
+def test_the_rows_view_says_until_when_the_log_is_written(seeded):
+    now = time.time()
+    st = {"state": "recording", "updated": now, "pid": os.getpid(),
+          "started": now - 900, "written_until": now - 40}
+    seeded.activity_enabled = True
+    coll.write_file(seeded, st)
+    with _app(seeded) as c:
+        _login(c, *LOGS)
+        for body in ({"view": "rows", "ip": CLIENT, "range": "today"},
+                     {"view": "slice", "range": "1h"}):
+            notes = _search(c, **body)["result"]["notes"]
+            assert ["not in the log yet" in n["en"] for n in notes] == [True]
+        res = _search(c, view="rows", ip=CLIENT, range="yesterday")["result"]
+        assert not any("not in the log yet" in n["en"] for n in res["notes"])
+        at = time.strftime("%Y-%m-%dT%H:%M", time.localtime(now))
+        res = _search(c, view="complaint", ip="192.0.2.99", at=at)["result"]
+        assert [f["code"] for f in res["findings"]] == ["gap"]

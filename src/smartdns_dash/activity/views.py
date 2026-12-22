@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import time
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 
 from ..i18n import M
@@ -425,10 +425,12 @@ def _open_too(text: dict) -> dict:
 def complaint(base: str, ip: str, at: int, window: int = COMPLAINT_WINDOW_S,
               site: str = "", listed: Callable[[str], bool] = lambda n: False,
               cancelled: Cancel = _never,
-              progress: Progress = _quiet) -> dict:
+              progress: Progress = _quiet, gaps: Iterable = ()) -> dict:
     """What one address did around one moment, and what that suggests.
 
-    `listed(name)` says whether the name is on the domain list now."""
+    `listed(name)` says whether the name is on the domain list now. `gaps`:
+    of what in this window the log does not have everything, or not yet
+    (overview.Gap)."""
     w = complaint_window(at, window, ip)
     rows = sorted(search.rows(base, w, cancelled, progress),
                   key=lambda r: (r["t"], r["kind"] == "conn"))
@@ -440,8 +442,11 @@ def complaint(base: str, ip: str, at: int, window: int = COMPLAINT_WINDOW_S,
     ctx = {}
     # Without all that was on, nothing is said of what is not there: only
     # what was found.
-    whole = not w.unread
-    if not whole:
+    gaps = list(gaps)
+    whole = not w.unread and not gaps
+    findings += [{"level": "warn", "code": "gap", "text": g.text,
+                  "fix": g.fix} for g in gaps]
+    if w.unread:
         lost = search.warnings(w)
         findings.append({
             "level": "warn", "code": "unread",
@@ -454,7 +459,7 @@ def complaint(base: str, ip: str, at: int, window: int = COMPLAINT_WINDOW_S,
                      "این همهٔ جواب نیست: آن‌چه پیدا شد پایین است، و آن‌چه نیست "
                      "شاید در آن فایل باشد. `smartdns-dashboard activity "
                      "status` می‌گوید پوشهٔ لاگ کجاست.")})
-    elif not rows:
+    elif not rows and whole:
         ctx = _around(base, ip, at, w, cancelled)
         findings.append({
             "level": "bad", "code": "silent",

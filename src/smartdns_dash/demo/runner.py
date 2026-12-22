@@ -442,7 +442,7 @@ async def _record_once(cfg, w, rng, started: float, last: int | None,
     coll.write_file(cfg, {
         "pid": os.getpid(), "started": started, "updated": now,
         "state": "recording", "written": dict(w.written),
-        "dropped": 0, "not_kept": 0,
+        "dropped": 0, "not_kept": 0, "written_until": now,
         "disk": store.disk(cfg.activity_dir, 85, store.Policy.of(cfg)),
         "interfaces": {"interfaces": ["eth0"], "source": "sockets",
                        "addresses": ["192.0.2.53"], "unmatched": []},

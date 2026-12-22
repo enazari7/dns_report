@@ -76,6 +76,9 @@ HOUSEKEEPING_S = 3600
 # A day whose file is damaged is tried again after this long (and at each
 # start), not every hour: reading up to the damage may take a minute.
 DAMAGED_RETRY_S = 86400
+# How long after it came a row may still be on its way to the recorder: the
+# logs are read every second, and the kernel's ring twice a second.
+READ_LATE_S = 2
 # Reading back what the proxy logged while no recorder ran: this share of the
 # writer thread's time, and written whenever so many rows wait.
 BACK_SHARE = 0.2
@@ -266,9 +269,14 @@ class Collector:
         self.tail = slog.MultiTailer(cfg.log_files, from_end=True)
         # What was left out of what is read back, for a while.
         self.left: list[dict] = []
-        # The days it writes to meanwhile, and whether it has just ended.
+        self._left_lock = threading.Lock()
+        # The days it writes to meanwhile.
         self._back_days: set[str] = set()
-        self._told_back = False
+        # The writer has news for the status file: written, or read back.
+        self._say = False
+        # Until when everything is in the files, but for what is read back.
+        self.written_until: float | None = (read_status(cfg) or {}).get(
+            "written_until")
         self.back_rows = 0
         self._list_mtime = -1.0
         self._listed: frozenset[str] = frozenset()
@@ -298,6 +306,9 @@ class Collector:
         self._cv = threading.Condition()
         self._quit = False
         self._failed: BaseException | None = None
+        # Its first look, before a row of now begins a day.
+        self._try("clock", lambda: self.time.now(self.clock(),
+                                                 store.days(self.base)))
         self._open_logs()
 
     # -- the proxy's logs ----------------------------------------------
@@ -324,8 +335,7 @@ class Collector:
             at = store.Resume(days=at.days, conns=at.conns, seq=at.seq)
         self.writer.go_on(at)
         self.tail.resume(at.state)
-        self.left = [e for e in (at.state or {}).get("left") or []
-                     if e["to"] > self.clock() - LEFT_KEPT_S]
+        self.left = list((at.state or {}).get("left") or [])
         # Written for some days and not for others when it was killed.
         rows: list[tuple] = []
         for older, only in at.again:
@@ -342,12 +352,20 @@ class Collector:
 
     def _keep_logs(self, rows: list[tuple], back: bool = False) -> None:
         """Rows of the logs, and how far they are read with them."""
-        self.left += self.tail.left
+        self._note_left(self.tail.left)
         self.tail.left = []
         logs = {"live": self.tail.live_state()}
         if back:
             logs.update(back=self.tail.back_state(), left=self.left)
         self.writer.add_conns(rows, **logs)
+
+    def _note_left(self, more: list[dict]) -> bool:
+        """What was left out, for a while; from both threads."""
+        since = self.clock() - LEFT_KEPT_S
+        with self._left_lock:
+            left = [e for e in [*self.left, *more] if e["to"] > since][-20:]
+            changed, self.left = left != self.left, left
+        return changed
 
     @staticmethod
     def _rows(recs: list[dict]) -> list[tuple]:
@@ -389,26 +407,31 @@ class Collector:
         if self.capped:
             self.not_kept += len(rows)
             rows = []
-        self.writer.add_conns(rows, live=self.tail.live_state())
+        more = self._note_left(self.tail.live_left())
+        self.writer.add_conns(rows, live=self.tail.live_state(),
+                              **({"left": self.left} if more else {}))
         return len(rows)
 
     def _step_back(self) -> bool:
         """The next piece of what the proxy logged while no recorder ran.
         False: there is none, or nothing is kept now."""
-        if self.capped or not self.tail.behind \
+        # Stopped at the size limit it goes on: a day is not archived, which
+        # makes room, before its connections are read back.
+        if self.capped and self.disk.get("why") != "limit" \
+                or not self.tail.behind \
                 or self.writer.pending >= 2 * BACK_ROWS:    # it cannot write
             return False
         recs = self._rows(self.tail.read_back())
         self._back_days.update({store.day_of(r[0]) for r in recs})
         self.back_rows += len(recs)
-        self.left += self.tail.left
+        self._note_left(self.tail.left)
         self.tail.left = []
         self.writer.add_conns(recs, back=self.tail.back_state(),
                               left=self.left)
         if self.writer.pending >= BACK_ROWS or not self.tail.behind:
             self._try("write", self.writer.flush)
         if not self.tail.behind:
-            self._told_back = True          # the status file says so at once
+            self._say = True          # the status file says so at once
         return True
 
     # -- the minute and the hour ---------------------------------------
@@ -440,9 +463,16 @@ class Collector:
         else:
             self.trouble.pop(what, None)
 
+    def _flush(self) -> None:
+        at = self.clock()
+        self._try("write", self.writer.flush)
+        if "write" not in self.trouble:
+            # What came a moment before may not have been read by then.
+            self.written_until, self._say = at - READ_LATE_S, True
+
     def _write_minute(self) -> None:
         """What came since the last time, to the disk."""
-        self._try("write", self.writer.flush)
+        self._flush()
         now = self.clock()
         # A minute late: the last answers of the hour are in it by then. An
         # hour that is still read back is merged when that is done, once.
@@ -467,6 +497,15 @@ class Collector:
         self._write_minute()
         self._try("disk", lambda: self.check_disk(make_room=True))
 
+    def _days_in_use(self) -> list[str]:
+        """The days that must stay as they are: open, with rows in memory,
+        or not read back yet."""
+        out = {*self.writer.open_days(), *self.writer.waiting_days()}
+        if (back := self.tail.back_ts()) is not None:
+            out.update(d for d in store.days(self.base)
+                       if d >= store.day_of(back))
+        return sorted(out)
+
     def _between(self, day: str) -> None:
         """Between two batches of a day being archived: the minute's
         writing, if it is due, or the end, if the recorder has to stop."""
@@ -487,7 +526,7 @@ class Collector:
         try:
             done = store.housekeeping(
                 self.base, now, store.Policy.of(self.cfg), total,
-                self.writer.open_days, between=self._between,
+                self._days_in_use, between=self._between,
                 skip=[d for d, e in self.bad_days.items()
                       if e["damaged"]
                       and self.timer() - e["ts"] < DAMAGED_RETRY_S],
@@ -509,7 +548,7 @@ class Collector:
         self.last_housekeeping = (self.last_housekeeping + done)[-20:]
 
     def hour(self) -> None:
-        self._try("write", self.writer.flush)
+        self._flush()
         self._try("housekeeping", self._housekeeping)
         self._try("disk", self.check_disk)
 
@@ -551,7 +590,7 @@ class Collector:
                        "dropped": mark[3] - first[3]},
             "disk": self.disk,
             "housekeeping": self.last_housekeeping[-20:],
-            "error": "",
+            "error": "", "written_until": self.written_until,
             "trouble": dict(self.trouble), "bad_days": {
                 **{d: {"why": why, "what": "merge", "damaged": True}
                    for d, why in self.writer.broken_days().items()},
@@ -615,7 +654,7 @@ class Collector:
             self._failed = exc
             self.stopping = True
         finally:
-            self._try("write", self.writer.flush)
+            self._flush()
             for day in self.writer.open_days():
                 self._try("close", lambda day=day: self.writer.close_day(day))
 
@@ -641,8 +680,8 @@ class Collector:
                     self.ask("minute")
                     self.write_status()
                     next_minute = now + FLUSH_S
-                if self._told_back:
-                    self._told_back = False
+                if self._say:
+                    self._say = False
                     self.write_status()
                 if self._next_day is not None and now >= self._next_day:
                     self._next_day = None

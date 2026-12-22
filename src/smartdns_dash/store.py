@@ -1195,9 +1195,8 @@ class Store:
         cutoff = now - self.retention_days * 86400
         bucket_cutoff = int(cutoff)
         out = {}
+        out.update(self._prune_traffic(bucket_cutoff))
         for table, col, val in (
-            ("traffic", "bucket", bucket_cutoff),
-            ("sni_traffic", "bucket", bucket_cutoff),
             ("audit", "ts", cutoff),
             ("ping_minutes", "ts", bucket_cutoff),
         ):
@@ -1219,6 +1218,41 @@ class Store:
         cur = self._exec("DELETE FROM domain_registry WHERE last_seen < ?",
                          (now - 365 * 86400,))
         out["domain_registry"] = cur.rowcount if cur is not None else 0
+        return out
+
+    def _prune_traffic(self, cutoff: int) -> dict:
+        """With the newest rows gone, what is kept beside the logs' position
+        to know them by (_traffic_mark) changes, in the same transaction."""
+        out = {"traffic": 0, "sni_traffic": 0}
+        if not self.enabled or self._conn is None:
+            return out
+        before = self._newest
+        try:
+            with self._lock, self._conn:
+                for table in out:
+                    out[table] = self._conn.execute(
+                        f"DELETE FROM {table} WHERE bucket < ?",
+                        (cutoff,)).rowcount
+                got = self._conn.execute(
+                    "SELECT value FROM meta WHERE key = ?",
+                    (LOG_POSITION,)).fetchone()
+                # Only one that this process has kept, or found to be right.
+                if got and before is not None and any(out.values()):
+                    state = json.loads(got[0])
+                    self._newest = None
+                    state["counted"] = self._traffic_mark(
+                        int(state["counted"]["from"]))
+                    self._conn.execute(
+                        "UPDATE meta SET value = ? WHERE key = ?",
+                        (json.dumps(state), LOG_POSITION))
+            self._works("the old traffic")
+        except (sqlite3.Error, ValueError, KeyError, TypeError) as exc:
+            with self._lock:
+                if self._conn is not None and self._conn.in_transaction:
+                    self._conn.rollback()
+                self._newest = before
+            self._fails("the old traffic", exc)
+            return {"traffic": 0, "sni_traffic": 0}
         return out
 
     def stats(self) -> dict:

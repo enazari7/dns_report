@@ -227,7 +227,8 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                                       "برای شکایت آدرس لازم است.")
             test = listed()
             return view, q, lambda c, p: views.complaint(
-                base, q.ip, at, window, q.domain, test, c, p), (
+                base, q.ip, at, window, q.domain, test, c, p,
+                overview.gaps_in(overview.log_gaps(cfg), q.t0, q.t1)), (
                 f"complaint ip={q.ip} at={search._local(at)} "
                 f"+-{window // 60} min" + (f" site={q.domain}" if q.domain
                                            else ""))
@@ -251,12 +252,20 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             return view, q, lambda c, p: {**views.domain_profile(
                 base, q, f, c, p, arch), "t0": q.t0, "t1": q.t1}, what + (
                     " with archive" if arch else "")
+
+        def with_gaps(rows: Callable[[], dict]) -> dict:
+            """What of the range is not in the log, or not yet, is a note."""
+            gaps = overview.gaps_in(overview.log_gaps(cfg), q.t0, q.t1)
+            res = rows()
+            return {**res, "notes": [
+                *(M(*(f"{g.text[x]} {g.fix[x]}" for x in ("en", "fa")))
+                  for g in gaps), *(res.get("notes") or [])]}
         if view == "slice":
-            return view, q, lambda c, p: views.time_slice(
-                base, q, f, c, p, paging), what
+            return view, q, lambda c, p: with_gaps(lambda: views.time_slice(
+                base, q, f, c, p, paging)), what
         keep = None if f == views.Filters() else f.keep
-        return view, q, lambda c, p: {
-            "view": "rows", **search.search(base, q, paging, c, p, keep)}, \
+        return view, q, lambda c, p: with_gaps(lambda: {
+            "view": "rows", **search.search(base, q, paging, c, p, keep)}), \
             what + (f", rows from {offset}" if offset else "")
 
     @app.post("/api/activity/search")
