@@ -512,9 +512,8 @@ for anything that needs an action, then run `smartdns-dashboard doctor`.
 
 An update, `install.py` and `smartdns-dashboard reconfigure` run one at a time:
 while one runs, the others refuse and say which one runs, since when, and its
-pid. The command-line `update` also waits for a settings change on trial to be
-kept or undone, as the Settings panel does; `install.py` refuses while one is on
-trial.
+pid. While a settings change is on trial, `update`, the Settings panel and
+`install.py` refuse too, until it is kept or undone.
 
 Since 1.9.1 so do the other commands that change the config and restart the
 dashboard: `activity on/off/set`, `ping set/remove`, `logs-account set/remove`
@@ -533,6 +532,9 @@ A reboot or a killed update leaves it half-way; the Settings panel then says
 
 - `download` or `backup`: nothing was replaced. Delete a half copy, if there is
   one: `rm -rf /opt/smartdns-dashboard.previous.new`.
+- `watch`: the new version is in place, runs and has answered; only the minute in
+  which it is watched was cut off. If `smartdns-dashboard status` shows it
+  running, there is nothing to do.
 - `install`, `check` or `rollback`: the simplest way back is to run an
   `install.py` again, of the version you want: `sudo python3 install.py --yes`.
   It keeps the config, the password and the history. Or put the version

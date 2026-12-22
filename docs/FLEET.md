@@ -52,6 +52,8 @@ server is one line (wrapped here):
 | `clone_warning` | `null`, or what changed. See [CLONING.md](CLONING.md) |
 | `copied_values` | `name`, `public_ip`, `local_ip` or `peer.host` in the config that do not fit this machine, each with the command that fixes it |
 | `peer` | the other server of its pair: `method` is `api` (paired, the signed API), `ssh` (not paired yet) or `none`, and its `name`. Since 1.6.0 |
+| `logs` | the activity log: `enabled`, `recording`, `state` (`recording`, `capped`, `failed`, `stopped`, `starting` or `off`) and what is wrong with it. Since 1.8.0 |
+| `ping` | the ping targets, each with its last hour, `level` and `why`. Since 1.9.0 |
 | `error` | the config does not load; run `smartdns-dashboard check` there |
 
 Only the servers that need attention (needs `jq`):
