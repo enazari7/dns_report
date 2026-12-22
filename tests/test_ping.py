@@ -1290,6 +1290,88 @@ def test_a_held_loss_says_when_it_ends(seen):
     assert "از حد ۲٪ بیشتر بود و با کمتر از ۱٪ تمام می‌شود" in text["fa"]
 
 
+@pytest.mark.parametrize("off", [6, 20, 100])
+@pytest.mark.parametrize("interval", [5, 10, 30, 60])
+@pytest.mark.parametrize("before, why", [("lossy", "loss"), ("dead", "down")])
+def test_after_a_pause_a_loss_says_that_too_little_is_measured(
+        seen, interval, before, why, off):
+    """Critical, then the dashboard is off, then all is fine: until ten
+    minutes are measured nobody can say that it is over, and the text says
+    that. Not "0%, and this ends below 5%"."""
+    n = 60 // interval
+    seen.state.cfg.ping_interval = interval
+    seen.minute(*[50] * n, times=20)
+    if before == "dead":
+        seen.minute(*[None] * n, times=15)
+    else:                       # a third, in every minute that has room
+        for i in range(15):
+            seen.minute(*[None if (i * n + k) % 3 == 0 else 50
+                          for k in range(n)])
+    assert seen.tile()["level"] == "bad" and seen.told()
+    assert ping.levels(seen.state.cfg, seen.state.store,
+                       seen.clock[0])[0][1]["why"] == why
+    seen.clock[0] += off * 60
+    left = took = 0
+    while took < 15:
+        took += 1
+        seen.minute(*[50] * n)
+        j, = [j for _, j, _ in ping.levels(seen.state.cfg, seen.state.store,
+                                           seen.clock[0])]
+        tile = seen.tile()
+        text = tile["summary"]
+        assert "% of the packets were lost" not in text["en"] or j["loss"] >= 5
+        if j["level"] == "ok":
+            break
+        assert (tile["level"], j["why"]) == ("bad", "loss")
+        event, = seen.state.store.open_events()
+        assert event["detail_en"] == text["en"]
+        if j["loss"] < 5:
+            left += 1
+            over = j["loss_next"] == "ok"
+            assert text["en"].endswith("too little yet to say whether this "
+                                       "is " + ("over." if over else
+                                                "still critical."))
+            assert "آن‌قدر اندازه گرفته نشده" in text["fa"]
+            assert "ends below" not in text["en"]
+            assert tile["problems"][0]["short"]["en"] == (
+                "Target 1: was losing packets")
+    assert left
+    # The way in is two hours old before ten minutes are measured, if it was
+    # off for that long: then three minutes in a row are enough.
+    assert took == 10 if off == 20 else 3 <= took <= 14
+    assert [s for s, _ in seen.told()] == ["resolved"]
+
+
+def test_critical_before_a_pause_and_a_warning_after_it(seen):
+    """3.3% after the pause is under half of the 10%, but no end either."""
+    one = [50] * 5 + [None]
+    seen.minute(*FINE, times=20)
+    seen.minute(*one, times=15)
+    seen.told()
+    seen.clock[0] += 1200
+    for _ in range(2):
+        seen.minute(*one)
+        seen.minute(*FINE, times=4)
+        if _ == 0:
+            assert seen.tile()["summary"]["en"].endswith(
+                "to say whether this is still critical.")
+            assert "هنوز بحرانی است" in seen.tile()["summary"]["fa"]
+            assert seen.tile()["level"] == "bad"
+    assert seen.tile()["level"] == "warn"           # ten are measured
+    assert "3.3% of the packets were lost." in seen.tile()["summary"]["en"]
+    assert seen.told() == []
+
+
+def test_a_warning_before_a_pause_says_the_same(seen):
+    seen.minute(*FINE, times=20)
+    seen.minute(*[50] * 5, None, times=5)
+    assert seen.tile()["level"] == "warn"
+    seen.clock[0] += 1200
+    seen.minute(*FINE, times=2)
+    assert seen.tile()["level"] == "warn"
+    assert seen.tile()["summary"]["en"].endswith("whether this is over.")
+
+
 # -- the name of a problem --
 
 def old_key(t) -> str:

@@ -546,7 +546,7 @@ class AppState:
             if not self.cfg.health_enabled:
                 return False
             now = {t.key: tuple(j[k] for k in ("level", "why", "grade",
-                                               "few"))
+                                               "few", "loss_next"))
                    for t, j, _ in ping.levels(
                 self.cfg, self.store, time.time(), live, errors)}
             if now == self._ping_levels:
