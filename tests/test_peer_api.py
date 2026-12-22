@@ -7,6 +7,7 @@ at the other's app instead of the network: nothing leaves this machine.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -1142,3 +1143,184 @@ def test_an_unsigned_refusal_is_said_in_this_servers_own_words(monkeypatch):
         for lang in ("en", "fa"):
             assert "203.0.113.9" not in e.value.msg[lang]
             assert words[lang] in e.value.msg[lang]
+
+
+# --------------------------------------------------------------------------
+# a call is refused before its body is read (1.9.5)
+# --------------------------------------------------------------------------
+
+class Sender:
+    """One request to the app, whose body comes in pieces and then waits
+    until `go` is set."""
+
+    def __init__(self, app, name, headers, addr=B_ADDR, pieces=4,
+                 piece=b"x" * 65536, declared=None):
+        self.app, self.pulled, self.pieces = app, 0, pieces
+        self.piece, self.sent = piece, []
+        self.go = asyncio.Event()
+        raw = [(b"host", b"x")] + [
+            (k.lower().encode(), v.encode()) for k, v in headers.items()]
+        if declared is not None:
+            raw.append((b"content-length", str(declared).encode()))
+        path = peerapi.PREFIX + name
+        self.scope = {
+            "type": "http", "asgi": {"version": "3.0"},
+            "http_version": "1.1", "method": "POST", "scheme": "http",
+            "path": path, "raw_path": path.encode(), "query_string": b"",
+            "root_path": "", "headers": raw, "client": (addr, 50000),
+            "server": (A_ADDR, A_PORT)}
+
+    async def _receive(self):
+        if self.pulled < self.pieces:
+            self.pulled += 1
+            return {"type": "http.request", "body": self.piece,
+                    "more_body": True}
+        await self.go.wait()
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def _send(self, message):
+        self.sent.append(message)
+
+    async def run(self):
+        await self.app(self.scope, self._receive, self._send)
+        return self.status, self.answer
+
+    @property
+    def status(self):
+        return next(m["status"] for m in self.sent
+                    if m["type"] == "http.response.start")
+
+    @property
+    def answer(self):
+        return json.loads(b"".join(m.get("body") or b"" for m in self.sent
+                                   if m["type"] == "http.response.body"))
+
+
+def _headers(secret, name, body=b"", **kw):
+    return peerapi.sign(secret, "POST", peerapi.PREFIX + name, body, **kw)
+
+
+def test_nothing_is_read_from_somebody_who_cannot_be_the_other_server(two):
+    """Not paired, no offer, no headers, another key: answered at once,
+    whatever is being sent and however slowly."""
+    app, other = two.a.app, peerapi.new_secret()
+    two.a.cfg.allow_ips = []
+
+    async def ask(name, headers, addr=B_ADDR):
+        s = Sender(app, name, headers, addr)
+        return (*(await asyncio.wait_for(s.run(), 5)), s.pulled)
+
+    async def not_paired():
+        return [await ask(n, h) for n in ("apply", "hello", "event", "moved")
+                for h in ({}, _headers(other, n))]
+    got = asyncio.run(not_paired())
+    assert [(st, a["code"], n) for st, a, n in got] == [
+        (401, "unsigned", 0), (403, "unknown", 0)] * 4
+
+    secret = _pair(two)
+    good = _headers(secret, "apply")
+
+    async def paired():
+        return [await ask("apply", h) for h in (
+            {}, _headers(other, "apply"),
+            {**good, peerapi.H_SIG: "not a signature"},
+            {**good, peerapi.H_NONCE: "short"},
+            {k: v for k, v in good.items() if k != peerapi.H_KEY})]
+    got = asyncio.run(paired())
+    assert [(st, a["code"], n) for st, a, n in got] == [
+        (401, "unsigned", 0), (403, "unknown", 0)] + [
+        (401, "unsigned", 0)] * 3
+    # Every one of them is written down, as before.
+    refused = [e for e in _audit(two.a) if e["action"].startswith("peer-api:")]
+    assert len(refused) == 13
+
+
+def test_the_small_calls_take_a_small_body(paired):
+    for name in ("event", "moved"):
+        body = json.dumps({"kind": "synced-from-me",
+                           "pad": "x" * peerapi.SMALL_BODY}).encode()
+        path = peerapi.PREFIX + name
+        r = paired.a.client.post(path, content=body, headers=_signed(
+            paired.secret, "POST", path, body))
+        assert r.status_code == 413, (name, r.text)
+        # Without a length too.
+        r = paired.a.client.post(path, content=iter([body]), headers=_signed(
+            paired.secret, "POST", path, body))
+        assert r.status_code == 413, (name, r.text)
+
+
+def test_large_bodies_held_at_once_are_bounded(paired):
+    app = paired.a.app
+    body = json.dumps({"action": "add", "pad": "x" * 100_000}).encode()
+
+    async def run():
+        slow = [Sender(app, "apply", _headers(paired.secret, "apply", body),
+                       pieces=1, piece=body) for _ in range(
+                           peerapi.LARGE_AT_ONCE)]
+        tasks = [asyncio.create_task(s.run()) for s in slow]
+        while not all(s.pulled for s in slow):
+            await asyncio.sleep(0.01)
+        third = Sender(app, "apply", _headers(paired.secret, "apply", body),
+                       pieces=1, piece=body)
+        third.go.set()
+        one_more = await asyncio.wait_for(third.run(), 5)
+        # A small one needs no place.
+        small = Sender(app, "apply", _headers(paired.secret, "apply", b"{}"),
+                       pieces=1, piece=b"{}", declared=2)
+        small.go.set()
+        little = await asyncio.wait_for(small.run(), 5)
+        for s in slow:
+            s.go.set()
+        held = await asyncio.wait_for(asyncio.gather(*tasks), 5)
+        again = Sender(app, "apply", _headers(paired.secret, "apply", body),
+                       pieces=1, piece=body)
+        again.go.set()
+        return one_more, little, held, await asyncio.wait_for(again.run(), 5)
+    one_more, little, held, again = asyncio.run(run())
+    assert one_more[0] == 429 and one_more[1]["code"] == "receiving"
+    assert one_more[1]["detail"]["fa"]
+    # The others are read, and refused only for what they say.
+    assert [(st, a["code"]) for st, a in (little, *held, again)] == [
+        (400, "body")] * (peerapi.LARGE_AT_ONCE + 2)
+
+
+def test_a_body_that_does_not_arrive_is_given_up(paired, monkeypatch):
+    monkeypatch.setattr(peerapi, "BODY_S", 0.2)
+
+    async def run():
+        out = []
+        for _ in range(peerapi.LARGE_AT_ONCE + 1):   # and its place is free
+            s = Sender(paired.a.app, "apply",
+                       _headers(paired.secret, "apply"))
+            out.append(await asyncio.wait_for(s.run(), 5))
+        return out
+    got = asyncio.run(run())
+    assert [(st, a["code"]) for st, a in got] == [
+        (408, "slow")] * (peerapi.LARGE_AT_ONCE + 1)
+
+
+def test_the_paired_server_still_hears_why_it_was_refused(paired):
+    """The clocks differ, or it comes from another address: said in a signed
+    answer, also when a large body came with the call."""
+    body = b"x" * 100_000
+    for headers, addr, code in (
+            (_headers(paired.secret, "apply", body, now=time.time() - 300),
+             B_ADDR, "clock"),
+            (_headers(paired.secret, "apply", body), "192.0.2.99",
+             "address")):
+        paired.a.cfg.allow_ips = []
+
+        async def run(headers=headers, addr=addr):
+            s = Sender(paired.a.app, "apply", headers, addr, pieces=1,
+                       piece=body, declared=len(body))
+            s.go.set()
+            return *(await s.run()), s
+        status, answer, s = asyncio.run(run())
+        assert answer["code"] == code and s.pulled == 1
+        sent = next(m for m in s.sent if m["type"] == "http.response.start")
+        assert dict(sent["headers"])[
+            peerapi.H_SIG.lower().encode()].decode() == (
+            peerapi.answer_signature(
+                paired.secret, headers[peerapi.H_NONCE], status,
+                b"".join(m.get("body") or b"" for m in s.sent
+                         if m["type"] == "http.response.body")))

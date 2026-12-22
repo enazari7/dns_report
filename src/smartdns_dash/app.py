@@ -364,7 +364,8 @@ def create_app(cfg: Config) -> FastAPI:
     # whole list from the other server is not.
     app.add_middleware(bodylimit.BodyLimit, root_path=cfg.root_path, limits=(
         ("/login", bodylimit.LOGIN), ("/logout", bodylimit.LOGIN),
-        (peerapi.PREFIX, peerapi.MAX_BODY)))
+        (peerapi.PREFIX + "apply", peerapi.MAX_BODY),
+        (peerapi.PREFIX, peerapi.SMALL_BODY)))
 
     async def json_object(request: Request, sess: dict, action: str) -> dict:
         """The body, which has to be a JSON object; anything else is refused
