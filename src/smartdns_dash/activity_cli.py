@@ -14,7 +14,7 @@ import time
 from collections.abc import Callable
 
 from . import auth, i18n, identity, oplock, settings
-from .activity import collector, control, interfaces, store
+from .activity import collector, control, interfaces, overview, store
 
 MIN_PASSWORD = 12
 
@@ -59,6 +59,17 @@ def add_parsers(sub) -> None:
 def run(cfg, args, audit: Callable) -> int:
     if args.cmd == "activity" and args.activity_cmd == "status":
         return _status(cfg)
+    if (args.cmd == "activity" and args.activity_cmd == "on"
+            and cfg.activity_enabled):
+        # Nothing to switch: no write, no audit, no restart. The self-test
+        # still says whether the capture opens, as `activity on` always has.
+        ok, why = control.self_test(cfg)
+        if not ok:
+            print(f"refused, nothing was changed: {why}", file=sys.stderr)
+            return 2
+        print(f"  self-test: {why}")
+        print("the activity log is on already; nothing was changed")
+        return 0
     if (args.cmd == "logs-account" and args.logs_cmd == "remove"
             and not (cfg.logs_username or cfg.logs_password_hash)):
         print("refused, nothing was changed: there is no logs account",
@@ -280,6 +291,17 @@ def _status(cfg) -> int:
             print(f"  collector    {st.get('state')}, {age:.0f} s ago; "
                   f"rows not kept: "
                   f"{st.get('dropped', 0) + st.get('not_kept', 0)}")
+            lost = overview.losses(st)
+            print(f"  lost         {lost['kernel_drops']} answers dropped "
+                  f"by the kernel of {lost['kernel_packets']} since the "
+                  f"start; {lost['dropped']} rows over the memory bound, "
+                  f"{lost['late']} for a day already archived, "
+                  f"{lost['not_kept']} while stopped")
+            if lost["recent_s"]:
+                print(f"               last {round(lost['recent_s'] / 60)} "
+                      f"min: {lost['recent_lost']} lost of "
+                      f"{lost['recent_packets']}"
+                      + (" (a warning in Health)" if lost["warn"] else ""))
             print("  last answer  " + (time.strftime(
                 "%Y-%m-%d %H:%M:%S", time.localtime(last)) if last else
                 "none seen yet"))

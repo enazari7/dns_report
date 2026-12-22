@@ -61,73 +61,38 @@ def _public(addr: str) -> bool:
                 or any(ip in net for net in INTERNAL_NETS))
 
 
-def _resolve(name: str, timeout: float = 4.0) -> dict:
-    """Resolve without going through the local (spoofing) resolver.
+def resolve_via(name: str, resolver: str, timeout: float = 3.0,
+                port: int = 0) -> dict:
+    """The A records of `name`, asked of `resolver` and of nobody else:
+    never this server's own (spoofing) dnsdist through the system resolver.
 
-    getaddrinfo would hit this server's own dnsdist, which for a listed name
-    returns the spoof address - so the probe would end up testing the proxy
-    against itself. Resolution therefore uses an explicit upstream.
-    """
-    out = {"addresses": [], "error": None, "resolver": "system"}
-    try:
-        socket.setdefaulttimeout(timeout)
-        infos = socket.getaddrinfo(name, None, socket.AF_INET,
-                                   socket.SOCK_STREAM)
-        out["addresses"] = sorted({i[4][0] for i in infos})
-    except (OSError, socket.gaierror) as exc:
-        out["error"] = str(exc)
-    finally:
-        socket.setdefaulttimeout(None)
-    return out
-
-
-def resolve_via(name: str, resolver: str, timeout: float = 3.0) -> dict:
-    """Resolve A records by asking a specific server, using a hand-built query.
-
-    Small enough not to justify a dependency, and it keeps the probe honest
-    about which resolver produced the answer.
-    """
+    One DNS client for the whole dashboard (sources.dnsdist.ask): a random
+    query id, an answer taken only from the server asked and only with
+    that id, the query sent again once. Its own timeout, on its own socket.
+    `error` says only that nobody answered; an answer without A records is
+    no error."""
+    from .sources import dnsdist
     out = {"addresses": [], "error": None, "resolver": resolver}
     try:
-        qname = b"".join(bytes([len(p)]) + p
-                         for p in name.encode("idna").split(b".")) + b"\x00"
-        msg = (b"\x12\x34"          # id
-               b"\x01\x00"          # standard query, recursion desired
-               b"\x00\x01\x00\x00\x00\x00\x00\x00"
-               + qname + b"\x00\x01\x00\x01")   # A, IN
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.settimeout(timeout)
-        try:
-            s.sendto(msg, (resolver, 53))
-            data, _ = s.recvfrom(4096)
-        finally:
-            s.close()
-
-        # Skip the header and the echoed question, then walk the answers.
-        ancount = int.from_bytes(data[6:8], "big")
-        i = 12
-        while i < len(data) and data[i]:
-            i += data[i] + 1
-        i += 5                                   # null label + qtype + qclass
-        addrs = []
-        for _ in range(ancount):
-            if i + 12 > len(data):
-                break
-            if data[i] & 0xC0 == 0xC0:
-                i += 2
-            else:
-                while i < len(data) and data[i]:
-                    i += data[i] + 1
-                i += 1
-            rtype = int.from_bytes(data[i:i + 2], "big")
-            rdlen = int.from_bytes(data[i + 8:i + 10], "big")
-            rdata = data[i + 10:i + 10 + rdlen]
-            if rtype == 1 and rdlen == 4:
-                addrs.append(str(ipaddress.IPv4Address(rdata)))
-            i += 10 + rdlen
-        out["addresses"] = sorted(set(addrs))
-    except (OSError, UnicodeError, ValueError, IndexError) as exc:
+        qname = name.encode("idna").decode("ascii")
+    except UnicodeError as exc:
         out["error"] = str(exc)
+        return out
+    try:
+        server = str(ipaddress.IPv4Address(resolver))
+    except ValueError:
+        # The resolver given by name: its own address, looked up once.
+        try:
+            server = socket.getaddrinfo(resolver, 53, socket.AF_INET,
+                                        socket.SOCK_DGRAM)[0][4][0]
+        except (OSError, IndexError, UnicodeError) as exc:
+            out["error"] = f"cannot find the resolver {resolver}: {exc}"
+            return out
+    got = dnsdist.ask(qname, [server], port, timeout)
+    if got["rcode"] is None:
+        out["error"] = f"no answer from {resolver} within {timeout:g} s"
+    else:
+        out["addresses"] = sorted(set(got["addresses"]))
     return out
 
 
@@ -304,17 +269,14 @@ def probe(name: str, resolver: str = "1.1.1.1",
         "proxyable": None,
     }
     if not name or "." not in name:
-        result["verdict"] = i18n.plain("not a hostname")
+        result["verdict"] = i18n.M("This is not a host name.",
+                                   "این نام میزبان نیست.")
         return result
 
     # Resolve upstream, not locally: the local resolver would hand back the
     # spoof address for an already-listed name and the probe would test the
     # proxy against itself.
     r = resolve_via(name, resolver, timeout=min(timeout, 3.0))
-    if not r["addresses"]:
-        r2 = _resolve(name, timeout=timeout)
-        if r2["addresses"]:
-            r = r2
     result["resolve"] = r
 
     spoof_ips = spoof_ips or set()

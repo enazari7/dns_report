@@ -61,7 +61,7 @@ sudo bash deploy/install.sh --new-identity --password-file /root/.dash-pw
 | | |
 |---|---|
 | **New** | `secret_key`, so no session from the original is valid here; the password |
-| **Deleted** | `/var/lib/smartdns-dashboard/history.db`: traffic, events and the audit log. They describe the original server. There is no undo |
+| **Deleted** | `/var/lib/smartdns-dashboard/history.db`: traffic, events and the audit log. They describe the original server. Since 1.9.2 also the original's activity log (who asked for what) and its logs account. There is no undo |
 | **Kept** | everything else, including the listen address, the port, the allow-list, the trusted proxy and the peer |
 
 The service is stopped while this happens and started again afterwards. Without

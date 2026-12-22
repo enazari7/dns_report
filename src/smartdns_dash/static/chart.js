@@ -14,7 +14,7 @@ const CHART_STEPS = [1, 2, 3, 6, 12, 24, 36, 72, 144, 288];
  *  the traffic is information. */
 function chartBars(data, slots) {
   const step = data.bucket_seconds || 300;
-  const off = new Date().getTimezoneOffset() * 60;
+  const off = -SERVER_TZ;                        // bars start at the server's round times
   const now = data.ts || Date.now() / 1000;      // the server's clock: the browser's may be wrong
   const n = Math.ceil((data.hours * 3600) / step) + 1;
   const k = CHART_STEPS.find((x) => n / x <= slots) || Math.ceil(n / slots);
@@ -51,12 +51,9 @@ function niceBytes(max) {
 /** Label at round times: the smallest of these that leaves room. */
 const LABEL_STEPS = [5, 10, 15, 30, 60, 120, 180, 360, 720, 1440, 2880, 10080].map((m) => m * 60);
 
+/** The server's time on an axis: its day (Gregorian) on a chart of days. */
 function chartTime(ts, hours) {
-  const d = new Date(ts * 1000);
-  if (hours > 48) {
-    return d.toLocaleDateString(LANG === 'fa' ? 'fa-IR' : 'en-GB', { day: 'numeric', month: 'short' });
-  }
-  return d.toTimeString().slice(0, 5);
+  return hours > 48 ? dayMonth(ts) : digits(clock(ts));
 }
 
 /** A bar with a rounded data end, square where it stands on the baseline. */
@@ -110,11 +107,11 @@ function renderBars(el, data, height, withTable, width) {
     out.push(`<text x="${left - 8}" y="${y + 4}" text-anchor="end">${v ? bytes(v).replace('.0', '') : '0'}</text>`);
   });
   out.push(`<line class="axis" x1="${left}" x2="${width - right}" y1="${sBase}" y2="${sBase}"/>`);
-  out.push(`<text x="${left - 8}" y="${sBase - strip + 9}" text-anchor="end">${Math.round(shareMax * 100)}%</text>`);
+  out.push(`<text x="${left - 8}" y="${sBase - strip + 9}" text-anchor="end">${percent(Math.round(shareMax * 100))}</text>`);
 
   const secs = bars[0].end - bars[0].ts;
   const every = LABEL_STEPS.find((x) => x >= secs && (x / secs) * slot >= 62) || 10080 * 60;
-  const off = new Date().getTimezoneOffset() * 60;
+  const off = -SERVER_TZ;
   const limit = OV ? OV.threshold : 0.25;
   bars.forEach((b, i) => {
     const x = left + i * slot + (slot - bw) / 2;
@@ -169,15 +166,20 @@ function chartWhen(ts, hours) {
   return (hours > 24 ? chartTime(ts, 99) + (LANG === 'fa' ? '، ' : ', ') : '') + chartTime(ts, 1);
 }
 
+/** The same moment in a table, where times stay as the server writes them. */
+function tableWhen(ts, hours) {
+  return (hours > 24 ? serverDay(ts) + ' ' : '') + clock(ts);
+}
+
 function chartTable(bars, hours) {
   return `<details><summary>${esc(t('ch.table'))}</summary><div class="scroll short"><table class="t">
     <thead><tr><th>${esc(t('col.time'))}</th>
       <th class="num">${esc(t('traffic.fromOrigin'))}</th><th class="num">${esc(t('traffic.toOrigin'))}</th>
       <th class="num">${esc(t('col.conns'))}</th><th class="num">${esc(t('col.problems'))}</th></tr></thead>
     <tbody>${bars.filter((b) => b.conns).reverse().map((b) => `<tr>
-      <td>${esc((hours > 24 ? chartTime(b.ts, 99) + ' ' : '') + chartTime(b.ts, 1))}</td>
+      <td>${esc(tableWhen(b.ts, hours))}</td>
       <td class="num">${bytes(b.from)}</td><td class="num">${bytes(b.to)}</td>
-      <td class="num">${b.conns}</td><td class="num">${b.problems}</td></tr>`).join('')}</tbody>
+      <td class="num">${num(b.conns)}</td><td class="num">${num(b.problems)}</td></tr>`).join('')}</tbody>
   </table></div></details>`;
 }
 
@@ -297,7 +299,7 @@ function drawLines(el, data, c) {
       + (i === 0 || i === ticks.length - 1
         ? `<text x="${left - 5}" y="${y(v) + 4}" text-anchor="end">${esc(i ? c.show(v).replace('.0', '') : num(0))}</text>` : ''));
     const every = LABEL_STEPS.find((s) => (s / (end - start)) * plotW >= 46);
-    const off = new Date().getTimezoneOffset() * 60;
+    const off = -SERVER_TZ;
     for (let ts = Math.ceil((start - off) / every) * every + off; ts < end; ts += every) {
       if (x(ts) < width - 34) out.push(`<text x="${x(ts)}" y="${height - 1}">${esc(chartTime(ts, data.hours))}</text>`);
     }

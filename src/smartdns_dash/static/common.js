@@ -1,0 +1,230 @@
+/* What the dashboard and the Logs page share, loaded first by both: the
+ * language and t(), the one way numbers, sizes, durations, dates and times
+ * are written, esc(), the theme button, and the browser's storage.
+ *
+ * Plain functions in the pages' common scope; no build step. The dashboard's
+ * scripts and logs.js call them, and keep no copies of their own.
+ *
+ * The rules: dates are Gregorian in both languages; times are the server's
+ * own (its offset comes with the page), never this browser's; in Persian a
+ * count, a size, a duration or a percentage has Persian digits. Addresses,
+ * names, ports, versions and the timestamps of tables and log lines stay as
+ * they are: Latin.
+ */
+'use strict';
+
+/* ================= the browser's storage ================= */
+/** A browser that refuses storage (private mode, a policy) throws on every
+ *  call: that must not stop a script. */
+const prefs = {
+  get(key) {
+    try { return localStorage.getItem(key); } catch (e) { return null; }
+  },
+  set(key, value) {
+    try { localStorage.setItem(key, value); } catch (e) { /* not kept: fine */ }
+  },
+};
+
+/* ================= language ================= */
+let LANG = prefs.get('sd_lang') || document.body.dataset.lang || 'fa';
+if (LANG !== 'fa') LANG = 'en';
+
+/** The t() of a catalog ({ key: ['en', 'fa'] }). Placeholders (%n, %ip) are
+ *  put in in one pass: a value that itself holds "%x" (a server's name, a
+ *  path) is left as it is. A number becomes a count of the language. */
+function translator(STR) {
+  return function t(key, vars) {
+    const row = STR[key];
+    const s = row ? (LANG === 'fa' ? row[1] : row[0]) : key;
+    const names = vars ? Object.keys(vars) : [];
+    if (!names.length) return s;
+    const any = new RegExp('%(' + names.sort((a, b) => b.length - a.length).join('|') + ')', 'g');
+    return s.replace(any, (all, k) => {
+      const v = vars[k];
+      return typeof v === 'number' ? num(v) : String(v);
+    });
+  };
+}
+
+/** A message of the server's, { en, fa }, in the language of the page. */
+function msg(m) {
+  if (m == null) return '';
+  if (typeof m === 'string') return m;
+  return m[LANG] || m.en || '';
+}
+
+/* ================= markup ================= */
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+/** A path, an address or a number with its unit inside a sentence:
+ *  isolated, so that a Persian one does not turn it around. */
+function ltr(text) {
+  return `\u2066${text}\u2069`;
+}
+
+/** The words of the formatter. Its own, so that both pages have them. */
+const FMT = {
+  s: ['%n s', '%n ثانیه'], min: ['%n min', '%n دقیقه'], h: ['%n h', '%n ساعت'],
+  day: ['%n day', '%n روز'], days: ['%n days', '%n روز'],
+  pct: ['%n%', '%n٪'], ms: ['%n ms', '%n ms'],
+  months: [['Jan', 'ژانویه'], ['Feb', 'فوریه'], ['Mar', 'مارس'], ['Apr', 'آوریل'], ['May', 'مه'],
+    ['Jun', 'ژوئن'], ['Jul', 'ژوئیه'], ['Aug', 'اوت'], ['Sep', 'سپتامبر'], ['Oct', 'اکتبر'],
+    ['Nov', 'نوامبر'], ['Dec', 'دسامبر']],
+  loading: ['Loading…', 'در حال بارگذاری…'],
+  retry: ['Try again in a moment, or reload the page.', 'کمی بعد دوباره امتحان کن، یا صفحه را دوباره بارگذاری کن.'],
+  copyNo: ['This browser lets a page copy only over HTTPS. Select the text and copy it instead.',
+    'این مرورگر فقط روی HTTPS اجازهٔ کپی به صفحه می‌دهد. متن را انتخاب و کپی کن.'],
+};
+const fmtWord = (key, n) => FMT[key][LANG === 'fa' ? 1 : 0].replace('%n', n);
+
+/* ================= numbers ================= */
+/** A count, as the language writes it: 12,345 or ۱۲٬۳۴۵. */
+function num(n, more) {
+  return Number(n).toLocaleString(LANG === 'fa' ? 'fa-IR' : 'en-US', more);
+}
+
+/** Digits as the language writes them, in a time or a date in a sentence. */
+function digits(v) {
+  return LANG === 'fa' ? String(v).replace(/\d/g, (c) => '۰۱۲۳۴۵۶۷۸۹'[c]) : String(v);
+}
+
+/** One decimal under 10, none from 10 on: the rule for every size,
+ *  duration and percentage. */
+function round1(v) {
+  return Math.abs(v) < 9.95 ? Math.round(v * 10) / 10 : Math.round(v);
+}
+
+/** A size: 512 B, 1.4 MB, 120 KB, 5 GB. Kept together in Persian text,
+ *  where the unit would come first. */
+function bytes(n) {
+  if (n == null || !isFinite(n)) return '—';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0, v = Math.abs(n);
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  v = i ? round1(v) : Math.round(v);
+  if (v >= 1024 && i < units.length - 1) { v = round1(v / 1024); i++; }
+  const s = `${num(Math.sign(n) * v, { useGrouping: false })} ${units[i]}`;
+  return LANG === 'fa' ? ltr(s) : s;
+}
+
+/** A percentage of 0 to 100. */
+function percent(p) {
+  return fmtWord('pct', num(round1(p)));
+}
+/** A share of 0 to 1, as a percentage. */
+function pct(rate) {
+  return percent(rate * 100);
+}
+
+/** Milliseconds: 4.2 ms, 87 ms. */
+function ms(v) {
+  if (v == null) return '—';
+  const s = fmtWord('ms', num(round1(v)));
+  return LANG === 'fa' ? ltr(s) : s;
+}
+
+/** How long, in the largest unit that says it: 45 s, 12 min, 2.5 h, 3 days. */
+function span(secs) {
+  const d = Math.max(0, secs);
+  if (d < 90) return fmtWord('s', num(Math.round(d)));
+  if (d < 5400) return fmtWord('min', num(Math.round(d / 60)));
+  if (d < 172800) return fmtWord('h', num(round1(d / 3600)));
+  const n = round1(d / 86400);
+  return fmtWord(n === 1 ? 'day' : 'days', num(n));
+}
+
+/** A count where there is little room: 12.3 M, 45 k. */
+function compact(n) {
+  if (n >= 1e6) return num(Math.round(n / 1e5) / 10) + (LANG === 'fa' ? ' م' : ' M');
+  if (n >= 1e4) return num(Math.round(n / 1e3)) + (LANG === 'fa' ? ' ه' : ' k');
+  return num(n);
+}
+
+/* ================= the server's time ================= */
+/** Seconds east of UTC on the server, as it was when the page was made. */
+const SERVER_TZ = Number(document.body.dataset.utcOffset) || 0;
+const pad2 = (n) => String(n).padStart(2, '0');
+
+/** A moment on the server's clock: read it with getUTC*(). */
+function serverDate(ts) {
+  return new Date((ts + SERVER_TZ) * 1000);
+}
+/** The server's day of a moment: 2026-12-21. */
+function serverDay(ts) {
+  const d = serverDate(ts);
+  return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
+}
+/** The server's time of day: 14:20, or 14:20:05. Latin digits. */
+function clock(ts, seconds) {
+  const d = serverDate(ts);
+  return `${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}` + (seconds ? `:${pad2(d.getUTCSeconds())}` : '');
+}
+/** The time, with the date unless it is the server's today: the one way a
+ *  time is shown in a list. Isolated, so that a Persian sentence does not
+ *  turn the two around. */
+function dateTime(ts) {
+  if (!ts) return '-';
+  const day = serverDay(ts) === serverDay(Date.now() / 1000) ? '' : serverDay(ts) + ' ';
+  return ltr(`${day}${clock(ts, true)}`);
+}
+/** A day in words: 21 Dec 2026, or ۲۱ دسامبر ۲۰۲۶. `iso`: 2026-12-21. */
+function dayWords(iso, withYear = true) {
+  const [y, m, d] = String(iso || '').split('-').map(Number);
+  if (!y || !m || !d) return iso || '';
+  return `${digits(d)} ${FMT.months[m - 1][LANG === 'fa' ? 1 : 0]}` + (withYear ? ` ${digits(y)}` : '');
+}
+/** The server's day of a moment, short: 21 Dec. For a chart. */
+function dayMonth(ts) {
+  return dayWords(serverDay(ts), false);
+}
+
+/* ================= states ================= */
+/** Loading, empty or failed: one look for each, everywhere. `text` is
+ *  plain text; an error says what to do as well. */
+function stateHtml(kind, text) {
+  if (kind === 'error') {
+    return `<div class="alert error state-error" role="alert">${esc(text)} <span class="meta">${esc(fmtWord('retry'))}</span></div>`;
+  }
+  if (kind === 'loading') return `<p class="state-loading" role="status">${esc(text || fmtWord('loading'))}</p>`;
+  return `<p class="empty">${esc(text)}</p>`;
+}
+
+/* ================= the clipboard ================= */
+/** Copy `text`. Over plain HTTP a browser has no clipboard for a page: then
+ *  the older way, and if that fails too, false and why (`copyNo()`). */
+async function copyText(text) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (e) { /* the older way, below */ }
+  try {
+    const box = document.createElement('textarea');
+    box.value = text;
+    box.setAttribute('readonly', '');
+    box.className = 'offscreen';
+    document.body.appendChild(box);
+    box.select();
+    const done = document.execCommand('copy');
+    box.remove();
+    return !!done;
+  } catch (e) {
+    return false;
+  }
+}
+const copyNo = () => fmtWord('copyNo');
+
+/* ================= theme ================= */
+/** The light-or-dark button. theme.js set the theme before the page was
+ *  painted; this changes it, and remembers it where the browser allows. */
+function bindTheme(button) {
+  button.addEventListener('click', () => {
+    const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+    document.documentElement.dataset.theme = next;
+    prefs.set('sd_theme', next);
+  });
+}

@@ -4,6 +4,80 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.9.2]
+
+A patch release: one standard for the whole page, what the read-only account
+sees, and the rest of the fixes found in the review of 1.9.0. No new features.
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`.
+Nothing changes in dnsdist, unbound or sniproxy. No new config keys; `[dnsdist]
+api_url` and `api_key_var` are no longer used and still accepted. A config
+with a value out of range (a port of 0, a `feed_ring` below 100, a
+`problem_threshold` above 1) is now refused at start with the reason: run
+`smartdns-dashboard check` before updating if you edited those. Going back to
+1.9.1 works and reads the activity log 1.9.2 wrote; days that 1.9.1 then
+extends keep its connection times, which are when a connection ended.
+
+### Changed
+- **One standard for the page:** one shared formatter for the dashboard and
+  the Logs page. Sizes in KB, MB and GB the same everywhere, also in Health
+  and `report`; Gregorian dates and the server's own time on every chart; in
+  Persian, Persian digits for every number, while addresses, names and the
+  times in tables and log lines stay as they are written.
+- Every view says when it is loading, when there is nothing to show (and what
+  would be there), and why it failed, instead of waiting forever.
+- Nothing in English is left in the Persian page: audit actions, outcomes,
+  tags and the server's messages are in both languages, and arrows point the
+  way the text reads.
+- The page asks the server only for what is on screen: polling stops while a
+  panel or the browser tab is hidden, and catches up when it is shown again.
+- **Settings → role** has Save and Discard like every other card.
+- **The read-only account** no longer sees the addresses allowed to open the
+  dashboard, the trusted proxy, the other server's connection details or this
+  server's own addresses: it sees that they are set. It keeps the client
+  addresses it needs to help a client, in Live feed, Traffic and Investigate.
+- **Restoring a backup** is previewed and confirmed like every other change of
+  the list: the diff first, then the backup's name typed.
+- **Logs:** a connection's time is when it began, on days begun by 1.9.2; on
+  older days it is when it ended, says so, and a complaint check reads further
+  for them. Long result lists page forward and back without counting again.
+  The operator sees the answers the recorder could not keep, and Health warns
+  when it lost many lately.
+- **Self-update** keeps a new version only after it has run for a minute
+  without being restarted, and gives up, putting the old one back, after 30
+  minutes.
+- `reconfigure --new-identity` also deletes the original server's activity
+  log and its logs account.
+- The port watch sees IPv6 too.
+- CI runs the tests on Python 3.12 as well, the version the servers run.
+
+### Fixed
+- Hardening of the sign-in rate limit, and signing out now ends the session
+  on the server.
+- Fewer processes per page load: the results of firewall, address, lookup,
+  doctor and journal calls are reused for a few seconds.
+- dnsdist's statistics are no longer fetched every 15 seconds for nothing; two
+  unused routes are gone.
+- **Logs:** the domain timeline is in the server's time, and a short range is
+  drawn as bars; switching the language keeps an address's profile; copying
+  works over plain HTTP; the DNS and connection filters apply to every day of a
+  name's profile; archived days no longer include connections from before the
+  range; very long result lists no longer use a lot of memory; searches stay
+  within SQLite's old limits; `activity on` when it is on changes nothing.
+- **Logs:** no permanent "near the limit" warning while `delete-oldest` keeps
+  the size as meant, and a limit that was reached is named as the limit.
+- Lines written to a log just before it is rotated are no longer lost.
+- The probe asks only its configured resolver, through one DNS client that
+  takes only that resolver's answer.
+- The sign-in lockout says "1 minute" and the right number of minutes.
+- `hash-password` refuses a password shorter than 8 characters; `report` says
+  when the allow-list cannot be read, and an empty window is not an error.
+- A Health round that finds a ping re-run in progress runs right after it.
+- The "disable" buttons in the domain list are no longer cut; on a phone a last
+  odd tile spans the row; Port watch cannot be started before its state is
+  known; form labels follow one pattern.
+- Dead code, styles and icons removed.
+
 ## [1.9.1]
 
 A patch release: fixes, no new features. The ping numbers on the Overview,

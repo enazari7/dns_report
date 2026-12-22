@@ -596,7 +596,8 @@ smartdns-dashboard reconfigure --new-identity --name auto
 ```
 
 A clone carries its source's session key, password and history.
-`--new-identity` replaces the first two, **deletes the history**, restarts the
+`--new-identity` replaces the first two, **deletes the history** and the
+original's activity log and logs account, restarts the
 service and keeps everything else. The dashboard warns when a server looks like
 a clone, and never acts on it by itself. Details:
 [docs/CLONING.md](docs/CLONING.md). Checking and updating many servers:
@@ -866,7 +867,7 @@ smartdns-dashboard/
 ├── config.example.ini          every option, commented
 ├── requirements.txt            pinned set for the deployed venv
 ├── .github/
-│   ├── workflows/ci.yml        tests on 3.10, lint, frontend, installer sandbox
+│   ├── workflows/ci.yml        tests on 3.10 and 3.12, lint, frontend, installer sandbox
 │   └── scripts/check-i18n.mjs  fails the build on a missing translation
 ├── deploy/
 │   ├── smartdns-dashboard.service

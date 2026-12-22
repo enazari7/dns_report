@@ -145,12 +145,19 @@ class Tailer:
     Partial trailing lines are buffered until the newline arrives, so a record
     read mid-write is never parsed as a truncated line.
 
+    After a rename the writer goes on writing to the old file until it is
+    told to reopen (logrotate's postrotate), seconds or minutes later. The
+    old file stays open and is read too, until it has been quiet for
+    OLD_QUIET_S (or OLD_MAX_S at the most): those lines are not lost.
+
     Note the ``from_end`` semantics: with the default True, content already in
     the file when the tailer first opens it is deliberately skipped - this is a
     live feed, not a backfill. Use ``tail_last()`` for history.
     """
 
     HEAD_BYTES = 256
+    OLD_QUIET_S = 60
+    OLD_MAX_S = 900
 
     def __init__(self, path: str, label: str = "", from_end: bool = True,
                  max_line: int = 8192,
@@ -170,6 +177,9 @@ class Tailer:
         self.lines_seen = 0
         self.lines_unparsed = 0
         self.rotations = 0
+        # The file before a rename, still read: [handle, partial line,
+        # when it last grew, when it was renamed] (time.monotonic).
+        self._old: list | None = None
 
     # -- internals -----------------------------------------------------
     def _read_head(self) -> bytes:
@@ -210,12 +220,20 @@ class Tailer:
         self._ino = None
 
     def _rotated(self) -> bool:
+        return self._rotation() is not None
+
+    def _rotation(self) -> str | None:
+        """"moved" (renamed: a new file at the path), "replaced" (the same
+        file, its content gone), or None."""
         try:
             st = os.stat(self.path)
         except OSError:
-            return False
+            return None
         if self._ino != (st.st_dev, st.st_ino):
-            return True
+            return "moved"
+        return "replaced" if self._replaced(st) else None
+
+    def _replaced(self, st: os.stat_result) -> bool:
         if st.st_size < self._pos:
             return True                      # truncated and shrank
         # Same inode, same-or-larger size. Appending never rewrites bytes that
@@ -228,21 +246,85 @@ class Tailer:
                 return True
         return False
 
+    def _drain_old(self) -> list[dict]:
+        """What was written to the file before the rename, since the last
+        look; it is closed once it has been quiet long enough."""
+        if self._old is None:
+            return []
+        fh, buf, grew, since = self._old
+        try:
+            chunk = fh.read()
+        except OSError:
+            chunk = ""
+        now = time.monotonic()
+        out: list[dict] = []
+        if chunk:
+            grew = now
+            self.bytes_read += len(chunk)
+            out, buf = self._records(buf + chunk)
+        if now - grew >= self.OLD_QUIET_S or now - since >= self.OLD_MAX_S:
+            if buf.strip():                     # its last line, unfinished
+                out += self._records(buf + "\n")[0]
+            try:
+                fh.close()
+            except OSError:
+                pass
+            self._old = None
+        else:
+            self._old = [fh, buf, grew, since]
+        return out
+
+    def _records(self, data: str) -> tuple[list[dict], str]:
+        """The records of the whole lines in `data`, and what is left."""
+        lines = data.split("\n")
+        rest = lines.pop()  # incomplete trailing line
+        if len(rest) > self.max_line:
+            # A line this long is corruption, not a record. Drop it.
+            rest = ""
+        out: list[dict] = []
+        for line in lines:
+            if not line.strip():
+                continue
+            self.lines_seen += 1
+            rec = self.parse(line, source=self.label)
+            if rec is None:
+                self.lines_unparsed += 1
+                continue
+            out.append(rec)
+        return out, rest
+
     # -- public --------------------------------------------------------
     def read_new(self) -> list[dict]:
         """Return records appended since the last call."""
+        old = self._drain_old()
         if self._fh is None:
             self._open(seek_end=self.from_end)
             if self._fh is None:
-                return []
-        elif self._rotated():
+                return old
+        elif (how := self._rotation()) is not None:
             # Drain whatever is left in the old handle first, then follow the
             # new file from its beginning.
             self.rotations += 1
             leftovers = self._drain()
+            if how == "moved":
+                # Still written to until the writer reopens: kept, and read.
+                self._drain_old_now()
+                now = time.monotonic()
+                self._old = [self._fh, self._buf, now, now]
+                self._fh = None
             self._open(seek_end=False)
-            return leftovers + (self._drain() if self._fh else [])
-        return self._drain()
+            return old + leftovers + (self._drain() if self._fh else [])
+        return old + self._drain()
+
+    def _drain_old_now(self) -> None:
+        """A second rename while the first file is still kept: that one is
+        let go (it has been read up to now)."""
+        if self._old is not None:
+            try:
+                self._old[0].close()
+            except OSError:
+                pass
+            self._old = None
 
     def _drain(self) -> list[dict]:
         if self._fh is None:
@@ -262,21 +344,7 @@ class Tailer:
             # truncation is still detectable.
             self._head = self._read_head()
         self.bytes_read += len(chunk)
-        data = self._buf + chunk
-        lines = data.split("\n")
-        self._buf = lines.pop()  # incomplete trailing line
-        if len(self._buf) > self.max_line:
-            # A line this long is corruption, not a record. Drop it.
-            self._buf = ""
-        for line in lines:
-            if not line.strip():
-                continue
-            self.lines_seen += 1
-            rec = self.parse(line, source=self.label)
-            if rec is None:
-                self.lines_unparsed += 1
-                continue
-            out.append(rec)
+        out, self._buf = self._records(self._buf + chunk)
         return out
 
     def tail_last(self, n: int) -> list[dict]:

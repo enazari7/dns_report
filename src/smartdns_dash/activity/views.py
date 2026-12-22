@@ -35,6 +35,10 @@ COMPLAINT_ROWS = 3000
 # A complaint is about a moment: this much on each side of it, by default.
 COMPLAINT_WINDOW_S = 600
 COMPLAINT_WINDOWS = (300, 600, 1800)
+# On a day recorded before 1.9.2 a connection's time is when it ended: a
+# complaint there also reads this much after its window, for the
+# connections that began in it and ended later.
+COMPLAINT_ENDED_S = 6 * 3600
 # Second-level labels under which a site is three labels long (example.co.uk).
 _SECOND = {"co", "com", "net", "org", "ac", "gov", "edu", "or", "ne", "go"}
 
@@ -210,7 +214,9 @@ def domain_profile(base: str, q: Query, f: Filters = Filters(),
         if cancelled():
             break
         progress(i, len(todo))
-        if kind == "hot":
+        # `seen` does not tell a DNS answer from a connection: with that
+        # filter a fast day is read row by row, as an archived one.
+        if kind == "hot" and f.kind == "all":
             hd = store.HotDay(store.hot_path(base, day), day)
             try:
                 got = hd.who(q)
@@ -226,7 +232,7 @@ def domain_profile(base: str, q: Query, f: Filters = Filters(),
         else:
             per: dict[str, dict] = {}
             seen_hours: dict[int, set] = {}
-            for r in store.archived_rows(base, day, q, cancelled):
+            for r in _day_rows(base, day, kind, q, cancelled):
                 if not f.keep(r):
                     continue
                 h = r["t"] // 3600 * 3600
@@ -273,6 +279,18 @@ def domain_profile(base: str, q: Query, f: Filters = Filters(),
     }
 
 
+def _day_rows(base: str, day: str, kind: str, q: Query,
+              cancelled: Cancel) -> Iterator[dict]:
+    if kind == "archive":
+        yield from store.archived_rows(base, day, q, cancelled)
+        return
+    hd = store.HotDay(store.hot_path(base, day), day)
+    try:
+        yield from hd.rows(q, cancelled=cancelled)
+    finally:
+        hd.close()
+
+
 def _merge_ip(ips: dict, ip: str, e: dict) -> None:
     x = ips.get(ip)
     if x is None:
@@ -292,7 +310,7 @@ def _merge_ip(ips: dict, ip: str, e: dict) -> None:
 
 def time_slice(base: str, q: Query, f: Filters = Filters(),
                cancelled: Cancel = _never, progress: Progress = _quiet,
-               offset: int = 0) -> dict:
+               offset: int | search.Paging = 0) -> dict:
     by_ip: dict[str, list[int]] = {}
     by_name: dict[str, list[int]] = {}
     tot = Counter()
@@ -315,15 +333,19 @@ def time_slice(base: str, q: Query, f: Filters = Filters(),
                 b[2] += n
                 tot["failed"] += n
             yield r
-    page = store.first_n(counted(search.rows(base, q, cancelled, progress)),
-                         search.PAGE, offset)
+    paging = offset if isinstance(offset, search.Paging) else \
+        search.Paging(offset)
+    page, links = paging.page(counted(search.rows(base, q, cancelled,
+                                                  progress)))
 
     def top(d: dict, key: str) -> list[dict]:
         return [{key: k, "dns": v[0], "conn": v[1], "failed": v[2]}
                 for k, v in sorted(d.items(), key=lambda kv: -(
                     kv[1][0] + kv[1][1]))[:50]]
     return {"view": "slice", "rows": [search.shown(r) for r in page],
-            "total": tot["rows"], "offset": offset, "page": search.PAGE,
+            "total": tot["rows"], "offset": links["offset"],
+            "page": search.PAGE, "next": links["next"],
+            "prev": links["prev"],
             "totals": {"ips": len(by_ip), "names": len(by_name),
                        "dns": tot["dns"], "conn": tot["conn"],
                        "failed": tot["failed"]},
@@ -350,8 +372,18 @@ def complaint(base: str, ip: str, at: int, window: int = COMPLAINT_WINDOW_S,
 
     `listed(name)` says whether the name is on the domain list now."""
     w = complaint_window(at, window)
-    q = Query(w.t0, w.t1, ip)
-    rows = sorted(search.rows(base, q, cancelled, progress),
+    wide = Query(w.t0, w.t1 + COMPLAINT_ENDED_S, ip)
+    ended = any(store.conn_ended(base, d, k)
+                for d, k in search.days_of(base, wide) if k != "missing")
+    q = wide if ended else Query(w.t0, w.t1, ip)
+
+    def inside(r: dict) -> bool:
+        if r["kind"] == "conn" and r.get("ended"):
+            # On while the window was: begun before its end.
+            return r["t"] >= w.t0 and r["t"] - r["seconds"] < w.t1
+        return r["t"] < w.t1
+    rows = sorted((r for r in search.rows(base, q, cancelled, progress)
+                   if inside(r)),
                   key=lambda r: (r["t"], r["kind"] == "conn"))
     site = site.strip().lower().strip(".")
     want_site = site_of(site) if site else ""
@@ -487,9 +519,14 @@ def complaint(base: str, ip: str, at: int, window: int = COMPLAINT_WINDOW_S,
                    "conn": len(conns),
                    "failed": sum(1 for r in rows if failed(r))},
         "rows": shown, "rows_total": len(rows),
-        "dots": [[r["t"] - at, r["kind"], bool(r.get("proxied")) if
-                  r["kind"] == "dns" else r["result"] == "ok", failed(r)]
+        "dots": [[min(r["t"], w.t1 - 1) - at, r["kind"],
+                  bool(r.get("proxied")) if r["kind"] == "dns"
+                  else r["result"] == "ok", failed(r)]
                  for r in rows[:COMPLAINT_ROWS]],
+        # Connections whose time is when they ended (older days), read up
+        # to COMPLAINT_ENDED_S past the window.
+        "conn_ended": sum(1 for r in conns if r.get("ended")),
+        "ended_extra_s": COMPLAINT_ENDED_S if ended else 0,
         "around": ctx, **_kinds(base, Query(w.t0, w.t1, ip)),
         "cancelled": cancelled(),
     }

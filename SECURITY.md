@@ -62,10 +62,10 @@ a proxy. There is no bounty; this is a small self-hosted tool.
 | Area | Measure |
 |---|---|
 | Password | scrypt, n=16384; never stored or logged in plaintext |
-| Session | HMAC-SHA256-signed token, HttpOnly, `SameSite=Lax`, `Secure` when the browser's connection is HTTPS. Ends when the user's password changes |
-| Role | inside the signed payload, so a cookie edit cannot grant operator. The read-only account sees no row of the audit log about the activity log (what was searched, exported or downloaded) |
+| Session | HMAC-SHA256-signed token, HttpOnly, `SameSite=Lax`, `Secure` when the browser's connection is HTTPS. Ends when the user's password changes, and (since 1.9.2) when the user signs out: the token is refused from then on, also after a restart, and its live stream ends |
+| Role | inside the signed payload, so a cookie edit cannot grant operator. The read-only account sees no row of the audit log about the activity log (what was searched, exported or downloaded), nor (since 1.9.2) the addresses allowed to open the dashboard, the trusted proxy, the other server's connection details or this server's own addresses; it keeps the client addresses it needs to help a client |
 | CSRF | token bound to the session `jti`, required on every state-changing POST |
-| Login throttle | per source address; `X-Forwarded-For` trusted only from an allowed proxy. Failed logins are in the audit log |
+| Login throttle | per source address (an IPv6 address by its /64), and per account from anywhere: many failures for one account slow it to one try a minute, except from where it signed in lately; memory bounded. `X-Forwarded-For` trusted only from an allowed proxy. Failed logins and sign-outs are in the audit log |
 | Pre-auth gate | `allow_ips` enforced in middleware before authentication |
 | Request size | counted as the bytes arrive, before anything is authenticated: 16 KiB for sign-in, the peer API's own limit for it, 8 MiB for everything else; over it the answer is 413 and the rest is not read. A password longer than 1024 characters is refused before it is hashed |
 | Repeated refusals | refusals that anyone can repeat without signing in (a sign-in during a lockout, a signed request outside the peer API) are written down at most once a minute per address and kind |
@@ -77,7 +77,7 @@ a proxy. There is no bounty; this is a small self-hosted tool.
 | Subprocesses | argument lists, never a shell; the BPF filter is built from a validated IP only |
 | Path handling | only a name from the backup list or the list of logs is accepted |
 | Port safety | ports owned by the DNS/proxy stack are refused at config load and at startup |
-| Write path | backup, diff, typed confirmation, single-use 5-minute token, mtime check, write lock, mandatory restart |
+| Write path | backup, diff, typed confirmation, single-use 5-minute token, mtime check, write lock, mandatory restart; since 1.9.2 a restore of a backup too |
 | Peer API | between the two dashboards of a pair, on the dashboard's own port: HMAC-SHA256 over method, path, time, nonce and body, with a 256-bit secret that never crosses the network; ±60 s, nonces used once, answers signed, 120 requests a minute per address; no session, no CSRF, and no other route takes a signature. Details below |
 | Peer SSH | only until the two are paired: `BatchMode=yes`, `IdentitiesOnly=yes`; only the commands listed below |
 | Metrics | aggregate series only; no per-client counters; refused without a token |

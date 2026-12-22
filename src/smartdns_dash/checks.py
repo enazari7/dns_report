@@ -376,14 +376,18 @@ def server(look: Look) -> Result:
     cfg = look.cfg
     problems: list[Problem] = []
     details: list[str | Msg] = []
-    gib = 1 << 30
+    def of(used: float, whole: float) -> Msg:
+        """(3.2 / 7.8 GB): sizes as everywhere in the page."""
+        u, w = i18n.size(used), i18n.size(whole)
+        return M(f"({u['en']} / {w['en']})", f"({u['fa']} / {w['fa']})")
 
     def judge(key: str, en: str, fa: str, value: float | None, limit: float,
-              note: str, needs: int, fix: str) -> None:
+              note: str | Msg, needs: int, fix: str) -> None:
         if value is None:
             return
-        details.append(M(f"{en}: {value:g}% {note}".strip(),
-                         f"{fa}: {_n(value)}٪ {note}".strip()))
+        words = note if isinstance(note, dict) else M(note, note)
+        details.append(M(f"{en}: {value:g}% {words['en']}".strip(),
+                         f"{fa}: {_n(value)}٪ {words['fa']}".strip()))
         if value < limit:
             return
         full = value >= ALMOST_FULL and key != "cpu"
@@ -412,19 +416,20 @@ def server(look: Look) -> Result:
     mem = resources.memory()
     judge("memory", "Memory", "حافظه", mem["percent"],
           cfg.health_memory_percent,
-          f"({(mem['used'] or 0) / gib:.1f} / {(mem['total'] or 0) / gib:.1f} "
-          "GiB)", 2, "ps aux --sort=-%mem | head")
+          of(mem['used'] or 0, mem['total'] or 0), 2,
+          "ps aux --sort=-%mem | head")
     for d in resources.disks():
         judge(f"disk:{d['path']}", f"Disk {d['path']}",
               f"دیسک {_ltr(d['path'])}",
               d["percent"], cfg.health_disk_percent,
-              f"({d['used'] / gib:.1f} / {d['size'] / gib:.1f} GiB)", 1,
+              of(d['used'], d['size']), 1,
               "du -xh --max-depth=2 /var/log | sort -h | tail")
     ct = resources.conntrack()
     if ct:
         judge("conntrack", "Connection table", "جدول اتصال‌ها (conntrack)",
               ct["percent"], cfg.health_conntrack_percent,
-              f"({ct['count']} / {ct['max']})", 2,
+              M(f"({ct['count']} / {ct['max']})",
+                f"({i18n.fa(ct['count'])} / {i18n.fa(ct['max'])})"), 2,
               "sysctl net.netfilter.nf_conntrack_max")
     return _judged(problems, M(
         "Memory, disk and the connection table have room.",
@@ -1188,11 +1193,8 @@ def logs(look: Look) -> Result:
 
 
 def _size(n: float) -> Msg:
-    """Bytes for people: 1.4 MB, 4.2 GB."""
-    unit, fa_unit, step = (("GB", "گیگابایت", 1 << 30) if n >= 1 << 30
-                           else ("MB", "مگابایت", 1 << 20))
-    v = round(n / step, 1)
-    return M(f"{v:g} {unit}", f"{_n(v)} {fa_unit}")
+    """Bytes for people, as the page writes them: 1.4 MB, 42 GB."""
+    return i18n.size(n)
 
 
 ACTIVITY_SHORT = {
@@ -1202,6 +1204,7 @@ ACTIVITY_SHORT = {
     "late": M("no heartbeat", "بی‌ضربان"),
     "near": M("near its limit", "نزدیک حد"),
     "fast_too_big": M("limit too small", "حد کوچک است"),
+    "drops": M("answers lost", "جواب‌ها از دست رفت"),
 }
 
 

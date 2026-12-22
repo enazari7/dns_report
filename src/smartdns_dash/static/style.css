@@ -269,7 +269,6 @@ body:not(.login-body, .activity-page) {
 html[dir="rtl"] .side-head .mono { text-align: right; }
 .side-head .badge-btn { grid-column: 2; grid-row: 1 / 3; }
 .side nav { padding: 8px 0; flex: 1; }
-.side h3 { margin: 13px 14px 3px; font-size: 11px; font-weight: 500; color: var(--fg-dim); }
 .tab {
   display: flex; align-items: center; gap: 10px; width: 100%;
   border: 0; border-radius: 0; background: none; color: var(--fg-mid);
@@ -352,7 +351,6 @@ html[dir="rtl"] .side-head .mono { text-align: right; }
 .board {
   display: grid; gap: 1px; background: var(--line);
   grid-template-columns: minmax(0, 5fr) minmax(0, 3fr);
-  grid-template-areas: "fail comp" "chart clients" "feed feed";
   border-bottom: 1px solid var(--line);
 }
 .pane { background: var(--surface); padding: 12px 14px 14px; min-width: 0; }
@@ -511,7 +509,6 @@ summary:hover { color: var(--fg); }
 .form :is(input[type="text"], select, textarea) { width: 100%; max-width: 440px; display: block; }
 .form input[type="number"] { width: 110px; }
 .form .hint { margin-top: 3px; }
-.card h2.sub { margin-top: 18px; }
 .btn-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; }
 .banner-buttons { display: inline-flex; gap: 8px; margin-inline-start: 10px; }
 td.differs > bdi { color: var(--warn); font-weight: 600; }
@@ -691,8 +688,7 @@ html[dir="rtl"] .login-card .sub { text-align: right; }
   .charts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .charts > .wide { grid-column: auto; }
   .split, .split.wide-first, .grid2, .cols { grid-template-columns: minmax(0, 1fr); }
-  .board { grid-template-columns: minmax(0, 1fr);
-           grid-template-areas: "fail" "chart" "comp" "clients" "feed"; }
+  .board { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* The sidebar becomes a drawer. */
@@ -785,8 +781,6 @@ td.secret { word-break: break-all; user-select: all; }
 }
 .act-top .end { margin-inline-start: auto; }
 .act-main { max-width: 1200px; margin: 0 auto; padding: 16px 18px 40px; }
-.toolbar.wrap { flex-wrap: wrap; }
-.help-toggle { min-width: 28px; padding: 0 8px; font-weight: 700; }
 
 /* ================= the Logs place (1.8.0) ================= */
 /* Hairlines between blocks, like the strip. Colour only for state and data:
@@ -1095,5 +1089,33 @@ svg.chart .pg-loss { fill: var(--q-loss); }
 
 /* A placeholder in a left-to-right box reads in its own direction: with the
    box's, the full stop of a Persian one lands on its wrong side. */
-[dir="rtl"] input[dir="ltr"]:placeholder-shown { direction: rtl; text-align: start; }
-[dir="rtl"] input[dir="ltr"]::placeholder { unicode-bidi: plaintext; }
+[dir="rtl"] :is(input, textarea)[dir="ltr"]:placeholder-shown { direction: rtl; text-align: start; }
+[dir="rtl"] :is(input, textarea)[dir="ltr"]::placeholder { unicode-bidi: plaintext; font-family: var(--font); }
+
+/* ---------- 1.9.2: one look for every panel ---------- */
+/* Loading, empty, failed: the same three everywhere (common.js stateHtml). */
+.state-loading { padding: 20px; text-align: center; color: var(--fg-dim); font-size: 12.5px; margin: 0; }
+.state-loading::before {
+  content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+  background: currentColor; margin-inline-end: 8px; vertical-align: 1px;
+  animation: sd-pulse .9s ease-in-out infinite alternate;
+}
+@keyframes sd-pulse { from { opacity: .2; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .state-loading::before { animation: none; } }
+.state-loading.lg-busy { display: flex; align-items: center; justify-content: center; gap: 12px; }
+p.empty { margin: 0; }
+/* A table's state is a sentence of the page, across its row. */
+table.t td.state-cell { font-family: var(--font); white-space: normal; max-width: none; text-align: center; }
+html[dir="rtl"] table.t td.state-cell { text-align: center; }
+.dim { color: var(--fg-dim); }
+/* A button alone in its cell keeps its words: the cell fits it. */
+table.t td:has(> button:only-child) { width: 1%; max-width: none; overflow: visible; }
+/* The old way of copying, over plain HTTP: a box nobody sees. */
+.offscreen { position: fixed; inset-inline-start: -9999px; top: 0; opacity: 0; }
+/* Two tiles to a row on a phone: an odd last one takes the row. */
+@media (max-width: 640px) {
+  .lg-tiles > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+}
+/* 1.9.2: what ••• stands for, at the top of a panel the read-only account
+   sees with something left out. */
+.ro-hint { padding: 8px 14px; border-bottom: 1px solid var(--line); }

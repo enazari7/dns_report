@@ -18,14 +18,23 @@ let IDENTITY_OPEN = false;  // the preview of the detected values
 let PEER_DIRTY = false;     // somebody is typing there
 let UPD = null;             // GET /api/update
 let UPD_WATCHING = false;
+let ROLE_PICK = null;       // the role chosen in its card, not saved yet
 
 function alertBox(kind, html) { return `<div class="alert ${kind}">${html}</div>`; }
 function post(path, body) { return api(path, { method: 'POST', body: body || {} }); }
 
 async function loadSettings() {
   const current = asking('settings');
-  const got = await api('/api/settings').catch(() => null);
-  if (!got || !current()) return;
+  if (!SET) $('setState').innerHTML = stateHtml('loading');
+  let got;
+  try {
+    got = await api('/api/settings');
+  } catch (e) {
+    if (current()) $('setState').innerHTML = stateHtml('error', t('set.loadFailed', { e: e.message }));
+    return;
+  }
+  if (!current()) return;
+  $('setState').innerHTML = '';
   SET = got;
   if (MOVED) ACCESS_NOTE = () => alertBox('ok', t('set.saved'));
   MOVED = false;
@@ -102,7 +111,7 @@ const isLoopback = (host) => /^(127\.|localhost$|::1$|\[::1\]$)/.test(host);
 function drawAccess() {
   const a = SET.access, listen = $('setListen');
   if (!ACCESS_DIRTY) {
-    const own = [...new Set([...a.addresses, a.listen])].filter((x) => !isLoopback(x) && x !== '0.0.0.0');
+    const own = [...new Set([...a.addresses, a.listen])].filter((x) => x && !isLoopback(x) && x !== '0.0.0.0');
     listen.innerHTML = [[isLoopback(a.listen) ? a.listen : '127.0.0.1', t('set.listenLocal')],
       ['0.0.0.0', t('set.listenAll')], ...own.map((x) => [x, t('set.listenOne')])]
       .map(([x, words]) => `<option value="${esc(x)}">${words} (${ltr(esc(x))})</option>`).join('');
@@ -110,6 +119,7 @@ function drawAccess() {
     $('setPort').value = a.port;
     $('setAllow').value = a.allow_ips.join(', ');
     $('setProxy').value = a.trusted_proxy;
+    if (a.withheld) withheldAccess(a.withheld);
   }
   $('setYou').innerHTML = t('set.you', { ip: `<bdi class="mono">${esc(SET.you)}</bdi>` });
   $('setPlain').classList.toggle('hidden', isLoopback(listen.value)
@@ -120,12 +130,23 @@ function drawAccess() {
   drawFirewall();
 }
 
+/* The read-only account is told whether these are set, not what they are. */
+function withheldAccess(w) {
+  if (w.listen) {
+    $('setListen').insertAdjacentHTML('beforeend', `<option value="">${t('set.listenOne')} (${t('set.hidden')})</option>`);
+    $('setListen').value = '';
+  }
+  $('setAllow').placeholder = w.allow_ips ? t('set.hiddenN', { n: num(w.allow_ips) }) : t('set.notSet');
+  $('setProxy').placeholder = w.trusted_proxy ? t('set.hiddenSet') : t('set.notSet');
+}
+
 /* The dashboard's own ufw rules, and where it should open. */
 function drawFirewall() {
   const fw = SET.firewall;
   if (!fw) { $('setFirewall').innerHTML = ''; return; }
   const said = { inactive: t('set.fwOff'), missing: t('set.fwMissing') };
   const rules = fw.rules.map((r) => t('set.fwRule', { p: ltr(esc(r.port)), s: ltr(esc(r.source)) }));
+  if (fw.rules_withheld) rules.push(t('set.hiddenN', { n: num(fw.rules_withheld) }));
   const head = fw.state === 'active'
     ? `${t('set.fwActive')} ${rules.length ? rules.join(LANG === 'fa' ? '، ' : ', ') : t('set.fwNone')}`
     : said[fw.state] || t('set.fwUnknown');
@@ -229,7 +250,8 @@ function drawIdentity() {
   $('setIdWarn').innerHTML = warn.join('');
 
   const changed = fields.filter((f) => id.now[f] !== id.auto[f]);
-  const cell = (from, f, differs) => `<td class="name ${differs ? 'differs' : ''}"><bdi>${esc(from[f] || '—')}</bdi>
+  const hidden = id.withheld || [];
+  const cell = (from, f, differs) => `<td class="name ${differs ? 'differs' : ''}"><bdi>${hidden.includes(f) ? t('set.hidden') : esc(from[f] || '—')}</bdi>
     <div class="meta"><bdi>${esc(from[f + '_source'])}</bdi></div></td>`;
   $('setIdHead').innerHTML = `<th></th><th>${t('set.nowUsed')}</th>`
     + (IDENTITY_OPEN ? `<th>${t('set.detected')}</th>` : '');
@@ -270,6 +292,7 @@ async function saveIdentity(what, body) {
 /* ================= the other server ================= */
 let PAIR_OFFER = null;      // the secret this page was shown, until it is used
 function drawPeerForm() {
+  if (SET.peer.withheld) { drawPeerWithheld(); return; }
   const p = SET.peer, r = p.test, paired = p.method === 'api';
   if (!PEER_DIRTY) {
     $('setPeerOn').checked = p.enabled;
@@ -311,6 +334,23 @@ function drawPeerForm() {
     $('setPairBox').dataset.seen = '1';
   }
   drawOffer();
+  applyRole();
+}
+
+/* The read-only account: that there is another server, its name, and
+   whether it answered; how it is reached is the operator's. */
+function drawPeerWithheld() {
+  const p = SET.peer, r = p.test;
+  $('setPeerOn').checked = p.enabled;
+  $('setPeerHost').value = '';
+  $('setPeerHost').placeholder = p.host_set ? t('set.hiddenSet') : t('set.notSet');
+  $('setPeerName').value = p.name;
+  $('setPeerTest').disabled = true;
+  $('setPeerHow').innerHTML = esc(t('set.peerHidden'));
+  $('setPairBox').classList.add('hidden');
+  $('setPeerResult').innerHTML = !r ? `<p class="hint">${t('set.peerNotTested')}</p>`
+    : alertBox(r.ok ? 'ok' : 'warn', t(r.ok ? 'set.peerAnswers' : 'set.peerSilent')
+      + (r.ts ? ` <span class="meta">${dateTime(r.ts)}</span>` : ''));
   applyRole();
 }
 
@@ -406,24 +446,44 @@ $('setPairGo').addEventListener('click', async () => {
 });
 
 /* ================= what this server is for ================= */
+/* Chosen, then saved, as in every other card: the choice it has now cannot
+   be saved again. */
 function drawRole() {
-  const h = SET.health;
+  const h = SET.health, pick = ROLE_PICK || h.role;
   $('setRole').innerHTML = [['dns', t('set.roleDns')], ['dns-psn-direct', t('set.rolePsn')],
     ['heavy-only', t('set.roleHeavy')]].map(([role, words]) => `<label class="check">
-      <input type="radio" name="role" value="${role}" ${WRITES} ${role === h.role ? 'checked' : ''}>
+      <input type="radio" name="role" value="${role}" ${WRITES} ${role === pick ? 'checked' : ''}>
       <span>${words}</span></label>`).join('') + (h.enabled ? '' : alertBox('warn', t('set.roleOff')));
-  $('setRole').querySelectorAll('input').forEach((i) => i.addEventListener('change', () => saveRole(i.value)));
+  $('setRole').querySelectorAll('input').forEach((i) => i.addEventListener('change', () => {
+    ROLE_PICK = i.value;
+    $('setRoleOut').innerHTML = '';
+    roleButtons();
+  }));
+  roleButtons();
 }
 
+function roleButtons() {
+  const changed = !!ROLE_PICK && ROLE_PICK !== SET.health.role;
+  $('setRoleGo').disabled = READONLY || !changed;
+  $('setRoleReset').classList.toggle('hidden', !changed);
+}
+
+$('setRoleGo').addEventListener('click', () => saveRole(ROLE_PICK));
+$('setRoleReset').addEventListener('click', () => { ROLE_PICK = null; $('setRoleOut').innerHTML = ''; drawRole(); });
+
 async function saveRole(role) {
+  if (!role || role === SET.health.role) return;
+  $('setRoleGo').disabled = true;
   let out;
   try {
     await post('/api/settings/health', { role });
+    ROLE_PICK = null;
     out = alertBox('ok', t('set.saved'));
   } catch (e) {
     out = alertBox('error', esc(e.message));
   }
   await loadSettings();
+  roleButtons();
   $('setRoleOut').innerHTML = out;
 }
 
@@ -455,7 +515,7 @@ async function loadUpdate(force) {
 
 function updStage(stage) {
   return { start: t('upd.start'), download: t('upd.download'), backup: t('upd.backup'),
-    install: t('upd.install'), check: t('upd.check'), rollback: t('upd.rollback') }[stage] || esc(stage);
+    install: t('upd.install'), check: t('upd.check'), watch: t('upd.watch'), rollback: t('upd.rollback') }[stage] || esc(stage);
 }
 
 function updResult(run) {

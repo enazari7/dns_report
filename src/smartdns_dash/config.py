@@ -35,6 +35,8 @@ LOOPBACK = ("127.0.0.1", "localhost", "::1", "0:0:0:0:0:0:0:1")
 # used, and nobody asks this server's DNS.
 AT_LIMIT = ("delete-oldest", "stop")
 ROLES = ("dns", "dns-psn-direct", "heavy-only")
+# Rows of the live feed kept in memory: a few hundred bytes each.
+FEED_RING_MIN, FEED_RING_MAX = 100, 50_000
 
 
 class ConfigError(Exception):
@@ -170,6 +172,8 @@ class Config:
     key_var: str = "SMARTDNS_DNSDIST_KEY"
     grepq_limit: int = 600
     dns_check: str = "auto"
+    # Read, so that a config that sets them still loads; nothing asks
+    # dnsdist's web API any more (1.9.2).
     api_url: str = ""
     api_key_var: str = "SMARTDNS_DNSDIST_API_KEY"
 
@@ -322,10 +326,6 @@ class Config:
 
     def dnsdist_key(self) -> str | None:
         return self.env().get(self.key_var) or None
-
-    def dnsdist_api_key(self) -> str | None:
-        env = self.env()
-        return env.get(self.api_key_var) or env.get(self.key_var) or None
 
 
 def _stamp(path: str) -> tuple:
@@ -677,7 +677,10 @@ def _validate(c: Config) -> None:
     # Never take a port the DNS/proxy machinery needs. This box exists to
     # answer DNS; the dashboard is a guest on it.
     from .preflight import PREFERRED, RESERVED
-    if c.port in RESERVED:
+    if not 1 <= c.port <= 65535:
+        problems.append(
+            f"[server] port must be 1 to 65535, e.g. port = {PREFERRED[0]}.")
+    elif c.port in RESERVED:
         problems.append(
             f"[server] port = {c.port} belongs to {RESERVED[c.port]}.\n"
             "    The dashboard must not take a port the DNS/proxy stack "
@@ -735,6 +738,13 @@ def _validate(c: Config) -> None:
     if len({t.key for t in c.ping_targets}) != len(c.ping_targets):
         problems.append("[ping1] to [ping3]: two of them are the same place, "
                         "probed the same way.")
+    if not 0 < c.alerts_problem_threshold <= 1:
+        problems.append(
+            "[alerts] problem_threshold must be a share above 0 and at most "
+            "1 (0.25 is a quarter of the connections).")
+    if not FEED_RING_MIN <= c.feed_ring <= FEED_RING_MAX:
+        problems.append(f"[poll] feed_ring must be {FEED_RING_MIN} to "
+                        f"{FEED_RING_MAX} rows.")
     if c.alerts_min_severity not in ("critical", "warning", "info"):
         problems.append(
             "[alerts] min_severity must be critical, warning or info.")

@@ -12,14 +12,23 @@ const OV_STALE_S = 45;
 
 let OV = null;
 let OV_AT = 0;
+let OV_ERROR = '';          // why the last answer did not come
 let OV_TRAFFIC = null;
+let OV_TRAFFIC_ERROR = '';
 let OV_HOURS = 6;
 
 async function loadOverview() {
+  const current = asking('overview');
   try {
-    OV = await api('/api/overview');
+    const got = await api('/api/overview');
+    if (!current()) return;
+    OV = got;
     OV_AT = Date.now() / 1000;
-  } catch (e) { /* ovFresh() notices */ }
+    OV_ERROR = '';
+  } catch (e) {
+    if (!current()) return;
+    OV_ERROR = e.message;     // and ovFresh() notices that it gets old
+  }
   announce('overview');
 }
 
@@ -30,8 +39,12 @@ async function loadOverviewTraffic() {
     const d = await api('/api/traffic?hours=' + OV_HOURS);
     if (!current()) return;
     OV_TRAFFIC = d;
-    announce('traffic');
-  } catch (e) { /* the next round tries again */ }
+    OV_TRAFFIC_ERROR = '';
+  } catch (e) {
+    if (!current()) return;
+    OV_TRAFFIC_ERROR = e.message;   // the next round tries again
+  }
+  announce('traffic');
 }
 
 function ovFresh() {
@@ -65,7 +78,8 @@ function ovSince(id) {
 
 /** The three answers: {level, icon, label, word, sub}. */
 function ovAnswers() {
-  const blank = (label) => ({ level: 'unknown', label, word: t('ov.loading'), sub: '' });
+  const blank = (label) => (OV_ERROR ? { level: 'unknown', label, word: t('ov.unknown'), sub: OV_ERROR }
+    : { level: 'unknown', label, word: t('ov.loading'), sub: '' });
   if (!OV) return [blank(t('ov.server')), blank(t('ov.proxy')), blank(t('ov.now'))];
 
   const s = OV.server, p = OV.proxy;
@@ -195,11 +209,16 @@ document.addEventListener('sd:events', (e) => {
   const ids = (e.detail.open || []).map((x) => x.fingerprint).sort().join();
   if (ids !== ovOpenIds) { ovOpenIds = ids; loadOverview(); }
 });
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) { loadOverview(); loadOverviewTraffic(); }
+/* The strip is on every panel: its answers every 10 s while the page is in
+   view. The Traffic chart only while the Overview is open. */
+const overviewNow = poll(OV_REFRESH_MS, null, loadOverview);
+const overviewTrafficNow = poll(60000, ['overview'], loadOverviewTraffic);
+let OV_TRAFFIC_AT = 0;
+document.addEventListener('sd:traffic', () => { OV_TRAFFIC_AT = Date.now(); });
+/* Back on the Overview after a while: read it again once. */
+document.addEventListener('sd:tab', (e) => {
+  if (e.detail === 'overview' && Date.now() - OV_TRAFFIC_AT >= 60000) overviewTrafficNow();
 });
-setInterval(() => { if (!document.hidden) loadOverview(); }, OV_REFRESH_MS);
-setInterval(() => { if (!document.hidden) loadOverviewTraffic(); }, 60000);
 
 /* ================= drawing ================= */
 const STRIP_GOES_TO = ['overview', 'traffic', 'events'];
@@ -216,7 +235,7 @@ function drawStrip() {
 
 function drawProblems() {
   const list = ovProblems();
-  $('ovProblems').innerHTML = !OV ? `<p class="empty">${t('ov.loading')}</p>`
+  $('ovProblems').innerHTML = !OV ? stateHtml(OV_ERROR ? 'error' : 'loading', OV_ERROR || t('ov.loading'))
     : ovLost() ? `<div class="problem-row lv-unknown">${icon('unknown')}<div><strong>${t('ov.unreachable')}</strong></div></div>`
     : list.length ? list.map((f) => problemRow(f, ovSince(f.id))).join('')
     : nothingWrong();
@@ -239,7 +258,7 @@ function drawFailing() {
         data-row="${i}" title="${esc(r.sni === '(none)' ? t('ov.noNameHelp') : t('ov.seeInFeed'))}">${esc(ovName(r.sni))}</button></td>
       <td class="phrase">${esc(t('ov.failedOf', { p: r.problems, c: r.of }))}</td>
       <td class="meter-cell"><meter min="0" max="1" value="${r.share}"></meter></td>
-      <td class="num">${Math.round(100 * r.share)}%</td></tr>`).join('') + more
+      <td class="num">${percent(Math.round(100 * r.share))}</td></tr>`).join('') + more
     : emptyRow(4, t('ov.failingNone', { m: OV.window_minutes }));
   body.querySelectorAll('[data-row]').forEach((b) => b.addEventListener('click', () =>
     ovOpenFeed(rows[b.dataset.row].sni, true)));
@@ -256,6 +275,7 @@ function ovBrief(c, level) {
 }
 
 function drawComponents() {
+  if (!LAST_STATUS) { $('ovComp').innerHTML = stateHtml('loading'); return; }
   const level = (c) => (ovLost() ? 'unknown' : c.level);
   $('ovComp').innerHTML = ovComponents(LAST_STATUS).map((c) => ovBrief(c, level(c)) ? `
     <div class="comp brief lv-${level(c)}"${c.note ? ` title="${esc(c.note)}"` : ''}>${icon(level(c))}
@@ -278,16 +298,20 @@ function drawOvTraffic() {
   document.querySelectorAll('.hour').forEach((b) =>
     b.classList.toggle('active', +b.dataset.h === OV_HOURS));
   if (!HISTORY_ENABLED) {
-    $('ovChart').innerHTML = `<p class="empty">${t('traffic.historyOff')}</p>`;
-    $('ovClients').innerHTML = emptyRow(4, '—');
+    $('ovChart').innerHTML = stateHtml('empty', t('traffic.historyOff'));
+    $('ovClients').innerHTML = emptyRow(4, t('traffic.historyOff'));
     return;
   }
-  if (!OV_TRAFFIC) return;
+  if (!OV_TRAFFIC) {
+    $('ovChart').innerHTML = stateHtml(OV_TRAFFIC_ERROR ? 'error' : 'loading', OV_TRAFFIC_ERROR);
+    $('ovClients').innerHTML = emptyRow(4, OV_TRAFFIC_ERROR, OV_TRAFFIC_ERROR ? 'error' : 'loading');
+    return;
+  }
   drawTraffic($('ovChart'), OV_TRAFFIC, 190);
   const rows = OV_TRAFFIC.top_clients.slice(0, 8);
   $('ovClients').innerHTML = rows.length ? rows.map((r) => `<tr>
       <td><button class="link mono" data-ip="${esc(r.client_ip)}" title="${esc(t('ov.debugClient'))}">${esc(r.client_ip)}</button></td>
-      <td class="num">${r.conns}</td><td class="num">${r.problems}</td>
+      <td class="num">${num(r.conns)}</td><td class="num">${num(r.problems)}</td>
       <td class="num">${bytes(r.from_origin + r.to_origin)}</td></tr>`).join('')
     : emptyRow(4, t('traffic.empty'));
   $('ovClients').querySelectorAll('[data-ip]').forEach((b) =>
@@ -320,9 +344,11 @@ document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-go]');
   if (b) showTab(b.dataset.go);
 });
+/* One range for the ping lanes and the Traffic chart: without the history
+   there is no Traffic chart, and the lanes are drawn again all the same. */
 document.querySelectorAll('.hour').forEach((b) => b.addEventListener('click', () => {
   OV_HOURS = +b.dataset.h;
-  loadOverviewTraffic();
+  if (HISTORY_ENABLED) loadOverviewTraffic(); else announce('traffic');
 }));
 
 /* The sidebar is a drawer on a phone. */
@@ -336,5 +362,4 @@ $('shade').addEventListener('click', () => menu(false));
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') menu(false); });
 
 drawAll();
-loadOverview();
-loadOverviewTraffic();
+overviewNow();

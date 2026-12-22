@@ -69,8 +69,10 @@ def test_logout_needs_the_csrf_token(client):
 @pytest.mark.parametrize("query, shown", [
     ("error=bad", "Invalid credentials."),
     ("error=locked&minutes=7", "Try again in 7 minutes."),
-    ("error=locked&minutes=9999", "Try again in 16 minutes."),
-    ("error=locked&minutes=lots", "Try again in 1 minutes."),
+    # Never more than the 15 minutes of the lockout, and one minute is one.
+    ("error=locked&minutes=9999", "Try again in 15 minutes."),
+    ("error=locked&minutes=lots", "Try again in 1 minute."),
+    ("error=locked&minutes=1", "Try again in 1 minute."),
 ])
 def test_the_login_page_says_what_went_wrong(anon_client, query, shown):
     page = anon_client.get("/login?" + query).text
@@ -216,7 +218,7 @@ def test_watch_rejects_non_addresses(client):
 @pytest.mark.parametrize("path", [
     "/api/status", "/api/feed", "/api/clients", "/api/domains",
     "/api/backups", "/api/changes", "/api/portwatch", "/api/peer/probe",
-    "/api/watch", "/api/dnsdist/top", "/api/dnsdist/servers", "/api/doctor",
+    "/api/watch", "/api/doctor",
 ])
 def test_read_routes_are_200(client, path):
     assert client.get(path).status_code == 200
@@ -596,9 +598,9 @@ def test_only_a_backup_of_the_allow_list_can_be_read_or_restored(
     r = client.get("/api/backups/diff", params={"name": "something-else.conf"})
     assert r.status_code == 404 and "other-content" not in r.text
     before = deployment.domains.read_text()
-    r = client.post("/api/backups/restore", headers=client.h,
-                    json={"name": "something-else.conf", "confirm": "RESTORE"})
-    assert r.status_code == 404
+    r = client.post("/api/backups/restore/preview", headers=client.h,
+                    json={"name": "something-else.conf"})
+    assert r.status_code == 404 and "other-content" not in r.text
     assert deployment.domains.read_text() == before
 
 
@@ -911,3 +913,43 @@ def test_a_try_of_the_logs_account_to_change_something_is_written_down(
                 if e["action"] != "login"]
     assert rows == [("logs", a, "refused", "logs account") for a in (
         "events/ack", "settings/peer/unpair", "domains/preview")]
+
+
+def test_a_lockout_says_the_minutes_it_lasts_rounded_up(anon_client,
+                                                         monkeypatch):
+    """15 minutes left is 15, not 16; a minute is one minute."""
+    from smartdns_dash import auth
+    for wait, minutes in ((900.0, 15), (60.0, 1), (61.0, 2), (0.5, 1)):
+        monkeypatch.setattr(auth.LoginThrottle, "locked_for",
+                            lambda self, ip, *more, w=wait, **kw: w)
+        r = anon_client.post("/login", data={"username": "admin",
+                                             "password": "x"},
+                             follow_redirects=False)
+        assert r.headers["location"].endswith(f"&minutes={minutes}"), wait
+
+
+def test_a_refused_csrf_token_is_explained_in_both_languages(client):
+    r = client.post("/api/health/run", json={}, headers={"X-CSRF-Token": "x"})
+    assert r.status_code == 403
+    said = r.json()["detail"]
+    assert "Reload the page" in said["en"]
+    assert said["fa"] and "CSRF" not in said["fa"]
+
+
+def test_the_triage_page_says_yes_or_no_in_its_language(cfg, anon_client):
+    cfg.language = "fa"
+    page = anon_client.get("/triage").text
+    dns = page.split("پرسش DNS دیده شد")[1].split("</dd>")[0]
+    assert ("بله" in dns or "نه" in dns) and "no" not in dns.lower()
+
+
+def test_fixed_messages_of_the_server_are_in_both_languages(tmp_path):
+    """Said by this server, so translated: not one English text for both."""
+    from smartdns_dash import probe
+    from smartdns_dash.sources import domains
+    lst = tmp_path / "domains.txt"
+    lst.write_text("example.net\n", encoding="utf-8")
+    said = [probe.probe("not-a-host-name")["verdict"],
+            *domains.build_group_plan(str(lst), "x", "explode").blockers]
+    for m in said:
+        assert m["fa"] and m["fa"] != m["en"], m
