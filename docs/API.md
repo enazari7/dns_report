@@ -509,7 +509,8 @@ failed connections) stays at 1; its duration is `last_seen - started_at`.
 
 Durable record of every attempted change, **including refusals**. Each entry:
 `ts`, `actor`, `actor_ip`, `action`, `target`, `outcome`, `detail`, `diff`,
-`backup`. Logins are in it too, failed ones included. The read-only account does
+`backup`, and `detail_fa` where the detail is a refusal in fixed words (since
+1.9.6). Logins are in it too, failed ones included. The read-only account does
 not get the rows about the activity log (`logs:*`), and gets those about access
 and the other server without their addresses.
 
