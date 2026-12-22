@@ -439,6 +439,17 @@ def _events(f: Filter, d: dict) -> dict:
                     for k in ("open", "recent") if isinstance(d.get(k), list)}}
 
 
+def _overview(f: Filter, d: dict) -> dict:
+    """A problem about the other server may be about one of before."""
+    def walk(x: Any) -> Any:
+        if isinstance(x, dict):
+            if str(x.get("id") or "").startswith("peer:"):
+                return _no_address(f, x)
+            return {k: walk(v) for k, v in x.items()}
+        return [walk(v) for v in x] if isinstance(x, list | tuple) else x
+    return walk(d)
+
+
 def _feed_rows(f: Filter, rows: list) -> list:
     """The clients' connections: the address of this server they came to
     is left out where it is one of its own."""
@@ -478,6 +489,7 @@ SHAPES = {
     "audit": _audit,
     "changes": _changes,
     "events": _events,
+    "overview": _overview,
     "feed": _feed,
     "client": _client,
     "lookup": _lookup,

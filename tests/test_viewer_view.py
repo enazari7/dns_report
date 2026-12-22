@@ -560,3 +560,35 @@ def test_the_read_only_account_reads_which_list_was_replaced():
     a, b = f.view("audit", {"entries": rows}, refresh=False)["entries"]
     assert a["target"] == "BRAVO" and a["detail"] == "•••"
     assert "192.0.2.66" not in str(b)
+
+
+def test_a_difference_from_the_server_of_before_is_not_kept_nor_shown(setup):
+    """The pair was changed while "the two servers differ" was open. Until
+    the first look at the new one it stayed, with the old one's address,
+    also in the read-only account's Overview."""
+    from smartdns_dash import alerts as alertmod
+    from smartdns_dash import viewer
+    from smartdns_dash.state import AppState
+    dash = AppState(setup)
+
+    def differs(name):
+        return alertmod.Finding(
+            "peer:diverged", "peer", "warning", name,
+            {"en": f"{name} has another list", "fa": f"{name} لیست دیگر"})
+    alertmod.reconcile(dash.store, [differs(OLD)])
+    assert "peer:diverged" not in json.dumps(dash.overview())
+    # The one it still is stays until somebody has looked again...
+    alertmod.reconcile(dash.store, [])
+    alertmod.reconcile(dash.store, [differs(setup.peer_name)])
+    assert "peer:diverged" in json.dumps(dash.overview())
+    # ...and whatever it says, no address of a server reaches this account.
+    setup.peer_name = OLD
+    alertmod.reconcile(dash.store, [])
+    alertmod.reconcile(dash.store, [differs(OLD)])
+    setup.peer_name = OLD
+    told = dash.overview()
+    assert OLD in json.dumps(told)
+    setup.peer_name = "PEER-01"
+    seen = json.dumps(viewer.Filter(setup).view("overview", told, False))
+    assert "peer:diverged" in seen and OLD not in seen
+    dash.store.close()

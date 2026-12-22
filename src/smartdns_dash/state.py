@@ -1018,7 +1018,9 @@ class AppState:
         if self.last_peer_diff is not None or not (
                 self.read_only or self.cfg.peer_enabled):
             return []
-        return alertmod.carried(self.store)
+        # Not one about a server that is no longer the other one.
+        return [f for f in alertmod.carried(self.store)
+                if self.read_only or f.subject == self.cfg.peer_name]
 
     async def _poll_peer(self) -> None:
         """Somebody may have fixed a difference by hand. Nothing is asked of
