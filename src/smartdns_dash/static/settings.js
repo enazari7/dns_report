@@ -321,6 +321,25 @@ function drawPeerResult() {
     : alertBox('warn', t(r.ssh || r.version ? 'set.peerUnfit' : 'set.peerFailed', a));
 }
 
+/* How the two lists compared the last time. The time, and not an age: a
+   page left open does not hear of the next comparison. */
+function drawCompared() {
+  const p = SET.peer, c = p.compared, at = (x) => timeSpan(fullTime(x.ts));
+  if (!p.enabled || !(p.host || p.host_set)) { $('setPeerCompared').innerHTML = ''; return; }
+  const out = [], say = (warn, html) => out.push(warn ? alertBox('warn', html) : `<p class="hint">${html}</p>`);
+  const open = ` <a class="link" href="#peer">${t('tab.peer')}</a>`;
+  if (!c) say(false, t('set.cmpNone') + (p.compares ? '' : open));
+  else if (c.ts) {
+    if (c.unknown) say(true, t('set.cmpHalf', { t: at(c) }) + open);
+    else if (!c.in_sync) say(true, t('set.cmpDiffer', { t: at(c), a: c.only_here, b: c.only_there }) + open);
+    else say(!c.same_file, t(c.same_file ? 'set.cmpSame' : 'set.cmpNames', { t: at(c) }) + (c.same_file ? '' : open));
+  }
+  const f = c && c.failed;
+  if (f) say(true, f.reason ? t('set.cmpFailed', { t: at(f), w: esc(msg(f.reason)) }) : t('set.cmpFailedOnly', { t: at(f) }));
+  if (p.compares) say(false, t('set.cmpHourly'));
+  $('setPeerCompared').innerHTML = out.join('');
+}
+
 /* The operator opened this place: the last test is too old, or there is
    none. One request; the form can be used meanwhile. */
 async function testPeerIfOld() {
@@ -350,6 +369,7 @@ setInterval(() => {
 }, 30000);
 
 function drawPeerForm() {
+  drawCompared();
   if (SET.peer.withheld) { drawPeerWithheld(); return; }
   const p = SET.peer, paired = p.method === 'api';
   if (!PEER_DIRTY) {

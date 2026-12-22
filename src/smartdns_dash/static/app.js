@@ -1073,6 +1073,30 @@ const STR = {
   'feed.noneMatch': ['No connection in the buffer matches these filters.', 'هیچ اتصالی در بافر با این فیلترها نمی‌خواند.'],
   'dbg.pick':     ['Type an address and press Watch: its connections through the proxy appear here.',
                    'آدرسی را بنویس و رصد کن: اتصال‌هایش از طریق پروکسی اینجا می‌آیند.'],
+  /* 1.9.6: when a backup was made; the pair compared by itself; the other server after a change of this one */
+  'bk.made':      ['Made %t. The file itself is dated %l: as a rule, when the list in it was last changed.',
+                   'ساخته‌شده: %t. تاریخ خود فایل %l است: معمولاً زمان آخرین تغییر لیستِ داخل آن.'],
+  'bk.madeFile':  ['The name does not say when it was made. The file is dated %l: often when the list in it was last changed.',
+                   'نامش نمی‌گوید کی ساخته شده. تاریخ فایل %l است: اغلب زمان آخرین تغییر لیستِ داخل آن.'],
+  'sync.looking': ["comparing with %n's list…", 'در حال مقایسه با لیست %n…'],
+  'sync.nowSame': ["%n's file is the same as this one now.", 'فایل %n اکنون با فایل این سرور یکسان است.'],
+  'sync.nowDiffers': ['Only this server was changed: %n has another list now.', 'فقط این سرور تغییر کرد: لیست %n اکنون فرق دارد.'],
+  'sync.nowNames': ['Only this server was changed: %n has the same names, but its file differs in other lines (comments, groups).',
+                   'فقط این سرور تغییر کرد: نام‌های %n یکسان است، ولی خط‌های دیگر فایلش (توضیح‌ها، گروه‌ها) فرق دارد.'],
+  'sync.nowUnknown': ['Only this server was changed. %n could not be asked for its list: %w', 'فقط این سرور تغییر کرد. لیست %n را نشد پرسید: %w'],
+  'sync.offer':   ['Make the other server the same…', 'سرور دیگر را هم همین‌طور کن…'],
+  'set.cmpSame':  ['Lists last compared: %t. They are the same.', 'آخرین مقایسهٔ دو لیست: %t. یکسان بودند.'],
+  'set.cmpNames': ['Lists last compared: %t. The same names, but the two files differ in other lines (comments, groups).',
+                   'آخرین مقایسهٔ دو لیست: %t. نام‌ها یکسان بودند، ولی خط‌های دیگر دو فایل (توضیح‌ها، گروه‌ها) فرق داشتند.'],
+  'set.cmpDiffer': ['Lists last compared: %t. They differ. Names only here: %a; only on the other server: %b.',
+                   'آخرین مقایسهٔ دو لیست: %t. فرق داشتند. نام‌های فقط اینجا: %a؛ فقط روی سرور دیگر: %b.'],
+  'set.cmpHalf':  ['“Apply to both servers” stopped half-way at %t: whether the other server has the new list is not known.',
+                   '«اعمال روی هر دو سرور» در %t نیمه‌کاره ماند: معلوم نیست سرور دیگر لیست جدید را دارد یا نه.'],
+  'set.cmpFailed': ['The last try, at %t, did not work: %w', 'آخرین تلاش برای مقایسه، در %t، انجام نشد: %w'],
+  'set.cmpFailedOnly': ['The last try to compare the lists, at %t, did not work.', 'آخرین تلاش برای مقایسهٔ لیست‌ها، در %t، انجام نشد.'],
+  'set.cmpNone':  ['The two lists have not been compared since the dashboard started or the list was changed here.',
+                   'از زمان شروع داشبورد یا آخرین تغییر لیست این سرور، دو لیست مقایسه نشده‌اند.'],
+  'set.cmpHourly': ['This server compares them by itself about once an hour.', 'این سرور خودش حدود هر یک ساعت آن‌ها را مقایسه می‌کند.'],
 };
 
 /* The language, the numbers and the times are common.js's. */
@@ -2149,6 +2173,7 @@ async function applyPlan(p, both) {
         <ul>${stepList(r.steps)}</ul></div>`);
     }
     $('applyOut').innerHTML = out.join('');
+    if (!both) offerSync('applyOut', r);
     if ($('openSync')) $('openSync').addEventListener('click', () => openSync('push'));
     LAST_PLAN = null;
     loadAllow(); loadChanges(); loadGroups();
@@ -2404,6 +2429,27 @@ function openSync(direction) {
   previewSync();
 }
 
+/** This server's list alone was changed: is the other one's different now?
+ *  Then the way to make it the same: the preview of Compare servers, with
+ *  its own name to type. Nothing is written from here. */
+async function offerSync(id, r) {
+  if (!r.ok || !r.can_sync) return;
+  const n = PEER_NAME;
+  $(id).insertAdjacentHTML('beforeend', `<div id="${id}Sync">${stateHtml('loading', t('sync.looking', { n }))}</div>`);
+  const out = $(id + 'Sync');   // this one, whatever is previewed meanwhile
+  let d = null, w = '';
+  try { d = await api('/api/peer/diff'); } catch (e) { w = e.message; }
+  if (d && d.in_sync && d.my_sha256 === d.their_sha256) {
+    out.innerHTML = `<div class="alert ok">${esc(t('sync.nowSame', { n }))}</div>`;
+    return;
+  }
+  const now = !d ? t('sync.nowUnknown', { n, w }) : d.in_sync ? t('sync.nowNames', { n }) : t('sync.nowDiffers', { n });
+  out.innerHTML = `<div class="alert warn">${esc(now)}
+    <button id="${id}SyncGo" class="ghost">${esc(t('sync.offer'))}</button></div>`;
+  const go = $(id + 'SyncGo');
+  if (go) go.addEventListener('click', () => openSync('push'));
+}
+
 $('syncPreview').addEventListener('click', previewSync);
 $('syncDir').addEventListener('change', () => { SYNC_PLAN = null; $('syncOut').innerHTML = ''; });
 $('peerProbe').addEventListener('click', peerProbe);
@@ -2432,6 +2478,19 @@ $('peerPasteGo').addEventListener('click', async () => {
 
 /* ================= backups ================= */
 let BACKUPS = null;
+/** When a backup was made, which its name says; what the file's own date is,
+ *  on hover (the list's, as a rule: a backup keeps it). */
+function madeCell(b) {
+  const l = ltr(fullTime(b.mtime));
+  const more = [t('hc.ago', { a: ago(b.at) }), b.at_from === 'name' ? t('bk.made', { t: ltr(fullTime(b.at)), l }) : t('bk.madeFile', { l })];
+  return `<td${timeAttrs(fullTime(b.at), more.join(' · '))}>${dateTime(b.at)}</td>`;
+}
+function madeLine(name) {
+  const b = BACKUPS && BACKUPS.backups.find((x) => x.name === name);
+  if (!b) return '';
+  const l = timeSpan(fullTime(b.mtime));
+  return `<p class="meta">${b.at_from === 'name' ? t('bk.made', { t: timeSpan(fullTime(b.at)), l }) : t('bk.madeFile', { l })}</p>`;
+}
 async function loadBackups() {
   await readList('bk', { path: '/api/backups',
     state: (kind, text) => { $('bkBody').innerHTML = emptyRow(4, text, kind); $('bkMeta').textContent = ''; },
@@ -2443,7 +2502,7 @@ function renderBackups() {
   $('bkMeta').textContent = d.backups.length === 1 ? t('bk.countOne', { d: ltr(d.dir) })
     : t('bk.count', { n: d.backups.length, d: ltr(d.dir) });
   $('bkBody').innerHTML = d.backups.length ? d.backups.map((b) => `<tr>
-    <td class="name">${esc(b.name)}</td>${timeCell(b.mtime)}
+    <td class="name">${esc(b.name)}</td>${madeCell(b)}
     <td class="num">${bytes(b.size)}</td>
     <td><button class="ghost" data-bk="${esc(b.name)}">${t('bk.diffBtn')}</button></td>
   </tr>`).join('') : emptyRow(4, t('bk.none'));
@@ -2484,7 +2543,7 @@ function drawBackup() {
   /* Like any other change: a preview against the list now, then the
      backup's name typed to confirm. */
   keepTyped($('bkRestore'), () => {
-    $('bkRestore').innerHTML = `<div class="btn-line">
+    $('bkRestore').innerHTML = `${madeLine(name)}<div class="btn-line">
       <button id="bkPlan" class="danger" ${WRITES}>${esc(t('bk.planBtn', { n: name }))}</button></div>
       <div id="bkPlanOut"></div>`;
     if (BK.plan) renderRestore(true);
@@ -2535,6 +2594,7 @@ function renderRestore(again) {
       $('bkOut').innerHTML = `<div class="alert ${r.ok ? 'ok' : 'error'}">
         <strong>${!r.ok ? t('allow.failed') : (p.restart_units || []).length ? t('bk.restored') : t('bk.restoredNo')}</strong>
         ${r.error ? esc(msg(r.error)) : ''}<ul>${stepList(r.steps)}</ul></div>`;
+      offerSync('bkOut', r);
     }
   };
   const go = async () => {

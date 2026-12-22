@@ -49,11 +49,14 @@
   <p class="foot">
     {% if lang == 'fa' %}
     این داشبورد با دسترسی root اجرا می‌شود و می‌تواند سرویس‌ها را ری‌استارت کند
-    و لیست دامنه‌ها را تغییر دهد. تلاش‌های ناموفق ورود بر اساس آی‌پی مبدأ
-    محدود می‌شوند.
+    و لیست دامنه‌ها را تغییر دهد. بعد از چند تلاش ناموفق پشت سر هم، ورود از همان
+    آدرس مدتی بسته می‌شود؛ تلاش‌های ناموفق زیاد برای یک حساب، از هر جا که باشد،
+    ورود به آن حساب را از جاهای تازه کند می‌کند.
     {% else %}
     This dashboard runs as root and can restart services and edit the
-    allow-list. Failed attempts are rate limited per source IP.
+    allow-list. After several failed attempts, signing in from that address is
+    blocked for a while; many failed attempts on one account, from anywhere,
+    slow down signing in to it from new places.
     {% endif %}
   </p>
 </main>

@@ -150,7 +150,8 @@ class LoginThrottle:
     By account: `account_max` failures for one account in `window_s`, from
     anywhere, and that account is checked at most once every
     `account_lock_s` - except from a source that has signed in to it before
-    (within `known_s`). Somebody with many addresses is slowed down to a
+    (within `known_s`; after a restart only as far back as the audit log
+    goes, see remember()). Somebody with many addresses is slowed down to a
     guess a minute, and still cannot keep the operator out from where they
     usually sign in.
 
@@ -160,6 +161,9 @@ class LoginThrottle:
 
     Bounded: what is older than the window goes, and never more than `most`
     sources are kept, nor names from them.
+
+    `now` is time.monotonic(): setting the clock makes no lockout longer or
+    shorter.
     """
 
     def __init__(self, max_attempts: int = 5, window_s: int = 900,
@@ -179,7 +183,7 @@ class LoginThrottle:
         self._salt = secrets.token_bytes(16)
         self._accounts: dict[str, list] = defaultdict(list)
         self._known: dict[tuple, float] = {}
-        self._swept = 0.0
+        self._swept = float("-inf")
 
     def _name(self, ip: str, account: str | None,
               name: str | None) -> tuple | None:
@@ -235,7 +239,7 @@ class LoginThrottle:
                    name: str | None = None) -> float:
         """Seconds remaining in a lockout, or 0. `account`: the account the
         name typed belongs to, if any; `name`: what was typed."""
-        now = time.time() if now is None else now
+        now = time.monotonic() if now is None else now
         wait = 0.0
         for fails, key in ((self._fails, source_of(ip)),
                            (self._named, self._name(ip, account, name))):
@@ -252,7 +256,7 @@ class LoginThrottle:
     def record_failure(self, ip: str, account: str | None = None,
                        now: float | None = None,
                        name: str | None = None) -> None:
-        now = time.time() if now is None else now
+        now = time.monotonic() if now is None else now
         self._sweep(now)
         for fails, key in ((self._fails, source_of(ip)),
                            (self._named, self._name(ip, account, name))):
@@ -268,11 +272,19 @@ class LoginThrottle:
         """A login that worked: its source starts again from nothing for
         this account, and is no longer slowed down for it. What failed for
         another account from there stays counted for that one."""
-        now = time.time() if now is None else now
+        now = time.monotonic() if now is None else now
         self.reset(ip)
         self._named.pop((source_of(ip), account), None)
         self._known[(account, source_of(ip))] = now
         self._sweep(now)
+
+    def remember(self, ip: str, account: str, ago: float) -> None:
+        """A login that worked `ago` seconds before now, in a process before
+        this one: only that the source is known."""
+        if ago < self.known_s:
+            at = time.monotonic() - max(0.0, ago)
+            key = (account, source_of(ip))
+            self._known[key] = max(at, self._known.get(key, at))
 
     def reset(self, ip: str) -> None:
         self._fails.pop(source_of(ip), None)
@@ -327,7 +339,8 @@ class Revoked:
 class OncePer:
     """At most one of a kind in `seconds`: for audit rows of refusals that
     anybody can cause again and again. `first(key)` says whether this one is
-    to be written down."""
+    to be written down. By time.monotonic(): a clock that is set back does
+    not silence it."""
 
     def __init__(self, seconds: float = 60, most: int = 10000):
         self.seconds = seconds
@@ -335,7 +348,7 @@ class OncePer:
         self._last: dict = {}
 
     def first(self, key, now: float | None = None) -> bool:
-        now = time.time() if now is None else now
+        now = time.monotonic() if now is None else now
         if now - self._last.get(key, float("-inf")) < self.seconds:
             return False
         if len(self._last) >= self.most:

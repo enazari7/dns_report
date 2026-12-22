@@ -305,11 +305,16 @@ def test_this_server_refuses_while_its_list_is_being_written(deployment):
 
 def test_a_restore_is_refused_while_the_list_is_being_written(deployment):
     path = str(deployment.domains)
-    bak = dom.backup(path, str(deployment.backups))
+    before = deployment.domains.read_text()
+    bak = deployment.backups / "domains.txt.20260101-000000"
+    bak.write_text("old.example.com\n")
+    plan = dom.build_restore_plan(str(bak), path, bak.name)
+    assert plan.ok
     with dom.writing(path):
-        r = dom.restore_backup(bak, path, str(deployment.backups),
-                               str(deployment.update_script), [])
+        r = dom.apply_restore_plan(plan, path, str(deployment.backups),
+                                   str(deployment.update_script), [])
     assert r["ok"] is False and r["error"] == i18n.LIST_BEING_WRITTEN
+    assert r["steps"] == [] and deployment.domains.read_text() == before
 
 
 # --------------------------------------------------------------------------

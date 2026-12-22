@@ -152,3 +152,95 @@ def test_the_status_poller_does_not_ask_dnsdist_for_its_stats(
     assert asked == [] and "stats" not in got["dnsdist"]
     for path in ("/api/dnsdist/top", "/api/dnsdist/servers"):
         assert client.get(path).status_code == 404
+
+
+# --------------------------------------------------------------------------
+# two more that every account can call, and a change of the list (1.9.6)
+# --------------------------------------------------------------------------
+
+def test_a_client_and_the_other_list_are_asked_for_once(viewer_client, cfg,
+                                                        monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from smartdns_dash.sources import peer as peermod
+    c, state = viewer_client, viewer_client.app.state.dash
+
+    def answer(ip):
+        time.sleep(0.2)
+        return {"client_ip": ip, "unproxied": [], "proxied": [], "rows": 0,
+                "error": None, "ts": 1}
+    grepq = _counter(monkeypatch, state, "grepq", answer)
+    cfg.peer_enabled, cfg.peer_host = True, "192.0.2.2"
+
+    def watch(_):
+        return c.post("/api/watch", headers=c.h, json={
+            "client_ip": "198.51.100.20"})
+
+    def diff(_):
+        return c.get("/api/peer/diff")
+    for fails in (False, True):
+        def fetch(*a, fails=fails):
+            time.sleep(0.2)
+            if fails:
+                raise peermod.PeerError("refused")
+            return "example.com\n"
+        ssh = _counter(monkeypatch, peermod, "fetch_via_ssh", fetch)
+        state.after_change()
+        with ThreadPoolExecutor(8) as pool:
+            got = [r.status_code for r in pool.map(diff, range(8))]
+        got += [diff(0).status_code for _ in range(4)]
+        assert set(got) == {502 if fails else 200} and len(ssh) == 1
+    with ThreadPoolExecutor(8) as pool:
+        assert {r.status_code for r in pool.map(watch, range(8))} == {200}
+    assert watch(0).json()["cache"]["client_ip"] == "198.51.100.20"
+    assert c.get("/api/client/198.51.100.20").status_code == 200
+    assert len(grepq) == 1
+
+
+def test_an_answer_from_before_a_change_is_not_kept():
+    from smartdns_dash import shortcache
+    r = shortcache.Recent(60)
+    assert r.get("k", lambda: "old") == "old"
+
+    def changed_meanwhile():
+        r.clear()
+        return "old"
+    r.clear()
+    assert r.get("k", changed_meanwhile) == "old"   # whoever asked before
+    assert r.get("k", lambda: "new") == "new"
+    assert r.get("k", lambda: "newer") == "new"
+
+
+def test_a_lookup_after_a_change_asks_the_resolver_again(client, deployment,
+                                                         stub_dig):
+    """dnsdist knew nothing of the name a moment ago, and that answer is not
+    held against the new list; nor when the list was changed by hand."""
+    name, ours = "dl.newgame.net", "203.0.113.7"
+
+    def look():
+        d = client.get("/api/lookup", params={"name": name}).json()
+        return d["matched_suffix"], d["spoofed_now"], len(d["warnings"])
+    assert look() == (None, False, 0)
+    p = client.post("/api/domains/preview", headers=client.h, json={
+        "action": "add", "domain": name}).json()
+    # Asked while it is being written: the file is new, dnsdist is not.
+    deployment.update_script.write_text("#!/bin/sh\nexit 0\n")
+    from smartdns_dash.sources import domains as dom
+    real = dom._put_in_place
+
+    def writing(*a):
+        got = real(*a)
+        assert look()[:2] == (name, False)
+        stub_dig.answers = {(name, "A"): [ours]}
+        return got
+    dom._put_in_place = writing
+    try:
+        r = client.post("/api/domains/apply", headers=client.h, json={
+            "token": p["token"], "confirm": name}).json()
+    finally:
+        dom._put_in_place = real
+    assert r["ok"], r
+    assert look() == (name, True, 0)
+    stub_dig.answers = {}
+    deployment.domains.write_text("sg.msdkfaas.com\n")      # by hand
+    assert look() == (None, False, 0)
