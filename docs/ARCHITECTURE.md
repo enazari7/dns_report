@@ -189,8 +189,8 @@ Background tasks in `state.py`, each on its own interval:
 |---|---|---|
 | `_poll_logs` | `log_ms` (1s) | Incremental tail of both access logs → feed ring → SSE, plus traffic rollups and the domain registry |
 | `_poll_grepq` | `grepq_ms` (5s) | Only while a client is selected: `grepq()` over the dnsdist ring → classify proxied vs upstream |
-| `_poll_status` | `status_ms` (15s) | Service state, staleness, allow-list health → alert evaluation → SSE |
-| `_poll_peer` | 300 s | Only while the two servers' lists were last seen to differ: reads the other server's list again (signed API, or SSH without a pairing), so a difference fixed by hand clears. Asks nothing while they agree |
+| `_poll_status` | `status_ms` (15s) | Service state (one `systemctl show` for all units), staleness, allow-list health → alert evaluation → SSE. No answer from systemctl is "not known", never "down": the last known state stands for three looks, then a warning says that it could not be checked |
+| `_poll_peer` | 300 s | While the two servers' lists were last seen to differ: reads the other server's list again (signed API, or SSH without a pairing), so a difference fixed by hand clears. While they agree, a paired server asks about once an hour (since 1.9.6), so that a change made by hand on either is noticed |
 | `_poll_peer_moved` | 60 s | Only after this dashboard's own port or scheme changed: tells the paired server until it has heard it |
 | `_poll_resources` | 60 s | One sample from `/proc` and the own cgroup. Starts no process |
 | `_poll_health` | 5 min, 10 min, 1 h | Runs the health checks that are due, in a thread. See [HEALTH.md](HEALTH.md) |
@@ -424,6 +424,10 @@ history, keep both properties.
 
 The resource samples are in the same file and are about the machine only: a
 minute's values for a day, averages over 5 minutes for a week.
+
+Rows go by age, so a clock that is wrong must not make them old: when it moved by
+more than ten minutes against the time that passed, or after more than a day off,
+nothing is deleted by age for a day (`resources.ClockGuard`, since 1.9.6).
 
 ### The activity log (since 1.7.0)
 

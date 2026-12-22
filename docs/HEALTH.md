@@ -52,7 +52,11 @@ running is looked at again after 3 seconds. The starts in the last 24 hours come
 from the journal, found by systemd's message id, so restarts by a script count
 too. An operator can see the last journal lines from before a stop. A restart of
 dnsdist that came from a change made in this dashboard is shown, but is no
-warning.
+warning. If systemctl itself does not answer, as on a very busy machine, that is
+not "not running": after four looks in a row it is a warning that the service
+could not be checked. A service that is found silent (no DNS answers and no
+console, or no sniproxy process and nothing on port 443) is critical at once
+anyway.
 
 **DNS.** Five queries for random names under `example.com`, to the address
 dnsdist listens on ([dnsdist] `dns_check`). No cache can know them, so they take

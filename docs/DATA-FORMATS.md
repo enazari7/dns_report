@@ -130,7 +130,6 @@ dnsdist -c 127.0.0.1:5199 -C <(printf 'setKey("%s")\n' "$SMARTDNS_DNSDIST_KEY") 
 
 | Command | Parser | Used for |
 |---|---|---|
-| `topQueries(50)` | `parse_top()` | top-queries list |
 | `showVersion()` | none, any answer will do | is the console alive |
 | `showServers()` | `parse_show_servers()` | upstream health; parsed loosely by header name |
 

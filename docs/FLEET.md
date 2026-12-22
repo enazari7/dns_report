@@ -53,7 +53,7 @@ server is one line (wrapped here):
 | `copied_values` | `name`, `public_ip`, `local_ip` or `peer.host` in the config that do not fit this machine, each with the command that fixes it |
 | `peer` | the other server of its pair: `method` is `api` (paired, the signed API), `ssh` (not paired yet) or `none`, and its `name`. Since 1.6.0 |
 | `logs` | the activity log: `enabled`, `recording`, `state` (`recording`, `capped`, `failed`, `stopped`, `starting` or `off`) and what is wrong with it. Since 1.8.0 |
-| `ping` | the ping targets, each with its last hour, `level` and `why`. Since 1.9.0 |
+| `ping` | the ping targets, each with its last hour, `level` and `why`, and since 1.9.6 the `value` that is judged and the `error` of one that cannot be reached; `history` is false when nothing is kept, and then only the panel knows. Since 1.9.0 |
 | `error` | the config does not load; run `smartdns-dashboard check` there |
 
 Only the servers that need attention (needs `jq`):

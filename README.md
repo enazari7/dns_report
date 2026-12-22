@@ -54,7 +54,7 @@ explanation sits behind the **?** beside its title.
 | | By client | Bandwidth and connection counts over time, top clients and top destinations. Inline SVG, no chart library. |
 | **Domains** | Domain list | Every active suffix, plus duplicates, unparsable lines, and entries already covered by a broader suffix. Adding, disabling, removing duplicates and commenting out covered entries go through the guarded flow. |
 | | Compare servers | Normalized active list from both boxes, showing what exists on only one; through the paired API, SSH or paste. When paired, it can also make the other server's file identical to this one (or this one to the other's), comments and groups included. |
-| | Backups | Everything in `/root/smartdns-backups/`, diffed against current. Restoring one is a change like any other: preview, the backup's name typed, a backup of the current list first. |
+| | Backups | Everything in `/root/smartdns-backups/`, the last made first, diffed against current. Restoring one is a change like any other: preview, the backup's name typed, a backup of the current list first. |
 | **Investigate** | A client, live | Pick a client IP. One side: what sniproxy actually routed. Other side: what that client asked for that went upstream, i.e. **not** proxied. The candidate list when a game breaks. |
 | | A name | Does this hostname match an active suffix, which one, and what does `dig` return from this server right now. |
 | **History** | Problems | Conditions currently true, with durations, plus history. A check that finds several things wrong is one event with a list. A service down for an hour is one event, not one row per poll. A service that was restarted 3 times within an hour is reported too. |
@@ -527,6 +527,9 @@ smartdns-dashboard peer pair --host 192.0.2.10 --port 9443 \
 smartdns-dashboard peer test
 smartdns-dashboard peer unpair                         # on each, to undo it
 ```
+
+Paired servers compare their two lists about once an hour, so a change made by
+hand on one of them shows as a problem (since 1.9.6).
 
 The settings panel says whether a pair talks through the signed API or still
 over SSH. Once both are paired, the SSH key below can go:

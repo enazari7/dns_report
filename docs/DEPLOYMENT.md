@@ -85,7 +85,7 @@ SFTP client in text mode, which corrupts archives. Then verify it arrived
 intact **before** running it:
 
 ```bash
-python3 install.py --check-only
+python3 install.py --check-only      # as root also: does it take the config.ini here
 ```
 
 > `install.py` is a build artifact: the repo zipped, base64-encoded and
@@ -113,7 +113,8 @@ Either one:
    links `/usr/local/bin/smartdns-dashboard`;
 4. writes `/etc/smartdns-dashboard/config.ini`, mode 600, with a generated
    `secret_key`;
-5. asks for the dashboard password (and a label, and the peer, if interactive);
+5. asks for the dashboard password, 8 to 1024 characters (and a label, and the
+   peer, if interactive);
 6. **picks a port that is free and clear of the DNS stack**;
 7. creates `/root/smartdns-backups` and `/var/lib/smartdns-dashboard`, both 700;
 8. installs the systemd unit;
@@ -391,7 +392,7 @@ shell; both are the same code and do the same thing:
 sudo smartdns-dashboard activity on        # tests the capture, then restarts the dashboard
 sudo smartdns-dashboard activity status    # recording? where? days kept? disk?
 sudo smartdns-dashboard activity set --hot-days 30 --keep-days 183 --max-gb 20
-# optional: an account that sees Logs and nothing else; the password from a file
+# optional: an account that sees Logs and nothing else; the password, 12 characters or more, from a file
 sudo smartdns-dashboard logs-account set --password-file /root/logs-password
 ```
 
@@ -513,7 +514,8 @@ for anything that needs an action, then run `smartdns-dashboard doctor`.
 An update, `install.py` and `smartdns-dashboard reconfigure` run one at a time:
 while one runs, the others refuse and say which one runs, since when, and its
 pid. While a settings change is on trial, `update`, the Settings panel and
-`install.py` refuse too, until it is kept or undone.
+`install.py` refuse too, until it is kept or undone, unless its time ran out
+while the dashboard was down: the next start undoes it.
 
 Since 1.9.1 so do the other commands that change the config and restart the
 dashboard: `activity on/off/set`, `ping set/remove`, `logs-account set/remove`
