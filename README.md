@@ -181,6 +181,12 @@ only when more packets are lost than chance would lose; "no answer" needs three
 minutes and at least six packets, all lost. A longer interval therefore finds
 small losses later: at 60 seconds there are only 15 packets in that window.
 
+A loss is over once less than half of its limit was lost in the last 15 minutes,
+so a loss near the limit does not open and close an alert all day. When a slow
+target stops answering, that is told as well. A grey band in the ping, resource
+and traffic charts is a time when the dashboard itself was off: nothing was
+measured, it is no outage (since 1.9.5).
+
 The same from a shell, for several servers in a loop:
 
 ```sh

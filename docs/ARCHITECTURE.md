@@ -377,7 +377,9 @@ root on the box. Everything below follows from that.
   one filter (`viewer.py`) for every route and the live stream: who may open the
   dashboard, the other server's connection details, this server's own addresses.
   It keeps client addresses, because it is used to help clients.
-- **Login throttle**: per source address, and per account from anywhere. Behind a proxy, `X-Forwarded-For` is
+- **Login throttle**: per source address, per account from that source (so one
+  account's sign-in does not clear another's failures), and per account from
+  anywhere. Behind a proxy, `X-Forwarded-For` is
   trusted *only* when `behind_proxy` is set and the immediate peer is in
   `forwarded_allow_ips` — otherwise a client could mint a fresh bucket per
   guess. For the same reason the last address in it counts that is not a proxy:
@@ -472,7 +474,7 @@ lasts. `activity on` opens the capture once before it switches anything on.
 unit's own systemd settings.
 
 Since 1.9.1 the recorder has two threads. The capture thread only reads: the
-kernel's ring holds a few seconds of answers, so it must never wait for a
+kernel's ring holds about eight seconds of answers, so it must never wait for a
 disk. It hands what it read to the writer thread under a lock held only for
 that, and writes the status file. The writer thread, at the lowest CPU
 priority, writes every minute, merges the hours and does the housekeeping,
@@ -483,6 +485,20 @@ half hour (UTC), so the head of the place can count the server's own day from
 local midnight across two log days; the archive is written to the disk
 (`fsync`) before the fast day is removed, and is never replaced by a late
 row of its day.
+
+A connection is filed in the hour in which it ended, which is when sniproxy
+writes its line; the readers compute its start, and every day is shown, sorted
+and searched by it (since 1.9.5; the days 1.9.2 to 1.9.4 began keep the start
+itself). So no finished hour is ever opened again, and a search reads up to 24
+hours further for connections that ended later. The writer also writes every
+minute while it archives, and a stop gives the archiving up. One damaged day
+never ends the recording: it is left as it is and named; if it is today's, it is
+set aside as `<day>.db.damaged-<time>` and a new file is begun.
+
+The history also notes the dashboard's own runs, one row each in
+`service_starts` under `@dashboard`, with the last sign of life once a minute.
+The time between two runs is what the charts mark as "dashboard restarted" or
+"was off".
 
 ---
 
@@ -502,12 +518,17 @@ day. They go with the history's retention.
 
 `ping.judge` decides, and everything shows its verdict (`ping.state_of`: the
 Overview's badge and number, the Health check, the events): latency by the
-median of each finished minute, over three minutes, coming and going; loss over
-the last 15 minutes whatever the interval, once 10 probes were sent, with four
-or more lost in three or more minutes and more than chance would lose at half
-the warning share; "no answer" after three minutes and six probes, all lost.
-The Health check is run at once when a verdict changes, and judges the prober's
-own minutes when the history is off. Settings are taken over without a restart
+median of each finished minute, over three answered minutes in a row, coming and
+going (a minute without an answer says nothing about it); loss over the last 15
+minutes whatever the interval, once 10 probes were sent, with four or more lost
+in three or more minutes and more than chance would lose at half the warning
+share, and over again once less than half of its own limit was lost in them;
+"no answer" after three minutes and six probes, all lost, until the first
+answer. Minutes on both sides of a pause of two minutes or more are not in a
+row. It goes through the two hours kept, oldest first, so a restart does not
+change the verdict. The Health check is run at once when a verdict or its reason
+changes, and judges the prober's own minutes when the history is off. A worse
+reason (slow, lost packets, no answer) is told again, a better one is not. Settings are taken over without a restart
 (`settings.LIVE`).
 
 A hostname that leads to this server itself, as every proxied name does when

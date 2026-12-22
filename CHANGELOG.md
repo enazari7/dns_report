@@ -4,6 +4,87 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.9.5]
+
+A patch release from a second full review: what the logs say about an address,
+a recorder that keeps recording, alerts that mean something, and hardening.
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`.
+Nothing changes in dnsdist, unbound or sniproxy, and there are no new config
+keys. 1.9.4 reads what 1.9.5 writes and the other way round. Going back to 1.9.4
+sends an open ping alert once more.
+
+### Logs
+- **Search and Check a complaint each remember their own.** After a complaint,
+  the buttons of the search view acted on the complaint: a click on a name could
+  list the rows of another address, and Copy and Export too.
+- **A complaint finds every connection that was on in its window,** also one that
+  began hours before. Since 1.9.2 those were missing. Its CSV has the same rows,
+  its result names the day, and it says that a connection still open is not in
+  the log yet.
+- A connection is shown at the time it began on every day, also on days recorded
+  before 1.9.2. One that ended more than 24 hours after the range is not found.
+- A filtered profile of a name says that its numbers are not filtered.
+- An export that cannot be read to the end says so in its last line, and is a
+  failure in the audit log.
+
+### Recording
+- One damaged day, a full disk or a failed write no longer ends the recording.
+  Health and Logs name the day and what to do. If today's own file is damaged it
+  is set aside and a new one is begun; what it held is not searchable.
+- The recorder no longer rewrites past hours every minute (since 1.9.2): with
+  5,000 users about 0.2 instead of 3.9 seconds of CPU a minute.
+- It goes on writing while old days are archived, and a restart in the middle
+  loses nothing that was recorded. Long connections are no longer dropped when
+  the day they began on is archived.
+- When it is not running, Health, Logs and `activity status` say since when and
+  why, instead of "Recording".
+- The network buffer holds about eight seconds instead of 1.6, so a short stall
+  loses no answers.
+
+### Network quality and Health
+- **The charts mark when the dashboard itself was off or restarted:** a grey band
+  in ping, resources and traffic, with the times. Known from this version on.
+- The grey area of a ping lane has a name: from the fastest to the slowest answer.
+- **Far fewer alerts for a steady packet loss near a limit:** a loss is over once
+  less than half of its limit was lost in the last 15 minutes. Alerts come as fast
+  as before; a real outage is over 15 minutes after it ended.
+- A slow target that stops answering is told again, at once; Health and the event
+  follow the reason. Slow, silent and slow again is one problem, and a restart of
+  the dashboard no longer ends an open one.
+- The ping lanes turn grey with "last known" when no data came for 45 seconds.
+  They stayed green.
+
+### Settings and the other server
+- **The other server** shows its last test and how old it is, also after a restart,
+  and tests by itself when the card is opened after 10 minutes.
+- Restoring a backup on one of a pair says that the other server is not changed.
+  After any change of one server alone the two lists are compared by themselves.
+
+### The page
+- One rule for times: today only the time, older days with the date, everywhere,
+  also past midnight. The full time is on hover. Search results, copied rows and
+  CSV keep it in full.
+- Long explanations are behind "?", on a phone too, and one you opened stays open.
+- The domain list says that it is loading or could not be read, not that it is
+  empty.
+
+### Hardening
+- Failed sign-ins are counted for each account.
+- The API between two servers: limits for the size, number and time of requests.
+- The read-only account: details of the other server are left out everywhere; the
+  names of both servers are always shown, unless a name is an address.
+- The names of ping problems.
+
+### Update and command line
+- An update is undone only after three missed checks in a row, not one, and an
+  installer stopped at the time limit ends completely. Both work from the next
+  update on, because the running version does the updating.
+- Logs settings cannot be changed while an update runs.
+- `reconfigure --new-identity` can be interrupted: the dashboard is started again,
+  the clone warning stays until everything of the original is gone, and the
+  command can be run again. The password is asked for before anything is locked.
+
 ## [1.9.4]
 
 A patch release for the ping of Network quality.

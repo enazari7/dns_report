@@ -140,6 +140,12 @@ def forget(cfg: Config) -> list[str]:
     everything else of the original is gone too, and not before: until then
     the clone warning says what is to be done."""
     files = history_files(cfg)
+    # Beside it: the last test of the original's other server, and who had
+    # signed out of the original.
+    beside = os.path.dirname(cfg.history_path) or "."
+    files += [p for p in (os.path.join(beside, n) for n in
+                          ("peer-test.json", "signed-out.json"))
+              if os.path.isfile(p)]
     for path in files:
         os.unlink(path)
     return files
@@ -149,7 +155,8 @@ def forget(cfg: Config) -> list[str]:
 _ACTIVITY_FILES = ("status.json", "notes.json", "recorder.lock",
                    ".housekeeping.lock", "status.json.tmp", "notes.json.tmp")
 _ACTIVITY_DAY = re.compile(
-    r"^\d{4}-\d{2}-\d{2}(\.db(-wal|-shm|-journal)?|\.tsv\.gz|\.idx"
+    r"^\d{4}-\d{2}-\d{2}(\.db(\.damaged-\d+x*)?(-wal|-shm|-journal)?"
+    r"|\.tsv\.gz|\.idx"
     r"|\.names\.json\.gz)(\.tmp)?$")
 
 

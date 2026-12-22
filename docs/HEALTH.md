@@ -85,7 +85,9 @@ kernel can drop at any time do not count for that; the chart shows them.
 
 **Activity log.** Only when it is on: the same problems as the head of the
 Logs place, none of its rows. It is critical when the recorder cannot capture,
-has stopped writing or has stopped at its size limit, and a warning when the
+is not running or cannot write (with the reason and since when), or has stopped at
+its size limit, and a warning when a day's file is damaged or could not be
+archived (it is left as it is, everything else goes on), when the
 disk will not hold the days it should, when it is near its limit (not with
 `delete-oldest` while that is making room as meant, since 1.9.2), and since
 1.9.2 when the recorder lost answers lately: 100 or more in the last 15
@@ -99,6 +101,12 @@ Overview's. It is also run at once when that changes, and works without the
 history too. It does not count for the verdict on the server, nor for
 `health.level` in `status --json`. A target that cannot be pinged at all, for
 example a name that does not resolve, is a warning.
+
+A loss is over once less than half of its limit was lost in the last 15 minutes.
+If a slow target starts to lose packets or stops answering, the event is told
+again, because it got worse; the way back is not. A restart of the dashboard does
+not end an event: until enough has been measured, the target keeps the problem it
+had.
 
 ### Every 10 minutes (`relay_minutes`)
 

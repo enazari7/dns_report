@@ -73,6 +73,11 @@ read-only account's password, the TLS certificate and key, and the other
 server's address. One more is not the dashboard's to change: an SSH key to the
 other server, if this pair was not paired.
 
+However the command ends, also with Ctrl-C or a lost connection, the dashboard is
+started again if it was running. The clone warning stays until everything of the
+original is gone; run the command again to finish. If the folder of the activity
+log is a link, it refuses before it changes anything.
+
 ### The clone warning
 
 The first time the service runs it records the hostname and the public IP in

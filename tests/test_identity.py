@@ -866,3 +866,31 @@ def test_what_is_ignored_stays_ignored(systemctl, signals):
         os.kill(os.getpid(), signal.SIGHUP)
     assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN
     assert systemctl == ["is-active", "stop", "start"]
+
+
+def test_nothing_of_the_original_stays_beside_its_history(tmp_path):
+    """Also what 1.9.5 keeps: a day's file set aside because it was damaged,
+    under the very name the recorder gives it, and the last test of the
+    other server."""
+    from types import SimpleNamespace
+
+    from smartdns_dash import identity
+    from smartdns_dash.activity import store
+    from smartdns_dash.store import Store
+    hot = tmp_path / "activity" / "hot"
+    hot.mkdir(parents=True)
+    names = ["2026-12-21.db", "2026-12-20.db.damaged-1797900000",
+             "2026-12-20.db.damaged-1797900000x-wal"]
+    assert all(store.ASIDE_RE.match(n) for n in names[1:])
+    for n in [*names, "mine.txt"]:
+        (hot / n).write_text("192.0.2.9")
+    Store(str(tmp_path / "history.db"), 14).close()
+    for n in ("peer-test.json", "signed-out.json", "config-note.txt"):
+        (tmp_path / n).write_text("x")
+    cfg = SimpleNamespace(activity_dir=str(tmp_path / "activity"),
+                          history_path=str(tmp_path / "history.db"))
+    days, left = identity.forget_activity(cfg)
+    assert days == 2 and [os.path.basename(p) for p in left] == ["mine.txt"]
+    assert sorted(os.path.basename(p) for p in identity.forget(cfg)) == [
+        "history.db", "peer-test.json", "signed-out.json"]
+    assert sorted(os.listdir(tmp_path)) == ["activity", "config-note.txt"]
