@@ -87,23 +87,46 @@ def days_of(base: str, q: Query) -> list[tuple[str, str]]:
     return out
 
 
+def files_of(base: str, q: Query) -> list[tuple[str, str]]:
+    """(day, hot|archive) for every kept day that can hold rows of the
+    query, oldest first: those the range touches, and those where its
+    connections are kept that ended after it (store.LONG_S) or, for a
+    complaint on a day that keeps starts, began before it."""
+    wide = Query(q.t0 - (store.LONG_S if q.on else 0), q.t1 + store.LONG_S)
+    return [(d, k) for d, k in days_of(base, wide) if k != "missing"]
+
+
+def day_rows(base: str, day: str, kind: str, q: Query,
+             cancelled: Callable[[], bool] = lambda: False
+             ) -> Iterator[dict]:
+    """The rows of the query that one day's file holds."""
+    if kind == "archive":
+        yield from store.archived_rows(base, day, q, cancelled)
+        return
+    hd = store.HotDay(store.hot_path(base, day), day)
+    try:
+        yield from hd.rows(q, cancelled=cancelled)
+    finally:
+        hd.close()
+
+
 def rows(base: str, q: Query, cancelled: Callable[[], bool] = lambda: False,
          progress: Callable[[int, int], None] = lambda done, total: None
          ) -> Iterator[dict]:
     """Every row of the query, day by day (in time order within none)."""
-    todo = [(d, k) for d, k in days_of(base, q) if k != "missing"]
+    asked = {d for d, _ in days_of(base, q)}
+    todo = files_of(base, q)
     for i, (day, kind) in enumerate(todo):
         if cancelled():
             return
         progress(i, len(todo))
-        if kind == "hot":
-            hd = store.HotDay(store.hot_path(base, day), day)
-            try:
-                yield from hd.rows(q, cancelled=cancelled)
-            finally:
-                hd.close()
-        else:
-            yield from store.archived_rows(base, day, q, cancelled)
+        try:
+            yield from day_rows(base, day, kind, q, cancelled)
+        except store.ERRORS:
+            # A damaged day fails a search over it, not one over the day
+            # beside it.
+            if day in asked:
+                raise
     progress(len(todo), len(todo))
 
 
@@ -341,12 +364,11 @@ def _line(r: dict) -> tuple:
         return (r["t"], r["ip"], "dns", r["name"], r["type"], r["rcode"],
                 int(r["proxied"]), r["count"], "", "", "", "", "")
     return (r["t"], r["ip"], "conn", r["name"], "", "", "", "", r["down"],
-            r["up"], r["seconds"], r["result"],
-            "end" if r.get("ended") else store.CONN_START)
+            r["up"], r["seconds"], r["result"], store.CONN_START)
 
 
-# The CSV's last column: for a connection, whether `time` is when it began
-# or, on a day recorded before 1.9.2, when it ended.
+# The CSV's last column, kept for whoever reads it: "start" for every
+# connection. Until 1.9.4 it was "end" on days recorded before 1.9.2.
 CONN_TIME = "conn_time"
 
 
@@ -357,8 +379,14 @@ def csv_lines(base: str, q: Query, limit: int = EXPORT_MAX,
     """The rows as CSV, a day at a time in time order. The dict counts the
     rows as they go out.
 
+    Each day's file is read once. A connection that began before midnight
+    and ended after it is in the next file, so a day goes out when that one
+    has been read. (One that lasted longer than a day goes out with the day
+    before the one it ended on.)
+
     Memory follows `limit`, not the size of a day: of each day only the
-    first rows that can still go out are held (a heap), never the day."""
+    first rows that can still go out are held (a heap), never the day; of
+    the next one as many as are left, and the few that belong before it."""
     count = {"rows": 0, "capped": False}
 
     def gen() -> Iterator[str]:
@@ -368,40 +396,56 @@ def csv_lines(base: str, q: Query, limit: int = EXPORT_MAX,
         buf.write(f"# times: {time.strftime('%Z')} (the server's time zone)"
                   "\n")
         buf.write(f"# {CONN_TIME}: a connection's time is when it began "
-                  "(start) or, on a day recorded before 1.9.2, when it "
-                  "ended (end)\n")
+                  "(start)\n")
         w.writerow(["when", *store.COLUMNS, CONN_TIME])
         yield buf.getvalue()
-        for day, kind in days_of(base, q):
-            if kind == "missing":
-                continue
-            if cancelled():
-                return
-            one = Query(max(q.t0, store._utc_midnight(day)),
-                        min(q.t1, store._utc_midnight(day) + 86400),
-                        q.ip, q.domain)
-            left = limit - count["rows"]
+
+        def out(lines: list[tuple]) -> Iterator[str]:
             # One more than can go out: whether the limit cut it.
-            top = heapq.nsmallest(left + 1, (
-                _line(r) for r in rows(base, one, cancelled)
-                if keep is None or keep(r)))
-            if cancelled():
-                return
-            if len(top) > left:
+            left = limit - count["rows"]
+            if len(lines) > left:
                 count["capped"] = True
-                del top[left:]
-            for i in range(0, len(top), EXPORT_CHUNK):
+                del lines[left:]
+            for i in range(0, len(lines), EXPORT_CHUNK):
                 buf = io.StringIO()
                 w = csv.writer(buf)
-                for t, ip, kind_, name, *rest in top[i:i + EXPORT_CHUNK]:
+                for t, ip, kind_, name, *rest in lines[i:i + EXPORT_CHUNK]:
                     count["rows"] += 1
                     w.writerow([_local(t, True), t, ip, kind_, cell(name),
                                 *rest])
                 yield buf.getvalue()
-            del top
             if count["capped"]:
                 yield f"# stopped at {limit} rows\n"
+        held: list[tuple] = []          # the day before, not out yet
+        asked = {d for d, _ in days_of(base, q)}
+        for day, kind in files_of(base, q):
+            if cancelled():
                 return
+            midnight = store._utc_midnight(day)
+            early: list[tuple] = []
+
+            def own(day=day, kind=kind, midnight=midnight, early=early
+                    ) -> Iterator[tuple]:
+                try:
+                    for r in day_rows(base, day, kind, q, cancelled):
+                        if keep is None or keep(r):
+                            line = _line(r)
+                            if line[0] < midnight:
+                                early.append(line)
+                            else:
+                                yield line
+                except store.ERRORS:
+                    if day in asked:        # see rows()
+                        raise
+            left = limit - count["rows"]
+            top = heapq.nsmallest(max(0, left - len(held)) + 1, own())
+            if cancelled():
+                return
+            yield from out(sorted(held + early))
+            if count["capped"]:
+                return
+            held = top
+        yield from out(held)
     return gen(), count
 
 
@@ -514,6 +558,8 @@ class Export:
                  limit: int = EXPORT_MAX):
         self.box: queue.Queue = queue.Queue(self.AHEAD)
         self.count = {"rows": 0, "capped": False}
+        # Why it ended before its end, once `next` has said it is over.
+        self.error = ""
 
         def work(cancelled: Callable[[], bool], _progress) -> dict:
             lines, self.count = csv_lines(base, q, limit, cancelled, keep)
@@ -521,6 +567,9 @@ class Export:
                 for chunk in lines:
                     if not self._put(chunk, cancelled):
                         break
+            except Exception as exc:
+                self.error = type(exc).__name__
+                raise
             finally:
                 self._put(None, cancelled)
             return dict(self.count)

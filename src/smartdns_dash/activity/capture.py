@@ -65,7 +65,11 @@ SNAP = 512                  # the question is at the start of the answer
 BLOCK = 1 << 18             # 256 KB blocks
 BLOCKS = 16                 # 4 MB in all
 FRAME = 2048
-RETIRE_MS = 100             # a block is handed over after this at the latest
+# A block is handed over when it is full, or after this at the latest. So the
+# ring holds BLOCKS of these: 8 s of answers at any rate that does not fill a
+# block sooner (under some 2,000 a second). The reader waits longer than this
+# for nothing, so an answer is read half a second after it came at the latest.
+RETIRE_MS = 500
 
 
 def _u32(n: int) -> int:

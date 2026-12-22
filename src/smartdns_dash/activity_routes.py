@@ -294,9 +294,11 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                 at = parse_local(str(body.get("at") or ""))
                 window = body.get("window") if body.get("window") in \
                     views.COMPLAINT_WINDOWS else views.COMPLAINT_WINDOW_S
-                w = views.complaint_window(at, window)
-                q = search.make_query(str(body.get("ip") or ""), "", w.t0,
-                                      w.t1)
+                q = search.make_query(str(body.get("ip") or ""), "",
+                                      at - window, at + window + 1)
+                # The page's rows, all of them: no filters there.
+                q = views.complaint_window(at, window, q.ip)
+                body = {**body, "filters": None}
             else:
                 t0, t1 = time_range(body, time.time())
                 q = search.make_query(str(body.get("ip") or ""),
@@ -322,7 +324,11 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                     chunk = await asyncio.to_thread(exp.next)
                     if chunk is None:
                         ended = True
-                        if exp.job.cancel.is_set():
+                        if exp.error:
+                            yield ("# stopped: the log could not be read to "
+                                   f"the end ({exp.error}); there may be "
+                                   "more rows\n")
+                        elif exp.job.cancel.is_set():
                             yield "# stopped before the end: cancelled\n"
                         break
                     yield chunk
@@ -334,8 +340,10 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                             f"CSV export {what}: {count['rows']} rows"
                             + (" (stopped at the limit)" if count["capped"]
                                else "")
-                            + (" (cancelled)" if not ended
-                               or exp.job.cancel.is_set() else ""))
+                            + (f" (stopped by an error: {exp.error})"
+                               if exp.error else " (cancelled)" if not ended
+                               or exp.job.cancel.is_set() else ""),
+                            "failed" if exp.error else "applied")
                 # Also when the stream was cancelled: the row is written.
                 await asyncio.shield(asyncio.ensure_future(end))
         stamp = time.strftime("%Y%m%d-%H%M")

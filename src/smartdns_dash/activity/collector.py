@@ -6,12 +6,20 @@ its own. The service starts it when `[activity] enabled = true` and starts it
 again if it ends.
 
 Two threads. The capture thread only reads: the packets from the kernel's
-ring (which holds a few seconds of answers) and the proxy's log lines, into
-memory. The writer thread, at the lowest priority, does the rest: every
-minute it writes what was collected and merges the finished hours, every
-hour it archives days older than `hot_days`, deletes those older than
-`keep_days`, and looks at the disk. Archiving a busy day takes a minute or
-more; the reading never waits for it.
+ring (which holds about eight seconds of answers; capture.RETIRE_MS) and the
+proxy's log lines, into memory. The writer thread, at the lowest priority,
+does the rest: every minute it writes what was collected and merges the hour
+that is over, every hour it archives days older than `hot_days`, deletes
+those older than `keep_days`, and looks at the disk. Archiving a busy day
+takes a minute or more; the reading never waits for it, and the writing goes
+on in the middle of it (`_between`). Asked to stop, it gives the archiving
+up: the day is still there, and the next start begins it again.
+
+An error with the files ends nothing. A day that cannot be archived or
+deleted stays as it is and is named in the status; what cannot be written
+waits in memory for the next minute; a file that is damaged as it is written
+is set aside and a new one begun (store.Writer). Only a fault of the program
+itself ends the recorder, and its status file then says which.
 
 When the disk is past its cap it stops recording (the rows are counted, not
 kept). Past the size limit with delete-oldest, the oldest archived days are
@@ -36,7 +44,7 @@ import fcntl
 import json
 import os
 import signal
-import sqlite3
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -56,6 +64,9 @@ EXIT_NO_CAPTURE = 3
 # Another recorder runs: refused, as the command line refuses.
 EXIT_BUSY = 2
 HOUSEKEEPING_S = 3600
+# A day whose file is damaged is tried again after this long (and at each
+# start), not every hour: reading up to the damage may take a minute.
+DAMAGED_RETRY_S = 86400
 STATUS = "status.json"
 LOCK = "recorder.lock"
 NOTES = "notes.json"
@@ -169,6 +180,19 @@ def write_failed(cfg: Config, error: str, where: dict,
     return st
 
 
+def write_stopped(cfg: Config, st: dict, error: str,
+                  clock: Callable[[], float] = time.time) -> None:
+    """The recorder ended: when, and why if it was an error. While it fails
+    again at each start, since the first of these errors."""
+    now = clock()
+    store.ensure_dirs(cfg.activity_dir)
+    old = read_status(cfg) or {}
+    since = old.get("stopped_since") if (
+        error and old.get("state") == "stopped" and old.get("error")) else None
+    write_file(cfg, {**st, "state": "stopped", "error": error,
+                     "updated": now, "stopped_since": since or now})
+
+
 def open_capture(cfg: Config, ours: frozenset[bytes] = frozenset(),
                  capture: Callable[..., object] = Capture,
                  where: Callable[[Config], interfaces.Choice] = interfaces.find
@@ -221,7 +245,10 @@ class Collector:
         # (when, kernel packets, kernel drops, rows dropped) at each status.
         self._marks: collections.deque = collections.deque()
         self.last_housekeeping: list[dict] = []
-        self.error = ""
+        # What goes wrong now, and since when: {what: {"why", "since"}}.
+        self.trouble: dict[str, dict] = {}
+        # Days left as they are: {day: {"why", "what", "damaged", "ts"}}.
+        self.bad_days: dict[str, dict] = {}
         self.last_answer: int | None = store.last_answer(self.base)
         self.stopping = False
         # The writer thread's work: asked for by the capture thread.
@@ -286,28 +313,79 @@ class Collector:
         self.disk = d
         self.capped = d["capped"]
 
-    def minute(self) -> None:
-        self.writer.flush()
+    def _try(self, what: str, work: Callable[[], object]) -> None:
+        """`work`, whose error with the files is said, not raised: once in
+        the journal, and in the status until it works again."""
+        try:
+            work()
+        except store.ERRORS as exc:
+            why = store.said(exc)
+            was = self.trouble.get(what)
+            if not was or was["why"] != why:
+                print(f"activity log: {what}: {why}", flush=True)
+            self.trouble[what] = {"why": why, "since": was["since"] if was
+                                  else self.clock()}
+        else:
+            self.trouble.pop(what, None)
+
+    def _write_minute(self) -> None:
+        """What came since the last time, to the disk."""
+        self._try("write", self.writer.flush)
         now = self.clock()
-        self.writer.compact(int(now) // 3600)
+        # A minute late: the last answers of the hour are in it by then.
+        self._try("merge", lambda: self.writer.compact(
+            int(now - 60) // 3600))
         # A day that is over is no longer written: close it.
         today = store.day_of(now)
         for day in self.writer.open_days():
             if day < today and int(now) % 86400 > 120:
-                self.writer.close_day(day)
-        self.check_disk(make_room=True)
+                self._try("close", lambda day=day: self.writer.close_day(day))
+
+    def minute(self) -> None:
+        self._write_minute()
+        self._try("disk", lambda: self.check_disk(make_room=True))
+
+    def _between(self, day: str) -> None:
+        """Between two batches of a day being archived: the minute's
+        writing, if it is due, or the end, if the recorder has to stop."""
+        self.writer.frozen = day
+        with self._cv:
+            if self._quit:
+                raise store.Stopped()
+            due = "minute" in self._work
+            self._work.discard("minute")
+        if due:
+            self._write_minute()
 
     def _housekeeping(self, total: int = 0) -> None:
         total = total or (self.disk or {}).get("total_bytes") or store.disk(
             self.base, self.cfg.activity_max_disk_percent)["total_bytes"]
-        self.last_housekeeping = (self.last_housekeeping + store.housekeeping(
-            self.base, self.clock(), store.Policy.of(self.cfg), total,
-            self.writer.open_days()))[-20:]
+        now = self.clock()
+        try:
+            done = store.housekeeping(
+                self.base, now, store.Policy.of(self.cfg), total,
+                self.writer.open_days, between=self._between,
+                skip=[d for d, e in self.bad_days.items()
+                      if e["damaged"] and now - e["ts"] < DAMAGED_RETRY_S])
+        finally:
+            self.writer.frozen = ""
+        for e in done:
+            if e["action"] != "failed":
+                self.bad_days.pop(e["day"], None)
+                continue
+            if self.bad_days.get(e["day"], {}).get("why") != e["why"]:
+                print(f"activity log: {e['day']} is left as it is, it cannot "
+                      f"be {e['what']}d: {e['why']}", flush=True)
+            self.bad_days[e["day"]] = {k: e[k] for k in (
+                "why", "what", "damaged")} | {"ts": now}
+        have = store.days(self.base)
+        self.bad_days = {d: e for d, e in self.bad_days.items() if d in have}
+        self.last_housekeeping = (self.last_housekeeping + done)[-20:]
 
     def hour(self) -> None:
-        self.writer.flush()
-        self._housekeeping()
-        self.check_disk()
+        self._try("write", self.writer.flush)
+        self._try("housekeeping", self._housekeeping)
+        self._try("disk", self.check_disk)
 
     def status(self) -> dict:
         kernel = {}
@@ -332,7 +410,8 @@ class Collector:
             "state": "capped" if self.capped else "recording",
             "written": dict(self.writer.written),
             "dropped": self.writer.dropped, "not_kept": self.not_kept,
-            "late": self.writer.late,
+            "late": self.writer.late, "unwritten": self.writer.unwritten,
+            "waiting": self.writer.pending,
             "packets": getattr(self.cap, "packets", 0),
             "unreadable": getattr(self.cap, "unreadable", 0),
             **kernel,
@@ -346,13 +425,23 @@ class Collector:
                        "dropped": mark[3] - first[3]},
             "disk": self.disk,
             "housekeeping": self.last_housekeeping[-20:],
-            "error": self.error,
+            "error": "",
+            "trouble": dict(self.trouble), "bad_days": {
+                **{d: {"why": why, "what": "merge", "damaged": True}
+                   for d, why in self.writer.broken_days().items()},
+                **self.bad_days},
             "interfaces": self.where.as_dict(),
             "last_answer": self.last_answer,
         }
 
     def write_status(self) -> None:
-        write_file(self.cfg, self.status())
+        """Not written (no space): the dashboard then says that the recorder
+        has not reported. It goes on."""
+        try:
+            write_file(self.cfg, self.status())
+        except OSError as exc:
+            print(f"activity log: the status file: {store.said(exc)}",
+                  flush=True)
 
     # -- the two threads -----------------------------------------------
     def ask(self, *work: str) -> None:
@@ -380,17 +469,18 @@ class Collector:
                     self.minute()
                 if "hour" in work:
                     self.hour()
+        except store.Stopped:
+            pass                        # an archiving given up: the end
         except BaseException as exc:  # noqa: BLE001 - the capture ends too
             self._failed = exc
             self.stopping = True
         finally:
-            try:
-                self.writer.flush()
-            finally:
-                self.writer.close()
+            self._try("write", self.writer.flush)
+            for day in self.writer.open_days():
+                self._try("close", lambda day=day: self.writer.close_day(day))
 
     def run(self, until: Callable[[], bool] = lambda: False) -> None:
-        self.check_disk()
+        self._try("disk", self.check_disk)
         writer = threading.Thread(target=self._writer_loop,
                                   name="activity-writer", daemon=True)
         writer.start()
@@ -419,12 +509,15 @@ class Collector:
                 self._quit = True
                 self._cv.notify()
             writer.join()               # it writes what is left, then ends
+            # What is in memory still could not be written: it is lost now.
+            self.writer.unwritten += self.writer.pending
+            st = self.status()
             self.cap.close()
             self.stopping = True
+            exc = self._failed or sys.exc_info()[1]
             try:
-                st = self.status()
-                st["state"] = "stopped"
-                write_file(self.cfg, st)
+                write_stopped(self.cfg, st, store.said(exc) if exc else "",
+                              self.clock)
             except OSError:
                 pass
         if self._failed is not None:
@@ -462,10 +555,17 @@ def _record(cfg: Config) -> int:
         # Not recording is no reason to keep what the settings say goes.
         try:
             store.tidy(cfg)
-        except (OSError, sqlite3.Error) as tidy_exc:
+        except store.ERRORS as tidy_exc:
             print(f"activity log: housekeeping failed: {tidy_exc}",
                   flush=True)
         return EXIT_NO_CAPTURE
+    except Exception as exc:
+        # Before it recorded anything: said as an end in the middle is.
+        try:
+            write_stopped(cfg, {"pid": os.getpid()}, store.said(exc))
+        except OSError:
+            pass                    # the journal has the traceback
+        raise
 
     def stop(*_a) -> None:
         c.stopping = True

@@ -288,15 +288,27 @@ def _status(cfg) -> int:
                   "15 minutes, then every hour")
         else:
             last = st.get("last_answer")
-            print(f"  collector    {st.get('state')}, {age:.0f} s ago; "
-                  f"rows not kept: "
-                  f"{st.get('dropped', 0) + st.get('not_kept', 0)}")
+            h = overview.header(cfg)
+            if h["state"] == "stopped":
+                print(f"  collector    {overview.stopped_text(h)['en']}")
+                print("               the dashboard tries again after 1, 5 "
+                      "and 15 minutes, then every hour")
+            else:
+                print(f"  collector    {h['state']}, {age:.0f} s ago; "
+                      "rows not kept: "
+                      f"{st.get('dropped', 0) + st.get('not_kept', 0)}")
+            for p in h["problems"]:
+                if p["code"] in ("late", "write", "files", "day_damaged",
+                                 "day_left", "day_aside"):
+                    print(f"  problem      {p['text']['en']}")
+                    print(f"               {p['fix']['en']}")
             lost = overview.losses(st)
             print(f"  lost         {lost['kernel_drops']} answers dropped "
                   f"by the kernel of {lost['kernel_packets']} since the "
                   f"start; {lost['dropped']} rows over the memory bound, "
                   f"{lost['late']} for a day already archived, "
-                  f"{lost['not_kept']} while stopped")
+                  f"{lost['not_kept']} while stopped, "
+                  f"{lost['unwritten']} that could not be written")
             if lost["recent_s"]:
                 print(f"               last {round(lost['recent_s'] / 60)} "
                       f"min: {lost['recent_lost']} lost of "
