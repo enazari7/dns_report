@@ -260,20 +260,39 @@ class Progress:
 
 def systemctl(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["systemctl", *args], capture_output=True, text=True,
-                          errors="replace", timeout=300)
+                          errors="replace",
+                          timeout=30 if args[0] == "show" else 300)
 
 
-def main_pid() -> int:
-    out = systemctl("show", SERVICE, "-p", "MainPID").stdout
-    m = re.search(r"^MainPID=(\d+)$", out, re.M)
-    return int(m.group(1)) if m else 0
+def _shown(name: str) -> int | None:
+    """A number that systemd keeps of the service. None: systemctl did not
+    answer, as on a busy machine. That says nothing about the service."""
+    try:
+        r = systemctl("show", SERVICE, "-p", name)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if m := re.search(rf"^{name}=(\d+)$", r.stdout, re.M):
+        return int(m.group(1))
+    return None if r.returncode or not r.stdout.strip() else 0
 
 
-def n_restarts() -> int:
+def main_pid() -> int | None:
+    """0 if it does not run, None if that is not known."""
+    return _shown("MainPID")
+
+
+def known_pid() -> int | None:
+    """main_pid(), asked again where one look decides."""
+    for left in range(MISSES_IN_A_ROW, 0, -1):
+        if (pid := main_pid()) is not None or left == 1:
+            return pid
+        time.sleep(1)
+    return None
+
+
+def n_restarts() -> int | None:
     """How often systemd has restarted the service (Restart=)."""
-    out = systemctl("show", SERVICE, "-p", "NRestarts").stdout
-    m = re.search(r"^NRestarts=(\d+)$", out, re.M)
-    return int(m.group(1)) if m else 0
+    return _shown("NRestarts")
 
 
 def health_url(config: str) -> str:
@@ -316,10 +335,12 @@ def answers(config: str) -> bool:
 def comes_up(config: str, seconds: float = HEALTHY_WITHIN_S) -> bool:
     deadline = time.monotonic() + seconds
     while True:
-        if main_pid() and answers(config):
+        pid = main_pid()
+        up = pid != 0 and answers(config)
+        if up and pid:
             return True
         if time.monotonic() > deadline:
-            return False
+            return up           # it answers, and only systemd says nothing
         time.sleep(1)
 
 
@@ -328,21 +349,37 @@ def stays_up(config: str, seconds: float = WATCH_S,
     """After it first answered: the same process, never restarted, and
     answering, for `seconds`; and answering at the end, so that it is watched
     a little longer when the last look had no answer. Returns what went
-    wrong, if anything."""
+    wrong, if anything.
+
+    A look at which systemctl does not answer is a missed one, as one at
+    which the dashboard does not. It is no other process: only a pid or a
+    count that systemd did say is compared, with the first that it said."""
     pid, restarts = main_pid(), n_restarts()
     end = time.monotonic() + seconds
     missed = 0
     while missed or time.monotonic() < end:
         time.sleep(every if missed else
                    min(every, max(0.0, end - time.monotonic())))
-        if main_pid() != pid:
+        now = main_pid()
+        if pid is None and now is not None:
+            pid, end = now, time.monotonic() + seconds  # watched from here
+        if now is not None and (now != pid or not now):
             return Said(
                 "the new version did not keep running (its process changed)",
                 "نسخهٔ تازه در حال اجرا نماند (پردازه‌اش عوض شد)")
-        if n_restarts() != restarts:
+        count = None if now is None else n_restarts()
+        if restarts is None:
+            restarts = count
+        if count is not None and count != restarts:
             return Said("the new version was restarted by systemd",
                         "نسخهٔ تازه را systemd دوباره راه انداخت")
-        missed = 0 if answers(config) else missed + 1
+        up = answers(config)
+        missed = 0 if up and now is not None else missed + 1
+        if missed >= MISSES_IN_A_ROW and up:
+            return Said("systemd did not say whether the new version still "
+                        f"runs ({missed} checks in a row)",
+                        "systemd نگفت که نسخهٔ تازه هنوز در حال اجراست یا نه "
+                        f"({_fa(missed)} بررسی پشت سر هم)")
         if missed >= MISSES_IN_A_ROW:
             return Said("the new version stopped answering "
                         f"({missed} checks in a row)",
@@ -545,14 +582,14 @@ def installed_version(app: str) -> str:
 
 
 def put_back(app: str, unit: str, folder: str, config: str,
-             old_pid: int) -> bool:
+             old_pid: int | None) -> bool:
     """The previous version, as it was. Does it answer?
 
     If the installer gave up before it came to the service, the old version
     still runs, and is left alone: its config may be the very thing that the
     installer did not like.
     """
-    untouched = bool(old_pid) and main_pid() == old_pid and answers(config)
+    untouched = bool(old_pid) and known_pid() == old_pid and answers(config)
     if not untouched:
         systemctl("stop", SERVICE)
     failed = app + ".failed"
@@ -601,7 +638,7 @@ def run(version: str, folder: str, progress: Progress, config: str = CONFIG,
         progress.stage("download", f"downloading v{version}")
         installer = fetch(releases(), version, folder)
         progress.stage("backup", "keeping a copy of the version that runs now")
-        old_pid = main_pid()
+        old_pid = known_pid()
         keep_previous(app, unit, folder)
         replacing = True
         progress.stage("install", f"installing v{version}")

@@ -238,15 +238,7 @@ def _write_held(cfg, changes: list, audit: Callable, action: str,
           backup=os.path.basename(backup))
     print(f"  {detail}")
     print(f"  backup: {backup}")
-    if identity.service_active():
-        ok = identity.restart_service()
-        print("  the dashboard was restarted to use it" if ok else
-              "  the dashboard did not restart: systemctl restart "
-              "smartdns-dashboard", file=sys.stdout if ok else sys.stderr)
-        return 0 if ok else 1
-    print("  start the dashboard to use it: systemctl start "
-          "smartdns-dashboard")
-    return 0
+    return identity.restart_to_use_it()
 
 
 def _status(cfg) -> int:

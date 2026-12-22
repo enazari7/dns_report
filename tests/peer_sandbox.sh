@@ -88,7 +88,7 @@ start() {
 case "$1 $*" in
   *dnsdist*|*sniproxy*) echo "$*" >> @W@/units.log; [ "$1" = show ] && echo ActiveState=active; exit 0 ;;
   show*) if p=$(pid); then printf 'ActiveState=active\nSubState=running\nMainPID=%s\n' "$p"; else echo ActiveState=inactive; fi ;;
-  is-active*) p=$(pid) && { [[ "$*" = *--quiet* ]] || echo active; } ;;
+  is-active*) p=$(pid) && { [[ "$*" = *--quiet* ]] || echo active; } || exit 3 ;;
   stop*) stop ;;
   start*) start ;;
   restart*) stop; start ;;
