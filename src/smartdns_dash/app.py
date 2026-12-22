@@ -463,11 +463,11 @@ def create_app(cfg: Config) -> FastAPI:
             if auth.constant_time_user_check(username, name):
                 role, stored = r, hashed
         known = role is not None
-        wait = throttle.locked_for(ip, role)
+        wait = throttle.locked_for(ip, role, name=username)
         if wait > 0:
             # Slowed down for the account, not for where it comes from.
             whose = ("" if throttle.locked_for(ip) > 0
-                     else " for this account")
+                     else " for this account" if known else " for this name")
             if once.first(("login", auth.source_of(ip))):
                 await asyncio.to_thread(
                     state.store.audit, username if known else "?", "login",
@@ -484,7 +484,7 @@ def create_app(cfg: Config) -> FastAPI:
         if not auth.verify_password(password, stored):
             role = None
         if role is None:
-            throttle.record_failure(ip, named)
+            throttle.record_failure(ip, named, name=username)
             # People do type a password into the name field, so a name that
             # does not exist is not written down.
             await asyncio.to_thread(
