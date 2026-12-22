@@ -22,6 +22,7 @@ import pytest
 
 from smartdns_dash import firewall, identity, peerapi, settings
 from smartdns_dash.config import load
+from smartdns_dash.sources import domains
 from smartdns_dash.sources import peer as peermod
 
 A_ADDR, B_ADDR = "192.0.2.1", "192.0.2.2"
@@ -554,6 +555,26 @@ def test_apply_to_both_writes_the_other_server_first_through_the_api(
     assert NEW in a_entry["diff"] and a_entry["backup"].endswith(".peer")
     b_entry = next(e for e in _audit(paired.b) if e["action"] == "mirror:add")
     assert b_entry["actor"] == "admin" and b_entry["outcome"] == "applied"
+
+
+def test_covered_entries_are_taken_out_on_both_servers(paired):
+    """Reviewed on one, and the same lines switched off on the other."""
+    names = ["west-tdm.codmwest.com"]
+    c, h = paired.b.client, paired.b.h
+    p = c.post("/api/domains/preview", headers=h, json={
+        "action": "redundant", "names": names}).json()
+    assert p["ok"] is True and p["both"] is True, p
+    r = c.post("/api/domains/apply-both", headers=h, json={
+        "token": p["token"], "confirm": p["target"]}).json()
+    assert r["ok"] is True, r
+    assert paired.a.domains.read_bytes() == paired.b.domains.read_bytes()
+    for side, actor in ((paired.a, "peer:BRAVO"), (paired.b, "admin")):
+        got = domains.parse(str(side.domains))
+        assert names[0] not in got.active and "codmwest.com" in got.active
+        [row] = [e for e in _audit(side) if e["action"] == "mirror:redundant"]
+        assert (row["actor"], row["outcome"], row["target"]) == (
+            actor, "applied", p["target"])
+        assert "-" + names[0] in row["diff"] and row["backup"]
 
 
 def test_the_other_server_refuses_a_list_that_changed_since_it_was_read(

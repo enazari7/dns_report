@@ -633,3 +633,69 @@ def test_the_review_of_covered_entries_goes_through_every_guard(
     bad = client.post("/api/domains/preview", headers=client.h, json={
         "action": "redundant", "names": "a.example.com"}).json()
     assert bad["ok"] is False
+
+
+def _covered_plan(c, *names):
+    p = c.post("/api/domains/preview", headers=c.h, json={
+        "action": "redundant", "names": list(names)}).json()
+    assert p["ok"], p
+    return p
+
+
+def test_the_review_of_covered_entries_is_in_the_audit_log(
+        client, deployment):
+    deployment.domains.write_text(COVERED)
+    p = _covered_plan(client, "a.example.com", "c.example.com")
+    r = client.post("/api/domains/apply", headers=client.h, json={
+        "token": p["token"], "confirm": "disable-redundant"}).json()
+    assert r["ok"]
+    [row] = client.get("/api/audit", params={"action": "redundant"}).json()[
+        "entries"]
+    assert (row["actor"], row["outcome"], row["target"]) == (
+        "admin", "applied", "disable-redundant")
+    # Which names, and what covers them; and the way back.
+    assert "-a.example.com" in row["diff"] and "-c.example.com" in row["diff"]
+    assert "covered by example.com" in row["diff"]
+    assert (deployment.backups / row["backup"]).read_text() == COVERED
+    # A refused one as well, with the reason.
+    client.post("/api/domains/preview", headers=client.h, json={
+        "action": "redundant", "names": ["other.example.net"]})
+    [row] = client.get("/api/audit", params={
+        "action": "preview:redundant"}).json()["entries"]
+    assert row["outcome"] == "refused"
+    assert "other.example.net" in row["detail"]
+
+
+@pytest.mark.parametrize("changed", [
+    COVERED + "new.example.org\n",
+    # What covered it is gone: taking it out would now stop proxying it.
+    COVERED.replace("example.com\n", "", 1)])
+def test_the_review_is_refused_when_the_file_changed_after_the_preview(
+        client, deployment, changed):
+    deployment.domains.write_text(COVERED)
+    p = _covered_plan(client, "a.example.com")
+    deployment.domains.write_text(changed)
+    r = client.post("/api/domains/apply", headers=client.h, json={
+        "token": p["token"], "confirm": "disable-redundant"}).json()
+    assert r["ok"] is False and "changed" in r["error"]["en"]
+    assert deployment.domains.read_text() == changed
+    assert dom.match_suffix("a.example.com",
+                            dom.parse(str(deployment.domains)))
+    assert list(deployment.backups.iterdir()) == []
+    [row] = client.get("/api/audit", params={"action": "redundant"}).json()[
+        "entries"]
+    assert row["outcome"] == "failed" and "changed" in row["detail"]
+
+
+def test_a_viewer_sees_the_covered_entries_and_takes_none_out(
+        viewer_client, deployment):
+    deployment.domains.write_text(COVERED)
+    assert viewer_client.get("/api/domains").json()["redundant"]
+    for path, body in (
+            ("preview", {"action": "redundant", "names": ["a.example.com"]}),
+            ("apply", {"token": "x", "confirm": "disable-redundant"}),
+            ("apply-both", {"token": "x", "confirm": "disable-redundant"})):
+        r = viewer_client.post("/api/domains/" + path,
+                               headers=viewer_client.h, json=body)
+        assert r.status_code == 403, path
+    assert deployment.domains.read_text() == COVERED
