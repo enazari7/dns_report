@@ -39,7 +39,8 @@ have no outbound HTTP.
 
 **What the proxy logged while the dashboard was off is counted afterwards, up to
 a point.** Since 1.9.6 the logs are read on after a restart, up to 24 hours and
-1 GiB per log, also in the file that was rotated last, but not in compressed ones.
+1 GiB per log, also in the file that was rotated last. Of compressed copies only a
+`.gz` of up to 8 MB is read. Logs says what is missing; Traffic does not.
 The first start begins at the end of the log.
 
 **No IPv6 story for the proxy path.** The parsers handle IPv6 addresses, and

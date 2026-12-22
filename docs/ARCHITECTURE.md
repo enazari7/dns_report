@@ -249,7 +249,9 @@ once and the backlog beside them, with about a fifth of one CPU, at most 24 hour
 and 1 GiB per log back; what is left out is said in the Logs place. With no
 position (the first start), after a version before 1.9.6 ran in between, after
 recording was off on purpose, after a new identity or with another log path the
-reading starts at the end. DNS answers are read off the network, so those from
+reading starts at the end. After a power cut a log may be shorter than it was
+read, or hold other bytes there: the position keeps a hash of the bytes before it,
+and the reading goes on at the first line newer than the last one counted. DNS answers are read off the network, so those from
 while the dashboard was off are gone.
 
 **`grepq` output is parsed positionally with a shape guard.** Field 3 is the

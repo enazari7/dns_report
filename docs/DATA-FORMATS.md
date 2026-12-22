@@ -384,7 +384,7 @@ Python then leaves `getpeercert()` empty. `_cert_covers()` returns `None` for
 | `<activity dir>/archive/<day>.tsv.gz` | gzip of tab-separated text, sorted by address | an older day. Its header names the columns; an address is not a person |
 | `<activity dir>/archive/<day>.idx` | JSON | where each address begins in it, and `conn_time` as above: it says what the `time` of a connection in the `.tsv.gz` is |
 | `<activity dir>/archive/<day>.names.json.gz` | JSON | which part of it holds which name |
-| `<activity dir>/status.json` | JSON | the recorder's status, at least once a minute; since 1.9.1 also `late` (rows of a day already archived, not written) and `kernel_packets_total`, `kernel_drops_total` (since the recorder started) |
+| `<activity dir>/status.json` | JSON | the recorder's status, at least once a minute; since 1.9.1 also `late` (rows of a day already archived, not written), since 1.9.6 `written_until`, and `kernel_packets_total`, `kernel_drops_total` (since the recorder started) |
 | `<activity dir>/recorder.lock` | the recorder's pid | held while the recorder runs (since 1.9.1) |
 | `<activity dir>/position.json` | JSON | where the recorder is in the proxy's logs, once every day file is written; the day files have it too, as `log_position` in `meta` (since 1.9.6) |
 | `<activity dir>/clock.json` | JSON | the last time that the recorder trusted, and whether the clock jumped since (since 1.9.6) |

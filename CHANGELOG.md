@@ -58,6 +58,8 @@ line. Going back to 1.9.5 works.
   and the keyboard stays where it is when something refreshes.
 - "(no site name)" lists only rows without a name, a new search no longer cancels
   a CSV export, and no row is on two pages.
+- A complaint check about the last minute says that it is not in the log yet,
+  instead of "nothing failed" or "nothing from this address".
 
 ### Hardening and command line
 - Sign-out, sessions, request bodies, repeated refusals, links among the backups.

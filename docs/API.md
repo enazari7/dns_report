@@ -618,11 +618,14 @@ search when it starts a new one.
   before the window), unless it ended more than `long_s` (24 hours) after it.
   One that is still open is not in the log: sniproxy writes a line at the end.
   If a day that may hold some of it cannot be read, the finding is `unread` and
-  names it, and there is no `clean`, `silent`, `site_ok` or `site_not_asked`.
+  names it, and there is no `clean`, `silent`, `site_ok` or `site_not_asked`. The
+  same goes for the finding `gap` (since 1.9.6): the window reaches into what is
+  not written yet (the last minute), is still being read back, or was left out.
 
 Since 1.9.5 a result has `warnings`, texts in both languages, when a day beside
 the range could not be read, and a name's profile has `notes` on what its numbers
-count. A day inside the range that cannot be read is an error.
+count; since 1.9.6 the rows and a time slice have `notes` on what is not in the
+log yet. A day inside the range that cannot be read is an error.
 
 400 on a bad view, address, name or range.
 
