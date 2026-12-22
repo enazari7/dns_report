@@ -420,6 +420,26 @@ def test_triage_lets_an_operator_ask_about_any_address(client):
     assert d["proxied_count"] >= 1
 
 
+def test_triage_dates_the_connections_of_another_day(client, anon_client,
+                                                     monkeypatch):
+    """As in every list: only the time for today, the date too before that."""
+    from smartdns_dash import app as appmod
+    d = client.get("/api/triage", params={"client_ip": "198.51.100.20"}).json()
+    assert d["today"] == time.strftime("%Y-%m-%d")
+    assert all(re.fullmatch(r"\d{4}-\d\d-\d\d", r["date"])
+               for r in d["recent"]) and d["recent"]
+    rows = [{"date": "2026-12-21", "time": "23:59:58", "sni": "a.example",
+             "ok": True},
+            {"date": "2026-12-22", "time": "00:00:03", "sni": "b.example",
+             "ok": True}]
+    monkeypatch.setattr(appmod, "_triage_for", lambda *a: {
+        **d, "today": "2026-12-22", "recent": rows})
+    page = anon_client.get("/triage").text
+    assert ('<td title="2026-12-21 23:59:58"><bdi>2026-12-21 23:59:58</bdi>'
+            in page)
+    assert '<td title="2026-12-22 00:00:03"><bdi>00:00:03</bdi>' in page
+
+
 def test_triage_rejects_a_bad_address(client):
     assert client.get("/api/triage",
                       params={"client_ip": "nope"}).status_code == 400

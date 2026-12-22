@@ -63,6 +63,55 @@ function barPath(x, y, w, h, round) {
     `Q${x + w} ${y} ${x + w} ${y + r}V${y + h}Z`;
 }
 
+/* When the dashboard itself was off (`down` of the server's answers, a list
+ * of [from, to]): one look and one sentence in every chart. It is no outage:
+ * nothing is known about that time. */
+
+/** Above this many seconds it was off, and not only started again. After a
+ *  crash the end is known to a minute or so, and systemd waits five seconds. */
+const PAUSE_RESTART_S = 120;
+
+function pauseText([from, to]) {
+  const day = serverDay(from) === serverDay(Date.now() / 1000) ? 1 : 99;
+  const w = chartWhen(from, day), end = chartWhen(to, serverDay(from) === serverDay(to) ? 1 : 99);
+  if (to - from > PAUSE_RESTART_S) return t('ch.wasOff', { w: `${w} – ${end}` });
+  return clock(from) === clock(to) ? t('ch.restartedFor', { w, d: span(to - from) })
+    : t('ch.restarted', { w: `${w} – ${end}` });
+}
+
+/** Where to mark them between `left` and `right`, never narrower than 3 px;
+ *  what would lie on top of each other is one mark: [{ x, w, text }]. */
+function pauseBoxes(down, x, left, right) {
+  const boxes = [];
+  (down || []).forEach((p) => {
+    const a = Math.max(left, x(p[0])), b = Math.min(right, x(p[1]));
+    if (b < left || a > right) return;
+    const w = Math.max(3, b - a);
+    const at = Math.max(left, Math.min(right - w, (a + b - w) / 2));
+    const last = boxes[boxes.length - 1];
+    if (last && at <= last.x + last.w) {
+      last.w = Math.max(last.w, at + w - last.x);
+      last.text.push(pauseText(p));
+    } else boxes.push({ x: at, w, text: [pauseText(p)] });
+  });
+  return boxes;
+}
+
+const pauseMarks = (boxes, top, height) => boxes.map((b) =>
+  `<rect class="pause" x="${b.x.toFixed(1)}" y="${top}" width="${b.w.toFixed(1)}" height="${height}"/>`).join('');
+
+/** The newest three, and how many more there are. */
+function pauseLines(text) {
+  return text.length > 3 ? [...text.slice(-3).reverse(), t('ch.pausesMore', { n: text.length - 3 })] : [...text].reverse();
+}
+
+/** The name of a chart for a screen reader, with its pauses. */
+function chartLabel(name, boxes) {
+  return esc([name, ...pauseLines(boxes.flatMap((b) => b.text))].join('. '));
+}
+
+const pauseKey = () => `<span><i class="sw sw-pause"></i>${esc(t('ch.pause'))}</span>`;
+
 /** Draw into `el`, and again whenever its width changes. */
 function drawFitting(el, render) {
   el.chartRender = () => {
@@ -110,6 +159,7 @@ function renderBars(el, data, height, withTable, width) {
   out.push(`<text x="${left - 8}" y="${sBase - strip + 9}" text-anchor="end">${percent(Math.round(shareMax * 100))}</text>`);
 
   const secs = bars[0].end - bars[0].ts;
+  const pauses = pauseBoxes(data.down, (ts) => left + ((ts - bars[0].ts) / secs) * slot, left, width - right);
   const every = LABEL_STEPS.find((x) => x >= secs && (x / secs) * slot >= 62) || 10080 * 60;
   const off = -SERVER_TZ;
   const limit = OV ? OV.threshold : 0.25;
@@ -132,16 +182,16 @@ function renderBars(el, data, height, withTable, width) {
   const label = t('traffic.chartTitle');
   el.innerHTML = `<div class="chart-box" dir="ltr">
       <svg class="chart" width="${width}" height="${height}" role="img" tabindex="0"
-           aria-label="${esc(label)}">
-        <rect class="cursor hidden" y="${top}" height="${sBase - top}" width="${slot}"/>${out.join('')}</svg>
+           aria-label="${chartLabel(label, pauses)}">
+        <rect class="cursor hidden" y="${top}" height="${sBase - top}" width="${slot}"/>${out.join('')}${pauseMarks(pauses, top, sBase - top)}</svg>
       <div class="tip hidden" role="status"></div></div>
     <div class="legend">
       <span><i class="sw sw-from"></i>${esc(t('traffic.fromOrigin'))}</span>
       <span><i class="sw sw-to"></i>${esc(t('traffic.toOrigin'))}</span>
-      <span><i class="sw sw-bad"></i>${esc(t('ov.failShare'))}</span>
-    </div>${withTable ? chartTable(bars, data.hours) : ''}`;
+      <span><i class="sw sw-bad"></i>${esc(t('ov.failShare'))}</span>${pauses.length ? pauseKey() : ''}
+    </div>${withTable ? chartTable(bars) : ''}`;
   chartHover(el, {
-    count: bars.length, width,
+    count: bars.length, width, pauses, down: data.down, span: (i) => [bars[i].ts, bars[i].end],
     pick: (x) => (x < left ? -1 : Math.floor((x - left) / slot)),
     at: (i) => left + (i + 0.5) * slot,
     cursor: (i) => left + i * slot,
@@ -166,18 +216,19 @@ function chartWhen(ts, hours) {
   return (hours > 24 ? chartTime(ts, 99) + (LANG === 'fa' ? '، ' : ', ') : '') + chartTime(ts, 1);
 }
 
-/** The same moment in a table, where times stay as the server writes them. */
-function tableWhen(ts, hours) {
-  return (hours > 24 ? serverDay(ts) + ' ' : '') + clock(ts);
+/** The same moment in a table: a time like in every other list, to the minute. */
+function tableWhen(ts) {
+  const full = fullTime(ts, false);
+  return `<td${timeAttrs(full)}>${esc(shortTime(full))}</td>`;
 }
 
-function chartTable(bars, hours) {
+function chartTable(bars) {
   return `<details><summary>${esc(t('ch.table'))}</summary><div class="scroll short"><table class="t">
     <thead><tr><th>${esc(t('col.time'))}</th>
       <th class="num">${esc(t('traffic.fromOrigin'))}</th><th class="num">${esc(t('traffic.toOrigin'))}</th>
       <th class="num">${esc(t('col.conns'))}</th><th class="num">${esc(t('col.problems'))}</th></tr></thead>
     <tbody>${bars.filter((b) => b.conns).reverse().map((b) => `<tr>
-      <td>${esc(tableWhen(b.ts, hours))}</td>
+      ${tableWhen(b.ts)}
       <td class="num">${bytes(b.from)}</td><td class="num">${bytes(b.to)}</td>
       <td class="num">${num(b.conns)}</td><td class="num">${num(b.problems)}</td></tr>`).join('')}</tbody>
   </table></div></details>`;
@@ -198,22 +249,47 @@ function markTime(from, ts) {
 
 /** What lies under the pointer, or the arrow keys. `g` says where things are:
  *  pick(x) -> index, at(index) -> x, and tip(index) -> [when, ...rows].
- *  time(index) and find(time) link it to the others over the same time. */
+ *  time(index) and find(time) link it to the others over the same time.
+ *  `pauses` (the marks) are places of their own, and a point whose span(index)
+ *  has a pause of `down` in it says so too. */
 function chartHover(el, g) {
   const svg = el.querySelector('svg.chart');
   const tip = el.querySelector('.tip');
   const cursor = el.querySelector('.cursor');
   let cur = -1;
   if (g.time) LINKED.set(el, { cursor, find: g.find });
+  /* Points and marks, from left to right: what the arrow keys go through. */
+  const stops = Array.from({ length: g.count }, (_, i) => ({ i, x: g.at(i) }))
+    .concat((g.pauses || []).map((box) => ({ box, x: box.x + box.w / 2 })))
+    .sort((a, b) => a.x - b.x);
 
-  function show(i) {
-    cur = Math.max(0, Math.min(g.count - 1, i));
-    const [time, ...rows] = g.tip(cur);
-    cursor.setAttribute('x', g.cursor(cur));
-    cursor.classList.remove('hidden');
-    if (g.time) markTime(el, g.time(cur));
+  function say(text) {
+    const d = document.createElement('div');
+    d.className = 'pause-note';
+    d.textContent = text;
+    tip.append(d);
+  }
+  function place(x) {
+    tip.classList.remove('hidden');
+    const w = tip.offsetWidth;
+    tip.style.left = Math.max(0, Math.min(g.width - w, x < g.width / 2 ? x + 14 : x - w - 14)) + 'px';
+  }
+  function show(n) {
+    cur = Math.max(0, Math.min(stops.length - 1, n));
+    const { i, box, x } = stops[cur];
     tip.textContent = '';
     tip.dir = LANG === 'fa' ? 'rtl' : 'ltr';
+    if (box) {
+      cursor.classList.add('hidden');
+      if (g.time) markTime(el, null);
+      pauseLines(box.text).forEach(say);
+      place(x);
+      return;
+    }
+    const [time, ...rows] = g.tip(i);
+    cursor.setAttribute('x', g.cursor(i));
+    cursor.classList.remove('hidden');
+    if (g.time) markTime(el, g.time(i));
     const row = ([key, value, name]) => {
       const d = document.createElement('div');
       if (key) {
@@ -231,10 +307,11 @@ function chartHover(el, g) {
     when.textContent = time;
     tip.append(when);
     rows.forEach(row);
-    tip.classList.remove('hidden');
-    const x = g.at(cur);
-    const w = tip.offsetWidth;
-    tip.style.left = Math.max(0, Math.min(g.width - w, x < g.width / 2 ? x + 14 : x - w - 14)) + 'px';
+    if (g.span) {
+      const [from, to] = g.span(i);
+      pauseLines((g.down || []).filter((p) => p[0] < to && p[1] > from).map(pauseText)).forEach(say);
+    }
+    place(x);
   }
   function hide() {
     cur = -1;
@@ -243,8 +320,11 @@ function chartHover(el, g) {
     cursor.classList.add('hidden');
   }
   const pick = (e) => {
-    const i = g.pick(e.clientX - svg.getBoundingClientRect().left);
-    if (i < 0) hide(); else show(i);
+    const px = e.clientX - svg.getBoundingClientRect().left;
+    const near = e.pointerType === 'touch' ? 8 : 2;         // a finger is wider than a mark
+    const on = stops.findIndex((s) => s.box && px >= s.box.x - near && px <= s.box.x + s.box.w + near);
+    const i = on < 0 ? g.pick(px) : 0;
+    if (i < 0) hide(); else show(on < 0 ? stops.findIndex((s) => s.i === i) : on);
   };
   svg.addEventListener('pointermove', pick);
   svg.addEventListener('pointerdown', pick);
@@ -255,7 +335,7 @@ function chartHover(el, g) {
     const d = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0;
     if (!d) return;
     e.preventDefault();
-    show(cur < 0 ? g.count - 1 : cur + d);
+    show(cur < 0 ? stops.length - 1 : cur + d);
   });
 }
 
@@ -270,13 +350,23 @@ function niceNumbers(max) {
   return ticks;
 }
 
-/** Where a line must not go on: no value, or no sample for a while. */
-function linePieces(rows, field, step) {
+/** Is there a pause between two neighbours that a line must not hide? One
+ *  that took a point away, or most of the way between them; one of a few
+ *  seconds inside a point is marked, and the line goes on. */
+function pauseBetween(from, to, step, down) {
+  const off = (down || []).reduce((sum, p) => sum + Math.max(0, Math.min(to, p[1]) - Math.max(from, p[0])), 0);
+  return off > 0 && (to - from > 1.5 * step || off >= step / 2);
+}
+
+/** Where a line must not go on: no value, no sample for a while, or a pause
+ *  of the dashboard. `mid`: how long after its `ts` a row is drawn. */
+function linePieces(rows, field, step, down, mid = 0) {
   const pieces = [];
   let last = null;
   rows.forEach((r) => {
     if (r[field] == null) { last = null; return; }
-    if (last === null || r.ts - last > 2.5 * step) pieces.push([]);
+    if (last === null || r.ts - last > 2.5 * step
+      || pauseBetween(last + mid, r.ts + mid, step, down)) pieces.push([]);
     pieces[pieces.length - 1].push(r);
     last = r.ts;
   });
@@ -303,17 +393,18 @@ function drawLines(el, data, c) {
     for (let ts = Math.ceil((start - off) / every) * every + off; ts < end; ts += every) {
       if (x(ts) < width - 34) out.push(`<text x="${x(ts)}" y="${height - 1}">${esc(chartTime(ts, data.hours))}</text>`);
     }
-    c.lines.forEach((l, i) => linePieces(rows, l.field, data.step).forEach((piece) => {
+    const pauses = pauseBoxes(data.down, x, left, width - right);
+    c.lines.forEach((l, i) => linePieces(rows, l.field, data.step, data.down).forEach((piece) => {
       const points = piece.map((r) => `${x(r.ts).toFixed(1)} ${y(r[l.field]).toFixed(1)}`);
       /* A single sample would be a line without a length. */
       out.push(`<path class="line l${i + 1}" d="M${points.length > 1 ? points.join('L') : points[0] + 'h1'}"/>`);
     }));
     el.innerHTML = `<div class="chart-box" dir="ltr">
-        <svg class="chart" width="${width}" height="${height}" role="img" tabindex="0" aria-label="${esc(c.title)}">
-          <rect class="cursor line-cursor hidden" y="${top}" height="${base - top}" width="1"/>${out.join('')}</svg>
+        <svg class="chart" width="${width}" height="${height}" role="img" tabindex="0" aria-label="${chartLabel(c.title, pauses)}">
+          <rect class="cursor line-cursor hidden" y="${top}" height="${base - top}" width="1"/>${out.join('')}${pauseMarks(pauses, top, base - top)}</svg>
         <div class="tip hidden" role="status"></div></div>`;
     chartHover(el, {
-      count: rows.length, width,
+      count: rows.length, width, pauses, down: data.down, span: (i) => [rows[i].ts - data.step / 2, rows[i].ts + data.step / 2],
       pick: (px) => (px < left ? -1 : nearest(rows, start + ((px - left) / plotW) * (end - start))),
       at: (i) => x(rows[i].ts), cursor: (i) => x(rows[i].ts),
       tip: (i) => [chartWhen(rows[i].ts, data.hours), ...c.lines.map((l, n) =>

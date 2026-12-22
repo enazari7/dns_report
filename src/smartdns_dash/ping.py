@@ -38,8 +38,11 @@ LOSS_MINUTES = 15               # loss is judged over the last so many minutes,
 LOSS_SEEN = 10                  # once at least so many probes were sent in them,
 LOSS_LEAST = 4                  # and is news only with at least so many lost,
                                 # in LASTS_MIN different minutes or more
+LOSS_ENDS = 0.5                 # a level of loss ends below this share of
+LOSS_MEASURED = 10              # its limit, with so many minutes measured
 DOWN_PROBES = 6                 # "no answer": all lost for LASTS_MIN minutes,
                                 # and for at least so many probes
+PAUSE_S = 120                   # between two minutes: more than one is missing
 METHODS = ("icmp", "tcp")
 STALE_S = 300                   # older than this says nothing about now
 LIMIT_MS = 1900                 # below the timeout: later is lost anyway
@@ -500,6 +503,8 @@ def _median(rtts: array) -> float | None:
 
 
 RANK = {"ok": 0, "warn": 1, "bad": 2}
+# Of two problems of one level, the worse one. Going up is told again.
+GRADE = {"": 0, "slow": 1, "silent": 1, "loss": 2, "down": 3, "unreachable": 3}
 
 
 def _news(lost: int, seen: int, warn: float) -> bool:
@@ -513,74 +518,156 @@ def _news(lost: int, seen: int, warn: float) -> bool:
     return lost >= max(LOSS_LEAST, m + 3 * m ** 0.5)
 
 
+class _Loss:
+    """The level of the loss, minute after minute. It comes as soon as the
+    last LOSS_MINUTES are news and over a limit. It goes, or steps down, once
+    less than half of its own limit was lost in them: at a steady loss near
+    a limit the share is on both sides of it all day, and each crossing
+    would be a message. That takes LOSS_MEASURED minutes: with fewer, after a
+    pause, the level stands, and `next` is what it would be by now."""
+
+    def __init__(self, t: Target):
+        self.t, self.level, self.share = t, "ok", None
+        self.next: str | None = None
+        self._window: deque[tuple[int, int, int]] = deque()
+
+    def add(self, m: Minute) -> None:
+        self._window.append((m.ts, len(m.rtts), m.rtts.count(LOST)))
+
+    def judge(self, end: int) -> None:
+        """Over the minutes from `end` - LOSS_MINUTES on."""
+        t, rows = self.t, self._window
+        while rows and rows[0][0] < end - LOSS_MINUTES * 60:
+            rows.popleft()
+        seen, lost = sum(r[1] for r in rows), sum(r[2] for r in rows)
+        share = 100 * lost / seen if seen else 0.0
+        self.share = round(share, 1) if seen else None
+        self.next = None
+        if (seen >= LOSS_SEEN and _news(lost, seen, t.loss_warn)
+                and sum(r[2] > 0 for r in rows) >= LASTS_MIN
+                and share >= t.loss_warn):
+            now = "warn" if share < t.loss_bad else "bad"
+            if RANK[now] >= RANK[self.level]:
+                self.level = now
+                return
+        lower = self.level
+        if lower == "bad" and share < t.loss_bad * LOSS_ENDS:
+            lower = "warn"
+        if lower == "warn" and share < t.loss_warn * LOSS_ENDS:
+            lower = "ok"
+        if len(rows) >= LOSS_MEASURED:
+            self.level = lower
+        elif lower != self.level:
+            self.next = lower
+
+
 def judge(minutes: list[Minute], t: Target, interval: float,
           now: float) -> dict:
-    """{level, why, value, loss, loss_level}: the one verdict that the
-    Overview, Health and the events all show.
+    """{level, why, value, loss, loss_level, loss_next, grade, few}: the one
+    verdict that the Overview, Health and the events all show.
 
-    A level has to last LASTS_MIN minutes to come and to go, so one slow
-    answer is no news; `value` is the median of the last LASTS_MIN minutes.
-    Loss is judged over the last LOSS_MINUTES, whatever the interval (one
-    lost packet of a minute of six is 17%), and only once LOSS_SEEN probes
-    were sent in them: `loss` is its share there, `loss_level` its verdict.
-    "No answer" needs LASTS_MIN minutes and DOWN_PROBES probes, all lost:
-    at a long interval three minutes are only three packets. `minutes`
-    then says for how many of the minutes kept nothing has answered.
-    Until there are so many, a target whose last LASTS_MIN minutes have no
-    answer is "silent": not normal, and not a problem yet."""
+    It goes through the minutes kept (KEEP_MINUTES), oldest first, and so
+    knows from them alone what was a problem before: the same after a
+    restart as without one.
+
+    Latency: a level comes and goes with LASTS_MIN answered minutes in a row,
+    so one slow answer is no news; `value` is the median of the last
+    LASTS_MIN minutes. A minute without an answer says nothing about it: it
+    neither counts nor interrupts, so slow, silent and slow again is one
+    problem.
+    Loss: over the last LOSS_MINUTES, whatever the interval (one lost packet
+    of a minute of six is 17%), and only once LOSS_SEEN probes were sent in
+    them: `loss` is its share there, `loss_level` its verdict. How it ends:
+    see _Loss; `loss_next` is its `next`, None but for the first minutes
+    after a pause.
+    "No answer" needs LASTS_MIN minutes and DOWN_PROBES probes, all lost: at
+    a long interval three minutes are only three packets. It ends with the
+    first answer. `minutes` then says for how many of the minutes kept
+    nothing has answered. Until there are so many, a target whose last
+    LASTS_MIN minutes have no answer is "silent": not normal, and not a
+    problem yet.
+
+    The minutes on both sides of a pause (PAUSE_S: the dashboard or the
+    target was off) are not in a row. What was a problem before it still is,
+    until as many minutes as after any other time say otherwise.
+
+    `grade`: the worst reason (GRADE) of the last LOSS_MINUTES, for a problem
+    that goes to and fro between two reasons. `few`: fewer than LASTS_MIN
+    minutes since the beginning or the last pause: too few to say that
+    something is over."""
+    here = int(now) // 60 * 60
     rows = [m for m in minutes
-            if now - KEEP_MINUTES * 60 < m.ts <= now and m.rtts]
+            if here - KEEP_MINUTES * 60 < m.ts <= now and m.rtts]
     if not rows or rows[-1].ts < now - STALE_S:
         return {"level": "unknown", "why": "waiting", "value": None,
-                "loss": None, "loss_level": "ok"}
-    span = int(now) // 60 * 60 - LOSS_MINUTES * 60
-    seen = [r for m in rows if m.ts >= span for r in m.rtts]
-    hurt = sum(LOST in m.rtts for m in rows if m.ts >= span)
-    lost = sum(r == LOST for r in seen)
-    share = 100 * lost / len(seen) if seen else 0.0
-    by_loss = ("ok" if len(seen) < LOSS_SEEN or not _news(lost, len(seen),
-                                                          t.loss_warn)
-               or hurt < LASTS_MIN or share < t.loss_warn
-               else "warn" if share < t.loss_bad else "bad")
-    loss = {"loss": round(share, 1) if seen else None, "loss_level": by_loss}
-    dead, probes = 0, 0
-    for m in reversed(rows):
-        if any(r != LOST for r in m.rtts):
-            break
-        dead, probes = dead + 1, probes + len(m.rtts)
-    if dead >= LASTS_MIN and probes >= DOWN_PROBES:
-        return {"level": "bad", "why": "down", "value": 100.0,
-                "minutes": dead, **loss}
-    level, run = "ok", []
-    # Silent: what it was before stays, for no answer is not a fast one.
-    for m in rows[:-dead] if dead >= LASTS_MIN else rows:
+                "loss": None, "loss_level": "ok", "loss_next": None,
+                "grade": 0, "few": True}
+    loss, level, run = _Loss(t), "ok", []       # `level`: of the latency
+    down, dead, probes, row = False, 0, 0, 0
+    reasons: list[tuple[int, int]] = []
+
+    def verdict() -> tuple[str, str]:
+        if down:
+            return "bad", "down"
+        if loss.level != "ok" and RANK[loss.level] >= RANK[level]:
+            return loss.level, "loss"
+        return level, "slow" if level != "ok" else ""
+
+    for i, m in enumerate(rows):
+        if i and m.ts - rows[i - 1].ts > PAUSE_S:
+            run, row = [], 0
+            if not down:
+                dead = probes = 0
+        row += 1
         mid = _median(m.rtts)
-        run.append("ok" if mid is None or mid <= t.ok_ms
-                   else "warn" if mid <= t.warn_ms else "bad")
-        tail = run[-LASTS_MIN:]
-        if len(tail) == LASTS_MIN:
-            low = min(tail, key=RANK.__getitem__)
-            high = max(tail, key=RANK.__getitem__)
-            if RANK[low] > RANK[level]:
-                level = low
-            elif RANK[high] < RANK[level]:
-                level = high
-    if RANK[by_loss] > RANK[level] or (by_loss == level != "ok"):
-        return {"level": by_loss, "why": "loss", "value": loss["loss"],
-                **loss}
-    mid = _median(array("H", [r for m in rows[-LASTS_MIN:] for r in m.rtts]))
+        if mid is None:
+            dead, probes = dead + 1, probes + len(m.rtts)
+            down = down or (dead >= LASTS_MIN and probes >= DOWN_PROBES)
+        else:
+            down, dead, probes = False, 0, 0
+            run = [*run[1 - LASTS_MIN:], "ok" if mid <= t.ok_ms
+                   else "warn" if mid <= t.warn_ms else "bad"]
+            if len(run) == LASTS_MIN:
+                low = min(run, key=RANK.__getitem__)
+                high = max(run, key=RANK.__getitem__)
+                if RANK[low] > RANK[level]:
+                    level = low
+                elif RANK[high] < RANK[level]:
+                    level = high
+        loss.add(m)
+        # Not over a quarter of an hour that is no longer kept as a whole:
+        # its share would be of a few minutes only.
+        if m.ts + 60 - LOSS_MINUTES * 60 > here - KEEP_MINUTES * 60:
+            loss.judge(m.ts + 60)
+        reasons.append((m.ts + 60, GRADE[verdict()[1]]))
+    loss.judge(here)
+    reasons.append((here, GRADE[verdict()[1]]))
+
+    end = {"loss": loss.share, "loss_level": loss.level,
+           "loss_next": loss.next,
+           "grade": max(g for at, g in reasons
+                        if at > here - LOSS_MINUTES * 60),
+           "few": row < LASTS_MIN}
+    worst, why = verdict()
+    if why == "down":
+        return {"level": worst, "why": why, "value": 100.0, "minutes": dead,
+                **end}
+    if why == "loss":
+        return {"level": worst, "why": why, "value": loss.share, **end}
+    mid = _median(array("H", [r for m in rows[-min(row, LASTS_MIN):]
+                              for r in m.rtts]))
     if mid is None:
-        return {"level": "unknown" if level == "ok" else level,
-                "why": "silent", "value": None, **loss}
-    return {"level": level, "why": "slow" if level != "ok" else "",
-            "value": mid, **loss}
+        return {"level": "unknown" if worst == "ok" else worst,
+                "why": "silent", "value": None, **end}
+    return {"level": worst, "why": why, "value": mid, **end}
 
 
 def settled(j: dict, error: str | None) -> dict:
     """A target that cannot be asked at all, a name that does not resolve
     for example, is not waiting for its first minutes: it is a warning."""
     if j["why"] == "waiting" and error:
-        return {**j, "level": "warn", "why": "unreachable"}
+        return {**j, "level": "warn", "why": "unreachable",
+                "grade": GRADE["unreachable"]}
     return j
 
 
@@ -617,7 +704,7 @@ def _rows(t: Target, store, live: dict, since: float) -> list[tuple[int, bytes]]
 
 
 OFF = {"level": "off", "why": "", "value": None, "loss": None,
-       "loss_level": "ok"}
+       "loss_level": "ok", "loss_next": None, "grade": 0, "few": False}
 
 
 def state_of(t: Target, rows: list[tuple[int, bytes]], interval: float,
@@ -667,7 +754,8 @@ def view(cfg, store, prober: Prober | None, hours: int,
                        error=error)
         out.append(row)
     return {"ts": now, "hours": hours, "step": step,
-            "interval": cfg.ping_interval, "targets": out}
+            "interval": cfg.ping_interval, "targets": out,
+            "down": store.pauses(first, now)}
 
 
 def levels(cfg, store, now: float, live: dict | None = None,

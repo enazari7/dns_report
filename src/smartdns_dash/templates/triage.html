@@ -53,7 +53,8 @@
       <tbody>
         {% for r in d.recent %}
         <tr class="{{ '' if r.ok else 'problem' }}">
-          <td>{{ r.time }}</td>
+          {# As in every list: the date too, unless it is the server's today. #}
+          <td title="{{ r.date }} {{ r.time }}"><bdi>{% if r.date != d.today %}{{ r.date }} {% endif %}{{ r.time }}</bdi></td>
           <td class="name">{{ r.sni or '—' }}</td>
           <td>{{ '✓' if r.ok else '✗' }}</td>
         </tr>

@@ -49,6 +49,7 @@ function drawCheckNow() {
   /* Not all of them run equally often, so: since when has each one run? */
   const full = Math.min(...HC.checks.map((c) => c.ran_at));
   $('hcLast').textContent = HC.checks.length ? t('hc.last', { w: dateTime(full), a: span(HC.ts - full) }) : '';
+  $('hcLast').title = HC.checks.length ? fullTime(full) : '';
 }
 
 function drawHealth() {
@@ -83,7 +84,7 @@ function checkHtml(c) {
   const said = c.problems.length ? c.problems.map((p) => msg(p.short)).join(LIST_COMMA()) : all;
   return `<details data-check="${esc(c.id)}" class="lv-${c.level}" ${open ? 'open' : ''}>
     <summary title="${esc(all)}">${icon(c.level)}<span class="name">${words.name()}</span>
-      <span class="word">${HC_WORDS[c.level]()}</span><span class="meta" title="${esc(c.ran_at ? t('hc.ago', { a: span(HC.ts - c.ran_at) }) : '')}">${dateTime(c.ran_at)}</span>
+      <span class="word">${HC_WORDS[c.level]()}</span>${c.ran_at ? `<span class="meta"${timeAttrs(fullTime(c.ran_at), t('hc.ago', { a: span(HC.ts - c.ran_at) }))}>${dateTime(c.ran_at)}</span>` : '<span class="meta">-</span>'}
       <span class="said">${esc(said)}</span></summary>
     <div class="more"><div>
       ${c.problems.length ? partsHtml(c.problems) : `<p>${esc(all)}</p>`}
@@ -96,7 +97,7 @@ function checkHtml(c) {
       ${words.more && !READONLY ? `<button class="link" data-goto="${words.more}">${t('hc.open', { p: t(MORE_TAB[words.more] || 'tab.health') })}</button>` : ''}
       ${READONLY ? '' : c.stopped.map((u) =>
         `<button class="link" data-laststop="${esc(u)}">${t('hc.whyStop', { u: esc(u) })}</button>`).join(' ')}
-      <p class="hint">${words.help()} ${t('hc.every', { m: num(c.every_s / 60), w: dateTime(c.ran_at) })}</p>
+      <p class="hint">${words.help()} ${t('hc.every', { m: num(c.every_s / 60), w: c.ran_at ? timeSpan(fullTime(c.ran_at)) : '-' })}</p>
     </div></div></details>`;
 }
 
@@ -164,7 +165,7 @@ function drawResources() {
     b.classList.toggle('active', on);
     b.setAttribute('aria-pressed', String(on));
   });
-  $('resNote').textContent = HISTORY_ENABLED ? '' : t('res.short');
+  $('resNote').innerHTML = HISTORY_ENABLED ? (RES.down || []).length ? `<span class="legend">${pauseKey()}</span>` : '' : esc(t('res.short'));
   if (!RES.series.length) {
     $('resCharts').innerHTML = stateHtml('empty', RES.enabled ? t('res.wait') : t('hc.off'));
     return;
@@ -198,7 +199,7 @@ function drawResourceTable() {
     field: l.field, show: c.show, name: c.title + (l.name ? ' ' + l.name : ''),
   })));
   $('resHead').innerHTML = `<th>${t('col.time')}</th>` + columns.map((c) => `<th class="num">${esc(c.name)}</th>`).join('');
-  $('resBody').innerHTML = [...RES.series].reverse().map((r) => `<tr><td>${esc(tableWhen(r.ts, RES.hours))}</td>${columns.map((c) =>
+  $('resBody').innerHTML = [...RES.series].reverse().map((r) => `<tr>${tableWhen(r.ts)}${columns.map((c) =>
     `<td class="num"><bdi>${r[c.field] == null ? '-' : esc(c.show(r[c.field]))}</bdi></td>`).join('')}</tr>`).join('');
 }
 $('resTable').addEventListener('toggle', drawResourceTable);

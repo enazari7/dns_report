@@ -332,7 +332,12 @@ class AppState:
         self.restarts = RestartLog(self.store, read_only)
         self._console_ok_until = 0.0
         self.last_peer_diff: dict | None = None
+        # A write to this server's list alone: the two are to be compared
+        # once more (compare_soon).
+        self._compare_due = False
         self.peer_test: dict | None = None
+        # The same, as it was last kept in a file: only to be shown.
+        self._peer_test_kept = self._read_peer_test()
         # This dashboard's new port or scheme, while the other one has not
         # been told yet (see tell_peer_moved).
         self.peer_moved_pending: dict | None = None
@@ -350,7 +355,7 @@ class AppState:
         # Ping. None while nothing is to be probed.
         self.pinger: ping.Prober | None = None
         self._pinging: tuple = ([], cfg.ping_interval)
-        self._ping_levels: dict[str, str] = {}
+        self._ping_levels: dict[str, tuple] = {}
         self._ping_turn = asyncio.Lock()
         self._ping_seen: dict[tuple, tuple[float, dict]] = {}
         self._ping_seen_lock = threading.Lock()
@@ -440,6 +445,8 @@ class AppState:
     # -- pollers -------------------------------------------------------
     async def start(self) -> None:
         identity.record_first_run(self.cfg)
+        self.store.begin_run()
+        self.health.rename_ping_keys()
         self._loop = asyncio.get_running_loop()
         self.trial.watch()
         self.backfill(200)
@@ -462,6 +469,7 @@ class AppState:
     async def stop(self) -> None:
         self.trial.stop()
         self.health.stop()
+        self.store.end_run()
         await self._stop_collector()
         if self.pinger:
             await self.pinger.stop()
@@ -524,7 +532,8 @@ class AppState:
 
     async def _keep_ping(self, rows: list) -> None:
         """Every minute: keep it, and look at once if a target is now better
-        or worse than the check in Health last found."""
+        or worse than the check in Health last found, or a problem for
+        another reason."""
         # Without a history, what is in memory is all there is.
         live = ping.live_of(self.pinger)
         for t, m in rows:
@@ -536,7 +545,9 @@ class AppState:
                                  for t, m in rows])
             if not self.cfg.health_enabled:
                 return False
-            now = {t.key: j["level"] for t, j, _ in ping.levels(
+            now = {t.key: tuple(j[k] for k in ("level", "why", "grade",
+                                               "few", "loss_next"))
+                   for t, j, _ in ping.levels(
                 self.cfg, self.store, time.time(), live, errors)}
             if now == self._ping_levels:
                 return False
@@ -648,6 +659,7 @@ class AppState:
         interval = max(3.0, self.cfg.status_ms / 1000.0)
         while True:
             try:
+                await self._bg(self.store.note_alive)
                 data = await self._bg(self._status_once)
                 self.status_cache = data
                 await self.broadcaster.publish("status", data)
@@ -1006,11 +1018,18 @@ class AppState:
         if self.last_peer_diff is not None or not (
                 self.read_only or self.cfg.peer_enabled):
             return []
-        return alertmod.carried(self.store)
+        # Not one about a server that is no longer the other one.
+        return [f for f in alertmod.carried(self.store)
+                if self.read_only or f.subject == self.cfg.peer_name]
 
     async def _poll_peer(self) -> None:
         """Somebody may have fixed a difference by hand. Nothing is asked of
-        the peer while the two are the same."""
+        the peer while the two are the same. Once at the start of a paired
+        one all the same: a comparison that was due when the dashboard
+        stopped is not known any more."""
+        if (not self.read_only and self.cfg.peer_enabled
+                and peerapi.link_of(self.cfg)):
+            self._compare_due = True
         while True:
             try:
                 await self._bg(self._recheck_peer)
@@ -1038,11 +1057,11 @@ class AppState:
         """Keep `smartdns-dashboard collect` running while the service
         runs. Same cgroup, so the service's limits hold for both."""
         from .activity import collector as coll
-        self.collector_since = time.time()
+        self.collector_since = coll.service_started()
         fails = 0
         last_reason = None
         while True:
-            started = time.time()
+            started = time.monotonic()
             try:
                 self.collector_proc = await asyncio.create_subprocess_exec(
                     sys.executable, "-m", "smartdns_dash", "--config",
@@ -1054,7 +1073,7 @@ class AppState:
             except OSError as exc:
                 code = f"could not start: {exc}"
             self.collector_proc = None
-            if time.time() - started > self.COLLECTOR_STEADY_S:
+            if time.monotonic() - started > self.COLLECTOR_STEADY_S:
                 fails = 0
             wait = self.COLLECTOR_BACKOFF_S[
                 min(fails, len(self.COLLECTOR_BACKOFF_S) - 1)]
@@ -1063,6 +1082,9 @@ class AppState:
             if code == coll.EXIT_NO_CAPTURE:
                 st = coll.read_status(self.cfg) or {}
                 reason = st.get("error") or "cannot open the network capture"
+            elif code == coll.EXIT_NO_FOLDER:
+                reason = "could not use its folder"
+            coll.SERVICE["ended"] = reason
             # The reason once, then only that it is still so.
             print(f"activity collector: {reason}; trying again in "
                   f"{wait // 60} min" if reason != last_reason else
@@ -1089,6 +1111,10 @@ class AppState:
         while True:
             try:
                 done = await loop.run_in_executor(pool, work)
+                for e in (e for e in done if e["action"] == "failed"):
+                    print(f"activity log: {e['day']} is left as it is: "
+                          f"{e['why']}", flush=True)
+                done = [e for e in done if e["action"] != "failed"]
                 if done:
                     print(f"activity log: housekeeping: {len(done)} days "
                           "archived or deleted", flush=True)
@@ -1116,7 +1142,9 @@ class AppState:
         subject = "activity log"
         since = self.collector_since or 0.0
         updated = float(st.get("updated") or 0) if st else 0.0
-        if updated < since:
+        now = time.time()
+        # A time ahead of now is from before the clock was set back.
+        if updated < since <= now + 60:
             st = None                    # from before this start
         if st and st.get("state") == "failed":
             # One condition while it lasts, whatever the retries: one event.
@@ -1133,8 +1161,8 @@ class AppState:
                        "هم همین را نشان می‌دهد."),
                 short=i18n.M("cannot open the network capture",
                              "ضبط شبکه باز نمی‌شود"))]
-        if not st or time.time() - updated > 300:
-            if time.time() - max(updated, since) <= 300:
+        if not st or not -60 <= now - updated <= 300:
+            if any(-60 <= now - t <= 300 for t in (updated, since)):
                 return []                # starting: not five minutes yet
             return [alertmod.Finding(
                 "activity:collector", "activity", "warning", subject,
@@ -1284,8 +1312,44 @@ class AppState:
         if not (self.cfg.peer_enabled and self.cfg.peer_host):
             return
         diff = self.last_peer_diff
-        if self._peer_carried() or (diff and diff.get("in_sync") is False):
+        if self._compare_due or self._peer_carried() or (
+                diff and diff.get("in_sync") is False):
+            before = self.last_change
             self.peer_diff()
+            # Unless something was written meanwhile: then once more.
+            self._compare_due = (self.last_change is not before
+                                 or self.write_lock.locked())
+
+    def compares_itself(self) -> bool:
+        """Whether the two lists can be compared without anybody's help:
+        paired, or the last test over SSH worked. Else the operator pastes
+        the other list, and nothing is tried in the background."""
+        return bool(peerapi.link_of(self.cfg)
+                    or (self.last_peer_test() or {}).get("ok"))
+
+    def compare_soon(self) -> None:
+        """This server's list was written, and the other one's was not:
+        compare the two once, in the background, so that a difference shows
+        by itself. The write is over, and nothing here changes how it went:
+        if the other server does not answer, _poll_peer tries again until
+        it has once. From the event loop."""
+        if self.read_only or not (self.cfg.peer_enabled
+                                  and self.cfg.peer_host):
+            return
+        if (self.last_peer_diff or {}).get("in_sync"):
+            self.last_peer_diff = None      # it was of the list before
+        if not self.compares_itself():
+            return
+        self._compare_due = True
+
+        async def run() -> None:
+            try:
+                await self._bg(self._recheck_peer)
+            except Exception as exc:  # noqa: BLE001 - tried again later
+                print("could not compare the two lists after a change here: "
+                      f"{exc}", flush=True)
+        self._tasks = [t for t in self._tasks if not t.done()]
+        self._tasks.append(asyncio.create_task(run()))
 
     def start_writing(self) -> Msg | None:
         """Take the write lock, or say why not. An update restarts the
@@ -1293,13 +1357,20 @@ class AppState:
         if not self.write_lock.acquire(blocking=False):
             return i18n.M("Another change is already running.",
                           "تغییر دیگری در حال اجراست.")
-        run = update.last_run(self.cfg)
-        if run and run["running"]:
+        if busy := self.updating():
             self.write_lock.release()
-            return i18n.M("The dashboard is being updated. Try again in a "
-                          "minute.", "داشبورد در حال به‌روزرسانی است. یک "
-                          "دقیقهٔ دیگر دوباره امتحان کن.")
+            return busy
         return None
+
+    def updating(self) -> Msg | None:
+        """An update runs: nothing may restart the dashboard now, nor be cut
+        off by its restart. Blocking for a moment."""
+        run = update.last_run(self.cfg)
+        if not (run and run["running"]):
+            return None
+        return i18n.M("The dashboard is being updated. Try again in a "
+                      "minute.", "داشبورد در حال به‌روزرسانی است. یک "
+                      "دقیقهٔ دیگر دوباره امتحان کن.")
 
     def check_peer(self, force: bool = False) -> dict:
         """Can a change be applied to both servers? The last answer, or a new
@@ -1318,14 +1389,67 @@ class AppState:
                        {**peermod.test(*self._ssh_args()), "method": "ssh"})
                 last = {**got, "args": args, "ts": time.time()}
                 self.peer_test = last
-        return {k: v for k, v in last.items() if k != "args"}
+                self.keep_peer_test(last)
+        return self._shown_test(last)
+
+    @staticmethod
+    def _shown_test(test: dict) -> dict:
+        """With its age: the browser's clock may be another."""
+        return {**{k: v for k, v in test.items() if k != "args"},
+                "age_s": max(0.0, time.time() - test["ts"])}
 
     def last_peer_test(self) -> dict | None:
-        """Without connecting. None if this peer was never tested."""
-        last = self.peer_test
-        if not last or last["args"] != self._peer_args():
+        """Without connecting. None if this peer was never tested. The last
+        one may be from before a restart: it is there to be shown, and
+        check_peer does not take it for a test of its own."""
+        now, args = time.time(), self._peer_args()
+        for last in (self.peer_test, self._peer_test_kept):
+            # One of the future: the clock was set back, so it has no age.
+            if last and last["args"] == args and last["ts"] < now + 60:
+                return self._shown_test(last)
+        return None
+
+    def peer_test_path(self) -> str:
+        return os.path.join(os.path.dirname(self.cfg.history_path) or ".",
+                            "peer-test.json")
+
+    def _read_peer_test(self) -> dict | None:
+        try:
+            with open(self.peer_test_path(), encoding="utf-8") as fh:
+                got = json.load(fh)
+            return {**got, "ok": got["ok"] is True, "ts": float(got["ts"]),
+                    "args": tuple(got["args"])}
+        except (OSError, ValueError, KeyError, TypeError):
             return None
-        return {k: v for k, v in last.items() if k != "args"}
+
+    def keep_peer_test(self, test: dict) -> None:
+        """Remember how the last test of the other server went, and of which
+        one it was. Blocking; a file that cannot be written is no matter."""
+        self._peer_test_kept = test
+        if self.read_only:
+            return
+        path = self.peer_test_path()
+        try:
+            fd = os.open(path + ".tmp",
+                         os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with open(fd, "w", encoding="utf-8") as fh:
+                json.dump(test, fh)
+            os.replace(path + ".tmp", path)
+        except OSError as exc:
+            print(f"could not keep the last test of the other server in "
+                  f"{path}: {exc}", flush=True)
+
+    def peer_paired(self, version: str) -> None:
+        """This server said hello to the other one, which answered, signed
+        with the secret the two share from now on: that is what a test does,
+        so it is shown as one. "Apply to both" still tests for itself."""
+        ok = peermod.version_tuple(version) >= peermod.version_tuple(
+            peerapi.MIN_VERSION)
+        if ok:
+            self.keep_peer_test({
+                "ok": True, "ssh": False, "method": "api",
+                "version": version, "reason": None, "identity": None,
+                "args": self._peer_args(), "ts": time.time()})
 
     # -- settings ------------------------------------------------------
     def in_loop(self, call: Callable[[], None]) -> None:

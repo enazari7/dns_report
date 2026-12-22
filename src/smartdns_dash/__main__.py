@@ -287,13 +287,36 @@ def main(argv: list[str] | None = None) -> int:
         if args.show:
             return _reconfigure(cfg, args)
         try:
+            password = None
+            if args.new_identity and not args.accept_identity:
+                # Asked for before the locks are taken: nothing else waits
+                # for somebody who types. But if it could not run now, that
+                # is said first.
+                with oplock.held("reconfigure"):
+                    pass
+                try:
+                    password = _new_password(args)
+                except KeyboardInterrupt:
+                    print("\nnothing was changed", file=sys.stderr)
+                    return 1
             # Not while an update or install.py replaces things under it. A
             # new identity restarts the dashboard: not in the middle of a
             # change of the list either.
             with oplock.held("reconfigure"), (
                     oplock.list_held(cfg.domains, waiting=oplock.tell_waiting)
                     if args.new_identity else contextlib.nullcontext()):
-                return _reconfigure(cfg, args)
+                if args.new_identity:
+                    # Typing and waiting take a while: what the file says now.
+                    cfg = load(args.config)
+                return _reconfigure(cfg, args, password)
+        except ConfigError as exc:
+            print(f"config error:\n\n{exc}\n", file=sys.stderr)
+            return 2
+        except identity.IdentityError as exc:
+            print(f"\nrefused, nothing was changed:\n  {exc}",
+                  file=sys.stderr)
+            _cli_audit(cfg, "refused", detail=str(exc))
+            return 2
         except oplock.Busy as exc:
             print(f"refused, nothing was changed:\n  {exc}", file=sys.stderr)
             _cli_audit(cfg, "refused", detail=i18n.pick(exc.msg))
@@ -513,12 +536,12 @@ def _make_cert(cfg, args) -> int:
     return 0
 
 
-def _reconfigure(cfg, args) -> int:
+def _reconfigure(cfg, args, password: str | None = None) -> int:
     """Edit identity/network settings in the existing config file.
 
     This is the path for a cloned VM or a changed address: nothing about the
     deployment is compiled in, so re-pointing an instance is a config edit and
-    a restart, never a reinstall.
+    a restart, never a reinstall. `password`: the one asked for already.
     """
     detected_ifaces = local_addresses()
     # What `auto` would give, whatever is pinned now.
@@ -579,9 +602,11 @@ def _reconfigure(cfg, args) -> int:
                    "--new-identity")
         return 2
     try:
-        password = _new_password(args)
         if args.new_identity:
             identity.history_files(cfg)         # refuses a wrong path now
+            identity.activity_in_reach(cfg)
+        else:
+            password = _new_password(args)
     except identity.IdentityError as exc:
         print(f"\nrefused, nothing was changed:\n  {exc}", file=sys.stderr)
         _cli_audit(cfg, "refused", detail=str(exc))
@@ -603,17 +628,44 @@ def _reconfigure(cfg, args) -> int:
               "--peer-host 10.0.0.2 --peer-name OTHER-01")
         return 0
 
+    if not args.new_identity:
+        return _rewrite(cfg, args, todo, password)
     # The running service holds the old session key and an open history
     # database, so for a new identity it is stopped first and started last.
-    restart = args.new_identity and identity.service_active()
-    if restart:
-        try:
-            identity.stop_service()
-        except identity.IdentityError as exc:
-            print(f"\nrefused: {exc}", file=sys.stderr)
-            _cli_audit(cfg, "refused", detail=str(exc))
-            return 2
+    service = None
+    try:
+        with identity.stopped() as service:
+            return _rewrite(cfg, args, todo, password, service)
+    except (KeyboardInterrupt, Exception) as exc:  # noqa: BLE001 - said
+        why = (f"interrupted ({exc or 'SIGINT'})" if isinstance(
+            exc, KeyboardInterrupt) else str(exc) or type(exc).__name__)
+        if service is None:                 # not even stopped
+            said, outcome, code = f"refused: {why}", "refused", 2
+        elif service.complete:
+            said, outcome, code = ("The new identity is complete, but the "
+                                   f"command did not get to its end: {why}",
+                                   "", 1)
+        else:
+            said, outcome, code = (
+                f"The new identity is not complete: {why}\nRun the same "
+                "command again; it does what is left."
+                + (" The clone warning stays until then."
+                   if identity.clone_warning(cfg) else ""), "failed", 1)
+        # The terminal may be gone. The audit log is not.
+        with contextlib.suppress(OSError):
+            print(f"\n{said}", file=sys.stderr, flush=True)
+        if outcome:
+            with contextlib.suppress(OSError):
+                _cli_audit(cfg, outcome, detail=" ".join(said.split())[:2000])
+        return code
 
+
+def _rewrite(cfg, args, todo: list, password: str | None,
+             service: identity.Stopped | None = None) -> int:
+    """The writing half of _reconfigure. `service`: for a new identity, the
+    stopped dashboard, which identity.stopped() starts again if this does not
+    get to it."""
+    reset_secret = args.reset_secret or args.new_identity
     print()
     secrets = []
     for section, key, value in todo:
@@ -650,8 +702,6 @@ def _reconfigure(cfg, args) -> int:
         print(f"\nthe result does not validate, restoring the backup:\n\n"
               f"{exc}", file=sys.stderr)
         _cli_audit(cfg, "failed", target, detail=str(exc)[:2000])
-        if restart:
-            identity.start_service()
         return 2
     print(f"  backup: {backup}")
     # Never the values of the secrets: only that they were renewed. After a
@@ -683,26 +733,20 @@ def _reconfigure(cfg, args) -> int:
     _cli_firewall(new)
 
     if args.new_identity:
+        half = "the config has its new secret and password, but "
         try:
             for path in identity.forget(new):
                 print(f"  deleted {path}")
         except (OSError, identity.IdentityError) as exc:
-            print(f"\nthe config has its new secret and password, but the "
-                  f"history could not be deleted: {exc}\nRun the same command "
-                  "again.", file=sys.stderr)
-            if restart:
-                identity.start_service()
-            return 1
+            raise identity.IdentityError(
+                f"{half}the history could not be deleted: {exc}") from exc
         # Who used the original, and when: the original's, not this one's.
         try:
             forgot_days, left = identity.forget_activity(new)
-        except OSError as exc:
-            print(f"\nthe config has its new secret and password, but the "
-                  f"original's activity log could not be deleted: {exc}\n"
-                  "Run the same command again.", file=sys.stderr)
-            if restart:
-                identity.start_service()
-            return 1
+        except (OSError, identity.IdentityError) as exc:
+            raise identity.IdentityError(
+                f"{half}the original's activity log could not be deleted: "
+                f"{exc}") from exc
         if forgot_days:
             print(f"  deleted the original server's activity log: "
                   f"{forgot_days} day(s) in {new.activity_dir}")
@@ -714,7 +758,20 @@ def _reconfigure(cfg, args) -> int:
         if gone:
             print(f"  deleted {gone} earlier backup(s) of config.ini: they "
                   "hold the original server's secrets")
+        if kept := settings.backups(new.path):
+            raise identity.IdentityError(
+                f"{half}these copies of the original's could not be deleted: "
+                + ", ".join(kept))
         applied()
+        # Last: from here on there is no clone warning.
+        try:
+            identity.record(new)
+        except OSError as exc:
+            raise identity.IdentityError(
+                f"{half}{identity.record_path(new)} could not be written: "
+                f"{exc}") from exc
+        if service is not None:
+            service.complete = True
         for line in _left_from_the_original(new):
             print(f"  note: {line}")
 
@@ -728,9 +785,9 @@ def _reconfigure(cfg, args) -> int:
         print("  WARNING: " + w)
     if args.accept_identity:
         _accept_identity(new)
-    if not restart:
+    if service is None or not service.was_running:
         print("\nApply it:  systemctl restart smartdns-dashboard")
-    elif identity.start_service():
+    elif service.start():
         print("\nThe service was restarted; everyone has to log in again.")
     else:
         print("\nthe service did not start again: journalctl -u "

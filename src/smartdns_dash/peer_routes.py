@@ -4,7 +4,8 @@ Six calls, and nothing else: `hello` (pairing, with the offer's secret),
 `version`, `domains`, `apply` (a change made to both, or a whole-file sync),
 `event` (an audit row: something the other server did that concerns this
 one) and `moved` (the other dashboard's new port). None of them knows a session or a CSRF
-token; each needs the signature. Every refusal and every write is in the
+token; each needs the signature. What can be refused without the body is
+refused before the body is read. Every refusal and every write is in the
 audit log, with the other server's name as the actor.
 """
 
@@ -12,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import difflib
 import hashlib
 import json
@@ -21,8 +23,9 @@ import threading
 import time
 from collections.abc import Callable
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import Response
+from starlette.requests import ClientDisconnect
 
 from . import __version__, i18n, peerapi, settings
 from . import config as configmod
@@ -42,12 +45,41 @@ def route_path(request: Request, cfg: Config) -> str:
     return path
 
 
+async def read_body(request: Request, most: int) -> bytes:
+    """The body, or HTTPException 413 as soon as it is longer than `most`,
+    408 when it has not arrived whole after BODY_S seconds."""
+    async def read() -> bytes:
+        parts, size = [], 0
+        async for part in request.stream():
+            size += len(part)
+            if size > most:
+                raise HTTPException(413, M("too large", "خیلی بزرگ"))
+            parts.append(part)
+        return b"".join(parts)
+    try:
+        return await asyncio.wait_for(read(), peerapi.BODY_S)
+    except asyncio.TimeoutError:
+        raise HTTPException(408, peerapi.TOO_SLOW) from None
+
+
+async def discard_body(request: Request, seconds: float = 10) -> None:
+    """Let what is being sent arrive, and keep none of it: a sender that is
+    cut off in the middle would not see the answer."""
+    async def read() -> None:
+        async for _ in request.stream():
+            pass
+    with contextlib.suppress(asyncio.TimeoutError, HTTPException,
+                             ClientDisconnect):
+        await asyncio.wait_for(read(), seconds)
+
+
 def register(app: FastAPI, cfg: Config, state: AppState,
              client_addr: Callable[[Request], str]) -> None:
     gate = peerapi.Gate()
     limiter = peerapi.Limiter()
     pairing = threading.Lock()
     said_too_many: dict[str, float] = {}
+    large = 0           # bodies over SMALL_BODY held now
 
     def audit(who: str, action: str, outcome: str, target: str = "",
               ip: str = "", detail: str = "", diff: str = "",
@@ -66,8 +98,71 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         return Response(body, status_code=status, headers=headers,
                         media_type="application/json")
 
-    async def gated(request: Request, name: str):
-        """(caller, body), or the refusal to send back."""
+    async def gated(request: Request, name: str,
+                    most: int = peerapi.SMALL_BODY):
+        """(caller, body), or the refusal to send back. The body comes last,
+        and at most `most` bytes of it. One that may be over SMALL_BODY takes
+        one of LARGE_AT_ONCE places; its route gives it back (release)."""
+        nonlocal large
+        caller, refused = await opened(request, name)
+        if refused:
+            return None, refused
+        size = request.headers.get("content-length", "")
+        if size.isdecimal() and int(size) <= peerapi.SMALL_BODY:
+            most = peerapi.SMALL_BODY       # and no more of it is read
+        if most > peerapi.SMALL_BODY:
+            if large >= peerapi.LARGE_AT_ONCE:
+                await discard_body(request)
+                return None, await refuse(request, name, peerapi.Refusal(
+                    429, "receiving", peerapi.RECEIVING, caller))
+            large += 1
+            request.state.large = True
+        try:
+            body = await read_body(request, most)
+            caller = gate.check(callers_of(name), client_addr(request),
+                                request.method, route_path(request, cfg),
+                                request.headers, body)
+        except peerapi.Refusal as exc:
+            return None, await refuse(request, name, exc)
+        except HTTPException as exc:
+            return None, await refuse(request, name, peerapi.Refusal(
+                exc.status_code, "size" if exc.status_code == 413 else "slow",
+                exc.detail, caller))
+        except ClientDisconnect:
+            # Nobody is left to hear it: for the audit log.
+            return None, await refuse(request, name, peerapi.Refusal(
+                400, "cut off", peerapi.TOO_SLOW, caller))
+        return (caller, body), None
+
+    def release(request: Request) -> None:
+        nonlocal large
+        if getattr(request.state, "large", False):
+            request.state.large = False
+            large -= 1
+
+    def callers_of(name: str) -> list[peerapi.Caller]:
+        """Whoever it could be. Nobody: then nothing is read."""
+        if name != "hello":
+            return peerapi.callers(cfg)
+        offer = peerapi.read_offer(cfg.path)
+        return ([peerapi.Caller(offer["secret"], "?", None, "offer")]
+                if offer else [])
+
+    async def refuse(request: Request, name: str,
+                     exc: peerapi.Refusal) -> Response:
+        who = f"peer:{exc.caller.name}" if exc.caller else "peer:?"
+        await asyncio.to_thread(
+            audit, who, f"peer-api:{name}", "refused",
+            ip=client_addr(request), detail=f"{exc.code}: {exc.msg['en']}")
+        payload = {"detail": exc.msg, "code": exc.code}
+        if exc.skew is not None:
+            payload["skew"] = exc.skew
+        return answer(exc.caller, request.headers.get(peerapi.H_NONCE, ""),
+                      exc.status, payload)
+
+    async def opened(request: Request, name: str):
+        """What needs no body: how often, who it could be, from where and
+        when. (caller, None), or (None, the refusal)."""
         ip = client_addr(request)
         now = time.time()
         if not limiter.allow(ip, now):
@@ -79,33 +174,13 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                     detail="rate limit: " + peerapi.TOO_MANY["en"])
             return None, answer(None, "", 429, {"detail": peerapi.TOO_MANY,
                                                 "code": "rate"})
-        size = request.headers.get("content-length", "")
-        if size.isdigit() and int(size) > peerapi.MAX_BODY:
-            return None, answer(None, "", 413, {
-                "detail": M("too large", "خیلی بزرگ"), "code": "size"})
-        body = await request.body()
-        if name == "hello":
-            offer = peerapi.read_offer(cfg.path)
-            callers = ([peerapi.Caller(offer["secret"], "?", None, "offer")]
-                       if offer else [])
-        else:
-            callers = peerapi.callers(cfg)
         try:
-            caller = gate.check(callers, ip, request.method,
-                                route_path(request, cfg), request.headers,
-                                body)
+            return gate.look(callers_of(name), ip, request.headers)[0], None
         except peerapi.Refusal as exc:
-            who = f"peer:{exc.caller.name}" if exc.caller else "peer:?"
-            await asyncio.to_thread(
-                audit, who, f"peer-api:{name}", "refused", ip=ip,
-                detail=f"{exc.code}: {exc.msg['en']}")
-            payload = {"detail": exc.msg, "code": exc.code}
-            if exc.skew is not None:
-                payload["skew"] = exc.skew
-            return None, answer(exc.caller,
-                                request.headers.get(peerapi.H_NONCE, ""),
-                                exc.status, payload)
-        return (caller, body), None
+            if exc.caller is not None:
+                # It has the secret's name: let it hear why.
+                await discard_body(request)
+            return None, await refuse(request, name, exc)
 
     def nonce_of(request: Request) -> str:
         return request.headers.get(peerapi.H_NONCE, "")
@@ -233,7 +308,13 @@ def register(app: FastAPI, cfg: Config, state: AppState,
     # -- "apply to both", this server's half ---------------------------
     @app.post(peerapi.PREFIX + "apply")
     async def peer_apply(request: Request):
-        got, refused = await gated(request, "apply")
+        try:
+            return await take_change(request)
+        finally:
+            release(request)
+
+    async def take_change(request: Request) -> Response:
+        got, refused = await gated(request, "apply", peerapi.MAX_BODY)
         if refused:
             return refused
         caller, body = got

@@ -661,3 +661,236 @@ def test_new_identity_deletes_the_originals_activity_log_and_logs_account(
     assert ("the original server's logs account 'logs' removed; the "
             "original server's activity log deleted (2 days)"
             in log[0]["detail"])
+
+
+# --------------------------------------------------------------------------
+# a new identity that does not get to its end (1.9.5)
+# --------------------------------------------------------------------------
+
+@pytest.fixture
+def clone(original, server, tmp_path):
+    """A clone of a server that recorded who used it. `left()`: what of the
+    original's is still there."""
+    from types import SimpleNamespace
+
+    from smartdns_dash import settings
+    base = tmp_path / "activity"
+    (base / "hot").mkdir(parents=True)
+    (base / "archive").mkdir()
+    c = server(f"SMARTDNS_PUBLIC_IP={MINE}")
+    with open(c.path) as fh:
+        text = settings.set_ini(fh.read(), "activity", "dir", str(base))
+    with open(c.path, "w") as fh:
+        fh.write(text)
+    log = Store(c.history_path)
+    log.audit("admin", "login", "ok", detail="of the original")
+    log.close()
+    (base / "hot" / "2026-12-20.db").write_text("who used the original")
+    (base / "archive" / "2026-12-01.tsv.gz").write_text("and before")
+    with open(c.path + ".20260101-000000.bak", "w") as fh:
+        fh.write("the original's secrets")
+    c = load(c.path)
+    key = c.secret_key
+
+    def left() -> set:
+        now = load(c.path)
+        s = Store(c.history_path)
+        old = [e for e in s.audit_log() if e["detail"] == "of the original"]
+        s.close()
+        days = [f for sub in ("hot", "archive")
+                if (base / sub).is_dir() for f in (base / sub).iterdir()]
+        return {what for what, there in (
+            ("secret", now.secret_key == key), ("history", old),
+            ("activity", days), ("backups", settings.backups(c.path))) if there}
+    return SimpleNamespace(cfg=c, base=base, left=left, warned=lambda: bool(
+        identity.clone_warning(load(c.path))))
+
+
+@pytest.fixture
+def signals():
+    """As in a terminal, whatever started the tests: a job in the background
+    of a script ignores Ctrl-C, and what is ignored stays so."""
+    import signal
+    was = {s: signal.signal(s, h) for s, h in (
+        (signal.SIGINT, signal.default_int_handler),
+        (signal.SIGHUP, signal.SIG_DFL), (signal.SIGTERM, signal.SIG_DFL))}
+    yield
+    for s, h in was.items():
+        signal.signal(s, h)
+
+
+def _new_identity(c, password_file) -> int:
+    return main(["-c", c.path, "reconfigure", "--new-identity",
+                 "--password-file", password_file])
+
+
+STEPS = ("identity.stop_service", "settings.write", "identity.forget",
+         "identity.forget_activity", "settings.drop_backups",
+         "identity.record")
+
+
+@pytest.mark.parametrize("how", ["ctrl-c", "hangup", "error"])
+@pytest.mark.parametrize("when", ["before", "after"])
+@pytest.mark.parametrize("step", STEPS)
+def test_an_interrupted_new_identity_can_be_run_again(
+        clone, password_file, systemctl, signals, monkeypatch, capfd, step,
+        when, how):
+    """Wherever it ends: the dashboard runs again, the clone warning stays
+    while anything of the original is there, and the same command does what
+    is left."""
+    import signal
+
+    from smartdns_dash import settings
+    module, name = step.split(".")
+    module = {"identity": identity, "settings": settings}[module]
+    real = getattr(module, name)
+    handlers = [signal.getsignal(s) for s in (signal.SIGINT, signal.SIGHUP,
+                                              signal.SIGTERM)]
+
+    def end():
+        if how == "error":
+            raise OSError(5, "Input/output error")
+        os.kill(os.getpid(),
+                signal.SIGINT if how == "ctrl-c" else signal.SIGHUP)
+
+    def cut(*a, **k):
+        if when == "before":
+            end()
+        out = real(*a, **k)
+        end()
+        return out
+    monkeypatch.setattr(module, name, cut)
+    assert _new_identity(clone.cfg, password_file) in (1, 2)
+    assert systemctl[-1] == "start" and systemctl.count("start") == 1
+    done = (step, when) == ("identity.record", "after")
+    if clone.left():
+        assert clone.warned(), clone.left()
+        assert "again" in capfd.readouterr().err or step == STEPS[0]
+    assert clone.warned() is not done
+    assert [signal.getsignal(s) for s in (
+        signal.SIGINT, signal.SIGHUP, signal.SIGTERM)] == handlers
+
+    monkeypatch.setattr(module, name, real)
+    assert _new_identity(clone.cfg, password_file) == 0
+    assert clone.left() == set() and not clone.warned()
+    assert systemctl[-1] == "start"
+
+
+def test_a_backup_that_cannot_be_deleted_keeps_the_warning(
+        clone, password_file, systemctl, monkeypatch, capsys):
+    from smartdns_dash import settings
+    monkeypatch.setattr(settings, "drop_backups", lambda path: 0)
+    assert _new_identity(clone.cfg, password_file) == 1
+    err = capsys.readouterr().err
+    assert ".20260101-000000.bak" in err and "clone warning stays" in err
+    assert clone.warned() and systemctl[-1] == "start"
+    row = Store(clone.cfg.history_path).audit_log()[0]
+    assert (row["action"], row["outcome"]) == ("reconfigure", "failed")
+
+
+def test_an_activity_log_behind_a_link_is_said_before_anything_changes(
+        clone, password_file, systemctl, tmp_path, capsys):
+    clone.base.rename(tmp_path / "bigger-disk")
+    clone.base.symlink_to(tmp_path / "bigger-disk")
+    with open(clone.cfg.path) as fh:
+        before = fh.read()
+    assert _new_identity(clone.cfg, password_file) == 2
+    assert "is a link" in capsys.readouterr().err
+    with open(clone.cfg.path) as fh:
+        assert fh.read() == before
+    assert clone.warned() and systemctl == []
+
+
+def test_a_second_signal_does_not_stop_the_start(systemctl, signals,
+                                                 monkeypatch):
+    import signal
+    began = []
+
+    def start():
+        os.kill(os.getpid(), signal.SIGINT)
+        os.kill(os.getpid(), signal.SIGHUP)
+        began.append(1)
+        return True
+    monkeypatch.setattr(identity, "start_service", start)
+    with pytest.raises(KeyboardInterrupt), identity.stopped():
+        os.kill(os.getpid(), signal.SIGTERM)
+    assert began == [1]
+
+
+def test_a_dashboard_that_did_not_run_is_not_started(monkeypatch):
+    calls = []
+    monkeypatch.setattr(identity, "_systemctl",
+                        lambda *a: calls.append(a[0]) and False)
+    with pytest.raises(KeyboardInterrupt), identity.stopped():
+        raise KeyboardInterrupt
+    assert calls == ["is-active"]
+
+
+def test_the_password_is_asked_for_before_anything_is_locked(
+        clone, systemctl, own_lock, monkeypatch, capsys):
+    """While somebody types, an apply of the allow-list and an update go on;
+    and if one of them runs already, it is said before the question."""
+    from smartdns_dash import __main__ as cli
+    from smartdns_dash import oplock
+    from smartdns_dash.sources import domains as dom
+    asked = []
+
+    def ask(prompt):
+        asked.append(prompt)
+        with oplock.held("install"), dom.writing(clone.cfg.domains) as mine:
+            assert mine, "the list is locked while the password is typed"
+        return "a new long password"
+    monkeypatch.setattr(cli.getpass, "getpass", ask)
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True, raising=False)
+    args = ["-c", clone.cfg.path, "reconfigure", "--new-identity"]
+    with oplock.held("install"):
+        assert main(args) == 2
+    assert asked == [] and "install.py is running" in capsys.readouterr().err
+    assert main(args) == 0
+    assert len(asked) == 2 and clone.left() == set()
+
+    def ctrl_c(prompt):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(cli.getpass, "getpass", ctrl_c)
+    n = len(systemctl)
+    assert main(args) == 1
+    assert "nothing was changed" in capsys.readouterr().err
+    assert len(systemctl) == n
+
+
+def test_what_is_ignored_stays_ignored(systemctl, signals):
+    """Started with nohup, it goes on when the terminal ends."""
+    import signal
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    with identity.stopped():
+        os.kill(os.getpid(), signal.SIGHUP)
+    assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN
+    assert systemctl == ["is-active", "stop", "start"]
+
+
+def test_nothing_of_the_original_stays_beside_its_history(tmp_path):
+    """Also what 1.9.5 keeps: a day's file set aside because it was damaged,
+    under the very name the recorder gives it, and the last test of the
+    other server."""
+    from types import SimpleNamespace
+
+    from smartdns_dash import identity
+    from smartdns_dash.activity import store
+    from smartdns_dash.store import Store
+    hot = tmp_path / "activity" / "hot"
+    hot.mkdir(parents=True)
+    names = ["2026-12-21.db", "2026-12-20.db.damaged-1797900000",
+             "2026-12-20.db.damaged-1797900000x-wal"]
+    assert all(store.ASIDE_RE.match(n) for n in names[1:])
+    for n in [*names, "mine.txt"]:
+        (hot / n).write_text("192.0.2.9")
+    Store(str(tmp_path / "history.db"), 14).close()
+    for n in ("peer-test.json", "signed-out.json", "config-note.txt"):
+        (tmp_path / n).write_text("x")
+    cfg = SimpleNamespace(activity_dir=str(tmp_path / "activity"),
+                          history_path=str(tmp_path / "history.db"))
+    days, left = identity.forget_activity(cfg)
+    assert days == 2 and [os.path.basename(p) for p in left] == ["mine.txt"]
+    assert sorted(os.path.basename(p) for p in identity.forget(cfg)) == [
+        "history.db", "peer-test.json", "signed-out.json"]
+    assert sorted(os.listdir(tmp_path)) == ["activity", "config-note.txt"]

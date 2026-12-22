@@ -842,22 +842,21 @@ def test_a_sign_in_form_over_its_size_is_refused_before_it_is_read(cfg):
         assert r.status_code == 302 and "error=bad" in r.headers["location"]
 
 
-def test_a_body_without_a_length_is_counted_as_it_arrives(cfg, monkeypatch):
+def test_a_body_without_a_length_is_counted_as_it_arrives(cfg):
     from fastapi.testclient import TestClient
 
-    from smartdns_dash import peerapi
     from smartdns_dash.app import create_app
-    monkeypatch.setattr(peerapi, "MAX_BODY", 1024)
     with TestClient(create_app(cfg)) as c:
-        def chunks():
-            for _ in range(64):
+        def chunks(n):
+            for _ in range(n):
                 yield b"x" * 1024
-        for name in ("apply", "hello", "event"):
-            r = c.post(peerapi.PREFIX + name, content=chunks())
-            assert r.status_code == 413, (name, r.text)
-        # Below the limit it reaches the API, which wants a signature.
-        r = c.post(peerapi.PREFIX + "apply", content=iter([b"{}"]))
-        assert r.status_code == 401
+        form = {"content-type": "application/x-www-form-urlencoded"}
+        r = c.post("/login", content=chunks(64), headers=form,
+                   follow_redirects=False)
+        assert r.status_code == 413, r.text
+        r = c.post("/login", content=chunks(2), headers=form,
+                   follow_redirects=False)
+        assert r.status_code == 302
 
 
 def test_a_streamed_body_is_not_read_past_its_limit():

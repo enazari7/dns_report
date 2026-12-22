@@ -21,6 +21,7 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
+from ..i18n import M
 from ..sources import domains as dom
 from . import store
 from .store import Query
@@ -87,24 +88,102 @@ def days_of(base: str, q: Query) -> list[tuple[str, str]]:
     return out
 
 
+def files_of(base: str, q: Query) -> list[tuple[str, str]]:
+    """(day, hot|archive) for every kept day that can hold rows of the
+    query, oldest first: those the range touches, and those where its
+    connections are kept that ended after it (store.LONG_S) or, for a
+    complaint on a day that keeps starts, began before it."""
+    wide = Query(q.t0 - (store.LONG_S if q.on else 0), q.t1 + store.LONG_S)
+    return [(d, k) for d, k in days_of(base, wide) if k != "missing"]
+
+
+def day_rows(base: str, day: str, kind: str, q: Query,
+             cancelled: Callable[[], bool] = lambda: False
+             ) -> Iterator[dict]:
+    """The rows of the query that one day's file holds."""
+    kind = store.kind_now(base, day, kind)
+    if not kind:
+        q.unread[day] = "day"       # deleted since it was listed
+        return
+    if kind == "archive":
+        yield from store.archived_rows(base, day, q, cancelled)
+        return
+    hd = store.HotDay(store.hot_path(base, day), day)
+    try:
+        yield from hd.rows(q, cancelled=cancelled)
+    finally:
+        hd.close()
+
+
+def asked_days(base: str, q: Query) -> set[str]:
+    """The days the range itself touches. One of them that is damaged fails
+    a search over it; one beside them, read for connections alone, does
+    not: the search goes on, and says so (`q.unread`)."""
+    return {d for d, _ in days_of(base, q)}
+
+
 def rows(base: str, q: Query, cancelled: Callable[[], bool] = lambda: False,
-         progress: Callable[[int, int], None] = lambda done, total: None
-         ) -> Iterator[dict]:
-    """Every row of the query, day by day (in time order within none)."""
-    todo = [(d, k) for d, k in days_of(base, q) if k != "missing"]
+         progress: Callable[[int, int], None] = lambda done, total: None,
+         go_on: bool = False) -> Iterator[dict]:
+    """Every row of the query, day by day (in time order within none).
+    `go_on`: past any damaged day, not only one beside the range."""
+    asked = set() if go_on else asked_days(base, q)
+    todo = files_of(base, q)
     for i, (day, kind) in enumerate(todo):
         if cancelled():
             return
         progress(i, len(todo))
-        if kind == "hot":
-            hd = store.HotDay(store.hot_path(base, day), day)
-            try:
-                yield from hd.rows(q, cancelled=cancelled)
-            finally:
-                hd.close()
-        else:
-            yield from store.archived_rows(base, day, q, cancelled)
+        try:
+            yield from day_rows(base, day, kind, q, cancelled)
+        except store.ERRORS:
+            if day in asked:
+                raise
+            q.unread[day] = "day"
     progress(len(todo), len(todo))
+
+
+def warnings(q: Query) -> list[dict]:
+    """What the rows of a search are without, in words: for every view, and
+    for the CSV."""
+    days = {what: ", ".join(sorted(d for d, w in q.unread.items()
+                                   if w == what)) for what in ("day", "index")}
+    out = []
+    if days["day"]:
+        out.append(M(
+            f"The log file of {days['day']} could not be read: connections "
+            "that began or ended on that day may be missing here.",
+            f"فایل لاگ \u2066{days['day']}\u2069 خوانده نشد: اتصال‌هایی که آن "
+            "روز شروع یا تمام شده‌اند شاید این‌جا نباشند."))
+    if days["index"]:
+        out.append(M(
+            f"The index of the archived day {days['index']} could not be "
+            "read: a connection's time there may be its end, not its start.",
+            f"نمایهٔ روز بایگانی \u2066{days['index']}\u2069 خوانده نشد: زمان "
+            "یک اتصال در آن شاید پایان آن باشد، نه شروعش."))
+    return out
+
+
+def whole_days(base: str, q: Query, now: float | None = None) -> list[dict]:
+    """When counts that are of whole log days answer for a range that covers
+    only a part of one: said, in words."""
+    now = time.time() if now is None else now
+    for day, kind in days_of(base, q):
+        first = store._utc_midnight(day)
+        if kind == "hot" and (q.t0 > first
+                              or q.t1 < min(first + 86400, now)):
+            at = time.strftime("%H:%M", time.localtime(first))
+            return [M(
+                "On the fast days, how often, and whether an answer failed or "
+                "was ours, is counted for whole days of the log, which here "
+                f"begin at {at}: it may include what is outside this range. "
+                "The addresses, their hours and the chart are of the range, to "
+                "the hour.",
+                "در روزهای سریع، تعداد دفعات و این‌که جوابی ناموفق یا از ما بوده "
+                "برای روزهای کامل لاگ شمرده می‌شود که این‌جا از "
+                f"\u2066{at}\u2069 شروع می‌شوند: شاید چیزی بیرون از این بازه را هم "
+                "داشته باشد. آدرس‌ها، ساعت‌هایشان و نمودار با دقت یک ساعت مال همین "
+                "بازه‌اند.")]
+    return []
 
 
 def _local(ts: float, seconds: bool = False) -> str:
@@ -282,33 +361,38 @@ def search(base: str, q: Query, offset: int | Paging = 0,
             x["n"] += r.get("count", 1)
     else:
         # A domain over many days: who used it, not every row.
-        hot = [d for d, k in days if k == "hot"]
-        for i, day in enumerate(hot):
+        asked, todo = asked_days(base, q), files_of(base, q)
+
+        def used(day: str, kind: str) -> Iterator[dict]:
+            if store.kind_now(base, day, kind) == "hot":
+                hd = store.HotDay(store.hot_path(base, day), day)
+                try:
+                    got = hd.who(q)["ips"]
+                finally:
+                    hd.close()
+                for ip, e in got.items():
+                    yield {"ip": ip, **e}
+                return
+            for r in day_rows(base, day, kind, q, cancelled):
+                yield {"ip": r["ip"], "first": r["t"], "last": r["t"],
+                       "n": r.get("count", 1)}
+        for i, (day, kind) in enumerate(todo):
             if cancelled():
                 break
-            progress(i, len(hot))
-            hd = store.HotDay(store.hot_path(base, day), day)
+            progress(i, len(todo))
             try:
-                for e in hd.addresses(q):
+                for e in used(day, kind):
                     x = by_ip.setdefault(e["ip"], {
                         "ip": e["ip"], "first": e["first"],
                         "last": e["last"], "n": 0})
                     x["first"] = min(x["first"], e["first"])
                     x["last"] = max(x["last"], e["last"])
                     x["n"] += e["n"]
-            finally:
-                hd.close()
-        archived = [d for d, k in days if k == "archive"]
-        for day in archived:
-            if cancelled():
-                break
-            for r in store.archived_rows(base, day, q, cancelled):
-                x = by_ip.setdefault(r["ip"], {
-                    "ip": r["ip"], "first": r["t"], "last": r["t"], "n": 0})
-                x["first"] = min(x["first"], r["t"])
-                x["last"] = max(x["last"], r["t"])
-                x["n"] += r.get("count", 1)
-        progress(1, 1)
+            except store.ERRORS:
+                if day in asked:
+                    raise
+                q.unread[day] = "day"
+        progress(len(todo), len(todo))
     summary = (sorted(by_name.values(), key=lambda e: -e["last"]) if q.ip
                else sorted(by_ip.values(), key=lambda e: -e["n"])
                if q.domain else [])
@@ -322,6 +406,8 @@ def search(base: str, q: Query, offset: int | Paging = 0,
         "rows_shown": want_rows, "summary": summary[:2000],
         "summary_total": len(summary),
         "days": [{"day": d, "kind": k} for d, k in days],
+        "warnings": warnings(q),
+        "notes": [] if want_rows or keep is not None else whole_days(base, q),
         "cancelled": cancelled(),
     }
 
@@ -341,12 +427,11 @@ def _line(r: dict) -> tuple:
         return (r["t"], r["ip"], "dns", r["name"], r["type"], r["rcode"],
                 int(r["proxied"]), r["count"], "", "", "", "", "")
     return (r["t"], r["ip"], "conn", r["name"], "", "", "", "", r["down"],
-            r["up"], r["seconds"], r["result"],
-            "end" if r.get("ended") else store.CONN_START)
+            r["up"], r["seconds"], r["result"], store.CONN_START)
 
 
-# The CSV's last column: for a connection, whether `time` is when it began
-# or, on a day recorded before 1.9.2, when it ended.
+# The CSV's last column, kept for whoever reads it: "start" for every
+# connection. Until 1.9.4 it was "end" on days recorded before 1.9.2.
 CONN_TIME = "conn_time"
 
 
@@ -357,8 +442,17 @@ def csv_lines(base: str, q: Query, limit: int = EXPORT_MAX,
     """The rows as CSV, a day at a time in time order. The dict counts the
     rows as they go out.
 
+    Each day's file is read once. A connection that began before midnight
+    and ended after it is in the next file, so a day goes out when that one
+    has been read. (One that lasted longer than a day goes out with the day
+    before the one it ended on.)
+
     Memory follows `limit`, not the size of a day: of each day only the
-    first rows that can still go out are held (a heap), never the day."""
+    first rows that can still go out are held (a heap), never the day; of
+    the next one as many as are left, and the few that belong before it.
+
+    A day of the range that cannot be read ends it, after what was held has
+    gone out; one beside the range is said in a line at the end."""
     count = {"rows": 0, "capped": False}
 
     def gen() -> Iterator[str]:
@@ -368,40 +462,68 @@ def csv_lines(base: str, q: Query, limit: int = EXPORT_MAX,
         buf.write(f"# times: {time.strftime('%Z')} (the server's time zone)"
                   "\n")
         buf.write(f"# {CONN_TIME}: a connection's time is when it began "
-                  "(start) or, on a day recorded before 1.9.2, when it "
-                  "ended (end)\n")
+                  "(start)\n")
         w.writerow(["when", *store.COLUMNS, CONN_TIME])
         yield buf.getvalue()
-        for day, kind in days_of(base, q):
-            if kind == "missing":
-                continue
-            if cancelled():
-                return
-            one = Query(max(q.t0, store._utc_midnight(day)),
-                        min(q.t1, store._utc_midnight(day) + 86400),
-                        q.ip, q.domain)
-            left = limit - count["rows"]
+
+        def out(lines: list[tuple]) -> Iterator[str]:
             # One more than can go out: whether the limit cut it.
-            top = heapq.nsmallest(left + 1, (
-                _line(r) for r in rows(base, one, cancelled)
-                if keep is None or keep(r)))
-            if cancelled():
-                return
-            if len(top) > left:
+            left = limit - count["rows"]
+            if len(lines) > left:
                 count["capped"] = True
-                del top[left:]
-            for i in range(0, len(top), EXPORT_CHUNK):
+                del lines[left:]
+            for i in range(0, len(lines), EXPORT_CHUNK):
                 buf = io.StringIO()
                 w = csv.writer(buf)
-                for t, ip, kind_, name, *rest in top[i:i + EXPORT_CHUNK]:
+                for t, ip, kind_, name, *rest in lines[i:i + EXPORT_CHUNK]:
                     count["rows"] += 1
                     w.writerow([_local(t, True), t, ip, kind_, cell(name),
                                 *rest])
                 yield buf.getvalue()
-            del top
             if count["capped"]:
                 yield f"# stopped at {limit} rows\n"
+
+        def unread() -> Iterator[str]:
+            for text in warnings(q):
+                yield f"# {text['en']}\n"
+        held: list[tuple] = []          # the day before, not out yet
+        asked = asked_days(base, q)
+        for day, kind in files_of(base, q):
+            if cancelled():
                 return
+            midnight = store._utc_midnight(day)
+            early: list[tuple] = []
+            broke: list[BaseException] = []
+
+            def own(day=day, kind=kind, midnight=midnight, early=early,
+                    broke=broke) -> Iterator[tuple]:
+                try:
+                    for r in day_rows(base, day, kind, q, cancelled):
+                        if keep is None or keep(r):
+                            line = _line(r)
+                            if line[0] < midnight:
+                                early.append(line)
+                            else:
+                                yield line
+                except store.ERRORS as exc:
+                    if day in asked:
+                        broke.append(exc)
+                    else:
+                        q.unread[day] = "day"
+            left = limit - count["rows"]
+            top = heapq.nsmallest(max(0, left - len(held)) + 1, own())
+            if cancelled():
+                return
+            yield from out(sorted(held + early))
+            if broke or count["capped"]:
+                yield from unread()
+            if broke:
+                raise broke[0]
+            if count["capped"]:
+                return
+            held = top
+        yield from out(held)
+        yield from unread()
     return gen(), count
 
 
@@ -514,6 +636,8 @@ class Export:
                  limit: int = EXPORT_MAX):
         self.box: queue.Queue = queue.Queue(self.AHEAD)
         self.count = {"rows": 0, "capped": False}
+        # Why it ended before its end, once `next` has said it is over.
+        self.error = ""
 
         def work(cancelled: Callable[[], bool], _progress) -> dict:
             lines, self.count = csv_lines(base, q, limit, cancelled, keep)
@@ -521,6 +645,9 @@ class Export:
                 for chunk in lines:
                     if not self._put(chunk, cancelled):
                         break
+            except Exception as exc:
+                self.error = type(exc).__name__
+                raise
             finally:
                 self._put(None, cancelled)
             return dict(self.count)

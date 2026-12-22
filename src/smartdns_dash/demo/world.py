@@ -342,6 +342,24 @@ def _daily_curve(ts: float) -> float:
     return 1.3 + math.sin((hour - 14) / 24 * 2 * math.pi)
 
 
+# The dashboard itself was off once, so many minutes ago: from, to.
+PAUSE = (152, 147)
+
+
+def paused(ts: float, now: float) -> bool:
+    return PAUSE[1] * 60 <= now - ts < PAUSE[0] * 60
+
+
+def _seed_runs(store, now: float, days: int) -> None:
+    """The runs before this one, with the pause between them. The last one
+    is noted as long over, and what it measured since is not: so the seconds
+    in which the demo starts are no second pause."""
+    from ..store import RUNS
+    for began, last in ((now - days * 86400, now - PAUSE[0] * 60),
+                        (now - PAUSE[1] * 60, now - 600)):
+        store.note_start(RUNS, f"{began:.3f}", last, True)
+
+
 def seed_history(path: str, allowed: list[str], clients: int, rate: float,
                  days: int = 14, trouble: bool = False,
                  seed: int = 7) -> None:
@@ -369,6 +387,8 @@ def seed_history(path: str, allowed: list[str], clients: int, rate: float,
 
     by_client, by_sni = [], []
     for bucket in range(current - days * 86400, current, BUCKET_SECONDS):
+        if paused(bucket + BUCKET_SECONDS / 2, now):
+            continue
         load = per_bucket * _daily_curve(bucket) * rng.uniform(0.85, 1.15)
         fail = NORMAL_FAILURES
         if (incident[0] <= bucket <= incident[1]
@@ -422,6 +442,7 @@ def seed_history(path: str, allowed: list[str], clients: int, rate: float,
                              f.detail, now=start)
             store.close_event(f.fingerprint, now=end)
     _seed_samples(store, now, min(days, 7), rng)
+    _seed_runs(store, now, days)
     if trouble:
         # An exit address that has changed since.
         store.save_check("exit", now - 7200, json.dumps({
@@ -443,6 +464,8 @@ def _seed_samples(store, now: float, days: int, rng: random.Random) -> None:
     old = range(end - days * 86400, end - 86400, 300)
     rows = []
     for ts in (*old, *range(end - 86400, end, 60)):
+        if paused(ts, now):
+            continue
         load, left = _daily_curve(ts), (end - ts) / 86400
         rows.append({
             **dict.fromkeys(resources.FIELDS), "ts": ts,
@@ -512,6 +535,8 @@ def seed_ping(path: str, days: int = 7, seed: int = 11) -> None:
         key = ping.Target(i + 1, conf["host"], method=conf.get("method", "icmp"),
                           source=conf.get("source", "")).key
         for ts in range(first, int(now // 60) * 60, 60):
+            if paused(ts, now):
+                continue
             got = [ping_answer(i, ts + 10 * n, now, rng) for n in range(6)]
             rows.append((key, ts, array("H", [
                 ping.LOST if a is None else round(a * ping.UNIT)

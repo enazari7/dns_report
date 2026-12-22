@@ -145,9 +145,10 @@
     'lg.c.w': ['±%n min', '±%n دقیقه'],
     'lg.c.site': ['Site (if known)', 'سایت (اگر معلوم است)'],
     'lg.c.go': ['Check', 'بررسی'],
-    'lg.c.intro': ['A user says something did not work. Give their address and roughly when; the log says what their device asked, how it was answered, and what failed.', 'کاربری می‌گوید چیزی کار نکرد. آدرسش و زمان تقریبی را بده؛ لاگ می‌گوید دستگاهش چه پرسید، چه جوابی گرفت و چه چیزی ناموفق بود.'],
+    'lg.c.intro': ['Give the user\'s address and roughly when it went wrong.', 'آدرس کاربر و زمان تقریبی مشکل را بده.'],
+    'lg.c.help': ['The log then says what their device asked, how it was answered, and what failed.', 'بعد لاگ می‌گوید دستگاهش چه پرسید، چه جوابی گرفت و چه چیزی ناموفق بود.'],
     'lg.c.found': ['What the log says', 'آن‌چه لاگ می‌گوید'],
-    'lg.c.strip': ['%a to %b · each mark is a DNS answer or a connection', '%a تا %b · هر علامت یک جواب DNS یا یک اتصال است'],
+    'lg.c.strip': ['%r · each mark is a DNS answer or a connection', '%r · هر علامت یک جواب DNS یا یک اتصال است'],
     'lg.c.reported': ['reported', 'گزارش‌شده'],
     'lg.c.lane.dns': ['DNS', 'DNS'],
     'lg.c.lane.conn': ['Conn.', 'اتصال'],
@@ -168,6 +169,7 @@
     'lg.s.ifaceHint': ['Leave empty to find it from the addresses dnsdist answers on.', 'خالی بگذار تا از آدرس‌هایی که dnsdist روی آن‌ها جواب می‌دهد پیدا شود.'],
     'lg.s.keeping': ['How much is kept', 'چقدر نگه داشته شود'],
     'lg.s.hot': ['Fast-search days', 'روزهای جست‌وجوی سریع'],
+    'lg.s.hotShort': ['Quicker to search; each takes about twice the disk of an archived day.', 'جست‌وجویشان سریع‌تر است؛ هر کدام حدود دو برابر یک روز بایگانی‌شده جا می‌گیرد.'],
     'lg.s.hotHint': ['Fast-search days: an address is found in under a second; a name that thousands use can take about 10 s a day. Archived days are about half the size and slower: an address about 0.1 s a day, a rare name under a second, a name thousands use about half a minute a day.', 'روزهای جست‌وجوی سریع: یک آدرس در کمتر از یک ثانیه پیدا می‌شود؛ نامی که هزاران نفر به کار می‌برند حدود ۱۰ ثانیه برای هر روز طول می‌کشد. روزهای بایگانی‌شده حدود نصف اندازه‌اند و کندتر: یک آدرس حدود ۰٫۱ ثانیه برای هر روز، یک نام کم‌کاربرد کمتر از یک ثانیه، و نامی که هزاران نفر به کار می‌برند حدود نیم دقیقه برای هر روز.'],
     'lg.s.keep': ['Days kept in all', 'کل روزهای نگه‌داری'],
     'lg.s.limit': ['Disk limit', 'حد دیسک'],
@@ -217,13 +219,14 @@
     'k.conn': ['connection', 'اتصال'],
     'k.bytes': ['↓%d ↑%u in %s s', '↓%d ↑%u در %s ثانیه'],
     'k.failed': ['failed: %r', 'ناموفق: %r'],
-    'k.ended': ['A day recorded before version 1.9.2: the time is when the connection ended.', 'روزی که پیش از نسخهٔ 1.9.2 ثبت شده: زمان، پایان اتصال است.'],
-    'k.endedShort': ['ended', 'پایان'],
-    'lg.c.ended': ['On days recorded before version 1.9.2 a connection\'s time is when it ended: connections that ended up to %h hours after this window were read, and those that began in it are shown.',
-      'در روزهایی که پیش از نسخهٔ 1.9.2 ثبت شده‌اند زمان یک اتصال، پایان آن است: اتصال‌هایی که تا %h ساعت پس از این بازه تمام شده‌اند خوانده شدند و آن‌هایی که در آن شروع شده‌اند نشان داده می‌شوند.'],
+    'lg.c.before': ['%n of these connections began before this window and were still on in it: they are at the time they began. One that went on for more than %h hours after the window is not found here.',
+      '%n تا از این اتصال‌ها پیش از این بازه شروع شده‌اند و در آن هنوز برقرار بوده‌اند: با زمان شروعشان آمده‌اند. اتصالی که بیش از %h ساعت پس از بازه ادامه داشته این‌جا پیدا نمی‌شود.'],
+    'lg.todayUnread': ['Not all of it: the log file of %d could not be read.', 'همه‌اش نیست: فایل لاگ %d خوانده نشد.'],
+    'lg.countsAll': ['The numbers are not filtered. The filter picks the addresses, those with at least one such answer or connection, and shows everything they did; the names and the chart count every address.',
+      'عددها فیلتر نشده‌اند. فیلتر آدرس‌ها را انتخاب می‌کند، آن‌هایی که دست‌کم یک جواب یا اتصال این‌چنینی داشته‌اند، و همهٔ کارهایشان را نشان می‌دهد؛ نام‌ها و نمودار همهٔ آدرس‌ها را می‌شمارند.'],
     'lg.lost': ['Lost', 'از دست رفته'],
-    'lg.lostVal': ['%k answers dropped by the kernel, %m rows over memory, %l late (since the recorder started)',
-      '%k جواب را کرنل دور ریخت، %m ردیف بیش از حافظه، %l دیررس (از شروع ضبط‌کننده)'],
+    'lg.lostVal': ['%k answers dropped by the kernel, %m rows over memory or not written, %l late (since the recorder started)',
+      '%k جواب را کرنل دور ریخت، %m ردیف بیش از حافظه یا نوشته‌نشده، %l دیررس (از شروع ضبط‌کننده)'],
     'act.theme': ['Light or dark', 'روشن یا تیره'],
     'act.signout': ['Sign out', 'خروج'],
     'act.title': ['Logs', 'لاگ‌ها'],
@@ -233,6 +236,7 @@
     'lg.res.noSni': ['no site name (SNI)', 'بدون نام سایت (SNI)'],
     'lg.res.noOrigin': ['could not reach the site', 'به سایت نرسید'],
     'lg.copied': ['Copied', 'کپی شد'],
+    'lg.byMinute': ['DNS answers are counted by the minute', 'جواب‌های DNS به دقیقه شمرده می‌شوند'],
   };
 
   const t = translator(STR);
@@ -240,11 +244,16 @@
   let MODE = 'search';
   let RANGE = 'today';
   let FILTERS = { kind: 'all', side: 'all', failed: false };
-  let LAST = null;       // { req, res }
-  let JOB = null;
+  /* The two views, each with its own memory, so that nothing in one acts on
+     what the other shows. `req` and `res`: what is on the screen; `job`: the
+     search it waits for; `error`: why there is none; `day`: the server's day
+     when it was asked; `route`: its address. `draw(res)` returns its HTML. */
+  const newView = (out, draw) => ({ out, draw, req: null, res: null, job: null, error: null, day: '', route: '' });
+  const SEARCH = newView('lgOut', resultHtml);
+  const COMPLAINT = newView('lgCOut', complaintHtml);
+  let PICKED = null;     // a third one: the rows of a name (`name`) picked in a profile, under it
   let SET = null;        // the settings, for the operator
   let PREVIEW = null;
-  let PICKED = null;     // a name picked in a profile: { name, req, res }, its rows
 
   const mono = (s) => `<span class="mono" dir="ltr">${esc(s)}</span>`;
   /* A connection that named no site: its rows are under this name. */
@@ -263,7 +272,7 @@
     if (!r.ok) {
       let d = null;
       try { d = (await r.json()).detail; } catch (e) { /* not JSON */ }
-      throw new Error(msg(d) || `HTTP ${r.status}`);
+      throw Object.assign(new Error(msg(d) || `HTTP ${r.status}`), { said: d });
     }
     return opts && opts.raw ? r : r.json();
   }
@@ -443,24 +452,27 @@
     const dayHint = td.basis === 'log' ? t('lg.todayLogHint', { t: since })
       : td.early ? t('lg.todayEarlyHint', { t: since, z: zone }) : t('lg.todayHint', { z: zone });
     const counted = (n) => (td.whole === false ? `<span title="${esc(t('lg.counting'))}">…</span>` : compact(n || 0));
+    /* Drawn again every 15 s: the keyboard stays on the "?" it was on. */
+    const at = document.activeElement, kept = at && at.closest && at.closest('#lgHead') && at.dataset.help;
     $('lgHead').innerHTML = `
       <div class="lg-blk lg-state lv-${lv}">
         <div class="lg-big"><span class="dot ${lv === 'ok' ? 'live' : lv}"></span>${esc(stateWord())}
           ${isOp ? `<button class="lg-switch ${H.enabled ? 'on' : ''}" data-lg-mode="settings" role="switch"
             aria-checked="${H.enabled}" title="${esc(t(H.enabled ? 'lg.s.switchOff' : 'lg.s.switchOn'))}"><i></i></button>` : ''}</div>
         ${H.interfaces.length ? `<div class="lg-line">${t('lg.on', { i: `<b>${mono(H.interfaces.join(', '))}</b>` })}
-          <button class="help-q" aria-expanded="false" data-lg-fold="lgWhy">?</button></div>
-          <div id="lgWhy" class="meta hidden">${foundFrom()}</div>` : ''}
+          ${helpButton('lgWhy')}</div>
+          ${helpText('lgWhy', foundFrom())}` : ''}
         <dl class="lg-kv">
           <dt>${t('lg.lastAnswer')}</dt><dd>${H.last_answer ? t('lg.ago', { s: span(now - H.last_answer) }) : t('lg.never')}</dd>
-          <dt>${t('lg.heartbeat')}</dt><dd>${H.heartbeat ? t('lg.ago', { s: span(now - H.heartbeat) }) : t('lg.never')}</dd>
-          ${isOp && H.losses && H.losses.any ? `<dt>${t('lg.lost')}</dt><dd class="${H.losses.warn ? 'bad' : ''}">${t('lg.lostVal', { k: num(H.losses.kernel_drops), m: num(H.losses.dropped), l: num(H.losses.late) })}</dd>` : ''}
+          <dt>${t('lg.heartbeat')}</dt><dd>${H.heartbeat ? t('lg.ago', { s: span(Math.max(0, now - H.heartbeat)) }) : t('lg.never')}</dd>
+          ${isOp && H.losses && H.losses.any ? `<dt>${t('lg.lost')}</dt><dd class="${H.losses.warn ? 'bad' : ''}">${t('lg.lostVal', { k: num(H.losses.kernel_drops), m: num(H.losses.dropped + (H.losses.unwritten || 0)), l: num(H.losses.late) })}</dd>` : ''}
         </dl>
       </div>
       <div class="lg-blk lg-today">
         <div class="lg-label"><span>${dayLabel}</span>
-          <button class="help-q" aria-expanded="false" data-lg-fold="lgDayWhy">?</button></div>
-        <div id="lgDayWhy" class="meta hidden">${dayHint}</div>
+          ${helpButton('lgDayWhy')}</div>
+        ${helpText('lgDayWhy', dayHint)}
+        ${td.unread ? `<p class="meta"><b>${t('lg.todayUnread', { d: mono(td.unread) })}</b></p>` : ''}
         <div class="lg-nums">
           <div><b>${counted(td.answers)}</b><span>${t('lg.answers')}</span></div>
           <div><b>${counted(td.conns)}</b><span>${t('lg.conns')}</span></div>
@@ -483,6 +495,8 @@
         <div class="legend"><span><i class="sw lg-sw-hot"></i>${t('lg.fast')}: ${num(H.kept.hot)}</span>
           <span><i class="sw lg-sw-arch"></i>${t('lg.archived')}: ${num(H.kept.archived)}</span></div>
       </div>`;
+    const again = kept && $('lgHead').querySelector(`[data-help="${kept}"]`);
+    if (again) again.focus();
   }
 
   /* ================= modes ================= */
@@ -499,7 +513,8 @@
     $('lgSettingsView').classList.toggle('hidden', m !== 'settings');
     if (m === 'settings') loadSettings();
     if (m === 'complaint' && !$('lgCAt').value && H) $('lgCAt').value = H.local_now;
-    if (push) route(m === 'search' ? '' : m);
+    /* The address is that of what this view shows. */
+    if (push) route({ search: SEARCH.route, complaint: COMPLAINT.route || m }[m] ?? m);
   }
 
   function route(r) {
@@ -518,7 +533,7 @@
     if (what === 'settings' && H && H.role !== 'operator') {
       /* The logs account has no settings: the search, as before a search. */
       setMode('search');
-      if (!LAST) loadNow();
+      nowIfIdle();
       return;
     }
     if (what === 'settings') { setMode('settings'); return; }
@@ -526,7 +541,7 @@
       setMode('complaint');
       if (a) $('lgCIp').value = a;
       if (b) $('lgCAt').value = b;
-      if (params.get('site')) $('lgCSite').value = params.get('site');
+      if (a) $('lgCSite').value = params.get('site') || '';
       if (a && b) runComplaint();
       /* "Around now" with the address alone: now is the server's time,
          read fresh (the page may have been left open for hours). */
@@ -544,7 +559,7 @@
     if (what === 'domain' && a) { $('lgQ').value = a; run(); }
     /* Anything else the box understands: a time slice, an address and a name. */
     if (what === 'q' && a) { $('lgQ').value = a; run(); }
-    if (!what && !LAST) loadNow();
+    if (!what) nowIfIdle();
   }
 
   /* ================= search ================= */
@@ -571,32 +586,37 @@
 
   /* ================= before any search ================= */
   let NOW = null, NOW_ON = false;
-  let NOW_ERROR = '';
+  let NOW_ERROR = null;
   async function loadNow() {
     NOW_ON = true;
-    if (!NOW) $('lgOut').innerHTML = stateHtml('loading');
+    if (!NOW) { NOW_ERROR = null; drawNow(); }
     try {
       NOW = await api('/api/activity/now');
-      NOW_ERROR = '';
-    } catch (e) { NOW = null; NOW_ERROR = e.message; }
+      NOW_ERROR = null;
+    } catch (e) { NOW = null; NOW_ERROR = e; }
     if (NOW_ON) drawNow();
+  }
+  /** The search view was opened: with nothing in it, what is there before a
+      search. */
+  function nowIfIdle() {
+    if (!SEARCH.job && !SEARCH.res && !SEARCH.error) loadNow();
   }
 
   function drawNow() {
     if (!NOW) {
-      if (NOW_ERROR) $('lgOut').innerHTML = stateHtml('error', NOW_ERROR);
+      $('lgOut').innerHTML = NOW_ERROR ? stateHtml('error', errorText(NOW_ERROR)) : stateHtml('loading');
       return;
     }
     const pick = (kind, v) => `<button class="link mono" dir="ltr" data-lg-${kind}="${esc(v)}">${esc(v)}</button>`;
     const table = (title, name, rows) => `<div class="card"><h2>${title}</h2><table class="t lg-top"><thead><tr>
       <th>${t(name)}</th><th class="num">${t('col.n')}</th></tr></thead><tbody>${rows}</tbody></table></div>`;
-    $('lgOut').innerHTML = !NOW.rows.length ? `<div class="card">${stateHtml('empty', t('lg.nowNone'))}</div>`
+    $('lgOut').innerHTML = warnings(NOW) + (!NOW.rows.length ? ((NOW.warnings || []).length ? '' : `<div class="card">${stateHtml('empty', t('lg.nowNone'))}</div>`)
       : `<div class="split">${table(t('lg.nowIps'), 'col.ip', NOW.ips.map((e) => `<tr><td>${pick('ip', e.ip)}</td>
           <td class="num">${num(e.n)}</td></tr>`).join(''))}
         ${table(t('lg.nowNames'), 'col.name', NOW.names.map((e) => `<tr><td class="name">${pick('domain', e.name)}</td>
           <td class="num">${num(e.n)}</td></tr>`).join(''))}</div>
       <div class="card"><h2>${t('lg.nowRows')}</h2><div class="scroll-x"><table class="t lg-rows">${rowsHead(false)}
-        <tbody>${NOW.rows.map((r) => `<tr class="${failedRow(r) ? 'lg-failrow' : ''}">${rowCells(r, pick)}</tr>`).join('')}</tbody></table></div></div>`;
+        <tbody>${NOW.rows.map((r) => `<tr class="${failedRow(r) ? 'lg-failrow' : ''}">${rowCells(r, pick)}</tr>`).join('')}</tbody></table></div></div>`);
   }
 
   function drawSays() {
@@ -611,80 +631,126 @@
       r.map((x) => `<button class="chip lg-recent mono" dir="ltr" data-lg-recent="${esc(x)}">${esc(x)}</button>`).join('') : '';
   }
 
-  async function run(offset, req) {
-    req = req || request();
+  async function run() {
+    const req = request();
     if (!req) { drawSays(); return; }
-    if (req.view !== 'complaint' && $('lgQ').value.trim()) remember($('lgQ').value.trim());
-    drawRecent();
-    req = Object.assign({}, req, { offset: offset || 0 });
     if (req.view === 'complaint') {
+      /* It goes to the other view; the box is again what this one shows. */
+      $('lgQ').value = SEARCH.text || '';
+      drawSays();
       setMode('complaint');
-      $('lgCIp').value = req.ip;
-      $('lgCAt').value = req.at;
-      $('lgCSite').value = req.site || '';
+      fillComplaint(req);
       return runComplaint();
     }
-    if (req.view === 'ip') route('ip/' + encodeURIComponent(req.ip) + (req.range !== 'today' ? '?r=' + req.range : ''));
-    else if (req.view === 'domain') route('domain/' + encodeURIComponent(req.domain) + (req.range !== 'today' ? '?r=' + req.range : ''));
-    else route('q/' + encodeURIComponent($('lgQ').value.trim()) + (req.view === 'rows' && req.range !== 'today' ? '?r=' + req.range : ''));
-    await job(req, $('lgOut'), drawResult);
+    SEARCH.text = $('lgQ').value.trim();
+    if (SEARCH.text) remember(SEARCH.text);
+    drawRecent();
+    const range = req.range !== 'today' ? '?r=' + req.range : '';
+    if (req.view === 'ip') SEARCH.route = 'ip/' + encodeURIComponent(req.ip) + range;
+    else if (req.view === 'domain') SEARCH.route = 'domain/' + encodeURIComponent(req.domain) + range;
+    else SEARCH.route = 'q/' + encodeURIComponent(SEARCH.text) + (req.view === 'rows' ? range : '');
+    route(SEARCH.route);
+    await search(SEARCH, Object.assign(req, { offset: 0 }));
   }
 
+  const cancelJob = (id) => api(`/api/activity/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST' }).catch(() => {});
   /* A search the page no longer waits for is stopped on the server too:
      it would go on reading days for nobody. */
-  const cancelJob = (id) => api(`/api/activity/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST' }).catch(() => {});
-  function dropJob() {
-    if (!JOB) return;
-    JOB.dropped = true;
-    if (JOB.id && !JOB.done) cancelJob(JOB.id);
+  function drop(v) {
+    if (!v || !v.job) return;
+    v.job.dropped = true;
+    if (v.job.id) cancelJob(v.job.id);
+    v.job = null;
   }
-  /* The range or a filter changed: the search shown, or the one still
-     running, again with it. */
+  /* The range or a filter changed: the search shown (or still running, or
+     failed) again with it. A box that says no search is that one's again. */
   function rerun() {
-    const busy = JOB && !JOB.done && !JOB.dropped && JOB.view !== 'complaint';
-    if ((LAST && LAST.req.view !== 'complaint') || busy) run();
-  }
-  /** `keep`: the answer becomes what is shown (LAST); a name picked in a
-      profile draws its rows under the profile and keeps its own. */
-  async function job(req, out, draw, keep = true) {
-    dropJob();
-    NOW_ON = false;
-    const me = JOB = { dropped: false, id: null, done: false, view: req.view };
-    out.innerHTML = `<div class="state-loading lg-busy" role="status"><span>${t('lg.working', { p: '' })}</span>
-      <button class="ghost" id="lgStop">${t('lg.cancel')}</button></div>`;
-    try {
-      let j = await api('/api/activity/search', { method: 'POST', body: req });
-      me.id = j.id;
-      me.done = j.done;
-      /* Replaced while it was being asked for. */
-      if (me.dropped) { if (!j.done) cancelJob(j.id); return; }
-      const stop = $('lgStop');
-      if (stop) stop.addEventListener('click', () => api(`/api/activity/jobs/${j.id}/cancel`, { method: 'POST' }).catch(() => {}));
-      while (!j.done) {
-        if (me.dropped) return;
-        const [d, n] = j.progress;
-        const p = out.querySelector('.lg-busy span');
-        if (p && n) p.textContent = t('lg.working', { p: `${num(d)}/${num(n)}` });
-        await new Promise((res) => setTimeout(res, 400));
-        j = await api(`/api/activity/jobs/${j.id}`);
-        me.done = j.done;
-      }
-      me.done = true;
-      if (me.dropped) return;
-      if (j.error) throw new Error(msg(j.error));
-      if (keep) { LAST = { req, res: j.result }; PICKED = null; }
-      draw(j.result, req, out);
-    } catch (e) {
-      if (!me.dropped) out.innerHTML = stateHtml('error', e.message);
-    }
+    if (!SEARCH.res && !SEARCH.job && !SEARCH.error) return;
+    const q = request();
+    if (!q || q.view === 'complaint') { $('lgQ').value = SEARCH.text || ''; drawSays(); }
+    run();
   }
 
+  const errorText = (e) => msg(e.said) || e.message;
+  const progressText = (job) => t('lg.working', { p: job.progress[1] ? `${num(job.progress[0])}/${num(job.progress[1])}` : '' });
+  /** What a view shows now: its search running, why it failed, or what it
+      found. */
+  function viewHtml(v) {
+    if (v.job) {
+      return `<div class="state-loading lg-busy" role="status"><span>${progressText(v.job)}</span>
+        <button class="ghost" data-lg-stop="1">${t('lg.cancel')}</button></div>`;
+    }
+    if (v.error) return stateHtml('error', errorText(v.error));
+    return v.res ? v.draw(v.res) : '';
+  }
+  function paint(v) { $(v.out).innerHTML = viewHtml(v); }
+
+  /** Search for `req` in the view `v`, in place of what it shows or waits
+      for. The other view, and what it waits for, stay as they are. */
+  async function search(v, req) {
+    drop(v);
+    if (v === SEARCH) {
+      NOW_ON = false;
+      drop(PICKED);
+      PICKED = null;
+    }
+    const me = { dropped: false, stop: false, id: null, progress: [0, 0] };
+    Object.assign(v, { req, res: null, error: null, job: me, day: serverToday() });
+    paint(v);
+    try {
+      let j = await api('/api/activity/search', { method: 'POST', body: req });
+      /* Replaced, or cancelled, while it was being asked for. */
+      if ((me.dropped || me.stop) && !j.done) cancelJob(j.id);
+      if (me.dropped) return;
+      me.id = j.id;
+      while (!j.done) {
+        me.progress = j.progress;
+        const p = $(v.out).querySelector('.lg-busy span');
+        if (p) p.textContent = progressText(me);
+        await new Promise((res) => setTimeout(res, 400));
+        if (me.dropped) return;
+        j = await api(`/api/activity/jobs/${j.id}`);
+      }
+      if (me.dropped) return;
+      if (j.error) throw Object.assign(new Error(msg(j.error)), { said: j.error });
+      v.res = j.result;
+    } catch (e) {
+      if (me.dropped) return;
+      v.error = e;
+    }
+    v.job = null;
+    paint(v);
+  }
+  /** Cancel: the server answers with what it found until then. */
+  function stop(v) {
+    if (!v.job) return;
+    v.job.stop = true;
+    if (v.job.id) cancelJob(v.job.id);
+  }
+  /** Which view a button stands in: it acts on what that one shows. */
+  function viewOf(el) {
+    if (PICKED && el.closest('#lgPicked')) return PICKED;
+    return el.closest('#lgComplaintView') ? COMPLAINT : SEARCH;
+  }
+  const dayAfter = (iso, n) => new Date(Date.parse(iso + 'T12:00:00Z') + n * 86400e3).toISOString().slice(0, 10);
+  /** What a view shows, to be asked for again (its rows, its next page, its
+      CSV). Left open past midnight, its "today" is still the day it shows. */
+  function shownReq(v) {
+    const back = { today: 0, yesterday: 1 }[v.req.range];
+    if (v.req.view === 'complaint' || back === undefined || v.day === serverToday()) return v.req;
+    return Object.assign({}, v.req, { range: 'custom',
+      from: dayAfter(v.day, -back) + 'T00:00', to: dayAfter(v.day, 1 - back) + 'T00:00' });
+  }
+
+  /** What an answer is without, or counts too much: the server's words. */
+  const warnings = (res) => (res.warnings || []).map((w) => `<div class="alert warn">${esc(msg(w))}</div>`).join('');
   function notes(res) {
     const o = [];
     if (res.cancelled) o.push(`<div class="alert warn">${t('lg.cancelled')}</div>`);
+    o.push(warnings(res));
     if (res.view === 'domain' && !res.archive_read && res.archived) {
       o.push(`<div class="alert info">${t('lg.skipped', { n: res.archived })}
-        <button class="ghost" id="lgReadArch">${t('lg.readArchive')}</button></div>`);
+        <button class="ghost" data-lg-arch="1">${t('lg.readArchive')}</button></div>`);
     } else if (res.archived) o.push(`<p class="meta">${t('lg.archivedDays', { n: res.archived })}</p>`);
     if (res.missing) o.push(`<p class="meta">${t('lg.missingDays', { n: res.missing })}</p>`);
     return o.join('');
@@ -753,20 +819,23 @@
       </tbody></table><div class="legend"><span><i class="sw lg-sw-ours"></i>${t('lg.b.ours')}</span><span><i class="sw lg-sw-up"></i>${t('lg.b.upstream')}</span></div>`;
   }
 
+  /** First and last seen, of an address or a name in a profile. */
+  const whenCells = (e) => [e.first_when, e.last_when].map((w) => `<td dir="ltr"${timeAttrs(w)}>${esc(shortTime(w))}</td>`).join('');
+
   function nameRows(res) {
     return res.names.map((e) => `<tr class="${e.failed ? 'lg-failrow' : ''}">
       <td class="name"><button class="link mono" dir="ltr" data-lg-pick="${esc(e.name)}">${esc(nameOf(e.name))}</button></td>
       <td class="num">${num(e.dns)}</td><td class="num">${num(e.conn)}</td>
       <td class="num">${e.down || e.up ? esc(bytes(e.down + e.up)) : ''}</td>
-      <td dir="ltr">${esc(e.first_when.slice(5))}</td><td dir="ltr">${esc(e.last_when.slice(5))}</td>
+      ${whenCells(e)}
       <td>${badge(e)}</td><td class="num">${e.failed ? `<span class="tag bad">${num(e.failed)}</span>` : ''}</td></tr>`).join('');
   }
 
-  function drawResult(res, req, out) {
+  function resultHtml(res) {
     const o = [notes(res)];
     if (res.view === 'ip') {
       const T = res.totals;
-      o.push(`<div class="card lg-title"><h2>${mono(res.ip)} <span class="meta">${esc(T.first_when)} → ${esc(T.last_when)}</span></h2>
+      o.push(`<div class="card lg-title"><h2>${mono(res.ip)} <span class="meta">${T.first_when ? mono(`${T.first_when} → ${T.last_when}`) : ''}</span></h2>
         <div class="btn-line end">
           ${STANDALONE ? '' : `<button class="ghost" data-lg-watch="${esc(res.ip)}">${t('lg.watch')}</button>`}
           <button class="ghost" data-lg-complain="${esc(res.ip)}">${t('lg.checkThis')}</button>
@@ -779,8 +848,8 @@
         [t('lg.t.failed'), num(T.failed), T.failed ? `${num(T.conn_failed)} ${t('lg.b.conn')} · ${t('lg.noSni', { n: num(T.no_sni) })}` : '', T.failed ? 'bad' : ''],
       ]));
       o.push(`<div class="split lg-ipsplit">
-        <div class="card"><h2>${t('lg.heat')} <button class="help-q" aria-expanded="false" data-lg-fold="lgHeatWhy">?</button></h2>
-          <p id="lgHeatWhy" class="hint hidden">${t('lg.heatHint')}</p>
+        <div class="card"><h2>${t('lg.heat')} ${helpButton('lgHeatWhy')}</h2>
+          ${helpText('lgHeatWhy', t('lg.heatHint'))}
           ${heatmap(res.heat)}</div>
         <div class="card"><h2>${t('lg.sites')}</h2>${sites(res.names)}</div></div>
         <div class="card"><h2>${t('lg.namesOf')} <span class="meta">${num(res.names_total)}</span></h2>
@@ -788,7 +857,7 @@
           <th>${t('col.name')}</th><th class="num">${t('col.answers')}</th><th class="num">${t('col.conns')}</th>
           <th class="num">${t('col.data')}</th><th>${t('col.first')}</th><th>${t('col.last')}</th><th>${t('col.how')}</th><th class="num">${t('col.failed')}</th>
           </tr></thead><tbody>${nameRows(res)}</tbody></table></div></div>
-        <div id="lgPicked">${PICKED && PICKED.res ? pickedHtml() : ''}</div>`);
+        <div id="lgPicked">${PICKED ? viewHtml(PICKED) : ''}</div>`);
     } else if (res.view === 'domain') {
       const T = res.totals;
       o.push(`<div class="card lg-title"><h2>${mono(res.domain)} <span class="meta">${t('lg.subnames')}: ${num(T.names)}</span></h2>
@@ -804,6 +873,8 @@
         [t('lg.t.upIps'), num(T.upstream), t('lg.t.ips'), T.upstream && T.ours ? 'warn' : ''],
         [t('lg.t.failed'), num(T.failed), t('lg.t.ips'), T.failed ? 'bad' : ''],
       ]));
+      (res.notes || []).forEach((n) => o.push(`<div class="card"><p class="hint">${esc(msg(n))}</p></div>`));
+      if (res.counts_all) o.push(`<div class="card"><p class="hint">${t('lg.countsAll')}</p></div>`);
       o.push(`<div class="card"><h2>${timelineTitle(res)}</h2>${timeline(res)}</div>`);
       o.push(`<div class="split lg-domsplit">
         <div class="card"><h2>${t('lg.ipsOf')} <span class="meta">${num(res.ips_total)}</span></h2>
@@ -812,7 +883,7 @@
           <tbody>${res.ips.map((e) => `<tr class="${e.failed ? 'lg-failrow' : ''}">
             <td><button class="link mono" dir="ltr" data-lg-ip="${esc(e.ip)}">${esc(e.ip)}</button></td>
             <td class="num">${num(e.n)}</td><td class="num">${num(e.hours)}</td>
-            <td dir="ltr">${esc(e.first_when.slice(5))}</td><td dir="ltr">${esc(e.last_when.slice(5))}</td>
+            ${whenCells(e)}
             <td>${badge(e)}</td><td class="num">${e.failed ? '<span class="tag bad">✕</span>' : ''}</td></tr>`).join('')}</tbody></table></div></div>
         <div class="card"><h2>${t('lg.subnames')}</h2><div class="scroll"><table class="t"><tbody>
           ${res.names.map((e) => `<tr><td class="name mono" dir="ltr">${esc(e.name)}</td><td class="num">${num(e.n)}</td><td class="num meta">${num(e.ips)} ${t('lg.ips')}</td></tr>`).join('')}
@@ -834,7 +905,7 @@
     } else {
       o.push(rowsCard(res, true));
     }
-    out.innerHTML = o.join('');
+    return o.join('');
   }
 
   /** The range the timeline covers: the one asked for, in hours or, past
@@ -850,8 +921,8 @@
     const first = align(t0);
     return { byDay, step, align, first, n: Math.max(1, Math.round((align(Math.max(t0, t1 - 1)) - first) / step) + 1) };
   }
-  function pickedHtml() {
-    return `<h2 class="lg-sub">${t('lg.rowsOf', { v: mono(nameOf(PICKED.name)) })}</h2>` + rowsCard(PICKED.res, true);
+  function pickedHtml(res) {
+    return `<h2 class="lg-sub">${t('lg.rowsOf', { v: mono(nameOf(PICKED.name)) })}</h2>` + rowsCard(res, true);
   }
   function timelineTitle(res) {
     return timelineSpan(res).byDay ? t('lg.timelineDay') : t('lg.timeline');
@@ -913,8 +984,12 @@
   const resultWord = (r) => (r === 'no-sni' ? t('lg.res.noSni') : r === 'no-origin' ? t('lg.res.noOrigin') : r);
   const rowsHead = (more) => `<thead><tr><th>${t('col.when')}</th><th>${t('col.ip')}</th><th>${t('col.name')}</th>
     <th>${t('col.what')}</th><th class="num">${t('col.n')}</th>${more ? '<th></th>' : ''}</tr></thead>`;
-  /** `link(kind, value)`: how an address or a name leads to its profile. */
-  const rowCells = (r, link) => `<td dir="ltr" class="mono">${esc(r.when)}${r.ended ? ` <span class="meta" title="${esc(t('k.ended'))}">${t('k.endedShort')}</span>` : ''}</td>
+  /** Rows found are evidence: their time is in full. The newest ones, which
+      lead on to profiles (`link(kind, value)`), have it as every list has.
+      A DNS answer's has no seconds; the stylesheet keeps their place. */
+  const rowWhen = (r, link) => `<span${r.kind === 'dns' ? ' class="lg-min"' : ''}${link
+    ? timeAttrs(r.when, r.kind === 'dns' && t('lg.byMinute')) + `>${esc(shortTime(r.when))}` : `>${esc(r.when)}`}</span>`;
+  const rowCells = (r, link) => `<td dir="ltr" class="mono">${rowWhen(r, link)}</td>
     <td dir="ltr" class="mono">${link ? link('ip', r.ip) : esc(r.ip)}</td>
     <td dir="ltr" class="name mono">${link && r.name ? link('domain', r.name) : esc(r.name || '-')}</td><td>${what(r)}</td>
     <td class="num">${r.kind === 'dns' ? num(r.count) : ''}</td>`;
@@ -934,12 +1009,23 @@
   const failedRow = (r) => (r.kind === 'dns' ? (r.rcode === 'SERVFAIL' || r.rcode === 'REFUSED') : r.result !== 'ok');
 
   /* ================= a complaint ================= */
-  async function runComplaint() {
-    const req = { view: 'complaint', ip: $('lgCIp').value.trim(), at: $('lgCAt').value,
-      window: +document.querySelector('[data-lg-win].active').dataset.lgWin, site: $('lgCSite').value.trim() };
-    route('complaint/' + encodeURIComponent(req.ip) + '/' + encodeURIComponent(req.at) + (req.site ? '?site=' + encodeURIComponent(req.site) : ''));
-    await job(req, $('lgCOut'), drawComplaint);
+  function fillComplaint(req) {
+    $('lgCIp').value = req.ip;
+    $('lgCAt').value = req.at;
+    $('lgCSite').value = req.site || '';
+    if (req.window) segOn('lgWin', req.window);
   }
+  /** `req`: one to check again; without it, what the form says. */
+  async function runComplaint(req) {
+    req = req || { view: 'complaint', ip: $('lgCIp').value.trim(), at: $('lgCAt').value,
+      window: +document.querySelector('[data-lg-win].active').dataset.lgWin, site: $('lgCSite').value.trim() };
+    COMPLAINT.route = 'complaint/' + encodeURIComponent(req.ip) + '/' + encodeURIComponent(req.at) + (req.site ? '?site=' + encodeURIComponent(req.site) : '');
+    route(COMPLAINT.route);
+    await search(COMPLAINT, req);
+  }
+  /** From and to, each "2026-12-21 14:10": a complaint always names its day,
+      twice if it goes over midnight. */
+  const rangeText = (a, b) => `${a} – ${a.slice(0, 10) === b.slice(0, 10) ? b.slice(11) : b}`;
 
   function strip(res) {
     const w = 900, h = 92, left = 56, right = 10, mid = (left + w - right) / 2;
@@ -966,11 +1052,11 @@
       <span><i class="lg-k sq lg-d-ok"></i>${t('lg.c.legend.ok')}</span><span><i class="lg-k lg-d-bad"></i>${t('lg.c.legend.bad')}</span></div>`;
   }
 
-  function drawComplaint(res, req, out) {
-    const o = [notes(res)];
-    if (res.conn_ended) o.push(`<p class="meta">${t('lg.c.ended', { h: num(res.ended_extra_s / 3600) })}</p>`);
+  function complaintHtml(res) {
+    const o = [notes(res)], range = mono(rangeText(res.from_when, res.to_when));
+    if (res.conn_before) o.push(`<div class="card"><p class="hint">${t('lg.c.before', { n: num(res.conn_before), h: num(res.long_s / 3600) })}</p></div>`);
     const icon = { bad: '✕', warn: '!', ok: '✓' };
-    o.push(`<div class="card"><h2>${t('lg.c.found')} <span class="meta">${mono(res.ip)} · ${mono(res.from_when.slice(11))} – ${mono(res.to_when.slice(11))}</span>
+    o.push(`<div class="card"><h2>${t('lg.c.found')} <span class="meta">${mono(res.ip)} · ${range}</span>
       <span class="btn-line end">${STANDALONE ? '' : `<button class="ghost" data-lg-watch="${esc(res.ip)}">${t('lg.watch')}</button>`}
       <button class="ghost" data-lg-ip="${esc(res.ip)}">${t('lg.profile')}</button>
       <button class="ghost" data-lg-csv>${t('lg.csv')}</button></span></h2>
@@ -979,7 +1065,8 @@
         <div><b>${esc(msg(f.text))}</b><div class="meta">${t('lg.fix')} ${esc(msg(f.fix))}</div>
         ${f.code === 'silent' ? `<div class="lg-around">${res.around.before ? t('lg.c.lastBefore', { t: `<button class="link mono" dir="ltr" data-lg-recheck="${esc(res.around.before)}">${esc(res.around.before)}</button>` }) : ''}
           ${res.around.after ? t('lg.c.firstAfter', { t: `<button class="link mono" dir="ltr" data-lg-recheck="${esc(res.around.after)}">${esc(res.around.after)}</button>` }) : ''}
-          ${!res.around.before && !res.around.after ? `<span class="meta">${t('lg.c.notToday')}</span>` : ''}</div>` : ''}
+          ${warnings(res.around)}
+          ${!res.around.before && !res.around.after && !(res.around.warnings || []).length ? `<span class="meta">${t('lg.c.notToday')}</span>` : ''}</div>` : ''}
         ${f.names ? `<div class="lg-fnames">${f.names.map((n) => `<span class="lg-fname"><span class="mono" dir="ltr">${esc(n.name)}</span>
           <span class="meta">×${num(n.n)}</span>${STANDALONE ? '' : `
           <button class="link" data-lg-probe="${esc(n.name)}">${t('lg.probe')}</button>
@@ -991,10 +1078,10 @@
         [t('lg.t.conn'), num(res.totals.conn), ''],
         [t('lg.t.failed'), num(res.totals.failed), '', res.totals.failed ? 'bad' : ''],
       ]));
-      o.push(`<div class="card"><h2>${t('lg.c.strip', { a: mono(res.from_when.slice(11)), b: mono(res.to_when.slice(11)) })}</h2><div class="scroll-x lg-stripwrap">${strip(res)}</div></div>`);
+      o.push(`<div class="card"><h2>${t('lg.c.strip', { r: range })}</h2><div class="scroll-x lg-stripwrap">${strip(res)}</div></div>`);
       o.push(rowsCard({ rows: res.rows, rows_total: res.rows_total, offset: 0 }, false));
     }
-    out.innerHTML = o.join('');
+    return o.join('');
   }
 
   /* ================= settings: the operator ================= */
@@ -1027,9 +1114,10 @@
         </div></div>
       <div class="card"><h2>${t('lg.s.keeping')}</h2>
         <div class="form lg-form">
-          <label for="lgHot">${t('lg.s.hot')}</label>
+          <span><label for="lgHot">${t('lg.s.hot')}</label> ${helpButton('lgHotWhy')}</span>
           <div><input id="lgHot" type="number" min="1" max="3660" value="${p.hot_days}" data-writes class="lg-n">
-            <p class="hint">${t('lg.s.hotHint')}</p></div>
+            <p class="hint">${t('lg.s.hotShort')}</p>
+            ${helpText('lgHotWhy', t('lg.s.hotHint'))}</div>
           <label for="lgKeep">${t('lg.s.keep')}</label>
           <div><input id="lgKeep" type="number" min="1" max="3660" value="${p.keep_days}" data-writes class="lg-n"></div>
           <label for="lgGb">${t('lg.s.limit')}</label>
@@ -1046,8 +1134,8 @@
         <div id="lgPreview" class="lg-preview"></div>
         <div class="btn-line"><button id="lgSave" class="primary" data-writes>${t('lg.s.save')}</button><span id="lgSaveOut"></span></div>
       </div>
-      <div class="card"><h2>${t('lg.s.days')} <span class="meta">${num(s.days.length)}</span> <button class="help-q" aria-expanded="false" data-lg-fold="lgDaysWhy">?</button></h2>
-        <p id="lgDaysWhy" class="hint hidden">${t('lg.s.daysHint')}</p>
+      <div class="card"><h2>${t('lg.s.days')} <span class="meta">${num(s.days.length)}</span> ${helpButton('lgDaysWhy')}</h2>
+        ${helpText('lgDaysWhy', t('lg.s.daysHint'))}
         <div class="scroll short"><table class="t"><thead><tr><th>${t('col.day')}</th><th>${t('col.kind')}</th><th class="num">${t('col.size')}</th><th></th></tr></thead>
         <tbody>${s.days.map((d) => `<tr><td dir="ltr" class="mono">${esc(d.day)}</td>
           <td><span class="tag ${d.kind === 'hot' ? 'lg-ours' : ''}">${t(d.kind === 'hot' ? 'lg.fast' : 'lg.archived')}</span></td>
@@ -1157,16 +1245,11 @@
 
   /* ================= wiring ================= */
   /** The rows of a name picked in a profile, under the profile. */
-  function picked(name, req) {
-    PICKED = { name: name || NO_SNI, req, res: null };
-    const me = PICKED;
-    job(req, $('lgPicked'), (res, rq, out) => {
-      if (PICKED !== me) return;
-      PICKED.res = res;
-      PICKED.req = rq;
-      out.innerHTML = pickedHtml();
-      out.scrollIntoView({ block: 'nearest' });
-    }, false);
+  async function pick(name) {
+    drop(PICKED);
+    const me = PICKED = Object.assign(newView('lgPicked', pickedHtml), { name: name || NO_SNI });
+    await search(me, Object.assign({}, shownReq(SEARCH), { view: 'rows', domain: name }));
+    if (PICKED === me && me.res) $('lgPicked').scrollIntoView({ block: 'nearest' });
   }
 
   /** A row as tab-separated text. Over plain HTTP a browser may refuse the
@@ -1201,7 +1284,11 @@
     const el = e.target.closest('button, a');
     if (!el || !ROOT.contains(el)) return;
     const d = el.dataset;
-    if (d.lgModeBtn) { setMode(d.lgModeBtn, true); return; }
+    if (d.lgModeBtn) {
+      setMode(d.lgModeBtn, true);
+      if (MODE === 'search') nowIfIdle();
+      return;
+    }
     if (el.id === 'lgSwitch') { if (SET && SET.enabled) askSwitchOff(); else doSwitch(true); return; }
     if (el.id === 'lgOffGo') { doSwitch(false); return; }
     if (el.id === 'lgSave') { save(); return; }
@@ -1211,39 +1298,36 @@
     if (d.lgSide) { FILTERS.side = d.lgSide; segOn('lgSide', d.lgSide); rerun(); return; }
     if (d.lgWin) { segOn('lgWin', d.lgWin); return; }
     if (d.lgRecent) { $('lgQ').value = d.lgRecent; drawSays(); run(); return; }
-    if (d.lgFold) {
-      const box = $(d.lgFold);
-      const open = box.classList.toggle('hidden') === false;
-      el.setAttribute('aria-expanded', String(open));
-      return;
-    }
     if (d.lgDomain) { e.preventDefault(); setMode('search'); $('lgQ').value = d.lgDomain; drawSays(); run(); return; }
     if (d.lgIp) { e.preventDefault(); setMode('search'); $('lgQ').value = d.lgIp; drawSays(); run(); return; }
-    if (d.lgPick && LAST) {
-      const name = d.lgPick === NO_SNI ? '' : d.lgPick;
-      picked(name, Object.assign({}, LAST.req, { view: 'rows', domain: name }));
+    if (d.lgPick) { if (SEARCH.res) pick(d.lgPick === NO_SNI ? '' : d.lgPick); return; }
+    if (d.lgStop) { stop(viewOf(el)); return; }
+    /* Paging (the server says where the next and the previous pages begin),
+       the archive, copying and the CSV: of what the button's view shows. */
+    if (d.lgPage || d.lgArch || d.lgCopy !== undefined || 'lgCsv' in d) {
+      const v = viewOf(el);
+      if (!v.res) return;
+      if (d.lgPage && v.res[d.lgPage]) search(v, Object.assign({}, shownReq(v), v.res[d.lgPage]));
+      if (d.lgArch) search(v, Object.assign({}, shownReq(v), { archive: true }));
+      if (d.lgCopy !== undefined) copyRow(v.res, +d.lgCopy, el);
+      if ('lgCsv' in d) exportCsv(shownReq(v));
       return;
     }
-    /* The server says where the next and the previous pages begin. Paging,
-       copying and the CSV of the rows of a picked name are its own. */
-    const inPicked = !!el.closest('#lgPicked') && PICKED;
-    if (d.lgPage !== undefined && inPicked) {
-      if (PICKED.res && PICKED.res[d.lgPage]) picked(PICKED.name, Object.assign({}, PICKED.req, PICKED.res[d.lgPage]));
-      return;
-    }
-    if (d.lgPage !== undefined && LAST && LAST.res[d.lgPage]) { job(Object.assign({}, LAST.req, LAST.res[d.lgPage]), $('lgOut'), drawResult); return; }
-    if (d.lgCopy !== undefined) { copyRow(inPicked ? PICKED.res : LAST && LAST.res, +d.lgCopy, el); return; }
-    if ('lgCsv' in d) { exportCsv(inPicked ? PICKED.req : LAST && LAST.req); return; }
     if (d.lgGap) { gapSeen(); return; }
-    if (d.lgComplain) { setMode('complaint', true); $('lgCIp').value = d.lgComplain; if (H) $('lgCAt').value = H.local_now; return; }
+    if (d.lgComplain) {
+      setMode('complaint', true);
+      fillComplaint({ ip: d.lgComplain, at: H ? H.local_now : $('lgCAt').value });
+      return;
+    }
     if (d.lgWatch || d.lgProbe || d.lgLookup || d.lgAdd) {
       document.dispatchEvent(new CustomEvent('sd:logs-go', { detail: { watch: d.lgWatch, probe: d.lgProbe, lookup: d.lgLookup, add: d.lgAdd } }));
       return;
     }
-    if (el.id === 'lgReadArch' && LAST) { job(Object.assign({}, LAST.req, { archive: true }), $('lgOut'), drawResult); return; }
     if (d.lgRecheck) {
-      $('lgCAt').value = d.lgRecheck.replace(' ', 'T').slice(0, 16);
-      runComplaint();
+      /* The complaint shown, at another time: not what the form says by now. */
+      const req = Object.assign({}, COMPLAINT.req, { at: d.lgRecheck.replace(' ', 'T').slice(0, 16) });
+      fillComplaint(req);
+      runComplaint(req);
       return;
     }
     if (d.lgAt) {
@@ -1260,7 +1344,15 @@
   $('lgForm').addEventListener('submit', (e) => { e.preventDefault(); run(); });
   $('lgQ').addEventListener('input', drawSays);
   /* The box was emptied with its own ✕: back to what is there before a search. */
-  $('lgQ').addEventListener('search', () => { if (!$('lgQ').value) { LAST = null; route(''); loadNow(); } });
+  $('lgQ').addEventListener('search', () => {
+    if ($('lgQ').value) return;
+    drop(SEARCH);
+    drop(PICKED);
+    PICKED = null;
+    Object.assign(SEARCH, newView('lgOut', resultHtml), { text: '' });
+    route('');
+    loadNow();
+  });
   $('lgFailed').addEventListener('change', () => { FILTERS.failed = $('lgFailed').checked; rerun(); });
   $('lgCForm').addEventListener('submit', (e) => { e.preventDefault(); runComplaint(); });
 
@@ -1271,11 +1363,8 @@
     drawHeader();
     drawSays();
     drawRecent();
-    if (NOW_ON) drawNow();
-    if (LAST && MODE !== 'settings') {
-      if (LAST.req.view === 'complaint') drawComplaint(LAST.res, LAST.req, $('lgCOut'));
-      else drawResult(LAST.res, LAST.req, $('lgOut'));
-    }
+    if (NOW_ON) drawNow(); else paint(SEARCH);
+    paint(COMPLAINT);
     if (SET && MODE === 'settings') { drawSettings(); if (PREVIEW) drawPreview(); }
   }
 
@@ -1296,7 +1385,7 @@
   const shown = () => !document.hidden && (STANDALONE || ROOT.classList.contains('active'));
   function refresh() {
     loadHeader();
-    if (NOW_ON) loadNow();
+    if (NOW_ON && MODE === 'search') loadNow();
   }
   document.addEventListener('visibilitychange', () => { if (shown() && H) refresh(); });
   document.addEventListener('sd:tab', (e) => {
@@ -1312,6 +1401,7 @@
       document.querySelectorAll('[data-i18n]').forEach((el) => { el.textContent = t(el.dataset.i18n); });
       document.querySelectorAll('[data-i18n-title]').forEach((el) => { el.title = t(el.dataset.i18nTitle); });
       document.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.lang === LANG));
+      helpWords();
       applyStrings();
     };
     document.querySelectorAll('.seg-btn').forEach((b) => b.addEventListener('click', () => {
@@ -1320,6 +1410,7 @@
       applyLang();
     }));
     bindTheme($('themeBtn'));
+    watchDay();
     applyLang();
     ROOT.classList.add('active');
     opened(location.hash.slice(1) || 'logs');

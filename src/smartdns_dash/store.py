@@ -189,6 +189,18 @@ CREATE TABLE IF NOT EXISTS ping_minutes (
 ) WITHOUT ROWID;
 """.replace("@FIELDS@", ", ".join(f"{f} REAL" for f in FIELDS))
 
+# The dashboard's own runs are rows of service_starts too, under a name that
+# is no unit's, so nothing that counts restarts looks at them. `start_key` is
+# when the run began, `started_at` when it was last alive (prune() goes by
+# that), and `restart` 1 if nothing was measured since the run before it.
+RUNS = "@dashboard"
+RUNS_KEPT = 500                 # if it ever starts again and again
+ALIVE_S = 70                    # noted at least so often, see note_alive()
+# Any restart of the service takes longer than this, and costs the charts a
+# sample or two: each one is marked. Shorter is no pause but two clock reads.
+PAUSE_LEAST_S = 2
+CLOCK_STEP_S = 60               # the clock was set, by more than this
+
 MINUTES_KEPT_S = 86400
 SAMPLES_KEPT_S = 7 * 86400
 
@@ -225,6 +237,9 @@ class Store:
         self._rlock = threading.Lock()
         self._rconn: sqlite3.Connection | None = None
         self._last_prune = 0.0
+        # This run, if it is noted: when it began, and the clock and the
+        # monotonic time when it was last noted.
+        self._run: tuple[float, float, float] | None = None
         if self.enabled:
             self._open_read_only() if read_only else self._open()
 
@@ -370,7 +385,8 @@ class Store:
         rather than duplicated, so "sniproxy is down" is one event with a
         duration, not one row per poll. A condition can have parts. If there
         is a new one, or it gets worse, it is told again like a new event, and
-        nobody has acknowledged that yet.
+        nobody has acknowledged that yet. A part with a `grade` can get worse
+        by itself: in severity, or at the same severity in its reason.
 
         `seen` names what the source looked at (see alerts.Finding.seen). It
         is another occurrence only if that is another one: the poll that
@@ -392,8 +408,15 @@ class Store:
                 (*told, fingerprint, kind, now, now, seen))
             return
         rank = ("info", "warning", "critical").index
-        more = ({p["key"] for p in parts}
-                - {p["key"] for p in old[0]["parts"]}
+        before = {p["key"]: p for p in old[0]["parts"]}
+
+        def worse(p: dict) -> bool:
+            was = before.get(p["key"])
+            return was is None or bool(
+                p.get("grade") and "grade" in was
+                and (rank(p["severity"]), p["grade"])
+                > (rank(was["severity"]), was["grade"]))
+        more = (any(map(worse, parts))
                 or rank(severity) > rank(old[0]["severity"]))
         self._exec(
             "UPDATE events SET severity = ?, subject = ?, detail_en = ?, "
@@ -403,6 +426,17 @@ class Store:
             + " WHERE fingerprint = ? AND resolved_at IS NULL",
             (*told, now, seen, int(seen != old[0].get("observed", "")),
              fingerprint))
+
+    def rename_parts(self, fingerprint: str, renamed) -> None:
+        """Give the parts of these events the keys that `renamed` makes of
+        theirs, open or not."""
+        for ev in _events(self._query("SELECT id, parts FROM events "
+                                      "WHERE fingerprint = ?",
+                                      (fingerprint,))):
+            parts = [{**p, "key": renamed(p["key"])} for p in ev["parts"]]
+            if parts != ev["parts"]:
+                self._exec("UPDATE events SET parts = ? WHERE id = ?",
+                           (json.dumps(parts, ensure_ascii=False), ev["id"]))
 
     def close_event(self, fingerprint: str, now: float | None = None) -> bool:
         """Mark a condition as no longer true. Returns True if one was open."""
@@ -487,6 +521,101 @@ class Store:
             "WHERE unit = ? AND (started_at >= ? OR started_at = (SELECT "
             "MAX(started_at) FROM service_starts WHERE unit = ?)) "
             "ORDER BY started_at", (unit, since, unit))
+
+    # -- the dashboard's own runs --------------------------------------
+    def begin_run(self) -> None:
+        """The service starts. The time since the run before is a pause in
+        which nothing was measured, if that run is known to be the last: a
+        version before 1.9.5 noted none, and what it has left behind since
+        then says that it was on."""
+        if not self.enabled or self._conn is None:
+            return
+        now = time.time()
+        seen = self._query("SELECT MAX(started_at) AS at FROM service_starts "
+                           "WHERE unit = ?", (RUNS,))
+        last = seen[0]["at"] if seen else None
+        known = last is not None and last <= now and not self._query(
+            "SELECT 1 FROM samples WHERE ts > ?1 AND ts <= ?2 UNION ALL "
+            "SELECT 1 FROM health_checks WHERE ran_at > ?1 AND ran_at <= ?2 "
+            "UNION ALL SELECT 1 FROM traffic WHERE bucket > ?1 AND "
+            "bucket <= ?2 UNION ALL SELECT 1 FROM ping_minutes WHERE "
+            "ts > ?1 AND ts <= ?2 LIMIT 1", (last + 2 * ALIVE_S, now))
+        try:
+            with self._lock, self._conn:
+                self._new_run(now, known)
+                self._conn.execute(
+                    "DELETE FROM service_starts WHERE unit = ?1 AND "
+                    "start_key NOT IN (SELECT start_key FROM service_starts "
+                    "WHERE unit = ?1 ORDER BY started_at DESC LIMIT ?2)",
+                    (RUNS, RUNS_KEPT))
+        except sqlite3.Error as exc:
+            self.error = str(exc)
+
+    def _new_run(self, now: float, known: bool) -> None:
+        self._conn.execute(
+            "INSERT OR REPLACE INTO service_starts(unit, start_key, "
+            "started_at, restart) VALUES (?, ?, ?, ?)",
+            (RUNS, f"{now:.3f}", now, int(known)))
+        self._run = (now, now, time.monotonic())
+
+    def _alive(self) -> None:
+        """In a transaction of the caller's: this run is alive now."""
+        if self._run is None:
+            return
+        began, at, mono = self._run
+        now, passed = time.time(), time.monotonic() - mono
+        jump = now - at - passed
+        # Set ahead, the old time stands; set back, the run ends now, or has
+        # not begun yet.
+        if jump <= CLOCK_STEP_S:
+            self._conn.execute(
+                "UPDATE service_starts SET started_at = ? "
+                "WHERE unit = ? AND start_key = ?",
+                (now, RUNS, f"{began:.3f}"))
+        if jump < -CLOCK_STEP_S:
+            self._conn.execute(
+                "DELETE FROM service_starts WHERE unit = ? AND start_key = ? "
+                "AND started_at < ?", (RUNS, f"{began:.3f}", began))
+        if abs(jump) > CLOCK_STEP_S:
+            # Another run, but no pause: the dashboard was on.
+            self._new_run(now, False)
+        else:
+            self._run = (began, now, mono + passed)
+
+    def note_alive(self, every: float = ALIVE_S) -> None:
+        """Unless it was noted not long ago: add_ping() does it as it goes,
+        once a minute."""
+        if (self._run is None or self._conn is None
+                or time.monotonic() - self._run[2] < every):
+            return
+        try:
+            with self._lock, self._conn:
+                self._alive()
+        except sqlite3.Error as exc:
+            self.error = str(exc)
+
+    def end_run(self) -> None:
+        """The service stops measuring now."""
+        self.note_alive(0)
+        self._run = None
+
+    def pauses(self, since: float, until: float) -> list[list[int]]:
+        """[[from, to], ...]: when the dashboard was off and measured
+        nothing, as far as that is known. After a crash `from` is up to
+        ALIVE_S too early: nobody noted the end."""
+        runs = sorted((float(r["start_key"]), r["started_at"], r["restart"])
+                      for r in self._read(
+                          "SELECT start_key, started_at, restart "
+                          "FROM service_starts WHERE unit = ?", (RUNS,)))
+        out, alive = [], None
+        for began, last, known in runs:
+            if began > until:               # a clock that was ahead
+                break
+            if (known and alive is not None and began >= since
+                    and began - alive >= PAUSE_LEAST_S):
+                out.append([int(alive), int(began)])
+            alive = max(last, alive or last)
+        return out
 
     # -- health checks -------------------------------------------------
     def save_check(self, check: str, ran_at: float, result: str) -> None:
@@ -580,6 +709,7 @@ class Store:
                     "INSERT OR REPLACE INTO ping_minutes(target, ts, rtts) "
                     "SELECT id, ?, ? FROM ping_targets WHERE key = ?",
                     [(ts, blob, key) for key, ts, blob in rows])
+                self._alive()
         except (sqlite3.Error, ValueError) as exc:
             self.error = str(exc)
 
@@ -892,3 +1022,4 @@ class NullStore(Store):
         self._rlock = threading.Lock()
         self._rconn = None
         self._last_prune = 0.0
+        self._run = None

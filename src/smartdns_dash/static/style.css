@@ -306,14 +306,17 @@ html[dir="rtl"] .side-head .mono { text-align: right; }
 .subtabs .subtab.active, .subtabs .subtab.active:hover:not(:disabled) {
   background: none; color: var(--fg); border-bottom-color: var(--fg); font-weight: 600;
 }
-/* "?" next to a card's title: its explanation, folded. */
-.card.help-closed .help-text { display: none; }
+/* "?" next to a title or a field: its explanation, folded (common.js). */
 .help-q {
-  margin-inline-start: 8px; width: 20px; height: 20px; min-height: 0; padding: 0;
+  position: relative; margin-inline-start: 8px; width: 20px; height: 20px; min-height: 0; padding: 0;
   border-radius: 50%; border: 1px solid var(--line); background: none;
   font-size: 12px; line-height: 1; color: var(--fg-dim); vertical-align: middle;
 }
-.card:not(.help-closed) .help-q { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+.help-q[aria-expanded="true"] { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+/* A finger needs more than its 20 pixels. */
+@media (pointer: coarse) { .help-q::after { content: ''; position: absolute; inset: -8px; } }
+.help-text { margin-top: 6px; max-width: 90ch; }
+.help-text p { margin: 0 0 4px; }
 .side-foot { padding: 10px 14px 12px; border-top: 1px solid var(--line); }
 .side-foot .chip { margin-bottom: 9px; display: inline-block; }
 .side-tools { display: flex; align-items: center; gap: 8px; }
@@ -505,7 +508,7 @@ summary:hover { color: var(--fg); }
 .toolbar + .hint + div { margin-top: 8px; }
 :is(pre, .changes, details) + .hint { margin-top: 8px; }
 .form { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 10px 14px; align-items: start; margin: 8px 0; }
-.form > label { color: var(--fg-mid); font-size: 12.5px; padding-top: 5px; }
+.form > label, .form > span > label { color: var(--fg-mid); font-size: 12.5px; padding-top: 5px; }
 .form :is(input[type="text"], select, textarea) { width: 100%; max-width: 440px; display: block; }
 .form input[type="number"] { width: 110px; }
 .form .hint { margin-top: 3px; }
@@ -974,9 +977,6 @@ html[dir="rtl"] .lg-sbar { transform: scaleX(-1); }
   .lg-title .btn-line { flex-wrap: wrap; }
 }
 
-/* Logs folds its explanations itself: "?" is filled only while one is open. */
-.lg .card .help-q[aria-expanded="false"] { background: none; color: var(--fg-dim); border-color: var(--line); }
-
 /* An address's menu: Logs, a complaint, the live watch. */
 .ipm { font: inherit; font-family: var(--mono); }
 .ipmenu { position: absolute; z-index: 60; min-width: 220px; background: var(--surface); border: 1px solid var(--line-strong, var(--line)); box-shadow: 0 6px 24px rgb(0 0 0 / .25); padding: 4px 0; }
@@ -1038,6 +1038,12 @@ svg.chart .pg-loss { fill: var(--q-loss); }
 .pg-k-warn, .pg-b-warn { background: var(--q-warn); }
 .pg-k-bad, .pg-b-bad { background: var(--q-bad); }
 .pg-k-loss { background: var(--q-loss); }
+.pg-k-range { background: var(--fg); opacity: .18; }
+/* The dashboard itself was off (chart.js, all three charts): over the data,
+   which shows through it, and in no colour that means something. */
+svg.chart .pause { fill: var(--fg); opacity: .34; }
+.legend .sw-pause { background: var(--fg); opacity: .5; width: 4px; height: 12px; border-radius: 0; vertical-align: -2px; }
+.tip .pause-note { color: var(--fg); white-space: normal; max-width: 250px; }
 
 .pg-row {
   display: grid; align-items: end; gap: 4px 12px; min-width: 0; margin: 0; padding: 10px 0;
@@ -1121,3 +1127,14 @@ table.t td:has(> button:only-child) { width: 1%; max-width: none; overflow: visi
 /* 1.9.2: what ••• stands for, at the top of a panel the read-only account
    sees with something left out. */
 .ro-hint { padding: 8px 14px; border-bottom: 1px solid var(--line); }
+/* 1.9.5: a DNS answer's time has no seconds: their place stays free, so that
+   the hours of a column stand under each other in both directions. */
+.lg-min::after { content: ':00'; visibility: hidden; }
+@media (max-width: 640px) {
+  /* A time is never cut. In a feed the date stands over the time, so that
+     the name keeps its room. */
+  table.t td[data-time] { max-width: none; }
+  :is(#feedBody, #ovFeed, #dbgProxied) td[data-time] { white-space: normal; width: 1%; min-width: calc(11ch + 24px); }
+  /* The hidden first column (the line number) does not take a state with it. */
+  #tab-allow .cols > :last-child table.t td.state-cell { display: table-cell; }
+}

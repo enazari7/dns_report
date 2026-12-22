@@ -27,7 +27,7 @@ except ImportError:                         # not on Windows
 
 from . import __version__, i18n, resources
 from .alerts import SEVERITIES, Finding
-from .checks import CHECKS, Check, ErrorCounter, Look, Result
+from .checks import CHECKS, Check, ErrorCounter, Look, Result, hidden_key
 from .config import Config
 from .i18n import M, Msg
 from .sources import dnsdist
@@ -104,6 +104,16 @@ class HealthCenter:
         self._owed: dict[str, tuple[Check, float]] = {}
         self.ping_errors: Callable[[], dict] = dict
         self.ping_live: Callable[[], dict] = dict
+
+    def rename_ping_keys(self) -> None:
+        """What a version before 1.9.5 left: an event that is open is not
+        told again under a new name, and the old ones give nothing away."""
+        def renamed(key: str) -> str:
+            return hidden_key(self.cfg.secret_key, key)
+        r = self.results.get("ping") or {}
+        for p in (r.get("problems") or []) + (r.get("carried") or []):
+            p["key"] = renamed(p["key"])
+        self.store.rename_parts("health:ping", renamed)
 
     # -- which, and when -----------------------------------------------
     def checks(self) -> list[Check]:
@@ -232,7 +242,7 @@ class HealthCenter:
                     self.errors, self._ask, old.get("data") or {},
                     self.watched, self.applied_at(),
                     ping_errors=self.ping_errors(),
-                    ping_live=self.ping_live())
+                    ping_live=self.ping_live(), standing=_standing(old))
         try:
             result = check.look(look)
         except Stopped:
@@ -347,6 +357,7 @@ class HealthCenter:
                     M(*(" ".join(p["detail"][lang] for p in found)
                         for lang in i18n.LANGS)),
                     parts=[{"key": p["key"], "severity": p["severity"],
+                            "grade": p.get("grade", 0),
                             "detail": p["detail"], "short": _short(p)}
                            for p in found],
                     seen=str(_decided_at(r) or "")))

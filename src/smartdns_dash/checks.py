@@ -11,6 +11,8 @@ remembered, and when a problem becomes an event is healthcenter.py's business.
 from __future__ import annotations
 
 import glob
+import hashlib
+import hmac
 import ipaddress
 import json
 import os
@@ -66,6 +68,9 @@ class Problem:
     short: Msg
     needs: int = 1
     fix: str = ""
+    # Of one severity there can be worse and better reasons: a higher one is
+    # told again (see Store.open_event). 0: all the same.
+    grade: int = 0
 
 
 @dataclass
@@ -96,6 +101,8 @@ class Look:
     ping_errors: dict = field(default_factory=dict)
     # the minutes the prober has not handed over yet, by key
     ping_live: dict = field(default_factory=dict)
+    # the problems that its last run that could tell has found, as stored
+    standing: list[dict] = field(default_factory=list)
 
 
 def skipped(en: str, fa: str) -> Result:
@@ -1205,6 +1212,12 @@ ACTIVITY_SHORT = {
     "near": M("near its limit", "نزدیک حد"),
     "fast_too_big": M("limit too small", "حد کوچک است"),
     "drops": M("answers lost", "جواب‌ها از دست رفت"),
+    "stopped": M("not recording", "ثبت نمی‌شود"),
+    "write": M("cannot write", "نوشته نمی‌شود"),
+    "files": M("its files need a look", "فایل‌هایش را ببین"),
+    "day_damaged": M("a damaged day", "یک روز خراب"),
+    "day_left": M("a day not archived", "یک روز بایگانی نشد"),
+    "day_aside": M("a damaged file", "یک فایل خراب"),
 }
 
 
@@ -1224,8 +1237,18 @@ def activity(look: Look) -> Result:
         if p["level"] in severity]
     used, limit = _size(h["disk"]["used"]), _size(h["disk"]["limit"])
     days = h["plan"]["steady_days"]
-    age = (int(look.now - h["heartbeat"]) if h["heartbeat"] else None)
+    age = (max(0, int(look.now - h["heartbeat"])) if h["heartbeat"]
+           else None)
     where = s["interface"] or "?"
+    if h["state"] == "starting" and not problems:
+        since = i18n.at(h["since"]) if h["since"] else None
+        return _judged([], M(
+            "The recorder is starting; nothing is recorded until it reports"
+            + (f" (the last one stopped at {since['en']})." if since
+               else "."),
+            "ضبط‌کننده در حال شروع است؛ تا خبر ندهد چیزی ثبت نمی‌شود"
+            + (f" (قبلی ساعت {since['fa']} متوقف شد)." if since else ".")),
+            data={"recording": False})
     return _judged(problems, M(
         f"Recording on {where}: {used['en']} of {limit['en']}, about {days} "
         "days kept.",
@@ -1241,11 +1264,32 @@ def activity(look: Look) -> Result:
         data={"recording": s["recording"]})
 
 
+def ping_key(secret: str, t) -> str:
+    """The name of a target's problem: the same for as long as the target is.
+    The read-only account gets it too, so it is made with this server's
+    secret: nobody can find out the place by trying them all."""
+    return hidden_key(secret, f"{t.slot}-{zlib.crc32(t.key.encode()):08x}")
+
+
+def hidden_key(secret: str, key: str) -> str:
+    """ping_key() of a key from before 1.9.5, which had no secret in it. Any
+    other key stays as it is."""
+    if not re.fullmatch(r"\d-[0-9a-f]{8}", key):
+        return key
+    return f"{key[0]}-" + hmac.new(secret.encode(), f"ping:{key}".encode(),
+                                   hashlib.sha256).hexdigest()[:16]
+
+
 def ping(look: Look) -> Result:
     """Do the ping targets answer, fast enough and without losses? Judged
     like the Overview judges them, also from what the prober has not handed
-    over yet: without a history, that is all there is."""
+    over yet: without a history, that is all there is.
+
+    A problem ends when the target was measured and is fine, not because too
+    little is known yet (right after a start): until then it stands as it
+    was."""
     from . import ping as pinger
+    standing = {p["key"]: p for p in look.standing}
     found = pinger.levels(look.cfg, look.sampler.store, look.now,
                           look.ping_live, look.ping_errors)
     if not found:
@@ -1278,8 +1322,29 @@ def ping(look: Look) -> Result:
         elif severity and j["why"] == "loss":
             text = M(f"{en}: {v:g}% of the packets were lost.",
                      f"{fa}: {i18n.fa(f'{v:g}')}٪ بسته‌ها گم شد.")
-            short = M(f"{en}: {v:g}% lost",
-                      f"{fa}: {i18n.fa(f'{v:g}')}٪ گم شد")
+            # The share may be under the limit by now, and the level waits.
+            limit = t.loss_bad if severity == "critical" else t.loss_warn
+            if j["loss_next"]:
+                over = j["loss_next"] == "ok"
+                text = M(f"{en} was losing packets. {v:g}% were lost in what "
+                         "was measured of the last 15 minutes, and that is "
+                         "too little yet to say whether this is "
+                         + ("over." if over else "still critical."),
+                         f"{fa} بسته گم می‌کرد. در آنچه از ۱۵ دقیقهٔ آخر "
+                         f"اندازه گرفته شده {i18n.fa(f'{v:g}')}٪ گم شد؛ هنوز "
+                         "آن‌قدر اندازه گرفته نشده که معلوم شود "
+                         + ("برطرف شده یا نه." if over
+                            else "هنوز بحرانی است یا نه."))
+            elif v < limit:
+                ends = f"{limit * pinger.LOSS_ENDS:g}"
+                text = M(f"{text['en']} It was over the limit of {limit:g}%, "
+                         f"and this ends below {ends}%.",
+                         f"{text['fa']} از حد {i18n.fa(f'{limit:g}')}٪ بیشتر "
+                         f"بود و با کمتر از {i18n.fa(ends)}٪ تمام می‌شود.")
+            short = (M(f"{en}: was losing packets", f"{fa}: بسته گم می‌کرد")
+                     if j["loss_next"] else
+                     M(f"{en}: {v:g}% lost",
+                       f"{fa}: {i18n.fa(f'{v:g}')}٪ گم شد"))
         elif severity and j["why"] == "silent":
             text = M(f"{en} was slow, and has not answered since.",
                      f"{fa} کند بود و از آن وقت جواب نداده است.")
@@ -1290,10 +1355,19 @@ def ping(look: Look) -> Result:
                      f"{fa} {i18n.fa(ms(v))} میلی‌ثانیه طول می‌کشد؛ عادی تا "
                      f"{i18n.fa(f'{t.ok_ms:g}')} است.")
             short = M(f"{en}: {ms(v)} ms", f"{fa}: {i18n.fa(ms(v))} میلی‌ثانیه")
+        key = ping_key(look.cfg.secret_key, t)
         if severity:
-            # Named after the place, without saying which one it is.
-            key = f"{t.slot}-{zlib.crc32(t.key.encode()):08x}"
-            problems.append(Problem(key, severity, en, text, short))
+            problems.append(Problem(key, severity, en, text, short,
+                                    grade=j["grade"]))
+        elif key in standing and (j["level"] == "unknown" or j["few"]):
+            was = standing[key]
+            problems.append(Problem(key, was["severity"], en, was["detail"],
+                                    was.get("short") or i18n.plain(en),
+                                    grade=was.get("grade", 0)))
+            details.append(M(f"{en}: too little measured yet to say whether "
+                             "this is over",
+                             f"{fa}: هنوز آن‌قدر اندازه گرفته نشده که معلوم "
+                             "شود برطرف شده یا نه"))
         if not n["sent"]:
             fine_en.append(f"{en}: nothing measured yet")
             fine_fa.append(f"{fa}: هنوز چیزی اندازه گرفته نشده")

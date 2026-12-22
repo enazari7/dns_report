@@ -48,7 +48,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from . import __version__
-from .i18n import M, Msg
+from .i18n import M, Msg, fa
 from .sources.peer import PeerError, version_tuple
 
 PREFIX = "/api/peer/v1/"
@@ -65,8 +65,16 @@ SYNC_MIN_VERSION = "1.7.0"
 # Requests from one address in RATE_PER_S seconds.
 RATE = 120
 RATE_PER_S = 60
-# A whole list, base64, and then some.
+# A whole list, base64, and then some: only `apply` carries one.
 MAX_BODY = 16 * 1024 * 1024
+# Every other call is a few short fields.
+SMALL_BODY = 16 * 1024
+# Bodies over SMALL_BODY held at the same moment, whoever sends them. One is
+# written at a time; the second is there to be told so.
+LARGE_AT_ONCE = 2
+# A body that has not arrived whole after this many seconds is given up. Its
+# time (WINDOW_S) would hardly be accepted any more.
+BODY_S = 60
 
 H_KEY = "X-Peer-Key"
 H_TIME = "X-Peer-Time"
@@ -165,6 +173,12 @@ REPLAYED = M("This request was received before. It is not run twice.",
              "این درخواست قبلاً رسیده بود و دوباره اجرا نمی‌شود.")
 TOO_MANY = M("Too many requests from this address. Wait a minute.",
              "درخواست‌های زیادی از این آدرس آمده است. یک دقیقه صبر کن.")
+RECEIVING = M("This server is receiving other changes already. Try again in "
+              "a minute.",
+              "این سرور همین حالا تغییرهای دیگری را دریافت می‌کند. یک دقیقهٔ "
+              "دیگر دوباره امتحان کن.")
+TOO_SLOW = M(f"The request did not arrive whole within {BODY_S} seconds.",
+             f"درخواست در {fa(BODY_S)} ثانیه کامل نرسید.")
 
 
 REFUSED_UNSIGNED = M(
@@ -196,10 +210,12 @@ class Gate:
         self._seen: dict[str, float] = {}
         self._lock = threading.Lock()
 
-    def check(self, callers: list[Caller], addr: str, method: str,
-              path: str, headers, body: bytes,
-              now: float | None = None) -> Caller:
-        """The caller, or Refusal. `headers` is anything with .get()."""
+    def look(self, callers: list[Caller], addr: str, headers,
+             now: float | None = None) -> tuple[Caller, dict]:
+        """Everything that can be said without the body: (who it claims to
+        be, the four headers), or Refusal. So that a body is read only from
+        somebody who could be a caller; whether they are one, check() says.
+        `headers` is anything with .get()."""
         now = time.time() if now is None else now
         got = {h: (headers.get(h) or "").strip() for h in HEADERS}
         if (not all(got.values()) or not got[H_TIME].lstrip("-").isdigit()
@@ -217,6 +233,14 @@ class Gate:
         if abs(skew) > self.window:
             raise Refusal(401, "clock", clocks_differ(abs(skew)), caller,
                           skew)
+        return caller, got
+
+    def check(self, callers: list[Caller], addr: str, method: str,
+              path: str, headers, body: bytes,
+              now: float | None = None) -> Caller:
+        """The caller, or Refusal."""
+        now = time.time() if now is None else now
+        caller, got = self.look(callers, addr, headers, now)
         want = signature(caller.secret, method, path, got[H_TIME],
                          got[H_NONCE], body)
         if not hmac.compare_digest(want, got[H_SIG]):
