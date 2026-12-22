@@ -292,6 +292,23 @@ def test_the_form_has_the_refusals_of_the_command_line(
     assert _ini(cfg.path) == before
 
 
+def test_the_form_never_takes_a_port_of_the_dns_stack(
+        cfg, signed_in, audit, stack_ports):
+    before = _ini(cfg.path)
+    with signed_in(cfg) as c:
+        restarts = []
+        c.app.app.state.dash.trial.restart = lambda: restarts.append(1)
+        for n, port in enumerate(stack_ports, 1):
+            for how in ("preview", "apply"):
+                r = c.do("access/" + how, port=port)
+                assert r.status_code == 400, (port, r.text)
+                assert (f"port {port} belongs to"
+                        in r.json()["detail"]["en"]), port
+            assert audit(c) == [("settings:access", "refused")] * 2 * n
+        assert restarts == []
+    assert _ini(cfg.path) == before
+
+
 def test_only_what_can_cut_the_operator_off_is_on_trial(cfg, signed_in, audit):
     """The proxy's address decides who is whom. Without an allow-list that
     shuts nobody out; with one it may."""

@@ -381,6 +381,19 @@ def test_a_new_config_can_listen_everywhere_behind_a_proxy(new_config):
     assert c.allow_ips == []
 
 
+def test_a_new_config_never_has_a_port_of_the_dns_stack(
+        new_config, capsys, stack_ports):
+    """The one that was asked for is refused, with what it belongs to, and
+    a free one is taken in its place."""
+    from smartdns_dash.config import load
+    for port in stack_ports:
+        new_config(port=str(port), force_config=True)
+        out = capsys.readouterr()
+        assert (f"port {port} rejected: port {port} belongs to"
+                in out.out + out.err), port
+        assert load(str(new_config.path)).port not in (*stack_ports, 0)
+
+
 def test_a_config_that_does_not_load_is_not_saved(new_config, capsys):
     with pytest.raises(SystemExit):
         new_config(name="dns-01\nnot a setting")
