@@ -1576,52 +1576,70 @@ def test_a_systemctl_that_is_late_is_not_a_stopped_service(look, machine):
                                                        look.previous)
 
 
-def test_unbound_is_not_judged_by_its_files_because_the_program_was_late(
-        look, machine):
-    """The files need not say what unbound uses."""
-    machine.say("unbound-control get_option serve-expired-client-timeout",
-                "500\n")
-    machine.say("unbound-control list_forwards", ". IN forward " + " ".join(
-        look.cfg.health_forwarders) + "\n")
-    (path := os.path.join(look.cfg.unbound_dir, "10-smartdns.conf"))
+def test_unbound_gets_a_second_chance_before_its_files_are_judged(
+        look, machine, monkeypatch):
+    """The files need not say what unbound uses. But an unbound that hangs
+    makes its program late as well, so twice is an answer."""
+    path = os.path.join(look.cfg.unbound_dir, "10-smartdns.conf")
     with open(path, "w", encoding="utf-8") as fh:
         fh.write("server:\n")
+    forwards = ". IN forward " + " ".join(look.cfg.health_forwarders) + "\n"
+    late_for, asked = [0], []
+
+    def run(cmd, **kw):
+        if cmd[0] != "unbound-control":
+            return machine.run(cmd, **kw)
+        asked.append(cmd)
+        if late_for[0]:
+            late_for[0] -= 1
+            raise late()
+        return subprocess.CompletedProcess(
+            cmd, 0, "500\n" if "get_option" in cmd else forwards, "")
+    look.run = run
     got = checks.unbound_config(look)
     assert (got.problems, got.data["live"]) == ([], True)
     look.previous = got.data
-    for command in ("get_option", "list_forwards"):
-        machine.say(f"unbound-control {command}", late())
-        machine.outputs.pop("unbound-control get_option serve-expired-client-"
-                            "timeout", None)
-        cut_off = checks.unbound_config(look)
-        assert (cut_off.level, cut_off.problems) == ("unknown", [])
-        # And the next run still knows what this one could compare with.
-        assert cut_off.data == got.data
-        machine.outputs.pop(f"unbound-control {command}")
-        machine.say("unbound-control get_option", "500\n")
-    # Refused is an answer: then the files are all there is, as before.
-    machine.say("unbound-control list_forwards", "", rc=1, err="refused")
-    read = checks.unbound_config(look)
-    assert read.problems and read.data["live"] is False
-    # And so when it never has answered.
-    machine.say("unbound-control list_forwards", late())
-    look.previous = read.data
+    late_for[0] = 1
+    got = checks.unbound_config(look)
+    assert (got.problems, got.data["live"]) == ([], True)
+    late_for[0] = 9
+    got = checks.unbound_config(look)
+    assert got.problems and got.data["live"] is False
+    # Where it does not answer anyway, it is asked once.
+    look.previous, late_for[0] = got.data, 0
+    del asked[:]
+    machine.say("unbound-control", "", rc=1, err="refused")
+    look.run = lambda cmd, **kw: asked.append(cmd) or machine.run(cmd, **kw)
     assert checks.unbound_config(look).problems
+    assert len([c for c in asked if c[0] == "unbound-control"]) == 1
 
 
-def test_a_curl_that_is_cut_off_is_no_broken_tunnel(look, machine):
+CURL = "curl -q -4 -s -m 8 --max-filesize 1000 https://"
+IPIFY, ICANHAZ = CURL + "api.ipify.org", CURL + "icanhazip.com"
+
+
+@pytest.mark.parametrize("first, second, level", [
+    (late(), late(), "critical"),               # waits for dead name servers
+    (late(), (28, "", ""), "critical"),
+    ((6, "", ""), late(), "critical"),
+    ((28, "", ""), OSError(11, "again"), "critical"),
+    (OSError(11, "again"), (28, "", ""), "critical"),
+    (OSError(11, "again"), OSError(11, "again"), "unknown"),
+    (late(), (0, "198.51.100.1", ""), ""),
+    (OSError(11, "again"), (0, "198.51.100.1", ""), "")])
+def test_a_dead_tunnel_is_critical_however_curl_ends(look, machine, first,
+                                                     second, level):
+    """Only a curl that could not even be started says nothing."""
     exits(machine)
-    before = checks.exit_ips(look).data
-    look.previous = before
-    machine.say("curl", late())
-    machine.outputs = {k: v for k, v in machine.outputs.items()
-                       if not k.startswith("curl ")}
-    got = checks.exit_ips(look)
-    assert (got.level, got.problems) == ("unknown", [])
-    assert (got.data["public"], got.data["answered"]) == (before["public"], [])
-    # It ends by itself after eight seconds without an answer: that is one.
-    machine.say("curl", "", rc=28)
-    assert keys(checks.exit_ips(look))["tunnel"] == ("critical", 1)
+    before = look.previous = checks.exit_ips(look).data
+    for line, got in ((IPIFY, first), (ICANHAZ, second)):
+        machine.outputs[line] = got if isinstance(got, tuple) else (0, got, "")
+    found = checks.exit_ips(look)
+    if level == "critical":
+        assert keys(found) == {"tunnel": ("critical", 1)}
+    else:
+        assert (found.level, found.problems) == (level, [])
+    assert found.data["public"] == before["public"]
 
 
 def test_our_own_words_in_the_details_are_persian_too(look, machine, dns_says):

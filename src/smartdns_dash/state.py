@@ -24,6 +24,7 @@ from typing import Any
 
 from . import (
     __version__,
+    addresses,
     firewall,
     health,
     healthcenter,
@@ -355,6 +356,7 @@ class AppState:
         # was known of it before.
         self._console_misses = 0
         self._console_problem: Msg | None = None
+        self._console_worked = False
         self.last_peer_diff: dict | None = None
         # The last time that could not be done, and why: {ts, reason}. None
         # after one that could.
@@ -875,7 +877,7 @@ class AppState:
             services, pf.entries[0].suffix if pf.entries else "localhost",
             counts)
         for sv in services:
-            sv.pop("gone")
+            del sv["alive"], sv["pids"], sv["stopped"]
             self.restarts.note(sv)
         stale = sysinfo.staleness(
             cfg.staleness_unit, watch,
@@ -935,12 +937,20 @@ class AppState:
         }
 
     def dns_targets(self, again: bool = False) -> list[str]:
-        """cfg.dns_targets(), which starts a process, remembered a moment."""
+        """cfg.dns_targets(), which starts a process, remembered a moment:
+        for as long as they are this machine's. That there is none (yet, or
+        `ip` did not answer) is not remembered."""
         key = (self.cfg.dns_check, self.cfg.local_ip)
         now, kept = time.monotonic(), self._dns_targets
         if (again or kept is None or kept[0] != key
-                or now - kept[1] >= self.ADDRESSES_S):
-            kept = self._dns_targets = (key, now, self.cfg.dns_targets())
+                or now - kept[1] >= self.ADDRESSES_S
+                or not all(map(addresses.is_local, kept[2]))):
+            found = self.cfg.dns_targets()
+            if found:
+                self._dns_targets = (key, now, found)
+            elif not again:
+                self._dns_targets = None
+            return list(found)
         return list(kept[2])
 
     def _ask_services(self, services: list[dict], name: str,
@@ -950,7 +960,8 @@ class AppState:
         Returns whether dnsdist answers a DNS query, and what is wrong with
         its console. The query is one UDP packet, so it is sent on every poll.
         The console costs a process: while all is well, once a minute. One
-        that does not answer in time is no problem yet while DNS is answered:
+        that does not answer in time is no problem yet while DNS is answered
+        (and only then: else it is all there is to know):
         the last known stands, for as many times as a unit's state does.
         """
         cfg = self.cfg
@@ -961,23 +972,26 @@ class AppState:
         if dns is False:
             # Before that is believed: are these still our addresses?
             now_ours = self.dns_targets(again=True)
-            if now_ours != targets:
-                dns = dd.answers(name, now_ours) if now_ours else None
+            if now_ours and now_ours != targets:
+                dns = dd.answers(name, now_ours)
         now = time.monotonic()
-        sure = dns is not False and (dnsdist is None or dnsdist["healthy"])
+        # Without a word of systemd or of DNS, only the console can say.
+        sure = dns is not False and (dnsdist is None or (
+            dnsdist["healthy"] and bool(dns or not dnsdist["misses"])))
         if sure and now < self._console_ok_until:
             problem = self.console.available()
         else:
             problem = self.console.problem()
             self._console_ok_until = (0.0 if problem
                                       else now + self.CONSOLE_RECHECK_S)
-            if problem and self.console.no_answer and dns is not False:
+            if problem and self.console.no_answer and dns:
                 self._console_misses = max(1, self._console_misses + counts)
                 if self._console_misses < self.units.patience:
                     problem = self._console_problem
             else:
                 self._console_misses = 0
             self._console_problem = problem
+            self._console_worked = self._console_worked or not problem
         for sv in services:
             # Somebody else may hold the port of a service that is not
             # running, so an answer only counts with its process alive or, for
@@ -988,12 +1002,27 @@ class AppState:
                     answering = True
                 elif dns is False and problem:
                     answering = False
+                elif (dns is None and problem and sv["misses"]
+                        and self.console.available() is None
+                        and (self.console.no_answer or self._console_worked)):
+                    # Not asked for DNS, and systemd says nothing: then the
+                    # console is all there is, and it does not answer either.
+                    answering = False
             elif sv["unit"] == cfg.staleness_unit and sv["pid"]:
                 answering = sysinfo.accepts_connections(sv["pid"])
-            elif sv["unit"] == cfg.staleness_unit and sv["gone"]:
-                # Started again, or gone for good? Nobody but the kernel says.
+            elif sv["unit"] == cfg.staleness_unit and sv["pids"]:
+                # systemd did not say, but these are its processes. Only what
+                # they listen on counts: another program may hold the port.
+                got = [sysinfo.accepts_connections(p, 0) for p in sv["pids"]]
+                answering = (True if True in got else
+                             False if False in got else None)
+            elif (sv["unit"] == cfg.staleness_unit and sv["misses"]
+                    and sv["alive"] is None and not sv["stopped"]):
+                # Nobody can say which are its processes. Nothing at all on
+                # the port says enough, though.
                 answering = bool(sysinfo.accepts_connections(0))
-            if answering and sv["misses"] and not sv["healthy"]:
+            if (answering and sv["misses"] and not sv["healthy"]
+                    and sv["alive"] is not False):
                 # Whatever systemd said last, that is over.
                 sv.update(active_state="unknown", sub_state="")
             sv.update(sysinfo.judged(sv["active_state"], sv["sub_state"],

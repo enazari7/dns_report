@@ -193,19 +193,78 @@ def judged(active: str, sub: str, pid: int,
             or (state == "unknown" and answering is True)}
 
 
-def _same_process(pid: int, ticks: str | None) -> bool:
-    return ticks is not None and _start_ticks(pid) == ticks
-
-
 def _start_ticks(pid: int) -> str | None:
     """When a process started, in the kernel's own count: together with its
-    number it names one process, also if the clock is set."""
+    number it names one process, also if the clock is set. None if it has
+    ended, also when nobody has collected it yet."""
     try:
         with open(f"/proc/{pid}/stat", encoding="ascii",
                   errors="replace") as fh:
-            return fh.read().rpartition(")")[2].split()[19]
+            f = fh.read().rpartition(")")[2].split()
+        return None if f[0] in "ZX" else f[19]
     except (OSError, IndexError):
         return None
+
+
+def _unit_of(pid: int | str) -> str | None:
+    """The systemd service a process belongs to, from its cgroup."""
+    try:
+        with open(f"/proc/{pid}/cgroup", encoding="utf-8",
+                  errors="replace") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        _, _, rest = line.partition(":")
+        controller, _, path = rest.partition(":")
+        if controller not in ("", "name=systemd"):
+            continue
+        parts = path.split("/")
+        # A user's own services are not the machine's.
+        if any(p.startswith("user@") for p in parts):
+            return None
+        for part in parts:
+            if part.endswith(".service"):
+                return part
+    return None
+
+
+def running_units() -> dict[str, list[int]] | None:
+    """Every service that has a process, and which: what the kernel says,
+    for when systemctl does not. None: cannot tell on this machine."""
+    if not os.path.isdir("/run/systemd/system"):
+        return None
+    out: dict[str, list[int]] = {}
+    try:
+        pids = [int(p) for p in os.listdir("/proc") if p.isdigit()]
+    except OSError:
+        return None
+    if 1 not in pids:                       # not the whole machine
+        return None
+    for pid in pids:
+        unit = _unit_of(pid)
+        if unit and _start_ticks(pid):
+            out.setdefault(unit, []).append(pid)
+    # This runs as a service itself, or beside some: none at all means that
+    # they cannot be seen from here.
+    return out or None
+
+
+_UNIT_DIRS = ("/etc/systemd/system", "/run/systemd/system",
+              "/usr/lib/systemd/system", "/lib/systemd/system")
+
+
+def _names_of(unit: str) -> set[str]:
+    """A unit's file name, and the one it is only another name for."""
+    name = unit if "." in unit else unit + ".service"
+    out = {name}
+    for folder in _UNIT_DIRS:
+        path = os.path.join(folder, name)
+        if os.path.islink(path):
+            target = os.path.basename(os.path.realpath(path))
+            if target.endswith(".service"):     # not /dev/null: masked
+                out.add(target)
+    return out
 
 
 class UnitWatch:
@@ -213,18 +272,22 @@ class UnitWatch:
     for all of them.
 
     Not known is not down: when systemctl does not answer, the last known
-    state stands, for UNSURE_AFTER polls. After that the state is "unknown",
-    unless systemd's last word was that the unit does not run. Each status
+    state stands, for UNSURE_AFTER polls, and after that the state is
+    "unknown". But a service that has no process left is down whether or not
+    systemctl says so, and that is known at once from the kernel. Each status
     also has
       misses    polls in a row without an answer
       unsure    so many that it should be said
       known_at  when systemd last answered about it, None if never
-      gone      systemd does not answer, and the process it named has ended
+      alive     without an answer: does it have a process? None: cannot tell
+      pids      those processes, if they are not the one systemd had named
+      stopped   systemd's last word was that it does not run
     """
 
     def __init__(self, patience: int = UNSURE_AFTER):
         self.patience = patience
-        self._last: dict[str, tuple[dict, str | None]] = {}
+        # its status, the start of its process, the service that one is in
+        self._last: dict[str, tuple[dict, str | None, str | None]] = {}
         self._misses: dict[str, int] = {}
         # An applied change refreshes the status while a poll may be running.
         self._lock = threading.Lock()
@@ -233,37 +296,56 @@ class UnitWatch:
         """`between`: a look between two polls, for a page or after a change.
         That one does not count as another miss."""
         units = list(units)
-        shown = show_units(units, _STATUS)
+        shown = [p if p and p.get("ActiveState") else None
+                 for p in show_units(units, _STATUS)]
+        running = running_units() if None in shown else None
         with self._lock:
-            return [self._one(unit, props or {}, between)
+            return [self._one(unit, props) if props
+                    else self._unanswered(unit, running, between)
                     for unit, props in zip(units, shown, strict=True)]
 
-    def _one(self, unit: str, props: dict[str, str], between: bool) -> dict:
-        if props.get("ActiveState"):
-            sv = {**_status(unit, props), "misses": 0, "unsure": False,
-                  "known_at": time.time(), "gone": False}
-            self._misses[unit] = 0
-            self._last[unit] = dict(sv), (_start_ticks(sv["pid"])
-                                          if sv["pid"] else None)
-            return sv
+    def _one(self, unit: str, props: dict[str, str]) -> dict:
+        sv = {**_status(unit, props), "misses": 0, "unsure": False,
+              "known_at": time.time(), "alive": None, "pids": [],
+              "stopped": False}
+        self._misses[unit] = 0
+        pid = sv["pid"]
+        self._last[unit] = (dict(sv), _start_ticks(pid) if pid else None,
+                            _unit_of(pid) if pid else None)
+        return sv
+
+    def _unanswered(self, unit: str, running: dict[str, list[int]] | None,
+                    between: bool) -> dict:
         n = self._misses[unit] = max(1, self._misses.get(unit, 0)
                                      + (0 if between else 1))
         unsure = n >= self.patience
-        if unit not in self._last:
-            return {**_status(unit, {}), "misses": n, "unsure": unsure,
-                    "known_at": None, "gone": False}
-        was, ticks = self._last[unit]
-        sv = {**was, "misses": n, "unsure": unsure}
-        if sv["pid"] and _same_process(sv["pid"], ticks):
+        was, ticks, service = self._last.get(unit) or (
+            {**_status(unit, {}), "known_at": None, "pids": []}, None, None)
+        sv = {**was, "misses": n, "unsure": unsure, "alive": None}
+        ended = False
+        if sv["pid"] and ticks and _start_ticks(sv["pid"]) == ticks:
             started = process_start_time(sv["pid"])
-            sv.update(started_at=started, uptime_s=(
+            sv.update(alive=True, started_at=started, uptime_s=(
                 time.time() - started if started else None))
-        elif sv["pid"]:
-            # What systemd said last cannot be true any more.
-            sv.update(active_state="unknown", sub_state="", pid=0,
-                      started_at=None, uptime_s=None, start_key="", gone=True)
-        if unsure and unit_state(sv["active_state"], sv["sub_state"],
-                                 sv["pid"]) != "down":
+        else:
+            if running is not None:
+                sv["pids"] = [p for name in _names_of(unit) | {service}
+                              for p in running.get(name or "", ())]
+                sv["alive"] = bool(sv["pids"])
+            else:
+                ended = bool(sv["pid"])     # that much is known
+            if sv["pid"] or not was["known_at"]:
+                # What systemd said last cannot be true any more, or it never
+                # said anything.
+                sv.update(pid=0, started_at=None, uptime_s=None, start_key="",
+                          active_state="unknown", sub_state="")
+        sv["stopped"] = unit_state(sv["active_state"], sv["sub_state"],
+                                   sv["pid"]) == "down"
+        if sv["stopped"]:
+            pass
+        elif sv["alive"] is False or ended:
+            sv.update(active_state="inactive", sub_state="no process")
+        elif unsure:
             sv.update(active_state="unknown", sub_state="")
         sv.update(judged(sv["active_state"], sv["sub_state"], sv["pid"]))
         return sv
@@ -274,7 +356,8 @@ def accepts_connections(pid: int, port: int = 443) -> bool | None:
     or else does process `pid` listen on any port at all?
 
     Read from the kernel's tables. Connecting instead would leave a nameless,
-    failed connection in sniproxy's log every time. None: cannot tell.
+    failed connection in sniproxy's log every time. None: cannot tell. With
+    `port` 0 only what `pid` itself listens on counts.
     """
     sockets, known = set(), False
     for table in ("/proc/net/tcp", "/proc/net/tcp6"):

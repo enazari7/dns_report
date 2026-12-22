@@ -974,6 +974,17 @@ def create_app(cfg: Config) -> FastAPI:
                    else i18n.verdict_not_proxied())
 
         warns = []
+        if matched and spoofed is None:
+            why = results["A"]["error"]
+            warns.append(i18n.failed_with(
+                "This server's own DNS did not answer: clients that use it "
+                "may get no answer either",
+                "DNS خود این سرور جواب نداد؛ شاید کلاینت‌هایش هم جواب نگیرند",
+                why) if server == own else i18n.failed_with(
+                "The resolver did not answer, so it is not known where it "
+                "sends this name",
+                "resolver جواب نداد، پس معلوم نیست این نام را به کجا می‌برد",
+                why))
         if matched and spoofed is False:
             warns.append(i18n.warn_matched_not_spoofed(target, matched,
                                                        spoof_ip))
