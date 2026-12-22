@@ -4,6 +4,38 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.9.3]
+
+A patch release: docs that match the program, and tests that prove what they
+say. The program itself changes in words only.
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`.
+Nothing changes in dnsdist, unbound, sniproxy, the config or the stored data,
+and going back to 1.9.2 works.
+
+### Fixed
+- **Logs:** the warning that the fast-search days do not fit the limit names the
+  number of days its size is for: one more than the setting, because a log day
+  is a UTC day.
+- `doctor` names the panels as the menu does.
+
+### Docs
+- Every doc was read against the code. Corrected among others: which optional
+  parts open a packet or raw socket (the activity log, ping, the port watch),
+  the six calls of the signed API between two servers, what `--new-identity`
+  deletes, who sees the activity log, and the names of the panels.
+- New: what each of the three accounts sees, and a module map with every file.
+
+### Tests
+- Every route that can change something is found in the app itself and checked
+  for its CSRF token and its role, so a new one cannot be forgotten.
+- The ports the dashboard must never take are written out, and checked where the
+  config is loaded, at the start, in Settings, in the installer and in the demo.
+- More of what can go on trial, of the review of covered entries and of ping at
+  every interval.
+- No test depends on the time of day, the time zone or the speed of the machine.
+- The docs' module map, list of tests and tables are checked.
+
 ## [1.9.2]
 
 A patch release: one standard for the whole page, what the read-only account

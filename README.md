@@ -901,6 +901,7 @@ smartdns-dashboard/
 │   ├── test_core_paths.py      apply, both servers, restore: what is refused
 │   ├── test_restore_plan.py    restoring a backup through a preview
 │   ├── test_app.py             HTTP surface, auth, CSRF, i18n
+│   ├── test_routes.py          every changing route: its CSRF token and its role
 │   ├── test_sessions.py        signing in and out, and the sign-in limit
 │   ├── test_viewer_view.py     what the read-only account is shown
 │   ├── test_process_calls.py   how many processes a page load starts

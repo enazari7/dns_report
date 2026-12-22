@@ -213,3 +213,25 @@ def test_the_readme_does_not_name_a_wrong_number_of_tests():
         _read(ROOT / "README.md"))]
     assert [x for x in said if abs(x - n) > n / 10] == [], \
         f"there are {n} test functions"
+
+
+def test_the_tables_in_the_docs_are_whole():
+    """A paragraph between two rows ends the table: the rows after it are
+    shown as text. Every run of rows needs its header and as many cells."""
+    broken = []
+    docs = [*ROOT.glob("*.md"), *(ROOT / "docs").glob("*.md")]
+    assert len(docs) > 10
+    for path in docs:
+        fence, rows = False, []
+        for n, line in enumerate([*_read(path).splitlines(), ""], 1):
+            if line.lstrip().startswith("```"):
+                fence = not fence
+            if line.startswith("|") and not fence:
+                rows.append(re.sub(r"`[^`]*`|\\\|", "", line).count("|"))
+                if len(rows) == 2 and not re.fullmatch(r"\|[ :|-]+\|", line):
+                    broken.append(f"{path.name}:{n - 1} has no header")
+            elif rows:
+                if len(rows) < 3 or len(set(rows)) > 1:
+                    broken.append(f"{path.name}:{n - len(rows)}: {rows}")
+                rows = []
+    assert broken == []
