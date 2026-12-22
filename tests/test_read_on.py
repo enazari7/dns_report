@@ -324,7 +324,7 @@ def test_killed_again_and_again_while_the_logs_turn(cfg):
     """Recorder and dashboard as they run, with their threads and tasks,
     killed at any moment, some of the time not running at all, while the
     proxy goes on and its logs are renamed and truncated."""
-    rnd = random.Random(int(os.environ.get("SEED", "7")))
+    rnd = random.Random(7)
     now = time.time()
     proxy = Proxy(cfg, now)
 
