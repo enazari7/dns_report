@@ -85,7 +85,8 @@ kernel can drop at any time do not count for that; the chart shows them.
 
 **Activity log.** Only when it is on: the same problems as the head of the
 Logs place, none of its rows. It is critical when the recorder cannot capture,
-is not running or cannot write (with the reason and since when), or has stopped at
+is not running, has not reported within five minutes of the start, or cannot write
+(with the reason and since when), or has stopped at
 its size limit, and a warning when a day's file is damaged or could not be
 archived (it is left as it is, everything else goes on), when the
 disk will not hold the days it should, when it is near its limit (not with

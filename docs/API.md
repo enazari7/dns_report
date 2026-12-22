@@ -600,6 +600,12 @@ search when it starts a new one.
   the window is in it, at the time it began (`conn_before`: how many began
   before the window), unless it ended more than `long_s` (24 hours) after it.
   One that is still open is not in the log: sniproxy writes a line at the end.
+  If a day that may hold some of it cannot be read, the finding is `unread` and
+  names it, and there is no `clean`, `silent`, `site_ok` or `site_not_asked`.
+
+Since 1.9.5 a result has `warnings`, texts in both languages, when a day beside
+the range could not be read, and a name's profile has `notes` on what its numbers
+count. A day inside the range that cannot be read is an error.
 
 400 on a bad view, address, name or range.
 

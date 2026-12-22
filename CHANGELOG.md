@@ -24,9 +24,13 @@ sends an open ping alert once more.
   the log yet.
 - A connection is shown at the time it began on every day, also on days recorded
   before 1.9.2. One that ended more than 24 hours after the range is not found.
-- A filtered profile of a name says that its numbers are not filtered.
-- An export that cannot be read to the end says so in its last line, and is a
-  failure in the audit log.
+- When a day of the log cannot be read, searches, complaints, the newest rows and
+  the CSV say which one, and a complaint gives no all-clear.
+- A filtered profile of a name says that its numbers are not filtered, and when
+  they are of whole log days. A connection that crossed midnight UTC counts in
+  the hour in which it began, and an address once per hour.
+- An export that cannot be read to the end writes out what came before, says so in
+  its last line, and is a failure in the audit log.
 
 ### Recording
 - One damaged day, a full disk or a failed write no longer ends the recording.
@@ -37,8 +41,9 @@ sends an open ping alert once more.
 - It goes on writing while old days are archived, and a restart in the middle
   loses nothing that was recorded. Long connections are no longer dropped when
   the day they began on is archived.
-- When it is not running, Health, Logs and `activity status` say since when and
-  why, instead of "Recording".
+- When it is not running, or never reported since the dashboard started, Health,
+  Logs and `activity status` say since when and why, instead of "Recording".
+- Setting the server's clock back no longer pauses the recording.
 - The network buffer holds about eight seconds instead of 1.6, so a short stall
   loses no answers.
 
@@ -73,7 +78,8 @@ sends an open ping alert once more.
 - Failed sign-ins are counted for each account.
 - The API between two servers: limits for the size, number and time of requests.
 - The read-only account: details of the other server are left out everywhere; the
-  names of both servers are always shown, unless a name is an address.
+  names of both servers are always shown, unless a name is an address. A
+  difference from a server that is no longer the other one is not kept.
 - The names of ping problems.
 
 ### Update and command line
