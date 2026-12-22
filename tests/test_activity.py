@@ -482,6 +482,11 @@ def _audit(c):
 
 @pytest.fixture
 def seeded(act_cfg):
+    # The rows go back two minutes: in the first two minutes of a UTC day
+    # they would fall into two log days. Then wait until they fit in one.
+    into_day = int(time.time()) % 86400
+    if into_day < 125:
+        time.sleep(125 - into_day)
     now = int(time.time())
     w = store.Writer(act_cfg.activity_dir)
     w.add_dns(now - 120, CLIENT, "game.example.com", 1, 0, True)
