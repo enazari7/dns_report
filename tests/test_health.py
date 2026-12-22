@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import select
+import signal
 import subprocess
 import sys
 import threading
@@ -1310,35 +1312,57 @@ def test_commands_run_at_the_lowest_priority():
 
 @linux
 def test_a_command_that_takes_too_long_ends_with_all_its_children(tmp_path):
-    began, mark = time.monotonic(), tmp_path / "still-here"
-    with pytest.raises(subprocess.TimeoutExpired):
-        Quiet().run(["sh", "-c", f"(sleep 1.5; touch {mark}) & wait"],
-                    timeout=0.3)
-    assert time.monotonic() - began < 1.4
-    time.sleep(1.6)
-    assert not mark.exists()
+    """Each of them holds the writing end of a pipe, which says when the
+    last one is gone; by themselves they would be there for ten minutes."""
+    for timeout in (0.5, 5, 50):        # until it was up in time to be ended
+        started = tmp_path / f"started-{timeout}"
+        r, w = os.pipe()
+        try:
+            with pytest.raises(subprocess.TimeoutExpired):
+                Quiet().run(["sh", "-c", f"sleep 600 & (sleep 600; true) & "
+                             f"touch {started}; wait"],
+                            timeout=timeout, pass_fds=(w,))
+        finally:
+            os.close(w)
+        with os.fdopen(r, "rb") as end:
+            ended, _, _ = select.select([end], [], [], 20)
+            assert ended and end.read() == b""
+        if started.exists():
+            return
+    pytest.fail("the command never got to start its children")
 
 
 @linux
 def test_a_shutdown_does_not_wait_for_a_command():
+    """The command would take ten minutes. Waited for, it would be a
+    TimeoutExpired, not a Stopped."""
     quiet = Quiet()
-    threading.Timer(0.3, quiet.stop).start()
-    began = time.monotonic()
+
+    def stop_it_once_it_runs():
+        while quiet._proc is None:
+            time.sleep(0.01)
+        quiet.stop()
+    threading.Thread(target=stop_it_once_it_runs, daemon=True).start()
     with pytest.raises(Stopped):
-        quiet.run(["sleep", "20"], timeout=30)
-    with pytest.raises(Stopped):
-        quiet.run(["true"], timeout=30)
-    assert time.monotonic() - began < 5
+        quiet.run(["sleep", "600"], timeout=60)
+    with pytest.raises(Stopped):                # nor is a new one started
+        quiet.run(["true"], timeout=60)
 
 
 @linux
-def test_a_child_that_left_the_group_cannot_hang_the_checks():
+def test_a_child_that_left_the_group_cannot_hang_the_checks(tmp_path):
     """It keeps the output open after the group was killed: waiting for the
-    end of the output would wait for ever, and no check would run again."""
-    began = time.monotonic()
+    end of the output would wait for ever, and no check would run again.
+    So it is still there when the check has long been given up."""
+    pid = tmp_path / "pid"
     with pytest.raises(subprocess.TimeoutExpired):
-        Quiet().run(["sh", "-c", "setsid sleep 14 & sleep 30"], timeout=1)
-    assert time.monotonic() - began < 12
+        Quiet().run(["sh", "-c", f"setsid sh -c 'echo $$ > {pid}.new; mv "
+                     f"{pid}.new {pid}; exec sleep 40' & "
+                     f"while [ ! -e {pid} ]; do sleep 0.05; done; sleep 40"],
+                    timeout=2)
+    left = int(pid.read_text())
+    os.kill(left, 0)                    # raises if it is gone
+    os.kill(left, signal.SIGKILL)
 
 
 @linux

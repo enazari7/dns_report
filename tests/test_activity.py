@@ -17,6 +17,8 @@ import random
 import re
 import socket
 import struct
+import sys
+import threading
 import time
 from types import SimpleNamespace
 
@@ -268,11 +270,13 @@ def test_a_domain_matches_itself_and_what_is_under_it_only(tmp_path):
 
 
 def _fill(base, day_ts, n_ips=30):
+    """One second after the other from `day_ts`, all on its UTC day."""
+    last = day_ts - day_ts % 86400 + 86399
     w = store.Writer(base)
     for i in range(n_ips):
-        ip = f"198.51.100.{i + 1}"
-        w.add_dns(day_ts + i, ip, f"s{i % 5}.example.com", 1, 0, i % 2 == 0)
-        w.add_conn(day_ts + i, ip, f"s{i % 5}.example.com", 10, 20, 0.5, 0)
+        ip, t = f"198.51.100.{i + 1}", min(day_ts + i, last)
+        w.add_dns(t, ip, f"s{i % 5}.example.com", 1, 0, i % 2 == 0)
+        w.add_conn(t, ip, f"s{i % 5}.example.com", 10, 20, 0.5, 0)
     w.flush()
     w.close()
 
@@ -482,16 +486,20 @@ def _audit(c):
 
 @pytest.fixture
 def seeded(act_cfg):
-    # The rows go back two minutes: in the first two minutes of a UTC day
-    # they would fall into two log days. Then wait until they fit in one.
-    into_day = int(time.time()) % 86400
-    if into_day < 125:
-        time.sleep(125 - into_day)
+    # The last two minutes, but none of them on the day before: right after
+    # midnight UTC the rows would fall into two log days, and right after the
+    # server's own midnight they would not be today's.
     now = int(time.time())
+    here = time.localtime(now)
+    began = max(now - now % 86400, int(time.mktime(
+        (here.tm_year, here.tm_mon, here.tm_mday, 0, 0, 0, 0, 0, -1))))
+
+    def ago(s):
+        return max(now - s, began)
     w = store.Writer(act_cfg.activity_dir)
-    w.add_dns(now - 120, CLIENT, "game.example.com", 1, 0, True)
-    w.add_dns(now - 60, OTHER, "game.example.com", 1, 0, True)
-    w.add_conn(now - 50, CLIENT, "game.example.com", 9000, 800, 3.0, 0)
+    w.add_dns(ago(120), CLIENT, "game.example.com", 1, 0, True)
+    w.add_dns(ago(60), OTHER, "game.example.com", 1, 0, True)
+    w.add_conn(ago(50), CLIENT, "game.example.com", 9000, 800, 3.0, 0)
     w.flush()
     w.close()
     return act_cfg
@@ -1623,25 +1631,27 @@ def test_a_complaint_from_the_panel_is_audited_with_its_window(seeded):
 # searches run aside, and can be stopped
 # --------------------------------------------------------------------------
 
-def test_a_search_can_be_cancelled_and_stops_at_once(tmp_path):
+def test_a_search_can_be_cancelled_and_stops_at_once(tmp_path, wait_for):
+    """At its very next look: the work takes one step at a time here, each
+    when the test says so."""
     jobs = search.Jobs(str(tmp_path))
-    seen = []
+    seen, step = [], threading.Semaphore(0)
 
     def work(cancelled, progress):
         while not cancelled():
-            progress(1, 2)
-            time.sleep(0.01)
+            seen.append("step")
+            progress(len(seen), 9)
+            step.acquire()
         seen.append("stopped")
         return {"rows": []}
     job = jobs.run("me", _q(ip=CLIENT), work)
-    time.sleep(0.05)
-    assert not job.done
-    start = time.monotonic()
+    assert wait_for(lambda: seen == ["step"])
+    step.release()
+    assert wait_for(lambda: seen == ["step"] * 2)
+    assert not job.done and job.public()["progress"] == [2, 9]
     job.cancel.set()
-    while not job.done and time.monotonic() - start < 2:
-        time.sleep(0.01)
-    assert job.done and seen == ["stopped"]
-    assert time.monotonic() - start < 0.5
+    step.release()
+    assert wait_for(lambda: job.done) and seen == ["step"] * 2 + ["stopped"]
     assert job.public()["cancelled"] is True
     assert jobs.get("someone else", job.id) is None
 
@@ -1936,7 +1946,6 @@ def test_the_reader_keeps_reading_while_housekeeping_is_slow(act_cfg,
                                                              monkeypatch):
     """Archiving a busy day takes a minute or more; the kernel's ring holds
     a few seconds. The capture goes on, and so does the status file."""
-    import threading
     t = [time.time()]
     busy = threading.Event()
     done = threading.Event()
@@ -2086,9 +2095,11 @@ def test_an_export_is_a_job_that_stops_when_its_reader_goes_away(tmp_path):
     assert exp.count["rows"] < 4000
     # It is one of the session's jobs: a third one cancels it, the oldest.
     exp = search.Export(jobs, "me", base, q, limit=4000)
-    a = jobs.run("me", q, lambda c, p: (time.sleep(0.3), {})[1])
+    go_on = threading.Event()
+    a = jobs.run("me", q, lambda c, p: (go_on.wait(20), {})[1])
     jobs.run("me", q, lambda c, p: {})
     assert exp.job.cancel.is_set() and not a.cancel.is_set()
+    go_on.set()
 
 
 def test_an_export_is_audited_when_it_starts(seeded, monkeypatch):
@@ -2114,20 +2125,20 @@ def test_an_export_is_audited_when_it_starts(seeded, monkeypatch):
         assert "2 rows" in got[0][1]
 
 
-def _slow_blobs(monkeypatch, s=0.004):
-    """A slow disk: every blob takes a while to read."""
+def _watch_blobs(monkeypatch, each):
+    """Calls `each` before every blob that is read from the disk."""
     import zlib as real
 
-    class Slow:
+    class Watched:
         error = real.error
 
         @staticmethod
         def decompress(b):
-            time.sleep(s)
+            each()
             return real.decompress(b)
 
         compress = staticmethod(real.compress)
-    monkeypatch.setattr(store, "zlib", Slow)
+    monkeypatch.setattr(store, "zlib", Watched)
 
 
 def _many_ips(base, n=300):
@@ -2140,42 +2151,37 @@ def _many_ips(base, n=300):
 
 
 def test_a_search_of_a_fast_day_stops_when_cancelled(tmp_path, monkeypatch):
-    import threading
-
     from smartdns_dash.activity import views
     base = str(tmp_path)
     _many_ips(base)
-    _slow_blobs(monkeypatch)
+    read = []
+    _watch_blobs(monkeypatch, lambda: read.append(1))
     q = search.make_query("", "", T0 - 1800, T0 + 1800)
-    stop = threading.Event()
-    threading.Timer(0.1, stop.set).start()
-    began = time.monotonic()
-    got = views.time_slice(base, q, cancelled=stop.is_set)
-    assert time.monotonic() - began < 0.6              # not 300 blobs
-    assert got["cancelled"] and got["total"] < 300
+    assert views.time_slice(base, q)["total"] == len(read) == 300
+    read.clear()
+    # Cancelled while the 25th is read: it looks every few blobs.
+    got = views.time_slice(base, q, cancelled=lambda: len(read) >= 25)
+    assert 25 <= len(read) <= 25 + store.HotDay.CANCEL_EVERY < 100
+    assert got["cancelled"] and got["total"] == len(read)
 
 
-def test_a_third_search_cancels_the_oldest(tmp_path, monkeypatch):
+def test_a_third_search_cancels_the_oldest(tmp_path, monkeypatch, wait_for):
     from smartdns_dash.activity import views
     base = str(tmp_path)
     _many_ips(base)
-    _slow_blobs(monkeypatch, 0.002)
+    # None gets past its first blob before all three were asked for.
+    disk = threading.Event()
+    _watch_blobs(monkeypatch, lambda: disk.wait(20))
     q = search.make_query("", "", T0 - 1800, T0 + 1800)
     jobs = search.Jobs(base)
 
     def work(c, p):
         return views.time_slice(base, q, views.Filters(), c, p)
-    a = jobs.run("me", q, work)
-    time.sleep(0.05)
-    b = jobs.run("me", q, work)
-    time.sleep(0.05)
-    c = jobs.run("me", q, work)
-    for j in (a, b, c):
-        for _ in range(200):
-            if j.done:
-                break
-            time.sleep(0.02)
-    assert a.result["cancelled"] is True
+    a, b, c = (jobs.run("me", q, work) for _ in range(3))
+    assert not (a.done or b.done or c.done)
+    disk.set()
+    assert wait_for(lambda: a.done and b.done and c.done, 30)
+    assert a.result["cancelled"] is True and a.result["total"] < 300
     assert b.result["cancelled"] is False and c.result["cancelled"] is False
     assert b.result["total"] == c.result["total"] == 300
     assert jobs.run("other", q, lambda c_, p: {}).cancel.is_set() is False
@@ -2829,13 +2835,34 @@ def test_a_complaint_over_an_old_day_finds_the_long_connection(tmp_path):
 
 # -- retention to ten years, filters, archived seconds, paging, SQLite -------
 
+def _lines_run(call) -> int:
+    """How many lines of Python `call()` runs: how much work it is, on any
+    machine."""
+    n = 0
+
+    def tracer(frame, event, arg):
+        nonlocal n
+        n += event == "line"
+        return tracer
+    was = sys.gettrace()
+    sys.settrace(tracer)
+    try:
+        call()
+    finally:
+        sys.settrace(was)
+    return n
+
+
 def test_ten_years_kept_with_no_limit_are_ten_years(act_cfg):
     from smartdns_dash.activity import overview
     pol = store.Policy(30, 3660, 0, 0, "delete-oldest")
     rate = {"hot": 100 << 20, "archive": 50 << 20}
-    began = time.monotonic()
+    # The work grows with the days kept, not with their square.
+    quarter, whole = (_lines_run(lambda n=n: overview.plan(
+        {}, DAY, store.Policy(30, n, 0, 0, "delete-oldest"), 0, rate))
+        for n in (3660 // 4, 3660))
+    assert quarter > 1000 and whole < 6 * quarter, (quarter, whole)
     p = overview.plan({}, DAY, pol, 0, rate)
-    assert time.monotonic() - began < 1
     assert (p["steady_days"], p["stops_in"]) == (3660, None)
     assert p["steady_bytes"] == 31 * (100 << 20) + 3629 * (50 << 20)
     # A limit reached after the first 400 days is still found.

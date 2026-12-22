@@ -143,6 +143,18 @@ def test_an_expired_cookie_is_rejected(anon_client, cfg):
     assert r.status_code == 401
 
 
+def test_a_session_ends_when_its_hours_are_over(cfg, monkeypatch):
+    """Good to the last second, and not one longer."""
+    from smartdns_dash import auth
+    now = [1_800_000_000.0]
+    monkeypatch.setattr(auth.time, "time", lambda: now[0])
+    token = auth.make_token(cfg.secret_key, "admin", 12)
+    now[0] += 12 * 3600 - 1
+    assert auth.read_token(cfg.secret_key, token)["u"] == "admin"
+    now[0] += 2
+    assert auth.read_token(cfg.secret_key, token) is None
+
+
 # --------------------------------------------------------------------------
 # hardening
 # --------------------------------------------------------------------------
@@ -215,13 +227,39 @@ def test_watch_rejects_non_addresses(client):
 # read-only routes
 # --------------------------------------------------------------------------
 
-@pytest.mark.parametrize("path", [
-    "/api/status", "/api/feed", "/api/clients", "/api/domains",
-    "/api/backups", "/api/changes", "/api/portwatch", "/api/peer/probe",
-    "/api/watch", "/api/doctor",
+# The keys the page reads, and something true of this deployment.
+@pytest.mark.parametrize("path, keys, true", [
+    ("/api/status", "ts server domains services staleness trial",
+     lambda d, dep: d["server"]["port"] == 19443
+     and d["domains"]["count"] == 6),
+    ("/api/feed", "rows seq total",
+     lambda d, dep: [r["sni"] for r in d["rows"]] == ["sg.msdkfaas.com", ""]
+     and d["total"] == 2),
+    ("/api/clients", "clients",
+     lambda d, dep: [(c["client_ip"], c["count"], c["problems"])
+                     for c in d["clients"]] == [("198.51.100.20", 2, 1)]),
+    ("/api/domains", "path error entries duplicates invalid redundant",
+     lambda d, dep: d["path"] == str(dep.domains) and len(d["entries"]) == 6),
+    ("/api/backups", "dir backups",
+     lambda d, dep: d == {"dir": str(dep.backups), "backups": []}),
+    ("/api/changes", "changes", lambda d, dep: d == {"changes": []}),
+    ("/api/portwatch", "running rows error available config_enabled",
+     lambda d, dep: d["running"] is False and d["rows"] == []),
+    ("/api/peer/probe", "enabled reachable message paste_hint",
+     lambda d, dep: not d["enabled"] and "paste" in d["message"]["en"]),
+    ("/api/watch", "client_ip cache",
+     lambda d, dep: d == {"client_ip": None, "cache": None}),
+    ("/api/doctor", "port dns_stack listeners paths tools console_key",
+     lambda d, dep: d["port"]["port"] == 19443
+     and str(dep.domains) in [p["path"] for p in d["paths"]]),
 ])
-def test_read_routes_are_200(client, path):
-    assert client.get(path).status_code == 200
+def test_read_routes_answer_with_what_the_page_reads(
+        client, deployment, path, keys, true):
+    r = client.get(path)
+    assert r.status_code == 200, r.text
+    got = r.json()
+    assert set(keys.split()) <= got.keys()
+    assert true(got, deployment), got
 
 
 def test_healthz_needs_no_auth(cfg, client_from):
@@ -383,7 +421,8 @@ def test_preview_warns_on_a_bare_root(client):
     assert len(d["warnings"]) >= 2
 
 
-def test_apply_requires_the_typed_domain(client):
+def test_apply_requires_the_typed_domain(client, deployment):
+    before = deployment.domains.read_text()
     p = client.post("/api/domains/preview",
                     json={"action": "add", "domain": "dl.newgame.net"},
                     headers=client.h).json()
@@ -391,12 +430,15 @@ def test_apply_requires_the_typed_domain(client):
                       json={"token": p["token"], "confirm": "wrong"},
                       headers=client.h)
     assert bad.status_code == 400
+    assert "dl.newgame.net" in bad.json()["detail"]["en"]
+    assert deployment.domains.read_text() == before
     # a typo must not burn the plan
     good = client.post("/api/domains/apply",
                        json={"token": p["token"],
                              "confirm": "dl.newgame.net"},
                        headers=client.h)
-    assert good.status_code == 200
+    assert good.status_code == 200 and good.json()["ok"] is True
+    assert "\ndl.newgame.net  # added" in deployment.domains.read_text()
 
 
 def test_apply_with_an_unknown_token_is_refused(client):

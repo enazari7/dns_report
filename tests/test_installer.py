@@ -381,6 +381,19 @@ def test_a_new_config_can_listen_everywhere_behind_a_proxy(new_config):
     assert c.allow_ips == []
 
 
+def test_a_new_config_never_has_a_port_of_the_dns_stack(
+        new_config, capsys, stack_ports):
+    """The one that was asked for is refused, with what it belongs to, and
+    a free one is taken in its place."""
+    from smartdns_dash.config import load
+    for port in stack_ports:
+        new_config(port=str(port), force_config=True)
+        out = capsys.readouterr()
+        assert (f"port {port} rejected: port {port} belongs to"
+                in out.out + out.err), port
+        assert load(str(new_config.path)).port not in (*stack_ports, 0)
+
+
 def test_a_config_that_does_not_load_is_not_saved(new_config, capsys):
     with pytest.raises(SystemExit):
         new_config(name="dns-01\nnot a setting")
@@ -584,7 +597,7 @@ def updating(own_lock):
     os.close(updater._lock_fd)
 
 
-def test_an_install_by_hand_waits_for_the_update(
+def test_an_install_by_hand_is_refused_during_an_update(
         installer_module, own_lock, updating, monkeypatch, capsys):
     monkeypatch.setattr(installer_module, "LOCK", own_lock)
     with pytest.raises(SystemExit):
@@ -660,7 +673,7 @@ def test_the_installer_finds_the_lists_lock_where_the_app_does(
         dom.lock_path(Config(path="").domains)
 
 
-def test_an_install_by_hand_waits_for_a_change_of_the_list(
+def test_an_install_is_refused_when_a_change_of_the_list_does_not_end(
         installer_module, own_lock, deployment, monkeypatch, capsys):
     from smartdns_dash.sources import domains as dom
     monkeypatch.setattr(installer_module, "LOCK", own_lock)
@@ -703,7 +716,7 @@ def test_the_install_the_updater_starts_does_not_wait_for_the_list(
     assert getattr(installer_module, "LIST_FD", None) is None
 
 
-def test_an_install_waits_for_a_settings_change_on_trial(
+def test_an_install_is_refused_during_a_settings_trial(
         installer_module, deployment, tmp_path, monkeypatch, capsys):
     from smartdns_dash import settings
     pw = tmp_path / "pw"

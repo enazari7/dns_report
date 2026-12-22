@@ -255,7 +255,7 @@ def test_an_open_page_of_a_removed_address_gets_nothing_more(
         assert ended
 
 
-def test_a_second_change_waits_for_the_first(cfg, signed_in):
+def test_a_second_change_is_refused_while_the_first_is_on_trial(cfg, signed_in):
     with signed_in(cfg) as c:
         c.do("access/apply", allow_ips=["203.0.113.4"])
         r = c.do("access/apply", allow_ips=["203.0.113.5"])
@@ -292,6 +292,23 @@ def test_the_form_has_the_refusals_of_the_command_line(
     assert _ini(cfg.path) == before
 
 
+def test_the_form_never_takes_a_port_of_the_dns_stack(
+        cfg, signed_in, audit, stack_ports):
+    before = _ini(cfg.path)
+    with signed_in(cfg) as c:
+        restarts = []
+        c.app.app.state.dash.trial.restart = lambda: restarts.append(1)
+        for n, port in enumerate(stack_ports, 1):
+            for how in ("preview", "apply"):
+                r = c.do("access/" + how, port=port)
+                assert r.status_code == 400, (port, r.text)
+                assert (f"port {port} belongs to"
+                        in r.json()["detail"]["en"]), port
+            assert audit(c) == [("settings:access", "refused")] * 2 * n
+        assert restarts == []
+    assert _ini(cfg.path) == before
+
+
 def test_only_what_can_cut_the_operator_off_is_on_trial(cfg, signed_in, audit):
     """The proxy's address decides who is whom. Without an allow-list that
     shuts nobody out; with one it may."""
@@ -317,6 +334,97 @@ def test_only_what_can_cut_the_operator_off_is_on_trial(cfg, signed_in, audit):
         assert c.do("access/apply", trusted_proxy="192.0.2.21").json()["trial"]
         r = c.do("access/apply", trusted_proxy="192.0.2.22")
         assert r.status_code == 400 and "waiting" in r.json()["detail"]["en"]
+
+
+# Everything that can go on trial, and what the config had before it.
+TRIALS = {
+    "allow-list": ({}, {"allow_ips": [OUTSIDE]}),
+    "port": ({}, {"port": 19450}),
+    "address": ({}, {"listen": "0.0.0.0"}),
+    "address-port-list": ({}, {"listen": "0.0.0.0", "port": 19450,
+                               "allow_ips": [OUTSIDE]}),
+    "proxy": ({"allow_ips": f"{OUTSIDE}, 127.0.0.1"},
+              {"trusted_proxy": "192.0.2.21"}),
+    "proxy-off": ({"allow_ips": f"{OUTSIDE}, 127.0.0.1",
+                   "behind_proxy": "true",
+                   "forwarded_allow_ips": "192.0.2.21"},
+                  # The proxy's address is not on the list: that is asked.
+                  {"trusted_proxy": "", "confirm": "127.0.0.1"}),
+}
+
+
+def _access(cfg) -> tuple:
+    return (cfg.bind, cfg.port, cfg.allow_ips, cfg.behind_proxy,
+            cfg.forwarded_allow_ips, cfg.exposed)
+
+
+@pytest.mark.parametrize("how", ["keep", "undo", "nobody decides"])
+@pytest.mark.parametrize("kind", TRIALS)
+def test_whatever_goes_on_trial_is_kept_or_comes_back_whole(
+        cfg, signed_in, audit, monkeypatch, wait_for, kind, how):
+    start, body = TRIALS[kind]
+    if start:
+        configure(cfg, **start)
+    before, was = _ini(cfg.path), _access(cfg)
+    if how == "nobody decides":
+        monkeypatch.setattr(settings, "WINDOW_S", 0.3)
+    restarts = []
+
+    def restart():
+        restarts.append(1)
+        start_again(cfg)
+    with signed_in(cfg) as c:
+        c.app.app.state.dash.trial.restart = restart
+        r = c.do("access/apply", **body)
+        assert r.status_code == 200, r.text
+        trial = r.json()["trial"]
+        assert trial and trial["by"] == "admin"
+        # Only an allow-list alone counts without a restart.
+        starts = 0 if kind == "allow-list" else 1
+        assert len(restarts) == starts
+        if how == "nobody decides":
+            assert wait_for(lambda: audit(c)[0] == (
+                "settings:access", "reverted"))
+            outcome = "reverted"
+        else:
+            # What it is on trial with is what runs, and what the file says.
+            now = _access(cfg)
+            assert now != was and _access(load(cfg.path)) == now
+            assert c.do("access/" + how, id=trial["id"]).status_code == 200
+            outcome = {"keep": "kept", "undo": "undone"}[how]
+        assert audit(c) == [("settings:access", outcome),
+                            ("settings:access", "applied")]
+        last = c.get("/api/settings").json()["last_trial"]
+        assert (last["id"], last["outcome"]) == (trial["id"], outcome)
+        assert c.get("/api/status").json()["trial"] is None
+    assert settings.pending(cfg.path) is None
+    if how == "keep":
+        assert _access(cfg) == _access(load(cfg.path)) == now
+        assert len(restarts) == starts
+    else:
+        assert _ini(cfg.path) == before and _access(cfg) == was
+        assert len(restarts) == 2 * starts
+
+
+def test_what_else_is_saved_during_a_trial_outlives_its_undoing(
+        cfg, signed_in, audit):
+    """The role, the other server and the ping targets shut nobody out: they
+    are saved at once, trial or not, and undoing takes back only the port."""
+    with signed_in(cfg) as c:
+        c.app.app.state.dash.trial.restart = lambda: start_again(cfg)
+        port = cfg.port
+        trial = c.do("access/apply", port=19450).json()["trial"]
+        for path, body in (("health", {"role": "heavy-only"}), ("peer", PEER),
+                           ("ping", {"interval": 30, "targets": []})):
+            r = c.do(path, **body)
+            assert r.status_code == 200, (path, r.text)
+            assert c.get("/api/settings").json()["access"]["trial"][
+                "id"] == trial["id"], path
+        r = c.do("access/undo", id=trial["id"])
+        assert r.status_code == 200, r.text
+        for now in (cfg, load(cfg.path)):
+            assert (now.port, now.health_role, now.peer_host,
+                    now.ping_interval) == (port, "heavy-only", PEER["host"], 30)
 
 
 def test_no_change_of_any_kind_while_another_one_is_on_trial(cfg, signed_in):
@@ -697,7 +805,7 @@ def test_no_restart_while_anything_waits_in_the_file(cfg, signed_in, key,
         assert "not active yet" in r.json()["detail"]["en"]
 
 
-def test_an_undo_that_restarts_waits_for_what_came_into_the_file(
+def test_an_undo_that_restarts_is_refused_when_the_file_has_more_changes(
         cfg, signed_in):
     with signed_in(cfg) as c:
         c.app.app.state.dash.trial.restart = lambda: start_again(cfg)

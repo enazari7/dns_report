@@ -315,7 +315,8 @@ def save(c, *targets, interval=10):
         "interval": interval, "targets": list(targets)})
 
 
-def test_saving_takes_effect_at_once(client, cfg, quiet, monkeypatch):
+def test_saving_takes_effect_at_once(client, cfg, quiet, monkeypatch,
+                                     wait_for):
     state = client.app.state.dash
     monkeypatch.setattr(state.trial, "restart", lambda: pytest.fail(
         "a new ping target needs no restart"))
@@ -325,9 +326,7 @@ def test_saving_takes_effect_at_once(client, cfg, quiet, monkeypatch):
     t, = load(cfg.path).ping_targets
     assert (t.host, t.label, t.warn_ms) == ("198.51.100.40", "Tunnel exit",
                                             160.0)
-    until = time.monotonic() + 5
-    while state.pinger is None and time.monotonic() < until:
-        time.sleep(0.02)
+    assert wait_for(lambda: state.pinger is not None)
     assert (state.pinger.targets, state.pinger.interval) == ([t], 15)
     entry = client.get("/api/audit").json()["entries"][0]
     assert (entry["action"], entry["outcome"]) == ("settings:ping", "applied")
@@ -339,9 +338,9 @@ def test_saving_takes_effect_at_once(client, cfg, quiet, monkeypatch):
     first = state.pinger
     assert save(client).status_code == 200
     assert load(cfg.path).ping_targets == []
-    while state.pinger is not None and time.monotonic() < until:
-        time.sleep(0.02)
-    assert state.pinger is None and all(t.done() for t in first._tasks)
+    # With a time of its own: what the first wait took is not taken off it.
+    assert wait_for(lambda: state.pinger is None)
+    assert wait_for(lambda: all(t.done() for t in first._tasks))
 
 
 @pytest.mark.parametrize("interval", [4, 61, "x", None])
@@ -842,3 +841,113 @@ def test_no_answer_says_how_long_as_the_rule_counts(cfg, interval, dead,
     assert f"for at least {says} minutes" in p.detail["en"]
     assert f"دست‌کم {'۰۱۲۳۴۵۶۷۸۹'[says]} دقیقه" in p.detail["fa"]
     assert "three" not in p.detail["en"] and "سه دقیقه" not in p.detail["fa"]
+
+
+# -- every interval that can be set, from the probe to the tile (1.9.3) ------
+
+# What each probe finds, by how many minutes ago it was sent (0: the minute
+# that is not over yet) and which one of the n of its minute it is; then the verdict at
+# 5, 10, 30 and 60 s: (level, why, the number of the badge).
+OK = ("ok", "", 50.0)
+DOWN = ("bad", "down", 100.0)
+FEEDS = {
+    "fine": (lambda ago, i, n: 50, [OK] * 4),
+    "one slow answer": (lambda ago, i, n: 353 if (ago, i) == (1, 0) else 50,
+                        [OK] * 4),
+    "slow for two minutes": (lambda ago, i, n: 200 if ago <= 2 else 50,
+                             # The number is of three minutes, two are slow.
+                             [("ok", "", 200.0)] * 4),
+    "slow for three": (lambda ago, i, n: 200 if ago <= 3 else 50,
+                       [("bad", "slow", 200.0)] * 4),
+    "a little slow for three": (lambda ago, i, n: 100 if ago <= 3 else 50,
+                                [("warn", "slow", 100.0)] * 4),
+    "slow until three ago": (lambda ago, i, n: 50 if ago <= 3 else 200, [OK] * 4),
+    # Two minutes without an answer are no news at any interval, three are,
+    # but at 60 s they are three packets: there it takes six. Until then the
+    # badge has no number, for nothing answered.
+    "dead for two": (lambda ago, i, n: None if ago <= 2 else 50, [OK] * 4),
+    "dead for three": (lambda ago, i, n: None if ago <= 3 else 50,
+                       [DOWN] * 3 + [("ok", "", None)]),
+    "dead for four": (lambda ago, i, n: None if ago <= 4 else 50,
+                      [DOWN] * 3 + [("bad", "loss", 26.7)]),     # 4 of 15
+    "dead for six": (lambda ago, i, n: None if ago <= 6 else 50, [DOWN] * 4),
+    # One packet a minute, all the time: 1 of 12, 1 of 6, 1 of 2 - and at
+    # 60 s, where that would be every one, in every second minute.
+    "one lost a minute": (
+        lambda ago, i, n: None if i == 1 or (i, ago % 2, n) == (0, 1, 1) else 50,
+        [("warn", "loss", 8.3), ("bad", "loss", 16.7), ("bad", "loss", 50.0),
+         ("bad", "loss", 53.3)]),
+    # Four in a quarter of an hour: chance with 180 packets, a warning with
+    # 90, critical with 30 and with 15. Three are never news.
+    "four lost": (lambda ago, i, n: None if i == 0 and ago in (2, 5, 8, 11)
+                  else 50, [OK, ("warn", "loss", 4.4), ("bad", "loss", 13.3),
+                            ("bad", "loss", 26.7)]),
+    "three lost": (lambda ago, i, n: None if i == 0 and ago in (2, 5, 8)
+                   else 50, [OK] * 4),
+    "four lost, long ago": (lambda ago, i, n: None if i == 0 and ago in (
+        17, 20, 23, 26) else 50, [OK] * 4),
+}
+
+
+@pytest.mark.parametrize("interval", [5, 10, 30, 60])
+@pytest.mark.parametrize("feed", FEEDS)
+def test_the_newest_answer_the_badge_and_the_health_tile_agree(
+        tmp_path, monkeypatch, feed, interval):
+    """Forty minutes through the prober itself, at each interval: what the
+    Overview draws, the check in Health and `status --json` are one verdict,
+    also from the history alone, as after a restart."""
+    find, verdicts = FEEDS[feed]
+    want = verdicts[[5, 10, 30, 60].index(interval)]
+    n = 60 // interval
+    end = 1_800_000_000                         # when the last minute is over
+    clock = [0.0]
+    monkeypatch.setattr(ping.time, "time", lambda: clock[0])
+    cfg = Cfg(T, interval=interval)
+    store = Store(str(tmp_path / "h.db"), 14)
+    clock[0] = end - 40 * 60
+
+    async def keep(rows):
+        store.add_ping([(t.key, m.ts, m.rtts.tobytes()) for t, m in rows])
+    p = ping.Prober([T], interval, keep)
+    for ago in range(40, -1, -1):
+        for i in range(n if ago else 1):
+            clock[0] = end - 60 * ago + i * interval + 0.5
+            ms = found = find(ago, i, n)
+            p._note(T, None if ms is None else ms / 1000)
+    clock[0] = now = end + 3.5
+
+    x, = ping.view(cfg, store, p, 1, now=now)["targets"]
+    state = x["state"]
+    assert (state["level"], state["why"], state["value"]) == want
+    # The newest answer is the one that was just noted: where the target
+    # answers, up or slow, it is the badge's own number, and where it is
+    # down there is none.
+    assert (x["now"], x["now_age"]) == (found, 3)
+    if found is not None and state["why"] in ("", "slow"):
+        assert x["now"] == state["value"]
+    if state["why"] == "down":
+        assert x["now"] is None
+
+    def tile(store, live):
+        r = checks.ping(checks.Look(
+            cfg, None, None, resources.Sampler(store), checks.ErrorCounter(),
+            now=now, ping_live=live))
+        assert r.level == ""                    # it follows from the problems
+        assert [q.severity for q in r.problems] == {
+            "ok": [], "warn": ["warning"], "bad": ["critical"]}[state["level"]]
+        return r.problems
+    for problem in tile(store, ping.live_of(p)):
+        said = problem.short["en"]
+        assert said == {
+            "slow": f"Target 1: {state['value']:.0f} ms",
+            "loss": f"Target 1: {state['value']:g}% lost",
+            "down": "Target 1: no answer"}[state["why"]]
+    b, = ping.brief(cfg, store, now, ping.live_of(p))["targets"]
+    assert (b["level"], b["why"]) == (state["level"], state["why"])
+
+    # After a restart: nothing in memory, the same from the history.
+    asyncio.run(p.keep())
+    again, = ping.view(cfg, store, None, 1, now=now)["targets"]
+    assert again["state"] == state and again["now"] is None
+    tile(store, {})
+    store.close()
