@@ -33,7 +33,7 @@ test: dev
 lint: dev
 	$(BIN)/ruff check src tests tools/build_installer.py
 	$(BIN)/ruff check --select F,E9 tools/installer_template.py
-	node --check src/smartdns_dash/static/app.js
+	for f in src/smartdns_dash/static/*.js; do node --check $$f || exit 1; done
 	node .github/scripts/check-i18n.mjs
 	node --test tests/frontend.test.mjs
 

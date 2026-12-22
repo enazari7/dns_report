@@ -551,11 +551,14 @@ def problems(h: dict, cfg: Config) -> list[dict]:
                      "رفتن‌ها خودش پاک می‌شود.")})
     pl = h["plan"]
     if h["enabled"] and not pl["fast_fits"]:
+        # The days fast_bytes is for: a log day is a UTC day, so one more.
+        fast = min(h["policy"]["hot_days"] + store.HOT_EXTRA,
+                   h["policy"]["keep_days"])
         out.append({"level": "warn", "code": "fast_too_big", "text": M(
-            f"{h['policy']['hot_days']} fast-search days take about "
+            f"{fast} fast-search days take about "
             f"{pl['fast_bytes'] / GB:.1f} GB at today's rate, more than the "
             "limit.",
-            f"{i18n.fa(h['policy']['hot_days'])} روز جست‌وجوی سریع با آهنگ "
+            f"{i18n.fa(fast)} روز جست‌وجوی سریع با آهنگ "
             f"امروز حدود {i18n.fa(round(pl['fast_bytes'] / GB, 1))} گیگابایت "
             "می‌شود، بیشتر از حد."),
             "fix": M("Lower the fast-search days or raise the limit, or "

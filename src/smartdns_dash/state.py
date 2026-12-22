@@ -280,9 +280,11 @@ class Watches:
 
 
 class AppState:
-    # One thread for each background poller (logs, grepq, status, peer,
-    # resources, health): a poller never waits for a thread that a slow call
-    # from a page (an apply, SSH, dig, a probe) holds in the shared pool.
+    # The background pollers' own threads (logs, grepq, status, peer, resources,
+    # health, the ping minutes, a moved peer): a poller never waits for a
+    # thread that a slow call from a page (an apply, SSH, dig, a probe) holds in
+    # the shared pool. Fewer than pollers: they seldom work at once, and one
+    # that finds no thread free is a little late.
     POLLERS = 6
     CONSOLE_RECHECK_S = 60
     # How long a passed SSH test of the peer counts.

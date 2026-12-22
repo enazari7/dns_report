@@ -458,11 +458,33 @@ test('the form shows the list of allowed addresses as it is saved', () => {
   }
 });
 
-test('no script replaces a function of another one', () => {
-  /* They share one scope, so the later one would win without a word. */
-  const names = ['common.js', 'app.js', 'chart.js', 'overview.js', 'health.js', 'settings.js', 'ping.js'].flatMap((f) =>
-    [...readFileSync(new URL(f, STATIC), 'utf8').matchAll(/^(?:async )?function (\w+)/gm)].map((m) => m[1]));
-  assert.deepEqual(names.filter((n, i) => names.indexOf(n) !== i), []);
+test('no two scripts define the same global', () => {
+  /* They share one scope: the later function would win without a word, and a
+     second const or let of a name stops the whole script. Every script of the
+     folder, so that a new one is looked at too. */
+  const files = readdirSync(STATIC).filter((f) => f.endsWith('.js'));
+  assert.ok(['app.js', 'common.js', 'logs.js', 'ping.js'].every((f) => files.includes(f)), files.join());
+  const where = {};
+  for (const f of files) {
+    const src = readFileSync(new URL(f, STATIC), 'utf8');
+    for (const [, name] of src.matchAll(/^(?:async )?(?:function\*?|class) *(\w+)/gm)) (where[name] ||= []).push(f);
+    for (const [, rest] of src.matchAll(/^(?:const|let|var) +(.*)$/gm)) {
+      /* `let A = null, B = null;` and `const { a, b } = x;` name two each. */
+      const names = /^[{[]/.test(rest) ? rest.slice(1).split(/[}\]]/)[0].split(',').map((x) => x.split(':').pop().split('=')[0].trim())
+        : [rest.match(/^[\w$]+/)[0], ...(/[({[`'"]/.test(rest) ? [] : [...rest.matchAll(/, *(\w+)/g)].map((m) => m[1]))];
+      names.forEach((name) => (where[name] ||= []).push(f));
+    }
+  }
+  assert.ok(where.applyRole && where.STR && where.REGISTRY, 'they are found');
+  assert.deepEqual(Object.entries(where).filter(([, f]) => f.length > 1), []);
+});
+
+test('every script of the folder is one that a page loads', () => {
+  const pages = new URL('../templates/', STATIC);
+  const loaded = readdirSync(pages).flatMap((f) =>
+    [...readFileSync(new URL(f, pages), 'utf8').matchAll(/<script src="[^"]*static\/([\w.]+\.js)/g)].map((m) => m[1]));
+  const files = readdirSync(STATIC).filter((f) => f.endsWith('.js') && f !== 'sw.js');   // the service worker
+  assert.deepEqual([...new Set(loaded)].sort(), files.sort());
 });
 
 /* ================= the other answers in the wrong order ================= */
@@ -895,7 +917,7 @@ test('the sync preview tells names that change apart from comments', async () =>
   assert.doesNotMatch(out, /id="syncShrink"/);
 });
 
-test('the sync waits for the other server\'s name, and a big cut for a second word', async () => {
+test('the sync button is off until the other server\'s name is typed, and for a big cut a second word', async () => {
   const p = openPage();
   p.run("LANG = 'en'");
   p.run(`renderSync(${JSON.stringify(SYNC)})`);
@@ -1536,7 +1558,7 @@ test('the port watch does not go on asking while the page is hidden, and does wh
   assert.deepEqual(back.map((x) => x.path), ['/api/portwatch']);
 });
 
-test('Start of the port watch waits for the first word of the server', async () => {
+test('Start of the port watch is off until the server has said that it can', async () => {
   const html = readFileSync(new URL('../templates/_panels.html', STATIC), 'utf8');
   assert.match(html, /<button id="pwStart"[^>]*\bdisabled\b/);
   const p = openPage();
@@ -1724,4 +1746,79 @@ test('a wrong word keeps the restore ready to try again', async () => {
   const [again] = await p.asked(() => p.$('bkGo').dispatchEvent({ type: 'click' }));
   await again.reply({ ok: true, steps: [{ name: 'backup-current', ok: true, detail: 'x' }], error: null });
   assert.match(p.$('bkOut').innerHTML, /class="alert ok"/);
+});
+
+/* ================= the read-only account's page (1.9.3) ================= */
+
+/** The page of an account, with the controls of the real template that change
+ *  something. `more()` is one that is drawn later. */
+function openAs(role) {
+  const html = readFileSync(new URL('../templates/_panels.html', STATIC), 'utf8');
+  const ids = [...html.matchAll(/<(?:button|input|select|textarea)\b[^>]*\bdata-writes\b[^>]*>/g)]
+    .map((m) => m[0].match(/\bid="(\w+)"/)[1]);
+  assert.ok(ids.length > 20 && ids.includes('addPreview') && ids.includes('setAccessGo'));
+  const list = ids.map(() => new Element());
+  const p = openPage({ body: { role }, all: { '[data-writes]': list } });
+  /* The page finds the same controls by their ids. */
+  ids.forEach((id, i) => { list[i] = p.$(id); });
+  p.run('applyRole()');
+  return { ...p, controls: () => ids.map((id) => [id, p.$(id)]),
+    more: () => { const el = new Element(); list.push(el); return el; } };
+}
+
+/** What the page is told and draws, one after the other. */
+const DRAWN = (role) => [
+  `SET = ${JSON.stringify({ ...SETTINGS, peer: { ...SETTINGS.peer, enabled: true, host: '192.0.2.2', withheld: role === 'viewer' } })}; drawSettings()`,
+  "UPD = { latest: '9.9.9', current: '1.0.0', newer: true, run: null }; drawSettings()",
+  "GROUPS = { groups: [{ name: 'games', active: ['b.example.com'], disabled: ['a.example.com'], total: 2 }], disabled: [{ suffix: 'a.example.com' }] }; renderGroups()",
+  'renderPortwatch({ running: false, available: true, config_enabled: true, rows: [] })',
+  'redrawAll()',
+];
+
+test('the read-only account: every control that changes something is off, and says why', () => {
+  for (const lang of ['en', 'fa']) {
+    const p = openAs('viewer');
+    p.run(`LANG = '${lang}'; applyRole()`);
+    const why = p.run("t('role.viewerHint')");
+    assert.ok(why.length > 20);
+    assert.equal(p.$('roleChip').textContent, p.run("t('role.viewer')"));
+    assert.equal(p.$('roleChip').className, 'chip warn');
+    assert.equal(p.$('roleChip').title, why);
+    const off = (when) => {
+      for (const [id, el] of p.controls()) assert.deepEqual([el.disabled, el.title], [true, why], `${id} ${when}`);
+    };
+    off('at the opening');
+    for (const code of DRAWN('viewer')) {
+      const drawn = p.more();
+      p.run(code);
+      off(`after ${code.slice(0, 40)}`);
+      if (!code.startsWith('renderPortwatch')) assert.equal(drawn.disabled, true, `drawn by ${code.slice(0, 40)}`);
+    }
+    /* What is drawn into a list is off from the start. */
+    assert.match(p.$('disabledBox').innerHTML, /<button class="ghost" data-writes disabled data-en="a\.example\.com"/);
+  }
+});
+
+test('the read-only account is told on four panels what ••• stands for', () => {
+  const panels = ['tab-settings', 'tab-health', 'tab-events', 'tab-audit'];
+  const [viewer, operator] = [openAs('viewer'), openAs('operator')];
+  for (const id of panels) {
+    assert.match(viewer.$(id).innerHTML, /^<p class="hint ro-hint" data-i18n="ro\.hidden">•••/, id);
+    assert.doesNotMatch(operator.$(id).innerHTML, /ro-hint/, id);
+  }
+});
+
+test('the operator: nothing is off for the role, and no chip', () => {
+  const p = openAs('operator');
+  const on = (id, when) => assert.deepEqual([p.$(id).disabled, p.$(id).title], [false, ''], `${id} ${when}`);
+  assert.equal(p.$('roleChip').className, 'chip hidden');
+  assert.equal(p.$('roleChip').textContent, '');
+  p.controls().forEach(([id]) => on(id, 'at the opening'));
+  for (const code of DRAWN('operator')) {
+    const drawn = p.more();
+    p.run(code);
+    assert.deepEqual([drawn.disabled, drawn.title], [false, ''], code.slice(0, 40));
+  }
+  for (const id of ['addPreview', 'pwStart', 'setAllow', 'setPeerHost', 'setPeerTest', 'setPairGo', 'updCheck']) on(id, 'after all is drawn');
+  assert.match(p.$('disabledBox').innerHTML, /<button class="ghost" data-writes data-en="a\.example\.com"/);
 });

@@ -110,8 +110,10 @@ If you change a parser, add the input that motivated the change as a test case.
 
 ## Translations
 
-Static UI strings live in the `STR` catalog in `static/app.js` as
-`[english, persian]` pairs. Text the server generates lives in `i18n.py` and is
+Static UI strings live in the `STR` catalog in `static/app.js`, and those of the
+Logs place in `static/logs.js`, as `[english, persian]` pairs. Numbers, sizes,
+dates and times go through `static/common.js`, never through a formatter of
+your own. Text the server generates lives in `i18n.py` and is
 returned as `{"en": ..., "fa": ...}` so the browser can switch languages without
 refetching.
 
@@ -137,7 +139,7 @@ servers are sometimes reachable only through a file-transfer client that
 corrupts binaries, and a single `.py` file survives that.
 
 It is in `.gitignore`. **Never edit it directly** - change the real files and
-run `make installer`. CI builds and installs it on every push, and a release
+run `make installer`. CI builds and installs it on every pull request, and a release
 builds it again and attaches it, so neither depends on someone remembering to
 regenerate it.
 

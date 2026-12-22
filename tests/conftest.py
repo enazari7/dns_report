@@ -380,6 +380,14 @@ def no_login_delay(monkeypatch):
 # helpers, as fixtures
 # --------------------------------------------------------------------------
 
+@pytest.fixture
+def stack_ports():
+    """The ports the dashboard must never take: SSH, DNS, sniproxy (80, 443),
+    dnsdist's console and web API, node_exporter. Written out here and not
+    read from the program: a port that is dropped there must fail a test."""
+    return (22, 53, 80, 443, 5199, 8083, 9100)
+
+
 def _wait_for(predicate, timeout: float = 8.0, interval: float = 0.05):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:

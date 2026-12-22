@@ -85,6 +85,13 @@ def test_refuses_every_dns_stack_port(refused, port):
     assert str(port) in refused("--expose", port)
 
 
+def test_refuses_the_ports_of_the_dns_stack_for_what_they_are(
+        refused, stack_ports):
+    for port in stack_ports:
+        assert f"port {port} belongs to" in refused("--port", port)
+        assert f"port {port} belongs to" in refused("--expose", port)
+
+
 def test_refuses_a_port_another_program_holds(refused):
     with socket.socket() as other:
         other.bind(("127.0.0.1", 0))

@@ -54,7 +54,7 @@ explanation sits behind the **?** beside its title.
 | | By client | Bandwidth and connection counts over time, top clients and top destinations. Inline SVG, no chart library. |
 | **Domains** | Domain list | Every active suffix, plus duplicates, unparsable lines, and entries already covered by a broader suffix. Adding, disabling, removing duplicates and commenting out covered entries go through the guarded flow. |
 | | Compare servers | Normalized active list from both boxes, showing what exists on only one; through the paired API, SSH or paste. When paired, it can also make the other server's file identical to this one (or this one to the other's), comments and groups included. |
-| | Backups | Everything in `/root/smartdns-backups/`, diffed against current, with one-click restore. |
+| | Backups | Everything in `/root/smartdns-backups/`, diffed against current. Restoring one is a change like any other: preview, the backup's name typed, a backup of the current list first. |
 | **Investigate** | A client, live | Pick a client IP. One side: what sniproxy actually routed. Other side: what that client asked for that went upstream, i.e. **not** proxied. The candidate list when a game breaks. |
 | | A name | Does this hostname match an active suffix, which one, and what does `dig` return from this server right now. |
 | **History** | Problems | Conditions currently true, with durations, plus history. A check that finds several things wrong is one event with a list. A service down for an hour is one event, not one row per poll. A service that was restarted 3 times within an hour is reported too. |
@@ -75,7 +75,7 @@ switch and its settings. The read-only account does not see it; see
 A **status strip** stays on top of every panel and answers three questions: is
 this server healthy, is the proxy working, and what is failing right now. The
 answers come from the same rules that raise alerts, so it cannot disagree with
-the Events panel. If the browser loses the server, all three become "unknown"
+**History → Problems**. If the browser loses the server, all three become "unknown"
 instead of staying green.
 
 Below it a **staleness banner** appears when needed. sniproxy reads its config only at
@@ -84,7 +84,7 @@ memory while the file on disk looks correct. The banner compares `domains.txt`
 mtime against the sniproxy process start time and shouts when the process is
 older.
 
-The **Allow-list** panel also carries groups and the probe. A group is a
+**Domains → Domain list** also carries groups and the probe. A group is a
 `# @group name` comment inside `domains.txt`, so the file stays the single
 source of truth; switching one off comments out every member in one guarded
 change — the fast way back out when a whole game got worse. The probe answers
@@ -95,6 +95,14 @@ phone) and remembered per browser. New installs start in Persian; `--language
 en` changes that. Text the server generates — guard warnings, lookup verdicts,
 staleness messages — ships in both languages, so switching is instant. The
 layout works on a phone and installs to a home screen.
+
+### The accounts
+
+| Account | Sees | Changes |
+|---|---|---|
+| **operator** (`username`) | everything | everything, through the guards |
+| **read-only** (`viewer_username`, optional) | every panel but Logs, client addresses included; not who may open the dashboard, the other server's connection details, this server's own addresses or what was searched in Logs | nothing |
+| **logs** (`logs-account set`, optional) | Logs only | nothing |
 
 ### One thing to be clear about
 
@@ -268,8 +276,8 @@ sudo python3 install.py --yes \
   --allow-ips 10.8.0.0/24
 ```
 
-Single-server deployments just omit `--peer-host`; the diff panel falls back to
-paste mode.
+Single-server deployments just omit `--peer-host`; **Compare servers** falls
+back to paste mode.
 
 ### Verify before trusting anything
 
@@ -331,9 +339,14 @@ whole range in hours.
 ### Port safety comes first
 
 This dashboard is a guest on a machine whose job is answering DNS. It binds
-**one** TCP port, never listens on 53/80/443, and never opens a raw socket. The
-only exception is the opt-in port watcher, which runs `tcpdump` in capture mode
-and opens no listener either.
+**one** TCP port and never listens on 53/80/443. Three things look at or send
+packets below that, all of them optional, and none opens a listener:
+
+- the activity log, while it is on, reads the DNS answers this server sends
+  with a packet socket and a kernel filter;
+- the ping of Settings → Network quality, while a target is set, uses the
+  kernel's ping socket, or a raw ICMP one where the kernel does not allow that;
+- the port watcher, off unless enabled, runs `tcpdump` in capture mode.
 
 Ports belonging to the DNS/proxy stack are **refused**, not warned about — at
 config load and again before the server starts:
@@ -626,7 +639,7 @@ enabled = false` as a single-server tool.
 
 A user reports a game does not work.
 
-1. Open **Debug client**, type the client IP, press Watch.
+1. Open **Investigate → A client, live**, type the client IP, press Watch.
 2. One column is what sniproxy routed. The other is what went upstream — the
    unproxied names, with a first-seen time each.
 3. Have them reproduce the failure. Watch which names appear at that moment.
@@ -636,7 +649,8 @@ A user reports a game does not work.
 5. If one qualifies, click *add…* next to it. Review the guards, type the
    domain to confirm, apply. The dashboard backs up, writes, regenerates and
    **restarts** — never one without the other.
-6. Repeat on the other server, or check the **Server diff** panel.
+6. With two servers, use **Apply to both**, or check **Domains → Compare
+   servers** afterwards.
 7. Re-test on the device.
 
 ### Step 4 is the whole job
@@ -669,12 +683,12 @@ Before adding anything, ask:
   future, including services you have not seen yet. There is no exclude
   syntax. Prefer the exact FQDN you saw failing.
 
-The **Port watch** panel answers the first question directly: unanswered SYNs
+**Tools → Blocked ports** answers the first question directly: unanswered SYNs
 to a non-80/443 port mean the traffic never reaches sniproxy at all, so no
 allow-list entry can help.
 
-If something breaks after an addition, use *disable* on the Allow-list panel
-(comments the line out, regenerates, restarts) or restore a backup. Faster than
+If something breaks after an addition, use *Disable…* in **Domains → Domain
+list** (comments the line out, regenerates, restarts) or restore a backup. Faster than
 deleting the line and safer than editing by hand. If a whole game got worse,
 put its hostnames in a group and switch the group off in one change.
 
@@ -710,9 +724,11 @@ Nothing is written without all of these:
   `remove-duplicates` for that action), not click OK.
 - **File changed since preview** → refused; re-run the preview.
 - **Single-use, 5-minute plan token** → a stale browser tab cannot replay a
-  write. One change at a time, enforced by a lock.
+  write, and a token works only for the kind of change it was made for. One change at a time, enforced by a lock.
 - **Restart is mandatory** → the update script and `systemctl restart` run as
   one unit. There is no path that regenerates without restarting.
+
+Restoring a backup goes through the same steps, with the backup's name typed.
 
 Candidates are presented with evidence. Nothing is ever added automatically.
 
@@ -747,7 +763,8 @@ grepq_ms = 5000
 status_ms = 15000
 ```
 
-`grepq` only runs while you have a client selected on the Debug panel, and
+`grepq` only runs while a client is watched in **Investigate → A client,
+live**, and
 `grepq_limit` bounds how much of the ring it scans. Log tailing is incremental
 and rotation-aware (inode tracking, plus truncation-in-place), so logrotate
 causes neither a re-read nor a silent stall.
@@ -792,7 +809,7 @@ timer, cron job or login that asked for it. Set the limit with
 **The public address is unknown or wrong.** Run `smartdns-dashboard doctor`: it
 lists every address it found and the file each came from. Normally the fix is
 `SMARTDNS_PUBLIC_IP` in `smartdns.env`. While it is unknown, everything works
-except confirming a spoofed answer in Lookup.
+except confirming a spoofed answer in **Investigate → A name**.
 
 **Unproxied panel is empty but the client is clearly active.** The ring buffer
 window may be shorter than the gap since the last query. Reproduce the failure
@@ -801,12 +818,12 @@ while watching, or raise `grepq_limit`.
 **Client has working DNS but nothing appears in the proxy feed.** On a MikroTik
 setup, check that its IP is in the `Permited` address-list. Port 53 is open to
 all, but the DNAT for 80/443 is gated on that list — so DNS resolves and spoofs
-correctly while every proxy connection silently fails. The Debug panel raises
-this hint automatically when it sees DNS activity with no proxied connections.
+correctly while every proxy connection silently fails. **Investigate → A
+client, live** raises this hint automatically when it sees DNS activity with no proxied connections.
 
 **A name matches a suffix but `dig` does not return the expected address.**
 Either the running config is stale (check the banner), or you queried a
-resolver that is not this server. The Lookup panel flags both cases.
+resolver that is not this server. **Investigate → A name** flags both cases.
 
 **Byte direction looks wrong.** `tx` is origin→client and `rx` is
 client→origin, and this was misread once during debugging. If `ss -ti` proves
@@ -840,8 +857,8 @@ not feed the traffic rollups — replaying the same connections on every restart
 would inflate the totals — so the chart begins from when the service came up.
 
 **Events badge never clears.** Events close themselves when the condition
-clears, so a stuck one means the condition is still true. Check the Events panel
-for what it actually says.
+clears, so a stuck one means the condition is still true. See **History →
+Problems** for what it actually says.
 
 **Probe says NOT PROXYABLE for a host that clearly works.** The probe resolves
 through `[probe] resolver`, which must not be this server: the local resolver
@@ -877,11 +894,17 @@ smartdns-dashboard/
 │   ├── build_installer.py      builds the single-file install.py
 │   ├── installer_template.py
 │   └── check_tag.py            a release's tag is the version in the code
-├── tests/                      pytest suite (~850 cases, offline)
+├── tests/                      the pytest suite, offline
 │   ├── conftest.py             a throwaway deployment per test
 │   ├── test_parsers.py         reference inputs for every text format
 │   ├── test_guards.py          the write path, one test per guard
+│   ├── test_core_paths.py      apply, both servers, restore: what is refused
+│   ├── test_restore_plan.py    restoring a backup through a preview
 │   ├── test_app.py             HTTP surface, auth, CSRF, i18n
+│   ├── test_routes.py          every changing route: its CSRF token and its role
+│   ├── test_sessions.py        signing in and out, and the sign-in limit
+│   ├── test_viewer_view.py     what the read-only account is shown
+│   ├── test_process_calls.py   how many processes a page load starts
 │   ├── test_config_and_ports.py  port safety, proxy handling, allow-list
 │   ├── test_store_and_alerts.py  history, retention, rules, notifiers
 │   ├── test_overview.py        the first screen, and what a page may load
@@ -890,58 +913,31 @@ smartdns-dashboard/
 │   ├── test_report.py          the `report` command
 │   ├── test_demo.py            the demo feeds the app and cleans up
 │   ├── test_expose.py          outside access: every refusal, on and off
+│   ├── test_firewall.py        the dashboard's own ufw rules
 │   ├── test_identity.py        public address, clones, the fleet line
 │   ├── test_services.py        service states, restarts, the DNS check
 │   ├── test_mirror.py          one change on both servers, duplicate names
+│   ├── test_peer_api.py        the signed API of a pair, and pairing
 │   ├── test_settings.py        the Settings panel, the trial and the way back
 │   ├── test_update.py          updating, and coming back from a bad release
 │   ├── test_health.py          the health checks, their schedule and alert rules
 │   ├── test_resources.py       what is used: reading it, keeping a week of it
 │   ├── test_live.py            what open pages are sent
 │   ├── test_ping.py            the ping monitor: numbers, verdicts, settings
+│   ├── test_activity.py        the activity log: recording, keeping, searching
 │   ├── test_docs.py            examples, commands and routes in the docs are real
-│   ├── installer_sandbox.sh    the real installer, as root, in a throwaway box
+│   ├── test_installer.py       install.py integrity and non-interactive flags
 │   ├── frontend.test.mjs       the page's scripts, with a pretend page (node)
-│   └── test_installer.py       install.py integrity and non-interactive flags
-└── src/smartdns_dash/
-    ├── __main__.py             run / check / doctor / status / make-cert /
-    │                           reconfigure / update / hash-password / secret /
-    │                           report / selftest / demo
-    ├── demo/                   simulated server for `demo`; unknown to the app
-    ├── report.py               read-only traffic report from the history
-    ├── config.py               INI + env parsing, identity auto-detection
-    ├── preflight.py            port safety and environment checks
-    ├── expose.py               outside access without a proxy, on and off
-    ├── i18n.py                 bilingual server messages
-    ├── auth.py                 scrypt, signed cookie + role, CSRF, throttle
-    ├── store.py                SQLite history - NOT an accounting source
-    ├── alerts.py               rules, reconciliation, notifier interface
-    ├── addresses.py            which public and local address is ours
-    ├── identity.py             noticing a clone, giving it its own identity
-    ├── health.py               healthy? working? failing? for the first screen
-    ├── checks.py               the health checks: what is read and expected
-    ├── healthcenter.py         when they run, and what becomes an alert
-    ├── resources.py            what the server and the dashboard use
-    ├── probe.py                active "can this be proxied?" test
-    ├── state.py                feed ring, background pollers, SSE fan-out
-    ├── app.py                  routes
-    ├── settings.py             changing config.ini, on trial, and back again
-    ├── settings_api.py         routes of the Settings panel
-    ├── update.py               is there a newer release, and starting an update
-    ├── updater.py              the update itself, outside the dashboard
-    ├── sources/
-    │   ├── sniproxy_log.py     access-log parser + rotation-safe tailer
-    │   ├── dnsdist.py          console wrapper, grepq classifier, dig
-    │   ├── domains.py          suffix matching + the guarded write path
-    │   ├── sysinfo.py          service state, staleness check
-    │   ├── quiet.py            commands at the lowest priority, with a time limit
-    │   ├── peer.py             two-server diff, mirrored write, SSH test
-    │   └── portwatch.py        tcpdump SYN watcher
-    ├── templates/              index.html (with _head, _icons, _panels),
-    │                           login.html, triage.html
-    └── static/                 app.js, chart.js, overview.js, health.js,
-                                settings.js, theme.js, style.css, sw.js, manifest, icon, font
+│   ├── installer_sandbox.sh    the real installer, as root, in a throwaway box
+│   ├── peer_sandbox.sh         two real installs, paired, one change on both
+│   └── capture_sandbox.sh      the activity log's capture opened for real
+└── src/smartdns_dash/          the program: `app.py` has the routes, `sources/`
+                                one module per external text format, `static/`
+                                and `templates/` the page
 ```
+
+What each module does is in the
+[module map of ARCHITECTURE.md](docs/ARCHITECTURE.md#2-module-map).
 
 Each module under `sources/` has a `selftest()` that runs against the
 documented reference input and then against live data. When something parses

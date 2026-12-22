@@ -125,3 +125,113 @@ def test_the_example_config_has_one_port():
     text = _read(ROOT / "config.example.ini")
     assert len(re.findall(r"^port = ", text, re.M)) == 1
     assert len(re.findall(r"^scheme = ", text, re.M)) <= 1
+
+
+# --------------------------------------------------------------------------
+# the maps of the code
+# --------------------------------------------------------------------------
+
+FILE = r"[\w.-]+\.(?:py|js|mjs|sh)\b"
+
+
+def _files_in_tree(path, root: str) -> set[str]:
+    """The files that the tree drawn under `root` in a document names, as
+    paths from there: a line each, or in the words beside their folder
+    (`static/   app.js (panels), ping.js`)."""
+    drawn, = re.findall(rf"^```\n{re.escape(root)}\n(.*?)^```", _read(path),
+                        re.S | re.M)
+    named, folders, inside = set(), [], None
+    for line in drawn.splitlines():
+        m = re.match(r"((?:│   |    )*)[├└]── (\S+)(.*)", line)
+        if m:
+            depth, name, words = len(m[1]) // 4, m[2], m[3]
+            inside = None
+            folders = folders[:depth]
+            if name.endswith("/"):
+                folders.append(name.rstrip("/").split("/")[-1])
+                inside = "/".join(folders) + "/"
+            else:
+                named.add("/".join([*folders, name]))
+                continue
+        else:
+            words = line
+        if inside:                  # what a folder's own words name is in it
+            named |= {inside + f for f in re.findall(FILE, words)}
+    return named
+
+
+def _compare(named: set[str], real: set[str], within: str = "") -> None:
+    """Fails with every file that is not in the tree, and every one that the
+    tree names and that is no more."""
+    named = {n for n in named if n.startswith(within)
+             and re.search(rf"(^|/){FILE}$", n)}
+    wrong = ([f"not in the map: {n}" for n in sorted(real - named)]
+             + [f"in the map, but gone: {n}" for n in sorted(named - real)])
+    assert not wrong, "\n" + "\n".join(wrong)
+
+
+def test_the_module_map_has_every_module_and_every_script():
+    src = ROOT / "src" / "smartdns_dash"
+    real = {p.relative_to(src).as_posix()
+            for p in [*src.rglob("*.py"), *(src / "static").glob("*.js")]
+            if p.name != "__init__.py"}
+    assert {"app.py", "demo/runner.py", "static/app.js"} <= real
+    named = _files_in_tree(ROOT / "docs/ARCHITECTURE.md",
+                           "src/smartdns_dash/")
+    _compare(named, real)
+
+
+def _repository_tree() -> set[str]:
+    # The package is drawn as `src/smartdns_dash/`, one folder in the tree.
+    return _files_in_tree(ROOT / "README.md", "smartdns-dashboard/")
+
+
+def test_the_readme_lists_every_file_of_the_tests():
+    real = {"tests/" + p.name for p in (ROOT / "tests").iterdir()
+            if re.fullmatch(FILE, p.name)}
+    assert "tests/test_docs.py" in real and "tests/conftest.py" in real
+    _compare(_repository_tree(), real, "tests/")
+
+
+def test_the_readme_names_no_module_that_is_gone():
+    src = ROOT / "src" / "smartdns_dash"
+    named = {n.split("/", 1)[1] for n in _repository_tree()
+             if n.startswith("smartdns_dash/") and re.search(FILE, n)}
+    assert "app.py" in named
+    assert sorted(n for n in named if not (src / n).is_file()) == []
+
+
+def test_the_readme_does_not_name_a_wrong_number_of_tests():
+    """No number at all is best: it needs an edit now and then. One that is
+    there is of the test functions, and at most a tenth off."""
+    here = ROOT / "tests"
+    n = sum(len(re.findall(r"^(?:async )?def test_", _read(p), re.M))
+            for p in here.glob("test_*.py"))
+    assert n > 500
+    said = [int(x.replace(",", "")) for x in re.findall(
+        r"(\d[\d,]*)\+? (?:\w+ )?(?:cases|tests|test functions)\b",
+        _read(ROOT / "README.md"))]
+    assert [x for x in said if abs(x - n) > n / 10] == [], \
+        f"there are {n} test functions"
+
+
+def test_the_tables_in_the_docs_are_whole():
+    """A paragraph between two rows ends the table: the rows after it are
+    shown as text. Every run of rows needs its header and as many cells."""
+    broken = []
+    docs = [*ROOT.glob("*.md"), *(ROOT / "docs").glob("*.md")]
+    assert len(docs) > 10
+    for path in docs:
+        fence, rows = False, []
+        for n, line in enumerate([*_read(path).splitlines(), ""], 1):
+            if line.lstrip().startswith("```"):
+                fence = not fence
+            if line.startswith("|") and not fence:
+                rows.append(re.sub(r"`[^`]*`|\\\|", "", line).count("|"))
+                if len(rows) == 2 and not re.fullmatch(r"\|[ :|-]+\|", line):
+                    broken.append(f"{path.name}:{n - 1} has no header")
+            elif rows:
+                if len(rows) < 3 or len(set(rows)) > 1:
+                    broken.append(f"{path.name}:{n - len(rows)}: {rows}")
+                rows = []
+    assert broken == []

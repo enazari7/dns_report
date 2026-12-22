@@ -41,7 +41,7 @@ server is one line (wrapped here):
 | `service` | systemd's state of the dashboard itself. Anything but `active` means nobody is watching that server |
 | `health.level` | the worst current problem: `ok`, `warn` or `bad`. The same verdict as the strip at the top of every page; a ping target's problem is in `problems` but not in the level |
 | `health.server`, `health.proxy` | the strip's first two answers. `idle` means no connections to judge the proxy by |
-| `health.problems` | the ids behind it, one per check that found something; the Events panel explains each. Up to 1.5.0 they named the single finding, e.g. `health:relay:wrong` |
+| `health.problems` | the ids behind it, one per check that found something; **History → Problems** explains each. Up to 1.5.0 they named the single finding, e.g. `health:relay:wrong` |
 | `health.checks` | the last result of each [health check](HEALTH.md), and when it ran. `level` is also `idle` (does not apply here) or `unknown` |
 | `role` | `dns`, `dns-psn-direct` or `heavy-only` |
 | `exit_ip`, `exit_ip_google` | the address this server's traffic comes from, in general and at Google. `null` if the last check got no answer |
@@ -134,7 +134,8 @@ smartdns-dashboard update --version 1.4.1
 It downloads the release's `install.py`, compares its checksum, keeps a copy of
 the version that runs, and installs the new one in a systemd unit of its own, so
 it goes on if your connection ends. If the new version does not answer within a
-minute, the version before comes back by itself. The config, the password, the
+minute, or stops or restarts in the minute after that, the version before comes
+back by itself. The config, the password, the
 identity and the history are not touched, and DNS is not interrupted. The exit
 code is 0 only if the wanted version runs afterwards.
 
@@ -182,8 +183,8 @@ for the rest.
   Put one in a root-only file on the server and add
   `--password-file /root/.dash-pw`.
 - **A fresh clone of another server:** add
-  `--new-identity --password-file /root/.dash-pw`. That deletes the history it
-  was cloned with; see [CLONING.md](CLONING.md).
+  `--new-identity --password-file /root/.dash-pw`. That deletes the history and
+  the activity log it was cloned with; see [CLONING.md](CLONING.md).
 
 `git pull` alone changes nothing that runs: the installer puts the new version
 in place, replaces the systemd unit and restarts the service.

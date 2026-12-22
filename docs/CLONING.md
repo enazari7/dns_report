@@ -62,16 +62,16 @@ sudo bash deploy/install.sh --new-identity --password-file /root/.dash-pw
 |---|---|
 | **New** | `secret_key`, so no session from the original is valid here; the password |
 | **Deleted** | `/var/lib/smartdns-dashboard/history.db`: traffic, events and the audit log. They describe the original server. Since 1.9.2 also the original's activity log (who asked for what) and its logs account. There is no undo |
-| **Kept** | everything else, including the listen address, the port, the allow-list, the trusted proxy and the peer |
+| **Deleted from the config** | the pairing with the original's other server, and every earlier `config.ini` backup: they hold the original's secrets |
+| **Kept** | everything else, including the listen address, the port, the allow-list, the trusted proxy and the other server's address |
 
 The service is stopped while this happens and started again afterwards. Without
 a password, from `--password-file` or typed in, it refuses and changes nothing.
 
 It prints what it kept that may still belong to the original: the label, the
-read-only account's password, the TLS certificate and key, and the peer. Two
-more are not the dashboard's to change: the SSH key used for the peer diff, and
-old config backups (`/etc/smartdns-dashboard/*.bak`), which hold the original's
-key and password hash.
+read-only account's password, the TLS certificate and key, and the other
+server's address. One more is not the dashboard's to change: an SSH key to the
+other server, if this pair was not paired.
 
 ### The clone warning
 
@@ -158,5 +158,5 @@ which is the exact trap the staleness banner exists to catch.
 
 ## Single-server use
 
-`[peer] enabled = false` is fully supported. The Server diff panel falls back
+`[peer] enabled = false` is fully supported. **Compare servers** falls back
 to paste mode and **Apply to both** is refused with a clear message.

@@ -9,9 +9,10 @@ resolver failed to bind after a reboot. So the port is checked in three places:
 * by the installer - which picks a free port instead of writing a broken config.
 
 The dashboard binds exactly one TCP port and nothing else. It never listens on
-53, 80 or 443, never opens a raw socket, and only reads dnsdist's console and
-config. The one exception is the opt-in port watcher, which runs ``tcpdump`` in
-capture mode - that opens no listening port either.
+53, 80 or 443, and only reads dnsdist's console and config. What looks at
+packets below that is optional and opens no listening port either: the activity
+log's capture, the ping's raw ICMP socket where the kernel has no other for it,
+and the port watcher's ``tcpdump``.
 """
 
 from __future__ import annotations
@@ -250,8 +251,8 @@ def tool_checks() -> list[dict]:
     tools = [
         ("dnsdist", True, "the console is the main data source"),
         ("systemctl", True, "needed to restart services after a change"),
-        ("dig", False, "Lookup panel (apt install dnsutils)"),
-        ("tcpdump", False, "Port watch panel"),
+        ("dig", False, "Investigate > A name (apt install dnsutils)"),
+        ("tcpdump", False, "Tools > Blocked ports"),
         ("ss", False, "port checks fall back to /proc without it"),
         ("ssh", False, "two-server diff"),
     ]
@@ -370,7 +371,7 @@ def report(cfg) -> int:
         print(f"  ok             public IP {d['spoof_ip']}   "
               f"[{d['spoof_source']}]")
     else:
-        print("  warning        public IP undetermined - the Lookup panel "
+        print("  warning        public IP undetermined - Investigate > A name "
               "cannot confirm a spoofed answer. Set [server] public_ip.")
         warn += 1
     print(f"  ok             local address {d['local_ip']}")

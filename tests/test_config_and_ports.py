@@ -42,10 +42,59 @@ def test_dns_stack_ports_are_refused_outright(deployment, port):
     assert str(port) in str(e.value)
 
 
-@pytest.mark.parametrize("port", [53, 80, 443, 5199, 8083, 9100, 22])
-def test_the_specific_ports_that_would_break_the_service(port):
-    v = preflight.check_port(port)
-    assert v["fatal"], f"port {port} must be refused"
+def test_the_specific_ports_that_would_break_the_service(stack_ports):
+    """For what they are, not because they happen to be taken or need root
+    on the machine that runs this."""
+    for port in stack_ports:
+        assert "belongs to" in (preflight.check_port(port)["fatal"] or ""), port
+    assert not set(preflight.PREFERRED) & set(stack_ports)
+
+
+def test_a_config_with_a_port_of_the_dns_stack_does_not_load(
+        deployment, stack_ports):
+    for port in stack_ports:
+        _rewrite(deployment.config, port=port)
+        with pytest.raises(ConfigError) as e:
+            load(deployment.config)
+        assert f"port = {port} belongs to" in str(e.value)
+
+
+def test_the_service_does_not_start_on_a_port_of_the_dns_stack(
+        cfg, monkeypatch, capsys, stack_ports):
+    """Asked again right before it listens, whatever the config's own check
+    said."""
+    import uvicorn
+
+    from smartdns_dash import __main__ as cli
+
+    def listen(*a, **kw):
+        raise AssertionError("it went on to listen")
+    monkeypatch.setattr(uvicorn, "Config", listen)
+    for port in stack_ports:
+        cfg.port = port
+        assert cli._serve(cfg) == 3
+        assert (f"refusing to start: port {port} belongs to"
+                in capsys.readouterr().err)
+
+
+def test_the_demo_does_not_start_on_a_port_of_the_dns_stack(
+        monkeypatch, capsys, stack_ports):
+    from smartdns_dash.demo import runner
+
+    def start(*a, **kw):
+        raise AssertionError("it went on to start")
+    monkeypatch.setattr(runner, "Demo", start)
+    for port in stack_ports:
+        assert runner.run(port, 1, 1.0, False) != 0
+        assert f"port {port} belongs to" in capsys.readouterr().err
+
+
+def test_no_other_dashboard_is_followed_to_a_port_of_the_dns_stack(
+        stack_ports):
+    from smartdns_dash import peerapi
+    for port in stack_ports:
+        assert not peerapi.usable_move(port, "http"), port
+    assert peerapi.usable_move(19443, "http")
 
 
 def test_a_high_port_is_accepted(deployment):
