@@ -290,7 +290,7 @@ def du(root: str, args: list[str]) -> int:
     return 0
 
 
-PEER_HOST = "192.0.2.2"
+PEER_HOST = "192.0.2.253"        # not one of world.CLIENTS
 UPDATE_UNIT = "smartdns-dashboard-update"
 PROGRAMS = {"dnsdist": dnsdist, "systemctl": systemctl, "dig": dig,
             "journalctl": journalctl, "ssh": ssh, "systemd-run": systemd_run,

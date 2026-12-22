@@ -114,11 +114,26 @@ const pauseKey = () => `<span><i class="sw sw-pause"></i>${esc(t('ch.pause'))}</
 
 /** Draw into `el`, and again whenever its width changes. */
 function drawFitting(el, render) {
+  /* A chart that has been replaced is not watched any more. */
+  drawFitting.watched = (drawFitting.watched || []).filter((old) => {
+    if (old.isConnected !== false) return true;
+    old.chartWatch.disconnect();
+    old.chartWatch = null;
+    return false;
+  });
   el.chartRender = () => {
     el.chartWidth = el.clientWidth;
-    if (el.chartWidth) render(el.chartWidth);       // else hidden; the observer calls back
+    if (!el.chartWidth) return;                     // hidden; the observer calls back
+    /* Its table stays open, and where it was scrolled to. */
+    const was = el.querySelector('details[open] .scroll'), at = was && was.scrollTop;
+    keepFocus(el, () => {
+      render(el.chartWidth);
+      const now = was && el.querySelector('details .scroll'), table = now && now.closest('details');
+      if (table) { table.open = true; now.scrollTop = at; }
+    });
   };
   if (!el.chartWatch) {
+    drawFitting.watched.push(el);
     el.chartWatch = new ResizeObserver(() => {
       if (Math.abs(el.clientWidth - el.chartWidth) > 4) el.chartRender();
     });
@@ -228,7 +243,7 @@ function chartTable(bars) {
       <th class="num">${esc(t('traffic.fromOrigin'))}</th><th class="num">${esc(t('traffic.toOrigin'))}</th>
       <th class="num">${esc(t('col.conns'))}</th><th class="num">${esc(t('col.problems'))}</th></tr></thead>
     <tbody>${bars.filter((b) => b.conns).reverse().map((b) => `<tr>
-      ${tableWhen(b.ts)}
+      ${barTimeCell(b.ts, b.end)}
       <td class="num">${bytes(b.from)}</td><td class="num">${bytes(b.to)}</td>
       <td class="num">${num(b.conns)}</td><td class="num">${num(b.problems)}</td></tr>`).join('')}</tbody>
   </table></div></details>`;

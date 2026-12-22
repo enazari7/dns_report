@@ -360,6 +360,7 @@ function drawPeerForm() {
   /* The address is the pairing's while there is one. */
   $('setPeerHost').disabled = paired;
   $('setPeerTest').disabled = PEER_DIRTY || !p.enabled || !p.host;
+  $('setPeerReset').classList.toggle('hidden', !PEER_DIRTY);
   const ssh = t('set.peerSsh', {
     u: `<bdi class="mono">${esc(p.ssh_user)}</bdi>`, p: String(p.ssh_port),
     k: p.has_key ? t('set.peerKey') : t('set.peerNoKey') });
@@ -441,7 +442,14 @@ function askUnpair() {
   });
 }
 
-function peerEdited() { PEER_DIRTY = true; $('setPeerTest').disabled = true; }
+/** Changed is what differs from what is saved. */
+function peerEdited() {
+  const p = SET && SET.peer;
+  PEER_DIRTY = !p || $('setPeerOn').checked !== p.enabled || $('setPeerHost').value !== p.host || $('setPeerName').value !== p.name;
+  $('setPeerTest').disabled = PEER_DIRTY || !p.enabled || !p.host;
+  $('setPeerReset').classList.toggle('hidden', !PEER_DIRTY);
+}
+$('setPeerReset').addEventListener('click', () => { PEER_DIRTY = false; drawPeerForm(); });
 ['setPeerHost', 'setPeerName'].forEach((id) => $(id).addEventListener('input', peerEdited));
 $('setPeerOn').addEventListener('change', peerEdited);
 

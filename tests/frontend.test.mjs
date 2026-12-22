@@ -1304,14 +1304,14 @@ function openLogs(lang = 'en') {
       requests.push({
         path, method: opts.method || 'GET', body: opts.body ? JSON.parse(opts.body) : null,
         async reply(body, status = 200) {
-          resolve({ status, ok: status < 400, json: async () => body, headers: { get: () => '' } });
+          resolve({ status, ok: status < 400, json: async () => body, text: async () => JSON.stringify(body), headers: { get: () => '' } });
           await settle();
         },
       });
     }),
     localStorage: { getItem: () => null, setItem() {} },
     history: { replaceState(a, b, to) { context.location.hash = to; } },
-    location: { hash: '', href: '' },
+    location: { hash: '', href: '', assign() {} },
     navigator: {}, alert() {}, Date: Clock,
     setTimeout: (f, ms) => timers.push({ f, ms }), setInterval: (f, ms) => intervals.push({ f, ms }), clearInterval() {}, clearTimeout() {},
   });
@@ -2515,4 +2515,580 @@ test('after a pause the badge, the number and the Lost cell say that too little 
   all = titles('en', held('ok', { why: 'slow', value: 200 }));
   assert.deepEqual(all.map((title) => /Too little/.test(title)), [false, false, true]);
   assert.ok(titles('en', held(null)).every((title) => !/Too little/.test(title)));
+});
+
+/* ================= 1.9.6: a time leads to Logs ================= */
+
+/** An open page that knows which days the log has: 1 to 18 December, UTC. */
+function knowingDays(opts) {
+  const p = openPage(opts);
+  p.run("LANG = 'en'; LOG_DAYS = { from: '2026-12-01', days: Array.from({ length: 18 }, (_, i) => `2026-12-${String(i + 1).padStart(2, '0')}`) }");
+  return p;
+}
+const linksOf = (html) => [...html.matchAll(/<a class="to-logs mono" href="([^"]*)" title="([^"]*)" data-time="([^"]*)">/g)]
+  .map((m) => [decodeURIComponent(m[1]), m[2]]);
+
+test('a time in a list leads to Logs at that moment: a complaint with an address, a slice without', () => {
+  const p = knowingDays();
+  const row = { seq: 1, date: '2026-12-17', time: '14:20:05', client_ip: '192.0.2.7', sni: 'a.example', origin_ip: '198.51.100.1', duration: 1 };
+  for (const cell of [`rowTimeCell(${JSON.stringify(row)})`, `feedRowHtml(${JSON.stringify(row)}, true)`, `dbgProxiedRow(${JSON.stringify(row)}, true)`]) {
+    const [[href, title]] = linksOf(p.run(cell));
+    assert.equal(href, '#logs/complaint/192.0.2.7/2026-12-17T14:20', cell);
+    assert.match(title, /^2026-12-17 14:20:05 · Check .192\.0\.2\.7. around this time in Logs$/, cell);
+  }
+  const at = p.run('Date.now() / 1000') - 3600;       // 14:30 on the server
+  p.run(`EVENTS = { enabled: true, open: [], recent: [{ severity: 'info', started_at: ${at}, fingerprint: 'x', subject: 'a', detail_en: '' }] }; renderEvents()`);
+  p.run(`AUDIT = { history_enabled: true, entries: [{ ts: ${at}, actor: 'admin', action: 'add', outcome: 'ok', target: 'a.example' }] }; renderAudit()`);
+  p.run(`renderUnproxied({ client_ip: '192.0.2.7', unproxied: [{ first_seen: ${at}, name: 'a.example', count: 1, qtypes: ['A'] }] })`);
+  assert.equal(linksOf(p.$('evHistory').innerHTML)[0][0], '#logs/q/2026-12-18 14:30');
+  assert.match(linksOf(p.$('auBody').innerHTML)[0][1], /every address$/);
+  assert.equal(linksOf(p.$('dbgUnproxied').innerHTML)[0][0], '#logs/complaint/192.0.2.7/2026-12-18T14:30');
+  /* The Overview's latest connections are the same rows. */
+  p.run(`TAB = 'overview'; feedRows.push(${JSON.stringify(row)}); drawOvFeed()`);
+  assert.equal(linksOf(p.$('ovFeed').innerHTML).length, 1);
+});
+
+test('no dead link: not for the read-only account, a day the log does not have, or a time without a date', () => {
+  const cell = (p, full) => p.run(`timeTd('${full}', { ip: '192.0.2.7' })`);
+  const p = knowingDays();
+  assert.match(cell(p, '2026-12-01 12:00:00'), /to-logs/);
+  assert.doesNotMatch(cell(p, '2026-11-30 12:00:00'), /to-logs/);
+  assert.doesNotMatch(cell(p, '14:20:05'), /to-logs/);
+  /* The log's days are of UTC: 02:00 here is still the 18th, 05:00 is the 19th. */
+  assert.match(cell(p, '2026-12-19 02:00:00'), /to-logs/);
+  assert.doesNotMatch(cell(p, '2026-12-19 05:00:00'), /to-logs/);
+  p.run('LOG_DAYS = null');
+  assert.doesNotMatch(cell(p, '2026-12-17 12:00:00'), /to-logs/);
+  assert.doesNotMatch(cell(knowingDays({ body: { role: 'viewer' } }), '2026-12-17 12:00:00'), /to-logs/);
+  /* The header names thirty days; of the older ones, all since the first. */
+  p.run("LOG_DAYS = { from: '2026-10-01', days: Array.from({ length: 30 }, (_, i) => `2026-12-${String(i + 1).padStart(2, '0')}`) }");
+  assert.match(cell(p, '2026-10-15 12:00:00'), /to-logs/);
+  assert.doesNotMatch(cell(p, '2026-09-15 12:00:00'), /to-logs/);
+});
+
+test('a bar of the traffic table leads to its own stretch of time, if the log can show that much', () => {
+  const p = knowingDays();
+  const at = (full) => Date.parse(full.replace(' ', 'T') + ':00Z') / 1000 - 12600;
+  const bar = (from, to) => linksOf(p.run(`barTimeCell(${at(from)}, ${at(to)})`)).map((l) => l[0])[0];
+  assert.equal(bar('2026-12-17 14:20', '2026-12-17 14:40'), '#logs/q/2026-12-17 14:20-14:40');
+  assert.equal(bar('2026-12-17 22:00', '2026-12-18 00:00'), '#logs/q/2026-12-17 22:00 – 2026-12-18 00:00');
+  assert.equal(bar('2026-12-17 00:00', '2026-12-17 12:00'), undefined, 'longer than a search of every address may be');
+  p.run("TRAFFIC = { client_ip: '192.0.2.7' }");
+  assert.equal(bar('2026-12-17 14:20', '2026-12-17 14:40'), '#logs/complaint/192.0.2.7/2026-12-17T14:30?w=600');
+  assert.equal(bar('2026-12-17 14:00', '2026-12-17 15:00'), '#logs/complaint/192.0.2.7/2026-12-17T14:30?w=1800');
+  p.run('TRAFFIC = null');
+  assert.match(p.run(`chartTable([{ ts: ${at('2026-12-17 14:20')}, end: ${at('2026-12-17 14:40')}, from: 1, to: 1, conns: 1, problems: 0 }])`), /href="#logs\/q\//);
+});
+
+test('which days the log has is asked for once, and again when one came or went', async () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  const status = (more) => p.asked(`renderStatus({ activity: ${JSON.stringify({ days_kept: 18, recording: true, ...more })} })`);
+  const [h] = await status();
+  assert.equal(h.path, '/api/activity/header');
+  await h.reply({ kept: { from: '2026-12-01' }, sizes: [{ day: '2026-12-18' }] });
+  assert.deepEqual(await status(), []);
+  const [failing] = await status({ days_kept: 17 });
+  await failing.reply({ detail: 'busy' }, 500);
+  assert.equal((await status({ days_kept: 17 })).length, 1, 'a failure is tried again');
+  assert.deepEqual(await status({ days_kept: 0 }), [], 'an empty log needs no question');
+  assert.equal(p.run('LOG_DAYS'), null);
+  const viewer = openPage({ body: { role: 'viewer' } });
+  assert.deepEqual(await viewer.asked("renderStatus({ activity: { recording: true } })"), []);
+});
+
+/** What the box of Logs makes of a text: the request it sends. */
+async function boxAsks(text, more) {
+  const L = openLogs();
+  await L.open('logs/settings', { role: 'logs', ...more });
+  L.$('lgQ').value = text;
+  L.$('lgForm').listeners.submit[0]({ preventDefault() {} });
+  await L.settle();
+  const s = L.requests.find((r) => r.path === '/api/activity/search');
+  return s && s.body;
+}
+
+test('the search box takes any time as the page shows it', async () => {
+  const slice = async (text) => { const b = await boxAsks(text); return b && [b.view, b.from, b.to]; };
+  const around = ['slice', '2026-12-17T14:05', '2026-12-17T14:35'];
+  for (const text of ['2026-12-17 14:20', '2026-12-17 14:20:05', '\u20662026-12-17 14:20:05\u2069', '\u200e2026-12-17\u00a014:20:05\u200f',
+    '۲۰۲۶-۱۲-۱۷ ۱۴:۲۰:۰۵', '٢٠٢٦-١٢-١٧ ١٤:٢٠', '2026-12-17T14:20:05', '2026/12/17 14:20', '17 Dec 2026, 14:20', '17 Dec 14:20', '۱۷ دسامبر، ۱۴:۲۰']) {
+    assert.deepEqual(await slice(text), around, text);
+  }
+  /* The time alone is today's; a day in words without its year is the last one. */
+  assert.deepEqual(await slice('\u206614:20:05\u2069'), ['slice', '2026-12-18T14:05', '2026-12-18T14:35']);
+  assert.deepEqual(await slice('24 Dec 14:20'), ['slice', '2025-12-24T14:05', '2025-12-24T14:35']);
+  assert.deepEqual(await slice('2026-12-17 14:20:05-14:40:10'), ['slice', '2026-12-17T14:20', '2026-12-17T14:40']);
+  assert.deepEqual(await slice('2026-12-17 22:00 – 2026-12-18 00:00'), ['slice', '2026-12-17T22:00', '2026-12-18T00:00']);
+  assert.deepEqual(await slice('2026-12-17 23:50-00:10'), ['slice', '2026-12-17T23:50', '2026-12-18T00:10']);
+  const c = await boxAsks('\u2066192.0.2.10\u2069 \u20662026-12-17 14:20:05\u2069');
+  assert.deepEqual([c.view, c.ip, c.at], ['complaint', '192.0.2.10', '2026-12-17T14:20']);
+  /* What it did not take stays refused, and a name with digits stays a name. */
+  for (const text of ['25:00', '14:61', '12 foo 14:20', '14:20:5']) assert.equal(await boxAsks(text), undefined, text);
+  assert.equal((await boxAsks('7.example.com')).domain, '7.example.com');
+  for (const ip of ['2001:db8::7', '::1', '2001:db8:0:0:0:0:0:7']) assert.equal((await boxAsks(ip)).ip, ip);
+});
+
+test('a link with a time fills the form of Logs, says what it means, and runs', async () => {
+  let L = openLogs();
+  await L.open('logs/q/' + encodeURIComponent('2026-12-17 14:20-14:40'));
+  assert.equal(L.$('lgQ').value, '2026-12-17 14:20-14:40');
+  assert.match(L.$('lgSays').innerHTML, /Everything from .*14:20.* to .*14:40/);
+  assert.equal(L.requests.filter((r) => r.path === '/api/activity/search').length, 1);
+  L = openLogs();
+  await L.open('logs/complaint/192.0.2.7/2026-12-17T14:20');
+  assert.equal(L.$('lgCIp').value, '192.0.2.7');
+  assert.equal(L.requests.find((r) => r.path === '/api/activity/search').body.at, '2026-12-17T14:20');
+});
+
+test('a range of times in the Persian line is one piece, in its own order', async () => {
+  const L = openLogs('fa');
+  await L.open('logs/settings', { role: 'logs' });
+  L.$('lgQ').value = '192.0.2.10 2026-12-17';
+  L.$('lgQ').listeners.input[0]();
+  assert.match(L.$('lgSays').innerHTML, /\u20662026-12-17 00:00 – 2026-12-18 00:00\u2069/);
+});
+
+/* ================= 1.9.6: one way to ask, one way to say why not ================= */
+
+test('every refusal is a sentence: no empty box, no page of a proxy, no English of the browser', async () => {
+  for (const [lang, field, status, none] of [['en', /did not accept.*port/, /error 502/, /did not answer/], ['fa', /نپذیرفت.*port/, /خطای .*502/, /جواب نداد/]]) {
+    const p = openPage();
+    p.run(`LANG = '${lang}'; var why = null; const ask = () => api('/api/x').catch((e) => { why = e.message; })`);
+    const said = async (body, code) => { const [r] = await p.asked('void ask()'); await r.reply(body, code); return p.run('why'); };
+    assert.match(await said({ detail: [{ loc: ['body', 'port'], msg: 'Input should be a valid integer', type: 'int' }] }, 422), field);
+    assert.match(await said('<html><h1>502 Bad Gateway</h1></html>', 502), status);
+    assert.match(await said({ detail: {} }, 502), status);
+    assert.match(await said('', 502), status);
+    assert.equal(await said({ detail: 'busy' }, 409), 'busy');
+    assert.equal(await said({ detail: { en: 'no', fa: 'نه' } }, 400), lang === 'en' ? 'no' : 'نه');
+    p.run("fetch = () => Promise.reject(new TypeError('Failed to fetch'))");
+    await p.asked('void ask()');
+    assert.match(p.run('why'), none);
+    assert.doesNotMatch(p.run('why'), /Failed to fetch/);
+  }
+  for (const f of ['app.js', 'logs.js']) assert.doesNotMatch(readFileSync(new URL(f, STATIC), 'utf8'), /function api\(|\bfetch\(/, f);
+});
+
+test('the ordinary answers of the one api(): JSON, text, a file, an ended session', async () => {
+  const p = openPage();
+  p.run('var got = []');
+  for (const opts of ['undefined', '{ plain: true }', '{ raw: true }']) {
+    const [r] = await p.asked(`void api('/api/x', ${opts}).then((x) => got.push(x))`);
+    await r.reply({ a: 1 });
+  }
+  assert.equal(p.run('got[0].a'), 1);
+  assert.equal(p.run('got[1]'), '{"a":1}');
+  assert.equal(p.run('got[2].ok'), true);
+});
+
+/* ================= 1.9.6: lists say when they were read ================= */
+
+const LISTS = [
+  ['bk', 'backups', 'loadBackups()', { dir: '/b', backups: [] }, 'bkBody'],
+  ['ev', 'events', 'loadEvents()', { enabled: true, open: [], recent: [] }, 'evHistory'],
+  ['au', 'audit', 'loadAudit()', { history_enabled: true, entries: [] }, 'auBody'],
+  ['reg', 'audit', 'loadRegistry()', { history_enabled: true, domains: [] }, 'regBody'],
+  ['tr', 'traffic', 'loadTraffic()', { hours: 6, series: [], top_clients: [], top_snis: [], problem_rate: {} }, 'trClients'],
+];
+
+for (const [name, tab, load, answer, body] of LISTS) {
+  test(`the list ${name} is loading, then says when it was read, and that it could not be read again`, async () => {
+    const p = openPage();
+    p.run(`LANG = 'en'; TAB = '${tab}'`);
+    const [r] = await p.asked(load);
+    assert.match(p.$(body).innerHTML, /state-loading/);
+    await r.reply(answer);
+    assert.doesNotMatch(p.$(body).innerHTML, /state-loading/);
+    assert.match(p.$(name + 'At').innerHTML, /^updated <span title="2026-12-18 15:30" data-time="2026-12-18 15:30">/);
+    const shown = p.$(body).innerHTML;
+    const [again] = await p.asked(load);
+    assert.equal(p.$(body).innerHTML, shown, 'no blank while it is read again');
+    await again.reply({ detail: 'busy' }, 500);
+    assert.equal(p.$(body).innerHTML, shown, 'and what was read stays');
+    assert.match(p.$(name + 'At').innerHTML, /updated .*Could not be read again\. busy/);
+    /* The language follows. */
+    p.run("LANG = 'fa'; redrawAll()");
+    assert.match(p.$(name + 'At').innerHTML, /^به‌روزشده/);
+  });
+}
+
+test('the lists of the open panel are read again when the page comes back after some minutes, and only then', async () => {
+  const p = openPage();
+  p.run("TAB = 'audit'");
+  for (const [load, answer] of [['loadAudit()', LISTS[2][3]], ['loadRegistry()', LISTS[3][3]]]) {
+    const [r] = await p.asked(load);
+    await r.reply(answer);
+  }
+  const back = async () => (await p.asked(() => p.document.dispatchEvent({ type: 'visibilitychange' })))
+    .map((r) => r.path.split('?')[0]).filter((x) => /audit|registry/.test(x));
+  p.later(60000);
+  assert.deepEqual(await back(), []);
+  p.later(180000);
+  p.$('regFilter').value = 'epic';
+  p.document.hidden = true;
+  assert.deepEqual(await back(), [], 'not on going away');
+  p.document.hidden = false;
+  assert.deepEqual(await back(), ['/api/audit', '/api/registry']);
+  assert.equal(p.$('regFilter').value, 'epic');
+  p.run("TAB = 'settings'");
+  assert.deepEqual(await back(), [], 'nor of a panel that is not open');
+});
+
+test('another range that fails does not leave the old one under its name', async () => {
+  const p = openPage();
+  p.run("LANG = 'en'; TAB = 'traffic'");
+  p.$('trHours').value = '6';
+  const rows = (hours) => ({ ...LISTS[4][3], hours, top_clients: [{ client_ip: '192.0.2.77', conns: 1, problems: 0 }] });
+  const [r] = await p.asked('loadTraffic()');
+  await r.reply(rows(6));
+  assert.match(p.$('trClients').innerHTML, /192\.0\.2\.77/);
+  p.$('trHours').value = '24';
+  const [bad] = await p.asked('loadTraffic()');
+  await bad.reply({ detail: 'busy' }, 500);
+  assert.doesNotMatch(p.$('trClients').innerHTML, /192\.0\.2\.77/);
+  assert.match(p.$('trClients').innerHTML, /state-error/);
+  /* The chart on the Overview: the same. */
+  const [ok] = await p.asked('OV_HOURS = 6; loadOverviewTraffic()');
+  await ok.reply(rows(6));
+  assert.match(p.$('ovClients').innerHTML, /192\.0\.2\.77/);
+  const [no] = await p.asked('OV_HOURS = 24; loadOverviewTraffic()');
+  await no.reply({ detail: 'busy' }, 500);
+  assert.match(p.$('ovChart').innerHTML, /state-error.*busy/);
+  assert.doesNotMatch(p.$('ovClients').innerHTML, /192\.0\.2\.77/);
+  /* The same range again, failing: its data is still its own. */
+  const [yes] = await p.asked('loadOverviewTraffic()');
+  await yes.reply(rows(24));
+  const [later] = await p.asked('loadOverviewTraffic()');
+  await later.reply({ detail: 'busy' }, 500);
+  assert.match(p.$('ovClients').innerHTML, /192\.0\.2\.77/);
+});
+
+/* ================= 1.9.6: small things of the page ================= */
+
+test('a batch of the feed stands newest first, like the rows under it', async () => {
+  const p = await feeding();
+  p.streams.at(-1).fire('feed', [row(3), row(4), row(5)]);
+  const names = [...p.$('feedBody').innerHTML.matchAll(/>(n\d)\.example/g)].map((m) => m[1]);
+  assert.deepEqual(names, ['n5', 'n4', 'n3', 'n2', 'n1']);
+});
+
+test('the port watch goes on after a round that failed, and not by an answer from before Stop', async () => {
+  const p = openPage();
+  p.run("TAB = 'ports'");
+  const running = { running: true, available: true, config_enabled: true, rows: [] };
+  const [r] = await p.asked('pollPortwatch()');
+  await r.reply(running);
+  const next = () => p.timers.splice(0).filter((x) => x.ms === 2000 || x.ms === 5000).at(-1);
+  const [bad] = await p.asked(() => { next().f(); });
+  await bad.reply({ detail: 'busy' }, 500);
+  assert.match(p.$('pwOut').innerHTML, /state-error/);
+  const round = next();
+  assert.ok(round, 'another round follows');
+  const [good] = await p.asked(() => { round.f(); });
+  await good.reply(running);
+  assert.doesNotMatch(p.$('pwOut').innerHTML, /state-error/);
+  /* Stop while a round is on its way: that one says "running", and is old. */
+  const [old] = await p.asked(() => { next().f(); });
+  const [stop] = await p.asked(() => p.$('pwStop').dispatchEvent({ type: 'click' }));
+  await stop.reply({ ...running, running: false });
+  await old.reply(running);
+  assert.equal(p.run('LAST_PW.running'), false);
+  assert.equal(next(), undefined);
+});
+
+test('Enter twice is one apply, and a refused word can be corrected', async () => {
+  const p = openPage();
+  const plan = { ok: true, blockers: [], warnings: [], notes: [], diff: '', target: 'a.example', token: 't',
+    restart_units: ['sniproxy'], update_script: '/u', backup_dir: '/b' };
+  p.run(`LAST_PLAN = ${JSON.stringify(plan)}; renderPlan(LAST_PLAN)`);
+  const enter = () => p.$('applyConfirm').listeners.keydown.at(-1)({ key: 'Enter' });
+  const sent = await p.asked(() => { enter(); enter(); });
+  assert.deepEqual(sent.map((r) => r.path), ['/api/domains/apply']);
+  /* Another language in between does not offer it again either. */
+  p.run("LANG = 'en'; redrawAll()");
+  assert.match(p.$('planBox').innerHTML, /id="applyGo" class="danger" disabled/);
+  assert.deepEqual(await p.asked(enter), []);
+  await sent[0].reply({ detail: 'type it' }, 400);
+  assert.equal((await p.asked(enter)).length, 1);
+  /* The same for a restore. */
+  const [r] = await p.asked("planRestore('domains.txt.1.bak')");
+  await r.reply(restorePlan());
+  const go = () => p.$('bkConfirm').listeners.keydown.at(-1)({ key: 'Enter' });
+  assert.equal((await p.asked(() => { go(); go(); })).length, 1);
+});
+
+test('switching recording off, pressed twice, is one change', async () => {
+  const L = openLogs();
+  await L.open('logs');
+  const off = { dataset: {}, id: 'lgOffGo', closest: () => off };
+  L.$('tab-logs').listeners.click[0]({ target: off });
+  L.$('tab-logs').listeners.click[0]({ target: off });
+  await L.settle();
+  assert.equal(L.requests.filter((r) => r.path === '/api/activity/switch').length, 1);
+});
+
+test('without a service to restart no text speaks of a restart', async () => {
+  const p = openPage();
+  for (const lang of ['en', 'fa']) {
+    p.run(`LANG = '${lang}'`);
+    const plan = (units) => `renderPlan({ ok: true, blockers: [], warnings: [], notes: [], diff: '', target: 'a', restart_units: ${JSON.stringify(units)}, update_script: '/u', backup_dir: '/b' })`;
+    p.run(plan([]));
+    assert.doesNotMatch(p.$('planBox').innerHTML, /<code><\/code>|Apply &amp; restart/, lang);
+    assert.match(p.$('planBox').innerHTML, lang === 'en' ? /No service is restarted/ : /هیچ سرویسی ری‌استارت نمی‌شود/);
+    p.run(plan(['sniproxy']));
+    assert.match(p.$('planBox').innerHTML, /<code>sniproxy<\/code>/);
+  }
+  p.run("LANG = 'en'");
+  const [r] = await p.asked("planRestore('domains.txt.1.bak')");
+  await r.reply(restorePlan({ restart_units: [] }));
+  const [done] = await p.asked(() => p.$('bkGo').dispatchEvent({ type: 'click' }));
+  await done.reply({ ok: true, steps: [] });
+  assert.match(p.$('bkOut').innerHTML, /No service was restarted/);
+});
+
+test('another language draws an open preview of a restore and of a sync again', async () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  const [r] = await p.asked("planRestore('domains.txt.1.bak')");
+  await r.reply(restorePlan());
+  p.run(`renderSync({ target: 'BRAVO', start: [], stop: [], other: 0, lines: [], counts: {}, token: 't' })`);
+  p.run("LANG = 'fa'; redrawAll()");
+  assert.match(p.$('bkPlanOut').innerHTML, /این تغییرها/);
+  assert.match(p.$('bkPlanOut').innerHTML, /id="bkConfirm"/);
+  assert.match(p.$('syncOut').innerHTML, /برای تأیید/);
+});
+
+/** A form that is drawn from HTML, as far as keepTyped() looks. */
+class Form extends Element {
+  fields = [];
+  draw(...defs) {
+    this.fields = defs.map((d) => ({ type: 'text', id: '', name: '', defaultValue: '', defaultChecked: false, ...d,
+      value: d.defaultValue || '', checked: !!d.defaultChecked }));
+  }
+  querySelectorAll() { return this.fields; }
+}
+test('what is typed or chosen in a form stays when it is drawn again; the rest takes its new value', () => {
+  const p = openPage();
+  const form = new Form();
+  const draw = (hot, keep) => form.draw({ id: 'hot', defaultValue: hot }, { id: 'keep', defaultValue: keep },
+    { type: 'radio', name: 'at', defaultValue: 'delete', defaultChecked: true }, { type: 'radio', name: 'at', defaultValue: 'stop' });
+  draw('30', '183');
+  form.fields[0].value = '14';
+  form.fields[2].checked = false;
+  form.fields[3].checked = true;
+  p.document.body.form = form;
+  p.document.body.again = () => draw('30', '90');
+  p.run('keepTyped(document.body.form, document.body.again)');
+  assert.deepEqual(form.fields.map((f) => [f.value, f.checked]), [['14', false], ['90', false], ['delete', false], ['stop', true]]);
+});
+
+test('a share that is there is never written as nothing', () => {
+  const p = openPage();
+  const shares = (lang) => { p.run(`LANG = '${lang}'`); return [0, 1 / 300, 1 / 5000, 0.5, 1].map((x) => p.run(`pct(${x})`)); };
+  assert.deepEqual(shares('en'), ['0%', '0.3%', '<0.1%', '50%', '100%']);
+  assert.deepEqual(shares('fa'), ['۰٪', '۰٫۳٪', 'کمتر از ۰٫۱٪', '۵۰٪', '۱۰۰٪']);
+  p.run(`LANG = 'en'; OV = { window_minutes: 15, proxy: { conns: 300 }, failing: [{ sni: 'a.example', conns: 300, problems: 1 }] }; drawFailing()`);
+  assert.match(p.$('ovFailing').innerHTML, /1 of 300 failed.*0\.3%/s);
+});
+
+test('Discard in the card of the other server: only for what differs from what is saved', () => {
+  const p = openPage();
+  const shown = [];
+  p.$('setPeerReset').classList = { toggle: (c, on) => shown.push(on), add() {}, remove() {}, contains: () => false };
+  p.run(`SET = ${JSON.stringify({ ...SETTINGS, peer: { ...PEER, enabled: true, host: '192.0.2.2', name: 'BRAVO' } })}; drawSettings()`);
+  const type = (v) => { p.$('setPeerName').value = v; p.$('setPeerName').dispatchEvent({ type: 'input' }); return shown.at(-1); };
+  assert.equal(shown.at(-1), true, 'hidden at first');
+  assert.equal(type('X'), false);
+  assert.equal(p.$('setPeerTest').disabled, true);
+  assert.equal(type('BRAVO'), true, 'typed back: nothing to discard');
+  assert.equal(p.$('setPeerTest').disabled, false);
+  type('Y');
+  p.$('setPeerReset').dispatchEvent({ type: 'click' });
+  assert.equal(p.$('setPeerName').value, 'BRAVO');
+  assert.equal(shown.at(-1), true);
+});
+
+test('the Ping card: a test alone is no change, and Discard brings back what is saved', async () => {
+  const p = openPage();
+  const shown = [];
+  p.$('pgReset').classList = { toggle: (c, on) => shown.push(on), add() {}, remove() {}, contains: () => false };
+  p.run(`LANG = 'en'; SET = { ping: { interval: 10, sources: [], targets: [{ slot: 1, host: '198.51.100.40', enabled: true, label: 'x' }] } }; drawPingForm()`);
+  assert.equal(shown.at(-1), true);
+  const rowEl = Object.assign(new Element(), { dataset: { slot: '1' }, querySelector: () => null });
+  const on = (sel, k, value) => ({ target: { dataset: { k }, value, closest: (s) => (s === '.pg-row' ? rowEl : s === sel ? {} : null) } });
+  const [t1] = await p.asked(() => { p.$('setPing').listeners.click[0](on('.pg-test')); });
+  assert.equal(t1.path, '/api/settings/ping/test');
+  assert.equal(p.run('PING_DIRTY'), false);
+  await t1.reply({ sent: 4, lost: 0, avg: 20, jitter: 1, ok_ms: 40, warn_ms: 90, address: '198.51.100.40' });
+  assert.equal(p.run('PING_TESTS[1].avg'), 20);
+  p.$('setPing').listeners.change[0](on('', 'label', 'y'));
+  assert.deepEqual([p.run('PING_DIRTY'), shown.at(-1)], [true, false]);
+  /* A test of somebody who is not in the form any more is not shown there. */
+  const [t2] = await p.asked(() => { p.$('setPing').listeners.click[0](on('.pg-test')); });
+  p.$('setPing').listeners.change[0](on('', 'host', '198.51.100.41'));
+  await t2.reply({ sent: 4, lost: 0, avg: 30, jitter: 1, ok_ms: 40, warn_ms: 90, address: '198.51.100.40' });
+  assert.equal(p.run('PING_TESTS[1]'), undefined);
+  p.$('pgReset').dispatchEvent({ type: 'click' });
+  assert.deepEqual([p.run('PING_FORM.rows[0].label'), p.run('PING_FORM.rows[0].host'), p.run('PING_DIRTY'), shown.at(-1)],
+    ['x', '198.51.100.40', false, true]);
+});
+
+test('the keyboard stays on its control when a place is drawn again, and goes with its row', () => {
+  const p = openPage();
+  const focused = [];
+  /* Rows of two controls each, as the feed has. */
+  const make = (ids) => {
+    const rows = ids.map((id) => {
+      const r = { dataset: { rowId: id } };
+      r.controls = [0, 1].map((i) => ({ closest: () => r, focus: () => focused.push(`${id}/${i}`) }));
+      r.querySelectorAll = () => r.controls;
+      return r;
+    });
+    return { rows, all: rows.flatMap((r) => r.controls) };
+  };
+  const el = { ...make(['a', 'b']), contains: (x) => el.all.includes(x),
+    querySelectorAll: (sel) => (sel === '[data-row-id]' ? el.rows : el.all) };
+  p.document.body.el = el;
+  /* A browser moves the keyboard to the page when its control goes. */
+  const draw = (ids) => { p.document.body.again = () => { Object.assign(el, make(ids)); p.document.activeElement = p.document.body; }; p.run('keepFocus(document.body.el, document.body.again)'); };
+  p.document.activeElement = el.rows[0].controls[1];
+  draw(['new', 'a', 'b']);
+  assert.deepEqual(focused, ['a/1']);
+  p.document.activeElement = {};
+  draw(['x']);
+  assert.deepEqual(focused, ['a/1'], 'elsewhere: nobody is called back');
+  /* The row itself, taken out and put back in, has lost it too. */
+  p.document.activeElement = el.rows[0].controls[0];
+  p.document.body.again = () => { p.document.activeElement = p.document.body; };
+  p.run('keepFocus(document.body.el, document.body.again)');
+  assert.deepEqual(focused, ['a/1', 'x/0']);
+});
+
+test('the strip is not written again while it says the same', () => {
+  const p = openPage();
+  let writes = 0;
+  const strip = p.$('strip');
+  Object.defineProperty(strip, 'innerHTML', { get() { return this.html; }, set(v) { writes++; this.html = v; } });
+  strip.drawnHtml = '';
+  p.run('drawStrip(); drawStrip(); drawStrip()');
+  assert.equal(writes, 1);
+});
+
+test('a chart that was replaced is not watched any more, and an open table stays open', () => {
+  const p = openPage();
+  p.run(`var watched = 0; ResizeObserver = class { observe() { watched++; } disconnect() { watched--; } };
+    var chart = () => Object.assign(document.getElementById('x' + Math.random()), { isConnected: true, clientWidth: 300 });
+    var first = chart(); drawFitting(first, () => {}); drawFitting(first, () => {});`);
+  assert.equal(p.run('watched'), 1);
+  p.run('first.isConnected = false; drawFitting(chart(), () => {})');
+  assert.equal(p.run('watched'), 1);
+  /* The width changes under an open table. */
+  const open = { scrollTop: 40 }, drawn = { scrollTop: 0, closest: () => drawn.table, table: { open: false } };
+  const el = Object.assign(new Element(), { isConnected: true, querySelector: (s) => (s === 'details[open] .scroll' ? open : s === 'details .scroll' ? drawn : null) });
+  p.document.body.el = el;
+  p.run('drawFitting(document.body.el, () => {})');
+  assert.deepEqual([drawn.table.open, drawn.scrollTop], [true, 40]);
+});
+
+test('the rows of Changes are sentences in the language of the page, with their own text on hover', () => {
+  const p = openPage();
+  const q = 'ip ip=192.0.2.11 domain=* from=2026-12-17 10:00 to=2026-12-18 09:00 kind=dns side=upstream failed-only';
+  const cells = (lang, a) => {
+    p.run(`LANG = '${lang}'; AUDIT = { history_enabled: true, entries: [${JSON.stringify({ ts: 1, actor: 'admin', outcome: 'ok', target: '', detail: '', ...a })}] }; renderAudit()`);
+    return p.$('auBody').innerHTML.replace(/[\u2066-\u2069]/g, '');
+  };
+  let html = cells('en', { action: 'logs:search', target: q, detail: 'search ' + q });
+  assert.match(html, /<td class="wrap phrase" title="ip ip=192\.0\.2\.11 [^"]*failed-only">Everything of 192\.0\.2\.11, 2026-12-17 10:00 to 2026-12-18 09:00, DNS answers only, answered upstream only, failures only/);
+  assert.match(html, /<td class="wrap"><\/td>\s*<\/tr>/, 'said once');
+  html = cells('fa', { action: 'logs:search', target: q, detail: 'search ' + q });
+  assert.match(html, /همهٔ کارهای 192\.0\.2\.11، از 2026-12-17 10:00 تا 2026-12-18 09:00، فقط جواب‌های DNS/);
+  const c = 'complaint ip=192.0.2.11 at=2026-12-17 14:20 +-10 min site=example.com';
+  assert.match(cells('fa', { action: 'logs:search', target: c, detail: 'search ' + c }), /شکایت 192\.0\.2\.11 حوالی 2026-12-17 14:20، ±۱۰ دقیقه، example\.com/);
+  assert.match(cells('fa', { action: 'login', detail: 'operator' }), /title="operator">به عنوان اپراتور</);
+  const x = 'ip=192.0.2.11 domain=example.com from=2026-12-17 10:00 to=2026-12-17 11:00 kind=all side=all';
+  html = cells('en', { action: 'logs:export', target: x, detail: `CSV export ${x}: 1284 rows (stopped at the limit)` });
+  assert.match(html, /Rows of 192\.0\.2\.11 for example\.com, 2026-12-17 10:00 to 11:00/);
+  assert.match(html, /CSV export: 1,284 rows, stopped at the limit/);
+  assert.match(cells('en', { action: 'logs:export', target: x, detail: `CSV export ${x}: started` }), /The CSV export was started/);
+  assert.match(cells('fa', { action: 'logs:now', target: 'today', detail: "today's busiest addresses and names, and the newest rows" }), /امروز[^]*پرکارترین/);
+  assert.match(cells('fa', { actor: 'dashboard', action: 'settings:access', outcome: 'reverted', detail: 'not confirmed in time' }), /خود داشبورد[^]*کسی به‌موقع تأیید نکرد/);
+  assert.match(cells('en', { actor: 'peer:BRAVO', action: 'mirror:add', target: 'a.example', detail: 'by admin on BRAVO' }), /the other server \(BRAVO\)[^]*Add, on both servers[^]*by admin on BRAVO/);
+  assert.match(cells('en', { action: 'probe', outcome: 'None', target: 'a.example' }), /title="None">Not certain</);
+  /* What is no form of ours stays as it was written, and is still escaped. */
+  html = cells('fa', { action: 'some-new-thing', target: 'allow <b>x</b>', detail: 'free text ip=1' });
+  assert.match(html, /<td class="name" title="allow &lt;b&gt;x&lt;\/b&gt;">allow &lt;b&gt;x&lt;\/b&gt;<\/td>/);
+  assert.match(html, />free text ip=1</);
+  assert.match(cells('en', { action: 'firewall', target: 'allow 9443/tcp from any' }), />Allow 9443\/tcp from any</);
+});
+
+test('the forms the server writes its rows in are those this page reads', () => {
+  const src = (f) => readFileSync(new URL(`../${f}`, STATIC), 'utf8');
+  const p = openPage();
+  p.run("LANG = 'en'");
+  /* A form that changes there without changing here would fall back to English
+     machine text without anybody noticing. */
+  for (const [file, piece, example] of [
+    ['activity_routes.py', 'f"complaint ip={q.ip} at={search._local(at)} "', 'complaint ip=192.0.2.1 at=2026-12-17 14:20 +-10 min'],
+    ['activity_routes.py', 'f"from={search._local(q.t0)} to={search._local(q.t1)} "', 'slice ip=* domain=* from=2026-12-17 14:20 to=2026-12-17 14:50 kind=all side=all, rows from 500'],
+    ['activity/views.py', 'f"kind={self.kind} side={self.side}"', 'ip=* domain=a.example from=2026-12-17 14:20 to=2026-12-17 14:50 kind=conn side=ours failed-only'],
+    ['activity_routes.py', '"today\'s busiest addresses and names, and the "', "today's busiest addresses and names, and the newest rows"],
+    ['settings_api.py', '"on trial until it is confirmed"', 'on trial until it is confirmed'],
+    ['state.py', '"not confirmed in time"', 'not confirmed in time'],
+    ['app.py', '"unknown user name"', 'unknown user name'],
+    ['pingset.py', 'f"every {interval} s: "', 'every 10 s: Tunnel exit, Upstream DNS (off)'],
+  ]) {
+    assert.ok(src(file).includes(piece), `${file}: ${piece}`);
+    assert.ok(p.run(`auditSaid(${JSON.stringify(example)}, {})`), example);
+  }
+});
+
+test('the chosen range, filter and language are said to a screen reader, and no field is without a name', () => {
+  const p = openPage();
+  const said = {}, b = Object.assign(new Element(), { dataset: { h: '24' }, setAttribute: (k, v) => { said[k] = v; } });
+  p.document.querySelectorAll = (sel) => (sel === '.hour' ? [b] : []);
+  p.run('OV_HOURS = 6; drawOvTraffic()');
+  assert.equal(said['aria-pressed'], 'false');
+  p.run('OV_HOURS = 24; drawOvTraffic()');
+  assert.equal(said['aria-pressed'], 'true');
+  const html = ['_panels.html', '_logs.html'].map((f) => readFileSync(new URL(`../templates/${f}`, STATIC), 'utf8')).join('\n');
+  assert.equal([...html.matchAll(/data-lg-(?:range|kind|side|win)="/g)].length, [...html.matchAll(/aria-pressed="/g)].length);
+  const logs = readFileSync(new URL('logs.js', STATIC), 'utf8');
+  for (const [tag, id] of html.matchAll(/<(?:input|select|textarea)\b[^>]*\bid="(\w+)"[^>]*>/g)) {
+    const named = html.includes(`for="${id}"`) || /aria-label|data-i18n-title/.test(tag) || logs.includes(`$('${id}').title = t(`)
+      || new RegExp(`<label class="check"><input id="${id}"`).test(html);
+    assert.ok(named, id);
+  }
+});
+
+test('words on a tag have a contrast of 4.5 to 1 in both themes', () => {
+  const css = readFileSync(new URL('style.css', STATIC), 'utf8');
+  const block = (sel) => { const i = css.indexOf(sel); return Object.fromEntries([...css.slice(i, css.indexOf('\n}', i)).matchAll(/--([\w-]+):\s*(#[0-9a-f]{6})/g)].map((m) => [m[1], m[2]])); };
+  const dark = block(':root {'), light = { ...dark, ...block('html[data-theme="light"]') };
+  const lum = (h) => { const c = [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)); return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; };
+  const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((m, n) => n - m); return (x + 0.05) / (y + 0.05); };
+  for (const [tag, colour] of [['lg-ours', 's2-t'], ['lg-up', 's1-t']]) {
+    assert.ok(css.includes(`.tag.${tag} { color: var(--${colour});`), tag);
+    for (const theme of [dark, light]) {
+      for (const on of ['surface', 'surface-2', 'bad-bg']) assert.ok(ratio(theme[colour], theme[on]) >= 4.5, `${tag} on ${on}: ${ratio(theme[colour], theme[on])}`);
+    }
+  }
+});
+
+test('Logs reads what is there before a search only while the search is in view', async () => {
+  const L = openLogs();
+  L.$('tab-logs').classList = { add() {}, remove() {}, toggle() {}, contains: (c) => c === 'active' };
+  await L.open('logs');
+  await L.pending('/api/activity/now').reply({ ips: [], names: [], rows: [] });
+  const tick = async () => {
+    const n = L.requests.length;
+    L.intervals.filter((i) => i.ms === 15000).forEach((i) => i.f());
+    await L.settle();
+    return L.requests.slice(n).map((r) => r.path);
+  };
+  assert.deepEqual(await tick(), ['/api/activity/header', '/api/activity/now']);
+  for (const mode of ['complaint', 'settings']) {
+    await L.press({ lgModeBtn: mode });
+    assert.deepEqual(await tick(), ['/api/activity/header'], mode);
+  }
 });

@@ -305,6 +305,14 @@ function pingCost() {
   $('pgCost').textContent = n && every >= 5 ? t('pg.cost', { d: num(Math.round((n * 86400) / every)) }) : '';
 }
 
+/** Changed is what differs from what is saved; a test by itself is not. */
+function pingChanged() {
+  const as = (f) => JSON.stringify([String(f.interval), f.rows.map((r) => ['label', 'host', 'method', 'port', 'source', 'enabled',
+    'ok_ms', 'warn_ms', 'loss_warn', 'loss_bad'].map((k) => String(r[k])))]);
+  PING_DIRTY = as(PING_FORM) !== as(pingRows());
+  $('pgReset').classList.toggle('hidden', !PING_DIRTY);
+}
+
 /** The form, drawn whole: when it comes from the server, or in another
  *  language. Not while somebody types in it: that would take the focus away. */
 function drawPingForm(again) {
@@ -318,6 +326,7 @@ function drawPingForm(again) {
   $('setPing').dataset.lang = LANG;
   $('pgEvery').value = PING_FORM.interval;
   pingCost();
+  pingChanged();
   applyRole();
 }
 
@@ -336,36 +345,45 @@ $('setPing').addEventListener('change', (e) => {
   const el = e.target.closest('.pg-row');
   if (!el) return;
   const r = PING_FORM.rows[el.dataset.slot - 1], k = e.target.dataset.k;
-  PING_DIRTY = true;
   r[k] = e.target.type === 'checkbox' ? e.target.checked : e.target.value.trim();
   if (k === 'host') r.enabled = !!r.host;
   if (['host', 'method', 'port', 'source'].includes(k)) delete PING_TESTS[r.slot];
+  pingChanged();
   pingRowRefresh(el, r);
 });
 $('pgEvery').addEventListener('change', () => {
-  PING_DIRTY = true;
   PING_FORM.interval = +$('pgEvery').value;
+  pingChanged();
   pingCost();
 });
 $('setPing').addEventListener('click', async (e) => {
   const el = e.target.closest('.pg-row');
   if (!el) return;
   const r = PING_FORM.rows[el.dataset.slot - 1], got = PING_TESTS[r.slot];
+  const whom = (x) => [x.host, x.method, x.port, x.source].join(' '), asked = whom(r);
   if (e.target.closest('.pg-use')) {
-    PING_DIRTY = true;
     r.ok_ms = got.ok_ms; r.warn_ms = got.warn_ms;
+    pingChanged();
     (el.querySelector('[data-k="ok_ms"]') || {}).value = r.ok_ms;
     (el.querySelector('[data-k="warn_ms"]') || {}).value = r.warn_ms;
     pingRowRefresh(el, r);
   }
   if (!e.target.closest('.pg-test')) return;
   PING_TESTS[r.slot] = { busy: true };
-  PING_DIRTY = true;          // the result belongs to what is in the form
   pingRowRefresh(el, r);
   try {
     PING_TESTS[r.slot] = await post('/api/settings/ping/test', r);
   } catch (err) { PING_TESTS[r.slot] = { error: err.message }; }
-  pingRowRefresh(el, r);
+  /* Meanwhile the form may have been drawn again, or name somebody else. */
+  const now = PING_FORM.rows[r.slot - 1];
+  if (whom(now) !== asked) delete PING_TESTS[r.slot];
+  pingRowRefresh($('setPing').querySelector(`[data-slot="${r.slot}"]`) || el, now);
+});
+$('pgReset').addEventListener('click', () => {
+  PING_DIRTY = false;
+  Object.keys(PING_TESTS).forEach((slot) => delete PING_TESTS[slot]);
+  $('pgOut').innerHTML = '';
+  drawPingForm(true);
 });
 
 $('pgSave').addEventListener('click', async () => {
