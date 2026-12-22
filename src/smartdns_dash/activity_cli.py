@@ -16,8 +16,6 @@ from collections.abc import Callable
 from . import auth, i18n, identity, oplock, settings
 from .activity import collector, control, interfaces, overview, store
 
-MIN_PASSWORD = 12
-
 
 def add_parsers(sub) -> None:
     ac = sub.add_parser(
@@ -191,9 +189,8 @@ def _set_account(cfg, args, audit: Callable) -> int:
     except (OSError, ValueError) as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 2
-    if len(pw) < MIN_PASSWORD:
-        print(f"refused: the password must be at least {MIN_PASSWORD} "
-              "characters", file=sys.stderr)
+    if problem := identity.password_problem(pw):
+        print(f"refused: the password {problem}", file=sys.stderr)
         return 2
     return _write(cfg, [("auth", "logs_username", name),
                         ("auth", "logs_password_hash",

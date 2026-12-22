@@ -866,8 +866,10 @@ const STR = {
   'upd.noAnswer': ['It is not known whether there is a newer version, because the releases could not be read:',
                    'معلوم نیست نسخهٔ تازه‌تری هست یا نه، چون لیست نسخه‌ها خوانده نشد:'],
   'upd.checked':  ['last looked: %w', 'آخرین بررسی: %w'],
-  'upd.how':      ['The dashboard is away for about a minute. DNS and the proxy are not touched. Config, password and history stay. If the new version does not answer, the old one comes back by itself.',
-                   'داشبورد حدود یک دقیقه در دسترس نیست. به DNS و پراکسی دست زده نمی‌شود. تنظیمات، رمز و تاریخچه می‌مانند. اگر نسخهٔ تازه جواب ندهد، نسخهٔ قبلی خودش برمی‌گردد.'],
+  'upd.how':      ['It takes a few minutes. The dashboard is away only for some seconds of them.',
+                   'چند دقیقه طول می‌کشد. داشبورد فقط چند ثانیه از آن در دسترس نیست.'],
+  'upd.howMore':  ['It is away while the new version starts, which is then watched for a minute. Until all is over, changes of the domain list, of who may connect and of the activity log are refused. DNS and the proxy are not touched. Config, password and history stay. The new version first checks config.ini: if it does not take it, nothing is changed. If it does not answer or keep running, the old one comes back by itself.',
+                   'وقتی نسخهٔ تازه راه می‌افتد در دسترس نیست؛ بعد آن نسخه یک دقیقه زیر نظر است. تا همه تمام شود، تغییر لیست دامنه‌ها، تغییر این‌که چه کسی می‌تواند وصل شود و تغییر لاگ فعالیت پذیرفته نمی‌شود. به DNS و پراکسی دست زده نمی‌شود. تنظیمات، رمز و تاریخچه می‌مانند. نسخهٔ تازه اول config.ini را بررسی می‌کند: اگر آن را قبول نکند، چیزی تغییر نمی‌کند. اگر جواب ندهد یا در حال اجرا نماند، نسخهٔ قبلی خودش برمی‌گردد.'],
   'upd.go':       ['Update to %v', 'به‌روزرسانی به %v'],
   'upd.running':  ['Updating to %v:', 'در حال به‌روزرسانی به %v:'],
   'upd.goesOn':   ['It goes on if this page is closed.', 'با بستن این صفحه هم ادامه پیدا می‌کند.'],
@@ -880,10 +882,10 @@ const STR = {
   'upd.rollback': ['putting the previous version back', 'برگرداندن نسخهٔ قبلی'],
   'upd.log':      ['Details', 'جزئیات'],
   'upd.ok':       ['Updated from %o to %v.', 'از %o به %v به‌روز شد.'],
-  'upd.failed':   ['The update to %v stopped before anything was replaced. %o is still running.',
-                   'به‌روزرسانی به %v پیش از عوض شدن چیزی متوقف شد. %o همچنان در حال اجراست.'],
-  'upd.rolledBack': ['The update to %v failed and was rolled back. %o is running.',
-                   'به‌روزرسانی به %v شکست خورد و برگردانده شد. %o در حال اجراست.'],
+  'upd.failed':   ['The update to %v stopped. Nothing was changed: %o is still installed.',
+                   'به‌روزرسانی به %v متوقف شد. چیزی تغییر نکرد: %o همچنان نصب است.'],
+  'upd.rolledBack': ['The update to %v failed. The version before, %o, is running again.',
+                   'به‌روزرسانی به %v شکست خورد. نسخهٔ قبلی، %o، دوباره در حال اجراست.'],
   'upd.broken':   ['The update to %v failed, and the previous version could not be put back completely.',
                    'به‌روزرسانی به %v شکست خورد و نسخهٔ قبلی هم کامل برنگشت.'],
   'upd.interrupted': ['The update to %v was interrupted.', 'به‌روزرسانی به %v نیمه‌کاره ماند.'],
@@ -2311,9 +2313,9 @@ function renderPortwatch(d) {
   const parts = ['<div class="card">'];
   $('pwStop').classList.toggle('hidden', !d.running);
   $('pwStart').disabled = READONLY || !d.available || !d.config_enabled;
-  const off = [d.config_enabled ? '' : t('pw.disabled'), d.available ? '' : esc(d.unavailable_reason)].filter(Boolean);
+  const off = [d.config_enabled ? '' : t('pw.disabled'), d.available ? '' : esc(msg(d.unavailable_reason))].filter(Boolean);
   if (off.length) parts.push(`<div class="alert info">${off.join('<br>')}</div>`);
-  if (d.error) parts.push(`<div class="alert warn">${esc(d.error)}</div>`);
+  if (d.error) parts.push(`<div class="alert warn"><bdi>${esc(msg(d.error))}</bdi></div>`);
 
   let line = d.running ? t('pw.capturing') : t('pw.stopped');
   if (d.running) {

@@ -328,7 +328,8 @@ def test_no_connection_is_said_and_is_no_crash(monkeypatch, capsys,
     """`no_network` stands in for a server that cannot reach GitHub."""
     monkeypatch.delenv(updater.SOURCE_VAR, raising=False)
     got = update.Checker().check()
-    assert "GitHub cannot be reached" in got["error"] and not got["newer"]
+    assert "GitHub cannot be reached" in got["error"]["en"]
+    assert "در دسترس نیست" in got["error"]["fa"] and not got["newer"]
     assert main(["-c", deployment.config, "update", "--check"]) == 1
     assert "GitHub cannot be reached" in capsys.readouterr().err
 
@@ -1085,3 +1086,369 @@ def test_nothing_is_installed_after_the_deadline(tmp_path, monkeypatch):
         updater.install(str(script), updater.Progress(str(tmp_path)))
     time.sleep(0.5)
     assert not began.exists()
+
+
+# -- 1.9.6: why it failed, on one line ----------------------------------------
+
+REFUSED = [
+    "", "\x1b[1;34m==>\x1b[0m Checking prerequisites",
+    "    \x1b[1;32m+\x1b[0m python 3.12", "",
+    "\x1b[1;31m  x version 9.9.9 does not take the config that is there, so "
+    "nothing was changed:",
+    "      config.ini: line 7: [server] port",
+    "      must be a number\x1b[0m", ""]
+
+
+@pytest.mark.parametrize("lines, code, says", [
+    (REFUSED, 1, "version 9.9.9 does not take the config that is there, so "
+                 "nothing was changed: config.ini: line 7: [server] port must "
+                 "be a number"),
+    # What to do by hand, and what comes after it, is not the reason.
+    (["  x it does not answer on 192.0.2.1:9443", "",
+      "      The log above says why"], 1,
+     "it does not answer on 192.0.2.1:9443"),
+    (["  x pip install failed:", "      no such package",
+      "    ! put the previous virtualenv back"], 1,
+     "pip install failed: no such package"),
+    (["  x one", "", "  x two"], 1, "two"),
+    (["Traceback (most recent call last):", '  File "x", line 1',
+      "OSError: [Errno 28] No space left on device", ""], 1,
+     "OSError: [Errno 28] No space left on device"),
+    (["==> installing"], -9, "the installer was killed (signal 9)"),
+    (["==> installing"], 3, "the installer ended with code 3 and did not say "
+                            "why"),
+    ([], 1, "the installer ended with code 1 and did not say why")])
+def test_the_reason_is_the_installers_own_on_one_line(lines, code, says):
+    got = updater.reason(lines, code)
+    assert got == says and "\n" not in got.fa and "\x1b" not in got.fa
+    assert re.search("[آ-ی]", got.fa)
+
+
+def test_a_reason_without_an_end_is_cut_and_stays_whole_in_the_log():
+    got = updater.reason(["  x " + "word " * 500])
+    assert len(got) <= updater.REASON_MAX and got.endswith(" …")
+
+
+def _saying(world, text: str, *, when: str, restarts=False) -> None:
+    """A release whose install.py says `text` and gives up: when it is asked
+    to check itself, or when it is to install."""
+    world.release(code=1, restarts=restarts)
+    d = world.releases / "v1.1.0"
+    line = f"sys.stderr.write({text!r}); sys.exit(1)\n"
+    script = (d / "install.py").read_text()
+    script = (script.replace("    sys.exit(0)\n", "    " + line)
+              if when == "check" else script.replace("sys.exit(1)\n", line))
+    assert line in script
+    (d / "install.py").write_text(script)
+    (d / "install.py.sha256").write_text(
+        hashlib.sha256(script.encode()).hexdigest() + "  install.py\n")
+
+
+def test_a_config_that_the_new_version_refuses_is_said_before_any_change(
+        world, capsys):
+    _saying(world, "\n".join(REFUSED), when="check")
+    code, state = world.run()
+    assert code == 1 and state["result"] == "failed"
+    assert state["error"].startswith("version 9.9.9 does not take the config")
+    assert state["error"].endswith("[server] port must be a number")
+    assert state["why"]["en"] == state["error"]
+    assert state["error"] in state["why"]["fa"] != state["error"]
+    # Not even a copy was made, and the service was not asked for.
+    assert world.files() == ["version"] and world.commands == []
+    assert not world.app.with_name("app.previous").exists()
+    # The journal says it as well, and how the server is left.
+    assert (f"failed: {state['error']} (nothing was changed)"
+            in capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("restarts", [True, False])
+def test_an_install_that_gives_up_says_why_and_that_the_old_one_is_back(
+        world, capsys, restarts):
+    _saying(world, "\n\x1b[1;31m  x pip install failed:\n      no route to "
+            "pypi.org\n\n      Check the proxy\x1b[0m\n", when="install",
+            restarts=restarts)
+    _, state = world.run()
+    assert state["result"] == "rolled-back"
+    assert state["error"] == "pip install failed: no route to pypi.org"
+    assert world.running.read_text() == "1.0.0"
+    assert (f"rolled-back: {state['error']} (the version before is running "
+            "again)" in capsys.readouterr().out)
+    # All of it is in the log, without the colours.
+    assert "        Check the proxy" in state["log"]
+    assert not any("\x1b" in line for line in state["log"])
+
+
+def _ended(cfg, result: str, error) -> None:
+    updater.Progress(update.folder(cfg), version="99.1.0", by="admin",
+                     **{"from": __version__}).finish(result, error)
+
+
+def test_the_panel_and_the_audit_log_have_the_reason(client, cfg, world,
+                                                     systemd):
+    world.release("99.1.0")
+    update.start(cfg, "99.1.0", "admin")
+    _ended(cfg, "failed", updater.reason(REFUSED))
+    client.app.state.dash._note_update()
+    run = client.get("/api/update").json()["run"]
+    assert "port must be a number" in run["why"]["en"]
+    assert run["why"]["fa"].startswith("نصب‌کننده")
+    # A version before 1.9.6 puts `error` on the page and in its database.
+    assert run["error"] == run["why"]["en"]
+    e, = [e for e in client.get("/api/audit").json()["entries"]
+          if e["action"] == "update"]
+    assert (e["outcome"], e["detail"]) == ("failed", run["error"])
+
+
+@pytest.mark.parametrize("result, says", [
+    ("failed", "Nothing was changed. "),
+    ("rolled-back", "is back and running again"),
+    ("broken", "Look at: systemctl status")])
+def test_the_command_ends_with_the_reason_and_what_runs_now(
+        world, deployment, systemd, monkeypatch, capsys, result, says):
+    world.release("99.1.0")
+    cfg = load(deployment.config)
+
+    def finish(_):
+        with contextlib.redirect_stdout(io.StringIO()):     # its journal
+            _ended(cfg, result, updater.reason(REFUSED))
+    monkeypatch.setattr(update.time, "sleep", finish)
+    assert main(["-c", deployment.config, "update"]) == 1
+    err = capsys.readouterr().err
+    assert "The update failed: version 9.9.9 does not take the config" in err
+    assert says in err
+
+
+def test_a_state_file_of_an_older_version_is_still_read(client, cfg, world,
+                                                        systemd):
+    world.release("99.1.0")
+    update.start(cfg, "99.1.0", "admin")
+    _ended(cfg, "rolled-back", "the installer failed")
+    path = pathlib.Path(update.folder(cfg)) / "state.json"
+    old = json.loads(path.read_text())
+    del old["why"]                          # as 1.9.5 wrote it
+    path.write_text(json.dumps(old))
+    run = client.get("/api/update").json()["run"]
+    assert run["error"] == "the installer failed" and "why" not in run
+
+
+def test_every_reason_of_the_updater_has_its_persian():
+    for name in ("updater.py", "update.py"):
+        source = (pathlib.Path(updater.__file__).parent / name).read_text(
+            encoding="utf-8")
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Call) and getattr(
+                    node.func, "id", "") in ("UpdateError", "TooLong", "Said"):
+                # Folder is only for the tests and the demo; said() passes on
+                # what a program or the system said.
+                own = ast.unparse(node)
+                if "exc.strerror" in own or own == "Said(_why(exc))":
+                    continue
+                assert len(node.args) == 2, own
+    # A Persian sentence that starts with a Latin word stays right to left.
+    assert updater.Said("a", "GitHub نیست").fa == "\u200fGitHub نیست"
+    assert updater.UpdateError("a", "بله").msg["fa"] == "بله"
+    assert updater.Said("a").fa == "a"
+
+
+def test_an_update_that_cannot_start_says_so_in_persian(client, world,
+                                                        monkeypatch, systemd):
+    world.release("99.1.0")
+    monkeypatch.setattr(update, "_unit_active", lambda: True)
+    r = _start(client, version="99.1.0", confirm="99.1.0")
+    assert r.status_code == 502
+    assert "running already" in r.json()["detail"]["en"]
+    assert "در حال اجراست" in r.json()["detail"]["fa"]
+
+
+# -- 1.9.6: a config with a mistake, before anybody confirms -----------------
+
+def test_a_config_with_a_mistake_is_said_before_the_update_and_stops_nothing(
+        client, viewer_client, deployment, world, systemd):
+    world.release("99.1.0")
+    assert client.get("/api/update").json()["config_problem"] is None
+    path = pathlib.Path(deployment.config)
+    path.write_text(path.read_text().replace("port = 19443", "port = many"))
+    said = client.get("/api/update").json()["config_problem"]
+    assert "[server] port" in said["en"] and "nothing is changed" in said["en"]
+    assert "[server] port" in said["fa"] and "تغییر نمی‌کند" in said["fa"]
+    # It quotes the file: not for the read-only account.
+    assert "config_problem" not in viewer_client.get("/api/update").json()
+    # The new version may take what this one does not.
+    assert _start(client, version="99.1.0",
+                  confirm="99.1.0").status_code == 200
+
+
+# -- 1.9.6: the locks ---------------------------------------------------------
+
+def test_the_wait_for_the_lock_is_the_one_that_is_set(monkeypatch):
+    """It was fixed when the module was read, so a test of a busy lock waited
+    for the real minute."""
+    monkeypatch.setattr(updater, "LOCK_WAIT_S", 0)
+    began = time.monotonic()
+    with oplock.held("install"), pytest.raises(updater.UpdateError,
+                                               match="another update"):
+        updater.take_lock("1.1.0", "admin")
+    assert time.monotonic() - began < 5
+
+
+def test_the_installer_is_handed_the_lists_lock_as_well(
+        updating, deployment, tmp_path, monkeypatch):
+    from smartdns_dash.sources import domains as dom
+    fd = updater.take_list_lock(deployment.config, wait=0)
+    monkeypatch.setattr(updater, "_list_fd", fd)
+    script = tmp_path / "install.py"
+    script.write_text(textwrap.dedent(f"""
+        import fcntl, os
+        fd = int(os.environ[{updater.LIST_FD_VAR!r}])
+        there = os.stat({dom.lock_path(str(deployment.domains))!r})
+        assert os.fstat(fd).st_ino == there.st_ino
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        print("handed both")
+    """))
+    progress = updater.Progress(str(tmp_path))
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert updater.install(str(script), progress), progress.data["log"]
+    os.close(fd)
+    assert progress.data["log"] == ["  handed both"]
+
+
+def test_a_unit_is_put_in_its_place_whole_or_not_at_all(tmp_path,
+                                                        monkeypatch):
+    unit = tmp_path / "x.service"
+    unit.write_text("old unit")
+    (tmp_path / "previous").write_text("previous unit")
+
+    def half(src, dst):
+        pathlib.Path(dst).write_text("prev")
+        raise OSError(28, "No space left on device")
+    with monkeypatch.context() as m:
+        m.setattr(updater.shutil, "copy2", half)
+        with pytest.raises(OSError):
+            updater._put_file(str(tmp_path / "previous"), str(unit))
+    assert unit.read_text() == "old unit"
+    updater._put_file(str(tmp_path / "previous"), str(unit))
+    assert unit.read_text() == "previous unit"
+
+
+# -- 1.9.6: a settings trial that ran out while the dashboard was down -------
+
+@pytest.fixture
+def ran_out(deployment):
+    """A change of who may connect that nobody kept, from yesterday."""
+    settings.begin(deployment.config, [("server", "allow_ips",
+                                        "203.0.113.4, 127.0.0.1")],
+                   "access", "admin")
+    path = pathlib.Path(deployment.config + ".pending")
+    path.write_text(json.dumps({**json.loads(path.read_text()),
+                                "deadline": time.time() - 86400}))
+    return path
+
+
+@pytest.mark.parametrize("runs", [True, False])
+def test_a_trial_that_ran_out_stops_an_update_only_while_the_dashboard_runs(
+        deployment, ran_out, systemd, monkeypatch, capsys, runs):
+    """A running one is about to undo it itself. One that is down never will,
+    and the update is what starts it again."""
+    from smartdns_dash import identity
+    monkeypatch.setattr(identity, "service_active", lambda: runs)
+    monkeypatch.setattr(update, "_follow", lambda cfg: 0)
+    code = main(["-c", deployment.config, "update", "--version", "99.1.0"])
+    assert (code, len(systemd)) == ((2, 0) if runs else (0, 1))
+    assert ("waiting to be kept or undone" in capsys.readouterr().err) is runs
+    assert ran_out.exists()             # the next start undoes it, and says so
+
+
+def _paired(deployment, allow: str) -> None:
+    settings.write(deployment.config, [
+        ("server", "allow_ips", allow), ("peer", "enabled", "true"),
+        ("peer", "host", "192.0.2.7"), ("peer", "api_port", "9443"),
+        ("peer", "api_secret", "b" * 64),
+        ("peer", "added_allow", "192.0.2.7")])
+
+
+def test_unpairing_undoes_a_trial_that_ran_out_and_notes_it(
+        deployment, monkeypatch, capsys):
+    from smartdns_dash import identity
+    monkeypatch.setattr(identity, "service_active", lambda: False)
+    _paired(deployment, "192.0.2.7, 203.0.113.99, 127.0.0.1")
+    settings.begin(deployment.config, [("server", "allow_ips",
+                                        "192.0.2.7, 127.0.0.1")],
+                   "access", "admin")
+    path = pathlib.Path(deployment.config + ".pending")
+    p = json.loads(path.read_text())
+    # Still running: refused, as before.
+    assert main(["-c", deployment.config, "peer", "unpair"]) == 2
+    path.write_text(json.dumps({**p, "deadline": time.time() - 86400}))
+    assert main(["-c", deployment.config, "peer", "unpair"]) == 0
+    assert load(deployment.config).allow_ips == ["203.0.113.99", "127.0.0.1"]
+    assert not path.exists()
+    assert "not confirmed in time" in capsys.readouterr().out
+    assert [(e["action"], e["outcome"]) for e in _log(deployment)] == [
+        ("settings:peer-unpair", "applied"), ("settings:access", "reverted"),
+        ("settings:peer-unpair", "refused")]
+
+
+# -- 1.9.6: what changed while a command waited stays ------------------------
+
+def _while_it_waits(deployment, monkeypatch, change) -> None:
+    """The panel changes the config while the command waits for the list."""
+    import fcntl
+
+    from smartdns_dash.sources import domains as dom
+    fd = os.open(dom.lock_path(str(deployment.domains)),
+                 os.O_WRONLY | os.O_CREAT)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+
+    def panel():
+        change()
+        os.close(fd)
+    monkeypatch.setattr(oplock, "tell_waiting", panel)
+
+
+def test_unpairing_keeps_an_address_that_was_allowed_while_it_waited(
+        deployment, restarts, monkeypatch):
+    _paired(deployment, "192.0.2.7, 127.0.0.1")
+    _while_it_waits(deployment, monkeypatch, lambda: settings.write(
+        deployment.config, [("server", "allow_ips",
+                             "192.0.2.7, 203.0.113.99, 127.0.0.1")]))
+    assert main(["-c", deployment.config, "peer", "unpair"]) == 0
+    assert load(deployment.config).allow_ips == ["203.0.113.99", "127.0.0.1"]
+
+
+def test_pairing_keeps_an_address_that_was_allowed_while_it_asked(
+        deployment, restarts, monkeypatch, tmp_path):
+    from smartdns_dash import peerapi
+    settings.write(deployment.config, [("server", "allow_ips", "127.0.0.1")])
+
+    def hello(*a):                      # it takes its time to answer
+        settings.write(deployment.config, [
+            ("server", "allow_ips", "203.0.113.99, 127.0.0.1")])
+        return "http", {"name": "BRAVO", "hostname": "bravo"}
+    monkeypatch.setattr(peerapi, "hello", hello)
+    (tmp_path / "secret").write_text("a" * 64 + "\n")
+    assert main(["-c", deployment.config, "peer", "pair", "--host",
+                 "192.0.2.7", "--port", "9443", "--secret-file",
+                 str(tmp_path / "secret")]) == 0
+    assert load(deployment.config).allow_ips == [
+        "203.0.113.99", "127.0.0.1", "192.0.2.7"]
+
+
+def test_a_trial_that_began_while_a_pairing_waited_is_not_ended_by_it(
+        deployment, restarts, monkeypatch, capsys):
+    _paired(deployment, "192.0.2.7, 127.0.0.1")
+    _while_it_waits(deployment, monkeypatch, lambda: settings.begin(
+        deployment.config, [("server", "allow_ips", "203.0.113.4, 127.0.0.1")],
+        "access", "admin"))
+    assert main(["-c", deployment.config, "peer", "unpair"]) == 2
+    assert "waiting to be kept or undone" in capsys.readouterr().err
+    assert settings.pending(deployment.config) and restarts == []
+
+
+def test_a_config_that_broke_while_a_pairing_waited_is_said(
+        deployment, restarts, monkeypatch, capsys):
+    _paired(deployment, "192.0.2.7, 127.0.0.1")
+    path = pathlib.Path(deployment.config)
+    _while_it_waits(deployment, monkeypatch, lambda: path.write_text(
+        path.read_text().replace("port = 19443", "port = many")))
+    assert main(["-c", deployment.config, "peer", "unpair"]) == 2
+    assert "[server] port" in capsys.readouterr().err and restarts == []

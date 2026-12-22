@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import pathlib
 import re
 import socket
 
@@ -894,3 +895,31 @@ def test_nothing_of_the_original_stays_beside_its_history(tmp_path):
     assert sorted(os.path.basename(p) for p in identity.forget(cfg)) == [
         "history.db", "peer-test.json", "signed-out.json"]
     assert sorted(os.listdir(tmp_path)) == ["activity", "config-note.txt"]
+
+
+# -- 1.9.6: one rule for the length of a password ----------------------------
+
+@pytest.mark.parametrize("password, fits", [
+    ("", False), ("x", False), ("x" * 7, False), ("x" * 8, True),
+    ("x" * 1024, True), ("x" * 1025, False)])
+def test_every_way_to_set_a_password_has_the_same_rule(
+        original, tmp_path, capsys, systemctl, password, fits):
+    """Longer than the maximum, and the sign-in refuses it unread."""
+    from smartdns_dash import identity
+    assert (identity.password_problem(password) is None) is fits
+    f = tmp_path / "pw"
+    f.write_text(password + "\n")
+    for args in (["reconfigure", "--password", password],
+                 ["reconfigure", "--password-file", str(f)],
+                 ["reconfigure", "--new-identity", "--password", password],
+                 ["reconfigure", "--new-identity", "--password-file", str(f)],
+                 ["logs-account", "set", "--password-file", str(f)],
+                 *([["hash-password", "--password", password]]
+                   if password else [])):      # empty: it asks for one
+        before = pathlib.Path(original.path).read_bytes()
+        code = main(["-c", original.path, *args])
+        out = capsys.readouterr()
+        assert code == (0 if fits else 2), (args, out)
+        if not fits:
+            assert "8" in out.err and "1024" in out.err, (args, out)
+            assert pathlib.Path(original.path).read_bytes() == before

@@ -17,7 +17,9 @@ A restart of the dashboard also ends what it is running: an apply of the
 allow-list, in the middle of update-smartdns.sh. So whatever restarts it from
 outside the panel first takes the list's write lock as well (list_held),
 after this one and never before it, and waits a while for it. Whoever was
-handed this lock does not: the one that handed it holds that one too.
+handed this lock does not: the one that handed it holds that one too. An
+update that a version before 1.9.1 runs does not; install.py sees that and
+takes it itself.
 """
 
 from __future__ import annotations
@@ -74,7 +76,7 @@ class Busy(UpdateError):
     reason why an update cannot start."""
 
     def __init__(self, msg: Msg):
-        super().__init__(msg["en"])
+        super().__init__(msg["en"], msg["fa"])
         self.msg = msg
 
 

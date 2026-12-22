@@ -1660,11 +1660,11 @@ def create_app(cfg: Config) -> FastAPI:
                                 400, i18n.NOT_AN_IP)
         try:
             await asyncio.to_thread(state.portwatcher.start, ip)
-        except RuntimeError as exc:
+        except pwmod.CaptureError as exc:
             await asyncio.to_thread(
                 state.store.audit, who, "portwatch:start", "failed", ip or "",
                 actor_ip=addr, detail=str(exc)[:2000])
-            raise HTTPException(500, i18n.portwatch_failed(exc)) from None
+            raise HTTPException(500, i18n.portwatch_failed(exc.msg)) from None
         await asyncio.to_thread(state.store.audit, who, "portwatch:start",
                                 "ok", ip or "", actor_ip=addr)
         return state.portwatcher.snapshot()

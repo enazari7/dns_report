@@ -8,6 +8,7 @@ between builds. Each case below is a literal line from a real deployment.
 from __future__ import annotations
 
 import os
+import re
 import time
 
 import pytest
@@ -477,7 +478,8 @@ def test_a_capture_ends_in_time_on_a_quiet_network(tcpdump):
     w.start("198.51.100.20")
     assert w.running
     _until(lambda: not w.running)
-    assert "max_runtime_s" in w.snapshot()["error"]
+    assert "max_runtime_s" in w.snapshot()["error"]["en"]
+    assert "۱ ثانیه" in w.snapshot()["error"]["fa"]
 
 
 def test_the_clock_of_an_old_capture_does_not_end_a_new_one(tcpdump):
@@ -553,3 +555,23 @@ def test_the_port_watch_sees_ipv6_too():
     rows = {r["dport"]: r for r in w.snapshot()["rows"]}
     assert rows[8080]["unanswered"] == 1 and 9999 not in rows
     assert rows[8080]["dst_ip"] == "2001:db8::53"
+
+
+def test_what_the_port_watch_says_itself_is_in_both_languages(monkeypatch,
+                                                              tmp_path):
+    from smartdns_dash import i18n
+    persian = re.compile("[آ-ی]{3}")
+    w = pw.PortWatcher(timeout_s=0)
+    monkeypatch.setattr(pw, "available", lambda: None)
+    monkeypatch.setenv("PATH", str(tmp_path))       # gone since it was asked
+    with pytest.raises(pw.CaptureError, match="could not start") as got:
+        w.start()
+    said = [got.value.msg, i18n.portwatch_failed(got.value.msg)]
+    monkeypatch.undo()
+    monkeypatch.setenv("PATH", str(tmp_path))
+    said.append(pw.available())
+    said += [pw._verdict({"dport": p, "unanswered": 12}) for p in (8080, 9999)]
+    for m in said:
+        assert "{" not in m["en"] + m["fa"]
+        assert persian.search(m["fa"]) and not persian.search(m["en"])
+    assert "۱۲" in said[-1]["fa"] and ":9999" in said[-1]["en"]

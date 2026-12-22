@@ -34,6 +34,7 @@ from collections import OrderedDict
 from collections.abc import Sequence
 
 from .. import i18n
+from ..i18n import RLM, M, Msg, fa, ltr
 
 # tcpdump -n -l -i any output, e.g.
 #   15:17:14.123456 IP 198.51.100.20.39460 > 192.0.2.46.8080: Flags [S], ...
@@ -49,9 +50,19 @@ LINE_RE = re.compile(
 )
 
 
-def available() -> str | None:
+class CaptureError(RuntimeError):
+    """The capture could not start. `msg` says why, in both languages."""
+
+    def __init__(self, msg: Msg):
+        super().__init__(msg["en"])
+        self.msg = msg
+
+
+def available() -> Msg | None:
+    """Why no capture can run here, if so."""
     if shutil.which("tcpdump") is None:
-        return "tcpdump not installed (apt install tcpdump)"
+        return M("tcpdump not installed (apt install tcpdump)",
+                 f"{RLM}tcpdump نصب نیست ({ltr('apt install tcpdump')})")
     return None
 
 
@@ -94,7 +105,8 @@ class PortWatcher:
         self._started: float | None = None
         self._timer: threading.Timer | None = None
         self._client_ip: str | None = None
-        self.error: str | None = None
+        # Ours in both languages, or tcpdump's own words.
+        self.error: Msg | str | None = None
         self.lines_seen = 0
         self.lines_unparsed = 0
 
@@ -106,7 +118,7 @@ class PortWatcher:
     def start(self, client_ip: str | None = None) -> None:
         problem = available()
         if problem:
-            raise RuntimeError(problem)
+            raise CaptureError(problem)
         self.stop()
         with self._lock:
             self._pending.clear()
@@ -124,7 +136,8 @@ class PortWatcher:
                 text=True, bufsize=1)
         except (FileNotFoundError, PermissionError) as exc:
             self._proc = None
-            raise RuntimeError(f"could not start tcpdump: {exc}")
+            raise CaptureError(M(f"could not start tcpdump: {exc}",
+                                 f"{RLM}tcpdump اجرا نشد: {ltr(exc)}")) from None
         self._started = time.time()
         self._thread = threading.Thread(target=self._reader, daemon=True)
         self._thread.start()
@@ -136,8 +149,10 @@ class PortWatcher:
 
     def _time_is_up(self, proc: subprocess.Popen) -> None:
         if proc is self._proc and self.running:
-            self.error = (f"capture stopped after {self.max_runtime_s}s "
-                          "(max_runtime_s)")
+            self.error = M(
+                f"capture stopped after {self.max_runtime_s}s (max_runtime_s)",
+                f"ضبط بعد از {fa(self.max_runtime_s)} ثانیه متوقف شد "
+                f"({ltr('max_runtime_s')})")
             self.stop()
 
     def stop(self) -> None:
@@ -172,7 +187,8 @@ class PortWatcher:
                 err = (proc.stderr.read() or "").strip() if proc.stderr else ""
             except (OSError, ValueError):
                 pass
-            self.error = err or f"tcpdump exited {rc}"
+            self.error = err or M(f"tcpdump exited {rc}",
+                                  f"{RLM}tcpdump با کد {fa(rc)} تمام شد")
 
     def _handle(self, line: str) -> None:
         self.lines_seen += 1
@@ -251,11 +267,9 @@ class PortWatcher:
 
 
 # Ports known to carry protocols sniproxy cannot route.
-_KNOWN_BAD = {
-    8080: "CODM downloader (Tencent GCloud, binary, no SNI/Host)",
-    8085: "CODM downloader (Tencent GCloud, binary, no SNI/Host)",
-    8013: "CODM downloader (Tencent GCloud, binary, no SNI/Host)",
-}
+_KNOWN_BAD = dict.fromkeys((8080, 8085, 8013), M(
+    "CODM downloader (Tencent GCloud, binary, no SNI/Host)",
+    "دانلودکنندهٔ CODM (Tencent GCloud، باینری، بدون SNI و Host)"))
 
 
 def _verdict(row: dict) -> dict:
@@ -272,7 +286,7 @@ def selftest(interface: str, client_ip: str | None, seconds: int,
              ignore_ports: Sequence[int]) -> int:
     problem = available()
     if problem:
-        print(f"  {problem}")
+        print(f"  {i18n.pick(problem)}")
         return 1
     print("--- line parsing ---")
     samples = [
@@ -311,7 +325,7 @@ def selftest(interface: str, client_ip: str | None, seconds: int,
     print(f"  packets parsed: {snap['lines_seen'] - snap['lines_unparsed']} "
           f"/ {snap['lines_seen']}")
     if snap["error"]:
-        print(f"  error: {snap['error']}")
+        print(f"  error: {i18n.pick(snap['error'])}")
     if not snap["rows"]:
         print("  no unanswered SYNs seen (either all good, or no traffic "
               "matched the filter)")

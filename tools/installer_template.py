@@ -12,7 +12,8 @@ VM with different addresses. To re-point an existing install instead, use
 `smartdns-dashboard reconfigure`.
 
 Options:
-    --check-only     verify the payload and print what would happen
+    --check-only     verify the payload, and that this version takes the
+                     config.ini that is there; change nothing
     --extract-only   unpack to /opt/smartdns-dashboard, over the program files
                      that are there, and install nothing
     --password-file F  read the dashboard password from file F (first line)
@@ -85,12 +86,19 @@ COMMAND = "/usr/local/bin/smartdns-dashboard"
 LOCK = "/run/smartdns-dashboard.lock"
 LOCK_FD_VAR = "SMARTDNS_DASH_LOCK_FD"
 LOCK_FD = None
+# How an updater since 1.9.6 hands on the lock below too.
+LIST_FD_VAR = "SMARTDNS_DASH_LIST_FD"
 # The allow-list's write lock (smartdns_dash/sources/domains.py lock_path):
 # an apply holds it while update-smartdns.sh runs and the services restart,
 # and restarting the dashboard then would cut that in half.
 DOMAINS = "/etc/smartdns/domains.txt"
 LIST_WAIT_S = 120
+# A running dashboard undoes a settings change this long after its time.
+TRIAL_LATE_S = 10
 LIST_FD = None
+
+MIN_PASSWORD = 8
+MAX_PASSWORD = 1024
 
 PAYLOAD_SHA256 = "@@PAYLOAD_SHA256@@"
 PAYLOAD_SIZE = int("@@PAYLOAD_SIZE@@")
@@ -113,21 +121,36 @@ SWITCHES = ("--check-only", "--extract-only", "--no-start", "--force-config",
 
 
 # ---------------------------------------------------------------- output
+def paint(colour, text, stream=None):
+    """In colour on a terminal. An update keeps what it reads as a log."""
+    if (stream or sys.stdout).isatty():
+        return "\033[1;%dm%s\033[0m" % (colour, text)
+    return text
+
+
 def say(msg):
-    print("\n\033[1;34m==>\033[0m " + msg, flush=True)
+    print("\n" + paint(34, "==>") + " " + msg, flush=True)
 
 
 def ok(msg):
-    print("    \033[1;32m+\033[0m " + msg, flush=True)
+    print("    " + paint(32, "+") + " " + msg, flush=True)
 
 
 def warn(msg):
-    print("    \033[1;33m!\033[0m " + msg, flush=True)
+    print("    " + paint(33, "!") + " " + msg, flush=True)
 
 
 def die(msg, code=1):
-    print("\n\033[1;31m  x " + msg + "\033[0m\n", file=sys.stderr)
+    """An update shows the first paragraph as its reason (updater.reason),
+    on one line: say why there, and what to do by hand after a blank line."""
+    print("\n" + paint(31, "  x " + msg, sys.stderr) + "\n", file=sys.stderr)
     sys.exit(code)
+
+
+def indented(text):
+    """A program's own words as part of the paragraph above."""
+    return "\n      ".join(l.rstrip() for l in str(text).splitlines()
+                          if l.strip())
 
 
 def run(cmd, **kw):
@@ -142,15 +165,19 @@ def take_lock():
     install that the updater started is handed the updater's lock."""
     global LOCK_FD
     import fcntl
+    handed = False
     try:
         fd = int(os.environ.get(LOCK_FD_VAR, ""))
         mine, there = os.fstat(fd), os.stat(LOCK, follow_symlinks=False)
         if (mine.st_dev, mine.st_ino) == (there.st_dev, there.st_ino):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # it is ours
-            LOCK_FD = fd
-            return      # ...and the updater holds the list's lock as well
+            LOCK_FD, handed = fd, True
     except (ValueError, OSError):
         pass
+    if handed:
+        if not updater_holds_the_list():
+            take_list_lock()
+        return
     fd = os.open(LOCK, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW,
                  0o600)
     try:
@@ -164,6 +191,32 @@ def take_lock():
                               "since": time.time()}).encode(), 0)
     LOCK_FD = fd
     take_list_lock()
+
+
+def updater_holds_the_list():
+    """Does the updater that handed on the lock above hold the list's as
+    well? Since 1.9.6 it hands on that one too. Those of 1.9.1 to 1.9.5 hold
+    it and do not say so, and waiting for it would never end; those before
+    know nothing of it. So look at the updater itself."""
+    global LIST_FD
+    import fcntl
+    try:
+        fd = int(os.environ.get(LIST_FD_VAR, ""))
+        mine, there = os.fstat(fd), os.stat(list_lock_path(CFG))
+        if (mine.st_dev, mine.st_ino) == (there.st_dev, there.st_ino):
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            LIST_FD = fd
+            return True
+    except (ValueError, OSError):
+        pass
+    try:
+        with open("/proc/%d/cmdline" % os.getppid(), "rb") as fh:
+            words = fh.read().decode("utf-8", "replace").split("\0")
+        script = [w for w in words if os.path.basename(w) == "updater.py"][0]
+        with open(script, encoding="utf-8") as fh:
+            return "def take_list_lock" in fh.read()
+    except (OSError, UnicodeDecodeError, IndexError):
+        return True         # not known: go on, as before 1.9.6
 
 
 def list_lock_path(config):
@@ -203,8 +256,8 @@ def take_list_lock(wait=None):
                 os.close(fd)
                 die("a change of the allow-list (update-smartdns.sh and the "
                     "restarts after it)\n      is still running after %g "
-                    "minutes. Nothing was done. Try again when it\n      has "
-                    "finished." % (wait / 60))
+                    "minutes. Nothing was done.\n\n      Try again when it "
+                    "has finished." % (wait / 60))
             if not said:
                 say("Waiting for a change of the allow-list to finish (at "
                     "most %g minutes)" % (wait / 60))
@@ -214,15 +267,27 @@ def take_list_lock(wait=None):
 
 def refuse_during_trial():
     """A Settings change waits to be kept or undone: when it is undone, the
-    config as it was before comes back, over whatever this install wrote."""
+    config as it was before comes back, over whatever this install wrote.
+
+    One whose time is over while the dashboard was down waits for nobody. It
+    is undone the next time that the dashboard starts, which this install is
+    about to do."""
     try:
         with open(CFG + ".pending", encoding="utf-8") as fh:
             p = json.load(fh)
         what, by = str(p["what"]), str(p["by"])
-        until = time.strftime("%H:%M:%S", time.localtime(float(p["deadline"])))
+        deadline = float(p["deadline"])
+        until = time.strftime("%H:%M:%S", time.localtime(deadline))
         if not (p["id"] and p["sha256"]):
             return
     except (OSError, ValueError, KeyError, TypeError, OverflowError):
+        return
+    if time.time() > deadline + TRIAL_LATE_S and run(
+            ["systemctl", "is-active", "--quiet",
+             "smartdns-dashboard"]).returncode != 0:
+        warn("a settings change (%s, by %s) was never kept, and its time ran "
+             "out while the\n      dashboard was not running. The settings "
+             "before it are back when it starts." % (what, by))
         return
     die("a settings change (%s, by %s) is waiting to be kept or undone, until "
         "%s.\n      Nothing was done. Decide about it in the Settings panel "
@@ -288,15 +353,14 @@ def extract(dest):
 def check_python():
     if sys.version_info < (3, 10):
         die("python 3.10+ required, found %d.%d" % sys.version_info[:2])
-    ok("python %d.%d" % sys.version_info[:2])
 
 
 def check_tools():
     for tool, why in [
         ("dnsdist", "required - the dnsdist console is the main data source"),
         ("systemctl", "required"),
-        ("dig", "optional, for the Lookup panel (apt install dnsutils)"),
-        ("tcpdump", "optional, for the Port watch panel"),
+        ("dig", "optional, for Investigate > A name (apt install dnsutils)"),
+        ("tcpdump", "optional, for Tools > Blocked ports"),
         ("ssh", "optional, for the two-server diff"),
     ]:
         if shutil.which(tool):
@@ -393,7 +457,7 @@ def ensure_venv_module():
     say("Python is missing %s - installing the venv package"
         % " and ".join(missing))
     if apt_install(venv_packages()) is None:
-        die("could not install a venv package (%s).\n"
+        die("could not install a venv package (%s).\n\n"
             "      Install it by hand and re-run:\n"
             "        %s\n"
             "        python3 install.py"
@@ -437,13 +501,13 @@ def create_venv(venv_dir):
                 return
             out = ((r.stdout or "") + (r.stderr or "")).strip()
 
-    die("virtualenv creation failed.\n\n"
+    die("virtualenv creation failed:\n"
         "      %s\n\n"
         "      Most often this means the venv apt package is missing and this\n"
         "      box cannot reach the apt mirrors. Fix it by hand, then re-run\n"
         "      `python3 install.py`:\n\n"
         "        %s"
-        % (out.replace("\n", "\n      ") or "(no output from python -m venv)",
+        % (indented(out) or "(no output from python -m venv)",
            install_hint()))
 
 
@@ -474,13 +538,21 @@ def detect_public_ip(app_dir):
         sys.path.pop(0)
 
 
+def password_problem(password):
+    """The rule of the app (identity.password_problem), before it is there."""
+    if not MIN_PASSWORD <= len(password) <= MAX_PASSWORD:
+        return "must be at least %d characters, and at most %d" % (
+            MIN_PASSWORD, MAX_PASSWORD)
+    return None
+
+
 def prompt_password():
     print("    This protects a web app that runs as root. Use something "
           "long.\n")
     while True:
         p1 = getpass.getpass("    Password: ")
-        if len(p1) < 8:
-            print("    too short, try again")
+        if problem := password_problem(p1):
+            print("    the password %s, try again" % problem)
             continue
         p2 = getpass.getpass("    Repeat:   ")
         if p1 != p2:
@@ -584,8 +656,9 @@ def check_current_config(tree):
     try:
         app_module(tree, "config").load(CFG)
     except Exception as exc:
-        die("%s does not load, so nothing was changed:\n      %s"
-            % (CFG, str(exc).replace("\n", "\n      ")))
+        die("version %s does not take the config that is there, so nothing was "
+            "changed:\n      %s" % (sys.modules["smartdns_dash"].__version__,
+                                    indented(exc)))
 
 
 def write_config(app_dir, opts):
@@ -616,7 +689,7 @@ def write_config(app_dir, opts):
     if not public:
         warn("no public IP in smartdns.env, the dnsdist config or on an "
              "interface. The dashboard still works; set [server] public_ip by "
-             "hand if the Lookup panel needs it.")
+             "hand if Investigate > A name needs it.")
     print()
 
     name = opts["name"] or ask("Server label", hostname, opts["yes"])
@@ -690,12 +763,16 @@ def write_config(app_dir, opts):
     except Exception as exc:
         os.unlink(new)
         die("these options do not make a valid config, so none was saved:\n"
-            "      %s" % str(exc).replace("\n", "\n      "))
+            "      %s" % indented(exc))
     if os.path.exists(CFG):
         old = "%s.%s.bak" % (CFG, time.strftime("%Y%m%d-%H%M%S"))
         os.rename(CFG, old)
         ok("the old config is now %s" % old)
     os.replace(new, CFG)
+    try:                # a change of the old config that nobody kept
+        os.unlink(CFG + ".pending")
+    except FileNotFoundError:
+        pass
     ok("wrote %s (mode 600)" % CFG)
     return True
 
@@ -807,11 +884,11 @@ def install_app(tree, venv_dir):
         shutil.rmtree(tmp, ignore_errors=True)
     if r.returncode != 0:
         die("installing the app into the virtualenv failed:\n      %s"
-            % ((r.stdout or "") + (r.stderr or "")).strip())
+            % indented((r.stdout or "") + (r.stderr or "")))
     r = run([venv_py, "-m", "smartdns_dash", "--version"], cwd="/")
     if r.returncode != 0 or (r.stdout or "").strip() != version:
         die("the app was installed but does not start:\n      %s"
-            % ((r.stdout or "") + (r.stderr or "")).strip())
+            % indented((r.stdout or "") + (r.stderr or "")))
     ok("installed version %s" % version)
 
 
@@ -856,7 +933,7 @@ def fill_venv(tree, venv_dir, venv_py):
         warn("venv has no pip - running ensurepip")
         run([venv_py, "-m", "ensurepip", "--upgrade"])
     if not venv_has_pip(venv_py):
-        die("the virtualenv at %s has no working pip even after ensurepip.\n"
+        die("the virtualenv at %s has no working pip even after ensurepip.\n\n"
             "      Remove it and re-run:\n"
             "        rm -rf %s\n"
             "        %s\n"
@@ -872,12 +949,12 @@ def fill_venv(tree, venv_dir, venv_py):
              "-r", os.path.join(tree, "requirements.txt"),
              "-c", os.path.join(tree, "constraints.txt")])
     if r.returncode != 0:
-        out = ((r.stdout or "") + (r.stderr or "")).strip()
-        die("pip install failed.\n\n      %s\n\n"
+        out = indented((r.stdout or "") + (r.stderr or ""))
+        die("pip install failed:\n      %s\n\n"
             "      Check that this box can reach pypi.org over HTTPS. If it\n"
             "      is behind the same restrictions as the clients, you may\n"
             "      need a proxy:  https_proxy=... python3 install.py"
-            % out.replace("\n", "\n      ")[-2000:])
+            % out[-2000:])
     ok("dependencies installed")
     install_app(tree, venv_dir)
 
@@ -926,7 +1003,11 @@ def install_unit(app_dir):
     Without the daemon-reload a later restart would quietly keep running with
     the old unit's limits, so a failure here stops the install.
     """
-    shutil.copy2(os.path.join(app_dir, "smartdns-dashboard.service"), UNIT)
+    new = UNIT + ".new"         # in one step: half a unit does not start
+    shutil.copy2(os.path.join(app_dir, "smartdns-dashboard.service"), new)
+    with open(new, "rb") as fh:
+        os.fsync(fh.fileno())
+    os.replace(new, UNIT)
     r = run(["systemctl", "daemon-reload"])
     if r.returncode != 0:
         die("systemctl daemon-reload failed, so the new unit is not in "
@@ -934,10 +1015,7 @@ def install_unit(app_dir):
     ok(UNIT)
 
 
-def wait_until_it_answers(tree, cfg, seconds=60):
-    """Has the service come up? systemd calls it active the moment its process
-    exists, so ask the dashboard itself, and make sure that it is ours and not
-    something else on the port."""
+def health_url(cfg):
     host = cfg.bind[0]
     try:
         unspecified = ipaddress.ip_address(host).is_unspecified
@@ -945,9 +1023,16 @@ def wait_until_it_answers(tree, cfg, seconds=60):
         unspecified = False             # a name, which is asked as it is
     if unspecified:
         host = "::1" if ":" in host else "127.0.0.1"
-    url = "%s://%s:%d/healthz" % (
+    return "%s://%s:%d/healthz" % (
         "https" if cfg.serving_https else "http",
         "[%s]" % host if ":" in host else host, cfg.port)
+
+
+def wait_until_it_answers(tree, cfg, seconds=60):
+    """Has the service come up? systemd calls it active the moment its process
+    exists, so ask the dashboard itself, and make sure that it is ours and not
+    something else on the port. Where, config.ini says each time: a start
+    may undo a settings change that nobody kept."""
     # No proxy from the environment, and the certificate is our own.
     opener = urllib.request.build_opener(
         urllib.request.ProxyHandler({}),
@@ -959,7 +1044,8 @@ def wait_until_it_answers(tree, cfg, seconds=60):
         pid = own_pid()
         if pid and sysinfo.accepts_connections(pid, 0) is not False:
             try:
-                opener.open(url, timeout=5).close()
+                opener.open(health_url(config_now(tree, cfg)),
+                            timeout=5).close()
                 return True
             except urllib.error.HTTPError as exc:
                 if exc.code == 403:     # allow_ips without this machine
@@ -968,6 +1054,13 @@ def wait_until_it_answers(tree, cfg, seconds=60):
                 pass
         time.sleep(1)
     return False
+
+
+def config_now(tree, before):
+    try:
+        return app_module(tree, "config").load(CFG)
+    except Exception:
+        return before
 
 
 # ---------------------------------------------------------------- main
@@ -1033,8 +1126,8 @@ def main(argv):
         die("--yes --new-identity needs --password-file (or --password): the "
             "old\n      password is the original server's.")
     for key in ("password", "viewer_password"):
-        if opts[key] is not None and len(opts[key]) < 8:
-            die("the %s must be at least 8 characters" % key.replace("_", " "))
+        if opts[key] is not None and (problem := password_problem(opts[key])):
+            die("the %s %s" % (key.replace("_", " "), problem))
 
     # Options that only go into a new config.
     ignored = []
@@ -1063,6 +1156,17 @@ def main(argv):
     ok("all expected components present")
 
     if check_only:
+        # An update asks this before it copies or replaces anything, also
+        # one that an older version runs. Root only: nobody else can read it.
+        if not writes_config and os.access(CFG, os.R_OK):
+            tmp = tempfile.mkdtemp(prefix="smartdns-dash-")
+            try:
+                check_python()
+                extract(tmp)
+                check_current_config(tmp)
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+            ok("%s fits this version" % CFG)
         print("\n--check-only: payload is intact. Re-run without it to "
               "install.\n")
         return 0
@@ -1075,6 +1179,7 @@ def main(argv):
 
     say("Checking prerequisites")
     check_python()
+    ok("python %d.%d" % sys.version_info[:2])
     check_tools()
 
     tmp = tempfile.mkdtemp(prefix="smartdns-dash-")
@@ -1149,9 +1254,9 @@ def install(tree, names, opts, ignored, extract_only, no_start):
     r = run([venv_py, "-m", "smartdns_dash", "check"], cwd="/", env=env)
     print((r.stdout or "").rstrip())
     if r.returncode != 0:
-        print((r.stderr or "").rstrip())
-        die("config check failed. Fix %s then run:\n"
-            "      systemctl enable --now smartdns-dashboard" % CFG)
+        die("the config check failed: %s\n\n      Fix %s then run:\n"
+            "      systemctl enable --now smartdns-dashboard"
+            % (indented(r.stderr), CFG))
 
     say("Environment and port-safety check")
     r = run([venv_py, "-m", "smartdns_dash", "doctor"], cwd="/", env=env)
@@ -1200,11 +1305,14 @@ def install(tree, names, opts, ignored, extract_only, no_start):
             print(r.stderr or "")
             print(run(["journalctl", "-u", "smartdns-dashboard",
                        "-n", "25", "--no-pager"]).stdout or "")
-            die("the new version is installed, but the dashboard does not "
-                "answer on\n      %s:%s. The log above says why; more with:\n"
+            die("the new version was started, but does not answer on %s:%s\n\n"
+                "      The log above says why; more with:\n"
                 "        smartdns-dashboard doctor" % (bind, port))
         ok("smartdns-dashboard is running and answers")
         remove_leftovers()
+        cfg = config_now(tree, cfg)
+        port, bind = cfg.port, cfg.bind[0]
+        scheme = "https" if cfg.serving_https else "http"
 
     tunnel = ("ssh -N -L %s:127.0.0.1:%s root@<this server's public IP>\n\n"
               "then browse to  %s://127.0.0.1:%s" % (port, port, scheme, port))

@@ -229,7 +229,7 @@ def systemd_run(root: str, args: list[str]) -> int:
     null = os.open(os.devnull, os.O_RDWR)
     for fd in (0, 1, 2):
         os.dup2(null, fd)
-    from ..updater import Progress
+    from ..updater import Progress, Said
 
     with open(os.path.join(root, "run", "update.pid"), "w",
               encoding="ascii") as fh:
@@ -245,7 +245,9 @@ def systemd_run(root: str, args: list[str]) -> int:
             ("rollback", "this is a demo; putting the previous version back")):
         p.stage(stage, line)
         time.sleep(2)
-    p.finish("rolled-back", "this is a demo: nothing is ever installed")
+    p.finish("rolled-back", Said(
+        "this is a demo: nothing is ever installed",
+        "این یک دمو است: هیچ‌وقت چیزی نصب نمی‌شود"))
     return 0
 
 

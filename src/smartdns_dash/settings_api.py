@@ -112,7 +112,7 @@ def recorder(state: AppState, guards: Guards):
             raise HTTPException(409, exc.msg) from None
         except UpdateError as exc:
             await note("failed", str(exc))
-            raise HTTPException(502, str(exc)) from None
+            raise HTTPException(502, exc.msg) from None
         except Exception as exc:
             await note("failed", str(exc))
             raise
@@ -714,12 +714,17 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             # GitHub can wait; this is asked every second or so.
             return {"run": run, "unavailable": None}
         return {**state.releases.check(force), "run": run,
-                "unavailable": update.unavailable()}
+                "unavailable": update.unavailable(),
+                "config_problem": update.config_problem(cfg)}
 
     @app.get("/api/update")
     async def api_update(sess: dict = Depends(session)):
-        return await asyncio.to_thread(
-            lambda: guards.shown(sess, "update", update_now()))
+        def now() -> dict:
+            got = update_now()
+            if sess.get("r") == "viewer":       # it quotes config.ini
+                got.pop("config_problem", None)
+            return guards.shown(sess, "update", got)
+        return await asyncio.to_thread(now)
 
     @app.post("/api/update/check")
     async def api_update_check(request: Request,
@@ -727,7 +732,8 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         async with recorded(request, sess, "update-check") as entry:
             got = await asyncio.to_thread(update_now, True)
             entry.outcome = "failed" if got.get("error") else "ok"
-            entry.detail = got.get("error") or f"latest {got.get('latest')}"
+            entry.detail = (i18n.pick(got.get("error"))
+                            or f"latest {got.get('latest')}")
             return got
 
     @app.post("/api/update/start")

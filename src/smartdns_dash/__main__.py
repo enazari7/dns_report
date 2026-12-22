@@ -201,8 +201,7 @@ def main(argv: list[str] | None = None) -> int:
             if pw != again:
                 print("passwords do not match", file=sys.stderr)
                 return 1
-        if len(pw) < identity.MIN_PASSWORD or len(pw) > auth.MAX_PASSWORD:
-            # The same bounds as a new identity's password and the login.
+        if identity.password_problem(pw):
             print(f"refused: a password needs {identity.MIN_PASSWORD} to "
                   f"{auth.MAX_PASSWORD} characters; nothing was made",
                   file=sys.stderr)
@@ -854,10 +853,9 @@ def _new_password(args) -> str | None:
         password = getpass.getpass("New dashboard password: ")
         if password != getpass.getpass("Repeat: "):
             raise identity.IdentityError("the passwords do not match")
-    if ((args.new_identity or args.password_file is not None)
-            and len(password or "") < identity.MIN_PASSWORD):
-        raise identity.IdentityError(
-            f"the password must be at least {identity.MIN_PASSWORD} characters")
+    if password is not None and (
+            problem := identity.password_problem(password)):
+        raise identity.IdentityError(f"the password {problem}")
     return password
 
 
