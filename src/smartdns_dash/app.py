@@ -551,12 +551,14 @@ def create_app(cfg: Config) -> FastAPI:
             })
         ro = is_viewer(sess)
         return templates.TemplateResponse(request, "index.html", {
-            "server_name": cfg.display_name,
+            "server_name": (seen.text(cfg.display_name) if ro
+                            else cfg.display_name),
             "spoof_ip": cfg.spoof_ip,
             # Not for the read-only account: see viewer.py.
             "local_ip": "" if ro else cfg.resolved_local_ip,
-            "peer_name": ("" if ro and viewer.is_address(cfg.peer_name)
-                          else cfg.peer_name),
+            "peer_name": (cfg.peer_name if not ro else
+                          "" if viewer.is_address(cfg.peer_name)
+                          else seen.text(cfg.peer_name)),
             "csrf": auth.csrf_token(cfg.secret_key, sess.get("jti", "")),
             "lang": i18n.normalize_lang(cfg.language),
             "base": cfg.root_path,
@@ -706,7 +708,8 @@ def create_app(cfg: Config) -> FastAPI:
                     LOGS_AUDIT if is_viewer(sess) else "")),
             "history_enabled": state.store.enabled,
         }
-        return seen.view("audit", got) if is_viewer(sess) else got
+        return (seen.view("audit", {**got, "who": who.strip()})
+                if is_viewer(sess) else got)
 
     @app.get("/api/registry")
     def api_registry(sess: dict = Depends(require_session),
@@ -756,7 +759,7 @@ def create_app(cfg: Config) -> FastAPI:
         await asyncio.to_thread(
             state.store.audit, who, "probe", str(result.get("proxyable")),
             name, actor_ip=ip, detail=i18n.pick(result.get("verdict")))
-        return result
+        return await shown(sess, "probe", result)
 
     # -- metrics -------------------------------------------------------
     @app.get("/metrics", response_class=PlainTextResponse)
@@ -1056,11 +1059,12 @@ def create_app(cfg: Config) -> FastAPI:
         if len(text) > 2_000_000:
             raise HTTPException(400, i18n.PASTE_TOO_LARGE)
         try:
-            return await asyncio.to_thread(
+            return await shown(sess, "peer_diff", await asyncio.to_thread(
                 peermod.compare, cfg.domains, text, cfg.display_name,
-                body.get("peer_name") or cfg.peer_name)
+                body.get("peer_name") or cfg.peer_name))
         except peermod.PeerError as exc:
-            raise HTTPException(400, i18n.peer_failed(exc)) from None
+            raise HTTPException(400, await shown(
+                sess, "error", i18n.peer_failed(exc))) from None
 
     # -- guarded write path --------------------------------------------
     @app.post("/api/domains/preview")
@@ -1605,7 +1609,8 @@ def create_app(cfg: Config) -> FastAPI:
 
     @app.get("/api/changes")
     async def api_changes(sess: dict = Depends(require_session)):
-        return {"changes": list(state.change_log)}
+        return await shown(sess, "changes",
+                           {"changes": list(state.change_log)})
 
     # -- port watcher --------------------------------------------------
     @app.get("/api/portwatch")

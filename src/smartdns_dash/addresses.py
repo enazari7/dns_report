@@ -64,6 +64,18 @@ def local_addresses() -> list[str]:
     return out
 
 
+def local_addresses_v6(path: str = "/proc/net/if_inet6") -> list[str]:
+    """This host's IPv6 addresses other than loopback, link-local ones too.
+    Read from a file of the kernel's: no process. [] without IPv6."""
+    try:
+        with open(path, encoding="ascii", errors="replace") as fh:
+            words = [line.split()[0] for line in fh if line.strip()]
+        found = [ipaddress.IPv6Address(int(w, 16)) for w in words]
+    except (OSError, ValueError):
+        return []
+    return list(dict.fromkeys(str(ip) for ip in found if not ip.is_loopback))
+
+
 def parse_bind_ips(raw: str | None) -> list[str]:
     """The concrete IPv4 addresses in SMARTDNS_BIND_IPS.
 
