@@ -1168,4 +1168,5 @@ a.to-logs:hover { text-decoration-style: solid; text-decoration-color: currentCo
   #regBody td:last-child:not(.state-cell) { max-width: 100%; white-space: normal; }
   #regBody .tag { overflow-wrap: anywhere; }
   .toolbar > .read-at { flex: 1 1 auto; }
+  a.to-logs { display: inline-block; padding-block: 6px; margin-block: -6px; }      /* room for a finger */
 }

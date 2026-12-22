@@ -277,14 +277,14 @@
   /** What was pasted, as it would be typed: without the marks of direction
       that a copied cell carries, with Latin digits, and a day in words
       ("21 Dec 2026", or without the year: the last such day) as 2026-12-21. */
+  const unmarked = (text) => String(text || '').replace(/[\u200b\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069\ufeff]/g, '').trim();
   function plainText(text, now) {
-    return String(text || '')
-      .replace(/[\u200b\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069\ufeff]/g, '')
+    return unmarked(text)
       .replace(/[۰-۹]/g, (c) => c.charCodeAt(0) - 0x6f0).replace(/[٠-٩]/g, (c) => c.charCodeAt(0) - 0x660)
       .replace(/[،,]+/g, ' ')
       .replace(/(^|\s)(\d{4})\/(\d\d?)\/(\d\d?)(?=\s|$)/g, (all, sp, y, m, d) => `${sp}${y}-${pad(m)}-${pad(d)}`)
       .replace(/(\d{4}-\d\d-\d\d)T(?=\d)/g, '$1 ')
-      .replace(/(^|\s)(\d{1,2})\s+([^\s\d.:-]+)(?:\s+(\d{4})(?=\s|$))?/g, (all, sp, d, name, year) => {
+      .replace(/(^|\s)(\d{1,2})\s+([^\s\d.:-]+)(?=\s|$)(?:\s+(\d{4})(?=\s|$))?/g, (all, sp, d, name, year) => {
         const m = MONTH.get(name.toLowerCase());
         if (!m || +d < 1 || +d > 31) return all;
         const md = `-${pad(m)}-${pad(d)}`, y = +(now || serverToday()).slice(0, 4);
@@ -656,7 +656,7 @@
       fillComplaint(req);
       return runComplaint();
     }
-    SEARCH.text = $('lgQ').value.trim();
+    SEARCH.text = unmarked($('lgQ').value);
     if (SEARCH.text) remember(SEARCH.text);
     drawRecent();
     const range = req.range !== 'today' ? '?r=' + req.range : '';

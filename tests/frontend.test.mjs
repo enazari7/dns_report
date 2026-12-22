@@ -2626,6 +2626,7 @@ test('the search box takes any time as the page shows it', async () => {
   /* What it did not take stays refused, and a name with digits stays a name. */
   for (const text of ['25:00', '14:61', '12 foo 14:20', '14:20:5']) assert.equal(await boxAsks(text), undefined, text);
   assert.equal((await boxAsks('7.example.com')).domain, '7.example.com');
+  assert.equal((await boxAsks('may.example.com 14:20')).domain, 'may.example.com');
   for (const ip of ['2001:db8::7', '::1', '2001:db8:0:0:0:0:0:7']) assert.equal((await boxAsks(ip)).ip, ip);
 });
 
@@ -2635,6 +2636,11 @@ test('a link with a time fills the form of Logs, says what it means, and runs', 
   assert.equal(L.$('lgQ').value, '2026-12-17 14:20-14:40');
   assert.match(L.$('lgSays').innerHTML, /Everything from .*14:20.* to .*14:40/);
   assert.equal(L.requests.filter((r) => r.path === '/api/activity/search').length, 1);
+  L = openLogs();
+  await L.open('logs/settings', { role: 'logs' });
+  L.$('lgQ').value = '\u20662026-12-17 14:20:05\u2069';
+  L.$('lgForm').listeners.submit[0]({ preventDefault() {} });
+  assert.equal(decodeURIComponent(L.run('location.hash')), '#logs/q/2026-12-17 14:20:05', 'an address without invisible marks');
   L = openLogs();
   await L.open('logs/complaint/192.0.2.7/2026-12-17T14:20');
   assert.equal(L.$('lgCIp').value, '192.0.2.7');

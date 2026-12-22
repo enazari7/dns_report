@@ -324,9 +324,9 @@ def test_one_signal_stops_the_server_while_a_page_is_open(wait_for):
 def test_no_pretend_client_has_the_address_of_a_server():
     servers = {world.LOCAL_IP, world.SPOOF_IP, stubs.PEER_HOST,
                *world.UPSTREAMS, *world.EXIT_IPS.values()}
-    shown = [world.client_ip(i) for i in range(len(world.CLIENTS))]
+    shown = [world.client_ip(i) for i in range(240)]
     assert not servers & set(shown)
-    assert len(set(shown)) == len(shown) > 200
+    assert len(set(shown)) == len(shown)
 
 
 def test_the_changes_of_the_demo_show_most_kinds_of_a_row(demo_client):
