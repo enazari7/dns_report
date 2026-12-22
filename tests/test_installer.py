@@ -597,7 +597,7 @@ def updating(own_lock):
     os.close(updater._lock_fd)
 
 
-def test_an_install_by_hand_waits_for_the_update(
+def test_an_install_by_hand_is_refused_during_an_update(
         installer_module, own_lock, updating, monkeypatch, capsys):
     monkeypatch.setattr(installer_module, "LOCK", own_lock)
     with pytest.raises(SystemExit):
@@ -673,7 +673,7 @@ def test_the_installer_finds_the_lists_lock_where_the_app_does(
         dom.lock_path(Config(path="").domains)
 
 
-def test_an_install_by_hand_waits_for_a_change_of_the_list(
+def test_an_install_is_refused_when_a_change_of_the_list_does_not_end(
         installer_module, own_lock, deployment, monkeypatch, capsys):
     from smartdns_dash.sources import domains as dom
     monkeypatch.setattr(installer_module, "LOCK", own_lock)
@@ -716,7 +716,7 @@ def test_the_install_the_updater_starts_does_not_wait_for_the_list(
     assert getattr(installer_module, "LIST_FD", None) is None
 
 
-def test_an_install_waits_for_a_settings_change_on_trial(
+def test_an_install_is_refused_during_a_settings_trial(
         installer_module, deployment, tmp_path, monkeypatch, capsys):
     from smartdns_dash import settings
     pw = tmp_path / "pw"

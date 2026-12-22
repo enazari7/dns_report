@@ -656,7 +656,7 @@ def test_the_updater_does_not_run_while_something_else_holds_it(
     assert world.files() == ["version"] and world.commands == []
 
 
-def test_the_command_line_waits_for_a_settings_change_on_trial(
+def test_the_command_line_refuses_an_update_during_a_settings_trial(
         deployment, systemd, capsys):
     settings.begin(deployment.config, [("server", "name", "other")],
                    "access", "admin")
@@ -829,7 +829,7 @@ def test_a_command_that_restarts_is_refused_while_another_runs(
 
 @pytest.mark.parametrize("name", ["ping set", "logs-account set",
                                   "activity off"])
-def test_a_command_that_restarts_waits_for_a_change_of_the_list(
+def test_a_restart_is_refused_when_a_change_of_the_list_does_not_end(
         name, commands, deployment, restarts, monkeypatch, capsys):
     from smartdns_dash.sources import domains as dom
     args, action = commands[name]
@@ -885,7 +885,7 @@ def test_the_updater_finds_the_lists_lock_where_the_dashboard_does(
         dom.lock_path(Config(path="").domains)
 
 
-def test_the_updater_waits_for_a_change_of_the_list(
+def test_the_updater_gives_up_when_a_change_of_the_list_does_not_end(
         world, deployment, monkeypatch):
     from smartdns_dash.sources import domains as dom
     world.release()

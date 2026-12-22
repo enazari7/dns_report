@@ -270,11 +270,13 @@ def test_a_domain_matches_itself_and_what_is_under_it_only(tmp_path):
 
 
 def _fill(base, day_ts, n_ips=30):
+    """One second after the other from `day_ts`, all on its UTC day."""
+    last = day_ts - day_ts % 86400 + 86399
     w = store.Writer(base)
     for i in range(n_ips):
-        ip = f"198.51.100.{i + 1}"
-        w.add_dns(day_ts + i, ip, f"s{i % 5}.example.com", 1, 0, i % 2 == 0)
-        w.add_conn(day_ts + i, ip, f"s{i % 5}.example.com", 10, 20, 0.5, 0)
+        ip, t = f"198.51.100.{i + 1}", min(day_ts + i, last)
+        w.add_dns(t, ip, f"s{i % 5}.example.com", 1, 0, i % 2 == 0)
+        w.add_conn(t, ip, f"s{i % 5}.example.com", 10, 20, 0.5, 0)
     w.flush()
     w.close()
 
@@ -484,16 +486,20 @@ def _audit(c):
 
 @pytest.fixture
 def seeded(act_cfg):
-    # The rows go back two minutes: in the first two minutes of a UTC day
-    # they would fall into two log days. Then wait until they fit in one.
-    into_day = int(time.time()) % 86400
-    if into_day < 125:
-        time.sleep(125 - into_day)
+    # The last two minutes, but none of them on the day before: right after
+    # midnight UTC the rows would fall into two log days, and right after the
+    # server's own midnight they would not be today's.
     now = int(time.time())
+    here = time.localtime(now)
+    began = max(now - now % 86400, int(time.mktime(
+        (here.tm_year, here.tm_mon, here.tm_mday, 0, 0, 0, 0, 0, -1))))
+
+    def ago(s):
+        return max(now - s, began)
     w = store.Writer(act_cfg.activity_dir)
-    w.add_dns(now - 120, CLIENT, "game.example.com", 1, 0, True)
-    w.add_dns(now - 60, OTHER, "game.example.com", 1, 0, True)
-    w.add_conn(now - 50, CLIENT, "game.example.com", 9000, 800, 3.0, 0)
+    w.add_dns(ago(120), CLIENT, "game.example.com", 1, 0, True)
+    w.add_dns(ago(60), OTHER, "game.example.com", 1, 0, True)
+    w.add_conn(ago(50), CLIENT, "game.example.com", 9000, 800, 3.0, 0)
     w.flush()
     w.close()
     return act_cfg

@@ -303,7 +303,7 @@ def test_this_server_refuses_while_its_list_is_being_written(deployment):
         .read_text()
 
 
-def test_a_restore_waits_for_no_other_writer(deployment):
+def test_a_restore_is_refused_while_the_list_is_being_written(deployment):
     path = str(deployment.domains)
     bak = dom.backup(path, str(deployment.backups))
     with dom.writing(path):

@@ -255,7 +255,7 @@ def test_an_open_page_of_a_removed_address_gets_nothing_more(
         assert ended
 
 
-def test_a_second_change_waits_for_the_first(cfg, signed_in):
+def test_a_second_change_is_refused_while_the_first_is_on_trial(cfg, signed_in):
     with signed_in(cfg) as c:
         c.do("access/apply", allow_ips=["203.0.113.4"])
         r = c.do("access/apply", allow_ips=["203.0.113.5"])
@@ -805,7 +805,7 @@ def test_no_restart_while_anything_waits_in_the_file(cfg, signed_in, key,
         assert "not active yet" in r.json()["detail"]["en"]
 
 
-def test_an_undo_that_restarts_waits_for_what_came_into_the_file(
+def test_an_undo_that_restarts_is_refused_when_the_file_has_more_changes(
         cfg, signed_in):
     with signed_in(cfg) as c:
         c.app.app.state.dash.trial.restart = lambda: start_again(cfg)

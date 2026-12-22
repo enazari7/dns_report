@@ -656,7 +656,7 @@ def test_apply_to_both_needs_the_signed_api_on_1_6_0(paired, monkeypatch):
     assert NEW not in paired.a.domains.read_text()
 
 
-def test_apply_to_both_waits_for_a_working_connection(paired):
+def test_apply_to_both_is_refused_without_a_working_connection(paired):
     del paired.net.at[(A_ADDR, A_PORT)]
     r = paired.b.client.get("/api/peer/ready").json()
     assert r["ok"] is False and "cannot reach" in r["reason"]["en"]
