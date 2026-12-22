@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import gc
 import json
 import os
 import pathlib
@@ -973,3 +974,71 @@ def test_the_traffic_answer_has_the_pauses_of_the_traffic(client,
     monkeypatch.setattr(Store, "traffic_pauses", lambda *a: [[1, 2]])
     monkeypatch.setattr(Store, "pauses", lambda *a: [[1, 2], [3, 9]])
     assert client.get("/api/traffic").json()["down"] == [[1, 2]]
+
+
+def test_no_file_is_left_open(cfg):
+    """A dashboard that starts again within its process, and a log that
+    turns, leave no file descriptor behind."""
+    proxy = Proxy(cfg)
+    record(cfg)
+    dashboard(cfg)
+
+    def files():
+        gc.collect()            # an AppState refers to itself
+        return len(os.listdir("/proc/self/fd"))
+    before = files()
+    for n in range(6):
+        proxy.log(20)
+        for p in proxy.paths.values():
+            (renamed if n % 2 else truncated)(p)
+        proxy.log(20)
+        record(cfg)
+        dashboard(cfg)
+    assert files() <= before
+    all_counted(cfg, proxy)
+
+
+def test_a_log_that_cannot_be_read_for_a_moment(cfg, monkeypatch):
+    """It goes on in the same place, not at the end."""
+    proxy = Proxy(cfg)
+    dashboard(cfg)
+    st = AppState(cfg)
+    st.resume_logs()
+    proxy.log(10)
+    st._count_logs(st.tailer.read_new())
+    proxy.log(10)
+    real = slog._File.read
+    monkeypatch.setattr(slog._File, "read", lambda self: (
+        _ for _ in ()).throw(OSError(5, "Input/output error")))
+    assert st.tailer.read_new() == [] and st.tailer.stats()[0]["error"]
+    st._count_logs([])
+    monkeypatch.setattr(slog._File, "read", real)
+    proxy.log(10)
+    st._count_logs(st.tailer.read_new())
+    assert st.tailer.stats()[0]["error"] is None
+    st.store.close()
+    all_counted(cfg, proxy)
+
+
+def test_nothing_that_resuming_meets_stops_the_recording(cfg, monkeypatch,
+                                                         capsys):
+    proxy = Proxy(cfg)
+    record(cfg)
+    dashboard(cfg)
+    proxy.log(5)
+    real = slog.MultiTailer.resume
+
+    def broken(self, state):
+        if state:
+            raise KeyError("a state nobody understands")
+        return real(self, state)
+    monkeypatch.setattr(slog.MultiTailer, "resume", broken)
+    n = len(proxy.names)
+    record(cfg, more=lambda: proxy.log(3))
+    dashboard(cfg, more=lambda: proxy.log(3))
+    assert "cannot go on" in capsys.readouterr().out
+    monkeypatch.undo()
+    record(cfg)
+    dashboard(cfg)
+    assert recorded(cfg) == Counter(proxy.names[n:])
+    assert counted(cfg)[3] == Counter(proxy.names[n + 3:])

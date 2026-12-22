@@ -263,8 +263,7 @@ class Collector:
         except BaseException:
             self.cap.close()
             raise
-        self.tail = slog.MultiTailer({"https": cfg.https_log,
-                                      "http": cfg.http_log}, from_end=True)
+        self.tail = slog.MultiTailer(cfg.log_files, from_end=True)
         # What was left out of what is read back, for a while.
         self.left: list[dict] = []
         # The days it writes to meanwhile, and whether it has just ended.
@@ -312,8 +311,7 @@ class Collector:
         except Exception as exc:  # noqa: BLE001 - recording comes first
             print("activity log: cannot go on in the proxy's logs where the "
                   f"last recorder stopped: {store.said(exc)}", flush=True)
-            self.tail = slog.MultiTailer({"https": self.cfg.https_log,
-                                          "http": self.cfg.http_log})
+            self.tail = slog.MultiTailer(self.cfg.log_files)
             self.tail.resume(None)
             # Later than any state that could not be understood.
             self.writer.go_on(store.Resume(seq=int(time.time() * 1000)))

@@ -22,6 +22,7 @@ opposite, flip ``TX_IS_FROM_ORIGIN`` below and nothing else changes.
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import hashlib
 import os
@@ -172,16 +173,41 @@ def _ts_from(fd: int, at: int, to: int,
     return None, at
 
 
-class _File:
+def _head(fd: int) -> dict:
+    head = os.pread(fd, HEAD_BYTES, 0)
+    return {"n": len(head), "h": _digest(head)}
+
+
+def _new_id(fd: int) -> str:
+    """A name for a file, for good, also after a restart: its inode may be
+    used again, and the hash of its head grows with the file."""
+    return f"{os.fstat(fd).st_ino:x}.{secrets.token_hex(4)}"
+
+
+class _Held:
+    """A file descriptor that is closed with its owner: a thread may still
+    read from it when the dashboard stops."""
+    fd = -1
+
+    def close(self) -> None:
+        fd, self.fd = self.fd, -1
+        if fd >= 0:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+
+    __del__ = close
+
+
+class _File(_Held):
     """One log file held open, read up to `pos`; `buf` is the last line, not
-    finished yet. `id` names it for good, also after a restart: its inode
-    may be used again, and the hash of its head grows with the file."""
+    finished yet."""
 
     def __init__(self, fd: int, at: int = 0, name: str = ""):
+        self.fd = fd
         st = os.fstat(fd)
-        self.fd, self.ino = fd, (st.st_dev, st.st_ino)
+        self.ino = (st.st_dev, st.st_ino)
         self.pos, self.buf = at, b""
-        self.id = name or f"{st.st_ino:x}.{secrets.token_hex(4)}"
+        self.id = name or _new_id(fd)
         self.head, self.hash = b"", ""
         self.grow()
 
@@ -209,25 +235,19 @@ class _File:
         return {"id": self.id, "ino": self.ino[1], "n": len(self.head),
                 "h": self.hash, "at": self.pos - len(self.buf)}
 
-    def close(self) -> None:
-        try:
-            os.close(self.fd)
-        except OSError:
-            pass
 
-
-class _Piece:
+class _Piece(_Held):
     """A stretch of a log file, by whole lines, that is still to be read."""
 
     def __init__(self, fd: int, mark: dict, at: int, to: int, parse=parse_line):
-        self.fd, self.at, self.to = fd, at, to
+        self.fd = fd
+        self.at, self.to = at, to
         self.id, self.ino = mark["id"], mark["ino"]
         # By the head it was found by, not by what is there now: the file
         # may be truncated at any moment.
         self.n, self.hash = mark.get("n") or 0, mark.get("h") or ""
         if not self.n:
-            head = os.pread(fd, HEAD_BYTES, 0)
-            self.n, self.hash = len(head), _digest(head)
+            self.n, self.hash = _head(fd).values()
         self.ts = _ts_from(fd, at, to, parse)[0] or 0.0
 
     def mark(self) -> dict:
@@ -247,12 +267,6 @@ class _Piece:
             data = data[:data.rfind(b"\n") + 1] or data
         self.at += len(data)
         return data
-
-    def close(self) -> None:
-        try:
-            os.close(self.fd)
-        except OSError:
-            pass
 
 
 def _without(xs: list, ys: list) -> list[tuple[int, int | None]]:
@@ -363,6 +377,7 @@ class Tailer:
 
     # -- internals -----------------------------------------------------
     def _open(self, seek_end: bool) -> None:
+        """The file at the path: at its end, or its beginning."""
         try:
             fd = os.open(self.path, os.O_RDONLY | os.O_CLOEXEC)
         except OSError as exc:
@@ -375,20 +390,20 @@ class Tailer:
         if was is not None:
             if was.ino == f.ino and size >= was.pos and \
                     f.head[:len(was.head)] == was.head:
-                f = _File(fd, was.pos - len(was.buf), was.id)
+                f.pos, f.id = was.pos - len(was.buf), was.id
         elif seek_end:
             f.pos = _line_end(fd, size)
         self._cur, self.error = f, None
         if self.last_ts is None:
             self.last_ts = self._last_before(fd, f.pos) or time.time()
             beside = self._beside()
-            self._know([_File(x) for x in beside])
+            self._know([_head(x) for x in beside])
             _close_all(beside)
 
-    def _know(self, files: list[_File]) -> None:
-        for f in files:
-            if f.hash and f.hash not in [k["h"] for k in self._known]:
-                self._known.append({"n": len(f.head), "h": f.hash})
+    def _know(self, heads: list[dict]) -> None:
+        for h in heads:
+            if h["n"] and h not in self._known:
+                self._known.append(h)
         self._known = self._known[-KNOWN_KEPT:]
 
     def _last_before(self, fd: int, at: int) -> float | None:
@@ -396,9 +411,9 @@ class Tailer:
         lo = max(0, at - MAX_LINE)
         for line in reversed(os.pread(fd, at - lo, lo).split(b"\n")):
             rec = self.parse(line.decode("utf-8", "replace"))
-            if rec:
+            if rec and rec.get("ts"):
                 return rec["ts"]
-        return None
+        return None                     # or its lines do not say when
 
     def _rotation(self) -> str | None:
         """"moved" (renamed: a new file at the path), "replaced" (the same
@@ -468,7 +483,7 @@ class Tailer:
         self.bytes_read += len(chunk)
         out, f.buf = self._records(f.buf + chunk)
         if out:
-            self.last_ts = out[-1]["ts"]
+            self.last_ts = out[-1].get("ts") or self.last_ts
         return out
 
     # -- public --------------------------------------------------------
@@ -490,7 +505,7 @@ class Tailer:
             if how is None:
                 return out
             self.rotations += 1
-            self._know([f])
+            self._know([{"n": len(f.head), "h": f.hash}])
             if how == "moved":
                 # Still written to until the writer reopens: kept, and read.
                 # A second rename while the first file is still kept: that
@@ -520,10 +535,11 @@ class Tailer:
         fd = self._find({**f.mark(), "at": f.pos}, beside)
         out: list[dict] = []
         if fd is not None:
-            g = _File(fd, f.pos, f.id)
+            g = _File(os.dup(fd), f.pos, f.id)
             g.buf = f.buf
             out = self._take(g, g.read())
             out += self._last_line(g)
+            g.close()
         _close_all(beside)
         return out
 
@@ -718,14 +734,14 @@ class Tailer:
             heads.add(head)
             fresh.append((here, first or 0.0, fd))
         for _here, _first, fd in sorted(fresh):
-            name = cur.id if cur and fd == cur.fd else _File(fd).id
+            name = cur.id if cur and fd == cur.fd else _new_id(fd)
             upto_end(fd, {"id": name, "ino": os.fstat(fd).st_ino, "at": 0})
         if follow and time.time() - os.fstat(follow[0]).st_mtime \
                 < self.OLD_MAX_S:
             # Renamed a moment ago: the proxy may still write to it.
             now = time.monotonic()
             self._old = [_File(os.dup(follow[0]), *follow[1:]), now, now]
-        self._know([_File(fd) for fd in fds if not (cur and fd == cur.fd)])
+        self._know([_head(fd) for fd in fds if not (cur and fd == cur.fd)])
         _close_all([fd for fd in fds if not (cur and fd == cur.fd)])
         left = []
         if not whole or older:
@@ -785,10 +801,8 @@ class Tailer:
 
 def _close_all(fds: list[int]) -> None:
     for fd in fds:
-        try:
+        with contextlib.suppress(OSError):
             os.close(fd)
-        except OSError:
-            pass
 
 
 class MultiTailer:
@@ -897,8 +911,9 @@ class MultiTailer:
 
     def back_ts(self) -> float | None:
         """Everything before this time is read; None: nothing is left."""
-        return min((ps[0].ts for ps in self._back.values() if ps),
-                   default=None)
+        # Copies: another thread may be reading them.
+        return min((ps[0].ts for ps in map(list, list(self._back.values()))
+                    if ps), default=None)
 
     def read_back(self, limit: int = 1 << 18) -> list[dict]:
         """The next records of what is to be read back, of about `limit`
