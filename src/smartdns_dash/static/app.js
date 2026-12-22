@@ -59,7 +59,6 @@ const STR = {
   'grp.investigate': ['Investigate', 'بررسی'],
   'grp.history': ['History', 'تاریخچه'],
   'grp.tools':   ['Tools', 'ابزارها'],
-  'help.toggle': ['What is this?', 'این چیست؟'],
 
   'word.yes': ['yes', 'بله'],
   'word.no':  ['no', 'نه'],
@@ -153,13 +152,10 @@ const STR = {
   'traffic.chartTitle': ['Bytes over time', 'بایت در طول زمان'],
   'traffic.topClients': ['Top clients', 'پرمصرف‌ترین کلاینت‌ها'],
   'traffic.topSnis': ['Top destinations', 'پرمصرف‌ترین مقاصد'],
-  'traffic.notAccounting': [
-    'Diagnostic history only. These totals are keyed by IP address, and ' +
-    'addresses change hands — a figure here describes an address over a window ' +
-    'of time, not a person. This is not an accounting or billing source.',
-    'فقط تاریخچه‌ی تشخیصی. این مجموع‌ها بر اساس آدرس آی‌پی هستند و آدرس‌ها ' +
-    'دست‌به‌دست می‌شوند — عددی که اینجا می‌بینی یک آدرس را در یک بازه‌ی زمانی ' +
-    'توصیف می‌کند، نه یک شخص. این منبع اکانتینگ یا صدور صورت‌حساب نیست.'],
+  'traffic.notAccounting': ['For diagnosis, not for accounting or billing: a total is of an address, not of a person.',
+    'برای عیب‌یابی است، نه اکانتینگ یا صورت‌حساب: هر مجموع مال یک آدرس است، نه یک شخص.'],
+  'traffic.help': ['These totals are keyed by IP address, and addresses change hands: a figure here describes an address over a window of time.',
+    'این مجموع‌ها بر اساس آدرس آی‌پی هستند و آدرس‌ها دست‌به‌دست می‌شوند: عددی که اینجا می‌بینی یک آدرس را در یک بازهٔ زمانی توصیف می‌کند.'],
   'win.h3': ['3h', '۳ ساعت'],
   'win.h1': ['1h', '۱ ساعت'],
   'win.h6': ['6h', '۶ ساعت'],
@@ -305,17 +301,15 @@ const STR = {
   'feed.noSni':    ['no SNI', 'بدون SNI'],
 
   'allow.addTitle': ['Add a domain', 'افزودن دامنه'],
-  'allow.addWarn': [
-    'Every line here means “route this through the proxy.” For a service ' +
-    'already reachable directly, adding it is a regression. sniproxy is ' +
+  'allow.addWarn': ['Add a name only after seeing it fail: what works directly gets worse through the proxy.',
+    'نامی را فقط بعد از دیدن خرابی‌اش اضافه کن: چیزی که مستقیم کار می‌کند از مسیر پروکسی بدتر می‌شود.'],
+  'allow.addHelp': [
+    'Every line here means “route this through the proxy.” sniproxy is ' +
     'TCP-only and needs an SNI or a Host header — UDP services and binary ' +
-    'protocols cannot be proxied at all. Add only after observing a real ' +
-    'failure for this exact name.',
-    'هر خط اینجا یعنی «این را از مسیر پروکسی عبور بده». برای سرویسی که از ' +
-    'قبل مستقیم قابل دسترسی است، اضافه‌کردنش یک پس‌رفت است. sniproxy فقط TCP ' +
+    'protocols cannot be proxied at all.',
+    'هر خط اینجا یعنی «این را از مسیر پروکسی عبور بده». sniproxy فقط TCP ' +
     'است و به SNI یا هدر Host نیاز دارد — سرویس‌های UDP و پروتکل‌های باینری ' +
-    'اصلاً پروکسی‌شدنی نیستند. فقط بعد از مشاهده‌ی یک خرابی واقعی برای همین ' +
-    'نام دقیق اضافه کن.'],
+    'اصلاً پروکسی‌شدنی نیستند.'],
   'allow.notePh':   ['why (goes in the comment)', 'دلیل (در توضیح خط ذخیره می‌شود)'],
   'allow.preview':  ['Preview change', 'پیش‌نمایش تغییر'],
   'allow.listTitle':['Active suffixes', 'پسوندهای فعال'],
@@ -327,8 +321,8 @@ const STR = {
   'allow.dedupe':   ['Remove duplicates…', 'حذف تکراری‌ها…'],
   'allow.invalid':  ['%n unparsable line(s)', '%n خط غیرقابل تفسیر'],
   'allow.redReview': ['Review…', 'بررسی…'],
-  'allow.redHint': ['Each is proxied anyway through the broader suffix beside it. Commenting them out changes nothing for clients; it only makes the list shorter.',
-    'هر کدام با پسوند گسترده‌تر کنارش به هر حال پروکسی می‌شود. توضیح کردنشان برای کلاینت‌ها چیزی را عوض نمی‌کند؛ فقط لیست کوتاه‌تر می‌شود.'],
+  'allow.redHint': ['The broader suffix beside each covers it. Commenting them out changes nothing for clients.',
+    'پسوند گسترده‌تر کنار هر کدام آن را پوشش می‌دهد. کامنت‌کردنشان برای کلاینت‌ها چیزی را عوض نمی‌کند.'],
   'allow.redCover': ['Covered by', 'پوشش با'],
   'allow.redAll':  ['Choose all', 'انتخاب همه'],
   'allow.redGo':   ['Preview commenting out %n…', 'پیش‌نمایش توضیح کردن %n مورد…'],
@@ -677,8 +671,8 @@ const STR = {
   'set.port':     ['Port', 'پورت'],
   'set.allow':    ['Allowed addresses', 'آدرس‌های مجاز'],
   'set.allowPh':  ['everybody', 'همه'],
-  'set.allowHelp': ['Optional. Addresses or networks (CIDR); everybody else is refused before the login page. 127.0.0.1 is added to every list.',
-    'اختیاری. آدرس یا شبکه (CIDR)؛ بقیه قبل از صفحهٔ ورود رد می‌شوند. ‎127.0.0.1‎ به هر لیستی اضافه می‌شود.'],
+  'set.allowHelp': ['Optional. Addresses or networks (CIDR); everybody else is refused. 127.0.0.1 is always allowed.',
+    'اختیاری. آدرس یا شبکه (CIDR)؛ بقیه رد می‌شوند. ‎127.0.0.1‎ همیشه مجاز است.'],
   'set.proxy':    ['Trusted proxy', 'پروکسی مورد اعتماد'],
   'set.proxyPh':  ['none', 'ندارد'],
   'set.proxyHelp': ['Optional. The address of your nginx server: it is believed when it says who the client is.',
@@ -766,8 +760,8 @@ const STR = {
   'hc.ago':       ['%a ago', '%a پیش'],
   'hc.deviations': ['%n deviations', '%n مغایرت'],
   'hc.problems':  ['%n problems', '%n مشکل'],
-  'hc.help':      ['They run by themselves and only read: nothing is changed or restarted. A command shown here is for you to run.',
-                   'خودشان اجرا می‌شوند و فقط می‌خوانند: چیزی تغییر نمی‌کند و ری‌استارت نمی‌شود. دستورهایی که اینجا می‌بینی را خودت اجرا می‌کنی.'],
+  'hc.help':      ['The checks run by themselves and only read: nothing is changed or restarted. A command shown here is for you to run.',
+                   'بررسی‌ها خودشان اجرا می‌شوند و فقط می‌خوانند: چیزی تغییر نمی‌کند و ری‌استارت نمی‌شود. دستورهایی که اینجا می‌بینی را خودت اجرا می‌کنی.'],
   'hc.now':       ['Check now', 'الان بررسی کن'],
   'hc.running':   ['Checking…', 'در حال بررسی…'],
   'hc.wait':      ['Once a minute', 'دقیقه‌ای یک بار'],
@@ -960,6 +954,12 @@ const STR = {
   'set.peerNotTested': ['The connection to the other server has not been tested yet.',
                    'اتصال به سرور دیگر هنوز آزمایش نشده است.'],
   'peer.other':   ['the other server', 'سرور دیگر'],
+  /* 1.9.5: one short line, the rest behind "?"; and what is not known yet is not called empty */
+  'pg.everyShort': ['A slow or silent target is reported after about 3 minutes.', 'مقصد کند یا بی‌جواب پس از حدود ۳ دقیقه گزارش می‌شود.'],
+  'set.pairShort': ['Replaces SSH as root with a small signed API between the two. Done once.', 'به‌جای SSH با root، یک API کوچک و امضاشده میان دو سرور. یک بار انجام می‌شود.'],
+  'feed.noneMatch': ['No connection in the buffer matches these filters.', 'هیچ اتصالی در بافر با این فیلترها نمی‌خواند.'],
+  'dbg.pick':     ['Type an address and press Watch: its connections through the proxy appear here.',
+                   'آدرسی را بنویس و رصد کن: اتصال‌هایش از طریق پروکسی اینجا می‌آیند.'],
 };
 
 /* The language, the numbers and the times are common.js's. */
@@ -981,6 +981,7 @@ function applyLang() {
   document.querySelectorAll('[data-i18n-title]').forEach((el) => {
     el.title = t(el.dataset.i18nTitle);
   });
+  helpWords();
   document.querySelectorAll('.seg-btn').forEach((b) => {
     b.classList.toggle('active', b.dataset.lang === LANG);
   });
@@ -1013,11 +1014,16 @@ document.querySelectorAll('.seg-btn').forEach((b) => {
 bindTheme($('themeBtn'));
 
 /* ================= helpers ================= */
-/** A table cell with a time in it; how long ago, on hover. `now`: the
- *  server's clock, where the page has it. */
+/** A table cell with a time in it; in full, and how long ago, on hover.
+ *  `now`: the server's clock, where the page has it. */
 function timeCell(ts, now) {
-  const before = ts ? t('hc.ago', { a: span((now || Date.now() / 1000) - ts) }) : '';
-  return `<td title="${esc(before)}">${dateTime(ts)}</td>`;
+  if (!ts) return '<td>-</td>';
+  return `<td${timeAttrs(fullTime(ts), t('hc.ago', { a: span((now || Date.now() / 1000) - ts) }))}>${dateTime(ts)}</td>`;
+}
+/** The same for a row of the proxy's log, which brings its own date and time. */
+function rowTimeCell(r) {
+  const full = r.date ? `${r.date} ${r.time}` : r.time;
+  return `<td${timeAttrs(full)}>${esc(shortTime(full))}</td>`;
 }
 function ago(ts) {
   return ts ? span(Date.now() / 1000 - ts) : '-';
@@ -1173,40 +1179,6 @@ function tabTitle() {
   return one ? one.textContent : '';
 }
 
-/* The long explanation under a card's title folds behind a "?" next to the
-   title. Only the fixed explanations fold: a message a panel writes into its
-   hint at run time (a warning, a count) stays in view. */
-function foldHelp(root) {
-  root.querySelectorAll('.panel .card').forEach((card) => {
-    const h = card.querySelector(':scope > h2, :scope > .toolbar > h2');
-    const hints = [...card.querySelectorAll(':scope > p.hint, :scope > .toolbar + p.hint, :scope > div > p.hint')]
-      .filter((p) => (p.hasAttribute('data-i18n') || p.hasAttribute('data-i18n-html')) && !p.id);
-    if (!h || !hints.length || h.querySelector('.help-q')) return;
-    for (const attr of ['data-i18n', 'data-i18n-html']) {
-      if (!h.hasAttribute(attr)) continue;
-      const span = document.createElement('span');
-      span.setAttribute(attr, h.getAttribute(attr));
-      h.removeAttribute(attr);
-      h.textContent = '';
-      h.append(span);
-    }
-    hints.forEach((p) => p.classList.add('help-text'));
-    card.classList.add('help-closed');
-    const q = document.createElement('button');
-    q.type = 'button';
-    q.className = 'help-q';
-    q.textContent = '?';
-    q.title = t('help.toggle');
-    q.setAttribute('data-i18n-title', 'help.toggle');
-    q.setAttribute('aria-expanded', 'false');
-    q.addEventListener('click', () => {
-      const open = card.classList.toggle('help-closed') === false;
-      q.setAttribute('aria-expanded', String(open));
-    });
-    h.append(q);
-  });
-}
-foldHelp(document);
 window.addEventListener('hashchange', () => showTab(location.hash.slice(1)));
 
 /* ================= status header ================= */
@@ -1290,6 +1262,7 @@ function connectSSE(again) {
     $('sseDot').classList.remove('live');
     announce('link', false);
     LINK_LOST = LINK_LOST || Date.now();
+    if (!FEED_READ && !feedRows.length) { redrawFeed(); announce('feed', []); }
     es.close();
     setTimeout(connectSSE, 4000);
     /* The browser does not say why. If the session has ended, api() leaves. */
@@ -1337,6 +1310,8 @@ const CHECKS = {
 /* ================= live feed ================= */
 const feedRows = [];
 const FEED_MAX = 800;
+let FEED_READ = false;      // the rows of before this page have been read
+let FEED_ERROR = null;      // or why not
 let SERVER_STARTED = null;
 
 /** A stream has opened: the first one, or one after a gap. Fetch the rows that
@@ -1367,14 +1342,31 @@ async function onHello(h) {
   if (before !== null && (before !== h.started || away) && WATCHED) dbgLoad(WATCHED);
   if (last >= h.seq && before !== null) return;
   const limit = before === null ? 200 : FEED_MAX;
-  const d = await api(`/api/feed?limit=${limit}&since_seq=${last}`).catch(() => null);
-  if (!d) return;
+  let d;
+  try {
+    d = await api(`/api/feed?limit=${limit}&since_seq=${last}`);
+  } catch (e) {
+    FEED_ERROR = e.message;
+    if (!feedRows.length) { redrawFeed(); announce('feed', []); }
+    return;
+  }
+  FEED_READ = true;
+  FEED_ERROR = null;
   const have = new Set(feedRows.map((r) => r.seq));
   feedRows.push(...d.rows.filter((r) => !have.has(r.seq)));
   feedRows.sort((a, b) => a.seq - b.seq);
   feedRows.splice(0, feedRows.length - FEED_MAX);
   if (!$('fPause').checked) redrawFeed();
   announce('feed', []);
+}
+
+/** Why there is no row to show: not read yet, not readable, or none. */
+function feedNone(cols) {
+  if (!FEED_READ && !feedRows.length) {
+    const why = FEED_ERROR || (LINK_LOST ? t('ov.unreachable') : '');
+    return emptyRow(cols, why, why ? 'error' : 'loading');
+  }
+  return emptyRow(cols, feedRows.length ? t('feed.noneMatch') : t('feed.empty'));
 }
 
 function feedMatches(r) {
@@ -1481,7 +1473,7 @@ const seconds = (v) => num(v, { minimumFractionDigits: 2, maximumFractionDigits:
 function feedRowHtml(r, fresh) {
   const cls = (r.problem ? 'problem ' : '') + (fresh ? 'fresh' : '');
   return `<tr class="${cls}">
-    <td>${esc(r.time)}</td><td>${esc(r.source)}</td>
+    ${rowTimeCell(r)}<td>${esc(r.source)}</td>
     <td>${ipCell(r.client_ip)}</td><td class="name">${sniCell(r)}</td>
     <td>${originCell(r, true)}</td>
     <td class="num">${bytes(r.from_origin)}</td>
@@ -1498,7 +1490,7 @@ function onFeed(batch) {
     const body = $('feedBody');
     const shown = batch.filter(feedMatches);
     if (shown.length) {
-      if (body.querySelector('.empty')) body.innerHTML = '';
+      if (body.querySelector('.state-cell')) body.innerHTML = '';
       body.insertAdjacentHTML('afterbegin',
         shown.map((r) => feedRowHtml(r, true)).join(''));
       while (body.rows.length > FEED_MAX) body.deleteRow(body.rows.length - 1);
@@ -1512,7 +1504,7 @@ function onFeed(batch) {
   if (mine.length) {
     LAST_CLIENT_ROWS = mine.concat(LAST_CLIENT_ROWS || []).slice(0, DBG_MAX);
     const tb = $('dbgProxied');
-    if (tb.querySelector('.empty')) tb.innerHTML = '';
+    if (tb.querySelector('.state-cell')) tb.innerHTML = '';
     tb.insertAdjacentHTML('afterbegin', mine.map((r) => dbgProxiedRow(r, true)).join(''));
     while (tb.rows.length > DBG_MAX) tb.deleteRow(tb.rows.length - 1);
   }
@@ -1522,7 +1514,7 @@ function redrawFeed() {
   const rows = feedRows.filter(feedMatches).slice().reverse();
   $('feedBody').innerHTML = rows.length
     ? rows.map((r) => feedRowHtml(r, false)).join('')
-    : emptyRow(8, t('feed.empty'));
+    : feedNone(8);
   $('fMeta').textContent = t('feed.shown', { s: rows.length, n: feedRows.length });
 }
 
@@ -1537,12 +1529,14 @@ $('fClear').addEventListener('click', () => {
 /* ================= debug client ================= */
 let LAST_GREPQ = null;
 let LAST_CLIENT_ROWS = null;
+let CLIENT_BUSY = false;    // its rows are being read
+let CLIENT_ERROR = null;    // or could not be
 let WATCHED = '';
 const DBG_MAX = 300;        // rows in the proxied table, as many as it loads
 
 function dbgProxiedRow(r, fresh) {
   const cls = (r.problem ? 'problem ' : '') + (fresh ? 'fresh' : '');
-  return `<tr class="${cls}"><td>${esc(r.time)}</td><td class="name">${sniCell(r)}</td>
+  return `<tr class="${cls}">${rowTimeCell(r)}<td class="name">${sniCell(r)}</td>
     <td>${originCell(r, false)}</td><td class="num">${bytes(r.from_origin)}</td>
     <td class="num">${bytes(r.to_origin)}</td>
     <td class="num">${seconds(r.duration)}</td></tr>`;
@@ -1599,9 +1593,10 @@ function renderUnproxied(d) {
 
 function renderClientRows(rows) {
   LAST_CLIENT_ROWS = rows;
-  $('dbgProxied').innerHTML = rows && rows.length
-    ? rows.map((r) => dbgProxiedRow(r, false)).join('')
-    : emptyRow(6, t('dbg.noProxied'));
+  $('dbgProxied').innerHTML = rows && rows.length ? rows.map((r) => dbgProxiedRow(r, false)).join('')
+    : rows ? emptyRow(6, t('dbg.noProxied'))
+      : CLIENT_BUSY ? emptyRow(6, t('dbg.loading'), 'loading')
+        : CLIENT_ERROR ? emptyRow(6, CLIENT_ERROR, 'error') : emptyRow(6, t('dbg.pick'));
 }
 
 async function dbgLoad(ip) {
@@ -1609,8 +1604,9 @@ async function dbgLoad(ip) {
   const current = asking('client');
   /* Until the server watches this one, no rows of the last one come in. */
   WATCHED = '';
-  LAST_CLIENT_ROWS = null;
-  $('dbgProxied').innerHTML = emptyRow(6, t('dbg.loading'), 'loading');
+  CLIENT_BUSY = true;
+  CLIENT_ERROR = null;
+  renderClientRows(null);
   $('dbgUnproxied').innerHTML = emptyRow(5, t('dbg.loading'), 'loading');
   try {
     await api('/api/watch', { method: 'POST', body: { client_ip: ip } });
@@ -1618,6 +1614,7 @@ async function dbgLoad(ip) {
     WATCHED = ip;
     const d = await api('/api/client/' + encodeURIComponent(ip));
     if (!current()) return;
+    CLIENT_BUSY = false;
     renderClientRows((d.proxy_rows || []).slice().reverse());
     LAST_GREPQ = d.grepq;
     renderUnproxied(d.grepq);
@@ -1632,7 +1629,11 @@ async function dbgLoad(ip) {
       hint.className = 'alert info hidden';
     }
   } catch (e) {
-    if (current()) $('dbgUnproxied').innerHTML = emptyRow(5, e.message, 'error');
+    if (!current()) return;
+    CLIENT_BUSY = false;
+    CLIENT_ERROR = e.message;
+    if (!LAST_CLIENT_ROWS) renderClientRows(null);
+    $('dbgUnproxied').innerHTML = emptyRow(5, e.message, 'error');
   }
 }
 
@@ -1643,6 +1644,11 @@ $('dbgClient').addEventListener('keydown', (e) => {
 $('dbgStop').addEventListener('click', async () => {
   asking('client');
   WATCHED = $('dbgClient').value = '';
+  if (CLIENT_BUSY) {                    // nobody waits for those rows now
+    CLIENT_BUSY = false;
+    renderClientRows(null);
+    $('dbgUnproxied').innerHTML = '';
+  }
   try {
     await api('/api/watch', { method: 'POST', body: { client_ip: '' } });
     $('dbgMeta').textContent = t('dbg.notWatching');
@@ -1671,25 +1677,35 @@ async function loadClients() {
 }
 
 /* ================= allow-list ================= */
-let ALLOW = [];
+let ALLOW = null;           // GET /api/domains
+let ALLOW_ERROR = null;     // why the last reading of it failed
 
 async function loadAllow() {
+  const current = asking('allow');
+  ALLOW_ERROR = null;
+  if (!ALLOW) renderAllow();
+  let d;
   try {
-    const d = await api('/api/domains');
-    ALLOW = d.entries;
-    window.__allowMeta = d;
-    renderAllowIssues(d);
-    renderAllow();
+    d = await api('/api/domains');
   } catch (e) {
-    $('allowIssues').innerHTML = `<div class="alert error">${esc(e.message)}</div>`;
+    if (!current()) return;
+    ALLOW_ERROR = e.message;
+    renderAllowIssues(ALLOW);
+    renderAllow();
+    return;
   }
+  if (!current()) return;
+  ALLOW = d;
+  renderAllowIssues(d);
+  renderAllow();
 }
 
 function renderAllowIssues(d) {
   if (!d) return;
-  $('allowCount').textContent = `(${num(d.entries.length)})`;
+  $('allowCount').textContent = d.error ? '' : `(${num(d.entries.length)})`;
   const issues = [];
-  if (d.error) issues.push(`<div class="alert error">${esc(d.error)}</div>`);
+  /* Without any list the reason stands in the table (renderAllow). */
+  if (ALLOW_ERROR) issues.push(`<div class="alert error">${esc(ALLOW_ERROR)}</div>`);
   if (d.duplicates.length) {
     issues.push(`<div class="alert warn">${t('allow.dupes', { n: d.duplicates.length })}
       <button class="ghost" ${WRITES} id="dedupe">${t('allow.dedupe')}</button><br><bdi>` +
@@ -1757,7 +1773,13 @@ $('allowIssues').addEventListener('change', (e) => {
 
 function renderAllow() {
   const f = $('allowFilter').value.trim().toLowerCase();
-  const rows = ALLOW.filter((e) => !f || e.suffix.includes(f));
+  /* Not read yet, or not readable, is not an empty list. */
+  const why = ALLOW ? ALLOW.error : ALLOW_ERROR;
+  if (!ALLOW || why) {
+    $('allowBody').innerHTML = emptyRow(4, why, why ? 'error' : 'loading');
+    return;
+  }
+  const rows = ALLOW.entries.filter((e) => !f || e.suffix.includes(f));
   $('allowBody').innerHTML = rows.length ? rows.map((e) => `<tr>
     <td>${e.lineno}</td>
     <td class="name">${esc(e.suffix)}</td>
@@ -2701,12 +2723,24 @@ $('regUpstream').addEventListener('change', loadRegistry);
 let GROUPS = null;
 
 async function loadGroups() {
-  try { GROUPS = await api('/api/groups'); renderGroups(); }
-  catch (e) { $('groupsBox').innerHTML = stateHtml('error', e.message); }
+  const current = asking('groups');
+  if (!GROUPS) groupsState();
+  let d;
+  try { d = await api('/api/groups'); }
+  catch (e) { if (current()) groupsState(e.message); return; }
+  if (!current()) return;
+  GROUPS = d;
+  renderGroups();
+}
+/** Both lists are being read, or cannot be. */
+function groupsState(error) {
+  $('groupCount').textContent = '';
+  for (const id of ['groupsBox', 'disabledBox']) $(id).innerHTML = stateHtml(error ? 'error' : 'loading', error);
 }
 
 function renderGroups() {
   if (!GROUPS) return;
+  if (GROUPS.error) { groupsState(GROUPS.error); return; }
   const g = GROUPS.groups || [];
   $('groupCount').textContent = `(${num(g.length)})`;
   $('groupsBox').innerHTML = g.length ? `<div class="group-list">` + g.map((x) => {
@@ -2809,7 +2843,7 @@ function redrawAll() {
   redrawFeed();
   renderClientRows(LAST_CLIENT_ROWS);
   renderUnproxied(LAST_GREPQ);
-  renderAllowIssues(window.__allowMeta);
+  renderAllowIssues(ALLOW);
   renderAllow();
   renderChanges();
   renderPlan(LAST_PLAN);
@@ -2839,6 +2873,7 @@ if (READONLY) {
   });
 }
 applyLang();
+watchDay();
 connectSSE();
 /* The watch belongs to the session, so it outlives a reload of the page. */
 api('/api/watch').then((d) => {

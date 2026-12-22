@@ -1,8 +1,9 @@
+{% from "_icons.html" import help %}
 <!-- ================= DEBUG CLIENT ================= -->
 <section class="panel" id="tab-debug">
   <div class="card">
     <div class="toolbar">
-      <h2 data-i18n="tab.debug"></h2>
+      <h2><span data-i18n="tab.debug"></span> {{ help('helpDebug') }}</h2>
       <div class="field">
         <label for="dbgClient" data-i18n="dbg.clientIp">Client IP</label>
         <input id="dbgClient" type="text" placeholder="198.51.100.20" size="18" dir="ltr">
@@ -16,7 +17,7 @@
       </div>
       <span id="dbgMeta" class="meta"></span>
     </div>
-    <p class="hint" data-i18n-html="dbg.help"></p>
+    <p class="hint help-text hidden" id="helpDebug" data-i18n-html="dbg.help"></p>
   </div>
 
   <div class="split wide-first">
@@ -63,7 +64,7 @@
 <section class="panel" id="tab-feed">
   <div class="card">
     <div class="toolbar">
-      <h2 data-i18n="tab.feed"></h2>
+      <h2><span data-i18n="tab.feed"></span> {{ help('helpFeed') }}</h2>
       <div class="field">
         <label for="fClient" data-i18n="feed.client">Client IP</label>
         <input id="fClient" type="text" size="16" dir="ltr">
@@ -79,7 +80,7 @@
       <button id="fClear" class="ghost" data-i18n="feed.clear">Clear</button>
       <span id="fMeta" class="meta"></span>
     </div>
-    <p class="hint" data-i18n-html="feed.help"></p>
+    <p class="hint help-text hidden" id="helpFeed" data-i18n-html="feed.help"></p>
   </div>
   <div class="card">
     <div class="scroll tall">
@@ -105,8 +106,9 @@
   <div class="cols">
   <div>
     <div class="card">
-      <h2 data-i18n="allow.addTitle">Add a domain</h2>
+      <h2><span data-i18n="allow.addTitle">Add a domain</span> {{ help('helpAdd') }}</h2>
       <p class="hint" data-i18n="allow.addWarn"></p>
+      <p class="hint help-text hidden" id="helpAdd" data-i18n="allow.addHelp"></p>
       <div class="stack">
         <input id="addDomain" type="text" placeholder="sg.msdkfaas.com" dir="ltr" data-i18n-title="col.suffix">
         <input id="addNote" type="text" data-i18n-ph="allow.notePh">
@@ -120,9 +122,9 @@
     </div>
 
     <div class="card">
-      <h2 data-i18n-title="groups.help"><span data-i18n="groups.title">Groups</span>
-          <span id="groupCount" class="meta"></span></h2>
-      <p class="hint" data-i18n="groups.help"></p>
+      <h2><span data-i18n="groups.title">Groups</span>
+          <span id="groupCount" class="meta"></span> {{ help('helpGroups') }}</h2>
+      <p class="hint help-text hidden" id="helpGroups" data-i18n="groups.help"></p>
       <div id="groupsBox"></div>
       <details>
         <summary data-i18n="groups.disabledTitle">Disabled entries</summary>
@@ -174,7 +176,7 @@
 <section class="panel" id="tab-lookup">
   <div class="card">
     <div class="toolbar">
-      <h2 data-i18n="tab.lookup"></h2>
+      <h2><span data-i18n="tab.lookup"></span> {{ help('helpLookup') }}</h2>
       <div class="field">
         <label for="lkName" data-i18n="lk.name">Name</label>
         <input id="lkName" type="text" placeholder="west-tdm.codmwest.com" size="32" dir="ltr">
@@ -185,7 +187,7 @@
       </div>
       <button id="lkGo" class="primary" data-i18n="lk.check">Check</button>
     </div>
-    <p class="hint" data-i18n-html="lk.help"></p>
+    <p class="hint help-text hidden" id="helpLookup" data-i18n-html="lk.help"></p>
   </div>
   <div id="lkOut"></div>
 </section>
@@ -193,12 +195,12 @@
 <!-- ================= PEER DIFF ================= -->
 <section class="panel" id="tab-peer">
   <div class="card">
-    <h2 data-i18n="tab.peer"></h2>
-    <p class="hint" data-i18n-html="peer.help"></p>
+    <h2><span data-i18n="tab.peer"></span> {{ help('helpPeer') }}</h2>
+    <p class="hint help-text hidden" id="helpPeer" data-i18n-html="peer.help"></p>
   </div>
   <div class="card hidden" id="syncCard">
-    <h2 data-i18n="sync.title">Make the two files identical</h2>
-    <p class="hint" data-i18n="sync.help"></p>
+    <h2><span data-i18n="sync.title">Make the two files identical</span> {{ help('helpSync') }}</h2>
+    <p class="hint help-text hidden" id="helpSync" data-i18n="sync.help"></p>
     <div class="toolbar">
       <div class="field">
         <label for="syncDir" data-i18n="sync.dir">Which way</label>
@@ -272,7 +274,7 @@
 <section class="panel" id="tab-ports">
   <div class="card">
     <div class="toolbar">
-      <h2 data-i18n="tab.ports"></h2>
+      <h2><span data-i18n="tab.ports"></span> {{ help('helpPorts') }}</h2>
       <div class="field">
         <label for="pwClient" data-i18n="pw.client">Client IP</label>
         <input id="pwClient" type="text" size="16" dir="ltr">
@@ -281,7 +283,7 @@
       <button id="pwStop" data-writes class="ghost hidden" data-i18n="pw.stop">Stop</button>
       <span id="pwMeta" class="meta"></span>
     </div>
-    <p class="hint" data-i18n-html="pw.help"></p>
+    <p class="hint help-text hidden" id="helpPorts" data-i18n-html="pw.help"></p>
   </div>
   <div id="pwOut"></div>
 </section>
@@ -313,7 +315,7 @@
 <section class="panel" id="tab-traffic">
   <div class="card">
     <div class="toolbar">
-      <h2 data-i18n="tab.traffic"></h2>
+      <h2><span data-i18n="tab.traffic"></span> {{ help('helpTraffic') }}</h2>
       <div class="field">
         <label for="trHours" data-i18n="traffic.window">Window</label>
         <select id="trHours">
@@ -332,6 +334,7 @@
       <span id="trMeta" class="meta"></span>
     </div>
     <p class="hint" data-i18n="traffic.notAccounting"></p>
+    <p class="hint help-text hidden" id="helpTraffic" data-i18n="traffic.help"></p>
   </div>
   <div class="card">
     <h2 data-i18n="traffic.chartTitle">Bytes over time</h2>
@@ -374,11 +377,11 @@
 <section class="panel" id="tab-events">
   <div class="card">
     <div class="toolbar">
-      <h2 data-i18n="tab.events"></h2>
+      <h2><span data-i18n="tab.events"></span> {{ help('helpEvents') }}</h2>
       <button id="evReload" class="ghost end" data-i18n="btn.reload">Reload</button>
       <span id="evMeta" class="meta"></span>
     </div>
-    <p class="hint" data-i18n="events.help"></p>
+    <p class="hint help-text hidden" id="helpEvents" data-i18n="events.help"></p>
   </div>
   <div class="card">
     <h2 data-i18n="events.openTitle">Open now</h2>
@@ -405,7 +408,7 @@
 <section class="panel" id="tab-health">
   <div class="card">
     <div class="toolbar">
-      <h2 data-i18n="tab.health" data-i18n-title="hc.help">Health</h2>
+      <h2><span data-i18n="tab.health">Health</span> {{ help('helpHealth') }}</h2>
       <span id="hcLast" class="meta"></span>
       <button id="hcNow" class="primary" data-i18n="hc.now">Check now</button>
       <span id="hcNote" class="meta" role="status"></span>
@@ -416,6 +419,7 @@
         <button data-span="168" data-i18n="win.d7"></button>
       </span>
     </div>
+    <p class="hint help-text hidden" id="helpHealth" data-i18n="hc.help"></p>
     <div id="resCharts" class="charts"></div>
   </div>
   <div id="hcList"></div>
@@ -430,7 +434,7 @@
 <section class="panel" id="tab-audit">
   <div class="card">
     <div class="toolbar">
-      <h2 data-i18n="tab.audit"></h2>
+      <h2><span data-i18n="tab.audit"></span> {{ help('helpAudit') }}</h2>
       <div class="field">
         <label for="auAction" data-i18n="audit.action">Action</label>
         <input id="auAction" type="text" size="14" dir="ltr">
@@ -442,7 +446,7 @@
       <button id="auReload" class="ghost end" data-i18n="btn.reload">Reload</button>
       <span id="auMeta" class="meta"></span>
     </div>
-    <p class="hint" data-i18n="audit.help"></p>
+    <p class="hint help-text hidden" id="helpAudit" data-i18n="audit.help"></p>
   </div>
   <div class="card">
     <div class="scroll">
@@ -461,13 +465,13 @@
   </div>
   <div class="card">
     <div class="toolbar">
-      <h2 data-i18n="audit.registryTitle">Domains ever seen</h2>
+      <h2><span data-i18n="audit.registryTitle">Domains ever seen</span> {{ help('helpRegistry') }}</h2>
       <input id="regFilter" type="text" data-i18n-ph="allow.filterPh" size="20" dir="ltr">
       <label class="check"><input id="regUpstream" type="checkbox">
         <span data-i18n="audit.upstreamOnly">went upstream only</span></label>
       <button id="regReload" class="ghost end" data-i18n="btn.reload">Reload</button>
     </div>
-    <p class="hint" data-i18n="audit.registryHelp"></p>
+    <p class="hint help-text hidden" id="helpRegistry" data-i18n="audit.registryHelp"></p>
     <div class="scroll">
       <table class="t">
         <thead><tr>
@@ -560,7 +564,8 @@
       <div id="setPeerResult"></div>
       <details id="setPairBox" class="pair">
         <summary data-i18n="set.pairTitle">Pair the two dashboards</summary>
-        <p class="hint" data-i18n="set.pairHelp">Paired, the two dashboards ask each other through a small signed API on the port they already use, instead of SSH as root. Do it once, after both run version 1.6.0: on one server show a pairing secret, on the other enter that server's address, port and secret.</p>
+        <p class="hint"><span data-i18n="set.pairShort"></span> {{ help('helpPair') }}</p>
+        <p class="hint help-text hidden" id="helpPair" data-i18n="set.pairHelp"></p>
         <h3 data-i18n="set.pairHere">On the first server</h3>
         <div class="btn-line">
           <button id="setPairOffer" data-writes data-i18n="set.pairOffer">Show a pairing secret</button>
@@ -589,15 +594,15 @@
   </div>
   </div>
   <div class="card" id="setPingCard">
-    <h2 data-i18n="pg.setTitle">Network quality (Ping)</h2>
-    <p class="hint" data-i18n="pg.setHelp"></p>
+    <h2><span data-i18n="pg.setTitle">Network quality (Ping)</span> {{ help('helpPing') }}</h2>
+    <div class="hint help-text hidden" id="helpPing"><p data-i18n="pg.setHelp"></p><p data-i18n="pg.everyHelp"></p></div>
     <div class="btn-line pg-every">
       <label for="pgEvery" class="lbl" data-i18n="pg.every">Ping every</label>
       <input id="pgEvery" type="number" min="5" max="60" step="1" dir="ltr" inputmode="numeric" data-writes>
       <span data-i18n="pg.everyUnit">seconds (5 to 60), to every target</span>
       <span id="pgCost" class="hint"></span>
     </div>
-    <p class="hint pg-every-help" id="pgEveryHelp" data-i18n="pg.everyHelp"></p>
+    <p class="hint pg-every-help" data-i18n="pg.everyShort"></p>
     <div id="setPing"></div>
     <div class="btn-line">
       <button id="pgSave" class="primary" data-writes data-i18n="set.save">Save</button>

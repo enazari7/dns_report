@@ -1,4 +1,6 @@
 {% macro icon(name) %}<svg class="i" aria-hidden="true"><use href="#i-{{ name }}"/></svg>{% endmacro %}
+{# The "?" that folds the element `id` (common.js); its words are put in there. #}
+{% macro help(id) %}<button type="button" class="help-q" data-help="{{ id }}" aria-controls="{{ id }}" aria-expanded="false">?</button>{% endmacro %}
 {% macro sprite() %}
 <svg class="sprite" width="0" height="0" aria-hidden="true">
   <symbol id="i-overview" viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v4h-7zM13 11h7v9h-7zM4 14h7v6H4z"/></symbol>

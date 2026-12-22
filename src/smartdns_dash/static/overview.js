@@ -322,9 +322,9 @@ function drawOvFeed() {
   if (TAB !== 'overview') return;
   const rows = feedRows.slice(-10).reverse();
   $('ovFeed').innerHTML = rows.length ? rows.map((r) => `<tr class="${r.problem ? 'problem' : ''}">
-      <td>${esc(r.time)}</td><td>${ipCell(r.client_ip)}</td><td class="name">${sniCell(r)}</td>
+      ${rowTimeCell(r)}<td>${ipCell(r.client_ip)}</td><td class="name">${sniCell(r)}</td>
       <td>${originCell(r, false)}</td><td class="num">${bytes(r.from_origin)}</td></tr>`).join('')
-    : emptyRow(5, t('feed.empty'));
+    : feedNone(5);
 }
 
 function drawAll() {

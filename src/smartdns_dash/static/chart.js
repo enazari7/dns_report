@@ -139,7 +139,7 @@ function renderBars(el, data, height, withTable, width) {
       <span><i class="sw sw-from"></i>${esc(t('traffic.fromOrigin'))}</span>
       <span><i class="sw sw-to"></i>${esc(t('traffic.toOrigin'))}</span>
       <span><i class="sw sw-bad"></i>${esc(t('ov.failShare'))}</span>
-    </div>${withTable ? chartTable(bars, data.hours) : ''}`;
+    </div>${withTable ? chartTable(bars) : ''}`;
   chartHover(el, {
     count: bars.length, width,
     pick: (x) => (x < left ? -1 : Math.floor((x - left) / slot)),
@@ -166,18 +166,19 @@ function chartWhen(ts, hours) {
   return (hours > 24 ? chartTime(ts, 99) + (LANG === 'fa' ? '، ' : ', ') : '') + chartTime(ts, 1);
 }
 
-/** The same moment in a table, where times stay as the server writes them. */
-function tableWhen(ts, hours) {
-  return (hours > 24 ? serverDay(ts) + ' ' : '') + clock(ts);
+/** The same moment in a table: a time like in every other list, to the minute. */
+function tableWhen(ts) {
+  const full = fullTime(ts, false);
+  return `<td${timeAttrs(full)}>${esc(shortTime(full))}</td>`;
 }
 
-function chartTable(bars, hours) {
+function chartTable(bars) {
   return `<details><summary>${esc(t('ch.table'))}</summary><div class="scroll short"><table class="t">
     <thead><tr><th>${esc(t('col.time'))}</th>
       <th class="num">${esc(t('traffic.fromOrigin'))}</th><th class="num">${esc(t('traffic.toOrigin'))}</th>
       <th class="num">${esc(t('col.conns'))}</th><th class="num">${esc(t('col.problems'))}</th></tr></thead>
     <tbody>${bars.filter((b) => b.conns).reverse().map((b) => `<tr>
-      <td>${esc(tableWhen(b.ts, hours))}</td>
+      ${tableWhen(b.ts)}
       <td class="num">${bytes(b.from)}</td><td class="num">${bytes(b.to)}</td>
       <td class="num">${num(b.conns)}</td><td class="num">${num(b.problems)}</td></tr>`).join('')}</tbody>
   </table></div></details>`;

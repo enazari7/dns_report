@@ -42,6 +42,7 @@ class Element extends Target {
   }
   deleteRow(i) { this.rows.splice(i, 1); }
   focus() {}
+  scrollIntoView() {}
   append() {}
   closest() { return null; }
   /* A class is there if the HTML has it; anything else always is. */
@@ -634,7 +635,7 @@ test("how long ago a check ran is the server's time", async () => {
   await r.reply({ ts: server, enabled: true, running: false, manual_in: 0, checks: [
     { ...check('dns', 'ok'), ran_at: server - 120 }] });
   // The time it ran, as in every list; how long ago is the server's.
-  assert.match(p.$('hcList').innerHTML, /<span class="meta" title="2 min ago">\u2066(\d{4}-\d{2}-\d{2} )?\d{2}:\d{2}:\d{2}\u2069<\/span>/);
+  assert.match(p.$('hcList').innerHTML, /<span class="meta" title="\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} · 2 min ago" data-time="[^"]*">\u2066(\d{4}-\d{2}-\d{2} )?\d{2}:\d{2}:\d{2}\u2069<\/span>/);
 });
 
 test("a chart ends at the server's time", () => {
@@ -780,7 +781,7 @@ test('every list shows a time the same way: today the time, before that the date
   p.run("LANG = 'en'");
   const now = p.run('Date.now() / 1000'), today = now - 60, before = now - 3 * 86400;
   const clock = /^\u2066\d{2}:\d{2}:\d{2}\u2069$/, dated = /^\u2066\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\u2069$/;
-  const cells = (html) => [...html.matchAll(/<td title="[^"]*">([^<]*)<\/td>/g)].map((m) => m[1]);
+  const cells = (html) => [...html.matchAll(/<td title="[^"]*" data-time="[^"]*">([^<]*)<\/td>/g)].map((m) => m[1]);
   const two = (id) => {
     const [a, b] = cells(p.$(id).innerHTML);
     assert.match(a, clock, id); assert.match(b, dated, id);
@@ -805,8 +806,8 @@ test('every list shows a time the same way: today the time, before that the date
     { name: 'a.example', first_seen: ${before}, last_seen: ${today}, times_seen: 2 }] }; renderRegistry()`);
   const [first, last] = cells(p.$('regBody').innerHTML);
   assert.match(first, dated); assert.match(last, clock);
-  // How long ago is there on hover.
-  assert.match(p.$('auBody').innerHTML, /<td title="60 s ago">/);
+  // In full, and how long ago, on hover.
+  assert.match(p.$('auBody').innerHTML, /<td title="2026-12-18 15:29:00 · 60 s ago"/);
 });
 
 test('no Health tile is left alone on the last row, at any width', () => {
@@ -1282,7 +1283,12 @@ test('each zone of a lane has a line at its top, for the colour to be carried at
 /** logs.js alone, as the logs account's page or the panel's place runs it:
  *  `open(hash, header)` opens the place and answers its header. */
 function openLogs(lang = 'en') {
-  const byId = {}, requests = [], intervals = [];
+  const byId = {}, requests = [], intervals = [], timers = [];
+  let now = Date.UTC(2026, 11, 18, 12);                     // 15:30 on the server
+  class Clock extends Date {
+    constructor(...a) { super(...(a.length ? a : [now])); }
+    static now() { return now; }
+  }
   const $ = (id) => (byId[id] ||= new Element());
   const document = Object.assign(new Target(), {
     body: new Element(), documentElement: new Element(), hidden: false,
@@ -1306,8 +1312,8 @@ function openLogs(lang = 'en') {
     localStorage: { getItem: () => null, setItem() {} },
     history: { replaceState(a, b, to) { context.location.hash = to; } },
     location: { hash: '', href: '' },
-    navigator: {}, alert() {},
-    setTimeout: () => 0, setInterval: (f, ms) => intervals.push({ f, ms }), clearInterval() {}, clearTimeout() {},
+    navigator: {}, alert() {}, Date: Clock,
+    setTimeout: (f, ms) => timers.push({ f, ms }), setInterval: (f, ms) => intervals.push({ f, ms }), clearInterval() {}, clearTimeout() {},
   });
   for (const name of ['common.js', 'logs.js']) {
     vm.runInContext(readFileSync(new URL(name, STATIC), 'utf8'), context, { filename: name });
@@ -1325,7 +1331,17 @@ function openLogs(lang = 'en') {
     await settle();
     await pending('/api/activity/header').reply(header(more));
   };
-  return { $, requests, open, header, pending, settle, document, intervals, run: (code) => vm.runInContext(code, context) };
+  /* A button with these data-* attributes, inside the element `inside`. */
+  const press = async (dataset, inside) => {
+    const el = { dataset, id: '', closest: (sel) => (sel.startsWith('button') ? el : sel === inside ? {} : null) };
+    $('tab-logs').listeners.click[0]({ target: el, preventDefault() {} });
+    await settle();
+    return el;
+  };
+  /* The page asks again after the searches that still run. */
+  const poll = async () => { timers.splice(0).filter((x) => x.ms === 400).forEach((x) => x.f()); await settle(); };
+  const later = (ms) => { now += ms; };
+  return { $, requests, open, header, pending, settle, document, intervals, press, poll, later, run: (code) => vm.runInContext(code, context) };
 }
 
 test('"check a complaint, around now" from an address passes the address alone', () => {
@@ -1832,4 +1848,466 @@ test('the operator: nothing is off for the role, and no chip', () => {
   }
   for (const id of ['addPreview', 'pwStart', 'setAllow', 'setPeerHost', 'setPeerTest', 'setPairGo', 'updCheck']) on(id, 'after all is drawn');
   assert.match(p.$('disabledBox').innerHTML, /<button class="ghost" data-writes data-en="a\.example\.com"/);
+});
+
+/* ================= 1.9.5: the search and the complaint each remember their own ================= */
+
+const LOG_ROW = (ip, name, when = '2026-12-18 14:20') => ({ when, ip, kind: 'dns', name, type: 'A', rcode: 'NOERROR', proxied: true, count: 1 });
+const PROFILE = (ip) => ({ view: 'ip', ip, totals: { first_when: '2026-12-17 09:00', last_when: '2026-12-18 14:20' },
+  heat: { days: [], cells: [] }, names_total: 2, names: [
+    { name: 'cdn.example.net', site: 'example.net', dns: 1, conn: 0, ours: 1, upstream: 0, failed: 0, first_when: '2026-12-17 09:00', last_when: '2026-12-18 14:20' }] });
+const ROWS = (ip, more) => ({ view: 'rows', rows: [LOG_ROW(ip, 'cdn.example.net')], total: 300, prev: null, next: { after: 7, offset: 100 }, ...more });
+const COMPLAINT = (ip, from = '2026-12-17 14:10', to = '2026-12-17 14:30') => ({ view: 'complaint', ip, at_when: '2026-12-17 14:20:00',
+  from_when: from, to_when: to, window: 600, around: { before: '2026-12-17 13:00', after: '' },
+  findings: [{ level: 'bad', code: 'silent', text: { en: 'silent', fa: 'ساکت' }, fix: { en: 'x', fa: 'x' } }],
+  totals: { dns: 1, ours: 1, conn: 0, failed: 0 }, dots: [[0, 'dns', true, false]],
+  rows: [LOG_ROW(ip, 'other.example.org', '2026-12-17 14:20')], rows_total: 1 });
+
+/** Logs with `ip`'s profile in the search view and `other`'s complaint in its own. */
+async function bothViews(order = ['search', 'complaint']) {
+  const L = openLogs();
+  await L.open('logs');
+  await L.pending('/api/activity/now').reply({ ips: [], names: [], rows: [] });
+  const asked = async () => { const r = L.pending('/api/activity/search'); assert.ok(r, 'a search was asked for'); return r; };
+  const does = {
+    search: async (ip = '192.0.2.2') => {
+      await L.press({ lgModeBtn: 'search' });
+      L.$('lgQ').value = ip;
+      L.$('lgForm').listeners.submit[0]({ preventDefault() {} });
+      await L.settle();
+    },
+    complaint: async (ip = '192.0.2.3') => {
+      await L.press({ lgModeBtn: 'complaint' });
+      L.$('lgCIp').value = ip;
+      L.$('lgCAt').value = '2026-12-17T14:20';
+      L.$('lgCForm').listeners.submit[0]({ preventDefault() {} });
+      await L.settle();
+    },
+  };
+  const done = (result) => ({ id: 'J', done: true, progress: [1, 1], result });
+  for (const what of order) {
+    await does[what]();
+    await (await asked()).reply(done(what === 'search' ? PROFILE('192.0.2.2') : COMPLAINT('192.0.2.3')));
+  }
+  let copied = null;
+  L.run('navigator').clipboard = { writeText: async (s) => { copied = s; } };
+  L.run('window').isSecureContext = true;
+  const job = (id) => L.requests.findLast((r) => r.path === `/api/activity/jobs/${id}`);
+  return { ...L, asked, does, done, job, copied: () => copied, exported: () => L.pending('/api/activity/export') };
+}
+
+for (const order of [['search', 'complaint'], ['complaint', 'search'], ['search', 'complaint', 'search']]) {
+  test(`every button of a view acts on what that view shows (${order.join(', ')})`, async () => {
+    const L = await bothViews(order);
+    await L.press({ lgModeBtn: 'search' });
+    /* The search view: its profile, a name in it, that name's rows. */
+    await L.press({ lgCsv: '' }, '#lgSearchView');
+    assert.deepEqual((({ view, ip }) => [view, ip])(L.exported().body), ['ip', '192.0.2.2']);
+    await L.press({ lgPick: 'cdn.example.net' });
+    const picked = await L.asked();
+    assert.deepEqual((({ view, ip, domain }) => [view, ip, domain])(picked.body), ['rows', '192.0.2.2', 'cdn.example.net']);
+    await picked.reply(L.done(ROWS('192.0.2.2')));
+    await L.press({ lgCopy: '0' }, '#lgPicked');
+    assert.match(L.copied(), /^2026-12-18 14:20\t192\.0\.2\.2\tdns\tcdn\.example\.net/);
+    await L.press({ lgCsv: '' }, '#lgPicked');
+    assert.deepEqual((({ view, ip, domain }) => [view, ip, domain])(L.exported().body), ['rows', '192.0.2.2', 'cdn.example.net']);
+    /* The complaint view: the complaint, also with rows picked in the other. */
+    await L.press({ lgModeBtn: 'complaint' });
+    await L.press({ lgCopy: '0' }, '#lgComplaintView');
+    assert.match(L.copied(), /^2026-12-17 14:20\t192\.0\.2\.3\tdns\tother\.example\.org/);
+    await L.press({ lgCsv: '' }, '#lgComplaintView');
+    assert.deepEqual((({ view, ip, at }) => [view, ip, at])(L.exported().body), ['complaint', '192.0.2.3', '2026-12-17T14:20']);
+    /* Back: the next page of the picked rows, a range, a filter. */
+    await L.press({ lgModeBtn: 'search' });
+    await L.press({ lgPage: 'next' }, '#lgPicked');
+    const next = await L.asked();
+    assert.deepEqual((({ view, ip, after }) => [view, ip, after])(next.body), ['rows', '192.0.2.2', 7]);
+    await next.reply(L.done(ROWS('192.0.2.2')));
+    await L.press({ lgRange: '7d' });
+    const week = await L.asked();
+    assert.deepEqual((({ view, ip, range }) => [view, ip, range])(week.body), ['ip', '192.0.2.2', '7d']);
+    await week.reply(L.done(PROFILE('192.0.2.2')));
+    await L.press({ lgKind: 'dns' });
+    const dns = await L.asked();
+    assert.deepEqual([dns.body.view, dns.body.ip, dns.body.filters.kind], ['ip', '192.0.2.2', 'dns']);
+  });
+}
+
+test('the pages, the archive and the CSV of a search are its own after a complaint', async () => {
+  const L = await bothViews();
+  await L.does.search('192.0.2.2 cdn.example.net');
+  await (await L.asked()).reply(L.done(ROWS('192.0.2.2')));
+  await L.does.complaint('192.0.2.4');
+  await (await L.asked()).reply(L.done(COMPLAINT('192.0.2.4')));
+  await L.press({ lgModeBtn: 'search' });
+  await L.press({ lgPage: 'next' }, '#lgSearchView');
+  const next = await L.asked();
+  assert.deepEqual([next.body.view, next.body.ip, next.body.after], ['rows', '192.0.2.2', 7]);
+  await next.reply(L.done(ROWS('192.0.2.2')));
+  await L.does.search('cdn.example.net');
+  await (await L.asked()).reply(L.done({ view: 'domain', domain: 'cdn.example.net', archived: 2, totals: { names: 0, ips: 0 }, ips: [], names: [], timeline: [] }));
+  assert.match(L.$('lgOut').innerHTML, /data-lg-arch/);
+  await L.does.complaint('192.0.2.4');
+  await (await L.asked()).reply(L.done(COMPLAINT('192.0.2.4')));
+  await L.press({ lgModeBtn: 'search' });
+  await L.press({ lgArch: '1' }, '#lgSearchView');
+  const arch = await L.asked();
+  assert.deepEqual([arch.body.view, arch.body.domain, arch.body.archive], ['domain', 'cdn.example.net', true]);
+});
+
+test('"seen before" checks the complaint shown at that time, whatever the form says by now', async () => {
+  const L = await bothViews();
+  L.$('lgCIp').value = '192.0.2.99';
+  L.$('lgCSite').value = 'elsewhere.example';
+  await L.press({ lgRecheck: '2026-12-17 13:00' }, '#lgComplaintView');
+  const r = await L.asked();
+  assert.deepEqual([r.body.ip, r.body.at, r.body.site], ['192.0.2.3', '2026-12-17T13:00', '']);
+  assert.equal(L.$('lgCIp').value, '192.0.2.3');
+});
+
+test('a complaint for another address does not keep the site of the last one', async () => {
+  const L = await bothViews();
+  L.$('lgCSite').value = 'left.example';
+  await L.press({ lgComplain: '192.0.2.2' }, '#lgSearchView');
+  assert.deepEqual([L.$('lgCIp').value, L.$('lgCSite').value], ['192.0.2.2', '']);
+  L.$('lgCSite').value = 'left.example';
+  L.run("location.hash = '#logs/complaint/192.0.2.5/2026-12-17T14:20'");
+  L.document.dispatchEvent({ type: 'sd:tab', detail: 'logs/complaint' });
+  await L.settle();
+  const r = await L.asked();
+  assert.deepEqual([r.body.ip, r.body.site], ['192.0.2.5', '']);
+});
+
+test('a complaint typed into the search box leaves the search view as it was', async () => {
+  const L = await bothViews(['search']);
+  L.$('lgQ').value = '192.0.2.3 14:20';
+  L.$('lgForm').listeners.submit[0]({ preventDefault() {} });
+  await L.settle();
+  const c = await L.asked();
+  assert.equal(c.body.view, 'complaint');
+  await c.reply(L.done(COMPLAINT('192.0.2.3')));
+  assert.equal(L.run('location.hash'), '#logs/complaint/192.0.2.3/2026-12-18T14%3A20');
+  await L.press({ lgModeBtn: 'search' });
+  assert.equal(L.$('lgQ').value, '192.0.2.2');
+  assert.match(L.$('lgOut').innerHTML, /192\.0\.2\.2/);
+  assert.equal(L.run('location.hash'), '#logs/ip/192.0.2.2', 'the address is of what is shown');
+  await L.press({ lgRange: '7d' });
+  const r = await L.asked();
+  assert.deepEqual([r.body.view, r.body.ip], ['ip', '192.0.2.2']);
+});
+
+test('a complaint does not interrupt a search, and each Cancel stops its own', async () => {
+  const L = await bothViews([]);
+  await L.does.search();
+  await (await L.asked()).reply({ id: 'S', done: false, progress: [1, 3] });
+  await L.does.complaint();
+  await (await L.asked()).reply({ id: 'C', done: false, progress: [0, 0] });
+  const cancels = () => L.requests.filter((r) => /\/cancel$/.test(r.path)).map((r) => r.path.split('/').at(-2));
+  assert.deepEqual(cancels(), []);
+  for (const out of ['lgOut', 'lgCOut']) assert.match(L.$(out).innerHTML, /Searching[^]*data-lg-stop/);
+  await L.press({ lgStop: '1' }, '#lgComplaintView');
+  assert.deepEqual(cancels(), ['C']);
+  await L.press({ lgModeBtn: 'search' });
+  await L.press({ lgStop: '1' }, '#lgSearchView');
+  assert.deepEqual(cancels(), ['C', 'S']);
+  /* Both are asked for until they are done, and each is drawn in its place. */
+  await L.poll();
+  await L.job('S').reply({ id: 'S', done: true, progress: [3, 3], result: { ...PROFILE('192.0.2.2'), cancelled: true } });
+  await L.job('C').reply({ id: 'C', done: true, progress: [1, 1], result: COMPLAINT('192.0.2.3') });
+  assert.match(L.$('lgOut').innerHTML, /Cancelled[^]*192\.0\.2\.2/);
+  assert.match(L.$('lgCOut').innerHTML, /192\.0\.2\.3/);
+  for (const out of ['lgOut', 'lgCOut']) assert.doesNotMatch(L.$(out).innerHTML, /Searching/);
+});
+
+test('Cancel pressed before the server has named the search still stops it', async () => {
+  const L = await bothViews([]);
+  await L.does.search();
+  await L.press({ lgStop: '1' }, '#lgSearchView');
+  await (await L.asked()).reply({ id: 'S', done: false, progress: [0, 3] });
+  assert.ok(L.requests.some((r) => r.path === '/api/activity/jobs/S/cancel'));
+});
+
+test('a search that failed stays failed in the other language, and a range tries it again', async () => {
+  const L = await bothViews();
+  await L.does.search('192.0.2.7');
+  await (await L.asked()).reply({ detail: { en: 'the disk is gone', fa: 'دیسک رفته' } }, 500);
+  assert.match(L.$('lgOut').innerHTML, /the disk is gone/);
+  L.run("LANG = 'fa'");
+  L.document.dispatchEvent({ type: 'sd:redraw' });
+  assert.match(L.$('lgOut').innerHTML, /دیسک رفته/);
+  assert.doesNotMatch(L.$('lgOut').innerHTML, /192\.0\.2\.2/, 'not the result of before');
+  assert.match(L.$('lgCOut').innerHTML, /192\.0\.2\.3/, 'the complaint is still there');
+  await L.press({ lgRange: 'yesterday' });
+  assert.equal((await L.asked()).body.ip, '192.0.2.7');
+});
+
+test('a change of language while it searches keeps the search and its Cancel', async () => {
+  const L = await bothViews();
+  await L.does.search('192.0.2.7');
+  await (await L.asked()).reply({ id: 'S', done: false, progress: [1, 3] });
+  L.run("LANG = 'fa'");
+  L.document.dispatchEvent({ type: 'sd:redraw' });
+  assert.match(L.$('lgOut').innerHTML, /در حال جست‌وجو… ۱\/۳[^]*data-lg-stop/);
+  await L.press({ lgPick: 'cdn.example.net' });
+  assert.equal(L.pending('/api/activity/search'), undefined, 'no names to pick yet');
+});
+
+test('Search after a complaint was opened first shows what is there before a search', async () => {
+  const L = openLogs();
+  await L.open('logs/complaint/192.0.2.3/2026-12-17T14:20');
+  await L.pending('/api/activity/search').reply({ id: 'C', done: true, progress: [1, 1], result: COMPLAINT('192.0.2.3') });
+  assert.equal(L.pending('/api/activity/now'), undefined);
+  await L.press({ lgModeBtn: 'search' });
+  assert.match(L.$('lgOut').innerHTML, /state-loading/);
+  await L.pending('/api/activity/now').reply({ ips: [], names: [], rows: [LOG_ROW('192.0.2.8', 'cdn.example.net')] });
+  assert.match(L.$('lgOut').innerHTML, /Newest rows[^]*192\.0\.2\.8/);
+});
+
+test('emptying the box while it searches stops the search', async () => {
+  const L = await bothViews([]);
+  await L.does.search();
+  await (await L.asked()).reply({ id: 'S', done: false, progress: [0, 3] });
+  L.$('lgQ').value = '';
+  L.$('lgQ').listeners.search[0]({});
+  await L.settle();
+  assert.ok(L.requests.some((r) => r.path === '/api/activity/jobs/S/cancel'));
+  await L.poll();
+  assert.equal(L.job('S'), undefined, 'nobody asks for it any more');
+});
+
+test('a profile of "today" left open past midnight still leads to the rows of its day', async () => {
+  const L = await bothViews();
+  await L.press({ lgModeBtn: 'search' });
+  L.later(9 * 3600e3);                                       // 00:30 the next day on the server
+  await L.press({ lgPick: 'cdn.example.net' });
+  const { range, from, to, ip } = (await L.asked()).body;
+  assert.deepEqual([range, from, to, ip], ['custom', '2026-12-18T00:00', '2026-12-19T00:00', '192.0.2.2']);
+});
+
+/* ================= 1.9.5: one rule for times ================= */
+
+test('a complaint names its day, and both days over midnight', async () => {
+  const L = await bothViews();
+  const html = L.$('lgCOut').innerHTML;
+  assert.match(html, /<h2>What the log says[^]*?2026-12-17 14:10 – 14:30/, 'the heading');
+  assert.match(html, /2026-12-17 14:10 – 14:30<\/span> · each mark/, 'the strip');
+  assert.match(html, /Last seen before: <button[^>]*>2026-12-17 13:00</);
+  assert.match(html, /<span class="lg-min">2026-12-17 14:20<\/span>/, 'its rows');
+  await L.does.complaint('192.0.2.3');
+  await (await L.asked()).reply(L.done(COMPLAINT('192.0.2.3', '2026-12-17 23:50', '2026-12-18 00:10')));
+  assert.match(L.$('lgCOut').innerHTML, /2026-12-17 23:50 – 2026-12-18 00:10<\/span> · each mark/);
+});
+
+test('Logs: only the time for today in lists, the date too for older days, rows found in full', async () => {
+  const L = openLogs();
+  await L.open('logs');
+  await L.pending('/api/activity/now').reply({ ips: [], names: [], rows: [
+    LOG_ROW('192.0.2.8', 'a.example.net', '2026-12-18 14:20'), LOG_ROW('192.0.2.8', 'b.example.net', '2026-12-17 23:59'),
+    { when: '2026-12-18 14:20:05', ip: '192.0.2.8', kind: 'conn', name: 'c.example.net', result: 'ok', down: 1, up: 1, seconds: 1 }] });
+  const now = L.$('lgOut').innerHTML;
+  assert.match(now, /<span class="lg-min" title="2026-12-18 14:20 · DNS answers are counted by the minute" data-time="2026-12-18 14:20">\u206614:20\u2069</);
+  assert.match(now, />\u20662026-12-17 23:59\u2069</);
+  assert.match(now, /<span title="2026-12-18 14:20:05" data-time="2026-12-18 14:20:05">\u206614:20:05\u2069</);
+  /* First and last seen in a profile; the rows of a search. */
+  const P = await bothViews(['search']);
+  const cells = [...P.$('lgOut').innerHTML.matchAll(/<td dir="ltr" title="([^"]+)" data-time="[^"]+">([^<]+)</g)].map((m) => [m[1], m[2]]);
+  assert.deepEqual(cells, [['2026-12-17 09:00', '\u20662026-12-17 09:00\u2069'], ['2026-12-18 14:20', '\u206614:20\u2069']]);
+  await P.does.search('192.0.2.2 cdn.example.net');
+  await (await P.asked()).reply(P.done(ROWS('192.0.2.2')));
+  assert.match(P.$('lgOut').innerHTML, /<span class="lg-min">2026-12-18 14:20<\/span>/);
+});
+
+test('the feeds and the tables under the charts date the rows of another day', async () => {
+  const p = openPage();
+  p.run("LANG = 'en'; TAB = 'overview'");
+  const old = { ...row(1), date: '2026-12-17', time: '23:59:58' }, fresh = { ...row(2), date: '2026-12-18', time: '15:29:58' };
+  p.run(`feedRows.push(${JSON.stringify(old)}, ${JSON.stringify(fresh)}); redrawFeed(); drawOvFeed(); renderClientRows(feedRows)`);
+  for (const id of ['feedBody', 'ovFeed', 'dbgProxied']) {
+    const html = p.$(id).innerHTML;
+    assert.match(html, /<td title="2026-12-17 23:59:58" data-time="2026-12-17 23:59:58">\u20662026-12-17 23:59:58\u2069<\/td>/, id);
+    assert.match(html, /<td title="2026-12-18 15:29:58" data-time="2026-12-18 15:29:58">\u206615:29:58\u2069<\/td>/, id);
+  }
+  /* 24 hours cover two days, a week has today in it. */
+  const now = p.run('Date.now() / 1000');
+  const bars = [{ ts: now - 20 * 3600, conns: 1, from: 1, to: 1, problems: 0 }, { ts: now, conns: 1, from: 1, to: 1, problems: 0 }];
+  const table = p.run(`chartTable(${JSON.stringify(bars)})`);
+  assert.match(table, />\u20662026-12-17 19:30\u2069</);
+  assert.match(table, /<td title="2026-12-18 15:30" data-time="2026-12-18 15:30">\u206615:30\u2069</);
+});
+
+test("at the server's midnight what is on the page gets its date, once, and nothing is read", async () => {
+  const shown = [new Element(), new Element()];
+  shown[0].dataset.time = '2026-12-18 15:29:58';
+  shown[1].dataset.time = '2026-12-17 14:20';
+  const p = openPage({ all: { '[data-time]': shown } });
+  const look = () => p.intervals.filter((i) => i.ms === 30000).forEach((i) => i.f());
+  shown[0].textContent = 'as drawn';
+  look();
+  assert.equal(shown[0].textContent, 'as drawn', 'not on the same day');
+  p.later(8.4 * 3600e3);                                     // 23:54
+  look();
+  assert.equal(shown[0].textContent, 'as drawn');
+  p.later(600e3);                                            // 00:04
+  assert.deepEqual((await p.asked(look)).map((r) => r.path), []);
+  assert.deepEqual(shown.map((e) => e.textContent), ['\u20662026-12-18 15:29:58\u2069', '\u20662026-12-17 14:20\u2069']);
+  shown[0].textContent = 'as drawn again';
+  look();
+  assert.equal(shown[0].textContent, 'as drawn again', 'once');
+});
+
+/* ================= 1.9.5: not known yet is not empty ================= */
+
+const DOMAINS = (more) => ({ entries: [], error: '', duplicates: [], invalid: [], redundant: [], ...more });
+
+test('the domain list says it is empty only when the server says so', async () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  const body = () => p.$('allowBody').innerHTML;
+  assert.doesNotMatch(body(), /list is empty/);
+  const [first] = await p.asked('loadAllow()');
+  assert.match(body(), /state-loading/);
+  p.run('redrawAll()');
+  assert.match(body(), /state-loading/);
+  await first.reply({ detail: 'cannot read the list' }, 500);
+  assert.match(body(), /state-error[^]*cannot read the list/);
+  p.$('allowFilter').value = 'x';
+  p.run('renderAllow()');
+  assert.match(body(), /cannot read the list/, 'nor that no suffix matches');
+  p.$('allowFilter').value = '';
+  /* The server answers, but could not read the file. */
+  const [bad] = await p.asked('loadAllow()');
+  assert.match(body(), /state-loading/, 'trying again');
+  await bad.reply(DOMAINS({ error: 'domains.txt: permission denied' }));
+  assert.match(body(), /state-error[^]*permission denied/);
+  assert.equal(p.$('allowCount').textContent, '');
+  const [good] = await p.asked('loadAllow()');
+  await good.reply(DOMAINS({ entries: [{ lineno: 1, suffix: 'a.example', comment: '' }] }));
+  assert.match(body(), /a\.example/);
+  /* Read before and not now: the list stays, with the reason above it. */
+  const [again] = await p.asked('loadAllow()');
+  await again.reply({ detail: 'gone' }, 500);
+  assert.match(body(), /a\.example/);
+  assert.match(p.$('allowIssues').innerHTML, /gone/);
+  const [none] = await p.asked('loadAllow()');
+  await none.reply(DOMAINS());
+  assert.match(body(), /The list is empty: nothing goes through this server/);
+  assert.doesNotMatch(p.$('allowIssues').innerHTML, /gone/);
+});
+
+test("the domain list's state is seen on a phone too, where its first column is hidden", () => {
+  const css = readFileSync(new URL('style.css', STATIC), 'utf8');
+  const hides = css.indexOf('#tab-allow .cols > :last-child table.t :is(th, td):nth-child(1) { display: none; }');
+  const shows = css.indexOf('#tab-allow .cols > :last-child table.t td.state-cell { display: table-cell; }');
+  assert.ok(hides > 0 && shows > hides, 'as strong, and later');
+});
+
+test('the groups are loading, then unreadable, before they are none', async () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  const both = (re) => ['groupsBox', 'disabledBox'].forEach((id) => assert.match(p.$(id).innerHTML, re, id));
+  const [a] = await p.asked('loadGroups()');
+  both(/state-loading/);
+  await a.reply({ detail: 'no' }, 500);
+  both(/state-error/);
+  const [b] = await p.asked('loadGroups()');
+  await b.reply({ groups: [], disabled: [], ungrouped: 0, error: 'permission denied' });
+  both(/state-error[^]*permission denied/);
+  const [c] = await p.asked('loadGroups()');
+  await c.reply({ groups: [], disabled: [], ungrouped: 0, error: '' });
+  assert.match(p.$('groupsBox').innerHTML, /No groups defined yet/);
+  assert.match(p.$('disabledBox').innerHTML, /Nothing is disabled/);
+});
+
+test('the feed says "nothing yet" only after it was read, and names a filter that hides all', async () => {
+  const p = openPage();
+  p.run("LANG = 'en'; TAB = 'overview'; redrawFeed(); drawOvFeed()");
+  for (const id of ['feedBody', 'ovFeed']) assert.match(p.$(id).innerHTML, /state-loading/, id);
+  p.streams.at(-1).fire('error');                            // no stream: not loading for ever
+  for (const id of ['feedBody', 'ovFeed']) assert.match(p.$(id).innerHTML, /state-error[^]*Cannot reach the dashboard/, id);
+  const [r] = await p.asked(() => p.streams.at(-1).fire('hello', { started: 7, seq: 0 }));
+  await r.reply({ detail: 'no feed' }, 500);
+  for (const id of ['feedBody', 'ovFeed']) assert.match(p.$(id).innerHTML, /state-error[^]*no feed/, id);
+  /* A row that the stream brings takes the place of the reason. */
+  p.streams.at(-1).fire('feed', [row(3)]);
+  assert.match(p.$('feedBody').innerHTML, /n3\.example/);
+  assert.doesNotMatch(p.$('feedBody').innerHTML, /no feed/);
+  p.$('fSni').value = 'nowhere';
+  p.run('redrawFeed()');
+  assert.match(p.$('feedBody').innerHTML, /matches these filters/);
+  const q = await feeding();
+  q.run("LANG = 'en'");
+  q.$('fClear').fire('click');
+  assert.match(q.$('feedBody').innerHTML, /nothing yet/);
+});
+
+test('"A client, live" speaks of no client before one is watched, and does not load for ever', async () => {
+  const p = openPage();
+  p.run("LANG = 'en'; redrawAll()");
+  assert.match(p.$('dbgProxied').innerHTML, /Type an address and press Watch/);
+  const [w] = await p.asked("dbgLoad('192.0.2.10')");
+  assert.match(p.$('dbgProxied').innerHTML, /state-loading/);
+  await w.reply({ detail: 'not now' }, 500);
+  assert.match(p.$('dbgProxied').innerHTML, /state-error[^]*not now/);
+  const n = await p.asked("dbgLoad('192.0.2.10')");
+  assert.equal(n.length, 1);
+  await p.asked(() => p.$('dbgStop').fire('click'));
+  assert.doesNotMatch(p.$('dbgProxied').innerHTML, /state-loading/);
+});
+
+/* ================= 1.9.5: one rule for help ================= */
+
+const TEMPLATES = ['_panels.html', '_logs.html', 'index.html', 'activity.html']
+  .map((f) => [f, readFileSync(new URL(`../templates/${f}`, STATIC), 'utf8')]);
+const TEXTS = Object.assign({}, ...['app.js', 'logs.js'].map((f) => {
+  const src = readFileSync(new URL(f, STATIC), 'utf8'), i = src.indexOf('const STR = {');
+  const indent = src.slice(src.lastIndexOf('\n', i) + 1, i);
+  return vm.runInNewContext('(' + src.slice(src.indexOf('{', i), src.indexOf(`\n${indent}};`, i) + indent.length + 2) + ')');
+}));
+
+test('beside a title or a field stands one short line at most; the rest is behind a "?"', () => {
+  let folded = 0;
+  for (const [f, html] of TEMPLATES) {
+    const buttons = [...html.matchAll(/\{\{ help\('(\w+)'\) \}\}/g)].map((m) => m[1]);
+    const texts = [...html.matchAll(/<\w+ class="hint help-text hidden" id="(\w+)"/g)].map((m) => m[1]);
+    assert.deepEqual([...buttons].sort(), [...texts].sort(), `${f}: each "?" has its text`);
+    assert.equal(new Set(texts).size, texts.length);
+    folded += texts.length;
+    /* What is visible: a hint, or the line in one. */
+    for (const [, key] of html.matchAll(/<p class="hint(?! help-text)[^"]*"[^>]*?>?(?:<span )?[^>]*?data-(?:i18n|i18n-html|lg)="([^"]+)"/g)) {
+      for (const text of TEXTS[key]) assert.ok(text.length <= 110, `${f} ${key}: ${text.length} characters`);
+    }
+  }
+  assert.ok(folded >= 16, folded);
+  for (const key of ['lg.s.hotShort', 'allow.redHint', 'set.allowHelp', 'pg.everyShort', 'set.pairShort', 'lg.c.intro']) {
+    for (const text of TEXTS[key]) assert.ok(text.length <= 110, `${key}: ${text.length}`);
+  }
+  /* The long ones are folded, in the templates or where they are drawn. */
+  const all = TEMPLATES.map((x) => x[1]).join('') ;
+  for (const key of ['pg.everyHelp', 'pg.setHelp', 'hc.help', 'set.pairHelp']) {
+    assert.match(all, new RegExp(`help-text hidden"[^>]*>?(?:<p )?[^]{0,60}data-i18n="${key.replace('.', '\\.')}"`), key);
+  }
+  assert.match(readFileSync(new URL('logs.js', STATIC), 'utf8'), /helpText\('lgHotWhy', t\('lg\.s\.hotHint'\)\)/);
+});
+
+test('a "?" opens its text by a click, says so, and stays open while the panel is drawn again', async () => {
+  const L = openLogs();
+  await L.open('logs', { interfaces: ['eth0'], source: 'config' });
+  const head = () => L.$('lgHead').innerHTML;
+  assert.match(head(), /<button type="button" class="help-q" data-help="lgWhy" aria-controls="lgWhy" aria-expanded="false"[^>]*aria-label="What is this\?"/);
+  assert.match(head(), /id="lgWhy" class="hint help-text hidden"/);
+  const said = {}, toggled = [];
+  L.$('lgWhy').classList = { toggle: (c, on) => toggled.push([c, on]) };
+  const b = { dataset: { help: 'lgWhy' }, setAttribute: (k, v) => { said[k] = v; } };
+  const click = () => L.document.dispatchEvent({ type: 'click', target: { closest: (sel) => (sel === '[data-help]' ? b : null) } });
+  click();
+  assert.deepEqual([toggled, said], [[['hidden', false]], { 'aria-expanded': 'true' }]);
+  L.intervals.filter((i) => i.ms === 15000).forEach((i) => i.f());
+  await L.settle();
+  L.document.dispatchEvent({ type: 'sd:redraw' });
+  assert.match(head(), /data-help="lgWhy" aria-controls="lgWhy" aria-expanded="true"/);
+  assert.match(head(), /id="lgWhy" class="hint help-text"/);
+  assert.match(head(), /id="lgDayWhy" class="hint help-text hidden"/, 'the other stays closed');
+  click();
+  L.document.dispatchEvent({ type: 'sd:redraw' });
+  assert.match(head(), /id="lgWhy" class="hint help-text hidden"/);
 });
