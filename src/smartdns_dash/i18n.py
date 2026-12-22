@@ -90,6 +90,21 @@ def pick(msg: Msg | str | None, lang: str = DEFAULT_LANG) -> str:
     return msg.get(lang) or msg.get("en") or ""
 
 
+def other_words(text: str) -> str:
+    """The Persian of a text that was written down in English only (a row of
+    the audit log), if it is one of the fixed ones of this file, or several
+    of them put together with " | ". Else nothing: one with a name or a
+    number in it is not known here."""
+    if not _FIXED:
+        _FIXED.update((v["en"], v["fa"]) for v in list(globals().values())
+                      if isinstance(v, dict) and set(v) == {"en", "fa"})
+    said = [_FIXED.get(part) for part in (text or "").split(" | ")]
+    return " | ".join(said) if all(said) else ""
+
+
+_FIXED: dict[str, str] = {}
+
+
 def pick_all(msgs: list[Msg | str] | None,
              lang: str = DEFAULT_LANG) -> list[str]:
     return [pick(m, lang) for m in (msgs or [])]

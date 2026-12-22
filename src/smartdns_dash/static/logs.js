@@ -237,6 +237,8 @@
     'lg.res.noOrigin': ['could not reach the site', 'به سایت نرسید'],
     'lg.copied': ['Copied', 'کپی شد'],
     /* 1.9.6: fields without words beside them */
+    'lg.s.unsure': ['No answer came, so it is not known whether this was changed. The settings are read again; this page follows in a few seconds.',
+      'جوابی نرسید، پس معلوم نیست تغییر انجام شد یا نه. تنظیمات دوباره خوانده می‌شود؛ این صفحه چند ثانیه بعد به‌روز می‌شود.'],
     'lg.from': ['From', 'از'],
     'lg.to': ['To', 'تا'],
     'lg.byMinute': ['DNS answers are counted by the minute', 'جواب‌های DNS به دقیقه شمرده می‌شوند'],
@@ -294,10 +296,10 @@
       }).trim();
   }
 
-  /** Read the box. `now` is the server's local time, "YYYY-MM-DDTHH:MM". */
-  function parse(text, now) {
+  /** What the words of a plain text are; those that are nothing in `bad`. */
+  function scan(plain) {
     const out = { ip: '', domain: '', times: [], day: '', yesterday: false, bad: [] };
-    const words = plainText(text, now).split(/\s+/).filter(Boolean);
+    const words = plain.split(/\s+/).filter(Boolean);
     let day = '';         // the last one named: the times after it are of it
     for (const w of words) {
       const low = w.toLowerCase();
@@ -313,6 +315,35 @@
       }
       if (NAME.test(w) && !out.domain) { out.domain = low.replace(/^\*?\./, '').replace(/\.$/, ''); continue; }
       out.bad.push(w);
+    }
+    return out;
+  }
+  /** The time in a hover text of the page's own: "21 Dec, 22:00 – 23:00
+      (still filling)", "2026-12-21 22:36:29 · 2.9 h ago · ...", "Dashboard
+      was off 14:02 – 14:20, not measured". One or two words that are nothing
+      are a typo, and refused: they may have been meant as a name. */
+  function timeInside(plain) {
+    let s = plain.replace(/\([^()\d]*\)/g, ' '), timed = false;
+    if (s.includes('·')) {
+      s = s.split('·').filter((part) => {
+        const r = scan(part), when = r.times.length || r.day;
+        if (r.bad.length || (when && timed)) return false;
+        timed = timed || !!when;
+        return true;
+      }).join(' ');
+    }
+    const r = scan(s);
+    if (r.times.length && r.bad.length >= 3 && r.bad.every((w) => /^(\p{L}[\p{L}\u200c’']*|\d+)$/u.test(w))) r.bad = [];
+    return r;
+  }
+
+  /** Read the box. `now` is the server's local time, "YYYY-MM-DDTHH:MM". */
+  function parse(text, now) {
+    const plain = plainText(text, now);
+    let out = scan(plain);
+    if (out.bad.length) {
+      const inside = timeInside(plain);
+      if (!inside.bad.length && inside.times.length) out = inside;
     }
     const at = (time) => {
       const m = time.hm.match(/^(\d{1,2})[:.](\d{2})/);
@@ -538,8 +569,17 @@
     if (location.hash.slice(1) !== h) history.replaceState(null, '', '#' + h);
   }
 
-  /** #logs/ip/192.0.2.10?r=7d, #logs/domain/example.com,
-      #logs/complaint/192.0.2.10/2026-12-05T14:20, #logs/settings */
+  /** #logs/ip/192.0.2.10?r=7d (or r=custom&from=2026-12-05T14:00&to=...),
+      #logs/domain/example.com?kind=dns&side=ours&failed=1,
+      #logs/complaint/192.0.2.10/2026-12-05T14:20?w=600, #logs/settings */
+  const MOMENT = /^\d{4}-\d\d-\d\dT\d\d:\d\d$/;
+  function setFilters(f) {
+    FILTERS = f;
+    segOn('lgKind', f.kind);
+    segOn('lgSide', f.side);
+    $('lgFailed').checked = f.failed;
+  }
+
   function follow(hash) {
     const [path, qs] = String(hash || '').split('?');
     const parts = path.split('/').slice(1).map(decodeURIComponent);
@@ -575,7 +615,20 @@
     setMode('search');
     /* An address, a name, or anything else the box understands: a time slice,
        an address and a name. */
-    if ((what === 'ip' || what === 'domain' || what === 'q') && a) { $('lgQ').value = a; drawSays(); run(); }
+    if ((what === 'ip' || what === 'domain' || what === 'q') && a) {
+      /* The address says all of the question, also what is not in it: today,
+         and no filter. What was chosen here before is not taken over. */
+      const one = (key, of) => (of.includes(params.get(key)) ? params.get(key) : of[0]);
+      setRange(one('r', ['today', ...Object.keys(RANGE_KEY)]));
+      if (RANGE === 'custom') {
+        $('lgFrom').value = MOMENT.test(params.get('from')) ? params.get('from') : '';
+        $('lgTo').value = MOMENT.test(params.get('to')) ? params.get('to') : '';
+      }
+      setFilters({ kind: one('kind', ['all', 'dns', 'conn']), side: one('side', ['all', 'ours', 'upstream']), failed: params.get('failed') === '1' });
+      $('lgQ').value = a;
+      drawSays();
+      run();
+    }
     if (!what) nowIfIdle();
   }
 
@@ -662,10 +715,16 @@
     SEARCH.text = unmarked($('lgQ').value);
     if (SEARCH.text) remember(SEARCH.text);
     drawRecent();
-    const range = req.range !== 'today' ? '?r=' + req.range : '';
-    if (req.view === 'ip') SEARCH.route = 'ip/' + encodeURIComponent(req.ip) + range;
-    else if (req.view === 'domain') SEARCH.route = 'domain/' + encodeURIComponent(req.domain) + range;
-    else SEARCH.route = 'q/' + encodeURIComponent(SEARCH.text) + (req.view === 'rows' ? range : '');
+    /* All of the question, so that a reload or Back asks the same. */
+    const p = new URLSearchParams(), f = req.filters;
+    if (req.view !== 'slice' && req.range !== 'today') p.set('r', req.range);
+    if (req.view !== 'slice' && req.range === 'custom') { p.set('from', req.from || ''); p.set('to', req.to || ''); }
+    if (f.kind !== 'all') p.set('kind', f.kind);
+    if (f.side !== 'all') p.set('side', f.side);
+    if (f.failed) p.set('failed', '1');
+    SEARCH.route = (req.view === 'ip' ? 'ip/' + encodeURIComponent(req.ip)
+      : req.view === 'domain' ? 'domain/' + encodeURIComponent(req.domain) : 'q/' + encodeURIComponent(SEARCH.text))
+      + (String(p) ? '?' + p : '');
     route(SEARCH.route);
     await search(SEARCH, Object.assign(req, { offset: 0 }));
   }
@@ -1038,7 +1097,10 @@
   async function runComplaint(req) {
     req = req || { view: 'complaint', ip: $('lgCIp').value.trim(), at: $('lgCAt').value,
       window: +document.querySelector('[data-lg-win].active').dataset.lgWin, site: $('lgCSite').value.trim() };
-    COMPLAINT.route = 'complaint/' + encodeURIComponent(req.ip) + '/' + encodeURIComponent(req.at) + (req.site ? '?site=' + encodeURIComponent(req.site) : '');
+    const p = new URLSearchParams();
+    if (req.site) p.set('site', req.site);
+    if (req.window) p.set('w', req.window);
+    COMPLAINT.route = 'complaint/' + encodeURIComponent(req.ip) + '/' + encodeURIComponent(req.at) + (String(p) ? '?' + p : '');
     route(COMPLAINT.route);
     await search(COMPLAINT, req);
   }
@@ -1104,15 +1166,23 @@
   }
 
   /* ================= settings: the operator ================= */
+  /* After a change is sent the state is not known until it is read again:
+     what was known stays on the screen, and nothing can be sent. */
+  let SET_SURE = false;       // SET is what the server has
+  let SET_WAIT = '';          // or why it is not: a change was sent (a text's key)
+  let SET_ERROR = null;       // or could not be read
+  let SET_ASKED = 0;
   async function loadSettings() {
-    const first = !SET;
+    if (SET_WAIT) { drawSettings(); return; }     // afterRestart() reads them
+    const first = !SET_SURE, n = ++SET_ASKED;
     if (first) $('lgSettingsView').innerHTML = stateHtml('loading');
-    try {
-      SET = await api('/api/activity/settings');
-    } catch (e) {
-      $('lgSettingsView').innerHTML = stateHtml('error', e.message);
-      return;
-    }
+    let got = null, why = null;
+    try { got = await api('/api/activity/settings'); } catch (e) { why = e; }
+    if (n !== SET_ASKED || SET_WAIT) return;
+    SET_SURE = !why;
+    SET_ERROR = why;
+    if (why) { drawSettings(); return; }
+    SET = got;
     drawSettings(first);
     preview();
   }
@@ -1120,20 +1190,24 @@
   /** The form anew. What was typed in it stays, also the question about
       switching off: not after a change, whose values are the new ones. */
   function drawSettings(first) {
+    if (SET_ERROR) { $('lgSettingsView').innerHTML = stateHtml('error', errorText(SET_ERROR)); return; }
+    if (!SET) return;
     if (first) { settingsHtml(); return; }
     const asked = !!document.getElementById('lgOffName');
     keepTyped($('lgSettingsView'), () => {
       settingsHtml();
       if (PREVIEW) drawPreview();
-      if (asked && SET.enabled) askSwitchOff(true);
+      if (asked && SET.enabled && SET_SURE) askSwitchOff(true);
     });
+    if (!SET_SURE) $('lgSettingsView').querySelectorAll('[data-writes]').forEach((el) => { el.disabled = true; });
   }
 
   function settingsHtml() {
     const s = SET, p = s.policy;
     const found = s.found.error ? `<span class="tag bad">${esc(s.found.error)}</span>` :
       mono((s.found.interfaces || []).join(', '));
-    $('lgSettingsView').innerHTML = `
+    const wait = { 'lg.s.restarting': () => t('lg.s.restarting'), 'lg.s.unsure': () => t('lg.s.unsure') }[SET_WAIT];
+    $('lgSettingsView').innerHTML = `${wait ? `<div class="alert ${SET_WAIT === 'lg.s.unsure' ? 'warn' : 'ok'}" role="status">${wait()}</div>` : ''}
       <div class="card"><h2>${t('lg.s.recording')}</h2>
         <div class="lg-setrow"><div class="lg-big lv-${s.enabled ? 'ok' : 'off'}"><span class="dot ${s.enabled ? 'live' : 'off'}"></span>${t(s.enabled ? 'lg.recording' : 'lg.notRecording')}</div>
           <button class="${s.enabled ? 'danger' : 'primary'}" id="lgSwitch" data-writes>${t(s.enabled ? 'lg.s.switchOff' : 'lg.s.switchOn')}</button>
@@ -1186,11 +1260,14 @@
   function preview() {
     clearTimeout(previewTimer);
     previewTimer = setTimeout(async () => {
+      if (!SET_SURE) return;
       try {
-        PREVIEW = await api('/api/activity/settings/preview', { method: 'POST', body: policyForm() });
+        const got = await api('/api/activity/settings/preview', { method: 'POST', body: policyForm() });
+        if (!SET_SURE) return;
+        PREVIEW = got;
         drawPreview();
       } catch (e) {
-        $('lgPreview').innerHTML = stateHtml('error', e.message);
+        if (SET_SURE) $('lgPreview').innerHTML = stateHtml('error', e.message);
       }
     }, 200);
   }
@@ -1217,10 +1294,13 @@
 
   /* ================= changing it ================= */
   /** After a change the dashboard restarts to use it: wait until it answers
-      again, then read everything anew. */
-  async function afterRestart(out) {
-    SET = null;              // what comes back is what was saved, not what was typed
-    out.innerHTML = `<div class="alert ok">${t('lg.s.restarting')}</div>`;
+      again, then read everything anew. `why`: also when no answer to the
+      change came, and nobody knows whether it was made. */
+  async function afterRestart(why = 'lg.s.restarting') {
+    SET_SURE = false;
+    SET_WAIT = why;
+    PREVIEW = null;
+    drawSettings();
     await new Promise((r) => setTimeout(r, 2500));
     for (let i = 0; i < 40; i++) {
       try {
@@ -1231,6 +1311,7 @@
       }
     }
     await loadHeader();
+    SET_WAIT = '';
     if (MODE === 'settings') await loadSettings();
   }
 
@@ -1251,6 +1332,7 @@
     try { await switchTo(on); } finally { SWITCHING = false; }
   }
   async function switchTo(on) {
+    if (!SET_SURE || SET.enabled === on) return;      // only what differs from what is known
     const out = $('lgSwitchOut');
     const body = { on };
     /* Switching off keeps its box on a refusal, so a typo is fixed in place. */
@@ -1259,15 +1341,17 @@
     say.innerHTML = `<div class="meta">${t(on ? 'lg.s.testing' : 'lg.s.saving')}</div>`;
     try {
       await api('/api/activity/switch', { method: 'POST', body });
-      await afterRestart(out);
     } catch (e) {
+      if (!e.status) { await afterRestart('lg.s.unsure'); return; }
       say.innerHTML = `<div class="alert error">${esc(e.message)}</div>`;
+      return;
     }
+    await afterRestart();
   }
 
   let SAVING = false;
   async function save() {
-    if (SAVING) return;
+    if (SAVING || !SET_SURE) return;
     SAVING = true;
     const out = $('lgSaveOut');
     const body = Object.assign(policyForm(), { interfaces: $('lgIface').value });
@@ -1276,13 +1360,13 @@
     out.textContent = t('lg.s.saving');
     try {
       await api('/api/activity/settings', { method: 'POST', body });
-      await afterRestart($('lgPreview'));
-      out.textContent = '';
+      await afterRestart();
     } catch (e) {
-      out.innerHTML = `<span class="bad-text">${esc(e.message)}</span>`;
+      if (e.status) out.innerHTML = `<span class="bad-text">${esc(e.message)}</span>`;
+      else await afterRestart('lg.s.unsure');
     } finally {
       SAVING = false;
-      if ($('lgSave')) $('lgSave').disabled = false;
+      if ($('lgSave')) $('lgSave').disabled = !SET_SURE;
     }
   }
 
@@ -1335,7 +1419,11 @@
       if (MODE === 'search') nowIfIdle();
       return;
     }
-    if (el.id === 'lgSwitch') { if (SET && SET.enabled) askSwitchOff(); else doSwitch(true); return; }
+    if (el.id === 'lgSwitch') {
+      if (!SET_SURE) return;
+      if (SET.enabled) askSwitchOff(); else doSwitch(true);
+      return;
+    }
     if (el.id === 'lgOffGo') { doSwitch(false); return; }
     if (el.id === 'lgSave') { save(); return; }
     if (d.lgMode) { setMode(d.lgMode, true); return; }

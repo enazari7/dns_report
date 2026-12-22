@@ -222,9 +222,10 @@ const CSRF = document.body.dataset.csrf;
 const BASE = document.body.dataset.base || '';
 
 /** Why a request failed, always in words: `message` in the language of the
- *  page now, `said` for both (or the server's own text). */
-function askError(said) {
-  return Object.assign(new Error(msg(said)), { said });
+ *  page now, `said` for both (or the server's own text). `status`: what the
+ *  server answered with; without one nobody knows whether it was done. */
+function askError(said, status) {
+  return Object.assign(new Error(msg(said)), { said, status });
 }
 const bothWords = (key, n = '') => ({ en: FMT[key][0].replace('%n', () => n), fa: FMT[key][1].replace('%n', () => ltr(n)) });
 
@@ -263,7 +264,7 @@ async function api(path, opts) {
   }
   /* Only an ended session is a 401, and nothing here works without one. */
   if (r.status === 401) location.assign(BASE + '/login');
-  if (!r.ok) throw askError(refusalOf(r.status, text));
+  if (!r.ok) throw askError(refusalOf(r.status, text), r.status);
   if (raw) return r;
   if (plain) return text;
   try { return text ? JSON.parse(text) : null; } catch (e) { return text; }

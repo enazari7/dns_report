@@ -27,10 +27,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from smartdns_dash import auth, settings
+from smartdns_dash import auth, i18n, settings
 from smartdns_dash.activity import capture as cap
 from smartdns_dash.activity import collector as coll
-from smartdns_dash.activity import search, store
+from smartdns_dash.activity import search, store, views
 
 CLIENT = "198.51.100.23"
 OTHER = "198.51.100.40"
@@ -4640,3 +4640,73 @@ def test_nothing_waits_while_the_logs_accounts_password_is_typed(
         held.append("typed"), LOGS_PASSWORD)[1])
     assert main(["-c", deployment.config, "logs-account", "set"]) == 0
     assert held == ["typed", 1]
+
+
+def _page_pattern(name: str) -> re.Pattern:
+    """A pattern of static/app.js, `new RegExp(` of one or more strings."""
+    js = (pathlib.Path(store.__file__).parents[1] / "static" / "app.js"
+          ).read_text(encoding="utf-8")
+    at = re.search(r"const AT = '(.*)';", js)[1]
+    made = re.search(rf"const {name} = new RegExp\((.*?)\);\n", js, re.S)[1]
+    parts = [a or b for a, b in re.findall(r"`([^`]*)`|'([^']*)'", made)]
+    return re.compile("".join(parts).replace("${AT}", at).replace(
+        "\\\\", "\\"))
+
+
+def test_the_page_reads_every_search_and_export_the_server_writes_down(seeded):
+    """Changes says them as sentences: a word more here, unknown there, and
+    the row falls back to the machine text."""
+    query, complaint = _page_pattern("LOG_QUERY"), _page_pattern(
+        "LOG_COMPLAINT")
+    asked = [
+        {"view": "ip", "ip": CLIENT}, {"view": "domain", "domain": NAME},
+        {"view": "domain", "domain": NAME, "archive": True},
+        {"view": "slice", "range": "1h"},
+        {"view": "slice", "range": "1h", "domain": NAME},
+        {"view": "rows", "ip": CLIENT, "domain": NAME},
+        {"view": "rows", "ip": CLIENT, "offset": 1}]
+    kinds = [{}, *({k: v} for k, v in (
+        ("kind", "dns"), ("kind", "conn"), ("side", "ours"),
+        ("side", "upstream"), ("failed", True), ("no_name", True))),
+        {"kind": "conn", "side": "ours", "failed": True, "no_name": True}]
+    now = time.strftime("%Y-%m-%dT%H:%M")
+    with _app(seeded) as c:
+        _login(c, *ADMIN)
+        for body in asked:
+            for f in kinds:
+                _search(c, **body, filters=f)
+        for w in views.COMPLAINT_WINDOWS:
+            for site in ({}, {"site": NAME}):
+                _search(c, view="complaint", ip=CLIENT, at=now, window=w,
+                        **site)
+        for f in kinds:
+            c.post("/api/activity/export", headers=c.h,
+                   json={"ip": CLIENT, "filters": f})
+        rows = c.get("/api/audit?limit=1000").json()["entries"]
+    seen = [r for r in rows if r["action"] in ("logs:search", "logs:export")]
+    assert len(seen) >= len(asked) * len(kinds) + 6 + 2 * len(kinds)
+    for r in seen:
+        assert query.match(r["target"]) or complaint.match(r["target"]), r
+        if r["action"] == "logs:search":
+            assert r["detail"] == "search " + r["target"]
+    # Every filter views.Filters knows was among them.
+    words = " ".join(r["target"] for r in seen)
+    for word in ("failed-only", "without a name", "with archive",
+                 "rows from", "site="):
+        assert word in words
+
+
+def test_a_refusal_in_fixed_words_comes_in_both_languages(seeded):
+    with _app(seeded) as c:
+        _login(c, *ADMIN)
+        c.post("/api/domains/apply", headers=c.h,
+               json={"token": "gone", "confirm": "x"})
+        row = c.get("/api/audit").json()["entries"][0]
+        assert row["detail"] == i18n.PLAN_EXPIRED["en"]
+        assert row["detail_fa"] == i18n.PLAN_EXPIRED["fa"]
+        login = next(r for r in c.get("/api/audit").json()["entries"]
+                     if r["action"] == "login")
+        assert "detail_fa" not in login
+    two = i18n.PLAN_EXPIRED["en"] + " | " + i18n.PLAN_OTHER_ROUTE["en"]
+    assert i18n.other_words(two).count(" | ") == 1
+    assert i18n.other_words(two + " | dns-02 did not answer") == ""

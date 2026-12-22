@@ -722,8 +722,13 @@ def create_app(cfg: Config) -> FastAPI:
                     LOGS_AUDIT if is_viewer(sess) else "")),
             "history_enabled": state.store.enabled,
         }
-        return (seen.view("audit", {**got, "who": who.strip()})
-                if is_viewer(sess) else got)
+        if is_viewer(sess):
+            got = seen.view("audit", {**got, "who": who.strip()})
+        # Of what this account is shown: nothing that was left out comes back.
+        for row in got["entries"]:
+            if fa := i18n.other_words(row.get("detail") or ""):
+                row["detail_fa"] = fa
+        return got
 
     @app.get("/api/registry")
     def api_registry(sess: dict = Depends(require_session),

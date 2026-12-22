@@ -76,7 +76,7 @@ function openPage(opts = {}) {
   Object.assign(document.body.dataset, { csrf: 'x', history: '1', alerts: '1', utcOffset: '12600' }, opts.body);
 
   const context = vm.createContext(Object.assign({ window: new Target() }, {
-    document, console, URL,
+    document, console, URL, URLSearchParams,
     CustomEvent: class {
       constructor(type, o) { this.type = type; this.detail = o.detail; }
     },
@@ -1342,7 +1342,7 @@ function openLogs(lang = 'en') {
   /* The page asks again after the searches that still run. */
   const poll = async () => { timers.splice(0).filter((x) => x.ms === 400).forEach((x) => x.f()); await settle(); };
   const later = (ms) => { now += ms; };
-  return { $, requests, open, header, pending, settle, document, intervals, press, poll, later, run: (code) => vm.runInContext(code, context) };
+  return { $, requests, open, header, pending, settle, document, intervals, timers, press, poll, later, run: (code) => vm.runInContext(code, context) };
 }
 
 test('"check a complaint, around now" from an address passes the address alone', () => {
@@ -2602,7 +2602,7 @@ function knowingDays(opts) {
   return p;
 }
 const linksOf = (html) => [...html.matchAll(/<a class="to-logs mono" href="([^"]*)" title="([^"]*)" data-time="([^"]*)">/g)]
-  .map((m) => [decodeURIComponent(m[1]), m[2]]);
+  .map((m) => [decodeURIComponent(m[1].replace(/&amp;/g, '&')), m[2]]);
 
 test('a time in a list leads to Logs at that moment: a complaint with an address, a slice without', () => {
   const p = knowingDays();
@@ -2652,6 +2652,17 @@ test('a bar of the traffic table leads to its own stretch of time, if the log ca
   p.run("TRAFFIC = { client_ip: '192.0.2.7' }");
   assert.equal(bar('2026-12-17 14:20', '2026-12-17 14:40'), '#logs/complaint/192.0.2.7/2026-12-17T14:30?w=600');
   assert.equal(bar('2026-12-17 14:00', '2026-12-17 15:00'), '#logs/complaint/192.0.2.7/2026-12-17T14:30?w=1800');
+  /* Longer than a complaint check looks: all of the address in just that time. */
+  assert.equal(bar('2026-12-17 14:00', '2026-12-17 17:00'), '#logs/ip/192.0.2.7?r=custom&from=2026-12-17T14:00&to=2026-12-17T17:00');
+  assert.match(p.run(`barTimeCell(${at('2026-12-17 14:00')}, ${at('2026-12-17 17:00')})`), /Everything of .192\.0\.2\.7. in this bar/);
+  /* Whatever the length of a bar, all of it is looked at. */
+  for (let min = 5; min <= 720; min += 5) {
+    const from = at('2026-12-17 08:05'), to = from + min * 60;
+    const href = linksOf(p.run(`barTimeCell(${from}, ${to})`))[0][0];
+    const c = /complaint\/[^/]+\/(\S+)\?w=(\d+)$/.exec(href), r = /from=(\S+)&to=(\S+)$/.exec(href);
+    const [a, b] = c ? [at(c[1].replace('T', ' ')) - c[2], at(c[1].replace('T', ' ')) + +c[2]] : [at(r[1].replace('T', ' ')), at(r[2].replace('T', ' '))];
+    assert.ok(a <= from && b >= to, `${min} min: ${href}`);
+  }
   p.run('TRAFFIC = null');
   assert.match(p.run(`chartTable([{ ts: ${at('2026-12-17 14:20')}, end: ${at('2026-12-17 14:40')}, from: 1, to: 1, conns: 1, problems: 0 }])`), /href="#logs\/q\//);
 });
@@ -2900,9 +2911,19 @@ test('Enter twice is one apply, and a refused word can be corrected', async () =
   assert.equal((await p.asked(() => { go(); go(); })).length, 1);
 });
 
-test('switching recording off, pressed twice, is one change', async () => {
+const LOG_SETTINGS = { enabled: true, interfaces: [], found: { interfaces: ['eth0'] }, disk: { total: 1e12 }, days: [],
+  policy: { hot_days: 30, keep_days: 183, max_gb: 50, max_share: 30, at_limit: 'stop' } };
+/** The settings of Logs, open and read; `querySelector` finds the choice at the limit. */
+async function openLogSettings(more) {
   const L = openLogs();
-  await L.open('logs');
+  L.document.querySelector = () => ({ value: 'stop', dataset: {} });
+  await L.open('logs/settings');
+  await L.pending('/api/activity/settings').reply({ ...LOG_SETTINGS, ...more });
+  return L;
+}
+
+test('switching recording off, pressed twice, is one change', async () => {
+  const L = await openLogSettings();
   const off = { dataset: {}, id: 'lgOffGo', closest: () => off };
   L.$('tab-logs').listeners.click[0]({ target: off });
   L.$('tab-logs').listeners.click[0]({ target: off });
@@ -3361,4 +3382,250 @@ test('the Overview does not say that the activity log keeps 0 days before it can
     activity: { enabled: true, recording: true, problem: '', bytes: 2048, keeps_days } })})`).find((r) => r.goto === 'logs').note;
   assert.match(note(183), /about 183 days kept/);
   for (const none of [null, 0]) assert.doesNotMatch(note(none), /days/);
+});
+
+/* ================= 1.9.6: after the review of the page ================= */
+
+const searched = (L) => L.requests.filter((r) => r.path === '/api/activity/search').at(-1).body;
+
+test('a link asks what it says, whatever was chosen in Logs before; its address asks the same again', async () => {
+  const L = openLogs();
+  await L.open('logs');
+  const fresh = L.$('lgFailed');
+  await L.press({ lgKind: 'dns' });
+  await L.press({ lgSide: 'upstream' });
+  fresh.checked = true;
+  fresh.listeners.change[0]();
+  await L.press({ lgRange: '7d' });
+  const follow = async (hash) => {
+    L.run(`location.hash = ${JSON.stringify('#' + hash)}`);
+    L.document.dispatchEvent({ type: 'sd:tab', detail: hash });
+    await L.settle();
+    return searched(L);
+  };
+  const all = { kind: 'all', side: 'all', failed: false };
+  let b = await follow('logs/q/' + encodeURIComponent('2026-12-17 14:20'));
+  assert.deepEqual([b.view, { ...b.filters }], ['slice', all]);
+  assert.equal(fresh.checked, false, 'and the page shows no filter');
+  b = await follow('logs/ip/192.0.2.7?r=custom&from=2026-12-17T14:00&to=2026-12-17T17:00');
+  assert.deepEqual([b.view, b.range, b.from, b.to], ['ip', 'custom', '2026-12-17T14:00', '2026-12-17T17:00']);
+  /* What the address is now, opened anew, is the same question. */
+  const again = async (hash) => { const M = openLogs(); await M.open(hash); return searched(M); };
+  assert.deepEqual(await again(L.run('location.hash').slice(1)), b);
+  await L.press({ lgKind: 'conn' });
+  fresh.checked = true;
+  fresh.listeners.change[0]();
+  await L.settle();
+  const filtered = searched(L);
+  assert.deepEqual({ ...filtered.filters }, { kind: 'conn', side: 'all', failed: true });
+  assert.deepEqual(await again(L.run('location.hash').slice(1)), filtered);
+  /* Today is not the range of the last search. */
+  b = await follow('logs/domain/example.com');
+  assert.equal(b.range, 'today');
+  /* Nonsense in an address is no filter and no time. */
+  b = await follow('logs/ip/192.0.2.7?r=custom&from=x&kind=evil&side=2');
+  assert.deepEqual([b.from, { ...b.filters }], ['', all]);
+});
+
+test('the window of a complaint stays in its address', async () => {
+  const L = openLogs();
+  let win = '600';
+  L.document.querySelector = () => ({ dataset: { lgWin: win } });
+  const seg = ['300', '600', '1800'].map((w) => ({ getAttribute: () => w, setAttribute() {}, classList: { toggle(c, on) { if (on) win = w; } } }));
+  L.$('tab-logs').querySelectorAll = (sel) => (sel === '[data-lg-win]' ? seg : []);
+  await L.open('logs/complaint/192.0.2.7/2026-12-17T14:30?w=1800');
+  assert.equal(searched(L).window, 1800);
+  assert.match(L.run('location.hash'), /\?w=1800$/);
+  L.$('lgCSite').value = 'example.com';
+  L.$('lgCForm').listeners.submit[0]({ preventDefault() {} });
+  await L.settle();
+  assert.match(L.run('location.hash'), /\?site=example\.com&w=1800$/);
+});
+
+test('"Search again" is the search of the row: its time, filters, window and site', () => {
+  const p = openPage();
+  const href = (target, action = 'logs:search') => {
+    const m = /href="([^"]*)"/.exec(p.run(`auditAgain(${JSON.stringify({ action, target })})`));
+    return m && decodeURIComponent(m[1].replace(/&amp;/g, '&'));
+  };
+  const at = 'from=2026-12-10 10:00 to=2026-12-10 12:00';
+  assert.equal(href(`ip ip=192.0.2.7 domain=* ${at} kind=dns side=ours failed-only`),
+    '#logs/ip/192.0.2.7?r=custom&from=2026-12-10T10:00&to=2026-12-10T12:00&kind=dns&side=ours&failed=1');
+  assert.match(href(`domain ip=* domain=example.com ${at} kind=all side=all with archive`), /^#logs\/domain\/example\.com\?r=custom&from=2026-12-10T10:00/);
+  assert.match(href(`rows ip=192.0.2.7 domain=example.com ${at} kind=all side=all, rows from 500`), /^#logs\/q\/192\.0\.2\.7 example\.com\?r=custom/);
+  assert.match(href(`slice ip=* domain=* ${at} kind=all side=all`), /^#logs\/q\/2026-12-10 10:00 – 2026-12-10 12:00\?/);
+  assert.match(href(`ip=192.0.2.7 domain=* ${at} kind=all side=all`, 'logs:export'), /^#logs\/ip\/192\.0\.2\.7\?/);
+  assert.equal(href('complaint ip=192.0.2.7 at=2026-12-10 10:00 +-30 min site=example.com'), '#logs/complaint/192.0.2.7/2026-12-10T10:00?site=example.com&w=1800');
+  assert.equal(href(`rows ip=192.0.2.7 domain=* ${at} kind=all side=all without a name`), null, 'no link that asks something else');
+});
+
+test('after Save, until the settings are read again, nothing can be sent and nothing breaks', async () => {
+  const L = await openLogSettings();
+  const fields = [{ type: 'number', id: 'lgHot', value: '14', defaultValue: '30' }];
+  L.$('lgSettingsView').querySelectorAll = (sel) => (sel === '[data-writes]' ? fields : []);
+  const click = async (id) => { const b = { dataset: {}, id, closest: () => b }; L.$('tab-logs').listeners.click[0]({ target: b }); await L.settle(); };
+  const sent = () => L.requests.filter((r) => /switch$/.test(r.path)).map((r) => r.body);
+  await click('lgSave');
+  await L.pending('/api/activity/settings').reply({ ok: true, restarting: true });
+  const view = () => L.$('lgSettingsView').innerHTML;
+  assert.match(view(), /role="status">Saved\. The dashboard restarts/);
+  assert.match(view(), /id="lgHot"/, 'the form is still there');
+  assert.equal(fields[0].disabled, true);
+  assert.equal(L.$('lgSave').disabled, true);
+  /* A number changed, a language switched, the switch and Save pressed, the place opened again. */
+  L.timers.filter((x) => x.ms === 200).forEach((x) => x.f());
+  L.run("LANG = 'fa'");
+  L.document.dispatchEvent({ type: 'sd:redraw' });
+  assert.match(view(), /ذخیره شد/);
+  const n = L.requests.length;
+  await click('lgSwitch');
+  await click('lgOffGo');
+  await click('lgSave');
+  await L.press({ lgModeBtn: 'settings' });
+  assert.deepEqual([sent(), L.requests.length], [[], n]);
+  /* It answers again: the form is what the server has. */
+  L.timers.filter((x) => x.ms === 2500).at(-1).f();
+  await L.settle();
+  await L.pending('/api/activity/header').reply(L.header());
+  while (L.requests.some((r) => r.path === '/api/activity/header' && !r.answered)) await L.pending('/api/activity/header').reply(L.header());
+  await L.pending('/api/activity/settings').reply({ ...LOG_SETTINGS, enabled: false });
+  assert.doesNotMatch(view(), /role="status"/);
+  await click('lgSwitch');
+  assert.deepEqual(sent(), [{ on: true }]);
+});
+
+test('a switch without an answer is not known to be made: the settings are read again first', async () => {
+  const L = await openLogSettings({ enabled: false });
+  const click = async (id) => { const b = { dataset: {}, id, closest: () => b }; L.$('tab-logs').listeners.click[0]({ target: b }); await L.settle(); };
+  L.run('fetch = () => Promise.reject(new TypeError("x"))');
+  await click('lgSwitch');
+  assert.match(L.$('lgSettingsView').innerHTML, /alert warn" role="status">No answer came/);
+  assert.doesNotMatch(L.$('lgSettingsView').innerHTML, /Saved\./);
+});
+
+test('coming back asks the last question again, not what is half typed', async () => {
+  const p = openPage();
+  const paths = async (what) => (await p.asked(what)).map((r) => r.path);
+  p.run("TAB = 'traffic'");
+  p.$('trHours').value = '6';
+  p.$('trClient').value = '192.0.2.7';
+  const [t] = await p.asked('loadTraffic()');
+  await t.reply(LISTS[4][3]);
+  p.$('trClient').value = '192.0.';
+  p.later(200000);
+  const back = () => p.document.dispatchEvent({ type: 'visibilitychange' });
+  assert.deepEqual((await paths(back)).filter((x) => /traffic/.test(x)), ['/api/traffic?hours=6&client_ip=192.0.2.7']);
+  p.run("TAB = 'audit'");
+  p.$('auAction').value = 'login';
+  p.$('regFilter').value = 'epic';
+  for (const load of ['loadAudit()', 'loadRegistry()']) await p.asked(load);
+  p.$('auAction').value = 'log';
+  p.$('auWho').value = 'adm';
+  p.$('regFilter').value = 'epicg';
+  p.later(200000);
+  const again = await paths(back);
+  assert.ok(again.some((x) => /audit\?limit=300&action=login&who=$/.test(x)), again.join());
+  assert.ok(again.some((x) => /registry\?.*contains=epic&/.test(x)), again.join());
+  /* The panel opened again: the same. The button: what the fields say. */
+  assert.ok((await paths('TAB_LOADERS.audit()')).some((x) => /action=login&who=$/.test(x)));
+  assert.match((await paths(() => p.$('auReload').dispatchEvent({ type: 'click' })))[0], /action=log&who=adm$/);
+});
+
+test('another range that does not come at once shows loading, not the old one', async () => {
+  const p = openPage();
+  p.run("LANG = 'en'; TAB = 'traffic'");
+  p.$('trHours').value = '6';
+  const old = { ...LISTS[4][3], top_clients: [{ client_ip: '192.0.2.77', conns: 1, problems: 0 }] };
+  const [r] = await p.asked('loadTraffic()');
+  await r.reply(old);
+  const slow = () => p.timers.splice(0).filter((x) => x.ms === 300).forEach((x) => x.f());
+  /* The same question again: no blink. */
+  const [same] = await p.asked('loadTraffic()');
+  slow();
+  assert.match(p.$('trClients').innerHTML, /192\.0\.2\.77/);
+  await same.reply(old);
+  p.$('trHours').value = '24';
+  const [next] = await p.asked('loadTraffic()');
+  assert.match(p.$('trClients').innerHTML, /192\.0\.2\.77/, 'a quick one changes it in place');
+  slow();
+  assert.match(p.$('trClients').innerHTML, /state-loading/);
+  assert.equal(p.$('trAt').innerHTML, '');
+  await next.reply(old);
+  assert.match(p.$('trClients').innerHTML, /192\.0\.2\.77/);
+});
+
+test('a new question that fails is not answered with the one before, in the other language', async () => {
+  const p = openPage();
+  const fail = async (what) => { for (const r of await p.asked(what)) await r.reply({ detail: 'busy' }, 500); };
+  const other = () => { p.run("LANG = LANG === 'fa' ? 'en' : 'fa'; redrawAll()"); };
+  const plan = { ok: true, blockers: [], warnings: [], notes: [], diff: '', target: 'first.example', token: 't', restart_units: [] };
+  const [a] = await p.asked("preview('add', 'first.example', '')");
+  await a.reply(plan);
+  await fail("preview('add', 'second.example', '')");
+  other();
+  assert.doesNotMatch(p.$('planBox').innerHTML, /first\.example/);
+  const found = { name: 'first.example', verdict: words('x'), warnings: [], dig: {}, covering_candidates: [] };
+  p.$('lkName').value = 'first.example';
+  const [l] = await p.asked('doLookup()');
+  await l.reply(found);
+  assert.match(p.$('lkOut').innerHTML, /first\.example/);
+  p.$('lkName').value = 'second.example';
+  await fail('doLookup()');
+  other();
+  assert.doesNotMatch(p.$('lkOut').innerHTML, /first\.example/);
+  /* A restore, and the comparison it stands under. */
+  const [d] = await p.asked("showBackup('one.bak')");
+  await d.reply('-a.example');
+  const [r] = await p.asked("planRestore('one.bak')");
+  await r.reply(restorePlan({ target: 'one.bak' }));
+  await fail("planRestore('one.bak')");
+  other();
+  assert.doesNotMatch(p.$('bkPlanOut').innerHTML, /bkConfirm/);
+  await fail("showBackup('two.bak')");
+  other();
+  assert.doesNotMatch(p.$('bkRestore').innerHTML, /one\.bak/);
+  /* The sync, the test of a name, the comparison of the two, the watched client. */
+  p.run("renderSync({ target: 'BRAVO', start: [], stop: [], other: 0, lines: [], counts: {}, token: 't' })");
+  await fail('previewSync()');
+  other();
+  assert.doesNotMatch(p.$('syncOut').innerHTML, /BRAVO/);
+  p.run("LAST_PEER = { in_sync: true, message: { en: 'old compare', fa: 'old compare' }, only_mine: [], only_theirs: [] }");
+  await fail('peerCompare()');
+  other();
+  assert.doesNotMatch(p.$('peerOut').innerHTML, /old compare/);
+  p.run("LAST_GREPQ = { client_ip: '192.0.2.1', ts: 1, unproxied: [{ first_seen: 1, name: 'old.example', count: 1 }] }");
+  await fail("dbgLoad('192.0.2.2')");
+  other();
+  assert.doesNotMatch(p.$('dbgUnproxied').innerHTML, /old\.example/);
+});
+
+test('two previews in the wrong order: the last one asked for is shown', async () => {
+  const p = openPage();
+  const plan = (target) => ({ ok: true, blockers: [], warnings: [], notes: [], diff: '', target, token: 't', restart_units: [] });
+  const [slow] = await p.asked("preview('add', 'first.example', '')");
+  const [quick] = await p.asked("preview('add', 'second.example', '')");
+  await quick.reply(plan('second.example'));
+  await slow.reply(plan('first.example'));
+  assert.match(p.$('planBox').innerHTML, /second\.example/);
+  /* While one is applied no other takes its place: its result comes there. */
+  await p.asked(() => p.$('applyConfirm').listeners.keydown.at(-1)({ key: 'Enter' }));
+  assert.deepEqual(await p.asked("preview('add', 'third.example', '')"), []);
+});
+
+test('the box finds the time in a hover text of the page, and still refuses a typo', async () => {
+  const slice = async (text) => { const b = await boxAsks(text); return b && [b.view, b.from, b.to]; };
+  const bar = ['slice', '2026-12-17T22:00', '2026-12-17T23:00'];
+  for (const text of ['17 Dec, 22:00 – 23:00 (still filling)', '۱۷ دسامبر، ۲۲:۰۰ – ۲۳:۰۰ (هنوز کامل نشده)', '17 Dec 2026 22:00 – 23:00 · 12 DNS answers · 3 connections',
+    'Dashboard was off 17 Dec, 22:00 – 23:00, not measured']) assert.deepEqual(await slice(text), bar, text);
+  assert.deepEqual(await slice('2026-12-17 22:15:29 · 2.9 h ago · What the log has around this time, every address'), ['slice', '2026-12-17T22:00', '2026-12-17T22:30']);
+  for (const text of ['exmaple 14:20', 'foo bar 14:20', '192.0.2 14:20', 'a_b c_d e_f 14:20']) assert.equal(await slice(text), undefined, text);
+});
+
+test('a refusal in the server\'s fixed words is said in Persian where the server sent it', () => {
+  const p = openPage();
+  const detail = (lang, a) => { p.run(`LANG = '${lang}'`); return p.run(`auditCells(${JSON.stringify({ action: 'add', target: 'x', ...a })})[1]`); };
+  const a = { detail: 'plan not found', detail_fa: 'پیدا نشد' };
+  assert.match(detail('fa', a), /title="plan not found">پیدا نشد</);
+  assert.match(detail('en', a), />plan not found</);
+  assert.match(detail('fa', { detail: "type 'a.example' exactly to confirm" }), /کلمهٔ تأیید .a\.example. نبود/);
 });
