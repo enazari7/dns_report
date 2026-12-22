@@ -110,8 +110,8 @@
       <p class="hint" data-i18n="allow.addWarn"></p>
       <p class="hint help-text hidden" id="helpAdd" data-i18n="allow.addHelp"></p>
       <div class="stack">
-        <input id="addDomain" type="text" placeholder="sg.msdkfaas.com" dir="ltr" data-i18n-title="col.suffix">
-        <input id="addNote" type="text" data-i18n-ph="allow.notePh">
+        <input id="addDomain" type="text" placeholder="sg.msdkfaas.com" dir="ltr" data-i18n-title="lb.addName">
+        <input id="addNote" type="text" data-i18n-ph="allow.notePh" data-i18n-title="lb.addNote">
         <div class="btn-line">
           <button id="addPreview" data-writes class="primary" data-i18n="allow.preview">Preview change</button>
           <button id="probeBtn" class="ghost" data-i18n="probe.run">Test first</button>
@@ -152,8 +152,9 @@
       <div class="toolbar">
         <h2><span data-i18n="allow.listTitle">Active suffixes</span>
             <span id="allowCount" class="meta"></span></h2>
-        <input id="allowFilter" type="text" data-i18n-ph="allow.filterPh" size="22" dir="ltr">
-        <button id="allowReload" class="ghost end" data-i18n="btn.reload">Reload</button>
+        <input id="allowFilter" type="text" data-i18n-ph="allow.filterPh" data-i18n-title="lb.filterList" size="22" dir="ltr">
+        <span id="allowAt" class="meta end read-at"></span>
+      <button id="allowReload" class="ghost" data-i18n="btn.reload">Reload</button>
       </div>
       <div id="allowIssues"></div>
       <div class="scroll tall">
@@ -233,7 +234,7 @@
       <h2 data-i18n="peer.pasteMode">Paste mode (no SSH needed)</h2>
       <p class="hint" id="peerPasteHint"></p>
       <div class="stack">
-        <textarea id="peerPaste" rows="4" dir="ltr"></textarea>
+        <textarea id="peerPaste" rows="4" dir="ltr" data-i18n-title="lb.paste"></textarea>
         <div><button id="peerPasteGo" class="primary" data-i18n="peer.pasteGo">Diff pasted list</button></div>
       </div>
     </div>
@@ -248,7 +249,8 @@
       <div class="toolbar">
         <h2 data-i18n="tab.backups"></h2>
         <span id="bkMeta" class="meta"></span>
-        <button id="bkReload" class="ghost end" data-i18n="btn.reload">Reload</button>
+        <span id="bkAt" class="meta end read-at"></span>
+      <button id="bkReload" class="ghost" data-i18n="btn.reload">Reload</button>
       </div>
       <div class="scroll tall">
         <table class="t">
@@ -281,7 +283,6 @@
       </div>
       <button id="pwStart" data-writes class="primary" disabled data-i18n="pw.start">Start capture</button>
       <button id="pwStop" data-writes class="ghost hidden" data-i18n="pw.stop">Stop</button>
-      <span id="pwMeta" class="meta"></span>
     </div>
     <p class="hint help-text hidden" id="helpPorts" data-i18n-html="pw.help"></p>
   </div>
@@ -293,7 +294,7 @@
   <div class="card">
     <div class="toolbar">
       <h2 data-i18n="tab.service-logs"></h2>
-      <select id="logWhich" data-i18n-title="tab.service-logs">
+      <select id="logWhich" data-i18n-title="lb.whichLog">
         <option value="sniproxy-error">sniproxy error.log</option>
         <option value="update">smartdns update.log</option>
         <option value="sniproxy" data-unit="sniproxy">journal of sniproxy</option>
@@ -305,6 +306,7 @@
         <input id="logLines" type="number" value="200" min="10" max="2000" size="5" dir="ltr">
       </div>
       <button id="logGo" class="primary" data-i18n="logs.load">Load</button>
+      <span id="logAt" class="meta end read-at"></span>
     </div>
     <div id="logErr"></div>
     <pre id="logOut" class="diff tall">—</pre>
@@ -330,8 +332,9 @@
         <label for="trClient" data-i18n="traffic.client">Client IP</label>
         <input id="trClient" type="text" size="16" dir="ltr">
       </div>
-      <button id="trReload" class="ghost end" data-i18n="btn.reload">Reload</button>
       <span id="trMeta" class="meta"></span>
+      <span id="trAt" class="meta end read-at"></span>
+      <button id="trReload" class="ghost" data-i18n="btn.reload">Reload</button>
     </div>
     <p class="hint" data-i18n="traffic.notAccounting"></p>
     <p class="hint help-text hidden" id="helpTraffic" data-i18n="traffic.help"></p>
@@ -378,8 +381,9 @@
   <div class="card">
     <div class="toolbar">
       <h2><span data-i18n="tab.events"></span> {{ help('helpEvents') }}</h2>
-      <button id="evReload" class="ghost end" data-i18n="btn.reload">Reload</button>
       <span id="evMeta" class="meta"></span>
+      <span id="evAt" class="meta end read-at"></span>
+      <button id="evReload" class="ghost" data-i18n="btn.reload">Reload</button>
     </div>
     <p class="hint help-text hidden" id="helpEvents" data-i18n="events.help"></p>
   </div>
@@ -443,8 +447,9 @@
         <label for="auWho" data-i18n="audit.who">Who</label>
         <input id="auWho" type="text" size="14" dir="ltr">
       </div>
-      <button id="auReload" class="ghost end" data-i18n="btn.reload">Reload</button>
       <span id="auMeta" class="meta"></span>
+      <span id="auAt" class="meta end read-at"></span>
+      <button id="auReload" class="ghost" data-i18n="btn.reload">Reload</button>
     </div>
     <p class="hint help-text hidden" id="helpAudit" data-i18n="audit.help"></p>
   </div>
@@ -466,10 +471,11 @@
   <div class="card">
     <div class="toolbar">
       <h2><span data-i18n="audit.registryTitle">Domains ever seen</span> {{ help('helpRegistry') }}</h2>
-      <input id="regFilter" type="text" data-i18n-ph="allow.filterPh" size="20" dir="ltr">
+      <input id="regFilter" type="text" data-i18n-ph="allow.filterPh" data-i18n-title="lb.filterSeen" size="20" dir="ltr">
       <label class="check"><input id="regUpstream" type="checkbox">
         <span data-i18n="audit.upstreamOnly">went upstream only</span></label>
-      <button id="regReload" class="ghost end" data-i18n="btn.reload">Reload</button>
+      <span id="regAt" class="meta end read-at"></span>
+      <button id="regReload" class="ghost" data-i18n="btn.reload">Reload</button>
     </div>
     <p class="hint help-text hidden" id="helpRegistry" data-i18n="audit.registryHelp"></p>
     <div class="scroll">
@@ -558,6 +564,7 @@
           <input id="setPeerName" type="text" size="14" data-writes>
         </div>
         <button id="setPeerSave" data-writes class="primary" data-i18n="set.save">Save</button>
+        <button id="setPeerReset" class="ghost hidden" data-i18n="set.discard">Discard</button>
         <button id="setPeerTest" data-writes data-i18n="set.peerTest">Test the connection</button>
       </div>
       <p id="setPeerHow" class="hint"></p>
@@ -606,6 +613,7 @@
     <div id="setPing"></div>
     <div class="btn-line">
       <button id="pgSave" class="primary" data-writes data-i18n="set.save">Save</button>
+      <button id="pgReset" class="ghost hidden" data-i18n="set.discard">Discard</button>
     </div>
     <div id="pgOut"></div>
   </div>

@@ -643,7 +643,9 @@ def ssh(monkeypatch):
         calls: list = []
 
         def __call__(self, cmd, **kw):
-            self.calls.append((cmd, kw))
+            # Not what the page asks this machine meanwhile (`ip addr`).
+            if os.path.basename(cmd[0]) == "ssh":
+                self.calls.append((cmd, kw))
             return subprocess.CompletedProcess(cmd, *self.says)
     s = Ssh()
     s.calls = []

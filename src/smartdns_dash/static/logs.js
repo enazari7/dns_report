@@ -14,8 +14,6 @@
   const B = document.body;
   const ROOT = document.getElementById('tab-logs');
   if (!ROOT) return;
-  const CSRF = B.dataset.csrf;
-  const BASE = B.dataset.base || '';
   const STANDALONE = B.classList.contains('activity-page');
   const $ = (id) => document.getElementById(id);
 
@@ -236,6 +234,9 @@
     'lg.res.noSni': ['no site name (SNI)', 'بدون نام سایت (SNI)'],
     'lg.res.noOrigin': ['could not reach the site', 'به سایت نرسید'],
     'lg.copied': ['Copied', 'کپی شد'],
+    /* 1.9.6: fields without words beside them */
+    'lg.from': ['From', 'از'],
+    'lg.to': ['To', 'تا'],
     'lg.byMinute': ['DNS answers are counted by the minute', 'جواب‌های DNS به دقیقه شمرده می‌شوند'],
   };
 
@@ -260,54 +261,60 @@
   const NO_SNI = '(no SNI)';
   const nameOf = (n) => (n === NO_SNI ? t('lg.noSniName') : n);
 
-  async function api(path, opts) {
-    const o = Object.assign({ headers: {} }, opts || {});
-    if (o.body !== undefined && typeof o.body !== 'string') {
-      o.body = JSON.stringify(o.body);
-      o.headers['Content-Type'] = 'application/json';
-    }
-    if (o.method && o.method !== 'GET') o.headers['X-CSRF-Token'] = CSRF;
-    const r = await fetch(BASE + path, Object.assign({ credentials: 'same-origin' }, o));
-    if (r.status === 401) { location.href = BASE + '/login'; throw new Error('signed out'); }
-    if (!r.ok) {
-      let d = null;
-      try { d = (await r.json()).detail; } catch (e) { /* not JSON */ }
-      throw Object.assign(new Error(msg(d) || `HTTP ${r.status}`), { said: d });
-    }
-    return opts && opts.raw ? r : r.json();
-  }
-
   /* ================= what the box means ================= */
   const V4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
   const V6 = /^[0-9a-f]*:[0-9a-f:.]*$/i;
   const NAME = /^(\*\.|\.)?([a-z0-9_-]+\.)+[a-z][a-z0-9-]*\.?$/i;
-  const HHMM = /^([01]?\d|2[0-3])[:.]([0-5]\d)$/;
+  /* A time as the page shows one anywhere: 14:20, 14:20:05; the seconds are
+     read over, for the log is searched by the minute. */
+  const CLOCK = '(?:[01]?\\d|2[0-3])[:.][0-5]\\d(?:[:.][0-5]\\d(?:\\.\\d+)?)?';
+  const TIME = new RegExp(`^${CLOCK}$`);
+  const TIMES = new RegExp(`^(${CLOCK})[-–](${CLOCK})$`);
   const DAY = /^\d{4}-\d{2}-\d{2}$/;
   const pad = (n) => String(n).padStart(2, '0');
+  const MONTH = new Map(FMT.months.flatMap(([en, fa], i) => [[en.toLowerCase(), i + 1], [fa, i + 1]]));
+
+  /** What was pasted, as it would be typed: without the marks of direction
+      that a copied cell carries, with Latin digits, and a day in words
+      ("21 Dec 2026", or without the year: the last such day) as 2026-12-21. */
+  const unmarked = (text) => String(text || '').replace(/[\u200b\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069\ufeff]/g, '').trim();
+  function plainText(text, now) {
+    return unmarked(text)
+      .replace(/[۰-۹]/g, (c) => c.charCodeAt(0) - 0x6f0).replace(/[٠-٩]/g, (c) => c.charCodeAt(0) - 0x660)
+      .replace(/[،,]+/g, ' ')
+      .replace(/(^|\s)(\d{4})\/(\d\d?)\/(\d\d?)(?=\s|$)/g, (all, sp, y, m, d) => `${sp}${y}-${pad(m)}-${pad(d)}`)
+      .replace(/(\d{4}-\d\d-\d\d)T(?=\d)/g, '$1 ')
+      .replace(/(^|\s)(\d{1,2})\s+([^\s\d.:-]+)(?=\s|$)(?:\s+(\d{4})(?=\s|$))?/g, (all, sp, d, name, year) => {
+        const m = MONTH.get(name.toLowerCase());
+        if (!m || +d < 1 || +d > 31) return all;
+        const md = `-${pad(m)}-${pad(d)}`, y = +(now || serverToday()).slice(0, 4);
+        return `${sp}${year || (y + md > (now || serverToday()).slice(0, 10) ? y - 1 : y)}${md}`;
+      }).trim();
+  }
 
   /** Read the box. `now` is the server's local time, "YYYY-MM-DDTHH:MM". */
   function parse(text, now) {
     const out = { ip: '', domain: '', times: [], day: '', yesterday: false, bad: [] };
-    const words = String(text || '').trim().replace(/[،,]+/g, ' ').split(/\s+/).filter(Boolean);
-    for (let w of words) {
+    const words = plainText(text, now).split(/\s+/).filter(Boolean);
+    let day = '';         // the last one named: the times after it are of it
+    for (const w of words) {
       const low = w.toLowerCase();
       if (low === 'yesterday' || low === 'دیروز') { out.yesterday = true; continue; }
       if (low === 'today' || low === 'امروز') continue;
-      const range = w.match(/^(\d{1,2}[:.]\d{2})[-–](\d{1,2}[:.]\d{2})$/);
-      if (range) { out.times.push(range[1], range[2]); continue; }
-      if (DAY.test(w)) { out.day = w; continue; }
-      if (HHMM.test(w)) { out.times.push(w); continue; }
+      const range = w.match(TIMES);
+      if (range) { out.times.push({ hm: range[1], day }, { hm: range[2], day }); continue; }
+      if (DAY.test(w)) { day = w; out.day = out.day || w; continue; }
+      if (TIME.test(w)) { out.times.push({ hm: w, day }); continue; }
       if (w === '-' || w === '–' || w === 'to' || w === 'تا') continue;
-      if (V4.test(w) || (V6.test(w) && w.includes(':') && w.length > 2)) {
+      if (V4.test(w) || (V6.test(w) && w.length > 2 && (w.includes('::') || w.split(':').length > 6))) {
         if (!out.ip) { out.ip = w.toLowerCase(); continue; }
       }
       if (NAME.test(w) && !out.domain) { out.domain = low.replace(/^\*?\./, '').replace(/\.$/, ''); continue; }
       out.bad.push(w);
     }
-    const day = out.day || (now ? now.slice(0, 10) : '');
-    const at = (hm) => {
-      const m = hm.match(/^(\d{1,2})[:.](\d{2})$/);
-      let d = day;
+    const at = (time) => {
+      const m = time.hm.match(/^(\d{1,2})[:.](\d{2})/);
+      let d = time.day || out.day || (now ? now.slice(0, 10) : '');
       if (out.yesterday && !out.day && now) {
         const x = new Date(now.slice(0, 10) + 'T12:00:00Z');
         x.setUTCDate(x.getUTCDate() - 1);
@@ -321,7 +328,11 @@
     } else if (out.ip && out.times.length) {
       q = { view: 'complaint', ip: out.ip, site: out.domain, at: at(out.times[0]) };
     } else if (out.times.length >= 2) {
-      q = { view: 'slice', domain: out.domain, range: 'custom', from: at(out.times[0]), to: at(out.times[1]) };
+      const from = at(out.times[0]);
+      let to = at(out.times[1]);
+      /* 23:50-00:10 goes over midnight, unless both days are named. */
+      if (to < from && out.times[1].day === out.times[0].day) to = dayAfter(to.slice(0, 10), 1) + to.slice(10);
+      q = { view: 'slice', domain: out.domain, range: 'custom', from, to };
     } else if (out.times.length === 1) {
       // A moment, every address: a quarter of an hour on each side.
       const c = new Date(at(out.times[0]) + ':00Z');
@@ -350,7 +361,9 @@
   function says(q) {
     if (!q || !q.view) return t('lg.says.bad');
     const v = (s) => `<b>${mono(s)}</b>`;
-    const when = q.range === 'custom' ? `${q.from.replace('T', ' ')} – ${q.to.replace('T', ' ')}` : rangeWord(q.range || RANGE);
+    /* A range of times is one left-to-right piece: a Persian line would
+       show its two ends, and each day and time, the wrong way round. */
+    const when = q.range === 'custom' ? ltr(`${q.from.replace('T', ' ')} – ${q.to.replace('T', ' ')}`) : rangeWord(q.range || RANGE);
     switch (q.view) {
       case 'ip': return t('lg.says.ip', { v: v(q.ip) }) + ` · ${esc(when)}`;
       case 'domain': return t('lg.says.domain', { v: v(q.domain) }) + ` · ${esc(when)}`;
@@ -539,6 +552,8 @@
     if (what === 'settings') { setMode('settings'); return; }
     if (what === 'complaint') {
       setMode('complaint');
+      /* How far around: a bar of a chart says so itself. */
+      if (['300', '600', '1800'].includes(params.get('w'))) segOn('lgWin', params.get('w'));
       if (a) $('lgCIp').value = a;
       if (b) $('lgCAt').value = b;
       if (a) $('lgCSite').value = params.get('site') || '';
@@ -555,10 +570,9 @@
       return;
     }
     setMode('search');
-    if (what === 'ip' && a) { $('lgQ').value = a; run(); }
-    if (what === 'domain' && a) { $('lgQ').value = a; run(); }
-    /* Anything else the box understands: a time slice, an address and a name. */
-    if (what === 'q' && a) { $('lgQ').value = a; run(); }
+    /* An address, a name, or anything else the box understands: a time slice,
+       an address and a name. */
+    if ((what === 'ip' || what === 'domain' || what === 'q') && a) { $('lgQ').value = a; drawSays(); run(); }
     if (!what) nowIfIdle();
   }
 
@@ -568,7 +582,7 @@
   const rangeWord = (r) => t(RANGE_KEY[r] || 'lg.r.today');
   function setRange(r) {
     RANGE = r;
-    document.querySelectorAll('[data-lg-range]').forEach((b) => b.classList.toggle('active', b.dataset.lgRange === r));
+    segOn('lgRange', r);
     $('lgCustom').classList.toggle('hidden', r !== 'custom');
   }
 
@@ -642,7 +656,7 @@
       fillComplaint(req);
       return runComplaint();
     }
-    SEARCH.text = $('lgQ').value.trim();
+    SEARCH.text = unmarked($('lgQ').value);
     if (SEARCH.text) remember(SEARCH.text);
     drawRecent();
     const range = req.range !== 'today' ? '?r=' + req.range : '';
@@ -945,11 +959,13 @@
     const bw = Math.max(1, Math.min(28, slot - Math.min(4, slot * 0.25)));
     const x = (ts) => left + ((ts - first) / step) * slot;
     const when = (ts) => (byDay ? dayWords(serverDay(ts))
-      : `${dayMonth(ts)} ${digits(clock(ts))}–${digits(clock(ts + step))}`);
+      : `${dayMonth(ts)}${LANG === 'fa' ? '،' : ','} ${digits(clock(ts))} – ${digits(clock(ts + step))}`);
+    /* A hover text has the direction of its chart, which is left to right. */
+    const own = (s) => (LANG === 'fa' ? `\u2067${s}\u2069` : s);
     const bars = [...at.entries()].filter(([ts]) => ts >= first && ts < first + n * step).map(([ts, c]) => {
       const bh = Math.max(1.5, (c / max) * (h - bottom - 8));
       return `<rect class="lg-tl" x="${(x(ts) + (slot - bw) / 2).toFixed(1)}" y="${(h - bottom - bh).toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="1.5">
-        <title>${esc(when(ts))} · ${esc(num(c))} ${esc(t('lg.ips'))}</title></rect>`;
+        <title>${esc(own(`${when(ts)} · ${num(c)} ${t('lg.ips')}`))}</title></rect>`;
     }).join('');
     /* Labels at round times of the server's clock, as many as there is room
        for, each one once. */
@@ -1086,18 +1102,31 @@
 
   /* ================= settings: the operator ================= */
   async function loadSettings() {
-    if (!SET) $('lgSettingsView').innerHTML = stateHtml('loading');
+    const first = !SET;
+    if (first) $('lgSettingsView').innerHTML = stateHtml('loading');
     try {
       SET = await api('/api/activity/settings');
     } catch (e) {
       $('lgSettingsView').innerHTML = stateHtml('error', e.message);
       return;
     }
-    drawSettings();
+    drawSettings(first);
     preview();
   }
 
-  function drawSettings() {
+  /** The form anew. What was typed in it stays, also the question about
+      switching off: not after a change, whose values are the new ones. */
+  function drawSettings(first) {
+    if (first) { settingsHtml(); return; }
+    const asked = !!document.getElementById('lgOffName');
+    keepTyped($('lgSettingsView'), () => {
+      settingsHtml();
+      if (PREVIEW) drawPreview();
+      if (asked && SET.enabled) askSwitchOff(true);
+    });
+  }
+
+  function settingsHtml() {
     const s = SET, p = s.policy;
     const found = s.found.error ? `<span class="tag bad">${esc(s.found.error)}</span>` :
       mono((s.found.interfaces || []).join(', '));
@@ -1187,6 +1216,7 @@
   /** After a change the dashboard restarts to use it: wait until it answers
       again, then read everything anew. */
   async function afterRestart(out) {
+    SET = null;              // what comes back is what was saved, not what was typed
     out.innerHTML = `<div class="alert ok">${t('lg.s.restarting')}</div>`;
     await new Promise((r) => setTimeout(r, 2500));
     for (let i = 0; i < 40; i++) {
@@ -1201,17 +1231,23 @@
     if (MODE === 'settings') await loadSettings();
   }
 
-  function askSwitchOff() {
+  function askSwitchOff(again) {
     const name = B.dataset.serverName || '';
     $('lgSwitchOut').innerHTML = `<div class="confirm-row lg-confirm">
       <label for="lgOffName">${t('lg.s.typeName', { s: `<code>${esc(name)}</code>` })}</label>
       <input id="lgOffName" size="20" dir="ltr" autocomplete="off" data-writes>
       <button class="danger" id="lgOffGo" data-writes>${t('lg.s.switchOffNow')}</button></div>
       <div id="lgSwitchErr" role="alert"></div>`;
-    $('lgOffName').focus();
+    if (!again) $('lgOffName').focus();
   }
 
+  let SWITCHING = false;
   async function doSwitch(on) {
+    if (SWITCHING) return;      // pressed twice is one change
+    SWITCHING = true;
+    try { await switchTo(on); } finally { SWITCHING = false; }
+  }
+  async function switchTo(on) {
     const out = $('lgSwitchOut');
     const body = { on };
     /* Switching off keeps its box on a refusal, so a typo is fixed in place. */
@@ -1226,7 +1262,10 @@
     }
   }
 
+  let SAVING = false;
   async function save() {
+    if (SAVING) return;
+    SAVING = true;
     const out = $('lgSaveOut');
     const body = Object.assign(policyForm(), { interfaces: $('lgIface').value });
     if ($('lgConfirm')) body.confirm = $('lgConfirm').value;
@@ -1239,6 +1278,7 @@
     } catch (e) {
       out.innerHTML = `<span class="bad-text">${esc(e.message)}</span>`;
     } finally {
+      SAVING = false;
       if ($('lgSave')) $('lgSave').disabled = false;
     }
   }
@@ -1338,7 +1378,11 @@
   });
   function segOn(attr, v) {
     const key = 'data-' + attr.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase());
-    ROOT.querySelectorAll(`[${key}]`).forEach((b) => b.classList.toggle('active', b.getAttribute(key) === String(v)));
+    ROOT.querySelectorAll(`[${key}]`).forEach((b) => {
+      const on = b.getAttribute(key) === String(v);
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', String(on));
+    });
   }
 
   $('lgForm').addEventListener('submit', (e) => { e.preventDefault(); run(); });
@@ -1359,13 +1403,16 @@
   function applyStrings() {
     ROOT.querySelectorAll('[data-lg]').forEach((el) => { el.textContent = t(el.dataset.lg); });
     ROOT.querySelectorAll('[data-lg-ph]').forEach((el) => { el.placeholder = t(el.dataset.lgPh); });
+    $('lgQ').title = t('lg.go');
+    $('lgFrom').title = t('lg.from');
+    $('lgTo').title = t('lg.to');
     ROOT.querySelectorAll('[data-lg-w]').forEach((el) => { el.textContent = t('lg.c.w', { n: +el.dataset.lgWin / 60 }); });
     drawHeader();
     drawSays();
     drawRecent();
     if (NOW_ON) drawNow(); else paint(SEARCH);
     paint(COMPLAINT);
-    if (SET && MODE === 'settings') { drawSettings(); if (PREVIEW) drawPreview(); }
+    if (SET && MODE === 'settings') drawSettings();
   }
 
   /* In the panel: open when the place opens, redraw with the language. */
@@ -1400,7 +1447,10 @@
       document.documentElement.dir = LANG === 'fa' ? 'rtl' : 'ltr';
       document.querySelectorAll('[data-i18n]').forEach((el) => { el.textContent = t(el.dataset.i18n); });
       document.querySelectorAll('[data-i18n-title]').forEach((el) => { el.title = t(el.dataset.i18nTitle); });
-      document.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.lang === LANG));
+      document.querySelectorAll('.seg-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.lang === LANG);
+        b.setAttribute('aria-pressed', String(b.dataset.lang === LANG));
+      });
       helpWords();
       applyStrings();
     };

@@ -11,8 +11,6 @@
 'use strict';
 
 const B = document.body;
-const CSRF = B.dataset.csrf;
-const BASE = B.dataset.base || '';
 const LOCAL_IP = B.dataset.localIp || '127.0.0.1';
 const PEER_NAME = B.dataset.peerName || 'peer';
 const ROLE = B.dataset.role || 'operator';
@@ -971,6 +969,104 @@ const STR = {
   'set.peerNotTested': ['The connection to the other server has not been tested yet.',
                    'اتصال به سرور دیگر هنوز آزمایش نشده است.'],
   'peer.other':   ['the other server', 'سرور دیگر'],
+  /* 1.9.6: a time leads to Logs */
+  'at.complaint': ['Check %ip around this time in Logs', '%ip را حوالی همین زمان در لاگ‌ها بررسی کن'],
+  'at.slice':     ['What the log has around this time, every address', 'آنچه لاگ حوالی همین زمان دارد، همهٔ آدرس‌ها'],
+  'at.bar':       ['What the log has in this bar, every address', 'آنچه لاگ در این ستون دارد، همهٔ آدرس‌ها'],
+  /* 1.9.6: when a list was read */
+  'list.updated':  ['updated %w', 'به‌روزشده: %w'],
+  'list.notAgain': ['Could not be read again. %e', 'دوباره خوانده نشد. %e'],
+  /* 1.9.6: fields without words beside them, and texts without a restart */
+  'lb.addName':   ['The name to add', 'نامی که اضافه می‌شود'],
+  'lb.addNote':   ['Why: a comment for the list', 'چرا: توضیحی برای لیست'],
+  'lb.filterList': ['Filter the suffixes', 'فیلتر پسوندها'],
+  'lb.filterSeen': ['Filter the names', 'فیلتر نام‌ها'],
+  'lb.whichLog':  ['Which log', 'کدام لاگ'],
+  'lb.paste':     ['The list of the other server', 'لیست سرور دیگر'],
+  'allow.applyWarnNo': [
+    'This will: write the file (after a timestamped backup to <code>%b</code>) and run <code>%s</code>. ' +
+    'No service is restarted, because none is set in the config file (<code>[services] restart</code>). ' +
+    'sniproxy reads its config only at startup.',
+    'این کار: فایل را می‌نویسد (پس از یک پشتیبان زمان‌دار در <code>%b</code>) و <code>%s</code> را اجرا می‌کند. ' +
+    'هیچ سرویسی ری‌استارت نمی‌شود، چون در فایل تنظیمات چیزی تعیین نشده (<code>[services] restart</code>). ' +
+    'sniproxy کانفیگش را فقط در زمان شروع می‌خواند.'],
+  'allow.applyBtnNo': ['Apply', 'اعمال'],
+  'bk.restoredNo': ['Restored and regenerated. No service was restarted.', 'بازگردانی و بازتولید شد. هیچ سرویسی ری‌استارت نشد.'],
+  /* 1.9.6: the rows of Changes in words */
+  'au.preview':   ['Preview: %a', 'پیش‌نمایش: %a'],
+  'au.both':      ['%a, on both servers', '%a، روی هر دو سرور'],
+  'au.from':      ['%a, from %n', '%a، از %n'],
+  'au.recordOn':  ['Switch recording on', 'روشن کردن ثبت'],
+  'au.recordOff': ['Switch recording off', 'خاموش کردن ثبت'],
+  'au.updateCheck': ['Look for an update', 'جست‌وجوی نسخهٔ تازه'],
+  'au.syncPush':  ['Copy this list to the other server', 'کپی این لیست به سرور دیگر'],
+  'au.syncPull':  ['Take the list of the other server', 'گرفتن لیست سرور دیگر'],
+  'au.syncedFromMe': ['The other server took this list', 'سرور دیگر این لیست را گرفت'],
+  'au.apply':     ['Change the list', 'تغییر لیست'],
+  'au.applyBoth': ['Change the list on both servers', 'تغییر لیست روی هر دو سرور'],
+  'au.portwatch': ['Port watch', 'رصد پورت'],
+  'au.o.rolledBack': ['Put back', 'برگردانده شد'],
+  'au.o.interrupted': ['Interrupted', 'نیمه‌کاره ماند'],
+  'au.o.broken':  ['Failed, not put back', 'ناموفق، برنگشت'],
+  'au.o.canProxy': ['Can be proxied', 'پروکسی‌شدنی'],
+  'au.o.cannotProxy': ['Cannot be proxied', 'پروکسی‌نشدنی'],
+  'au.o.notSure': ['Not certain', 'نامعلوم'],
+  'aq.complaint': ['Complaint of %i around %t, ±%m min', 'شکایت %i حوالی %t، ±%m دقیقه'],
+  'aq.ip':        ['Everything of %i', 'همهٔ کارهای %i'],
+  'aq.name':      ['Who used %n', 'چه کسی از %n استفاده کرد'],
+  'aq.both':      ['Rows of %i for %n', 'ردیف‌های %i برای %n'],
+  'aq.all':       ['Every address', 'همهٔ آدرس‌ها'],
+  'aq.range':     ['%a to %b', 'از %a تا %b'],
+  'aq.dns':       ['DNS answers only', 'فقط جواب‌های DNS'],
+  'aq.conn':      ['connections only', 'فقط اتصال‌ها'],
+  'aq.ours':      ['answered with our address only', 'فقط با آدرس ما'],
+  'aq.upstream':  ['answered upstream only', 'فقط از بالادست'],
+  'aq.failed':    ['failures only', 'فقط خطاها'],
+  'aq.archive':   ['the archive too', 'آرشیو هم خوانده شد'],
+  'aq.from':      ['from row %n on', 'از ردیف %n به بعد'],
+  'as.operator':  ['as the operator', 'به عنوان اپراتور'],
+  'as.viewer':    ['the read-only account', 'حساب فقط‌خواندنی'],
+  'as.logs':      ['the logs account', 'حساب لاگ‌ها'],
+  'as.today':     ['today', 'امروز'],
+  'as.now':       ['Today\'s busiest addresses and names, and the newest rows', 'پرکارترین آدرس‌ها و نام‌های امروز، و تازه‌ترین ردیف‌ها'],
+  'as.noLogs':    ['The read-only account does not see the activity log', 'حساب فقط‌خواندنی لاگ فعالیت را نمی‌بیند'],
+  'as.opOnly':    ['Only the operator changes how the log is kept', 'فقط اپراتور نحوهٔ نگه‌داری لاگ را عوض می‌کند'],
+  'as.lock':      ['Too many failed attempts', 'تلاش ناموفق بیش از حد'],
+  'as.lockAccount': ['Too many failed attempts for this account', 'تلاش ناموفق بیش از حد برای این حساب'],
+  'as.lockName':  ['Too many failed attempts for this name', 'تلاش ناموفق بیش از حد برای این نام'],
+  'as.noUser':    ['Unknown user name', 'نام کاربری ناشناخته'],
+  'as.download':  ['The archived day %d, %s', 'روز آرشیوشدهٔ %d، %s'],
+  'as.noDay':     ['No archived file for this day', 'برای این روز فایل آرشیوی نیست'],
+  'as.notice':    ['The notice about days from before version 1.9.0', 'اعلان روزهای پیش از نسخهٔ 1.9.0'],
+  'as.from':      ['from version %v', 'از نسخهٔ %v'],
+  'as.latest':    ['The latest is %v', 'تازه‌ترین نسخه %v است'],
+  'as.version':   ['It runs version %v', 'نسخهٔ %v روی آن است'],
+  'as.trial':     ['On trial until somebody keeps it', 'آزمایشی، تا کسی نگهش دارد'],
+  'as.notInTime': ['Nobody confirmed it in time', 'کسی به‌موقع تأیید نکرد'],
+  'as.answered':  ['%n of %s answered', '%n از %s جواب داد'],
+  'as.every':     ['Every %n s: ', 'هر %n ثانیه: '],
+  'as.noTarget':  ['no target', 'بدون مقصد'],
+  'as.recordOn':  ['Recording starts with the dashboard', 'ثبت با شروع داشبورد آغاز می‌شود'],
+  'as.recordOff': ['Nothing new is recorded', 'چیز تازه‌ای ثبت نمی‌شود'],
+  'as.offer':     ['A pairing secret, valid for %n minutes', 'رمز جفت‌شدن، %n دقیقه معتبر'],
+  'as.offerGone': ['The pairing secret was withdrawn', 'رمز جفت‌شدن پس گرفته شد'],
+  'as.paired':    ['Paired with %n (%h), version %v, over %s', 'جفت شد با %n (%h)، نسخهٔ %v، از راه %s'],
+  'as.unpaired':  ['The pairing was removed; the other server has to be unpaired too', 'جفت‌شدن برداشته شد؛ سرور دیگر هم باید از جفت خارج شود'],
+  'as.told':      ['%n was told: this dashboard now answers on %s port %p', 'به %n گفته شد: این داشبورد اکنون روی %s پورت %p جواب می‌دهد'],
+  'as.moved':     ['%n now answers on %s port %p; the pairing stays', '%n اکنون روی %s پورت %p جواب می‌دهد؛ جفت‌شدن می‌ماند'],
+  'as.byOn':      ['by %u on %n', 'به دست %u روی %n'],
+  'as.madeSame':  ['%n made its list the same as this one, at the request of %u', '%n به خواست %u لیستش را مثل این سرور کرد'],
+  'as.fwAllow':   ['Allow %w', 'اجازه به %w'],
+  'as.fwRemove':  ['Remove %w', 'حذف %w'],
+  'as.csvStarted': ['The CSV export was started', 'خروجی CSV شروع شد'],
+  'as.csvRows':   ['CSV export: %n rows', 'خروجی CSV: %n ردیف'],
+  'as.csvLimit':  ['stopped at the limit', 'در حد مجاز متوقف شد'],
+  'as.csvCancelled': ['cancelled', 'لغو شد'],
+  'as.csvError':  ['stopped by an error', 'به‌خاطر خطا متوقف شد'],
+  'as.peer':      ['the other server (%n)', 'سرور دیگر (%n)'],
+  'as.peerUnknown': ['an unknown server', 'سروری ناشناخته'],
+  'as.itself':    ['the dashboard itself', 'خود داشبورد'],
+  'as.cli':       ['the command line', 'خط فرمان'],
   /* 1.9.5: one short line, the rest behind "?"; and what is not known yet is not called empty */
   'pg.everyShort': ['A slow or silent target is reported after about 3 minutes.', 'مقصد کند یا بی‌جواب پس از حدود ۳ دقیقه گزارش می‌شود.'],
   'set.pairShort': ['Replaces SSH as root with a small signed API between the two. Done once.', 'به‌جای SSH با root، یک API کوچک و امضاشده میان دو سرور. یک بار انجام می‌شود.'],
@@ -1001,6 +1097,7 @@ function applyLang() {
   helpWords();
   document.querySelectorAll('.seg-btn').forEach((b) => {
     b.classList.toggle('active', b.dataset.lang === LANG);
+    b.setAttribute('aria-pressed', String(b.dataset.lang === LANG));
   });
   document.querySelectorAll('#logWhich option[data-unit]').forEach((o) => {
     o.textContent = t('logs.journal', { u: o.dataset.unit });
@@ -1009,7 +1106,6 @@ function applyLang() {
   if (known && known.options.length) known.options[0].textContent = t('dbg.recentPh');
   $('peerPasteHint').textContent = t('peer.pasteHint');
   $('peerProbe').textContent = t('peer.probe') + ' ' + PEER_NAME;
-  if (!$('bkDiff').dataset.loaded) $('bkDiff').textContent = t('bk.select');
   redrawAll();
   announce('redraw');
 }
@@ -1032,16 +1128,144 @@ bindTheme($('themeBtn'));
 
 /* ================= helpers ================= */
 /** A table cell with a time in it; in full, and how long ago, on hover.
- *  `now`: the server's clock, where the page has it. */
-function timeCell(ts, now) {
+ *  `leads`: { ip, to } of timeTd(), where the time leads to Logs. */
+function timeCell(ts, leads) {
   if (!ts) return '<td>-</td>';
-  return `<td${timeAttrs(fullTime(ts), t('hc.ago', { a: span((now || Date.now() / 1000) - ts) }))}>${dateTime(ts)}</td>`;
+  return timeTd(fullTime(ts), leads, t('hc.ago', { a: span(Date.now() / 1000 - ts) }));
 }
 /** The same for a row of the proxy's log, which brings its own date and time. */
 function rowTimeCell(r) {
-  const full = r.date ? `${r.date} ${r.time}` : r.time;
-  return `<td${timeAttrs(full)}>${esc(shortTime(full))}</td>`;
+  return timeTd(r.date ? `${r.date} ${r.time}` : r.time, { ip: r.client_ip });
 }
+
+/* ---- a time leads to Logs (1.9.6) ----
+ * One pattern for every list: where the activity log has the day of a time,
+ * the time itself is a link, with a dotted line under it. With an address
+ * (`ip`) it is the complaint check of that address around then; without one,
+ * what every address did around then, or in the bar of a chart that ends at
+ * `to` (seconds). Its title says which. The account without Logs, and a day
+ * that the log does not have, get the time alone. */
+const SLICE_MAX_S = 6 * 3600;       // search.MAX_ALL_HOURS of the server
+const LOOK_AROUND_S = [300, 600, 1800];     // views.COMPLAINT_WINDOWS
+let LOG_DAYS = null;        // { from, days }: the log's own days, which are of UTC
+let LOG_DAYS_FOR = '';      // what the status said when they were asked for
+
+function hasLogDay(ts) {
+  const day = new Date(ts * 1000).toISOString().slice(0, 10);
+  const { from, days } = LOG_DAYS;
+  /* The header names the newest thirty; of those before, only the first. */
+  return days.includes(day) || (days.length >= 30 && day >= from && day < days[0]);
+}
+
+/** The address in Logs of a time written in full, or '' if there is none. */
+function logsAt(full, { ip, to } = {}) {
+  const m = /^(\d{4}-\d\d-\d\d) (\d\d:\d\d)(:\d\d)?$/.exec(full || '');
+  if (READONLY || !LOG_DAYS || !m) return '';
+  const ts = Date.parse(`${m[1]}T${m[2]}${m[3] || ':00'}Z`) / 1000 - SERVER_TZ;
+  if (!hasLogDay(ts) && !(to && hasLogDay(to - 1))) return '';
+  if (ip) {
+    const mid = to ? (ts + to) / 2 : ts, half = to ? (to - ts) / 2 : 0;
+    return `#logs/complaint/${encodeURIComponent(ip)}/${encodeURIComponent(fullTime(mid, false).replace(' ', 'T'))}`
+      + (to ? `?w=${LOOK_AROUND_S.find((w) => w >= half) || LOOK_AROUND_S[LOOK_AROUND_S.length - 1]}` : '');
+  }
+  if (!to) return logsHref('q', `${m[1]} ${m[2]}`);
+  if (to - ts > SLICE_MAX_S) return '';
+  return logsHref('q', serverDay(to) === m[1] ? `${m[1]} ${m[2]}-${clock(to)}` : `${m[1]} ${m[2]} – ${fullTime(to, false)}`);
+}
+
+/** A cell with a time written in full (fullTime(), or the server's own). */
+function timeTd(full, leads, more) {
+  const href = leads ? logsAt(full, leads) : '';
+  if (!href) return `<td${timeAttrs(full, more)}>${esc(shortTime(full))}</td>`;
+  const does = leads.ip ? t('at.complaint', { ip: ltr(leads.ip) }) : leads.to ? t('at.bar') : t('at.slice');
+  return `<td><a class="to-logs mono" href="${esc(href)}"${timeAttrs(full, [more, does].filter(Boolean).join(' · '))}>${esc(shortTime(full))}</a></td>`;
+}
+/** The time of a bar in the table under the traffic chart. */
+function barTimeCell(ts, end) {
+  return timeTd(fullTime(ts, false), { to: end, ip: TRAFFIC ? TRAFFIC.client_ip : '' });
+}
+
+/** Which days the log has: asked for when the page opens, and again only when
+ *  the status says that a day came or went. */
+async function loadLogDays(a) {
+  if (READONLY || !a) return;
+  const now = Date.now() / 1000;
+  const key = `${a.days_kept} ${a.recording} ${new Date(now * 1000).toISOString().slice(0, 10)}`;
+  if (key === LOG_DAYS_FOR) return;
+  LOG_DAYS_FOR = key;
+  let got = null;
+  if (a.days_kept) {
+    try {
+      const h = await api('/api/activity/header');
+      got = { from: (h.kept || {}).from || '', days: (h.sizes || []).map((s) => s.day) };
+    } catch (e) {
+      if (LOG_DAYS_FOR === key) LOG_DAYS_FOR = '';      // with the next status again
+      return;
+    }
+    if (LOG_DAYS_FOR !== key) return;
+  }
+  if (JSON.stringify(got) === JSON.stringify(LOG_DAYS)) return;
+  LOG_DAYS = got;
+  if (!$('fPause').checked) redrawFeed();
+  renderClientRows(LAST_CLIENT_ROWS);
+  renderUnproxied(LAST_GREPQ);
+  renderChanges();
+  renderTraffic();
+  renderEvents();
+  renderAudit();
+  announce('feed', []);
+}
+/* The list is hidden once Logs opens: the keyboard goes on from its top. */
+document.addEventListener('click', (e) => {
+  if (e.ctrlKey || e.metaKey || e.shiftKey || !(e.target.closest && e.target.closest('.to-logs'))) return;
+  window.addEventListener('hashchange', () => {
+    window.scrollTo(0, 0);
+    $('tab-logs').focus({ preventScroll: true });
+  }, { once: true });
+});
+
+/* ---- lists that do not refresh by themselves (1.9.6) ----
+ * Beside the reload button stands when the list was read ("updated 14:20",
+ * in the element `<name>At`). When the page comes back into view after some
+ * minutes, the lists of the open panel are read again, in place: filters,
+ * what is typed, open details and the scroll position stay. */
+const READ = {};            // name -> { ts, key, error }: the last good reading
+const READ_AGAIN_MS = 180000;
+const LISTS_OF = { allow: ['allow'], backups: ['bk'], traffic: ['tr'], events: ['ev'], audit: ['au', 'reg'] };
+
+function drawRead(name) {
+  const r = READ[name];
+  $(name + 'At').innerHTML = !r ? '' : t('list.updated', { w: timeSpan(fullTime(r.ts, false)) })
+    + (r.error ? ` <span class="warn-text" role="status">${esc(t('list.notAgain', { e: msg(r.error) }))}</span>` : '');
+}
+/** Read a list. `key`: the question, that is its filters. The same question
+ *  failing leaves what is shown, and says so; after another one, the old
+ *  answer would stand under the wrong filters, so the error takes its place.
+ *  `state(kind, text)` draws loading and error, `show(answer)` the list. */
+async function readList(name, { path, key = '', state, show }) {
+  const current = asking(name);
+  if (!READ[name]) state('loading', '');
+  let got;
+  try {
+    got = await api(path);
+  } catch (e) {
+    if (!current()) return;
+    const was = READ[name];
+    if (was && was.key === key) was.error = e.said || e.message;
+    else { delete READ[name]; state('error', e.message); }
+    drawRead(name);
+    return;
+  }
+  if (!current()) return;
+  READ[name] = { ts: Date.now() / 1000, key, error: '' };
+  keepFocus($('tab-' + TAB), () => show(got));
+  drawRead(name);
+}
+document.addEventListener('visibilitychange', () => {
+  const names = LISTS_OF[TAB];
+  if (document.hidden || !names) return;
+  if (names.some((n) => !READ[n] || Date.now() - READ[n].ts * 1000 >= READ_AGAIN_MS)) TAB_LOADERS[TAB]();
+});
 function ago(ts) {
   return ts ? span(Date.now() / 1000 - ts) : '-';
 }
@@ -1049,29 +1273,6 @@ function ago(ts) {
  *  `kind`: 'loading', 'error', or empty. */
 function emptyRow(cols, text, kind) {
   return `<tr><td colspan="${cols}" class="state-cell">${stateHtml(kind || 'empty', text)}</td></tr>`;
-}
-
-/** `plain`: the answer is text (a log, a diff), not JSON. A refusal is JSON
- *  all the same. */
-async function api(path, opts) {
-  const { plain, ...rest } = opts || {};
-  const o = Object.assign({ headers: {} }, rest);
-  if (o.body !== undefined && typeof o.body !== 'string') {
-    o.body = JSON.stringify(o.body);
-    o.headers['Content-Type'] = 'application/json';
-  }
-  if (o.method && o.method !== 'GET') o.headers['X-CSRF-Token'] = CSRF;
-  const r = await fetch(BASE + path, o);
-  const text = await r.text();
-  let data;
-  try { data = text ? JSON.parse(text) : null; } catch (e) { data = text; }
-  /* Only an ended session is a 401, and nothing here works without one. */
-  if (r.status === 401) location.assign(BASE + '/login');
-  if (!r.ok) {
-    const d = data && data.detail;
-    throw new Error(typeof d === 'object' ? msg(d) : (d || text || r.status));
-  }
-  return plain ? text : data;
 }
 
 /** Two questions of one kind can be answered in the wrong order. Returns a
@@ -1241,6 +1442,7 @@ function renderStatus(s) {
     cb.className = 'banner note hidden';
   }
   announce('status', s);
+  loadLogDays(s.activity);
 }
 
 /* ================= SSE ================= */
@@ -1509,7 +1711,7 @@ function onFeed(batch) {
     if (shown.length) {
       if (body.querySelector('.state-cell')) body.innerHTML = '';
       body.insertAdjacentHTML('afterbegin',
-        shown.map((r) => feedRowHtml(r, true)).join(''));
+        shown.reverse().map((r) => feedRowHtml(r, true)).join(''));      // the newest on top
       while (body.rows.length > FEED_MAX) body.deleteRow(body.rows.length - 1);
     }
     $('fMeta').textContent = t('feed.buffered', { n: feedRows.length });
@@ -1577,21 +1779,22 @@ function renderUnproxied(d) {
   if (!rows.length) {
     tb.innerHTML = emptyRow(5, t('dbg.noUnproxied'));
   } else {
-    tb.innerHTML = rows.map((e) => {
+    const html = rows.map((e) => {
       const listed = e.matched_suffix
         ? `<span class="tag warn" title="${esc(t('dbg.listedTitle'))}">${t('dbg.listedTag')}</span>`
         : '';
       const seen = e.seen_in_proxy_log
         ? `<span class="tag ok" title="${esc(t('dbg.alsoProxiedT'))}">${t('dbg.alsoProxied')}</span>`
         : '';
-      return `<tr>
-        ${timeCell(e.first_seen)}
+      return `<tr data-row-id="${esc(e.name)}">
+        ${timeCell(e.first_seen, { ip: d.client_ip })}
         <td class="name">${esc(e.name)}${listed}${seen}</td>
         <td class="num">${num(e.count)}</td>
         <td>${esc((e.qtypes || []).join(','))}</td>
         <td><button class="ghost" ${WRITES} data-add="${esc(e.name)}">${t('dbg.addBtn')}</button></td>
       </tr>`;
     }).join('');
+    keepFocus(tb, () => { tb.innerHTML = html; });
     tb.querySelectorAll('button[data-add]').forEach((b) => {
       b.addEventListener('click', () => {
         showTab('allow');
@@ -1713,8 +1916,9 @@ async function loadAllow() {
   }
   if (!current()) return;
   ALLOW = d;
-  renderAllowIssues(d);
-  renderAllow();
+  READ.allow = { ts: Date.now() / 1000, key: '', error: '' };
+  keepFocus($('tab-allow'), () => { renderAllowIssues(d); renderAllow(); });
+  drawRead('allow');
 }
 
 function renderAllowIssues(d) {
@@ -1830,7 +2034,15 @@ async function preview(action, domain, note, more) {
   renderPlan(p);
 }
 
-function renderPlan(p) {
+/** What applying does; with no service to restart ([services] restart is
+ *  empty), without the sentence about restarting. */
+function applyWarn(p) {
+  const units = (p.restart_units || []).join(' ');
+  return `<div class="alert warn">${t(units ? 'allow.applyWarn' : 'allow.applyWarnNo', {
+    b: esc(p.backup_dir), s: esc(p.update_script), u: esc(units) })}</div>`;
+}
+
+function renderPlan(p, again) {
   if (!p) return;
   const box = $('planBox');
   const parts = [];
@@ -1854,24 +2066,21 @@ function renderPlan(p) {
   if (p.diff) parts.push(`<pre class="diff">${diffHtml(p.diff)}</pre>`);
 
   if (p.ok) {
-    parts.push('<div class="alert warn">' + t('allow.applyWarn', {
-      b: esc(p.backup_dir), s: esc(p.update_script),
-      u: esc((p.restart_units || []).join(' ')),
-    }) + '</div>');
+    parts.push(applyWarn(p));
     if (p.peer_reminder) {
       parts.push(`<div class="alert info">${esc(msg(p.peer_reminder))}</div>`);
     }
     parts.push(`<div class="confirm-row">
       <label for="applyConfirm" class="lbl">${t('allow.typeToConfirm', { t: esc(p.target) })}</label>
       <input id="applyConfirm" size="28" autocomplete="off" dir="ltr">
-      <button id="applyGo" class="danger">${t('allow.applyBtn')}</button>
+      <button id="applyGo" class="danger" ${p.busy ? 'disabled' : ''}>${(p.restart_units || []).length ? t('allow.applyBtn') : t('allow.applyBtnNo')}</button>
       ${p.both ? `<button id="applyBoth" class="danger" disabled
           title="${esc(t('mirror.hint'))}">${t('mirror.both')}</button>` : ''}
     </div>
     ${p.both ? `<p class="hint">${t('mirror.hint')}</p><p id="bothWhy" class="hint">${t('mirror.asking')}</p>` : ''}
-    <div id="applyOut"></div>`);
+    <div id="applyOut">${p.busy ? `<div class="alert info">${t('allow.applying')}</div>` : ''}</div>`);
   }
-  box.innerHTML = parts.join('');
+  keepTyped(box, () => { box.innerHTML = parts.join(''); });
 
   if (p.ok) {
     $('applyGo').addEventListener('click', () => applyPlan(p));
@@ -1882,7 +2091,7 @@ function renderPlan(p) {
     $('applyConfirm').addEventListener('keydown', (e) => {
       if (e.key === 'Enter') applyPlan(p);
     });
-    $('applyConfirm').focus();
+    if (!again) $('applyConfirm').focus();
   }
 }
 
@@ -1890,7 +2099,7 @@ function renderPlan(p) {
 async function peerReady(p) {
   const r = await api('/api/peer/ready').catch((e) => ({ ok: false, reason: e.message }));
   if (LAST_PLAN !== p || !$('bothWhy')) return;
-  $('applyBoth').disabled = !r.ok;
+  $('applyBoth').disabled = !r.ok || !!p.busy;
   $('bothWhy').className = r.ok ? 'hidden' : 'alert warn';
   $('bothWhy').textContent = r.ok ? '' : t('mirror.notNow', { w: msg(r.reason) });
 }
@@ -1903,7 +2112,8 @@ function stepList(steps) {
 }
 
 async function applyPlan(p, both) {
-  const btn = both ? $('applyBoth') : $('applyGo');
+  if (p.busy) return;           // Enter twice is one apply
+  p.busy = true;
   if ($('applyGo')) $('applyGo').disabled = true;
   if ($('applyBoth')) $('applyBoth').disabled = true;
   $('applyOut').innerHTML =
@@ -1943,7 +2153,9 @@ async function applyPlan(p, both) {
     LAST_PLAN = null;
     loadAllow(); loadChanges(); loadGroups();
   } catch (e) {
+    p.busy = false;
     $('applyOut').innerHTML = `<div class="alert error">${esc(e.message)}</div>`;
+    const btn = both ? $('applyBoth') : $('applyGo');
     if (btn) btn.disabled = false;
   }
 }
@@ -1964,7 +2176,7 @@ async function loadChanges() {
 function renderChanges() {
   $('changeCard').classList.toggle('hidden', !CHANGES.length);
   $('changeBody').innerHTML = CHANGES.map((c) => `<tr>
-    ${timeCell(c.ts)}<td class="phrase" title="${esc(c.action)}">${esc(actionWord(c.action))}</td>
+    ${timeCell(c.ts, {})}<td class="phrase" title="${esc(c.action)}">${esc(actionWord(c.action))}</td>
     <td class="name">${esc(c.target)}</td>
     <td>${c.ok ? `<span class="tag ok">${t('chg.done')}</span>`
                : '<span class="tag bad">' + esc(msg(c.error) || '!') + '</span>'}</td>
@@ -2036,31 +2248,45 @@ function renderLookup(d) {
 
 /* ================= peer diff ================= */
 let LAST_PEER = null;
+let LAST_PROBE = null;      // whether the other server answers, and how
 
 /* Paired, the comparison goes through the signed API by itself and the SSH
    and paste ways are not offered: they are for servers that are not. */
 async function peerProbe() {
+  if (!LAST_PROBE) $('peerMeta').textContent = $('peerApiMeta').textContent = fmtWord('loading');
+  let d;
   try {
-    const d = await api('/api/peer/probe');
-    drawSyncCard(d);
-    const paired = !!(d.enabled && d.method === 'api');
-    $('peerApiCard').classList.toggle('hidden', !paired);
-    $('peerManual').classList.toggle('hidden', paired);
-    if (paired) {
-      const v = { n: d.name, h: d.host };
-      $('peerApiMeta').textContent = d.reachable ? t('peer.apiMeta', v)
-        : t('peer.apiDown', { ...v, m: msg(d.message) });
-      $('peerApiGo').disabled = !d.reachable;
-      if (d.reachable) await peerCompare(d.name);
-      else $('peerOut').innerHTML = '';
-      return;
-    }
-    $('peerMeta').textContent = d.enabled
-      ? `${d.host ? `${d.name} @ ${d.host}` : d.name || t('peer.other')}: ` +
-        (d.reachable ? t('peer.reachable') : t('peer.unreachable') + ' — ' + msg(d.message))
-      : msg(d.message);
-    $('peerFetch').disabled = !(d.enabled && d.reachable);
-  } catch (e) { $('peerMeta').textContent = e.message; }
+    d = await api('/api/peer/probe');
+  } catch (e) {
+    LAST_PROBE = null;
+    $('peerMeta').textContent = $('peerApiMeta').textContent = e.message;
+    return;
+  }
+  LAST_PROBE = d;
+  drawProbeOfPeer(d);
+  if (!(d.enabled && d.method === 'api')) return;
+  if (d.reachable) await peerCompare(d.name);
+  else $('peerOut').innerHTML = '';
+}
+
+function drawProbeOfPeer(d) {
+  if (!d) return;
+  drawSyncCard(d);
+  const paired = !!(d.enabled && d.method === 'api');
+  $('peerApiCard').classList.toggle('hidden', !paired);
+  $('peerManual').classList.toggle('hidden', paired);
+  if (paired) {
+    const v = { n: d.name, h: d.host };
+    $('peerApiMeta').textContent = d.reachable ? t('peer.apiMeta', v)
+      : t('peer.apiDown', { ...v, m: msg(d.message) });
+    $('peerApiGo').disabled = !d.reachable;
+    return;
+  }
+  $('peerMeta').textContent = d.enabled
+    ? `${d.host ? `${d.name} @ ${d.host}` : d.name || t('peer.other')}: ` +
+      (d.reachable ? t('peer.reachable') : t('peer.unreachable') + ' — ' + msg(d.message))
+    : msg(d.message);
+  $('peerFetch').disabled = !(d.enabled && d.reachable);
 }
 
 function renderPeer(d) {
@@ -2124,9 +2350,9 @@ function renderSync(p) {
       <input id="syncShrink" type="text" size="10" dir="ltr" autocomplete="off" data-writes></div>` : '') +
     `<button id="syncGo" class="danger" data-writes disabled>${t('sync.go', { s: n })}</button></div>
     <div id="syncResult"></div>`);
-  $('syncOut').innerHTML = parts.join('');
+  keepTyped($('syncOut'), () => { $('syncOut').innerHTML = parts.join(''); });
   const ready = () => {
-    $('syncGo').disabled = $('syncConfirm').value.trim() !== p.target
+    $('syncGo').disabled = !!p.busy || $('syncConfirm').value.trim() !== p.target
       || (p.shrink && $('syncShrink').value.trim() !== p.shrink_word);
   };
   $('syncConfirm').addEventListener('input', ready);
@@ -2137,6 +2363,7 @@ function renderSync(p) {
 }
 
 async function previewSync() {
+  SYNC_PLAN = null;
   $('syncOut').innerHTML = stateHtml('loading', t('sync.reading'));
   try {
     renderSync(await api('/api/peer/sync/preview', {
@@ -2148,6 +2375,8 @@ async function previewSync() {
 
 async function applySync() {
   const p = SYNC_PLAN;
+  if (!p || p.busy) return;
+  p.busy = true;
   $('syncGo').disabled = true;
   $('syncResult').innerHTML = `<div class="alert info">${t('sync.running')}</div>`;
   try {
@@ -2163,6 +2392,7 @@ async function applySync() {
     SYNC_PLAN = null;
     loadChanges();
   } catch (e) {
+    p.busy = false;
     $('syncResult').innerHTML = `<div class="alert error">${esc(e.message)}</div>`;
     $('syncGo').disabled = false;
   }
@@ -2175,7 +2405,7 @@ function openSync(direction) {
 }
 
 $('syncPreview').addEventListener('click', previewSync);
-$('syncDir').addEventListener('change', () => { $('syncOut').innerHTML = ''; });
+$('syncDir').addEventListener('change', () => { SYNC_PLAN = null; $('syncOut').innerHTML = ''; });
 $('peerProbe').addEventListener('click', peerProbe);
 async function peerCompare(name) {
   $('peerOut').innerHTML = `<div class="card">${stateHtml('loading', t('peer.apiReading', { n: name || PEER_NAME }))}</div>`;
@@ -2203,10 +2433,9 @@ $('peerPasteGo').addEventListener('click', async () => {
 /* ================= backups ================= */
 let BACKUPS = null;
 async function loadBackups() {
-  try {
-    BACKUPS = await api('/api/backups');
-    renderBackups();
-  } catch (e) { $('bkMeta').textContent = e.message; }
+  await readList('bk', { path: '/api/backups',
+    state: (kind, text) => { $('bkBody').innerHTML = emptyRow(4, text, kind); $('bkMeta').textContent = ''; },
+    show: (d) => { BACKUPS = d; renderBackups(); } });
 }
 function renderBackups() {
   if (!BACKUPS) return;
@@ -2223,6 +2452,10 @@ function renderBackups() {
   });
 }
 
+/* The backup that was compared last: { name, text, plan, busy, done }. All of
+   it is drawn again in another language. */
+let BK = null;
+
 async function showBackup(name) {
   const current = asking('backup');
   const el = $('bkDiff');
@@ -2231,31 +2464,52 @@ async function showBackup(name) {
     text = await api('/api/backups/diff?name=' + encodeURIComponent(name), { plain: true });
   } catch (e) {
     if (!current()) return;
+    BK = null;
+    el.dataset.loaded = '1';
     el.textContent = '';
     $('bkRestore').innerHTML = `<div class="alert error">${esc(e.message)}</div>`;
     return;
   }
   if (!current()) return;
+  BK = { name, text };
+  drawBackup();
+}
+
+function drawBackup() {
+  const el = $('bkDiff');
+  if (!BK) { if (!el.dataset.loaded) el.textContent = t('bk.select'); return; }
+  const { name, text } = BK;
   el.dataset.loaded = '1';
   el.innerHTML = text.trim() ? diffHtml(text) : esc(t('bk.identical'));
   /* Like any other change: a preview against the list now, then the
      backup's name typed to confirm. */
-  $('bkRestore').innerHTML = `<div class="btn-line">
-    <button id="bkPlan" class="danger" ${WRITES}>${esc(t('bk.planBtn', { n: name }))}</button></div>
-    <div id="bkPlanOut"></div>`;
+  keepTyped($('bkRestore'), () => {
+    $('bkRestore').innerHTML = `<div class="btn-line">
+      <button id="bkPlan" class="danger" ${WRITES}>${esc(t('bk.planBtn', { n: name }))}</button></div>
+      <div id="bkPlanOut"></div>`;
+    if (BK.plan) renderRestore(true);
+  });
   $('bkPlan').addEventListener('click', () => planRestore(name));
 }
 
 async function planRestore(name) {
-  const box = $('bkPlanOut');
-  box.innerHTML = stateHtml('loading', t('bk.planning'));
+  const current = asking('restore');
+  $('bkPlanOut').innerHTML = stateHtml('loading', t('bk.planning'));
   let p;
   try {
     p = await api('/api/backups/restore/preview', { method: 'POST', body: { name } });
   } catch (e) {
-    box.innerHTML = stateHtml('error', e.message);
+    if (current()) $('bkPlanOut').innerHTML = stateHtml('error', e.message);
     return;
   }
+  /* Another backup was opened, or another preview asked for, meanwhile. */
+  if (!current() || (BK && BK.name !== name)) return;
+  BK = Object.assign(BK || { text: '' }, { name, plan: p, busy: false, done: null });
+  renderRestore();
+}
+
+function renderRestore(again) {
+  const { name, plan: p } = BK, box = $('bkPlanOut'), mine = BK;
   const parts = [];
   if (p.blockers.length) {
     parts.push(`<div class="alert error"><strong>${t('allow.refused')}</strong><ul>` +
@@ -2264,9 +2518,7 @@ async function planRestore(name) {
   p.warnings.forEach((w) => parts.push(`<div class="alert warn">${esc(msg(w))}</div>`));
   if (p.ok) {
     parts.push(`<p>${esc(t('bk.planWhat', { n: name }))}</p><pre class="diff">${diffHtml(p.diff)}</pre>`);
-    parts.push('<div class="alert warn">' + t('allow.applyWarn', {
-      b: esc(p.backup_dir), s: esc(p.update_script), u: esc((p.restart_units || []).join(' ')),
-    }) + '</div>');
+    parts.push(applyWarn(p));
     if (p.peer_reminder) parts.push(`<div class="alert info">${esc(msg(p.peer_reminder))}</div>`);
     parts.push(`<div class="confirm-row">
       <label for="bkConfirm" class="lbl">${t('allow.typeToConfirm', { t: esc(p.target) })}</label>
@@ -2276,25 +2528,38 @@ async function planRestore(name) {
   }
   box.innerHTML = parts.join('');
   if (!p.ok) return;
+  const out = () => {
+    const r = mine.done;
+    $('bkGo').disabled = READONLY || !!(mine.busy || r);
+    if (r) {
+      $('bkOut').innerHTML = `<div class="alert ${r.ok ? 'ok' : 'error'}">
+        <strong>${!r.ok ? t('allow.failed') : (p.restart_units || []).length ? t('bk.restored') : t('bk.restoredNo')}</strong>
+        ${r.error ? esc(msg(r.error)) : ''}<ul>${stepList(r.steps)}</ul></div>`;
+    }
+  };
   const go = async () => {
+    if (mine.busy || mine.done) return;         // Enter twice is one restore
+    mine.busy = true;
     $('bkGo').disabled = true;
     try {
-      const r = await api('/api/backups/restore', {
+      mine.done = await api('/api/backups/restore', {
         method: 'POST', body: { token: p.token, confirm: $('bkConfirm').value.trim() },
       });
-      $('bkOut').innerHTML = `<div class="alert ${r.ok ? 'ok' : 'error'}">
-        <strong>${r.ok ? t('bk.restored') : t('allow.failed')}</strong>
-        ${r.error ? esc(msg(r.error)) : ''}<ul>${stepList(r.steps)}</ul></div>`;
+      mine.busy = false;
+      if (BK === mine) out();
       loadBackups(); loadChanges();
     } catch (e) {
       /* A typo keeps the preview: the server holds the plan a while. */
+      mine.busy = false;
+      if (BK !== mine) return;
       $('bkOut').innerHTML = `<div class="alert error">${esc(e.message)}</div>`;
       $('bkGo').disabled = false;
     }
   };
   $('bkGo').addEventListener('click', go);
-  $('bkConfirm').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !$('bkGo').disabled) go(); });
-  $('bkConfirm').focus();
+  $('bkConfirm').addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
+  out();
+  if (!again) $('bkConfirm').focus();
 }
 $('bkReload').addEventListener('click', loadBackups);
 
@@ -2302,10 +2567,31 @@ $('bkReload').addEventListener('click', loadBackups);
 let pwTimer = null;
 let LAST_PW = null;
 
+let PW_FAILED = false;      // the last round did not come
+
 async function pollPortwatch() {
-  if (!LAST_PW) $('pwOut').innerHTML = `<div class="card">${stateHtml('loading', t('pw.waiting'))}</div>`;
-  try { LAST_PW = await api('/api/portwatch'); renderPortwatch(LAST_PW); }
-  catch (e) { $('pwOut').innerHTML = `<div class="card">${stateHtml('error', e.message)}</div>`; }
+  const current = asking('portwatch');
+  if (!LAST_PW && !PW_FAILED) $('pwOut').innerHTML = `<div class="card">${stateHtml('loading', t('pw.waiting'))}</div>`;
+  let d;
+  try {
+    d = await api('/api/portwatch');
+  } catch (e) {
+    if (!current()) return;
+    PW_FAILED = true;
+    $('pwOut').innerHTML = `<div class="card">${stateHtml('error', e.message)}</div>`;
+    pwAgain(5000);
+    return;
+  }
+  if (!current()) return;
+  PW_FAILED = false;
+  LAST_PW = d;
+  renderPortwatch(d);
+}
+
+/** The next round, while the panel is open and in view. */
+function pwAgain(ms) {
+  clearTimeout(pwTimer);
+  if (TAB === 'ports' && !document.hidden) pwTimer = setTimeout(pollPortwatch, ms);
 }
 
 function renderPortwatch(d) {
@@ -2343,17 +2629,16 @@ function renderPortwatch(d) {
   $('pwOut').innerHTML = parts.join('');
 
   clearTimeout(pwTimer);
-  if (d.running && TAB === 'ports' && !document.hidden) {
-    pwTimer = setTimeout(pollPortwatch, 2000);
-  }
+  if (d.running) pwAgain(2000);
 }
 
 /* Hidden, the 2 s rounds stop; back in view, they go on where they were. */
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && TAB === 'ports' && LAST_PW && LAST_PW.running) pollPortwatch();
+  if (!document.hidden && TAB === 'ports' && (PW_FAILED || (LAST_PW && LAST_PW.running))) pollPortwatch();
 });
 
 $('pwStart').addEventListener('click', async () => {
+  asking('portwatch');            // a round on its way is from before this
   try {
     LAST_PW = await api('/api/portwatch', {
       method: 'POST', body: { action: 'start', client_ip: $('pwClient').value.trim() },
@@ -2362,10 +2647,11 @@ $('pwStart').addEventListener('click', async () => {
   } catch (e) { $('pwOut').innerHTML = `<div class="card"><div class="alert error">${esc(e.message)}</div></div>`; }
 });
 $('pwStop').addEventListener('click', async () => {
+  asking('portwatch');
   try {
     LAST_PW = await api('/api/portwatch', { method: 'POST', body: { action: 'stop' } });
     renderPortwatch(LAST_PW);
-  } catch (e) { /* ignore */ }
+  } catch (e) { pwAgain(2000); }     // it still runs: the next round says how it stands
 });
 
 /* ================= logs ================= */
@@ -2381,9 +2667,14 @@ async function loadLog() {
   try {
     const text = await api(`/api/logs/${encodeURIComponent(which)}?lines=${encodeURIComponent(lines)}`,
       { plain: true });
-    if (current()) $('logOut').textContent = text;
+    if (!current()) return;
+    $('logOut').textContent = text;
+    READ.log = { ts: Date.now() / 1000, key: '', error: '' };
+    drawRead('log');
   } catch (e) {
     if (!current()) return;
+    delete READ.log;
+    drawRead('log');
     $('logOut').textContent = '—';
     $('logErr').innerHTML = `<div class="alert error">${esc(e.message)}</div>`;
   }
@@ -2394,6 +2685,8 @@ async function showLastStop(unit) {
   const out = $('logOut'), current = asking('log');
   out.textContent = t('logs.loading');
   $('logErr').innerHTML = '';
+  delete READ.log;
+  drawRead('log');
   showTab('service-logs');
   try {
     const r = await api(`/api/services/${encodeURIComponent(unit)}/last-stop`);
@@ -2502,8 +2795,12 @@ $('eventsBtn').addEventListener('click', () => {
 });
 
 async function loadEvents() {
-  try { EVENTS = await api('/api/events?limit=200'); renderEvents(); }
-  catch (e) { $('evOpen').innerHTML = stateHtml('error', e.message); }
+  await readList('ev', { path: '/api/events?limit=200',
+    state: (kind, text) => {
+      $('evOpen').innerHTML = stateHtml(kind, text);
+      $('evHistory').innerHTML = emptyRow(5, text, kind);
+    },
+    show: (d) => { EVENTS = d; renderEvents(); } });
 }
 
 function renderEvents() {
@@ -2535,7 +2832,7 @@ function renderEvents() {
   $('evHistory').innerHTML = rows.length ? rows.map((e) => `<tr>
     <td><span class="tag ${e.severity === 'critical' ? 'bad'
       : e.severity === 'warning' ? 'warn' : ''}">${esc(severityWord(e.severity))}</span></td>
-    ${timeCell(e.started_at)}
+    ${timeCell(e.started_at, {})}
     <td>${esc(dur(e.started_at, e.resolved_at))}${e.resolved_at ? '' : ' …'}</td>
     <td class="name">${esc(subjectOf(e.fingerprint, e.subject || e.kind))}${e.kind === 'activity' && !READONLY ? ` <a class="link lg-xlink" href="#logs">${t('ov.open')}</a>` : ''}</td>
     <td class="wrap">${esc(LANG === 'fa' ? (e.detail_fa || e.detail_en) : e.detail_en)}</td>
@@ -2560,16 +2857,16 @@ async function loadTraffic() {
   }
   const hours = $('trHours').value;
   const ip = $('trClient').value.trim();
-  const current = asking('traffic');
-  try {
-    const d = await api(`/api/traffic?hours=${encodeURIComponent(hours)}` +
-      (ip ? `&client_ip=${encodeURIComponent(ip)}` : ''));
-    if (!current()) return;
-    TRAFFIC = d;
-    renderTraffic();
-  } catch (e) {
-    if (current()) $('trChart').innerHTML = stateHtml('error', e.message);
-  }
+  await readList('tr', { key: `${hours} ${ip}`,
+    path: `/api/traffic?hours=${encodeURIComponent(hours)}` + (ip ? `&client_ip=${encodeURIComponent(ip)}` : ''),
+    state: (kind, text) => {
+      TRAFFIC = null;             // of another range: not under this one
+      $('trChart').innerHTML = stateHtml(kind, text);
+      $('trMeta').textContent = '';
+      $('trClients').innerHTML = emptyRow(5, text, kind);
+      $('trSnis').innerHTML = emptyRow(4, text, kind);
+    },
+    show: (d) => { TRAFFIC = { ...d, client_ip: ip }; renderTraffic(); } });
 }
 
 function renderTraffic() {
@@ -2620,15 +2917,15 @@ function unusual(r) {
 let AUDIT = null, REGISTRY = null;
 
 async function loadAudit() {
-  const current = asking('audit');
-  try {
-    const d = await api('/api/audit?limit=300' +
-      `&action=${encodeURIComponent($('auAction').value.trim())}` +
-      `&who=${encodeURIComponent($('auWho').value.trim())}`);
-    if (!current()) return;
-    AUDIT = d;
-    renderAudit();
-  } catch (e) { if (current()) $('auBody').innerHTML = emptyRow(6, e.message, 'error'); }
+  const key = `&action=${encodeURIComponent($('auAction').value.trim())}` +
+    `&who=${encodeURIComponent($('auWho').value.trim())}`;
+  await readList('au', { key, path: '/api/audit?limit=300' + key,
+    state: (kind, text) => {
+      AUDIT = null;
+      $('auBody').innerHTML = emptyRow(6, text, kind);
+      $('auMeta').textContent = '';
+    },
+    show: (d) => { AUDIT = d; renderAudit(); } });
 }
 
 /** What was done, in words; the log's own name of it on hover. Names this
@@ -2652,15 +2949,133 @@ const ACTIONS = {
   'settings:ping-test': () => t('au.pingTest'), 'activity:settings': () => t('au.activity'),
   'activity:gap-notice': () => t('au.gapSeen'), 'logs-account:set': () => t('au.logsAccount'),
   'logs-account:remove': () => t('au.logsAccount'),
+  'activity:on': () => t('au.recordOn'), 'activity:off': () => t('au.recordOff'), 'update-check': () => t('au.updateCheck'),
+  'sync:push': () => t('au.syncPush'), 'sync:pull': () => t('au.syncPull'), 'peer:pair': () => t('au.pair'),
+  'peer:synced-from-me': () => t('au.syncedFromMe'), 'domains/apply': () => t('au.apply'), 'domains/apply-both': () => t('au.applyBoth'),
+  portwatch: () => t('au.portwatch'),
 };
 const OUTCOMES = {
   ok: () => t('au.o.ok'), applied: () => t('au.o.ok'), failed: () => t('au.o.failed'),
   refused: () => t('au.o.refused'), started: () => t('au.o.started'), kept: () => t('au.o.kept'),
   undone: () => t('au.o.undone'), reverted: () => t('au.o.reverted'), 'peer-failed': () => t('au.o.peerFailed'),
   dismissed: () => t('au.o.dismissed'), 'not-found': () => t('au.o.notFound'), superseded: () => t('au.o.superseded'),
+  ran: () => t('au.o.ok'), 'rolled-back': () => t('au.o.rolledBack'), interrupted: () => t('au.o.interrupted'), broken: () => t('au.o.broken'),
+  True: () => t('au.o.canProxy'), False: () => t('au.o.cannotProxy'), None: () => t('au.o.notSure'),
 };
-const actionWord = (a) => (ACTIONS[a] ? ACTIONS[a]() : a);
+function actionWord(a) {
+  if (ACTIONS[a]) return ACTIONS[a]();
+  const name = String(a || '');
+  /* "add (both)", "add (from NAME)": of the change history of the Domain list. */
+  const m = /^(preview|mirror):(.+)$/.exec(name) || /^()(.+) \((both|from .+)\)$/.exec(name);
+  if (!m || !ACTIONS[m[2]]) return name;
+  const v = { a: ACTIONS[m[2]]() };
+  if (m[1] === 'preview') return t('au.preview', v);
+  return m[3] && m[3] !== 'both' ? t('au.from', { ...v, n: ltr(m[3].slice(5)) }) : t('au.both', v);
+}
 const outcomeWord = (o) => (OUTCOMES[o] ? OUTCOMES[o]() : o);
+
+/* ---- what a row says, in the page's language (1.9.6) ----
+ * The rows are written by the server in one English form, and stay as they
+ * are; here those forms are read and said as a sentence, with the row's own
+ * text on hover. What is not one of them is shown as it was written. */
+const AT = '(\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d)';
+const LOG_QUERY = new RegExp(`^(?:(ip|domain|rows|slice) )?ip=(\\S+) domain=(\\S+) from=${AT} to=${AT}`
+  + ' kind=(\\w+) side=(\\w+)( failed-only)?( with archive)?(?:, rows from (\\d+))?$');
+const LOG_COMPLAINT = new RegExp(`^complaint ip=(\\S+) at=${AT} \\+-(\\d+) min(?: site=(\\S+))?$`);
+
+/** A search of the activity log, or '' if it is none. */
+function querySaid(text) {
+  let m = LOG_COMPLAINT.exec(text);
+  if (m) {
+    return t('aq.complaint', { i: ltr(m[1]), t: ltr(m[2]), m: num(m[3]) }) + (m[4] ? LIST_COMMA() + ltr(m[4]) : '');
+  }
+  m = LOG_QUERY.exec(text);
+  if (!m) return '';
+  const [, , ip, name, from, to, kind, side, failed, archive, row] = m;
+  const i = ip !== '*' ? ltr(ip) : '', n = name !== '*' ? ltr(name) : '';
+  const only = { dns: () => t('aq.dns'), conn: () => t('aq.conn') }[kind];
+  const by = { ours: () => t('aq.ours'), upstream: () => t('aq.upstream') }[side];
+  return [i && n ? t('aq.both', { i, n }) : i ? t('aq.ip', { i }) : n ? t('aq.name', { n }) : t('aq.all'),
+    t('aq.range', { a: ltr(from), b: ltr(to.slice(0, 10) === from.slice(0, 10) ? to.slice(11) : to) }),
+    only && only(), by && by(), failed && t('aq.failed'), archive && t('aq.archive'),
+    row && t('aq.from', { n: num(row) })].filter(Boolean).join(LIST_COMMA());
+}
+
+const ROLE_WORDS = { operator: () => t('as.operator'), viewer: () => t('as.viewer'), logs: () => t('as.logs') };
+/** [the server's form, what it says]; the first that fits counts. */
+const AUDIT_SAYS = [
+  [/^(operator|viewer|logs)$/, (m) => ROLE_WORDS[m[1]]()],
+  [/^read-only account$/, () => t('as.viewer')],
+  [/^logs account$/, () => t('as.logs')],
+  [/^today$/, () => t('as.today')],
+  [/^today's busiest addresses and names, and the newest rows$/, () => t('as.now')],
+  [/^viewer account: the read-only account does not see the activity log$/, () => t('as.noLogs')],
+  [/^logs account: only the operator changes how the log is kept$/, () => t('as.opOnly')],
+  [/^too many failed attempts( for this account| for this name)?/, (m) => (m[1] === ' for this account' ? t('as.lockAccount')
+    : m[1] ? t('as.lockName') : t('as.lock'))],
+  [/^unknown user name$/, () => t('as.noUser')],
+  [/^(?:search |CSV export )(.*)$/, (m) => querySaid(m[1])],
+  [/^archived day (\S+) downloaded \((\d+) bytes\)$/, (m) => t('as.download', { d: ltr(m[1]), s: bytes(+m[2]) })],
+  [/^no archived file for this day$/, () => t('as.noDay')],
+  [/^the notice that days recorded before /, () => t('as.notice')],
+  [/^from (\d\S*)$/, (m) => t('as.from', { v: ltr(m[1]) })],
+  [/^latest (\d\S*)$/, (m) => t('as.latest', { v: ltr(m[1]) })],
+  [/^version (\d\S*)$/, (m) => t('as.version', { v: ltr(m[1]) })],
+  [/^on trial until it is confirmed$/, () => t('as.trial')],
+  [/^not confirmed in time$/, () => t('as.notInTime')],
+  [/^(\d+) of (\d+) answered$/, (m) => t('as.answered', { n: num(m[1]), s: num(m[2]) })],
+  [/^every (\d+) s: (.*)$/, (m) => t('as.every', { n: num(m[1]) }) + (m[2] === 'no target' ? t('as.noTarget')
+    : m[2].split(', ').map((x) => ltr(x.replace(/ \(off\)$/, '')) + (x.endsWith(' (off)') ? ` (${t('ov.off')})` : '')).join(LIST_COMMA()))],
+  [/^the activity log is on: /, () => t('as.recordOn')],
+  [/^the activity log is off: /, () => t('as.recordOff')],
+  [/^offer to pair made, valid for (\d+) minutes/, (m) => t('as.offer', { n: num(m[1]) })],
+  [/^offer to pair withdrawn$/, () => t('as.offerGone')],
+  [/^paired with (.+) \(([^,]+), ([^,]+), version ([^)]+)\) over (https?); /, (m) => t('as.paired',
+    { n: ltr(m[1]), h: ltr(`${m[2]}, ${m[3]}`), v: ltr(m[4]), s: ltr(m[5]) })],
+  [/^pairing removed; /, () => t('as.unpaired')],
+  [/^told (.+) that this dashboard now answers on (https?) port (\d+)$/, (m) => t('as.told', { n: ltr(m[1]), s: ltr(m[2]), p: ltr(m[3]) })],
+  [/^(.+) now answers on (https?) port (\d+); the pairing is kept$/, (m) => t('as.moved', { n: ltr(m[1]), s: ltr(m[2]), p: ltr(m[3]) })],
+  [/^by (.+) on ([^:]+)$/, (m) => t('as.byOn', { u: ltr(m[1]), n: ltr(m[2]) })],
+  [/^(.+) made its list identical to this server's, at the request of ([^;]+)/, (m) => t('as.madeSame', { n: ltr(m[1]), u: ltr(m[2]) })],
+  [/^allow ([^\s].*)$/, (m, a) => (a.action === 'firewall' ? t('as.fwAllow', { w: ltr(m[1]) }) : '')],
+  [/^remove (.+)$/, (m, a) => (a.action === 'firewall' ? t('as.fwRemove', { w: ltr(m[1]) }) : '')],
+];
+
+/** The sentence for `text`, the target or the detail of the row `a`; '' if
+ *  it is not one of the server's own forms. */
+function auditSaid(text, a) {
+  const s = String(text || '');
+  const m = /^CSV export .*?: (?:started|(\d+) rows( \(stopped at the limit\))?( \((?:cancelled|stopped by an error: .*)\))?)$/.exec(s);
+  if (m) {
+    return m[1] === undefined ? t('as.csvStarted') : t('as.csvRows', { n: num(m[1]) })
+      + (m[2] ? LIST_COMMA() + t('as.csvLimit') : '') + (!m[3] ? '' : LIST_COMMA() + (m[3] === ' (cancelled)' ? t('as.csvCancelled') : t('as.csvError')));
+  }
+  const q = querySaid(s);
+  if (q) return q;
+  for (const [form, say] of AUDIT_SAYS) {
+    const got = form.exec(s);
+    const said = got && say(got, a);
+    if (said) return said;
+  }
+  return '';
+}
+
+/** The two cells of a row that say what was done. A search says the same in
+ *  both: once is enough, and both texts are on hover. */
+function auditCells(a) {
+  const target = a.target || '', detail = a.detail || '';
+  const said = auditSaid(target, a), more = auditSaid(detail, a);
+  const twice = said && detail === `search ${target}`;
+  return [`<td class="${said ? 'wrap phrase' : 'name'}" title="${esc(target)}">${esc(said || target)}${auditAgain(a)}</td>`,
+    twice ? '<td class="wrap"></td>' : `<td class="wrap${more ? ' phrase' : ''}" title="${esc(detail)}">${esc(more || detail.slice(0, 200))}</td>`];
+}
+
+/** Who did it, where that is not a user of the dashboard. */
+function actorWord(who) {
+  const peer = /^peer:(.+)$/.exec(who || '');
+  if (peer) return peer[1] === '?' ? t('as.peerUnknown') : t('as.peer', { n: ltr(peer[1]) });
+  return who === 'dashboard' ? t('as.itself') : who === 'cli/root' ? t('as.cli') : who;
+}
 
 /** A search in the audit log, as the Logs box would take it again. */
 function auditAgain(a) {
@@ -2686,15 +3101,16 @@ function renderAudit() {
   }
   const rows = AUDIT.entries || [];
   $('auBody').innerHTML = rows.length ? rows.map((a) => {
-    const cls = ['applied', 'ok', 'kept'].includes(a.outcome) ? 'ok'
-      : ['started', 'undone'].includes(a.outcome) ? '' : a.outcome === 'refused' ? 'warn' : 'bad';
+    const cls = ['applied', 'ok', 'kept', 'ran', 'True'].includes(a.outcome) ? 'ok'
+      : ['started', 'undone', 'dismissed', 'superseded', 'None'].includes(a.outcome) ? '' : a.outcome === 'refused' ? 'warn' : 'bad';
+    const [target, detail] = auditCells(a);
     return `<tr>
-      ${timeCell(a.ts)}
-      <td>${esc(a.actor)}${a.actor_ip ? ' <span class="dim">' + esc(a.actor_ip) + '</span>' : ''}</td>
+      ${timeCell(a.ts, {})}
+      <td title="${esc(a.actor)}">${esc(actorWord(a.actor))}${a.actor_ip ? ' <span class="dim">' + esc(a.actor_ip) + '</span>' : ''}</td>
       <td class="phrase" title="${esc(a.action)}">${esc(actionWord(a.action))}</td>
-      <td class="name">${esc(a.target)}${auditAgain(a)}</td>
+      ${target}
       <td><span class="tag ${cls}" title="${esc(a.outcome)}">${esc(outcomeWord(a.outcome))}</span></td>
-      <td class="wrap">${esc((a.detail || '').slice(0, 200))}</td>
+      ${detail}
     </tr>`;
   }).join('') : emptyRow(6, t('audit.none'));
   $('auMeta').textContent = t('audit.count', { n: num(rows.length) });
@@ -2704,15 +3120,11 @@ $('auReload').addEventListener('click', loadAudit);
   $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') loadAudit(); }));
 
 async function loadRegistry() {
-  const current = asking('registry');
-  try {
-    const d = await api('/api/registry?limit=400' +
-      `&contains=${encodeURIComponent($('regFilter').value.trim())}` +
-      `&upstream_only=${$('regUpstream').checked}`);
-    if (!current()) return;
-    REGISTRY = d;
-    renderRegistry();
-  } catch (e) { if (current()) $('regBody').innerHTML = emptyRow(5, e.message, 'error'); }
+  const key = `&contains=${encodeURIComponent($('regFilter').value.trim())}` +
+    `&upstream_only=${$('regUpstream').checked}`;
+  await readList('reg', { key, path: '/api/registry?limit=400' + key,
+    state: (kind, text) => { REGISTRY = null; $('regBody').innerHTML = emptyRow(5, text, kind); },
+    show: (d) => { REGISTRY = d; renderRegistry(); } });
 }
 
 function renderRegistry() {
@@ -2724,7 +3136,7 @@ function renderRegistry() {
   const rows = REGISTRY.domains || [];
   $('regBody').innerHTML = rows.length ? rows.map((r) => `<tr>
     <td class="name">${esc(r.name)}</td>
-    ${timeCell(r.first_seen)}
+    <td class="phone-label">${t('col.firstSeen')}</td>${timeCell(r.first_seen)}
     ${timeCell(r.last_seen)}
     <td class="num">${num(r.times_seen)}</td>
     <td>${r.matched_suffix
@@ -2733,8 +3145,9 @@ function renderRegistry() {
   </tr>`).join('') : emptyRow(5, t('reg.none'));
 }
 $('regReload').addEventListener('click', loadRegistry);
-$('regFilter').addEventListener('input', () => { clearTimeout(window.__rt);
-  window.__rt = setTimeout(loadRegistry, 300); });
+let regTimer = null;
+$('regFilter').addEventListener('input', () => { clearTimeout(regTimer);
+  regTimer = setTimeout(loadRegistry, 300); });
 $('regUpstream').addEventListener('change', loadRegistry);
 
 /* ================= groups ================= */
@@ -2760,6 +3173,7 @@ function renderGroups() {
   if (!GROUPS) return;
   if (GROUPS.error) { groupsState(GROUPS.error); return; }
   const g = GROUPS.groups || [];
+  const open = new Set([...$('groupsBox').querySelectorAll('details[open]')].map((d) => d.dataset.group));
   $('groupCount').textContent = `(${num(g.length)})`;
   $('groupsBox').innerHTML = g.length ? `<div class="group-list">` + g.map((x) => {
     const cls = x.state === 'on' ? 'ok' : x.state === 'off' ? 'warn' : '';
@@ -2775,7 +3189,7 @@ function renderGroups() {
       <span class="meta">${esc(t('groups.counts', { a: x.active_count, d: x.disabled_count }))}</span>
       <button class="ghost" ${WRITES} data-grp="${esc(x.name)}"
               data-act="${act}">${esc(actLabel)}</button>
-      <details><summary class="meta">${esc(t('groups.entries', { n: x.active.concat(x.disabled).length }))}</summary>
+      <details data-group="${esc(x.name)}" ${open.has(x.name) ? 'open' : ''}><summary class="meta">${esc(t('groups.entries', { n: x.active.concat(x.disabled).length }))}</summary>
         <pre class="diff">${esc(x.active.map((s) => '+ ' + s)
           .concat(x.disabled.map((s) => '- ' + s)).join('\n'))}</pre></details>
     </div>`;
@@ -2864,10 +3278,13 @@ function redrawAll() {
   renderAllowIssues(ALLOW);
   renderAllow();
   renderChanges();
-  renderPlan(LAST_PLAN);
+  renderPlan(LAST_PLAN, true);
   renderLookup(LAST_LOOKUP);
   renderPeer(LAST_PEER);
+  drawProbeOfPeer(LAST_PROBE);
+  if (SYNC_PLAN) renderSync(SYNC_PLAN);
   renderBackups();
+  drawBackup();
   renderPortwatch(LAST_PW);
   renderStatus(LAST_STATUS);
   renderGroups();
@@ -2876,6 +3293,7 @@ function redrawAll() {
   renderAudit();
   renderRegistry();
   renderProbe();
+  Object.keys(READ).forEach(drawRead);
   applyRole();
   const hint = $('dbgPermitHint');
   if (hint.dataset.msgEn) {
