@@ -1049,7 +1049,7 @@ def test_nothing_that_resuming_meets_stops_the_recording(cfg, monkeypatch,
 # --------------------------------------------------------------------------
 
 @pytest.mark.parametrize("after", [2, 3, 60])
-@pytest.mark.parametrize("nuls", [0, 700])
+@pytest.mark.parametrize("nuls", [0, 700, 9000, 300_000])
 def test_a_log_that_a_power_cut_made_shorter(cfg, after, nuls):
     """How far it was read was on the disk, its last lines were not. It is
     shorter then, or longer again with other lines; both readers go on with
@@ -1544,3 +1544,27 @@ def test_a_stretch_that_cannot_be_read_is_not_tried_for_ever(cfg,
         assert steps < 10
     assert {e["why"] for e in c.left} == {"gone"}
     c.writer.close()
+
+
+def test_zeroes_alone_are_nothing_to_read_back(cfg):
+    """A log that a power cut made all zeroes, more than are looked past in
+    one go: the next file in its place is read once, not once more for
+    them."""
+    proxy = Proxy(cfg)
+    record(cfg)
+    dashboard(cfg)
+    for path in proxy.paths.values():
+        pathlib.Path(path).write_bytes(b"\0" * 300_000)
+    c = recorder(cfg, T0 + 3600)            # killed before it reads back
+    st = AppState(cfg)
+    st.resume_logs()
+    assert not c.tail.behind and not st.tailer.behind
+    c.writer.close()
+    st.store.close()
+    for path in proxy.paths.values():
+        os.truncate(path, 0)
+    proxy.log(40)
+    record(cfg)
+    dashboard(cfg)
+    assert recorded(cfg) == each_once(proxy)
+    all_counted(cfg, proxy)

@@ -141,6 +141,8 @@ HEAD_BYTES = 256
 # The last bytes before a position are remembered too (their hash). After a
 # power cut a log may come back shorter than it was read, and grow over it.
 TAIL_BYTES = 128
+# So many zeroes at the beginning are looked past, no more.
+ZEROES_MAX = 4 << 20
 # A copy of a truncated log that logrotate has compressed already is read
 # for its last lines, up to this size.
 GZ_MAX_BYTES = 8 << 20
@@ -171,14 +173,24 @@ def _ts_from(fd: int, at: int, to: int,
              parse: Callable[..., dict | None] = parse_line
              ) -> tuple[float | None, int]:
     """The time of the first whole line from `at` on that is one, and where
-    it begins. At `at` a line begins, or the rest of one that is none."""
-    data = os.pread(fd, max(0, min(8 * MAX_LINE, to - at)), at)
-    for line in data.split(b"\n")[:-1]:
-        rec = _parsed(parse, line.replace(b"\0", b"").decode(
-            "utf-8", "replace"))
-        if rec:
-            return rec["ts"], at
-        at += len(line) + 1
+    it begins; what is before a line, zeroes or the rest of another, may be
+    taken for its beginning. Not far on: only over zeroes."""
+    last = min(to, at + ZEROES_MAX)
+    while at < last:
+        data = os.pread(fd, min(8 * MAX_LINE, to - at), at)
+        if not data:
+            break
+        if b"\n" not in data:
+            # Zeroes, and a line may begin behind the last of them.
+            at += data.rfind(b"\0") + 1 or len(data)
+            continue
+        for line in data.split(b"\n")[:-1]:
+            rec = _parsed(parse, line.replace(b"\0", b"").decode(
+                "utf-8", "replace"))
+            if rec:
+                return rec["ts"], at
+            at += len(line) + 1
+        break
     return None, at
 
 
@@ -187,8 +199,12 @@ def _head_of(fd: int) -> bytes:
     in it."""
     head = os.pread(fd, HEAD_BYTES, 0)
     if b"\0" in head:
-        head = os.pread(fd, 1 << 16, 0).replace(b"\0", b"")[:HEAD_BYTES]
-    return head
+        head, at = b"", 0
+        while len(head) < HEAD_BYTES and at < ZEROES_MAX and (
+                more := os.pread(fd, 1 << 16, at)):
+            head += more.replace(b"\0", b"")
+            at += len(more)
+    return head[:HEAD_BYTES]
 
 
 def _tail(fd: int, at: int) -> bytes:
@@ -215,7 +231,9 @@ def _seek_time(fd: int, lo: int, hi: int, first: float,
         elif ts >= first:
             return begin
         else:
-            at = begin + os.pread(fd, MAX_LINE, begin).find(b"\n") + 1
+            # Always on: a line may be longer than that, with zeroes in it.
+            step = os.pread(fd, MAX_LINE, begin).find(b"\n") + 1
+            at = begin + (step or MAX_LINE)
     return end
 
 
@@ -338,7 +356,10 @@ class _Piece(_Held):
             head = _head_of(fd)
             self.n, self.hash = len(head), _digest(head)
             self.first = _first_line(head)
-        self.ts = _ts_from(fd, at, to, parse)[0] or 0.0
+        ts, begin = _ts_from(fd, at, to, parse)
+        # Nothing in it is a line: zeroes. Its file could not be told from
+        # the one that comes in its place.
+        self.ts, self.empty = ts or 0.0, ts is None and begin >= to
 
     def mark(self) -> dict:
         return {"id": self.id, "ino": self.ino, "n": self.n, "h": self.hash,
@@ -350,11 +371,13 @@ class _Piece(_Held):
         data = os.pread(self.fd, min(max(limit, 2 * MAX_LINE),
                                      self.to - self.at), self.at)
         # After the read: if its head is still there, so was what was read.
-        if not data or not _begins_like(self.mark(), self.fd):
+        if not data or self.n and not _begins_like(self.mark(), self.fd):
             return None
         if self.at + len(data) < self.to:
-            # A line longer than all this is corruption, not a record.
-            data = data[:data.rfind(b"\n") + 1] or data
+            # A line longer than all this is corruption, not a record; but
+            # one may begin after the zeroes of a power cut.
+            data = data[:data.rfind(b"\n") + 1] \
+                or data[:data.rfind(b"\0") + 1] or data
         self.at += len(data)
         self.tail = (self.tail + data)[-TAIL_BYTES:]
         return data
@@ -572,6 +595,7 @@ class Tailer:
         """The records of the whole lines in `data`, and what is left."""
         cut = data.rfind(b"\n") + 1
         rest = data[cut:]  # incomplete trailing line
+        rest = rest[rest.rfind(b"\0") + 1:]
         if len(rest) > self.max_line:
             # A line this long is corruption, not a record. Drop it.
             rest = b""
@@ -993,8 +1017,8 @@ class Tailer:
             whole = False
         if not whole or older:
             left.append({"from": since, "why": "older" if older else "gone",
-                         "to": got[0].ts if got and not older else
-                         time.time()})
+                         "to": got and not older and got[0].ts
+                         or time.time()})
         self.last_ts = (cur and self._last_before(cur.fd, cur.pos)) or (
             got and self._last_before(got[-1].fd, got[-1].to)) or since
         got, cut = self._bounded(got)
@@ -1106,6 +1130,9 @@ class MultiTailer:
         """More to read back; stretches of a file that meet become one."""
         by_file: dict[str, list[_Piece]] = {}
         for p in [*pieces, *self._back.get(label, [])]:
+            if p.empty:
+                p.close()
+                continue
             by_file.setdefault(p.id, []).append(p)
         out = []
         for ps in by_file.values():
