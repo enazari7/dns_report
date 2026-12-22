@@ -288,6 +288,8 @@ class AppState:
     # that finds no thread free is a little late.
     POLLERS = 6
     CONSOLE_RECHECK_S = 60
+    # So long the addresses of this machine are remembered: `ip` is a program.
+    ADDRESSES_S = 60
     # How long a passed SSH test of the peer counts.
     PEER_TEST_S = 600
     # While the two lists differ, how often to look whether they still do.
@@ -338,7 +340,15 @@ class AppState:
         self.notifiers = (alertmod.build_notifiers(cfg)
                           if cfg.alerts_enabled else [])
         self.restarts = RestartLog(self.store, read_only)
+        # A command looks once, so it says at once what it could not find out.
+        self.units = sysinfo.UnitWatch(1 if read_only
+                                       else sysinfo.UNSURE_AFTER)
         self._console_ok_until = 0.0
+        self._dns_targets: tuple[tuple, float, list[str]] | None = None
+        # The console did not answer in time: so often in a row, and what
+        # was known of it before.
+        self._console_misses = 0
+        self._console_problem: Msg | None = None
         self.last_peer_diff: dict | None = None
         # The last time that could not be done, and why: {ts, reason}. None
         # after one that could.
@@ -476,6 +486,9 @@ class AppState:
             self._tasks += [asyncio.create_task(self._poll_resources()),
                             asyncio.create_task(self._poll_health())]
         await self._start_ping()
+        # `ping remove` and `ping set --disable` restart the service.
+        if self.cfg.health_enabled and self.health.ping_gone():
+            self._tasks.append(asyncio.create_task(self._look_at_ping()))
         if self.cfg.activity_enabled:
             self._tasks.append(asyncio.create_task(self._run_collector()))
         elif os.path.isdir(self.cfg.activity_dir):
@@ -501,24 +514,45 @@ class AppState:
         self.sampler.flush()
         self.store.close()
 
-    async def _start_ping(self) -> None:
-        """Probe what the settings say, from now on."""
+    async def _start_ping(self) -> bool:
+        """Probe what the settings say, from now on. False: it did."""
         async with self._ping_turn:
             want = (list(self.cfg.ping_targets), self.cfg.ping_interval)
             if want == self._pinging:
-                return
+                return False
             old, self.pinger, self._pinging = self.pinger, None, want
             if old:
                 await old.stop()
             if not any(t.enabled for t in want[0]):
-                return
+                return True
             mine = await asyncio.to_thread(pingset.own_addresses, self.cfg)
             new = ping.Prober(*want, self._keep_ping, mine,
                               self.cfg.probe_resolver)
             if old:
                 new.carry_on(old)
+            # A restart: the minute that goes on has begun before it.
+            minute = int(time.time() // 60 * 60)
+            for t in new.targets:
+                for ts, rtts in await self._bg(self.store.ping_minutes, t.key,
+                                               minute):
+                    if ts == minute:
+                        new.take_up(t.key, ts, rtts)
             self.pinger = new
             await new.start()
+            return True
+
+    def _ping_check(self) -> list:
+        return [c for c in self.health.checks() if c.id == "ping"]
+
+    async def _look_at_ping(self) -> None:
+        """Now, and not up to five minutes later: a target that is not
+        pinged any more has no problem any more."""
+        try:
+            if await asyncio.to_thread(self.health.run, self._ping_check(),
+                                       300):
+                await self.broadcaster.publish("health", {})
+        except Exception as exc:  # noqa: BLE001 - its next round may work
+            print(f"ping: {exc}", flush=True)
 
     def _ping_errors(self) -> dict:
         # Read once: the settings may swap it for another meanwhile.
@@ -526,24 +560,30 @@ class AppState:
         return dict(pinger.error) if pinger else {}
 
     def ping_view(self, hours: int, public: bool) -> dict:
-        """ping.view(), kept a moment: a week is 30,000 rows, and every open
-        tab asks for the same."""
+        """ping.view(). Its lines are kept a moment: a week is 30,000 rows,
+        and every open tab asks for the same. Its verdict never is."""
+        pinger = self.pinger
         with self._ping_seen_lock:
-            key = (hours, public, tuple(self.cfg.ping_targets),
+            key = (hours, tuple(self.cfg.ping_targets),
                    self.cfg.ping_interval)
-            now = time.time()
+            now = time.monotonic()
             self._ping_seen = {k: v for k, v in self._ping_seen.items()
                                if v[0] > now}
             if key not in self._ping_seen:
-                got = ping.view(self.cfg, self.store, self.pinger, hours,
-                                public)
                 self._ping_seen[key] = (
-                    now + min(60, got["step"] / 12), got)
-            return self._ping_seen[key][1]
+                    now + min(60, ping.STEPS[hours] / 12),
+                    ping.series(self.cfg, self.store, pinger, hours,
+                                time.time()))
+            kept = self._ping_seen[key][1]
+        return ping.view(self.cfg, self.store, pinger, hours, public,
+                         kept=kept)
 
     def _ping_changed(self) -> None:
+        async def change() -> None:
+            if await self._start_ping() and self.cfg.health_enabled:
+                await self._look_at_ping()
         self._tasks = [t for t in self._tasks if not t.done()]
-        self._tasks.append(asyncio.ensure_future(self._start_ping()))
+        self._tasks.append(asyncio.ensure_future(change()))
 
     async def _keep_ping(self, rows: list) -> None:
         """Every minute: keep it, and look at once if a target is now better
@@ -566,8 +606,7 @@ class AppState:
                 self.cfg, self.store, time.time(), live, errors)}
             if now == self._ping_levels:
                 return False
-            ran = self.health.run([c for c in self.health.checks()
-                                   if c.id == "ping"])
+            ran = self.health.run(self._ping_check())
             if ran:             # else another check runs: in a minute
                 self._ping_levels = now
             return ran
@@ -629,7 +668,7 @@ class AppState:
         except Exception as exc:  # noqa: BLE001 - shown in the panel
             return {"client_ip": client_ip, "ts": time.time(),
                     "unproxied": [], "proxied": [], "rows": 0,
-                    "error": str(exc)}
+                    "error": getattr(exc, "msg", None) or i18n.plain(str(exc))}
 
     def _grepq_once(self, client_ip: str) -> dict:
         rows = self.console.grepq(client_ip, self.cfg.grepq_limit)
@@ -675,7 +714,7 @@ class AppState:
         while True:
             try:
                 await self._bg(self.store.note_alive)
-                data = await self._bg(self._status_once)
+                data = await self._bg(self._status_once, True)
                 self.status_cache = data
                 await self.broadcaster.publish("status", data)
                 if self.cfg.alerts_enabled:
@@ -738,17 +777,22 @@ class AppState:
             return {"enabled": self.cfg.activity_enabled, "recording": False,
                     "state": "unknown", "error": type(exc).__name__}
 
-    def _status_once(self) -> dict:
+    def _status_once(self, poll: bool = False) -> dict:
+        """`poll`: this is the regular one, whose misses count. A page or an
+        applied change may ask in between, any number of times."""
+        counts = poll or self.read_only
         cfg = self.cfg
         watch = [cfg.domains]
         if cfg.generated_proxy:
             watch.append(cfg.generated_proxy)
         pf = dom.parse(cfg.domains)
         units = dict.fromkeys([*cfg.restart, cfg.staleness_unit])
-        services = [sysinfo.service_status(u) for u in units]
+        services = self.units.look(units, between=not counts)
         dns, console_problem = self._ask_services(
-            services, pf.entries[0].suffix if pf.entries else "localhost")
+            services, pf.entries[0].suffix if pf.entries else "localhost",
+            counts)
         for sv in services:
+            sv.pop("gone")
             self.restarts.note(sv)
         stale = sysinfo.staleness(
             cfg.staleness_unit, watch,
@@ -798,7 +842,7 @@ class AppState:
                 "problem": console_problem,
                 # True, False, or None if it was not asked
                 "dns_answers": dns,
-                "dns_asked": cfg.dns_targets(),
+                "dns_asked": self.dns_targets(),
             },
             "logs": self.tailer.stats(),
             "feed_len": len(self.feed),
@@ -807,19 +851,35 @@ class AppState:
             "uptime_s": time.time() - self.started,
         }
 
-    def _ask_services(self, services: list[dict],
-                      name: str) -> tuple[bool | None, str | None]:
+    def dns_targets(self, again: bool = False) -> list[str]:
+        """cfg.dns_targets(), which starts a process, remembered a moment."""
+        key = (self.cfg.dns_check, self.cfg.local_ip)
+        now, kept = time.monotonic(), self._dns_targets
+        if (again or kept is None or kept[0] != key
+                or now - kept[1] >= self.ADDRESSES_S):
+            kept = self._dns_targets = (key, now, self.cfg.dns_targets())
+        return list(kept[2])
+
+    def _ask_services(self, services: list[dict], name: str,
+                      counts: bool = True) -> tuple[bool | None, Msg | None]:
         """Find out who really answers, and put that into each service.
 
         Returns whether dnsdist answers a DNS query, and what is wrong with
         its console. The query is one UDP packet, so it is sent on every poll.
-        The console costs a process: while all is well, once a minute.
+        The console costs a process: while all is well, once a minute. One
+        that does not answer in time is no problem yet while DNS is answered:
+        the last known stands, for as many times as a unit's state does.
         """
         cfg = self.cfg
         dnsdist = next((s for s in services
                         if s["unit"].startswith("dnsdist")), None)
-        targets = cfg.dns_targets() if dnsdist else []
+        targets = self.dns_targets() if dnsdist else []
         dns = dd.answers(name, targets) if targets else None
+        if dns is False:
+            # Before that is believed: are these still our addresses?
+            now_ours = self.dns_targets(again=True)
+            if now_ours != targets:
+                dns = dd.answers(name, now_ours) if now_ours else None
         now = time.monotonic()
         sure = dns is not False and (dnsdist is None or dnsdist["healthy"])
         if sure and now < self._console_ok_until:
@@ -828,6 +888,13 @@ class AppState:
             problem = self.console.problem()
             self._console_ok_until = (0.0 if problem
                                       else now + self.CONSOLE_RECHECK_S)
+            if problem and self.console.no_answer and dns is not False:
+                self._console_misses = max(1, self._console_misses + counts)
+                if self._console_misses < self.units.patience:
+                    problem = self._console_problem
+            else:
+                self._console_misses = 0
+            self._console_problem = problem
         for sv in services:
             # Somebody else may hold the port of a service that is not
             # running, so an answer only counts with its process alive or, for
@@ -840,6 +907,12 @@ class AppState:
                     answering = False
             elif sv["unit"] == cfg.staleness_unit and sv["pid"]:
                 answering = sysinfo.accepts_connections(sv["pid"])
+            elif sv["unit"] == cfg.staleness_unit and sv["gone"]:
+                # Started again, or gone for good? Nobody but the kernel says.
+                answering = bool(sysinfo.accepts_connections(0))
+            if answering and sv["misses"] and not sv["healthy"]:
+                # Whatever systemd said last, that is over.
+                sv.update(active_state="unknown", sub_state="")
             sv.update(sysinfo.judged(sv["active_state"], sv["sub_state"],
                                      sv["pid"], answering))
         return dns, problem
@@ -873,6 +946,7 @@ class AppState:
             restarts_per_hour=self.cfg.alerts_restarts)
         findings += self._peer_carried()
         findings += self._activity_findings()
+        findings = alertmod.standing(status, self.store, findings)
         # With dnsdist gone, the DNS checks only repeat it.
         silent = any(f.fingerprint in ("service:dnsdist:down", "dnsdist:dns")
                      for f in findings)

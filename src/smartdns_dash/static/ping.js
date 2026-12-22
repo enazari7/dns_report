@@ -238,7 +238,7 @@ function drawPing() {
     const level = PING_OLD ? 'unknown' : PING_LEVEL[x.state.level] || 'unknown', where = pingWhere(x);
     const day = serverDay(PING.ts) === serverDay(Date.now() / 1000) ? 1 : 99;
     const word = PING_OLD ? t('pg.lastKnown', { w: chartWhen(PING.ts, day) }) : pingWord(x);
-    const why = PING_OLD ? pingWord(x) : x.error || (x.state.why === 'loss' && x.state.loss_next ? pingLossHelp(x) : '');
+    const why = PING_OLD ? pingWord(x) : msg(x.error) || (x.state.why === 'loss' && x.state.loss_next ? pingLossHelp(x) : '');
     return `<div class="pg-lane"><div class="pg-head">
     <strong><bdi>${esc(pingTitle(x))}</bdi></strong>
     ${x.label && where ? `<span class="pg-addr mono">${esc(where)}</span>` : ''}
@@ -285,7 +285,7 @@ function pingResultHtml(r) {
   const got = PING_TESTS[r.slot];
   if (!got) return '';
   if (got.busy) return `<span class="hint">${t('pg.testing')}</span>`;
-  if (got.avg == null) return `<span class="bad-text"><bdi>${esc(got.error || t('pg.down'))}</bdi></span>`;
+  if (got.avg == null) return `<span class="bad-text"><bdi>${esc(msg(got.error) || t('pg.down'))}</bdi></span>`;
   const ok = +r.ok_ms, warn = +r.warn_ms, W = 300, max = Math.max(warn * 1.35, got.avg * 1.15);
   const at = (v) => (Math.min(v, max) / max) * W;
   const part = (level, from, to) => `<rect class="pg-f-${level}" x="${at(from)}" y="9" width="${Math.max(0, at(to) - at(from) - 2)}" height="6"/>`;
@@ -295,7 +295,7 @@ function pingResultHtml(r) {
       <path class="pg-pin" d="M${at(got.avg)} 8l-5 -8h10z"/>
       <text x="${at(ok)}" y="26" text-anchor="middle">${num(ok)}</text>
       <text x="${at(warn)}" y="26" text-anchor="middle">${num(warn)}</text></svg>
-    <span>${esc(said)}</span>${got.address !== r.host ? `<span class="mono meta">${esc(got.address)}</span>` : ''}
+    <span>${esc(said)}</span>${got.error ? `<span class="bad-text"><bdi>${esc(msg(got.error))}</bdi></span>` : ''}${got.address !== r.host ? `<span class="mono meta">${esc(got.address)}</span>` : ''}
     ${got.ok_ms !== ok || got.warn_ms !== warn ? `<button type="button" class="link pg-use" data-writes>${
       t('pg.use', { o: num(got.ok_ms), w: num(got.warn_ms) })}</button>` : ''}`;
 }

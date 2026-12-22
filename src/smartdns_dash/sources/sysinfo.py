@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import threading
 import time
 from collections.abc import Callable, Sequence
 
@@ -28,6 +29,11 @@ _CLK_TCK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
 # The two times come from different clocks, and an apply restarts sniproxy
 # right after it wrote the file.
 STALE_TOLERANCE_S = 0.5
+
+# systemctl is a program, and on a busy machine it may end late or not at all.
+# So many polls in a row without an answer about a unit, and it is said that
+# its state is not known; until then the last one known stands.
+UNSURE_AFTER = 4
 
 
 def process_start_time(pid: int) -> float | None:
@@ -54,20 +60,30 @@ def process_start_time(pid: int) -> float | None:
     return time.time() - age
 
 
-def _systemctl_show(unit: str, props: Sequence[str]) -> dict[str, str]:
-    return next(iter(show_units([unit], props)), {})
-
-
 def show_units(units: Sequence[str], props: Sequence[str],
-               run: Callable | None = None) -> list[dict[str, str]]:
-    """The same properties of several units, in one process. [] if systemctl
-    does not answer."""
-    cmd = ["systemctl", "show", *units, "-p", ",".join(props)]
+               run: Callable | None = None) -> list[dict[str, str] | None]:
+    """The same properties of several units, in one process: one entry for
+    each, None where systemctl did not say. A unit that does not exist is an
+    answer (LoadState=not-found)."""
+    units = list(units)
     try:
-        proc = (run or subprocess.run)(cmd, capture_output=True, text=True,
-                                       timeout=10)
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        return []
+        got = _show(units, props, run)
+        if len(units) == 1:
+            return [got[0] if got else None]
+        if len(got) != len(units):
+            # A name that systemctl refuses ends its answer there, and what
+            # comes after it is missing. So each one alone.
+            return [next(iter(_show([u], props, run)), None) for u in units]
+        return list(got)
+    except (OSError, subprocess.TimeoutExpired):
+        return [None] * len(units)
+
+
+def _show(units: list[str], props: Sequence[str],
+          run: Callable | None) -> list[dict[str, str]]:
+    cmd = ["systemctl", "show", *units, "-p", ",".join(props)]
+    proc = (run or subprocess.run)(cmd, capture_output=True, text=True,
+                                   timeout=10)
     out = []
     # An empty line between two units.
     for block in (proc.stdout or "").split("\n\n"):
@@ -119,7 +135,10 @@ def unit_state(active: str, sub: str, pid: int,
       mute        its process runs, but it does not answer
       unmanaged   it answers, although systemd says it is not running
       down        not running, and nothing says otherwise
+      unknown     systemd did not say, and it was not found to be silent
     """
+    if active in ("", "unknown"):
+        return "mute" if answering is False else "unknown"
     if ((active == "active" and sub == "running") or active == "reloading"):
         return "mute" if answering is False else "up"
     if active == "activating" and sub == "start-post" and pid:
@@ -130,22 +149,28 @@ def unit_state(active: str, sub: str, pid: int,
     return "down"
 
 
+_STATUS = ("ActiveState", "SubState", "MainPID", "ActiveEnterTimestamp",
+           "NRestarts", "Result", "ExecMainStatus",
+           "ExecMainStartTimestampMonotonic")
+
+
 def service_status(unit: str) -> dict:
-    props = _systemctl_show(unit, [
-        "ActiveState", "SubState", "MainPID", "ActiveEnterTimestamp",
-        "NRestarts", "Result", "ExecMainStatus",
-        "ExecMainStartTimestampMonotonic",
-    ])
+    return _status(unit, show_units([unit], _STATUS)[0] or {})
+
+
+def _status(unit: str, props: dict[str, str]) -> dict:
     pid = _number(props, "MainPID")
     started = process_start_time(pid) if pid else None
     main_us = _number(props, "ExecMainStartTimestampMonotonic")
     # Names one start of the main process, whatever the clock does later.
     start_key = (f"{_boot_id()}:{main_us}" if main_us
                  else f"{_boot_id()}:pid{pid}" if pid else "")
+    active, sub = props.get("ActiveState") or "unknown", props.get(
+        "SubState", "")
     return {
         "unit": unit,
-        "active_state": props.get("ActiveState", "unknown"),
-        "sub_state": props.get("SubState", ""),
+        "active_state": active,
+        "sub_state": sub,
         "pid": pid,
         "started_at": started,
         "started_text": props.get("ActiveEnterTimestamp", ""),
@@ -155,8 +180,7 @@ def service_status(unit: str) -> dict:
         # The last start of the main process, even if it has ended since.
         "last_start": _wall_clock(main_us) or started,
         "start_key": start_key,
-        **judged(props.get("ActiveState", "unknown"),
-                 props.get("SubState", ""), pid),
+        **judged(active, sub, pid),
     }
 
 
@@ -164,7 +188,85 @@ def judged(active: str, sub: str, pid: int,
            answering: bool | None = None) -> dict:
     state = unit_state(active, sub, pid, answering)
     return {"state": state, "answering": answering,
-            "healthy": state in ("up", "post_start")}
+            # Not known, and yet it answers: that is what clients need.
+            "healthy": state in ("up", "post_start")
+            or (state == "unknown" and answering is True)}
+
+
+def _same_process(pid: int, ticks: str | None) -> bool:
+    return ticks is not None and _start_ticks(pid) == ticks
+
+
+def _start_ticks(pid: int) -> str | None:
+    """When a process started, in the kernel's own count: together with its
+    number it names one process, also if the clock is set."""
+    try:
+        with open(f"/proc/{pid}/stat", encoding="ascii",
+                  errors="replace") as fh:
+            return fh.read().rpartition(")")[2].split()[19]
+    except (OSError, IndexError):
+        return None
+
+
+class UnitWatch:
+    """The state of the watched units, asked again and again, in one process
+    for all of them.
+
+    Not known is not down: when systemctl does not answer, the last known
+    state stands, for UNSURE_AFTER polls. After that the state is "unknown",
+    unless systemd's last word was that the unit does not run. Each status
+    also has
+      misses    polls in a row without an answer
+      unsure    so many that it should be said
+      known_at  when systemd last answered about it, None if never
+      gone      systemd does not answer, and the process it named has ended
+    """
+
+    def __init__(self, patience: int = UNSURE_AFTER):
+        self.patience = patience
+        self._last: dict[str, tuple[dict, str | None]] = {}
+        self._misses: dict[str, int] = {}
+        # An applied change refreshes the status while a poll may be running.
+        self._lock = threading.Lock()
+
+    def look(self, units: Sequence[str], between: bool = False) -> list[dict]:
+        """`between`: a look between two polls, for a page or after a change.
+        That one does not count as another miss."""
+        units = list(units)
+        shown = show_units(units, _STATUS)
+        with self._lock:
+            return [self._one(unit, props or {}, between)
+                    for unit, props in zip(units, shown, strict=True)]
+
+    def _one(self, unit: str, props: dict[str, str], between: bool) -> dict:
+        if props.get("ActiveState"):
+            sv = {**_status(unit, props), "misses": 0, "unsure": False,
+                  "known_at": time.time(), "gone": False}
+            self._misses[unit] = 0
+            self._last[unit] = dict(sv), (_start_ticks(sv["pid"])
+                                          if sv["pid"] else None)
+            return sv
+        n = self._misses[unit] = max(1, self._misses.get(unit, 0)
+                                     + (0 if between else 1))
+        unsure = n >= self.patience
+        if unit not in self._last:
+            return {**_status(unit, {}), "misses": n, "unsure": unsure,
+                    "known_at": None, "gone": False}
+        was, ticks = self._last[unit]
+        sv = {**was, "misses": n, "unsure": unsure}
+        if sv["pid"] and _same_process(sv["pid"], ticks):
+            started = process_start_time(sv["pid"])
+            sv.update(started_at=started, uptime_s=(
+                time.time() - started if started else None))
+        elif sv["pid"]:
+            # What systemd said last cannot be true any more.
+            sv.update(active_state="unknown", sub_state="", pid=0,
+                      started_at=None, uptime_s=None, start_key="", gone=True)
+        if unsure and unit_state(sv["active_state"], sv["sub_state"],
+                                 sv["pid"]) != "down":
+            sv.update(active_state="unknown", sub_state="")
+        sv.update(judged(sv["active_state"], sv["sub_state"], sv["pid"]))
+        return sv
 
 
 def accepts_connections(pid: int, port: int = 443) -> bool | None:
@@ -212,8 +314,16 @@ def before_last_stop(unit: str, lines: int = 10) -> dict:
     The unit's own log only says that systemd stopped it. Who asked for it
     (a timer, a cron job, somebody's shell) is in the lines before that.
     """
-    props = _systemctl_show(unit, ["ActiveExitTimestampMonotonic",
-                                   "InactiveEnterTimestampMonotonic"])
+    props = show_units([unit], ["ActiveExitTimestampMonotonic",
+                                "InactiveEnterTimestampMonotonic"])[0]
+    if props is None:
+        # Not the same as a unit that was never stopped.
+        return {"unit": unit, "stopped_at": None, "lines": [],
+                "error": i18n.M(
+                    f"systemctl did not answer, so it is not known when "
+                    f"{unit} was last stopped. Try again.",
+                    f"systemctl جواب نداد، پس معلوم نیست {unit} آخرین بار کِی "
+                    "متوقف شده. دوباره امتحان کن.")}
     leaving = _number(props, "ActiveExitTimestampMonotonic")
     stopped = _number(props, "InactiveEnterTimestampMonotonic")
     # "Active" ends when the stop begins, which is the moment we want. A unit

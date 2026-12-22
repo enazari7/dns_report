@@ -518,6 +518,9 @@ const STR = {
   'ov.answering': ['answering', 'پاسخ می‌دهد'],
   'ov.noAnswer': ['no answer', 'بی‌پاسخ'],
   'ov.postStart': ['up, still starting', 'روشن، در حال تکمیل'],
+  'ov.notChecked': ['could not be checked', 'وضعیت نامعلوم'],
+  'ov.proxyUnsure': ['Could not be checked', 'وضعیت نامعلوم'],
+  'ov.lastAnswer': ['systemd last answered %w', 'آخرین جواب systemd: %w'],
   'ov.unmanaged': ['up, outside systemd', 'روشن، خارج از systemd'],
   'ov.noDns': ['no reply to a DNS query to %a', 'پرس‌وجوی DNS به %a بی‌جواب ماند'],
   'ov.lastStart': ['last start %w', 'آخرین شروع %w'],
@@ -1796,7 +1799,7 @@ function renderUnproxied(d) {
   if (!d) return;
   const tb = $('dbgUnproxied');
   if (d.error) {
-    tb.innerHTML = emptyRow(5, t('dbg.grepqFailed') + ': ' + d.error, 'error');
+    tb.innerHTML = emptyRow(5, t('dbg.grepqFailed') + ': ' + msg(d.error), 'error');
     return;
   }
   const rows = d.unproxied || [];
@@ -2250,7 +2253,7 @@ function renderLookup(d) {
     `<dt>${t('lk.bareRoot')}</dt><dd>${d.is_bare_root ? t('word.yes') : t('word.no')}</dd>` +
     `<dt>${t('lk.resolver')}</dt><dd>${d.resolver ? esc(d.resolver) : t('set.hidden')}</dd>` +
     `<dt>${t('lk.expected')}</dt><dd>${esc(d.spoof_ip || '—')}</dd>` +
-    `<dt>${t('lk.spoofedTo')}</dt><dd>${d.spoofed_now ? esc((d.spoofed_to || []).join(', ')) : t('word.no')}</dd>` +
+    `<dt>${t('lk.spoofedTo')}</dt><dd>${d.spoofed_now ? esc((d.spoofed_to || []).join(', ')) : d.spoofed_now == null ? t('ov.unknown') : t('word.no')}</dd>` +
     '</dl>');
 
   parts.push('</div><div class="card"><dl class="kv">');
@@ -2259,7 +2262,7 @@ function renderLookup(d) {
     const ans = (r.answers || []).length ? esc(r.answers.join('\n')).replace(/\n/g, '<br>') : t('lk.noAnswer');
     const note = (qt !== 'A' && d.is_proxied && (r.answers || []).length)
       ? ` <span class="tag bad">${t('lk.shouldSuppress')}</span>` : '';
-    parts.push(`<dt>dig ${qt}</dt><dd>${r.error ? esc(r.error) + '<br>' : ''}${ans}${note}</dd>`);
+    parts.push(`<dt>dig ${qt}</dt><dd>${r.error ? esc(msg(r.error)) + '<br>' : ''}${ans}${note}</dd>`);
   });
   parts.push('</dl>');
 
@@ -2751,7 +2754,7 @@ async function showLastStop(unit) {
   try {
     const r = await api(`/api/services/${encodeURIComponent(unit)}/last-stop`);
     if (!current()) return;
-    const said = r.stopped_at ? t('logs.lastStop', { u: unit, w: dateTime(r.stopped_at) })
+    const said = r.error ? msg(r.error) : r.stopped_at ? t('logs.lastStop', { u: unit, w: dateTime(r.stopped_at) })
       : t('logs.noStop', { u: unit });
     // The log box is left-to-right; a Persian sentence in it is not.
     out.textContent = (LANG === 'fa' ? `\u2067${said}\u2069` : said) +

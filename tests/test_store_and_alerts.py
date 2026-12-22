@@ -706,3 +706,220 @@ def test_the_webhook_address_is_hidden_like_a_token(cfg, tmp_path):
     hc = HealthCenter(cfg, NullStore(), None)
     got = hc._without_secrets({"x": f"curl {cfg.alerts_webhook_url} said"})
     assert got == {"x": "curl *** said"}
+
+
+# --------------------------------------------------------------------------
+# one failure is not the end of the history (1.9.6)
+# --------------------------------------------------------------------------
+
+def locked(store, monkeypatch, *words):
+    """Statements with one of these words fail, as on a locked file."""
+    import sqlite3
+    real, on = store._conn, [True]
+
+    class Conn:
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+        def __enter__(self):
+            return real.__enter__()
+
+        def __exit__(self, *exc):
+            return real.__exit__(*exc)
+
+        def execute(self, sql, *a):
+            if on[0] and any(w in sql for w in words):
+                raise sqlite3.OperationalError("database is locked")
+            return real.execute(sql, *a)
+        executemany = execute
+    monkeypatch.setattr(store, "_conn", Conn())
+    return on
+
+
+def test_one_failed_write_does_not_make_the_history_unreadable(
+        store, monkeypatch, capsys):
+    on = locked(store, monkeypatch, "health_checks")
+    store.save_check("dns", 1.0, "{}")
+    assert store.stats()["error"] is None
+    assert "database is locked" in capsys.readouterr().out     # said once
+    on[0] = False
+    store.save_check("dns", 2.0, "{}")
+    on[0] = True
+    store.save_check("dns", 3.0, "{}")
+    assert store.stats()["error"] is None
+
+
+def test_a_failure_that_lasts_shows_until_it_is_over(store, monkeypatch):
+    """Also while everything else goes on working."""
+    on = locked(store, monkeypatch, "health_checks")
+    for _ in range(3):
+        store.save_check("dns", 1.0, "{}")
+        store.audit("admin", "add", "applied", "x.example.com")
+        store.open_events()
+        assert store.audit_log()
+    assert store.stats()["error"] == "database is locked"
+    on[0] = False
+    store.save_check("dns", 1.0, "{}")
+    assert store.stats()["error"] is None
+
+
+@pytest.mark.parametrize("word, call", [
+    ("ping_", lambda s: s.add_ping([("icmp:x@", 60, b"\1\0")])),
+    ("domain_registry", lambda s: s.note_domains([{"name": "a.example"}])),
+    ("traffic", lambda s: s.add_traffic([{"ts": 1.0, "client_ip": "x"}])),
+    ("samples", lambda s: s.add_samples([{"ts": 60}])),
+    ("FROM events", lambda s: s.open_events())])
+def test_each_kind_of_statement_that_keeps_failing_is_said(
+        store, monkeypatch, word, call):
+    locked(store, monkeypatch, word)
+    call(store)
+    assert store.error is None
+    call(store)
+    assert store.error == "database is locked"
+
+
+def test_what_failed_and_is_not_tried_again_is_forgotten(store, monkeypatch):
+    from smartdns_dash import store as storemod
+    clock = [1000.0]
+    monkeypatch.setattr(storemod.time, "monotonic", lambda: clock[0])
+    locked(store, monkeypatch, "acked_at")
+    store.ack_event(1)
+    store.ack_event(1)
+    assert store.error
+    clock[0] += storemod.FAILED_KEPT_S + 1
+    assert store.error is None
+
+
+def test_a_database_that_cannot_be_opened_is_said(tmp_path):
+    (tmp_path / "file").write_text("")
+    s = Store(str(tmp_path / "file" / "h.db"))
+    assert not s.enabled and str(tmp_path) in s.error
+
+
+def test_an_audit_row_that_was_not_written_is_said(store, monkeypatch):
+    assert store.audit("admin", "add", "applied") is None
+    locked(store, monkeypatch, "INTO audit")
+    assert store.audit("admin", "add", "applied") == "database is locked"
+
+
+# --------------------------------------------------------------------------
+# a clock that was wrong for a while (1.9.6)
+# --------------------------------------------------------------------------
+
+DAY = 86400
+
+
+@pytest.fixture
+def clocked(store, monkeypatch):
+    """[wall clock, the time that passed], and rows of the last ten days."""
+    from smartdns_dash import resources
+    from smartdns_dash import store as storemod
+    now = time.time()
+    clock = [now, 500.0]
+    for mod in (storemod, resources):
+        monkeypatch.setattr(mod.time, "time", lambda: clock[0])
+        monkeypatch.setattr(mod.time, "monotonic", lambda: clock[1])
+    for day in range(10):
+        at = now - day * DAY
+        store.audit("admin", "add", "applied", now=at)
+        store.add_ping([("icmp:198.51.100.40@", int(at), b"\1\0")])
+        store.add_traffic([{"ts": at, "client_ip": "198.51.100.20",
+                            "sni": "a.example"}])
+
+    def goes_on(seconds, ahead=0.0):
+        """Like the status poll: prune() is asked all the time."""
+        clock[0] += ahead
+        for _ in range(int(seconds // 600)):
+            clock[0] += 600
+            clock[1] += 600
+            store.prune()
+
+    def left():
+        return {t: store._query(f"SELECT COUNT(*) AS n FROM {t}")[0]["n"]
+                for t in ("audit", "ping_minutes", "traffic", "sni_traffic")}
+    store.begin_run()
+    goes_on(1200)
+    assert set(left().values()) == {10}
+    return clock, goes_on, left
+
+
+@pytest.mark.parametrize("wrong_for", [600, 7200, DAY - 3600])
+def test_a_clock_weeks_ahead_does_not_delete_the_history(clocked, wrong_for):
+    clock, goes_on, left = clocked
+    goes_on(wrong_for, ahead=28 * DAY)
+    assert set(left().values()) == {10}
+    goes_on(2 * DAY, ahead=-28 * DAY)
+    assert set(left().values()) == {10}
+
+
+def test_a_restart_while_the_clock_is_ahead_deletes_nothing(clocked, store):
+    clock, goes_on, left = clocked
+    goes_on(3600, ahead=28 * DAY)
+
+    def restart(off=0.0, ahead=0.0):
+        from smartdns_dash.resources import ClockGuard
+        store.end_run()
+        clock[0] += off + ahead
+        clock[1] = 50.0                         # the machine as well
+        store.clock, store._last_prune = ClockGuard(), float("-inf")
+        store.begin_run()
+    restart(off=5)
+    goes_on(3600)
+    assert set(left().values()) == {10}
+    restart(ahead=-28 * DAY)
+    goes_on(3600)
+    assert set(left().values()) == {10}
+    # Jumped while it was off.
+    goes_on(2 * DAY)
+    restart(ahead=28 * DAY)
+    goes_on(7200)
+    assert set(left().values()) == {10}
+
+
+def test_what_is_old_goes_again_a_day_later(clocked):
+    clock, goes_on, left = clocked
+    goes_on(3600, ahead=28 * DAY)
+    goes_on(DAY + 3600, ahead=-28 * DAY)        # right again for a day
+    assert set(left().values()) == {10}
+    goes_on(6 * DAY)                            # and fourteen days are kept
+    assert max(left().values()) < 10
+    # A clock that stays ahead is the clock.
+    goes_on(DAY + 7200, ahead=28 * DAY)
+    assert left()["audit"] == 0
+
+
+def test_an_hour_between_two_prunes_is_an_hour_that_passed(clocked, store):
+    """After a clock that was ahead, the next one waited until that late."""
+    clock, goes_on, left = clocked
+    clock[0] += 28 * DAY
+    store.prune(force=True)
+    store.audit("admin", "add", "applied", now=clock[0] - 60 * DAY)
+    clock[0] -= 28 * DAY
+    store.audit("admin", "add", "applied", now=clock[0] - 60 * DAY)
+    goes_on(DAY + 7200)
+    assert left()["audit"] == 0
+
+
+def test_the_samples_follow_the_same_guard(clocked, store, monkeypatch):
+    from smartdns_dash import resources
+    clock, goes_on, left = clocked
+    goes_on(DAY)                        # the first day of a new history
+    s = resources.Sampler(store)
+    asked = []
+    monkeypatch.setattr(store, "add_samples",
+                        lambda rows, prune=True: asked.append(prune))
+    s.sample()
+    for ahead in (0, 28 * DAY):
+        clock[0] += ahead
+        for _ in range(5):
+            clock[0] += 60
+            clock[1] += 60
+            s.sample()
+    # A new process does not see the jump, but the store knows of it.
+    store.clock.distrust()
+    s = resources.Sampler(store)
+    for _ in range(6):
+        clock[0] += 60
+        clock[1] += 60
+        s.sample()
+    assert asked == [True, False, False]
