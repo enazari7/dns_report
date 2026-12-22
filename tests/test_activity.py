@@ -2676,12 +2676,24 @@ def test_activity_on_when_on_changes_nothing(act_cfg, monkeypatch, capsys):
 
     def never(*a, **k):
         raise AssertionError("must not run")
-    monkeypatch.setattr(coll, "open_capture", never)
+    from smartdns_dash.activity import control
+    tested = []
+    monkeypatch.setattr(control, "self_test", lambda cfg: tested.append(1)
+                        or (True, "the network capture opens on eth-test"))
     monkeypatch.setattr(settings, "write", never)
     monkeypatch.setattr(identity, "restart_service", never)
     assert main(["-c", str(path), "activity", "on"]) == 0
-    assert "the activity log is on already; nothing was changed" in \
-        capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "the activity log is on already; nothing was changed" in out
+    assert "self-test: the network capture opens on eth-test" in out
+    assert tested == [1]
+    assert path.read_text() == before
+    # A capture that does not open is said, and still nothing changes.
+    monkeypatch.setattr(control, "self_test", lambda cfg: (
+        False, "cannot open the network capture on nosuch0"))
+    assert main(["-c", str(path), "activity", "on"]) == 2
+    assert ("refused, nothing was changed: cannot open the network capture "
+            "on nosuch0") in capsys.readouterr().err
     assert path.read_text() == before
     s = Store(str(act_cfg.history_path), 14)
     assert [e for e in s.audit_log(limit=10)

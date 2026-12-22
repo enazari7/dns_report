@@ -61,7 +61,13 @@ def run(cfg, args, audit: Callable) -> int:
         return _status(cfg)
     if (args.cmd == "activity" and args.activity_cmd == "on"
             and cfg.activity_enabled):
-        # Nothing to do: no self-test, no write, no restart.
+        # Nothing to switch: no write, no audit, no restart. The self-test
+        # still says whether the capture opens, as `activity on` always has.
+        ok, why = control.self_test(cfg)
+        if not ok:
+            print(f"refused, nothing was changed: {why}", file=sys.stderr)
+            return 2
+        print(f"  self-test: {why}")
         print("the activity log is on already; nothing was changed")
         return 0
     if (args.cmd == "logs-account" and args.logs_cmd == "remove"
