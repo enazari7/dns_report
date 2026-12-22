@@ -9,11 +9,18 @@ Two threads. The capture thread only reads: the packets from the kernel's
 ring (which holds about eight seconds of answers; capture.RETIRE_MS) and the
 proxy's log lines, into memory. The writer thread, at the lowest priority,
 does the rest: every minute it writes what was collected and merges the hour
-that is over, every hour it archives days older than `hot_days`, deletes
-those older than `keep_days`, and looks at the disk. Archiving a busy day
+that is over, every hour it deletes days older than `keep_days` and looks at the
+disk, and archives a day older than `hot_days` when it is time for one
+(store.Pace: at the server's quietest hour). Archiving a busy day
 takes a minute or more; the reading never waits for it, and the writing goes
 on in the middle of it (`_between`). Asked to stop, it gives the archiving
 up: the day is still there, and the next start begins it again.
+
+In the proxy's logs it goes on where the recorder before it stopped, also
+one that was killed, with each connection recorded once (store.POSITION).
+What came while none ran is read back by the writer thread, a little at a
+time (`_step_back`), beside what comes now; the DNS answers of that time are
+gone, as nobody saw them.
 
 An error with the files ends nothing. A day that cannot be archived or
 deleted stays as it is and is named in the status; what cannot be written
@@ -69,6 +76,12 @@ HOUSEKEEPING_S = 3600
 # A day whose file is damaged is tried again after this long (and at each
 # start), not every hour: reading up to the damage may take a minute.
 DAMAGED_RETRY_S = 86400
+# Reading back what the proxy logged while no recorder ran: this share of the
+# writer thread's time, and written whenever so many rows wait.
+BACK_SHARE = 0.2
+BACK_ROWS = 50_000
+# How long the head of the Logs place says what was left out of it.
+LEFT_KEPT_S = 7 * 86400
 STATUS = "status.json"
 LOCK = "recorder.lock"
 NOTES = "notes.json"
@@ -172,11 +185,13 @@ def _result(rec: dict) -> int:
 
 
 def write_file(cfg: Config, st: dict) -> None:
+    """With the version, since 1.9.6: a file without one says that an older
+    recorder was the last to run here."""
     path = status_path(cfg)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         os.chmod(tmp, 0o600)
-        json.dump(st, fh)
+        json.dump({"version": __version__, **st}, fh)
     os.replace(tmp, path)
 
 
@@ -248,11 +263,13 @@ class Collector:
         except BaseException:
             self.cap.close()
             raise
-        self.tail = slog.MultiTailer({"https": cfg.https_log,
-                                      "http": cfg.http_log}, from_end=True)
-        # Open the logs now: what is written from here on is recorded, what
-        # was there before is not (it is not known which minute it was).
-        self.tail.read_new()
+        self.tail = slog.MultiTailer(cfg.log_files, from_end=True)
+        # What was left out of what is read back, for a while.
+        self.left: list[dict] = []
+        # The days it writes to meanwhile, and whether it has just ended.
+        self._back_days: set[str] = set()
+        self._told_back = False
+        self.back_rows = 0
         self._list_mtime = -1.0
         self._listed: frozenset[str] = frozenset()
         self._refresh_list()
@@ -266,6 +283,10 @@ class Collector:
         # (when, kernel packets, kernel drops, rows dropped) at each status.
         self._marks: collections.deque = collections.deque()
         self.last_housekeeping: list[dict] = []
+        # What is too old, by a clock that may be wrong; and when the next of
+        # several days that wait is archived (by `timer`), if not at the hour.
+        self.time = store.Clock(self.base, self.timer)
+        self._next_day: float | None = None
         # What goes wrong now, and since when: {what: {"why", "since"}}.
         self.trouble: dict[str, dict] = {}
         # Days left as they are: {day: {"why", "what", "damaged", "ts"}}.
@@ -277,6 +298,64 @@ class Collector:
         self._cv = threading.Condition()
         self._quit = False
         self._failed: BaseException | None = None
+        self._open_logs()
+
+    # -- the proxy's logs ----------------------------------------------
+    def _open_logs(self) -> None:
+        """What is written from here on is recorded, and what was written
+        since the recorder before this one stopped is read back. Without one
+        (the first start, recording switched on again, or an older version
+        in between) nothing that was there before is."""
+        try:
+            self._go_on()
+        except Exception as exc:  # noqa: BLE001 - recording comes first
+            print("activity log: cannot go on in the proxy's logs where the "
+                  f"last recorder stopped: {store.said(exc)}", flush=True)
+            self.tail = slog.MultiTailer(self.cfg.log_files)
+            self.tail.resume(None)
+            # Later than any state that could not be understood.
+            self.writer.go_on(store.Resume(seq=int(time.time() * 1000)))
+            self._keep_logs([], back=True)
+
+    def _go_on(self) -> None:
+        at = store.find_position(self.base)
+        old = read_status(self.cfg)
+        if at.state and old and "version" not in old:
+            at = store.Resume(days=at.days, conns=at.conns, seq=at.seq)
+        self.writer.go_on(at)
+        self.tail.resume(at.state)
+        self.left = [e for e in (at.state or {}).get("left") or []
+                     if e["to"] > self.clock() - LEFT_KEPT_S]
+        # Written for some days and not for others when it was killed.
+        rows: list[tuple] = []
+        for older, only in at.again:
+            for r in self._rows(self.tail.rows_of(slog.read_between(
+                    older, at.state))):
+                day = store.day_of(r[0])
+                if day in only if only is not None else day not in at.named:
+                    rows.append(r)
+        self._keep_logs(rows, back=True)
+        if not rows:
+            # From now on this is where a next one goes on. (With rows, the
+            # writer thread writes them first: the day files are its own.)
+            self._try("write", self.writer.flush)
+
+    def _keep_logs(self, rows: list[tuple], back: bool = False) -> None:
+        """Rows of the logs, and how far they are read with them."""
+        self.left += self.tail.left
+        self.tail.left = []
+        logs = {"live": self.tail.live_state()}
+        if back:
+            logs.update(back=self.tail.back_state(), left=self.left)
+        self.writer.add_conns(rows, **logs)
+
+    @staticmethod
+    def _rows(recs: list[dict]) -> list[tuple]:
+        # The proxy logs a connection when it ends; the day file says
+        # whether its start or its end is kept (store.conn_time).
+        return [(rec["ts"], rec["client_ip"], safe_name(rec["sni"] or ""),
+                 rec["from_origin"], rec["to_origin"], rec["duration"],
+                 _result(rec)) for rec in recs]
 
     # -- what counts as proxied ----------------------------------------
     def _refresh_list(self) -> None:
@@ -306,19 +385,31 @@ class Collector:
                             proxied)
 
     def read_log(self) -> int:
-        n = 0
-        for rec in self.tail.read_new():
-            if self.capped:
-                self.not_kept += 1
-                continue
-            # The proxy logs a connection when it ends; the day file says
-            # whether its start or its end is kept (store.conn_time).
-            self.writer.add_conn(rec["ts"], rec["client_ip"],
-                                 safe_name(rec["sni"] or ""),
-                                 rec["from_origin"], rec["to_origin"],
-                                 rec["duration"], _result(rec), ended=True)
-            n += 1
-        return n
+        rows = self._rows(self.tail.read_new())
+        if self.capped:
+            self.not_kept += len(rows)
+            rows = []
+        self.writer.add_conns(rows, live=self.tail.live_state())
+        return len(rows)
+
+    def _step_back(self) -> bool:
+        """The next piece of what the proxy logged while no recorder ran.
+        False: there is none, or nothing is kept now."""
+        if self.capped or not self.tail.behind \
+                or self.writer.pending >= 2 * BACK_ROWS:    # it cannot write
+            return False
+        recs = self._rows(self.tail.read_back())
+        self._back_days.update({store.day_of(r[0]) for r in recs})
+        self.back_rows += len(recs)
+        self.left += self.tail.left
+        self.tail.left = []
+        self.writer.add_conns(recs, back=self.tail.back_state(),
+                              left=self.left)
+        if self.writer.pending >= BACK_ROWS or not self.tail.behind:
+            self._try("write", self.writer.flush)
+        if not self.tail.behind:
+            self._told_back = True          # the status file says so at once
+        return True
 
     # -- the minute and the hour ---------------------------------------
     def check_disk(self, make_room: bool = False) -> None:
@@ -353,13 +444,23 @@ class Collector:
         """What came since the last time, to the disk."""
         self._try("write", self.writer.flush)
         now = self.clock()
-        # A minute late: the last answers of the hour are in it by then.
-        self._try("merge", lambda: self.writer.compact(
-            int(now - 60) // 3600))
+        # A minute late: the last answers of the hour are in it by then. An
+        # hour that is still read back is merged when that is done, once.
+        before, back = int(now - 60) // 3600, self.tail.back_ts()
+        if back is None:
+            for day in self._back_days:
+                if os.path.exists(store.hot_path(self.base, day)) \
+                        and day != self.writer.frozen:
+                    self._try("merge", lambda day=day: self.writer.day(day))
+            self._back_days.clear()
+        else:
+            before = min(before, int(back) // 3600)
+        self._try("merge", lambda: self.writer.compact(before))
         # A day that is over is no longer written: close it.
         today = store.day_of(now)
         for day in self.writer.open_days():
-            if day < today and int(now) % 86400 > 120:
+            if day < today and int(now) % 86400 > 120 \
+                    and day not in self._back_days:
                 self._try("close", lambda day=day: self.writer.close_day(day))
 
     def minute(self) -> None:
@@ -382,13 +483,15 @@ class Collector:
         total = total or (self.disk or {}).get("total_bytes") or store.disk(
             self.base, self.cfg.activity_max_disk_percent)["total_bytes"]
         now = self.clock()
+        pace = store.Pace(need=(self.disk or {}).get("near") == "disk")
         try:
             done = store.housekeeping(
                 self.base, now, store.Policy.of(self.cfg), total,
                 self.writer.open_days, between=self._between,
                 skip=[d for d, e in self.bad_days.items()
                       if e["damaged"]
-                      and self.timer() - e["ts"] < DAMAGED_RETRY_S])
+                      and self.timer() - e["ts"] < DAMAGED_RETRY_S],
+                pace=pace, clock=self.time)
         finally:
             self.writer.frozen = ""
         for e in done:
@@ -402,6 +505,7 @@ class Collector:
                 "why", "what", "damaged")} | {"ts": self.timer()}
         have = store.days(self.base)
         self.bad_days = {d: e for d, e in self.bad_days.items() if d in have}
+        self._next_day = self.timer() + pace.STEADY_S if pace.more else None
         self.last_housekeeping = (self.last_housekeeping + done)[-20:]
 
     def hour(self) -> None:
@@ -454,6 +558,10 @@ class Collector:
                 **self.bad_days},
             "interfaces": self.where.as_dict(),
             "last_answer": self.last_answer,
+            # What the proxy logged while no recorder ran, being read back.
+            "read_back": {"bytes_left": self.tail.behind,
+                          "from": self.tail.back_ts(),
+                          "rows": self.back_rows, "left_out": self.left},
         }
 
     def write_status(self) -> None:
@@ -477,20 +585,30 @@ class Collector:
         """The writer thread: everything that touches the day files. Its
         connections are its own; it closes them when it ends."""
         search.low_priority()
+        rest = 0.0                      # until the next piece is read back
         try:
             while True:
                 with self._cv:
                     while not self._work and not self._quit:
-                        self._cv.wait()
+                        if not self._cv.wait(rest):
+                            break           # time for a piece of what was
                     if self._quit:
                         self._work.discard("hour")  # not on the way out
-                    if not self._work:
-                        return
+                        if not self._work:
+                            return
                     work, self._work = self._work, set()
                 if "minute" in work:
                     self.minute()
                 if "hour" in work:
                     self.hour()
+                if not work:
+                    began = time.monotonic()
+                    if self._step_back():
+                        took = time.monotonic() - began
+                        rest = max(0.02, took * (1 / BACK_SHARE - 1))
+                    else:
+                        # Nothing now; stopped at a limit, perhaps later.
+                        rest = FLUSH_S if self.tail.behind else None
         except store.Stopped:
             pass                        # an archiving given up: the end
         except BaseException as exc:  # noqa: BLE001 - the capture ends too
@@ -523,6 +641,12 @@ class Collector:
                     self.ask("minute")
                     self.write_status()
                     next_minute = now + FLUSH_S
+                if self._told_back:
+                    self._told_back = False
+                    self.write_status()
+                if self._next_day is not None and now >= self._next_day:
+                    self._next_day = None
+                    self.ask("hour")
                 if now >= next_hour:
                     self.ask("hour")
                     next_hour = now + HOUSEKEEPING_S

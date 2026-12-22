@@ -39,6 +39,8 @@
     'lg.todayLog': ['Today since %t, when the log\'s day began', 'امروز از %t، وقتی روز لاگ شروع شد'],
     'lg.todayLogHint': ['Today\'s log file was begun by an older version, which did not count by the hour: these numbers start at midnight UTC, %t in this server\'s time. From tomorrow they are of this server\'s day.',
       'فایل امروز لاگ را نسخهٔ قدیمی‌تری شروع کرده که ساعت‌به‌ساعت نمی‌شمرد: این عددها از نیمه‌شب UTC شروع می‌شوند، %t به وقت این سرور. از فردا مال روز همین سرور‌اند.'],
+    'lg.todayArchHint': ['The log\'s day before this one was archived early, to stay under the size limit, and an archived day does not count by the hour: these numbers start at midnight UTC, %t in this server\'s time.',
+      'روز قبلی لاگ زودتر بایگانی شده تا لاگ زیر حد اندازه بماند، و روز بایگانی ساعت‌به‌ساعت نمی‌شمرد: این عددها از نیمه‌شب UTC شروع می‌شوند، %t به وقت این سرور.'],
     'lg.gap': ['Days recorded before this server first ran version 1.9.0 (%d) may miss some rows: until then, a restart of the dashboard overwrote what had been recorded earlier in that hour.',
       'روزهایی که پیش از نخستین اجرای نسخهٔ 1.9.0 روی این سرور (%d) ثبت شده‌اند ممکن است چند ردیف کم داشته باشند: تا آن موقع، راه‌اندازی دوبارهٔ داشبورد آن‌چه را پیش‌تر در همان ساعت ثبت شده بود رونویسی می‌کرد.'],
     'lg.gapOk': ['Got it', 'متوجه شدم'],
@@ -184,7 +186,7 @@
     'lg.s.noRate': ['nothing is recorded yet, so the size is not known.', 'هنوز چیزی ثبت نشده، پس اندازه معلوم نیست.'],
     'lg.s.delNow': ['%n days would be deleted now (%s): %d.', '%n روز همین حالا پاک می‌شود (%s): %d.'],
     'lg.s.delNone': ['Nothing would be deleted now.', 'همین حالا چیزی پاک نمی‌شود.'],
-    'lg.s.archNow': ['%n fast days would be archived now.', '%n روز سریع همین حالا بایگانی می‌شود.'],
+    'lg.s.archNow': ['%n fast days would be archived, one at a time.', '%n روز سریع بایگانی می‌شود، یکی‌یکی.'],
     'lg.s.stops': ['Recording would stop in about %n days.', 'ثبت حدود %n روز دیگر متوقف می‌شود.'],
     'lg.s.fastBig': ['The fast-search days alone (about %s) do not fit under the limit.', 'روزهای جست‌وجوی سریع به‌تنهایی (حدود %s) زیر حد جا نمی‌شوند.'],
     'lg.s.save': ['Save', 'ذخیره'],
@@ -223,8 +225,8 @@
     'lg.countsAll': ['The numbers are not filtered. The filter picks the addresses, those with at least one such answer or connection, and shows everything they did; the names and the chart count every address.',
       'عددها فیلتر نشده‌اند. فیلتر آدرس‌ها را انتخاب می‌کند، آن‌هایی که دست‌کم یک جواب یا اتصال این‌چنینی داشته‌اند، و همهٔ کارهایشان را نشان می‌دهد؛ نام‌ها و نمودار همهٔ آدرس‌ها را می‌شمارند.'],
     'lg.lost': ['Lost', 'از دست رفته'],
-    'lg.lostVal': ['%k answers dropped by the kernel, %m rows over memory or not written, %l late (since the recorder started)',
-      '%k جواب را کرنل دور ریخت، %m ردیف بیش از حافظه یا نوشته‌نشده، %l دیررس (از شروع ضبط‌کننده)'],
+    'lg.lostVal': ['%k answers dropped by the kernel, %m rows over memory or not written, %l late, %n while recording was stopped at its limit (since the recorder started)',
+      '%k جواب را کرنل دور ریخت، %m ردیف بیش از حافظه یا نوشته‌نشده، %l دیررس، %n وقتی ثبت در حدش متوقف بود (از شروع ضبط‌کننده)'],
     'act.theme': ['Light or dark', 'روشن یا تیره'],
     'act.signout': ['Sign out', 'خروج'],
     'act.title': ['Logs', 'لاگ‌ها'],
@@ -462,7 +464,8 @@
     const zone = mono(digits(td.zone || ''));
     const dayLabel = td.basis === 'log' ? t('lg.todayLog', { t: since })
       : td.early ? t('lg.todayEarly', { t: since }) : t('lg.today');
-    const dayHint = td.basis === 'log' ? t('lg.todayLogHint', { t: since })
+    const dayHint = td.basis === 'log' && td.why === 'archived' ? t('lg.todayArchHint', { t: since })
+      : td.basis === 'log' ? t('lg.todayLogHint', { t: since })
       : td.early ? t('lg.todayEarlyHint', { t: since, z: zone }) : t('lg.todayHint', { z: zone });
     const counted = (n) => (td.whole === false ? `<span title="${esc(t('lg.counting'))}">…</span>` : compact(n || 0));
     /* Drawn again every 15 s: the keyboard stays on the "?" it was on. */
@@ -478,7 +481,7 @@
         <dl class="lg-kv">
           <dt>${t('lg.lastAnswer')}</dt><dd>${H.last_answer ? t('lg.ago', { s: span(now - H.last_answer) }) : t('lg.never')}</dd>
           <dt>${t('lg.heartbeat')}</dt><dd>${H.heartbeat ? t('lg.ago', { s: span(Math.max(0, now - H.heartbeat)) }) : t('lg.never')}</dd>
-          ${isOp && H.losses && H.losses.any ? `<dt>${t('lg.lost')}</dt><dd class="${H.losses.warn ? 'bad' : ''}">${t('lg.lostVal', { k: num(H.losses.kernel_drops), m: num(H.losses.dropped + (H.losses.unwritten || 0)), l: num(H.losses.late) })}</dd>` : ''}
+          ${isOp && H.losses && H.losses.any ? `<dt>${t('lg.lost')}</dt><dd class="${H.losses.warn ? 'bad' : ''}">${t('lg.lostVal', { k: num(H.losses.kernel_drops), m: num(H.losses.dropped + (H.losses.unwritten || 0)), l: num(H.losses.late), n: num(H.losses.not_kept || 0) })}</dd>` : ''}
         </dl>
       </div>
       <div class="lg-blk lg-today">
@@ -1288,7 +1291,10 @@
   async function pick(name) {
     drop(PICKED);
     const me = PICKED = Object.assign(newView('lgPicked', pickedHtml), { name: name || NO_SNI });
-    await search(me, Object.assign({}, shownReq(SEARCH), { view: 'rows', domain: name }));
+    const req = Object.assign({}, shownReq(SEARCH), { view: 'rows', domain: name });
+    /* Without a name to search for: the rows that have none, not all. */
+    if (!name) req.filters = Object.assign({}, req.filters, { no_name: true });
+    await search(me, req);
     if (PICKED === me && me.res) $('lgPicked').scrollIntoView({ block: 'nearest' });
   }
 

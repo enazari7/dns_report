@@ -1266,6 +1266,7 @@ ACTIVITY_SHORT = {
     "day_damaged": M("a damaged day", "یک روز خراب"),
     "day_left": M("a day not archived", "یک روز بایگانی نشد"),
     "day_aside": M("a damaged file", "یک فایل خراب"),
+    "clock": M("the clock is far ahead", "ساعت خیلی جلو است"),
 }
 
 
@@ -1297,11 +1298,18 @@ def activity(look: Look) -> Result:
             "ضبط‌کننده در حال شروع است؛ تا خبر ندهد چیزی ثبت نمی‌شود"
             + (f" (قبلی ساعت {since['fa']} متوقف شد)." if since else ".")),
             data={"recording": False})
+    # Without a limit there is nothing it is a part of; and before the first
+    # whole day nobody can say how many days will fit.
+    size = M(used["en"], used["fa"]) if not h["disk"]["limit"] else M(
+        f"{used['en']} of {limit['en']}", f"{used['fa']} از {limit['fa']}")
+    kept = M(f"about {days} days kept.",
+             f"حدود {i18n.fa(days)} روز نگه داشته می‌شود.") \
+        if days is not None else M(
+        "how many days fit is known after the first whole day.",
+        "این‌که چند روز جا می‌شود پس از اولین روز کامل معلوم می‌شود.")
     return _judged(problems, M(
-        f"Recording on {where}: {used['en']} of {limit['en']}, about {days} "
-        "days kept.",
-        f"در حال ثبت روی {_ltr(where)}: {used['fa']} از "
-        f"{limit['fa']}، حدود {i18n.fa(days)} روز نگه داشته می‌شود."), [
+        f"Recording on {where}: {size['en']}, {kept['en']}",
+        f"در حال ثبت روی {_ltr(where)}: {size['fa']}، {kept['fa']}"), [
         M(f"Last heartbeat {age} seconds ago" if age is not None else
           "No heartbeat yet",
           f"آخرین ضربان {i18n.fa(age)} ثانیه پیش" if age is not None

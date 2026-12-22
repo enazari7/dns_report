@@ -1721,6 +1721,7 @@ def test_what_is_kept_follows_the_settings_while_nothing_records(
     base = act_cfg.activity_dir
     for n in (200, 40, 1):
         _fill(base, int(now) - 86400 * n, n_ips=3)
+    store.Clock(base).now(now)      # its clock is right: it ran until now
     act_cfg.activity_enabled = False
     st = AppState(act_cfg)
     st.ACTIVITY_TIDY_S = 3600
@@ -2096,13 +2097,21 @@ def test_an_export_is_a_job_that_stops_when_its_reader_goes_away(tmp_path):
         time.sleep(0.05)
     assert exp.job.done and exp.job.cancel.is_set()
     assert exp.count["rows"] < 4000
-    # It is one of the session's jobs: a third one cancels it, the oldest.
+    # It is a job of the session's: a third export cancels it, the oldest.
+    # Searches do not (R30): they cancel the oldest search.
     exp = search.Export(jobs, "me", base, q, limit=4000)
     go_on = threading.Event()
-    a = jobs.run("me", q, lambda c, p: (go_on.wait(20), {})[1])
-    jobs.run("me", q, lambda c, p: {})
-    assert exp.job.cancel.is_set() and not a.cancel.is_set()
+    a, b, _ = (jobs.run("me", q, lambda c, p: (go_on.wait(20), {})[1])
+               for _ in range(3))
+    assert a.cancel.is_set() and not b.cancel.is_set()
+    assert not exp.job.cancel.is_set()
+    others = [search.Export(jobs, "me", base, q, limit=4000)
+              for _ in range(2)]
+    assert exp.job.cancel.is_set() and not b.cancel.is_set()
+    assert not any(e.job.cancel.is_set() for e in others)
     go_on.set()
+    for e in others:
+        e.stop()
 
 
 def test_an_export_is_audited_when_it_starts(seeded, monkeypatch):
@@ -3291,6 +3300,7 @@ def _old_days(base, now, ages):
                       f"n{i}.example.com", 1, 0, True)
     w.flush()
     w.close()
+    store.Clock(base).now(now)      # its clock is right: it ran until now
     return [store.day_of(now - age * 86400) for age in ages]
 
 
@@ -4283,6 +4293,333 @@ def test_a_day_archived_or_deleted_after_it_was_listed(tmp_path,
     store.delete_day(base, DAY)
     for n, said in look():
         assert n == 0 and DAY in said[0]["en"]
+
+
+# --------------------------------------------------------------------------
+# 1.9.6: when old days are archived, and by which clock
+# --------------------------------------------------------------------------
+
+def _busy_days(base, now, ages, quiet):
+    """Fast days with rows in every hour of the server's clock, fewest in
+    the hour `quiet`."""
+    w = store.Writer(base)
+    for age in ages:
+        first = store._utc_midnight(store.day_of(now - age * 86400))
+        for h in range(24):
+            ts = first + h * 3600
+            n = 1 if time.localtime(ts).tm_hour == quiet else 5
+            for i in range(n):
+                w.add_dns(ts, CLIENT, f"n{i}.example.com", 1, 0, True)
+    w.flush()
+    w.close()
+    store.Clock(base).now(now)
+
+
+def _kinds_of(base):
+    return [e["kind"] for _, e in sorted(store.days(base).items())]
+
+
+def _local_hour(day_ts, hour):
+    """A moment of that day (UTC) at which the server's clock says `hour`."""
+    first = store._utc_midnight(store.day_of(day_ts))
+    return next(first + h * 3600 + 600 for h in range(24)
+                if time.localtime(first + h * 3600 + 600).tm_hour == hour)
+
+
+def test_an_old_day_is_archived_at_the_quietest_hour(tmp_path):
+    base = str(tmp_path)
+    pol = store.Policy(3, 100)
+    _busy_days(base, T0, range(1, 5), quiet=14)
+    for hour in (4, 13, 15, 14):
+        now = _local_hour(T0, hour)
+        pace = store.Pace()
+        done = store.housekeeping(base, now, pol, 0, pace=pace,
+                                  clock=store.Clock(base))
+        assert [d["action"] for d in done] == ["archived"] * (hour == 14)
+        assert not pace.more
+    assert _kinds_of(base) == ["archive", "hot", "hot", "hot"]
+
+
+def test_until_a_whole_day_is_known_the_quiet_hour_is_four(tmp_path):
+    base = str(tmp_path)
+    today = store.day_of(T0)
+    assert store.quiet_hour(base, store.days(base), today) == 4
+    # The day recording began has no rows before that: they say nothing.
+    _busy_days(base, T0, (1,), quiet=9)
+    assert store.quiet_hour(base, store.days(base), today) == 4
+    _busy_days(base, T0, (2,), quiet=9)
+    assert store.quiet_hour(base, store.days(base), today) == 9
+
+
+def test_no_day_stays_fast_for_ever(tmp_path):
+    """The server is never on at its quiet hour: two days late, it goes."""
+    base = str(tmp_path)
+    _busy_days(base, T0, range(1, 5), quiet=4)
+    pol, clock = store.Policy(3, 100), store.Clock(base)
+    at = _local_hour(T0, 12)
+    for later, want in ((0, "hot"), (1, "hot"), (2, "archive")):
+        clock.timer = lambda later=later: later * 86400.0
+        store.housekeeping(base, at + later * 86400, pol, 0,
+                           pace=store.Pace(), clock=clock)
+        assert _kinds_of(base)[0] == want
+
+
+def test_many_waiting_days_go_one_after_the_other_with_pauses(act_cfg,
+                                                              monkeypatch):
+    """Fewer fast days were asked for: not all at once, and not one a day."""
+    base, now = act_cfg.activity_dir, _local_hour(T0, 12)
+    act_cfg.activity_hot_days = 2
+    _busy_days(base, now, range(1, 12), quiet=4)
+    c = _recorder(act_cfg, now)
+    read = c.cap.read
+    # So slow that archiving a day takes it no more than some seconds.
+    c.cap.read = lambda *a, **kw: (time.sleep(0.0005), read(*a, **kw))[1]
+    at = []
+    real = store.archive_day
+    monkeypatch.setattr(store, "archive_day", lambda b, day, *a: (
+        at.append((day, c.timer())), real(b, day, *a))[1])
+    c.run(until=lambda: c.cap.t > now + 3500)
+    days = [d for d, _ in at]
+    # Those three days late or more go at once; the others wait their hour.
+    assert days == sorted(days) and len(days) == 7
+    times = [t for _, t in at]
+    assert all(b - a >= store.Pace.STEADY_S - 5 for a, b in zip(
+        times, times[1:], strict=False))
+    assert times[-1] - times[0] < 3600
+
+
+def test_a_full_disk_or_the_limit_does_not_wait_for_the_hour(tmp_path):
+    now, today = _local_hour(T0, 12), store.day_of(T0)
+
+    def done(name, limit=False, **pace):
+        base = str(tmp_path / name)
+        _busy_days(base, T0, range(1, 6), quiet=4)
+        first, *_ = sorted(store.days(base))
+        store.archive_day(base, first)
+        assert store.quiet_hour(base, store.days(base), today) == 4
+        gb = (store.dir_bytes(base) - 100) / store.GB if limit else 0
+        return [(d["action"], d["why"]) for d in store.housekeeping(
+            base, now, store.Policy(3, 100, max_gb=gb), 0,
+            pace=store.Pace(**pace), clock=store.Clock(base))]
+    old = [("archived", "older than the fast days")]
+    assert done("1") == []
+    assert done("2", need=True) == old
+    # It is enough: no archived day is deleted for one that only waits.
+    assert done("3", limit=True) == old
+
+
+def test_a_clock_set_far_ahead_deletes_nothing(act_cfg):
+    base, now = act_cfg.activity_dir, T0
+    _old_days(base, now, (50, 40, 1))
+    act_cfg.activity_keep_days, act_cfg.activity_hot_days = 60, 45
+    ahead = [0.0]
+    c = _recorder(act_cfg, now)
+    clock = c.clock
+    c.clock = lambda: clock() + ahead[0]
+    c.timer = clock                             # never set
+    c.hour()
+    had = {d: e["kind"] for d, e in store.days(base).items()}
+    ahead[0] = 400 * 86400
+    for _ in range(3):
+        type(c.cap).t += 3600
+        c.hour()
+        assert {d: e["kind"] for d, e in store.days(base).items()} == had
+    c.write_status()
+    found, tile, _ = _problems(act_cfg, c.clock())
+    assert found["clock"]["level"] == "warn"
+    assert "400 days" in found["clock"]["text"]["en"] and "clock" in tile["en"]
+    # Tomorrow it is believed: new settings still ask for the server's name.
+    from smartdns_dash.activity import control
+    pol = store.Policy.of(act_cfg)
+    assert control.preview(act_cfg, pol, c.clock())["needs_confirm"]
+    # Put right: nothing happened, and nothing is said.
+    ahead[0] = 0
+    type(c.cap).t += 3600
+    c.hour()
+    c.write_status()
+    assert {d: e["kind"] for d, e in store.days(base).items()} == had
+    assert "clock" not in _problems(act_cfg, c.clock())[0]
+
+
+def test_time_goes_on_while_the_clock_is_not_believed(tmp_path):
+    """Days still get too old at the pace of the real time meanwhile."""
+    t = [0.0]
+    clock = store.Clock(str(tmp_path), lambda: t[0])
+    ahead, hour = [0], 3600
+
+    def after(hours):
+        t[0] += hours * hour
+        wall = T0 + t[0] + ahead[0]
+        got = clock.now(wall)
+        assert clock.look(wall) == got
+        return got - T0 - t[0]              # against the time that passed
+    assert clock.now(T0) == T0
+    assert after(1) == 0
+    ahead[0] = 90 * 86400
+    assert [after(h) for h in (1, 12, 11)] == [0, 0, 0]
+    # Another jump begins the day of waiting again, also half an hour's.
+    ahead[0] += 1800
+    assert [after(h) for h in (1, 12, 11)] == [0, 0, 0]
+    assert after(1) == ahead[0]             # as the history: believed
+    # Set back it is right at once; a few minutes are no jump.
+    ahead[0] = 0
+    assert after(1) == 0
+    ahead[0] = 300
+    assert after(1) == 300
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_a_server_that_was_off_for_months_deletes_again_after_days(tmp_path,
+                                                                  known):
+    """`known`: 1.9.6 ran before; else only the days' names tell."""
+    base = str(tmp_path)
+    _old_days(base, T0, (150, 20, 0))
+    if not known:
+        os.unlink(os.path.join(base, store.Clock.FILE))
+    pol = store.Policy(30, 183)
+    back = T0 + 90 * 86400
+    # At once it would be both: too old by its own clock.
+    assert len([d for d in store.days(base)
+                if store._utc_midnight(d) < back - 183 * 86400]) == 1
+    hours = 0
+    while len(store.days(base)) == 3:
+        # A new process every ten hours, and the clock goes on.
+        if hours % 10 == 0:
+            t = [0.0]
+            clock = store.Clock(base, lambda t=t: t[0])
+        store.housekeeping(base, back + hours * 3600, pol, 0,
+                           pace=store.Pace(), clock=clock)
+        t[0] += 3600
+        hours += 1
+        assert hours < 100
+    assert 24 <= hours <= 30
+
+
+# --------------------------------------------------------------------------
+# 1.9.6: small findings
+# --------------------------------------------------------------------------
+
+def test_no_site_name_lists_the_rows_without_one(seeded):
+    base, now = seeded.activity_dir, int(time.time())
+    w = store.Writer(base)
+    w.add_conn(now - 60, CLIENT, "", 1, 1, 0.1, 2)
+    w.add_conn(now - 60, CLIENT, "named.example.com", 1, 1, 0.1, 0)
+    w.flush()
+    w.close()
+    with _app(seeded) as c:
+        _login(c, *LOGS)
+        body = {"ip": CLIENT, "range": "today"}
+        prof = _search(c, view="ip", **body)["result"]
+        none, = [n for n in prof["names"] if n["name"] == "(no SNI)"]
+        res = _search(c, view="rows", domain="", filters={"no_name": True},
+                      **body)["result"]
+        assert [r["name"] for r in res["rows"]] == [""] * none["conn"]
+        assert res["total"] == none["conn"] + none["dns"] >= 1
+        out = c.post("/api/activity/export", headers=c.h, json={
+            "view": "rows", "filters": {"no_name": True}, **body}).text
+        assert "named.example.com" not in out
+        assert len([x for x in out.splitlines() if ",conn," in x]) == \
+            none["conn"]
+    with _app(seeded) as c:
+        _login(c, *ADMIN)
+        assert any("without a name" in e["detail"] for e in _audit(c))
+
+
+@pytest.mark.parametrize("ip", [CLIENT, ""])
+def test_no_row_is_on_two_pages_when_an_hour_is_merged_between(tmp_path,
+                                                               monkeypatch,
+                                                               ip):
+    """A minute written in two parts is one row, before the hour is merged
+    and after; and one whose count grows is not a new one."""
+    base = str(tmp_path)
+    monkeypatch.setattr(search, "PAGE", 3)
+    monkeypatch.setattr(search.Paging.page, "__defaults__", (3,))
+    w = store.Writer(base)
+
+    def add(part):
+        for i in range(8):
+            for _ in range(part + i % 2):
+                w.add_dns(T0 + i, CLIENT, f"n{i}.example.com", 1, 0, True)
+        w.flush()
+    add(2)
+    add(1)
+    q = store.Query(T0 - 60, T0 + 60, ip)
+
+    def names(res):
+        return [(r["name"], r["count"]) for r in res["rows"]]
+    want = [(f"n{i}.example.com", 3 + 2 * (i % 2)) for i in range(8)]
+    one = search.search(base, q)
+    assert names(one) == want[:3] and one["total"] == 8
+    w.compact(T0 // 3600 + 1)
+    two = search.search(base, q, search.Paging.of(one["next"]))
+    assert names(two) == want[3:6]
+    add(1)
+    three = search.search(base, q, search.Paging.of(two["next"]))
+    assert [n for n, _ in names(three)] == ["n6.example.com",
+                                            "n7.example.com"]
+    w.close()
+
+
+def test_a_day_read_in_parts_is_not_sorted_first(tmp_path):
+    """The parts of an hour come together from the index: no second copy of
+    a day's rows is made to put them in order."""
+    base = str(tmp_path)
+    _fill(base, T0, n_ips=3)
+    plans = []
+    hd = store.HotDay(store.hot_path(base, DAY), DAY)
+    db = hd.db
+
+    class Db:
+        def execute(self, sql, args=()):
+            if sql.startswith("SELECT ip, hour, rows"):
+                plans.extend(r[3] for r in db.execute(
+                    "EXPLAIN QUERY PLAN " + sql, args))
+            return db.execute(sql, args)
+    hd.db = Db()
+    for ip in ("", CLIENT):
+        list(hd.rows(store.Query(T0 - 3600, T0 + 3600, ip)))
+    assert plans and not any("TEMP" in p for p in plans)
+    db.close()
+
+
+def test_today_says_that_yesterday_was_archived_early(tmp_path, monkeypatch):
+    from smartdns_dash.activity import overview
+    monkeypatch.setenv("TZ", "Asia/Tehran")
+    time.tzset()
+    try:
+        base = str(tmp_path)
+        now = store._utc_midnight(DAY) + 6 * 3600
+        w = store.Writer(base)
+        for t in (now - 7 * 3600, now):
+            w.add_dns(t, CLIENT, "a.example.com", 1, 0, True)
+        w.flush()
+        w.close()
+        got = overview.today_counts(base, store.days(base), now)
+        assert (got["basis"], got["answers"]) == ("local", 2)
+        store.archive_day(base, store.day_of(now - 86400))
+        got = overview.today_counts(base, store.days(base), now)
+        assert (got["basis"], got["why"], got["answers"]) == (
+            "log", "archived", 1)
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+def test_the_health_tile_without_a_limit_or_a_whole_day(act_cfg):
+    base, now = act_cfg.activity_dir, time.time()
+    act_cfg.activity_max_gb = act_cfg.activity_max_share = 0
+    _fill(base, int(now), n_ips=3)
+    c = coll.Collector(act_cfg, capture=FakeCapture, where=HERE)
+    c.write_status()
+    for days in (0, 1):
+        if days:
+            _fill(base, int(now) - 86400, n_ips=3)
+        _, tile, _ = _problems(act_cfg, now)
+        for lang, none in (("en", "None"), ("fa", "None")):
+            assert none not in tile[lang]
+        assert " of " not in tile["en"] and "0 B" not in tile["en"]
+        assert ("about 183 days kept" in tile["en"]) is bool(days), tile
+        assert ("after the first whole day" in tile["en"]) is not bool(days)
 
 
 def test_nothing_waits_while_the_logs_accounts_password_is_typed(

@@ -312,6 +312,12 @@ class AppState:
         self.feed: deque[dict] = deque(maxlen=cfg.feed_ring)
         self.feed_seq = 0
         self.tailer = slog.MultiTailer(cfg.log_files, from_end=True)
+        # How far the logs are counted in the history: as it was last kept
+        # there, and at the start of this run (before anything is kept). And
+        # the runs before which they are being read back (Store.add_traffic).
+        self._counted: dict | None = None
+        self._opened_at: dict | None = None
+        self._read_back: dict[str, float] = {}
         self.broadcaster = Broadcaster()
 
         # dnsdist
@@ -413,13 +419,13 @@ class AppState:
             self._pool, functools.partial(fn, *args))
 
     # -- feed ----------------------------------------------------------
-    def backfill(self, n: int = 200) -> None:
+    def backfill(self, n: int = 200, names: bool = True) -> None:
         """Seed the in-memory ring from the tail of the logs on startup.
 
-        These rows are fed to the domain registry but deliberately NOT to the
-        traffic rollups: the registry's first_seen only moves backwards so
-        replaying is harmless, whereas folding the same connections into a
-        bucket again on every restart would inflate the totals.
+        These rows are only shown. They are deliberately NOT fed to the
+        traffic rollups: folding the same connections into a bucket again on
+        every restart would inflate the totals. The domain registry gets
+        them (`names`) when it cannot get them from resume_logs().
         """
         rows = self.tailer.backfill(n)
         for rec in rows:
@@ -428,8 +434,84 @@ class AppState:
             self.feed.append(rec)
         seen = [{"name": r["sni"], "upstream": False, "client": r["client_ip"]}
                 for r in rows if r["sni"]]
-        if seen:
+        if seen and names:
             self.store.note_domains(seen)
+
+    def resume_logs(self) -> bool:
+        """Open the proxy's logs at their ends, and have what was written
+        since the run before this one stopped read back beside what comes
+        (_poll_logs), into the history alone. False: it is not known where
+        that was, or somebody else counted since; then nothing is."""
+        if not self.store.enabled:
+            if not self.cfg.history_enabled:
+                Store.forget_log_position(self.cfg.history_path)
+            self.tailer.resume(None)
+            return False
+        state = self.store.log_position()
+        try:
+            known = self.tailer.resume(state)
+        except Exception as exc:  # noqa: BLE001 - what comes goes first
+            print("cannot go on in the proxy's logs where the last run "
+                  f"stopped: {exc}", flush=True)
+            state, known = None, False
+            self.tailer = slog.MultiTailer(self.cfg.log_files)
+            self.tailer.resume(None)
+        # The pauses before this run, and before those that did not get to
+        # the end of it: counted from their beginning (0), or from the end
+        # of what is left out.
+        runs = {**((state or {}).get("runs") or {}),
+                (self.store.run_key() or ""): 0}
+        runs.pop("", None)
+        since = max((e["to"] for e in self.tailer.left), default=0)
+        self._read_back = {k: max(v, since) for k, v in runs.items()} \
+            if known else {}
+        self.tailer.left = []
+        # Kept before anything is read: a next run goes on from here.
+        self._opened_at = self._logs_at()
+        self._count_logs([])
+        return state is not None
+
+    def _logs_at(self) -> dict:
+        return {**self.tailer.state(), "runs": self._read_back}
+
+    def _count_logs(self, recs: list[dict], old: bool = False) -> bool:
+        """These connections into the history, with how far the logs are read
+        now. If that fails they are read again later: the log file keeps
+        them, not the memory. `old`: from before what is counted already."""
+        now = self._logs_at()
+        if not self.store.enabled or not recs and now == self._counted:
+            return True
+        if self.tailer.left:            # its file went as it was read back
+            self._read_back, self.tailer.left = {}, []
+            now = self._logs_at()
+        done = {} if self.tailer.behind else self._read_back
+        names = [{"name": r["sni"], "upstream": False,
+                  "client": r["client_ip"], **({"ts": r["ts"]} if old else {})}
+                 for r in recs if r["sni"]]
+        if done:
+            now = {**now, "runs": {}}
+        if self.store.add_traffic(recs, logs=now, names=names,
+                                  read_back=done):
+            if done:
+                self._read_back = {}
+            self._counted = now
+            return True
+        kept = self._counted or self._opened_at
+        if kept and not self.tailer.read_again(slog.read_between(kept, now)):
+            self._read_back = {}
+        return False
+
+    # What the proxy logged while the dashboard was off is read back beside
+    # what comes, for this long in each turn of _poll_logs, about a second:
+    # a fifth of one CPU.
+    READ_BACK_S = 0.2
+
+    def _read_logs_back(self, seconds: float) -> None:
+        """A turn of it: a few pieces, each kept as it is read."""
+        until = time.monotonic() + seconds
+        while self.tailer.behind and time.monotonic() < until:
+            if not self._count_logs(self.tailer.read_back(1 << 17), old=True):
+                return                      # tried again in the next turn
 
     def recent(self, limit: int = 200, client_ip: str = "",
                sni: str = "", problems_only: bool = False,
@@ -474,7 +556,7 @@ class AppState:
         self.health.rename_ping_keys()
         self._loop = asyncio.get_running_loop()
         self.trial.watch()
-        self.backfill(200)
+        self.backfill(200, names=not self.resume_logs())
         self._tasks = [
             asyncio.create_task(self._poll_logs()),
             asyncio.create_task(self._poll_grepq()),
@@ -492,6 +574,8 @@ class AppState:
         if self.cfg.activity_enabled:
             self._tasks.append(asyncio.create_task(self._run_collector()))
         elif os.path.isdir(self.cfg.activity_dir):
+            from .activity import store as activity_store
+            activity_store.forget_position(self.cfg.activity_dir)
             self._tasks.append(asyncio.create_task(self._tidy_activity()))
 
     async def stop(self) -> None:
@@ -621,6 +705,10 @@ class AppState:
         while True:
             try:
                 recs = await self._bg(self.tailer.read_new)
+                # Fold into time buckets for the charts, and note the SNIs
+                # so the domain registry outlives the dnsdist ring: before
+                # anything else can fail, as they are read now.
+                kept = await self._bg(self._count_logs, recs)
                 if recs:
                     batch = []
                     for r in recs:
@@ -629,14 +717,9 @@ class AppState:
                         self.feed.append(r)
                         batch.append(r)
                     await self.broadcaster.publish("feed", batch)
-                    # Fold into time buckets for the charts, and note the SNIs
-                    # so the domain registry outlives the dnsdist ring.
-                    await self._bg(self.store.add_traffic, batch)
-                    seen = [{"name": r["sni"], "upstream": False,
-                             "client": r["client_ip"]}
-                            for r in batch if r["sni"]]
-                    if seen:
-                        await self._bg(self.store.note_domains, seen)
+                if kept and self.tailer.behind:
+                    await self._bg(self._read_logs_back,
+                                   self.READ_BACK_S * interval)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - a poller must not die
@@ -1203,17 +1286,20 @@ class AppState:
     async def _tidy_activity(self) -> None:
         """While nothing records, what is kept still follows the settings:
         days past keep_days go, old fast days are archived, the size limit
-        holds. At start (a settings change restarts) and every hour."""
+        holds. At start (a settings change restarts) and every hour, or
+        sooner while several days wait to be archived (store.Pace)."""
         from .activity import search, store
+        clock = store.Clock(self.cfg.activity_dir)
 
         def work() -> list[dict]:
             search.low_priority()
-            return store.tidy(self.cfg)
+            return store.tidy(self.cfg, pace=pace, clock=clock)
         # Its own thread: the lowest priority stays with it, not with a
         # thread of the shared pool.
         pool = ThreadPoolExecutor(1, "activity-tidy")
         loop = asyncio.get_running_loop()
         while True:
+            pace = store.Pace()
             try:
                 done = await loop.run_in_executor(pool, work)
                 for e in (e for e in done if e["action"] == "failed"):
@@ -1226,7 +1312,8 @@ class AppState:
             except Exception as exc:  # noqa: BLE001 - said, tried again
                 print(f"activity log: housekeeping failed: "
                       f"{type(exc).__name__}: {exc}", flush=True)
-            await asyncio.sleep(self.ACTIVITY_TIDY_S)
+            await asyncio.sleep(pace.STEADY_S if pace.more
+                                else self.ACTIVITY_TIDY_S)
 
     async def _stop_collector(self) -> None:
         proc = self.collector_proc

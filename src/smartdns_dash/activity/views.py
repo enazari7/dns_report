@@ -45,6 +45,8 @@ class Filters:
     kind: str = "all"           # all | dns | conn
     side: str = "all"           # all | ours | upstream
     failed: bool = False
+    # The rows without a name: "(no site name)" in a profile (1.9.6).
+    no_name: bool = False
 
     @classmethod
     def of(cls, d: dict | None) -> Filters:
@@ -52,10 +54,13 @@ class Filters:
         kind = d.get("kind") if d.get("kind") in ("dns", "conn") else "all"
         side = d.get("side") if d.get("side") in ("ours", "upstream") \
             else "all"
-        return cls(kind, side, d.get("failed") is True)
+        return cls(kind, side, d.get("failed") is True,
+                   d.get("no_name") is True)
 
     def keep(self, r: dict) -> bool:
         if self.kind != "all" and r["kind"] != self.kind:
+            return False
+        if self.no_name and r["name"]:
             return False
         if self.side != "all":
             # A proxied connection went through us by definition.
@@ -66,7 +71,8 @@ class Filters:
 
     def describe(self) -> str:
         return (f"kind={self.kind} side={self.side}"
-                + (" failed-only" if self.failed else ""))
+                + (" failed-only" if self.failed else "")
+                + (" without a name" if self.no_name else ""))
 
 
 def failed(r: dict) -> bool:

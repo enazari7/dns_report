@@ -628,8 +628,9 @@ def create_app(cfg: Config) -> FastAPI:
             "client_ip": client_ip,
             "bucket_seconds": _bucket_seconds(),
             "series": state.store.traffic_series(hours, client_ip),
-            "down": state.store.pauses(time.time() - hours * 3600,
-                                       time.time()),
+            # Not a pause of which the proxy's logs told afterwards.
+            "down": state.store.traffic_pauses(time.time() - hours * 3600,
+                                               time.time()),
             "top_clients": state.store.top_talkers(hours),
             "top_snis": state.store.top_snis(hours),
             "problem_rate": state.store.problem_rate(minutes=hours * 60),

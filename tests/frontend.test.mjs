@@ -2518,6 +2518,38 @@ test('after a pause the badge, the number and the Lost cell say that too little 
   assert.ok(titles('en', held(null)).every((title) => !/Too little/.test(title)));
 });
 
+/* 1.9.6, the activity log's small findings */
+test('"(no site name)" in a profile asks for the rows without a name, with its filters', async () => {
+  const L = await bothViews(['search']);
+  await L.press({ lgModeBtn: 'search' });
+  await L.press({ lgPick: '(no SNI)' });
+  const none = await L.asked();
+  assert.deepEqual([none.body.view, none.body.ip, none.body.domain, none.body.filters.no_name], ['rows', '192.0.2.2', '', true]);
+  assert.equal(none.body.filters.kind, 'all');
+  await none.reply(L.done(ROWS('192.0.2.2')));
+  await L.press({ lgCsv: '' }, '#lgPicked');
+  assert.equal(L.exported().body.filters.no_name, true, 'the CSV of the same rows');
+  /* A name picked after it, and the search itself, are not of those rows. */
+  await L.press({ lgPick: 'cdn.example.net' });
+  assert.equal((await L.asked()).body.filters.no_name, undefined);
+});
+
+test('the head says what was not kept at the limit, and why today begins at midnight UTC', async () => {
+  const L = openLogs();
+  await L.open('logs', {
+    losses: { any: true, kernel_drops: 1, dropped: 2, unwritten: 3, late: 4, not_kept: 66 },
+    today: { basis: 'log', why: 'archived', since: '03:30', zone: '+0330' },
+  });
+  const head = () => L.$('lgHead').innerHTML;
+  assert.match(head(), /5 rows over memory or not written, 4 late, 66 while recording was stopped/);
+  assert.match(head(), /archived early/);
+  assert.doesNotMatch(head(), /older version/);
+  const M = openLogs();
+  await M.open('logs', { today: { basis: 'log', why: 'old', since: '03:30', zone: '+0330' } });
+  assert.match(M.$('lgHead').innerHTML, /begun by an older version/);
+  assert.doesNotMatch(M.$('lgHead').innerHTML, /archived early/);
+});
+
 /* ================= 1.9.6: why an update failed ================= */
 
 test('the Version card says in one line why an update failed, in both languages', async () => {
