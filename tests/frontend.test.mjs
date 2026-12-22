@@ -1174,6 +1174,17 @@ test('the badge and the big number are the same verdict, in the same colour', ()
   assert.match(html, /No packet in the last 5 minutes/);
 });
 
+test('a target that has gone silent waits for an answer, it is not normal', () => {
+  /* At 60 s, three packets lost are too few for "no answer". */
+  const silent = pingTarget({ now: null, now_age: 20, state: { level: 'unknown', why: 'silent', value: null, loss: 20, loss_level: 'ok' } });
+  let { html } = pingPage('en', silent);
+  assert.deepEqual(levelsOf(html), { word: ['unknown'], number: ['unknown'] });
+  assert.match(html, /Waiting for an answer</);
+  assert.doesNotMatch(html, /Normal<|first minutes/);
+  ({ html } = pingPage('fa', silent));
+  assert.match(html, /منتظر جواب</);
+});
+
 test('a target is named by its label, else its address, else its number in the page\'s language', () => {
   const named = pingTarget({ host: '198.51.100.40' });
   const bare = pingTarget({ slot: 2, label: '', host: 'game.example.net', method: 'tcp', port: 443 });

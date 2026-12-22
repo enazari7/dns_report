@@ -607,7 +607,7 @@ def lossy(interval: int, lost_ago: set, total: int = 40) -> list:
 @pytest.mark.parametrize("interval, rows, level, why", [
     # "No answer": three minutes and six probes, all lost.
     (5, [[50] * 12] * 17 + [[None] * 12] * 3, "bad", "down"),
-    (60, [[50]] * 17 + [[None]] * 3, "ok", ""),
+    (60, [[50]] * 17 + [[None]] * 3, "unknown", "silent"),
     (60, [[50]] * 14 + [[None]] * 5, "bad", "loss"),      # 5 of 15 lost
     (60, [[50]] * 14 + [[None]] * 6, "bad", "down"),
     # Loss over the last 15 minutes, whatever the interval: not 90 probes.
@@ -846,8 +846,8 @@ def test_no_answer_says_how_long_as_the_rule_counts(cfg, interval, dead,
 # -- every interval that can be set, from the probe to the tile (1.9.3) ------
 
 # What each probe finds, by how many minutes ago it was sent (0: the minute
-# that is not over yet) and which one of the n of its minute it is; then the verdict at
-# 5, 10, 30 and 60 s: (level, why, the number of the badge).
+# that is not over yet) and which one of the n of its minute it is; then the
+# verdict at 5, 10, 30 and 60 s: (level, why, the number of the badge).
 OK = ("ok", "", 50.0)
 DOWN = ("bad", "down", 100.0)
 FEEDS = {
@@ -864,10 +864,10 @@ FEEDS = {
     "slow until three ago": (lambda ago, i, n: 50 if ago <= 3 else 200, [OK] * 4),
     # Two minutes without an answer are no news at any interval, three are,
     # but at 60 s they are three packets: there it takes six. Until then the
-    # badge has no number, for nothing answered.
+    # badge has no number and says that it waits, not that all is normal.
     "dead for two": (lambda ago, i, n: None if ago <= 2 else 50, [OK] * 4),
     "dead for three": (lambda ago, i, n: None if ago <= 3 else 50,
-                       [DOWN] * 3 + [("ok", "", None)]),
+                       [DOWN] * 3 + [("unknown", "silent", None)]),
     "dead for four": (lambda ago, i, n: None if ago <= 4 else 50,
                       [DOWN] * 3 + [("bad", "loss", 26.7)]),     # 4 of 15
     "dead for six": (lambda ago, i, n: None if ago <= 6 else 50, [DOWN] * 4),
@@ -934,7 +934,8 @@ def test_the_newest_answer_the_badge_and_the_health_tile_agree(
             now=now, ping_live=live))
         assert r.level == ""                    # it follows from the problems
         assert [q.severity for q in r.problems] == {
-            "ok": [], "warn": ["warning"], "bad": ["critical"]}[state["level"]]
+            "ok": [], "unknown": [], "warn": ["warning"],
+            "bad": ["critical"]}[state["level"]]
         return r.problems
     for problem in tile(store, ping.live_of(p)):
         said = problem.short["en"]
@@ -951,3 +952,61 @@ def test_the_newest_answer_the_badge_and_the_health_tile_agree(
     assert again["state"] == state and again["now"] is None
     tile(store, {})
     store.close()
+
+
+# -- silent, and too early for a verdict (1.9.4) -----------------------------
+
+def _tile(cfg, rows, now):
+    from smartdns_dash.store import NullStore
+    return checks.ping(checks.Look(cfg, None, None,
+                                   resources.Sampler(NullStore()),
+                                   checks.ErrorCounter(), now=now,
+                                   ping_live={T.key: rows}))
+
+
+def test_a_silent_target_is_not_normal_before_there_is_a_verdict(cfg):
+    """At 60 s three minutes are three packets, too few for "no answer". The
+    badge and Health say that they wait; it is no problem yet, and one
+    answer makes it normal again."""
+    cfg.ping_targets, cfg.ping_interval = [T], 60
+    now = time.time() // 60 * 60
+    rows, _ = minutes(*[[50]] * 10 + [[None]] * 3, end=now)
+    got = ping.judge(rows, T, 60, now)
+    assert (got["level"], got["why"], got["value"]) == (
+        "unknown", "silent", None)
+    tile = _tile(cfg, rows, now)
+    assert tile.problems == []
+    assert "waiting for an answer" in tile.summary["en"]
+    assert "منتظر جواب" in tile.summary["fa"]
+    rows, _ = minutes(*[[50]] * 10 + [[None]] * 3 + [[50]], end=now)
+    assert ping.judge(rows, T, 60, now)["level"] == "ok"
+    # Nor is it normal right after a start, at any interval.
+    for interval in (5, 10, 30, 60):
+        rows, _ = minutes([None] * (60 // interval), end=now)
+        assert ping.judge(rows, T, interval, now)["why"] == "silent"
+
+
+def test_silence_does_not_end_a_problem(cfg):
+    """Slow, then nothing: still the same problem, and not "takes - ms"."""
+    cfg.ping_targets, cfg.ping_interval = [T], 60
+    now = time.time() // 60 * 60
+    rows, _ = minutes(*[[200]] * 10 + [[None]] * 3, end=now)
+    assert ping.judge(rows, T, 60, now)["level"] == "bad"
+    problem, = _tile(cfg, rows, now).problems
+    assert problem.detail["en"].endswith("was slow, and has not answered since.")
+    assert "–" not in problem.detail["en"] + problem.detail["fa"]
+    slow, _ = minutes(*[[200]] * 10, end=now)
+    before, = _tile(cfg, slow, now).problems
+    assert before.key == problem.key            # one event, not a new one
+
+
+def test_the_command_line_says_that_it_waits(cfg):
+    from smartdns_dash import pingset
+    from smartdns_dash.store import NullStore
+    now = time.time() // 60 * 60
+    for ms, said in ((50, "): waiting for an answer, 50 ms"),
+                     (200, "): bad, waiting for an answer, 200 ms")):
+        rows, _ = minutes(*[[ms]] * 10 + [[None]] * 3, end=now)
+        t, = ping.brief(Cfg(T, interval=60), NullStore(), now,
+                        {T.key: rows})["targets"]
+        assert said in pingset.line(t)

@@ -1280,6 +1280,10 @@ def ping(look: Look) -> Result:
                      f"{fa}: {i18n.fa(f'{v:g}')}٪ بسته‌ها گم شد.")
             short = M(f"{en}: {v:g}% lost",
                       f"{fa}: {i18n.fa(f'{v:g}')}٪ گم شد")
+        elif severity and j["why"] == "silent":
+            text = M(f"{en} was slow, and has not answered since.",
+                     f"{fa} کند بود و از آن وقت جواب نداده است.")
+            short = M(f"{en}: slow, then silent", f"{fa}: کند، بعد بی‌پاسخ")
         elif severity:
             text = M(f"{en} takes {ms(v)} ms, normal is up to "
                      f"{t.ok_ms:g} ms.",
@@ -1296,7 +1300,10 @@ def ping(look: Look) -> Result:
             details.append(M(f"{en}: nothing measured in the last hour",
                              f"{fa}: در یک ساعت گذشته چیزی اندازه گرفته نشده"))
             continue
-        if n["avg"] is None:
+        if j["why"] == "silent":
+            fine_en.append(f"{en}: waiting for an answer")
+            fine_fa.append(f"{fa}: منتظر جواب")
+        elif n["avg"] is None:
             fine_en.append(f"{en}: no answer")
             fine_fa.append(f"{fa}: بی‌پاسخ")
         else:

@@ -48,6 +48,8 @@ function pingWord(x) {
   if (s.why === 'unreachable') return t('pg.unreachable');
   if (s.why === 'down') return t('pg.down');
   if (s.why === 'loss') return t('pg.losing');
+  /* Answered before, and not in the last minutes: too few packets for a verdict. */
+  if (s.why === 'silent') return t('pg.silent');
   if (s.why === 'slow') return s.level === 'bad' ? t('pg.verySlow') : t('pg.slow');
   return s.level === 'unknown' ? t('pg.waiting') : t('pg.normal');
 }

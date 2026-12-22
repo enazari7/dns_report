@@ -4,6 +4,25 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.9.4]
+
+A patch release for the ping of Network quality.
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`.
+Nothing changes in dnsdist, unbound, sniproxy, the config or the stored data,
+and going back to 1.9.3 works. When an alert comes has not changed.
+
+### Fixed
+- A target that stopped answering is shown as **Waiting for an answer** until
+  there are enough packets for a verdict, on the Overview, in Health and in
+  `ping show`. It said "Normal", without a number: for a minute or more at a
+  60-second interval, and in the first minutes after a start at any interval.
+- A slow target that then stopped answering at a 60-second interval stays a
+  problem until it answers normally. Its event closed for a minute, and another
+  one opened for the packet loss.
+- On a phone, in Persian, the label of the last number under a lane ran over the
+  margin.
+
 ## [1.9.3]
 
 A patch release: docs that match the program, and tests that prove what they
