@@ -572,7 +572,7 @@
     setMode('search');
     /* An address, a name, or anything else the box understands: a time slice,
        an address and a name. */
-    if (['ip', 'domain', 'q'].includes(what) && a) { $('lgQ').value = a; drawSays(); run(); }
+    if ((what === 'ip' || what === 'domain' || what === 'q') && a) { $('lgQ').value = a; drawSays(); run(); }
     if (!what) nowIfIdle();
   }
 
