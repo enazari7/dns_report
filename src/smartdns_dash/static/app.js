@@ -975,6 +975,7 @@ const STR = {
   /* 1.9.6: a time leads to Logs */
   'at.complaint': ['Check %ip around this time in Logs', '%ip را حوالی همین زمان در لاگ‌ها بررسی کن'],
   'at.slice':     ['What the log has around this time, every address', 'آنچه لاگ حوالی همین زمان دارد، همهٔ آدرس‌ها'],
+  'at.barOf':     ['Everything of %ip in this bar, in Logs', 'همهٔ کارهای %ip در این ستون، در لاگ‌ها'],
   'at.bar':       ['What the log has in this bar, every address', 'آنچه لاگ در این ستون دارد، همهٔ آدرس‌ها'],
   /* 1.9.6: when a list was read */
   'list.updated':  ['updated %w', 'به‌روزشده: %w'],
@@ -1025,6 +1026,7 @@ const STR = {
   'aq.ours':      ['answered with our address only', 'فقط با آدرس ما'],
   'aq.upstream':  ['answered upstream only', 'فقط از بالادست'],
   'aq.failed':    ['failures only', 'فقط خطاها'],
+  'aq.noName':    ['connections without a site name only', 'فقط اتصال‌های بدون نام سایت'],
   'aq.archive':   ['the archive too', 'آرشیو هم خوانده شد'],
   'aq.from':      ['from row %n on', 'از ردیف %n به بعد'],
   'as.operator':  ['as the operator', 'به عنوان اپراتور'],
@@ -1065,6 +1067,8 @@ const STR = {
   'as.csvRows':   ['CSV export: %n rows', 'خروجی CSV: %n ردیف'],
   'as.csvLimit':  ['stopped at the limit', 'در حد مجاز متوقف شد'],
   'as.csvCancelled': ['cancelled', 'لغو شد'],
+  'as.csvNote':   ['something was missing, see the text of this row', 'چیزی کم بود، متن همین ردیف را ببین'],
+  'as.type':      ['The word typed to confirm was not %w', 'کلمهٔ تأیید %w نبود'],
   'as.csvError':  ['stopped by an error', 'به‌خاطر خطا متوقف شد'],
   'as.peer':      ['the other server (%n)', 'سرور دیگر (%n)'],
   'as.peerUnknown': ['an unknown server', 'سروری ناشناخته'],
@@ -1191,20 +1195,38 @@ function logsAt(full, { ip, to } = {}) {
   const ts = Date.parse(`${m[1]}T${m[2]}${m[3] || ':00'}Z`) / 1000 - SERVER_TZ;
   if (!hasLogDay(ts) && !(to && hasLogDay(to - 1))) return '';
   if (ip) {
-    const mid = to ? (ts + to) / 2 : ts, half = to ? (to - ts) / 2 : 0;
-    return `#logs/complaint/${encodeURIComponent(ip)}/${encodeURIComponent(fullTime(mid, false).replace(' ', 'T'))}`
-      + (to ? `?w=${LOOK_AROUND_S.find((w) => w >= half) || LOOK_AROUND_S[LOOK_AROUND_S.length - 1]}` : '');
+    /* The minute in the middle, and as far around it as the whole bar needs.
+       What a complaint check cannot look over is everything of the address
+       in just that time. */
+    const mid = to ? Math.floor((ts + to) / 120) * 60 : ts, far = to ? Math.max(mid - ts, to - mid) : 0;
+    const w = LOOK_AROUND_S.find((x) => x >= far);
+    return w ? complaintHref(ip, fullTime(mid, false), to ? { w } : {})
+      : logsFind('ip', ip, `${m[1]} ${m[2]}`, fullTime(to, false));
   }
   if (!to) return logsHref('q', `${m[1]} ${m[2]}`);
   if (to - ts > SLICE_MAX_S) return '';
   return logsHref('q', serverDay(to) === m[1] ? `${m[1]} ${m[2]}-${clock(to)}` : `${m[1]} ${m[2]} – ${fullTime(to, false)}`);
 }
 
+const inUrl = (full) => full.replace(' ', 'T');
+/** A complaint check in Logs; `more`: { site, w }. */
+function complaintHref(ip, full, more) {
+  const q = new URLSearchParams(more).toString();
+  return `#logs/complaint/${encodeURIComponent(ip)}/${encodeURIComponent(inUrl(full))}` + (q ? '?' + q : '');
+}
+/** A search in Logs of just the time between two; `filters` that are not
+ *  named there are off, whatever was chosen in Logs before. */
+function logsFind(kind, value, from, to, filters) {
+  return `#logs/${kind}/${encodeURIComponent(value)}?`
+    + new URLSearchParams({ r: 'custom', from: inUrl(from), to: inUrl(to), ...filters });
+}
+
 /** A cell with a time written in full (fullTime(), or the server's own). */
 function timeTd(full, leads, more) {
   const href = leads ? logsAt(full, leads) : '';
   if (!href) return `<td${timeAttrs(full, more)}>${esc(shortTime(full))}</td>`;
-  const does = leads.ip ? t('at.complaint', { ip: ltr(leads.ip) }) : leads.to ? t('at.bar') : t('at.slice');
+  const does = !leads.ip ? (leads.to ? t('at.bar') : t('at.slice'))
+    : href.startsWith('#logs/ip/') ? t('at.barOf', { ip: ltr(leads.ip) }) : t('at.complaint', { ip: ltr(leads.ip) });
   return `<td><a class="to-logs mono" href="${esc(href)}"${timeAttrs(full, [more, does].filter(Boolean).join(' · '))}>${esc(shortTime(full))}</a></td>`;
 }
 /** The time of a bar in the table under the traffic chart. */
@@ -1258,6 +1280,9 @@ document.addEventListener('click', (e) => {
  * what is typed, open details and the scroll position stay. */
 const READ = {};            // name -> { ts, key, error }: the last good reading
 const READ_AGAIN_MS = 180000;
+/* What each list with fields was last asked for: that is asked again, and not
+   what somebody is typing into the fields. */
+const LAST_ASKED = {};
 const LISTS_OF = { allow: ['allow'], backups: ['bk'], traffic: ['tr'], events: ['ev'], audit: ['au', 'reg'] };
 
 function drawRead(name) {
@@ -1267,11 +1292,20 @@ function drawRead(name) {
 }
 /** Read a list. `key`: the question, that is its filters. The same question
  *  failing leaves what is shown, and says so; after another one, the old
- *  answer would stand under the wrong filters, so the error takes its place.
+ *  answer would stand under the wrong filters, so the error takes its place,
+ *  and "loading" if it does not come at once.
  *  `state(kind, text)` draws loading and error, `show(answer)` the list. */
 async function readList(name, { path, key = '', state, show }) {
   const current = asking(name);
   if (!READ[name]) state('loading', '');
+  else if (READ[name].key !== key) {
+    setTimeout(() => {
+      if (!current() || !READ[name] || READ[name].key === key) return;
+      delete READ[name];
+      state('loading', '');
+      drawRead(name);
+    }, 300);
+  }
   let got;
   try {
     got = await api(path);
@@ -1340,9 +1374,9 @@ const TAB_LOADERS = {
   ports: () => pollPortwatch(),
   peer: () => peerProbe(),
   'service-logs': () => { if ($('logOut').textContent === '—') loadLog(); },
-  traffic: () => loadTraffic(),
+  traffic: () => loadTraffic(LAST_ASKED.tr),
   events: () => loadEvents(),
-  audit: () => { loadAudit(); loadRegistry(); },
+  audit: () => { loadAudit(LAST_ASKED.au); loadRegistry(LAST_ASKED.reg); },
 };
 let TAB = '';
 
@@ -1851,6 +1885,7 @@ async function dbgLoad(ip) {
   const current = asking('client');
   /* Until the server watches this one, no rows of the last one come in. */
   WATCHED = '';
+  LAST_GREPQ = null;
   CLIENT_BUSY = true;
   CLIENT_ERROR = null;
   renderClientRows(null);
@@ -2046,6 +2081,9 @@ let LAST_PLAN = null;
 
 async function preview(action, domain, note, more) {
   const box = $('planBox');
+  if (LAST_PLAN && LAST_PLAN.busy) return;      // it is being applied: its result comes here
+  const current = asking('plan');
+  LAST_PLAN = null;             // another language must not bring it back under the new name
   box.innerHTML = stateHtml('loading', t('allow.building'));
   let p;
   try {
@@ -2054,9 +2092,10 @@ async function preview(action, domain, note, more) {
       body: { action, domain, comment: note !== undefined ? note : $('addNote').value, ...more },
     });
   } catch (e) {
-    box.innerHTML = `<div class="alert error">${esc(e.message)}</div>`;
+    if (current()) box.innerHTML = `<div class="alert error">${esc(e.message)}</div>`;
     return;
   }
+  if (!current()) return;
   LAST_PLAN = p;
   renderPlan(p);
 }
@@ -2223,6 +2262,7 @@ async function doLookup() {
   const name = $('lkName').value.trim();
   if (!name) return;
   const current = asking('lookup');
+  LAST_LOOKUP = null;
   $('lkOut').dataset.asked = '1';
   $('lkOut').innerHTML = `<div class="card">${stateHtml('loading', t('lk.querying'))}</div>`;
   try {
@@ -2391,13 +2431,16 @@ function renderSync(p) {
 }
 
 async function previewSync() {
+  if (SYNC_PLAN && SYNC_PLAN.busy) return;
+  const current = asking('sync');
   SYNC_PLAN = null;
   $('syncOut').innerHTML = stateHtml('loading', t('sync.reading'));
   try {
-    renderSync(await api('/api/peer/sync/preview', {
-      method: 'POST', body: { direction: $('syncDir').value } }));
+    const p = await api('/api/peer/sync/preview', {
+      method: 'POST', body: { direction: $('syncDir').value } });
+    if (current()) renderSync(p);
   } catch (e) {
-    $('syncOut').innerHTML = `<div class="alert error">${esc(e.message)}</div>`;
+    if (current()) $('syncOut').innerHTML = `<div class="alert error">${esc(e.message)}</div>`;
   }
 }
 
@@ -2454,10 +2497,11 @@ async function offerSync(id, r) {
 }
 
 $('syncPreview').addEventListener('click', previewSync);
-$('syncDir').addEventListener('change', () => { SYNC_PLAN = null; $('syncOut').innerHTML = ''; });
+$('syncDir').addEventListener('change', () => { asking('sync'); SYNC_PLAN = null; $('syncOut').innerHTML = ''; });
 $('peerProbe').addEventListener('click', peerProbe);
 async function peerCompare(name) {
   $('peerOut').innerHTML = `<div class="card">${stateHtml('loading', t('peer.apiReading', { n: name || PEER_NAME }))}</div>`;
+  LAST_PEER = null;
   try { LAST_PEER = await api('/api/peer/diff'); renderPeer(LAST_PEER); }
   catch (e) { $('peerOut').innerHTML = `<div class="card">${stateHtml('error', e.message)}</div>`; }
 }
@@ -2465,10 +2509,12 @@ async function peerCompare(name) {
 $('peerApiGo').addEventListener('click', () => peerCompare());
 $('peerFetch').addEventListener('click', async () => {
   $('peerOut').innerHTML = `<div class="card">${stateHtml('loading', t('peer.fetching'))}</div>`;
+  LAST_PEER = null;
   try { LAST_PEER = await api('/api/peer/diff'); renderPeer(LAST_PEER); }
   catch (e) { $('peerOut').innerHTML = `<div class="card">${stateHtml('error', e.message)}</div>`; }
 });
 $('peerPasteGo').addEventListener('click', async () => {
+  LAST_PEER = null;
   try {
     LAST_PEER = await api('/api/peer/paste', {
       method: 'POST', body: { text: $('peerPaste').value, peer_name: PEER_NAME },
@@ -2519,15 +2565,19 @@ function renderBackups() {
 let BK = null;
 
 async function showBackup(name) {
+  if (BK && BK.busy) return;    // one is being restored: its result comes here
   const current = asking('backup');
   const el = $('bkDiff');
+  asking('restore');            // a preview of the last one is not waited for
+  BK = null;
+  el.dataset.loaded = '1';
+  el.textContent = fmtWord('loading');
+  $('bkRestore').innerHTML = '';
   let text;
   try {
     text = await api('/api/backups/diff?name=' + encodeURIComponent(name), { plain: true });
   } catch (e) {
     if (!current()) return;
-    BK = null;
-    el.dataset.loaded = '1';
     el.textContent = '';
     $('bkRestore').innerHTML = `<div class="alert error">${esc(e.message)}</div>`;
     return;
@@ -2555,7 +2605,9 @@ function drawBackup() {
 }
 
 async function planRestore(name) {
+  if (BK && BK.busy) return;    // it is being restored: its result comes here
   const current = asking('restore');
+  BK = { name, text: BK ? BK.text : '' };
   $('bkPlanOut').innerHTML = stateHtml('loading', t('bk.planning'));
   let p;
   try {
@@ -2564,9 +2616,8 @@ async function planRestore(name) {
     if (current()) $('bkPlanOut').innerHTML = stateHtml('error', e.message);
     return;
   }
-  /* Another backup was opened, or another preview asked for, meanwhile. */
-  if (!current() || (BK && BK.name !== name)) return;
-  BK = Object.assign(BK || { text: '' }, { name, plan: p, busy: false, done: null });
+  if (!current()) return;       // another backup, or another preview, was asked for meanwhile
+  BK.plan = p;
   renderRestore();
 }
 
@@ -2911,15 +2962,15 @@ $('evReload').addEventListener('click', loadEvents);
 /* ================= traffic ================= */
 let TRAFFIC = null;
 
-async function loadTraffic() {
+/** `asked`: a question of before; without it, what the fields say. */
+async function loadTraffic(asked) {
   if (!HISTORY_ENABLED) {
     $('trChart').innerHTML = stateHtml('empty', t('traffic.historyOff'));
     $('trClients').innerHTML = emptyRow(5, t('traffic.historyOff'));
     $('trSnis').innerHTML = emptyRow(4, t('traffic.historyOff'));
     return;
   }
-  const hours = $('trHours').value;
-  const ip = $('trClient').value.trim();
+  const { hours, ip } = LAST_ASKED.tr = asked || { hours: $('trHours').value, ip: $('trClient').value.trim() };
   await readList('tr', { key: `${hours} ${ip}`,
     path: `/api/traffic?hours=${encodeURIComponent(hours)}` + (ip ? `&client_ip=${encodeURIComponent(ip)}` : ''),
     state: (kind, text) => {
@@ -2967,8 +3018,8 @@ function renderTraffic() {
       </tr>`).join('')
     : emptyRow(4, t('traffic.empty'));
 }
-$('trReload').addEventListener('click', loadTraffic);
-$('trHours').addEventListener('change', loadTraffic);
+$('trReload').addEventListener('click', () => loadTraffic());
+$('trHours').addEventListener('change', () => loadTraffic());
 $('trClient').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadTraffic(); });
 
 /** A few failures are normal, so only a share that would alert is tinted. */
@@ -2979,8 +3030,8 @@ function unusual(r) {
 /* ================= audit ================= */
 let AUDIT = null, REGISTRY = null;
 
-async function loadAudit() {
-  const key = `&action=${encodeURIComponent($('auAction').value.trim())}` +
+async function loadAudit(asked) {
+  const key = LAST_ASKED.au = asked || `&action=${encodeURIComponent($('auAction').value.trim())}` +
     `&who=${encodeURIComponent($('auWho').value.trim())}`;
   await readList('au', { key, path: '/api/audit?limit=300' + key,
     state: (kind, text) => {
@@ -3043,7 +3094,7 @@ const outcomeWord = (o) => (OUTCOMES[o] ? OUTCOMES[o]() : o);
  * text on hover. What is not one of them is shown as it was written. */
 const AT = '(\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d)';
 const LOG_QUERY = new RegExp(`^(?:(ip|domain|rows|slice) )?ip=(\\S+) domain=(\\S+) from=${AT} to=${AT}`
-  + ' kind=(\\w+) side=(\\w+)( failed-only)?( with archive)?(?:, rows from (\\d+))?$');
+  + ' kind=(\\w+) side=(\\w+)( failed-only)?( without a name)?( with archive)?(?:, rows from (\\d+))?$');
 const LOG_COMPLAINT = new RegExp(`^complaint ip=(\\S+) at=${AT} \\+-(\\d+) min(?: site=(\\S+))?$`);
 
 /** A search of the activity log, or '' if it is none. */
@@ -3054,13 +3105,13 @@ function querySaid(text) {
   }
   m = LOG_QUERY.exec(text);
   if (!m) return '';
-  const [, , ip, name, from, to, kind, side, failed, archive, row] = m;
+  const [, , ip, name, from, to, kind, side, failed, noName, archive, row] = m;
   const i = ip !== '*' ? ltr(ip) : '', n = name !== '*' ? ltr(name) : '';
   const only = { dns: () => t('aq.dns'), conn: () => t('aq.conn') }[kind];
   const by = { ours: () => t('aq.ours'), upstream: () => t('aq.upstream') }[side];
   return [i && n ? t('aq.both', { i, n }) : i ? t('aq.ip', { i }) : n ? t('aq.name', { n }) : t('aq.all'),
     t('aq.range', { a: ltr(from), b: ltr(to.slice(0, 10) === from.slice(0, 10) ? to.slice(11) : to) }),
-    only && only(), by && by(), failed && t('aq.failed'), archive && t('aq.archive'),
+    only && only(), by && by(), failed && t('aq.failed'), noName && t('aq.noName'), archive && t('aq.archive'),
     row && t('aq.from', { n: num(row) })].filter(Boolean).join(LIST_COMMA());
 }
 
@@ -3076,6 +3127,7 @@ const AUDIT_SAYS = [
   [/^logs account: only the operator changes how the log is kept$/, () => t('as.opOnly')],
   [/^too many failed attempts( for this account| for this name)?/, (m) => (m[1] === ' for this account' ? t('as.lockAccount')
     : m[1] ? t('as.lockName') : t('as.lock'))],
+  [/^type '(.+)' exactly to confirm$/, (m) => t('as.type', { w: ltr(m[1]) })],
   [/^unknown user name$/, () => t('as.noUser')],
   [/^(?:search |CSV export )(.*)$/, (m) => querySaid(m[1])],
   [/^archived day (\S+) downloaded \((\d+) bytes\)$/, (m) => t('as.download', { d: ltr(m[1]), s: bytes(+m[2]) })],
@@ -3108,10 +3160,11 @@ const AUDIT_SAYS = [
  *  it is not one of the server's own forms. */
 function auditSaid(text, a) {
   const s = String(text || '');
-  const m = /^CSV export .*?: (?:started|(\d+) rows( \(stopped at the limit\))?( \((?:cancelled|stopped by an error: .*)\))?)$/.exec(s);
+  const m = /^CSV export .*?: (?:started|(\d+) rows( \(stopped at the limit\))?( \((?:cancelled|stopped by an error: .*?)\))?( \(.*\))?)$/.exec(s);
   if (m) {
     return m[1] === undefined ? t('as.csvStarted') : t('as.csvRows', { n: num(m[1]) })
-      + (m[2] ? LIST_COMMA() + t('as.csvLimit') : '') + (!m[3] ? '' : LIST_COMMA() + (m[3] === ' (cancelled)' ? t('as.csvCancelled') : t('as.csvError')));
+      + (m[2] ? LIST_COMMA() + t('as.csvLimit') : '') + (!m[3] ? '' : LIST_COMMA() + (m[3] === ' (cancelled)' ? t('as.csvCancelled') : t('as.csvError')))
+      + (m[4] ? LIST_COMMA() + t('as.csvNote') : '');
   }
   const q = querySaid(s);
   if (q) return q;
@@ -3127,7 +3180,8 @@ function auditSaid(text, a) {
  *  both: once is enough, and both texts are on hover. */
 function auditCells(a) {
   const target = a.target || '', detail = a.detail || '';
-  const said = auditSaid(target, a), more = auditSaid(detail, a);
+  /* A refusal in the server's fixed words comes in both languages. */
+  const said = auditSaid(target, a), more = auditSaid(detail, a) || (LANG === 'fa' && a.detail_fa) || '';
   const twice = said && detail === `search ${target}`;
   return [`<td class="${said ? 'wrap phrase' : 'name'}" title="${esc(target)}">${esc(said || target)}${auditAgain(a)}</td>`,
     twice ? '<td class="wrap"></td>' : `<td class="wrap${more ? ' phrase' : ''}" title="${esc(detail)}">${esc(more || detail.slice(0, 200))}</td>`];
@@ -3140,20 +3194,20 @@ function actorWord(who) {
   return who === 'dashboard' ? t('as.itself') : who === 'cli/root' ? t('as.cli') : who;
 }
 
-/** A search in the audit log, as the Logs box would take it again. */
+/** A search in the audit log, asked again just as it was: the same time, the
+ *  same filters, the same window. */
 function auditAgain(a) {
   if (READONLY || !/^logs:(search|export)$/.test(a.action || '')) return '';
-  const f = {};
-  (a.target || '').split(' ').forEach((w) => {
-    const i = w.indexOf('=');
-    if (i > 0) f[w.slice(0, i)] = w.slice(i + 1);
-  });
-  const q = [f.ip, f.domain].filter((v) => v && v !== '*').join(' ');
-  const at = /^complaint .*\bat=(\d{4}-\d\d-\d\d) (\d\d:\d\d)/.exec(a.target || '');
-  if (at && f.ip) {
-    return ` <a class="link lg-xlink" href="#logs/complaint/${encodeURIComponent(f.ip)}/${encodeURIComponent(at[1] + 'T' + at[2])}">${t('audit.again')}</a>`;
-  }
-  return q ? logsLink('q', q, t('audit.again')) : '';
+  const again = (href) => ` <a class="link lg-xlink" href="${esc(href)}">${t('audit.again')}</a>`;
+  const c = LOG_COMPLAINT.exec(a.target || '');
+  if (c) return again(complaintHref(c[1], c[2], { ...(c[4] ? { site: c[4] } : {}), w: c[3] * 60 }));
+  const m = LOG_QUERY.exec(a.target || '');
+  if (!m || m[9]) return '';            // rows without a name are found from a profile only
+  const [, view, ip, name, from, to, kind, side, failed] = m;
+  const f = { ...(kind !== 'all' ? { kind } : {}), ...(side !== 'all' ? { side } : {}), ...(failed ? { failed: 1 } : {}) };
+  if (ip !== '*') return again(name !== '*' ? logsFind('q', `${ip} ${name}`, from, to, f) : logsFind('ip', ip, from, to, f));
+  if (name !== '*' && view !== 'slice') return again(logsFind('domain', name, from, to, f));
+  return again(logsFind('q', `${from} – ${to}` + (name !== '*' ? ` ${name}` : ''), from, to, f));
 }
 
 function renderAudit() {
@@ -3178,12 +3232,12 @@ function renderAudit() {
   }).join('') : emptyRow(6, t('audit.none'));
   $('auMeta').textContent = t('audit.count', { n: num(rows.length) });
 }
-$('auReload').addEventListener('click', loadAudit);
+$('auReload').addEventListener('click', () => loadAudit());
 ['auAction', 'auWho'].forEach((id) =>
   $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') loadAudit(); }));
 
-async function loadRegistry() {
-  const key = `&contains=${encodeURIComponent($('regFilter').value.trim())}` +
+async function loadRegistry(asked) {
+  const key = LAST_ASKED.reg = asked || `&contains=${encodeURIComponent($('regFilter').value.trim())}` +
     `&upstream_only=${$('regUpstream').checked}`;
   await readList('reg', { key, path: '/api/registry?limit=400' + key,
     state: (kind, text) => { REGISTRY = null; $('regBody').innerHTML = emptyRow(5, text, kind); },
@@ -3207,11 +3261,11 @@ function renderRegistry() {
       : '<span class="dim">—</span>'}</td>
   </tr>`).join('') : emptyRow(5, t('reg.none'));
 }
-$('regReload').addEventListener('click', loadRegistry);
+$('regReload').addEventListener('click', () => loadRegistry());
 let regTimer = null;
 $('regFilter').addEventListener('input', () => { clearTimeout(regTimer);
-  regTimer = setTimeout(loadRegistry, 300); });
-$('regUpstream').addEventListener('change', loadRegistry);
+  regTimer = setTimeout(() => loadRegistry(), 300); });
+$('regUpstream').addEventListener('change', () => loadRegistry());
 
 /* ================= groups ================= */
 let GROUPS = null;
@@ -3298,8 +3352,14 @@ async function runProbe() {
     return;
   }
   $('probeBox').innerHTML = stateHtml('loading', t('probe.running'));
-  try { PROBE = await api('/api/probe', { method: 'POST', body: { domain: name } }); renderProbe(); }
-  catch (e) { $('probeBox').innerHTML = `<div class="alert error">${esc(e.message)}</div>`; }
+  const current = asking('probe');
+  PROBE = null;
+  try {
+    const got = await api('/api/probe', { method: 'POST', body: { domain: name } });
+    if (!current()) return;
+    PROBE = got;
+    renderProbe();
+  } catch (e) { if (current()) $('probeBox').innerHTML = `<div class="alert error">${esc(e.message)}</div>`; }
 }
 
 function renderProbe() {
@@ -3348,7 +3408,7 @@ function redrawAll() {
   if (SYNC_PLAN) renderSync(SYNC_PLAN);
   renderBackups();
   drawBackup();
-  renderPortwatch(LAST_PW);
+  if (!PW_FAILED) renderPortwatch(LAST_PW);
   renderStatus(LAST_STATUS);
   renderGroups();
   renderTraffic();

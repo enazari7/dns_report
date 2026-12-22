@@ -383,6 +383,8 @@ document.addEventListener('click', (e) => {
 document.querySelectorAll('.hour').forEach((b) => b.addEventListener('click', () => {
   OV_HOURS = +b.dataset.h;
   OV_TRAFFIC_ERROR = '';
+  /* Not at once: an answer that comes soon changes the chart in place. */
+  if (HISTORY_ENABLED) setTimeout(() => { if (OV_TRAFFIC && OV_TRAFFIC.hours !== OV_HOURS) drawOvTraffic(); }, 300);
   if (HISTORY_ENABLED) loadOverviewTraffic(); else announce('traffic');
 }));
 
