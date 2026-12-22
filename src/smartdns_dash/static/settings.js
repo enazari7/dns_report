@@ -523,7 +523,7 @@ function updResult(run) {
   const text = { ok: t('upd.ok', v), failed: t('upd.failed', v), 'rolled-back': t('upd.rolledBack', v),
     broken: t('upd.broken', v), interrupted: t('upd.interrupted', v) }[run.result] || esc(run.result);
   return alertBox(run.result === 'ok' ? 'ok' : 'error',
-    `<strong>${text}</strong> <span class="meta">${dateTime(run.updated)}</span>`
+    `<strong>${text}</strong> <span class="meta">${run.updated ? timeSpan(fullTime(run.updated)) : '-'}</span>`
     + (run.error ? `<br><bdi dir="ltr">${esc(run.error)}</bdi>` : ''));
 }
 
@@ -564,7 +564,7 @@ function drawUpdate() {
       <input id="updConfirm" size="10" autocomplete="off" dir="ltr">
       <button id="updGo" class="danger">${t('upd.go', { v: esc(UPD.latest) })}</button></div>`);
   }
-  if (UPD.checked_at) parts.push(`<p class="meta">${t('upd.checked', { w: dateTime(UPD.checked_at) })}</p>`);
+  if (UPD.checked_at) parts.push(`<p class="meta">${t('upd.checked', { w: timeSpan(fullTime(UPD.checked_at)) })}</p>`);
   box.innerHTML = parts.join('');
   if (canGo) {
     $('updConfirm').value = typed;

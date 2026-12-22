@@ -74,6 +74,7 @@ const FMT = {
     ['Jun', 'ژوئن'], ['Jul', 'ژوئیه'], ['Aug', 'اوت'], ['Sep', 'سپتامبر'], ['Oct', 'اکتبر'],
     ['Nov', 'نوامبر'], ['Dec', 'دسامبر']],
   loading: ['Loading…', 'در حال بارگذاری…'],
+  help: ['What is this?', 'این چیست؟'],
   retry: ['Try again in a moment, or reload the page.', 'کمی بعد دوباره امتحان کن، یا صفحه را دوباره بارگذاری کن.'],
   copyNo: ['This browser lets a page copy only over HTTPS. Select the text and copy it instead.',
     'این مرورگر فقط روی HTTPS اجازهٔ کپی به صفحه می‌دهد. متن را انتخاب و کپی کن.'],
@@ -162,13 +163,43 @@ function clock(ts, seconds) {
   const d = serverDate(ts);
   return `${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}` + (seconds ? `:${pad2(d.getUTCSeconds())}` : '');
 }
-/** The time, with the date unless it is the server's today: the one way a
- *  time is shown in a list. Isolated, so that a Persian sentence does not
- *  turn the two around. */
+const serverToday = () => serverDay(Date.now() / 1000);
+/** A moment in full, as the server writes one: 2026-12-21 14:20:05, or
+ *  without the seconds. */
+function fullTime(ts, seconds = true) {
+  return `${serverDay(ts)} ${clock(ts, seconds)}`;
+}
+/** A time in full (fullTime(), or the server's own text), with its date
+ *  unless that is the server's today: the one way a time is shown in a list.
+ *  Isolated, so that a Persian sentence does not turn the two around. */
+function shortTime(full) {
+  const s = String(full || '');
+  return s ? ltr(s.startsWith(serverToday() + ' ') ? s.slice(11) : s) : '-';
+}
 function dateTime(ts) {
-  if (!ts) return '-';
-  const day = serverDay(ts) === serverDay(Date.now() / 1000) ? '' : serverDay(ts) + ' ';
-  return ltr(`${day}${clock(ts, true)}`);
+  return ts ? shortTime(fullTime(ts)) : '-';
+}
+/** The attributes of the element that shows shortTime(full), and nothing
+ *  else: all of it on hover (and `more`), and what redate() reads. */
+function timeAttrs(full, more) {
+  return ` title="${esc([full, more].filter(Boolean).join(' · '))}" data-time="${esc(full || '')}"`;
+}
+/** The same in a sentence, or beside something else. */
+function timeSpan(full, more) {
+  return `<span${timeAttrs(full, more)}>${esc(shortTime(full))}</span>`;
+}
+/** At the server's midnight today's times become yesterday's: every one on
+ *  the page gets its date, where it stands. Nothing is read or drawn again,
+ *  so what is typed, paused or open stays. */
+function watchDay() {
+  let day = serverToday();
+  const look = () => {
+    if (day === serverToday()) return;
+    day = serverToday();
+    document.querySelectorAll('[data-time]').forEach((el) => { el.textContent = shortTime(el.dataset.time); });
+  };
+  setInterval(look, 30000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) look(); });
 }
 /** A day in words: 21 Dec 2026, or ۲۱ دسامبر ۲۰۲۶. `iso`: 2026-12-21. */
 function dayWords(iso, withYear = true) {
@@ -191,6 +222,39 @@ function stateHtml(kind, text) {
   if (kind === 'loading') return `<p class="state-loading" role="status">${esc(text || fmtWord('loading'))}</p>`;
   return `<p class="empty">${esc(text)}</p>`;
 }
+
+/* ================= help behind a "?" ================= */
+/* One rule for both pages: beside a title or a field one short line at most;
+ * the rest is folded behind a "?". What warns, what says the consequence of a
+ * button, and an empty state are never folded.
+ *
+ * A button with data-help="ID" folds the element ID: written so in the
+ * templates (_icons.html has the macro), or drawn with these two. What is
+ * open is remembered by ID, so that a panel drawn again keeps it. */
+const HELP_OPEN = new Set();
+function helpButton(id) {
+  return `<button type="button" class="help-q" data-help="${id}" aria-controls="${id}" aria-expanded="${HELP_OPEN.has(id)}"
+    title="${esc(fmtWord('help'))}" aria-label="${esc(fmtWord('help'))}">?</button>`;
+}
+function helpText(id, html) {
+  return `<div id="${id}" class="hint help-text${HELP_OPEN.has(id) ? '' : ' hidden'}">${html}</div>`;
+}
+/** The words on the buttons that the templates wrote. */
+function helpWords() {
+  document.querySelectorAll('.help-q').forEach((b) => {
+    b.title = fmtWord('help');
+    b.setAttribute('aria-label', fmtWord('help'));
+  });
+}
+document.addEventListener('click', (e) => {
+  const b = e.target.closest && e.target.closest('[data-help]');
+  const text = b && document.getElementById(b.dataset.help);
+  if (!text) return;
+  const open = !HELP_OPEN.has(b.dataset.help);
+  if (open) HELP_OPEN.add(b.dataset.help); else HELP_OPEN.delete(b.dataset.help);
+  text.classList.toggle('hidden', !open);
+  b.setAttribute('aria-expanded', String(open));
+});
 
 /* ================= the clipboard ================= */
 /** Copy `text`. Over plain HTTP a browser has no clipboard for a page: then
