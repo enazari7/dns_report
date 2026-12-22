@@ -63,6 +63,8 @@ RECENT_S = 900
 EXIT_NO_CAPTURE = 3
 # Another recorder runs: refused, as the command line refuses.
 EXIT_BUSY = 2
+# Its folder, or the lock in it, cannot be made.
+EXIT_NO_FOLDER = 4
 HOUSEKEEPING_S = 3600
 # A day whose file is damaged is tried again after this long (and at each
 # start), not every hour: reading up to the damage may take a minute.
@@ -70,6 +72,18 @@ DAMAGED_RETRY_S = 86400
 STATUS = "status.json"
 LOCK = "recorder.lock"
 NOTES = "notes.json"
+
+
+# What the dashboard knows of the recorder it starts (state.py), for when the
+# recorder itself says nothing: when it was first started, by the wall clock
+# and by one that is never set, and how it last ended.
+SERVICE: dict = {"since": None, "mono": None, "ended": ""}
+
+
+def service_started() -> float:
+    """The dashboard begins to keep a recorder running."""
+    SERVICE.update(since=time.time(), mono=time.monotonic(), ended="")
+    return SERVICE["since"]
 
 
 def take_lock(cfg: Config) -> int | None:
@@ -214,9 +228,16 @@ class Collector:
                  capture: Callable[..., object] = Capture,
                  clock: Callable[[], float] = time.time,
                  where: Callable[[Config], interfaces.Choice]
-                 = interfaces.find):
+                 = interfaces.find,
+                 timer: Callable[[], float] | None = None):
         self.cfg = cfg
+        # Two clocks: `clock` says when something was, and may be set back
+        # or on (NTP, after a start); `timer` says how long ago, and what
+        # is done every so often goes by it alone. With a clock of its own
+        # and no timer (the tests), it is both.
         self.clock = clock
+        self.timer = timer or (time.monotonic if clock is time.time
+                               else clock)
         self.base = cfg.activity_dir
         self.ours = our_addresses(spoof_addresses(cfg))
         # First: when there is nothing to record, nothing else is opened.
@@ -366,7 +387,8 @@ class Collector:
                 self.base, now, store.Policy.of(self.cfg), total,
                 self.writer.open_days, between=self._between,
                 skip=[d for d, e in self.bad_days.items()
-                      if e["damaged"] and now - e["ts"] < DAMAGED_RETRY_S])
+                      if e["damaged"]
+                      and self.timer() - e["ts"] < DAMAGED_RETRY_S])
         finally:
             self.writer.frozen = ""
         for e in done:
@@ -377,7 +399,7 @@ class Collector:
                 print(f"activity log: {e['day']} is left as it is, it cannot "
                       f"be {e['what']}d: {e['why']}", flush=True)
             self.bad_days[e["day"]] = {k: e[k] for k in (
-                "why", "what", "damaged")} | {"ts": now}
+                "why", "what", "damaged")} | {"ts": self.timer()}
         have = store.days(self.base)
         self.bad_days = {d: e for d, e in self.bad_days.items() if d in have}
         self.last_housekeeping = (self.last_housekeeping + done)[-20:]
@@ -397,7 +419,7 @@ class Collector:
                 pass
         self.kernel_total["packets"] += int(kernel.get("kernel_packets", 0))
         self.kernel_total["drops"] += int(kernel.get("kernel_drops", 0))
-        now = self.clock()
+        now = self.timer()
         mark = (now, self.kernel_total["packets"], self.kernel_total["drops"],
                 self.writer.dropped)
         self._marks.append(mark)
@@ -486,13 +508,13 @@ class Collector:
         writer.start()
         self.ask("hour")                # housekeeping at the start
         self.write_status()
-        next_minute = self.clock() + FLUSH_S
-        next_hour = self.clock() + HOUSEKEEPING_S
-        next_log = 0.0
+        next_log = self.timer()
+        next_minute = next_log + FLUSH_S
+        next_hour = next_log + HOUSEKEEPING_S
         try:
             while not (self.stopping or until()):
                 self.cap.read(self.on_answer, wait_ms=500)
-                now = self.clock()
+                now = self.timer()
                 if now >= next_log:
                     self.read_log()
                     next_log = now + 1
@@ -531,7 +553,13 @@ def main(cfg: Config) -> int:
               flush=True)
         return 2
     os.umask(0o077)
-    lock = take_lock(cfg)
+    try:
+        lock = take_lock(cfg)
+    except OSError as exc:
+        # No folder, no status file either: the dashboard says what it knows.
+        print(f"activity log: cannot use {cfg.activity_dir}: "
+              f"{store.said(exc)}", flush=True)
+        return EXIT_NO_FOLDER
     if lock is None:
         pid = holder(cfg)
         print("activity log: another recorder is running already"

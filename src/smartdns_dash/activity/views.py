@@ -186,6 +186,7 @@ def ip_profile(base: str, q: Query, f: Filters = Filters(),
             [days.index(d), h, v[0], v[1], v[2]]
             for (d, h), v in sorted(heat.items()) if d in days]},
         "names": rows[:NAMES_SHOWN], "names_total": len(rows),
+        "warnings": search.warnings(q),
         **_kinds(base, q), "cancelled": cancelled(),
     }
 
@@ -198,13 +199,65 @@ def domain_profile(base: str, q: Query, f: Filters = Filters(),
                    cancelled: Cancel = _never, progress: Progress = _quiet,
                    archive: bool = False) -> dict:
     """From `seen` for the fast days; the archived days are read only when
-    asked (`archive`), as they are scanned whole."""
+    asked (`archive`), as they are scanned whole.
+
+    A connection counts in the hour in which it began, wherever its file is:
+    an address found in two files for one hour is one address. So the days
+    are read from the newest back, and what a file says of a day before it
+    waits until that day is read."""
     ips: dict[str, dict] = {}
     names: Counter = Counter()
     name_ips: Counter = Counter()
     timeline: Counter = Counter()
-    todo = [(d, k) for d, k in search.files_of(base, q) if k == "hot"
-            or archive]
+    active: dict[str, int] = {}             # address -> hours it was seen in
+    waiting: dict[str, dict[str, int]] = {}  # day -> address -> its hours
+    asked, files = search.asked_days(base, q), search.files_of(base, q)
+    todo = [(d, k) for d, k in reversed(files) if k == "hot" or archive]
+
+    def day_done(day: str, own: dict[str, int], counts: list[int]) -> None:
+        more = waiting.pop(day, {})
+        extra = store.hour_counts(m & ~own.get(ip, 0)
+                                  for ip, m in more.items())
+        base_ts = store._utc_midnight(day)
+        for h, c in enumerate(counts):
+            if c + extra[h]:
+                timeline[base_ts + h * 3600] += c + extra[h]
+        for ip, m in own.items():
+            active[ip] = active.get(ip, 0) + (
+                m | more[ip] if ip in more else m).bit_count()
+        for ip, m in more.items():
+            if ip not in own:
+                active[ip] = active.get(ip, 0) + m.bit_count()
+
+    def from_rows(day: str, kind: str) -> dict:
+        """What HotDay.who says, from the rows of a day."""
+        per: dict[str, dict] = {}
+        hours: dict[str, dict[str, int]] = {}
+        named: Counter = Counter()
+        pairs: set[tuple[str, str]] = set()
+        for r in search.day_rows(base, day, kind, q, cancelled):
+            if not keep.keep(r):
+                continue
+            ip, t, n = r["ip"], r["t"], r.get("count", 1)
+            masks = hours.setdefault(store.day_of(t), {})
+            masks[ip] = masks.get(ip, 0) | 1 << t // 3600 % 24
+            named[r["name"]] += n
+            pairs.add((r["name"], ip))
+            x = per.setdefault(ip, {
+                "first": t, "last": t, "n": 0, "ours": False,
+                "upstream": False, "failed": False, "known": True})
+            x["first"], x["last"] = min(x["first"], t), max(x["last"], t)
+            x["n"] += n
+            if r["kind"] == "dns":
+                x["ours" if r["proxied"] else "upstream"] = True
+            x["failed"] = x["failed"] or failed(r)
+        for x in per.values():
+            # Connections alone: they came through us (as `who`).
+            x["ours"] = x["ours"] or not x["upstream"]
+        of = Counter(name for name, _ip in pairs)
+        return {"ips": per, "hours": hours,
+                "counts": store.hour_counts(hours.get(day, {}).values()),
+                "names": {name: (n, of[name]) for name, n in named.items()}}
     # Which addresses had such an answer is known for every day; what a
     # fast day counts per address, name and hour is everything (`seen`). So
     # these two filters pick the addresses, on an archived day too, and
@@ -217,46 +270,35 @@ def domain_profile(base: str, q: Query, f: Filters = Filters(),
         progress(i, len(todo))
         # `seen` does not tell a DNS answer from a connection: with that
         # filter a fast day is read row by row, as an archived one.
-        if kind == "hot" and f.kind == "all":
-            hd = store.HotDay(store.hot_path(base, day), day)
-            try:
-                got = hd.who(q)
-            finally:
-                hd.close()
-            for ts, c in got["hours"].items():
-                timeline[ts] += c
-            for name, (n, k) in got["names"].items():
-                names[name] += n
-                name_ips[name] += k
-            for ip, e in got["ips"].items():
-                _merge_ip(ips, ip, e)
-        else:
-            per: dict[str, dict] = {}
-            seen_hours: dict[int, set] = {}
-            for r in search.day_rows(base, day, kind, q, cancelled):
-                if not keep.keep(r):
-                    continue
-                h = r["t"] // 3600 * 3600
-                seen_hours.setdefault(h, set()).add(r["ip"])
-                names[r["name"]] += r.get("count", 1)
-                x = per.setdefault(r["ip"], {
-                    "first": r["t"], "last": r["t"], "n": 0, "hours": 0,
-                    "ours": False, "upstream": False, "failed": False,
-                    "known": True, "_h": set()})
-                x["first"], x["last"] = min(x["first"], r["t"]), max(
-                    x["last"], r["t"])
-                x["n"] += r.get("count", 1)
-                x["_h"].add(h)
-                if r["kind"] == "dns":
-                    x["ours" if r["proxied"] else "upstream"] = True
-                x["failed"] = x["failed"] or failed(r)
-            for h, s in seen_hours.items():
-                timeline[h] += len(s)
-            for ip, x in per.items():
-                x["hours"] = len(x.pop("_h"))
-                # Connections alone: they came through us (as `who`).
-                x["ours"] = x["ours"] or not x["upstream"]
-                _merge_ip(ips, ip, x)
+        try:
+            if f.kind == "all" and store.kind_now(base, day, kind) == "hot":
+                hd = store.HotDay(store.hot_path(base, day), day)
+                try:
+                    got = hd.who(q)
+                finally:
+                    hd.close()
+            else:
+                got = from_rows(day, kind)
+        except store.ERRORS:
+            if day in asked:
+                raise
+            q.unread[day] = "day"
+            continue
+        for name, (n, k) in got["names"].items():
+            names[name] += n
+            name_ips[name] += k
+        for ip, e in got["ips"].items():
+            _merge_ip(ips, ip, e)
+        own = got["hours"].pop(day, {})
+        for before, masks in got["hours"].items():
+            into = waiting.setdefault(before, {})
+            for ip, m in masks.items():
+                into[ip] = into.get(ip, 0) | m
+        day_done(day, own, got["counts"])
+    for day in list(waiting):               # its own file is not read
+        day_done(day, {}, [0] * 24)
+    for ip, e in ips.items():
+        e["hours"] = active[ip]
     progress(len(todo), len(todo))
     if f.side != "all" or f.failed:
         ips = {ip: e for ip, e in ips.items() if not e["known"] or (
@@ -278,7 +320,12 @@ def domain_profile(base: str, q: Query, f: Filters = Filters(),
                   for n, c in names.most_common(50)],
         "timeline": sorted([ts, c] for ts, c in timeline.items()),
         "counts_all": counts_all,
-        **_kinds(base, q), "archive_read": archive,
+        "warnings": search.warnings(q),
+        "notes": search.whole_days(base, q) if f.kind == "all" else [],
+        **_kinds(base, q),
+        # Also one read only for connections that ended after the range.
+        "archived": sum(1 for _, k in files if k == "archive"),
+        "archive_read": archive,
         "cancelled": cancelled(),
     }
 
@@ -291,7 +338,6 @@ def _merge_ip(ips: dict, ip: str, e: dict) -> None:
     x["first"], x["last"] = min(x["first"], e["first"]), max(x["last"],
                                                               e["last"])
     x["n"] += e["n"]
-    x["hours"] += e["hours"]
     for k in ("ours", "upstream", "failed", "known"):
         x[k] = x[k] or e[k]
 
@@ -342,6 +388,7 @@ def time_slice(base: str, q: Query, f: Filters = Filters(),
                        "dns": tot["dns"], "conn": tot["conn"],
                        "failed": tot["failed"]},
             "top_ips": top(by_ip, "ip"), "top_names": top(by_name, "name"),
+            "warnings": search.warnings(q),
             **_kinds(base, q), "cancelled": cancelled()}
 
 
@@ -385,7 +432,23 @@ def complaint(base: str, ip: str, at: int, window: int = COMPLAINT_WINDOW_S,
     dns = [r for r in rows if r["kind"] == "dns"]
     conns = [r for r in rows if r["kind"] == "conn"]
     ctx = {}
-    if not rows:
+    # Without all that was on, nothing is said of what is not there: only
+    # what was found.
+    whole = not w.unread
+    if not whole:
+        lost = search.warnings(w)
+        findings.append({
+            "level": "warn", "code": "unread",
+            "text": M(*(" ".join(x[lang] for x in lost)
+                        for lang in ("en", "fa"))),
+            "fix": M("This is not the whole answer: what was found is below, "
+                     "and what is not there may be in that file. "
+                     "`smartdns-dashboard activity status` says where the "
+                     "log's folder is.",
+                     "این همهٔ جواب نیست: آن‌چه پیدا شد پایین است، و آن‌چه نیست "
+                     "شاید در آن فایل باشد. `smartdns-dashboard activity "
+                     "status` می‌گوید پوشهٔ لاگ کجاست.")})
+    elif not rows:
         ctx = _around(base, ip, at, w, cancelled)
         findings.append({
             "level": "bad", "code": "silent",
@@ -463,7 +526,7 @@ def complaint(base: str, ip: str, at: int, window: int = COMPLAINT_WINDOW_S,
                      "سلامت دیده می‌شود."),
             "names": [{"name": n, "n": c, "listed": listed(n)}
                       for n, c in dns_bad.most_common(20)]})
-    if want_site and rows:
+    if want_site and rows and whole:
         asked = [r for r in dns if site_of(r["name"]) == want_site]
         went = [r for r in conns if r["name"] and
                 site_of(r["name"]) == want_site]
@@ -493,7 +556,7 @@ def complaint(base: str, ip: str, at: int, window: int = COMPLAINT_WINDOW_S,
                          "likely in the app or at the site.",
                          "از سمت این سرور کار کرده. مشکل احتمالاً در برنامه یا "
                          "در خود سایت است.")})
-    if rows and not findings:
+    if rows and whole and not findings:
         clean = M("Nothing failed in this window, and nothing that looks "
                   "like it should go through us went past us.",
                   "در این بازه چیزی ناموفق نبود، و چیزی که به نظر باید از "
@@ -532,15 +595,18 @@ def complaint(base: str, ip: str, at: int, window: int = COMPLAINT_WINDOW_S,
 
 def _around(base: str, ip: str, at: int, w: Query, cancelled: Cancel) -> dict:
     """When the address was last seen before the window and first after it,
-    the same day: it was active, just not then; or it was not here at all."""
+    the same day: it was active, just not then; or it was not here at all.
+    A day that cannot be read is said, and does not fail the complaint."""
     q = Query(at - 43200, at + 43200, ip, on=True)
     before = after = None
-    for r in search.rows(base, q, cancelled):
+    for r in search.rows(base, q, cancelled, go_on=True):
         if r["t"] < w.t0:
             # Last seen: a connection was on until it ended.
             last = min(int(r["t"] + r.get("seconds", 0)), w.t0 - 1)
             before = last if before is None else max(before, last)
         elif r["t"] >= w.t1:
             after = r["t"] if after is None else min(after, r["t"])
+    lost = search.warnings(q)
     return {"before": search._local(before) if before else "",
-            "after": search._local(after) if after else ""}
+            "after": search._local(after) if after else "",
+            **({"warnings": lost} if lost else {})}
