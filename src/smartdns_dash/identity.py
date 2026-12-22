@@ -30,12 +30,13 @@ MIN_PASSWORD = 8
 DEFAULT_STATE_DIR = "/var/lib/smartdns-dashboard"
 
 
-def password_problem(password: str) -> str | None:
-    """The one rule for the length of a password, however it is set. The
-    installer's own copy of it is tested against this one. Longer than
-    MAX_PASSWORD, and the sign-in would refuse it unread."""
-    if not MIN_PASSWORD <= len(password) <= MAX_PASSWORD:
-        return (f"must be at least {MIN_PASSWORD} characters, and at most "
+def password_problem(password: str, least: int = MIN_PASSWORD) -> str | None:
+    """The rule for the length of a password, however it is set; an account
+    can ask for more (`least`). The installer's own copy of it is tested
+    against this one. Longer than MAX_PASSWORD, and the sign-in would refuse
+    it unread."""
+    if not least <= len(password) <= MAX_PASSWORD:
+        return (f"must be at least {least} characters, and at most "
                 f"{MAX_PASSWORD}")
     return None
 

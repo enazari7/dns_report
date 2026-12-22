@@ -4283,3 +4283,23 @@ def test_a_day_archived_or_deleted_after_it_was_listed(tmp_path,
     store.delete_day(base, DAY)
     for n, said in look():
         assert n == 0 and DAY in said[0]["en"]
+
+
+def test_nothing_waits_while_the_logs_accounts_password_is_typed(
+        deployment, monkeypatch):
+    """An update, or a change in the panel, could not start until somebody
+    had typed it."""
+    from smartdns_dash import activity_cli, identity, oplock
+    from smartdns_dash.__main__ import main
+    monkeypatch.setattr(identity, "service_active", lambda: False)
+    held = []
+    real = oplock.held
+
+    def noted(*a, **k):
+        held.append(1)
+        return real(*a, **k)
+    monkeypatch.setattr(oplock, "held", noted)
+    monkeypatch.setattr(activity_cli, "_read_password", lambda f: (
+        held.append("typed"), LOGS_PASSWORD)[1])
+    assert main(["-c", deployment.config, "logs-account", "set"]) == 0
+    assert held == ["typed", 1]

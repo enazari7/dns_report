@@ -902,9 +902,10 @@ def test_nothing_of_the_original_stays_beside_its_history(tmp_path):
 @pytest.mark.parametrize("password, fits", [
     ("", False), ("x", False), ("x" * 7, False), ("x" * 8, True),
     ("x" * 1024, True), ("x" * 1025, False)])
-def test_every_way_to_set_a_password_has_the_same_rule(
+def test_every_way_to_set_a_password_has_a_least_and_a_greatest_length(
         original, tmp_path, capsys, systemctl, password, fits):
-    """Longer than the maximum, and the sign-in refuses it unread."""
+    """Longer than the maximum, and the sign-in refuses it unread. The account
+    that reads the activity log needs a longer one, as before."""
     from smartdns_dash import identity
     assert (identity.password_problem(password) is None) is fits
     f = tmp_path / "pw"
@@ -919,7 +920,9 @@ def test_every_way_to_set_a_password_has_the_same_rule(
         before = pathlib.Path(original.path).read_bytes()
         code = main(["-c", original.path, *args])
         out = capsys.readouterr()
-        assert code == (0 if fits else 2), (args, out)
-        if not fits:
-            assert "8" in out.err and "1024" in out.err, (args, out)
+        logs = args[0] == "logs-account"
+        fits_here = fits and (not logs or len(password) >= 12)
+        assert code == (0 if fits_here else 2), (args, out)
+        if not fits_here:
+            assert ("12" if logs else "8") in out.err and "1024" in out.err, (args, out)
             assert pathlib.Path(original.path).read_bytes() == before
