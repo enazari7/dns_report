@@ -2559,7 +2559,7 @@ test('the pair card says when the lists were compared and what came of it', () =
   assert.match(html, /alert warn/); assert.match(plain(html), /same names, but the two files differ/);
   html = card({ ...c, in_sync: false, only_here: 3, only_there: 1 });
   assert.match(html, /alert warn.*href="#peer"/s);
-  assert.match(plain(html), /They differ: 3 names only here, 1 only on the other server/);
+  assert.match(plain(html), /They differ\. Names only here: 3; only on the other server: 1\./);
   assert.match(plain(card({ ...c, in_sync: false, unknown: true })), /stopped half-way at 15:20:00/);
   /* Later it did not answer: both are said. */
   html = card({ ...c, failed: { ts: now - 60, age_s: 60, reason: { en: 'cannot <reach>', fa: 'نرسید' } } });
@@ -2570,7 +2570,7 @@ test('the pair card says when the lists were compared and what came of it', () =
   assert.match(card(null, { compares: false, method: 'ssh' }), /href="#peer"/);
   assert.equal(card(null, { enabled: false }), '');
   p.run("LANG = 'fa'");
-  assert.match(plain(card({ ...c, in_sync: false, only_here: 3, only_there: 1 })), /۳ نام فقط اینجا، ۱ نام/);
+  assert.match(plain(card({ ...c, in_sync: false, only_here: 3, only_there: 1 })), /فقط اینجا: ۳؛ فقط روی سرور دیگر: ۱/);
 });
 
 test('after a change of this server alone the page offers the sync, if the two differ', async () => {

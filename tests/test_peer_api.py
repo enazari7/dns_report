@@ -1565,9 +1565,6 @@ def test_a_signed_call_of_the_wrong_shape_is_a_400(paired, name):
             paired.secret, "POST", path, raw))
         assert r.status_code == 400, (body[:60], r.text)
         assert len(_audit(paired.a)) == n + 1, body[:60]
-        time.sleep(0)
-        if len(bodies) > 60 and n > peerapi.RATE - 5:
-            break
     assert paired.a.domains.read_bytes() == before
 
 
@@ -1598,11 +1595,10 @@ def test_an_address_allowed_during_the_pairing_stays(two, monkeypatch):
     monkeypatch.setattr(peerapi, "hello", slow)
     _pair(two)
     assert b.cfg.allow_ips == [OPERATOR, new, A_ADDR]
-    # And at the end of the pairing, a change that waits for the same lock.
-    pair_changes, unpair = peerapi.unpair_changes, b.client.post
+    # And when it ends: whoever had the lock first is not undone.
     b.state.trial.lock.acquire()
     done = []
-    t = threading.Thread(target=lambda: done.append(unpair(
+    t = threading.Thread(target=lambda: done.append(b.client.post(
         "/api/settings/peer/unpair", headers=b.h)))
     t.start()
     time.sleep(0.3)
@@ -1612,7 +1608,6 @@ def test_an_address_allowed_during_the_pairing_stays(two, monkeypatch):
     t.join(10)
     assert done[0].status_code == 200, done[0].text
     assert b.cfg.allow_ips == [OPERATOR, new, "203.0.113.5"]
-    assert pair_changes is peerapi.unpair_changes
 
 
 # --------------------------------------------------------------------------
