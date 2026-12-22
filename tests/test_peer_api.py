@@ -1779,3 +1779,17 @@ def test_no_sync_is_offered_without_a_pairing_or_after_a_failure(
     r = a.client.post("/api/domains/apply", headers=a.h, json={
         "token": p["token"], "confirm": "other.example.net"}).json()
     assert not r["ok"] and r["can_sync"] is False
+
+
+def test_the_card_forgets_a_failed_try_once_the_two_were_compared(paired):
+    """An hourly look failed, and then "Apply to both" went well: that
+    compared them, and the older failure says nothing any more."""
+    state = paired.a.state
+    now = time.time()
+    state.last_peer_diff = {"in_sync": True, "compared_at": now - 60}
+    state.peer_diff_failed = {"ts": now - 1800, "reason": "no answer"}
+    assert "failed" not in state.last_comparison()
+    state.peer_diff_failed = {"ts": now - 10, "reason": "no answer"}
+    assert state.last_comparison()["failed"]["reason"] == "no answer"
+    state.last_peer_diff = None
+    assert state.last_comparison()["failed"]["reason"] == "no answer"

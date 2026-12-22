@@ -1547,7 +1547,8 @@ class AppState:
                    "only_there": len(diff.get("only_theirs") or []),
                    "unknown": (diff.get("split") or {}).get("peer")
                    == "unknown"}
-        if failed:
+        # Not one from before: a change of both servers compares them too.
+        if failed and failed["ts"] > ((out or {}).get("ts") or 0):
             out = {**(out or {"ts": None}), "failed": {
                 **failed, "age_s": max(0.0, now - failed["ts"])}}
         return out
