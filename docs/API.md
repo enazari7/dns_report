@@ -83,8 +83,8 @@ request by anyone. 409 if the checks are switched off.
 
 `hours` is 1, 6, 24 or 168. `{ts, hours, step, interval, targets, down}`; `down`
 is `[[from, to], ...]` in seconds since 1970, the times in the range when the
-dashboard itself was off (since 1.9.5; also in `/api/resources` and
-`/api/traffic`). Each target has `label` as it was given (`""` if none: the page names it by its address, or
+dashboard itself was off (since 1.9.5; also in `/api/resources`, and in
+`/api/traffic` only where the connections were not counted afterwards). Each target has `label` as it was given (`""` if none: the page names it by its address, or
 "Target N"), its limits, `state: {level, why, value, loss, loss_level,
 grade, few, loss_next}` (the
 verdict of Health and the events; `why` is `slow`, `loss`, `down`, `waiting`
@@ -566,7 +566,10 @@ starts at the half hour that holds midnight (`early: true`, `since_ts` before
 `midnight_ts`). A log day begun by 1.9.0 or older has no half hours: then the
 numbers are of the log's own day, which starts at midnight UTC (`basis: "log"`,
 `since` in the server's `zone`). `whole` is false while rows from before an
-update are still being counted.
+update are still being counted. `why` says why the numbers are of the
+log's day: `old` (a day begun by an older version) or `archived` (yesterday was
+archived early; since 1.9.6). New problem codes since 1.9.6: `read_back` and
+`left_out` (connections from while nothing was recorded) and `clock`.
 
 `losses`, for the operator only (since 1.9.2): what the recorder could not keep
 since it started (`kernel_drops`, `dropped`, `late`, `not_kept` and, since
@@ -603,7 +606,8 @@ search when it starts a new one.
   `complaint` (below).
 - `range`: `1h`, `today`, `yesterday`, `7d`, `30d` or `custom` with `from`
   and `to`.
-- `filters`: `{kind: all|dns|conn, side: all|ours|upstream, failed: bool}`.
+- `filters`: `{kind: all|dns|conn, side: all|ours|upstream, failed: bool,
+  no_name: bool}`; `no_name` (since 1.9.6): only what came without a name.
 - `complaint`: `{ip, at, window, site}`: what one address did `window`
   seconds (300, 600 or 1800; default 600) on each side of `at`, with findings
   (`upstream`, `conn_failed`, `no_sni`, `dns_failed`, `site_not_asked`,

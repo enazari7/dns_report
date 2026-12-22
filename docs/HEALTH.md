@@ -92,7 +92,8 @@ Logs place, none of its rows. It is critical when the recorder cannot capture,
 is not running, has not reported within five minutes of the start, or cannot write
 (with the reason and since when), or has stopped at
 its size limit, and a warning when a day's file is damaged or could not be
-archived (it is left as it is, everything else goes on), when the
+archived (it is left as it is, everything else goes on), when the clock moved far
+ahead (nothing is deleted or archived by age for a day then, since 1.9.6), when the
 disk will not hold the days it should, when it is near its limit (not with
 `delete-oldest` while that is making room as meant, since 1.9.2), and since
 1.9.2 when the recorder lost answers lately: 100 or more in the last 15

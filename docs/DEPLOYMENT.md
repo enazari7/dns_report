@@ -447,7 +447,8 @@ no DNS traffic at all is not an error: the recorder reports every minute
 regardless.
 
 **At the size limit** (the smaller of `max_gb` and `max_share` percent of
-the disk; default 20 GB or 15%): with `delete-oldest` the oldest archived
+the disk; default 20 GB or 15%): days that wait for the quietest hour to be
+archived are archived at once. If that is not enough, with `delete-oldest` the oldest archived
 days are deleted until it fits; with `stop` none are. Then, either way, the
 oldest fast-search days are archived early (never today); they are never
 deleted to make room. If it still does not fit, recording stops and a
@@ -607,7 +608,7 @@ The dashboard never modified anything in the DNS deployment except
 | Wrong or unknown public address | `doctor` lists every candidate; normally `SMARTDNS_PUBLIC_IP` in `smartdns.env` |
 | "Cloned server" warning | [CLONING.md](CLONING.md#the-clone-warning) |
 | DNS works but no proxy connections for a client | the router's `Permited` address-list |
-| Traffic panel empty | `[history] enabled`, and note the backfill rule |
+| Traffic panel empty | `[history] enabled`; counting begins with the first start |
 | Every apply fails with "backup failed … read-only file system" | the unit's `ReadWritePaths` must include `backup_dir` (fixed in 1.2.2 — re-run the installer). For a `backup_dir` of your own, add it with `systemctl edit smartdns-dashboard`; an upgrade replaces the unit file itself |
 
 Full explanations in the README's troubleshooting section.

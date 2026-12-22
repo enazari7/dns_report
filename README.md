@@ -861,9 +861,9 @@ your source address is not in it. The page says what the server sees — behind 
 proxy that is not trusted (`--trusted-proxy`) it sees the proxy, not you.
 
 **Traffic panel is empty.** Either `[history] enabled = false`, or nothing has
-been logged since the dashboard started. The startup backfill deliberately does
-not feed the traffic rollups — replaying the same connections on every restart
-would inflate the totals — so the chart begins from when the service came up.
+been logged since the dashboard first started: the chart begins then. After a
+later restart the proxy's logs are read on from where the dashboard stopped, up
+to 24 hours back, so the connections of that time are added a little later.
 
 **Events badge never clears.** Events close themselves when the condition
 clears, so a stuck one means the condition is still true. See **History →

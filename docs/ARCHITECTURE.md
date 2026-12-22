@@ -233,9 +233,24 @@ compared. (Fixed in 1.1.0, with a test.)
 offset has to survive between polls; a context manager cannot express that.
 
 **`from_end=True` deliberately skips pre-existing log content.** This is a live
-feed, not a backfill. `tail_last()` is the history path. Backfilled rows feed
-the domain registry but **not** the traffic rollups, because replaying the same
-connections on every restart would inflate the totals.
+feed, not a backfill. `tail_last()` is the history path. What it reads goes
+to the feed, and to the domain registry only when the logs are not read on.
+Counting is another matter: see the next one.
+
+**The proxy logs are read on after a restart, each line counted once** (since
+1.9.6). Two readers do it, each for itself: the recorder for the activity log,
+and `state.py` for the traffic rollups and the domain registry. Where a reader
+is (which file, by inode and a hash of its head, and the offset after the last
+whole line) is stored **in the same transaction as the rows it covers**: in the
+history's `meta`, and in each day file's, with `position.json` following once
+every day is written. So a kill at any moment loses nothing and doubles nothing;
+do not "simplify" the position into a file of its own. New lines are read at
+once and the backlog beside them, with about a fifth of one CPU, at most 24 hours
+and 1 GiB per log back; what is left out is said in the Logs place. With no
+position (the first start), after a version before 1.9.6 ran in between, after
+recording was off on purpose, after a new identity or with another log path the
+reading starts at the end. DNS answers are read off the network, so those from
+while the dashboard was off are gone.
 
 **`grepq` output is parsed positionally with a shape guard.** Field 3 is the
 upstream server only when it looks like `ip:port`; otherwise it is the query id
@@ -427,7 +442,8 @@ minute's values for a day, averages over 5 minutes for a week.
 
 Rows go by age, so a clock that is wrong must not make them old: when it moved by
 more than ten minutes against the time that passed, or after more than a day off,
-nothing is deleted by age for a day (`resources.ClockGuard`, since 1.9.6).
+nothing is deleted by age for a day (`resources.ClockGuard`, since 1.9.6). The
+activity log has the same rule for its days (`activity.store.Clock`).
 
 ### The activity log (since 1.7.0)
 
@@ -454,10 +470,13 @@ archived day reads only those. Archiving reads 64 addresses at a time, so its
 memory does not grow with the day.
 
 The size limit is the smaller of `max_gb` and `max_share` of the disk. The
-recorder's hourly housekeeping deletes days past `keep_days`, archives days
-past `hot_days` and one more, then, over the limit, deletes the oldest archived days
-(`at_limit = delete-oldest`) and archives the oldest fast days early (never
-today, never a day still being written). Fast days are never deleted to make
+recorder's hourly housekeeping deletes days past `keep_days` and archives days
+past `hot_days` and one more: one of them at the quietest hour of the server's
+own day (04:00 until a whole day is known), one every five minutes while more
+than three wait, one is two days late or the disk gets full (since 1.9.6). Over
+the limit it does not wait: it archives the days that are due, then deletes the
+oldest archived days (`at_limit = delete-oldest`) and archives the oldest fast
+days early (never today, never a day still being written). Fast days are never deleted to make
 room; if it still does not fit, recording stops with a critical event. Since
 1.9.1, crossing the limit runs that housekeeping at once instead of at the next
 hour, so with `delete-oldest` recording stops only when no archived day is left
@@ -502,7 +521,8 @@ set aside as `<day>.db.damaged-<time>` and a new file is begun.
 The history also notes the dashboard's own runs, one row each in
 `service_starts` under `@dashboard`, with the last sign of life once a minute.
 The time between two runs is what the charts mark as "dashboard restarted" or
-"was off".
+"was off"; the traffic chart only where the connections of that time could not be
+counted afterwards.
 
 ---
 
