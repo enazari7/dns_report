@@ -887,8 +887,8 @@ def warnings(c: Config) -> list[str | Msg]:
         out.append(
             "Could not determine the address that listed domains are spoofed "
             f"to. Tried [server] public_ip, {c.env_file}, {c.dnsdist_conf} "
-            "and the network interfaces. The Lookup "
-            "panel will still work but cannot confirm a spoofed answer. Set "
+            "and the network interfaces. Investigate > "
+            "A name will still work but cannot confirm a spoofed answer. Set "
             "[server] public_ip explicitly to fix.")
     if plain_http(c):
         out.append(PLAIN_HTTP)

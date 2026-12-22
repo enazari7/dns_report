@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import json
 import os
 import pathlib
 import re
 import subprocess
 import sys
+import time
 import types
 import urllib.error
 
@@ -737,3 +739,288 @@ def test_an_install_is_refused_during_a_settings_trial(
     err = capsys.readouterr().err
     assert "(access, by admin) is waiting to be kept or undone" in err
     assert "Nothing was done" in err
+
+
+# --------------------------------------------------------------------------
+# 1.9.6: the config is checked first, and why it is refused is said plainly
+# --------------------------------------------------------------------------
+
+@pytest.fixture
+def as_root(installer_module, deployment, monkeypatch):
+    """install.py on a server that has a config."""
+    monkeypatch.setattr(installer_module, "CFG", deployment.config)
+    monkeypatch.setattr(installer_module.os, "geteuid", lambda: 0)
+    return installer_module
+
+
+def _break(deployment) -> None:
+    path = pathlib.Path(deployment.config)
+    path.write_text(path.read_text().replace("port = 19443", "port = many"))
+
+
+def test_the_check_says_whether_this_version_takes_the_config(
+        as_root, deployment, capsys, monkeypatch):
+    """An update asks this before it copies or replaces anything."""
+    from smartdns_dash import updater
+
+    def changed(*a):
+        raise AssertionError("a check changes nothing")
+    for step in ("take_lock", "install", "write_config"):
+        monkeypatch.setattr(as_root, step, changed)
+    assert as_root.main(["--check-only"]) == 0
+    assert "fits this version" in capsys.readouterr().out
+    _break(deployment)
+    before = pathlib.Path(deployment.config).read_bytes()
+    with pytest.raises(SystemExit) as got:
+        as_root.main(["--check-only"])
+    out, err = capsys.readouterr()
+    assert got.value.code == 1 and "\x1b" not in out + err
+    why = updater.reason([*out.splitlines(), *err.splitlines()])
+    assert why.own and "[server] port must be" in why
+    assert f"version {smartdns_dash.__version__} does not take" in why
+    assert "nothing was changed" in why
+    # An updater before 1.9.6 shows the end of it all, 300 characters.
+    assert "[server] port must be" in (out + err).strip()[-300:]
+    assert pathlib.Path(deployment.config).read_bytes() == before
+    # One that is about to be replaced is not asked about.
+    assert as_root.main(["--check-only", "--force-config"]) == 0
+
+
+def test_the_check_of_a_file_alone_needs_no_config(installer, tmp_path):
+    r = _check(installer)
+    assert r.returncode == 0 and "\x1b" not in r.stdout + r.stderr
+    assert "fits this version" not in r.stdout
+
+
+def test_an_install_asks_about_the_config_before_it_replaces_anything(
+        as_root, deployment, capsys, monkeypatch):
+    def changed(*a):
+        raise AssertionError("it went on with a config that does not load")
+    monkeypatch.setattr(as_root, "take_lock", lambda: None)
+    monkeypatch.setattr(as_root, "check_tools", lambda: None)
+    monkeypatch.setattr(as_root, "install", changed)
+    _break(deployment)
+    with pytest.raises(SystemExit):
+        as_root.main(["--yes"])
+    assert "nothing was changed" in capsys.readouterr().err
+
+
+def test_colours_are_for_a_terminal(installer_module, monkeypatch):
+    class Out(io.StringIO):
+        def __init__(self, tty):
+            super().__init__()
+            self.isatty = lambda: tty
+    for tty in (True, False):
+        out = Out(tty)
+        monkeypatch.setattr(installer_module.sys, "stdout", out)
+        monkeypatch.setattr(installer_module.sys, "stderr", out)
+        installer_module.say("a step")
+        installer_module.ok("done")
+        installer_module.warn("careful")
+        with pytest.raises(SystemExit):
+            installer_module.die("no")
+        monkeypatch.undo()
+        assert ("\x1b[" in out.getvalue()) is tty
+        plain = re.sub(r"\x1b\[[0-9;]*m", "", out.getvalue())
+        assert plain == "\n==> a step\n    + done\n    ! careful\n\n  x no\n\n"
+
+
+def test_why_an_install_failed_is_in_its_first_paragraph(installer_module,
+                                                         capsys, monkeypatch,
+                                                         tmp_path):
+    """updater.reason() takes that; the advice after it is for a person."""
+    from smartdns_dash import updater
+    monkeypatch.setattr(installer_module, "run", lambda cmd, **kw:
+                        subprocess.CompletedProcess(
+                            cmd, 1, "", "no route\n\n   to pypi.org\n"))
+    monkeypatch.setattr(installer_module, "venv_has_pip", lambda p: True)
+    venv = tmp_path / "venv" / "bin"
+    venv.mkdir(parents=True)
+    (venv / "python").write_text("")
+    with pytest.raises(SystemExit):
+        installer_module.fill_venv("t", str(venv.parent), str(venv / "python"))
+    assert updater.reason(capsys.readouterr().err.splitlines()) == \
+        "pip install failed: no route to pypi.org"
+    with pytest.raises(SystemExit):
+        installer_module.create_venv(str(tmp_path / "new"))
+    assert updater.reason(capsys.readouterr().err.splitlines()) == \
+        "virtualenv creation failed: no route to pypi.org"
+
+
+# -- a settings trial that ran out while the dashboard was down --------------
+
+@pytest.mark.parametrize("age, runs, refused", [
+    (-60, False, True),         # still to be decided about
+    (5, True, True), (5, False, True),
+    (86400, True, True),        # the dashboard is about to undo it itself
+    (86400, False, False)])
+def test_a_trial_that_ran_out_does_not_stop_an_install_for_ever(
+        as_root, deployment, monkeypatch, capsys, age, runs, refused):
+    from smartdns_dash import settings
+    settings.begin(deployment.config, [("server", "name", "other")],
+                   "access", "admin")
+    path = pathlib.Path(deployment.config + ".pending")
+    p = json.loads(path.read_text())
+    path.write_text(json.dumps({**p, "deadline": time.time() - age}))
+    monkeypatch.setattr(as_root, "run", lambda cmd, **kw:
+                        subprocess.CompletedProcess(cmd, 0 if runs else 3))
+    if refused:
+        with pytest.raises(SystemExit):
+            as_root.refuse_during_trial()
+        assert "waiting to be kept or undone" in capsys.readouterr().err
+    else:
+        as_root.refuse_during_trial()
+        assert "(access, by admin) was never kept" in capsys.readouterr().out
+        # The start that follows undoes it.
+        cfg, undone = settings.recover(deployment.config)
+        assert undone and cfg.name != "other"
+
+
+def test_it_looks_where_the_dashboard_listens_after_such_a_start(
+        as_root, deployment, tmp_path, monkeypatch):
+    """The start puts the old port back while it is being waited for."""
+    asked = []
+
+    class Opener:
+        def open(self, url, timeout):
+            asked.append(url)
+            if ":19443/" in url:
+                path = pathlib.Path(deployment.config)
+                path.write_text(path.read_text().replace(
+                    "port = 19443", "port = 19555"))
+                raise urllib.error.URLError("refused")
+            return io.BytesIO(b"ok")
+    from smartdns_dash import expose
+    from smartdns_dash.config import load
+    from smartdns_dash.sources import sysinfo
+    monkeypatch.setattr(as_root.urllib.request, "build_opener",
+                        lambda *a: Opener())
+    monkeypatch.setattr(as_root.time, "sleep", lambda s: None)
+    monkeypatch.setattr(expose, "own_pid", lambda: 4242)
+    monkeypatch.setattr(sysinfo, "accepts_connections", lambda pid, n: True)
+    tree = tmp_path / "tree"
+    as_root.extract(str(tree))
+    assert as_root.wait_until_it_answers(str(tree), load(deployment.config),
+                                         seconds=5)
+    assert asked == ["http://127.0.0.1:19443/healthz",
+                     "http://127.0.0.1:19555/healthz"]
+
+
+def test_a_new_config_is_not_undone_by_a_trial_of_the_old_one(new_config):
+    new_config()
+    pending = pathlib.Path(str(new_config.path) + ".pending")
+    pending.write_text("{}")
+    new_config(force_config=True, name="dns-02")
+    assert not pending.exists()
+
+
+# -- the allow-list's lock, under updaters that say nothing about it ---------
+
+def _handed_by(script: pathlib.Path, installer: pathlib.Path, own_lock: str,
+               config: str, before: str) -> subprocess.CompletedProcess:
+    """An updater that takes the shared lock, does `before`, and starts an
+    install with it. Prints whether that ends up with the list's lock."""
+    install = script.with_name("install.py")
+    install.write_text(f"""
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("i", {str(installer)!r})
+i = importlib.util.module_from_spec(spec); spec.loader.exec_module(i)
+i.LOCK, i.CFG, i.LIST_WAIT_S = {own_lock!r}, {config!r}, 0.3
+i.take_lock()
+print("the install holds it" if i.LIST_FD is not None else
+      "somebody else does")
+""")
+    script.write_text(f"""
+import fcntl, os, subprocess, sys
+fd = os.open({own_lock!r}, os.O_RDWR | os.O_CREAT, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX)
+handed, env = [fd], dict(os.environ, SMARTDNS_DASH_LOCK_FD=str(fd))
+{before}
+r = subprocess.run([sys.executable, {str(install)!r}], pass_fds=handed,
+                   env=env, timeout=30)
+sys.exit(r.returncode)
+""")
+    return subprocess.run([sys.executable, str(script)], capture_output=True,
+                          text=True, timeout=60)
+
+
+@pytest.mark.parametrize("updater_of, busy", [
+    ("1.9.0", False), ("1.9.0", True), ("1.9.5", False), ("1.9.6", False)])
+def test_the_list_is_locked_during_an_update_whoever_started_it(
+        installer, own_lock, deployment, tmp_path, updater_of, busy):
+    """1.9.0 knows nothing of the list's lock: the install takes it. 1.9.1 to
+    1.9.5 hold it and do not say so: no wait for what never ends. 1.9.6 hands
+    it on. Those two wait themselves for a change that is going on."""
+    import fcntl
+
+    from smartdns_dash.sources import domains as dom
+    lock = dom.lock_path(str(deployment.domains))
+    take = (f"def take_list_lock():\n    lf = os.open({lock!r}, os.O_WRONLY | "
+            "os.O_CREAT)\n    fcntl.flock(lf, fcntl.LOCK_EX)\n    return lf\n")
+    before = {"1.9.0": "", "1.9.5": take + "lf = take_list_lock()",
+              "1.9.6": take + "lf = take_list_lock()\nhanded.append(lf)\n"
+              "env['SMARTDNS_DASH_LIST_FD'] = str(lf)"}[updater_of]
+    apply = os.open(lock, os.O_WRONLY | os.O_CREAT)
+    try:
+        if busy:                        # a change of the list is going on
+            fcntl.flock(apply, fcntl.LOCK_EX)
+        r = _handed_by(tmp_path / "updater.py", installer, own_lock,
+                       deployment.config, before)
+    finally:
+        os.close(apply)
+    if busy:
+        assert r.returncode == 1 and "is still running after" in r.stderr
+        return
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout.strip() == ("somebody else does" if updater_of == "1.9.5"
+                                else "the install holds it")
+
+
+# -- the same rules and names as in the app ----------------------------------
+
+@pytest.mark.parametrize("password", ["", "x" * 7, "x" * 8, "x" * 1024,
+                                      "x" * 1025])
+def test_the_installer_has_the_apps_rule_for_passwords(installer_module,
+                                                       password):
+    from smartdns_dash import identity
+    assert installer_module.password_problem(password) == \
+        identity.password_problem(password)
+
+
+@pytest.mark.parametrize("flag", ["--password-file", "--viewer-password-file"])
+def test_a_password_that_could_never_sign_in_is_refused(installer, tmp_path,
+                                                        flag):
+    (tmp_path / "pw").write_text("x" * 1025 + "\n")
+    (tmp_path / "good").write_text("a-long-demo-password\n")
+    r = _run(installer, "--yes", "--password-file", str(tmp_path / "good"),
+             flag, str(tmp_path / "pw"))
+    assert r.returncode != 0 and "at most 1024" in r.stdout + r.stderr
+
+
+def test_the_installer_names_the_panels_as_the_screen_does():
+    app = (ROOT / "src/smartdns_dash/static/app.js").read_text("utf-8")
+    text = (ROOT / "tools/installer_template.py").read_text("utf-8")
+    config = (ROOT / "src/smartdns_dash/config.py").read_text("utf-8")
+    for group, tab in (("grp.investigate", "tab.lookup"),
+                       ("grp.tools", "tab.ports")):
+        names = [re.search(rf"'{re.escape(k)}':\s*\['([^']+)'", app)[1]
+                 for k in (group, tab)]
+        assert " > ".join(names) in text, names
+    for old in ("Lookup panel", "Port watch panel"):
+        for source in (text, config):
+            assert old not in re.sub(r'"\s*"', "", source)
+
+
+def test_a_unit_that_cannot_be_copied_leaves_the_old_one(
+        installer_module, tmp_path, monkeypatch):
+    unit = tmp_path / "live.service"
+    unit.write_text("old unit")
+
+    def half(src, dst):
+        pathlib.Path(dst).write_text("[Un")
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(installer_module, "UNIT", str(unit))
+    monkeypatch.setattr(installer_module.shutil, "copy2", half)
+    with pytest.raises(OSError):
+        installer_module.install_unit(str(tmp_path))
+    assert unit.read_text() == "old unit"

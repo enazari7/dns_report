@@ -2516,3 +2516,46 @@ test('after a pause the badge, the number and the Lost cell say that too little 
   assert.deepEqual(all.map((title) => /Too little/.test(title)), [false, false, true]);
   assert.ok(titles('en', held(null)).every((title) => !/Too little/.test(title)));
 });
+
+/* ================= 1.9.6: why an update failed ================= */
+
+test('the Version card says in one line why an update failed, in both languages', async () => {
+  const p = openPage();
+  const why = { en: 'version 9.9.9 does not take the config', fa: 'نصب‌کننده می‌گوید: x' };
+  const card = async (lang, run, more) => {
+    p.run(`LANG = '${lang}'; UPD = null; UPD_WATCHING = false`);
+    const [r] = await p.asked('loadUpdate()');
+    await r.reply({ current: '1.9.6', latest: '1.9.7', newer: true, changes: [], run, checked_at: 1, ...more });
+    return p.$('updOut').innerHTML;
+  };
+  const run = { version: '1.9.7', from: '1.9.6', result: 'failed', error: why.en, why, updated: 1, log: ['a line'] };
+  let html = await card('en', run);
+  assert.match(html, /Nothing was changed: 1\.9\.6 is still installed.*version 9\.9\.9 does not take the config/s);
+  assert.match(html, /takes a few minutes\. .*some seconds.*helpUpdate.*domain list.*are refused/s);
+  assert.doesNotMatch(html, /about a minute/);
+  html = await card('fa', run);
+  assert.match(html, /چیزی تغییر نکرد.*نصب‌کننده می‌گوید: x/s);
+  assert.doesNotMatch(html, /does not take/);
+  html = await card('en', { ...run, result: 'rolled-back' });
+  assert.match(html, /The version before, 1\.9\.6, is running again/);
+  /* As 1.9.5 wrote it. */
+  html = await card('fa', { ...run, why: undefined, error: 'the installer failed' });
+  assert.match(html, /<bdi>the installer failed<\/bdi>/);
+  /* A mistake in config.ini is said above the field to confirm, and does not take it away. */
+  html = await card('en', null, { config_problem: { en: 'config.ini does not load', fa: 'x' } });
+  assert.match(html, /alert warn"><bdi>config\.ini does not load.*id="updConfirm"/s);
+  html = await card('fa', null, { newer: false, error: { en: 'GitHub cannot be reached', fa: 'GitHub در دسترس نیست' } });
+  assert.match(html, /<bdi>GitHub در دسترس نیست<\/bdi>/);
+});
+
+test('Blocked ports says why it stopped or cannot run in the language of the page', () => {
+  const p = openPage();
+  p.run("LANG = 'fa'");
+  p.run(`renderPortwatch(${JSON.stringify({ running: false, available: false, config_enabled: true, rows: [],
+    unavailable_reason: { en: 'tcpdump not installed', fa: 'نصب نیست' }, error: { en: 'capture stopped', fa: 'متوقف شد' } })})`);
+  assert.match(p.$('pwOut').innerHTML, /نصب نیست.*متوقف شد/s);
+  assert.doesNotMatch(p.$('pwOut').innerHTML, /object Object|tcpdump not installed/);
+  /* tcpdump's own words have no translation. */
+  p.run(`renderPortwatch(${JSON.stringify({ running: false, available: true, config_enabled: true, rows: [], error: 'eth9: no such device' })})`);
+  assert.match(p.$('pwOut').innerHTML, /eth9: no such device/);
+});

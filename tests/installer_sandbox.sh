@@ -18,6 +18,12 @@ if [ "${1:-}" != --inside ]; then
   cp "$0" "$W/self.sh"
   "${PYTHON:-python3}" "$REPO/tools/build_installer.py" --out "$W/install.py" >/dev/null
   [ -z "$OLD" ] || cp "$OLD" "$W/old.py"
+  # Where a start is meant to fail, 10 s of waiting for it say what 60 do.
+  impatient() {
+    sed -i 's/^def wait_until_it_answers(tree, cfg, seconds=60):$/def wait_until_it_answers(tree, cfg, seconds=10):/' "$1"
+    grep -q 'cfg, seconds=10):$' "$1" || { echo "FAIL  the wait of $1 was not found"; exit 1; }
+  }
+  cp "$W/install.py" "$W/impatient.py"; impatient "$W/impatient.py"
   # Two later releases for the self-update. The second one cannot start.
   release() {
     local t="$W/tree-$1" d="$W/releases/v$1"
@@ -26,6 +32,7 @@ if [ "${1:-}" != --inside ]; then
     sed -i "s/^__version__ = .*/__version__ = \"$1\"/" "$t/src/smartdns_dash/__init__.py"
     [ -z "${2:-}" ] || sed -i "s/^def _serve(.*/&\n    raise SystemExit('broken on purpose')/" "$t/src/smartdns_dash/__main__.py"
     "${PYTHON:-python3}" "$t/tools/build_installer.py" --out "$d/install.py" >/dev/null
+    [ -z "${2:-}" ] || impatient "$d/install.py"
     (cd "$d" && sha256sum install.py > install.py.sha256)
     printf '# Changelog\n\n## [%s]\n\n- what is new in %s\n' "$1" "$1" > "$d/CHANGELOG.md"
   }
@@ -110,7 +117,7 @@ has()  { case "$2" in *"$3"*) echo "ok    $1" ;; *) echo "FAIL  $1: '$3' not in:
 conf() { sed -n "s/^$1 = //p" $CFG; }
 json() { smartdns-dashboard status --json | "$PY" -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
 install() { "$PY" "$1" "${@:2}" > "$W/out" 2>&1 || { tail -50 "$W/out"; exit 1; }; }
-refuses() { if "$PY" "$W/install.py" "$@" > "$W/out" 2>&1; then echo "FAIL  this should not have worked: $*"; exit 1; fi; }
+refuses() { if "$PY" "${BY:-$W/install.py}" "$@" > "$W/out" 2>&1; then echo "FAIL  this should not have worked: $*"; exit 1; fi; }
 login() { curl -s -o /dev/null -w '%{redirect_url}' -d "username=admin&password=$1" "http://${2:-127.0.0.1}:$port/login"; }
 works() {
   cd /root
@@ -173,6 +180,10 @@ works
 is "no clone warning" "$(json 'd["clone_warning"]')" None
 
 say "the dashboard updates itself"
+# The new version is watched for 10 s here instead of 60, in this copy only.
+upd="$(ls /opt/smartdns-dashboard/venv/lib/python3*/site-packages/smartdns_dash/updater.py)"
+sed -i 's/^WATCH_S = 60$/WATCH_S = 10/' "$upd"
+is "the watch is shorter here" "$(grep -c '^WATCH_S = 10$' "$upd")" 1
 port="$(conf port)"; cp $CFG "$W/before.ini"
 is "logged in, for the history" "$(login a-long-demo-password)" "http://127.0.0.1:$port/"
 echo 99.0.0 > "$W/releases/latest"
@@ -180,6 +191,7 @@ has "the check says what is new" "$(smartdns-dashboard update --check)" "what is
 is "and installs nothing" "$(json 'd["version"]')" "$VERSION"
 smartdns-dashboard update > "$W/out" 2>&1 || { cat "$W/out"; exit 1; }
 is "the new version runs" "$(json 'd["version"]+" "+d["service"]')" "99.0.0 active"
+has "after it was watched" "$(cat "$W/out")" "watching the new version for 10 s"
 is "the old one is kept" "$(cd / && /opt/smartdns-dashboard.previous/venv/bin/python -c 'import smartdns_dash as s; print(s.__version__)')" "$VERSION"
 
 say "the web page updates to a version that cannot start"
@@ -194,33 +206,61 @@ EOF
 web() { curl -s -b "$W/jar" -c "$W/jar" "http://127.0.0.1:$port$1" "${@:2}"; }
 web /login -d "username=admin&password=a-long-demo-password"
 csrf="$(web / | sed -n 's/.*data-csrf="\([^"]*\)".*/\1/p' | head -1)"
-has "it starts" "$(web /api/update/start -H "X-CSRF-Token: $csrf" -d '{"version": "99.0.1", "confirm": "99.0.1"}')" '"running":true'
+start() { web /api/update/start -H "X-CSRF-Token: $csrf" -d '{"version": "99.0.1", "confirm": "99.0.1"}'; }
+echo broken >> $CFG
+has "with a config that it does not take" "$(start)" '"running":true'
+for _ in $(seq 60); do
+  sleep 1; now="$(web /api/update || true)"; [[ "$now" = *'"running":false'* ]] && break
+done
+has "nothing is changed" "$now" '"result":"failed"'
+has "and the page says why" "$now" "version 99.0.1 does not take the config that is there"
+is "not even a copy was made of this version" "$(cd / && /opt/smartdns-dashboard.previous/venv/bin/python -c 'import smartdns_dash as s; print(s.__version__)')" "$VERSION"
+cp "$W/before.ini" $CFG
+has "it starts" "$(start)" '"running":true'
 for _ in $(seq 40); do grep -q '"op": "update"' /run/smartdns-dashboard.lock && break; sleep .5; done
 refuses --yes
 has "an install by hand waits for the update" "$(cat "$W/out")" "update 99.0.1 (pid"
 has "and so does reconfigure" "$(smartdns-dashboard reconfigure --name other 2>&1 || true)" "an update to 99.0.1 is running (pid"
-for _ in $(seq 180); do
+for _ in $(seq 120); do
   sleep 1; now="$(web /api/update || true)"; [[ "$now" = *'"running":false'* ]] && break
 done
 has "the page says what happened" "$now" '"result":"rolled-back"'
+has "and why" "$now" "does not answer on"
 is "the version before is back" "$(json 'd["version"]+" "+d["service"]')" "99.0.0 active"
 is "config unchanged" "$(cmp $CFG "$W/before.ini" && echo same)" same
 is "the session is still valid" "$(web /api/settings | grep -c '"you"')" 1
 is "nothing left over" "$(ls -d /opt/smartdns-dashboard.* 2>/dev/null || true)" ""
 for _ in $(seq 40); do [[ "$("$PY" "$W/audit.py")" = *rolled-back* ]] && break; sleep 1; done
 is "history kept, and both updates in the audit log" "$("$PY" "$W/audit.py")" \
-   "admin login ok; root (command line) update applied 99.0.0; admin login ok; admin update started 99.0.1; admin update rolled-back 99.0.1"
+   "admin login ok; root (command line) update applied 99.0.0; admin login ok; admin update started 99.0.1; admin update failed 99.0.1; admin update started 99.0.1; admin update rolled-back 99.0.1"
 install "$W/install.py" --yes
 
 say "the service cannot start"
 systemctl stop
 "$PY" -m http.server --bind 127.0.0.1 "$(conf port)" >/dev/null 2>&1 & other=$!
 sleep 1
-refuses --yes
+BY="$W/impatient.py" refuses --yes
 has "the installer says so" "$(cat "$W/out")" "does not answer"
 is "and not that it is installed" "$(grep -c '^Installed' "$W/out" || true)" 0
 kill $other; wait $other 2>/dev/null || true
 install "$W/install.py" --yes
+is "service" "$(json 'd["service"]')" active
+
+say "a settings change that nobody kept, while the service is down"
+systemctl stop; name="$(conf name | head -1)"
+(cd / && /opt/smartdns-dashboard/venv/bin/python - $CFG) <<'EOF'
+import json, sys, time
+from smartdns_dash import settings
+settings.begin(sys.argv[1], [("server", "name", "on-trial")], "access", "admin")
+with open(sys.argv[1] + ".pending") as fh:
+    p = json.load(fh)
+with open(sys.argv[1] + ".pending", "w") as fh:
+    json.dump({**p, "deadline": time.time() - 3600}, fh)
+EOF
+is "it is in the config" "$(conf name | head -1)" on-trial
+install "$W/install.py" --yes
+has "the installer says so and goes on" "$(cat "$W/out")" "was never kept"
+is "the start undid it" "$(conf name | head -1)" "$name"
 is "service" "$(json 'd["service"]')" active
 
 say "an allow-list, and a VPN address"

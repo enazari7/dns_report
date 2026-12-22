@@ -379,11 +379,11 @@ def unknown_start(unit: str) -> Msg:
              f"زمان شروع {unit} نامعلوم است — آیا در حال اجراست؟")
 
 
-def portwatch_known_bad(port: int, count: int, what: str) -> Msg:
+def portwatch_known_bad(port: int, count: int, what: Msg) -> Msg:
     return M(
-        f"{count} unanswered SYNs to :{port} - {what}. Do NOT proxy this "
-        "host; it must stay on the direct path.",
-        f"{count} بسته‌ی SYN بی‌پاسخ به پورت {port} — {what}. این میزبان را "
+        f"{count} unanswered SYNs to :{port} - {what['en']}. Do NOT proxy "
+        "this host; it must stay on the direct path.",
+        f"{fa(count)} بسته‌ی SYN بی‌پاسخ به پورت {port} — {what['fa']}. این میزبان را "
         "پروکسی نکن؛ باید روی مسیر مستقیم بماند.")
 
 
@@ -393,7 +393,7 @@ def portwatch_unknown(port: int, count: int) -> Msg:
         "so if this is the game's real data channel, adding a domain will not "
         "help - the traffic never reaches sniproxy. Check whether the port is "
         "blocked upstream instead.",
-        f"{count} بسته‌ی SYN بی‌پاسخ به پورت {port}. sniproxy فقط روی ۸۰ و ۴۴۳ "
+        f"{fa(count)} بسته‌ی SYN بی‌پاسخ به پورت {port}. sniproxy فقط روی ۸۰ و ۴۴۳ "
         "گوش می‌دهد، پس اگر این کانال دادهٔ واقعی بازی است، اضافه‌کردن دامنه "
         "کمکی نمی‌کند — ترافیک هرگز به sniproxy نمی‌رسد. در عوض بررسی کن آیا "
         "پورت در بالادست بسته شده.")
@@ -792,9 +792,9 @@ PW_OFF = M(
     "می‌کند، پس فقط با روشن‌کردن عمدی کار می‌کند")
 
 
-def portwatch_failed(why: object) -> Msg:
-    return M(f"The port watch could not start: {why}",
-             f"پایش پورت شروع نشد: {ltr(why)}")
+def portwatch_failed(why: Msg) -> Msg:
+    return M(f"The port watch could not start: {why['en']}",
+             f"پایش پورت شروع نشد: {why['fa']}")
 
 
 def peer_failed(why: object) -> Msg:

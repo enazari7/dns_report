@@ -577,7 +577,8 @@ function updResult(run) {
     broken: t('upd.broken', v), interrupted: t('upd.interrupted', v) }[run.result] || esc(run.result);
   return alertBox(run.result === 'ok' ? 'ok' : 'error',
     `<strong>${text}</strong> <span class="meta">${run.updated ? timeSpan(fullTime(run.updated)) : '-'}</span>`
-    + (run.error ? `<br><bdi dir="ltr">${esc(run.error)}</bdi>` : ''));
+    /* `why` is since 1.9.6 the same in both languages. */
+    + (run.error ? `<br><bdi>${esc(msg(run.why || run.error))}</bdi>` : ''));
 }
 
 function updLog(run) {
@@ -604,15 +605,17 @@ function drawUpdate() {
   parts.push(`<dl class="kv"><dt>${t('upd.current')}</dt><dd class="mono">${esc(UPD.current)}</dd>
     <dt>${t('upd.latest')}</dt><dd class="mono">${esc(UPD.latest || '—')}</dd></dl>`);
   if (UPD.error) {
-    parts.push(alertBox('warn', `${t('upd.noAnswer')}<br><bdi dir="ltr">${esc(UPD.error)}</bdi>`));
+    parts.push(alertBox('warn', `${t('upd.noAnswer')}<br><bdi>${esc(msg(UPD.error))}</bdi>`));
   } else if (!UPD.newer) {
     parts.push(alertBox('ok', t('upd.none')));
   }
   (UPD.changes || []).forEach((c) => parts.push(`<details open><summary><bdi>${esc(c.version)}</bdi></summary>
     <div class="changes" dir="ltr">${esc(unwrap(c.text))}</div></details>`));
   if (UPD.newer && UPD.unavailable) parts.push(alertBox('warn', esc(msg(UPD.unavailable))));
+  if (UPD.newer && UPD.config_problem) parts.push(alertBox('warn', `<bdi>${esc(msg(UPD.config_problem))}</bdi>`));
   if (canGo) {
-    parts.push(`<p class="hint">${t('upd.how')}</p><div class="confirm-row">
+    parts.push(`<p class="hint">${t('upd.how')} ${helpButton('helpUpdate')}</p>${helpText('helpUpdate', t('upd.howMore'))}
+      <div class="confirm-row">
       <label for="updConfirm" class="lbl">${t('allow.typeToConfirm', { t: esc(UPD.latest) })}</label>
       <input id="updConfirm" size="10" autocomplete="off" dir="ltr">
       <button id="updGo" class="danger">${t('upd.go', { v: esc(UPD.latest) })}</button></div>`);
