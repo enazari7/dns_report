@@ -88,10 +88,10 @@ start() {
   echo $! > $pidf; sleep 3; pid >/dev/null
 }
 case "$1 $*" in
-  *-update*) kill -0 "$(cat $pidf-update 2>/dev/null)" 2>/dev/null ;;
+  *-update*) kill -0 "$(cat $pidf-update 2>/dev/null)" 2>/dev/null || exit 3 ;;
   *dnsdist*|*sniproxy*) [ "$1" = show ] && echo ActiveState=active ;;
   show*) if p=$(pid); then printf 'ActiveState=active\nSubState=running\nMainPID=%s\n' "$p"; else echo ActiveState=inactive; fi ;;
-  is-active*) p=$(pid) && { [[ "$*" = *--quiet* ]] || echo active; } ;;
+  is-active*) p=$(pid) && { [[ "$*" = *--quiet* ]] || echo active; } || exit 3 ;;
   stop*) stop ;;
   start*) start ;;
   restart*) stop; start ;;

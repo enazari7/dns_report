@@ -1452,3 +1452,187 @@ def test_a_config_that_broke_while_a_pairing_waited_is_said(
         path.read_text().replace("port = 19443", "port = many")))
     assert main(["-c", deployment.config, "peer", "unpair"]) == 2
     assert "[server] port" in capsys.readouterr().err and restarts == []
+
+
+# -- 1.9.6: a systemctl that does not answer ----------------------------------
+
+class _Systemd:
+    """systemctl show, as the updater asks it. `at(n)` says what the n-th
+    call ends with: a dict of values, or None when it does not answer."""
+
+    def __init__(self, monkeypatch, at, healthy=lambda n: True):
+        self.calls = self.looks = 0
+        self.at, self.healthy = at, healthy
+        self.how = "timeout"
+        monkeypatch.setattr(updater, "systemctl", self)
+        monkeypatch.setattr(updater, "answers", self.answers)
+
+    def __call__(self, *args):
+        self.calls += 1
+        got = self.at(self.calls)
+        if got is None:
+            if self.how == "timeout":
+                raise subprocess.TimeoutExpired("systemctl", 30)
+            return subprocess.CompletedProcess(
+                args, 1 if self.how == "error" else 0, "", "timed out")
+        return subprocess.CompletedProcess(
+            args, 0, f"{args[-1]}={got[args[-1]]}\n", "")
+
+    def answers(self, config):
+        self.looks += 1
+        return self.healthy(self.looks)
+
+
+GOOD = {"MainPID": 77, "NRestarts": 0}
+
+
+@pytest.mark.parametrize("how", ["timeout", "error", "empty"])
+@pytest.mark.parametrize("silent", [
+    {1}, {2}, {1, 2}, {5}, {6}, {7}, {5, 6, 9}, {1, 2, 3, 6, 7}])
+def test_silence_of_systemctl_does_not_undo_an_update(monkeypatch, how,
+                                                      silent):
+    sd = _Systemd(monkeypatch, lambda n: None if n in silent else GOOD)
+    sd.how = how
+    assert updater.stays_up("", seconds=0.2, every=0.01) is None
+    assert sd.calls > max(silent)
+
+
+def test_a_systemctl_that_stays_silent_is_the_reason_and_no_other(
+        monkeypatch):
+    sd = _Systemd(monkeypatch, lambda n: GOOD if n < 5 else None)
+    why = updater.stays_up("", seconds=5, every=0.01)
+    assert "systemd did not say" in why and "systemd نگفت" in why.fa
+    assert sd.looks == 1 + updater.MISSES_IN_A_ROW
+    # The dashboard is silent as well: then that is what is wrong.
+    _Systemd(monkeypatch, lambda n: None, healthy=lambda n: False)
+    assert "stopped answering" in updater.stays_up("", 5, 0.01)
+
+
+@pytest.mark.parametrize("change, says", [
+    ({"MainPID": 78}, "process changed"), ({"MainPID": 0}, "process changed"),
+    ({"NRestarts": 1}, "restarted by systemd")])
+@pytest.mark.parametrize("silent", [set(), {1, 2}, {5}])
+def test_a_real_change_is_seen_at_the_next_answer(monkeypatch, change, says,
+                                                  silent):
+    sd = _Systemd(monkeypatch, lambda n: None if n in silent else
+                  {**GOOD, **(change if n >= 5 else {})})
+    assert says in updater.stays_up("", seconds=5, every=0.01)
+    assert sd.calls <= 7
+
+
+def test_the_watch_is_whole_from_the_first_pid_that_is_known(monkeypatch):
+    sd = _Systemd(monkeypatch, lambda n: None if n < 4 else GOOD)
+    began = time.monotonic()
+    assert updater.stays_up("", seconds=0.5, every=0.2) is None
+    assert time.monotonic() - began >= 0.85 and sd.looks >= 4
+
+
+def test_it_comes_up_when_only_systemctl_says_nothing(monkeypatch):
+    monkeypatch.setattr(updater.time, "sleep", lambda s: None)
+    _Systemd(monkeypatch, lambda n: None if n < 3 else GOOD)
+    assert updater.comes_up("", 5)
+    _Systemd(monkeypatch, lambda n: None)
+    assert updater.comes_up("", 0)
+    _Systemd(monkeypatch, lambda n: None, healthy=lambda n: False)
+    assert not updater.comes_up("", 0)
+    # Something else answers on the port, and the service is down.
+    _Systemd(monkeypatch, lambda n: {"MainPID": 0})
+    assert not updater.comes_up("", 0)
+
+
+def test_an_untouched_dashboard_is_known_at_the_second_look(world,
+                                                            monkeypatch):
+    """Its config may be what was refused: restarted, it would not come
+    back."""
+    pid, asked = updater.main_pid, []
+
+    def main_pid():
+        asked.append(1)
+        return None if len(asked) in (1, 3) else pid()
+    monkeypatch.setattr(updater, "main_pid", main_pid)
+    monkeypatch.setattr(updater.time, "sleep", lambda s: None)
+    world.release(code=1, restarts=False)
+    _, state = world.run()
+    assert state["result"] == "rolled-back"
+    assert not {"restart", "stop"} & set(world.commands)
+
+
+@pytest.fixture
+def active(monkeypatch, tmp_path):
+    """What `systemctl is-active` of the update's unit ends with."""
+    from smartdns_dash import identity
+    got = {"code": None, "then": lambda: None}
+    real = subprocess.run
+
+    def run(cmd, *args, **kw):
+        if cmd[:2] == ["systemctl", "is-active"]:
+            got["then"]()
+            if got["code"] is None:
+                raise subprocess.TimeoutExpired(cmd, 10)
+            return subprocess.CompletedProcess(cmd, got["code"], "", "")
+        if cmd[0] == "systemd-run":
+            raise AssertionError("an update was started")
+        return real(cmd, *args, **kw)
+    monkeypatch.setattr(update.subprocess, "run", run)
+    monkeypatch.setattr(identity, "SYSTEMD", str(tmp_path), raising=False)
+    return got
+
+
+def _running_state(cfg, age: float = 60, **more) -> pathlib.Path:
+    os.makedirs(update.folder(cfg), exist_ok=True)
+    path = pathlib.Path(update.folder(cfg)) / "state.json"
+    now = time.time()
+    path.write_text(json.dumps({
+        "stage": "watch", "result": None, "error": None, "log": [],
+        "lines": 0, "version": "99.1.0", "by": "admin", "from": __version__,
+        "started": now - age - 30, "updated": now - age, **more}))
+    return path
+
+
+def test_an_update_is_not_over_because_systemctl_is_silent(client, cfg,
+                                                           active):
+    path = _running_state(cfg)
+    before = path.read_text()
+    state = client.app.state.dash
+    for active["code"] in (None, 1):
+        assert update.last_run(cfg)["running"]
+        assert update.finished_and_not_noted(cfg) == []
+        state._note_update()
+        assert path.read_text() == before
+        assert state.updating() and state.start_writing()
+    assert not [e for e in client.get("/api/audit").json()["entries"]
+                if e["action"] == "update"]
+    active["code"] = 0
+    assert update.last_run(cfg)["running"]
+    for active["code"] in (3, 4):       # over, or gone after a reboot
+        run = update.last_run(cfg)
+        assert run["result"] == "interrupted" and not run["running"]
+    assert state.updating() is None
+
+
+def test_a_silent_systemctl_does_not_hold_everything_for_ever(cfg, active):
+    """The unit would have ended itself long ago."""
+    _running_state(cfg, age=updater.RUNTIME_MAX_S - 60)
+    assert update.last_run(cfg)["running"]
+    _running_state(cfg, age=updater.RUNTIME_MAX_S + 600)
+    assert update.last_run(cfg)["result"] == "interrupted"
+
+
+def test_an_end_just_before_it_was_asked_about_is_no_interruption(cfg,
+                                                                  active):
+    path = _running_state(cfg)
+    active["code"] = 3
+    active["then"] = lambda: path.write_text(json.dumps(
+        {**json.loads(path.read_text()), "result": "ok"}))
+    assert update.last_run(cfg)["result"] == "ok"
+    # Or the next one has begun.
+    _running_state(cfg)
+    active["then"] = lambda: _running_state(cfg, age=0)
+    assert update.last_run(cfg)["running"]
+
+
+def test_no_update_starts_when_one_may_be_running(cfg, active):
+    with pytest.raises(updater.UpdateError, match="not known") as got:
+        update.start(cfg, "99.1.0", "admin")
+    assert "معلوم نیست" in got.value.msg["fa"]
+    assert not os.path.exists(os.path.join(update.folder(cfg), "state.json"))

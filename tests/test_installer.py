@@ -1042,3 +1042,79 @@ def test_a_config_nobody_could_sign_in_with_stops_an_update_first(
     assert "nothing was changed" in out.out + out.err
     assert f"[auth] {key} must be 1 or more" in out.out + out.err
     assert config.read_bytes() == before
+
+
+# -- a systemctl that does not answer is no "it does not run" ----------------
+
+@pytest.mark.parametrize("says, runs", [
+    ([0], True), ([3], False), ([4], False), ([1], None), ([None], None),
+    ([None, 0], True), ([1, 1, 3], False)])
+def test_the_installer_knows_when_it_does_not_know(
+        as_root, tmp_path, monkeypatch, says, runs):
+    def run(cmd, **kw):
+        code = says.pop(0) if len(says) > 1 else says[0]
+        if code is None:
+            raise subprocess.TimeoutExpired(cmd, 1)
+        return subprocess.CompletedProcess(cmd, code)
+    monkeypatch.setattr(as_root, "run", run)
+    monkeypatch.setattr(as_root, "SYSTEMD", str(tmp_path))
+    monkeypatch.setattr(as_root.time, "sleep", lambda s: None)
+    assert as_root.service_running() is runs
+
+
+@pytest.mark.parametrize("code", [1, 3])
+def test_an_install_does_not_take_silence_for_a_stopped_dashboard(
+        as_root, deployment, tmp_path, monkeypatch, capsys, code):
+    """It may be running, and undo the trial over what this writes."""
+    from smartdns_dash import settings
+    monkeypatch.setattr(as_root, "SYSTEMD", str(tmp_path), raising=False)
+    monkeypatch.setattr(as_root.time, "sleep", lambda s: None)
+    monkeypatch.setattr(as_root, "run", lambda cmd, **kw:
+                        subprocess.CompletedProcess(cmd, code))
+    settings.begin(deployment.config, [("server", "name", "other")],
+                   "access", "admin")
+    path = pathlib.Path(deployment.config + ".pending")
+    path.write_text(json.dumps({**json.loads(path.read_text()),
+                                "deadline": 1.0}))
+    if code == 3:
+        as_root.refuse_during_trial()
+        return
+    with pytest.raises(SystemExit):
+        as_root.refuse_during_trial()
+    path.unlink()
+
+    def changed(*a):
+        raise AssertionError("it went on without knowing")
+    pw = tmp_path / "pw"
+    pw.write_text("a-long-demo-password\n")
+    monkeypatch.setattr(as_root, "take_lock", lambda: None)
+    monkeypatch.setattr(as_root, "check_tools", changed)
+    with pytest.raises(SystemExit):
+        as_root.main(["--yes", "--force-config", "--password-file", str(pw)])
+    assert "Nothing was done" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("code, tidied", [(1, False), (0, False), (3, True)])
+def test_what_an_old_dashboard_reads_goes_only_when_none_runs(
+        as_root, installer_module, deployment, tmp_path, monkeypatch, code,
+        tidied):
+    from smartdns_dash import expose
+    app, tree, left = tmp_path / "app", tmp_path / "tree", []
+    as_root.extract(str(tree))
+    monkeypatch.setattr(as_root, "APP_DIR", str(app))
+    monkeypatch.setattr(as_root, "HISTORY_DIR", str(tmp_path / "history"))
+    monkeypatch.setattr(as_root, "BACKUP_DIR", str(tmp_path / "backups"))
+    monkeypatch.setattr(as_root, "SYSTEMD", str(tmp_path), raising=False)
+    monkeypatch.setattr(as_root.time, "sleep", lambda s: None)
+    monkeypatch.setattr(expose, "own_pid", lambda: 0)   # it does not say
+    for step in ("ensure_venv_module", "install_venv", "link_command",
+                 "write_config", "install_unit", "save_edited_unit"):
+        monkeypatch.setattr(as_root, step, lambda *a: None)
+    monkeypatch.setattr(as_root, "remove_leftovers", lambda: left.append(1))
+    monkeypatch.setattr(as_root, "run", lambda cmd, **kw:
+                        subprocess.CompletedProcess(
+                            cmd, code if cmd[0] == "systemctl" else 0, "", ""))
+    assert as_root.install(str(tree), [], {"new_identity": False,
+                                           "expose": None}, [], False,
+                           True) == 0
+    assert bool(left) is tidied

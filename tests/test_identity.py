@@ -821,7 +821,7 @@ def test_a_second_signal_does_not_stop_the_start(systemctl, signals,
 def test_a_dashboard_that_did_not_run_is_not_started(monkeypatch):
     calls = []
     monkeypatch.setattr(identity, "_systemctl",
-                        lambda *a: calls.append(a[0]) and False)
+                        lambda *a: bool(calls.append(a[0])))
     with pytest.raises(KeyboardInterrupt), identity.stopped():
         raise KeyboardInterrupt
     assert calls == ["is-active"]
@@ -926,3 +926,114 @@ def test_every_way_to_set_a_password_has_a_least_and_a_greatest_length(
         if not fits_here:
             assert ("12" if logs else "8") in out.err and "1024" in out.err, (args, out)
             assert pathlib.Path(original.path).read_bytes() == before
+
+
+# -- 1.9.6: a systemctl that does not answer is no "it does not run" ---------
+
+@pytest.fixture
+def silent(monkeypatch, tmp_path):
+    """systemctl on a busy machine: `silent.says` is what `is-active` ends
+    with, one after the other, the last one for good. None: it times out."""
+    import subprocess
+    import types
+    it = types.SimpleNamespace(says=[None], calls=[], restarts=0)
+
+    def run(cmd, *args, **kw):
+        if cmd[0] != "systemctl":
+            return real(cmd, *args, **kw)
+        it.calls.append(cmd[1])
+        code = 0
+        if cmd[1] == "is-active":
+            code = it.says.pop(0) if len(it.says) > 1 else it.says[0]
+        elif cmd[1] == "try-restart":
+            code = it.restarts
+        if code is None:
+            raise subprocess.TimeoutExpired(cmd, 1)
+        return subprocess.CompletedProcess(cmd, code, "", "")
+    real = subprocess.run
+    monkeypatch.setattr(identity.subprocess, "run", run)
+    monkeypatch.setattr(identity, "SYSTEMD", str(tmp_path), raising=False)
+    monkeypatch.setattr(identity.time, "sleep", lambda s: None)
+    return it
+
+
+@pytest.mark.parametrize("says, runs", [
+    ([0], True), ([3], False), ([4], False), ([None], None), ([1], None),
+    ([None, 1, 0], True), ([None, 3], False)])
+def test_whether_the_dashboard_runs_has_three_answers(silent, says, runs):
+    silent.says = says
+    assert identity.service_active() is runs
+
+
+def test_where_systemd_does_not_run_nothing_runs_under_it(
+        silent, monkeypatch, tmp_path):
+    monkeypatch.setattr(identity, "SYSTEMD", str(tmp_path / "none"))
+    silent.says = [1]
+    assert identity.service_active() is False
+
+
+def test_a_new_identity_is_refused_when_the_dashboard_may_run(
+        original, password_file, silent, capsys):
+    Store(original.history_path).close()
+    before = pathlib.Path(original.path).read_bytes()
+    args = ["-c", original.path, "reconfigure", "--new-identity",
+            "--password-file", password_file]
+    assert main(args) == 2
+    err = capsys.readouterr().err
+    assert "refused" in err and "systemctl does not answer" in err
+    assert pathlib.Path(original.path).read_bytes() == before
+    assert os.path.exists(original.history_path)
+    assert not {"stop", "start", "restart"} & set(silent.calls)
+    # Said once, it goes on, and stops the dashboard first.
+    silent.says, silent.calls = [None, 0], []
+    assert main(args) == 0
+    assert [c for c in silent.calls if c != "show"] == [
+        "is-active", "is-active", "stop", "start"]
+
+
+@pytest.mark.parametrize("command", [
+    ["ping", "set", "--slot", "1", "--host", "198.51.100.40"],
+    ["logs-account", "set", "--password-file", "PW"],
+    ["activity", "off"], ["peer", "unpair"]])
+@pytest.mark.parametrize("restarts, code, says", [
+    (0, 0, "if it does, it was restarted"),
+    (1, 1, "not known whether the dashboard runs")])
+def test_a_command_restarts_a_dashboard_that_may_run(
+        deployment, password_file, silent, capsys, command, restarts, code,
+        says):
+    """And only one that does: somebody may have stopped it."""
+    from smartdns_dash import settings
+    settings.write(deployment.config, [
+        ("activity", "enabled", "true"), ("peer", "enabled", "true"),
+        ("peer", "host", "192.0.2.7"), ("peer", "api_port", "9443"),
+        ("peer", "api_secret", "b" * 64)])
+    silent.restarts = restarts
+    args = [password_file if a == "PW" else a for a in command]
+    assert main(["-c", deployment.config, *args]) == code
+    out = "".join(capsys.readouterr())
+    assert says in out and "start the dashboard to use it" not in out
+    assert silent.calls[-1] == "try-restart" and "restart" not in silent.calls
+
+
+def test_a_trial_that_ran_out_is_left_to_a_dashboard_that_may_run(
+        deployment, silent):
+    from smartdns_dash import settings
+    settings.begin(deployment.config, [("server", "name", "x")], "access",
+                   "admin")
+    path = pathlib.Path(deployment.config + ".pending")
+    p = json.loads(path.read_text())
+    path.write_text(json.dumps({**p, "deadline": 1.0}))
+    assert identity.trial_waiting(deployment.config)
+    silent.says = [3]
+    assert identity.trial_waiting(deployment.config) is None
+
+
+def test_the_port_of_the_dashboard_is_asked_for_again(monkeypatch):
+    from smartdns_dash import expose
+    from smartdns_dash.sources import sysinfo
+    says = [{"pid": 0, "active_state": "unknown"},
+            {"pid": 42, "active_state": "active"}]
+    monkeypatch.setattr(sysinfo, "service_status", lambda u: says.pop(0))
+    assert expose.own_pid() == 42
+    says[:] = [{"pid": 0, "active_state": "inactive"}]
+    assert expose.own_pid() == 0

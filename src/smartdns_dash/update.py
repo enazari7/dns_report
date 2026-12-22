@@ -94,24 +94,37 @@ class Checker:
 # a run
 # ----------------------------------------------------------------------
 
-def _unit_active() -> bool:
-    try:
-        return subprocess.run(["systemctl", "is-active", "--quiet", UNIT],
-                              capture_output=True, timeout=10).returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
+def _unit_active() -> bool | None:
+    """None: systemctl did not say."""
+    return identity.is_active(UNIT, timeout=10)
+
+
+def _nobody_runs(run: dict) -> bool:
+    """Is the updater of this run gone? Only a definite no says so, or that
+    its unit would have ended itself long ago (RuntimeMaxSec)."""
+    active = _unit_active()
+    if active is None:
+        return time.time() - run["started"] > updater.RUNTIME_MAX_S + 300
+    return not active
+
+
+def _state(cfg: Config) -> dict:
+    with open(os.path.join(folder(cfg), "state.json"),
+              encoding="utf-8") as fh:
+        return json.load(fh)
 
 
 def last_run(cfg: Config) -> dict | None:
     """How the update is going or how it went, from its state file."""
     try:
-        with open(os.path.join(folder(cfg), "state.json"),
-                  encoding="utf-8") as fh:
-            run = json.load(fh)
+        run = _state(cfg)
         if (run["result"] is None and time.time() - run["updated"] > 5
-                and not _unit_active()):
-            # A reboot, for one. Nobody is left to say how it ended.
-            run["result"] = "interrupted"
+                and _nobody_runs(run)):
+            # A reboot, for one. Or it has just said how it ended, and its
+            # unit was gone before it was asked about: so look once more.
+            before, run = run["started"], _state(cfg)
+            if run["result"] is None and run["started"] == before:
+                run["result"] = "interrupted"
         run["running"] = run["result"] is None
         return run
     except (OSError, ValueError, KeyError, TypeError):
@@ -218,7 +231,14 @@ def start(cfg: Config, version: str, by: str) -> None:
 
 
 def _start(cfg: Config, version: str, by: str) -> None:
-    if _unit_active():
+    active = _unit_active()
+    if active is None:
+        raise UpdateError(
+            "systemctl does not answer, so it is not known whether an update "
+            "is running, and none was started. Try again in a moment.",
+            "systemctl جواب نمی‌دهد، پس معلوم نیست به‌روزرسانی‌ای در حال "
+            "اجراست یا نه، و چیزی شروع نشد. کمی بعد دوباره امتحان کن.")
+    if active:
         raise UpdateError(f"an update is running already ({UNIT} is active)",
                           "یک به‌روزرسانی همین حالا در حال اجراست "
                           f"({ltr(UNIT)} فعال است)")

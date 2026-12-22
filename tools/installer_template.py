@@ -95,6 +95,8 @@ DOMAINS = "/etc/smartdns/domains.txt"
 LIST_WAIT_S = 120
 # A running dashboard undoes a settings change this long after its time.
 TRIAL_LATE_S = 10
+# There while systemd runs this machine.
+SYSTEMD = "/run/systemd/system"
 LIST_FD = None
 
 MIN_PASSWORD = 8
@@ -265,6 +267,26 @@ def take_list_lock(wait=None):
             time.sleep(0.5)
 
 
+def service_running():
+    """Does the dashboard run? None if systemctl does not say, as on a busy
+    machine: that is no "no". The same as identity.is_active() in the app."""
+    for left in (2, 1, 0):
+        try:
+            code = run(["systemctl", "is-active", "--quiet",
+                        "smartdns-dashboard"], timeout=30).returncode
+        except FileNotFoundError:
+            return False
+        except (OSError, subprocess.SubprocessError):
+            code = -1
+        if code == 0:
+            return True
+        if code in (3, 4) or not os.path.isdir(SYSTEMD):
+            return False
+        if left:
+            time.sleep(1)
+    return None
+
+
 def refuse_during_trial():
     """A Settings change waits to be kept or undone: when it is undone, the
     config as it was before comes back, over whatever this install wrote.
@@ -282,9 +304,8 @@ def refuse_during_trial():
             return
     except (OSError, ValueError, KeyError, TypeError, OverflowError):
         return
-    if time.time() > deadline + TRIAL_LATE_S and run(
-            ["systemctl", "is-active", "--quiet",
-             "smartdns-dashboard"]).returncode != 0:
+    if (time.time() > deadline + TRIAL_LATE_S
+            and service_running() is False):
         warn("a settings change (%s, by %s) was never kept, and its time ran "
              "out while the\n      dashboard was not running. The settings "
              "before it are back when it starts." % (what, by))
@@ -1176,6 +1197,13 @@ def main(argv):
     take_lock()
     if not extract_only:
         refuse_during_trial()
+        if (force_config and os.path.exists(CFG)
+                and service_running() is None):
+            # Its own port would look like somebody else's, and the new
+            # config would get another one.
+            die("systemctl does not answer, so it is not known whether the "
+                "dashboard runs.\n      Nothing was done. Try again when the "
+                "machine is less busy.")
 
     say("Checking prerequisites")
     check_python()
@@ -1293,7 +1321,7 @@ def install(tree, names, opts, ignored, extract_only, no_start):
     scheme = "https" if cfg.serving_https else "http"
     if no_start:
         say("--no-start: skipping enable/start")
-        if not app_module(tree, "expose").own_pid():
+        if service_running() is False:
             remove_leftovers()
     else:
         say("Enabling and starting the service")

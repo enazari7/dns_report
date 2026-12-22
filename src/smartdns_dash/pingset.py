@@ -262,16 +262,7 @@ def _write(cfg: Config, todo: list, detail: str, audit: Callable) -> int:
           diff=settings.describe(before, todo),
           backup=os.path.basename(backup))
     print(f"  {detail}\n  backup: {backup}")
-    if not identity.service_active():
-        print("  start the dashboard to use it: systemctl start "
-              "smartdns-dashboard")
-        return 0
-    if identity.restart_service():
-        print("  the dashboard was restarted to use it")
-        return 0
-    print("  the dashboard did not restart: systemctl restart "
-          "smartdns-dashboard", file=sys.stderr)
-    return 1
+    return identity.restart_to_use_it()
 
 
 def _test(cfg: Config, t: ping.Target) -> int:

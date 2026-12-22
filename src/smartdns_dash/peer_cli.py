@@ -223,15 +223,7 @@ def _write(cfg, plain: list, secret: list, audit: Callable,
     print(f"  {detail}")
     print(f"  backup: {backup}")
     firewall(new)
-    if identity.service_active():
-        ok = identity.restart_service()
-        print("  the dashboard was restarted to use it" if ok else
-              "  the dashboard did not restart: systemctl restart "
-              "smartdns-dashboard", file=sys.stdout if ok else sys.stderr)
-        return 0 if ok else 1
-    print("  start the dashboard to use it: systemctl start "
-          "smartdns-dashboard")
-    return 0
+    return identity.restart_to_use_it()
 
 
 def _test(cfg, audit: Callable) -> int:
