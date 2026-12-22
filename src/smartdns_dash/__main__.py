@@ -201,8 +201,7 @@ def main(argv: list[str] | None = None) -> int:
             if pw != again:
                 print("passwords do not match", file=sys.stderr)
                 return 1
-        if len(pw) < identity.MIN_PASSWORD or len(pw) > auth.MAX_PASSWORD:
-            # The same bounds as a new identity's password and the login.
+        if identity.password_problem(pw):
             print(f"refused: a password needs {identity.MIN_PASSWORD} to "
                   f"{auth.MAX_PASSWORD} characters; nothing was made",
                   file=sys.stderr)
@@ -492,8 +491,11 @@ def _status(cfg, as_json: bool) -> int:
                  f"   problems: {', '.join(lg['problems'])}"))
     else:
         print("  activity log   off")
-    for i, p in enumerate(s["ping"]["targets"]):
-        print(f"  {'' if i else 'ping':<15}{pingset.line(p)}")
+    lines = [pingset.line(p) for p in s["ping"]["targets"]]
+    if lines and not s["ping"]["history"]:
+        lines.insert(0, pingset.no_history(state.store.error))
+    for i, text in enumerate(lines):
+        print(f"  {'' if i else 'ping':<15}{text}")
     if s["clone_warning"]:
         print(f"  WARNING        {s['clone_warning']}")
     for c in s["copied_values"]:
@@ -809,12 +811,12 @@ def _cli_audit(cfg, outcome: str, target: str = "", *,
     from .store import Store
     store = Store(cfg.history_path, cfg.history_retention_days)
     try:
-        store.audit(CLI_ACTOR, action, outcome, target, detail=detail,
-                    diff=diff, backup=backup)
+        why = store.audit(CLI_ACTOR, action, outcome, target, detail=detail,
+                          diff=diff, backup=backup)
     finally:
         store.close()
-    if store.error:
-        print(f"  note: not in the audit log: {store.error}", file=sys.stderr)
+    if why:
+        print(f"  note: not in the audit log: {why}", file=sys.stderr)
 
 
 def _cli_firewall(cfg) -> None:
@@ -854,10 +856,9 @@ def _new_password(args) -> str | None:
         password = getpass.getpass("New dashboard password: ")
         if password != getpass.getpass("Repeat: "):
             raise identity.IdentityError("the passwords do not match")
-    if ((args.new_identity or args.password_file is not None)
-            and len(password or "") < identity.MIN_PASSWORD):
-        raise identity.IdentityError(
-            f"the password must be at least {identity.MIN_PASSWORD} characters")
+    if password is not None and (
+            problem := identity.password_problem(password)):
+        raise identity.IdentityError(f"the password {problem}")
     return password
 
 

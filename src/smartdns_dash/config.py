@@ -11,6 +11,7 @@ import configparser
 import hashlib
 import io
 import ipaddress
+import math
 import os
 import re
 import shlex
@@ -477,9 +478,12 @@ def load(path: str | None = None) -> Config:
         if raw is None:
             return default
         try:
-            return float(str(raw).strip())
+            value = float(str(raw).strip())
+            if not math.isfinite(value):        # float() reads nan and inf
+                raise ValueError(raw)
         except ValueError:
             raise bad(section, key, "a number") from None
+        return value
 
     c = Config(path=path, file_sha256=hashlib.sha256(raw).hexdigest())
 
@@ -687,6 +691,14 @@ def _validate(c: Config) -> None:
             "needs.\n"
             f"    Use something in the {PREFERRED[0]}+ range, e.g. "
             f"port = {PREFERRED[0]}")
+    if c.session_hours < 1:
+        problems.append(
+            "[auth] session_hours must be 1 or more: with less, a sign-in is "
+            "over at once and nobody gets in.")
+    if c.max_login_attempts < 1:
+        problems.append(
+            "[auth] max_login_attempts must be 1 or more: with less, nobody "
+            "can sign in.")
     if c.viewer_username and not c.viewer_password_hash:
         problems.append(
             "[auth] viewer_username is set but viewer_password_hash is empty.\n"
@@ -887,8 +899,8 @@ def warnings(c: Config) -> list[str | Msg]:
         out.append(
             "Could not determine the address that listed domains are spoofed "
             f"to. Tried [server] public_ip, {c.env_file}, {c.dnsdist_conf} "
-            "and the network interfaces. The Lookup "
-            "panel will still work but cannot confirm a spoofed answer. Set "
+            "and the network interfaces. Investigate > "
+            "A name will still work but cannot confirm a spoofed answer. Set "
             "[server] public_ip explicitly to fix.")
     if plain_http(c):
         out.append(PLAIN_HTTP)

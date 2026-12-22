@@ -351,9 +351,7 @@ def header(cfg: Config, now: float | None = None) -> dict:
     have = store.days(base) if os.path.isdir(base) else {}
     disk_total, disk_free = _disk(base)
     pol = Policy.of(cfg)
-    # The days by the time that is believed, as housekeeping has it.
-    believed = store.Clock(base).look(now)
-    p = plan(have, store.day_of(believed), pol, disk_total)
+    p = plan(have, store.day_of(now), pol, disk_total)
     used = sum(e["bytes"] for e in have.values())
     st = collector.read_status(cfg) or {}
     beat = float(st.get("updated") or 0)
@@ -403,7 +401,7 @@ def header(cfg: Config, now: float | None = None) -> dict:
         "sizes": [{"day": d, "kind": have[d]["kind"],
                    "bytes": have[d]["bytes"]} for d in sorted(have)[-30:]],
         "timezone": time.strftime("%Z", time.localtime(now)),
-        "clock": _held_back(base, have, pol, now, believed),
+        "clock": _held_back(base, have, pol, now),
     }
     out["problems"] = problems(out, cfg)
     for k in ("trouble", "bad_days", "read_back", "clock", "waiting", "aside", "dir", "never"):
@@ -411,10 +409,11 @@ def header(cfg: Config, now: float | None = None) -> dict:
     return out
 
 
-def _held_back(base: str, have: dict[str, dict], pol: Policy, now: float,
-               believed: float) -> dict | None:
+def _held_back(base: str, have: dict[str, dict], pol: Policy,
+               now: float) -> dict | None:
     """When the clock is not believed: by how much, how many days are too
     old only by it, and for how long they still stay."""
+    believed = store.Clock(base).look(now)
     if believed == now:
         return None
 
@@ -822,21 +821,22 @@ def problems(h: dict, cfg: Config) -> list[dict]:
                      "سلامت را ببین؛ ژورنال سرویس می‌گوید چرا.")})
     if h.get("clock"):
         c = h["clock"]
-        ahead, left = round(c["ahead"] / 86400), max(1, -(-c["left"] // 3600))
+        ahead = max(1, round(c["ahead"] / 86400))
+        left = max(1, -(-c["left"] // 3600))
         out.append({"level": "warn", "code": "clock", "text": M(
-            f"The server's clock is {ahead} days further on than this log "
-            f"knows of. {c['days']} days of the log are too old only by that "
-            "clock: they are not deleted or archived for that before it has "
-            f"gone on so for {left:.0f} hours more.",
-            f"ساعت سرور {i18n.fa(ahead)} روز جلوتر از آن است که این لاگ خبر "
-            f"دارد. {i18n.fa(c['days'])} روز از لاگ فقط با این ساعت زیادی "
-            "قدیمی‌اند: تا وقتی ساعت "
-            f"{i18n.fa(format(left, '.0f'))} ساعت دیگر همین‌طور جلو نرود، به "
-            "این دلیل پاک یا بایگانی نمی‌شوند."),
-            "fix": M("If the date is wrong, set the clock. If the server was "
-                     "really off for that long, there is nothing to do.",
-                     "اگر تاریخ غلط است، ساعت را تنظیم کن. اگر سرور واقعاً "
-                     "این‌قدر خاموش بوده، کاری لازم نیست.")})
+            f"The server's clock moved ahead by about {ahead} days, or the "
+            f"server was off for so long. {c['days']} days of the log are too "
+            "old only by that clock: they are deleted or archived in about "
+            f"{left:.0f} hours, not before.",
+            f"ساعت سرور حدود {i18n.fa(ahead)} روز جلو رفته، یا سرور همین‌قدر "
+            f"خاموش بوده. {i18n.fa(c['days'])} روز از لاگ فقط با این ساعت "
+            "زیادی قدیمی‌اند: حدود "
+            f"{i18n.fa(format(left, '.0f'))} ساعت دیگر پاک یا بایگانی "
+            "می‌شوند، نه زودتر."),
+            "fix": M("If the date is wrong, set the clock before then. If it "
+                     "is right, there is nothing to do.",
+                     "اگر تاریخ غلط است، پیش از آن ساعت را تنظیم کن. اگر درست "
+                     "است، کاری لازم نیست.")})
     out += _file_problems(h)
     if h["enabled"]:
         out += _read_back(h)

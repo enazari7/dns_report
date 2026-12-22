@@ -291,7 +291,7 @@ debugging session — so it is a banner above every panel.
 **Invocation:**
 
 ```bash
-tcpdump -l -n -q -i any '(tcp[tcpflags] & tcp-syn != 0 or (ip6 and ip6[6] == 6 and ip6[53] & 0x02 != 0)) and host <ip> and not port 53 and not port 80 and not port 443'
+tcpdump -l -n -i any '(tcp[tcpflags] & tcp-syn != 0 or (ip6 and ip6[6] == 6 and ip6[53] & 0x02 != 0)) and host <ip> and not port 53 and not port 80 and not port 443'
 ```
 
 **Parser:** `sources/portwatch.py` → `LINE_RE`
@@ -387,6 +387,7 @@ Python then leaves `getpeercert()` empty. `_cert_covers()` returns `None` for
 | `<activity dir>/archive/<day>.names.json.gz` | JSON | which part of it holds which name |
 | `<activity dir>/status.json` | JSON | the recorder's status, at least once a minute; since 1.9.1 also `late` (rows of a day already archived, not written) and `kernel_packets_total`, `kernel_drops_total` (since the recorder started) |
 | `<activity dir>/recorder.lock` | the recorder's pid | held while the recorder runs (since 1.9.1) |
+| `<activity dir>/.housekeeping.lock` | empty | keeps two rounds of archiving and deleting apart |
 | `<activity dir>/notes.json` | JSON | since 1.9.1: when this server first ran a version that names itself in the day files, and whether the notice about older days was dismissed |
 | `/metrics` | Prometheus text format | `_render_metrics` in `app.py`; an answer, not a file |
 

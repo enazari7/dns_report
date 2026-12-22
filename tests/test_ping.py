@@ -109,14 +109,14 @@ FINE = [50] * 6
     ([], "unknown", "waiting"),
 ])
 def test_when_a_target_is_a_problem(rows, level, why):
-    got = ping.judge(*[(m := minutes(*rows))[0], T, 10, m[1]])
+    got = ping.judge(*[(m := minutes(*rows))[0], T, m[1]])
     assert (got["level"], got["why"]) == (level, why)
 
 
 def test_old_answers_say_nothing_about_now():
     rows, end = minutes(*[[200] * 6] * 10)
-    assert ping.judge(rows, T, 10, end)["level"] == "bad"
-    assert ping.judge(rows, T, 10, end + 900)["level"] == "unknown"
+    assert ping.judge(rows, T, end)["level"] == "bad"
+    assert ping.judge(rows, T, end + 900)["level"] == "unknown"
 
 
 # -- probing -----------------------------------------------------------
@@ -138,7 +138,7 @@ def test_a_tcp_target_is_measured_and_a_closed_port_answers_too():
     p, t = asyncio.run(go())
     rtts = [r for m in p.minutes[t.key] for r in m.rtts]
     assert len(rtts) == 2 and LOST not in rtts
-    assert p.error[t.key].endswith("is closed there")
+    assert p.error[t.key]["en"].endswith("is closed there")
 
 
 class FakeSocket:
@@ -230,7 +230,7 @@ def test_a_name_that_leads_back_here_is_asked_elsewhere(monkeypatch):
     assert asked == [("game.example.net", "192.0.2.53")]
     elsewhere[:] = ["203.0.113.7"]
     p = resolved()
-    assert p.address[t.key] is None and "itself" in p.error[t.key]
+    assert p.address[t.key] is None and "itself" in p.error[t.key]["en"]
 
 
 def test_every_minute_that_is_over_is_handed_over_once():
@@ -625,7 +625,7 @@ def lossy(interval: int, lost_ago: set, total: int = 40) -> list:
     (10, lossy(10, {1, 4, 7, 10}), "warn", "loss"),       # 4 of 90
 ])
 def test_the_rules_do_not_depend_on_the_interval(interval, rows, level, why):
-    got = ping.judge(*[(m := minutes(*rows))[0], T, interval, m[1]])
+    got = ping.judge(*[(m := minutes(*rows))[0], T, m[1]])
     assert (got["level"], got["why"]) == (level, why)
 
 
@@ -722,7 +722,7 @@ def test_a_clock_set_back_does_not_send_answers_into_the_future(
     assert len(p.minutes[T.key][-1].rtts) == 6
     assert got == before + [back]           # and it is kept
     rows = list(p.minutes[T.key])
-    assert ping.judge(rows, T, 10, clock[0])["level"] == "ok"
+    assert ping.judge(rows, T, clock[0])["level"] == "ok"
 
 
 def test_a_resolver_that_does_not_answer_is_said(monkeypatch):
@@ -740,8 +740,8 @@ def test_a_resolver_that_does_not_answer_is_said(monkeypatch):
         await p._resolve(t)
         return p
     p = asyncio.run(go())
-    assert "did not answer" in p.error[t.key]
-    assert "itself" not in p.error[t.key]
+    assert "did not answer" in p.error[t.key]["en"]
+    assert "itself" not in p.error[t.key]["en"]
 
 
 def test_a_new_interval_is_not_answered_from_the_old_one(client, cfg,
@@ -973,7 +973,7 @@ def test_a_silent_target_is_not_normal_before_there_is_a_verdict(cfg):
     cfg.ping_targets, cfg.ping_interval = [T], 60
     now = time.time() // 60 * 60
     rows, _ = minutes(*[[50]] * 10 + [[None]] * 3, end=now)
-    got = ping.judge(rows, T, 60, now)
+    got = ping.judge(rows, T, now)
     assert (got["level"], got["why"], got["value"]) == (
         "unknown", "silent", None)
     tile = _tile(cfg, rows, now)
@@ -981,11 +981,11 @@ def test_a_silent_target_is_not_normal_before_there_is_a_verdict(cfg):
     assert "waiting for an answer" in tile.summary["en"]
     assert "منتظر جواب" in tile.summary["fa"]
     rows, _ = minutes(*[[50]] * 10 + [[None]] * 3 + [[50]], end=now)
-    assert ping.judge(rows, T, 60, now)["level"] == "ok"
+    assert ping.judge(rows, T, now)["level"] == "ok"
     # Nor is it normal right after a start, at any interval.
     for interval in (5, 10, 30, 60):
         rows, _ = minutes([None] * (60 // interval), end=now)
-        assert ping.judge(rows, T, interval, now)["why"] == "silent"
+        assert ping.judge(rows, T, now)["why"] == "silent"
 
 
 def test_silence_does_not_end_a_problem(cfg):
@@ -993,7 +993,7 @@ def test_silence_does_not_end_a_problem(cfg):
     cfg.ping_targets, cfg.ping_interval = [T], 60
     now = time.time() // 60 * 60
     rows, _ = minutes(*[[200]] * 10 + [[None]] * 3, end=now)
-    assert ping.judge(rows, T, 60, now)["level"] == "bad"
+    assert ping.judge(rows, T, now)["level"] == "bad"
     problem, = _tile(cfg, rows, now).problems
     assert problem.detail["en"].endswith("was slow, and has not answered since.")
     assert "–" not in problem.detail["en"] + problem.detail["fa"]
@@ -1016,7 +1016,7 @@ def test_the_command_line_says_that_it_waits(cfg):
 
 # -- 1.9.5: when a problem is over, and what it is -----------------------------
 
-def verdicts(rows, interval=10, end=1_800_000_000, skip=()):
+def verdicts(rows, end=1_800_000_000, skip=()):
     """judge() after each of these minutes, as the service asks it: with the
     minutes kept so far. `skip`: minutes in which nothing was measured."""
     kept, out = [], []
@@ -1026,7 +1026,7 @@ def verdicts(rows, interval=10, end=1_800_000_000, skip=()):
             continue
         kept.append(ping.Minute(first + 60 * i, array("H", [
             LOST if ms is None else round(ms * ping.UNIT) for ms in row])))
-        out.append(ping.judge(kept[-ping.KEEP_MINUTES:], T, interval,
+        out.append(ping.judge(kept[-ping.KEEP_MINUTES:], T,
                               first + 60 * (i + 1) + 3.0))
     return out
 
@@ -1048,7 +1048,7 @@ def test_a_steady_loss_is_not_told_all_day(interval, share, most):
     import random
     rnd, n = random.Random(5), 60 // interval
     got = verdicts([[None if rnd.random() < share else 50 for _ in range(n)]
-                    for _ in range(1440)], interval)
+                    for _ in range(1440)])
     said, before = 0, 0
     for j in got:
         now = {"warn": 1, "bad": 2}.get(j["level"], 0)
@@ -1086,8 +1086,7 @@ def test_a_critical_loss_steps_down_only_well_under_its_limit():
 @pytest.mark.parametrize("dead", [6, 45])
 def test_a_real_outage_is_told_as_fast_and_ends(interval, dead):
     n = 60 // interval
-    got = verdicts([[50] * n] * 30 + [[None] * n] * dead + [[50] * n] * 30,
-                   interval)
+    got = verdicts([[50] * n] * 30 + [[None] * n] * dead + [[50] * n] * 30)
     on = next(i for i, j in enumerate(got) if j["level"] == "bad") - 30 + 1
     assert on == (4 if interval == 60 else 3)
     levels = [j["level"] for j in got[30 + dead:]]
@@ -1098,15 +1097,14 @@ def test_slow_silent_and_slow_again_is_one_problem():
     for interval in (5, 10, 30, 60):
         n = 60 // interval
         slow, none, fine = [200] * n, [None] * n, [50] * n
-        got = verdicts([fine] * 20 + [slow] * 10 + [none] * 2 + [slow], interval)
+        got = verdicts([fine] * 20 + [slow] * 10 + [none] * 2 + [slow])
         assert (got[-1]["level"], got[-1]["why"]) == ("bad", "slow")
-        got = verdicts([fine] * 20 + [slow] * 10 + [none] * 3 + [slow] * 30,
-                       interval)
+        got = verdicts([fine] * 20 + [slow] * 10 + [none] * 3 + [slow] * 30)
         assert all(j["level"] == "bad" for j in got[22:]), interval
         # One answered minute that is fine, or two, are not the end of it.
         for good, level in ((1, "bad"), (2, "bad"), (3, "ok")):
             got = verdicts([fine] * 20 + [slow] * 10 + [none] * 2
-                           + [fine] * good, interval)[-1]
+                           + [fine] * good)[-1]
             # At 5 and 10 s two silent minutes are a loss by themselves.
             assert got["level"] == level or got["why"] == "loss"
 
@@ -1155,7 +1153,7 @@ def test_the_verdict_is_in_the_minutes_alone(tmp_path):
     for back in range(0, 60, 7):
         now = end - 60 * back + 3.0
         have = [m for m in kept if m.ts < end - 60 * back]
-        want = ping.judge(have[-ping.KEEP_MINUTES:], T, 10, now)
+        want = ping.judge(have[-ping.KEEP_MINUTES:], T, now)
         (_, got, _), = ping.levels(Cfg(T), store, now)
         assert got == want
     store.close()
@@ -1448,3 +1446,418 @@ def test_the_read_only_account_gets_the_pauses_and_no_way_to_a_target(
     for path in ("ping?hours=6", "resources?hours=3", "traffic?hours=6"):
         assert viewer_client.get(f"/api/{path}").json()["down"] == [
             [now - 1800, now - 1500]], path
+
+
+# -- 1.9.6 ---------------------------------------------------------------------
+
+@pytest.fixture
+def fresh(cfg):
+    """[ping] in the config, and minutes that the service has kept."""
+    add(cfg, host="198.51.100.40", label="Tunnel exit")
+    t, = load(cfg.path).ping_targets
+    now = int(time.time() // 60 * 60)
+
+    def kept(*rows):
+        store = Store(cfg.history_path)
+        store.add_ping([(t.key, now - 60 * (len(rows) - i), array("H", [
+            LOST if ms is None else round(ms * 10) for ms in row]).tobytes())
+            for i, row in enumerate(rows)])
+        store.close()
+    return t, kept
+
+
+@pytest.mark.parametrize("rows, said", [
+    ([FINE] * 20, "): ok, 50 ms on average, 0% lost in the last hour"),
+    ([FINE] * 17 + [[200] * 6] * 3, "): bad, very slow, 200 ms now, "),
+    ([FINE] * 17 + [[100] * 6] * 3, "): warn, slow, 100 ms now, "),
+    ([FINE] * 17 + [[None] * 6] * 3, "): bad, no answer, "),
+    ([FINE] * 15 + [[50] * 5 + [None]] * 5,
+     "): warn, losing packets, 5.6% in 15 minutes, "),
+    ([], "): nothing measured yet"),
+    ([FINE] * 5 + [[]] * 8, "): nothing measured in the last 5 minutes"),
+])
+def test_the_command_says_what_the_badge_says(cli, cfg, capsys, fresh, rows,
+                                              said):
+    t, kept = fresh
+    kept(*rows)
+    code, out = cli("show")
+    assert code == 0 and said in out, out
+    main(["-c", cfg.path, "status"])
+    assert said in capsys.readouterr().out
+    got, = json.loads(cli("show", "--json")[1])["targets"]
+    store = Store(cfg.history_path)
+    x, = ping.view(load(cfg.path), store, None, 1)["targets"]
+    store.close()
+    assert (got["level"], got["why"], got["value"]) == (
+        x["state"]["level"], x["state"]["why"], x["state"]["value"])
+
+
+def test_the_command_says_why_a_target_cannot_be_reached(cli, cfg, fresh):
+    """Only the service knows. It leaves the reason with its check."""
+    t, _ = fresh
+    why = {"en": "cannot resolve: no such name", "fa": "x"}
+    c = load(cfg.path)
+    store = Store(cfg.history_path)
+
+    def note(errors, ago=0.0):
+        got = checks.ping(checks.Look(
+            c, None, None, resources.Sampler(store), checks.ErrorCounter(),
+            ping_errors=errors))
+        store.save_check("ping", time.time() - ago,
+                         json.dumps({"id": "ping", "data": got.data}))
+    note({t.key: why})
+    assert "): warn, unreachable: cannot resolve: no such name" in cli(
+        "show")[1]
+    got, = json.loads(cli("show", "--json")[1])["targets"]
+    assert (got["level"], got["why"], got["error"]) == (
+        "warn", "unreachable", "cannot resolve: no such name")
+    # The read-only account reads the same row: no address, and no key.
+    assert t.host not in json.dumps(store.saved_checks())
+    note({t.key: why}, ago=3600)
+    assert "nothing measured yet" in cli("show")[1]
+    note({})
+    assert "nothing measured yet" in cli("show")[1]
+    # What a version before this one has left.
+    store.save_check("ping", time.time(), '{"id": "ping", "data": {}}')
+    assert "nothing measured yet" in cli("show")[1]
+    store.close()
+
+
+def test_the_command_says_that_the_history_is_off(cli, cfg, capsys, fresh):
+    with open(cfg.path, encoding="utf-8") as fh:
+        text = fh.read()
+    assert "[history]" in text
+    with open(cfg.path, "w", encoding="utf-8") as fh:
+        fh.write(re.sub(r"(?s)\[history\].*?(?=\n\[)",
+                        "[history]\nenabled = false\n", text))
+    assert not load(cfg.path).history_enabled
+    code, out = cli("show")
+    assert "the history is off" in out and "not known here" in out
+    assert "nothing measured" not in out
+    got = json.loads(cli("show", "--json")[1])
+    assert (got["history"], got["targets"][0]["why"]) == (False, "no_history")
+    main(["-c", cfg.path, "status"])
+    assert "the history is off" in capsys.readouterr().out
+
+
+def test_the_minute_that_goes_on_outlives_a_restart(cfg, monkeypatch):
+    """What a clean stop has of it is kept, and the next run adds to it."""
+    from smartdns_dash.state import AppState
+    clock = [int(time.time() // 60 * 60) + 20.0]
+    monkeypatch.setattr(ping.time, "time", lambda: clock[0])
+    minute = int(clock[0] // 60 * 60)
+
+    async def nothing(self, *a):
+        return None
+    monkeypatch.setattr(ping.Prober, "_loop", nothing)
+    monkeypatch.setattr(ping.Prober, "_flusher", nothing)
+    cfg.ping_targets = [T]
+
+    def run(*ms, over=False):
+        async def go():
+            state = AppState(cfg)
+            await state._start_ping()
+            for v in ms:
+                state.pinger._note(T, v and v / 1000)
+            if over:
+                clock[0] += 60
+                await state.pinger.keep()
+            await state.pinger.stop()
+            got = state.store.ping_minutes(T.key, minute)
+            state.store.close()
+            state._pool.shutdown()
+            return [(ts, list(array("H", b))) for ts, b in got]
+        return asyncio.run(go())
+    assert run(50, None) == [(minute, [500, LOST])]
+    # A run that measures nothing takes nothing away and doubles nothing.
+    assert run() == [(minute, [500, LOST])]
+    clock[0] += 10
+    assert run(70) == [(minute, [500, LOST, 700])]
+    assert run(80, over=True) == [(minute, [500, LOST, 700, 800])]
+    # The next minute is a new one.
+    assert run(90)[-1] == (minute + 60, [900])
+
+
+def test_a_change_of_the_settings_does_not_count_a_minute_twice(
+        cfg, monkeypatch):
+    from smartdns_dash.state import AppState
+    clock = [int(time.time() // 60 * 60) + 20.0]
+    monkeypatch.setattr(ping.time, "time", lambda: clock[0])
+    minute = int(clock[0] // 60 * 60)
+
+    async def nothing(self, *a):
+        return None
+    monkeypatch.setattr(ping.Prober, "_loop", nothing)
+    monkeypatch.setattr(ping.Prober, "_flusher", nothing)
+
+    async def go():
+        cfg.ping_targets = [T]
+        state = AppState(cfg)
+        assert await state._start_ping()
+        state.pinger._note(T, 0.05)
+        cfg.ping_interval = 30
+        assert await state._start_ping()
+        assert not await state._start_ping()
+        state.pinger._note(T, 0.06)
+        clock[0] += 60
+        await state.pinger.stop()
+        (ts, blob), = state.store.ping_minutes(T.key, minute)
+        state.store.close()
+        return ts, list(array("H", blob))
+    assert asyncio.run(go()) == (minute, [500, 600])
+
+
+def test_a_known_address_is_pinged_while_its_name_is_looked_up(monkeypatch):
+    """The resolver may take longer than several packets."""
+    t = ping.Target(1, "game.example.net")
+    fake = FakeSocket()
+    monkeypatch.setattr(ping, "icmp_socket", lambda source: (fake, False))
+    monkeypatch.setattr(ping, "TIMEOUT_S", 5)
+
+    async def go():
+        p = ping.Prober([t], interval=0.02)
+        asked, answer = [], asyncio.Event()
+        found = ["198.51.100.40"]
+
+        async def ask(name):
+            asked.append(name)
+            if len(asked) > 1:
+                await answer.wait()
+            return list(found)
+        p._ask = ask
+        task = asyncio.create_task(p._loop(t, 0))
+        while not fake.sent:
+            await asyncio.sleep(0.01)
+        p._resolved[t.key] = 0.0                # due again
+        n = len(fake.sent)
+        while len(asked) < 2 or len(fake.sent) < n + 4:
+            await asyncio.sleep(0.01)
+        assert asked == [t.host] * 2            # once, not at every packet
+        last, _ = fake.sent[-1]
+        found[:] = ["203.0.113.9"]              # it has moved
+        answer.set()
+        while p.address[t.key] != "203.0.113.9":
+            await asyncio.sleep(0.01)
+        # The answer from where it was is an answer to that packet.
+        fake.inbox.append(reply(last, "198.51.100.40", time.time()))
+        p._readable(fake, False)
+        got = [r for m in p.minutes[t.key] for r in m.rtts]
+        while fake.sent[-1][1][0] != "203.0.113.9":
+            await asyncio.sleep(0.01)
+        task.cancel()
+        await p.stop()
+        return got, p
+    got, p = asyncio.run(asyncio.wait_for(go(), 10))
+    assert len(got) == 1 and got[0] != LOST
+    assert not p._lookups
+
+
+def test_a_stop_does_not_wait_for_a_name(monkeypatch):
+    t = ping.Target(1, "game.example.net")
+
+    async def go():
+        p = ping.Prober([t], interval=0.02)
+        p.address[t.key] = "198.51.100.40"
+
+        async def never(name):
+            await asyncio.sleep(3600)
+        p._ask = never
+
+        async def probe(t):
+            return None
+        p.probe = probe
+        await p.start()
+        while not p._lookups:
+            await asyncio.sleep(0.01)
+        await p.stop()
+    asyncio.run(asyncio.wait_for(go(), 10))
+
+
+def test_a_name_that_is_not_found_again_keeps_its_address():
+    t = ping.Target(1, "game.example.net")
+
+    async def go():
+        p = ping.Prober([t])
+        p.address[t.key] = "198.51.100.40"
+
+        async def ask(name):
+            raise socket.gaierror(-3, "Temporary failure in name resolution")
+        p._ask = ask
+        await p._resolve(t)
+        return p
+    p = asyncio.run(go())
+    assert p.address[t.key] == "198.51.100.40"
+    why = p.error[t.key]
+    assert why["en"] == "cannot resolve: Temporary failure in name resolution"
+    assert why["fa"].startswith("آدرس این نام پیدا نشد: ")
+    p._answered(t)
+    assert p.error == {}
+
+
+def test_an_old_send_error_is_not_the_reason_for_ever(monkeypatch):
+    fake = FakeSocket()
+    monkeypatch.setattr(ping, "icmp_socket", lambda source: (fake, False))
+    sendto, down = fake.sendto, [True]
+
+    def send(data, addr):
+        if down[0]:
+            raise OSError(101, "Network is unreachable")
+        sendto(data, addr)
+    fake.sendto = send
+
+    async def go():
+        p = ping.Prober([T])
+        p.address[T.key] = T.host
+        await p.probe(T)
+        said = [p.error.get(T.key)]
+        down[0] = False
+        await p.probe(T)                # sent, and never answered
+        said.append(p.error.get(T.key))
+        await p.stop()
+        return said
+    assert asyncio.run(go()) == [
+        {"en": "Network is unreachable", "fa": "Network is unreachable"}, None]
+
+
+def test_a_tcp_target_that_is_silent_is_not_said_to_be_closed(monkeypatch):
+    t = ping.Target(1, "198.51.100.40", method="tcp", port=443)
+    outcome = [ConnectionRefusedError(111, "Connection refused"),
+               OSError(113, "No route to host"), asyncio.TimeoutError()]
+
+    async def go():
+        p = ping.Prober([t])
+        p.address[t.key] = t.host
+        said = []
+
+        async def connect(s, addr):
+            raise outcome[len(said)]
+        asyncio.get_running_loop().sock_connect = connect
+        for _ in outcome:
+            await p.probe(t)
+            said.append((p.error.get(t.key) or {}).get("en"))
+        return said
+    assert asyncio.run(go()) == ["port 443 is closed there",
+                                 "No route to host", None]
+
+
+def test_test_now_says_that_the_port_is_closed(client, cfg, cli, monkeypatch):
+    from smartdns_dash import i18n
+
+    async def probe(self, t):
+        self._note(t, 0.042)
+        self._send_error[t.key] = i18n.M(f"port {t.port} is closed there",
+                                         "بسته")
+
+    async def resolve(self, t):
+        self.address[t.key] = "198.51.100.40"
+    monkeypatch.setattr(ping.Prober, "probe", probe)
+    monkeypatch.setattr(ping.Prober, "_resolve", resolve)
+    r = client.post("/api/settings/ping/test", headers=client.h, json={
+        **PLACE, "method": "tcp", "port": 8443}).json()
+    assert (r["avg"], r["error"]["en"]) == (42.0, "port 8443 is closed there")
+    code, out = cli("test", "--host", "198.51.100.40", "--method", "tcp",
+                    "--port", "8443")
+    assert code == 0 and "port 8443 is closed there" in out
+
+
+@pytest.mark.parametrize("hours", [1, 6, 24, 168])
+def test_the_badge_is_not_older_than_the_health_tile(client, cfg, monkeypatch,
+                                                     hours):
+    """The lines of a week are kept a minute, the verdict never is."""
+    state = client.app.state.dash
+    monkeypatch.setattr(state.cfg, "ping_targets", [T])
+    monkeypatch.setattr(state.broadcaster, "publish", _publish)
+    # Kept a minute at every width, however slow this machine is.
+    monkeypatch.setattr(ping, "STEPS", dict.fromkeys(ping.STEPS, 3600))
+    asked = []
+    real = ping.series
+    monkeypatch.setattr(ping, "series",
+                        lambda *a: asked.append(1) or real(*a))
+    now = int(time.time() // 60 * 60)
+
+    def kept(ms, ago):
+        rows = [(T, ping.Minute(now - 60 * i, array("H", [
+            LOST if ms is None else ms * 10] * 6))) for i in ago]
+        asyncio.run(state._keep_ping(rows))
+        tile = next(r for r in state.health.current() if r["id"] == "ping")
+        return tile["level"], [state.ping_view(hours, public)["targets"][0][
+            "state"]["level"] for public in (False, True)]
+    assert kept(50, range(20, 3, -1)) == ("ok", ["ok", "ok"])
+    assert kept(None, (3, 2, 1)) == ("bad", ["bad", "bad"])
+    assert len(asked) == 1              # for both accounts, and both times
+
+
+def test_a_target_that_is_gone_has_no_problem_any_more(seen):
+    """At once, not with the next round of the checks."""
+    seen.minute(*FINE, times=5)
+    seen.minute(*[None] * 6, times=4)
+    assert [s for s, _ in seen.told()] == ["critical"]
+    state = seen.state
+    for change in (lambda: None, lambda: setattr(
+            state.cfg, "ping_targets", [ping.replace(T, enabled=False)])):
+        change()
+
+        async def go():
+            state._pinging = ([T], 10)
+            state._tasks = []
+            state._ping_changed()
+            await asyncio.gather(*state._tasks)
+        asyncio.run(go())
+        seen.look()
+    assert [s for s, _ in seen.told()] == ["resolved"]
+    assert seen.tile()["problems"] == []
+    assert not state.health.ping_gone()
+
+
+def test_a_target_removed_by_the_command_is_noticed_at_the_start(seen):
+    seen.minute(*FINE, times=5)
+    seen.minute(*[None] * 6, times=4)
+    health = seen.state.health
+    assert not health.ping_gone()
+    seen.state.cfg.ping_targets = [ping.Target(1, "198.51.100.41")]
+    assert health.ping_gone()
+    seen.state.cfg.ping_targets = []
+    assert health.ping_gone()
+
+
+def test_a_start_looks_at_once_when_a_target_is_gone(seen, cfg, monkeypatch):
+    from smartdns_dash.state import AppState
+    seen.minute(*FINE, times=5)
+    seen.minute(*[None] * 6, times=4)
+
+    async def nothing(self):
+        return None
+    for poller in ("logs", "grepq", "status", "peer", "peer_moved",
+                   "resources", "health"):
+        monkeypatch.setattr(AppState, f"_poll_{poller}", nothing)
+    looked = []
+
+    async def look(self):
+        looked.append(self.health.ping_gone())
+    monkeypatch.setattr(AppState, "_look_at_ping", look)
+
+    async def start(targets):
+        cfg.ping_targets = targets
+        state = AppState(cfg)
+        monkeypatch.setattr(state, "_start_ping", lambda: nothing(state))
+        await state.start()
+        await asyncio.sleep(0)
+        await state.stop()
+    asyncio.run(start([T]))
+    assert looked == []
+    asyncio.run(start([]))
+    assert looked == [True]
+
+
+def test_the_reasons_are_persian_on_the_persian_page(cfg, tmp_path):
+    from smartdns_dash import i18n
+    cfg.ping_targets = [T]
+    store = Store(str(tmp_path / "h.db"))
+    look = checks.Look(cfg, None, None, resources.Sampler(store),
+                       checks.ErrorCounter(), ping_errors={T.key: i18n.M(
+                           "the name leads to this server itself",
+                           "این نام به خود همین سرور می‌رسد")})
+    p, = checks.ping(look).problems
+    assert "itself" in p.detail["en"] and "itself" not in p.detail["fa"]
+    assert "همین سرور می‌رسد" in p.detail["fa"]
+    store.close()

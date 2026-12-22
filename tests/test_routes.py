@@ -8,6 +8,7 @@ right or until the exception is written down below, with its reason.
 from __future__ import annotations
 
 import hashlib
+import json
 import pathlib
 import re
 
@@ -278,3 +279,126 @@ def test_nobody_changes_anything_without_a_session(sign_in, deployment):
             else:
                 assert r.status_code == 401, (method, path, r.text)
         assert what_is(c, deployment.root) == before
+
+
+# --------------------------------------------------------------------------
+# a field of the wrong type (1.9.6)
+# --------------------------------------------------------------------------
+
+# What each route reads from its body, and of what kind it has to be. A new
+# route that reads one is listed here; () for one that reads nothing.
+TEXT, NUMBER, WHOLE, YES, LIST, OBJECT = (
+    (str,), (int, float, str), (int,), (bool,), (list,), (dict,))
+LIMITS = {**dict.fromkeys(("hot_days", "keep_days", "max_gb", "max_share"),
+                          NUMBER), "at_limit": TEXT}
+ASKED = {**dict.fromkeys(("view", "ip", "domain", "at", "range", "from",
+                          "to"), TEXT), "window": WHOLE, "filters": OBJECT}
+READS_FIELDS = {
+    "/api/health/run": {}, "/api/settings/identity/accept": {},
+    "/api/settings/peer/offer": {}, "/api/settings/peer/offer/cancel": {},
+    "/api/settings/peer/unpair": {}, "/api/settings/peer/test": {},
+    "/api/update/check": {}, "/api/activity/notice/gap": {},
+    "/api/activity/jobs/{job_id}/cancel": {},
+    "/api/events/ack": {"id": (int, str)},
+    "/api/probe": {"domain": TEXT, "resolver": TEXT},
+    "/api/watch": {"client_ip": TEXT},
+    "/api/peer/paste": {"text": TEXT, "peer_name": TEXT},
+    "/api/domains/preview": {"action": TEXT, "domain": TEXT, "comment": TEXT,
+                             "group": TEXT, "names": LIST},
+    "/api/domains/apply": {"token": TEXT, "confirm": TEXT},
+    "/api/domains/apply-both": {"token": TEXT, "confirm": TEXT},
+    "/api/peer/sync/preview": {"direction": TEXT},
+    "/api/peer/sync/apply": {"token": TEXT, "confirm": TEXT, "shrink": TEXT},
+    "/api/backups/restore/preview": {"name": TEXT},
+    "/api/backups/restore": {"token": TEXT, "confirm": TEXT},
+    "/api/portwatch": {"action": TEXT, "client_ip": TEXT},
+    "/api/settings/ping/test": {
+        "slot": WHOLE, "enabled": YES,
+        **dict.fromkeys(("host", "label", "method", "source"), TEXT),
+        **dict.fromkeys(("port", "ok_ms", "warn_ms", "loss_warn",
+                         "loss_bad"), NUMBER)},
+    "/api/settings/ping": {"interval": NUMBER, "targets": LIST},
+    "/api/settings/access/preview": {
+        "listen": TEXT, "port": WHOLE, "allow_ips": LIST,
+        "trusted_proxy": TEXT},
+    "/api/settings/access/apply": {
+        "listen": TEXT, "port": WHOLE, "allow_ips": LIST,
+        "trusted_proxy": TEXT, "confirm": TEXT},
+    "/api/settings/access/keep": {"id": TEXT},
+    "/api/settings/access/undo": {"id": TEXT},
+    "/api/settings/identity/auto": {"expected": OBJECT},
+    "/api/settings/health": {"role": TEXT},
+    "/api/settings/peer": {"enabled": YES, "host": TEXT, "name": TEXT},
+    "/api/settings/peer/pair": {"host": TEXT, "port": (int, str),
+                                "secret": TEXT},
+    "/api/update/start": {"version": TEXT, "confirm": TEXT},
+    "/api/activity/search": {**ASKED, "site": TEXT, "archive": YES,
+                             "offset": WHOLE, "after": TEXT, "back": LIST},
+    "/api/activity/export": ASKED,
+    "/api/activity/switch": {"on": YES, "confirm": TEXT},
+    "/api/activity/settings/preview": LIMITS,
+    "/api/activity/settings": {**LIMITS, "interfaces": (str, list),
+                               "confirm": TEXT},
+}
+# The last ones are no JSON that an answer could hold: never right.
+VALUES = (0, 7, -1.5, 10 ** 30, False, True, "", "\x00", "9" * 30, [], [1],
+          [[]], {}, {"a": 1}, [{"slot": [], "host": 5}],
+          [{"slot": 1, "host": "192.0.2.9", "label": []}])
+NEVER = ("\ud800", ["\ud800"], {"\ud800": 1}, float("nan"), float("inf"),
+         [{"slot": 1, "host": "192.0.2.9", "ok_ms": float("nan")}])
+
+
+@pytest.mark.parametrize("part", range(4))
+def test_a_field_of_the_wrong_type_is_an_answer_and_never_an_error(
+        sign_in, monkeypatch, part):
+    """Whatever stands in a field: an answer below 500. What is of another
+    kind than the route needs is a 400, written down once, and nothing came
+    of it."""
+    from smartdns_dash import ping, probe, update
+    from smartdns_dash.sources import portwatch
+
+    async def tested(*a, **k):
+        return {"sent": 4, "lost": 0}
+    monkeypatch.setattr(probe, "probe", lambda *a, **k: {"verdict": ""})
+    monkeypatch.setattr(ping, "test", tested)
+    monkeypatch.setattr(portwatch.PortWatcher, "start", lambda *a: None)
+    monkeypatch.setattr(update.Checker, "check", lambda *a, **k: {
+        "latest": "9.9.9"})
+    bad = []
+    with sign_in("admin") as c:
+        paths = {p for m, p in changing(c.app)
+                 if not p.startswith(peerapi.PREFIX)
+                 and p not in ("/login", "/logout")}
+        assert paths == set(READS_FIELDS)
+
+        def ask(path, body, wrong):
+            before = rows(c)
+            try:
+                r = c.post(path, content=json.dumps(body),
+                           headers={"X-CSRF-Token": c.csrf})
+            except Exception as exc:  # noqa: BLE001 - what is tested
+                return repr(exc)
+            now = rows(c)
+            if r.status_code >= 500:
+                return f"{r.status_code} {r.text}"
+            if wrong and (r.status_code != 400
+                          or now != [("admin", "refused"), *before]):
+                return f"{r.status_code}, {len(now) - len(before)} rows"
+            return None
+
+        for path in sorted(READS_FIELDS)[part::4]:
+            fields = READS_FIELDS[path]
+            tries = [({**BODIES.get(path, {}), f: v}, v in NEVER or
+                      not isinstance(v, kinds)
+                      or isinstance(v, bool) and bool not in kinds)
+                     for f, kinds in fields.items()
+                     for v in (*VALUES, *NEVER)]
+            if fields:
+                tries += [(b, True) for b in ([], "x", 7, None)]
+            bad += [(path, body, why) for body, wrong in tries
+                    if (why := ask(path, body, wrong))]
+            if fields:
+                r = c.post(path, content="[" * 100_000,
+                           headers={"X-CSRF-Token": c.csrf})
+                assert r.status_code == 400, path
+    assert bad == []

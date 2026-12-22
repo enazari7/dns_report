@@ -160,9 +160,9 @@ def preview(cfg: Config, pol: store.Policy, now: float | None = None
     base = cfg.activity_dir
     have = store.days(base) if os.path.isdir(base) else {}
     total, _free = overview._disk(base)
-    # By the time that is believed, as housekeeping deletes.
-    p = overview.plan(have, store.day_of(store.Clock(base).look(now)), pol,
-                      total)
+    # By the server's clock, also while housekeeping does not believe it yet
+    # (store.Clock): it will tomorrow, and what goes then is confirmed now.
+    p = overview.plan(have, store.day_of(now), pol, total)
     gone = sum(have[d]["bytes"] for d in p["delete_now"] if d in have)
     return {**p, "delete_bytes": gone, "needs_confirm": bool(p["delete_now"])}
 

@@ -238,7 +238,7 @@ function drawPing() {
     const level = PING_OLD ? 'unknown' : PING_LEVEL[x.state.level] || 'unknown', where = pingWhere(x);
     const day = serverDay(PING.ts) === serverDay(Date.now() / 1000) ? 1 : 99;
     const word = PING_OLD ? t('pg.lastKnown', { w: chartWhen(PING.ts, day) }) : pingWord(x);
-    const why = PING_OLD ? pingWord(x) : x.error || (x.state.why === 'loss' && x.state.loss_next ? pingLossHelp(x) : '');
+    const why = PING_OLD ? pingWord(x) : msg(x.error) || (x.state.why === 'loss' && x.state.loss_next ? pingLossHelp(x) : '');
     return `<div class="pg-lane"><div class="pg-head">
     <strong><bdi>${esc(pingTitle(x))}</bdi></strong>
     ${x.label && where ? `<span class="pg-addr mono">${esc(where)}</span>` : ''}
@@ -285,7 +285,7 @@ function pingResultHtml(r) {
   const got = PING_TESTS[r.slot];
   if (!got) return '';
   if (got.busy) return `<span class="hint">${t('pg.testing')}</span>`;
-  if (got.avg == null) return `<span class="bad-text"><bdi>${esc(got.error || t('pg.down'))}</bdi></span>`;
+  if (got.avg == null) return `<span class="bad-text"><bdi>${esc(msg(got.error) || t('pg.down'))}</bdi></span>`;
   const ok = +r.ok_ms, warn = +r.warn_ms, W = 300, max = Math.max(warn * 1.35, got.avg * 1.15);
   const at = (v) => (Math.min(v, max) / max) * W;
   const part = (level, from, to) => `<rect class="pg-f-${level}" x="${at(from)}" y="9" width="${Math.max(0, at(to) - at(from) - 2)}" height="6"/>`;
@@ -295,7 +295,7 @@ function pingResultHtml(r) {
       <path class="pg-pin" d="M${at(got.avg)} 8l-5 -8h10z"/>
       <text x="${at(ok)}" y="26" text-anchor="middle">${num(ok)}</text>
       <text x="${at(warn)}" y="26" text-anchor="middle">${num(warn)}</text></svg>
-    <span>${esc(said)}</span>${got.address !== r.host ? `<span class="mono meta">${esc(got.address)}</span>` : ''}
+    <span>${esc(said)}</span>${got.error ? `<span class="bad-text"><bdi>${esc(msg(got.error))}</bdi></span>` : ''}${got.address !== r.host ? `<span class="mono meta">${esc(got.address)}</span>` : ''}
     ${got.ok_ms !== ok || got.warn_ms !== warn ? `<button type="button" class="link pg-use" data-writes>${
       t('pg.use', { o: num(got.ok_ms), w: num(got.warn_ms) })}</button>` : ''}`;
 }
@@ -303,6 +303,14 @@ function pingResultHtml(r) {
 function pingCost() {
   const n = PING_FORM.rows.filter((r) => r.enabled && r.host).length, every = PING_FORM.interval;
   $('pgCost').textContent = n && every >= 5 ? t('pg.cost', { d: num(Math.round((n * 86400) / every)) }) : '';
+}
+
+/** Changed is what differs from what is saved; a test by itself is not. */
+function pingChanged() {
+  const as = (f) => JSON.stringify([String(f.interval), f.rows.map((r) => ['label', 'host', 'method', 'port', 'source', 'enabled',
+    'ok_ms', 'warn_ms', 'loss_warn', 'loss_bad'].map((k) => String(r[k])))]);
+  PING_DIRTY = as(PING_FORM) !== as(pingRows());
+  $('pgReset').classList.toggle('hidden', !PING_DIRTY);
 }
 
 /** The form, drawn whole: when it comes from the server, or in another
@@ -318,6 +326,7 @@ function drawPingForm(again) {
   $('setPing').dataset.lang = LANG;
   $('pgEvery').value = PING_FORM.interval;
   pingCost();
+  pingChanged();
   applyRole();
 }
 
@@ -336,36 +345,45 @@ $('setPing').addEventListener('change', (e) => {
   const el = e.target.closest('.pg-row');
   if (!el) return;
   const r = PING_FORM.rows[el.dataset.slot - 1], k = e.target.dataset.k;
-  PING_DIRTY = true;
   r[k] = e.target.type === 'checkbox' ? e.target.checked : e.target.value.trim();
   if (k === 'host') r.enabled = !!r.host;
   if (['host', 'method', 'port', 'source'].includes(k)) delete PING_TESTS[r.slot];
+  pingChanged();
   pingRowRefresh(el, r);
 });
 $('pgEvery').addEventListener('change', () => {
-  PING_DIRTY = true;
   PING_FORM.interval = +$('pgEvery').value;
+  pingChanged();
   pingCost();
 });
 $('setPing').addEventListener('click', async (e) => {
   const el = e.target.closest('.pg-row');
   if (!el) return;
   const r = PING_FORM.rows[el.dataset.slot - 1], got = PING_TESTS[r.slot];
+  const whom = (x) => [x.host, x.method, x.port, x.source].join(' '), asked = whom(r);
   if (e.target.closest('.pg-use')) {
-    PING_DIRTY = true;
     r.ok_ms = got.ok_ms; r.warn_ms = got.warn_ms;
+    pingChanged();
     (el.querySelector('[data-k="ok_ms"]') || {}).value = r.ok_ms;
     (el.querySelector('[data-k="warn_ms"]') || {}).value = r.warn_ms;
     pingRowRefresh(el, r);
   }
   if (!e.target.closest('.pg-test')) return;
   PING_TESTS[r.slot] = { busy: true };
-  PING_DIRTY = true;          // the result belongs to what is in the form
   pingRowRefresh(el, r);
   try {
     PING_TESTS[r.slot] = await post('/api/settings/ping/test', r);
   } catch (err) { PING_TESTS[r.slot] = { error: err.message }; }
-  pingRowRefresh(el, r);
+  /* Meanwhile the form may have been drawn again, or name somebody else. */
+  const now = PING_FORM.rows[r.slot - 1];
+  if (whom(now) !== asked) delete PING_TESTS[r.slot];
+  pingRowRefresh($('setPing').querySelector(`[data-slot="${r.slot}"]`) || el, now);
+});
+$('pgReset').addEventListener('click', () => {
+  PING_DIRTY = false;
+  Object.keys(PING_TESTS).forEach((slot) => delete PING_TESTS[slot]);
+  $('pgOut').innerHTML = '';
+  drawPingForm(true);
 });
 
 $('pgSave').addEventListener('click', async () => {

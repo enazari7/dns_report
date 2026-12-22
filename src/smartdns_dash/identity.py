@@ -20,12 +20,25 @@ import socket
 import subprocess
 import time
 
+from . import settings
+from .auth import MAX_PASSWORD
 from .config import Config
 from .i18n import M, Msg
 
 UNIT = "smartdns-dashboard"
 MIN_PASSWORD = 8
 DEFAULT_STATE_DIR = "/var/lib/smartdns-dashboard"
+
+
+def password_problem(password: str, least: int = MIN_PASSWORD) -> str | None:
+    """The rule for the length of a password, however it is set; an account
+    can ask for more (`least`). The installer's own copy of it is tested
+    against this one. Longer than MAX_PASSWORD, and the sign-in would refuse
+    it unread."""
+    if not least <= len(password) <= MAX_PASSWORD:
+        return (f"must be at least {least} characters, and at most "
+                f"{MAX_PASSWORD}")
+    return None
 
 
 class IdentityError(Exception):
@@ -219,6 +232,21 @@ def forget_activity(cfg: Config) -> tuple[int, list[str]]:
 
 def service_active() -> bool:
     return _systemctl("is-active", "--quiet")
+
+
+# A running dashboard undoes a settings change this long after its time.
+TRIAL_LATE_S = 10
+
+
+def trial_waiting(path: str) -> dict | None:
+    """The settings change that somebody has still to keep or undo. One whose
+    time ran out while the dashboard was down waits for nobody: the next start
+    undoes it (settings.recover), and until then it is in nobody's way."""
+    trial = settings.pending(path)
+    if (trial and time.time() > trial["deadline"] + TRIAL_LATE_S
+            and not service_active()):
+        return None
+    return trial
 
 
 def stop_service() -> None:

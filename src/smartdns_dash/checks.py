@@ -54,6 +54,8 @@ PROVIDER_CONF = "35-provider-downloads.conf"
 RELAY_TIMEOUT_S = 240
 CHANGE_SHOWN_S = 86400      # a changed exit address stays visible for a day
 ALMOST_FULL = 97            # percent; from here on it is about to fail
+RESTART_WAIT_S = 3          # before a service that does not run is looked at
+                            # again: it may just be restarting
 
 
 @dataclass
@@ -80,6 +82,7 @@ class Result:
     details: list[str | Msg] = field(default_factory=list)
     data: dict = field(default_factory=dict)
     level: str = ""             # else it follows from the problems
+    late: bool = False          # the program did not end, or did not start
 
 
 @dataclass
@@ -109,11 +112,15 @@ def skipped(en: str, fa: str) -> Result:
     return Result(M(en, fa), level="idle")
 
 
-def _failed(tool: str, said: str = "") -> Result:
+def _failed(tool: str, said: str | Msg = "", late: bool = False,
+            data: dict | None = None) -> Result:
+    """`data`: what the next run compares with, which is not lost because
+    this one could not tell."""
     return Result(M(f"{tool} did not answer, so this is not known.",
                     f"{tool} جواب نداد، پس این معلوم نیست."),
-                  details=list(said.strip().splitlines()[-3:]),
-                  level="unknown")
+                  details=[said] if isinstance(said, dict)
+                  else list(said.strip().splitlines()[-3:]),
+                  data=data or {}, level="unknown", late=late)
 
 
 def _judged(problems: list[Problem], fine: Msg, details: list | None = None,
@@ -131,9 +138,11 @@ def _ask(look: Look, cmd: list[str], timeout: float = 20,
     try:
         proc = look.run(cmd, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
-        return "", _failed(cmd[0], f"no end in {timeout} seconds")
+        return "", _failed(cmd[0], M(
+            f"no end in {timeout:g} seconds",
+            f"در {_n(timeout)} ثانیه تمام نشد"), late=True)
     except OSError as exc:
-        return "", _failed(cmd[0], str(exc))
+        return "", _failed(cmd[0], str(exc), late=True)
     # 1 can mean "nothing found", but then there is no complaint either.
     if proc.returncode not in ok or (
             proc.returncode and proc.stderr and not proc.stdout):
@@ -166,8 +175,8 @@ def services(look: Look) -> Result:
     rows: list[tuple[str, str, str]] = []           # unit, systemd's word, ours
     for attempt in (1, 2):
         shown = sysinfo.show_units(UNITS, props, look.run)
-        if len(shown) != len(UNITS):
-            return _failed("systemctl")
+        if not all(p and p.get("ActiveState") for p in shown):
+            return _failed("systemctl", data=look.previous)
         rows = [(unit, f"{p.get('ActiveState')}/{p.get('SubState')}",
                  sysinfo.unit_state(p.get("ActiveState", ""),
                                     p.get("SubState", ""),
@@ -176,7 +185,7 @@ def services(look: Look) -> Result:
                 if p.get("LoadState") != "not-found"]
         if attempt == 2 or all(state in FINE for _, _, state in rows):
             break
-        look.pause(3)                       # it may just be restarting
+        look.pause(RESTART_WAIT_S)
     unused = {"dnsdist"} if look.cfg.health_role == "heavy-only" else set()
     starts = _starts(look)
 
@@ -208,8 +217,10 @@ def services(look: Look) -> Result:
                          "شمرده نشد."))
 
     stopped = [p.key for p in problems]
-    recent = [t for t in (starts or {}).get("dnsdist", [])
-              if t > look.now - 600]
+    # A journal that did not answer does not end what the last one said.
+    recent = [t for t in (look.previous.get("starts") or []
+                          if starts is None else starts["dnsdist"])
+              if look.now - 600 < t <= look.now + 60]
     if recent and "dnsdist" not in unused:
         n, at = len(recent), i18n.at(recent[-1])
         # A change of the allow-list from here restarts it on purpose.
@@ -241,7 +252,7 @@ def services(look: Look) -> Result:
         f"{len(rows)} services are running.",
         f"{i18n.fa(len(rows))} سرویس در حال اجراست."), details,
         # for "what was logged just before that?"
-        {"stopped": stopped})
+        {"stopped": stopped, "starts": recent})
 
 
 def _starts(look: Look) -> dict[str, list[float]] | None:
@@ -264,12 +275,23 @@ def _starts(look: Look) -> dict[str, list[float]] | None:
 
 
 RCODES = {0: "NOERROR", 1: "FORMERR", 2: "SERVFAIL", 3: "NXDOMAIN",
-          4: "NOTIMP", 5: "REFUSED", None: "no answer"}
+          4: "NOTIMP", 5: "REFUSED"}
+NOTHING = M("no answer", "بی‌جواب")
 
 
-def _said(answer: dict) -> str:
-    return (", ".join(answer["addresses"])
+def _said(answer: dict) -> Msg:
+    if not answer["addresses"] and answer["rcode"] is None:
+        return NOTHING
+    text = (", ".join(answer["addresses"])
             or RCODES.get(answer["rcode"], str(answer["rcode"])))
+    return M(text, text)
+
+
+def _asked(name: str, answer: dict) -> str | Msg:
+    """A name and what was said about it, for the details."""
+    said = _said(answer)
+    return (f"{name}: {said['en']}" if said["en"] == said["fa"]
+            else M(f"{name}: {said['en']}", f"{_ltr(name)}: {said['fa']}"))
 
 
 def dns(look: Look) -> Result:
@@ -292,7 +314,7 @@ def dns(look: Look) -> Result:
         name = f"h{secrets.token_hex(5)}.example.com"
         got = look.ask(name, targets)
         answered += got["rcode"] in (0, 3)
-        details.append(f"{name}: {RCODES.get(got['rcode'], got['rcode'])}")
+        details.append(_asked(name, {**got, "addresses": []}))
     if answered < total:
         problems.append(Problem(
             "unanswered", "warning" if answered else "critical", "DNS",
@@ -310,7 +332,7 @@ def dns(look: Look) -> Result:
         try:                            # does dnsdist think unbound is down?
             details += [s["raw"] for s in look.console.show_servers()][:8]
         except dd.DnsdistError as exc:
-            details.append(str(exc))
+            details.append(exc.msg)
 
     spoof, want = cfg.health_spoof_name, cfg.spoof_ip
     if spoof and not want:
@@ -319,15 +341,16 @@ def dns(look: Look) -> Result:
                          f"معلوم نیست، پس {spoof} مقایسه نشد."))
     elif spoof:
         got = look.ask(spoof, targets)
-        details.append(f"{spoof}: {_said(got)}")
+        details.append(_asked(spoof, got))
         listed = dom.match_suffix(spoof, dom.parse(cfg.domains))
         if want not in got["addresses"] and listed:
             problems.append(Problem(
                 "spoof", "critical", spoof,
                 M(f"{spoof} should get this server's address, {want}, but the "
-                  f"answer is: {_said(got)}. Clients go past the proxy.",
+                  f"answer is: {_said(got)['en']}. Clients go past the proxy.",
                   f"{spoof} باید آدرس همین سرور، {want}، را بگیرد ولی جواب این "
-                  f"است: {_said(got)}. کلاینت‌ها پروکسی را دور می‌زنند."),
+                  f"است: {_said(got)['fa']}. کلاینت‌ها پروکسی را دور "
+                  "می‌زنند."),
                 M(f"{spoof} goes past the proxy",
                   f"{spoof} از پروکسی نمی‌گذرد"),
                 needs=2, fix=reapply(cfg)))
@@ -362,20 +385,20 @@ def psn(look: Look) -> Result:
         problems.append(Problem(
             "direct", "warning", name,
             M(f"{name} should go directly on this server, but it gets this "
-              f"server's own address: {_said(got)}.",
+              f"server's own address: {_said(got)['en']}.",
               f"{name} باید روی این سرور مستقیم برود، ولی آدرس خود سرور را "
-              f"می‌گیرد: {_said(got)}."),
+              f"می‌گیرد: {_said(got)['fa']}."),
             M("not direct", "مستقیم نیست"), needs=2, fix=reapply(cfg)))
     elif not got["addresses"]:
         problems.append(Problem(
             "direct", "warning", name,
-            M(f"{name} got no address: {_said(got)}.",
-              f"{name} آدرسی نگرفت: {_said(got)}."),
+            M(f"{name} got no address: {_said(got)['en']}.",
+              f"{name} آدرسی نگرفت: {_said(got)['fa']}."),
             M("no address", "بدون آدرس"), needs=2,
             fix=reapply(cfg)))
     return _judged(problems, M(
         f"{name} goes directly, not through this server.",
-        f"{name} مستقیم می‌رود، نه از این سرور."), [f"{name}: {_said(got)}"])
+        f"{name} مستقیم می‌رود، نه از این سرور."), [_asked(name, got)])
 
 
 def server(look: Look) -> Result:
@@ -689,7 +712,7 @@ def timers(look: Look) -> Result:
                    | {PROVIDER + ".timer"})
     shown = sysinfo.show_units(units, ("LoadState", "UnitFileState",
                                        "ActiveState"), look.run)
-    if len(shown) != len(units):
+    if None in shown:
         return _failed("systemctl")
     allowed = {t.removesuffix(".timer") for t in look.cfg.health_allowed_timers}
     problems: list[Problem] = []
@@ -846,9 +869,10 @@ def parse_unbound(lines: list[tuple[str, str]]) -> dict:
     return {"zones": zones, "options": options}
 
 
-def unbound_live(look: Look) -> dict | None:
+def unbound_live(look: Look) -> dict | Result | None:
     """What unbound itself uses now, through its remote control. None if it
-    does not answer (not installed, or remote-control is off)."""
+    does not answer (not installed, or remote-control is off); a Result if
+    unbound-control was cut off, which says nothing about unbound."""
     if shutil.which("unbound-control") is None:
         return None
     options = {}
@@ -856,10 +880,14 @@ def unbound_live(look: Look) -> dict | None:
         text, why = _ask(look, ["unbound-control", "get_option", name],
                          timeout=5)
         value = text.strip()
+        if why and why.late:
+            return why
         if why or not value or value.startswith("error"):
             return None
         options[name] = value
     text, why = _ask(look, ["unbound-control", "list_forwards"], timeout=5)
+    if why and why.late:
+        return why
     if why or text.startswith("error"):
         return None
     zones: dict[str, dict] = {}
@@ -897,6 +925,12 @@ def unbound_config(look: Look) -> Result:
     must, or must not, be there, and for everything when it cannot be asked."""
     cfg = look.cfg
     live = unbound_live(look)
+    if isinstance(live, Result):
+        # The files need not say what unbound said the last time.
+        if look.previous.get("live"):
+            live.data = look.previous
+            return live
+        live = None
     try:
         read = unbound_files(cfg)
     except FileNotFoundError:
@@ -992,7 +1026,8 @@ def unbound_config(look: Look) -> Result:
         "The forwarders, files and timeout are the expected ones.",
         "forwarderها، فایل‌ها و timeout همان‌هایی هستند که باید."),
         [how] + shown + files + skipped_,
-        data={"watch": watch, "stamp": unbound_stamp(watch)})
+        data={"watch": watch, "stamp": unbound_stamp(watch),
+              "live": live is not None})
 
 
 def unbound_changed(previous: dict) -> bool:
@@ -1050,21 +1085,26 @@ def unbound_stats(look: Look) -> Result:
         f"A new name takes {ms} ms on average, and no query was dropped.",
         f"یک اسم تازه به‌طور میانگین {i18n.fa(ms)} میلی‌ثانیه طول می‌کشد و "
         "پرس‌وجویی رها نشده."),
-        [f"cachemiss = {total['num.cachemiss']} of "
-         f"{total.get('num.queries', '?')} queries",
+        [M(f"cachemiss = {total['num.cachemiss']} of "
+           f"{total.get('num.queries', '?')} queries",
+           f"cachemiss = {i18n.fa(total['num.cachemiss'])} از "
+           f"{i18n.fa(total.get('num.queries', '?'))} پرس‌وجو"),
          f"requestlist.exceeded = {dropped}",
          f"recursion.time.avg = {wait:.3f} s"], {"exceeded": dropped})
 
 
-def _address(look: Look, urls: tuple[str, ...]) -> str | None:
+def _address(look: Look, urls: tuple[str, ...]) -> str | Result | None:
+    """The address they tell; None: none of them answered; a Result: curl
+    itself was cut off, so that is not known."""
+    late = None
     for url in urls:
-        text, _ = _ask(look, ["curl", "-q", "-4", "-s", "-m", "8",
+        text, why = _ask(look, ["curl", "-q", "-4", "-s", "-m", "8",
                               "--max-filesize", "1000", url], timeout=12)
         try:
             return str(ipaddress.IPv4Address(text.strip()))
-        except ValueError:
-            continue                # an error page is not an address either
-    return None
+        except ValueError:          # an error page is not an address either
+            late = why if why and why.late else late
+    return late
 
 
 def exit_ips(look: Look) -> Result:
@@ -1076,6 +1116,11 @@ def exit_ips(look: Look) -> Result:
     changed = dict(look.previous.get("changed") or {})
     found = {"public": _address(look, PUBLIC_EXIT),
              "google": _address(look, GOOGLE_EXIT)}
+    if isinstance(found["public"], Result):
+        found["public"].data = {**look.previous, "answered": []}
+        return found["public"]
+    if isinstance(found["google"], Result):
+        found["google"] = None
     for which, ip in found.items():
         if ip and last[which] and ip != last[which]:
             changed[which] = {"from": last[which], "to": ip, "at": look.now}
@@ -1083,9 +1128,12 @@ def exit_ips(look: Look) -> Result:
            "curl -4 -s -m 8 https://ifconfig.me/ip")
     problems: list[Problem] = []
     details: list[str | Msg] = [
-        f"{words[w][0]}: {found[w] or 'no answer'}"
-        + (f" (last known {last[w]})" if last[w] and not found[w] else "")
-        for w in words]
+        M(f"{en}: {found[w] or 'no answer'}"
+          + (f" (last known {last[w]})" if last[w] and not found[w] else ""),
+          f"{fa}: {found[w] and _ltr(found[w]) or 'بی‌جواب'}"
+          + (f" (آخرین آدرس شناخته‌شده {_ltr(last[w])})"
+             if last[w] and not found[w] else ""))
+        for w, (en, fa) in words.items()]
     if not found["public"]:
         problems.append(Problem(
             "tunnel", "critical", "tunnel",
@@ -1309,23 +1357,23 @@ def ping(look: Look) -> Result:
     problems, details, fine_en, fine_fa = [], [], [], []
     for t, j, n in found:
         severity = {"warn": "warning", "bad": "critical"}.get(j["level"])
-        why = look.ping_errors.get(t.key, "")
+        why = look.ping_errors.get(t.key)
         v = j["value"]
         # Not its address: the read-only account reads this too.
         en = t.label or f"Target {t.slot}"
         fa = _ltr(t.label) if t.label else f"مقصد {i18n.fa(t.slot)}"
         if j["why"] == "unreachable":
-            text = M(f"{en} is not pinged: {why}.",
-                     f"{fa} پینگ نمی‌شود: {_ltr(why)}.")
+            text = M(f"{en} is not pinged: {i18n.pick(why)}.",
+                     f"{fa} پینگ نمی‌شود: {i18n.fa_part(why)}.")
             short = M(f"{en}: not pinged", f"{fa}: پینگ نمی‌شود")
         elif severity and j["why"] == "down":
             # As long as it has been: three minutes at least, more at a
             # long interval, which needs six packets too.
             gone = j.get("minutes") or pinger.LASTS_MIN
             text = M(f"{en} has not answered for at least {gone} minutes"
-                     + (f": {why}." if why else "."),
+                     + (f": {i18n.pick(why)}." if why else "."),
                      f"{fa} دست‌کم {i18n.fa(gone)} دقیقه است جواب نمی‌دهد"
-                     + (f": {_ltr(why)}." if why else "."))
+                     + (f": {i18n.fa_part(why)}." if why else "."))
             short = M(f"{en}: no answer", f"{fa}: بی‌پاسخ")
         elif severity and j["why"] == "loss":
             text = M(f"{en}: {v:g}% of the packets were lost.",
@@ -1403,7 +1451,11 @@ def ping(look: Look) -> Result:
             f"{i18n.fa(ms(n['p95']))} میلی‌ثانیه، {i18n.fa(loss)}٪ گم‌شده در یک ساعت "
             "گذشته"))
     return _judged(problems, M(", ".join(fine_en) + ".",
-                               "، ".join(fine_fa) + "."), details)
+                               "، ".join(fine_fa) + "."), details,
+                   # For `ping show` and `status`, which are not the service.
+                   {"errors": {ping_key(look.cfg.secret_key, t):
+                               look.ping_errors[t.key] for t, _, _ in found
+                               if t.key in look.ping_errors}})
 
 
 # Single failures of these lookups mean nothing.

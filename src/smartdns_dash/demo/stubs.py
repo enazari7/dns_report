@@ -73,14 +73,6 @@ def dnsdist(root: str, args: list[str]) -> int:
                   f"{r['qtype']}  {answer}")
         return 0
 
-    m = re.fullmatch(r"topQueries\((\d+)\)", lua)
-    if m:
-        counts = Counter(r["name"] for r in _rows(root) if "upstream" not in r)
-        total = sum(counts.values()) or 1
-        for i, (name, n) in enumerate(counts.most_common(int(m.group(1))), 1):
-            print(f"{i:4}  {name + '.':<40} {n:7} {100 * n / total:5.1f}%")
-        return 0
-
     if lua == "showServers()":
         counts = Counter(r["upstream"] for r in _rows(root) if "upstream" in r)
         print("#   Name         Address          State  Queries  Lat")
@@ -229,7 +221,7 @@ def systemd_run(root: str, args: list[str]) -> int:
     null = os.open(os.devnull, os.O_RDWR)
     for fd in (0, 1, 2):
         os.dup2(null, fd)
-    from ..updater import Progress
+    from ..updater import Progress, Said
 
     with open(os.path.join(root, "run", "update.pid"), "w",
               encoding="ascii") as fh:
@@ -245,7 +237,9 @@ def systemd_run(root: str, args: list[str]) -> int:
             ("rollback", "this is a demo; putting the previous version back")):
         p.stage(stage, line)
         time.sleep(2)
-    p.finish("rolled-back", "this is a demo: nothing is ever installed")
+    p.finish("rolled-back", Said(
+        "this is a demo: nothing is ever installed",
+        "این یک دمو است: هیچ‌وقت چیزی نصب نمی‌شود"))
     return 0
 
 
@@ -290,7 +284,7 @@ def du(root: str, args: list[str]) -> int:
     return 0
 
 
-PEER_HOST = "192.0.2.2"
+PEER_HOST = "192.0.2.253"        # not one of world.CLIENTS
 UPDATE_UNIT = "smartdns-dashboard-update"
 PROGRAMS = {"dnsdist": dnsdist, "systemctl": systemctl, "dig": dig,
             "journalctl": journalctl, "ssh": ssh, "systemd-run": systemd_run,

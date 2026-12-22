@@ -261,7 +261,8 @@ class Gate:
 
 
 class Limiter:
-    """At most `rate` requests from one address in `per` seconds."""
+    """At most `rate` requests from one address in `per` seconds, by
+    time.monotonic(): a clock that is set back keeps nobody out."""
 
     def __init__(self, rate: int | None = None, per: float | None = None):
         self.rate = RATE if rate is None else rate
@@ -270,7 +271,7 @@ class Limiter:
         self._lock = threading.Lock()
 
     def allow(self, addr: str, now: float | None = None) -> bool:
-        now = time.time() if now is None else now
+        now = time.monotonic() if now is None else now
         with self._lock:
             for a in [a for a, q in self._hits.items()
                       if not q or q[-1] < now - self.per]:

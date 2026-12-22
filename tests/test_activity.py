@@ -1721,6 +1721,7 @@ def test_what_is_kept_follows_the_settings_while_nothing_records(
     base = act_cfg.activity_dir
     for n in (200, 40, 1):
         _fill(base, int(now) - 86400 * n, n_ips=3)
+    store.Clock(base).now(now)      # its clock is right: it ran until now
     act_cfg.activity_enabled = False
     st = AppState(act_cfg)
     st.ACTIVITY_TIDY_S = 3600
@@ -4427,10 +4428,10 @@ def test_a_clock_set_far_ahead_deletes_nothing(act_cfg):
     found, tile, _ = _problems(act_cfg, c.clock())
     assert found["clock"]["level"] == "warn"
     assert "400 days" in found["clock"]["text"]["en"] and "clock" in tile["en"]
-    # The preview does not say that they would be deleted now, either.
+    # Tomorrow it is believed: new settings still ask for the server's name.
     from smartdns_dash.activity import control
     pol = store.Policy.of(act_cfg)
-    assert control.preview(act_cfg, pol, c.clock())["delete_now"] == []
+    assert control.preview(act_cfg, pol, c.clock())["needs_confirm"]
     # Put right: nothing happened, and nothing is said.
     ahead[0] = 0
     type(c.cap).t += 3600
@@ -4444,18 +4445,27 @@ def test_time_goes_on_while_the_clock_is_not_believed(tmp_path):
     """Days still get too old at the pace of the real time meanwhile."""
     t = [0.0]
     clock = store.Clock(str(tmp_path), lambda: t[0])
+    ahead, hour = [0], 3600
+
+    def after(hours):
+        t[0] += hours * hour
+        wall = T0 + t[0] + ahead[0]
+        got = clock.now(wall)
+        assert clock.look(wall) == got
+        return got - T0 - t[0]              # against the time that passed
     assert clock.now(T0) == T0
-    t[0] += 3600
-    assert clock.now(T0 + 3600 + 90 * 86400) == T0 + 3600
-    t[0] += 86400
-    assert clock.now(T0 + 3600 + 91 * 86400) == T0 + 3600 + 86400
-    # Another jump begins the wait again.
-    t[0] += 86400
-    assert clock.now(T0 + 3600 + 192 * 86400) == T0 + 3600 + 2 * 86400
-    for n in range(1, 4):
-        t[0] += 86400
-        got = clock.now(T0 + 3600 + (192 + n) * 86400)
-        assert got == T0 + 3600 + ((2 + n) if n < 3 else 195) * 86400
+    assert after(1) == 0
+    ahead[0] = 90 * 86400
+    assert [after(h) for h in (1, 12, 11)] == [0, 0, 0]
+    # Another jump begins the day of waiting again, also half an hour's.
+    ahead[0] += 1800
+    assert [after(h) for h in (1, 12, 11)] == [0, 0, 0]
+    assert after(1) == ahead[0]             # as the history: believed
+    # Set back it is right at once; a few minutes are no jump.
+    ahead[0] = 0
+    assert after(1) == 0
+    ahead[0] = 300
+    assert after(1) == 300
 
 
 @pytest.mark.parametrize("known", [True, False])
@@ -4468,6 +4478,9 @@ def test_a_server_that_was_off_for_months_deletes_again_after_days(tmp_path,
         os.unlink(os.path.join(base, store.Clock.FILE))
     pol = store.Policy(30, 183)
     back = T0 + 90 * 86400
+    # At once it would be both: too old by its own clock.
+    assert len([d for d in store.days(base)
+                if store._utc_midnight(d) < back - 183 * 86400]) == 1
     hours = 0
     while len(store.days(base)) == 3:
         # A new process every ten hours, and the clock goes on.
@@ -4479,7 +4492,7 @@ def test_a_server_that_was_off_for_months_deletes_again_after_days(tmp_path,
         t[0] += 3600
         hours += 1
         assert hours < 100
-    assert 72 <= hours <= 90
+    assert 24 <= hours <= 30
 
 
 # --------------------------------------------------------------------------
@@ -4607,3 +4620,23 @@ def test_the_health_tile_without_a_limit_or_a_whole_day(act_cfg):
         assert " of " not in tile["en"] and "0 B" not in tile["en"]
         assert ("about 183 days kept" in tile["en"]) is bool(days), tile
         assert ("after the first whole day" in tile["en"]) is not bool(days)
+
+
+def test_nothing_waits_while_the_logs_accounts_password_is_typed(
+        deployment, monkeypatch):
+    """An update, or a change in the panel, could not start until somebody
+    had typed it."""
+    from smartdns_dash import activity_cli, identity, oplock
+    from smartdns_dash.__main__ import main
+    monkeypatch.setattr(identity, "service_active", lambda: False)
+    held = []
+    real = oplock.held
+
+    def noted(*a, **k):
+        held.append(1)
+        return real(*a, **k)
+    monkeypatch.setattr(oplock, "held", noted)
+    monkeypatch.setattr(activity_cli, "_read_password", lambda f: (
+        held.append("typed"), LOGS_PASSWORD)[1])
+    assert main(["-c", deployment.config, "logs-account", "set"]) == 0
+    assert held == ["typed", 1]

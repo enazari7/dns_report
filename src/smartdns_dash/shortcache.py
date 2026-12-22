@@ -22,6 +22,7 @@ class Recent:
         self._got: dict[Hashable, tuple[float, Any]] = {}
         self._turns: dict[Hashable, threading.Lock] = {}
         self._lock = threading.Lock()
+        self._cleared = 0
         self.calls = 0                   # how many times `fn` really ran
 
     def _fresh(self, key: Hashable) -> tuple[bool, Any]:
@@ -45,8 +46,11 @@ class Recent:
                     if ok:
                         return value
                     self.calls += 1
+                    cleared = self._cleared
                 value = fn()
                 with self._lock:
+                    if cleared != self._cleared:
+                        return value    # of before: for nobody else
                     now = time.monotonic()
                     self._got[key] = (now + self.seconds, value)
                     if len(self._got) > self.most:
@@ -62,5 +66,8 @@ class Recent:
                         del self._turns[key]
 
     def clear(self) -> None:
+        """Something changed: every answer of before is forgotten, also one
+        that is still being made."""
         with self._lock:
+            self._cleared += 1
             self._got.clear()

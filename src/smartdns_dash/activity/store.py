@@ -62,6 +62,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 
 from .. import __version__
+from ..resources import JUMP_S, TRUST_S
 from .capture import QTYPES, RCODES
 
 DNS_ROW = struct.Struct("<IBHBH")       # name id, minute, qtype, flags, count
@@ -1974,18 +1975,31 @@ class Pace:
     STEADY_S = 300
 
 
-class Clock:
-    """What time it is for what is too old. A clock set far ahead must not
-    delete the log: a jump of more than STEP_S is not believed before the
-    clock has gone on from there for HELD_S. Until then time goes on from the
-    last time that was known, at its normal pace. So it does after the server
-    was really off for long: what is too old then goes HELD_S later.
+def _known_until(have: Iterable[str]) -> float | None:
+    """The end of the days kept, up to a gap of more than a day: beyond one
+    they may be of a clock that was wrong."""
+    last = None
+    for day in sorted(have):
+        first = _utc_midnight(day)
+        if last is not None and first - last > TRUST_S:
+            break
+        last = first + 86400
+    return last
 
-    In CLOCK: `ok`, the time believed at the last look; `wall`, the clock's
-    then; `held`, for how long it has gone on so."""
+
+class Clock:
+    """What time it is for what is too old: the clock's, unless it moved
+    ahead otherwise than the time that passed. A wrong clock must not delete
+    the log. The rule and the numbers are those of the history
+    (resources.ClockGuard): after a jump of more than JUMP_S, or a start more
+    than TRUST_S after the last look, the clock is not believed for TRUST_S,
+    and then it is. Until then this goes by the time as it was known before,
+    which goes on at its normal pace.
+
+    The recorder and the dashboard take turns at it and start again, so it is
+    kept in FILE: `ok`, the time believed at the last look; `wall`, the
+    clock's then; `doubt`, whether the two differ; `held`, for how long."""
     FILE = "clock.json"
-    STEP_S = 86400
-    HELD_S = 3 * 86400
 
     def __init__(self, base: str, timer: Callable[[], float] = time.monotonic):
         self.path = os.path.join(base, self.FILE)
@@ -1996,7 +2010,8 @@ class Clock:
         try:
             with open(self.path, encoding="utf-8") as fh:
                 got = json.load(fh)
-            return {k: float(got[k]) for k in ("ok", "wall", "held")}
+            return {"doubt": got["doubt"] is True,
+                    **{k: float(got[k]) for k in ("ok", "wall", "held")}}
         except (OSError, ValueError, KeyError, TypeError):
             return None
 
@@ -2005,40 +2020,48 @@ class Clock:
         was = self._read()
         if was is None:
             return wall
-        ok = was["ok"] + min(max(0.0, wall - was["wall"]), self.STEP_S)
-        return ok if wall - ok > self.STEP_S else wall
+        moved = wall - was["wall"]
+        if was["doubt"] or moved > TRUST_S:
+            return min(wall, was["ok"] + min(max(0.0, moved), TRUST_S))
+        return wall
 
     def left(self) -> float:
-        """How long the clock has to go on so to be believed."""
-        return max(0.0, self.HELD_S - (self._read() or {"held": 0.0})["held"])
+        """How long until the clock is believed."""
+        return max(0.0, TRUST_S - (self._read() or {"held": 0.0})["held"])
 
-    def now(self, wall: float, newest: str = "") -> float:
-        """The time to go by, noted. `newest`: the last day kept, the only
-        thing known at the first look of all."""
+    def now(self, wall: float, have: Iterable[str] = ()) -> float:
+        """The time to go by, noted. `have`: the days kept, all that is known
+        at the first look of all."""
         at, before = self.timer(), self._at
         self._at = at
         was = self._read()
         if was is None:
-            ok = min(wall, _utc_midnight(newest) + 86400) if newest else wall
-            was = {"ok": ok, "wall": ok, "held": 0.0}
+            ok = _known_until(have)
+            ok = wall if ok is None else min(wall, ok)
+            was = {"ok": ok, "wall": ok, "held": 0.0, "doubt": False}
         moved = wall - was["wall"]
         if before is not None:
             passed = max(0.0, at - before)
-            steady = abs(moved - passed) <= 600
+            jump = moved - passed
+            ahead = jump > JUMP_S
         else:
             # Another process looked last: only the clock itself says how
             # long ago.
-            passed = moved if 0 <= moved <= self.STEP_S else 0.0
-            steady = moved >= 0 and was["wall"] - was["ok"] > self.STEP_S
-        ok, held = was["ok"] + passed, 0.0
-        if wall - ok > self.STEP_S:
-            held = was["held"] + passed if steady else 0.0
-        if wall - ok <= self.STEP_S or held >= self.HELD_S:
+            passed = moved if 0 <= moved <= TRUST_S else 0.0
+            jump = moved - passed
+            ahead = jump > 0
+        ok = was["ok"] + passed
+        doubt = was["doubt"] or ahead
+        held = 0.0 if abs(jump) > JUMP_S else was["held"] + passed
+        if held >= TRUST_S or wall <= ok + JUMP_S:
+            doubt = False                       # long enough, or put right
+        if not doubt:
             ok, held = wall, 0.0
         tmp = self.path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
             os.chmod(tmp, 0o600)
-            json.dump({"ok": ok, "wall": wall, "held": held}, fh)
+            json.dump({"ok": ok, "wall": wall, "held": held,
+                       "doubt": doubt}, fh)
         os.replace(tmp, self.path)
         return ok
 
@@ -2090,7 +2113,7 @@ def _housekeeping(base: str, now: float, pol: Policy, disk_total: int,
     the others go on. `between`: see archive_day."""
     done: list[dict] = []
     have = days(base)
-    trusted = clock.now(now, max(have, default="")) if clock else now
+    trusted = clock.now(now, have) if clock else now
     today = _utc_midnight(day_of(trusted))
     leave = set(skip)
 

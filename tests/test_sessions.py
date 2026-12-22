@@ -7,8 +7,9 @@ import asyncio
 import json
 import pathlib
 import re
+import time
 
-from smartdns_dash import auth, settings
+from smartdns_dash import auth, peerapi, settings
 
 # --------------------------------------------------------------------------
 # the throttle
@@ -257,3 +258,156 @@ def test_the_names_counted_are_bounded_too():
     assert len(t._named) <= 101
     t.record_failure("192.0.2.1", now=1000.0 + 1000 + 3600)
     assert not t._named
+
+
+# --------------------------------------------------------------------------
+# where an account signs in from, the clock, and two sessions (1.9.6)
+# --------------------------------------------------------------------------
+
+def test_many_failed_attempts_do_not_make_the_operator_a_stranger(deployment):
+    from smartdns_dash.store import Store
+    with _proxied(deployment) as c:
+        assert _login(c, "198.51.100.4", deployment.password).endswith("/")
+    store = Store(str(deployment.history))
+    for i in range(1500):
+        store.audit("?", "login", "failed", actor_ip=f"203.0.113.{i % 250}",
+                    detail="unknown user name")
+    store.audit("admin", "login", "ok", actor_ip="198.51.100.9",
+                detail="operator", now=time.time() - 40 * 86400)
+    store.close()
+    with _proxied(deployment) as c:
+        for i in range(20):
+            _login(c, f"203.0.113.{i}", "wrong")
+        assert "error=locked" in _login(c, "192.0.2.77", deployment.password)
+        # A failure is no sign-in, and one of 40 days ago is too old.
+        assert "error=locked" in _login(c, "198.51.100.9",
+                                        deployment.password)
+        assert _login(c, "198.51.100.4", deployment.password).endswith("/")
+
+
+def test_a_clock_that_is_set_back_changes_no_lockout(monkeypatch):
+    t, once = auth.LoginThrottle(max_attempts=3), auth.OncePer(60)
+    limit = peerapi.Limiter(rate=2, per=60)
+    who = ("192.0.2.1", "operator")
+    for _ in range(3):
+        t.record_failure(*who, name="admin")
+    assert once.first("x") and not once.first("x")
+    assert limit.allow("a") and limit.allow("a") and not limit.allow("a")
+    wall, passed = time.time() - 6 * 3600, time.monotonic()
+    monkeypatch.setattr(time, "time", lambda: wall)
+    assert 0 < t.locked_for(*who, name="admin") <= t.lockout_s
+    assert not once.first("x")
+    monkeypatch.setattr(time, "monotonic", lambda: passed + 61)
+    assert once.first("x") and limit.allow("a")
+    assert t.locked_for(*who, name="admin") > 0
+    monkeypatch.setattr(time, "monotonic", lambda: passed + t.lockout_s + 1)
+    assert t.locked_for(*who, name="admin") == 0
+
+
+def test_signing_out_ends_both_sessions_of_the_browser(cfg, deployment):
+    """One made over HTTP and one over HTTPS: each has its own cookie, and
+    both come with the request."""
+    from fastapi.testclient import TestClient
+
+    from smartdns_dash.app import create_app
+    app = create_app(cfg)
+
+    def works(token, https):
+        other = TestClient(app)
+        other.cookies.set(auth.cookie_name(cfg.secret_key, https), token)
+        return other.get("/api/status").status_code == 200
+    with TestClient(app) as c:
+        c.post("/login", data={"username": "admin",
+                               "password": deployment.password})
+        name, value = _cookie(c)
+        assert name == auth.cookie_name(cfg.secret_key, False)
+        other = auth.make_token(
+            cfg.secret_key, "viewer", 1, role="viewer", mark=auth.account_mark(
+                cfg.secret_key, cfg.viewer_username,
+                cfg.viewer_password_hash))
+        assert works(value, False) and works(other, True)
+        c.cookies.set(auth.cookie_name(cfg.secret_key, True), other)
+        # Without the page's token neither ends.
+        assert c.post("/logout", data={"csrf": "x"}).status_code == 403
+        assert works(value, False) and works(other, True)
+        assert _logout(c).status_code == 302
+        assert not works(value, False) and not works(other, True)
+        c.cookies.clear()
+        c.post("/login", data={"username": "admin",
+                               "password": deployment.password})
+        rows = c.get("/api/audit", params={"action": "logout"}).json()
+    assert sorted(e["actor"] for e in rows["entries"]
+                  if e["outcome"] == "ok") == ["admin", "viewer"]
+
+
+def test_the_live_stream_ends_when_the_session_does(cfg):
+    from types import SimpleNamespace
+
+    from smartdns_dash.app import create_app
+    app = create_app(cfg)
+    [route] = [r for r in app.routes if getattr(r, "path", "") == "/events"]
+
+    async def disconnected():
+        return False
+    request = SimpleNamespace(is_disconnected=disconnected)
+
+    async def read(lasts):
+        r = await route.endpoint(request, sess={
+            "u": "admin", "r": "operator", "jti": f"s{lasts}",
+            "exp": time.time() + lasts})
+        started, got = time.monotonic(), []
+        async for frame in r.body_iterator:
+            got.append(frame)
+        return time.monotonic() - started, got
+
+    async def run():
+        soon = await asyncio.wait_for(read(0.3), 13)
+        try:
+            await asyncio.wait_for(read(60), 1)
+        except asyncio.TimeoutError:
+            return soon, "goes on"
+        return soon, "ended"
+    (took, got), other = asyncio.run(run())
+    assert 0.2 < took < 12 and other == "goes on"
+    # Not "come again": there is nothing to come back to.
+    assert got[0].startswith("event: hello")
+    assert not any(f.startswith("event: again") for f in got)
+    app.state.dash.store.close()
+
+
+def test_the_login_page_says_what_failed_attempts_do(deployment):
+    from fastapi.testclient import TestClient
+
+    from smartdns_dash.app import create_app
+    from smartdns_dash.config import load
+    p = pathlib.Path(deployment.config)
+    for lang, says in (("en", ("that address", "one account")),
+                       ("fa", ("از همان", "یک حساب"))):
+        p.write_text(settings.set_ini(p.read_text(), "server", "language",
+                                      lang))
+        with TestClient(create_app(load(str(p)))) as c:
+            page = c.get("/login").text
+        assert all(w in page for w in says), lang
+        assert "per source IP" not in page and "بر اساس آی‌پی مبدأ" not in page
+
+
+def test_healthz_tells_the_operator_only(deployment, client_from):
+    from smartdns_dash.config import load
+    p = pathlib.Path(deployment.config)
+    text = p.read_text()
+    for k, v in (("logs_username", "logs"), ("logs_password_hash",
+                                             auth.hash_password("logs pw 1"))):
+        text = settings.set_ini(text, "auth", k, v)
+    p.write_text(text)
+    cfg = load(str(p))
+    for addr in ("198.51.100.7", "127.0.0.1"):
+        for user, password, told in (
+                ("logs", "logs pw 1", False),
+                ("viewer", deployment.viewer_password, False),
+                ("admin", deployment.password, True)):
+            with client_from(cfg, addr) as c:
+                c.post("/login", data={"username": user,
+                                       "password": password})
+                got = c.get("/healthz").json()
+                assert ("port" in got) is told, (addr, user, got)
+                assert got["status"] == "ok"

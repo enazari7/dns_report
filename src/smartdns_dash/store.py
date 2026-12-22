@@ -41,12 +41,13 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 import sqlite3
 import threading
 import time
 from typing import Any
 
-from .resources import FIELDS
+from .resources import FIELDS, TRUST_S, ClockGuard
 
 SCHEMA_VERSION = 1
 
@@ -206,6 +207,13 @@ CLOCK_STEP_S = 60               # the clock was set, by more than this
 LOG_POSITION = "log_position"
 READ_BACK = "traffic_read_back"
 
+# What fails now and then (a locked file, a full disk that was cleared) is said
+# in the journal; the history is called unreadable once the same thing has
+# failed so often in a row, and until it works again or is not tried any more.
+FAILS_IN_A_ROW = 2
+FAILED_KEPT_S = 2 * 3600        # more than the hour between two prunes
+FAILED_SHORT_S = 600            # of what does not say when it works again
+
 MINUTES_KEPT_S = 86400
 SAMPLES_KEPT_S = 7 * 86400
 
@@ -227,21 +235,33 @@ def _events(rows: list[dict]) -> list[dict]:
     return [{**r, "parts": json.loads(r.get("parts") or "[]")} for r in rows]
 
 
+def _what(sql: str) -> str:
+    """What a statement does, to know the next one like it: "INSERT audit"."""
+    table = re.search(r"\b(?:INTO|UPDATE|FROM)\s+(\w+)", sql, re.I)
+    return f"{sql.split(None, 1)[0]} {table[1] if table else ''}".strip()
+
+
 class Store:
     """SQLite-backed history. Every method is failure-tolerant by design."""
+
+    # Left by _open(): there is no history at all then.
+    _broken: str | None = None
 
     def __init__(self, path: str, retention_days: int = 14,
                  enabled: bool = True, read_only: bool = False):
         self.path = path
         self.retention_days = max(1, int(retention_days))
         self.enabled = bool(enabled) and bool(path)
-        self.error: str | None = None
+        # What does not work: (times in a row, until when that is news
+        # (monotonic), why).
+        self._failed: dict[str, tuple[int, float, str]] = {}
         self._lock = threading.Lock()
         self._conn: sqlite3.Connection | None = None
         # Only reads, beside the writer. None: they share `_conn`.
         self._rlock = threading.Lock()
         self._rconn: sqlite3.Connection | None = None
-        self._last_prune = 0.0
+        self._last_prune = float("-inf")        # monotonic
+        self.clock = ClockGuard()
         # This run, if it is noted: when it began, and the clock and the
         # monotonic time when it was last noted.
         self._run: tuple[float, float, float] | None = None
@@ -250,6 +270,33 @@ class Store:
         self._newest: tuple[int, dict[int, int]] | None = None
         if self.enabled:
             self._open_read_only() if read_only else self._open()
+
+    # -- what does not work --------------------------------------------
+    @property
+    def error(self) -> str | None:
+        """Why the history cannot be read or written now, if that lasts."""
+        if self._broken:
+            return self._broken
+        now = time.monotonic()
+        return next((why for n, until, why in list(self._failed.values())
+                     if n >= FAILS_IN_A_ROW and now < until), None)
+
+    @error.setter
+    def error(self, why: str | None) -> None:
+        if why:
+            self._fails("a statement", why, FAILED_SHORT_S)
+
+    def _fails(self, what: str, why: object,
+               kept: float = FAILED_KEPT_S) -> None:
+        now = time.monotonic()
+        n, until, _ = self._failed.get(what, (0, now, ""))
+        n = n + 1 if now < until else 1
+        self._failed[what] = (n, now + kept, str(why))
+        if n == 1:
+            print(f"history: {what}: {why}", flush=True)
+
+    def _works(self, what: str) -> None:
+        self._failed.pop(what, None)
 
     # -- lifecycle -----------------------------------------------------
     def _open(self) -> None:
@@ -300,10 +347,9 @@ class Store:
             except OSError:
                 pass
             self._conn = conn
-            self.error = None
         except (sqlite3.Error, OSError) as exc:
             self.enabled = False
-            self.error = f"{self.path}: {exc}"
+            self._broken = f"{self.path}: {exc}"
             return
         try:
             rconn = sqlite3.connect(self.path, check_same_thread=False,
@@ -325,7 +371,7 @@ class Store:
             self._conn.execute("SELECT 1 FROM meta LIMIT 1")
         except (sqlite3.Error, OSError) as exc:
             self.enabled = False
-            self.error = f"{self.path}: {exc}"
+            self._broken = f"{self.path}: {exc}"
 
     def close(self) -> None:
         with self._rlock:
@@ -353,9 +399,10 @@ class Store:
                 cur = self._conn.execute(sql, params)
                 if commit:
                     self._conn.commit()
-                return cur
+            self._works(_what(sql))
+            return cur
         except (sqlite3.Error, ValueError) as exc:  # also UnicodeEncodeError
-            self.error = str(exc)
+            self._fails(_what(sql), exc)
             return None
 
     def _query(self, sql: str, params: tuple = ()) -> list[dict]:
@@ -364,9 +411,10 @@ class Store:
         try:
             with self._lock:
                 rows = self._conn.execute(sql, params).fetchall()
+            self._works(_what(sql))
             return [dict(r) for r in rows]
         except (sqlite3.Error, ValueError) as exc:
-            self.error = str(exc)
+            self._fails(_what(sql), exc)
             return []
 
     def _read(self, sql: str, params: tuple = ()) -> list[dict]:
@@ -377,9 +425,10 @@ class Store:
         try:
             with self._rlock:
                 rows = self._rconn.execute(sql, params).fetchall()
+            self._works(_what(sql))
             return [dict(r) for r in rows]
         except (sqlite3.Error, ValueError) as exc:
-            self.error = str(exc)
+            self._fails(_what(sql), exc)
             return []
 
     # -- events --------------------------------------------------------
@@ -542,6 +591,7 @@ class Store:
         seen = self._query("SELECT MAX(started_at) AS at FROM service_starts "
                            "WHERE unit = ?", (RUNS,))
         last = seen[0]["at"] if seen else None
+        self._judge_clock(now, last)
         known = last is not None and last <= now and not self._query(
             "SELECT 1 FROM samples WHERE ts > ?1 AND ts <= ?2 UNION ALL "
             "SELECT 1 FROM health_checks WHERE ran_at > ?1 AND ran_at <= ?2 "
@@ -556,8 +606,29 @@ class Store:
                     "start_key NOT IN (SELECT start_key FROM service_starts "
                     "WHERE unit = ?1 ORDER BY started_at DESC LIMIT ?2)",
                     (RUNS, RUNS_KEPT))
+            self._works("this run")
         except sqlite3.Error as exc:
-            self.error = str(exc)
+            self._fails("this run", exc)
+
+    def _judge_clock(self, now: float, last: float | None) -> None:
+        """At the start: nobody saw the clock while the dashboard was off."""
+        noted = self._query("SELECT value FROM meta WHERE key = ?",
+                            ("clock_jumped",))
+        try:
+            since = now - float(noted[0]["value"])
+        except (IndexError, ValueError):
+            since = TRUST_S
+        if last is None or not 0 <= now - last < TRUST_S:
+            # Off for longer than a day, or the clock is wrong now or was
+            # wrong before. It costs nothing to delete a day later.
+            self.clock.distrust()
+            self._note_jump(now)
+        elif 0 <= since < TRUST_S:
+            self.clock.distrust(since)
+
+    def _note_jump(self, now: float) -> None:
+        self._exec("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                   ("clock_jumped", f"{now:.0f}"))
 
     def _new_run(self, now: float, known: bool) -> None:
         self._conn.execute(
@@ -599,8 +670,9 @@ class Store:
         try:
             with self._lock, self._conn:
                 self._alive()
+            self._works("this run")
         except sqlite3.Error as exc:
-            self.error = str(exc)
+            self._fails("this run", exc)
 
     def end_run(self) -> None:
         """The service stops measuring now."""
@@ -699,8 +771,9 @@ class Store:
                     self._conn.execute(
                         "DELETE FROM sample_peaks WHERE day < ?",
                         ((newest - SAMPLES_KEPT_S) // 86400,))
+            self._works("the samples")
         except sqlite3.Error as exc:
-            self.error = str(exc)
+            self._fails("the samples", exc)
 
     def samples(self, since: float, step: int) -> list[dict]:
         """Averages over `step` seconds, oldest first. Nothing from the
@@ -738,8 +811,9 @@ class Store:
                     "SELECT id, ?, ? FROM ping_targets WHERE key = ?",
                     [(ts, blob, key) for key, ts, blob in rows])
                 self._alive()
+            self._works("the ping minutes")
         except (sqlite3.Error, ValueError) as exc:
-            self.error = str(exc)
+            self._fails("the ping minutes", exc)
 
     def ping_minutes(self, key: str, since: float) -> list[tuple[int, bytes]]:
         rows = self._read(
@@ -751,18 +825,23 @@ class Store:
     # -- audit ---------------------------------------------------------
     def audit(self, actor: str, action: str, outcome: str, target: str = "",
               actor_ip: str = "", detail: str = "", diff: str = "",
-              backup: str = "", now: float | None = None) -> None:
-        """Record an attempt to change something.
+              backup: str = "", now: float | None = None) -> str | None:
+        """Record an attempt to change something. Returns why it was not
+        written, None if it was.
 
         Called for refusals and failures too - "who tried to add a bare root
         and was stopped" is exactly as interesting as what succeeded.
         """
-        self._exec(
+        done = self._exec(
             "INSERT INTO audit(ts, actor, actor_ip, action, target, outcome, "
             "detail, diff, backup) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             tuple(map(_text, (now or time.time(), actor, actor_ip, action,
                               target, outcome, detail[:4000], diff[:20000],
                               backup))))
+        if done is not None:
+            return None
+        return self._broken or self._failed.get(
+            "INSERT audit", (0, 0, "no history"))[2]
 
     def audit_log(self, limit: int = 200, action: str = "",
                   actor: str = "", hide_prefix: str = "") -> list[dict]:
@@ -783,6 +862,16 @@ class Store:
         params.append(int(limit))
         return self._read(sql, tuple(params))
 
+    def sign_ins(self, most: int = 10000) -> list[dict]:
+        """Where each account has signed in from: {account, ip, ts}, once
+        each, the latest time. Failed attempts, however many, are no part of
+        it. As far back as the audit log is kept."""
+        return self._read(
+            "SELECT detail AS account, actor_ip AS ip, MAX(ts) AS ts "
+            "FROM audit WHERE action = 'login' AND outcome = 'ok' "
+            "AND actor_ip != '' GROUP BY detail, actor_ip "
+            "ORDER BY MAX(ts) DESC LIMIT ?", (int(most),))
+
     # -- domain registry -----------------------------------------------
     def note_domains(self, names: list[dict], now: float | None = None) -> None:
         """Upsert observations. Each entry: {name, upstream: bool, client: str}.
@@ -796,8 +885,9 @@ class Store:
             with self._lock:
                 self._add_domains(names, now or time.time())
                 self._conn.commit()
+            self._works("the domains")
         except sqlite3.Error as exc:
-            self.error = str(exc)
+            self._fails("the domains", exc)
 
     def _add_domains(self, names: list[dict], now: float) -> None:
         """In a transaction of the caller's. An entry that says when it was
@@ -985,13 +1075,14 @@ class Store:
                     self._keep_position(logs, added, now or time.time())
                 if read_back:
                     self._note_read_back(read_back)
+            self._works("the traffic")
             return True
         except (sqlite3.Error, ValueError) as exc:
             with self._lock:
                 if self._conn is not None and self._conn.in_transaction:
                     self._conn.rollback()   # or the next commit writes it
                 self._newest = before
-            self.error = str(exc)
+            self._fails("the traffic", exc)
             return False
 
     def _keep_position(self, logs: dict, added: dict[int, int],
@@ -1087,12 +1178,20 @@ class Store:
 
         Retention is short on purpose: per-address totals do not get more
         meaningful with age, and a long history invites treating this as an
-        accounting record, which it is not.
+        accounting record, which it is not. For a day after the clock was
+        set, nothing goes: see resources.ClockGuard.
         """
-        now = time.time()
-        if not force and now - self._last_prune < 3600:
+        now, at = time.time(), time.monotonic()
+        before = self.clock.jumped_at
+        self.clock.look(now)
+        if self.clock.jumped_at != before:
+            self._note_jump(now)
+        # By the time that passed: a clock that was ahead would have the
+        # next one wait until it is that late again.
+        if not force and (at - self._last_prune < 3600
+                          or not self.clock.trusted()):
             return {"skipped": True}
-        self._last_prune = now
+        self._last_prune = at
         cutoff = now - self.retention_days * 86400
         bucket_cutoff = int(cutoff)
         out = {}
@@ -1161,11 +1260,12 @@ class NullStore(Store):
         self.path = ""
         self.retention_days = 0
         self.enabled = False
-        self.error = None
+        self._failed = {}
         self._lock = threading.Lock()
         self._conn = None
         self._rlock = threading.Lock()
         self._rconn = None
-        self._last_prune = 0.0
+        self._last_prune = float("-inf")
+        self.clock = ClockGuard()
         self._run = None
         self._newest = None

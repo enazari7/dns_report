@@ -16,8 +16,6 @@ from collections.abc import Callable
 from . import auth, i18n, identity, oplock, settings
 from .activity import collector, control, interfaces, overview, store
 
-MIN_PASSWORD = 12
-
 
 def add_parsers(sub) -> None:
     ac = sub.add_parser(
@@ -56,6 +54,10 @@ def add_parsers(sub) -> None:
     ls.add_parser("remove", help="remove it; its sessions end")
 
 
+# This account reads who asked for what: longer than the others' minimum.
+MIN_PASSWORD = 12
+
+
 def run(cfg, args, audit: Callable) -> int:
     if args.cmd == "activity" and args.activity_cmd == "status":
         return _status(cfg)
@@ -75,11 +77,19 @@ def run(cfg, args, audit: Callable) -> int:
         print("refused, nothing was changed: there is no logs account",
               file=sys.stderr)
         return 2
+    pw = ""
+    if args.cmd == "logs-account" and args.logs_cmd == "set":
+        # Before the lock: nothing has to wait until somebody has typed it.
+        try:
+            pw = _read_password(args.password_file)
+        except (OSError, ValueError) as exc:
+            print(f"refused: {exc}", file=sys.stderr)
+            return 2
     # Not while an update, install.py or another command changes the config
     # or restarts the dashboard.
     try:
         with oplock.held(args.cmd):
-            return _changing(cfg, args, audit)
+            return _changing(cfg, args, audit, pw)
     except oplock.Busy as exc:
         print(f"refused, nothing was changed:\n  {exc}", file=sys.stderr)
         audit(cfg, "refused", cfg.activity_dir if args.cmd == "activity"
@@ -96,7 +106,7 @@ def _action(args) -> str:
                                              f"activity:{args.activity_cmd}")
 
 
-def _changing(cfg, args, audit: Callable) -> int:
+def _changing(cfg, args, audit: Callable, pw: str) -> int:
     if args.cmd == "activity":
         if args.activity_cmd == "set":
             return _set(cfg, args, audit)
@@ -106,7 +116,7 @@ def _changing(cfg, args, audit: Callable) -> int:
                             ("auth", "logs_password_hash", "")],
                       audit, "logs-account:remove", cfg.logs_username,
                       "the logs account was removed")
-    return _set_account(cfg, args, audit)
+    return _set_account(cfg, args, audit, pw)
 
 
 def _switch(cfg, on: bool, audit: Callable) -> int:
@@ -182,7 +192,7 @@ def _read_password(path: str | None) -> str:
     return pw
 
 
-def _set_account(cfg, args, audit: Callable) -> int:
+def _set_account(cfg, args, audit: Callable, pw: str) -> int:
     name = args.username.strip()
     if not name or not name.isprintable() or len(name) > 60:
         print("refused: not a usable user name", file=sys.stderr)
@@ -191,14 +201,8 @@ def _set_account(cfg, args, audit: Callable) -> int:
         print("refused: the logs account needs a name of its own",
               file=sys.stderr)
         return 2
-    try:
-        pw = _read_password(args.password_file)
-    except (OSError, ValueError) as exc:
-        print(f"refused: {exc}", file=sys.stderr)
-        return 2
-    if len(pw) < MIN_PASSWORD:
-        print(f"refused: the password must be at least {MIN_PASSWORD} "
-              "characters", file=sys.stderr)
+    if problem := identity.password_problem(pw, MIN_PASSWORD):
+        print(f"refused: the password {problem}", file=sys.stderr)
         return 2
     return _write(cfg, [("auth", "logs_username", name),
                         ("auth", "logs_password_hash",

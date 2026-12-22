@@ -69,7 +69,7 @@ function ltr(text) {
 const FMT = {
   s: ['%n s', '%n ثانیه'], min: ['%n min', '%n دقیقه'], h: ['%n h', '%n ساعت'],
   day: ['%n day', '%n روز'], days: ['%n days', '%n روز'],
-  pct: ['%n%', '%n٪'], ms: ['%n ms', '%n ms'],
+  pct: ['%n%', '%n٪'], pctLess: ['<%n%', 'کمتر از %n٪'], ms: ['%n ms', '%n ms'],
   months: [['Jan', 'ژانویه'], ['Feb', 'فوریه'], ['Mar', 'مارس'], ['Apr', 'آوریل'], ['May', 'مه'],
     ['Jun', 'ژوئن'], ['Jul', 'ژوئیه'], ['Aug', 'اوت'], ['Sep', 'سپتامبر'], ['Oct', 'اکتبر'],
     ['Nov', 'نوامبر'], ['Dec', 'دسامبر']],
@@ -78,6 +78,10 @@ const FMT = {
   retry: ['Try again in a moment, or reload the page.', 'کمی بعد دوباره امتحان کن، یا صفحه را دوباره بارگذاری کن.'],
   copyNo: ['This browser lets a page copy only over HTTPS. Select the text and copy it instead.',
     'این مرورگر فقط روی HTTPS اجازهٔ کپی به صفحه می‌دهد. متن را انتخاب و کپی کن.'],
+  noAnswer: ['The dashboard did not answer. It may be restarting, or the connection is down.',
+    'داشبورد جواب نداد. شاید دارد دوباره راه می‌افتد، یا ارتباط قطع است.'],
+  badInput: ['The server did not accept what was sent: %n.', 'سرور آنچه فرستاده شد را نپذیرفت: %n.'],
+  badStatus: ['The server could not do this (error %n).', 'سرور نتوانست این کار را انجام دهد (خطای %n).'],
 };
 const fmtWord = (key, n) => FMT[key][LANG === 'fa' ? 1 : 0].replace('%n', n);
 
@@ -111,8 +115,9 @@ function bytes(n) {
   return LANG === 'fa' ? ltr(s) : s;
 }
 
-/** A percentage of 0 to 100. */
+/** A percentage of 0 to 100. A little is not written as nothing. */
 function percent(p) {
+  if (p > 0 && p < 0.05) return fmtWord('pctLess', num(0.1));
   return fmtWord('pct', num(round1(p)));
 }
 /** A share of 0 to 1, as a percentage. */
@@ -210,6 +215,91 @@ function dayWords(iso, withYear = true) {
 /** The server's day of a moment, short: 21 Dec. For a chart. */
 function dayMonth(ts) {
   return dayWords(serverDay(ts), false);
+}
+
+/* ================= asking the server ================= */
+const CSRF = document.body.dataset.csrf;
+const BASE = document.body.dataset.base || '';
+
+/** Why a request failed, always in words: `message` in the language of the
+ *  page now, `said` for both (or the server's own text). */
+function askError(said) {
+  return Object.assign(new Error(msg(said)), { said });
+}
+const bothWords = (key, n = '') => ({ en: FMT[key][0].replace('%n', () => n), fa: FMT[key][1].replace('%n', () => ltr(n)) });
+
+/** What a refusal says. `detail` is a text or { en, fa }; a request that does
+ *  not fit gets a list of its fields; a proxy in between answers with a page
+ *  of its own. */
+function refusalOf(status, text) {
+  let data = null;
+  try { data = JSON.parse(text); } catch (e) { /* not the dashboard's own */ }
+  const d = data && data.detail;
+  if (d && (typeof d === 'string' || msg(d))) return d;
+  if (Array.isArray(d)) {
+    const names = d.map((x) => x && Array.isArray(x.loc) && x.loc[x.loc.length - 1]).filter((x) => typeof x === 'string');
+    if (names.length) return bothWords('badInput', [...new Set(names)].join(', '));
+  }
+  const plain = data === null ? String(text || '').trim() : '';
+  return plain && plain.length <= 200 && !plain.includes('<') ? plain : bothWords('badStatus', status);
+}
+
+/** Ask the dashboard: the one way, for both pages. JSON both ways; `plain`:
+ *  the answer is text (a log, a diff); `raw`: the answer itself (a file). */
+async function api(path, opts) {
+  const { plain, raw, ...rest } = opts || {};
+  const o = Object.assign({ headers: {} }, rest);
+  if (o.body !== undefined && typeof o.body !== 'string') {
+    o.body = JSON.stringify(o.body);
+    o.headers['Content-Type'] = 'application/json';
+  }
+  if (o.method && o.method !== 'GET') o.headers['X-CSRF-Token'] = CSRF;
+  let r, text = '';
+  try {
+    r = await fetch(BASE + path, o);
+    if (!raw || !r.ok) text = await r.text();
+  } catch (e) {
+    throw askError(bothWords('noAnswer'));     // each browser has its own English for it
+  }
+  /* Only an ended session is a 401, and nothing here works without one. */
+  if (r.status === 401) location.assign(BASE + '/login');
+  if (!r.ok) throw askError(refusalOf(r.status, text));
+  if (raw) return r;
+  if (plain) return text;
+  try { return text ? JSON.parse(text) : null; } catch (e) { return text; }
+}
+
+/* ================= the keyboard over a redraw ================= */
+/** Run `draw`, which writes the HTML of `el` anew: the keyboard stays on the
+ *  control it was on. In a table whose rows move, it goes with its row
+ *  (`data-row-id`); else it is the control at the same place. */
+function keepFocus(el, draw) {
+  const CONTROLS = 'a[href], button, input, select, textarea, summary, [tabindex]';
+  const at = document.activeElement;
+  if (!at || !el || !el.contains || at === el || !el.contains(at)) { draw(); return; }
+  const row = at.closest('[data-row-id]'), id = row && row.dataset.rowId;
+  const i = [...(row || el).querySelectorAll(CONTROLS)].indexOf(at);
+  draw();
+  if (document.activeElement === at) return;
+  const home = id ? [...el.querySelectorAll('[data-row-id]')].find((r) => r.dataset.rowId === id) : el;
+  const to = home && home.querySelectorAll(CONTROLS)[i];
+  if (to) to.focus({ preventScroll: true });
+}
+
+/** Run `draw`, which writes a form in `el` anew (in another language, or
+ *  after a reading): what somebody has typed or chosen in it stays. Only what
+ *  differs from how it was drawn; the rest may have a newer value. */
+function keepTyped(el, draw) {
+  const key = (x) => x.id || `${x.name}=${x.defaultValue}`;
+  const fields = () => [...el.querySelectorAll('input, textarea')];
+  const box = (x) => x.type === 'checkbox' || x.type === 'radio';
+  const was = new Map(fields().filter((x) => (box(x) ? x.checked !== x.defaultChecked : x.value !== x.defaultValue))
+    .map((x) => [key(x), box(x) ? x.checked : x.value]));
+  draw();
+  fields().forEach((x) => {
+    if (!was.has(key(x))) return;
+    if (box(x)) x.checked = was.get(key(x)); else x.value = was.get(key(x));
+  });
 }
 
 /* ================= states ================= */

@@ -6,6 +6,7 @@ lock, a backup of the list first, and the restart."""
 from __future__ import annotations
 
 import os
+import time
 
 from smartdns_dash import i18n
 from smartdns_dash.sources import domains as dom
@@ -149,3 +150,65 @@ def test_the_read_only_account_cannot_prepare_a_restore(viewer_client,
     r = viewer_client.post("/api/backups/restore/preview",
                            headers=viewer_client.h, json={"name": NAME})
     assert r.status_code == 403
+
+
+# --------------------------------------------------------------------------
+# when a backup was made (1.9.6)
+# --------------------------------------------------------------------------
+
+def _local(text):
+    return time.mktime(time.strptime(text, "%Y-%m-%d %H:%M:%S"))
+
+
+def test_a_backup_says_when_it_was_made_and_the_last_one_is_first(
+        client, deployment):
+    """By its name, in every form there is: the file's own time is the
+    list's, which a backup keeps."""
+    made = {
+        "domains.txt.20261220-161225": "2026-12-20 16:12:25",
+        "domains.txt.20261220-161225.1": "2026-12-20 16:12:25",
+        "domains.txt.20261220-161225.2.peer": "2026-12-20 16:12:25",
+        "domains.txt.20261220-161224.sync": "2026-12-20 16:12:24",
+        "domains.txt.20261219-090000.peer": "2026-12-19 09:00:00",
+        "domains.txt.before-sync.20261201-101112": "2026-12-01 10:11:12",
+        "domains.txt.2026-11-23-1448": "2026-11-23 14:48:00",
+        "domains.txt.before-sync.2026-11-22-0905": "2026-11-22 09:05:00",
+    }
+    # No time in the name, or none there is: the file's own.
+    own = {"domains.txt.bak": "2026-12-05 08:00:00",
+           "domains.txt.20261340-996199": "2026-12-04 08:00:00",
+           "domains.txt.20261203": "2026-12-03 08:00:00"}
+    listed = _local("2026-12-19 14:49:02")      # the list's last change
+    for name in made:
+        (deployment.backups / name).write_text("a.example.com\n")
+        os.utime(deployment.backups / name, (listed, listed))
+    for name, at in own.items():
+        (deployment.backups / name).write_text("a.example.com\n")
+        os.utime(deployment.backups / name, (_local(at), _local(at)))
+    got = client.get("/api/backups").json()["backups"]
+    assert {b["name"]: (b["at"], b["at_from"], b["mtime"]) for b in got} == {
+        **{n: (_local(at), "name", listed) for n, at in made.items()},
+        **{n: (_local(at), "file", _local(at)) for n, at in own.items()}}
+    assert [b["name"] for b in got] == [
+        "domains.txt.20261220-161225.2.peer", "domains.txt.20261220-161225.1",
+        "domains.txt.20261220-161225", "domains.txt.20261220-161224.sync",
+        "domains.txt.20261219-090000.peer", "domains.txt.bak",
+        "domains.txt.20261340-996199", "domains.txt.20261203",
+        "domains.txt.before-sync.20261201-101112",
+        "domains.txt.2026-11-23-1448",
+        "domains.txt.before-sync.2026-11-22-0905"]
+
+
+def test_the_backup_of_a_change_is_the_first_of_the_list(deployment):
+    """Also when the list was last changed long before an older backup was
+    taken."""
+    old = deployment.backups / "domains.txt.20260101-000000"
+    old.write_text("a.example.com\n")
+    long_ago = time.time() - 90 * 86400
+    os.utime(deployment.domains, (long_ago, long_ago))
+    before = time.time() - 2
+    new = dom.backup(str(deployment.domains), str(deployment.backups))
+    first, second = dom.list_backups(str(deployment.backups))
+    assert (first["path"], second["path"]) == (new, str(old))
+    assert before <= first["at"] <= time.time()
+    assert abs(first["mtime"] - long_ago) < 2

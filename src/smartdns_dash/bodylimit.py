@@ -1,4 +1,5 @@
-"""How much a request may send, counted before anything reads it.
+"""How much a request may send, counted before anything reads it; and the
+one way a JSON body is read (body_of).
 
 Content-Length is only what the client says, and a chunked body says
 nothing at all. So the bytes are counted as they arrive, and a request that
@@ -10,8 +11,10 @@ make the process hold more than the limit of the path they send to.
 from __future__ import annotations
 
 import json
+import math
+from typing import Any
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 
 from .i18n import M
 
@@ -95,6 +98,60 @@ class BodyLimit:
             if started:
                 raise
             await _answer(send)
+
+
+def parse(raw: bytes) -> dict | None:
+    """The JSON object in a body, or None. None too for what JSON does not
+    have but Python reads: NaN, infinity, and text that is no Unicode (half
+    of a surrogate pair). No answer could hold those."""
+    try:
+        body = json.loads(raw)
+        _look(body)
+    except (ValueError, RecursionError):
+        return None
+    return body if isinstance(body, dict) else None
+
+
+def _look(x: Any) -> None:
+    """ValueError if something in it could not be said in JSON again."""
+    if isinstance(x, str):
+        if not x.isascii():
+            x.encode()
+    elif isinstance(x, float):
+        if not math.isfinite(x):
+            raise ValueError(x)
+    elif isinstance(x, dict):
+        for k, v in x.items():
+            _look(k)
+            _look(v)
+    elif isinstance(x, list):
+        for v in x:
+            _look(v)
+
+
+# Typed into a field of the page: it may come as either.
+NUMBER = (int, float, str)
+
+
+async def body_of(request: Request, /, **kinds: Any) -> dict:
+    """The JSON object a request carries. `kinds`: what each field that the
+    route reads has to be, a type or several; one that is missing or null is
+    no matter. Anything else is an HTTPException 400, for the route to write
+    down."""
+    body = parse(await request.body())
+    if body is None:
+        raise HTTPException(400, M("The request has no JSON object.",
+                                   "درخواست شیء JSON ندارد."))
+    for key, kind in kinds.items():
+        value = body.get(key)
+        allowed = kind if isinstance(kind, tuple) else (kind,)
+        # True is an int to Python, and to nobody else.
+        if value is not None and (not isinstance(value, allowed) or (
+                isinstance(value, bool) and bool not in allowed)):
+            raise HTTPException(400, M(
+                f"The field {key} is not of the kind it has to be.",
+                f"نوع مقدار «{key}» درست نیست."))
+    return body
 
 
 async def _answer(send) -> None:

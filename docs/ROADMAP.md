@@ -16,9 +16,9 @@ touches.
 recent past only. `grepq_limit` bounds how much is scanned, and a name's
 apparent first-seen time would walk forward as entries age out — which is why
 the domain registry exists. Since 1.7.0 the activity log keeps every DNS
-answer and proxied connection per address, when root switches it on: that
-was a privacy decision, and the owner made it (ARCHITECTURE §8). It has its
-own account, and an address is not a person.
+answer and proxied connection per address, when it is switched on, by root or
+by the operator in the Logs place: that was a privacy decision, and the owner
+made it (ARCHITECTURE §8). It has its own account, and an address is not a person.
 
 **The activity log stays on the server.** Days older than the fast window are
 kept compressed on the same disk until they expire. Moving them to a storage
@@ -32,8 +32,8 @@ than parsing text.
 multi-label TLDs decides "is this a bare root". A miss costs an extra warning,
 never a wrong write. Shipping the PSL would be more correct and a dependency.
 
-**The X.509 and DNS parsers in `probe.py` are targeted scans, not real
-parsers.** Both are documented as such, and both fail to "unknown" rather than
+**The X.509 parser in `probe.py` and the DNS one in `sources/dnsdist.py` are
+targeted scans, not real parsers.** Both are documented as such, and both fail to "unknown" rather than
 to a wrong answer. They exist to avoid a crypto dependency on a box that may
 have no outbound HTTP.
 
@@ -44,6 +44,12 @@ would inflate the totals. The registry does get the backfill.
 **No IPv6 story for the proxy path.** The parsers handle IPv6 addresses, and
 AAAA answers for a proxied name are flagged, but the deployment model assumes
 A-record spoofing.
+
+**One time zone offset for all times on a page.** The page shows the server's
+local time with the offset the server has now. In a zone with summer time, times
+from before the last change are an hour off on the charts and lists for as long
+as they are shown. The rows of the Logs place are right, because the server writes
+their times. A server in UTC, or in a zone without summer time, never has this.
 
 **The two-server diff compares the allow-list only.** Not the generated files,
 not the service state, not the router.

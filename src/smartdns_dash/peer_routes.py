@@ -5,8 +5,9 @@ Six calls, and nothing else: `hello` (pairing, with the offer's secret),
 `event` (an audit row: something the other server did that concerns this
 one) and `moved` (the other dashboard's new port). None of them knows a session or a CSRF
 token; each needs the signature. What can be refused without the body is
-refused before the body is read. Every refusal and every write is in the
-audit log, with the other server's name as the actor.
+refused before the body is read. Every write and every refusal of the paired
+server is in the audit log, with its name as the actor; what anybody else can
+cause as often as they like, once a minute for each source and reason.
 """
 
 from __future__ import annotations
@@ -20,14 +21,13 @@ import json
 import os
 import re
 import threading
-import time
 from collections.abc import Callable
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import Response
 from starlette.requests import ClientDisconnect
 
-from . import __version__, i18n, peerapi, settings
+from . import __version__, auth, bodylimit, i18n, peerapi, settings
 from . import config as configmod
 from .config import Config
 from .i18n import M
@@ -35,6 +35,7 @@ from .sources import domains as dom
 from .state import AppState
 
 _SHA = re.compile(r"[0-9a-f]{64}")
+MORE = " (more from this address in the next minute are not written down)"
 
 
 def route_path(request: Request, cfg: Config) -> str:
@@ -78,7 +79,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
     gate = peerapi.Gate()
     limiter = peerapi.Limiter()
     pairing = threading.Lock()
-    said_too_many: dict[str, float] = {}
+    once = auth.OncePer(60)
     large = 0           # bodies over SMALL_BODY held now
 
     def audit(who: str, action: str, outcome: str, target: str = "",
@@ -150,10 +151,16 @@ def register(app: FastAPI, cfg: Config, state: AppState,
 
     async def refuse(request: Request, name: str,
                      exc: peerapi.Refusal) -> Response:
+        ip = client_addr(request)
         who = f"peer:{exc.caller.name}" if exc.caller else "peer:?"
-        await asyncio.to_thread(
-            audit, who, f"peer-api:{name}", "refused",
-            ip=client_addr(request), detail=f"{exc.code}: {exc.msg['en']}")
+        # With the pair's key and from its address: each of them counts.
+        theirs = (exc.caller is not None and exc.caller.kind == "paired"
+                  and exc.code != "address")
+        if theirs or once.first((exc.code, auth.source_of(ip))):
+            await asyncio.to_thread(
+                audit, who, f"peer-api:{name}", "refused", ip=ip,
+                detail=f"{exc.code}: {exc.msg['en']}"
+                + ("" if theirs else MORE))
         payload = {"detail": exc.msg, "code": exc.code}
         if exc.skew is not None:
             payload["skew"] = exc.skew
@@ -164,14 +171,11 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         """What needs no body: how often, who it could be, from where and
         when. (caller, None), or (None, the refusal)."""
         ip = client_addr(request)
-        now = time.time()
-        if not limiter.allow(ip, now):
-            # Once a minute in the log, not once a request.
-            if now - said_too_many.get(ip, 0) > peerapi.RATE_PER_S:
-                said_too_many[ip] = now
+        if not limiter.allow(ip):
+            if once.first(("rate", auth.source_of(ip))):
                 await asyncio.to_thread(
                     audit, "peer:?", f"peer-api:{name}", "refused", ip=ip,
-                    detail="rate limit: " + peerapi.TOO_MANY["en"])
+                    detail="rate limit: " + peerapi.TOO_MANY["en"] + MORE)
             return None, answer(None, "", 429, {"detail": peerapi.TOO_MANY,
                                                 "code": "rate"})
         try:
@@ -235,12 +239,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                   detail=i18n.pick(why))
             return answer(caller, nonce, 400, {"detail": why,
                                                "code": "pair"})
-        try:
-            them = json.loads(body or b"{}")
-        except ValueError:
-            them = None
-        if not isinstance(them, dict):
-            them = {}
+        them = bodylimit.parse(body) or {}
         name = str(them.get("name") or "").strip()[:60]
         port = them.get("port")
 
@@ -248,7 +247,8 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             if not peerapi.valid_name(name):
                 return no(M("The other server's name is not usable.",
                             "نام سرور دیگر قابل استفاده نیست."))
-            if not isinstance(port, int) or not 1 <= port <= 65535:
+            if (not isinstance(port, int) or isinstance(port, bool)
+                    or not 1 <= port <= 65535):
                 return no(M("The other server gave no usable port.",
                             "سرور دیگر پورت قابل استفاده‌ای نداد."))
             if not peerapi.is_ip(ip) or configmod.is_this_server(cfg, ip):
@@ -321,12 +321,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         ip = client_addr(request)
         nonce = nonce_of(request)
         who = f"peer:{caller.name}"
-        try:
-            req = json.loads(body or b"{}")
-        except ValueError:
-            req = None
-        if not isinstance(req, dict):
-            req = {}
+        req = bodylimit.parse(body) or {}
         action = str(req.get("action") or "")[:40]
         target = str(req.get("target") or "")[:255]
         by = str(req.get("by") or "")[:60]
@@ -409,11 +404,8 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             return refused
         caller, body = got
         ip = client_addr(request)
-        try:
-            req = json.loads(body or b"{}")
-        except ValueError:
-            req = None
-        if not isinstance(req, dict) or req.get("kind") not in peerapi.EVENTS:
+        req = bodylimit.parse(body) or {}
+        if req.get("kind") not in peerapi.EVENTS:
             await asyncio.to_thread(
                 audit, f"peer:{caller.name}", "peer-api:event", "refused",
                 ip=ip, detail="not a known kind of event")
@@ -443,12 +435,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         ip = client_addr(request)
         nonce = nonce_of(request)
         who = f"peer:{caller.name}"
-        try:
-            req = json.loads(body or b"{}")
-        except ValueError:
-            req = None
-        if not isinstance(req, dict):
-            req = {}
+        req = bodylimit.parse(body) or {}
         port, scheme = req.get("port"), req.get("scheme")
         if not peerapi.usable_move(port, scheme):
             await asyncio.to_thread(
