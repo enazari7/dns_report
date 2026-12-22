@@ -907,6 +907,9 @@
       <td>${badge(e)}</td><td class="num">${e.failed ? `<span class="tag bad">${num(e.failed)}</span>` : ''}</td></tr>`).join('');
   }
 
+  /** What is to be known of these rows: the server's words. */
+  const hints = (res) => (res.notes || []).map((n) => `<div class="card"><p class="hint">${esc(msg(n))}</p></div>`).join('');
+
   function resultHtml(res) {
     const o = [notes(res)];
     if (res.view === 'ip') {
@@ -949,7 +952,7 @@
         [t('lg.t.upIps'), num(T.upstream), t('lg.t.ips'), T.upstream && T.ours ? 'warn' : ''],
         [t('lg.t.failed'), num(T.failed), t('lg.t.ips'), T.failed ? 'bad' : ''],
       ]));
-      (res.notes || []).forEach((n) => o.push(`<div class="card"><p class="hint">${esc(msg(n))}</p></div>`));
+      o.push(hints(res));
       if (res.counts_all) o.push(`<div class="card"><p class="hint">${t('lg.countsAll')}</p></div>`);
       o.push(`<div class="card"><h2>${timelineTitle(res)}</h2>${timeline(res)}</div>`);
       o.push(`<div class="split lg-domsplit">
@@ -977,9 +980,9 @@
       const head = (k) => `<thead><tr><th>${t(k)}</th><th class="num">${t('col.answers')}</th><th class="num">${t('col.conns')}</th><th class="num">${t('col.failed')}</th></tr></thead>`;
       o.push(`<div class="split"><div class="card"><h2>${t('lg.topIps')}</h2><div class="scroll short"><table class="t">${head('col.ip')}<tbody>${top(res.top_ips, 'ip', true)}</tbody></table></div></div>
         <div class="card"><h2>${t('lg.topNames')}</h2><div class="scroll short"><table class="t">${head('col.name')}<tbody>${top(res.top_names, 'name', false)}</tbody></table></div></div></div>`);
-      o.push(rowsCard(res, true));
+      o.push(hints(res), rowsCard(res, true));
     } else {
-      o.push(rowsCard(res, true));
+      o.push(hints(res), rowsCard(res, true));
     }
     return o.join('');
   }
@@ -998,7 +1001,7 @@
     return { byDay, step, align, first, n: Math.max(1, Math.round((align(Math.max(t0, t1 - 1)) - first) / step) + 1) };
   }
   function pickedHtml(res) {
-    return `<h2 class="lg-sub">${t('lg.rowsOf', { v: mono(nameOf(PICKED.name)) })}</h2>` + rowsCard(res, true);
+    return `<h2 class="lg-sub">${t('lg.rowsOf', { v: mono(nameOf(PICKED.name)) })}</h2>` + hints(res) + rowsCard(res, true);
   }
   function timelineTitle(res) {
     return timelineSpan(res).byDay ? t('lg.timelineDay') : t('lg.timeline');

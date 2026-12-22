@@ -3629,3 +3629,16 @@ test('a refusal in the server\'s fixed words is said in Persian where the server
   assert.match(detail('en', a), />plan not found</);
   assert.match(detail('fa', { detail: "type 'a.example' exactly to confirm" }), /کلمهٔ تأیید .a\.example. نبود/);
 });
+
+test('rows and a slice of time say what is not in the log yet; a check shows it as a finding', async () => {
+  const L = await bothViews(['search']);
+  const gap = { en: 'What came after 14:20:05 is not in the log yet.', fa: 'x' };
+  await L.press({ lgModeBtn: 'search' });
+  await L.does.search('192.0.2.2 cdn.example.net');
+  await (await L.asked()).reply(L.done(Object.assign(ROWS('192.0.2.2'), { notes: [gap] })));
+  assert.match(L.$('lgOut').innerHTML, /not in the log yet/);
+  await L.does.complaint('192.0.2.3');
+  await (await L.asked()).reply(L.done(Object.assign(COMPLAINT('192.0.2.3'), {
+    findings: [{ level: 'warn', code: 'gap', text: gap, fix: { en: 'look again in a minute', fa: 'x' } }] })));
+  assert.match(L.$('lgCOut').innerHTML, /lv-warn[^]*not in the log yet[^]*look again in a minute/);
+});

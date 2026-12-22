@@ -388,17 +388,25 @@ def open_day(path: str, write: bool) -> sqlite3.Connection:
                 os.chmod(path, 0o600)
             except OSError:
                 pass
-        db.executescript(SCHEMA)
-        db.execute("INSERT OR IGNORE INTO meta VALUES ('notice', ?)",
-                   (NOTICE,))
-        if new:
-            # Which version began the file, that it counts its hours, and
-            # that a connection's time is when it ended.
-            db.executemany("INSERT OR IGNORE INTO meta VALUES (?, ?)",
-                           [("counted", "whole"), ("writer", __version__),
-                            ("slot_minutes", str(SLOT_S // 60)),
-                            ("slot_counts", "{}"),
-                            ("conn_time", CONN_END)])
+        try:
+            db.executescript(SCHEMA)
+            db.execute("INSERT OR IGNORE INTO meta VALUES ('notice', ?)",
+                       (NOTICE,))
+            # Also one with no address in it: it was begun when the disk was
+            # full, or the recorder was killed right then.
+            if new or not db.execute("SELECT 1 FROM ip LIMIT 1").fetchone():
+                # Which version began the file, that it counts its hours, and
+                # that a connection's time is when it ended.
+                db.execute("BEGIN")
+                db.executemany("INSERT OR IGNORE INTO meta VALUES (?, ?)",
+                               [("counted", "whole"), ("writer", __version__),
+                                ("slot_minutes", str(SLOT_S // 60)),
+                                ("slot_counts", "{}"),
+                                ("conn_time", CONN_END)])
+                db.execute("COMMIT")
+        except BaseException:
+            db.close()
+            raise
         return db
     db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10,
                          isolation_level=None)
@@ -435,6 +443,7 @@ def open_day(path: str, write: bool) -> sqlite3.Connection:
 # recording is switched off (forget_position).
 POSITION = "position.json"
 LOG_POSITION = "log_position"           # the key in a day's meta table
+MIXED = "read_back_hours"               # the same: [hour, ...], see newest()
 # Of so many of the newest days the last state is remembered. What is read
 # back is of three at the most; a clock that was ahead may have left others.
 STATES_KEPT = 12
@@ -693,6 +702,9 @@ class Writer:
         # How far the proxy's logs are read with what is in memory here:
         # {"live": ..., "back": ...}, or None if nobody says (add_conns).
         self.logs: dict | None = None
+        # Hours into which connections were read back: they came after later
+        # ones (HotDay.newest).
+        self._mixed: set[int] = set()
         self.seq = 0
         self._days_at: dict[str, int] = {}
         self._conns: dict[str, int] = {}
@@ -742,6 +754,8 @@ class Writer:
                   min(int(max(0.0, seconds) * 10), 0xFFFFFFFF), result)
                  for ts, ip, sni, down, up, seconds, result in rows]
         with self._lock:
+            if "back" in logs:
+                self._mixed.update(hour for (hour, _), *_ in ready)
             for (hour, rest), ip, *row in ready:
                 if self._pending >= self.max_pending:
                     self.dropped += 1
@@ -778,9 +792,10 @@ class Writer:
                     self._part[hour] = max(part, self._part.get(hour, 0))
             if not d.db.execute("SELECT 1 FROM meta WHERE k = 'counted'"
                                 ).fetchone():
-                self._recounts[day] = r = _Recount(path)
+                r = _Recount(path)
                 d.db.execute("DELETE FROM meta WHERE k = 'counts'")
                 r.start()
+                self._recounts[day] = r
         return d
 
     def _recounted(self) -> None:
@@ -794,7 +809,24 @@ class Writer:
                 add_counts(d.db, r.counts)
                 d.db.execute("INSERT OR REPLACE INTO meta VALUES "
                              "('counted', 'whole')")
+                conns = self._recounted_state(d.db)
                 d.db.execute("COMMIT")
+                if conns is not None:
+                    self._conns[day] = conns
+
+    @staticmethod
+    def _recounted_state(db: sqlite3.Connection) -> int | None:
+        """The number of connections beside the day's state follows: the ones
+        counted now are not another recorder's."""
+        got = dict(db.execute("SELECT k, v FROM meta WHERE k IN (?, 'counts')",
+                              (LOG_POSITION,)).fetchall())
+        if LOG_POSITION not in got:
+            return None
+        conns = int(json.loads(got["counts"]).get("conns", 0))
+        db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)",
+                   (LOG_POSITION, json.dumps(
+                       {**json.loads(got[LOG_POSITION]), "conns": conns})))
+        return conns
 
     def close_day(self, day: str) -> None:
         r = self._recounts.get(day)
@@ -815,6 +847,12 @@ class Writer:
 
     def open_days(self) -> list[str]:
         return list(self._days)
+
+    def waiting_days(self) -> set[str]:
+        """The days of the rows in memory."""
+        with self._lock:
+            hours = {h for h, _ in (*self._dns, *self._conn)}
+        return {day_of(h * 3600) for h in hours}
 
     def flush(self) -> int:
         """Write what is in memory. Returns the number of rows written.
@@ -928,6 +966,14 @@ class Writer:
         conns = int(json.loads(got[0]).get("conns", 0))
         d.db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)",
                      (LOG_POSITION, json.dumps({**state, "conns": conns})))
+        with self._lock:
+            mixed = self._mixed & {h for k, h, *_ in items if k == "conn"}
+        if mixed:
+            got = d.db.execute("SELECT v FROM meta WHERE k = ?",
+                               (MIXED,)).fetchone()
+            d.db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (
+                MIXED, json.dumps(sorted(mixed.union(
+                    json.loads(got[0]) if got else ())))))
         return conns
 
     def _count(self, day: str, items: list, state: dict | None,
@@ -1294,7 +1340,8 @@ class HotDay:
         self._names: dict[int, str] = {}
         try:
             meta = dict(self.db.execute(
-                "SELECT k, v FROM meta WHERE k IN ('conn_time', 'writer')"))
+                "SELECT k, v FROM meta WHERE k IN ('conn_time', 'writer', ?)",
+                (MIXED,)))
             self.before = self.db.execute(
                 "SELECT 1 FROM sqlite_master WHERE name = 'seen_before'"
                 ).fetchone() is not None
@@ -1303,6 +1350,8 @@ class HotDay:
             raise
         # Begun by 1.9.2-1.9.4: a connection's time is when it began.
         self.starts = meta.get("conn_time") == CONN_START
+        # Hours whose parts were not written in the order of their rows.
+        self.mixed = frozenset(json.loads(meta.get(MIXED) or "[]"))
         # Begun by 1.9.1 or later: every row of `seen` says how it was
         # answered; none of it means a connection without a DNS answer.
         self.answered = "writer" in meta
@@ -1476,12 +1525,15 @@ class HotDay:
                     break                 # every older hour is older
                 # Parts are written one after the other: in one there is
                 # nothing newer than in the one after it. Except in a merged
-                # hour, and among starts, which come when they end.
+                # hour, among starts, which come when they end, and where
+                # connections of before were read back meanwhile.
                 newest = base + 3599
+                ordered = not starts and not (kind == "conn"
+                                              and hour in self.mixed)
                 for part, in self.db.execute(
                         f"SELECT DISTINCT part FROM {kind} WHERE hour = ? "
                         "ORDER BY part DESC", (hour,)).fetchall():
-                    if part and not starts and len(top) >= n and \
+                    if part and ordered and len(top) >= n and \
                             top[0][0] >= newest:
                         continue
                     last = 0
@@ -1975,18 +2027,6 @@ class Pace:
     STEADY_S = 300
 
 
-def _known_until(have: Iterable[str]) -> float | None:
-    """The end of the days kept, up to a gap of more than a day: beyond one
-    they may be of a clock that was wrong."""
-    last = None
-    for day in sorted(have):
-        first = _utc_midnight(day)
-        if last is not None and first - last > TRUST_S:
-            break
-        last = first + 86400
-    return last
-
-
 class Clock:
     """What time it is for what is too old: the clock's, unless it moved
     ahead otherwise than the time that passed. A wrong clock must not delete
@@ -1998,7 +2038,9 @@ class Clock:
 
     The recorder and the dashboard take turns at it and start again, so it is
     kept in FILE: `ok`, the time believed at the last look; `wall`, the
-    clock's then; `doubt`, whether the two differ; `held`, for how long."""
+    clock's then; `doubt`, whether the two differ; `held`, for how long;
+    `first`, whether nothing but the days' names said so: recording may have
+    been off for long, and that is no news."""
     FILE = "clock.json"
 
     def __init__(self, base: str, timer: Callable[[], float] = time.monotonic):
@@ -2011,6 +2053,7 @@ class Clock:
             with open(self.path, encoding="utf-8") as fh:
                 got = json.load(fh)
             return {"doubt": got["doubt"] is True,
+                    "first": got.get("first") is True,
                     **{k: float(got[k]) for k in ("ok", "wall", "held")}}
         except (OSError, ValueError, KeyError, TypeError):
             return None
@@ -2025,6 +2068,9 @@ class Clock:
             return min(wall, was["ok"] + min(max(0.0, moved), TRUST_S))
         return wall
 
+    def first_look(self) -> bool:
+        return bool((self._read() or {}).get("first"))
+
     def left(self) -> float:
         """How long until the clock is believed."""
         return max(0.0, TRUST_S - (self._read() or {"held": 0.0})["held"])
@@ -2036,9 +2082,14 @@ class Clock:
         self._at = at
         was = self._read()
         if was is None:
-            ok = _known_until(have)
-            ok = wall if ok is None else min(wall, ok)
-            was = {"ok": ok, "wall": ok, "held": 0.0, "doubt": False}
+            # Days of a clock that was ahead once say nothing.
+            days_ = [d for d in map(_utc_midnight, have) if d <= wall + TRUST_S]
+            ok = min(wall, max(days_) + 86400) if days_ else wall
+            was = {"ok": ok, "wall": ok, "held": 0.0, "doubt": False,
+                   "first": True}
+            jumps = False
+        else:
+            jumps = True
         moved = wall - was["wall"]
         if before is not None:
             passed = max(0.0, at - before)
@@ -2057,11 +2108,12 @@ class Clock:
             doubt = False                       # long enough, or put right
         if not doubt:
             ok, held = wall, 0.0
+        first = doubt and was["first"] and not (jumps and ahead)
         tmp = self.path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
             os.chmod(tmp, 0o600)
             json.dump({"ok": ok, "wall": wall, "held": held,
-                       "doubt": doubt}, fh)
+                       "doubt": doubt, "first": first}, fh)
         os.replace(tmp, self.path)
         return ok
 
@@ -2251,9 +2303,28 @@ def tidy(cfg, now: float | None = None, pace: Pace | None = None,
     d = disk(base, cfg.activity_max_disk_percent)
     pace = pace or Pace()
     pace.need = d["near"] == "disk"
-    return housekeeping(base, time.time() if now is None else now,
-                        Policy.of(cfg), d["total_bytes"], pace=pace,
+    now = time.time() if now is None else now
+    return housekeeping(base, now, Policy.of(cfg), d["total_bytes"],
+                        lambda: unread_days(base), pace=pace,
                         clock=clock or Clock(base))
+
+
+def unread_days(base: str) -> list[str]:
+    """The days whose connections the next recorder still reads back: it
+    records nothing now, but it will. Archived, they would come too late."""
+    at = read_position(base)
+    if at is None:
+        return []
+    try:
+        since = min((float(m["ts"]) for m in at["live"].values()
+                     if m.get("ts")), default=None)
+    except (TypeError, ValueError, AttributeError):
+        since = None
+    if since is None:
+        return []
+    if at["back"]:                      # and before that: a day at the most
+        since -= 86400
+    return [d for d in days(base) if d >= day_of(since)]
 
 
 def disk(base: str, max_percent: float, pol: Policy | None = None) -> dict:

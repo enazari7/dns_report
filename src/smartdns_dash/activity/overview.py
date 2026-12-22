@@ -16,11 +16,13 @@ preview and the collector's housekeeping all ask it.
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import sqlite3
 import threading
 import time
+from dataclasses import dataclass
 
 from .. import i18n
 from ..config import Config
@@ -413,8 +415,9 @@ def _held_back(base: str, have: dict[str, dict], pol: Policy,
                now: float) -> dict | None:
     """When the clock is not believed: by how much, how many days are too
     old only by it, and for how long they still stay."""
-    believed = store.Clock(base).look(now)
-    if believed == now:
+    clock = store.Clock(base)
+    believed = clock.look(now)
+    if believed == now or clock.first_look():
         return None
 
     def old(at: float) -> int:
@@ -425,7 +428,7 @@ def _held_back(base: str, have: dict[str, dict], pol: Policy,
                    for d, e in have.items())
     held = old(now) - old(believed)
     return {"ahead": now - believed, "days": held,
-            "left": store.Clock(base).left()} if held > 0 else None
+            "left": clock.left()} if held > 0 else None
 
 
 def _dicts(got) -> dict[str, dict]:
@@ -698,10 +701,10 @@ def _file_problems(h: dict) -> list[dict]:
 # Why connections of a time when none was recorded are not read afterwards
 # (sniproxy_log.MultiTailer.left).
 _LEFT_OUT = {
-    "long": M("it was off for longer than it reads back "
+    "long": M("the recorder was off for longer than it reads back "
               f"({slog.BACK_MAX_S // 3600} hours, or "
               f"{slog.BACK_MAX_BYTES >> 30} GB of each log)",
-              "بیشتر از آن خاموش بود که همه را بخواند "
+              "ضبط‌کننده بیشتر از آن خاموش بود که همه را بخواند "
               f"({i18n.fa(slog.BACK_MAX_S // 3600)} ساعت، یا "
               f"{i18n.fa(slog.BACK_MAX_BYTES >> 30)} گیگابایت از هر لاگ)"),
     "gone": M("the proxy's log of that time was compressed or deleted before "
@@ -723,33 +726,110 @@ def _read_back(h: dict) -> list[dict]:
 
     def at(ts) -> str:
         return time.strftime("%Y-%m-%d %H:%M", time.localtime(float(ts or 0)))
+    since = h["now"] - collector.LEFT_KEPT_S
     if h["state"] == "recording" and got.get("bytes_left"):
-        since = at(got.get("from"))
+        first = at(got.get("from"))
         out.append({"level": "info", "code": "read_back", "text": M(
             "Connections from while nothing was recorded are being read from "
-            f"the proxy's log, now those from {since}: until that is done a "
+            f"the proxy's log, now those from {first}: until that is done a "
             "search may miss some.",
             "اتصال‌های وقتی که چیزی ثبت نمی‌شد دارند از لاگ پروکسی خوانده "
-            f"می‌شوند، حالا از \u2066{since}\u2069: تا تمام شود شاید "
+            f"می‌شوند، حالا از \u2066{first}\u2069: تا تمام شود شاید "
             "جست‌وجو بعضی را نشان ندهد."), "fix": M(
             "Nothing to do. " + _NO_DNS["en"],
             "کاری لازم نیست. " + _NO_DNS["fa"])})
-    left = [e for e in got.get("left_out") or [] if isinstance(e, dict)
-            and e.get("why") in _LEFT_OUT]
-    if left:
-        first, last = at(min(e["from"] for e in left)), at(max(
-            e["to"] for e in left))
-        why = _LEFT_OUT[left[-1]["why"]]
+    # One of each gap, of both logs together; the newest three.
+    gaps: list[list] = []
+    for e in sorted((e for e in got.get("left_out") or [] if isinstance(
+            e, dict) and e.get("why") in _LEFT_OUT and e["to"] > since),
+            key=lambda e: e["from"]):
+        if gaps and e["from"] <= gaps[-1][1]:
+            gaps[-1][1:] = max(gaps[-1][1], e["to"]), e["why"]
+        else:
+            gaps.append([e["from"], e["to"], e["why"]])
+    for a, b, reason in gaps[-3:]:
+        first, last, why = at(a), at(b), _LEFT_OUT[reason]
         out.append({"level": "info", "code": "left_out", "text": M(
-            f"Connections that ended between {first} and {last}, while "
-            f"nothing was recorded, are not all in the log: {why['en']}.",
+            f"Connections that ended between {first} and {last} are not all "
+            f"in the log: {why['en']}.",
             f"اتصال‌هایی که بین \u2066{first}\u2069 و \u2066{last}\u2069 تمام "
-            f"شدند، وقتی چیزی ثبت نمی‌شد، همه در لاگ نیستند: {why['fa']}."),
+            f"شدند همه در لاگ نیستند: {why['fa']}."),
             "fix": M("The proxy's own log files may still have them. "
                      + _NO_DNS["en"],
                      "شاید هنوز در فایل‌های لاگ خود پروکسی باشند. "
                      + _NO_DNS["fa"])})
     return out
+
+
+@dataclass(frozen=True)
+class Gap:
+    """A time of which the log does not have everything, and why."""
+    t0: float
+    t1: float
+    text: M
+    fix: M
+
+
+def log_gaps(cfg: Config, now: float | None = None) -> list[Gap]:
+    """What a search over it may miss: what the recorder has not written yet
+    (it does so once a minute) or nobody recorded, what it still reads back,
+    and what it left out. From its status file, read before the rows are."""
+    now = time.time() if now is None else now
+    st = collector.read_status(cfg) or {}
+    out: list[Gap] = []
+
+    def at(ts: float, full: bool) -> str:
+        return time.strftime("%Y-%m-%d %H:%M:%S" if full else "%H:%M:%S",
+                             time.localtime(ts))
+    try:
+        until = float(st.get("written_until")
+                      or float(st["updated"]) - 2 * collector.FLUSH_S)
+        until = min(until, now)
+        t = at(until, store.day_of(until) != store.day_of(now))
+        if recorder_state(st, cfg.activity_enabled, now)["state"] in (
+                "recording", "starting"):
+            out.append(Gap(until, math.inf, M(
+                f"What came after {t} is not in the log yet.",
+                f"آن‌چه بعد از \u2066{t}\u2069 آمده هنوز در لاگ نیست."), M(
+                "It is written once a minute: look again in a minute.",
+                "هر دقیقه یک بار نوشته می‌شود: یک دقیقهٔ دیگر دوباره نگاه "
+                "کن.")))
+        else:
+            out.append(Gap(until, math.inf, M(
+                f"The log ends at {t}: nothing is recorded now.",
+                f"لاگ در \u2066{t}\u2069 تمام می‌شود: حالا چیزی ثبت نمی‌شود."),
+                M("The top of Logs says why, and what to do.",
+                  "بالای لاگ‌ها می‌گوید چرا، و چه باید کرد.")))
+        back = st.get("read_back") or {}
+        if back.get("bytes_left"):
+            since = float(back.get("from") or 0)
+            out.append(Gap(since, float(st.get("started") or now), M(
+                "Connections of a time when nothing was recorded are still "
+                "being read from the proxy's log.",
+                "اتصال‌های وقتی که چیزی ثبت نمی‌شد هنوز دارند از لاگ پروکسی "
+                "خوانده می‌شوند."), M(
+                "Look again in some minutes. " + _NO_DNS["en"],
+                "چند دقیقهٔ دیگر دوباره نگاه کن. " + _NO_DNS["fa"])))
+        for e in back.get("left_out") or []:
+            why = _LEFT_OUT[e["why"]]
+            out.append(Gap(float(e["from"]), float(e["to"]), M(
+                f"Not all connections of this time are in the log: "
+                f"{why['en']}.",
+                f"همهٔ اتصال‌های این زمان در لاگ نیستند: {why['fa']}."), M(
+                "The proxy's own log files may still have them.",
+                "شاید هنوز در فایل‌های لاگ خود پروکسی باشند.")))
+    except (KeyError, TypeError, ValueError, AttributeError):
+        pass                        # no recorder has ever said anything
+    return out
+
+
+def gaps_in(gaps: list[Gap], t0: float, t1: float) -> list[Gap]:
+    """Those that a range (t1 not included) touches, each text once."""
+    seen: dict[str, Gap] = {}
+    for g in gaps:
+        if g.t0 < t1 and g.t1 > t0:
+            seen.setdefault(g.text["en"], g)
+    return list(seen.values())
 
 
 def problems(h: dict, cfg: Config) -> list[dict]:
