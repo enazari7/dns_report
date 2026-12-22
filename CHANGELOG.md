@@ -20,6 +20,8 @@ and going back to 1.9.3 works. When an alert comes has not changed.
 - A slow target that then stopped answering at a 60-second interval stays a
   problem until it answers normally. Its event closed for a minute, and another
   one opened for the packet loss.
+- On a phone, in Persian, the label of the last number under a lane ran over the
+  margin.
 
 ## [1.9.3]
 

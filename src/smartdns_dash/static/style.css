@@ -1074,7 +1074,9 @@ svg.chart .pg-loss { fill: var(--q-loss); }
 @media (max-width: 1060px) {
   .board { grid-template-areas: "fail" "ping" "chart" "comp" "clients" "feed"; }
   #ovPing { grid-template-columns: minmax(0, 1fr); }
-  #ovPing > .pg-stats { border-top: 0; padding: 0 14px 8px; gap: 4px 10px; }
+  /* As wide as their words: a fifth of a phone is too narrow for the last one. */
+  #ovPing > .pg-stats { border-top: 0; padding: 0 14px 8px; gap: 4px 6px;
+    grid-template-columns: repeat(5, auto); justify-content: space-between; }
   .pg-row { grid-template-columns: 20px repeat(2, minmax(0, 1fr)); }
   .pg-f:is(.pg-f-label, .pg-f-method, .pg-f-ok_ms) { grid-column: 2; }
   .pg-test { grid-column: 2 / -1; }
