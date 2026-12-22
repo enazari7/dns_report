@@ -515,6 +515,18 @@ def redundant_note(n: int) -> Msg:
         "پسوند گسترده‌تری که در خطشان نوشته می‌شود پروکسی می‌شوند.")
 
 
+def restore_one_server(peer_name: str) -> Msg:
+    return M(
+        f"This puts the backup back on this server only; {peer_name} is not "
+        "changed. Afterwards the two lists are compared by themselves, and "
+        "a difference shows as a problem. Compare servers is where the two "
+        "are made the same again.",
+        f"این کار پشتیبان را فقط روی همین سرور برمی‌گرداند؛ {peer_name} تغییر "
+        "نمی‌کند. بعد از آن دو لیست خودبه‌خود با هم مقایسه می‌شوند و اگر فرق "
+        "داشته باشند به‌عنوان مشکل نشان داده می‌شود. یکی کردن دوبارهٔ آن‌ها در "
+        "«مقایسهٔ دو سرور» است.")
+
+
 DEDUPE_ONE_SERVER = M(
     "The other server's file may have different duplicates. Remove them "
     "there, in its own dashboard.",

@@ -1833,3 +1833,90 @@ test('the operator: nothing is off for the role, and no chip', () => {
   for (const id of ['addPreview', 'pwStart', 'setAllow', 'setPeerHost', 'setPeerTest', 'setPairGo', 'updCheck']) on(id, 'after all is drawn');
   assert.match(p.$('disabledBox').innerHTML, /<button class="ghost" data-writes data-en="a\.example\.com"/);
 });
+
+/* ================= the other server's last test (1.9.5) ================= */
+const PAIRED = { ...PEER, method: 'api',
+  pairing: { port: 9443, scheme: 'http', hostname: 'h', public_ip: '', since: '1', added_allow: '' } };
+const tested = (age, more = {}) => ({ ok: true, ssh: false, version: '1.9.4', reason: null,
+  ts: Date.UTC(2026, 11, 18, 12) / 1000 - age, age_s: age, ...more });
+/** Settings opened as the operator does; returns the requests that came of it. */
+async function openPeerCard(p, test, peer = PAIRED) {
+  const [req] = (await p.asked("TAB = 'settings'; document.listeners['sd:tab'].forEach((f) => { try { f({ detail: 'settings' }); } catch (e) {} })"))
+    .filter((r) => r.path === '/api/settings');
+  return p.asked(() => req.reply({ ...SETTINGS, peer: { ...peer, test } }));
+}
+const READY = '/api/peer/ready';
+
+test('the card of the other server says when it was tested, and is green for ten minutes', async () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  const text = () => p.$('setPeerResult').innerHTML.replace(/<[^>]*>/g, '');
+  assert.deepEqual(await openPeerCard(p, tested(180)), [], 'recent enough: nothing is asked');
+  assert.match(p.$('setPeerResult').innerHTML, /alert ok/);
+  assert.match(text(), /^Connected, version 1\.9\.4, 3 min ago$/);
+  /* Left open: the age goes on, and the green ends. Nothing is asked. */
+  p.later(8 * 60000);
+  const again = await p.asked(() => p.intervals.forEach((i) => { if (i.ms === 30000) i.f(); }));
+  assert.deepEqual(again.filter((r) => r.path === READY), []);
+  assert.doesNotMatch(p.$('setPeerResult').innerHTML, /alert ok/);
+  assert.match(text(), /version 1\.9\.4, 11 min ago/);
+  p.run(`SET.peer.test = ${JSON.stringify(tested(120, { ok: false, version: null, reason: { en: 'refused', fa: 'رد' } }))}; drawPeerForm()`);
+  assert.match(text(), /^Could not connect 2 min ago: refused$/);
+  /* It did connect: the other one is too old. */
+  p.run(`SET.peer.test = ${JSON.stringify(tested(120, { ok: false, version: '1.5.0', reason: { en: 'too old', fa: 'کهنه' } }))}; drawPeerForm()`);
+  assert.match(text(), /^Tested 2 min ago: too old$/);
+  p.run("LANG = 'fa'; drawPeerForm()");
+  assert.match(text(), /۲ دقیقه پیش/);
+});
+
+test('the card tests the connection by itself, once, when it is opened and the last test is old', async () => {
+  for (const old of [null, tested(601), tested(7200, { ok: false, reason: { en: 'x', fa: 'x' } })]) {
+    const p = openPage();
+    p.run("LANG = 'en'");
+    const [ready, ...more] = await openPeerCard(p, old);
+    assert.equal(ready.path, READY);
+    assert.equal(more.length, 0, 'one request');
+    assert.match(p.$('setPeerResult').innerHTML, /connecting/);
+    /* The form is in use meanwhile, and stays as it is. */
+    p.$('setPeerName').value = 'being typed';
+    p.$('setPeerName').dispatchEvent({ type: 'input' });
+    await ready.reply(tested(0));
+    assert.equal(p.$('setPeerName').value, 'being typed');
+    assert.match(p.$('setPeerResult').innerHTML, /Connected, version 1\.9\.4/);
+  }
+});
+
+test('nothing is tested by itself where nothing is set, for the read-only account, or elsewhere', async () => {
+  let p = openPage();
+  assert.deepEqual(await openPeerCard(p, null, { ...PAIRED, enabled: false }), []);
+  p = openPage();
+  assert.deepEqual(await openPeerCard(p, null, { ...PAIRED, host: '' }), []);
+  p = openPage({ body: { role: 'viewer' } });
+  p.run("LANG = 'en'");
+  assert.deepEqual(await openPeerCard(p, { ok: true, ts: 1, age_s: 7200 },
+    { ...PAIRED, withheld: true, host: '', host_set: true }), []);
+  assert.match(p.$('setPeerResult').innerHTML, /alert info.*2 h ago/);
+  /* The settings are read for a change on trial while another place is open. */
+  p = openPage();
+  const [req] = await p.asked('loadSettings()');
+  assert.deepEqual(await p.asked(() => req.reply({ ...SETTINGS, peer: { ...PAIRED, test: null } })), []);
+});
+
+test('a test that cannot be asked for says so, and is not asked for again at once', async () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  const [ready] = await openPeerCard(p, null);
+  await ready.reply({ detail: 'broken' }, 500);
+  assert.match(p.$('setPeerResult').innerHTML, /could not be tested.*broken/s);
+  p.run("TAB = 'overview'");
+  assert.deepEqual((await openPeerCard(p, null)).filter((r) => r.path === READY), []);
+});
+
+test('the preview of a restore names the other server', async () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  const [req] = await p.asked("planRestore('domains.txt.1')");
+  await req.reply({ ok: true, blockers: [], warnings: [], diff: '', target: 'domains.txt.1', token: 't',
+    restart_units: [], peer_reminder: { en: 'BRAVO is not changed', fa: 'x' } });
+  assert.match(p.$('bkPlanOut').innerHTML, /alert info">BRAVO is not changed/);
+});

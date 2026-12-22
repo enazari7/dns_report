@@ -1131,6 +1131,12 @@ def create_app(cfg: Config) -> FastAPI:
             payload["peer_reminder"] = i18n.DEDUPE_ONE_SERVER
         return payload
 
+    def written_here(result: dict) -> None:
+        """After a write to this server's list alone (or one that began):
+        how the other server's compares now, is asked in the background."""
+        if result["ok"] or result.get("backup"):
+            state.compare_soon()
+
     @app.post("/api/domains/apply")
     async def api_apply(request: Request,
                         sess: dict = Depends(require_operator)):
@@ -1178,6 +1184,7 @@ def create_app(cfg: Config) -> FastAPI:
             plan.target, actor_ip=ip,
             detail=i18n.pick(result.get("error")) if result.get("error") else "",
             diff=plan.diff, backup=result.get("backup") or "")
+        written_here(result)
         result["plan"] = plan.to_dict()
         # Applying to both servers is /api/domains/apply-both, not a flag here.
         state.status_cache = await asyncio.to_thread(state._status_once)
@@ -1519,6 +1526,8 @@ def create_app(cfg: Config) -> FastAPI:
             if plan.direction == "pull" else "")
         if out["ok"]:
             state.last_peer_diff = None
+        if out["ok"] or out.get("state") != "unchanged":
+            state.compare_soon()
         state.status_cache = await asyncio.to_thread(state._status_once)
         return {**out, "outcome": outcome, "direction": plan.direction,
                 "target": plan.target}
@@ -1559,7 +1568,9 @@ def create_app(cfg: Config) -> FastAPI:
                     i18n.pick(b) for b in plan.blockers)[:2000])
         return {**plan.to_dict(), "restart_units": cfg.restart,
                 "update_script": cfg.update_script,
-                "backup_dir": cfg.backup_dir}
+                "backup_dir": cfg.backup_dir,
+                "peer_reminder": (i18n.restore_one_server(cfg.peer_name)
+                                  if cfg.peer_enabled else None)}
 
     @app.post("/api/backups/restore")
     async def api_backup_restore(request: Request,
@@ -1603,6 +1614,7 @@ def create_app(cfg: Config) -> FastAPI:
             actor_ip=ip, detail=(i18n.pick(result["error"])
                                  if result.get("error") else "")[:2000],
             diff=plan.diff, backup=result.get("backup") or "")
+        written_here(result)
         result["plan"] = plan.to_dict()
         state.status_cache = await asyncio.to_thread(state._status_once)
         return result

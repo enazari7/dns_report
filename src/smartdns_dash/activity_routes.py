@@ -398,6 +398,10 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                 "This change needs a restart, which this process cannot do.",
                 "این تغییر به راه‌اندازی دوباره نیاز دارد که این پردازه "
                 "نمی‌تواند انجام دهد.")
+        if busy := await asyncio.to_thread(state.updating):
+            await audit(sess, request, ch.action, target, i18n.pick(busy),
+                        "refused")
+            raise HTTPException(409, busy)
         who, ip = actor(sess, request)
         before = [(s_, k, control.current(cfg, s_, k))
                   for s_, k, _ in ch.changes]

@@ -371,7 +371,8 @@ def _peer(f: Filter, p: dict) -> dict:
         "min_version": p.get("min_version"),
         "api_min_version": p.get("api_min_version"),
         "method": "", "pairing": None, "offer": None, "moved_pending": None,
-        "test": ({"ok": bool(test.get("ok")), "ts": test.get("ts")}
+        "test": ({"ok": bool(test.get("ok")), "ts": test.get("ts"),
+                  "age_s": test.get("age_s")}
                  if isinstance(test, dict) else None),
         "withheld": True,
     }

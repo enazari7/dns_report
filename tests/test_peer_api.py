@@ -1324,3 +1324,137 @@ def test_the_paired_server_still_hears_why_it_was_refused(paired):
                 paired.secret, headers[peerapi.H_NONCE], status,
                 b"".join(m.get("body") or b"" for m in s.sent
                          if m["type"] == "http.response.body")))
+
+
+# --------------------------------------------------------------------------
+# a change of one server's list, and the last test (1.9.5)
+# --------------------------------------------------------------------------
+
+def _differ(side) -> bool:
+    return "peer:diverged" in [f.fingerprint for f in side.state._findings(
+        {}, {"conns": 0, "problems": 0, "rate": 0.0})]
+
+
+def _apply_here(side, name=NEW) -> dict:
+    c, h = side.client, side.h
+    p = c.post("/api/domains/preview", headers=h,
+               json={"action": "add", "domain": name}).json()
+    r = c.post("/api/domains/apply", headers=h,
+               json={"token": p["token"], "confirm": p["target"]})
+    assert r.status_code == 200 and r.json()["ok"], r.text
+    return r.json()
+
+
+def _restore(side, name) -> tuple[dict, dict]:
+    c, h = side.client, side.h
+    p = c.post("/api/backups/restore/preview", headers=h,
+               json={"name": name}).json()
+    r = c.post("/api/backups/restore", headers=h,
+               json={"token": p["token"], "confirm": name})
+    assert r.status_code == 200 and r.json()["ok"], r.text
+    return p, r.json()
+
+
+def test_a_change_of_one_server_is_compared_with_the_other_by_itself(
+        paired, wait_for):
+    a = paired.a
+    assert a.client.get("/api/peer/diff").json()["in_sync"] is True
+    backup = os.path.basename(_apply_here(a)["backup"])
+    assert wait_for(lambda: _differ(a)), "nobody pressed Compare"
+    assert a.state.last_peer_diff["only_mine"] == [NEW]
+    # Putting the old list back makes them the same again, and says before
+    # that the other server is left as it is.
+    plan, _ = _restore(a, backup)
+    for lang in ("en", "fa"):
+        assert "BRAVO" in plan["peer_reminder"][lang]
+    assert "not changed" in plan["peer_reminder"]["en"]
+    assert wait_for(lambda: not _differ(a))
+    assert a.state.last_peer_diff["in_sync"] is True
+    n = len(paired.net.sent)
+    a.state._recheck_peer()             # once, not every few minutes
+    assert len(paired.net.sent) == n
+
+
+def test_a_server_that_cannot_be_asked_is_no_error_of_the_change(
+        paired, wait_for, capfd):
+    a = paired.a
+    a.client.get("/api/peer/diff")
+    there = paired.net.at.pop((B_ADDR, B_PORT))
+    _apply_here(a)
+    assert wait_for(lambda: a.state._compare_due and all(
+        t.done() for t in a.state._tasks[-1:]))
+    assert not _differ(a)
+    # When it answers again, the next look of the poller finds out.
+    paired.net.at[(B_ADDR, B_PORT)] = there
+    a.state._recheck_peer()
+    assert _differ(a) and not a.state._compare_due
+
+
+def test_no_reminder_and_no_compare_without_another_server(client, deployment):
+    (deployment.backups / "domains.txt.20260101-000000").write_text(
+        "sg.msdkfaas.com\n")
+    p = client.post("/api/backups/restore/preview", headers=client.h, json={
+        "name": "domains.txt.20260101-000000"}).json()
+    assert p["ok"] and p["peer_reminder"] is None
+    state = client.app.state.dash
+    state.compare_soon()
+    assert state._compare_due is False
+
+
+def test_the_last_test_is_kept_over_a_restart_only_to_be_shown(paired):
+    from smartdns_dash.state import AppState
+    a = paired.a
+    got = a.client.post("/api/settings/peer/test", headers=a.h).json()
+    assert got["ok"] and 0 <= got["age_s"] < 5
+    path = a.state.peer_test_path()
+    assert os.stat(path).st_mode & 0o777 == 0o600
+    assert paired.secret not in pathlib.Path(path).read_text()
+
+    again = AppState(a.cfg)
+    try:
+        shown = again.last_peer_test()
+        assert shown["ok"] and shown["version"] == got["version"]
+        assert shown["ts"] == got["ts"]
+        # "Apply to both" asks the other server itself, as before.
+        n = len(paired.net.sent)
+        assert again.check_peer()["ok"] and len(paired.net.sent) == n + 1
+        again.check_peer()
+        assert len(paired.net.sent) == n + 1
+        # Not for another address, nor for another pairing.
+        again.peer_test = None
+        for key, value in (("peer_host", "192.0.2.3"),
+                           ("peer_api_secret", "cd" * 32)):
+            old = getattr(a.cfg, key)
+            setattr(a.cfg, key, value)
+            assert again.last_peer_test() is None, key
+            setattr(a.cfg, key, old)
+        assert again.last_peer_test()["ok"]
+        # A time that has not come yet has no age.
+        again._peer_test_kept["ts"] = time.time() + 3600
+        assert again.last_peer_test() is None
+    finally:
+        again.store.close()
+
+    # A failure is kept as well, with its reason.
+    del paired.net.at[(B_ADDR, B_PORT)]
+    a.client.post("/api/settings/peer/test", headers=a.h)
+    again = AppState(a.cfg)
+    again.store.close()
+    kept = again.last_peer_test()
+    assert kept["ok"] is False and "cannot reach" in kept["reason"]["en"]
+    # What is no such file is no test.
+    for text in ("", "[]", '{"ok": true}', '{"ok":true,"ts":"x","args":[]}'):
+        pathlib.Path(path).write_text(text)
+        assert again._read_peer_test() is None, text
+
+
+def test_pairing_counts_as_a_test_where_the_hello_was_answered(two):
+    _pair(two)
+    # BRAVO said hello, and ALPHA answered; ALPHA has reached nobody yet.
+    test = two.b.client.get("/api/settings").json()["peer"]["test"]
+    assert test["ok"] and test["version"] == peerapi.__version__
+    assert two.a.client.get("/api/settings").json()["peer"]["test"] is None
+    # For "Apply to both" it is none.
+    n = len(two.net.sent)
+    assert two.b.client.get("/api/peer/ready").json()["ok"]
+    assert len(two.net.sent) == n + 1
