@@ -706,6 +706,19 @@ def clone(original, server, tmp_path):
         identity.clone_warning(load(c.path))))
 
 
+@pytest.fixture
+def signals():
+    """As in a terminal, whatever started the tests: a job in the background
+    of a script ignores Ctrl-C, and what is ignored stays so."""
+    import signal
+    was = {s: signal.signal(s, h) for s, h in (
+        (signal.SIGINT, signal.default_int_handler),
+        (signal.SIGHUP, signal.SIG_DFL), (signal.SIGTERM, signal.SIG_DFL))}
+    yield
+    for s, h in was.items():
+        signal.signal(s, h)
+
+
 def _new_identity(c, password_file) -> int:
     return main(["-c", c.path, "reconfigure", "--new-identity",
                  "--password-file", password_file])
@@ -720,7 +733,8 @@ STEPS = ("identity.stop_service", "settings.write", "identity.forget",
 @pytest.mark.parametrize("when", ["before", "after"])
 @pytest.mark.parametrize("step", STEPS)
 def test_an_interrupted_new_identity_can_be_run_again(
-        clone, password_file, systemctl, monkeypatch, capfd, step, when, how):
+        clone, password_file, systemctl, signals, monkeypatch, capfd, step,
+        when, how):
     """Wherever it ends: the dashboard runs again, the clone warning stays
     while anything of the original is there, and the same command does what
     is left."""
@@ -787,7 +801,8 @@ def test_an_activity_log_behind_a_link_is_said_before_anything_changes(
     assert clone.warned() and systemctl == []
 
 
-def test_a_second_signal_does_not_stop_the_start(systemctl, monkeypatch):
+def test_a_second_signal_does_not_stop_the_start(systemctl, signals,
+                                                 monkeypatch):
     import signal
     began = []
 
@@ -841,3 +856,13 @@ def test_the_password_is_asked_for_before_anything_is_locked(
     assert main(args) == 1
     assert "nothing was changed" in capsys.readouterr().err
     assert len(systemctl) == n
+
+
+def test_what_is_ignored_stays_ignored(systemctl, signals):
+    """Started with nohup, it goes on when the terminal ends."""
+    import signal
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    with identity.stopped():
+        os.kill(os.getpid(), signal.SIGHUP)
+    assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN
+    assert systemctl == ["is-active", "stop", "start"]
