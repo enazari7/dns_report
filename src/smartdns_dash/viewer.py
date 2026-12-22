@@ -204,7 +204,7 @@ class Filter:
         cfg = self.cfg
         return (tuple(cfg.bind), cfg.local_ip, tuple(cfg.allow_ips),
                 cfg.forwarded_allow_ips, cfg.peer_host, cfg.peer_name,
-                getattr(cfg, "peer_ssh_user", ""), self._own_name(),
+                self._own_name(),
                 cfg.peer_remote_hostname, cfg.peer_remote_public_ip,
                 cfg.peer_added_allow, cfg.console, cfg.dns_check)
 
@@ -236,13 +236,9 @@ class Filter:
         out += self._theirs()
         if is_address(cfg.peer_name):
             out.append(cfg.peer_name)
-        # The user of the SSH connection goes with the address it is next to
-        # (_AROUND); by itself only where it is no other word of the page.
-        user = str(getattr(cfg, "peer_ssh_user", "") or "")
-        if user.lower() not in {"root", *(
-                str(getattr(cfg, k, "") or "").lower() for k in (
-                    "username", "viewer_username", "logs_username"))}:
-            out.append(user)
+        # Not the user of the SSH connection: it goes with the address it is
+        # next to (_AROUND). By itself it is a word like any other, "dns" or
+        # "smartdns", and would be missing all over the page.
         console = (cfg.console or "").strip()
         out.append(console)
         out.append(console.rsplit(":", 1)[0])
@@ -277,14 +273,17 @@ class Filter:
         """(for every text, for the service logs)."""
         values = self.values()
         got = self._compiled
-        if got[0] != values:
+        # Not by the values alone: whose they are can change without them,
+        # when an address of the allow-list becomes the other server's.
+        key = (self._key(), values)
+        if got[0] != key:
             theirs = self._theirs()
             may = {v.lower() for v in (
                 *self.cfg.allow_ips,
                 *configmod._split_list(self.cfg.forwarded_allow_ips))}
             both = {v.lower() for v in (*self._mine, *theirs)}
             got = self._compiled = (
-                values, _Hider(values, theirs), _Hider(
+                key, _Hider(values, theirs), _Hider(
                     [v for v in values
                      if v.lower() not in may or v.lower() in both], theirs))
         return got[1], got[2]
@@ -408,7 +407,8 @@ def _audit(f: Filter, d: dict) -> dict:
                      detail=MARK if e.get("detail") else "", diff="",
                      withheld=True)
         elif action.startswith(PEER_ACTIONS):
-            name = action.startswith("mirror:")
+            # A domain, or the server whose list was replaced: by its name.
+            name = action.startswith(("mirror:", "sync:"))
             e.update(target=(_no_address(f, e.get("target") or "") if name
                              else MARK if e.get("target") else ""),
                      detail=MARK if e.get("detail") else "", withheld=True)

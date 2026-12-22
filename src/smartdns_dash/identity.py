@@ -176,8 +176,9 @@ def activity_in_reach(cfg: Config) -> None:
                     _ACTIVITY_DAY.match(n) for n in os.listdir(folder)):
                 raise IdentityError(
                     f"{path} is a link, and nothing is deleted through one. "
-                    "Delete the days of the original's activity log in it by "
-                    "hand first")
+                    "Stop the dashboard (systemctl stop "
+                    "smartdns-dashboard), delete the days of the original's "
+                    "activity log in it by hand, and run this again")
 
 
 def forget_activity(cfg: Config) -> tuple[int, list[str]]:

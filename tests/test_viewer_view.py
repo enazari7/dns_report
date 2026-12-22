@@ -489,7 +489,8 @@ def _filter(**changed):
     ("connect to host 192.0.2.66 port 2222: refused",
      "connect to host •••: refused"),
     ("root@192.0.2.66: Permission denied", "•••: Permission denied"),
-    ("user peeruser9 is not known", "user ••• is not known"),
+    # The user goes with the address; alone it is a word like any other.
+    ("peeruser9 is a word", "peeruser9 is a word"),
     ("peer:192.0.2.66 by admin", "peer:••• by admin"),
     # Not these: another address, a time, a port, the public address.
     ("192.0.2.60 1.192.0.2.6 192.0.2.6.1 at 15:17:14 in 12:30",) * 2,
@@ -527,3 +528,35 @@ def test_the_own_ipv6_addresses_are_read_without_a_process(tmp_path):
     assert addresses.local_addresses_v6(str(p)) == ["2001:db8::61",
                                                     "fe80::61"]
     assert addresses.local_addresses_v6(str(tmp_path / "none")) == []
+
+
+def test_the_ssh_users_name_is_not_missing_all_over_the_page():
+    """`dns` and `smartdns` are likely names for it, and words of the page:
+    ids of checks, paths, texts. With the address it still goes."""
+    for user in ("dns", "smartdns"):
+        f = _filter(peer_ssh_user=user)
+        page = {"id": "dns", "text": "DNS answers, /etc/smartdns/domains.txt"}
+        assert f.view("health", page, refresh=False) == page
+        assert f.text(f"{user}@192.0.2.66: Permission denied") == (
+            "•••: Permission denied")
+
+
+def test_an_allowed_address_that_becomes_the_other_servers_is_hidden_as_such():
+    """Nothing new is withheld then, but it is somebody else's now: also
+    in the service logs, and with its port."""
+    f = _filter(peer_host="", peer_remote_hostname="",
+                peer_remote_public_ip="", allow_ips=["192.0.2.66"])
+    line = {"line": "192.0.2.66:4000 -> x"}
+    assert f.view("logs", line, refresh=False) == line      # a client's
+    f.cfg.peer_host = "192.0.2.66"
+    assert "192.0.2.66" not in str(f.view("logs", line, refresh=False))
+    assert "9443" not in f.text("cannot reach http://192.0.2.66:9443/x")
+
+
+def test_the_read_only_account_reads_which_list_was_replaced():
+    f = _filter(peer_name="BRAVO")
+    rows = [{"action": "sync:push", "actor": "admin", "target": t,
+             "detail": "to 192.0.2.66"} for t in ("BRAVO", "192.0.2.66")]
+    a, b = f.view("audit", {"entries": rows}, refresh=False)["entries"]
+    assert a["target"] == "BRAVO" and a["detail"] == "•••"
+    assert "192.0.2.66" not in str(b)

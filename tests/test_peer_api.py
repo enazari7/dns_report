@@ -1458,3 +1458,46 @@ def test_pairing_counts_as_a_test_where_the_hello_was_answered(two):
     n = len(two.net.sent)
     assert two.b.client.get("/api/peer/ready").json()["ok"]
     assert len(two.net.sent) == n + 1
+
+
+def test_a_comparison_that_was_due_is_made_after_a_restart(paired, wait_for):
+    """The other server was down when this one was changed, and then this
+    dashboard was restarted: nothing remembers that a comparison is due."""
+    from smartdns_dash.state import AppState
+    a = paired.a
+    assert a.client.get("/api/peer/diff").json()["in_sync"] is True
+    there = paired.net.at.pop((B_ADDR, B_PORT))
+    _apply_here(a)
+    assert wait_for(lambda: a.state.last_peer_diff is None), (
+        "that the two were the same is no longer known")
+    paired.net.at[(B_ADDR, B_PORT)] = there
+    new = AppState(load(a.cfg.path))
+
+    async def first_look():
+        task = asyncio.create_task(new._poll_peer())
+        for _ in range(200):
+            await asyncio.sleep(0.02)
+            if new.last_peer_diff:
+                break
+        task.cancel()
+    asyncio.run(first_look())
+    assert new.last_peer_diff["only_mine"] == [NEW]
+
+
+def test_a_server_only_known_by_name_is_not_asked_again_and_again(
+        two, monkeypatch):
+    """Not paired, and SSH never worked: the other list is pasted. Nothing
+    is tried in the background, and the preview does not promise it."""
+    from smartdns_dash.sources import peer as peermod
+    a, asked = two.a, []
+    _set(two.paths["a"], ("peer", "enabled", "true"), ("peer", "host", B_ADDR),
+         ("peer", "name", "BRAVO"))
+    a.cfg.peer_enabled, a.cfg.peer_host = True, B_ADDR
+    a.cfg.peer_name = "BRAVO"
+    monkeypatch.setattr(peermod, "fetch_via_ssh",
+                        lambda *x: asked.append(x) or "")
+    backup = os.path.basename(_apply_here(a)["backup"])
+    plan, _ = _restore(a, backup)
+    assert asked == [] and a.state._compare_due is False
+    assert "Compare servers afterwards" in plan["peer_reminder"]["en"]
+    assert "by themselves" not in plan["peer_reminder"]["en"]

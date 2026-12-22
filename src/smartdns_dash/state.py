@@ -1022,7 +1022,12 @@ class AppState:
 
     async def _poll_peer(self) -> None:
         """Somebody may have fixed a difference by hand. Nothing is asked of
-        the peer while the two are the same."""
+        the peer while the two are the same. Once at the start of a paired
+        one all the same: a comparison that was due when the dashboard
+        stopped is not known any more."""
+        if (not self.read_only and self.cfg.peer_enabled
+                and peerapi.link_of(self.cfg)):
+            self._compare_due = True
         while True:
             try:
                 await self._bg(self._recheck_peer)
@@ -1308,6 +1313,13 @@ class AppState:
             self._compare_due = (self.last_change is not before
                                  or self.write_lock.locked())
 
+    def compares_itself(self) -> bool:
+        """Whether the two lists can be compared without anybody's help:
+        paired, or the last test over SSH worked. Else the operator pastes
+        the other list, and nothing is tried in the background."""
+        return bool(peerapi.link_of(self.cfg)
+                    or (self.last_peer_test() or {}).get("ok"))
+
     def compare_soon(self) -> None:
         """This server's list was written, and the other one's was not:
         compare the two once, in the background, so that a difference shows
@@ -1316,6 +1328,10 @@ class AppState:
         it has once. From the event loop."""
         if self.read_only or not (self.cfg.peer_enabled
                                   and self.cfg.peer_host):
+            return
+        if (self.last_peer_diff or {}).get("in_sync"):
+            self.last_peer_diff = None      # it was of the list before
+        if not self.compares_itself():
             return
         self._compare_due = True
 

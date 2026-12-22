@@ -1571,8 +1571,9 @@ def create_app(cfg: Config) -> FastAPI:
         return {**plan.to_dict(), "restart_units": cfg.restart,
                 "update_script": cfg.update_script,
                 "backup_dir": cfg.backup_dir,
-                "peer_reminder": (i18n.restore_one_server(cfg.peer_name)
-                                  if cfg.peer_enabled else None)}
+                "peer_reminder": (i18n.restore_one_server(
+                    cfg.peer_name, state.compares_itself())
+                    if cfg.peer_enabled else None)}
 
     @app.post("/api/backups/restore")
     async def api_backup_restore(request: Request,
