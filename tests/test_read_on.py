@@ -1433,3 +1433,112 @@ def test_a_check_says_what_is_not_in_the_log_yet(cfg, monkeypatch):
     pathlib.Path(coll.status_path(cfg)).write_text(json.dumps(
         {"state": "recording", "updated": now - 20, "pid": os.getpid()}))
     assert overview.log_gaps(cfg, now)[0].t0 == now - 140
+
+
+def test_a_torn_line_does_not_hide_what_is_before_it(cfg):
+    """A log that ends in the middle of a line, after a power cut: what was
+    still to be read back of it is no longer time ago for that. And the next
+    line, in the same line of the file, is read."""
+    proxy = Proxy(cfg)
+    record(cfg)
+    dashboard(cfg)
+    proxy.log(200)
+    c = recorder(cfg, proxy.t)              # it reads nothing back
+    proxy.log(5)
+    c.read_log()
+    c.minute()
+    c.writer.close()
+    p = pathlib.Path(cfg.https_log)
+    lines = p.read_text().splitlines(True)
+    # Cut in the name, which so looks like one that goes on.
+    p.write_text("".join(lines[:-1]) + lines[-1].split(".example")[0])
+    proxy.log(1, 30, to=cfg.https_log)
+    proxy.log(1, 30, to=cfg.https_log)
+    c = record(cfg, proxy.t)
+    assert c.left == [] and recorded(cfg) == each_once(proxy)
+    dashboard(cfg)
+    torn = lines[-1].split("[")[-1].split("]")[0]        # nobody had read it
+    assert counted(cfg)[3] == each_once(proxy) - Counter([torn])
+
+
+def test_a_log_that_begins_with_zeroes_is_known_by_what_follows(cfg):
+    proxy = Proxy(cfg)
+    record(cfg)
+    dashboard(cfg)
+    for path in proxy.paths.values():
+        pathlib.Path(path).write_bytes(b"\0" * 3000)
+    proxy.log(30)
+    record(cfg)
+    dashboard(cfg)
+    proxy.log(5)
+    for path in proxy.paths.values():
+        truncated(path)
+    proxy.log(5)
+    c = record(cfg)
+    dashboard(cfg)
+    assert recorded(cfg) == each_once(proxy) and c.left == []
+    all_counted(cfg, proxy)
+
+
+def test_a_log_that_was_empty_then_turned_and_compressed(cfg):
+    """While nothing ran: the file at the path is the same, and empty again.
+    Only the .gz beside it says that there was more."""
+    import gzip
+    proxy = Proxy(cfg)
+    record(cfg)
+    proxy.log(20)
+    for p in proxy.paths.values():
+        data = pathlib.Path(p).read_bytes()
+        pathlib.Path(p + ".1.gz").write_bytes(gzip.compress(data))
+        os.truncate(p, 0)
+    n = len(proxy.names)
+    proxy.log(5)
+    c = record(cfg)
+    assert {e["why"] for e in c.left} == {"gone"}
+    assert recorded(cfg) == Counter(proxy.names[n:])
+    # One that was read before it was compressed is no news.
+    left = c.left
+    for p in proxy.paths.values():
+        data = pathlib.Path(p).read_bytes()
+        os.rename(p + ".1.gz", p + ".2.gz")
+        pathlib.Path(p + ".1.gz").write_bytes(gzip.compress(data))
+    assert record(cfg).left == left
+
+
+def test_a_log_turned_when_half_a_line_of_it_was_read(cfg):
+    """Every log begins like that half line: the copy is told from the ones
+    before it, and is not read again at the next start."""
+    proxy = Proxy(cfg)
+    proxy.log(5)
+    truncated(cfg.https_log)
+    c = recorder(cfg, T0 + 3600)
+    n = len(proxy.names)
+    line = proxy.line()
+    with open(cfg.https_log, "a") as fh:
+        fh.write(line[:11])
+    c.read_log()
+    with open(cfg.https_log, "a") as fh:
+        fh.write(line[11:])
+    os.rename(cfg.https_log + ".1", cfg.https_log + ".2")
+    truncated(cfg.https_log)
+    c.read_log()
+    c.minute()
+    c.writer.close()
+    record(cfg)
+    assert recorded(cfg) == Counter(proxy.names[n:])
+
+
+def test_a_stretch_that_cannot_be_read_is_not_tried_for_ever(cfg,
+                                                             monkeypatch):
+    proxy = Proxy(cfg)
+    record(cfg)
+    proxy.log(20)
+    c = recorder(cfg, T0 + 3600)
+    monkeypatch.setattr(slog._Piece, "read", lambda self, limit: None)
+    steps = 0
+    while c.tail.behind:
+        c._step_back()
+        steps += 1
+        assert steps < 10
+    assert {e["why"] for e in c.left} == {"gone"}
+    c.writer.close()
