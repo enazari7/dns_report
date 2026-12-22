@@ -46,8 +46,10 @@ import fcntl
 import gzip
 import heapq
 import ipaddress
+import itertools
 import json
 import math
+import operator
 import os
 import re
 import sqlite3
@@ -172,6 +174,7 @@ class Policy:
 
 def add_counts(db: sqlite3.Connection, more: Counter,
                slots: dict[int, Counter] | None = None) -> None:
+    """Add to what the file has counted."""
     if more:
         got = db.execute("SELECT v FROM meta WHERE k = 'counts'").fetchone()
         try:
@@ -402,6 +405,139 @@ def open_day(path: str, write: bool) -> sqlite3.Connection:
 
 
 # ----------------------------------------------------------------------
+# how far the proxy's logs are recorded
+# ----------------------------------------------------------------------
+#
+# The recorder goes on in the proxy's logs where the one before it stopped,
+# and no connection is recorded twice or lost, whenever it was killed. What
+# makes it so:
+#
+#   * A state (MultiTailer.state) says what of the logs is still to be read.
+#     States have a rising `seq`. The writer takes rows, and the state that
+#     has them read, in one step (Writer.add_conns).
+#   * Each day file keeps the state its connections were written with, in the
+#     same transaction (meta 'log_position'): what that state has read of
+#     this day is in the file, and nothing else is.
+#   * When every day's rows are written, and only then, the state goes into
+#     POSITION: what it has read is written, whatever its day.
+#
+# A kill between two days' transactions leaves the first day's state newer
+# than POSITION: the next start reads what lies between them for the other
+# days alone (Resume.again). After a power cut a day file may be older than
+# POSITION says (its last writes were not on the disk yet): the same, the
+# other way round.
+#
+# Beside each state is how many connections the file held with it. Another
+# number, or a newer day with connections and no state: a version before
+# 1.9.6 has recorded since, from the end of the logs on. Then this one too
+# begins at their ends; so it does without POSITION, which goes when the
+# recording is switched off (forget_position).
+POSITION = "position.json"
+LOG_POSITION = "log_position"           # the key in a day's meta table
+# Of so many of the newest days the last state is remembered. What is read
+# back is of three at the most; a clock that was ahead may have left others.
+STATES_KEPT = 12
+
+
+@dataclass
+class Resume:
+    """What a start finds out: the state to go on from (None: from the ends
+    of the logs), and what is to be read again for some days alone, as
+    [(older state, the days it is for; None: every day not named)]."""
+    state: dict | None = None
+    again: list[tuple[dict, set[str] | None]] = field(default_factory=list)
+    named: set[str] = field(default_factory=set)
+    # As in POSITION: {day: seq}, {day: connections}.
+    days: dict[str, int] = field(default_factory=dict)
+    conns: dict[str, int] = field(default_factory=dict)
+    seq: int = 0
+
+
+def position_path(base: str) -> str:
+    return os.path.join(base, POSITION)
+
+
+def read_position(base: str) -> dict | None:
+    try:
+        with open(position_path(base), encoding="utf-8") as fh:
+            got = json.load(fh)
+        ok = (got["v"] == 1 and type(got["seq"]) is int
+              and isinstance(got["live"], dict)
+              and isinstance(got["back"], dict)
+              and isinstance(got["days"], dict)
+              and isinstance(got["conns"], dict))
+        return got if ok else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def forget_position(base: str) -> None:
+    """Recording is off, on purpose: what the proxy logs from now on is not
+    read when it is on again."""
+    try:
+        os.unlink(position_path(base))
+    except OSError:
+        pass
+
+
+def _day_state(base: str, day: str) -> tuple[dict | None, int]:
+    """The state of a hot day, and how many connections it counted."""
+    db = open_day(hot_path(base, day), write=False)
+    try:
+        got = dict(db.execute("SELECT k, v FROM meta WHERE k IN (?, ?)",
+                              (LOG_POSITION, "counts")).fetchall())
+        state = json.loads(got[LOG_POSITION]) if LOG_POSITION in got else None
+        return state, int(json.loads(got.get("counts") or "{}").get(
+            "conns", 0))
+    finally:
+        db.close()
+
+
+def find_position(base: str) -> Resume:
+    """Where the recorder before this one stopped. From the ends of the logs
+    when that is not known, or when another version recorded since."""
+    out = Resume()
+    top = read_position(base)
+    states: dict[str, dict] = {}
+    foreign = False
+    for day, e in sorted(days(base).items(), reverse=True)[:STATES_KEPT]:
+        if e["kind"] != "hot":
+            continue
+        try:
+            state, n = _day_state(base, day)
+        except (*ERRORS, TypeError):
+            continue                # damaged: set aside at its next write
+        out.conns[day] = n
+        if state:
+            states[day] = state
+            out.seq = max(out.seq, state["seq"])
+        if top is None:
+            continue
+        known = {top["conns"].get(day), state["conns"] if state else None}
+        if n not in known and (n or known != {None}):
+            foreign = True
+    if top is None:
+        return out
+    out.seq = max(out.seq, top["seq"])
+    if foreign:
+        return out
+    out.days = {d: s["seq"] for d, s in states.items()}
+    newest = max([top, *states.values()], key=lambda s: s["seq"])
+    out.state = newest
+    for day in {*states, *top["days"]}:
+        state = states.get(day)
+        seq = state["seq"] if state else 0
+        # Written after POSITION was, or not on the disk as POSITION says.
+        if seq > top["seq"] or seq < top["days"].get(day, 0):
+            out.named.add(day)
+            if (state or top)["seq"] < newest["seq"]:
+                out.again.append((state or top, {day}))
+    if top["seq"] < newest["seq"]:
+        out.again.append((top, None))
+    return out
+
+
+# ----------------------------------------------------------------------
 # writing: the collector
 # ----------------------------------------------------------------------
 
@@ -553,6 +689,13 @@ class Writer:
         # rows for it are late too.
         self.frozen = ""
         self.written = {"dns": 0, "conn": 0}
+        # How far the proxy's logs are read with what is in memory here:
+        # {"live": ..., "back": ...}, or None if nobody says (add_conns).
+        self.logs: dict | None = None
+        self.seq = 0
+        self._days_at: dict[str, int] = {}
+        self._conns: dict[str, int] = {}
+        self._saved: dict | None = None
         # Hours that cannot be merged, their file being damaged, and why.
         self.broken: dict[int, str] = {}
 
@@ -587,6 +730,30 @@ class Writer:
             self._conn[(hour, ip)].append(
                 (rest, sni, min(down, 0xFFFFFFFF), min(up, 0xFFFFFFFF), dur,
                  result))
+
+    def add_conns(self, rows: list[tuple], **logs: dict) -> None:
+        """Connections from the proxy's logs, (end, address, name, down, up,
+        seconds, result) each, and with them how far the logs are read now
+        (`live`, `back`): in one step, so that a flush at any moment has
+        both or none."""
+        ready = [(divmod(int(ts), 3600), ip, sni, min(down, 0xFFFFFFFF),
+                  min(up, 0xFFFFFFFF),
+                  min(int(max(0.0, seconds) * 10), 0xFFFFFFFF), result)
+                 for ts, ip, sni, down, up, seconds, result in rows]
+        with self._lock:
+            for (hour, rest), ip, *row in ready:
+                if self._pending >= self.max_pending:
+                    self.dropped += 1
+                    continue
+                self._pending += 1
+                self._conn[(hour, ip)].append((rest, *row))
+            if logs:
+                self.logs = {**(self.logs or {}), **logs}
+
+    def go_on(self, at: Resume) -> None:
+        """The states written from now on follow those of `at`."""
+        self.seq, self._days_at = at.seq, dict(at.days)
+        self._conns = dict(at.conns)
 
     @property
     def pending(self) -> int:
@@ -657,6 +824,12 @@ class Writer:
             self._dns = defaultdict(Counter)
             self._conn = defaultdict(list)
             self._pending = 0
+            logs = self.logs
+        state = None
+        if logs is not None and logs != self._saved:
+            self.seq += 1
+            state = {"v": 1, "seq": self.seq, **logs}
+        kept = False
         by_day: dict[str, list] = defaultdict(list)
         for kind, got in (("dns", dns), ("conn", conn)):
             for (hour, ip), rows in got.items():
@@ -675,22 +848,49 @@ class Writer:
                                  for kind, _, _, rows in items)
                 continue
             try:
-                n += self._write_day(day, items)
+                n += self._write_day(day, items, state)
             except (sqlite3.Error, OSError) as exc:
                 failed = failed or exc
                 self._keep(items)
+                kept = True
             except ERRORS as exc:
                 # The rows themselves cannot be written: trying them again
                 # would keep every later one out as well.
                 failed = failed or exc
                 self.unwritten += sum(len(rows) for _, _, _, rows in items)
         self._recounted()
+        if state is not None and not kept:
+            self._write_position(state)
+            self._saved = logs
         if failed is not None:
             raise failed
         return n
 
-    def _write_day(self, day: str, items: list) -> int:
-        """One day's rows, in one transaction: all of them, or none."""
+    def _write_position(self, state: dict) -> None:
+        for d in (self._days_at, self._conns):
+            for day in sorted(d)[:-STATES_KEPT]:
+                del d[day]
+        path = position_path(self.base)
+        with open(path + ".tmp", "w", encoding="utf-8") as fh:
+            os.chmod(path + ".tmp", 0o600)
+            json.dump({**state, "days": self._days_at,
+                       "conns": self._conns}, fh)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(path + ".tmp", path)
+
+    def _is_in(self, day: str, state: dict | None) -> bool:
+        """After a write that failed: whether it is in the file all the
+        same. A disk may refuse the last step of one that is done."""
+        try:
+            got = _day_state(self.base, day)[0] if state else None
+        except (*ERRORS, TypeError):
+            return False
+        return got is not None and got["seq"] == state["seq"]
+
+    def _write_day(self, day: str, items: list, state: dict | None) -> int:
+        """One day's rows, in one transaction: all of them, or none; with
+        them the state of the proxy's logs they come from."""
         for again in (True, False):
             try:
                 d = self.day(day)
@@ -698,21 +898,44 @@ class Writer:
                 try:
                     n = self._write(d, _by_start(day, items) if d.starts
                                     else items)
+                    conns = self._write_state(d, items, state)
                     d.db.execute("COMMIT")
                 except BaseException:
                     _rollback(d.db)
                     raise
-                for kind in self.written:
-                    self.written[kind] += sum(
-                        len(rows) for k, _, _, rows in items if k == kind)
+                self._count(day, items, state, conns)
                 return n
             except ERRORS as exc:
                 # What this knew of the file (ids, parts) may not be in it.
                 self._forget(day)
+                if any(kind == "conn" for kind, *_ in items) and \
+                        self._is_in(day, state):
+                    self._count(day, items, state, None)
+                    return sum(len(rows) for *_, rows in items)
                 if not (again and isinstance(exc, sqlite3.Error)
                         and damaged(exc) and self._set_aside(day)):
                     raise
         raise AssertionError("not reached")
+
+    def _write_state(self, d: _Day, items: list, state: dict | None
+                     ) -> int | None:
+        """The state, if it has rows of this day. Returns how many
+        connections the file has counted with them."""
+        if state is None or not any(kind == "conn" for kind, *_ in items):
+            return None
+        got = d.db.execute("SELECT v FROM meta WHERE k = 'counts'").fetchone()
+        conns = int(json.loads(got[0]).get("conns", 0))
+        d.db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)",
+                     (LOG_POSITION, json.dumps({**state, "conns": conns})))
+        return conns
+
+    def _count(self, day: str, items: list, state: dict | None,
+               conns: int | None) -> None:
+        for kind in self.written:
+            self.written[kind] += sum(
+                len(rows) for k, _, _, rows in items if k == kind)
+        if conns is not None:
+            self._days_at[day], self._conns[day] = state["seq"], conns
 
     def _forget(self, day: str) -> None:
         r = self._recounts.pop(day, None)
@@ -1049,6 +1272,18 @@ def _like(domain: str) -> str:
         "_", "\\_")
 
 
+def _one_hour(blobs: list[bytes]) -> Iterable[tuple]:
+    """The DNS rows of an address and hour, from all of its parts, as
+    _merge_hour makes them one."""
+    if len(blobs) == 1:
+        return DNS_ROW.iter_unpack(zlib.decompress(blobs[0]))
+    total: Counter = Counter()
+    for blob in blobs:
+        for *key, count in DNS_ROW.iter_unpack(zlib.decompress(blob)):
+            total[tuple(key)] += count
+    return ((*key, min(n, 0xFFFF)) for key, n in total.items())
+
+
 class HotDay:
     """One hot day, read only."""
 
@@ -1161,14 +1396,23 @@ class HotDay:
             return (cancelled is not None
                     and blobs % self.CANCEL_EVERY == 0 and cancelled())
         for where_, args_ in slices(q.t0, q.t1):
-            for ipid, hour, blob in self.db.execute(
-                    f"SELECT ip, hour, rows FROM dns WHERE {where_}", args_):
-                if stop():
-                    return
+            # An hour that is not merged yet is in several parts, and a
+            # minute may be in two of them: one row all the same, as it will
+            # be when the hour is merged.
+            for (ipid, hour), parts in itertools.groupby(self.db.execute(
+                    "SELECT ip, hour, rows FROM dns "
+                    f"WHERE {where_} ORDER BY hour, ip, part"
+                    if some is None else "SELECT ip, hour, rows FROM dns "
+                    f"WHERE {where_} ORDER BY ip, hour, part", args_),
+                    key=operator.itemgetter(0, 1)):
+                blobs_ = []
+                for *_, blob in parts:
+                    if stop():
+                        return
+                    blobs_.append(blob)
                 base = hour * 3600
                 ip = ip_of(ipid)
-                for nid, minute, qtype, flags, count in DNS_ROW.iter_unpack(
-                        zlib.decompress(blob)):
+                for nid, minute, qtype, flags, count in _one_hour(blobs_):
                     ts = base + minute * 60
                     if not q.t0 - 59 <= ts < q.t1:
                         continue
@@ -1694,11 +1938,117 @@ def aside(base: str) -> list[tuple[str, str]]:
     return [(m.group(1), os.path.join(folder, n)) for m, n in got if m]
 
 
+# Old days are archived at the hour of the server's day in which it has the
+# least to do; until its days have shown which one, at this one.
+QUIET_HOUR = 4
+
+
+def quiet_hour(base: str, have: dict[str, dict], today: str) -> int:
+    """The hour of the server's clock with the fewest rows, from what its
+    last days counted per half hour. Of whole days alone: one with a day
+    before it."""
+    hours: Counter = Counter()
+    whole = [d for d, e in sorted(have.items()) if e["kind"] == "hot"
+             and d < today and day_of(_utc_midnight(d) - 1) in have][-7:]
+    for day in whole:
+        got = slot_counts(hot_path(base, day))
+        for i in range(SLOTS) if got else ():
+            at = time.localtime(_utc_midnight(day) + i * SLOT_S).tm_hour
+            hours[at] += got["answers"][i] + got["conns"][i]
+    if not hours:
+        return QUIET_HOUR
+    return min(range(24), key=lambda h: (hours[h], (h - QUIET_HOUR) % 24))
+
+
+@dataclass
+class Pace:
+    """How fast fast days that are old enough are archived. One at the
+    quietest hour of the day; one after the other with STEADY_S between them
+    when more than FEW wait (fewer fast days were asked for), when one has
+    waited LATE_DAYS, or when the disk gets full (`need`). The size limit
+    never waits. `more`: the next one is to be done after STEADY_S."""
+    need: bool = False
+    more: bool = False
+    FEW = 3
+    LATE_DAYS = 2
+    STEADY_S = 300
+
+
+class Clock:
+    """What time it is for what is too old. A clock set far ahead must not
+    delete the log: a jump of more than STEP_S is not believed before the
+    clock has gone on from there for HELD_S. Until then time goes on from the
+    last time that was known, at its normal pace. So it does after the server
+    was really off for long: what is too old then goes HELD_S later.
+
+    In CLOCK: `ok`, the time believed at the last look; `wall`, the clock's
+    then; `held`, for how long it has gone on so."""
+    FILE = "clock.json"
+    STEP_S = 86400
+    HELD_S = 3 * 86400
+
+    def __init__(self, base: str, timer: Callable[[], float] = time.monotonic):
+        self.path = os.path.join(base, self.FILE)
+        self.timer = timer
+        self._at: float | None = None
+
+    def _read(self) -> dict | None:
+        try:
+            with open(self.path, encoding="utf-8") as fh:
+                got = json.load(fh)
+            return {k: float(got[k]) for k in ("ok", "wall", "held")}
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    def look(self, wall: float) -> float:
+        """The time to go by, without a trace: for what is only shown."""
+        was = self._read()
+        if was is None:
+            return wall
+        ok = was["ok"] + min(max(0.0, wall - was["wall"]), self.STEP_S)
+        return ok if wall - ok > self.STEP_S else wall
+
+    def left(self) -> float:
+        """How long the clock has to go on so to be believed."""
+        return max(0.0, self.HELD_S - (self._read() or {"held": 0.0})["held"])
+
+    def now(self, wall: float, newest: str = "") -> float:
+        """The time to go by, noted. `newest`: the last day kept, the only
+        thing known at the first look of all."""
+        at, before = self.timer(), self._at
+        self._at = at
+        was = self._read()
+        if was is None:
+            ok = min(wall, _utc_midnight(newest) + 86400) if newest else wall
+            was = {"ok": ok, "wall": ok, "held": 0.0}
+        moved = wall - was["wall"]
+        if before is not None:
+            passed = max(0.0, at - before)
+            steady = abs(moved - passed) <= 600
+        else:
+            # Another process looked last: only the clock itself says how
+            # long ago.
+            passed = moved if 0 <= moved <= self.STEP_S else 0.0
+            steady = moved >= 0 and was["wall"] - was["ok"] > self.STEP_S
+        ok, held = was["ok"] + passed, 0.0
+        if wall - ok > self.STEP_S:
+            held = was["held"] + passed if steady else 0.0
+        if wall - ok <= self.STEP_S or held >= self.HELD_S:
+            ok, held = wall, 0.0
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            os.chmod(tmp, 0o600)
+            json.dump({"ok": ok, "wall": wall, "held": held}, fh)
+        os.replace(tmp, self.path)
+        return ok
+
+
 def housekeeping(base: str, now: float, pol: Policy, disk_total: int,
                  open_days: Iterable[str] | Callable[[], Iterable[str]] = (),
                  level: int = 6,
                  between: Callable[[str], None] = lambda day: None,
-                 skip: Iterable[str] = ()) -> list[dict]:
+                 skip: Iterable[str] = (), pace: Pace | None = None,
+                 clock: Clock | None = None) -> list[dict]:
     """See _housekeeping. One at a time: the recorder does it while it
     records, the dashboard while it does not; if one is at it, the other
     leaves it (and returns nothing)."""
@@ -1712,20 +2062,22 @@ def housekeeping(base: str, now: float, pol: Policy, disk_total: int,
         except BlockingIOError:
             return []
         return _housekeeping(base, now, pol, disk_total, open_days, level,
-                             between, skip)
+                             between, skip, pace, clock)
     finally:
         os.close(fd)
 
 
 def _housekeeping(base: str, now: float, pol: Policy, disk_total: int,
                   open_days, level: int, between: Callable[[str], None],
-                  skip: Iterable[str]) -> list[dict]:
+                  skip: Iterable[str], pace: Pace | None = None,
+                  clock: Clock | None = None) -> list[dict]:
     """What the policy says to do with what is kept, in this order:
 
     1. delete days older than `keep_days`;
-    2. archive fast days older than `hot_days`, a day late (HOT_EXTRA);
-    3. over the size limit, with delete-oldest: delete the oldest archived
-       days until it fits;
+    2. archive fast days older than `hot_days`, a day late (HOT_EXTRA): all
+       of them, or with a `pace` as it says;
+    3. over the size limit: archive those that wait, then, with
+       delete-oldest, delete the oldest archived days until it fits;
     4. still over it (only fast days left, or the stop policy): archive the
        oldest fast days early. That halves them and deletes nothing.
 
@@ -1737,7 +2089,9 @@ def _housekeeping(base: str, now: float, pol: Policy, disk_total: int,
     that day's alone: it stays as it is, the list says "failed" and why, and
     the others go on. `between`: see archive_day."""
     done: list[dict] = []
-    today = _utc_midnight(day_of(now))
+    have = days(base)
+    trusted = clock.now(now, max(have, default="")) if clock else now
+    today = _utc_midnight(day_of(trusted))
     leave = set(skip)
 
     def busy(day: str) -> bool:
@@ -1749,7 +2103,6 @@ def _housekeeping(base: str, now: float, pol: Policy, disk_total: int,
         done.append({"day": day, "action": "failed", "why": said(exc),
                      "what": what, "damaged": damaged(exc)})
     _drop_tmp(base)
-    have = days(base)
 
     def archive(day: str, why: str) -> dict | None:
         try:
@@ -1780,19 +2133,44 @@ def _housekeeping(base: str, now: float, pol: Policy, disk_total: int,
     for day in sorted({d for d, _ in aside(base)} - set(have)):
         if age(day) >= pol.keep_days:
             delete(day, "older than the days to keep")
+    due = []
     for day, info in sorted(have.items()):
         if age(day) >= pol.keep_days:
             delete(day, "older than the days to keep")
-        elif age(day) >= pol.hot_days + HOT_EXTRA and info["kind"] == "hot" \
-                and not busy(day):
+        elif age(day) >= pol.hot_days + HOT_EXTRA and info["kind"] == "hot":
+            due.append(day)
+
+    def archive_due(enough: Callable[[], bool]) -> None:
+        for day in list(due):
+            if busy(day):
+                continue
+            due.remove(day)
             archive(day, "older than the fast days")
+            if enough():
+                break
+
+    def hurry() -> bool:
+        waiting = [d for d in due if not busy(d)]
+        return bool(waiting) and (
+            pace.need or len(waiting) > pace.FEW or age(waiting[0])
+            >= pol.hot_days + HOT_EXTRA + pace.LATE_DAYS)
+    if pace is None:
+        archive_due(lambda: False)
+    elif due:
+        if hurry() or time.localtime(now).tm_hour == quiet_hour(
+                base, have, day_of(trusted)):
+            # One: that is one that could be.
+            archive_due(lambda: done[-1]["action"] == "archived")
+        pace.more = hurry()
     limit = pol.limit(disk_total)
     if not limit:
         return done
-    have = days(base)
     # As store.disk counts: everything of the log, so that what this frees
     # is what the recorder needs to go on.
-    total = dir_bytes(base)
+    if due and dir_bytes(base) > limit:
+        # Before a day is deleted: those that only wait for their hour.
+        archive_due(lambda: dir_bytes(base) <= limit)
+    have, total = days(base), dir_bytes(base)
     if total > limit and pol.at_limit == "delete-oldest":
         for day in sorted(d for d, e in have.items()
                           if e["kind"] == "archive"):
@@ -1841,14 +2219,18 @@ def dir_bytes(base: str) -> int:
     return total
 
 
-def tidy(cfg, now: float | None = None) -> list[dict]:
+def tidy(cfg, now: float | None = None, pace: Pace | None = None,
+         clock: Clock | None = None) -> list[dict]:
     """Housekeeping when nothing records: no day is open."""
     base = cfg.activity_dir
     if not os.path.isdir(base):
         return []
-    total = disk(base, cfg.activity_max_disk_percent)["total_bytes"]
+    d = disk(base, cfg.activity_max_disk_percent)
+    pace = pace or Pace()
+    pace.need = d["near"] == "disk"
     return housekeeping(base, time.time() if now is None else now,
-                        Policy.of(cfg), total)
+                        Policy.of(cfg), d["total_bytes"], pace=pace,
+                        clock=clock or Clock(base))
 
 
 def disk(base: str, max_percent: float, pol: Policy | None = None) -> dict:

@@ -125,8 +125,13 @@ def _switch(cfg, on: bool, audit: Callable) -> int:
         print("note: only the operator can search it in the panel. An "
               "account that sees the log and nothing else:\n"
               "  smartdns-dashboard logs-account set", file=sys.stderr)
-    return _write(cfg, ch.changes, audit, ch.action, cfg.activity_dir,
-                  "; ".join([ch.detail, *ch.said]))
+    rc = _write(cfg, ch.changes, audit, ch.action, cfg.activity_dir,
+                "; ".join([ch.detail, *ch.said]))
+    if not on and rc == 0:
+        # Also when the dashboard is not running: what comes from now on is
+        # not to be read afterwards.
+        store.forget_position(cfg.activity_dir)
+    return rc
 
 
 def _set(cfg, args, audit: Callable) -> int:

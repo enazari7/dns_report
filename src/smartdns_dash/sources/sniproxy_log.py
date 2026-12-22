@@ -22,8 +22,12 @@ opposite, flip ``TX_IS_FROM_ORIGIN`` below and nothing else changes.
 
 from __future__ import annotations
 
+import errno
+import hashlib
 import os
 import re
+import secrets
+import stat
 import time
 from collections.abc import Callable, Iterable
 from datetime import datetime
@@ -129,6 +133,175 @@ def parse_line(line: str, source: str = "") -> dict | None:
     return rec
 
 
+MAX_LINE = 8192
+HEAD_BYTES = 256
+# How much of what was written while nobody read is read afterwards, of each
+# log: at most so many hours up to its last line, and so many bytes.
+BACK_MAX_S = 86400
+BACK_MAX_BYTES = 1 << 30
+# A file nobody has seen yet is newer than what was read if its first line
+# is not older than the last one read, by more than this.
+BACK_SLACK_S = 60
+# What logrotate adds to a name: .1, -20261223, -2026122314. Not .gz.
+_ROTATED = re.compile(r"[.-][0-9][0-9._-]*")
+KNOWN_KEPT = 8
+
+
+def _digest(head: bytes) -> str:
+    return hashlib.blake2b(head, digest_size=8).hexdigest() if head else ""
+
+
+def _line_end(fd: int, size: int) -> int:
+    """Where the last whole line in the first `size` bytes ends."""
+    lo = max(0, size - MAX_LINE)
+    i = os.pread(fd, size - lo, lo).rfind(b"\n")
+    return lo + i + 1 if i >= 0 else size if lo else 0
+
+
+def _ts_from(fd: int, at: int, to: int,
+             parse: Callable[..., dict | None] = parse_line
+             ) -> tuple[float | None, int]:
+    """The time of the first whole line from `at` on that is one, and where
+    it begins. At `at` a line begins, or the rest of one that is none."""
+    data = os.pread(fd, max(0, min(8 * MAX_LINE, to - at)), at)
+    for line in data.split(b"\n")[:-1]:
+        rec = parse(line.decode("utf-8", "replace"))
+        if rec:
+            return rec["ts"], at
+        at += len(line) + 1
+    return None, at
+
+
+class _File:
+    """One log file held open, read up to `pos`; `buf` is the last line, not
+    finished yet. `id` names it for good, also after a restart: its inode
+    may be used again, and the hash of its head grows with the file."""
+
+    def __init__(self, fd: int, at: int = 0, name: str = ""):
+        st = os.fstat(fd)
+        self.fd, self.ino = fd, (st.st_dev, st.st_ino)
+        self.pos, self.buf = at, b""
+        self.id = name or f"{st.st_ino:x}.{secrets.token_hex(4)}"
+        self.head, self.hash = b"", ""
+        self.grow()
+
+    def grow(self) -> None:
+        """The fingerprint, as long as the file is short."""
+        if len(self.head) < HEAD_BYTES:
+            self.head = os.pread(self.fd, HEAD_BYTES, 0)
+            self.hash = _digest(self.head)
+
+    def same_head(self) -> bool:
+        now = os.pread(self.fd, len(self.head), 0)
+        n = min(len(self.head), len(now))
+        return now[:n] == self.head[:n]
+
+    def read(self) -> bytes:
+        """What is there after `pos`, which stays where it is."""
+        out, at = [], self.pos
+        while chunk := os.pread(self.fd, 1 << 20, at):
+            out.append(chunk)
+            at += len(chunk)
+        return b"".join(out)
+
+    def mark(self) -> dict:
+        """Where it is read to, by whole lines."""
+        return {"id": self.id, "ino": self.ino[1], "n": len(self.head),
+                "h": self.hash, "at": self.pos - len(self.buf)}
+
+    def close(self) -> None:
+        try:
+            os.close(self.fd)
+        except OSError:
+            pass
+
+
+class _Piece:
+    """A stretch of a log file, by whole lines, that is still to be read."""
+
+    def __init__(self, fd: int, mark: dict, at: int, to: int, parse=parse_line):
+        self.fd, self.at, self.to = fd, at, to
+        self.id, self.ino = mark["id"], mark["ino"]
+        # By the head it was found by, not by what is there now: the file
+        # may be truncated at any moment.
+        self.n, self.hash = mark.get("n") or 0, mark.get("h") or ""
+        if not self.n:
+            head = os.pread(fd, HEAD_BYTES, 0)
+            self.n, self.hash = len(head), _digest(head)
+        self.ts = _ts_from(fd, at, to, parse)[0] or 0.0
+
+    def mark(self) -> dict:
+        return {"id": self.id, "ino": self.ino, "n": self.n, "h": self.hash,
+                "at": self.at, "to": self.to}
+
+    def read(self, limit: int) -> bytes | None:
+        """The next whole lines, about `limit` bytes; None: the file is not
+        what it was any more (truncated in place)."""
+        data = os.pread(self.fd, min(max(limit, 2 * MAX_LINE),
+                                     self.to - self.at), self.at)
+        # After the read: if its head is still there, so was what was read.
+        if _digest(os.pread(self.fd, self.n, 0)) != self.hash or not data:
+            return None
+        if self.at + len(data) < self.to:
+            # A line longer than all this is corruption, not a record.
+            data = data[:data.rfind(b"\n") + 1] or data
+        self.at += len(data)
+        return data
+
+    def close(self) -> None:
+        try:
+            os.close(self.fd)
+        except OSError:
+            pass
+
+
+def _without(xs: list, ys: list) -> list[tuple[int, int | None]]:
+    """The stretches `xs` of a file, less the stretches `ys` ((from, to); to
+    None: up to its end)."""
+    out = []
+    end = float("inf")
+    for lo, hi in xs:
+        top = end if hi is None else hi
+        for a, b in sorted(ys, key=lambda y: y[0]):
+            if a >= top or lo >= top:
+                break
+            if a > lo:
+                out.append((lo, a))
+            lo = max(lo, end if b is None else b)
+        if lo < top:
+            out.append((lo, hi))
+    return out
+
+
+def _todo(state: dict, label: str) -> dict[str, tuple[dict, list]]:
+    """What a state says is still to be read of one log: {file id: (its
+    mark, [(from, to), ...])}."""
+    out: dict[str, tuple[dict, list]] = {}
+    for m in (state.get("back") or {}).get(label) or []:
+        out.setdefault(m["id"], (m, []))[1].append((m["at"], m["to"]))
+    for m in ((state.get("live") or {}).get(label) or {}).get("files") or []:
+        got = out.get(m["id"])
+        out[m["id"]] = (m, [*(got[1] if got else []), (m["at"], None)])
+    return out
+
+
+def read_between(old: dict, new: dict) -> dict[str, list[dict]]:
+    """What was read from one state to a later one, as {log: [marks with
+    from ("at") and to]}. A file only the later one names is newer than the
+    earlier one; one only the earlier one names was read to its end."""
+    out: dict[str, list[dict]] = {}
+    for label in old.get("live") or {}:
+        a, b = _todo(old, label), _todo(new, label)
+        for name in [*a, *(n for n in b if n not in a)]:
+            mark, xs = a.get(name) or (b[name][0], [(0, None)])
+            # The longer head tells the file better.
+            if name in b and b[name][0]["n"] > mark["n"]:
+                mark = b[name][0]
+            for lo, hi in _without(xs, b[name][1] if name in b else []):
+                out.setdefault(label, []).append({**mark, "at": lo, "to": hi})
+    return out
+
+
 class Tailer:
     """Rotation-safe incremental reader for one file.
 
@@ -140,7 +313,9 @@ class Tailer:
       the size drops below our read position, which catches it.
     * **copytruncate, same size** - size and inode both look unchanged. Size
       comparison alone misses this, so we also fingerprint the first bytes of
-      the file: if the head changed, it is not the same log any more.
+      the file: if the head changed, it is not the same log any more. What was
+      written before the truncation and not read yet is in logrotate's copy
+      beside it, found by the same head.
 
     Partial trailing lines are buffered until the newline arrives, so a record
     read mid-write is never parsed as a truncated line.
@@ -152,75 +327,78 @@ class Tailer:
 
     Note the ``from_end`` semantics: with the default True, content already in
     the file when the tailer first opens it is deliberately skipped - this is a
-    live feed, not a backfill. Use ``tail_last()`` for history.
+    live feed, not a backfill. Use ``tail_last()`` for history, and
+    ``MultiTailer.resume()`` to go on where a run before this one stopped.
     """
 
-    HEAD_BYTES = 256
+    HEAD_BYTES = HEAD_BYTES
     OLD_QUIET_S = 60
     OLD_MAX_S = 900
 
     def __init__(self, path: str, label: str = "", from_end: bool = True,
-                 max_line: int = 8192,
+                 max_line: int = MAX_LINE,
                  parse: Callable[..., dict | None] = parse_line):
         self.path = path
         self.parse = parse
         self.label = label or os.path.basename(path)
         self.from_end = from_end
         self.max_line = max_line
-        self._fh = None
-        self._ino: tuple[int, int] | None = None
-        self._pos = 0
-        self._head = b""
-        self._buf = ""
+        self._cur: _File | None = None
+        # The last file, after an error in reading it: to go on in it.
+        self._again: _File | None = None
         self.error: str | None = None
         self.bytes_read = 0
         self.lines_seen = 0
         self.lines_unparsed = 0
         self.rotations = 0
-        # The file before a rename, still read: [handle, partial line,
-        # when it last grew, when it was renamed] (time.monotonic).
+        # When the last line read was written; before there is one, the last
+        # line that was there, or now.
+        self.last_ts: float | None = None
+        # The file before a rename, still read: [file, when it last grew,
+        # when it was renamed] (time.monotonic).
         self._old: list | None = None
+        # The heads ({"n", "h"}) of the files beside it that were there
+        # already, or that it was: none of them is a new one to a next run.
+        self._known: list[dict] = []
 
     # -- internals -----------------------------------------------------
-    def _read_head(self) -> bytes:
-        try:
-            with open(self.path, "rb") as fh:
-                return fh.read(self.HEAD_BYTES)
-        except OSError:
-            return b""
-
     def _open(self, seek_end: bool) -> None:
-        self._close()
         try:
-            # Held open across calls so the read offset survives; closed by
-            # _close() on rotation or shutdown. A context manager cannot
-            # express that.
-            fh = open(self.path, encoding="utf-8",  # noqa: SIM115
-                      errors="replace")
+            fd = os.open(self.path, os.O_RDONLY | os.O_CLOEXEC)
         except OSError as exc:
             self.error = f"{self.path}: {exc.strerror or exc}"
+            if exc.errno == errno.ENOENT:
+                self.from_end = False   # all that will be in it is new
             return
-        st = os.fstat(fh.fileno())
-        self._fh = fh
-        self._ino = (st.st_dev, st.st_ino)
-        self._buf = ""
-        if seek_end:
-            fh.seek(0, os.SEEK_END)
-        self._pos = fh.tell()
-        self._head = self._read_head()
-        self.error = None
+        f, was, self._again = _File(fd), self._again, None
+        size = os.fstat(fd).st_size
+        if was is not None:
+            if was.ino == f.ino and size >= was.pos and \
+                    f.head[:len(was.head)] == was.head:
+                f = _File(fd, was.pos - len(was.buf), was.id)
+        elif seek_end:
+            f.pos = _line_end(fd, size)
+        self._cur, self.error = f, None
+        if self.last_ts is None:
+            self.last_ts = self._last_before(fd, f.pos) or time.time()
+            beside = self._beside()
+            self._know([_File(x) for x in beside])
+            _close_all(beside)
 
-    def _close(self) -> None:
-        if self._fh is not None:
-            try:
-                self._fh.close()
-            except OSError:
-                pass
-        self._fh = None
-        self._ino = None
+    def _know(self, files: list[_File]) -> None:
+        for f in files:
+            if f.hash and f.hash not in [k["h"] for k in self._known]:
+                self._known.append({"n": len(f.head), "h": f.hash})
+        self._known = self._known[-KNOWN_KEPT:]
 
-    def _rotated(self) -> bool:
-        return self._rotation() is not None
+    def _last_before(self, fd: int, at: int) -> float | None:
+        """When the last whole line before `at` was written."""
+        lo = max(0, at - MAX_LINE)
+        for line in reversed(os.pread(fd, at - lo, lo).split(b"\n")):
+            rec = self.parse(line.decode("utf-8", "replace"))
+            if rec:
+                return rec["ts"]
+        return None
 
     def _rotation(self) -> str | None:
         """"moved" (renamed: a new file at the path), "replaced" (the same
@@ -228,61 +406,49 @@ class Tailer:
         try:
             st = os.stat(self.path)
         except OSError:
-            return None
-        if self._ino != (st.st_dev, st.st_ino):
+            st = None
+        f = self._cur
+        if st is not None and f.ino != (st.st_dev, st.st_ino):
             return "moved"
-        return "replaced" if self._replaced(st) else None
-
-    def _replaced(self, st: os.stat_result) -> bool:
-        if st.st_size < self._pos:
-            return True                      # truncated and shrank
-        # Same inode, same-or-larger size. Appending never rewrites bytes that
-        # are already there, so compare only the prefix the two have in common:
-        # if those bytes changed, the content was replaced, not extended.
-        if self._head and self._pos > 0:
-            head_now = self._read_head()
-            n = min(len(self._head), len(head_now))
-            if n and head_now[:n] != self._head[:n]:
-                return True
-        return False
+        # Appending never rewrites bytes that are already there, so if those
+        # changed, the content was replaced, not extended.
+        if os.fstat(f.fd).st_size < f.pos or (f.pos and not f.same_head()):
+            return "replaced"
+        return None
 
     def _drain_old(self) -> list[dict]:
         """What was written to the file before the rename, since the last
         look; it is closed once it has been quiet long enough."""
         if self._old is None:
             return []
-        fh, buf, grew, since = self._old
-        try:
-            chunk = fh.read()
-        except OSError:
-            chunk = ""
+        f, grew, since = self._old
         now = time.monotonic()
-        out: list[dict] = []
+        try:
+            chunk = f.read()
+        except OSError:
+            chunk = b""
+        out = self._take(f, chunk)
         if chunk:
-            grew = now
-            self.bytes_read += len(chunk)
-            out, buf = self._records(buf + chunk)
+            self._old[1] = grew = now
         if now - grew >= self.OLD_QUIET_S or now - since >= self.OLD_MAX_S:
-            if buf.strip():                     # its last line, unfinished
-                out += self._records(buf + "\n")[0]
-            try:
-                fh.close()
-            except OSError:
-                pass
+            out += self._last_line(f)
+            f.close()
             self._old = None
-        else:
-            self._old = [fh, buf, grew, since]
         return out
 
-    def _records(self, data: str) -> tuple[list[dict], str]:
+    def _last_line(self, f: _File) -> list[dict]:
+        """The end of a file nobody writes any more, without a line's end."""
+        return self._records(f.buf + b"\n")[0] if f.buf.strip() else []
+
+    def _records(self, data: bytes) -> tuple[list[dict], bytes]:
         """The records of the whole lines in `data`, and what is left."""
-        lines = data.split("\n")
-        rest = lines.pop()  # incomplete trailing line
+        cut = data.rfind(b"\n") + 1
+        rest = data[cut:]  # incomplete trailing line
         if len(rest) > self.max_line:
             # A line this long is corruption, not a record. Drop it.
-            rest = ""
+            rest = b""
         out: list[dict] = []
-        for line in lines:
+        for line in data[:cut].decode("utf-8", "replace").split("\n"):
             if not line.strip():
                 continue
             self.lines_seen += 1
@@ -293,58 +459,72 @@ class Tailer:
             out.append(rec)
         return out, rest
 
+    def _take(self, f: _File, chunk: bytes) -> list[dict]:
+        """`chunk`, read from the file's `pos` on, is used."""
+        if not chunk:
+            return []
+        f.pos += len(chunk)
+        f.grow()
+        self.bytes_read += len(chunk)
+        out, f.buf = self._records(f.buf + chunk)
+        if out:
+            self.last_ts = out[-1]["ts"]
+        return out
+
     # -- public --------------------------------------------------------
     def read_new(self) -> list[dict]:
         """Return records appended since the last call."""
-        old = self._drain_old()
-        if self._fh is None:
-            self._open(seek_end=self.from_end)
-            if self._fh is None:
-                return old
-        elif (how := self._rotation()) is not None:
-            # Drain whatever is left in the old handle first, then follow the
-            # new file from its beginning.
+        out = self._drain_old()
+        try:
+            if self._cur is None:
+                self._open(seek_end=self.from_end)
+                return out + (self._take(self._cur, self._cur.read())
+                              if self._cur else [])
+            f = self._cur
+            chunk = f.read()
+            # Looked at after the read: what was read is of the file it was
+            # read from, unless that was replaced.
+            how = self._rotation()
+            if how != "replaced":
+                out += self._take(f, chunk)
+            if how is None:
+                return out
             self.rotations += 1
-            leftovers = self._drain()
+            self._know([f])
             if how == "moved":
                 # Still written to until the writer reopens: kept, and read.
-                self._drain_old_now()
+                # A second rename while the first file is still kept: that
+                # one is let go (it has been read up to now).
+                if self._old is not None:
+                    self._old[0].close()
                 now = time.monotonic()
-                self._old = [self._fh, self._buf, now, now]
-                self._fh = None
+                self._old = [f, now, now]
+            else:
+                out += self._rest_of_copy(f)
+                f.close()
+            self._cur = None
             self._open(seek_end=False)
-            return old + leftovers + (self._drain() if self._fh else [])
-        return old + self._drain()
-
-    def _drain_old_now(self) -> None:
-        """A second rename while the first file is still kept: that one is
-        let go (it has been read up to now)."""
-        if self._old is not None:
-            try:
-                self._old[0].close()
-            except OSError:
-                pass
-            self._old = None
-
-    def _drain(self) -> list[dict]:
-        if self._fh is None:
-            return []
-        out: list[dict] = []
-        try:
-            chunk = self._fh.read()
+            if self._cur:
+                out += self._take(self._cur, self._cur.read())
         except OSError as exc:
             self.error = str(exc)
-            self._close()
-            return out
-        self._pos = self._fh.tell()
-        if not chunk:
-            return out
-        if len(self._head) < self.HEAD_BYTES:
-            # Grow the fingerprint as content arrives, so a later same-size
-            # truncation is still detectable.
-            self._head = self._read_head()
-        self.bytes_read += len(chunk)
-        out, self._buf = self._records(self._buf + chunk)
+            if self._cur is not None:
+                self._again, self._cur = self._cur, None
+                self._again.close()
+        return out
+
+    def _rest_of_copy(self, f: _File) -> list[dict]:
+        """Of a file that was copied and truncated: what was written to it
+        before, and not read yet."""
+        beside = self._beside()
+        fd = self._find({**f.mark(), "at": f.pos}, beside)
+        out: list[dict] = []
+        if fd is not None:
+            g = _File(fd, f.pos, f.id)
+            g.buf = f.buf
+            out = self._take(g, g.read())
+            out += self._last_line(g)
+        _close_all(beside)
         return out
 
     def tail_last(self, n: int) -> list[dict]:
@@ -380,16 +560,252 @@ class Tailer:
             "lines_seen": self.lines_seen,
             "lines_unparsed": self.lines_unparsed,
             "rotations": self.rotations,
-            "open": self._fh is not None,
+            "open": self._cur is not None,
         }
+
+    # -- going on where a run before stopped ---------------------------
+    def mark(self) -> dict:
+        """Where this log is read to: the file before a rename, while it is
+        still read, and the one at the path."""
+        files = [f.mark() for f in (self._old[0] if self._old else None,
+                                    self._cur or self._again) if f]
+        return {"path": self.path, "ts": self.last_ts, "files": files,
+                "known": self._known}
+
+    def _beside(self) -> list[int]:
+        """The files logrotate has made of this one, open: its name with a
+        number or a date after it. Not compressed ones."""
+        folder, name = os.path.split(self.path)
+        out: list[int] = []
+        try:
+            names = sorted(n for n in os.listdir(folder or ".")
+                           if n.startswith(name)
+                           and _ROTATED.fullmatch(n, len(name)))
+        except OSError:
+            return out
+        for n in names[:64]:
+            path = os.path.join(folder, n)
+            try:
+                if stat.S_ISREG(os.lstat(path).st_mode):
+                    out.append(os.open(path, os.O_RDONLY | os.O_CLOEXEC))
+            except OSError:
+                continue
+        return out
+
+    @staticmethod
+    def _find(mark: dict, fds: list[int]) -> int | None:
+        """The file of a mark: its head is the same, and it is at least as
+        long as it was. The one with its inode first, then the longest."""
+        got = []
+        for fd in fds:
+            st = os.fstat(fd)
+            if mark["n"]:
+                ok = st.st_size >= mark["at"] and _digest(
+                    os.pread(fd, mark["n"], 0)) == mark["h"]
+            else:
+                ok = st.st_ino == mark["ino"]       # it was empty then
+            if ok:
+                got.append((st.st_ino != mark["ino"], -st.st_size, fd))
+        return min(got)[2] if got else None
+
+    def pieces(self, marks: list[dict]) -> tuple[list[_Piece], bool]:
+        """The stretches `marks` say, open to be read, and whether all were
+        found. "to" None: up to the file's last whole line now."""
+        out, whole = [], True
+        fds = self._beside()
+        try:
+            fds.insert(0, os.open(self.path, os.O_RDONLY | os.O_CLOEXEC))
+        except OSError:
+            pass
+        for m in marks:
+            fd = self._find(m, fds)
+            if fd is None:
+                whole = False
+                continue
+            size = os.fstat(fd).st_size
+            to = _line_end(fd, size) if m["to"] is None else min(m["to"],
+                                                                 size)
+            if m["at"] < to:
+                out.append(_Piece(os.dup(fd), m, m["at"], to, self.parse))
+        _close_all(fds)
+        return out, whole
+
+    def resume(self, was: dict | None, back: list[dict]
+               ) -> tuple[list[_Piece], list[dict] | None]:
+        """Open the log at its end, and say what lies between `was` (a
+        mark() of a run before) and there: the stretches to be read, oldest
+        first, and what of it cannot be read or is too much ([{"from", "to",
+        "why"}]). None instead of the latter: `was` says nothing of this
+        file, and nothing before its end is read."""
+        for again in range(5):
+            before, known = self._look(), self._known
+            got, left = self._resume(was, back)
+            f = self._cur
+            if self._look() == before and (f is None or (
+                    os.fstat(f.fd).st_size >= f.pos and f.same_head())):
+                break
+            # The logs turned just now, in the middle of this.
+            if again < 4:
+                for x in [*got, *([f] if f else []),
+                          *([self._old[0]] if self._old else [])]:
+                    x.close()
+                self._cur = self._old = self.last_ts = None
+                self._known = known
+                time.sleep(0.05)
+        return got, left
+
+    def _look(self) -> list[tuple[str, int]]:
+        """The log and the files beside it: names and inodes."""
+        folder, name = os.path.split(self.path)
+        try:
+            with os.scandir(folder or ".") as it:
+                return sorted((e.name, e.inode()) for e in it
+                              if e.name.startswith(name))
+        except OSError:
+            return []
+
+    def _resume(self, was: dict | None, back: list[dict]
+                ) -> tuple[list[_Piece], list[dict] | None]:
+        if not was or was.get("path") != self.path:
+            self._open(seek_end=self.from_end)
+            return [], None
+        since = self.last_ts = float(was.get("ts") or 0)
+        self._known = list(was.get("known") or [])
+        got, whole = self.pieces(back)
+        fds = self._beside()
+        self._open(seek_end=True)
+        cur = self._cur
+        if cur:
+            fds.insert(0, cur.fd)
+        used: list[int] = []
+        follow = None               # the newest file that is not at the path
+
+        def upto_end(fd: int, m: dict) -> None:
+            nonlocal follow
+            end = cur.pos if cur and fd == cur.fd else _line_end(
+                fd, os.fstat(fd).st_size)
+            if m["at"] < end:
+                got.append(_Piece(os.dup(fd), m, m["at"], end, self.parse))
+            if cur and fd == cur.fd:
+                cur.id = m["id"]
+            else:
+                follow = (fd, end, m["id"])
+        for m in was.get("files") or []:
+            fd = self._find(m, [x for x in fds if x not in used])
+            if fd is None:
+                whole = False
+            else:
+                used.append(fd)
+                upto_end(fd, m)
+        # Files nobody has read a line of, by their first line.
+        heads = {os.pread(fd, HEAD_BYTES, 0) for fd in used}
+        fresh, older = [], False
+        for fd in fds:
+            if fd in used:
+                continue
+            head = os.pread(fd, HEAD_BYTES, 0)
+            size = os.fstat(fd).st_size
+            first = _ts_from(fd, 0, size, self.parse)[0]
+            here = bool(cur) and fd == cur.fd
+            if head and head in heads:
+                continue                        # a copy of one of those
+            if first is None and not here:
+                continue                        # not a log
+            if first is not None and (first < since - BACK_SLACK_S or any(
+                    _digest(head[:k["n"]]) == k["h"] for k in self._known)):
+                older = older or here           # put in its place
+                continue
+            heads.add(head)
+            fresh.append((here, first or 0.0, fd))
+        for _here, _first, fd in sorted(fresh):
+            name = cur.id if cur and fd == cur.fd else _File(fd).id
+            upto_end(fd, {"id": name, "ino": os.fstat(fd).st_ino, "at": 0})
+        if follow and time.time() - os.fstat(follow[0]).st_mtime \
+                < self.OLD_MAX_S:
+            # Renamed a moment ago: the proxy may still write to it.
+            now = time.monotonic()
+            self._old = [_File(os.dup(follow[0]), *follow[1:]), now, now]
+        self._know([_File(fd) for fd in fds if not (cur and fd == cur.fd)])
+        _close_all([fd for fd in fds if not (cur and fd == cur.fd)])
+        left = []
+        if not whole or older:
+            left.append({"from": since, "why": "older" if older else "gone",
+                         "to": got[0].ts if got and not older else
+                         time.time()})
+        self.last_ts = (cur and self._last_before(cur.fd, cur.pos)) or (
+            got and self._last_before(got[-1].fd, got[-1].to)) or since
+        got, cut = self._bounded(got)
+        if cut:
+            left.append({"from": since, "to": cut, "why": "long"})
+        return got, left
+
+    def _bounded(self, pieces: list[_Piece]) -> tuple[list[_Piece], float]:
+        """`pieces` without what is over the bounds, the oldest first, and
+        from when on they are then read (0: nothing was left out). By the
+        log's own times: a clock that is wrong now does not matter."""
+        last = max((self._last_before(p.fd, p.to) or 0.0 for p in pieces),
+                   default=0.0)
+        room, first = BACK_MAX_BYTES, last - BACK_MAX_S
+        out: list[_Piece] = []
+        cut = False
+        for p in reversed(pieces):
+            if room <= 0 or cut:
+                p.close()
+                cut = True
+                continue
+            at = p.at
+            if p.to - at > room:
+                at = p.to - room
+            if p.ts < first or at > p.at:
+                # Where the first line begins that is not too old.
+                lo, hi = at, p.to
+                while hi - lo > 4 * MAX_LINE:
+                    mid = (lo + hi) // 2
+                    ts, _ = _ts_from(p.fd, mid, p.to, self.parse)
+                    lo, hi = (mid, hi) if ts and ts < first else (lo, mid)
+                at = lo + os.pread(p.fd, MAX_LINE, lo).find(b"\n") + 1 \
+                    if lo > p.at else p.at
+                while at < p.to:
+                    ts, begin = _ts_from(p.fd, at, p.to, self.parse)
+                    if ts is None or ts >= first:
+                        break
+                    at = begin + len(os.pread(p.fd, MAX_LINE, begin).split(
+                        b"\n")[0]) + 1
+                if at > p.at:
+                    cut = True
+                    p.at = min(at, p.to)
+                    p.ts = _ts_from(p.fd, p.at, p.to, self.parse)[0] or last
+            room -= p.to - p.at
+            if p.at < p.to:
+                out.insert(0, p)
+            else:
+                p.close()
+        return out, (out[0].ts if out else last) if cut else 0.0
+
+
+def _close_all(fds: list[int]) -> None:
+    for fd in fds:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
 
 
 class MultiTailer:
-    """Tails several access logs and merges them in timestamp order."""
+    """Tails several access logs and merges them in timestamp order.
+
+    With `resume()` it also goes on where a run before it stopped: what the
+    logs got meanwhile is read with `read_back()`, a little at a time,
+    beside `read_new()`, so that what comes now does not wait for it.
+    `state()` says what is read, and what is not; whoever keeps the rows
+    keeps it with them, in one step, and gives it to the next run."""
 
     def __init__(self, files: dict[str, str], from_end: bool = True):
         self.tailers = [Tailer(path, label=label, from_end=from_end)
                         for label, path in files.items()]
+        self._back: dict[str, list[_Piece]] = {}
+        # What was not read back, and will not be: resume().
+        self.left: list[dict] = []
 
     def read_new(self) -> list[dict]:
         recs: list[dict] = []
@@ -407,6 +823,114 @@ class MultiTailer:
 
     def stats(self) -> list[dict]:
         return [t.stats() for t in self.tailers]
+
+    # -- going on where a run before stopped ---------------------------
+    def live_state(self) -> dict:
+        return {t.label: t.mark() for t in self.tailers}
+
+    def back_state(self) -> dict:
+        return {k: [p.mark() for p in ps] for k, ps in self._back.items()
+                if ps}
+
+    def state(self) -> dict:
+        return {"live": self.live_state(), "back": self.back_state()}
+
+    def resume(self, state: dict | None) -> bool:
+        """Open the logs at their ends, with what is between `state` and
+        there to be read back. What of it is left out is in `left`, as
+        [{"log", "from", "to", "why"}] ("long": over the bounds; "gone": its
+        file is compressed or deleted; "older": the file at the path is an
+        older one). False: of at least one log `state` says nothing."""
+        known = True
+        for t in self.tailers:
+            pieces, lost = t.resume(
+                ((state or {}).get("live") or {}).get(t.label),
+                ((state or {}).get("back") or {}).get(t.label) or [])
+            self._add(t.label, pieces)
+            known = known and lost is not None
+            self.left += [{"log": t.label, **e} for e in lost or []]
+        return known
+
+    def _add(self, label: str, pieces: list[_Piece]) -> None:
+        """More to read back; stretches of a file that meet become one."""
+        by_file: dict[str, list[_Piece]] = {}
+        for p in [*pieces, *self._back.get(label, [])]:
+            by_file.setdefault(p.id, []).append(p)
+        out = []
+        for ps in by_file.values():
+            ps.sort(key=lambda p: p.at)
+            kept = ps[0]
+            out.append(kept)
+            for p in ps[1:]:
+                if p.at <= kept.to:
+                    kept.to = max(kept.to, p.to)
+                    p.close()
+                else:
+                    out.append(p)
+                    kept = p
+        self._back[label] = out
+
+    def read_again(self, marks: dict[str, list[dict]]) -> bool:
+        """These stretches (read_between) are to be read back once more:
+        whoever read them could not keep them. False: some are gone."""
+        whole = True
+        for t in self.tailers:
+            pieces, found = t.pieces(marks.get(t.label) or [])
+            self._add(t.label, pieces)
+            whole = whole and found
+        return whole
+
+    def rows_of(self, marks: dict[str, list[dict]]) -> list[dict]:
+        """The records in these stretches, at once."""
+        other = MultiTailer({t.label: t.path for t in self.tailers})
+        other.read_again(marks)
+        out: list[dict] = []
+        while other.behind:
+            out += other.read_back(1 << 20)
+        return out
+
+    @property
+    def behind(self) -> int:
+        """Bytes still to be read back."""
+        return sum(p.to - p.at for ps in list(self._back.values())
+                   for p in list(ps))
+
+    def back_ts(self) -> float | None:
+        """Everything before this time is read; None: nothing is left."""
+        return min((ps[0].ts for ps in self._back.values() if ps),
+                   default=None)
+
+    def read_back(self, limit: int = 1 << 18) -> list[dict]:
+        """The next records of what is to be read back, of about `limit`
+        bytes: of the log that is furthest behind."""
+        todo = [t for t in self.tailers if self._back.get(t.label)]
+        if not todo:
+            return []
+        t = min(todo, key=lambda t: self._back[t.label][0].ts)
+        pieces = self._back[t.label]
+        p = pieces[0]
+        try:
+            data = p.read(limit)
+        except OSError:
+            data = None
+        if data is None:
+            # Truncated in place meanwhile: the copy beside it has the rest.
+            pieces.pop(0)
+            p.close()
+            rest, found = t.pieces([p.mark()])
+            pieces[:0] = rest
+            if not found:
+                self.left.append({"log": t.label, "from": p.ts,
+                                  "to": time.time(), "why": "gone"})
+            return []
+        out = t._records(data if data.endswith(b"\n") else data + b"\n")[0]
+        t.bytes_read += len(data)
+        if out:
+            p.ts = out[-1]["ts"]
+        if p.at >= p.to:
+            pieces.pop(0)
+            p.close()
+        return out
 
 
 def selftest(paths: Iterable[str]) -> int:

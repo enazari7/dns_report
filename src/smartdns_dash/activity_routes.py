@@ -356,7 +356,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
     # -- settings (the operator) ---------------------------------------
     def settings_now() -> dict:
         have = store.days(base) if os.path.isdir(base) else {}
-        today = store.day_of(time.time())
+        today = store.day_of(store.Clock(base).look(time.time()))
         total, free = overview._disk(base)
         pol = overview.Policy.of(cfg)
         p = overview.plan(have, today, pol, total)

@@ -200,6 +200,11 @@ ALIVE_S = 70                    # noted at least so often, see note_alive()
 # sample or two: each one is marked. Shorter is no pause but two clock reads.
 PAUSE_LEAST_S = 2
 CLOCK_STEP_S = 60               # the clock was set, by more than this
+# How far the proxy's logs are counted (MultiTailer.state), written with the
+# counts, in one transaction; and of which runs what was logged in the pause
+# before them was counted afterwards: {start_key: from when on (0: all)}.
+LOG_POSITION = "log_position"
+READ_BACK = "traffic_read_back"
 
 MINUTES_KEPT_S = 86400
 SAMPLES_KEPT_S = 7 * 86400
@@ -240,6 +245,9 @@ class Store:
         # This run, if it is noted: when it began, and the clock and the
         # monotonic time when it was last noted.
         self._run: tuple[float, float, float] | None = None
+        # The connections counted in each of the newest buckets, from the
+        # first of them on (_traffic_mark).
+        self._newest: tuple[int, dict[int, int]] | None = None
         if self.enabled:
             self._open_read_only() if read_only else self._open()
 
@@ -617,6 +625,26 @@ class Store:
             alive = max(last, alive or last)
         return out
 
+    def run_key(self) -> str | None:
+        """This run's `start_key`, if it is noted."""
+        return f"{self._run[0]:.3f}" if self._run else None
+
+    def traffic_pauses(self, since: float, until: float) -> list[list[int]]:
+        """pauses(), for the traffic alone: without what the proxy's logs
+        still told afterwards."""
+        got = self._read("SELECT value FROM meta WHERE key = ?", (READ_BACK,))
+        try:
+            read = {int(float(k)): float(v) for k, v in
+                    (json.loads(got[0]["value"]) if got else {}).items()}
+        except (ValueError, TypeError, AttributeError):
+            read = {}
+        out = []
+        for at, to, *more in self.pauses(since, until):
+            upto = min(to, int(read.get(to, to)))
+            if upto - at >= PAUSE_LEAST_S:
+                out.append([at, upto, *more])
+        return out
+
     # -- health checks -------------------------------------------------
     def save_check(self, check: str, ran_at: float, result: str) -> None:
         self._exec("INSERT OR REPLACE INTO health_checks(id, ran_at, result) "
@@ -764,34 +792,39 @@ class Store:
         """
         if not self.enabled or self._conn is None or not names:
             return
-        now = now or time.time()
+        try:
+            with self._lock:
+                self._add_domains(names, now or time.time())
+                self._conn.commit()
+        except sqlite3.Error as exc:
+            self.error = str(exc)
+
+    def _add_domains(self, names: list[dict], now: float) -> None:
+        """In a transaction of the caller's. An entry that says when it was
+        seen (`ts`) is from before: it may not be the last."""
         rows = []
         for e in names:
             name = (e.get("name") or "").strip().lower()
             if not name:
                 continue
             up = 1 if e.get("upstream") else 0
-            rows.append((name, now, now, up, 0 if up else 1,
-                         e.get("client") or ""))
-        if not rows:
-            return
-        try:
-            with self._lock:
-                self._conn.executemany(
-                    "INSERT INTO domain_registry(name, first_seen, last_seen, "
-                    "went_upstream, was_proxied, last_client) "
-                    "VALUES (?, ?, ?, ?, ?, ?) "
-                    "ON CONFLICT(name) DO UPDATE SET "
-                    "  last_seen = excluded.last_seen, "
-                    "  first_seen = MIN(first_seen, excluded.first_seen), "
-                    "  times_seen = times_seen + 1, "
-                    "  went_upstream = went_upstream + excluded.went_upstream, "
-                    "  was_proxied = was_proxied + excluded.was_proxied, "
-                    "  last_client = excluded.last_client",
-                    rows)
-                self._conn.commit()
-        except sqlite3.Error as exc:
-            self.error = str(exc)
+            at = e.get("ts") or now
+            rows.append((name, at, up, 0 if up else 1, e.get("client") or "",
+                         0 if e.get("ts") else 1))
+        self._conn.executemany(
+            "INSERT INTO domain_registry(name, first_seen, last_seen, "
+            "went_upstream, was_proxied, last_client) "
+            "VALUES (?1, ?2, ?2, ?3, ?4, ?5) "
+            "ON CONFLICT(name) DO UPDATE SET "
+            "  last_client = CASE WHEN ?6 OR ?2 >= last_seen "
+            "    THEN ?5 ELSE last_client END, "
+            "  last_seen = CASE WHEN ?6 OR ?2 >= last_seen "
+            "    THEN ?2 ELSE last_seen END, "
+            "  first_seen = MIN(first_seen, excluded.first_seen), "
+            "  times_seen = times_seen + 1, "
+            "  went_upstream = went_upstream + excluded.went_upstream, "
+            "  was_proxied = was_proxied + excluded.was_proxied",
+            rows)
 
     def domain_first_seen(self, name: str) -> float | None:
         rows = self._query(
@@ -813,16 +846,89 @@ class Store:
         return self._read(sql, tuple(params))
 
     # -- traffic rollups -----------------------------------------------
-    def add_traffic(self, records: list[dict],
-                    now: float | None = None) -> None:
-        """Fold access-log records into time buckets.
+    def log_position(self) -> dict | None:
+        """How far the proxy's logs are counted, as add_traffic() was told.
+        None when that is not known, or when somebody else has counted
+        connections since: a version before 1.9.6, which begins at the end
+        of the logs and says nothing. Its counts are in the newest buckets,
+        or in new rows."""
+        got = self._query("SELECT value FROM meta WHERE key = ?",
+                          (LOG_POSITION,))
+        try:
+            state = json.loads(got[0]["value"])
+            first = int(state["counted"]["from"])
+            if not (isinstance(state["live"], dict)
+                    and isinstance(state["back"], dict)):
+                return None
+        except (IndexError, KeyError, ValueError, TypeError):
+            return None
+        try:
+            with self._lock:
+                self._newest = None
+                return (state if self._traffic_mark(first)
+                        == state["counted"] else None)
+        except sqlite3.Error as exc:
+            self.error = str(exc)
+            return None
+
+    @staticmethod
+    def forget_log_position(path: str) -> None:
+        """The history is off, on purpose: what the proxy logs meanwhile is
+        not counted when it is on again."""
+        if not path or not os.path.isfile(path):
+            return
+        try:
+            conn = sqlite3.connect(path, timeout=5.0)
+            try:
+                with conn:
+                    conn.execute("DELETE FROM meta WHERE key = ?",
+                                 (LOG_POSITION,))
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            pass                    # not a history
+
+    def _traffic_mark(self, first: int, more: dict[int, int] | None = None
+                      ) -> dict:
+        """What somebody else who counts connections changes: how many there
+        are in each bucket from `first` on (`more`: just added), and the
+        last row of both tables. With the lock."""
+        if self._newest is None or first < self._newest[0]:
+            sums = dict(tuple(r) for r in self._conn.execute(
+                "SELECT bucket, SUM(conns) FROM traffic WHERE bucket >= ? "
+                "GROUP BY bucket", (first,)))
+        else:
+            sums = {b: n for b, n in self._newest[1].items() if b >= first}
+            for b, n in (more or {}).items():
+                if b >= first:
+                    sums[b] = sums.get(b, 0) + n
+        self._newest = (first, sums)
+        return {"from": first, "conns": {str(b): sums[b]
+                                         for b in sorted(sums)},
+                "rows": [self._conn.execute(
+                    f"SELECT MAX(rowid) FROM {t}").fetchone()[0]
+                    for t in ("traffic", "sni_traffic")]}
+
+    def add_traffic(self, records: list[dict], now: float | None = None,
+                    logs: dict | None = None, names: list[dict] | None = None,
+                    read_back: dict[str, float] | None = None) -> bool:
+        """Fold access-log records into time buckets. False: nothing of it
+        was written.
+
+        With them, in the same transaction: `logs`, how far the proxy's logs
+        are read with these records, so that the next run goes on there and
+        none is counted twice or left out; `names` for the domain registry;
+        `read_back`, the runs before which the logs are now counted (see
+        READ_BACK).
 
         Individual connections are never stored - only per-bucket totals. That
         keeps the file small and makes it structurally unable to serve as a
         per-connection log of who went where.
         """
-        if not self.enabled or self._conn is None or not records:
-            return
+        if not self.enabled or self._conn is None:
+            return False
+        if not records and logs is None:
+            return True
         by_client: dict[tuple[int, str], list[int]] = {}
         by_sni: dict[tuple[int, str], list[int]] = {}
         for r in records:
@@ -847,8 +953,12 @@ class Store:
             acc2[2] += fo
             acc2[3] += to
 
+        added: dict[int, int] = {}
+        for (bucket, _), acc in by_client.items():
+            added[bucket] = added.get(bucket, 0) + acc[0]
+        before = self._newest
         try:
-            with self._lock:
+            with self._lock, self._conn:        # one transaction
                 self._conn.executemany(
                     "INSERT INTO traffic(bucket, client_ip, conns, problems, "
                     "from_origin, to_origin) VALUES (?, ?, ?, ?, ?, ?) "
@@ -867,9 +977,44 @@ class Store:
                     "  from_origin = from_origin + excluded.from_origin, "
                     "  to_origin = to_origin + excluded.to_origin",
                     [(b, s, *v) for (b, s), v in by_sni.items()])
-                self._conn.commit()
-        except sqlite3.Error as exc:
+                if names:
+                    self._add_domains(names, now or time.time())
+                if logs is None:
+                    self._newest = None
+                else:
+                    self._keep_position(logs, added, now or time.time())
+                if read_back:
+                    self._note_read_back(read_back)
+            return True
+        except (sqlite3.Error, ValueError) as exc:
+            with self._lock:
+                if self._conn is not None and self._conn.in_transaction:
+                    self._conn.rollback()   # or the next commit writes it
+                self._newest = before
             self.error = str(exc)
+            return False
+
+    def _keep_position(self, logs: dict, added: dict[int, int],
+                       now: float) -> None:
+        # What comes later is in these buckets: rows are counted by the
+        # second in which the proxy wrote them.
+        first = int(now // BUCKET_SECONDS - 2) * BUCKET_SECONDS
+        self._conn.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+            (LOG_POSITION, json.dumps(
+                {**logs, "counted": self._traffic_mark(first, added)})))
+
+    def _note_read_back(self, runs: dict[str, float]) -> None:
+        got = self._conn.execute("SELECT value FROM meta WHERE key = ?",
+                                 (READ_BACK,)).fetchone()
+        try:
+            have = {**(json.loads(got[0]) if got else {}), **runs}
+        except (ValueError, TypeError):
+            have = dict(runs)
+        keep = sorted(have, key=float)[-RUNS_KEPT:]
+        self._conn.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+            (READ_BACK, json.dumps({k: have[k] for k in keep})))
 
     def traffic_series(self, hours: float = 6, client_ip: str = "",
                        buckets: int = 0) -> list[dict]:
@@ -1023,3 +1168,4 @@ class NullStore(Store):
         self._rconn = None
         self._last_prune = 0.0
         self._run = None
+        self._newest = None
