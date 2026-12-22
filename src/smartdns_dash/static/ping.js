@@ -70,13 +70,20 @@ function pingZone(x, v) {
   return v == null ? 'loss' : v <= x.ok_ms ? 'ok' : v <= x.warn_ms ? 'warn' : 'bad';
 }
 
+/** What the loss says of itself. After a pause of the dashboard its level may
+ *  only stand because too little is measured yet. */
+function pingLossHelp(x) {
+  const next = x.state.loss_next;
+  return next === 'ok' ? t('pg.lossFew') : next ? t('pg.lossFewBad') : t('pg.lossHelp');
+}
+
 /** The big number: what judge() judged, the way the badge did. [label, value, help]. */
 function pingNow(x) {
   const s = x.state;
   const last = PING_OLD ? '' : x.now_age == null ? t('pg.noLast')
     : x.now == null ? t('pg.lastLost', { a: num(x.now_age) })
     : t('pg.lastAnswer', { v: pingMs(x.now), a: num(x.now_age) });
-  if (s.why === 'loss') return [t('pg.lost15'), pingPct(s.value), t('pg.lossHelp') + '\n' + last];
+  if (s.why === 'loss') return [t('pg.lost15'), pingPct(s.value), pingLossHelp(x) + '\n' + last];
   if (s.why === 'down') return [t('pg.lost3'), pingPct(s.value), t('pg.nowHelp') + '\n' + last];
   return [t('pg.now3'), pingMs(s.value), t('pg.nowHelp') + '\n' + last];
 }
@@ -214,7 +221,7 @@ function pingStats(x) {
   const lost = !PING_OLD && st.loss_level && st.loss_level !== 'ok' ? 'pg-c-' + st.loss_level : '';
   return cell(label, value, 'pg-now pg-c-' + level, help)
     + cell(t('pg.avg'), pingMs(s.avg)) + cell(t('pg.p95'), pingMs(s.p95))
-    + cell(t('pg.jitter'), pingMs(s.jitter)) + cell(t('pg.lost15'), pingPct(st.loss), lost, t('pg.lossHelp'));
+    + cell(t('pg.jitter'), pingMs(s.jitter)) + cell(t('pg.lost15'), pingPct(st.loss), lost, pingLossHelp(x));
 }
 
 function drawPing() {
@@ -231,10 +238,11 @@ function drawPing() {
     const level = PING_OLD ? 'unknown' : PING_LEVEL[x.state.level] || 'unknown', where = pingWhere(x);
     const day = serverDay(PING.ts) === serverDay(Date.now() / 1000) ? 1 : 99;
     const word = PING_OLD ? t('pg.lastKnown', { w: chartWhen(PING.ts, day) }) : pingWord(x);
+    const why = PING_OLD ? pingWord(x) : x.error || (x.state.why === 'loss' && x.state.loss_next ? pingLossHelp(x) : '');
     return `<div class="pg-lane"><div class="pg-head">
     <strong><bdi>${esc(pingTitle(x))}</bdi></strong>
     ${x.label && where ? `<span class="pg-addr mono">${esc(where)}</span>` : ''}
-    <span class="pg-word pg-s-${level}" title="${esc(PING_OLD ? pingWord(x) : x.error || '')}">${icon(level)} ${word}</span></div>
+    <span class="pg-word pg-s-${level}" title="${esc(why)}">${icon(level)} ${word}</span></div>
     <div class="pg-plot"></div></div><div class="pg-stats">${pingStats(x)}</div>`;
   }).join('');
   $('ovPing').querySelectorAll('.pg-plot').forEach((el, i) => drawPingLane(el, xs[i], i === xs.length - 1));

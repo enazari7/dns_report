@@ -2502,3 +2502,17 @@ test('the preview of a restore names the other server', async () => {
     restart_units: [], peer_reminder: { en: 'BRAVO is not changed', fa: 'x' } });
   assert.match(p.$('bkPlanOut').innerHTML, /alert info">BRAVO is not changed/);
 });
+
+test('after a pause the badge, the number and the Lost cell say that too little is measured', () => {
+  const held = (next, more) => pingTarget({ state: { level: 'bad', why: 'loss', value: 0, loss: 0, loss_level: 'bad', loss_next: next, ...more } });
+  const titles = (lang, x) => [...pingPage(lang, x).html.matchAll(/title="([^"]*)"/g)].map((m) => m[1]);
+  let all = titles('en', held('ok'));
+  assert.equal(all.length, 3);
+  for (const title of all) assert.match(title, /Too little of the last 15 minutes .* whether this is over\./);
+  for (const title of titles('en', held('warn'))) assert.match(title, /whether this is still critical\./);
+  for (const title of titles('fa', held('ok'))) assert.match(title, /هنوز آن‌قدر اندازه گرفته نشده/);
+  /* Slow is what counts, and the loss beside it waits: only its own cell says so. */
+  all = titles('en', held('ok', { why: 'slow', value: 200 }));
+  assert.deepEqual(all.map((title) => /Too little/.test(title)), [false, false, true]);
+  assert.ok(titles('en', held(null)).every((title) => !/Too little/.test(title)));
+});

@@ -1323,14 +1323,27 @@ def ping(look: Look) -> Result:
                      f"{fa}: {i18n.fa(f'{v:g}')}٪ بسته‌ها گم شد.")
             # The share may be under the limit by now, and the level waits.
             limit = t.loss_bad if severity == "critical" else t.loss_warn
-            if v < limit:
+            if j["loss_next"]:
+                over = j["loss_next"] == "ok"
+                text = M(f"{en} was losing packets. {v:g}% were lost in what "
+                         "was measured of the last 15 minutes, and that is "
+                         "too little yet to say whether this is "
+                         + ("over." if over else "still critical."),
+                         f"{fa} بسته گم می‌کرد. در آنچه از ۱۵ دقیقهٔ آخر "
+                         f"اندازه گرفته شده {i18n.fa(f'{v:g}')}٪ گم شد؛ هنوز "
+                         "آن‌قدر اندازه گرفته نشده که معلوم شود "
+                         + ("برطرف شده یا نه." if over
+                            else "هنوز بحرانی است یا نه."))
+            elif v < limit:
                 ends = f"{limit * pinger.LOSS_ENDS:g}"
                 text = M(f"{text['en']} It was over the limit of {limit:g}%, "
                          f"and this ends below {ends}%.",
                          f"{text['fa']} از حد {i18n.fa(f'{limit:g}')}٪ بیشتر "
                          f"بود و با کمتر از {i18n.fa(ends)}٪ تمام می‌شود.")
-            short = M(f"{en}: {v:g}% lost",
-                      f"{fa}: {i18n.fa(f'{v:g}')}٪ گم شد")
+            short = (M(f"{en}: was losing packets", f"{fa}: بسته گم می‌کرد")
+                     if j["loss_next"] else
+                     M(f"{en}: {v:g}% lost",
+                       f"{fa}: {i18n.fa(f'{v:g}')}٪ گم شد"))
         elif severity and j["why"] == "silent":
             text = M(f"{en} was slow, and has not answered since.",
                      f"{fa} کند بود و از آن وقت جواب نداده است.")

@@ -523,10 +523,12 @@ class _Loss:
     last LOSS_MINUTES are news and over a limit. It goes, or steps down, once
     less than half of its own limit was lost in them: at a steady loss near
     a limit the share is on both sides of it all day, and each crossing
-    would be a message."""
+    would be a message. That takes LOSS_MEASURED minutes: with fewer, after a
+    pause, the level stands, and `next` is what it would be by now."""
 
     def __init__(self, t: Target):
         self.t, self.level, self.share = t, "ok", None
+        self.next: str | None = None
         self._window: deque[tuple[int, int, int]] = deque()
 
     def add(self, m: Minute) -> None:
@@ -540,6 +542,7 @@ class _Loss:
         seen, lost = sum(r[1] for r in rows), sum(r[2] for r in rows)
         share = 100 * lost / seen if seen else 0.0
         self.share = round(share, 1) if seen else None
+        self.next = None
         if (seen >= LOSS_SEEN and _news(lost, seen, t.loss_warn)
                 and sum(r[2] > 0 for r in rows) >= LASTS_MIN
                 and share >= t.loss_warn):
@@ -547,17 +550,21 @@ class _Loss:
             if RANK[now] >= RANK[self.level]:
                 self.level = now
                 return
-        if self.level != "ok" and len(rows) >= LOSS_MEASURED:
-            if self.level == "bad" and share < t.loss_bad * LOSS_ENDS:
-                self.level = "warn"
-            if self.level == "warn" and share < t.loss_warn * LOSS_ENDS:
-                self.level = "ok"
+        lower = self.level
+        if lower == "bad" and share < t.loss_bad * LOSS_ENDS:
+            lower = "warn"
+        if lower == "warn" and share < t.loss_warn * LOSS_ENDS:
+            lower = "ok"
+        if len(rows) >= LOSS_MEASURED:
+            self.level = lower
+        elif lower != self.level:
+            self.next = lower
 
 
 def judge(minutes: list[Minute], t: Target, interval: float,
           now: float) -> dict:
-    """{level, why, value, loss, loss_level, grade, few}: the one verdict
-    that the Overview, Health and the events all show.
+    """{level, why, value, loss, loss_level, loss_next, grade, few}: the one
+    verdict that the Overview, Health and the events all show.
 
     It goes through the minutes kept (KEEP_MINUTES), oldest first, and so
     knows from them alone what was a problem before: the same after a
@@ -571,7 +578,8 @@ def judge(minutes: list[Minute], t: Target, interval: float,
     Loss: over the last LOSS_MINUTES, whatever the interval (one lost packet
     of a minute of six is 17%), and only once LOSS_SEEN probes were sent in
     them: `loss` is its share there, `loss_level` its verdict. How it ends:
-    see _Loss.
+    see _Loss; `loss_next` is its `next`, None but for the first minutes
+    after a pause.
     "No answer" needs LASTS_MIN minutes and DOWN_PROBES probes, all lost: at
     a long interval three minutes are only three packets. It ends with the
     first answer. `minutes` then says for how many of the minutes kept
@@ -592,7 +600,8 @@ def judge(minutes: list[Minute], t: Target, interval: float,
             if here - KEEP_MINUTES * 60 < m.ts <= now and m.rtts]
     if not rows or rows[-1].ts < now - STALE_S:
         return {"level": "unknown", "why": "waiting", "value": None,
-                "loss": None, "loss_level": "ok", "grade": 0, "few": True}
+                "loss": None, "loss_level": "ok", "loss_next": None,
+                "grade": 0, "few": True}
     loss, level, run = _Loss(t), "ok", []       # `level`: of the latency
     down, dead, probes, row = False, 0, 0, 0
     reasons: list[tuple[int, int]] = []
@@ -635,6 +644,7 @@ def judge(minutes: list[Minute], t: Target, interval: float,
     reasons.append((here, GRADE[verdict()[1]]))
 
     end = {"loss": loss.share, "loss_level": loss.level,
+           "loss_next": loss.next,
            "grade": max(g for at, g in reasons
                         if at > here - LOSS_MINUTES * 60),
            "few": row < LASTS_MIN}
@@ -694,7 +704,7 @@ def _rows(t: Target, store, live: dict, since: float) -> list[tuple[int, bytes]]
 
 
 OFF = {"level": "off", "why": "", "value": None, "loss": None,
-       "loss_level": "ok", "grade": 0, "few": False}
+       "loss_level": "ok", "loss_next": None, "grade": 0, "few": False}
 
 
 def state_of(t: Target, rows: list[tuple[int, bytes]], interval: float,
