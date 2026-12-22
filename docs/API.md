@@ -85,13 +85,15 @@ is `[[from, to], ...]` in seconds since 1970, the times in the range when the
 dashboard itself was off (since 1.9.5; also in `/api/resources` and
 `/api/traffic`). Each target has `label` as it was given (`""` if none: the page names it by its address, or
 "Target N"), its limits, `state: {level, why, value, loss, loss_level,
-grade, few}` (the
+grade, few, loss_next}` (the
 verdict of Health and the events; `why` is `slow`, `loss`, `down`, `waiting`
 (nothing measured yet), `silent` (since 1.9.4: no answer in three minutes, and
 too few packets yet for `down` or `loss`) or `unreachable`; `value` is the median of the last three finished minutes, or the
 loss in percent; `loss` is the loss of the last 15 minutes; `grade`, 0 to 3, the
 worst reason of the last 15 minutes; `few` while too little is measured to say
-that something is over), `now` and `now_age`
+that something is over; `loss_next`, `ok` or `warn` in the first minutes after a
+pause, when the loss is already under the end of its level but fewer than ten of
+the last 15 minutes are measured, else null), `now` and `now_age`
 (the newest answer in ms and its age in seconds, null when lost or older than
 five minutes), `stats` over the range (`{sent, lost, loss, min, avg, med, max,
 p95, jitter}`) and `series`, the same per `step` seconds. `host`, `address`,
