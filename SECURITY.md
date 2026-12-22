@@ -25,7 +25,9 @@ a proxy. There is no bounty; this is a small self-hosted tool.
 
 - Reaching any `/api/*` route, `/metrics`, or the write path without valid
   credentials.
-- Escalating from the **read-only viewer** role to the operator role.
+- Escalating from the **read-only** or the **logs** account to the operator, or
+  reading what an account is not shown: the activity log or the access settings
+  as the read-only account, anything but Logs as the logs account.
 - Bypassing the guarded write path: writing `domains.txt` without a plan
   token, replaying a used plan, or regenerating config without the restart.
 - Writing or reading a file outside the configured paths — the backup-restore
@@ -71,7 +73,7 @@ a proxy. There is no bounty; this is a small self-hosted tool.
 | Repeated refusals | refusals that anyone can repeat without signing in (a sign-in during a lockout, a signed request outside the peer API) are written down at most once a minute per address and kind |
 | Firewall | with ufw active, the dashboard's port is opened only for the allowed addresses or the trusted proxy, by rules with the comment `smartdns-dashboard`; never for everybody, never another rule, never ufw's state or default policy |
 | Audit | every change and every refusal, from the panel and from `reconfigure` (actor `cli/root`), and every firewall rule added or removed; never a secret's value |
-| CSP | `default-src 'none'`; no external origin, no CDN, no web fonts |
+| CSP | `default-src 'none'`; no external origin, no CDN; the one font is served by the dashboard itself |
 | Other headers | `X-Frame-Options: DENY`, `nosniff`, `no-referrer`, HSTS when serving TLS |
 | Secrets | the dnsdist key is read fresh from `smartdns.env`, never cached, never echoed |
 | Subprocesses | argument lists, never a shell; the BPF filter is built from a validated IP only |
@@ -82,15 +84,17 @@ a proxy. There is no bounty; this is a small self-hosted tool.
 | Peer SSH | only until the two are paired: `BatchMode=yes`, `IdentitiesOnly=yes`; only the commands listed below |
 | Metrics | aggregate series only; no per-client counters; refused without a token |
 | File modes | config 600, backups 700, history 700 and 600. Of config.ini the last 20 copies are kept (600); `--new-identity` deletes them all |
+| Activity log | off by default; the operator and an optional **logs** account read it, never the read-only one. That account is made by root on the command line, sees nothing else, and its sessions last 2 hours. The files are mode 600 in a folder of mode 700. Every search, export, download and change is in the audit log with what was asked |
 
-Tests for most of these live in `tests/test_app.py`,
-`tests/test_config_and_ports.py` and `tests/test_features.py`.
+Tests for most of these live in `tests/test_app.py`, `tests/test_sessions.py`,
+`tests/test_viewer_view.py`, `tests/test_peer_api.py`, `tests/test_activity.py`
+and `tests/test_config_and_ports.py`.
 
 ## The two servers of a pair: the peer API
 
 From 1.6.0 the two dashboards of a pair talk to each other through a small
 API on the port the dashboard already listens on, in the same process. There
-is no new port and no new listener. It allows exactly four calls:
+is no new port and no new listener. It allows exactly six calls:
 
 - `hello`, once, to pair (see below);
 - `version`: the version, host name, public address and role;
@@ -99,7 +103,11 @@ is no new port and no new listener. It allows exactly four calls:
   same write path as a change made there: the list's write lock, a backup,
   the file checked against the SHA-256 the caller read, write, the update
   script, the restarts, and the old list back if they fail. It is refused while
-  another change runs there.
+  another change runs there. Since 1.7.0 also with the whole file, to make the
+  two identical;
+- `event`: tells the other server that this one made its list identical to it,
+  for its audit log;
+- `moved`: tells it that this dashboard answers on another port or scheme now.
 
 **Pairing** happens once, in Settings > The other server (or with
 `smartdns-dashboard peer pair`). The first server makes a random secret of

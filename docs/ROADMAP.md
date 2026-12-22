@@ -57,14 +57,17 @@ These are decisions, not gaps. Changing one is a design change.
   decides and types the domain to confirm.
 - **No database for the allow-list.** `domains.txt` is the single source of
   truth, including for groups, which are a comment convention inside it.
-- **No per-connection traffic log.** The history schema has only time buckets,
-  which makes the misuse structurally harder. See ARCHITECTURE.md §8.
+- **No per-connection figures in the history database.** Its schema has only
+  time buckets, which makes the misuse structurally harder. The activity log is
+  the one place with single connections: off by default, with an account of its
+  own. See ARCHITECTURE.md §8.
 - **No JS build step, no CDN, no external fonts.** The target box may have no
   outbound HTTP, and the CSP forbids external origins.
 - **No agent on the clients.** Everything is inferred from what the server can
   already see.
-- **No multi-tenant model.** Two roles — operator and read-only viewer — and
-  that is the whole of it.
+- **No multi-tenant model.** Three fixed accounts at most — the operator, a
+  read-only one and one for the activity log alone — and that is the whole of
+  it.
 
 ## Planned by the owner (next phase)
 
@@ -85,8 +88,8 @@ Decided, not started. Keep current changes compatible with these.
   one-liner (`git clone … && sudo bash deploy/install.sh --yes
   --password-file …`) plus auto-detection of non-default paths.
 - **An SSH key to the other server that can do only what the dashboard needs.**
-  Today the key logs in as root and could run anything there (SECURITY.md).
-  Next: on the other server, the key is restricted to the fixed commands the
+  Pairing (since 1.6.0) needs no key at all. For servers that are not paired
+  the key logs in as root and could run anything there (SECURITY.md). Next: on the other server, the key is restricted to the fixed commands the
   dashboard uses.
 
 ## Candidate next work

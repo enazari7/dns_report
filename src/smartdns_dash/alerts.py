@@ -1,8 +1,8 @@
 """Alert rules and the notifier interface.
 
-Conditions are detected, opened and closed in the store, and shown in the
-Events panel with a badge in the header. Notifiers tell about an event when it
-opens and, briefly, when it ends: `LogNotifier` writes to the journal and is
+Conditions are detected, opened and closed in the store, and shown under
+History > Problems with a badge in the menu. Notifiers tell about an event when
+it opens and, briefly, when it ends: `LogNotifier` writes to the journal and is
 always on; a webhook and Telegram are added by their config lines.
 
 Rule design: each rule returns a fingerprint plus a bilingual detail when its

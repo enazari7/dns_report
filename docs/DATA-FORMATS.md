@@ -180,7 +180,9 @@ contain colons and a colon delimiter cannot be unambiguously undone. `|` is
 stripped from reasons on the way in, so it only ever appears as the delimiter.
 `DISABLED_LEGACY_RE` still parses the colon form written before 1.2.0.
 
-"Remove duplicates" uses the same marker with the reason `duplicate`. A disabled
+"Remove duplicates" uses the same marker with the reason `duplicate`, and
+entries commented out because a broader one covers them the reason `covered by
+<suffix>`. A disabled
 line only counts as a switched-off name if no active line has that name, and only
 the first of several counts.
 
@@ -289,7 +291,7 @@ debugging session — so it is a banner above every panel.
 **Invocation:**
 
 ```bash
-tcpdump -l -n -q -i any 'tcp[tcpflags] & tcp-syn != 0 and host <ip> and not port 53 and not port 80 and not port 443'
+tcpdump -l -n -q -i any '(tcp[tcpflags] & tcp-syn != 0 or (ip6 and ip6[6] == 6 and ip6[53] & 0x02 != 0)) and host <ip> and not port 53 and not port 80 and not port 443'
 ```
 
 **Parser:** `sources/portwatch.py` → `LINE_RE`
@@ -307,6 +309,8 @@ Older tcpdump, and newer with `-i any` adding an interface/direction prefix:
 ### Traps
 
 - **Ports are separated by a dot, not a colon:** `1.2.3.4.8080`.
+- **`tcp[…]` is IPv4 only** in libpcap, so IPv6 has a clause of its own: the
+  flags at 40 + 13, right after the fixed header.
 - **Flags:** `[S]` is a SYN, `[S.]` is a SYN-ACK — the `.` *is* the ACK.
 - **The BPF filter is built from a validated IP only**, never free text, so
   there is no filter-injection surface. `build_filter()` raises on anything
@@ -325,17 +329,19 @@ tcpdump.
 **Parser:** `sources/dnsdist.py` → `dig()`
 
 `dig +short @<resolver> <name> <type>`, parsed as one answer per line. Requires
-`dnsutils`; degrades to an explanatory message if absent. Used by the Lookup
-panel for A, AAAA and HTTPS — AAAA answers for a proxied name are flagged,
+`dnsutils`; degrades to an explanatory message if absent. Used by Investigate →
+A name for A, AAAA and HTTPS — AAAA answers for a proxied name are flagged,
 because a client that follows IPv6 bypasses the proxy entirely.
 
 ---
 
 ## 9. DNS wire format (the probe)
 
-**Parser:** `probe.py` → `resolve_via()`
+**Parser:** `sources/dnsdist.py` → `ask()`, also used by `probe.resolve_via()`
+and the DNS health check
 
-A hand-built A query and a minimal response walk, rather than a dependency.
+A hand-built A query with a random id and a minimal response walk, rather than a
+dependency. Only an answer from the server that was asked, with that id, counts.
 Handles compression pointers (`0xC0`-prefixed labels). Deliberately does **not**
 use `getaddrinfo`, which would hit this server's own dnsdist and return the
 spoof address for a listed name — the probe would be testing the proxy against
@@ -363,18 +369,21 @@ Python then leaves `getpeercert()` empty. `_cert_covers()` returns `None` for
 |---|---|---|
 | `domains.txt` | as above | atomic write: temp file, mode/owner copied, `os.replace` |
 | `/root/smartdns-backups/domains.txt.<stamp>` | verbatim copy | `shutil.copy2`, before every write and before a restore |
-| the other server's `domains.txt`, and its backup `<backup_dir>/domains.txt.<stamp>.peer` | as above | only on **Apply to both**, over SSH (`peer.py` → `REMOTE_APPLY`) |
+| the other server's `domains.txt`, and its backup `<backup_dir>/domains.txt.<stamp>.peer` | as above | only on **Apply to both** without a pairing, over SSH (`peer.py` → `REMOTE_APPLY`). A paired server writes its own file and its own backup |
 | `config.ini` | INI, comments kept | `settings.py`: from the Settings panel and `reconfigure`; temp file, mode 600, `os.replace` |
-| `config.ini.<stamp>.bak` | verbatim copy | before every change of `config.ini` |
+| `config.ini.<stamp>.bak` | verbatim copy | before every change of `config.ini`; the last 20 are kept |
 | `config.ini.pending` | JSON | the change on trial, until it is kept or undone |
-| `/var/lib/smartdns-dashboard/history.db` | SQLite, see `store.py` | mode 600, WAL |
+| `/var/lib/smartdns-dashboard/history.db` | SQLite, see `store.py` | mode 600, WAL. Events, audit, domain registry, traffic, service starts, health results, resource samples and, since 1.9.0, the ping minutes |
+| `/var/lib/smartdns-dashboard/signed-out.json` | JSON | session ids that signed out, until they would have expired (since 1.9.2) |
 | `/var/lib/smartdns-dashboard/identity.json` | JSON | which machine this is, to notice a clone (`identity.py`) |
 | `/var/lib/smartdns-dashboard/update/` | JSON, the downloaded installer, a copy of `updater.py` and of the unit | state of an update (`update.py`, `updater.py`) |
 | `/opt/smartdns-dashboard`, `.previous`, the systemd unit | the program | only during an update, by the installer of the new release (`updater.py`) |
 | `/etc/smartdns-dashboard/cert.pem`, `key.pem` | PEM | only `make-cert`; key mode 600 |
 | `/run/smartdns-dashboard/health.lock` | empty | keeps two rounds of health checks apart |
 | `<activity dir>/hot/<day>.db` | SQLite, see `activity/store.py` | a fast day. Since 1.9.1 also the tables `active(ip, slots)` and `active_name(name, slots)` (a 48-bit mask of the half hours, UTC), and in `meta` the keys `writer` (the version that began the file), `slot_minutes` and `slot_counts` (the day's counts per half hour). Since 1.9.2 also `conn_time = start`: a connection's time is when it began (end − duration); without it, when it ended. The CSV export says which in its last column, `conn_time`. A file begun by 1.9.0 or older has none of them; the page then counts the log's own day |
-| `<activity dir>/archive/<day>.idx` | JSON | the archive's index; since 1.9.2 with `conn_time` as below |
+| `<activity dir>/archive/<day>.tsv.gz` | gzip of tab-separated text, sorted by address | an older day. Its header names the columns; an address is not a person |
+| `<activity dir>/archive/<day>.idx` | JSON | where each address begins in it; since 1.9.2 with `conn_time` as above |
+| `<activity dir>/archive/<day>.names.json.gz` | JSON | which part of it holds which name |
 | `<activity dir>/status.json` | JSON | the recorder's status, at least once a minute; since 1.9.1 also `late` (rows of a day already archived, not written) and `kernel_packets_total`, `kernel_drops_total` (since the recorder started) |
 | `<activity dir>/recorder.lock` | the recorder's pid | held while the recorder runs (since 1.9.1) |
 | `<activity dir>/notes.json` | JSON | since 1.9.1: when this server first ran a version that names itself in the day files, and whether the notice about older days was dismissed |

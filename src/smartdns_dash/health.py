@@ -1,9 +1,9 @@
 """The first screen's three questions, answered once.
 
 Is this server healthy, is the proxy working, what is failing right now? The
-answer comes from the same rules that raise alerts, so the first screen and the
-Events panel can never disagree, and anything else that needs the answer (a
-future API, a page over several servers) calls the same function instead of
+answer comes from the same rules that raise alerts, so the first screen and
+History > Problems can never disagree, and anything else that needs the answer
+(a future API, a page over several servers) calls the same function instead of
 deciding again.
 """
 

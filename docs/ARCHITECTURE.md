@@ -64,17 +64,37 @@ why the write path is built the way it is (§5) and why the probe (§6) exists.
 src/smartdns_dash/
 ├── __main__.py      CLI: run / check / doctor / status / make-cert /
 │                    reconfigure / update / hash-password / secret / report /
-│                    selftest / demo
+│                    selftest / demo, and the commands of the *_cli modules
+├── app.py           FastAPI routes; with settings_api.py, peer_routes.py and
+│                    activity_routes.py the only modules that know about HTTP
+├── state.py         in-memory feed ring, background pollers, SSE fan-out
 ├── config.py        INI parsing, env-file parsing, identity auto-detection
 ├── preflight.py     port safety and environment checks
+├── i18n.py          bilingual server-generated messages
+│
+├── auth.py          scrypt hashing, signed session token, sign-out, CSRF, throttle
+├── viewer.py        what the read-only account is shown: one filter for every
+│                    route and the live stream
+├── bodylimit.py     how large a request may be, counted before it is read
+├── shortcache.py    the last answer of a call that starts a process, for seconds
+│
+├── settings.py      writing config.ini; a change of access is on trial and
+│                    goes back by itself, after a restart too
+├── settings_api.py  the Settings panel's routes
 ├── expose.py        where it listens, who may connect, which proxy is trusted:
 │                    what `reconfigure`, the installer and Settings change
-├── i18n.py          bilingual server-generated messages
-├── auth.py          scrypt hashing, signed session token, CSRF, throttle
-├── store.py         SQLite diagnostic history (NOT an accounting source)
-├── alerts.py        rules → findings → reconcile → notifiers
+├── firewall.py      the ufw rules for the dashboard's own port
 ├── addresses.py     which public and local address is ours
 ├── identity.py      noticing a clone, and giving it its own identity
+├── oplock.py        one at a time: updates, install.py and the commands that
+│                    change the config and restart the dashboard
+├── update.py        the latest release, and starting an update
+├── updater.py       the update: fetch, keep the old version, install, check,
+│                    watch, put back. Runs as a copy, outside the virtualenv it
+│                    replaces, so it imports nothing from the package
+│
+├── store.py         SQLite diagnostic history (NOT an accounting source)
+├── alerts.py        rules → findings → reconcile → notifiers
 ├── health.py        the first screen's verdicts, from the alert rules
 ├── checks.py        the health checks; each reads and returns a result
 ├── healthcenter.py  their schedule, lock and memory, and what becomes a finding
@@ -84,9 +104,12 @@ src/smartdns_dash/
 ├── pingset.py       checking and changing them: one implementation for
 │                    Settings and `ping show|set|remove|test`
 ├── probe.py         active "can sniproxy route this?" test
-├── state.py         in-memory feed ring, background pollers, SSE fan-out
-├── app.py           FastAPI routes; with settings_api.py, peer_routes.py and
-│                    activity_routes.py the only modules that know about HTTP
+├── report.py        `report`: what carried the traffic, from the history
+│
+├── peerapi.py       the signed API of a pair: signing, checking, calling
+├── peer_routes.py   its receiving side
+├── peer_cli.py      `peer pair|unpair|test`
+│
 ├── activity_routes.py  the Logs place's routes: the operator and the logs
 │                    account read, the operator changes; never the viewer
 ├── activity_cli.py  `activity on|off|set|status`, `logs-account set|remove`
@@ -97,36 +120,45 @@ src/smartdns_dash/
 │   ├── interfaces.py     which interfaces: the ones carrying the addresses
 │   │                     dnsdist answers on (or [activity] interfaces)
 │   ├── collector.py      the recorder: its own process (`collect`), a child
-│   │                     of the dashboard, in the same cgroup
+│   │                     of the dashboard, in the same cgroup; one thread
+│   │                     reads, one writes
 │   ├── store.py          day files: SQLite for recent days, gzip after;
 │   │                     the size policy and housekeeping
-│   ├── search.py         searches and CSV, in a thread, cancellable
+│   ├── search.py         searches and CSV: jobs in a thread, cancellable
 │   ├── views.py          what Logs shows: an address, a name, a time
 │   │                     slice, a complaint
 │   ├── overview.py       the place's head: state, disk, days left, problems
 │   └── control.py        on/off and the settings: one implementation for
 │                         the panel and the command line
-├── settings.py      writing config.ini; a change of access is on trial and
-│                    goes back by itself, after a restart too
-├── settings_api.py  the Settings panel's routes
-├── update.py        the latest release, and starting an update
-├── updater.py       the update: fetch, keep the old version, install, check,
-│                    put back. Runs as a copy, outside the virtualenv it
-│                    replaces, so it imports nothing from the package
 ├── sources/         one module per external text format (see docs/DATA-FORMATS)
 │   ├── sniproxy_log.py   access-log parser + rotation-safe tailer
-│   ├── dnsdist.py        console wrapper, grepq classifier, dig
+│   ├── dnsdist.py        console wrapper, grepq classifier, dig, and the DNS
+│   │                     client of the checks and the probe
 │   ├── domains.py        suffix matching + the guarded write path
 │   ├── sysinfo.py        service state, config-staleness check
 │   ├── quiet.py          runs a command at the lowest priority, with a time limit
-│   ├── peer.py           two-server diff and mirrored write
+│   ├── peer.py           two-server diff and mirrored write over SSH
 │   └── portwatch.py      tcpdump SYN watcher
 ├── demo/            simulated deployment for `demo`. Replaces the app's
-│                    inputs only; nothing in the app imports or checks for it
-├── templates/       index.html (with _head, _icons, _panels), login.html,
-│                    triage.html
-└── static/          app.js (panels, i18n), overview.js (first screen, strip), ping.js,
-                     health.js, settings.js, chart.js, theme.js, style.css, sw.js, manifest, icon, font
+│   │                inputs only; nothing in the app imports or checks for it
+│   ├── runner.py         builds a throwaway deployment, runs the normal app
+│   ├── world.py          the simulated traffic
+│   └── stubs.py          stand-ins for the programs the dashboard runs
+├── templates/       index.html (with _head, _icons, _panels), activity.html
+│                    (the logs account's page), login.html, triage.html
+└── static/          no build step; each file is loaded as it is
+    ├── theme.js          the theme, before anything is painted
+    ├── common.js         shared by both pages, first: t(), and the one way
+    │                     numbers, sizes, times and states are shown
+    ├── app.js            the panels, their strings, the live stream
+    ├── overview.js       the first screen, the strip and the sidebar
+    ├── chart.js          the charts, plain SVG
+    ├── ping.js           the ping lanes, and their Settings card
+    ├── health.js         the Health panel
+    ├── settings.js       the Settings panel
+    ├── logs.js           the Logs place, in the panel and on its own page
+    ├── sw.js             service worker: the shell only, never an answer
+    └── style.css, manifest, icon, font
 ```
 
 ### Dependency direction
@@ -158,9 +190,13 @@ Background tasks in `state.py`, each on its own interval:
 | `_poll_logs` | `log_ms` (1s) | Incremental tail of both access logs → feed ring → SSE, plus traffic rollups and the domain registry |
 | `_poll_grepq` | `grepq_ms` (5s) | Only while a client is selected: `grepq()` over the dnsdist ring → classify proxied vs upstream |
 | `_poll_status` | `status_ms` (15s) | Service state, staleness, allow-list health → alert evaluation → SSE |
-| `_poll_peer` | 300 s | Only while the two servers' lists were last seen to differ: reads the other server's list again over SSH, so a difference fixed by hand clears. Asks nothing while they agree |
+| `_poll_peer` | 300 s | Only while the two servers' lists were last seen to differ: reads the other server's list again (signed API, or SSH without a pairing), so a difference fixed by hand clears. Asks nothing while they agree |
+| `_poll_peer_moved` | 60 s | Only after this dashboard's own port or scheme changed: tells the paired server until it has heard it |
 | `_poll_resources` | 60 s | One sample from `/proc` and the own cgroup. Starts no process |
 | `_poll_health` | 5 min, 10 min, 1 h | Runs the health checks that are due, in a thread. See [HEALTH.md](HEALTH.md) |
+
+Besides them run the ping targets (§8, in the event loop), the activity log's
+recorder (a child process) and, while it is started, the port watch.
 
 Everything else serves from memory. **No endpoint ever re-reads a whole log
 file**, and N browser tabs cost the same as one. This matters because the box
@@ -169,7 +205,8 @@ also carries live traffic.
 ### Writes
 
 Of the DNS setup, one file is written: `domains.txt`, with a copy in the
-backups directory first; on **Apply to both** also the other server's, over SSH.
+backups directory first; on **Apply to both** also the other server's, through
+the signed API (or SSH without a pairing).
 Everything else in it changes only through the operator's own update script
 and the restarts after it.
 
@@ -251,6 +288,11 @@ POST /api/domains/preview   → build_*_plan()  → Plan (token, diff, guards)
 POST /api/domains/apply     → apply_plan()    → backup, write, regenerate, restart
 ```
 
+The same two phases for a restore (`/api/backups/restore/preview` and
+`/api/backups/restore`) and for making the two files identical
+(`/api/peer/sync/preview` and `/apply`). A token works only on the route it was
+made for.
+
 `Plan.rendered` holds the exact file content the preview was generated from, and
 `apply_plan` writes that verbatim — so what was confirmed in the diff is
 byte-for-byte what lands on disk.
@@ -278,8 +320,12 @@ them, is the one change this project should refuse.**
 `add`, `disable`, `enable`, `tag`, `group-disable`, `group-enable`, `dedupe`,
 `redundant`. All of them produce a `Plan` and go through the same apply path. `dedupe` is the
 only one that cannot be applied to both servers: each file has its own
-duplicates. `restore_backup` is
-separate but equally guarded.
+duplicates.
+
+Two more have plans of their own, with the same guards: restoring a backup
+(`build_restore_plan`, since 1.9.2; confirmed with the backup's name) and
+`sync`, one server's whole file onto the other (confirmed with that server's
+name).
 
 ---
 
@@ -325,7 +371,13 @@ root on the box. Everything below follows from that.
   a cookie.
 - **CSRF**: a token bound to the session's `jti`, required on every
   state-changing POST.
-- **Login throttle**: per source address. Behind a proxy, `X-Forwarded-For` is
+- **Signing out** ends the session on the server too: its id is refused until
+  the token would have expired, also after a restart.
+- **The read-only account** gets the same routes with some fields taken out, by
+  one filter (`viewer.py`) for every route and the live stream: who may open the
+  dashboard, the other server's connection details, this server's own addresses.
+  It keeps client addresses, because it is used to help clients.
+- **Login throttle**: per source address, and per account from anywhere. Behind a proxy, `X-Forwarded-For` is
   trusted *only* when `behind_proxy` is set and the immediate peer is in
   `forwarded_allow_ips` — otherwise a client could mint a fresh bucket per
   guess. For the same reason the last address in it counts that is not a proxy:
@@ -466,8 +518,8 @@ read-only account gets labels and numbers, not addresses.
 
 Two mechanisms, for two different kinds of string.
 
-**Static UI labels** live in the `STR` catalog in `static/app.js` as
-`[english, persian]` pairs, applied to `data-i18n` attributes. Switching
+**Static UI labels** live in the `STR` catalog in `static/app.js` (the Logs
+place has its own in `logs.js`) as `[english, persian]` pairs, applied to `data-i18n` attributes. Switching
 language re-renders from memory; nothing is refetched.
 
 **Server-generated text** — guard warnings, lookup verdicts, staleness
@@ -479,6 +531,10 @@ instant even for a warning that was computed server-side ten minutes ago.
 an empty string in either language. A dynamic key (`t('groups.' + state)`)
 defeats that check, so use an explicit map instead — there is a comment at the
 one place this came up.
+
+Numbers, sizes, durations, dates and times are written by `common.js` alone,
+for both pages: Persian digits in Persian, Gregorian dates and the server's
+clock in both languages.
 
 RTL is a `dir="rtl"` flip on `<html>`, not a second stylesheet. Identifiers,
 addresses, log lines and diffs are forced back to LTR, because an IP rendered
@@ -504,12 +560,16 @@ right-to-left is unreadable.
 3. A render function in `app.js`, added to `redrawAll()` so a language switch
    re-renders it, and to `TAB_LOADERS` if it fetches when opened. Put
    `${WRITES}` on every button that changes something.
-4. A read-only endpoint in `app.py` behind `require_session`.
+4. A read-only endpoint in `app.py` behind `require_session`. If it carries an
+   address of this server or of the other one, pass it through `viewer.Filter`
+   for the read-only account.
+5. Its loading, empty and error states with `stateHtml`, and its numbers with
+   the formatters of `common.js`.
 
 ### Adding a write action
 
 1. A `build_*_plan()` in `sources/domains.py` returning a `Plan`.
-2. Accept the action name in `api_preview` **and** in `_rebuild`'s allowlist.
+2. Accept the action name in `api_preview` **and** in `domains.LOCAL_ACTIONS`.
 3. Gate the route with `require_operator`, not `require_session`.
 4. Audit the attempt — refusals too.
 5. A test per guard in `tests/test_guards.py`.

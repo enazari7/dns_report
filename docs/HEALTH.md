@@ -12,8 +12,9 @@ runs all of them at once, at most once a minute, for the read-only account too.
   failing check shows the command that would fix it; running it is up to you.
 - Every command has a time limit and runs at the lowest CPU and disk priority,
   outside the part of the dashboard that answers browsers.
-- Two runs never overlap. A run that finds another one going is dropped, not put
-  in a queue. The lock is `/run/smartdns-dashboard/health.lock`.
+- Two runs never overlap. A scheduled run that finds another one going runs
+  right after it, at the next look 15 seconds later. The lock is
+  `/run/smartdns-dashboard/health.lock`.
 - Secrets are replaced by `***` in every text before it is stored, shown or
   sent as an alert: the values of `smartdns.env` variables whose names contain
   `KEY`, `PASS`, `TOKEN` or `SECRET`, and from the config `secret_key`, the

@@ -3019,3 +3019,21 @@ def test_long_lists_of_values_fit_an_old_sqlite(tmp_path, monkeypatch):
     rows = search.search(base, store.Query(T0 - 600, T0 + 3600,
                                            domain="popular.example.net"))
     assert rows["total"] == 1200
+
+
+def test_the_fast_days_warning_counts_the_days_its_size_is_for(act_cfg):
+    """A log day is a UTC day, so one more than `hot_days` is kept fast, and
+    the size named is that of all of them."""
+    from smartdns_dash.activity import overview
+    h = overview.header(act_cfg, T0)
+    h.update(enabled=True)
+    h["policy"].update(hot_days=30, keep_days=183)
+    h["plan"].update(fast_fits=False, fast_bytes=31 << 30)
+    text = next(p["text"] for p in overview.problems(h, act_cfg)
+                if p["code"] == "fast_too_big")
+    assert text["en"].startswith("31 fast-search days take about 31.0 GB")
+    assert text["fa"].startswith("۳۱ روز جست‌وجوی سریع")
+    h["policy"].update(keep_days=30)            # never more than are kept
+    text = next(p["text"] for p in overview.problems(h, act_cfg)
+                if p["code"] == "fast_too_big")
+    assert text["en"].startswith("30 fast-search days")

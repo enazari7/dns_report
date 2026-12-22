@@ -44,8 +44,8 @@ that depend on them explain why they are empty.
 | `python3.X-venv` | `ensurepip`; the installer adds it if missing | `python3 -m venv /tmp/t && rm -rf /tmp/t` |
 | `dnsdist` with a control socket | the main data source | `dnsdist --version` |
 | `sniproxy` writing access logs | the live feed | `ls /var/log/sniproxy/` |
-| `dnsutils` (optional) | the Lookup panel | `dig -v` |
-| `tcpdump` (optional) | the Port watch panel | `tcpdump --version` |
+| `dnsutils` (optional) | Investigate → A name | `dig -v` |
+| `tcpdump` (optional) | Tools → Blocked ports | `tcpdump --version` |
 | Outbound HTTPS to pypi.org and files.pythonhosted.org | installing dependencies | `curl -sI https://pypi.org \| head -1` |
 
 The dashboard needs `/etc/smartdns/smartdns.env` to contain the dnsdist console
@@ -325,7 +325,7 @@ also has a button to test the connection. The key is set in the config only.
 
 **Apply to both** needs version 1.3.3 or newer on the other server.
 
-**Check:** the Server diff panel says the two lists are identical.
+**Check:** Domains → Compare servers says the two lists are identical.
 
 ---
 
@@ -336,7 +336,7 @@ comment needs a line of its own: after a value it becomes part of the value.
 
 ```ini
 [auth]
-; a second account that can see everything and change nothing. Set both
+; a second account that sees every panel but Logs and changes nothing. Set both
 ; lines or neither: a name without a hash stops the service from starting.
 ; The hash is what `smartdns-dashboard hash-password` prints after
 ; "password_hash = "; here the line is called viewer_password_hash.
@@ -406,8 +406,9 @@ process of the dashboard, inside the same systemd unit and its limits. It
 reads DNS answers leaving the machine with a packet socket and a kernel
 filter, and the sniproxy access logs. Its files are under
 `/var/lib/smartdns-dashboard/activity` (mode 0700): `hot/` for the recent
-days, `archive/` for the compressed ones. An archive day is a `.tsv.gz` and a
-small `.idx`; `zcat` reads it, and both can simply be copied elsewhere.
+days, `archive/` for the compressed ones. An archive day is a `.tsv.gz`, which
+`zcat` reads, with an index (`.idx`) and a list of its names
+(`.names.json.gz`) beside it; copy the three together.
 
 ```ini
 [activity]
@@ -464,7 +465,7 @@ A config from 1.7 that says `max_gb = 0` keeps no GB limit, but the new
 
 A user reports a game does not work:
 
-1. **Debug client** → type their IP → Watch.
+1. **Investigate → A client, live** → type their IP → Watch.
 2. One column is what sniproxy routed; the other is what went upstream, i.e.
    **not** proxied, with a first-seen time each.
 3. Have them reproduce the failure. Watch which names appear.
