@@ -549,6 +549,8 @@ class Live:
 
 
 class Cfg:
+    secret_key = "a-secret-of-this-server-that-is-long-enough"
+
     def __init__(self, *targets, interval=10):
         self.ping_targets, self.ping_interval = list(targets), interval
 
@@ -1010,3 +1012,357 @@ def test_the_command_line_says_that_it_waits(cfg):
         t, = ping.brief(Cfg(T, interval=60), NullStore(), now,
                         {T.key: rows})["targets"]
         assert said in pingset.line(t)
+
+
+# -- 1.9.5: when a problem is over, and what it is -----------------------------
+
+def verdicts(rows, interval=10, end=1_800_000_000, skip=()):
+    """judge() after each of these minutes, as the service asks it: with the
+    minutes kept so far. `skip`: minutes in which nothing was measured."""
+    kept, out = [], []
+    first = end - 60 * len(rows)
+    for i, row in enumerate(rows):
+        if i in skip:
+            continue
+        kept.append(ping.Minute(first + 60 * i, array("H", [
+            LOST if ms is None else round(ms * ping.UNIT) for ms in row])))
+        out.append(ping.judge(kept[-ping.KEEP_MINUTES:], T, interval,
+                              first + 60 * (i + 1) + 3.0))
+    return out
+
+
+def changes(got) -> list[tuple[str, str]]:
+    out = []
+    for j in got:
+        if not out or out[-1] != (j["level"], j["why"]):
+            out.append((j["level"], j["why"]))
+    return out
+
+
+@pytest.mark.parametrize("interval, share, most", [
+    (5, .02, 40), (5, .05, 12), (5, .10, 8), (10, .03, 36),
+    (10, .05, 26), (10, .10, 24), (30, .10, 45), (60, .10, 27)])
+def test_a_steady_loss_is_not_told_all_day(interval, share, most):
+    """Messages of one day: openings, worsenings and ends. Before there was
+    a rule for the way out it was up to 130 of them."""
+    import random
+    rnd, n = random.Random(5), 60 // interval
+    got = verdicts([[None if rnd.random() < share else 50 for _ in range(n)]
+                    for _ in range(1440)], interval)
+    said, before = 0, 0
+    for j in got:
+        now = {"warn": 1, "bad": 2}.get(j["level"], 0)
+        said += now > before or (before and not now)
+        before = now
+    assert 0 < said <= most
+
+
+def test_a_loss_ends_under_half_of_its_limit():
+    """4 of 90 is over the 2%. With two or one left in the quarter of an
+    hour it is 2.2% and 1.1%: not over yet. With none it is."""
+    one = [50] * 5 + [None]
+    rows = [FINE] * 20 + [one] * 4 + [FINE] * 20
+    got = verdicts(rows)
+    assert changes(got) == [("ok", ""), ("warn", "loss"), ("ok", "")]
+    first = next(i for i, j in enumerate(got) if j["level"] == "warn")
+    last = max(i for i, j in enumerate(got) if j["level"] == "warn")
+    assert first == 23                          # the way in is as it was
+    assert (got[last]["loss"], got[last + 1]["loss"]) == (1.1, 0.0)
+    assert last + 1 == 23 + 15
+
+
+def test_a_critical_loss_steps_down_only_well_under_its_limit():
+    """15 minutes at 16.7%, then one lost packet in every second minute,
+    8.3%: critical as before, and not to and fro. At 3.3% it is a warning."""
+    one = [50] * 5 + [None]
+    rows = [FINE] * 20 + [one] * 15 + [one, FINE] * 20
+    got = verdicts(rows)
+    assert changes(got)[-1] == ("bad", "loss")
+    got = verdicts(rows + [one, FINE, FINE, FINE, FINE] * 6)
+    assert changes(got)[-2:] == [("bad", "loss"), ("warn", "loss")]
+
+
+@pytest.mark.parametrize("interval", [5, 10, 30, 60])
+@pytest.mark.parametrize("dead", [6, 45])
+def test_a_real_outage_is_told_as_fast_and_ends(interval, dead):
+    n = 60 // interval
+    got = verdicts([[50] * n] * 30 + [[None] * n] * dead + [[50] * n] * 30,
+                   interval)
+    on = next(i for i, j in enumerate(got) if j["level"] == "bad") - 30 + 1
+    assert on == (4 if interval == 60 else 3)
+    levels = [j["level"] for j in got[30 + dead:]]
+    assert levels == ["bad"] * 14 + ["ok"] * 16     # a quarter of an hour
+
+
+def test_slow_silent_and_slow_again_is_one_problem():
+    for interval in (5, 10, 30, 60):
+        n = 60 // interval
+        slow, none, fine = [200] * n, [None] * n, [50] * n
+        got = verdicts([fine] * 20 + [slow] * 10 + [none] * 2 + [slow], interval)
+        assert (got[-1]["level"], got[-1]["why"]) == ("bad", "slow")
+        got = verdicts([fine] * 20 + [slow] * 10 + [none] * 3 + [slow] * 30,
+                       interval)
+        assert all(j["level"] == "bad" for j in got[22:]), interval
+        # One answered minute that is fine, or two, are not the end of it.
+        for good, level in ((1, "bad"), (2, "bad"), (3, "ok")):
+            got = verdicts([fine] * 20 + [slow] * 10 + [none] * 2
+                           + [fine] * good, interval)[-1]
+            # At 5 and 10 s two silent minutes are a loss by themselves.
+            assert got["level"] == level or got["why"] == "loss"
+
+
+def test_minutes_on_both_sides_of_a_pause_are_not_in_a_row():
+    none, slow = [None] * 6, [200] * 6
+    # Two minutes without an answer, an hour off, one more.
+    rows = [FINE] * 20 + [none] * 2 + [FINE] * 60 + [none]
+    got = verdicts(rows, skip=range(22, 82))[-1]
+    assert (got["level"], got["why"]) == ("unknown", "silent")
+    rows = [FINE] * 20 + [slow] * 2 + [FINE] * 60 + [slow] * 2
+    assert verdicts(rows, skip=range(22, 82))[-1]["level"] == "ok"
+    assert verdicts(rows + [slow], skip=range(22, 82))[-1]["level"] == "bad"
+    # One missing minute is no pause: a restart may cost one.
+    rows = [FINE] * 20 + [none] * 2 + [FINE] + [none]
+    assert verdicts(rows, skip=[22])[-1]["why"] == "down"
+
+
+@pytest.mark.parametrize("before, after, over", [
+    ([None] * 6, [None] * 6, None),             # still down
+    ([200] * 6, [200] * 6, None),               # still slow
+    ([200] * 6, FINE, 3),                       # three minutes in a row
+    ([None] * 6, FINE, 10),                     # a loss needs ten measured
+])
+def test_a_pause_does_not_end_a_problem(before, after, over):
+    """Twenty minutes off: what it was before stands until enough minutes
+    say otherwise."""
+    rows = [FINE] * 20 + [before] * 10 + [FINE] * 20 + [after] * 12
+    got = [j["level"] for j in verdicts(rows, skip=range(30, 50))[30:]]
+    assert got == (["bad"] * 12 if over is None else
+                   ["bad"] * (over - 1) + ["ok"] * (13 - over))
+
+
+def test_the_verdict_is_in_the_minutes_alone(tmp_path):
+    """A restart in the middle changes nothing: the state of a problem is
+    not kept, it follows from the minutes, also those another version
+    wrote."""
+    import random
+    rnd = random.Random(9)
+    rows = [[None if rnd.random() < .06 else rnd.choice((50, 60, 170))
+             for _ in range(6)] for _ in range(200)]
+    end = 1_800_000_000
+    kept, _ = minutes(*rows, end=end)
+    store = Store(str(tmp_path / "h.db"), 14)
+    store.add_ping([(T.key, m.ts, m.rtts.tobytes()) for m in kept])
+    for back in range(0, 60, 7):
+        now = end - 60 * back + 3.0
+        have = [m for m in kept if m.ts < end - 60 * back]
+        want = ping.judge(have[-ping.KEEP_MINUTES:], T, 10, now)
+        (_, got, _), = ping.levels(Cfg(T), store, now)
+        assert got == want
+    store.close()
+
+
+# -- the check in Health and its event --
+
+class Alerts:
+    """The state of a server minute after minute: the check, its event, and
+    what is told."""
+
+    def __init__(self, state, monkeypatch):
+        from smartdns_dash import alerts, healthcenter
+
+        class Tell(alerts.Notifier):
+            name, got = "test", []
+
+            def enabled(self):
+                return True
+
+            def send(self, event, lang="en"):
+                self.got.append((event["severity"], event["detail_en"]))
+                return True
+        self.state, self.alerts, self.tell = state, alerts, Tell()
+        self.tell.got = []
+        state.cfg.ping_targets = [T]
+        self.clock = [time.time() // 60 * 60 + 3.0]
+        monkeypatch.setattr(time, "time", lambda: self.clock[0])
+        monkeypatch.setattr(healthcenter, "Look", lambda *a, **kw: checks.Look(
+            *a, **kw, now=self.clock[0]))
+        monkeypatch.setattr(state.broadcaster, "publish", _publish)
+
+    def minute(self, *ms, times=1):
+        for _ in range(times):
+            ts = int(self.clock[0] // 60) * 60
+            self.clock[0] += 60
+            asyncio.run(self.state._keep_ping([(T, ping.Minute(ts, array(
+                "H", [LOST if v is None else round(v * 10) for v in ms])))]))
+            self.look()
+
+    def look(self):
+        found = [f for f in self.state.health.findings()
+                 if f.fingerprint == "health:ping"]
+        self.alerts.reconcile(self.state.store, found, now=self.clock[0])
+        self.alerts.dispatch(self.state.store, [self.tell])
+
+    def told(self):
+        got, self.tell.got = self.tell.got, []
+        return got
+
+    def tile(self):
+        return next(r for r in self.state.health.current()
+                    if r["id"] == "ping")
+
+
+@pytest.fixture
+def seen(cfg, monkeypatch):
+    from smartdns_dash.state import AppState
+    return Alerts(AppState(cfg), monkeypatch)
+
+
+def test_health_and_the_event_follow_the_reason_at_once(seen):
+    """Slow, then no answer: the level is the same, and it got worse."""
+    seen.minute(*FINE, times=5)
+    seen.minute(*[200] * 6, times=5)
+    (severity, text), = seen.told()
+    assert severity == "critical" and "200 ms" in text
+    seen.minute(*[None] * 6, times=3)
+    (severity, text), = seen.told()
+    assert severity == "critical" and "has not answered" in text
+    assert "has not answered" in seen.tile()["summary"]["en"]
+    event, = seen.state.store.open_events()
+    assert "has not answered" in event["detail_en"]
+    # Better again, first a loss and then only slow: the texts follow, and
+    # nothing is told.
+    seen.minute(*[200] * 6, times=2)
+    assert "were lost" in seen.tile()["summary"]["en"]
+    seen.minute(*[200] * 6, times=20)
+    assert "200 ms" in seen.tile()["summary"]["en"]
+    assert seen.told() == []
+    seen.minute(*FINE, times=3)
+    assert [s for s, _ in seen.told()] == ["resolved"]
+
+
+def test_going_to_and_fro_between_two_reasons_is_told_once(seen):
+    """Three minutes dead, one answered, again and again."""
+    seen.minute(*FINE, times=5)
+    seen.minute(*[200] * 6, times=5)
+    seen.told()
+    for _ in range(12):
+        seen.minute(*[None] * 6, times=3)
+        seen.minute(*[200] * 6)
+    assert len(seen.told()) == 1
+    # Half an hour later it is dead again: that is news.
+    seen.minute(*[200] * 6, times=30)
+    seen.minute(*[None] * 6, times=3)
+    assert len(seen.told()) == 1
+
+
+@pytest.mark.parametrize("off", [4, 20, 300])
+@pytest.mark.parametrize("before", [[None] * 6, [200] * 6])
+def test_a_start_of_the_dashboard_does_not_end_an_event(seen, before, off):
+    """Off for a while, and the problem is still there afterwards: neither
+    "resolved" nor the same alert again. If it is over, it ends soon."""
+    seen.minute(*FINE, times=5)
+    seen.minute(*before, times=10)
+    assert len(seen.told()) == 1
+    event, = seen.state.store.open_events()
+    seen.clock[0] += off * 60
+    # As after a start: nothing is remembered of the minutes before.
+    seen.state._ping_levels = {}
+    seen.state.health.run([c for c in seen.state.health.checks()
+                           if c.id == "ping"])
+    seen.look()
+    seen.minute(*before, times=5)
+    assert seen.told() == []
+    assert [e["id"] for e in seen.state.store.open_events()] == [event["id"]]
+    seen.minute(*FINE, times=16)
+    assert [s for s, _ in seen.told()] == ["resolved"]
+
+
+def test_a_held_loss_says_when_it_ends(seen):
+    one = [50] * 5 + [None]
+    seen.minute(*FINE, times=20)
+    seen.minute(*one, times=4)
+    seen.minute(*FINE, times=14)
+    # Its next regular round, within five minutes.
+    seen.state.health.run([c for c in seen.state.health.checks()
+                           if c.id == "ping"])
+    text = seen.tile()["summary"]
+    assert "over the limit of 2%, and this ends below 1%" in text["en"]
+    assert "از حد ۲٪ بیشتر بود و با کمتر از ۱٪ تمام می‌شود" in text["fa"]
+
+
+# -- the name of a problem --
+
+def old_key(t) -> str:
+    import zlib
+    return f"{t.slot}-{zlib.crc32(t.key.encode()):08x}"
+
+
+def test_the_name_of_a_problem_needs_the_servers_secret():
+    key = checks.ping_key(Cfg.secret_key, T)
+    assert key == checks.ping_key(Cfg.secret_key, T)
+    assert key != checks.ping_key("another secret", T)
+    assert key != checks.ping_key(Cfg.secret_key,
+                                  ping.Target(1, "198.51.100.41"))
+    assert old_key(T).split("-")[1] not in key
+    assert checks.hidden_key(Cfg.secret_key, key) == key    # only once
+
+
+def test_an_open_event_of_an_older_version_keeps_going(seen):
+    """The names of 1.9.4 are changed where they are kept: the event goes
+    on, is not told again, and no old name is left for anybody."""
+    seen.minute(*FINE, times=5)
+    seen.minute(*[200] * 6, times=5)
+    seen.told()
+    state, store = seen.state, seen.state.store
+    new = checks.ping_key(state.cfg.secret_key, T)
+
+    def older(key):
+        return old_key(T)
+    store.rename_parts("health:ping", older)
+    for ev in store.open_events():
+        store._exec("UPDATE events SET parts = ? WHERE id = ?", (json.dumps(
+            [{k: v for k, v in p.items() if k != "grade"}
+             for p in ev["parts"]]), ev["id"]))
+    for p in state.health.results["ping"]["problems"]:
+        p["key"] = older("")
+        p.pop("grade")
+    state.health.rename_ping_keys()
+    ev, = store.open_events()
+    assert [p["key"] for p in ev["parts"]] == [new]
+    assert [p["key"] for p in state.health.results["ping"]["problems"]] == [new]
+    seen.minute(*[200] * 6, times=3)
+    assert seen.told() == []
+    assert old_key(T) not in json.dumps(store.recent_events())
+
+
+def test_the_charts_answer_says_when_the_dashboard_was_off(client):
+    state = client.app.state.dash
+    now = time.time()
+    state.store._exec("DELETE FROM service_starts")
+    state.store.note_start("@dashboard", f"{now - 9000:.3f}", now - 1800, False)
+    state.store.note_start("@dashboard", f"{now - 1500:.3f}", now, True)
+    want = [[int(now - 1800), int(now - 1500)]]
+    for path in ("ping?hours=1", "resources?hours=3", "traffic?hours=6"):
+        assert client.get(f"/api/{path}").json()["down"] == want, path
+
+
+def test_the_read_only_account_gets_the_pauses_and_no_way_to_a_target(
+        cfg, viewer_client, monkeypatch):
+    state = viewer_client.app.state.dash
+    monkeypatch.setattr(state.cfg, "ping_targets", [T])
+    now = int(time.time() // 60 * 60)
+    state.store.add_ping([(T.key, now - 60 * i, array(
+        "H", [2000] * 6).tobytes()) for i in range(1, 9)])
+    assert state.health.run([c for c in state.health.checks()
+                             if c.id == "ping"])
+    state._alerts_once(state._status_once())
+    for path in ("overview", "events", "health", "ping?hours=1"):
+        text = viewer_client.get(f"/api/{path}").text
+        assert "Target 1" in text or path.startswith("ping"), path
+        assert old_key(T) not in text and T.host not in text, path
+    state.store._exec("DELETE FROM service_starts")
+    state.store.note_start("@dashboard", f"{now - 9000:.3f}", now - 1800, False)
+    state.store.note_start("@dashboard", f"{now - 1500:.3f}", now, True)
+    for path in ("ping?hours=6", "resources?hours=3", "traffic?hours=6"):
+        assert viewer_client.get(f"/api/{path}").json()["down"] == [
+            [now - 1800, now - 1500]], path

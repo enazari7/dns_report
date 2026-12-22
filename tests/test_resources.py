@@ -3,8 +3,10 @@ warning when the dashboard itself becomes a burden."""
 
 from __future__ import annotations
 
+import re
 import sqlite3
 import subprocess
+import time
 
 import pytest
 
@@ -378,3 +380,194 @@ def test_the_charts_have_three_spans(client):
     assert r["enabled"] is True and r["step"] == 1800
     assert set(r) >= {"series", "now", "peaks", "limits"}
     assert client.get("/api/resources?hours=5").status_code == 400
+
+
+# -- the dashboard's own runs (1.9.5) ------------------------------------------
+
+class Clock:
+    """The clock of the machine and its monotonic time."""
+
+    def __init__(self, monkeypatch, now=1_800_000_000.0):
+        self.now, self.mono = now, 1000.0
+        monkeypatch.setattr(time, "time", lambda: self.now)
+        monkeypatch.setattr(time, "monotonic", lambda: self.mono)
+
+    def go(self, seconds):
+        self.now += seconds
+        self.mono += seconds
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    return Clock(monkeypatch)
+
+
+def run(path, clock, minutes, clean=True):
+    """One run of the dashboard; what it noted."""
+    store = Store(path)
+    store.begin_run()
+    for _ in range(minutes):
+        clock.go(60)
+        store.note_alive(50)
+    if clean:
+        clock.go(20)
+        store.end_run()
+        store.note_alive(0)                 # too late: it has ended
+    store.close()
+
+
+def down(path, clock, hours=24):
+    store = Store(path)
+    got = store.pauses(clock.now - hours * 3600, clock.now)
+    store.close()
+    return [(to - at) for at, to in got]
+
+
+def test_a_restart_is_a_pause_from_the_last_run_to_this_one(tmp_path, clock):
+    path = str(tmp_path / "h.db")
+    run(path, clock, 10)
+    assert down(path, clock) == []          # nothing is known before it
+    at = clock.now
+    clock.go(6)
+    run(path, clock, 5)
+    store = Store(path)
+    assert store.pauses(at - 60, clock.now) == [[int(at), int(at + 6)]]
+    assert store.pauses(at + 60, clock.now) == []       # not in this range
+    store.close()
+
+
+def test_a_crash_is_a_pause_from_when_it_was_last_noted(tmp_path, clock):
+    path = str(tmp_path / "h.db")
+    run(path, clock, 10, clean=False)
+    clock.go(30)                            # it ran on, then it died
+    clock.go(5)
+    run(path, clock, 1)
+    assert down(path, clock) == [35]
+
+
+def test_a_hand_over_within_a_second_is_no_pause(tmp_path, clock):
+    path = str(tmp_path / "h.db")
+    run(path, clock, 3)
+    clock.go(1)
+    run(path, clock, 3)
+    assert down(path, clock) == []
+
+
+def test_two_processes_at_once_are_no_pause(tmp_path, clock):
+    """The old one is still there when the new one starts."""
+    path = str(tmp_path / "h.db")
+    old = Store(path)
+    old.begin_run()
+    clock.go(60)
+    old.note_alive(0)
+    clock.go(40)
+    new = Store(path)
+    new.begin_run()
+    clock.go(3)
+    old.end_run()
+    clock.go(60)
+    new.note_alive(0)
+    assert new.pauses(0, clock.now) == []
+    old.close()
+    new.close()
+
+
+@pytest.mark.parametrize("jump", [7200, -7200])
+def test_a_clock_that_is_set_is_no_pause(tmp_path, clock, jump):
+    path = str(tmp_path / "h.db")
+    store = Store(path)
+    store.begin_run()
+    clock.go(3600)
+    store.note_alive(0)
+    clock.now += jump
+    clock.go(60)
+    store.note_alive(0)
+    clock.go(60)
+    store.end_run()
+    store.close()
+    assert down(path, clock) == []
+    clock.go(200)
+    run(path, clock, 2)
+    assert down(path, clock) == [200]       # and the next one is known again
+
+
+def test_a_start_with_a_clock_that_is_behind_says_nothing(tmp_path, clock):
+    path = str(tmp_path / "h.db")
+    run(path, clock, 5)
+    clock.go(100)
+    clock.now -= 86400
+    run(path, clock, 0)
+    clock.now += 86400
+    clock.go(30)
+    run(path, clock, 1)
+    assert all(n < 200 for n in down(path, clock, 72))
+
+
+def test_what_another_version_measured_is_no_pause(tmp_path, clock):
+    """Back to 1.9.4 for an hour, which notes no runs, and forward again."""
+    path = str(tmp_path / "h.db")
+    run(path, clock, 5)
+    clock.go(3600)
+    store = Store(path)
+    store.add_ping([("icmp:198.51.100.40@", int(clock.now) - 60, b"\x01\x01")])
+    store.close()
+    clock.go(5)
+    run(path, clock, 1)
+    assert down(path, clock) == []
+
+
+def test_the_minute_that_is_written_anyway_notes_the_run(tmp_path, clock):
+    path = str(tmp_path / "h.db")
+    store = Store(path)
+    store.begin_run()
+    writes = []
+    clock.go(62)
+    store.add_ping([("icmp:198.51.100.40@", int(clock.now) - 62, b"\x01\x01")])
+    store._conn.set_trace_callback(writes.append)
+    store.note_alive()                      # not again
+    assert writes == []
+    store._conn.set_trace_callback(None)
+    assert store._query("SELECT started_at AS at FROM service_starts")[0][
+        "at"] == clock.now
+    clock.go(71)                            # without a ping target
+    store.note_alive()
+    assert store._query("SELECT started_at AS at FROM service_starts")[0][
+        "at"] == clock.now
+    store.close()
+
+
+def test_the_runs_go_with_the_history(tmp_path, clock):
+    path = str(tmp_path / "h.db")
+    run(path, clock, 5)
+    clock.go(20 * 86400)
+    run(path, clock, 5)
+    store = Store(path, retention_days=14)
+    store.prune(force=True)
+    assert len(store._query("SELECT 1 FROM service_starts")) == 1
+    assert store.pauses(0, clock.now) == []
+    store.close()
+
+
+def test_the_runs_are_no_restart_of_a_service(tmp_path, clock):
+    from smartdns_dash.store import RUNS
+    assert not re.fullmatch(r"[A-Za-z0-9:_.\\-]+", RUNS)     # no unit's name
+    store = NullStore()
+    store.begin_run()
+    store.note_alive(0)
+    store.end_run()
+    assert store.pauses(0, clock.now) == []
+
+
+def test_a_service_that_starts_and_stops_has_one_run(cfg):
+    from fastapi.testclient import TestClient
+
+    from smartdns_dash.app import create_app
+    for _ in range(2):
+        app = create_app(cfg)
+        with TestClient(app):
+            assert app.state.dash.store._run is not None
+    store = Store(cfg.history_path)
+    rows = store._query("SELECT unit, restart FROM service_starts "
+                        "WHERE unit = '@dashboard' ORDER BY start_key")
+    assert [r["restart"] for r in rows] == [0, 1]
+    store.close()

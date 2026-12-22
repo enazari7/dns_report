@@ -274,7 +274,8 @@ class Sampler:
         return sum(rows) / len(rows)
 
     def view(self, hours: int) -> dict:
-        """For the charts: the series, the last value and the week's peaks."""
+        """For the charts: the series, the last value, the week's peaks, and
+        when the dashboard was off."""
         now = time.time()
         # About as many points as a chart has room for.
         step = 60 if hours <= 3 else 300 if hours <= 24 else 1800
@@ -295,6 +296,7 @@ class Sampler:
                     peaks[f] = {"value": r[f], "ts": r["ts"]}
         return {"hours": hours, "step": step, "series": rows,
                 "now": self.recent[-1] if self.recent else None,
+                "down": self.store.pauses(now - hours * 3600, now),
                 "peaks": peaks, "limits": {
                     **self.limits, "mem_total": memory()["total"],
                     "conntrack_max": (conntrack() or {}).get("max"),

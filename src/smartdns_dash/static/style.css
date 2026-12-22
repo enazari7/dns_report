@@ -1038,6 +1038,12 @@ svg.chart .pg-loss { fill: var(--q-loss); }
 .pg-k-warn, .pg-b-warn { background: var(--q-warn); }
 .pg-k-bad, .pg-b-bad { background: var(--q-bad); }
 .pg-k-loss { background: var(--q-loss); }
+.pg-k-range { background: var(--fg); opacity: .18; }
+/* The dashboard itself was off (chart.js, all three charts): over the data,
+   which shows through it, and in no colour that means something. */
+svg.chart .pause { fill: var(--fg); opacity: .34; }
+.legend .sw-pause { background: var(--fg); opacity: .5; width: 4px; height: 12px; border-radius: 0; vertical-align: -2px; }
+.tip .pause-note { color: var(--fg); white-space: normal; max-width: 250px; }
 
 .pg-row {
   display: grid; align-items: end; gap: 4px 12px; min-width: 0; margin: 0; padding: 10px 0;

@@ -164,7 +164,7 @@ function drawResources() {
     b.classList.toggle('active', on);
     b.setAttribute('aria-pressed', String(on));
   });
-  $('resNote').textContent = HISTORY_ENABLED ? '' : t('res.short');
+  $('resNote').innerHTML = HISTORY_ENABLED ? (RES.down || []).length ? `<span class="legend">${pauseKey()}</span>` : '' : esc(t('res.short'));
   if (!RES.series.length) {
     $('resCharts').innerHTML = stateHtml('empty', RES.enabled ? t('res.wait') : t('hc.off'));
     return;
