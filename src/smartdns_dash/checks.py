@@ -82,7 +82,7 @@ class Result:
     details: list[str | Msg] = field(default_factory=list)
     data: dict = field(default_factory=dict)
     level: str = ""             # else it follows from the problems
-    late: bool = False          # the program did not end, or did not start
+    not_run: bool = False       # the program could not even be started
 
 
 @dataclass
@@ -112,7 +112,7 @@ def skipped(en: str, fa: str) -> Result:
     return Result(M(en, fa), level="idle")
 
 
-def _failed(tool: str, said: str | Msg = "", late: bool = False,
+def _failed(tool: str, said: str | Msg = "", not_run: bool = False,
             data: dict | None = None) -> Result:
     """`data`: what the next run compares with, which is not lost because
     this one could not tell."""
@@ -120,7 +120,7 @@ def _failed(tool: str, said: str | Msg = "", late: bool = False,
                     f"{tool} جواب نداد، پس این معلوم نیست."),
                   details=[said] if isinstance(said, dict)
                   else list(said.strip().splitlines()[-3:]),
-                  data=data or {}, level="unknown", late=late)
+                  data=data or {}, level="unknown", not_run=not_run)
 
 
 def _judged(problems: list[Problem], fine: Msg, details: list | None = None,
@@ -140,9 +140,9 @@ def _ask(look: Look, cmd: list[str], timeout: float = 20,
     except subprocess.TimeoutExpired:
         return "", _failed(cmd[0], M(
             f"no end in {timeout:g} seconds",
-            f"در {_n(timeout)} ثانیه تمام نشد"), late=True)
+            f"در {_n(timeout)} ثانیه تمام نشد"))
     except OSError as exc:
-        return "", _failed(cmd[0], str(exc), late=True)
+        return "", _failed(cmd[0], str(exc), not_run=True)
     # 1 can mean "nothing found", but then there is no complaint either.
     if proc.returncode not in ok or (
             proc.returncode and proc.stderr and not proc.stdout):
@@ -869,10 +869,9 @@ def parse_unbound(lines: list[tuple[str, str]]) -> dict:
     return {"zones": zones, "options": options}
 
 
-def unbound_live(look: Look) -> dict | Result | None:
+def unbound_live(look: Look) -> dict | None:
     """What unbound itself uses now, through its remote control. None if it
-    does not answer (not installed, or remote-control is off); a Result if
-    unbound-control was cut off, which says nothing about unbound."""
+    does not answer (not installed, or remote-control is off)."""
     if shutil.which("unbound-control") is None:
         return None
     options = {}
@@ -880,14 +879,10 @@ def unbound_live(look: Look) -> dict | Result | None:
         text, why = _ask(look, ["unbound-control", "get_option", name],
                          timeout=5)
         value = text.strip()
-        if why and why.late:
-            return why
         if why or not value or value.startswith("error"):
             return None
         options[name] = value
     text, why = _ask(look, ["unbound-control", "list_forwards"], timeout=5)
-    if why and why.late:
-        return why
     if why or text.startswith("error"):
         return None
     zones: dict[str, dict] = {}
@@ -925,12 +920,10 @@ def unbound_config(look: Look) -> Result:
     must, or must not, be there, and for everything when it cannot be asked."""
     cfg = look.cfg
     live = unbound_live(look)
-    if isinstance(live, Result):
-        # The files need not say what unbound said the last time.
-        if look.previous.get("live"):
-            live.data = look.previous
-            return live
-        live = None
+    if live is None and look.previous.get("live"):
+        # It did the last time, and the files need not say the same: a busy
+        # machine gets a second chance. Twice is an answer.
+        live = unbound_live(look)
     try:
         read = unbound_files(cfg)
     except FileNotFoundError:
@@ -1095,16 +1088,21 @@ def unbound_stats(look: Look) -> Result:
 
 def _address(look: Look, urls: tuple[str, ...]) -> str | Result | None:
     """The address they tell; None: none of them answered; a Result: curl
-    itself was cut off, so that is not known."""
-    late = None
+    could not even be started, so that is not known. One that did not end in
+    time got no answer: with dead name servers it may outlast its own limit."""
+    not_run = None
+    asked = False
     for url in urls:
         text, why = _ask(look, ["curl", "-q", "-4", "-s", "-m", "8",
                               "--max-filesize", "1000", url], timeout=12)
         try:
             return str(ipaddress.IPv4Address(text.strip()))
         except ValueError:          # an error page is not an address either
-            late = why if why and why.late else late
-    return late
+            if why and why.not_run:
+                not_run = why
+            else:
+                asked = True
+    return None if asked else not_run
 
 
 def exit_ips(look: Look) -> Result:

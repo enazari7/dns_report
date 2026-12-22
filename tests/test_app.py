@@ -1038,5 +1038,11 @@ def test_a_lookup_without_an_answer_does_not_say_where_the_name_goes(
     ask = {"name": "x.sg.msdkfaas.com"}
     got = client.get("/api/lookup", params=ask).json()
     assert got["is_proxied"] and got["spoofed_now"] is None
-    assert got["warnings"] == []
+    # Said as what it is, and not as a config that was not applied.
+    said, = got["warnings"]
+    assert "own DNS did not answer" in said["en"]
+    assert "dig timed out" in said["en"] and "x" in said["fa"]
     assert got["dig"]["A"]["error"]["en"] == "dig timed out"
+    said, = client.get("/api/lookup", params={
+        **ask, "resolver": "192.0.2.53"}).json()["warnings"]
+    assert said["en"].startswith("The resolver did not answer")
