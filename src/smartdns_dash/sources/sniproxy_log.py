@@ -708,9 +708,10 @@ class Tailer:
                     got.append((os.stat(path).st_mtime, path))
         return [path for _, path in sorted(got, reverse=True)]
 
-    def _packed_unread(self, since: float) -> bool:
+    def _packed_unread(self, since: float, heads: set[bytes]) -> bool:
         """Whether there is a compressed file that nobody has read, by its
-        first line: turned and compressed while nothing ran."""
+        first line: turned and compressed while nothing ran. `heads`: of
+        the files that are read."""
         for path in self._packed()[:16]:
             try:
                 with gzip.open(path) as fh:
@@ -718,8 +719,9 @@ class Tailer:
             except (OSError, EOFError, zlib.error):
                 continue
             rec = self.parse(text.split(b"\n")[0].decode("utf-8", "replace"))
-            if rec and rec["ts"] >= since \
-                    and not self._is_known(text[:HEAD_BYTES]):
+            head = text[:HEAD_BYTES]
+            if rec and rec["ts"] >= since and head not in heads \
+                    and not self._is_known(head):
                 return True
         return False
 
@@ -987,7 +989,7 @@ class Tailer:
         self._know([_head(fd) for fd in fds if not (cur and fd == cur.fd)])
         _close_all([fd for fd in fds if not (cur and fd == cur.fd)])
         left = []
-        if whole and self._packed_unread(since):
+        if whole and self._packed_unread(since, heads):
             whole = False
         if not whole or older:
             left.append({"from": since, "why": "older" if older else "gone",

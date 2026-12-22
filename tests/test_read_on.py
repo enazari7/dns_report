@@ -1346,6 +1346,8 @@ def test_newest_rows_while_older_ones_are_read_back(cfg):
     first = (T0 // 3600) * 3600
     w = store.Writer(cfg.activity_dir)
     ip = CLIENTS[0]
+    for i in range(8):
+        w.add_dns(first + 1805, ip, f"dns{i}.example.com", 1, 0, True)
     w.add_conns([(first + 1800 + i, ip, f"now{i}.example.com", 1, 1, 0.1, 0)
                  for i in range(30)], live={})
     w.flush()
