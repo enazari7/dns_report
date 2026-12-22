@@ -1833,3 +1833,107 @@ test('the operator: nothing is off for the role, and no chip', () => {
   for (const id of ['addPreview', 'pwStart', 'setAllow', 'setPeerHost', 'setPeerTest', 'setPairGo', 'updCheck']) on(id, 'after all is drawn');
   assert.match(p.$('disabledBox').innerHTML, /<button class="ghost" data-writes data-en="a\.example\.com"/);
 });
+
+/* ================= 1.9.5: when the dashboard was off, and old ping data ================= */
+
+const OFF_AT = 1789999000;      // 14:26 by the server's clock, on the same day as "now" below
+
+const pauseWords = (lang, from, to) => {
+  const p = openPage();
+  p.run(`LANG = '${lang}'`);
+  p.later((from + 3600) * 1000 - p.run('Date.now()'));
+  return p.run(`pauseText([${from}, ${to}])`);
+};
+
+test('a pause of the dashboard says what it was, for how long, and that nothing was measured', () => {
+  const at = Date.UTC(2026, 11, 22, 10, 32, 10) / 1000;           // 14:02:10 on the server
+  assert.equal(pauseWords('en', at, at + 6), 'Dashboard restarted 14:02, not measured for 6 s');
+  assert.equal(pauseWords('en', at, at + 110), 'Dashboard restarted 14:02 – 14:04, not measured');
+  assert.equal(pauseWords('en', at, at + 1080), 'Dashboard was off 14:02 – 14:20, not measured');
+  assert.equal(pauseWords('fa', at, at + 6), 'داشبورد ۱۴:۰۲ ری‌استارت شد، ۶ ثانیه اندازه‌گیری نشد');
+  assert.equal(pauseWords('fa', at, at + 1080), 'داشبورد ۱۴:۰۲ – ۱۴:۲۰ خاموش بود، اندازه‌گیری نشد');
+  /* Over midnight both ends have their day. */
+  const late = Date.UTC(2026, 11, 22, 20, 0) / 1000;              // 23:30
+  assert.match(pauseWords('en', late, late + 7200), /off (22 Dec, )?23:30 – 23 Dec, 01:30/);
+});
+
+test('a pause is never narrower than 3 px, stays inside the chart, and two at one place are one mark', () => {
+  const p = openPage();
+  const boxes = (down) => JSON.parse(p.run(`JSON.stringify(pauseBoxes(${JSON.stringify(down)}, (ts) => ts / 1000, 50, 650).map((b) => [b.x, b.w, b.text.length]))`));
+  assert.deepEqual(boxes([[300000, 300006]]), [[298.503, 3, 1]]);
+  assert.deepEqual(boxes([[300000, 340000]]), [[300, 40, 1]]);
+  assert.deepEqual(boxes([[300000, 300006], [301000, 301006], [400000, 400006]]).map((b) => b[2]), [2, 1]);
+  assert.deepEqual(boxes([[0, 60000], [649999, 650000]]), [[50, 10, 1], [647, 3, 1]]);
+  assert.deepEqual(boxes([[0, 10], [700000, 700010]]), []);
+  assert.equal(p.run('pauseBoxes(undefined, (x) => x, 0, 1).length'), 0);      // an older server
+});
+
+test('a line is not drawn across a pause that took a measurement away', () => {
+  const p = openPage();
+  const pieces = (ts, step, down, mid) => JSON.parse(p.run(`JSON.stringify(linePieces(${JSON.stringify(ts)}.map((ts) => ({ ts, v: 1 })), 'v', ${step}, ${JSON.stringify(down)}, ${mid}).map((x) => x.length))`));
+  /* One minute is missing: without a pause that is no gap, with one it is. */
+  assert.deepEqual(pieces([0, 60, 180, 240], 60, [], 30), [4]);
+  assert.deepEqual(pieces([0, 60, 180, 240], 60, [[115, 185]], 30), [2, 2]);
+  /* Six seconds inside a minute that was measured: marked, and the line goes on. */
+  assert.deepEqual(pieces([0, 60, 120], 60, [[70, 76]], 30), [3]);
+  /* Most of an hour of a chart of hours. */
+  assert.deepEqual(pieces([0, 3600, 7200], 3600, [[2000, 5000]], 1800), [1, 2]);
+});
+
+test('all three charts carry the mark, its words for a screen reader, and its key', () => {
+  const p = openPage();
+  const down = [[OFF_AT, OFF_AT + 300]], ts = 1790000000;
+  p.run("LANG = 'en'");
+  p.later(ts * 1000 - p.run('Date.now()'));
+  const said = /aria-label="[^"]*Dashboard was off [\d:]+ – [\d:]+, not measured"/;
+  for (const id of ['lane', 'bars', 'lines']) p.$(id).clientWidth = 600;
+  const x = pingTarget({ series: [{ ts: ts - 1200, med: 40, avg: 40, max: 50, min: 30, sent: 6, lost: 0 }] });
+  p.run(`PING = { ts: ${ts}, hours: 1, step: 60, interval: 10, targets: [], down: ${JSON.stringify(down)} }; drawPingLane($('lane'), ${JSON.stringify(x)}, true)`);
+  p.run(`drawTraffic($('bars'), ${JSON.stringify({ hours: 6, ts, bucket_seconds: 300, down, series: [{ bucket: ts - 5000, from_origin: 9, to_origin: 1, conns: 2, problems: 0 }] })}, 190)`);
+  p.run(`drawLines($('lines'), ${JSON.stringify({ hours: 3, ts, step: 60, down, series: [{ ts: ts - 3000, v: 1 }, { ts: ts - 60, v: 2 }] })},
+    { title: 'CPU', lines: [{ field: 'v', name: '' }], show: String, ticks: niceNumbers, least: 1 })`);
+  for (const id of ['lane', 'bars', 'lines']) {
+    const html = p.$(id).innerHTML;
+    assert.equal((html.match(/<rect class="pause"/g) || []).length, 1, id);
+    assert.match(html, said, id);
+    assert.ok(+html.match(/class="pause"[^>]* width="([\d.]+)"/)[1] >= 3, id);
+  }
+  assert.match(p.$('bars').innerHTML, /sw-pause"><\/i>Dashboard off/);
+  p.run(`RES = { ts: ${ts}, hours: 3, step: 60, down: ${JSON.stringify(down)}, series: [], limits: {}, peaks: {} }; drawResources()`);
+  assert.match(p.$('resNote').innerHTML, /Dashboard off/);
+});
+
+test('the grey of a ping lane has a name in the legend', () => {
+  const html = readFileSync(new URL('../templates/index.html', STATIC), 'utf8');
+  assert.match(html, /pg-k-range"><\/i><span data-i18n="pg\.range">/);
+  assert.match(html, /id="pgPauseKey" class="hidden"/);
+});
+
+test('without fresh data for 45 s the ping lanes are last known and grey, and recover', async () => {
+  const p = openPage();
+  const target = pingTarget({ state: { level: 'bad', why: 'loss', value: 16.7, loss: 16.7, loss_level: 'bad' } });
+  const answer = { ts: 1790000000, hours: 6, step: 120, interval: 10, targets: [target], down: [] };
+  p.run("LANG = 'en'; TAB = 'overview'");
+  p.later(1790000000 * 1000 - p.run('Date.now()'));
+  const [first] = await p.asked('loadPing()');
+  await first.reply(answer);
+  const html = () => p.$('ovPing').innerHTML;
+  assert.match(html(), /pg-s-bad/);
+  p.later(30000);
+  const [failed] = await p.asked('loadPing()');
+  await failed.reply({}, 500);
+  assert.match(html(), /pg-s-bad/);                      // half a minute old is still now
+  /* The next request never comes back; the clock of the page notices. */
+  const [hangs] = await p.asked('loadPing()');
+  p.later(16000);
+  p.intervals.filter((i) => i.ms === 5000).forEach((i) => i.f());
+  assert.match(html(), /pg-s-unknown[^>]*title="Losing packets"[^>]*>.*last known, \d\d:\d\d/s);
+  assert.doesNotMatch(html(), /pg-(s|c)-(bad|warn|ok)/);
+  assert.doesNotMatch(html(), /s ago/);
+  p.later(86400000);
+  p.run('drawPing()');
+  assert.match(html(), /last known, \d+ \w+, \d\d:\d\d/);
+  await hangs.reply(answer);
+  assert.match(html(), /pg-s-bad/);
+  assert.doesNotMatch(html(), /last known/);
+});

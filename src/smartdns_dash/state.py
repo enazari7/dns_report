@@ -350,7 +350,7 @@ class AppState:
         # Ping. None while nothing is to be probed.
         self.pinger: ping.Prober | None = None
         self._pinging: tuple = ([], cfg.ping_interval)
-        self._ping_levels: dict[str, str] = {}
+        self._ping_levels: dict[str, tuple] = {}
         self._ping_turn = asyncio.Lock()
         self._ping_seen: dict[tuple, tuple[float, dict]] = {}
         self._ping_seen_lock = threading.Lock()
@@ -440,6 +440,8 @@ class AppState:
     # -- pollers -------------------------------------------------------
     async def start(self) -> None:
         identity.record_first_run(self.cfg)
+        self.store.begin_run()
+        self.health.rename_ping_keys()
         self._loop = asyncio.get_running_loop()
         self.trial.watch()
         self.backfill(200)
@@ -462,6 +464,7 @@ class AppState:
     async def stop(self) -> None:
         self.trial.stop()
         self.health.stop()
+        self.store.end_run()
         await self._stop_collector()
         if self.pinger:
             await self.pinger.stop()
@@ -524,7 +527,8 @@ class AppState:
 
     async def _keep_ping(self, rows: list) -> None:
         """Every minute: keep it, and look at once if a target is now better
-        or worse than the check in Health last found."""
+        or worse than the check in Health last found, or a problem for
+        another reason."""
         # Without a history, what is in memory is all there is.
         live = ping.live_of(self.pinger)
         for t, m in rows:
@@ -536,7 +540,9 @@ class AppState:
                                  for t, m in rows])
             if not self.cfg.health_enabled:
                 return False
-            now = {t.key: j["level"] for t, j, _ in ping.levels(
+            now = {t.key: tuple(j[k] for k in ("level", "why", "grade",
+                                               "few"))
+                   for t, j, _ in ping.levels(
                 self.cfg, self.store, time.time(), live, errors)}
             if now == self._ping_levels:
                 return False
@@ -648,6 +654,7 @@ class AppState:
         interval = max(3.0, self.cfg.status_ms / 1000.0)
         while True:
             try:
+                await self._bg(self.store.note_alive)
                 data = await self._bg(self._status_once)
                 self.status_cache = data
                 await self.broadcaster.publish("status", data)
