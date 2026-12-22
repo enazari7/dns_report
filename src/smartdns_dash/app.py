@@ -364,7 +364,8 @@ def create_app(cfg: Config) -> FastAPI:
     # whole list from the other server is not.
     app.add_middleware(bodylimit.BodyLimit, root_path=cfg.root_path, limits=(
         ("/login", bodylimit.LOGIN), ("/logout", bodylimit.LOGIN),
-        (peerapi.PREFIX, peerapi.MAX_BODY)))
+        (peerapi.PREFIX + "apply", peerapi.MAX_BODY),
+        (peerapi.PREFIX, peerapi.SMALL_BODY)))
 
     async def json_object(request: Request, sess: dict, action: str) -> dict:
         """The body, which has to be a JSON object; anything else is refused
@@ -463,11 +464,11 @@ def create_app(cfg: Config) -> FastAPI:
             if auth.constant_time_user_check(username, name):
                 role, stored = r, hashed
         known = role is not None
-        wait = throttle.locked_for(ip, role)
+        wait = throttle.locked_for(ip, role, name=username)
         if wait > 0:
             # Slowed down for the account, not for where it comes from.
             whose = ("" if throttle.locked_for(ip) > 0
-                     else " for this account")
+                     else " for this account" if known else " for this name")
             if once.first(("login", auth.source_of(ip))):
                 await asyncio.to_thread(
                     state.store.audit, username if known else "?", "login",
@@ -484,7 +485,7 @@ def create_app(cfg: Config) -> FastAPI:
         if not auth.verify_password(password, stored):
             role = None
         if role is None:
-            throttle.record_failure(ip, named)
+            throttle.record_failure(ip, named, name=username)
             # People do type a password into the name field, so a name that
             # does not exist is not written down.
             await asyncio.to_thread(
@@ -550,12 +551,14 @@ def create_app(cfg: Config) -> FastAPI:
             })
         ro = is_viewer(sess)
         return templates.TemplateResponse(request, "index.html", {
-            "server_name": cfg.display_name,
+            "server_name": (seen.text(cfg.display_name) if ro
+                            else cfg.display_name),
             "spoof_ip": cfg.spoof_ip,
             # Not for the read-only account: see viewer.py.
             "local_ip": "" if ro else cfg.resolved_local_ip,
-            "peer_name": ("" if ro and viewer.is_address(cfg.peer_name)
-                          else cfg.peer_name),
+            "peer_name": (cfg.peer_name if not ro else
+                          "" if viewer.is_address(cfg.peer_name)
+                          else seen.text(cfg.peer_name)),
             "csrf": auth.csrf_token(cfg.secret_key, sess.get("jti", "")),
             "lang": i18n.normalize_lang(cfg.language),
             "base": cfg.root_path,
@@ -707,7 +710,8 @@ def create_app(cfg: Config) -> FastAPI:
                     LOGS_AUDIT if is_viewer(sess) else "")),
             "history_enabled": state.store.enabled,
         }
-        return seen.view("audit", got) if is_viewer(sess) else got
+        return (seen.view("audit", {**got, "who": who.strip()})
+                if is_viewer(sess) else got)
 
     @app.get("/api/registry")
     def api_registry(sess: dict = Depends(require_session),
@@ -757,7 +761,7 @@ def create_app(cfg: Config) -> FastAPI:
         await asyncio.to_thread(
             state.store.audit, who, "probe", str(result.get("proxyable")),
             name, actor_ip=ip, detail=i18n.pick(result.get("verdict")))
-        return result
+        return await shown(sess, "probe", result)
 
     # -- metrics -------------------------------------------------------
     @app.get("/metrics", response_class=PlainTextResponse)
@@ -1057,11 +1061,12 @@ def create_app(cfg: Config) -> FastAPI:
         if len(text) > 2_000_000:
             raise HTTPException(400, i18n.PASTE_TOO_LARGE)
         try:
-            return await asyncio.to_thread(
+            return await shown(sess, "peer_diff", await asyncio.to_thread(
                 peermod.compare, cfg.domains, text, cfg.display_name,
-                body.get("peer_name") or cfg.peer_name)
+                body.get("peer_name") or cfg.peer_name))
         except peermod.PeerError as exc:
-            raise HTTPException(400, i18n.peer_failed(exc)) from None
+            raise HTTPException(400, await shown(
+                sess, "error", i18n.peer_failed(exc))) from None
 
     # -- guarded write path --------------------------------------------
     @app.post("/api/domains/preview")
@@ -1128,6 +1133,12 @@ def create_app(cfg: Config) -> FastAPI:
             payload["peer_reminder"] = i18n.DEDUPE_ONE_SERVER
         return payload
 
+    def written_here(result: dict) -> None:
+        """After a write to this server's list alone (or one that began):
+        how the other server's compares now, is asked in the background."""
+        if result["ok"] or result.get("backup"):
+            state.compare_soon()
+
     @app.post("/api/domains/apply")
     async def api_apply(request: Request,
                         sess: dict = Depends(require_operator)):
@@ -1175,6 +1186,7 @@ def create_app(cfg: Config) -> FastAPI:
             plan.target, actor_ip=ip,
             detail=i18n.pick(result.get("error")) if result.get("error") else "",
             diff=plan.diff, backup=result.get("backup") or "")
+        written_here(result)
         result["plan"] = plan.to_dict()
         # Applying to both servers is /api/domains/apply-both, not a flag here.
         state.status_cache = await asyncio.to_thread(state._status_once)
@@ -1516,6 +1528,8 @@ def create_app(cfg: Config) -> FastAPI:
             if plan.direction == "pull" else "")
         if out["ok"]:
             state.last_peer_diff = None
+        if out["ok"] or out.get("state") != "unchanged":
+            state.compare_soon()
         state.status_cache = await asyncio.to_thread(state._status_once)
         return {**out, "outcome": outcome, "direction": plan.direction,
                 "target": plan.target}
@@ -1556,7 +1570,9 @@ def create_app(cfg: Config) -> FastAPI:
                     i18n.pick(b) for b in plan.blockers)[:2000])
         return {**plan.to_dict(), "restart_units": cfg.restart,
                 "update_script": cfg.update_script,
-                "backup_dir": cfg.backup_dir}
+                "backup_dir": cfg.backup_dir,
+                "peer_reminder": (i18n.restore_one_server(cfg.peer_name)
+                                  if cfg.peer_enabled else None)}
 
     @app.post("/api/backups/restore")
     async def api_backup_restore(request: Request,
@@ -1600,13 +1616,15 @@ def create_app(cfg: Config) -> FastAPI:
             actor_ip=ip, detail=(i18n.pick(result["error"])
                                  if result.get("error") else "")[:2000],
             diff=plan.diff, backup=result.get("backup") or "")
+        written_here(result)
         result["plan"] = plan.to_dict()
         state.status_cache = await asyncio.to_thread(state._status_once)
         return result
 
     @app.get("/api/changes")
     async def api_changes(sess: dict = Depends(require_session)):
-        return {"changes": list(state.change_log)}
+        return await shown(sess, "changes",
+                           {"changes": list(state.change_log)})
 
     # -- port watcher --------------------------------------------------
     @app.get("/api/portwatch")

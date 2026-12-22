@@ -11,9 +11,11 @@ Reporting is all that happens by itself. Giving the clone its own identity
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
+import signal
 import socket
 import subprocess
 import time
@@ -132,13 +134,14 @@ def history_files(cfg: Config) -> list[str]:
 
 
 def forget(cfg: Config) -> list[str]:
-    """Delete the old history and note the new identity. Returns what was
-    deleted. Only with the service stopped: SQLite tidies up its side files
-    when it closes, so they cannot be listed any earlier."""
+    """Delete the old history. Returns what was deleted. Only with the
+    service stopped: SQLite tidies up its side files when it closes, so they
+    cannot be listed any earlier. The new identity is noted (record) when
+    everything else of the original is gone too, and not before: until then
+    the clone warning says what is to be done."""
     files = history_files(cfg)
     for path in files:
         os.unlink(path)
-    record(cfg)
     return files
 
 
@@ -150,11 +153,32 @@ _ACTIVITY_DAY = re.compile(
     r"|\.names\.json\.gz)(\.tmp)?$")
 
 
+def activity_in_reach(cfg: Config) -> None:
+    """Nothing is deleted through a link: IdentityError if there are days of
+    the activity log behind one."""
+    base = cfg.activity_dir
+    if not base:
+        return
+    for path in (base, os.path.join(base, "hot"),
+                 os.path.join(base, "archive")):
+        if not os.path.islink(path):
+            continue
+        for sub in ("", "hot", "archive"):
+            folder = os.path.join(path, sub)
+            if os.path.isdir(folder) and any(
+                    _ACTIVITY_DAY.match(n) for n in os.listdir(folder)):
+                raise IdentityError(
+                    f"{path} is a link, and nothing is deleted through one. "
+                    "Delete the days of the original's activity log in it by "
+                    "hand first")
+
+
 def forget_activity(cfg: Config) -> tuple[int, list[str]]:
     """Delete the original server's activity log: who used it, and when,
     is the original's. Only the files the log is made of (its days and its
     own small files); anything else in the folder is left, and listed.
     Returns (days deleted, what was left)."""
+    activity_in_reach(cfg)
     base = cfg.activity_dir
     if not base or not os.path.isdir(base) or os.path.islink(base):
         return 0, []
@@ -195,6 +219,54 @@ def stop_service() -> None:
 
 def start_service() -> bool:
     return _systemctl("start")
+
+
+class Stopped:
+    """The dashboard while stopped() holds it. `was_running`: it is to be
+    started again; start() does that, once. `complete`: what it was stopped
+    for is done, for whoever is interrupted after that."""
+
+    def __init__(self) -> None:
+        self.was_running = self.complete = False
+        self.started: bool | None = None
+
+    def start(self) -> bool:
+        if self.started is None:
+            self.started = start_service()
+        return self.started
+
+
+@contextlib.contextmanager
+def stopped():
+    """The dashboard stopped, and started again if it was running, however
+    this ends: also by Ctrl-C, by the end of the SSH session or by an error.
+    A signal comes out of it as KeyboardInterrupt. From the main thread."""
+    def interrupted(num, frame):
+        raise KeyboardInterrupt(signal.Signals(num).name)
+    signals = [getattr(signal, n) for n in ("SIGINT", "SIGHUP", "SIGTERM")
+               if hasattr(signal, n)]
+    # What is ignored already (nohup) stays so.
+    before = {s: signal.signal(s, interrupted) for s in signals
+              if signal.getsignal(s) != signal.SIG_IGN}
+    it = Stopped()
+    try:
+        it.was_running = service_active()
+        if it.was_running:
+            stop_service()
+        yield it
+    finally:
+        while True:
+            try:
+                # systemctl inherits this too: nothing stops the start.
+                for s in signals:
+                    signal.signal(s, signal.SIG_IGN)
+                break
+            except KeyboardInterrupt:
+                continue
+        if it.was_running:
+            it.start()
+        for s, handler in before.items():
+            signal.signal(s, signal.SIG_DFL if handler is None else handler)
 
 
 def restart_service() -> bool:

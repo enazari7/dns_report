@@ -34,9 +34,21 @@ WITHHELD = {
     "peer user": "peeruser9",
     "peer hostname": "peerhost9.example.net",
     "peer public address": "203.0.113.67",
+    "peer port": "18443",
+    "own IPv6 address": "2001:db8::61",
+    "own IPv6 address, written out": "2001:DB8:0:0:0:0:0:61",
+    "local address, as IPv6": "::ffff:192.0.2.61",
+    "peer address, as IPv6": "::FFFF:C000:242",
+    # The other server of before, which no setting names any more.
+    "old peer address": "192.0.2.77",
+    "old peer port": "17443",
+    "old peer user": "olduser9",
+    "old peer hostname": "oldpeer9.example.net",
 }
 
 MINE = ["192.0.2.61", "192.0.2.62", "192.0.2.46"]
+MINE_V6 = ["2001:db8::61", "fe80::61"]
+OLD = "192.0.2.77"
 
 
 @pytest.fixture
@@ -45,6 +57,8 @@ def setup(deployment, monkeypatch):
     from smartdns_dash import config as configmod
     for mod in (configmod, addresses, expose):
         monkeypatch.setattr(mod, "local_addresses", lambda: list(MINE))
+    monkeypatch.setattr(addresses, "local_addresses_v6",
+                        lambda: list(MINE_V6), raising=False)
     p = pathlib.Path(deployment.config)
     text = p.read_text()
     for s, k, v in (
@@ -92,6 +106,10 @@ def _seed(app, deployment, log_line, wait_for):
         fh.write(log_line(1, "sg.msdkfaas.com", 900, 1200, client=CLIENT))
     assert wait_for(lambda: len(dash.feed) >= 3)
     dash.status_cache = dash._status_once()
+    # One that is over: the other server of before had another list.
+    alertmod.reconcile(dash.store, [alertmod.Finding(
+        "peer:diverged", "peer", "warning", OLD,
+        {"en": f"On {OLD}: the new list", "fa": f"روی {OLD}: لیست جدید"})])
     alertmod.reconcile(dash.store, [alertmod.Finding(
         "dnsdist:console", "datasource", "warning", "dnsdist console",
         {"en": "The console at 192.0.2.64:5199 does not answer.",
@@ -125,6 +143,42 @@ def _seed(app, deployment, log_line, wait_for):
     def unreachable(*a, **k):
         raise dd.DnsdistError("cannot connect to 192.0.2.64:5199")
     dash.console.run = unreachable
+    (deployment.logs / "update.log").write_text(
+        "listening on 2001:db8::61, 2001:DB8:0:0:0:0:0:61 and ::ffff:192.0.2.61#53\n"
+        "not answered: ::FFFF:C000:242, 192.0.2.66/32\n"
+        f"asked by {CLIENT}\n")
+    _seed_old_pair(dash)
+
+
+def _seed_old_pair(dash):
+    """What was written down while the two servers were paired with others,
+    before this pair: by the panel, the peer API, the firewall and the
+    command line."""
+    from smartdns_dash import i18n
+    from smartdns_dash.sources.peer import PeerError
+    st = dash.store
+    gone = f"cannot reach http://{OLD}:17443: refused"
+    for who, action, target, detail, diff in (
+            (f"peer:{OLD}", "peer:pair", OLD, "paired with "
+             f"{OLD} (oldpeer9.example.net)", f"+[peer] host = {OLD}"),
+            ("admin", "settings:peer-pair", OLD, "over http port 17443",
+             "+[peer] api_port = 17443"),
+            ("admin", "mirror:add", "kept.example.com",
+             f"Stopped: {gone}", "+kept.example.com"),
+            (f"peer:{OLD}", "mirror:add", "kept.example.com",
+             f"by admin on {OLD}", "+kept.example.com"),
+            ("admin", "sync:push", OLD,
+             f"olduser9@{OLD}: Permission denied", "+kept.example.com"),
+            ("admin", "firewall", f"allow {OLD}", "", ""),
+            ("cli/root", "reconfigure", "allow_ips", "",
+             f"-[server] allow_ips = {OLD}/32")):
+        st.audit(who, action, "failed", target, detail=detail, diff=diff)
+    dash.record_change({
+        "action": "add (both)", "target": "kept.example.com", "ok": False,
+        "error": i18n.mirror_stopped(PeerError(gone)), "by": "admin"})
+    dash.record_change({
+        "action": f"add (from {OLD})", "target": "kept.example.com",
+        "ok": True, "error": None, "by": f"admin@{OLD}"})
 
 
 def _get_routes(app) -> list[str]:
@@ -153,10 +207,30 @@ QUERY = {"/api/lookup": {"name": "sg.msdkfaas.com"},
          "/api/traffic": {"hours": 6}}
 
 
+def _a_failed_apply_to_both(c, app, monkeypatch):
+    """The other server answers the test and then not any more: the reason
+    names it, in the audit log and in the changes since the start."""
+    from smartdns_dash import peerapi
+    from smartdns_dash.sources.peer import PeerError
+
+    def gone(method, url, *a, **k):
+        raise PeerError(f"cannot reach {url.split('/api/')[0]}: refused")
+    monkeypatch.setattr(peerapi, "transport", gone)
+    monkeypatch.setattr(app.state.dash, "check_peer",
+                        lambda *a, **k: {"ok": True})
+    plan = c.post("/api/domains/preview", headers=c.h, json={
+        "action": "add", "domain": "dl.newgame.net"}).json()
+    out = c.post("/api/domains/apply-both", headers=c.h, json={
+        "token": plan["token"], "confirm": "dl.newgame.net"}).json()
+    assert "http://192.0.2.66:18443" in out["error"]["en"]
+
+
 def _walk(c, app) -> dict[str, str]:
     # A client being watched: what dnsdist said of it, or why it did not.
     r = c.post("/api/watch", headers=c.h, json={"client_ip": CLIENT})
     got = {"POST /api/watch": f"{r.status_code} {r.text}"}
+    r = c.post("/api/peer/paste", headers=c.h, json={"text": "a.example"})
+    got["POST /api/peer/paste"] = f"{r.status_code} {r.text}"
     for path in _get_routes(app):
         r = c.get(path, params=QUERY.get(path), follow_redirects=False)
         got[path] = f"{r.status_code} {r.text}"
@@ -164,7 +238,7 @@ def _walk(c, app) -> dict[str, str]:
 
 
 def test_the_read_only_account_sees_no_access_peer_or_own_address(
-        setup, deployment, log_line, wait_for, stub_dig):
+        setup, deployment, log_line, wait_for, stub_dig, monkeypatch):
     from fastapi.testclient import TestClient
 
     from smartdns_dash.app import create_app
@@ -173,6 +247,7 @@ def test_the_read_only_account_sees_no_access_peer_or_own_address(
     with TestClient(app) as c:
         _seed(app, deployment, log_line, wait_for)
         _signed_in(c, "admin", deployment.password)
+        _a_failed_apply_to_both(c, app, monkeypatch)
         operator = _walk(c, app)
         _signed_in(c, "viewer", deployment.viewer_password)
         seen = _walk(c, app)
@@ -193,6 +268,20 @@ def test_the_read_only_account_sees_no_access_peer_or_own_address(
     leaks = [f"{path}: {what}" for path, text in seen.items()
              for what, value in WITHHELD.items() if value in text]
     assert leaks == []
+    # That something was done, and to which name, stays.
+    rows = json.loads(seen["/api/audit"][4:])["entries"]
+    kept = [e for e in rows if e["target"] == "kept.example.com"]
+    assert len(kept) == 2 and all(
+        e["detail"] == "•••" and e["diff"] == "+kept.example.com"
+        for e in kept)
+    assert {e["actor"] for e in rows if e["actor"].startswith("peer:")} == {
+        "peer:•••", "peer:PEER-01", "peer:?"}
+    changes = json.loads(seen["/api/changes"][4:])["changes"]
+    assert [(e["ok"], e["target"]) for e in changes] == [
+        (False, "dl.newgame.net"), (True, "kept.example.com"),
+        (False, "kept.example.com")]
+    assert "read-only account" in changes[0]["error"]["en"]
+    assert CLIENT in seen["/api/logs/update"]
     # Nor anything that was looked up in the activity log.
     assert "logs:search" not in seen["/api/audit"]
     assert "searched" not in seen["/api/audit"]
@@ -241,6 +330,14 @@ def test_a_peer_named_by_its_address_is_not_named_to_the_read_only_account(
     with TestClient(create_app(setup)) as c:
         _signed_in(c, "viewer", deployment.viewer_password)
         assert c.get("/api/settings").json()["peer"]["name"] == ""
+        r = c.post("/api/peer/paste", headers=c.h, json={"text": "a.example"})
+        assert r.status_code == 200 and "192.0.2.66" not in r.text
+        setup_store = c.app.state.dash.store
+        setup_store.audit("peer:192.0.2.66", "peer:moved", "applied")
+        for who, rows in (("", 1), ("peer:192.0.2.66", 0)):
+            got = c.get("/api/audit", params={
+                "action": "peer:moved", "who": who}).json()["entries"]
+            assert len(got) == rows, "asking by the name is no way around"
         assert 'data-peer-name=""' in c.get("/").text
         assert 'data-local-ip=""' in c.get("/").text
 
@@ -318,3 +415,115 @@ def test_a_value_is_withheld_only_where_it_stands_alone():
                   "dns22 my-dns2 127.0.0.1:5199 127.0.0.1 203.0.113.7")
     assert said == ("•••, 192.0.2.61, •••:53, [•••]. ••• dns22 my-dns2 ••• "
                     "127.0.0.1 203.0.113.7")
+
+
+def test_the_names_of_the_two_servers_are_shown_also_when_they_are_host_names(
+        setup, deployment):
+    """The usual case: the other server is called what its host is called.
+    Not a word of it is "•••"."""
+    from fastapi.testclient import TestClient
+
+    from smartdns_dash.app import create_app
+    setup.peer_name = setup.peer_remote_hostname = "PEERHOST9"
+    setup.peer_host = "peerhost9"
+    setup.name = "own-host7"
+    setup.allow_ips = [*setup.allow_ips, "own-host7"]
+    with TestClient(create_app(setup)) as c:
+        _signed_in(c, "viewer", deployment.viewer_password)
+        assert c.get("/api/settings").json()["peer"]["name"] == "PEERHOST9"
+        st = c.get("/api/status").json()["server"]
+        assert (st["name"], st["peer_name"]) == ("own-host7", "PEERHOST9")
+        page = c.get("/").text
+        assert 'data-peer-name="PEERHOST9"' in page and "own-host7" in page
+        got = c.post("/api/peer/paste", headers=c.h,
+                     json={"text": "a.example"}).json()
+        assert (got["my_name"], got["their_name"]) == ("own-host7",
+                                                       "PEERHOST9")
+
+
+class _C:
+    """As much of a config as the filter reads."""
+    bind = ["127.0.0.1"]
+    local_ip = resolved_local_ip = "192.0.2.6"
+    allow_ips = ["198.51.100.20/32", "203.0.113.0/25", "2001:db8:5::9",
+                 "203.0.113.7/32"]
+    forwarded_allow_ips = "192.0.2.202"
+    peer_host = "192.0.2.66"
+    peer_ssh_user = "peeruser9"
+    peer_remote_hostname = "PeerHost9.example.net"
+    peer_remote_public_ip = "2001:db8:6::66"
+    peer_added_allow = ""
+    peer_name = "two"
+    display_name = "one"
+    username, viewer_username, logs_username = "admin", "viewer", ""
+    console = "127.0.0.1:5199"
+    dns_check = "auto"
+    spoof_ip = "203.0.113.7"
+
+    def bind_ips(self):
+        return []
+
+
+def _filter(**changed):
+    from smartdns_dash import viewer
+    c = _C()
+    for k, v in changed.items():
+        setattr(c, k, v)
+    f = viewer.Filter(c)
+    f._mine, f._mine_at = ["2001:db8::61"], time.monotonic()
+    return f
+
+
+@pytest.mark.parametrize("said, shown", [
+    ("::ffff:192.0.2.6", "•••"), ("::FFFF:c000:206", "•••"),
+    ("192.0.2.6/32 192.0.2.6/24", "••• •••"),
+    ("2001:DB8:0::61, 2001:0db8::0061%eth0 [2001:db8::61]:53",
+     "•••, ••• [•••]:53"),
+    ("198.51.100.20 ::ffff:198.51.100.20", "••• •••"),
+    ("203.0.113.0/25 203.0.113.5/25 203.0.113.5", "••• ••• 203.0.113.5"),
+    ("PEERHOST9.EXAMPLE.NET", "•••"),
+    # With what belongs to the address of the other server.
+    ("cannot reach http://192.0.2.66:9443: refused",
+     "cannot reach http://•••: refused"),
+    ("http://[2001:db8:6:0::66]:9443/x", "http://•••/x"),
+    ("connect to host 192.0.2.66 port 2222: refused",
+     "connect to host •••: refused"),
+    ("root@192.0.2.66: Permission denied", "•••: Permission denied"),
+    ("user peeruser9 is not known", "user ••• is not known"),
+    ("peer:192.0.2.66 by admin", "peer:••• by admin"),
+    # Not these: another address, a time, a port, the public address.
+    ("192.0.2.60 1.192.0.2.6 192.0.2.6.1 at 15:17:14 in 12:30",) * 2,
+    ("203.0.113.7 ::ffff:203.0.113.7 127.0.0.1 admin two one",) * 2,
+    ("2001:db8::62 2001:db8::6 ::1 a::b::c",) * 2,
+])
+def test_an_address_is_recognised_however_it_is_written(said, shown):
+    assert _filter().text(said) == shown
+
+
+def test_a_client_stays_visible_in_its_own_field_and_in_the_service_logs():
+    """The operator's own address is on the allow-list, and theirs is a
+    client too. In a text of the dashboard it is hidden; the services' logs
+    know no allow-list, only clients."""
+    f = _filter()
+    row = {"client_ip": "198.51.100.20", "note": "198.51.100.20"}
+    assert f.view("feed", {"rows": [row]}, refresh=False)["rows"] == [
+        {"client_ip": "198.51.100.20", "note": "•••"}]
+    log = "198.51.100.20:4000 -> 192.0.2.6:443, 192.0.2.66, 192.0.2.202"
+    assert f.view("logs", log, refresh=False) == (
+        "198.51.100.20:4000 -> •••:443, •••, 192.0.2.202")
+    # Unless that address is this server's or the other one's as well.
+    f = _filter(allow_ips=["192.0.2.66", "2001:db8::61"])
+    assert f.view("logs", "192.0.2.66 2001:db8::61", refresh=False) == (
+        "••• •••")
+
+
+def test_the_own_ipv6_addresses_are_read_without_a_process(tmp_path):
+    from smartdns_dash import addresses
+    p = tmp_path / "if_inet6"
+    p.write_text(
+        "00000000000000000000000000000001 01 80 10 80       lo\n"
+        "20010db8000000000000000000000061 02 40 00 80     eth0\n"
+        "fe800000000000000000000000000061 02 40 20 80     eth0\n")
+    assert addresses.local_addresses_v6(str(p)) == ["2001:db8::61",
+                                                    "fe80::61"]
+    assert addresses.local_addresses_v6(str(tmp_path / "none")) == []

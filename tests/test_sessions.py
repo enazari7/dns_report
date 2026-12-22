@@ -193,3 +193,67 @@ def test_the_signed_out_sessions_kept_are_bounded(tmp_path):
     kept = json.loads(pathlib.Path(path).read_text())
     assert sorted(kept) == ["s2", "s3", "s4"]
     assert "s4" in auth.Revoked(path)
+
+
+# --------------------------------------------------------------------------
+# failures are counted for each account (1.9.5)
+# --------------------------------------------------------------------------
+
+def test_a_login_of_one_account_keeps_the_failures_of_another(anon_client,
+                                                              deployment):
+    """Signing in to one account between the attempts is no way around the
+    limit on another. The fixture allows 3 attempts."""
+    said = []
+    for _ in range(4):
+        for _ in range(2):
+            said.append(_login(anon_client, "", "wrong").split("error=")[-1]
+                        .split("&")[0])
+        got = _login(anon_client, "", deployment.viewer_password, "viewer")
+        assert got.endswith("/"), "the other account is not locked out"
+        anon_client.cookies.clear()
+    assert said == ["bad"] * 3 + ["locked"] * 5
+    # Nor does the right password get in while it is locked.
+    assert "error=locked" in _login(anon_client, "", deployment.password)
+
+
+def test_guessing_one_account_locks_the_other_out_no_more_than_the_source():
+    """Behind a tunnel everybody is one address. The operator is locked out
+    by the count of the whole source alone, which any login starts again."""
+    t = auth.LoginThrottle(max_attempts=3, window_s=900, lockout_s=900)
+    for i in range(3):
+        for k in range(2):
+            t.record_failure("127.0.0.1", "viewer", now=1000.0 + 10 * i + k)
+        t.succeeded("127.0.0.1", "operator", now=1005.0 + 10 * i)
+        assert t.locked_for("127.0.0.1", "operator", now=1006.0 + 10 * i) == 0
+    assert t.locked_for("127.0.0.1", "viewer", now=1030.0) > 0
+    assert t.locked_for("127.0.0.1", "logs", now=1030.0) == 0
+    # Its own login starts it again, and so does the end of the lockout.
+    t.succeeded("127.0.0.1", "viewer", now=1031.0)
+    assert t.locked_for("127.0.0.1", "viewer", now=1031.0) == 0
+    for k in range(3):
+        t.record_failure("127.0.0.1", "viewer", now=2000.0 + k)
+    assert t.locked_for("127.0.0.1", "viewer", now=2002.0) == 900
+    assert t.locked_for("127.0.0.1", "viewer", now=2902.1) == 0
+
+
+def test_a_name_that_is_no_account_is_counted_like_one():
+    t = auth.LoginThrottle(max_attempts=3)
+    for i in range(3):
+        for who, name in (("operator", "admin"), (None, "nobody")):
+            t.record_failure("192.0.2.9", who, now=100.0 + i, name=name)
+            t.succeeded("192.0.2.9", "viewer", now=100.0 + i)
+    waits = {name: t.locked_for("192.0.2.9", who, now=103.0, name=name)
+             for who, name in (("operator", "admin"), (None, "nobody"),
+                               (None, "somebody"))}
+    assert waits["admin"] == waits["nobody"] > 0 == waits["somebody"]
+    assert "nobody" not in repr(t._named)
+
+
+def test_the_names_counted_are_bounded_too():
+    t = auth.LoginThrottle(max_attempts=3, most=100)
+    for i in range(1000):
+        t.record_failure("192.0.2.9", None, now=1000.0 + i, name=f"n{i}")
+        t.succeeded("192.0.2.9", "viewer", now=1000.0 + i)
+    assert len(t._named) <= 101
+    t.record_failure("192.0.2.1", now=1000.0 + 1000 + 3600)
+    assert not t._named

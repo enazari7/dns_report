@@ -332,7 +332,12 @@ class AppState:
         self.restarts = RestartLog(self.store, read_only)
         self._console_ok_until = 0.0
         self.last_peer_diff: dict | None = None
+        # A write to this server's list alone: the two are to be compared
+        # once more (compare_soon).
+        self._compare_due = False
         self.peer_test: dict | None = None
+        # The same, as it was last kept in a file: only to be shown.
+        self._peer_test_kept = self._read_peer_test()
         # This dashboard's new port or scheme, while the other one has not
         # been told yet (see tell_peer_moved).
         self.peer_moved_pending: dict | None = None
@@ -1295,8 +1300,33 @@ class AppState:
         if not (self.cfg.peer_enabled and self.cfg.peer_host):
             return
         diff = self.last_peer_diff
-        if self._peer_carried() or (diff and diff.get("in_sync") is False):
+        if self._compare_due or self._peer_carried() or (
+                diff and diff.get("in_sync") is False):
+            before = self.last_change
             self.peer_diff()
+            # Unless something was written meanwhile: then once more.
+            self._compare_due = (self.last_change is not before
+                                 or self.write_lock.locked())
+
+    def compare_soon(self) -> None:
+        """This server's list was written, and the other one's was not:
+        compare the two once, in the background, so that a difference shows
+        by itself. The write is over, and nothing here changes how it went:
+        if the other server does not answer, _poll_peer tries again until
+        it has once. From the event loop."""
+        if self.read_only or not (self.cfg.peer_enabled
+                                  and self.cfg.peer_host):
+            return
+        self._compare_due = True
+
+        async def run() -> None:
+            try:
+                await self._bg(self._recheck_peer)
+            except Exception as exc:  # noqa: BLE001 - tried again later
+                print("could not compare the two lists after a change here: "
+                      f"{exc}", flush=True)
+        self._tasks = [t for t in self._tasks if not t.done()]
+        self._tasks.append(asyncio.create_task(run()))
 
     def start_writing(self) -> Msg | None:
         """Take the write lock, or say why not. An update restarts the
@@ -1304,13 +1334,20 @@ class AppState:
         if not self.write_lock.acquire(blocking=False):
             return i18n.M("Another change is already running.",
                           "تغییر دیگری در حال اجراست.")
-        run = update.last_run(self.cfg)
-        if run and run["running"]:
+        if busy := self.updating():
             self.write_lock.release()
-            return i18n.M("The dashboard is being updated. Try again in a "
-                          "minute.", "داشبورد در حال به‌روزرسانی است. یک "
-                          "دقیقهٔ دیگر دوباره امتحان کن.")
+            return busy
         return None
+
+    def updating(self) -> Msg | None:
+        """An update runs: nothing may restart the dashboard now, nor be cut
+        off by its restart. Blocking for a moment."""
+        run = update.last_run(self.cfg)
+        if not (run and run["running"]):
+            return None
+        return i18n.M("The dashboard is being updated. Try again in a "
+                      "minute.", "داشبورد در حال به‌روزرسانی است. یک "
+                      "دقیقهٔ دیگر دوباره امتحان کن.")
 
     def check_peer(self, force: bool = False) -> dict:
         """Can a change be applied to both servers? The last answer, or a new
@@ -1329,14 +1366,67 @@ class AppState:
                        {**peermod.test(*self._ssh_args()), "method": "ssh"})
                 last = {**got, "args": args, "ts": time.time()}
                 self.peer_test = last
-        return {k: v for k, v in last.items() if k != "args"}
+                self.keep_peer_test(last)
+        return self._shown_test(last)
+
+    @staticmethod
+    def _shown_test(test: dict) -> dict:
+        """With its age: the browser's clock may be another."""
+        return {**{k: v for k, v in test.items() if k != "args"},
+                "age_s": max(0.0, time.time() - test["ts"])}
 
     def last_peer_test(self) -> dict | None:
-        """Without connecting. None if this peer was never tested."""
-        last = self.peer_test
-        if not last or last["args"] != self._peer_args():
+        """Without connecting. None if this peer was never tested. The last
+        one may be from before a restart: it is there to be shown, and
+        check_peer does not take it for a test of its own."""
+        now, args = time.time(), self._peer_args()
+        for last in (self.peer_test, self._peer_test_kept):
+            # One of the future: the clock was set back, so it has no age.
+            if last and last["args"] == args and last["ts"] < now + 60:
+                return self._shown_test(last)
+        return None
+
+    def peer_test_path(self) -> str:
+        return os.path.join(os.path.dirname(self.cfg.history_path) or ".",
+                            "peer-test.json")
+
+    def _read_peer_test(self) -> dict | None:
+        try:
+            with open(self.peer_test_path(), encoding="utf-8") as fh:
+                got = json.load(fh)
+            return {**got, "ok": got["ok"] is True, "ts": float(got["ts"]),
+                    "args": tuple(got["args"])}
+        except (OSError, ValueError, KeyError, TypeError):
             return None
-        return {k: v for k, v in last.items() if k != "args"}
+
+    def keep_peer_test(self, test: dict) -> None:
+        """Remember how the last test of the other server went, and of which
+        one it was. Blocking; a file that cannot be written is no matter."""
+        self._peer_test_kept = test
+        if self.read_only:
+            return
+        path = self.peer_test_path()
+        try:
+            fd = os.open(path + ".tmp",
+                         os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with open(fd, "w", encoding="utf-8") as fh:
+                json.dump(test, fh)
+            os.replace(path + ".tmp", path)
+        except OSError as exc:
+            print(f"could not keep the last test of the other server in "
+                  f"{path}: {exc}", flush=True)
+
+    def peer_paired(self, version: str) -> None:
+        """This server said hello to the other one, which answered, signed
+        with the secret the two share from now on: that is what a test does,
+        so it is shown as one. "Apply to both" still tests for itself."""
+        ok = peermod.version_tuple(version) >= peermod.version_tuple(
+            peerapi.MIN_VERSION)
+        if ok:
+            self.keep_peer_test({
+                "ok": True, "ssh": False, "method": "api",
+                "version": version, "reason": None, "identity": None,
+                "args": self._peer_args(), "ts": time.time()})
 
     # -- settings ------------------------------------------------------
     def in_loop(self, call: Callable[[], None]) -> None:

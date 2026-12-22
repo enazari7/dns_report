@@ -388,12 +388,8 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             body = await body_of(request)
 
             def work() -> dict:
-                run = update.last_run(cfg)
-                if run and run["running"]:
-                    raise Refused(409, "The dashboard is being updated. Try "
-                                  "again in a minute.", "داشبورد در حال "
-                                  "به‌روزرسانی است. یک دقیقهٔ دیگر دوباره "
-                                  "امتحان کن.")
+                if busy := state.updating():
+                    raise HTTPException(409, busy)
                 with state.trial.lock:
                     plan = access_plan(body, addr, local)
                     entry.target = ", ".join(k for _, k, _ in plan["changes"])
@@ -675,6 +671,8 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                             f"{them.get('version') or '?'}) over {scheme}; "
                             "[peer] api_secret stored")
             state.peer_test = None
+            await asyncio.to_thread(state.peer_paired,
+                                    str(them.get("version") or ""))
             return peer_now()
 
     @app.post("/api/settings/peer/unpair")

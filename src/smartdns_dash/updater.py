@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import configparser
+import contextlib
 import hashlib
 import http.client
 import ipaddress
@@ -22,6 +23,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import ssl
 import subprocess
 import sys
@@ -36,10 +38,13 @@ SERVICE = "smartdns-dashboard"
 UNIT_FILE = f"/etc/systemd/system/{SERVICE}.service"
 HEALTHY_WITHIN_S = 60
 # A new version is kept only after it has run this long as one process,
-# not restarted by systemd, answering all along: one that answers once and
-# then crashes is put back.
+# not restarted by systemd, answering: one that answers once and then crashes
+# is put back. One answer may be missing, on a busy server or while a change
+# of the settings starts the web server again: only MISSES_IN_A_ROW say that
+# it has stopped answering.
 WATCH_S = 60
 WATCH_EVERY_S = 5
+MISSES_IN_A_ROW = 3
 # The whole update, download to the end of the watch: past it, what was
 # being done is stopped and the previous version put back. RUNTIME_MAX_S on
 # its unit ends the updater itself (and with it, the lock) if even that
@@ -254,17 +259,23 @@ def comes_up(config: str, seconds: float = HEALTHY_WITHIN_S) -> bool:
 def stays_up(config: str, seconds: float = WATCH_S,
              every: float = WATCH_EVERY_S) -> str | None:
     """After it first answered: the same process, never restarted, and
-    answering, for `seconds`. Returns what went wrong, if anything."""
+    answering, for `seconds`; and answering at the end, so that it is watched
+    a little longer when the last look had no answer. Returns what went
+    wrong, if anything."""
     pid, restarts = main_pid(), n_restarts()
     end = time.monotonic() + seconds
-    while time.monotonic() < end:
-        time.sleep(min(every, max(0.0, end - time.monotonic())))
+    missed = 0
+    while missed or time.monotonic() < end:
+        time.sleep(every if missed else
+                   min(every, max(0.0, end - time.monotonic())))
         if main_pid() != pid:
             return "the new version did not keep running (its process changed)"
         if n_restarts() != restarts:
             return "the new version was restarted by systemd"
-        if not answers(config):
-            return "the new version stopped answering"
+        missed = 0 if answers(config) else missed + 1
+        if missed >= MISSES_IN_A_ROW:
+            return ("the new version stopped answering "
+                    f"({missed} checks in a row)")
     return None
 
 
@@ -335,7 +346,10 @@ def _left() -> float:
 def install(installer: str, progress: Progress) -> bool:
     """Never with an option that touches the config, password or history.
     The installer is handed the lock, which it would otherwise wait for.
-    Stopped at the update's deadline (TooLong)."""
+    Not started after the update's deadline, and stopped at it (TooLong),
+    with everything it started: a pip that went on would write into the
+    version that is put back."""
+    left = _left()
     env = {**os.environ, "PYTHONUNBUFFERED": "1"}
     handed = ()
     if _lock_fd is not None:
@@ -344,13 +358,12 @@ def install(installer: str, progress: Progress) -> bool:
         [sys.executable, installer, "--yes"], stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
         encoding="utf-8", errors="replace", cwd="/", env=env,
-        pass_fds=handed)
-    left = _left()
+        pass_fds=handed, start_new_session=True)
     late = threading.Event()
 
     def stop() -> None:
         late.set()
-        proc.kill()
+        _kill_group(proc.pid)
     timer = threading.Timer(left, stop) if left != float("inf") else None
     if timer:
         timer.daemon = True
@@ -363,9 +376,27 @@ def install(installer: str, progress: Progress) -> bool:
     finally:
         if timer:
             timer.cancel()
+        if late.is_set() or proc.poll() is None:
+            # At the deadline, or this is on its way out by an error: nobody
+            # of it is left when the old version is put back.
+            _kill_group(proc.pid)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(10)
+            end = time.monotonic() + 10
+            while _kill_group(proc.pid) and time.monotonic() < end:
+                time.sleep(0.05)
     if late.is_set():
         _left()                         # raises TooLong
     return done
+
+
+def _kill_group(group: int) -> bool:
+    """Kill every process of the group. Was there any?"""
+    try:
+        os.killpg(group, signal.SIGKILL)
+        return True
+    except (ProcessLookupError, PermissionError):
+        return False
 
 
 def installed_version(app: str) -> str:

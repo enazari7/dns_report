@@ -138,7 +138,14 @@ class LoginThrottle:
     """Failed logins, counted by where they come from and by account.
 
     By source (see source_of): `max_attempts` failures in `window_s` lock
-    that source out for `lockout_s`.
+    that source out for `lockout_s`. Any login that works from there starts
+    this count again.
+
+    By source and name: as many failures for one name lock that name out
+    from that source, for as long. Only a login to that same account starts
+    this count again, so that one account's password is no way to go on
+    guessing another's. A name that is no account is counted in the same
+    way, and so cannot be told from one that is.
 
     By account: `account_max` failures for one account in `window_s`, from
     anywhere, and that account is checked at most once every
@@ -147,8 +154,12 @@ class LoginThrottle:
     guess a minute, and still cannot keep the operator out from where they
     usually sign in.
 
+    Many people can be one source (an SSH tunnel, a proxy that is not
+    trusted). Guessing one account from there locks the others out no more
+    than the first count does.
+
     Bounded: what is older than the window goes, and never more than `most`
-    sources are kept.
+    sources are kept, nor names from them.
     """
 
     def __init__(self, max_attempts: int = 5, window_s: int = 900,
@@ -163,11 +174,26 @@ class LoginThrottle:
         self.known_s = known_s
         self.most = most
         self._fails: dict[str, list] = defaultdict(list)
+        # (source, account or digest of a name that is none) -> failures
+        self._named: dict[tuple, list] = defaultdict(list)
+        self._salt = secrets.token_bytes(16)
         self._accounts: dict[str, list] = defaultdict(list)
         self._known: dict[tuple, float] = {}
         self._swept = 0.0
 
-    def _recent(self, fails: dict, key: str, keep: int,
+    def _name(self, ip: str, account: str | None,
+              name: str | None) -> tuple | None:
+        """Whom a failure from `ip` is for. People do type a password into
+        the name field, so what is no account's name is kept as a digest."""
+        if account:
+            return source_of(ip), account
+        if name is None:
+            return None
+        return source_of(ip), hmac.new(
+            self._salt, name.encode("utf-8", "replace"),
+            hashlib.sha256).digest()[:16]
+
+    def _recent(self, fails: dict, key: str | tuple, keep: int,
                 now: float) -> list:
         got = [t for t in fails.get(key, ()) if t > now - self.window_s]
         if got:
@@ -179,16 +205,20 @@ class LoginThrottle:
     def _sweep(self, now: float) -> None:
         """Everything old goes; then, if there are still too many, the
         sources whose last failure is oldest."""
-        if len(self._fails) <= self.most and now - self._swept < 60:
+        if (max(len(self._fails), len(self._named)) <= self.most
+                and now - self._swept < 60):
             return
         self._swept = now
         gone = now - max(self.window_s, self.lockout_s)
-        self._fails = defaultdict(list, {
-            k: v for k, v in self._fails.items() if v and v[-1] > gone})
-        if len(self._fails) > self.most:
-            keep = sorted(self._fails, key=lambda k: self._fails[k][-1])
-            for k in keep[:len(keep) - self.most]:
-                del self._fails[k]
+
+        def lately(fails: dict) -> dict:
+            left = defaultdict(list, {
+                k: v for k, v in fails.items() if v and v[-1] > gone})
+            for k in sorted(left, key=lambda k: left[k][-1])[
+                    :max(0, len(left) - self.most)]:
+                del left[k]
+            return left
+        self._fails, self._named = lately(self._fails), lately(self._named)
         self._accounts = defaultdict(list, {
             k: v for k, v in self._accounts.items() if v and v[-1] > gone})
         self._known = {k: t for k, t in self._known.items()
@@ -201,15 +231,18 @@ class LoginThrottle:
         return bool(account) and (account, source_of(ip)) in self._known
 
     def locked_for(self, ip: str, account: str | None = None,
-                   now: float | None = None) -> float:
+                   now: float | None = None,
+                   name: str | None = None) -> float:
         """Seconds remaining in a lockout, or 0. `account`: the account the
-        name typed belongs to, if any."""
+        name typed belongs to, if any; `name`: what was typed."""
         now = time.time() if now is None else now
-        fails = self._recent(self._fails, source_of(ip), self.max_attempts,
-                             now)
         wait = 0.0
-        if len(fails) >= self.max_attempts:
-            wait = fails[-1] + self.lockout_s - now
+        for fails, key in ((self._fails, source_of(ip)),
+                           (self._named, self._name(ip, account, name))):
+            got = (self._recent(fails, key, self.max_attempts, now)
+                   if key else [])
+            if len(got) >= self.max_attempts:
+                wait = max(wait, got[-1] + self.lockout_s - now)
         if account and not self.known(ip, account):
             got = self._recent(self._accounts, account, self.account_max, now)
             if len(got) >= self.account_max:
@@ -217,22 +250,27 @@ class LoginThrottle:
         return max(0.0, wait)
 
     def record_failure(self, ip: str, account: str | None = None,
-                       now: float | None = None) -> None:
+                       now: float | None = None,
+                       name: str | None = None) -> None:
         now = time.time() if now is None else now
         self._sweep(now)
-        key = source_of(ip)
-        self._recent(self._fails, key, self.max_attempts, now)
-        self._fails[key].append(now)
+        for fails, key in ((self._fails, source_of(ip)),
+                           (self._named, self._name(ip, account, name))):
+            if key:
+                self._recent(fails, key, self.max_attempts, now)
+                fails[key].append(now)
         if account:
             self._recent(self._accounts, account, self.account_max, now)
             self._accounts[account].append(now)
 
     def succeeded(self, ip: str, account: str,
                   now: float | None = None) -> None:
-        """A login that worked: its source starts again from nothing, and
-        is no longer slowed down for this account."""
+        """A login that worked: its source starts again from nothing for
+        this account, and is no longer slowed down for it. What failed for
+        another account from there stays counted for that one."""
         now = time.time() if now is None else now
         self.reset(ip)
+        self._named.pop((source_of(ip), account), None)
         self._known[(account, source_of(ip))] = now
         self._sweep(now)
 

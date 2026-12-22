@@ -478,7 +478,7 @@ def test_not_while_a_settings_change_is_on_trial(client, world, systemd):
 
 
 def test_nothing_is_changed_while_an_update_may_restart_the_dashboard(
-        client, cfg, deployment, systemd):
+        client, cfg, deployment, systemd, monkeypatch):
     """It would be cut off in the middle."""
     plan = client.post("/api/domains/preview", headers=client.h, json={
         "action": "add", "domain": "dl.newgame.net"}).json()
@@ -490,6 +490,12 @@ def test_nothing_is_changed_while_an_update_may_restart_the_dashboard(
     name = client.get("/api/backups").json()["backups"][0]["name"]
     restore = client.post("/api/backups/restore/preview", headers=client.h,
                           json={"name": name}).json()
+    from smartdns_dash.activity import control
+    monkeypatch.setattr(control, "switch", lambda cfg, on: control.Change(
+        [("activity", "enabled", "true")], "activity:on", ""))
+    state = client.app.state.dash
+    restarted = []
+    state.trial.restart = lambda: restarted.append(1)
     update.start(cfg, "99.1.0", "admin")
     for path, body in (
             ("domains/apply", {"token": plan["token"],
@@ -497,13 +503,21 @@ def test_nothing_is_changed_while_an_update_may_restart_the_dashboard(
             ("backups/restore", {"token": restore["token"],
                                  "confirm": name}),
             ("settings/access/apply", {"allow_ips": [
-                "203.0.113.4"], "confirm": "testclient"})):
+                "203.0.113.4"], "confirm": "testclient"}),
+            # These restart the dashboard to be applied.
+            ("activity/settings", {"hot_days": 1, "keep_days": 5,
+                                   "max_gb": 3, "max_share": 0,
+                                   "at_limit": "stop"}),
+            ("activity/switch", {"on": True})):
         r = client.post("/api/" + path, headers=client.h, json=body)
         assert r.status_code == 409, path
         assert "being updated" in r.json()["detail"]["en"], path
     assert pathlib.Path(cfg.domains).read_bytes() == list_before
     assert pathlib.Path(deployment.config).read_bytes() == ini
-    state = client.app.state.dash
+    assert restarted == []
+    refused = [e["action"] for e in state.store.audit_log()
+               if e["outcome"] == "refused"]
+    assert {"activity:settings", "activity:on"} <= set(refused)
     updater.Progress(update.folder(cfg)).finish("ok")
     assert state.start_writing() is None, "the lock was left taken"
     state.write_lock.release()
@@ -993,3 +1007,81 @@ def test_the_update_unit_ends_itself_if_even_that_hangs(cfg, systemd):
     cmd, = systemd
     assert f"--property=RuntimeMaxSec={updater.RUNTIME_MAX_S}" in cmd
     assert updater.RUNTIME_MAX_S > updater.DEADLINE_S
+
+
+# -- 1.9.5 -------------------------------------------------------------------
+
+@pytest.mark.parametrize("misses", [{6}, {6, 7}, {6, 7, 9, 10, 12}])
+def test_a_look_or_two_without_an_answer_do_not_undo_an_update(
+        world, monkeypatch, misses):
+    looks = _watching(world, monkeypatch, lambda n: {
+        "answers": n not in misses})
+    world.release()
+    code, state = world.run()
+    assert code == 0 and state["result"] == "ok", state
+    assert len(looks) > 13
+
+
+def test_the_watch_does_not_end_while_the_version_is_silent(monkeypatch):
+    """No answer to the last look: it is asked again, and either answers or
+    has stopped."""
+    monkeypatch.setattr(updater, "main_pid", lambda: 7)
+    monkeypatch.setattr(updater, "n_restarts", lambda: 0)
+    for says, kept in (([False, True], True), ([False, False, True], True),
+                       ([False, False, False], False)):
+        left = list(says)
+        monkeypatch.setattr(updater, "answers", lambda c, g=left: g.pop(0))
+        why = updater.stays_up("", seconds=0.01, every=0.01)
+        assert (why is None) is kept and left == [], says
+    # A process that is another one is never waited for.
+    pids = iter([7, 8])
+    monkeypatch.setattr(updater, "main_pid", lambda: next(pids))
+    monkeypatch.setattr(updater, "answers", lambda c: True)
+    assert "process changed" in updater.stays_up("", 0.01, 0.01)
+
+
+def _slow_installer(tmp_path) -> tuple[pathlib.Path, pathlib.Path]:
+    """An install.py whose child (a pip) writes into the app a while later."""
+    written = tmp_path / "written-late"
+    script = tmp_path / "install.py"
+    script.write_text(textwrap.dedent(f"""
+        import subprocess, sys
+        print("installing", flush=True)
+        subprocess.run([sys.executable, "-c",
+                        "import time; time.sleep(2.5); "
+                        "open({str(written)!r}, 'w').write('x')"],
+                       capture_output=True)
+    """))
+    return script, written
+
+
+def test_what_the_installer_started_ends_with_it(tmp_path, monkeypatch):
+    script, written = _slow_installer(tmp_path)
+    progress = updater.Progress(str(tmp_path))
+    monkeypatch.setattr(updater, "_deadline", time.monotonic() + 1)
+    with contextlib.redirect_stdout(io.StringIO()), \
+            pytest.raises(updater.TooLong):
+        updater.install(str(script), progress)
+    assert time.monotonic() < updater._deadline + 1.4, "it was waited for"
+
+    # The same when the updater itself fails on the way.
+    monkeypatch.setattr(updater, "_deadline", None)
+
+    def full(line):
+        raise OSError("No space left on device")
+    monkeypatch.setattr(progress, "say", full)
+    with pytest.raises(OSError, match="No space"):
+        updater.install(str(script), progress)
+    time.sleep(3)
+    assert not written.exists()
+
+
+def test_nothing_is_installed_after_the_deadline(tmp_path, monkeypatch):
+    began = tmp_path / "began"
+    script = tmp_path / "install.py"
+    script.write_text(f"open({str(began)!r}, 'w').write('x')")
+    monkeypatch.setattr(updater, "_deadline", time.monotonic() - 1)
+    with pytest.raises(updater.TooLong):
+        updater.install(str(script), updater.Progress(str(tmp_path)))
+    time.sleep(0.5)
+    assert not began.exists()

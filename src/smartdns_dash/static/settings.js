@@ -290,10 +290,68 @@ async function saveIdentity(what, body) {
 }
 
 /* ================= the other server ================= */
+/* How long a passed test counts for "Apply to both" (AppState.PEER_TEST_S);
+   the card is not green for longer, and tests by itself after it. */
+const PEER_TEST_S = 600;
+let PEER_ASKING = false;    // the card's own test is under way
+let PEER_ASK_NO = 0;        // ...it could not be asked, at this moment
 let PAIR_OFFER = null;      // the secret this page was shown, until it is used
+/** How old a test is now, in seconds: the age the server gave it, and what
+ *  has passed since on this page. No clock is compared with another. */
+function testAge(r) {
+  if (r.seen === undefined) r.seen = Date.now();
+  return (r.age_s || 0) + (Date.now() - r.seen) / 1000;
+}
+const testAgo = (r) => `<span class="peer-age" title="${esc(dateTime(r.ts))}">${esc(t('hc.ago', { a: span(testAge(r)) }))}</span>`;
+
+/* What the last test said, and when. Drawn again without the form around
+   it, which somebody may be using. */
+function drawPeerResult() {
+  const p = SET.peer, r = p.test, paired = p.method === 'api', box = $('setPeerResult');
+  const need = esc(paired ? p.api_min_version : p.min_version);
+  if (PEER_ASKING) { box.innerHTML = stateHtml('loading', t('set.peerTesting')); return; }
+  if (!r) {
+    box.innerHTML = `<p class="hint">${t(paired ? 'set.peerApiUntested' : 'set.peerUntested', { v: need })}</p>`;
+    return;
+  }
+  const a = { a: testAgo(r), v: esc(r.version), w: esc(msg(r.reason)) };
+  const old = testAge(r) > PEER_TEST_S;
+  box.innerHTML = r.ok
+    ? alertBox(old ? 'info' : 'ok', t('set.peerOk', a)) + (old ? `<p class="hint">${t('set.peerOld')}</p>` : '')
+    : alertBox('warn', t(r.ssh || r.version ? 'set.peerUnfit' : 'set.peerFailed', a));
+}
+
+/* The operator opened this place: the last test is too old, or there is
+   none. One request; the form can be used meanwhile. */
+async function testPeerIfOld() {
+  const p = SET && SET.peer;
+  if (!p || READONLY || p.withheld || PEER_ASKING || TAB !== 'settings') return;
+  if (!p.enabled || !p.host || (p.test && testAge(p.test) <= PEER_TEST_S)) return;
+  if (PEER_ASK_NO && Date.now() - PEER_ASK_NO < 60000) return;
+  PEER_ASKING = true;
+  drawPeerResult();
+  let got = null, why = '';
+  try { got = await api('/api/peer/ready'); } catch (e) { why = e.message; }
+  PEER_ASKING = false;
+  PEER_ASK_NO = why ? Date.now() : 0;
+  /* Of the pairing it was asked for; a newer answer is the button's. */
+  const now = SET.peer;
+  if (got && now.host === p.host && now.method === p.method
+      && !(now.test && now.test.ts > got.ts)) now.test = got;
+  drawPeerResult();
+  if (why) $('setPeerResult').insertAdjacentHTML('beforeend', alertBox('warn', t('set.peerAutoFailed', { w: esc(why) })));
+}
+setInterval(() => {
+  /* So that its age goes on, and green ends when it should; not over what a
+     button has said there meanwhile. */
+  if (SET && TAB === 'settings' && !document.hidden && $('setPeerResult').querySelector('.peer-age')) {
+    (SET.peer.withheld ? drawPeerWithheld : drawPeerResult)();
+  }
+}, 30000);
+
 function drawPeerForm() {
   if (SET.peer.withheld) { drawPeerWithheld(); return; }
-  const p = SET.peer, r = p.test, paired = p.method === 'api';
+  const p = SET.peer, paired = p.method === 'api';
   if (!PEER_DIRTY) {
     $('setPeerOn').checked = p.enabled;
     $('setPeerHost').value = p.host;
@@ -322,12 +380,7 @@ function drawPeerForm() {
       t('set.peerMovedPending', { n: `<bdi>${esc(p.name)}</bdi>`, s: esc(mp.scheme),
         p: String(mp.port) })));
   }
-  const need = paired ? p.api_min_version : p.min_version;
-  $('setPeerResult').innerHTML = !r
-    ? `<p class="hint">${paired ? t('set.peerApiUntested', { v: esc(need) })
-      : t('set.peerUntested', { v: esc(need) })}</p>`
-    : alertBox(r.ok ? 'ok' : 'warn', (r.ok ? t('set.peerOk', { v: esc(r.version) }) : esc(msg(r.reason)))
-        + (r.ts ? ` <span class="meta">${dateTime(r.ts)}</span>` : ''));
+  drawPeerResult();
   /* Open by itself where there is no pairing yet. */
   if (!paired && !PEER_DIRTY && !$('setPairBox').dataset.seen) {
     $('setPairBox').open = true;
@@ -349,8 +402,8 @@ function drawPeerWithheld() {
   $('setPeerHow').innerHTML = esc(t('set.peerHidden'));
   $('setPairBox').classList.add('hidden');
   $('setPeerResult').innerHTML = !r ? `<p class="hint">${t('set.peerNotTested')}</p>`
-    : alertBox(r.ok ? 'ok' : 'warn', t(r.ok ? 'set.peerAnswers' : 'set.peerSilent')
-      + (r.ts ? ` <span class="meta">${dateTime(r.ts)}</span>` : ''));
+    : alertBox(!r.ok ? 'warn' : testAge(r) > PEER_TEST_S ? 'info' : 'ok',
+      t(r.ok ? 'set.peerAnswers' : 'set.peerSilent', { a: testAgo(r) }));
   applyRole();
 }
 
@@ -606,5 +659,5 @@ document.addEventListener('sd:trial', loadSettings);
    which every panel shows. */
 STATUS_AT_OPEN.then((d) => { if (d && d.trial && !TRIAL_ENDS) loadSettings(); });
 document.addEventListener('sd:tab', (e) => {
-  if (e.detail === 'settings') { loadSettings(); loadUpdate(); }
+  if (e.detail === 'settings') { loadSettings().then(testPeerIfOld); loadUpdate(); }
 });

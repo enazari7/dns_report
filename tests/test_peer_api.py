@@ -7,6 +7,7 @@ at the other's app instead of the network: nothing leaves this machine.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -1142,3 +1143,318 @@ def test_an_unsigned_refusal_is_said_in_this_servers_own_words(monkeypatch):
         for lang in ("en", "fa"):
             assert "203.0.113.9" not in e.value.msg[lang]
             assert words[lang] in e.value.msg[lang]
+
+
+# --------------------------------------------------------------------------
+# a call is refused before its body is read (1.9.5)
+# --------------------------------------------------------------------------
+
+class Sender:
+    """One request to the app, whose body comes in pieces and then waits
+    until `go` is set."""
+
+    def __init__(self, app, name, headers, addr=B_ADDR, pieces=4,
+                 piece=b"x" * 65536, declared=None):
+        self.app, self.pulled, self.pieces = app, 0, pieces
+        self.piece, self.sent = piece, []
+        self.go = asyncio.Event()
+        raw = [(b"host", b"x")] + [
+            (k.lower().encode(), v.encode()) for k, v in headers.items()]
+        if declared is not None:
+            raw.append((b"content-length", str(declared).encode()))
+        path = peerapi.PREFIX + name
+        self.scope = {
+            "type": "http", "asgi": {"version": "3.0"},
+            "http_version": "1.1", "method": "POST", "scheme": "http",
+            "path": path, "raw_path": path.encode(), "query_string": b"",
+            "root_path": "", "headers": raw, "client": (addr, 50000),
+            "server": (A_ADDR, A_PORT)}
+
+    async def _receive(self):
+        if self.pulled < self.pieces:
+            self.pulled += 1
+            return {"type": "http.request", "body": self.piece,
+                    "more_body": True}
+        await self.go.wait()
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def _send(self, message):
+        self.sent.append(message)
+
+    async def run(self):
+        await self.app(self.scope, self._receive, self._send)
+        return self.status, self.answer
+
+    @property
+    def status(self):
+        return next(m["status"] for m in self.sent
+                    if m["type"] == "http.response.start")
+
+    @property
+    def answer(self):
+        return json.loads(b"".join(m.get("body") or b"" for m in self.sent
+                                   if m["type"] == "http.response.body"))
+
+
+def _headers(secret, name, body=b"", **kw):
+    return peerapi.sign(secret, "POST", peerapi.PREFIX + name, body, **kw)
+
+
+def test_nothing_is_read_from_somebody_who_cannot_be_the_other_server(two):
+    """Not paired, no offer, no headers, another key: answered at once,
+    whatever is being sent and however slowly."""
+    app, other = two.a.app, peerapi.new_secret()
+    two.a.cfg.allow_ips = []
+
+    async def ask(name, headers, addr=B_ADDR):
+        s = Sender(app, name, headers, addr)
+        return (*(await asyncio.wait_for(s.run(), 5)), s.pulled)
+
+    async def not_paired():
+        return [await ask(n, h) for n in ("apply", "hello", "event", "moved")
+                for h in ({}, _headers(other, n))]
+    got = asyncio.run(not_paired())
+    assert [(st, a["code"], n) for st, a, n in got] == [
+        (401, "unsigned", 0), (403, "unknown", 0)] * 4
+
+    secret = _pair(two)
+    good = _headers(secret, "apply")
+
+    async def paired():
+        return [await ask("apply", h) for h in (
+            {}, _headers(other, "apply"),
+            {**good, peerapi.H_SIG: "not a signature"},
+            {**good, peerapi.H_NONCE: "short"},
+            {k: v for k, v in good.items() if k != peerapi.H_KEY})]
+    got = asyncio.run(paired())
+    assert [(st, a["code"], n) for st, a, n in got] == [
+        (401, "unsigned", 0), (403, "unknown", 0)] + [
+        (401, "unsigned", 0)] * 3
+    # Every one of them is written down, as before.
+    refused = [e for e in _audit(two.a) if e["action"].startswith("peer-api:")]
+    assert len(refused) == 13
+
+
+def test_the_small_calls_take_a_small_body(paired):
+    for name in ("event", "moved"):
+        body = json.dumps({"kind": "synced-from-me",
+                           "pad": "x" * peerapi.SMALL_BODY}).encode()
+        path = peerapi.PREFIX + name
+        r = paired.a.client.post(path, content=body, headers=_signed(
+            paired.secret, "POST", path, body))
+        assert r.status_code == 413, (name, r.text)
+        # Without a length too.
+        r = paired.a.client.post(path, content=iter([body]), headers=_signed(
+            paired.secret, "POST", path, body))
+        assert r.status_code == 413, (name, r.text)
+
+
+def test_large_bodies_held_at_once_are_bounded(paired):
+    app = paired.a.app
+    body = json.dumps({"action": "add", "pad": "x" * 100_000}).encode()
+
+    async def run():
+        slow = [Sender(app, "apply", _headers(paired.secret, "apply", body),
+                       pieces=1, piece=body) for _ in range(
+                           peerapi.LARGE_AT_ONCE)]
+        tasks = [asyncio.create_task(s.run()) for s in slow]
+        while not all(s.pulled for s in slow):
+            await asyncio.sleep(0.01)
+        third = Sender(app, "apply", _headers(paired.secret, "apply", body),
+                       pieces=1, piece=body)
+        third.go.set()
+        one_more = await asyncio.wait_for(third.run(), 5)
+        # A small one needs no place.
+        small = Sender(app, "apply", _headers(paired.secret, "apply", b"{}"),
+                       pieces=1, piece=b"{}", declared=2)
+        small.go.set()
+        little = await asyncio.wait_for(small.run(), 5)
+        for s in slow:
+            s.go.set()
+        held = await asyncio.wait_for(asyncio.gather(*tasks), 5)
+        again = Sender(app, "apply", _headers(paired.secret, "apply", body),
+                       pieces=1, piece=body)
+        again.go.set()
+        return one_more, little, held, await asyncio.wait_for(again.run(), 5)
+    one_more, little, held, again = asyncio.run(run())
+    assert one_more[0] == 429 and one_more[1]["code"] == "receiving"
+    assert one_more[1]["detail"]["fa"]
+    # The others are read, and refused only for what they say.
+    assert [(st, a["code"]) for st, a in (little, *held, again)] == [
+        (400, "body")] * (peerapi.LARGE_AT_ONCE + 2)
+
+
+def test_a_body_that_does_not_arrive_is_given_up(paired, monkeypatch):
+    monkeypatch.setattr(peerapi, "BODY_S", 0.2)
+
+    async def run():
+        out = []
+        for _ in range(peerapi.LARGE_AT_ONCE + 1):   # and its place is free
+            s = Sender(paired.a.app, "apply",
+                       _headers(paired.secret, "apply"))
+            out.append(await asyncio.wait_for(s.run(), 5))
+        return out
+    got = asyncio.run(run())
+    assert [(st, a["code"]) for st, a in got] == [
+        (408, "slow")] * (peerapi.LARGE_AT_ONCE + 1)
+
+
+def test_the_paired_server_still_hears_why_it_was_refused(paired):
+    """The clocks differ, or it comes from another address: said in a signed
+    answer, also when a large body came with the call."""
+    body = b"x" * 100_000
+    for headers, addr, code in (
+            (_headers(paired.secret, "apply", body, now=time.time() - 300),
+             B_ADDR, "clock"),
+            (_headers(paired.secret, "apply", body), "192.0.2.99",
+             "address")):
+        paired.a.cfg.allow_ips = []
+
+        async def run(headers=headers, addr=addr):
+            s = Sender(paired.a.app, "apply", headers, addr, pieces=1,
+                       piece=body, declared=len(body))
+            s.go.set()
+            return *(await s.run()), s
+        status, answer, s = asyncio.run(run())
+        assert answer["code"] == code and s.pulled == 1
+        sent = next(m for m in s.sent if m["type"] == "http.response.start")
+        assert dict(sent["headers"])[
+            peerapi.H_SIG.lower().encode()].decode() == (
+            peerapi.answer_signature(
+                paired.secret, headers[peerapi.H_NONCE], status,
+                b"".join(m.get("body") or b"" for m in s.sent
+                         if m["type"] == "http.response.body")))
+
+
+# --------------------------------------------------------------------------
+# a change of one server's list, and the last test (1.9.5)
+# --------------------------------------------------------------------------
+
+def _differ(side) -> bool:
+    return "peer:diverged" in [f.fingerprint for f in side.state._findings(
+        {}, {"conns": 0, "problems": 0, "rate": 0.0})]
+
+
+def _apply_here(side, name=NEW) -> dict:
+    c, h = side.client, side.h
+    p = c.post("/api/domains/preview", headers=h,
+               json={"action": "add", "domain": name}).json()
+    r = c.post("/api/domains/apply", headers=h,
+               json={"token": p["token"], "confirm": p["target"]})
+    assert r.status_code == 200 and r.json()["ok"], r.text
+    return r.json()
+
+
+def _restore(side, name) -> tuple[dict, dict]:
+    c, h = side.client, side.h
+    p = c.post("/api/backups/restore/preview", headers=h,
+               json={"name": name}).json()
+    r = c.post("/api/backups/restore", headers=h,
+               json={"token": p["token"], "confirm": name})
+    assert r.status_code == 200 and r.json()["ok"], r.text
+    return p, r.json()
+
+
+def test_a_change_of_one_server_is_compared_with_the_other_by_itself(
+        paired, wait_for):
+    a = paired.a
+    assert a.client.get("/api/peer/diff").json()["in_sync"] is True
+    backup = os.path.basename(_apply_here(a)["backup"])
+    assert wait_for(lambda: _differ(a)), "nobody pressed Compare"
+    assert a.state.last_peer_diff["only_mine"] == [NEW]
+    # Putting the old list back makes them the same again, and says before
+    # that the other server is left as it is.
+    plan, _ = _restore(a, backup)
+    for lang in ("en", "fa"):
+        assert "BRAVO" in plan["peer_reminder"][lang]
+    assert "not changed" in plan["peer_reminder"]["en"]
+    assert wait_for(lambda: not _differ(a))
+    assert a.state.last_peer_diff["in_sync"] is True
+    n = len(paired.net.sent)
+    a.state._recheck_peer()             # once, not every few minutes
+    assert len(paired.net.sent) == n
+
+
+def test_a_server_that_cannot_be_asked_is_no_error_of_the_change(
+        paired, wait_for, capfd):
+    a = paired.a
+    a.client.get("/api/peer/diff")
+    there = paired.net.at.pop((B_ADDR, B_PORT))
+    _apply_here(a)
+    assert wait_for(lambda: a.state._compare_due and all(
+        t.done() for t in a.state._tasks[-1:]))
+    assert not _differ(a)
+    # When it answers again, the next look of the poller finds out.
+    paired.net.at[(B_ADDR, B_PORT)] = there
+    a.state._recheck_peer()
+    assert _differ(a) and not a.state._compare_due
+
+
+def test_no_reminder_and_no_compare_without_another_server(client, deployment):
+    (deployment.backups / "domains.txt.20260101-000000").write_text(
+        "sg.msdkfaas.com\n")
+    p = client.post("/api/backups/restore/preview", headers=client.h, json={
+        "name": "domains.txt.20260101-000000"}).json()
+    assert p["ok"] and p["peer_reminder"] is None
+    state = client.app.state.dash
+    state.compare_soon()
+    assert state._compare_due is False
+
+
+def test_the_last_test_is_kept_over_a_restart_only_to_be_shown(paired):
+    from smartdns_dash.state import AppState
+    a = paired.a
+    got = a.client.post("/api/settings/peer/test", headers=a.h).json()
+    assert got["ok"] and 0 <= got["age_s"] < 5
+    path = a.state.peer_test_path()
+    assert os.stat(path).st_mode & 0o777 == 0o600
+    assert paired.secret not in pathlib.Path(path).read_text()
+
+    again = AppState(a.cfg)
+    try:
+        shown = again.last_peer_test()
+        assert shown["ok"] and shown["version"] == got["version"]
+        assert shown["ts"] == got["ts"]
+        # "Apply to both" asks the other server itself, as before.
+        n = len(paired.net.sent)
+        assert again.check_peer()["ok"] and len(paired.net.sent) == n + 1
+        again.check_peer()
+        assert len(paired.net.sent) == n + 1
+        # Not for another address, nor for another pairing.
+        again.peer_test = None
+        for key, value in (("peer_host", "192.0.2.3"),
+                           ("peer_api_secret", "cd" * 32)):
+            old = getattr(a.cfg, key)
+            setattr(a.cfg, key, value)
+            assert again.last_peer_test() is None, key
+            setattr(a.cfg, key, old)
+        assert again.last_peer_test()["ok"]
+        # A time that has not come yet has no age.
+        again._peer_test_kept["ts"] = time.time() + 3600
+        assert again.last_peer_test() is None
+    finally:
+        again.store.close()
+
+    # A failure is kept as well, with its reason.
+    del paired.net.at[(B_ADDR, B_PORT)]
+    a.client.post("/api/settings/peer/test", headers=a.h)
+    again = AppState(a.cfg)
+    again.store.close()
+    kept = again.last_peer_test()
+    assert kept["ok"] is False and "cannot reach" in kept["reason"]["en"]
+    # What is no such file is no test.
+    for text in ("", "[]", '{"ok": true}', '{"ok":true,"ts":"x","args":[]}'):
+        pathlib.Path(path).write_text(text)
+        assert again._read_peer_test() is None, text
+
+
+def test_pairing_counts_as_a_test_where_the_hello_was_answered(two):
+    _pair(two)
+    # BRAVO said hello, and ALPHA answered; ALPHA has reached nobody yet.
+    test = two.b.client.get("/api/settings").json()["peer"]["test"]
+    assert test["ok"] and test["version"] == peerapi.__version__
+    assert two.a.client.get("/api/settings").json()["peer"]["test"] is None
+    # For "Apply to both" it is none.
+    n = len(two.net.sent)
+    assert two.b.client.get("/api/peer/ready").json()["ok"]
+    assert len(two.net.sent) == n + 1

@@ -725,7 +725,12 @@ const STR = {
   'set.peerNoKey': ['the default key of root', 'کلید پیش‌فرض root'],
   'set.peerUntested': ['Not tested yet. “Apply to both servers” needs a working connection and version %v or newer over there.',
                    'هنوز آزمایش نشده. «اعمال روی هر دو سرور» اتصال سالم و نسخهٔ %v یا تازه‌تر در آن سرور می‌خواهد.'],
-  'set.peerOk':   ['Connected. Version %v runs there.', 'وصل شد. آنجا نسخهٔ %v اجرا می‌شود.'],
+  'set.peerOk':   ['Connected, version %v, %a', 'وصل شد، نسخهٔ %v، %a'],
+  'set.peerFailed': ['Could not connect %a: %w', 'وصل نشد، %a: %w'],
+  'set.peerUnfit': ['Tested %a: %w', 'آزمایش شد، %a: %w'],
+  'set.peerOld':  ['Longer than 10 minutes ago: “Apply to both servers” tests again before it writes.',
+                   'بیش از ۱۰ دقیقه پیش: «اعمال روی هر دو سرور» پیش از نوشتن دوباره آزمایش می‌کند.'],
+  'set.peerAutoFailed': ['The connection could not be tested: %w', 'اتصال آزمایش نشد: %w'],
   'set.peerApi':  ['Paired: the two talk through the signed API (%s, port %p), not SSH. Paired with %n (%h, %i) on %d.',
                    'جفت شده: دو سرور از راه API امضاشده (%s، پورت %p) با هم حرف می‌زنند، نه SSH. جفت با %n (%h، %i) در %d.'],
   'set.peerSshHint': ['Not paired, so this server uses SSH as root to reach the other one. Pair the two to stop using SSH.',
@@ -947,16 +952,16 @@ const STR = {
   'audit.none':      ['Nothing recorded with these filters.', 'با این فیلترها چیزی ثبت نشده است.'],
   'reg.none':        ['No name seen yet. Names appear here once a client asks for them.', 'هنوز نامی دیده نشده. نام‌ها وقتی کلاینتی آن‌ها را بپرسد اینجا می‌آیند.'],
   /* 1.9.2: what the read-only account is not shown */
-  'ro.hidden':    ['••• stands for an address of this server or of the other one: hidden from the read-only account.',
-                   '••• جای آدرسی از این سرور یا سرور دیگر است: برای حساب فقط‌خواندنی پنهان است.'],
+  'ro.hidden':    ['••• stands for an address of this server or of the other one, or for a detail that may name one: hidden from the read-only account.',
+                   '••• جای آدرسی از این سرور یا سرور دیگر است، یا جزئیاتی که شاید آن را بگوید: برای حساب فقط‌خواندنی پنهان است.'],
   'set.hidden':   ['hidden', 'پنهان'],
   'set.hiddenN':  ['%n set, hidden from the read-only account', '%n مورد تنظیم شده، برای حساب فقط‌خواندنی پنهان'],
   'set.hiddenSet': ['set, hidden from the read-only account', 'تنظیم شده، برای حساب فقط‌خواندنی پنهان'],
   'set.notSet':   ['not set', 'تنظیم نشده'],
   'set.peerHidden': ['How this server reaches the other one is hidden from the read-only account.',
                    'این‌که این سرور چطور به سرور دیگر وصل می‌شود برای حساب فقط‌خواندنی پنهان است.'],
-  'set.peerAnswers': ['The other server answered the last test.', 'سرور دیگر به آخرین آزمایش جواب داد.'],
-  'set.peerSilent': ['The other server did not answer the last test.', 'سرور دیگر به آخرین آزمایش جواب نداد.'],
+  'set.peerAnswers': ['The other server passed the last test, %a.', 'سرور دیگر در آخرین آزمایش قبول شد، %a.'],
+  'set.peerSilent': ['The other server did not pass the last test, %a.', 'سرور دیگر در آخرین آزمایش قبول نشد، %a.'],
   'set.peerNotTested': ['The connection to the other server has not been tested yet.',
                    'اتصال به سرور دیگر هنوز آزمایش نشده است.'],
   'peer.other':   ['the other server', 'سرور دیگر'],
@@ -2256,6 +2261,7 @@ async function planRestore(name) {
     parts.push('<div class="alert warn">' + t('allow.applyWarn', {
       b: esc(p.backup_dir), s: esc(p.update_script), u: esc((p.restart_units || []).join(' ')),
     }) + '</div>');
+    if (p.peer_reminder) parts.push(`<div class="alert info">${esc(msg(p.peer_reminder))}</div>`);
     parts.push(`<div class="confirm-row">
       <label for="bkConfirm" class="lbl">${t('allow.typeToConfirm', { t: esc(p.target) })}</label>
       <input id="bkConfirm" size="28" autocomplete="off" dir="ltr">
