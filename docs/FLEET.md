@@ -1,10 +1,389 @@
-# Looking after many servers
+# Many servers: install, pair, clone, update, check
 
-Each server runs its own dashboard. These two loops check and upgrade all of
-them over SSH. Run them from a Linux or WSL shell that can log in to every
-server as root with a key.
+Each server runs its own dashboard. This page has the steps to copy, with what
+you should see:
 
-Put one address or SSH alias per line in `servers.txt`.
+- [Install on a new server](#install-on-a-new-server)
+- [Pair two servers](#pair-two-servers)
+- [Clone a server](#clone-a-server)
+- [Update all servers](#update-all-servers)
+- [Are they ready?](#are-they-ready)
+- [Check every server](#check-every-server)
+
+The addresses are examples. Put your own in: `192.0.2.11` and `192.0.2.12` are
+two servers on their local network, `192.0.2.50` is your own computer.
+
+The loops run over SSH, from a Linux or WSL shell that can log in to every
+server as root with a key. Put one address or SSH alias per line in
+`servers.txt`.
+
+---
+
+## Install on a new server
+
+All of it as root, on the server. It takes a few minutes. DNS is not touched.
+
+**1. Look at the server first.**
+
+```bash
+python3 -V          # 3.10 or newer
+hostname            # its own name: the dashboard is called like this
+hostname -I         # its addresses
+```
+
+An older Python: see the table in
+[DEPLOYMENT.md](DEPLOYMENT.md#step-0--prerequisites).
+
+**2. Download the release and check it.**
+
+```bash
+V=1.9.7
+cd /root
+curl -fLO https://github.com/enazari7/dns_report/releases/download/v$V/install.py
+curl -fLO https://github.com/enazari7/dns_report/releases/download/v$V/install.py.sha256
+sha256sum -c install.py.sha256
+```
+
+```
+install.py: OK
+```
+
+Anything else: download it again. If the server cannot reach github.com, do this
+on another machine and copy `install.py` over with `scp`. The installer needs
+PyPI too (pypi.org and files.pythonhosted.org).
+
+**3. Choose the password.** It does not show on the screen and is not kept in
+the shell's history. 8 characters or more.
+
+```bash
+( umask 077; read -rsp 'Password: ' p; printf '%s\n' "$p" > /root/.dash-pw )
+```
+
+**4. Install.** `--listen` is this server's own local address. `--allow-ips` is
+who may open the dashboard: your computer, or a network such as `192.0.2.0/24`.
+
+```bash
+python3 install.py --yes --password-file /root/.dash-pw \
+  --listen 192.0.2.11 --allow-ips 192.0.2.50
+rm /root/.dash-pw
+```
+
+Leave both options out to listen on this machine only; then you open it through
+an SSH tunnel ([README, section 3](../README.md#3-opening-it--ssh-tunnel-safest)).
+With ufw on, the dashboard opens its port for the allowed addresses itself.
+
+**5. Read the end of the output.** It asks the server whether everything works:
+
+```
+==> Is this server ready?
+=== ready? ===
+  ready          version and service  version 1.9.7, running since 2026-08-04 18:26, answers on http://192.0.2.11:9443
+  ready          config in use        the running dashboard uses config.ini as it is
+  ready          address and port     192.0.2.11:9443, clear of the ports that DNS needs
+  [...]
+  READY. Nothing was changed.
+```
+
+`NOT READY` or `look at this` is followed by a line `do`, with the command that
+helps. Do that, then ask again:
+
+```bash
+smartdns-dashboard doctor --ready
+```
+
+**6. Open it:** `http://192.0.2.11:9443`, user `admin`.
+
+If the installer stops, its last lines say why, and which version runs now. On a
+new server that is none: run it again when the cause is gone.
+
+---
+
+<a id="pair-the-two-servers-of-each-pair-160"></a>
+
+## Pair two servers
+
+Two servers that share one list. Paired, the dashboards compare their lists and
+apply a change to both, through a small signed API
+([SECURITY.md](../SECURITY.md#the-two-servers-of-a-pair-the-peer-api)). Both
+need version 1.6.0 or newer, and both must listen on the local network.
+Here: first server `192.0.2.11`, second server `192.0.2.12`.
+
+**1. On both: does it listen on its local address?**
+
+```bash
+smartdns-dashboard status --json | grep -o '"listen": "[^"]*"'
+```
+
+`127.0.0.1` is not enough. Then, with this server's own address:
+
+```bash
+smartdns-dashboard reconfigure --listen 192.0.2.11
+systemctl restart smartdns-dashboard
+```
+
+**2. On the first server, if ufw is on:** let the second one in. Only this once;
+afterwards the dashboard looks after this rule.
+
+```bash
+ufw allow from 192.0.2.12 to any port 9443 proto tcp comment smartdns-dashboard-peer
+```
+
+**3. On the first server:** ask for a secret. It can be used once, for 15
+minutes, and is shown only now.
+
+```bash
+smartdns-dashboard peer pair --show
+```
+
+```
+On the other server, pair with this one (until 18:41; it is shown only now):
+
+  address  192.0.2.11
+  port     9443
+  secret   (64 characters)
+```
+
+If it says that the dashboard does not answer on that address, restart the
+dashboard and ask again. No secret was made.
+
+**4. On the second server:** paste the secret (it does not show), then pair.
+
+```bash
+( umask 077; read -rsp 'Secret: ' s; printf '%s\n' "$s" > /root/pair-secret )
+smartdns-dashboard peer pair --host 192.0.2.11 --port 9443 --secret-file /root/pair-secret
+rm /root/pair-secret
+```
+
+```
+  [server] allow_ips = 192.0.2.50, 192.0.2.11
+  paired with dns-01 (dns-01, 203.0.113.11, version 1.9.7) over http; [peer] api_secret stored
+  backup: /etc/smartdns-dashboard/config.ini.20260804-182637.bak
+  ufw: allowed from 192.0.2.11 port 9443
+  the dashboard was restarted to use it
+```
+
+"The other server could not be reached": nothing was changed. The lines below it
+have the ufw command for the first server, with the address it has to let in.
+
+**5. On both: test it.**
+
+```bash
+smartdns-dashboard peer test
+```
+
+```
+  other server  dns-01 @ 192.0.2.11
+  through       signed API
+  version       1.9.7
+  identity      dns-01, 203.0.113.11
+  ok: a change can be applied to both
+```
+
+The same works in the panel: **Settings > The other server** on each.
+
+What pairing changes on each server:
+
+- The other server's address is added to the allow-list, if there is one. An
+  empty allow-list lets everybody in and stays empty.
+- With ufw on, the other server's address gets a rule for the dashboard's port
+  and for nothing else, also with an empty allow-list or behind a proxy. Its
+  comment is `smartdns-dashboard-peer`.
+- `smartdns-dashboard peer unpair`, on each, takes both away again. Rules that
+  you made yourself stay.
+
+An SSH key between the two is not needed any more:
+[SECURITY.md](../SECURITY.md#removing-the-ssh-key-once-both-are-paired).
+
+---
+
+## Clone a server
+
+A copy of a virtual machine has everything of its original: its name, address,
+password, history and other server. Do this on the **clone**, before it does any
+work. The original needs nothing.
+
+**1. Give the machine its own network address, then its own name.** Until it has
+an address of its own, do not connect it to the network of the original. Use the
+console of the virtual machine.
+
+```bash
+hostnamectl set-hostname dns-03
+```
+
+**2. Give the DNS setup its own addresses.** Change `SMARTDNS_PUBLIC_IP` in
+`/etc/smartdns/smartdns.env`, and `SMARTDNS_BIND_IPS` if it is there. Then make
+the dnsdist config anew and restart dnsdist. The dashboard does not do this.
+
+**3. Give the dashboard a new identity.** `--listen` is the clone's own address.
+
+```bash
+smartdns-dashboard reconfigure --new-identity --listen 192.0.2.13 \
+  --name auto --public-ip auto --local-ip auto
+```
+
+It asks for a new password, twice. After that there is no way back: the history
+copied from the original is deleted. You see, among other lines:
+
+```
+  [server] bind = 192.0.2.13
+  [auth] secret_key = (new - all sessions invalidated)
+  [auth] password_hash = (new - this user has to log in again)
+  [peer] pairing = (removed - it was the original server's; pair this one: smartdns-dashboard peer pair)
+  [peer] enabled = false  (dns-02 @ 192.0.2.12 is the original's other server. Its address is kept; nothing is sent there until you turn it on or pair again)
+  deleted /var/lib/smartdns-dashboard/history.db
+```
+
+Without `--listen` it asks for the address, if the one in the config is not an
+address of this machine. Without a terminal it refuses instead, and changes
+nothing.
+
+**4. Remove the original's SSH key,** if this pair ever used one. It opens the
+original's other server as root.
+
+```bash
+rm -f /root/.ssh/id_ed25519_smartdns /root/.ssh/id_ed25519_smartdns.pub
+```
+
+Only on the clone: the original may still use its own copy.
+
+**5. Is it ready?**
+
+```bash
+smartdns-dashboard doctor --ready
+```
+
+`which server it is` must say `ready`, with the clone's own name and public
+address. Then [pair it](#pair-two-servers) with its own other server, if it has
+one.
+
+More about what is kept and what is deleted: [CLONING.md](CLONING.md).
+
+---
+
+## Update all servers
+
+From 1.4.0 on a server updates itself to a published release. It downloads the
+release's `install.py`, compares its checksum, keeps a copy of the version that
+runs, and installs the new one. If the new version does not answer within a
+minute, or stops or restarts in the minute after that, the version before comes
+back by itself. The config, the password, the identity and the history are not
+touched, and DNS is not interrupted.
+
+**1. Read what is new.**
+
+```bash
+smartdns-dashboard update --check
+```
+
+**2. Update one server, and look at it.**
+
+```bash
+V=1.9.7
+smartdns-dashboard update --version $V
+smartdns-dashboard doctor --ready
+```
+
+```
+updating to 1.9.7. It goes on if this connection ends; more: journalctl -u smartdns-dashboard-update
+
+downloading v1.9.7
+keeping a copy of the version that runs now
+installing v1.9.7
+  [...]
+waiting for the new version to answer
+watching the new version for 60 s: the same process, no restart, answering
+ok
+```
+
+**3. Then the rest,** one after the other. The loop stops at the first server
+that fails, and says which. Name the version, so that all get the same.
+
+```bash
+V=1.9.7
+while read -r host; do
+  echo "== $host"
+  ssh -n -o BatchMode=yes -o ConnectTimeout=5 "root@$host" \
+      /usr/local/bin/smartdns-dashboard update --version $V \
+    || { echo "STOPPED at $host"; break; }
+done < servers.txt
+```
+
+A server that has this version already says `1.9.7 is installed already` and the
+loop goes on. So after a stop: solve the problem and start the same loop again.
+
+**4. Ask all of them** with the loop in [Are they ready?](#are-they-ready)
+
+- Exit code 0 of `update` means: the wanted version runs. Any other: it does not,
+  and the last lines say why and which version runs.
+- `update` never goes back to an older version. After an update that worked,
+  the version before stays in `/opt/smartdns-dashboard.previous`. After a
+  rollback that copy is what runs again, so there is none.
+- The two servers of a pair may have different versions for a while. The order
+  does not matter.
+- A server without access to github.com says so, and nothing happens. Update it
+  with an `install.py` that you copy there (below). A release that pins other
+  versions of the Python packages also needs PyPI (pypi.org and
+  files.pythonhosted.org); with the same packages it is not contacted.
+- An interrupted update (a reboot, a kill): see "An update that was
+  interrupted" in [DEPLOYMENT.md](DEPLOYMENT.md#an-update-that-was-interrupted).
+- What an update did: `journalctl -u smartdns-dashboard-update`, and the audit
+  log.
+
+### With a copied install.py
+
+For servers without github.com, and for those older than 1.4.0. Download and
+check `install.py` as in [step 2 above](#install-on-a-new-server), then:
+
+```bash
+while read -r host; do
+  echo "== $host"
+  scp -q -o BatchMode=yes install.py "root@$host:/root/install.py" < /dev/null \
+    && ssh -n -o BatchMode=yes "root@$host" python3 /root/install.py --yes \
+    || { echo "STOPPED at $host"; break; }
+done < servers.txt
+```
+
+It keeps the config, the password and the history. It looks for room on the disk
+first. But it is not an update by the dashboard: it keeps no copy of the version
+before and does not go back by itself. If the new version does not answer, it
+says so; run the `install.py` of the version before the same way.
+
+---
+
+## Are they ready?
+
+`doctor --ready` (since 1.9.7) looks at everything a server needs, in at most 10
+seconds, and changes nothing. All servers, one line each:
+
+```bash
+while read -r host; do
+  line=$(ssh -n -o BatchMode=yes -o ConnectTimeout=5 "root@$host" \
+         /usr/local/bin/smartdns-dashboard doctor --ready --json 2>/dev/null)
+  [ -n "$line" ] || line='{"ready": "not", "items": [], "error": "unreachable, or older than 1.9.7"}'
+  printf '%s\t%s\n' "$host" "$line"
+done < servers.txt > ready.txt
+```
+
+Only those that are not ready, and what to do about it (needs `jq`):
+
+```bash
+jq -Rr 'split("\t") | .[0] as $host | .[1] | fromjson
+  | if .error then "\($host)\t\(.error)" else
+      (.items[] | select(.state != "ready")
+       | "\($host)\t\(.state)\t\(.name): \(.text)") end' ready.txt
+```
+
+```
+dns-02	look	clock: not synchronised
+dns-03	not	firewall: ufw is on and does not let in 192.0.2.50 to port 9443
+```
+
+No line: all are ready. The exit code of `doctor --ready` says the same for one
+server: 0 ready, 1 something to look at, 2 not ready. Plain `doctor` keeps its
+own exit code.
+
+Some things stay at `look` because only you can judge them: a label of your own
+instead of the host name, or a server with no firewall at all.
 
 ---
 
@@ -23,7 +402,7 @@ done < servers.txt | tee fleet.txt
 server is one line (wrapped here):
 
 ```json
-{"version": "1.6.0", "hostname": "dns-01", "service": "active",
+{"version": "1.9.7", "hostname": "dns-01", "service": "active",
  "health": {"level": "warn", "server": "warn", "proxy": "ok",
             "problems": ["health:relay"],
             "checks": {"relay": {"level": "warn", "ran_at": 1785785400,
@@ -50,7 +429,7 @@ server is one line (wrapped here):
 | `proxy_trusted` | a reverse proxy may say who the client is (`--trusted-proxy`) |
 | `exposed` | listens beyond this machine on purpose |
 | `clone_warning` | `null`, or what changed. See [CLONING.md](CLONING.md) |
-| `copied_values` | `name`, `public_ip`, `local_ip` or `peer.host` in the config that do not fit this machine, each with the command that fixes it |
+| `copied_values` | `bind` (since 1.9.7), `name`, `public_ip`, `local_ip` or `peer.host` in the config that do not fit this machine, each with the command that fixes it |
 | `peer` | the other server of its pair: `method` is `api` (paired, the signed API), `ssh` (not paired yet) or `none`, and its `name`. Since 1.6.0 |
 | `logs` | the activity log: `enabled`, `recording`, `state` (`recording`, `capped`, `failed`, `stopped`, `starting` or `off`) and what is wrong with it. Since 1.8.0 |
 | `ping` | the ping targets, each with its last hour, `level` and `why`, and since 1.9.6 the `value` that is judged and the `error` of one that cannot be reached; `history` is false when nothing is kept, and then only the panel knows. Since 1.9.0 |
@@ -83,7 +462,7 @@ jq -Rrs '[split("\n")[] | select(length > 0) | split("\t") as [$host, $line]
   | "\(.[0].at)\t\(.[0].ip)\t\(map(.host) | join(" "))"' fleet.txt
 ```
 
-Pairs that still talk over SSH (pair them once both run 1.6.0):
+Pairs that still talk over SSH ([pair them](#pair-two-servers)):
 
 ```bash
 jq -Rr 'split("\t") | .[0] as $host | .[1] | fromjson
@@ -92,106 +471,7 @@ jq -Rr 'split("\t") | .[0] as $host | .[1] | fromjson
 
 ---
 
-## Pair the two servers of each pair (1.6.0)
-
-Up to 1.5 the two servers that share a list reached each other over SSH, as
-root. From 1.6.0 their dashboards talk through a small signed API instead
-([SECURITY.md](../SECURITY.md#the-two-servers-of-a-pair-the-peer-api)).
-Until a pair is paired it keeps using SSH, so it does not matter which of the
-two is updated first.
-
-After **both** of a pair run 1.6.0, pair them once. The dashboard of each must
-listen on the local network. On the first server:
-
-```bash
-smartdns-dashboard peer pair --show
-```
-
-It prints its address, port and a secret that can be used once, within 15
-minutes. On the second server, put the secret in a root-only file and:
-
-```bash
-smartdns-dashboard peer pair --host 192.0.2.10 --port 9443 --secret-file /root/pair-secret
-rm /root/pair-secret
-smartdns-dashboard peer test
-```
-
-Or the same in **Settings > The other server** on each. Each puts the other on
-its allow-list (if it has one) and its ufw rules for the dashboard's port. Then
-`status --json` says `"method": "api"` on both, and the SSH key between them can
-go: [SECURITY.md](../SECURITY.md#removing-the-ssh-key-once-both-are-paired).
-
----
-
-## Update every server
-
-From 1.4.0 on a server updates itself to a published release:
-
-```bash
-smartdns-dashboard update --check        # what is new, and nothing else
-smartdns-dashboard update                # to the latest release
-smartdns-dashboard update --version 1.4.1
-```
-
-It downloads the release's `install.py`, compares its checksum, keeps a copy of
-the version that runs, and installs the new one in a systemd unit of its own, so
-it goes on if your connection ends. If the new version does not answer within a
-minute, or stops or restarts in the minute after that, the version before comes
-back by itself. The config, the password, the
-identity and the history are not touched, and DNS is not interrupted. The exit
-code is 0 only if the wanted version runs afterwards.
-
-Update one server and look at it. Then the rest, one after the other, stopping
-at the first that fails. Name the version, so that all get the same:
-
-```bash
-while read -r host; do
-  echo "== $host"
-  ssh -n -o BatchMode=yes "root@$host" \
-      /usr/local/bin/smartdns-dashboard update --version 1.4.1 || break
-done < servers.txt
-```
-
-- `update` never goes back to an older version. After an update that worked,
-  the version before stays in `/opt/smartdns-dashboard.previous`. After a
-  rollback that copy is what runs again, so there is none.
-- A server without access to github.com says so, and nothing happens. Update it
-  as below, with an `install.py` you copy there. A release that pins other
-  versions of the Python packages also needs PyPI (pypi.org and
-  files.pythonhosted.org); with the same packages it is not contacted.
-- An interrupted update (a reboot, a kill): see "An update that was
-  interrupted" in [DEPLOYMENT.md](DEPLOYMENT.md#an-update-that-was-interrupted).
-- What an update did: `journalctl -u smartdns-dashboard-update`, and the audit
-  log.
-
-## Install a server, or upgrade one older than 1.4.0
-
-The same command whether or not `/root/dns_report` exists, so it also covers
-servers first installed with `install.py`. It keeps the config, the password
-and the history.
-
-```bash
-ssh -n "root@$host" 'set -e
-  if [ -d /root/dns_report/.git ]; then git -C /root/dns_report pull --ff-only
-  else git clone https://github.com/enazari7/dns_report.git /root/dns_report; fi
-  bash /root/dns_report/deploy/install.sh --yes
-  smartdns-dashboard doctor'
-```
-
-Do one server first and look at it. Then run the same command in the loop above
-for the rest.
-
-- **No dashboard yet:** there is no config, so the installer needs a password.
-  Put one in a root-only file on the server and add
-  `--password-file /root/.dash-pw`.
-- **A fresh clone of another server:** add
-  `--new-identity --password-file /root/.dash-pw`. That deletes the history and
-  the activity log it was cloned with; see [CLONING.md](CLONING.md).
-
-`git pull` alone changes nothing that runs: the installer puts the new version
-in place, replaces the systemd unit and restarts the service.
-
-### Servers cloned before 1.3.1
+## Servers cloned before 1.3.1
 
 The first run of 1.3.1 records the hostname and address a server has *then*.
 It cannot know that a server was cloned earlier, so run `--new-identity` once
