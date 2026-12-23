@@ -92,6 +92,10 @@ Going back to 1.9.6 works.
 - History lists events by when they ended, the open ones first.
 - Right after a start the Overview does not call a service fine before anybody could
   ask about it.
+- New settings that cannot start, or that nobody kept, are undone in the same start.
+  Before, that start could end with an error (rarely on Python 3.10, always when the
+  dashboard could not listen, and always on 3.14): only the next one worked, and
+  the audit log did not say that they were undone.
 
 ### Hardening
 - The allow-list and `config.ini` are the old file or the new one at every moment,

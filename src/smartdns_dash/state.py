@@ -1933,6 +1933,12 @@ class AppState:
         else:
             call()
 
+    def _if_running(self, call: Callable[[], None]) -> None:
+        """What starts a task. Before the server runs and after it nobody is
+        connected; a task made then is never run, or cannot be made at all."""
+        if self._loop and self._loop.is_running():
+            self._loop.call_soon_threadsafe(call)
+
     def _settings_changed(self) -> None:
         if self.last_peer_test() is None:
             self.peer_test = self.last_peer_diff = None
@@ -1943,8 +1949,7 @@ class AppState:
             else ())
         # A stream that is open already does not ask again who may connect.
         self.in_loop(self.broadcaster.end_all)
-        if self._loop:
-            self.in_loop(self._ping_changed)
+        self._if_running(self._ping_changed)
 
     def _note_update(self) -> None:
         """How an update ended: the process that started it is gone."""
@@ -1962,7 +1967,7 @@ class AppState:
         self.last_trial = {"id": trial["id"], "outcome": outcome, "by": by,
                            "ts": time.time()}
         info = dict(self.last_trial)
-        self.in_loop(lambda: asyncio.ensure_future(
+        self._if_running(lambda: asyncio.ensure_future(
             self.broadcaster.publish("trial", info)))
 
     def trial_ended(self, trial: dict) -> None:
