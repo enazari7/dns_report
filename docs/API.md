@@ -761,8 +761,11 @@ router). `last_trial` is `{id, outcome, by, ts}` or `null`.
 ```
 
 What is left out stays as it is. Returns `{notes, restart, on_trial, diff,
-locks_out, listen, port, scheme, proxy_trusted, allow_ips}` and changes nothing.
+locks_out, peer_note, listen, port, scheme, proxy_trusted, allow_ips}` and changes
+nothing.
 `locks_out` is your own address if it could not connect any more, else `null`.
+`peer_note` (since 1.9.7) says, in both languages, that the paired server is not on
+the new list, so that its calls would be refused; else `null`.
 The refusals are those of `reconfigure --listen`. Before 1.5.1 the body had a
 `what`.
 

@@ -9,6 +9,7 @@
 let SET = null;             // GET /api/settings
 let ACCESS_DIRTY = false;   // somebody is changing the access form
 let LOCKS_OUT = null;       // the address it would shut out: to be typed
+let PEER_OUT = null;        // that the paired server would be: said once, before it is saved
 let ACCESS_NOTE = null;     // what came of the last one: () => html
 let TRIAL_ENDS = 0;         // when an unconfirmed change goes back, in ms
 let MOVED = false;          // ...and it can only be confirmed at a new address
@@ -166,11 +167,12 @@ function drawFirewall() {
 function drawAccessOut() {
   const box = $('setAccessOut');
   if (!LOCKS_OUT) {
-    patch(box, ACCESS_NOTE ? ACCESS_NOTE() : '');
+    patch(box, PEER_OUT ? alertBox('warn', `${esc(msg(PEER_OUT))} ${t('set.peerOut')}`)
+      : ACCESS_NOTE ? ACCESS_NOTE() : '');
     return;
   }
   const typed = $('setConfirm') ? $('setConfirm').value : '';
-  box.innerHTML = alertBox('error', `<strong>${t('set.lockTitle')}</strong>
+  box.innerHTML = (PEER_OUT ? alertBox('warn', esc(msg(PEER_OUT))) : '') + alertBox('error', `<strong>${t('set.lockTitle')}</strong>
     ${t('set.lockOut', { ip: `<bdi class="mono">${esc(LOCKS_OUT)}</bdi>` })}
     <div class="confirm-row"><label for="setConfirm" class="lbl">${t('allow.typeToConfirm', { t: esc(LOCKS_OUT) })}</label>
       <input id="setConfirm" size="20" autocomplete="off" dir="ltr"></div>`);
@@ -179,7 +181,7 @@ function drawAccessOut() {
 
 function accessEdited(dirty) {
   ACCESS_DIRTY = dirty;
-  ACCESS_NOTE = LOCKS_OUT = null;
+  ACCESS_NOTE = LOCKS_OUT = PEER_OUT = null;
   drawAccess();
   applyRole();
 }
@@ -197,15 +199,17 @@ $('setAccessGo').addEventListener('click', async () => {
   $('setAccessGo').disabled = true;
   try {
     if (!LOCKS_OUT) {
-      LOCKS_OUT = (await post('/api/settings/access/preview', body)).locks_out;
-      if (LOCKS_OUT) {
+      const would = await post('/api/settings/access/preview', body), told = PEER_OUT;
+      LOCKS_OUT = would.locks_out;
+      PEER_OUT = would.peer_note || null;
+      if (LOCKS_OUT || (PEER_OUT && !told)) {
         drawAccess();
-        $('setConfirm').focus();
+        if (LOCKS_OUT) $('setConfirm').focus();
         return;
       }
     }
     const was = SET.access, done = await post('/api/settings/access/apply', body);
-    LOCKS_OUT = null;
+    LOCKS_OUT = PEER_OUT = null;
     ACCESS_DIRTY = false;
     ACCESS_NOTE = () => (done.restart ? alertBox('info', whereNow(done, was)) : savedBox(t('set.saved')));
     SET.access = { ...was, ...done };

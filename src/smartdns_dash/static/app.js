@@ -698,6 +698,7 @@ const STR = {
   'set.movedTunnel': ['Through a tunnel:', 'از راه تونل:'],
   'set.discard':  ['Discard', 'صرف‌نظر'],
   'set.cancel':   ['Cancel', 'انصراف'],
+  'set.peerOut':  ['Nothing is saved yet. Press Save again to save it like this.', 'هنوز چیزی ذخیره نشده. برای ذخیره به همین شکل، دوباره «ذخیره» را بزن.'],
   'set.lockTitle': ['You lock yourself out.', 'راه خودت را می‌بندی.'],
   'set.lockOut':  ['The dashboard will not answer %ip any more, the address you are connected from.',
                    'داشبورد دیگر به %ip جواب نمی‌دهد؛ همان آدرسی که از آن وصلی.'],
