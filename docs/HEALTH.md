@@ -128,11 +128,14 @@ files it is not run, and the check warns instead.
 with this DNS setup, only those in `allowed_timers` may be on.
 `provider-downloads.timer` is critical: it restarts unbound again and again.
 
-**unbound: settings.** Reads `/etc/unbound/unbound.conf.d/*.conf`. The root zone
-must forward to exactly the addresses in `forwarders`. A zone of its own may have
-others, but none may use Google. The file `quad9_file` must be there,
-`35-provider-downloads.conf` must not, and `serve-expired-client-timeout` must be
-`expired_client_timeout`.
+**unbound: settings.** Asks unbound itself what it uses now: `unbound-control
+list_forwards` and `get_option`, which only read. The root zone must forward to
+exactly the addresses in `forwarders`. A zone of its own may have others, but
+none may use Google. `serve-expired-client-timeout` must be
+`expired_client_timeout`. Two things are read from the files, that is
+`/etc/unbound/unbound.conf` and what it includes: `quad9_file` must be there and
+`35-provider-downloads.conf` must not. If unbound does not answer, everything is
+read from the files. It also runs again when one of the files changed.
 
 **unbound: load.** `unbound-control stats_noreset`, which leaves the counters
 alone. A warning if queries were dropped because too many were waiting.

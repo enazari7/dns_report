@@ -42,18 +42,21 @@ never edits `dnsdist.conf`: regenerate it and restart dnsdist.
 
 ## After cloning a VM image
 
-Change the clone's hostname and `SMARTDNS_PUBLIC_IP` first, and regenerate the
-dnsdist config. Then:
+All steps with what you should see: [FLEET.md](FLEET.md#clone-a-server). In
+short: change the clone's address, hostname and `SMARTDNS_PUBLIC_IP` first, and
+regenerate the dnsdist config. Then, with the clone's own address:
 
 ```bash
-smartdns-dashboard doctor                                  # is the address right?
-smartdns-dashboard reconfigure --new-identity --name auto  # asks for a password
+smartdns-dashboard doctor                       # is the public address right?
+smartdns-dashboard reconfigure --new-identity --name auto --listen 192.0.2.13
+smartdns-dashboard doctor --ready               # does everything work now?
 ```
 
-or, while installing or upgrading on the clone:
+The second command asks for a new password. Or, while installing or upgrading on
+the clone:
 
 ```bash
-sudo bash deploy/install.sh --new-identity --password-file /root/.dash-pw
+sudo python3 install.py --new-identity --listen 192.0.2.13 --password-file /root/.dash-pw
 ```
 
 ### What `--new-identity` does
@@ -62,16 +65,31 @@ sudo bash deploy/install.sh --new-identity --password-file /root/.dash-pw
 |---|---|
 | **New** | `secret_key`, so no session from the original is valid here; the password |
 | **Deleted** | `/var/lib/smartdns-dashboard/history.db`: traffic, events and the audit log. They describe the original server. Since 1.9.2 also the original's activity log (who asked for what) and its logs account. There is no undo |
-| **Deleted from the config** | the pairing with the original's other server, and every earlier `config.ini` backup: they hold the original's secrets |
-| **Kept** | everything else, including the listen address, the port, the allow-list, the trusted proxy and the other server's address |
+| **Deleted from the config** | the pairing with the original's other server, with what pairing had added to the allow-list and to ufw; an offer to pair that is still open; and every earlier `config.ini` backup: they hold the original's secrets |
+| **Turned off** (since 1.9.7) | the other server: `[peer] enabled = false`. It is the original's, and "Apply to both" on the clone would write there. Its address stays in the config, unused, until you turn it on or pair again |
+| **Asked for** (since 1.9.7) | the listen address, if the one in the config is not an address of this machine: with it the dashboard would not start. `--listen` gives it at once |
+| **Kept** | everything else, including the port, the allow-list and the trusted proxy |
 
 The service is stopped while this happens and started again afterwards. Without
 a password, from `--password-file` or typed in, it refuses and changes nothing.
+The same without a listen address that this machine has, where nobody can be
+asked. Both are settled before the service is stopped.
+
+To keep an other server that is right for the clone too, name it in the same
+command: `--peer-host 192.0.2.14`, or `--peer-enabled true` for the one that is
+there.
 
 It prints what it kept that may still belong to the original: the label, the
 read-only account's password, the TLS certificate and key, and the other
-server's address. One more is not the dashboard's to change: an SSH key to the
-other server, if this pair was not paired.
+server's address.
+
+**The SSH key.** One more is not the dashboard's to change: if the original
+reached its other server over SSH, the clone has a copy of that key, and with it
+root on that server. Delete it on the clone, and only there:
+
+```bash
+rm -f /root/.ssh/id_ed25519_smartdns /root/.ssh/id_ed25519_smartdns.pub
+```
 
 However the command ends, also with Ctrl-C or a lost connection, the dashboard is
 started again if it was running. The clone warning stays until everything of the
@@ -99,6 +117,9 @@ no record to compare with. Run `--new-identity` once on those.
 stays the original's, and an upgrade leaves it alone, because it may be meant.
 The installer, `doctor`, `check` and `status` point it out when
 
+- `bind` is not an address of this machine (since 1.9.7): the dashboard cannot
+  start; `reconfigure --listen ADDRESS`. It is the same when a VPN that has the
+  address is not up yet,
 - `name` is not this machine's hostname,
 - `public_ip` is not `SMARTDNS_PUBLIC_IP`,
 - `local_ip` is not an address of this machine,
@@ -109,7 +130,8 @@ smartdns-dashboard reconfigure --name auto --public-ip auto --local-ip auto
 systemctl restart smartdns-dashboard
 ```
 
-A name you chose yourself is reported too. Leave it if it is right.
+A name you chose yourself is reported too. Leave it if it is right. The installer
+writes `name = auto` unless you give it a name (since 1.9.7).
 
 `reconfigure` backs the config up first, writes only the keys you name,
 re-validates the result, and restores the backup automatically if the result
