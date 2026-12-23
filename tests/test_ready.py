@@ -186,6 +186,8 @@ def test_each_thing_that_is_wrong_is_said_in_its_row(machine, change, row,
     (OUTSIDE, None, "", "look", "no other firewall"),
     (OUTSIDE, ufw_text(state="inactive"), "-P INPUT DROP\n", "not",
      "iptables does not let"),
+    ({**OUTSIDE, "allow_ips": ["127.0.0.1"]}, None, "-P INPUT DROP\n",
+     "ready", "lets nobody in"),
     (OUTSIDE, ufw_text(("22/tcp", "Anywhere")), "", "not",
      "does not let in 192.0.2.5"),
     (OUTSIDE, ufw_text(("9443/tcp", "192.0.2.5")), "", "ready", "lets in"),
@@ -207,6 +209,9 @@ def test_the_firewall_row(machine, monkeypatch, cfg, ufw, iptables, state,
     if "192.0.2.2" in says:
         assert row["do"] == ("ufw allow from 192.0.2.2 to any port 9443 proto "
                              "tcp comment smartdns-dashboard-peer")
+    if "does not let" in says and iptables:
+        assert row["do"] == ("iptables -I INPUT -s 192.0.2.5 -p tcp --dport "
+                             "9443 -j ACCEPT")
 
 
 def test_a_listen_address_of_another_machine(machine):

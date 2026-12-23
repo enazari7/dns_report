@@ -296,9 +296,11 @@ def fire(cfg) -> Row:
         return Row(READY, "ufw is on and lets in who may connect")
     off = "ufw is off" if rep.state == "inactive" else "ufw is not installed"
     if firewall._iptables_blocks(cfg, None):
+        if not (cmd := firewall.iptables_command(cfg)):
+            return Row(READY, f"{off}, and iptables lets nobody in: only this "
+                       "machine is on the allow-list")
         return Row(NOT, f"{off}, and iptables does not let anybody in to port "
-                   f"{cfg.port}", f"iptables -I INPUT -p tcp --dport "
-                   f"{cfg.port} -j ACCEPT")
+                   f"{cfg.port}", cmd)
     if others := firewall.other_firewalls():
         return Row(LOOK, f"{off}, and {' and '.join(others)} decides what "
                    "comes in. Its rules are not read here",

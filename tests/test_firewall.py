@@ -194,7 +194,7 @@ def test_without_ufw_nothing_is_changed_and_that_is_said(cfg, ufw,
                    for call in ufw.calls)
     assert f"ufw is {word}" in rep.warnings[0]["en"]
     # iptables would drop it: said, with the command, and not done.
-    assert "iptables -I INPUT -p tcp --dport 9443 -j ACCEPT" in \
+    assert "iptables -I INPUT -s 192.0.2.5 -p tcp --dport 9443 -j ACCEPT" in \
         rep.warnings[1]["en"]
     assert all(call[1:] == ["-S", "INPUT"]
                for call in ufw.calls if call[0] == "iptables")
@@ -455,3 +455,33 @@ def test_another_firewall_is_named_and_not_touched(cfg, ufw, firewalld, nft,
         for lang in ("en", "fa"):
             assert named in rep.warnings[1][lang]
             assert "9443" in rep.warnings[1][lang]
+
+
+@pytest.mark.parametrize("config, sources", [
+    ({"allow_ips": ["192.0.2.5", "127.0.0.1", "2001:db8::/32"]},
+     ["192.0.2.5", "2001:db8::/32"]),
+    ({"allow_ips": ["192.0.2.5"], "forwarded_allow_ips": "192.0.2.20"},
+     ["192.0.2.20"]),                           # behind this proxy
+    ({"allow_ips": []}, None),                  # everybody may
+    ({"allow_ips": ["127.0.0.1"]}, [])])        # nobody from outside may
+@pytest.mark.parametrize("pair", [False, True])
+def test_the_iptables_command_opens_it_for_those_who_may(cfg, ufw, config,
+                                                         sources, pair):
+    ufw.state = "inactive"
+    ufw.iptables = "-P INPUT DROP\n"
+    c = dataclasses.replace(
+        (paired if pair else exposed)(cfg), **config,
+        behind_proxy="forwarded_allow_ips" in config)
+    said = " ".join(w["en"] for w in firewall.sync(c).warnings)
+    if sources is None:
+        assert said.endswith(
+            "To open it: iptables -I INPUT -p tcp --dport 9443 -j ACCEPT")
+        return
+    sources = sources + [PEER] * pair
+    want = "; ".join(
+        f"{'ip6tables' if ':' in s else 'iptables'} -I INPUT -s {s} -p tcp "
+        "--dport 9443 -j ACCEPT" for s in sources)
+    if want:
+        assert said.endswith("To open it: " + want)
+    else:
+        assert "iptables" not in said

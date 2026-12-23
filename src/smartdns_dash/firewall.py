@@ -160,13 +160,18 @@ def _covers(rule: str, source: str) -> bool:
         return False
 
 
+def _named(cfg: Config) -> list[str]:
+    """Everybody that wanted() names, and the paired server."""
+    named = list(wanted(cfg) or ())
+    if (peer := partner(cfg)) and peer not in named:
+        named.append(peer)
+    return named
+
+
 def missing(cfg: Config, rep: Report) -> list[str]:
     """The sources that should get in and that no rule of ufw lets in,
     whoever made it. Only what `ufw status` shows of them is known."""
-    need = list(wanted(cfg) or ())
-    if (peer := partner(cfg)) and peer not in need:
-        need.append(peer)
-    return [s for s in need if not any(
+    return [s for s in _named(cfg) if not any(
         r.lets_in and _on_port(cfg, r) and _covers(r.source, s)
         for r in rep.all)]
 
@@ -202,6 +207,16 @@ def open_command(cfg: Config) -> str:
     """What the operator can run to open the port to everyone. Without the
     comment: then it is theirs, and never taken away by the dashboard."""
     return f"ufw allow {cfg.port}/tcp"
+
+
+def iptables_command(cfg: Config) -> str:
+    """What opens the port in iptables: for those who may connect, and for
+    everybody only if everybody may. Empty: nobody from outside may."""
+    if wanted(cfg) is None:
+        return f"iptables -I INPUT -p tcp --dport {cfg.port} -j ACCEPT"
+    return "; ".join(
+        f"{'ip6tables' if ':' in s else 'iptables'} -I INPUT -s {s} -p tcp "
+        f"--dport {cfg.port} -j ACCEPT" for s in _named(cfg))
 
 
 _FINAL = ("ACCEPT", "DROP", "REJECT")
@@ -320,8 +335,7 @@ def without_ufw(cfg: Config, run: Callable | None = None) -> list[Msg]:
     out: list[Msg] = []
     if not cfg.is_public_bind:
         return out
-    if _iptables_blocks(cfg, run):
-        cmd = f"iptables -I INPUT -p tcp --dport {cfg.port} -j ACCEPT"
+    if (cmd := iptables_command(cfg)) and _iptables_blocks(cfg, run):
         out.append(M(
             f"iptables drops what is not allowed, and port "
             f"{cfg.port} is not: the dashboard cannot be reached "
