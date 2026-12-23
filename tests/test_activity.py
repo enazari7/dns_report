@@ -3327,7 +3327,7 @@ def _problems(cfg, now=None):
     cfg.activity_enabled = True
     now = time.time() if now is None else now
     h = overview.header(cfg, now)
-    tile = checks.activity(SimpleNamespace(cfg=cfg, now=now))
+    tile = checks.activity(SimpleNamespace(cfg=cfg, now=now, standing=[]))
     assert [p.key for p in tile.problems] == [
         p["code"] for p in h["problems"] if p["level"] in ("bad", "warn")]
     return {p["code"]: p for p in h["problems"]}, tile.summary, h
