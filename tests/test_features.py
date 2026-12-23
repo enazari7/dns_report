@@ -356,6 +356,15 @@ def test_metrics_shape(anon_client):
             assert " " in line, f"malformed sample: {line!r}"
 
 
+def test_a_scrape_before_the_first_poll_gets_the_numbers(anon_client):
+    """Prometheus may ask in the first second; a series that is not there
+    then looks like one that ended."""
+    anon_client.app.state.dash.status_cache = {}
+    body = anon_client.get("/metrics",
+                           params={"token": "test-metrics-token"}).text
+    assert "\nsmartdns_allowlist_entries" in body
+
+
 def test_metrics_exposes_no_per_client_data(anon_client):
     """Per-address byte counters here would be an accounting record by the back
     door, and Prometheus keeps them far longer than the retention window."""

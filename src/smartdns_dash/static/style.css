@@ -540,6 +540,7 @@ summary:hover { color: var(--fg); }
 .form .hint { margin-top: 3px; }
 .btn-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; }
 .banner-buttons { display: inline-flex; gap: 8px; margin-inline-start: 10px; }
+#setPeerHow bdi { display: inline-block; max-width: 100%; }   /* a name breaks only if it has to */
 td.differs > bdi { color: var(--warn); font-weight: 600; }
 .changes {
   white-space: pre-wrap; max-height: 40vh; overflow: auto; font-size: 12.5px; line-height: 1.6;

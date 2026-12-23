@@ -756,6 +756,11 @@ def create_app(cfg: Config) -> FastAPI:
         return await shown(sess, "probe", result)
 
     # -- metrics -------------------------------------------------------
+    async def first_status() -> None:
+        """In the first moments the poll has not made one yet."""
+        if not state.status_cache.get("ts"):
+            state.status_cache = await asyncio.to_thread(state._status_or_why)
+
     @app.get("/metrics", response_class=PlainTextResponse)
     async def api_metrics(request: Request, token: str = ""):
         """Prometheus text format. Off unless enabled in config.
@@ -772,6 +777,7 @@ def create_app(cfg: Config) -> FastAPI:
         given = given.replace("Bearer ", "").strip()
         if not auth.constant_time_user_check(given, cfg.metrics_token):
             raise HTTPException(403, "bad metrics token")
+        await first_status()
         return await asyncio.to_thread(_render_metrics, cfg, state)
 
     # -- client triage -------------------------------------------------
@@ -829,8 +835,7 @@ def create_app(cfg: Config) -> FastAPI:
     # -- read-only API -------------------------------------------------
     @app.get("/api/status")
     async def api_status(sess: dict = Depends(require_session)):
-        if not state.status_cache.get("ts"):
-            state.status_cache = await asyncio.to_thread(state._status_once)
+        await first_status()
         data = (await shown(sess, "status", viewer_status(state.status_cache))
                 if is_viewer(sess) else state.status_cache)
         # A Settings change waiting to be kept or undone: every panel shows
