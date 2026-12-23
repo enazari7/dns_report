@@ -7,6 +7,7 @@ disagree, and about never acting on that without being asked.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import pathlib
@@ -15,7 +16,7 @@ import socket
 
 import pytest
 
-from smartdns_dash import __version__, alerts, identity
+from smartdns_dash import __version__, alerts, identity, settings
 from smartdns_dash import addresses as adr
 from smartdns_dash.__main__ import main
 from smartdns_dash.config import copied_values, load, warnings
@@ -1039,3 +1040,172 @@ def test_the_port_of_the_dashboard_is_asked_for_again(monkeypatch):
     assert expose.own_pid() == 42
     says[:] = [{"pid": 0, "active_state": "inactive"}]
     assert expose.own_pid() == 0
+
+
+# --------------------------------------------------------------------------
+# what a clone brings along of the original: its own listen address, and its
+# other server
+# --------------------------------------------------------------------------
+
+GONE = "192.0.2.77"                 # on no interface of a test machine
+
+
+@pytest.fixture
+def bound(original, server, monkeypatch):
+    """A clone of a server that listened on its own private address only."""
+    for mod in ("expose", "__main__"):
+        monkeypatch.setattr(f"smartdns_dash.{mod}.local_addresses",
+                            lambda: ["10.0.0.5"])
+    c = server(f"SMARTDNS_PUBLIC_IP={MINE}")
+    settings.write(c.path, [
+        ("server", "bind", GONE), ("server", "exposed", "true"),
+        ("server", "allow_ips", "198.51.100.7, 127.0.0.1")])
+    return load(c.path)
+
+
+def test_a_listen_address_of_another_machine_is_named(bound, capsys):
+    c = bound
+    found = {v["option"]: v for v in copied_values(c)}
+    assert found["bind"]["fix"] == (
+        "smartdns-dashboard reconfigure --listen 10.0.0.5")
+    for lang in ("en", "fa"):
+        assert GONE in found["bind"]["detail"][lang]
+        assert "10.0.0.5" in found["bind"]["detail"][lang]
+    main(["-c", c.path, "check"])
+    out = capsys.readouterr().out
+    assert f"[server] bind is {GONE}" in out
+    assert "reconfigure --listen 10.0.0.5" in out
+    # doctor: the cause, not only "cannot assign requested address".
+    assert main(["-c", c.path, "doctor"]) == 1
+    out = capsys.readouterr().out
+    assert f"this machine has not got the address {GONE}" in out
+    assert "reconfigure --listen 10.0.0.5" in out
+    assert "suggestion     port" not in out         # another port is no help
+
+
+@pytest.mark.parametrize("bind", ["127.0.0.1", "0.0.0.0", "10.0.0.5"])
+def test_a_listen_address_that_is_here_is_not_reported(server, bind):
+    c = dataclasses.replace(server(f"SMARTDNS_PUBLIC_IP={MINE}",
+                                   spoof(MINE)), bind=[bind])
+    assert "bind" not in [v["option"] for v in copied_values(c)]
+
+
+@pytest.mark.parametrize("more", [[], ["--listen", GONE], ["--bind", GONE]])
+def test_a_new_identity_wants_an_address_of_this_machine_first(
+        bound, password_file, systemctl, capsys, more):
+    c = bound
+    with open(c.path) as fh:
+        before = fh.read()
+    assert main(["-c", c.path, "reconfigure", "--new-identity",
+                 "--password-file", password_file, *more]) == 2
+    err = capsys.readouterr().err
+    assert "nothing was changed" in err and GONE in err
+    assert "--listen 10.0.0.5" in err
+    with open(c.path) as fh:
+        assert fh.read() == before
+    assert systemctl == []                          # not even stopped
+    log = Store(c.history_path).audit_log()
+    assert [(e["action"], e["outcome"]) for e in log] == [
+        ("reconfigure", "refused")]
+
+
+def test_a_new_identity_takes_the_address_it_is_given(
+        bound, password_file, systemctl, monkeypatch):
+    c = bound
+    monkeypatch.setattr("smartdns_dash.preflight.can_bind",
+                        lambda *a: (True, ""))
+    assert main(["-c", c.path, "reconfigure", "--new-identity",
+                 "--password-file", password_file,
+                 "--listen", "10.0.0.5"]) == 0
+    assert load(c.path).bind == ["10.0.0.5"]
+    assert systemctl == ["is-active", "stop", "start"]
+
+
+def test_a_new_identity_asks_for_the_address_before_the_password(
+        bound, systemctl, monkeypatch, capsys):
+    c = bound
+    asked = []
+    typed = iter([GONE, ""])        # a wrong one first, then what it offers
+
+    def ask(prompt=""):
+        asked.append(prompt)
+        return next(typed)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True, raising=False)
+    monkeypatch.setattr("builtins.input", ask)
+    monkeypatch.setattr("smartdns_dash.__main__.getpass.getpass",
+                        lambda p="": asked.append("password")
+                        or "a new long password")
+    monkeypatch.setattr("smartdns_dash.preflight.can_bind",
+                        lambda *a: (True, ""))
+    assert main(["-c", c.path, "reconfigure", "--new-identity"]) == 0
+    assert asked == ["Listen on [10.0.0.5]: "] * 2 + ["password"] * 2
+    assert f"no address {GONE}" in capsys.readouterr().out
+    assert load(c.path).bind == ["10.0.0.5"]
+
+
+def _with_peer(c, *more):
+    settings.write(c.path, [
+        ("peer", "enabled", "true"), ("peer", "name", "DNS-02"),
+        ("peer", "host", "192.0.2.2"), *more])
+    return load(c.path)
+
+
+def _renew(c, password_file, *more) -> int:
+    return main(["-c", c.path, "reconfigure", "--new-identity",
+                 "--password-file", password_file, *more])
+
+
+def test_a_new_identity_turns_the_other_server_off_and_keeps_its_address(
+        original, password_file, systemctl, capsys):
+    c = _with_peer(original)
+    assert _renew(c, password_file) == 0
+    out = capsys.readouterr().out
+    assert "[peer] enabled = false" in out and "192.0.2.2" in out
+    new = load(c.path)
+    assert (new.peer_enabled, new.peer_host, new.peer_name) == (
+        False, "192.0.2.2", "DNS-02")
+    log = Store(c.history_path).audit_log()
+    assert "192.0.2.2 turned off" in log[0]["detail"]
+
+
+def test_an_other_server_named_in_the_same_command_stays_on(
+        original, password_file, systemctl):
+    c = _with_peer(original)
+    assert _renew(c, password_file, "--peer-host", "192.0.2.3") == 0
+    new = load(c.path)
+    assert (new.peer_enabled, new.peer_host) == (True, "192.0.2.3")
+    c = _with_peer(new)
+    assert _renew(c, password_file, "--peer-enabled", "true") == 0
+    assert load(c.path).peer_enabled
+
+
+def test_a_new_identity_cleans_up_a_pairing_as_unpairing_does(
+        original, password_file, systemctl, capsys):
+    from smartdns_dash import peerapi
+    paired = [("server", "allow_ips", "198.51.100.7, 127.0.0.1, 192.0.2.2"),
+              ("peer", "added_allow", "192.0.2.2"),
+              ("peer", "api_port", "9443"), ("peer", "api_scheme", "https"),
+              ("peer", "remote_hostname", "dns-02"),
+              ("peer", "paired_at", "1700000000"),
+              ("peer", "api_secret", "ab" * 32)]
+    c = _with_peer(original, *paired)
+    peerapi.make_offer(c.path, "admin")
+    assert _renew(c, password_file) == 0
+    assert "ab" * 32 not in capsys.readouterr().out
+    new = load(c.path)
+    assert (new.peer_port, new.peer_api_secret, new.peer_enabled) == (
+        0, "", False)
+    assert new.allow_ips == ["198.51.100.7", "127.0.0.1"]
+    assert not os.path.exists(peerapi.offer_path(c.path))
+    with open(c.path) as fh:
+        assert not re.search(r"^port = 0$", fh.read().split("[peer]")[1],
+                             flags=re.M)
+    # The allow-list given in the command is the one that is kept.
+    c = _with_peer(new, *paired)
+    assert _renew(c, password_file, "--allow-ips", "198.51.100.9") == 0
+    assert load(c.path).allow_ips == ["198.51.100.9", "127.0.0.1"]
+    # The other server alone on the list: empty would let everybody in.
+    c = _with_peer(load(c.path), *paired,
+                   ("server", "allow_ips", "192.0.2.2"))
+    assert _renew(c, password_file) == 0
+    assert load(c.path).allow_ips == ["127.0.0.1"]

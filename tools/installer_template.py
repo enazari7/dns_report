@@ -57,6 +57,7 @@ import base64
 import binascii
 import configparser
 import getpass
+import glob
 import hashlib
 import importlib
 import io
@@ -98,6 +99,26 @@ TRIAL_LATE_S = 10
 # There while systemd runs this machine.
 SYSTEMD = "/run/systemd/system"
 LIST_FD = None
+
+# pip is tried this often, after these pauses: a mirror that does not answer
+# for a moment is no reason to start all over. Its own patience is cut for
+# that (PIP_PATIENCE), so that no network at all is told in a few minutes.
+PIP_PAUSES_S = (5, 20)
+PIP_PATIENCE = ("--timeout", "15", "--retries", "2")
+
+# apt installs the venv package and nothing else happens to this server.
+# After every install needrestart may restart services that use a library
+# that was renewed at some time, and dnsdist, unbound and sniproxy are such
+# services. Which name it listens to depends on its version.
+APT_ENV = {"DEBIAN_FRONTEND": "noninteractive", "NEEDRESTART_SUSPEND": "1",
+           "NEEDRESTART_MODE": "l", "APT_LISTCHANGES_FRONTEND": "none"}
+APT_OPTIONS = ("-y", "-qq", "--no-install-recommends",
+               "-o", "DPkg::Lock::Timeout=60",      # unattended-upgrades
+               "-o", "Dpkg::Options::=--force-confdef",
+               "-o", "Dpkg::Options::=--force-confold")
+# Free space an install needs: all the packages, or a renewal of some. An
+# update asks for more before it starts (updater.keep_previous).
+SPACE_NEW, SPACE_AGAIN = 250 << 20, 100 << 20
 
 MIN_PASSWORD = 8
 MAX_PASSWORD = 1024
@@ -378,7 +399,9 @@ def check_python():
 
 def check_tools():
     for tool, why in [
-        ("dnsdist", "required - the dnsdist console is the main data source"),
+        ("dnsdist", "required - the dnsdist console is the main data source "
+                    "(not on a server that is only a proxy, [health] role = "
+                    "heavy-only)"),
         ("systemctl", "required"),
         ("dig", "optional, for Investigate > A name (apt install dnsutils)"),
         ("tcpdump", "optional, for Tools > Blocked ports"),
@@ -436,29 +459,42 @@ def install_hint():
 
 def apt_install(packages):
     """Try each package in turn with whatever package manager this box has.
-    Returns the first package that installed, or None.
+    Returns (the first package that installed, ""), or (None, why not).
 
     (Kept under its old name so the call sites read the same.)
     """
     pm = pkg_manager()
     if pm is None:
-        return None
+        return None, "no package manager was found"
+    env = dict(os.environ, **APT_ENV)
+    said = []
     if pm == "apt-get":
-        run(["apt-get", "update", "-qq"])
+        said.append(run([pm, "update", "-qq", *APT_OPTIONS[3:5]], env=env))
     for pkg in packages:
         if pm == "apt-get":
-            cmd = ["apt-get", "install", "-y", "-qq", pkg]
+            cmd = [pm, "install", *APT_OPTIONS, pkg]
         elif pm in ("dnf", "yum"):
             cmd = [pm, "install", "-y", "-q", pkg]
         elif pm == "zypper":
             cmd = ["zypper", "--non-interactive", "install", pkg]
         else:
             cmd = ["pacman", "-S", "--noconfirm", "--needed", pkg]
-        r = run(cmd)
+        r = run(cmd, env=env)
         if r.returncode == 0:
             ok("installed %s" % pkg)
-            return pkg
-    return None
+            return pkg, ""
+        said.append(r)
+    return None, complaints(said)
+
+
+def complaints(said):
+    """What the package manager had against it: its errors (`E:` of apt), or
+    the end of what it said."""
+    lines = [l.strip() for r in said if r.returncode != 0
+             for l in ((r.stdout or "") + "\n" + (r.stderr or "")).splitlines()
+             if l.strip()]
+    errors = [l for l in lines if re.match(r"(E|Err|Error|dpkg)\b", l)]
+    return "\n".join(list(dict.fromkeys(errors or lines[-4:]))[:6])
 
 
 def ensure_venv_module():
@@ -477,12 +513,14 @@ def ensure_venv_module():
         missing.append("ensurepip")
     say("Python is missing %s - installing the venv package"
         % " and ".join(missing))
-    if apt_install(venv_packages()) is None:
-        die("could not install a venv package (%s).\n\n"
+    done, why = apt_install(venv_packages())
+    if done is None:
+        die("could not install a venv package (%s):\n      %s\n\n"
             "      Install it by hand and re-run:\n"
             "        %s\n"
             "        python3 install.py"
-            % (", ".join(venv_packages()) or "none known", install_hint()))
+            % (", ".join(venv_packages()) or "none known",
+               indented(why) or "(it did not say why)", install_hint()))
     return True
 
 
@@ -516,11 +554,15 @@ def create_venv(venv_dir):
     if "ensurepip" in out or "python3-venv" in out or "-venv" in out:
         warn("venv needs an extra apt package; installing it")
         shutil.rmtree(venv_dir, ignore_errors=True)
-        if apt_install(venv_packages()) is not None:
+        done, why = apt_install(venv_packages())
+        if done is not None:
             r = attempt()
             if r.returncode == 0:
                 return
             out = ((r.stdout or "") + (r.stderr or "")).strip()
+        else:
+            out = "the venv package could not be installed: %s\n%s" % (
+                why, out)
 
     die("virtualenv creation failed:\n"
         "      %s\n\n"
@@ -714,9 +756,10 @@ def write_config(app_dir, opts):
     print()
 
     name = opts["name"] or ask("Server label", hostname, opts["yes"])
-    text = set_ini(text, "server", "name", name)
-    # public_ip / local_ip stay on `auto`: resolved at runtime, so a clone
-    # picks up its own values with no edit.
+    # name / public_ip / local_ip stay on `auto`: resolved at runtime, so a
+    # clone picks up its own values with no edit.
+    if opts["name"] or name != hostname:
+        text = set_ini(text, "server", "name", name)
     text = set_ini(text, "server", "language", opts["language"] or "fa")
     listen = opts["listen"]
     text = set_ini(text, "server", "bind", listen)
@@ -829,9 +872,14 @@ def expose(venv_py, env, opts):
 def new_identity(venv_py, env, opts):
     """Hand over to the app. The password travels on stdin: not in the process
     list, not in a file."""
-    r = run([venv_py, "-m", "smartdns_dash", "reconfigure", "--new-identity",
-             "--password-file", "/dev/stdin"],
-            cwd="/", input=opts["password"] + "\n",
+    cmd = [venv_py, "-m", "smartdns_dash", "reconfigure", "--new-identity",
+           "--password-file", "/dev/stdin"]
+    # A clone may have to listen on another address than its original.
+    if opts.get("expose"):
+        cmd += ["--expose", opts["expose"]]
+    elif opts.get("listen"):
+        cmd += ["--listen", opts["listen"]]
+    r = run(cmd, cwd="/", input=opts["password"] + "\n",
             **handing_on_the_lock(env))
     print((r.stdout or "").rstrip())
     if r.returncode != 0:
@@ -965,19 +1013,72 @@ def fill_venv(tree, venv_dir, venv_py):
     # The pip that came with the virtualenv: an upgrade of it would need PyPI
     # even when the dependencies are there already. constraints.txt pins
     # what they pull in, so every server runs the same versions.
-    r = run([venv_py, "-m", "pip", "install", "--quiet",
-             "--disable-pip-version-check",
-             "-r", os.path.join(tree, "requirements.txt"),
-             "-c", os.path.join(tree, "constraints.txt")])
-    if r.returncode != 0:
+    for pause in (*PIP_PAUSES_S, None):
+        r = run([venv_py, "-m", "pip", "install", "--quiet",
+                 "--disable-pip-version-check", *PIP_PATIENCE,
+                 "-r", os.path.join(tree, "requirements.txt"),
+                 "-c", os.path.join(tree, "constraints.txt")])
         out = indented((r.stdout or "") + (r.stderr or ""))
-        die("pip install failed:\n      %s\n\n"
-            "      Check that this box can reach pypi.org over HTTPS. If it\n"
-            "      is behind the same restrictions as the clients, you may\n"
-            "      need a proxy:  https_proxy=... python3 install.py"
-            % out[-2000:])
+        if r.returncode == 0:
+            break
+        # What was downloaded is kept by pip, so the next try is shorter.
+        if pause is None or "No space left" in out:
+            die("pip install failed:\n      %s\n\n"
+                "      Check that this box can reach pypi.org over HTTPS. If "
+                "it\n"
+                "      is behind the same restrictions as the clients, you "
+                "may\n"
+                "      need a proxy:  https_proxy=... python3 install.py\n\n"
+                "      %s" % (out[-2000:], what_runs_now(venv_dir)))
+        warn("pip could not install the packages; trying again in %d s:\n"
+             "      %s" % (pause, (out.splitlines() or ["(it did not say "
+                                                        "why)"])[-1].strip()))
+        time.sleep(pause)
     ok("dependencies installed")
     install_app(tree, venv_dir)
+
+
+def version_in(venv_dir):
+    """The version of the dashboard that is installed there, or "". Also from
+    a virtualenv that is being rebuilt."""
+    for path in [p for d in (venv_dir, venv_dir + ".old")
+                 for p in sorted(glob.glob(os.path.join(
+                     glob.escape(d), "lib", "python3*", "site-packages",
+                     "smartdns_dash", "__init__.py")))]:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                if m := re.search(r'^__version__ = "([^"]+)"', fh.read(),
+                                  re.M):
+                    return m[1]
+        except (OSError, UnicodeDecodeError):
+            pass
+    return ""
+
+
+def what_runs_now(venv_dir):
+    """After an install that gave up before it came to the service."""
+    old, runs = version_in(venv_dir), service_running()
+    if old and runs:
+        return ("The dashboard still runs, as before: version %s. This "
+                "install did not stop it." % old)
+    if old:
+        return ("Version %s is still installed%s." % (
+            old, "" if runs is None else ", and is not running"))
+    return ("The dashboard is not installed yet. dnsdist, unbound and "
+            "sniproxy were not touched.")
+
+
+def check_space():
+    """Before anything is changed: pip on a full disk ends half way."""
+    there = APP_DIR
+    while not os.path.isdir(there):
+        there = os.path.dirname(there)
+    need = SPACE_AGAIN if version_in(os.path.join(APP_DIR, "venv")) \
+        else SPACE_NEW
+    free = shutil.disk_usage(there).free
+    if free < need:
+        die("not enough disk space: %s has %d MB free, and this needs %d MB. "
+            "Nothing was changed." % (there, free >> 20, need >> 20))
 
 
 def link_command(venv_dir):
@@ -1159,7 +1260,7 @@ def main(argv):
             used += ["--expose", "--allow-ips", "--trusted-proxy",
                      "--behind-proxy", "--tls"]
         if opts["new_identity"]:
-            used += ["--password", "--password-file"]
+            used += ["--password", "--password-file", "--listen", "--bind"]
         ignored = [f for f in ignored if f not in used]
 
     say("Verifying the embedded payload")
@@ -1209,6 +1310,8 @@ def main(argv):
     check_python()
     ok("python %d.%d" % sys.version_info[:2])
     check_tools()
+    if not extract_only:
+        check_space()
 
     tmp = tempfile.mkdtemp(prefix="smartdns-dash-")
     try:
@@ -1221,6 +1324,14 @@ def main(argv):
         return install(tmp, names, opts, ignored, extract_only, no_start)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def copied_values(doctor):
+    """What doctor says about values of another server, and what to do. Only
+    that part: others have rows that begin with the same words."""
+    part = doctor.partition("=== values from another server ===")[2]
+    return [l.strip() for l in part.partition("\n===")[0].splitlines()
+            if l.strip().startswith(("warning ", "fix "))]
 
 
 def install(tree, names, opts, ignored, extract_only, no_start):
@@ -1246,6 +1357,7 @@ def install(tree, names, opts, ignored, extract_only, no_start):
     ensure_venv_module()
     venv_dir = os.path.join(APP_DIR, "venv")
     venv_py = os.path.join(venv_dir, "bin", "python")
+    before = version_in(venv_dir)
     install_venv(tree, venv_dir)
     link_command(venv_dir)
 
@@ -1298,9 +1410,7 @@ def install(tree, names, opts, ignored, extract_only, no_start):
     else:
         ok("no fatal problems")
 
-    section = out.partition("=== values from another server ===")[2]
-    copied = [l.strip() for l in section.splitlines()
-              if l.strip().startswith(("warning ", "fix "))]
+    copied = copied_values(out)
 
     say("Running read-only selftests")
     for what in ("logs", "domains", "status"):
@@ -1335,12 +1445,20 @@ def install(tree, names, opts, ignored, extract_only, no_start):
                        "-n", "25", "--no-pager"]).stdout or "")
             die("the new version was started, but does not answer on %s:%s\n\n"
                 "      The log above says why; more with:\n"
-                "        smartdns-dashboard doctor" % (bind, port))
+                "        smartdns-dashboard doctor%s" % (
+                    bind, port, "" if not before else "\n\n"
+                    "      The version before was %s. To go back to it, run "
+                    "the install.py of\n      that release: python3 "
+                    "install.py --yes. config.ini stays." % before))
         ok("smartdns-dashboard is running and answers")
         remove_leftovers()
         cfg = config_now(tree, cfg)
         port, bind = cfg.port, cfg.bind[0]
         scheme = "https" if cfg.serving_https else "http"
+        say("Is this server ready?")
+        r = run([venv_py, "-m", "smartdns_dash", "doctor", "--ready"],
+                cwd="/", env=env)
+        print((r.stdout or r.stderr or "").strip("\n"))
 
     tunnel = ("ssh -N -L %s:127.0.0.1:%s root@<this server's public IP>\n\n"
               "then browse to  %s://127.0.0.1:%s" % (port, port, scheme, port))

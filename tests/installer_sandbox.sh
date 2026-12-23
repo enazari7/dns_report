@@ -118,6 +118,7 @@ conf() { sed -n "s/^$1 = //p" $CFG; }
 json() { smartdns-dashboard status --json | "$PY" -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
 install() { "$PY" "$1" "${@:2}" > "$W/out" 2>&1 || { tail -50 "$W/out"; exit 1; }; }
 refuses() { if "$PY" "${BY:-$W/install.py}" "$@" > "$W/out" 2>&1; then echo "FAIL  this should not have worked: $*"; exit 1; fi; }
+ready() { (smartdns-dashboard doctor --ready --json || true) | "$PY" -c "import json,sys; d=json.load(sys.stdin); r={i['id']: i for i in d['items']}; print($1)"; }
 login() { curl -s -o /dev/null -w '%{redirect_url}' -d "username=admin&password=$1" "http://${2:-127.0.0.1}:$port/login"; }
 works() {
   cd /root
@@ -178,6 +179,10 @@ layers new $extra
 install "$W/install.py" --yes --password-file /root/.dash-pw
 works
 is "no clone warning" "$(json 'd["clone_warning"]')" None
+is "the label follows the hostname" "$(conf name | head -1)" auto
+has "the installer ends with the readiness check" "$(cat "$W/out")" "=== ready? ==="
+is "which says that the service runs" "$(ready 'r["service"]["state"], r["config"]["state"], r["port"]["state"]')" "ready ready ready"
+is "and that dnsdist sends clients elsewhere" "$(ready 'd["ready"], r["identity"]["state"]')" "not not"
 
 say "the dashboard updates itself"
 # The new version is watched for 10 s here instead of 60, in this copy only.
@@ -313,5 +318,19 @@ is "no clone warning" "$(json 'd["clone_warning"]')" None
 is "service" "$(json 'd["service"]')" active
 is "the new password works" "$(login another-long-password)" "http://127.0.0.1:$port/"
 has "the old password does not" "$(login a-long-demo-password)" "error="
+
+say "a clone of a server with an address of its own, and another server"
+systemctl stop
+sed -i "s/^bind = .*/bind = 192.0.2.77/; s/^exposed = .*/exposed = true/; s/^allow_ips =.*/allow_ips = 127.0.0.1/; /^\[peer\]/,/^\[poll\]/{s/^enabled = .*/enabled = true/; s/^host =.*/host = 192.0.2.2/}" $CFG
+cp $CFG "$W/before.ini"
+has "the readiness check names the address" "$(ready 'r["port"]["text"]')" "192.0.2.77"
+renew() { smartdns-dashboard reconfigure --new-identity --password-file /root/.dash-pw2 "$@" 2>&1 </dev/null; }
+has "a new identity wants another one first" "$(renew || true)" "--listen"
+is "and changes nothing" "$(cmp $CFG "$W/before.ini" && echo same)" same
+renew --listen 127.0.0.1 > "$W/out" || { cat "$W/out"; exit 1; }
+is "with one it goes on" "$(conf bind)" 127.0.0.1
+is "the other server is off, its address kept" "$(sed -n '/^\[peer\]/,/^\[poll\]/s/^\(enabled\|host\) = //p' $CFG | xargs)" "false 192.0.2.2"
+systemctl start
+is "service" "$(json 'd["service"]')" active
 systemctl stop
 say "ALL OK"

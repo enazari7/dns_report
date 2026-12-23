@@ -8,6 +8,7 @@ rotation does not require restarting the dashboard.
 from __future__ import annotations
 
 import configparser
+import errno
 import hashlib
 import io
 import ipaddress
@@ -822,6 +823,34 @@ def is_this_server(c: Config, peer: str) -> bool:
         c.env().get(c.public_ip_var, "").strip()}
 
 
+def not_an_address_here(addr: str) -> bool:
+    """Can nothing listen on this address, because this machine has not got
+    it? The kernel says: a list of the interfaces does not know of an address
+    that may be taken without being there (ip_nonlocal_bind). Port 0, so no
+    port is touched. False for a name, and for what cannot be found out."""
+    try:
+        ip = ipaddress.ip_address(addr.strip())
+    except ValueError:
+        return False
+    if ip.is_loopback or ip.is_unspecified or str(ip) in local_addresses():
+        return False
+    try:
+        with socket.socket(socket.AF_INET6 if ip.version == 6
+                           else socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind((str(ip), 0))
+    except OSError as exc:
+        return exc.errno == errno.EADDRNOTAVAIL
+    return False
+
+
+def address_to_listen_on(c: Config) -> str:
+    """One this machine has, for a command that sets a new one: its own local
+    address if that is right, else the first. A word to replace without any."""
+    mine = local_addresses()
+    own = c.resolved_local_ip
+    return own if own in mine else mine[0] if mine else "ADDRESS"
+
+
 def copied_values(c: Config) -> list[dict]:
     """Explicit values that do not fit this machine: {option, detail, fix}.
 
@@ -849,6 +878,20 @@ def copied_values(c: Config) -> list[dict]:
         add("public_ip", c.public.pinned)
 
     mine = local_addresses()
+    if not_an_address_here(c.bind[0]):
+        # First of what matters: with this one the dashboard does not start.
+        have = ", ".join(mine) or "none"
+        add("bind", M(
+            f"[server] bind is {c.bind[0]}, but this machine has not got that "
+            f"address (it has {have}), so the dashboard cannot start. On a "
+            "clone it is the original's; a VPN's is there only while the VPN "
+            "is up.",
+            f"مقدار [server] bind برابر {c.bind[0]} است، ولی این ماشین آن آدرس "
+            f"را ندارد (آدرس‌هایش: {'، '.join(mine) or 'هیچ'})؛ پس داشبورد "
+            "بالا نمی‌آید. روی کلون، آدرس سرور اصلی است؛ آدرس VPN هم فقط وقتی "
+            "هست که VPN وصل باشد."),
+            "smartdns-dashboard reconfigure --listen "
+            f"{address_to_listen_on(c)}")
     local = c.local_ip.strip()
     if local.lower() not in ("", "auto") and mine and local not in mine:
         add("local_ip", M(

@@ -70,6 +70,7 @@ src/smartdns_dash/
 ├── state.py         in-memory feed ring, background pollers, SSE fan-out
 ├── config.py        INI parsing, env-file parsing, identity auto-detection
 ├── preflight.py     port safety and environment checks
+├── ready.py         is this server ready: the last part of doctor
 ├── i18n.py          bilingual server-generated messages
 │
 ├── auth.py          scrypt hashing, signed session token, sign-out, CSRF, throttle
