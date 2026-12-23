@@ -179,6 +179,7 @@ def create_app(cfg: Config) -> FastAPI:
             print(f"WARNING: backup_dir {cfg.backup_dir} is not a writable "
                   "directory - changes from the dashboard will be refused "
                   "until it is.", flush=True)
+        await asyncio.to_thread(dom.tidy, cfg.domains, cfg.backup_dir)
         await state.start()
         await asyncio.to_thread(seen.refresh)
         await asyncio.to_thread(known_logins)
@@ -1316,7 +1317,10 @@ def create_app(cfg: Config) -> FastAPI:
                                           cfg.update_script, cfg.restart)
             out["ok"] = bool(out["local"]["ok"])
             if not out["ok"]:
-                out["error"] = i18n.MIRROR_LOCAL_FAILED
+                # Not put back: then the new list is on both.
+                out["error"] = (out["local"]["error"]
+                                if out["local"].get("not_restored")
+                                else i18n.MIRROR_LOCAL_FAILED)
         except (peermod.PeerError, OSError) as exc:
             out["error"] = i18n.mirror_stopped(exc)
         return out, "applied" if out["ok"] else "failed"

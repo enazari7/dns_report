@@ -36,7 +36,7 @@ import shutil
 import subprocess
 import time
 from collections.abc import Collection, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from functools import cached_property
 
@@ -902,6 +902,8 @@ RESTART_TIMEOUT_S = 300
 
 
 def backup(path: str, backup_dir: str, suffix: str = "") -> str:
+    """A copy of the list, under its name only when it is whole and on the
+    disk: half a backup must never look like one."""
     os.makedirs(backup_dir, mode=0o700, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     base = os.path.basename(path)
@@ -910,8 +912,46 @@ def backup(path: str, backup_dir: str, suffix: str = "") -> str:
     while os.path.exists(dest):
         n += 1
         dest = os.path.join(backup_dir, f"{base}.{stamp}.{n}{suffix}")
-    shutil.copy2(path, dest)
+    # Its name does not begin like a backup's (see list_backups).
+    tmp = _half_backup(path, backup_dir)
+    try:
+        shutil.copy2(path, tmp)
+        with open(tmp, "rb") as fh:
+            os.fsync(fh.fileno())
+        os.replace(tmp, dest)
+    except BaseException:
+        _drop(tmp)
+        raise
     return dest
+
+
+def _half_backup(path: str, backup_dir: str) -> str:
+    return os.path.join(backup_dir, f".{os.path.basename(path)}.backup.tmp")
+
+
+def _new_list(path: str) -> str:
+    return os.path.realpath(path) + ".dash.tmp"
+
+
+def _old_list(path: str) -> str:
+    """A second name of the old list while a change runs: see _restore."""
+    return os.path.realpath(path) + ".dash.old"
+
+
+def _drop(tmp: str) -> None:
+    with suppress(OSError):
+        os.unlink(tmp)
+
+
+def tidy(path: str, backup_dir: str) -> None:
+    """What a write that was cut off (the power went) may have left beside
+    the list. At the start; not while somebody writes."""
+    left = [f for f in (_new_list(path), _old_list(path),
+                        _half_backup(path, backup_dir)) if os.path.lexists(f)]
+    if left:
+        with writing(path) as mine:
+            for tmp in left if mine else ():
+                _drop(tmp)
 
 
 # When a backup was made, as its name says it, in this server's time:
@@ -1073,13 +1113,17 @@ def _put_in_place(content: bytes, path: str, bak: str, update_script: str,
                                 "detail": detail[-4000:]})
 
     try:
+        _drop(_old_list(path))
+        with suppress(OSError):         # not on every kind of disk
+            os.link(os.path.realpath(path), _old_list(path))
         _atomic_write(path, content)
         step("write", True, f"{len(content.splitlines())} lines")
     except OSError as exc:
-        result["error"] = i18n.failed_with("Writing failed", "نوشتن شکست خورد",
-                                           exc)
+        # The live list was not touched, so there is nothing to put back.
+        result["error"] = i18n.failed_with(
+            "Writing failed; the list is unchanged",
+            "نوشتن شکست خورد؛ لیست تغییر نکرد", exc)
         step("write", False, str(exc))
-        _restore(bak, path, result)
         return result
 
     # Regenerate.
@@ -1087,8 +1131,8 @@ def _put_in_place(content: bytes, path: str, bak: str, update_script: str,
     step("update-script", rc == 0, out)
     if rc != 0:
         result["error"] = i18n.script_failed(update_script, rc)
-        _restore(bak, path, result)
-        _run([update_script], timeout)
+        if _restore(bak, path, result):
+            _run([update_script], timeout)
         return result
 
     # Restart - mandatory, not optional.
@@ -1170,7 +1214,10 @@ def apply_from_peer(content: bytes, expected_sha256: str, path: str,
             return result
         names = [s["name"] for s in result["steps"]]
         if "restore-backup" in names:
-            # The generator failed: the old list is back already.
+            # The generator failed: the old list is back already, or could
+            # not be put back.
+            if result.get("not_restored"):
+                result["state"] = "changed"
             return result
         if "write" in names and any(n.startswith("restart ")
                                     for n in names):
@@ -1188,8 +1235,7 @@ def _roll_back(bak: str, path: str, update_script: str,
         result["steps"].append({"name": name, "ok": bool(ok),
                                 "detail": detail[-4000:]})
 
-    _restore(bak, path, result)
-    if not result["steps"][-1]["ok"]:
+    if not _restore(bak, path, result):
         result["state"] = "changed"
         return
     rc, out = _run([update_script], timeout)
@@ -1236,6 +1282,7 @@ def writing(path: str) -> Iterator[bool]:
         import fcntl
     except ImportError:             # not Linux: nothing else writes there
         yield True
+        _drop(_old_list(path))
         return
     try:
         fd = os.open(lock_path(path), os.O_WRONLY | os.O_CREAT, 0o600)
@@ -1250,41 +1297,77 @@ def writing(path: str) -> Iterator[bool]:
         except OSError:
             yield False
             return
-        yield True
+        try:
+            yield True
+        finally:
+            _drop(_old_list(path))      # the change is over
     finally:
         os.close(fd)
 
 
-def _atomic_write(path: str, content: bytes) -> None:
+def _atomic_write(path: str, content: bytes,
+                  like: os.stat_result | None = None) -> None:
+    """The file is the old one or the new one at every moment, never a part
+    of either: the new content goes to a file beside it, which takes its
+    place when it is whole and on the disk. If that fails, nothing has
+    changed and nothing is left behind. `like`: whose times to take over."""
     # A symlink stays one: the file it points to is the one to replace.
     path = os.path.realpath(path)
-    tmp = f"{path}.dash.tmp"
+    tmp = _new_list(path)
     st = None
     try:
         st = os.stat(path)
     except OSError:
         pass
-    with open(tmp, "wb") as fh:
-        fh.write(content)
-        fh.flush()
-        os.fsync(fh.fileno())
-    if st is not None:
-        os.chmod(tmp, st.st_mode & 0o7777)
-        try:
-            os.chown(tmp, st.st_uid, st.st_gid)
-        except (OSError, AttributeError):
-            pass
-    os.replace(tmp, path)
-
-
-def _restore(bak: str, path: str, result: dict) -> None:
     try:
-        shutil.copy2(bak, path)
-        result["steps"].append({"name": "restore-backup", "ok": True,
-                                "detail": bak})
+        with open(tmp, "wb") as fh:
+            fh.write(content)
+            fh.flush()
+            if st is not None:
+                try:
+                    os.chown(tmp, st.st_uid, st.st_gid)
+                except (OSError, AttributeError):
+                    pass
+                os.chmod(tmp, st.st_mode & 0o7777)
+            if like is not None:
+                os.utime(tmp, ns=(like.st_atime_ns, like.st_mtime_ns))
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        _drop(tmp)
+        raise
+
+
+def _restore(bak: str, path: str, result: dict) -> bool:
+    """The backup of just now goes back, with its time: the services run
+    with that list, so it is not one they have yet to read. If it cannot,
+    the list stays the new one, whole, and `error` says so.
+
+    The old list itself still has a second name (_old_list), and taking its
+    old one back needs no space: the disk is mostly full when this fails."""
+    try:
+        with open(bak, "rb") as fh:
+            content = fh.read()
+            like = os.fstat(fh.fileno())
+        try:
+            with open(_old_list(path), "rb") as fh:
+                same = fh.read() == content
+            if same:
+                os.replace(_old_list(path), os.path.realpath(path))
+        except OSError:
+            same = False
+        if not same:
+            _atomic_write(path, content, like)
     except OSError as exc:
         result["steps"].append({"name": "restore-backup", "ok": False,
                                 "detail": str(exc)})
+        result["not_restored"] = True
+        result["error"] = i18n.not_restored(result["error"], exc,
+                                            os.path.basename(bak))
+        return False
+    result["steps"].append({"name": "restore-backup", "ok": True,
+                            "detail": bak})
+    return True
 
 
 RESTORE_ACTION = "restore"

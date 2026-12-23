@@ -362,6 +362,19 @@ def script_failed(script: str, rc: int) -> Msg:
         f"{script} با کد {rc} خارج شد؛ پشتیبان برگردانده می‌شود")
 
 
+def not_restored(first: Msg | None, why: object, backup: str) -> Msg:
+    """A change failed, and so did putting the old list back."""
+    first = M(pick(first).rstrip("."), fa_part(first or "").rstrip("."))
+    return M(
+        f"{first['en']}. But the old list could NOT be put back: {why}. The "
+        "new list is still in place, whole, and the services may not run "
+        "with it. Free some space if the disk is full, then restore "
+        f"{backup} (Backups).",
+        f"{first['fa']}. ولی لیست قبلی برنگشت: {ltr(why)}. لیست "
+        "جدید، کامل، سر جایش است و شاید سرویس‌ها با آن کار نکنند. اگر دیسک پر "
+        f"است کمی جا باز کن و بعد {ltr(backup)} را برگردان (پشتیبان‌ها).")
+
+
 def restart_failed(unit: str) -> Msg:
     return M(
         f"systemctl restart {unit} failed. The config on disk is new but "

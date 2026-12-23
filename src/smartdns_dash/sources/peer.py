@@ -257,6 +257,8 @@ NAME=$(basename "$DOMAINS")
 # A symlink stays one: the file it points to is the one to replace.
 DOMAINS=$(readlink -f "$DOMAINS")
 TMP="$DOMAINS.dash.tmp"
+# The old list's second name while this runs: taking it back needs no space.
+KEPT="$DOMAINS.dash.old"
 sum() { sha256sum < "$1" | cut -d' ' -f1; }
 # In a subshell, so that a lost connection cannot stop the rest half-way.
 say() { (echo "$1") 2>/dev/null || :; }
@@ -267,7 +269,8 @@ if command -v flock >/dev/null 2>&1; then
   exec 9>>"$(dirname "$DOMAINS")/.$(basename "$DOMAINS").dash.lock"
   if ! flock -n 9; then cat >/dev/null || :; say "LOCKED=1"; exit 7; fi
 fi
-trap 'rm -f "$TMP"' EXIT
+HALF="$BACKUP_DIR/.$NAME.backup.tmp"
+trap 'rm -f "$TMP" "$KEPT" "$HALF"' EXIT
 
 cat > "$TMP"
 if [ "$(sum "$TMP")" != "$NEW" ]; then say "RECEIVED=incomplete"; exit 5; fi
@@ -275,16 +278,28 @@ if [ "$(sum "$DOMAINS")" != "$OLD" ]; then say "SAME_FILE=no"; exit 6; fi
 STAMP=$(date +%Y%m%d-%H%M%S)
 mkdir -p "$BACKUP_DIR"; chmod 700 "$BACKUP_DIR" 2>/dev/null || true
 BAK="$BACKUP_DIR/$NAME.$STAMP.peer"
-cp -p "$DOMAINS" "$BAK"
+# Under its name only when it is whole, like the list itself.
+cp -p "$DOMAINS" "$HALF"
+sync "$HALF" 2>/dev/null || true
+mv -f "$HALF" "$BAK"
 say "BACKUP=$BAK"
-chmod --reference="$DOMAINS" "$TMP" 2>/dev/null || true
 chown --reference="$DOMAINS" "$TMP" 2>/dev/null || true
-mv "$TMP" "$DOMAINS"
+chmod --reference="$DOMAINS" "$TMP" 2>/dev/null || true
+sync "$TMP" 2>/dev/null || true
+ln -f "$DOMAINS" "$KEPT" 2>/dev/null || rm -f "$KEPT"
+mv -f "$TMP" "$DOMAINS"
 say "WROTE=ok"
 if ! OUT=$("$UPDATE" 2>&1 </dev/null 9>&-); then
   say "UPDATE=failed"
-  cp -p "$BAK" "$DOMAINS"; "$UPDATE" >/dev/null 2>&1 </dev/null 9>&- || true
-  say "ROLLED_BACK=1"; (echo "$OUT" | tail -n 5 >&2) || :; exit 3
+  # Never written over the live list: a full disk would cut it short.
+  if { [ -e "$KEPT" ] && mv -f "$KEPT" "$DOMAINS"; } || {
+      cp -p "$BAK" "$TMP" && [ "$(sum "$TMP")" = "$OLD" ] \
+      && { sync "$TMP" 2>/dev/null || true; } && mv -f "$TMP" "$DOMAINS"; }
+  then
+    "$UPDATE" >/dev/null 2>&1 </dev/null 9>&- || true
+    say "ROLLED_BACK=1"
+  else say "ROLLBACK=failed"; fi
+  (echo "$OUT" | tail -n 5 >&2) || :; exit 3
 fi
 say "UPDATE=ok"
 for unit in $RESTART; do
@@ -371,6 +386,10 @@ def apply_remote(host: str, user: str, port: int, key: str, timeout: int,
         hint = " - key auth to the peer is not set up (README section 5)"
     elif "ROLLED_BACK" in said:
         hint = " - the peer rolled its own change back, so it is unchanged"
+    elif "ROLLBACK" in said:
+        hint = (" - the peer could not put its old list back either: the new "
+                "one is still in place there, and the old one is in its "
+                "backup")
     if "LOCKED" in said:
         result["error"] = ("another change of the list is being written "
                            "over there; nothing was changed")

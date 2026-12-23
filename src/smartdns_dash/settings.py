@@ -21,7 +21,6 @@ import json
 import os
 import re
 import secrets
-import shutil
 import tempfile
 import threading
 import time
@@ -35,7 +34,7 @@ except ImportError:                         # not on Windows
 
 from . import ping
 from .config import Config, ConfigError, load
-from .i18n import M, Msg, failed_with
+from .i18n import M, Msg, failed_with, ltr
 
 WINDOW_S = 120
 # Keep is taken this long after the deadline, for a click that was on its way.
@@ -119,15 +118,16 @@ def _read(path: str) -> str:
         return fh.read()
 
 
-def _replace(path: str, text: str) -> None:
+def _replace(path: str, text: str | bytes) -> None:
     """The file is root-only from its first byte: it holds the hashes. A
     temporary name of its own, so that two writers never share one."""
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".",
                                prefix=os.path.basename(path) + ".",
                                suffix=".tmp")
     try:
-        with open(fd, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(text)
+        with open(fd, "wb") as fh:
+            fh.write(text if isinstance(text, bytes)
+                     else text.encode("utf-8"))
             fh.flush()
             os.fsync(fh.fileno())
         os.chmod(tmp, 0o600)
@@ -180,8 +180,9 @@ def _backup(path: str) -> str:
     while os.path.exists(copy):
         n += 1
         copy = f"{stem}-{n}.bak"
-    shutil.copy2(path, copy)
-    os.chmod(copy, 0o600)
+    # Under its name only when it is whole: half a copy is none.
+    with open(path, "rb") as fh:
+        _replace(copy, fh.read())
     for old in backups(path)[:-BACKUPS_KEPT]:
         if old != copy:
             with contextlib.suppress(OSError):
@@ -214,7 +215,18 @@ def _write(path: str, text: str, backup: str) -> Config:
     try:
         return load(path)
     except Exception as exc:  # noqa: BLE001 - whatever it is, put it back
-        shutil.copy2(backup, path)
+        try:
+            with open(backup, "rb") as fh:
+                _replace(path, fh.read())
+        except OSError as worse:
+            why = failed_with(
+                f"The new settings do not load ({exc}), and the old ones "
+                f"could NOT be put back: copy {backup} over {path} before the "
+                "dashboard is restarted",
+                f"تنظیمات تازه بار نمی‌شوند ({ltr(exc)}) و تنظیمات قبلی هم "
+                f"برنگشت: پیش از راه‌اندازی دوبارهٔ داشبورد {ltr(backup)} را "
+                f"روی {ltr(path)} کپی کن", worse)
+            raise SettingsError(why["en"], why["fa"]) from exc
         why = failed_with(
             "The new settings do not load, so the old ones are back",
             "تنظیمات تازه بار نمی‌شوند، پس تنظیمات قبلی برگشت", exc)
