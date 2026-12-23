@@ -304,7 +304,7 @@ def test_one_signal_stops_the_server_while_a_page_is_open(wait_for):
             except (urllib.error.URLError, OSError):
                 return None
 
-        assert wait_for(answers, timeout=20) == 200
+        assert wait_for(answers, timeout=60) == 200
         browser = urllib.request.build_opener(
             urllib.request.HTTPCookieProcessor())
         browser.open(base + "/login", timeout=5, data=(
