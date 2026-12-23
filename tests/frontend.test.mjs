@@ -3272,9 +3272,18 @@ test('the pair card says when the lists were compared and what came of it', () =
   html = plain(card({ ...c, auto: { ts: now - 120, age_s: 120, in_sync: true, same_file: true }, next_at: now + 3480 }));
   assert.match(html, /Last automatic comparison: 15:28:00 \(2 min ago\)/);
   assert.match(html, /the next at about 16:28:00/);
-  assert.match(plain(card({ ...c, stale: true })), /changed after the last comparison/);
-  assert.doesNotMatch(card({ ...c, stale: true }), /lv-ok/);
-  assert.match(plain(card({ ...c, auto: { failed: { ts: now - 60, age_s: 60, reason: { en: 'no answer', fa: 'x' } } } })), /at 15:29:00, did not work: no answer/);
+  /* After a restart there is only that one, and its own verdict stands,
+     unless a list was written since. */
+  const auto = { ts: now - 120, age_s: 120, in_sync: true, same_file: true, only_here: 0, only_there: 0, stale: false };
+  html = card({ ts: null, auto, next_at: null });
+  assert.match(html, /lv-ok/); assert.match(plain(html), /have the same list\s*Last automatic/); assert.doesNotMatch(html, /last compared/);
+  html = card({ ts: null, auto: { ...auto, stale: true }, next_at: null });
+  assert.match(plain(html), /changed after the last comparison/); assert.doesNotMatch(html, /lv-ok/);
+  assert.match(card({ ...c, ts: now - 30, auto: { ...auto, stale: true } }), /lv-ok/, 'compared by hand since');
+  /* One comparison, noted twice within a moment, is one. */
+  assert.doesNotMatch(plain(card({ ...c, ts: now - 120.4, auto })), /last compared/);
+  assert.doesNotMatch(card({ ...c, auto: { ts: null, failed: { ts: now - 900, age_s: 900, reason: 'x' } } }), /did not work/, 'it worked since');
+  assert.match(plain(card({ ...c, auto: { ts: null, failed: { ts: now - 60, age_s: 60, reason: { en: 'no answer', fa: 'x' } } } })), /at 15:29:00, did not work: no answer/);
   p.run("LANG = 'fa'");
   assert.match(plain(card({ ...c, in_sync: false, only_here: 3, only_there: 1 })), /فقط اینجا: ۳؛ فقط روی سرور دیگر: ۱/);
 });
