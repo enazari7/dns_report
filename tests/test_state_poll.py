@@ -233,6 +233,23 @@ def test_a_status_that_stays_away_is_told_and_ends(world, monkeypatch):
     assert world.open() == ["service:dnsdist:down"]
 
 
+def test_the_metrics_say_nothing_that_is_not_known(world):
+    from smartdns_dash.app import _render_metrics
+
+    def names():
+        return {line.split("{")[0] for line in _render_metrics(
+            world.cfg, world.now).splitlines() if not line.startswith("#")}
+    world.poll()
+    of_status = {"smartdns_service_healthy", "smartdns_config_stale",
+                 "smartdns_config_stale_seconds",
+                 "smartdns_allowlist_entries", "smartdns_allowlist_problems"}
+    assert of_status <= names()
+    world.now.status_cache = {"ts": time.time(), "error": "Input/output"}
+    assert not of_status & names()
+    assert {"smartdns_dashboard_up", "smartdns_events_open",
+            "smartdns_feed_buffered_rows"} <= names()
+
+
 # -- a restart while something is wrong (1.9.7) ---------------------------------
 
 @pytest.fixture

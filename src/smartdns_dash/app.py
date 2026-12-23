@@ -1821,6 +1821,9 @@ def _render_metrics(cfg, state) -> str:
     counters, because those would be an accounting record by the back door.
     """
     st = state.status_cache or {}
+    # No status, or only why there is none: then nothing is known of what it
+    # tells, and there is no sample, not one that looks healthy.
+    known = bool(st.get("ts")) and not st.get("error")
     lines: list[str] = []
 
     def metric(name, typ, help_text, samples):
@@ -1852,19 +1855,21 @@ def _render_metrics(cfg, state) -> str:
     metric("smartdns_config_stale", "gauge",
            "1 when a service is running a config older than the files on disk.",
            [({"server": server, "unit": stale.get("unit", "?")},
-             1 if stale.get("stale") else 0)])
+             1 if stale.get("stale") else 0)] if known else [])
     metric("smartdns_config_stale_seconds", "gauge",
            "How far behind the running config is.",
-           [({"server": server}, int(stale.get("lag_s") or 0))])
+           [({"server": server}, int(stale.get("lag_s") or 0))]
+           if known else [])
 
     d = st.get("domains") or {}
     metric("smartdns_allowlist_entries", "gauge",
            "Active suffixes in the allow-list.",
-           [({"server": server}, d.get("count") or 0)])
+           [({"server": server}, d.get("count") or 0)] if known else [])
     metric("smartdns_allowlist_problems", "gauge",
            "Duplicate, invalid or redundant allow-list lines.",
            [({"server": server, "kind": k}, d.get(k) or 0)
-            for k in ("duplicates", "invalid", "redundant")])
+            for k in ("duplicates", "invalid", "redundant")]
+           if known else [])
 
     metric("smartdns_events_open", "gauge",
            "Currently open alert conditions.",
@@ -1886,7 +1891,7 @@ def _render_metrics(cfg, state) -> str:
 
     metric("smartdns_feed_buffered_rows", "gauge",
            "Access-log rows held in memory.",
-           [({"server": server}, st.get("feed_len") or 0)])
+           [({"server": server}, len(state.feed))])
     metric("smartdns_log_unparsed_lines", "counter",
            "Access-log lines the parser did not recognise.",
            [({"server": server, "log": lg.get("label", "?")},
