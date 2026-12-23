@@ -1726,16 +1726,19 @@ def _render_metrics(cfg, state) -> str:
             if sv.get("healthy") or sv.get("state") != "unknown"])
 
     stale = (st.get("staleness") or {})
+    # Without the start of the service there is nothing to compare with.
+    compared = known and bool((stale.get("service") or {}).get("started_at"))
     metric("smartdns_config_stale", "gauge",
            "1 when a service is running a config older than the files on disk.",
            [({"server": server, "unit": stale.get("unit", "?")},
-             1 if stale.get("stale") else 0)] if known else [])
+             1 if stale.get("stale") else 0)] if compared else [])
     metric("smartdns_config_stale_seconds", "gauge",
            "How far behind the running config is.",
            [({"server": server}, int(stale.get("lag_s") or 0))]
-           if known else [])
+           if compared else [])
 
     d = st.get("domains") or {}
+    known = known and not d.get("error")
     metric("smartdns_allowlist_entries", "gauge",
            "Active suffixes in the allow-list.",
            [({"server": server}, d.get("count") or 0)] if known else [])

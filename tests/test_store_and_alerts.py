@@ -320,7 +320,9 @@ def test_unwritable_path_degrades_quietly(tmp_path):
     bad.open_event("x", "k", "warning", "s")
     bad.audit("a", "b", "c")
     bad.add_traffic([{"ts": 1, "client_ip": "1.1.1.1", "sni": "a"}])
-    assert bad.open_events() == []
+    # What is wrong now is still known, and so can be told (since 1.9.7).
+    assert [e["fingerprint"] for e in bad.open_events()] == ["x"]
+    assert bad.close_event("x") and bad.open_events() == []
     assert bad.traffic_series() == []
     assert bad.stats()["enabled"] is False
     s.close()
