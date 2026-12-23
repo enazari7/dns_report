@@ -206,28 +206,71 @@ def rule_config_stale(status: dict) -> list[Finding]:
                          if f.get("stale")]))]
 
 
-def standing(status: dict, store, findings: list[Finding]) -> list[Finding]:
+def standing(status: dict, store, findings: list[Finding],
+             more: frozenset[str] = frozenset()) -> list[Finding]:
     """`findings`, and what was found about a service before, for as long as
     systemd does not say whether it is still so. Not known is not over: the
-    event is neither closed nor told again when systemd answers."""
-    services = {sv.get("unit", "?"): sv for sv in status.get("services") or []
-                if sv.get("state") == "unknown"}
-    if not services:
-        return findings
-    stands = {}
-    for unit, sv in services.items():
-        stands[f"service:{unit}:unmanaged"] = unit
-        if not sv.get("answering"):
-            stands[f"service:{unit}:down"] = unit
+    event is neither closed nor told again when systemd answers. Right after
+    a start the same goes for that itself, and for the console: they are said
+    after some polls only. `more`: others of which nothing is known now."""
+    stands = dict.fromkeys(more, "")
+    if (status.get("dnsdist") or {}).get("unsure"):
+        stands["dnsdist:console"] = ""
+    for sv in status.get("services") or []:
+        if sv.get("state") != "unknown":
+            continue
+        unit = sv.get("unit", "?")
+        if not sv.get("unsure"):
+            stands[f"service:{unit}:unknown"] = unit
+        if not sv.get("back"):          # else it was started again
+            stands[f"service:{unit}:unmanaged"] = unit
+            if not sv.get("answering"):
+                stands[f"service:{unit}:down"] = unit
         if not sv.get("started_at"):
             stands[f"stale:{unit}"] = unit
+    if not stands:
+        return findings
     have = {f.fingerprint for f in findings}
-    kept = [_as_recorded(ev) for ev in store.open_events()
-            if ev["fingerprint"] in stands and ev["fingerprint"] not in have]
+    kept = recorded(store, lambda ev: ev["fingerprint"] in stands
+                    and ev["fingerprint"] not in have)
     # One of them says more than that it could not be checked.
     said = {f"service:{stands[f.fingerprint]}:unknown" for f in kept
-            if f.kind == "service"}
-    return [f for f in findings if f.fingerprint not in said] + kept
+            if f.kind == "service"
+            and not f.fingerprint.endswith(":unknown")}
+    return [f for f in findings + kept if f.fingerprint not in said]
+
+
+def recorded(store, which) -> list[Finding]:
+    """The open events for which `which` is true, as findings."""
+    return [_as_recorded(ev) for ev in store.open_events() if which(ev)]
+
+
+def unreadable(why: str) -> Finding:
+    """The status could not be made, so none of its rules can say a thing."""
+    return Finding(
+        "dashboard:status", "datasource", "warning", "dashboard",
+        M(f"The state of this server could not be read: {why}. Whether its "
+          "services run is not known until that works again.",
+          f"وضعیت این سرور خوانده نشد: {i18n.ltr(why)}. تا وقتی این درست "
+          "نشود، معلوم نیست سرویس‌هایش در حال اجرا هستند یا نه."),
+        short=NOT_CHECKED)
+
+
+def not_asked(unit: str) -> Finding:
+    return Finding(
+        f"service:{unit}:unknown", "service", "warning", unit,
+        M(f"It could not be checked whether {unit} is running.",
+          f"معلوم نیست {unit} در حال اجراست یا نه."), short=NOT_CHECKED)
+
+
+def of_role(findings: list[Finding], role: str) -> list[Finding]:
+    """Without what is expected otherwise on such a server: with heavy-only
+    nobody uses its DNS, and dnsdist need not run."""
+    if role != "heavy-only":
+        return findings
+    return [f for f in findings if not f.fingerprint.startswith(
+        ("dnsdist:", "service:dnsdist", "health:dns:"))
+        and f.fingerprint != "health:dns"]
 
 
 def _as_recorded(ev: dict) -> Finding:
@@ -255,8 +298,12 @@ def rule_console_unreachable(status: dict) -> list[Finding]:
         short=M("console unreachable", "کنسول در دسترس نیست"))]
 
 
+# Fewer connections than this say nothing about the share that fails.
+MIN_CONNS = 20
+
+
 def rule_problem_rate(rate_info: dict, threshold: float = 0.25,
-                      min_conns: int = 20) -> list[Finding]:
+                      min_conns: int = MIN_CONNS) -> list[Finding]:
     """Origin NONE or empty SNI as a share of recent connections.
 
     Needs a minimum sample: two failures out of three connections at 4am is

@@ -25,7 +25,7 @@ from .addresses import (
     parse_bind_ips,
     resolve_public_ip,
 )
-from .i18n import M, Msg
+from .i18n import M, Msg, ltr
 
 DEFAULT_CONFIG_PATH = "/etc/smartdns-dashboard/config.ini"
 
@@ -896,24 +896,36 @@ def warnings(c: Config) -> list[str | Msg]:
     concerns clients, so it is an alert rule (alerts.rule_identity)."""
     out: list[str | Msg] = list(c.public.notes)
     if not c.spoof_ip:
-        out.append(
+        out.append(M(
             "Could not determine the address that listed domains are spoofed "
             f"to. Tried [server] public_ip, {c.env_file}, {c.dnsdist_conf} "
             "and the network interfaces. Investigate > "
             "A name will still work but cannot confirm a spoofed answer. Set "
-            "[server] public_ip explicitly to fix.")
+            "[server] public_ip explicitly to fix.",
+            "معلوم نشد نام‌های فهرست به کدام آدرس فرستاده می‌شوند. این‌ها "
+            f"امتحان شد: {ltr('[server] public_ip')}، {ltr(c.env_file)}، "
+            f"{ltr(c.dnsdist_conf)} و رابط‌های شبکه. «بررسی ← یک نام» کار "
+            "می‌کند، ولی نمی‌تواند آدرس جایگزین را در جواب تأیید کند. برای رفع "
+            f"آن، {ltr('[server] public_ip')} را خودت تنظیم کن."))
     if plain_http(c):
         out.append(PLAIN_HTTP)
     if c.metrics_enabled and not c.metrics_token:
-        out.append(
+        out.append(M(
             "[metrics] is enabled, but has no token, so /metrics refuses "
-            "every request. Set [metrics] token.")
+            "every request. Set [metrics] token.",
+            f"بخش {ltr('[metrics]')} روشن است ولی توکن ندارد، پس "
+            f"{ltr('/metrics')} همهٔ درخواست‌ها را رد می‌کند. مقدار token را در "
+            f"{ltr('[metrics]')} بگذار."))
     if c.triage_enabled:
-        out.append(
+        out.append(M(
             "[triage] the client triage page is unauthenticated by design. It "
             "reveals only whether the dashboard has seen the caller's own "
             "address, but it is still a public endpoint - keep it off unless "
-            "you want players using it.")
+            "you want players using it.",
+            f"صفحهٔ خودآزمایی کلاینت ({ltr('[triage]')}) عمداً بدون ورود باز "
+            "می‌شود. فقط می‌گوید داشبورد آدرس خود بازدیدکننده را دیده یا نه، "
+            "ولی باز هم صفحه‌ای عمومی است؛ اگر نمی‌خواهی بازیکن‌ها از آن "
+            "استفاده کنند، خاموشش نگه دار."))
     if (not c.is_public_bind and not c.behind_proxy
             and any(not is_loopback(e) for e in c.allow_ips)):
         out.append(M(
@@ -928,8 +940,12 @@ def warnings(c: Config) -> list[str | Msg]:
             "نمی‌گیرد. پراکسی را مورد اعتماد کن (--trusted-proxy 127.0.0.1) "
             "یا اجازه دادن را به خود پراکسی بسپار."))
     if c.behind_proxy and "*" in _split_list(c.forwarded_allow_ips):
-        out.append(
+        out.append(M(
             "forwarded_allow_ips is '*'. Any client could then spoof its own "
             "source address in X-Forwarded-For and defeat the login rate "
-            "limit. Set it to the proxy's address.")
+            "limit. Set it to the proxy's address.",
+            f"مقدار forwarded_allow_ips برابر {ltr('*')} است. این‌طور هر "
+            "کلاینتی می‌تواند در X-Forwarded-For آدرس مبدأ خودش را جعل کند و "
+            "محدودیت تلاش برای ورود را دور بزند. آن را برابر آدرس پروکسی "
+            "بگذار."))
     return out

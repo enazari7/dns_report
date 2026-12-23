@@ -282,12 +282,15 @@ class UnitWatch:
       alive     without an answer: does it have a process? None: cannot tell
       pids      those processes, if they are not the one systemd had named
       stopped   systemd's last word was that it does not run
+      back      it was, but a process of it has started since then: how that
+                one is doing is not known, only that it is not down any more
     """
 
     def __init__(self, patience: int = UNSURE_AFTER):
         self.patience = patience
         # its status, the start of its process, the service that one is in
         self._last: dict[str, tuple[dict, str | None, str | None]] = {}
+        self._said_at: dict[str, float] = {}    # and when (monotonic)
         self._misses: dict[str, int] = {}
         # An applied change refreshes the status while a poll may be running.
         self._lock = threading.Lock()
@@ -307,8 +310,9 @@ class UnitWatch:
     def _one(self, unit: str, props: dict[str, str]) -> dict:
         sv = {**_status(unit, props), "misses": 0, "unsure": False,
               "known_at": time.time(), "alive": None, "pids": [],
-              "stopped": False}
+              "stopped": False, "back": False}
         self._misses[unit] = 0
+        self._said_at[unit] = time.monotonic()
         pid = sv["pid"]
         self._last[unit] = (dict(sv), _start_ticks(pid) if pid else None,
                             _unit_of(pid) if pid else None)
@@ -321,7 +325,8 @@ class UnitWatch:
         unsure = n >= self.patience
         was, ticks, service = self._last.get(unit) or (
             {**_status(unit, {}), "known_at": None, "pids": []}, None, None)
-        sv = {**was, "misses": n, "unsure": unsure, "alive": None}
+        sv = {**was, "misses": n, "unsure": unsure, "alive": None,
+              "back": False}
         ended = False
         if sv["pid"] and ticks and _start_ticks(sv["pid"]) == ticks:
             started = process_start_time(sv["pid"])
@@ -341,7 +346,10 @@ class UnitWatch:
                           active_state="unknown", sub_state="")
         sv["stopped"] = unit_state(sv["active_state"], sv["sub_state"],
                                    sv["pid"]) == "down"
-        if sv["stopped"]:
+        if sv["stopped"] and self._began_since(unit, sv["pids"]):
+            sv.update(stopped=False, back=True, active_state="unknown",
+                      sub_state="")
+        elif sv["stopped"]:
             pass
         elif sv["alive"] is False or ended:
             sv.update(active_state="inactive", sub_state="no process")
@@ -349,6 +357,14 @@ class UnitWatch:
             sv.update(active_state="unknown", sub_state="")
         sv.update(judged(sv["active_state"], sv["sub_state"], sv["pid"]))
         return sv
+
+    def _began_since(self, unit: str, pids: Sequence[int]) -> bool:
+        """Did one of these processes start after systemd's last word? What
+        a stopped service has left behind is older."""
+        now, ago = time.time(), time.monotonic() - self._said_at.get(
+            unit, float("-inf"))
+        starts = [process_start_time(p) for p in pids]
+        return any(s is not None and now - s < ago for s in starts)
 
 
 def accepts_connections(pid: int, port: int = 443) -> bool | None:

@@ -18,7 +18,7 @@ import sys
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -308,6 +308,7 @@ class AppState:
         self.cfg = cfg
         self.read_only = read_only
         self.started = time.time()
+        self._started_mono = time.monotonic()
 
         # Live proxy feed
         self.feed: deque[dict] = deque(maxlen=cfg.feed_ring)
@@ -357,6 +358,14 @@ class AppState:
         self._console_misses = 0
         self._console_problem: Msg | None = None
         self._console_worked = False
+        # Nothing is known of it yet: neither that it answers, nor that it
+        # does not, only that it did not in time.
+        self._console_unsure = False
+        self._console_known = False
+        # The status could not be made: so often in a row.
+        self._blind = 0
+        # The last trouble of each side job of the status poll, said once.
+        self._trouble: dict[str, str] = {}
         self.last_peer_diff: dict | None = None
         # The last time that could not be done, and why: {ts, reason}. None
         # after one that could.
@@ -774,6 +783,9 @@ class AppState:
             + [{"name": e["name"], "upstream": False, "client": client_ip}
                for e in proxied])
         for e in unproxied + proxied:
+            # `first_seen` is the name's, whoever asked for it; this one is
+            # when this client did.
+            e["client_seen"] = e["first_seen"]
             stored = self.store.domain_first_seen(e["name"])
             if stored is not None:
                 e["first_seen"] = min(e.get("first_seen", stored), stored)
@@ -797,26 +809,59 @@ class AppState:
     async def _poll_status(self) -> None:
         interval = max(3.0, self.cfg.status_ms / 1000.0)
         while True:
-            try:
-                await self._bg(self.store.note_alive)
-                data = await self._bg(self._status_once, True)
-                self.status_cache = data
-                await self.broadcaster.publish("status", data)
-                if self.cfg.alerts_enabled:
-                    await self._bg(self._alerts_once, data)
-                    await self.broadcaster.publish("events", {
-                        "open": await self._bg(
-                            self.store.open_events),
-                        "summary": self.alert_summary})
-                else:
-                    await self._bg(self._close_only, data)
-                await self._bg(self._note_update)
-                await self._bg(self.store.prune)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:  # noqa: BLE001
-                self.status_cache = {"ts": time.time(), "error": str(exc)}
+            await self._apart("the note that it is on",
+                              self._bg(self.store.note_alive))
+            await self._apart("the status", self._new_status())
+            await self._apart("the alerts", self._new_alerts())
+            await self._apart("how the last update ended",
+                              self._bg(self._note_update))
+            await self._apart("the old history", self._bg(self.store.prune))
             await asyncio.sleep(interval)
+
+    async def _apart(self, what: str, job: Awaitable) -> None:
+        """One part of the status poll. If it fails (a full disk), that is
+        said once in the journal, and the others still do theirs: none of
+        them says anything about the server's status."""
+        try:
+            await job
+            self._trouble.pop(what, None)
+        except Exception as exc:  # noqa: BLE001 - a poller must not die
+            why = f"{type(exc).__name__}: {exc}"
+            if self._trouble.get(what) != why:
+                print(f"status poll: {what}: {why}", flush=True)
+            self._trouble[what] = why
+
+    async def _new_status(self) -> None:
+        data = await self._bg(self._status_or_why, True)
+        self.status_cache = data
+        if data.get("error"):
+            self._blind += 1
+            raise RuntimeError(data["error"])
+        self._blind = 0
+        await self.broadcaster.publish("status", data)
+
+    async def _new_alerts(self) -> None:
+        """From the status. That there is none is told only after some polls;
+        until then nothing is opened or closed."""
+        data = self.status_cache
+        if data.get("error") and self._blind < sysinfo.UNSURE_AFTER:
+            return
+        if self.cfg.alerts_enabled:
+            await self._bg(self._alerts_once, data)
+            await self.broadcaster.publish("events", {
+                "open": await self._bg(self.store.open_events),
+                "summary": self.alert_summary})
+        else:
+            await self._bg(self._close_only, data)
+
+    def _status_or_why(self, poll: bool = False) -> dict:
+        """The status, or only the reason why there is none: what is in the
+        last one may not be true any more."""
+        try:
+            return self._status_once(poll)
+        except Exception as exc:  # noqa: BLE001 - said by _findings()
+            return {"ts": time.time(),
+                    "error": str(exc) or type(exc).__name__}
 
     async def _poll_resources(self) -> None:
         while True:
@@ -925,6 +970,9 @@ class AppState:
             "dnsdist": {
                 "console": cfg.console,
                 "problem": console_problem,
+                # It has not answered in time since the start, which is not
+                # called a problem yet.
+                "unsure": self._console_unsure,
                 # True, False, or None if it was not asked
                 "dns_answers": dns,
                 "dns_asked": self.dns_targets(),
@@ -981,6 +1029,7 @@ class AppState:
         if sure and now < self._console_ok_until:
             problem = self.console.available()
         else:
+            unsure = False
             problem = self.console.problem()
             self._console_ok_until = (0.0 if problem
                                       else now + self.CONSOLE_RECHECK_S)
@@ -988,8 +1037,11 @@ class AppState:
                 self._console_misses = max(1, self._console_misses + counts)
                 if self._console_misses < self.units.patience:
                     problem = self._console_problem
+                    unsure = not self._console_known
             else:
                 self._console_misses = 0
+            self._console_known = not unsure
+            self._console_unsure = unsure
             self._console_problem = problem
             self._console_worked = self._console_worked or not problem
         for sv in services:
@@ -1034,13 +1086,18 @@ class AppState:
         minutes = health.WINDOW_MINUTES
         status = self.status_cache
         if not status.get("ts"):
-            status = self._status_once()
+            status = self._status_or_why()
         if self.store.enabled:
             rate = self.store.problem_rate(minutes=minutes)
             failing = self.store.failing_snis(minutes=minutes)
         else:
             rate, failing = self._recent_failures(minutes)
         findings = self._findings(status, rate)
+        unit = self.cfg.staleness_unit
+        if status.get("error") and not any(
+                f.fingerprint.startswith(f"service:{unit}:")
+                for f in findings):
+            findings.append(alertmod.not_asked(unit))
         return {
             "ts": time.time(),
             "window_minutes": minutes,
@@ -1058,14 +1115,32 @@ class AppState:
             restarts_per_hour=self.cfg.alerts_restarts)
         findings += self._peer_carried()
         findings += self._activity_findings()
-        findings = alertmod.standing(status, self.store, findings)
+        if status.get("error"):
+            # Nothing of what the status tells is known now, so what was
+            # found before stands.
+            findings.append(alertmod.unreadable(status["error"]))
+            findings += alertmod.recorded(self.store, lambda ev: ev[
+                "kind"] in ("service", "config", "datasource") and ev[
+                "fingerprint"] != "dashboard:status")
+        findings = alertmod.standing(status, self.store, findings,
+                                     self._not_judged_yet(rate))
         # With dnsdist gone, the DNS checks only repeat it.
         silent = any(f.fingerprint in ("service:dnsdist:down", "dnsdist:dns")
                      for f in findings)
-        return findings + [
+        return alertmod.of_role(findings + [
             f for f in self.health.findings()
             if not (silent and f.fingerprint in ("health:dns",
-                                                 "health:psn"))]
+                                                 "health:psn"))],
+            self.cfg.health_role)
+
+    def _not_judged_yet(self, rate: dict) -> frozenset[str]:
+        """Right after a start too few connections may be counted yet (some
+        are still read back) to say that the failures are over."""
+        young = time.monotonic() - self._started_mono < (
+            health.WINDOW_MINUTES * 60)
+        if young and (rate.get("conns") or 0) < alertmod.MIN_CONNS:
+            return frozenset({"traffic:problem_rate"})
+        return frozenset()
 
     def summary(self) -> dict:
         """This server in one flat record, for a list of many servers."""
@@ -1367,6 +1442,8 @@ class AppState:
         # A time ahead of now is from before the clock was set back.
         if updated < since <= now + 60:
             st = None                    # from before this start
+        if st and st.get("state") == "stopped":
+            st = None                    # it ended, and is started again
         if st and st.get("state") == "failed":
             # One condition while it lasts, whatever the retries: one event.
             err = str(st.get("error") or "")[:300]
@@ -1383,9 +1460,13 @@ class AppState:
                 short=i18n.M("cannot open the network capture",
                              "ضبط شبکه باز نمی‌شود"))]
         if not st or not -60 <= now - updated <= 300:
+            # Nothing new about what was wrong before: that stands.
+            before = alertmod.recorded(
+                self.store, lambda ev: ev["kind"] == "activity")
             if any(-60 <= now - t <= 300 for t in (updated, since)):
-                return []                # starting: not five minutes yet
-            return [alertmod.Finding(
+                return before            # starting: not five minutes yet
+            return [f for f in before if f.fingerprint != "activity:collector"
+                    ] + [alertmod.Finding(
                 "activity:collector", "activity", "warning", subject,
                 i18n.M("The activity log is on, but its collector has not "
                        "reported for five minutes: nothing is being "
