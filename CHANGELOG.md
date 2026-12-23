@@ -4,6 +4,73 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.9.6]
+
+A patch release: the smaller findings of the second full review, and a few
+things that save time every day.
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`.
+Nothing changes in dnsdist, unbound or sniproxy, and there are no new config
+keys. **Before updating a server whose config you edited by hand:** `[auth]
+session_hours` and `max_login_attempts` below 1, and numbers written as `nan` or
+`inf`, are refused now; the update stops before it replaces anything and names the
+line. Going back to 1.9.5 works.
+
+### New for every day
+- **A restart no longer loses connections.** What sniproxy logged while the
+  dashboard was restarted, updated or off is read afterwards and added to Logs
+  and Traffic, each connection once, up to 24 hours back. DNS answers from that
+  time cannot be added, and Logs says so. The traffic chart marks a pause only
+  where the connections could not be added.
+- **Click a time to open Logs at that moment:** in Live, Latest connections, A
+  client live, Problems, Changes and the traffic table. With an address it is the
+  complaint check, filled in. The Logs box takes any time the page shows.
+- **Two paired servers compare their lists about once an hour,** and the card says
+  when and with what result. After a restore or a change of one server alone, the
+  page offers to make the other one the same, with the usual preview.
+- **A failed update says why,** in one line, and whether anything was changed.
+  This works fully from the next update on, because the running version does the
+  updating.
+- Lists that do not refresh say "updated 14:20", and are read again when you come
+  back to the page after a few minutes.
+- Old days of the activity log are archived one at a time, at the server's
+  quietest hour.
+
+### Health and alerts
+- **"Could not be checked" is not "not running".** When systemctl does not answer
+  on a busy machine, the last known state stands for a minute, then a warning says
+  that it could not be checked. A service that is down is told as fast as before:
+  then the dashboard sees for itself that it has no process or does not answer.
+  The same care for the dnsdist console, dig, unbound-control and the journal.
+- About 15,800 fewer short processes a day with the default settings.
+- `ping show` and `status` say what the panel says, with the reason. "Test now"
+  says that a port is closed. A target given by name is pinged on while its name is
+  looked up again, and a restart keeps the minute that is being measured.
+- A server clock that is wrong for a while deletes nothing at once, neither the
+  history nor the activity log. One failed write no longer marks the history as
+  unreadable until a restart.
+
+### The page
+- Changes is readable in Persian; the stored text is on hover.
+- Backups shows and sorts by when a backup was made.
+- Errors are sentences, a failed range shows no old data, Enter pressed twice is
+  one change, a language switch keeps what you typed, two more cards have Discard,
+  and the keyboard stays where it is when something refreshes.
+- "(no site name)" lists only rows without a name, a new search no longer cancels
+  a CSV export, and no row is on two pages.
+- A complaint check about the last minute says that it is not in the log yet,
+  instead of "nothing failed" or "nothing from this address". One about a time when
+  nothing was recorded (the dashboard was off, the capture could not open, the size
+  limit was reached) says that too.
+
+### Hardening and command line
+- Sign-out, sessions, request bodies, repeated refusals, links among the backups.
+- Passwords have 8 to 1024 characters however they are set, 12 or more for the
+  logs account.
+- An expired settings trial no longer blocks an install, pairing keeps an address
+  that was allowed meanwhile, and an update waits for a change of the list also
+  when an older version started it.
+
 ## [1.9.5]
 
 A patch release from a second full review: what the logs say about an address,

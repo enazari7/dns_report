@@ -87,6 +87,13 @@ class Machine:
             for age in ages))
 
 
+@pytest.fixture(autouse=True)
+def no_wait(monkeypatch):
+    """The checks wait a moment before they look at a stopped service again.
+    That they do is a test of its own; none has to sit through it."""
+    monkeypatch.setattr(checks, "RESTART_WAIT_S", 0)
+
+
 @pytest.fixture
 def machine(monkeypatch):
     m = Machine()
@@ -163,10 +170,20 @@ def test_a_service_that_does_not_exist_here_is_skipped(look, machine):
     assert got.problems == [] and "3 services" in got.summary["en"]
 
 
-def test_a_service_caught_while_it_restarts_is_looked_at_again(look, machine):
+def test_a_service_caught_while_it_restarts_is_looked_at_again(
+        look, machine, monkeypatch):
     machine.units["unbound"] = "activating/start"
-    look.pause = lambda s: machine.units.update(unbound="active/running")
+    waited = []
+    look.pause = lambda s: (waited.append(s), machine.units.update(
+        unbound="active/running"))
+    monkeypatch.setattr(checks, "RESTART_WAIT_S", 3)
     assert checks.services(look).problems == []
+    assert waited == [3]
+
+
+def test_a_service_that_runs_is_not_waited_for(look):
+    look.pause = pytest.fail
+    assert checks.services(look).level != "unknown"
 
 
 def test_a_service_that_is_watched_anyway_is_shown_but_no_second_event(
@@ -1526,3 +1543,143 @@ def test_a_round_that_finds_the_run_taken_runs_right_after(center,
     ran.clear()
     t[0] += 15
     assert center.poll() is False and ran == []   # owed once, not for ever
+
+
+# --------------------------------------------------------------------------
+# a program that was cut off says nothing (1.9.6)
+# --------------------------------------------------------------------------
+
+def late(cmd="x"):
+    return subprocess.TimeoutExpired(cmd, 5)
+
+
+def test_a_journal_that_is_late_does_not_end_a_restart(look, machine):
+    machine.starts("dnsdist", 60)
+    got = checks.services(look)
+    assert keys(got) == {"dnsdist_restart": ("warning", 1)}
+    machine.say("journalctl -q --no-pager -o json", late())
+    look.previous = json.loads(json.dumps(got.data))
+    again = checks.services(look)
+    assert keys(again) == {"dnsdist_restart": ("warning", 1)}
+    # But it is over ten minutes after the restart, whoever is silent.
+    look.previous = again.data
+    look.now += 600
+    assert checks.services(look).problems == []
+
+
+def test_a_systemctl_that_is_late_is_not_a_stopped_service(look, machine):
+    look.previous = {"stopped": [], "starts": [1.0]}
+    for why in (late(), OSError(11, "again")):
+        machine.say("systemctl show", why)
+        got = checks.services(look)
+        assert (got.level, got.problems, got.data) == ("unknown", [],
+                                                       look.previous)
+
+
+def test_unbound_gets_a_second_chance_before_its_files_are_judged(
+        look, machine, monkeypatch):
+    """The files need not say what unbound uses. But an unbound that hangs
+    makes its program late as well, so twice is an answer."""
+    path = os.path.join(look.cfg.unbound_dir, "10-smartdns.conf")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("server:\n")
+    forwards = ". IN forward " + " ".join(look.cfg.health_forwarders) + "\n"
+    late_for, asked = [0], []
+
+    def run(cmd, **kw):
+        if cmd[0] != "unbound-control":
+            return machine.run(cmd, **kw)
+        asked.append(cmd)
+        if late_for[0]:
+            late_for[0] -= 1
+            raise late()
+        return subprocess.CompletedProcess(
+            cmd, 0, "500\n" if "get_option" in cmd else forwards, "")
+    look.run = run
+    got = checks.unbound_config(look)
+    assert (got.problems, got.data["live"]) == ([], True)
+    look.previous = got.data
+    late_for[0] = 1
+    got = checks.unbound_config(look)
+    assert (got.problems, got.data["live"]) == ([], True)
+    late_for[0] = 9
+    got = checks.unbound_config(look)
+    assert got.problems and got.data["live"] is False
+    # Where it does not answer anyway, it is asked once.
+    look.previous, late_for[0] = got.data, 0
+    del asked[:]
+    machine.say("unbound-control", "", rc=1, err="refused")
+    look.run = lambda cmd, **kw: asked.append(cmd) or machine.run(cmd, **kw)
+    assert checks.unbound_config(look).problems
+    assert len([c for c in asked if c[0] == "unbound-control"]) == 1
+
+
+CURL = "curl -q -4 -s -m 8 --max-filesize 1000 https://"
+IPIFY, ICANHAZ = CURL + "api.ipify.org", CURL + "icanhazip.com"
+
+
+@pytest.mark.parametrize("first, second, level", [
+    (late(), late(), "critical"),               # waits for dead name servers
+    (late(), (28, "", ""), "critical"),
+    ((6, "", ""), late(), "critical"),
+    ((28, "", ""), OSError(11, "again"), "critical"),
+    (OSError(11, "again"), (28, "", ""), "critical"),
+    (OSError(11, "again"), OSError(11, "again"), "unknown"),
+    (late(), (0, "198.51.100.1", ""), ""),
+    (OSError(11, "again"), (0, "198.51.100.1", ""), "")])
+def test_a_dead_tunnel_is_critical_however_curl_ends(look, machine, first,
+                                                     second, level):
+    """Only a curl that could not even be started says nothing."""
+    exits(machine)
+    before = look.previous = checks.exit_ips(look).data
+    for line, got in ((IPIFY, first), (ICANHAZ, second)):
+        machine.outputs[line] = got if isinstance(got, tuple) else (0, got, "")
+    found = checks.exit_ips(look)
+    if level == "critical":
+        assert keys(found) == {"tunnel": ("critical", 1)}
+    else:
+        assert (found.level, found.problems) == (level, [])
+    assert found.data["public"] == before["public"]
+
+
+def test_our_own_words_in_the_details_are_persian_too(look, machine, dns_says):
+    dns_says["accounts.ea.com"] = (None, [])
+    dns_says[None] = (None, [])
+    got = checks.dns(look)
+    said = {p.key: p.detail for p in got.problems}["spoof"]
+    assert "the answer is: no answer." in said["en"]
+    assert "no answer" not in said["fa"] and "بی‌جواب" in said["fa"]
+    ours = [d for d in got.details if "no answer" in json.dumps(
+        d, ensure_ascii=False)]
+    assert len(ours) == 6
+    assert all("no answer" not in d["fa"] for d in ours)
+    # The console's own reason, in this test that there is no key.
+    assert any(isinstance(d, dict) and "کلید کنسول" in d["fa"]
+               for d in got.details)
+    machine.say("curl", "", rc=28)
+    for d in checks.exit_ips(look).details:
+        assert "no answer" in d["en"] and "no answer" not in d["fa"]
+    machine.say("journalctl", late())
+    cut_off, = checks.kernel(look).details
+    assert "60 seconds" in cut_off["en"] and "۶۰ ثانیه" in cut_off["fa"]
+    machine.say("unbound-control stats_noreset", STATS.format(n=0))
+    first = checks.unbound_stats(look).details[0]
+    assert "queries" in first["en"] and "queries" not in first["fa"]
+
+
+def test_the_reason_of_a_console_is_said_in_both_languages(
+        client, monkeypatch):
+    state = client.app.state.dash
+
+    def fails(*a, **kw):
+        raise dd.NoAnswer({"en": "in time", "fa": "به‌موقع"})
+    monkeypatch.setattr(state.console, "run", fails)
+    assert state.grepq("198.51.100.20")["error"] == {"en": "in time",
+                                                     "fa": "به‌موقع"}
+    finding, = alerts.rule_console_unreachable(
+        {"dnsdist": {"problem": {"en": "in time", "fa": "به‌موقع"}}})
+    assert "unreachable: in time." in finding.detail["en"]
+    assert "به‌موقع" in finding.detail["fa"]
+    finding, = alerts.rule_console_unreachable(
+        {"dnsdist": {"problem": {"en": "refused", "fa": "refused"}}})
+    assert "refused" in finding.detail["fa"]

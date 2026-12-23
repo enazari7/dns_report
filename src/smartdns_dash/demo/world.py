@@ -108,11 +108,18 @@ NORMAL_FAILURES = 0.05
 TROUBLE_FAILURES = 0.45
 
 
+# The addresses of the servers in the pretend network are nobody's client:
+# the read-only account would see such a client as "•••". The other server
+# (stubs.PEER_HOST) is above them.
+CLIENTS = [ip for ip in (f"192.0.2.{n}" for n in range(2, 253))
+           if ip not in (LOCAL_IP, *UPSTREAMS, "192.0.2.80")]
+
+
 def client_ip(i: int) -> str:
     """Documentation addresses (RFC 5737): a screenshot shows nothing
     real."""
-    if i < 250:
-        return f"192.0.2.{i + 2}"
+    if i < len(CLIENTS):
+        return CLIENTS[i]
     return f"198.51.100.{i % 250 + 2}"
 
 
@@ -441,6 +448,7 @@ def seed_history(path: str, allowed: list[str], clients: int, rate: float,
             store.open_event(f.fingerprint, f.kind, f.severity, f.subject,
                              f.detail, now=start)
             store.close_event(f.fingerprint, now=end)
+    _seed_audit(store, now)
     _seed_samples(store, now, min(days, 7), rng)
     _seed_runs(store, now, days)
     if trouble:
@@ -453,6 +461,46 @@ def seed_history(path: str, allowed: list[str], clients: int, rate: float,
             "data": {"public": "198.51.100.77", "google": "198.51.100.41",
                      "answered": ["public", "google"], "changed": {}}}))
     store.close()
+
+
+def _seed_audit(store, now: float) -> None:
+    """What History > Changes says of the last days: a row of most kinds, in
+    the words the app itself writes them."""
+    from .stubs import PEER_HOST
+
+    def at(hours: float) -> float:
+        return now - hours * 3600
+
+    def said(ts: float) -> str:
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
+    ip = client_ip(COMPLAINT_IP)
+    day = f"from={said(at(50))} to={said(at(26))}"
+    rows = [
+        (74, "admin", "add", "applied", "steamcontent.com", ""),
+        (73.9, "admin", "peer-test", "ok", PEER_HOST, "version 1.9.5"),
+        (51, "?", "login", "failed", "", "unknown user name"),
+        (50.9, "viewer", "login", "ok", "", "viewer"),
+        (50.8, "viewer", "add", "refused", "", "read-only account"),
+        (26, "logs", "login", "ok", "", "logs"),
+        (25.9, "logs", "logs:now", "applied", "today", "today's busiest "
+         "addresses and names, and the newest rows"),
+        (25.8, "logs", "logs:search", "applied",
+         q := f"complaint ip={ip} at={said(at(26.4))} +-10 min",
+         "search " + q),
+        (25.7, "logs", "logs:search", "applied",
+         q := f"ip ip={ip} domain=* {day} kind=dns side=upstream "
+              "failed-only", "search " + q),
+        (25.6, "logs", "logs:export", "applied",
+         q := f"ip={ip} domain=* {day} kind=all side=all",
+         f"CSV export {q}: 1284 rows"),
+        (3, "admin", "settings:ping", "applied", "ping1, ping2",
+         "every 10 s: Tunnel exit, Upstream DNS"),
+        (2.9, "admin", "settings:access", "reverted", "port",
+         "not confirmed in time"),
+    ]
+    for hours, who, action, outcome, target, detail in rows:
+        store.audit(who, action, outcome, target, actor_ip="127.0.0.1",
+                    detail=detail, now=at(hours))
 
 
 def _seed_samples(store, now: float, days: int, rng: random.Random) -> None:

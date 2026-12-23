@@ -189,8 +189,8 @@ Background tasks in `state.py`, each on its own interval:
 |---|---|---|
 | `_poll_logs` | `log_ms` (1s) | Incremental tail of both access logs → feed ring → SSE, plus traffic rollups and the domain registry |
 | `_poll_grepq` | `grepq_ms` (5s) | Only while a client is selected: `grepq()` over the dnsdist ring → classify proxied vs upstream |
-| `_poll_status` | `status_ms` (15s) | Service state, staleness, allow-list health → alert evaluation → SSE |
-| `_poll_peer` | 300 s | Only while the two servers' lists were last seen to differ: reads the other server's list again (signed API, or SSH without a pairing), so a difference fixed by hand clears. Asks nothing while they agree |
+| `_poll_status` | `status_ms` (15s) | Service state (one `systemctl show` for all units), staleness, allow-list health → alert evaluation → SSE. No answer from systemctl is "not known", never "down": the last known state stands for three looks, then a warning says that it could not be checked |
+| `_poll_peer` | 300 s | While the two servers' lists were last seen to differ: reads the other server's list again (signed API, or SSH without a pairing), so a difference fixed by hand clears. While they agree, a paired server asks about once an hour (since 1.9.6), so that a change made by hand on either is noticed |
 | `_poll_peer_moved` | 60 s | Only after this dashboard's own port or scheme changed: tells the paired server until it has heard it |
 | `_poll_resources` | 60 s | One sample from `/proc` and the own cgroup. Starts no process |
 | `_poll_health` | 5 min, 10 min, 1 h | Runs the health checks that are due, in a thread. See [HEALTH.md](HEALTH.md) |
@@ -233,9 +233,27 @@ compared. (Fixed in 1.1.0, with a test.)
 offset has to survive between polls; a context manager cannot express that.
 
 **`from_end=True` deliberately skips pre-existing log content.** This is a live
-feed, not a backfill. `tail_last()` is the history path. Backfilled rows feed
-the domain registry but **not** the traffic rollups, because replaying the same
-connections on every restart would inflate the totals.
+feed, not a backfill. `tail_last()` is the history path. What it reads goes
+to the feed, and to the domain registry only when the logs are not read on.
+Counting is another matter: see the next one.
+
+**The proxy logs are read on after a restart, each line counted once** (since
+1.9.6). Two readers do it, each for itself: the recorder for the activity log,
+and `state.py` for the traffic rollups and the domain registry. Where a reader
+is (which file, by inode and a hash of its head, and the offset after the last
+whole line) is stored **in the same transaction as the rows it covers**: in the
+history's `meta`, and in each day file's, with `position.json` following once
+every day is written. So a kill at any moment loses nothing and doubles nothing;
+do not "simplify" the position into a file of its own. New lines are read at
+once and the backlog beside them, with about a fifth of one CPU, at most 24 hours
+and 1 GiB per log back; what is left out is said in the Logs place. With no
+position (the first start), after a version before 1.9.6 ran in between, after
+recording was off on purpose, after a new identity or with another log path the
+reading starts at the end. After a power cut a log may be shorter than it was
+read, or hold other bytes there: the position keeps a hash of the bytes before it,
+and the reading goes on at the first line newer than the last one counted. DNS answers are read off the network, so those from
+while the dashboard was off are gone. The log keeps when that was, from a minute
+on, so that a check over such a time concludes nothing from missing DNS answers.
 
 **`grepq` output is parsed positionally with a shape guard.** Field 3 is the
 upstream server only when it looks like `ip:port`; otherwise it is the query id
@@ -425,6 +443,11 @@ history, keep both properties.
 The resource samples are in the same file and are about the machine only: a
 minute's values for a day, averages over 5 minutes for a week.
 
+Rows go by age, so a clock that is wrong must not make them old: when it moved by
+more than ten minutes against the time that passed, or after more than a day off,
+nothing is deleted by age for a day (`resources.ClockGuard`, since 1.9.6). The
+activity log has the same rule for its days (`activity.store.Clock`).
+
 ### The activity log (since 1.7.0)
 
 Up to 1.6 the rule was "no per-client log". The owner changed that on purpose
@@ -450,10 +473,13 @@ archived day reads only those. Archiving reads 64 addresses at a time, so its
 memory does not grow with the day.
 
 The size limit is the smaller of `max_gb` and `max_share` of the disk. The
-recorder's hourly housekeeping deletes days past `keep_days`, archives days
-past `hot_days` and one more, then, over the limit, deletes the oldest archived days
-(`at_limit = delete-oldest`) and archives the oldest fast days early (never
-today, never a day still being written). Fast days are never deleted to make
+recorder's hourly housekeeping deletes days past `keep_days` and archives days
+past `hot_days` and one more: one of them at the quietest hour of the server's
+own day (04:00 until a whole day is known), one every five minutes while more
+than three wait, one is two days late or the disk gets full (since 1.9.6). Over
+the limit it does not wait: it archives the days that are due, then deletes the
+oldest archived days (`at_limit = delete-oldest`) and archives the oldest fast
+days early (never today, never a day still being written). Fast days are never deleted to make
 room; if it still does not fit, recording stops with a critical event. Since
 1.9.1, crossing the limit runs that housekeeping at once instead of at the next
 hour, so with `delete-oldest` recording stops only when no archived day is left
@@ -498,7 +524,8 @@ set aside as `<day>.db.damaged-<time>` and a new file is begun.
 The history also notes the dashboard's own runs, one row each in
 `service_starts` under `@dashboard`, with the last sign of life once a minute.
 The time between two runs is what the charts mark as "dashboard restarted" or
-"was off".
+"was off"; the traffic chart only where the connections of that time could not be
+counted afterwards.
 
 ---
 

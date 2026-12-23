@@ -16,15 +16,18 @@ preview and the collector's housekeeping all ask it.
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import sqlite3
 import threading
 import time
+from dataclasses import dataclass
 
 from .. import i18n
 from ..config import Config
 from ..i18n import M
+from ..sources import sniproxy_log as slog
 from . import collector, interfaces, search, store
 
 GB = store.GB
@@ -246,8 +249,9 @@ def today_counts(base: str, have: dict[str, dict], now: float) -> dict:
     the log from its midnight: exact in every zone at a whole or half hour.
     In a zone at a quarter hour (+05:45) it begins with the half hour in
     which midnight falls, a quarter of an hour early, and `early` says so.
-    A day file begun before 1.9.1 has no such counts: then, as before, the
-    UTC day of the log, since its start, and `basis` says so. A file that is
+    A day file begun before 1.9.1 has no such counts, nor has a day that was
+    archived early (the size limit): then, as before, the UTC day of the log,
+    since its start; `basis` says so, and `why`: "old" or "archived". A file that is
     damaged counts for nothing, and `unread` names it."""
     slot = store.SLOT_S
     midnight = local_midnight(now)
@@ -259,7 +263,7 @@ def today_counts(base: str, have: dict[str, dict], now: float) -> dict:
         day += 86400
     sums = dict.fromkeys(store.COUNTS, 0)
     parts: list[tuple[str, int]] = []
-    local, unread = True, ""
+    local, unread, why = True, "", ""
     for d, h0 in files:
         e = have.get(d)
         if e is None:
@@ -271,6 +275,7 @@ def today_counts(base: str, have: dict[str, dict], now: float) -> dict:
             continue
         if got is None:
             local = False
+            why = "old" if e["kind"] == "hot" else "archived"
             break
         span = [i for i in range(store.SLOTS) if first <= h0 + i <= last]
         for k in store.COUNTS:
@@ -293,7 +298,7 @@ def today_counts(base: str, have: dict[str, dict], now: float) -> dict:
     if have.get(today, {}).get("kind") == "hot":
         counts = store.day_counts(store.hot_path(base, today))
     since = store._utc_midnight(today)
-    return {**counts, "basis": "log", "since_ts": since,
+    return {**counts, "basis": "log", "why": why, "since_ts": since,
             "midnight_ts": midnight, "early": False, "unread": unread,
             "since": time.strftime("%H:%M", time.localtime(since)),
             "zone": time.strftime("%z", time.localtime(since))}
@@ -345,11 +350,10 @@ def header(cfg: Config, now: float | None = None) -> dict:
     """Everything the status header of the Logs place shows."""
     now = time.time() if now is None else now
     base = cfg.activity_dir
-    today = store.day_of(now)
     have = store.days(base) if os.path.isdir(base) else {}
     disk_total, disk_free = _disk(base)
     pol = Policy.of(cfg)
-    p = plan(have, today, pol, disk_total)
+    p = plan(have, store.day_of(now), pol, disk_total)
     used = sum(e["bytes"] for e in have.values())
     st = collector.read_status(cfg) or {}
     beat = float(st.get("updated") or 0)
@@ -370,6 +374,8 @@ def header(cfg: Config, now: float | None = None) -> dict:
         "error": is_now["error"],
         "trouble": _dicts(st.get("trouble")),
         "bad_days": _dicts(st.get("bad_days")),
+        "read_back": st.get("read_back") if isinstance(
+            st.get("read_back"), dict) else {},
         "waiting": st.get("waiting") or 0,
         "aside": [{"day": d, "path": p} for d, p in store.aside(base)
                   if not p.endswith(("-wal", "-shm"))],
@@ -397,11 +403,32 @@ def header(cfg: Config, now: float | None = None) -> dict:
         "sizes": [{"day": d, "kind": have[d]["kind"],
                    "bytes": have[d]["bytes"]} for d in sorted(have)[-30:]],
         "timezone": time.strftime("%Z", time.localtime(now)),
+        "clock": _held_back(base, have, pol, now),
     }
     out["problems"] = problems(out, cfg)
-    for k in ("trouble", "bad_days", "waiting", "aside", "dir", "never"):
+    for k in ("trouble", "bad_days", "read_back", "clock", "waiting", "aside", "dir", "never"):
         out.pop(k)              # said in the problems
     return out
+
+
+def _held_back(base: str, have: dict[str, dict], pol: Policy,
+               now: float) -> dict | None:
+    """When the clock is not believed: by how much, how many days are too
+    old only by it, and for how long they still stay."""
+    clock = store.Clock(base)
+    believed = clock.look(now)
+    if believed == now or clock.first_look():
+        return None
+
+    def old(at: float) -> int:
+        today = store.day_of(at)
+        return sum(_age(d, today) >= pol.keep_days
+                   or e["kind"] == "hot"
+                   and _age(d, today) >= pol.hot_days + store.HOT_EXTRA
+                   for d, e in have.items())
+    held = old(now) - old(believed)
+    return {"ahead": now - believed, "days": held,
+            "left": clock.left()} if held > 0 else None
 
 
 def _dicts(got) -> dict[str, dict]:
@@ -671,6 +698,189 @@ def _file_problems(h: dict) -> list[dict]:
     return out
 
 
+# Why connections of a time when none was recorded are not read afterwards
+# (sniproxy_log.MultiTailer.left).
+_LEFT_OUT = {
+    "long": M("the recorder was off for longer than it reads back "
+              f"({slog.BACK_MAX_S // 3600} hours, or "
+              f"{slog.BACK_MAX_BYTES >> 30} GB of each log)",
+              "ضبط‌کننده بیشتر از آن خاموش بود که همه را بخواند "
+              f"({i18n.fa(slog.BACK_MAX_S // 3600)} ساعت، یا "
+              f"{i18n.fa(slog.BACK_MAX_BYTES >> 30)} گیگابایت از هر لاگ)"),
+    "gone": M("the proxy's log of that time was compressed or deleted before "
+              "it was read",
+              "لاگ پروکسی مال آن وقت پیش از خوانده شدن فشرده یا پاک شده بود"),
+    "older": M("the proxy's log had been replaced by an older file",
+               "به جای لاگ پروکسی فایل قدیمی‌تری گذاشته شده بود"),
+    "clock": M("after a power cut the server's clock was behind, and the "
+               "proxy's lines of that time cannot be told from older ones",
+               "پس از قطع برق ساعت سرور عقب بود و خط‌های آن وقت لاگ پروکسی از "
+               "خط‌های قدیمی‌تر جدا نمی‌شوند"),
+}
+_NO_DNS = M("The DNS answers of that time cannot be read afterwards: they "
+            "are not in any file.",
+            "جواب‌های DNS آن وقت را نمی‌شود بعداً خواند: در هیچ فایلی نیستند.")
+
+
+def _read_back(h: dict) -> list[dict]:
+    """What the proxy logged while nothing was recorded: that it is being
+    read now, and what of it is not."""
+    out = []
+    got = h.get("read_back") or {}
+
+    def at(ts) -> str:
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(float(ts or 0)))
+    since = h["now"] - collector.LEFT_KEPT_S
+    if h["state"] == "recording" and got.get("bytes_left"):
+        first = at(got.get("from"))
+        out.append({"level": "info", "code": "read_back", "text": M(
+            "Connections from while nothing was recorded are being read from "
+            f"the proxy's log, now those from {first}: until that is done a "
+            "search may miss some.",
+            "اتصال‌های وقتی که چیزی ثبت نمی‌شد دارند از لاگ پروکسی خوانده "
+            f"می‌شوند، حالا از \u2066{first}\u2069: تا تمام شود شاید "
+            "جست‌وجو بعضی را نشان ندهد."), "fix": M(
+            "Nothing to do. " + _NO_DNS["en"],
+            "کاری لازم نیست. " + _NO_DNS["fa"])})
+    # One of each gap, of both logs together; the newest three.
+    gaps: list[list] = []
+    for e in sorted((e for e in got.get("left_out") or [] if isinstance(
+            e, dict) and e.get("why") in _LEFT_OUT and e["to"] > since),
+            key=lambda e: e["from"]):
+        if gaps and e["from"] <= gaps[-1][1]:
+            gaps[-1][1:] = max(gaps[-1][1], e["to"]), e["why"]
+        else:
+            gaps.append([e["from"], e["to"], e["why"]])
+    for a, b, reason in gaps[-3:]:
+        first, last, why = at(a), at(b), _LEFT_OUT[reason]
+        out.append({"level": "info", "code": "left_out", "text": M(
+            f"Connections that ended between {first} and {last} are not all "
+            f"in the log: {why['en']}.",
+            f"اتصال‌هایی که بین \u2066{first}\u2069 و \u2066{last}\u2069 تمام "
+            f"شدند همه در لاگ نیستند: {why['fa']}."),
+            "fix": M("The proxy's own log files may still have them. "
+                     + _NO_DNS["en"],
+                     "شاید هنوز در فایل‌های لاگ خود پروکسی باشند. "
+                     + _NO_DNS["fa"])})
+    return out
+
+
+@dataclass(frozen=True)
+class Gap:
+    """A time of which the log does not have everything, and why."""
+    t0: float
+    t1: float
+    text: M
+    fix: M
+    # Only DNS answers are missing: the connections of the time are there.
+    dns_only: bool = False
+    off: bool = False           # one of many (store.unrecorded)
+
+
+def log_gaps(cfg: Config, now: float | None = None) -> list[Gap]:
+    """What a search over it may miss: what the recorder has not written yet
+    (it does so once a minute) or nobody recorded, what it still reads back,
+    and what it left out. From its status file, read before the rows are."""
+    now = time.time() if now is None else now
+    st = collector.read_status(cfg) or {}
+    out: list[Gap] = []
+
+    def at(ts: float, full: bool) -> str:
+        return time.strftime("%Y-%m-%d %H:%M:%S" if full else "%H:%M:%S",
+                             time.localtime(ts))
+    try:
+        for a, b, what in store.unrecorded(cfg.activity_dir):
+            t0, t1 = (at(x, store.day_of(x) != store.day_of(now))
+                      for x in (a, b))
+            out.append(_off_gap(a, b, what == "dns", (t0, t1)))
+        until = collector.written_until(st)
+        if until is None:
+            return out              # nothing was ever recorded
+        until = min(until, now)
+        t = at(until, store.day_of(until) != store.day_of(now))
+        if recorder_state(st, cfg.activity_enabled, now)["state"] in (
+                "recording", "starting"):
+            out.append(Gap(until, math.inf, M(
+                f"What came after {t} is not in the log yet.",
+                f"آن‌چه بعد از \u2066{t}\u2069 آمده هنوز در لاگ نیست."), M(
+                "It is written once a minute: look again in a minute.",
+                "هر دقیقه یک بار نوشته می‌شود: یک دقیقهٔ دیگر دوباره نگاه "
+                "کن.")))
+        else:
+            out.append(Gap(until, math.inf, M(
+                f"The log ends at {t}: nothing is recorded now.",
+                f"لاگ در \u2066{t}\u2069 تمام می‌شود: حالا چیزی ثبت نمی‌شود."),
+                M("The top of Logs says why, and what to do.",
+                  "بالای لاگ‌ها می‌گوید چرا، و چه باید کرد.")))
+        back = st.get("read_back") or {}
+        if back.get("bytes_left"):
+            since = float(back.get("from") or 0)
+            out.append(Gap(since, float(st.get("started") or now), M(
+                "Connections of a time when nothing was recorded are still "
+                "being read from the proxy's log.",
+                "اتصال‌های وقتی که چیزی ثبت نمی‌شد هنوز دارند از لاگ پروکسی "
+                "خوانده می‌شوند."), M(
+                "Look again in some minutes. " + _NO_DNS["en"],
+                "چند دقیقهٔ دیگر دوباره نگاه کن. " + _NO_DNS["fa"])))
+        for e in back.get("left_out") or []:
+            why = _LEFT_OUT[e["why"]]
+            out.append(Gap(float(e["from"]), float(e["to"]), M(
+                f"Not all connections of this time are in the log: "
+                f"{why['en']}.",
+                f"همهٔ اتصال‌های این زمان در لاگ نیستند: {why['fa']}."), M(
+                "The proxy's own log files may still have them.",
+                "شاید هنوز در فایل‌های لاگ خود پروکسی باشند.")))
+    except (KeyError, TypeError, ValueError, AttributeError):
+        pass                        # no recorder has ever said anything
+    return out
+
+
+def _off_gap(t0: float, t1: float, dns_only: bool, said: tuple[str, str],
+             n: int = 1) -> Gap:
+    """A time when nothing was recorded; of `n`, the last one."""
+    a, b = said
+    what = ("no DNS answers were", "جواب‌های DNS ثبت نشدند") if dns_only \
+        else ("nothing was", "چیزی ثبت نشد")
+    text = M(f"Between {a} and {b} {what[0]} recorded: the recorder was off, "
+             "or could not record.",
+             f"بین \u2066{a}\u2069 و \u2066{b}\u2069 {what[1]}: ضبط‌کننده "
+             "خاموش بود یا نمی‌توانست ثبت کند.")
+    if n > 1:
+        text = M(f"At {n} times in this range {what[0]} recorded, the last "
+                 f"one from {a} to {b}: the recorder was off, or could not "
+                 "record.",
+                 f"در این بازه {i18n.fa(n)} بار {what[1]}، آخرین بار از "
+                 f"\u2066{a}\u2069 تا \u2066{b}\u2069: ضبط‌کننده خاموش بود یا "
+                 "نمی‌توانست ثبت کند.")
+    return Gap(t0, t1, text, M(
+        "That a name was not asked for then says nothing. The connections "
+        "are here: they were read from the proxy's log afterwards.",
+        "این‌که نامی آن موقع پرسیده نشده چیزی نمی‌گوید. اتصال‌ها این‌جا هستند: "
+        "بعداً از لاگ پروکسی خوانده شدند.") if dns_only else M(
+        "What is not here from then says nothing.",
+        "آن‌چه از آن موقع این‌جا نیست چیزی نمی‌گوید."), dns_only, True)
+
+
+# So many times off are said one by one; more, in one sentence.
+OFF_SAID = 3
+
+
+def gaps_in(gaps: list[Gap], t0: float, t1: float) -> list[Gap]:
+    """Those that a range (t1 not included) touches, each text once."""
+    hit = [g for g in gaps if g.t0 < t1 and g.t1 > t0]
+    offs = [g for g in hit if g.off]
+    if len(offs) > OFF_SAID:
+        last = max(offs, key=lambda g: g.t1)
+        said = tuple(time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(x))
+                     for x in (last.t0, last.t1))
+        hit = [g for g in hit if not g.off] + [_off_gap(
+            last.t0, last.t1, all(g.dns_only for g in offs), said, len(offs))]
+    seen: dict[str, Gap] = {}
+    for g in hit:
+        seen.setdefault(g.text["en"], g)
+    return list(seen.values())
+
+
 def problems(h: dict, cfg: Config) -> list[dict]:
     """What is wrong, worst first, each with what to do about it."""
     out = []
@@ -738,7 +948,27 @@ def problems(h: dict, cfg: Config) -> list[dict]:
             "خبری نداده."),
             "fix": M("See Health; the service's journal says why.",
                      "سلامت را ببین؛ ژورنال سرویس می‌گوید چرا.")})
+    if h.get("clock"):
+        c = h["clock"]
+        ahead = max(1, round(c["ahead"] / 86400))
+        left = max(1, -(-c["left"] // 3600))
+        out.append({"level": "warn", "code": "clock", "text": M(
+            f"The server's clock moved ahead by about {ahead} days, or the "
+            f"server was off for so long. {c['days']} days of the log are too "
+            "old only by that clock: they are deleted or archived in about "
+            f"{left:.0f} hours, not before.",
+            f"ساعت سرور حدود {i18n.fa(ahead)} روز جلو رفته، یا سرور همین‌قدر "
+            f"خاموش بوده. {i18n.fa(c['days'])} روز از لاگ فقط با این ساعت "
+            "زیادی قدیمی‌اند: حدود "
+            f"{i18n.fa(format(left, '.0f'))} ساعت دیگر پاک یا بایگانی "
+            "می‌شوند، نه زودتر."),
+            "fix": M("If the date is wrong, set the clock before then. If it "
+                     "is right, there is nothing to do.",
+                     "اگر تاریخ غلط است، پیش از آن ساعت را تنظیم کن. اگر درست "
+                     "است، کاری لازم نیست.")})
     out += _file_problems(h)
+    if h["enabled"]:
+        out += _read_back(h)
     stop = h["policy"]["at_limit"] == "stop"
     # With delete-oldest the log sits just under its limit for good while
     # archived days are left to delete: that is how it is meant to work.

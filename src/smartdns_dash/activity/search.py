@@ -199,9 +199,11 @@ def shown(r: dict) -> dict:
 
 def order(r: dict) -> tuple:
     """Rows in time order, and every field after the time: one total
-    order, so that a page can begin right after the last row shown."""
+    order, so that a page can begin right after the last row shown. Without
+    the count of a DNS row: it grows while its minute goes on, and the row
+    is the same one."""
     if r["kind"] == "dns":
-        rest = (r["type"], r["rcode"], int(bool(r["proxied"])), r["count"])
+        rest = (r["type"], r["rcode"], int(bool(r["proxied"])), 0)
     else:
         rest = (r["down"], r["up"], r["seconds"], r["result"])
     return (r["t"], r["ip"], r["kind"], r["name"], *rest)
@@ -543,6 +545,7 @@ class Job:
     result: dict | None = None
     error: str = ""
     cancel: threading.Event = field(default_factory=threading.Event)
+    export: bool = False
 
     def public(self) -> dict:
         return {"id": self.id, "done": self.done,
@@ -591,19 +594,22 @@ class Jobs:
 
     def run(self, owner: str, q: Query,
             work: Callable[[Callable[[], bool],
-                            Callable[[int, int], None]], dict]) -> Job:
+                            Callable[[int, int], None]], dict],
+            export: bool = False) -> Job:
         """Any search or export: `work(cancelled, progress)` returns the
-        result, in a thread of its own at the lowest priority. Two at a time
-        per session; a third cancels the oldest."""
+        result, in a thread of its own at the lowest priority. Two of each
+        at a time per session; a third cancels the oldest of its kind: a
+        search does not stop a download."""
         with self._lock:
             self._sweep()
             # Oldest first (as they were made); one already told to stop
             # is not counted again.
             mine = [j for j in self._jobs.values() if j.owner == owner
+                    and j.export == export
                     and not j.done and not j.cancel.is_set()]
             for j in mine[:max(0, len(mine) - (self.MAX_RUNNING - 1))]:
                 j.cancel.set()
-            job = Job(secrets.token_urlsafe(12), owner, q)
+            job = Job(secrets.token_urlsafe(12), owner, q, export=export)
             self._jobs[job.id] = job
 
         def go() -> None:
@@ -651,7 +657,7 @@ class Export:
             finally:
                 self._put(None, cancelled)
             return dict(self.count)
-        self.job = jobs.run(owner, q, work)
+        self.job = jobs.run(owner, q, work, export=True)
 
     def _put(self, item, cancelled: Callable[[], bool]) -> bool:
         while not cancelled():

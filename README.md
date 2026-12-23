@@ -54,7 +54,7 @@ explanation sits behind the **?** beside its title.
 | | By client | Bandwidth and connection counts over time, top clients and top destinations. Inline SVG, no chart library. |
 | **Domains** | Domain list | Every active suffix, plus duplicates, unparsable lines, and entries already covered by a broader suffix. Adding, disabling, removing duplicates and commenting out covered entries go through the guarded flow. |
 | | Compare servers | Normalized active list from both boxes, showing what exists on only one; through the paired API, SSH or paste. When paired, it can also make the other server's file identical to this one (or this one to the other's), comments and groups included. |
-| | Backups | Everything in `/root/smartdns-backups/`, diffed against current. Restoring one is a change like any other: preview, the backup's name typed, a backup of the current list first. |
+| | Backups | Everything in `/root/smartdns-backups/`, the last made first, diffed against current. Restoring one is a change like any other: preview, the backup's name typed, a backup of the current list first. |
 | **Investigate** | A client, live | Pick a client IP. One side: what sniproxy actually routed. Other side: what that client asked for that went upstream, i.e. **not** proxied. The candidate list when a game breaks. |
 | | A name | Does this hostname match an active suffix, which one, and what does `dig` return from this server right now. |
 | **History** | Problems | Conditions currently true, with durations, plus history. A check that finds several things wrong is one event with a list. A service down for an hour is one event, not one row per poll. A service that was restarted 3 times within an hour is reported too. |
@@ -528,6 +528,9 @@ smartdns-dashboard peer test
 smartdns-dashboard peer unpair                         # on each, to undo it
 ```
 
+Paired servers compare their two lists about once an hour, so a change made by
+hand on one of them shows as a problem (since 1.9.6).
+
 The settings panel says whether a pair talks through the signed API or still
 over SSH. Once both are paired, the SSH key below can go:
 [SECURITY.md](SECURITY.md#removing-the-ssh-key-once-both-are-paired).
@@ -858,9 +861,9 @@ your source address is not in it. The page says what the server sees — behind 
 proxy that is not trusted (`--trusted-proxy`) it sees the proxy, not you.
 
 **Traffic panel is empty.** Either `[history] enabled = false`, or nothing has
-been logged since the dashboard started. The startup backfill deliberately does
-not feed the traffic rollups — replaying the same connections on every restart
-would inflate the totals — so the chart begins from when the service came up.
+been logged since the dashboard first started: the chart begins then. After a
+later restart the proxy's logs are read on from where the dashboard stopped, up
+to 24 hours back, so the connections of that time are added a little later.
 
 **Events badge never clears.** Events close themselves when the condition
 clears, so a stuck one means the condition is still true. See **History →
@@ -931,6 +934,7 @@ smartdns-dashboard/
 │   ├── test_live.py            what open pages are sent
 │   ├── test_ping.py            the ping monitor: numbers, verdicts, settings
 │   ├── test_activity.py        the activity log: recording, keeping, searching
+│   ├── test_read_on.py         a restart neither loses nor doubles a connection
 │   ├── test_docs.py            examples, commands and routes in the docs are real
 │   ├── test_installer.py       install.py integrity and non-interactive flags
 │   ├── frontend.test.mjs       the page's scripts, with a pretend page (node)

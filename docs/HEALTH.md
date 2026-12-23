@@ -52,7 +52,10 @@ running is looked at again after 3 seconds. The starts in the last 24 hours come
 from the journal, found by systemd's message id, so restarts by a script count
 too. An operator can see the last journal lines from before a stop. A restart of
 dnsdist that came from a change made in this dashboard is shown, but is no
-warning.
+warning. If systemctl itself does not answer, as on a very busy machine, that is
+not "not running": after four looks in a row it is a warning that the service
+could not be checked. A service that is really down is critical at once anyway:
+the kernel says that none of its processes is left, or it does not answer.
 
 **DNS.** Five queries for random names under `example.com`, to the address
 dnsdist listens on ([dnsdist] `dns_check`). No cache can know them, so they take
@@ -88,7 +91,8 @@ Logs place, none of its rows. It is critical when the recorder cannot capture,
 is not running, has not reported within five minutes of the start, or cannot write
 (with the reason and since when), or has stopped at
 its size limit, and a warning when a day's file is damaged or could not be
-archived (it is left as it is, everything else goes on), when the
+archived (it is left as it is, everything else goes on), when the clock moved far
+ahead (nothing is deleted or archived by age for a day then, since 1.9.6), when the
 disk will not hold the days it should, when it is near its limit (not with
 `delete-oldest` while that is making room as meant, since 1.9.2), and since
 1.9.2 when the recorder lost answers lately: 100 or more in the last 15

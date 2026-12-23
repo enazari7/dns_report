@@ -178,6 +178,35 @@ def own_usage(group: str | None) -> dict:
     }
 
 
+JUMP_S = 600                # the clock was set, by more than this
+TRUST_S = 86400             # so long after that, nothing is deleted by age
+
+
+class ClockGuard:
+    """Is the clock to be trusted with deleting what is old? Not for a day
+    after it moved otherwise than the time that passed: a wrong clock, for
+    however short a time, must not throw away the history. After that it is
+    the right one."""
+
+    def __init__(self):
+        self.jumped_at = float("-inf")          # monotonic
+        self._last: tuple[float, float] | None = None
+
+    def look(self, now: float) -> None:
+        at = time.monotonic()
+        if self._last and abs((now - self._last[0])
+                              - (at - self._last[1])) > JUMP_S:
+            self.jumped_at = at
+        self._last = now, at
+
+    def distrust(self, since: float = 0) -> None:
+        """It jumped so many seconds ago."""
+        self.jumped_at = time.monotonic() - since
+
+    def trusted(self) -> bool:
+        return time.monotonic() - self.jumped_at > TRUST_S
+
+
 class Sampler:
     """Takes the samples, keeps the last hours in memory, and hands the rest
     to the history a few at a time."""
@@ -189,7 +218,7 @@ class Sampler:
         self._last: dict | None = None
         self.group = own_cgroup()
         self.limits: dict = {}
-        self.jumped_at = float("-inf")          # monotonic
+        self.clock = ClockGuard()
 
     def sample(self, now: float | None = None) -> dict | None:
         """One more. None for the first: a rate needs two."""
@@ -197,17 +226,13 @@ class Sampler:
         at, cpu, net = time.monotonic(), cpu_ticks(), network()
         own = own_usage(self.group)
         last = self._last
-        self._last = {"at": at, "cpu": cpu, "net": net, "own": own["cpu_us"],
-                      "now": now}
+        self._last = {"at": at, "cpu": cpu, "net": net, "own": own["cpu_us"]}
+        self.clock.look(now)
         self.limits = {"cpu_quota": own["quota"], "mem_max": own["limit"],
                        "service": self.group is not None}
         if last is None or at <= last["at"]:
             return None
         secs = at - last["at"]
-        # The clock jumped (by more than ten minutes) if it moved otherwise
-        # than the time that passed. Ahead, it could throw away the history.
-        if abs((now - last.get("now", now)) - secs) > 600:
-            self.jumped_at = at
         mem, root, log, ct = memory(), disk("/"), disk("/var/log"), conntrack()
         busy = ((cpu[0] - last["cpu"][0], cpu[1] - last["cpu"][1])
                 if cpu and last["cpu"] else (None, None))
@@ -255,7 +280,8 @@ class Sampler:
     def flush(self) -> None:
         rows, self._unsaved = self._unsaved, []
         if rows:
-            if time.monotonic() - self.jumped_at > 86400:
+            # The store knows more: how long nobody looked before this run.
+            if self.clock.trusted() and self.store.clock.trusted():
                 self.store.add_samples(rows)
             else:
                 self.store.add_samples(rows, prune=False)

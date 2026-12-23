@@ -64,6 +64,17 @@ def local_addresses() -> list[str]:
     return out
 
 
+def is_local(ip: str) -> bool:
+    """Is this address one of this machine's, now? No process and no packet:
+    only to an address of its own does the kernel go from that very one."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect((ip, 9))
+            return s.getsockname()[0] == ip
+    except OSError:
+        return False
+
+
 def local_addresses_v6(path: str = "/proc/net/if_inet6") -> list[str]:
     """This host's IPv6 addresses other than loopback, link-local ones too.
     Read from a file of the kernel's: no process. [] without IPv6."""

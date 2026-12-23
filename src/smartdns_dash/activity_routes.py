@@ -22,7 +22,7 @@ from collections.abc import Callable
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 
-from . import i18n, settings
+from . import bodylimit, i18n, settings
 from .activity import collector, control, interfaces, overview, search, store, views
 from .config import Config
 from .i18n import M
@@ -35,6 +35,11 @@ OPERATOR_ONLY = M("Only the operator can change how the log is kept.",
                   "فقط اپراتور می‌تواند نحوهٔ نگه‌داری لاگ را عوض کند.")
 RANGES = ("1h", "today", "yesterday", "7d", "30d", "custom")
 VIEWS = ("ip", "domain", "slice", "rows", "complaint")
+# What a search or an export, and the settings, have in their bodies.
+ASKED = {"view": str, "ip": str, "domain": str, "at": str, "window": int,
+         "range": str, "from": str, "to": str, "filters": dict}
+LIMITS = {**dict.fromkeys(("hot_days", "keep_days", "max_gb", "max_share"),
+                          bodylimit.NUMBER), "at_limit": str}
 
 
 def parse_local(value: str) -> int:
@@ -117,12 +122,15 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                                 target[:255], actor_ip=ip,
                                 detail=detail[:2000], **kw)
 
-    async def body_of(request: Request) -> dict:
+    async def body_of(sess: dict, request: Request, action: str, /,
+                      **kinds) -> dict:
+        """bodylimit.body_of; what it refuses is written down."""
         try:
-            body = await request.json()
-        except ValueError:
-            body = None
-        return body if isinstance(body, dict) else {}
+            return await bodylimit.body_of(request, **kinds)
+        except HTTPException as exc:
+            await audit(sess, request, action, "", i18n.pick(exc.detail),
+                        "refused")
+            raise
 
     def listed() -> Callable[[str], bool]:
         pf = dom.parse(cfg.domains)
@@ -219,7 +227,8 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                                       "برای شکایت آدرس لازم است.")
             test = listed()
             return view, q, lambda c, p: views.complaint(
-                base, q.ip, at, window, q.domain, test, c, p), (
+                base, q.ip, at, window, q.domain, test, c, p,
+                overview.gaps_in(overview.log_gaps(cfg), q.t0, q.t1)), (
                 f"complaint ip={q.ip} at={search._local(at)} "
                 f"+-{window // 60} min" + (f" site={q.domain}" if q.domain
                                            else ""))
@@ -243,18 +252,27 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             return view, q, lambda c, p: {**views.domain_profile(
                 base, q, f, c, p, arch), "t0": q.t0, "t1": q.t1}, what + (
                     " with archive" if arch else "")
+
+        def with_gaps(rows: Callable[[], dict]) -> dict:
+            """What of the range is not in the log, or not yet, is a note."""
+            gaps = overview.gaps_in(overview.log_gaps(cfg), q.t0, q.t1)
+            res = rows()
+            return {**res, "notes": [
+                *(M(*(f"{g.text[x]} {g.fix[x]}" for x in ("en", "fa")))
+                  for g in gaps), *(res.get("notes") or [])]}
         if view == "slice":
-            return view, q, lambda c, p: views.time_slice(
-                base, q, f, c, p, paging), what
+            return view, q, lambda c, p: with_gaps(lambda: views.time_slice(
+                base, q, f, c, p, paging)), what
         keep = None if f == views.Filters() else f.keep
-        return view, q, lambda c, p: {
-            "view": "rows", **search.search(base, q, paging, c, p, keep)}, \
+        return view, q, lambda c, p: with_gaps(lambda: {
+            "view": "rows", **search.search(base, q, paging, c, p, keep)}), \
             what + (f", rows from {offset}" if offset else "")
 
     @app.post("/api/activity/search")
     async def logs_search(request: Request, sess: dict = Depends(reader)):
         require_csrf(request, sess)
-        body = await body_of(request)
+        body = await body_of(sess, request, "logs:search", **ASKED, site=str,
+                             archive=bool, offset=int, after=str, back=list)
         try:
             view, q, work, what = plan_search(body, time.time())
         except search.BadQuery as exc:
@@ -288,7 +306,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
     async def logs_export(request: Request, sess: dict = Depends(reader)):
         """CSV of exactly what the search shows, with its filters."""
         require_csrf(request, sess)
-        body = await body_of(request)
+        body = await body_of(sess, request, "logs:export", **ASKED)
         try:
             if body.get("view") == "complaint":
                 at = parse_local(str(body.get("at") or ""))
@@ -392,7 +410,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         """What the settings would keep, and what they would delete now.
         Nothing is changed."""
         require_csrf(request, sess)
-        body = await body_of(request)
+        body = await body_of(sess, request, "activity:settings", **LIMITS)
         try:
             pol = control.policy_from(body)
         except control.Refusal as exc:
@@ -436,7 +454,8 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         """Recording on (after the capture self-test) or off (typed
         confirmation: the server's name)."""
         require_csrf(request, sess)
-        body = await body_of(request)
+        body = await body_of(sess, request, "activity:switch", on=bool,
+                             confirm=str)
         on = body.get("on")
         action = "activity:" + ("on" if on else "off")
         if not isinstance(on, bool):
@@ -462,8 +481,9 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         """How much is kept. When it deletes days at once, the server's name
         must be typed."""
         require_csrf(request, sess)
-        body = await body_of(request)
         action = "activity:settings"
+        body = await body_of(sess, request, action, **LIMITS,
+                             interfaces=(str, list), confirm=str)
         try:
             pol = control.policy_from(body)
             names = (control.interfaces_from(body.get("interfaces"))

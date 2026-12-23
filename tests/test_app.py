@@ -994,3 +994,55 @@ def test_fixed_messages_of_the_server_are_in_both_languages(tmp_path):
             *domains.build_group_plan(str(lst), "x", "explode").blockers]
     for m in said:
         assert m["fa"] and m["fa"] != m["en"], m
+
+
+# --------------------------------------------------------------------------
+# a dig without an answer (1.9.6)
+# --------------------------------------------------------------------------
+
+def test_what_dig_complains_about_is_no_answer(monkeypatch):
+    out = [(";; communications error to 192.0.2.53#53: timed out\n"
+            ";; no servers could be reached\n", 9), ("192.0.2.1\n", 0),
+           (subprocess.TimeoutExpired("dig", 4), 0),
+           (OSError(11, "Try again"), 0)]
+
+    def run(cmd, **kw):
+        said, rc = out.pop(0)
+        if isinstance(said, Exception):
+            raise said
+        return subprocess.CompletedProcess(cmd, rc, said, "")
+    monkeypatch.setattr(dnsdist.shutil, "which", lambda name: name)
+    monkeypatch.setattr(dnsdist.subprocess, "run", run)
+    got = real_dig("a.example.com", "192.0.2.53")
+    assert got["answers"] == []
+    assert got["error"]["en"].startswith("communications error to")
+    assert real_dig("a.example.com", "192.0.2.53") == {
+        "error": None, "answers": ["192.0.2.1"], "qtype": "A",
+        "server": "192.0.2.53"}
+    late = real_dig("a.example.com", "192.0.2.53")["error"]
+    assert late["en"] == "dig timed out" and late["fa"] != late["en"]
+    busy = real_dig("a.example.com", "192.0.2.53")["error"]
+    assert "could not be started" in busy["en"] and "اجرا نشد" in busy["fa"]
+
+
+def test_a_lookup_without_an_answer_does_not_say_where_the_name_goes(
+        client, stub_dig, monkeypatch):
+    ask = {"name": "sg.msdkfaas.com"}
+    nothing = client.get("/api/lookup", params=ask).json()
+    assert nothing["is_proxied"] and nothing["spoofed_now"] is False
+    assert nothing["warnings"]                  # an answer, and an empty one
+
+    late = {"error": {"en": "dig timed out", "fa": "x"}, "answers": [],
+            "qtype": "A", "server": "x"}
+    monkeypatch.setattr(dnsdist, "dig", lambda *a, **kw: dict(late))
+    ask = {"name": "x.sg.msdkfaas.com"}
+    got = client.get("/api/lookup", params=ask).json()
+    assert got["is_proxied"] and got["spoofed_now"] is None
+    # Said as what it is, and not as a config that was not applied.
+    said, = got["warnings"]
+    assert "own DNS did not answer" in said["en"]
+    assert "dig timed out" in said["en"] and "x" in said["fa"]
+    assert got["dig"]["A"]["error"]["en"] == "dig timed out"
+    said, = client.get("/api/lookup", params={
+        **ask, "resolver": "192.0.2.53"}).json()["warnings"]
+    assert said["en"].startswith("The resolver did not answer")

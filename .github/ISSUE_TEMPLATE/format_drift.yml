@@ -19,7 +19,7 @@ body:
       options:
         - sniproxy access log
         - dnsdist grepq
-        - dnsdist topQueries / showServers
+        - dnsdist showServers
         - tcpdump (port watch)
         - domains.txt
         - systemctl / proc

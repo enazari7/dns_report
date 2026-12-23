@@ -319,3 +319,21 @@ def test_one_signal_stops_the_server_while_a_page_is_open(wait_for):
     finally:
         proc.kill()
         proc.wait()
+
+
+def test_no_pretend_client_has_the_address_of_a_server():
+    servers = {world.LOCAL_IP, world.SPOOF_IP, stubs.PEER_HOST,
+               *world.UPSTREAMS, *world.EXIT_IPS.values()}
+    shown = [world.client_ip(i) for i in range(240)]
+    assert not servers & set(shown)
+    assert len(set(shown)) == len(shown)
+
+
+def test_the_changes_of_the_demo_show_most_kinds_of_a_row(demo_client):
+    rows = demo_client.get("/api/audit?limit=300").json()["entries"]
+    kinds = {(r["action"], r["outcome"]) for r in rows}
+    assert {("logs:search", "applied"), ("logs:export", "applied"),
+            ("login", "failed"), ("add", "refused"),
+            ("settings:access", "reverted")} <= kinds
+    asked = [r["target"] for r in rows if r["action"] == "logs:search"]
+    assert any(t.startswith("complaint ip=") for t in asked)

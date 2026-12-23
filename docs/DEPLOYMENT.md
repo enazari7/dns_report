@@ -85,7 +85,7 @@ SFTP client in text mode, which corrupts archives. Then verify it arrived
 intact **before** running it:
 
 ```bash
-python3 install.py --check-only
+python3 install.py --check-only      # as root also: does it take the config.ini here
 ```
 
 > `install.py` is a build artifact: the repo zipped, base64-encoded and
@@ -113,7 +113,8 @@ Either one:
    links `/usr/local/bin/smartdns-dashboard`;
 4. writes `/etc/smartdns-dashboard/config.ini`, mode 600, with a generated
    `secret_key`;
-5. asks for the dashboard password (and a label, and the peer, if interactive);
+5. asks for the dashboard password, 8 to 1024 characters (and a label, and the
+   peer, if interactive);
 6. **picks a port that is free and clear of the DNS stack**;
 7. creates `/root/smartdns-backups` and `/var/lib/smartdns-dashboard`, both 700;
 8. installs the systemd unit;
@@ -391,7 +392,7 @@ shell; both are the same code and do the same thing:
 sudo smartdns-dashboard activity on        # tests the capture, then restarts the dashboard
 sudo smartdns-dashboard activity status    # recording? where? days kept? disk?
 sudo smartdns-dashboard activity set --hot-days 30 --keep-days 183 --max-gb 20
-# optional: an account that sees Logs and nothing else; the password from a file
+# optional: an account that sees Logs and nothing else; the password, 12 characters or more, from a file
 sudo smartdns-dashboard logs-account set --password-file /root/logs-password
 ```
 
@@ -446,7 +447,8 @@ no DNS traffic at all is not an error: the recorder reports every minute
 regardless.
 
 **At the size limit** (the smaller of `max_gb` and `max_share` percent of
-the disk; default 20 GB or 15%): with `delete-oldest` the oldest archived
+the disk; default 20 GB or 15%): days that wait for the quietest hour to be
+archived are archived at once. If that is not enough, with `delete-oldest` the oldest archived
 days are deleted until it fits; with `stop` none are. Then, either way, the
 oldest fast-search days are archived early (never today); they are never
 deleted to make room. If it still does not fit, recording stops and a
@@ -512,9 +514,9 @@ for anything that needs an action, then run `smartdns-dashboard doctor`.
 
 An update, `install.py` and `smartdns-dashboard reconfigure` run one at a time:
 while one runs, the others refuse and say which one runs, since when, and its
-pid. The command-line `update` also waits for a settings change on trial to be
-kept or undone, as the Settings panel does; `install.py` refuses while one is on
-trial.
+pid. While a settings change is on trial, `update`, the Settings panel and
+`install.py` refuse too, until it is kept or undone, unless its time ran out
+while the dashboard was down: the next start undoes it.
 
 Since 1.9.1 so do the other commands that change the config and restart the
 dashboard: `activity on/off/set`, `ping set/remove`, `logs-account set/remove`
@@ -533,6 +535,9 @@ A reboot or a killed update leaves it half-way; the Settings panel then says
 
 - `download` or `backup`: nothing was replaced. Delete a half copy, if there is
   one: `rm -rf /opt/smartdns-dashboard.previous.new`.
+- `watch`: the new version is in place, runs and has answered; only the minute in
+  which it is watched was cut off. If `smartdns-dashboard status` shows it
+  running, there is nothing to do.
 - `install`, `check` or `rollback`: the simplest way back is to run an
   `install.py` again, of the version you want: `sudo python3 install.py --yes`.
   It keeps the config, the password and the history. Or put the version
@@ -603,7 +608,7 @@ The dashboard never modified anything in the DNS deployment except
 | Wrong or unknown public address | `doctor` lists every candidate; normally `SMARTDNS_PUBLIC_IP` in `smartdns.env` |
 | "Cloned server" warning | [CLONING.md](CLONING.md#the-clone-warning) |
 | DNS works but no proxy connections for a client | the router's `Permited` address-list |
-| Traffic panel empty | `[history] enabled`, and note the backfill rule |
+| Traffic panel empty | `[history] enabled`; counting begins with the first start |
 | Every apply fails with "backup failed … read-only file system" | the unit's `ReadWritePaths` must include `backup_dir` (fixed in 1.2.2 — re-run the installer). For a `backup_dir` of your own, add it with `systemctl edit smartdns-dashboard`; an upgrade replaces the unit file itself |
 
 Full explanations in the README's troubleshooting section.

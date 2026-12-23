@@ -41,12 +41,13 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 import sqlite3
 import threading
 import time
 from typing import Any
 
-from .resources import FIELDS
+from .resources import FIELDS, TRUST_S, ClockGuard
 
 SCHEMA_VERSION = 1
 
@@ -200,6 +201,18 @@ ALIVE_S = 70                    # noted at least so often, see note_alive()
 # sample or two: each one is marked. Shorter is no pause but two clock reads.
 PAUSE_LEAST_S = 2
 CLOCK_STEP_S = 60               # the clock was set, by more than this
+# How far the proxy's logs are counted (MultiTailer.state), written with the
+# counts, in one transaction; and of which runs what was logged in the pause
+# before them was counted afterwards: {start_key: from when on (0: all)}.
+LOG_POSITION = "log_position"
+READ_BACK = "traffic_read_back"
+
+# What fails now and then (a locked file, a full disk that was cleared) is said
+# in the journal; the history is called unreadable once the same thing has
+# failed so often in a row, and until it works again or is not tried any more.
+FAILS_IN_A_ROW = 2
+FAILED_KEPT_S = 2 * 3600        # more than the hour between two prunes
+FAILED_SHORT_S = 600            # of what does not say when it works again
 
 MINUTES_KEPT_S = 86400
 SAMPLES_KEPT_S = 7 * 86400
@@ -222,26 +235,68 @@ def _events(rows: list[dict]) -> list[dict]:
     return [{**r, "parts": json.loads(r.get("parts") or "[]")} for r in rows]
 
 
+def _what(sql: str) -> str:
+    """What a statement does, to know the next one like it: "INSERT audit"."""
+    table = re.search(r"\b(?:INTO|UPDATE|FROM)\s+(\w+)", sql, re.I)
+    return f"{sql.split(None, 1)[0]} {table[1] if table else ''}".strip()
+
+
 class Store:
     """SQLite-backed history. Every method is failure-tolerant by design."""
+
+    # Left by _open(): there is no history at all then.
+    _broken: str | None = None
 
     def __init__(self, path: str, retention_days: int = 14,
                  enabled: bool = True, read_only: bool = False):
         self.path = path
         self.retention_days = max(1, int(retention_days))
         self.enabled = bool(enabled) and bool(path)
-        self.error: str | None = None
+        # What does not work: (times in a row, until when that is news
+        # (monotonic), why).
+        self._failed: dict[str, tuple[int, float, str]] = {}
         self._lock = threading.Lock()
         self._conn: sqlite3.Connection | None = None
         # Only reads, beside the writer. None: they share `_conn`.
         self._rlock = threading.Lock()
         self._rconn: sqlite3.Connection | None = None
-        self._last_prune = 0.0
+        self._last_prune = float("-inf")        # monotonic
+        self.clock = ClockGuard()
         # This run, if it is noted: when it began, and the clock and the
         # monotonic time when it was last noted.
         self._run: tuple[float, float, float] | None = None
+        # The connections counted in each of the newest buckets, from the
+        # first of them on (_traffic_mark).
+        self._newest: tuple[int, dict[int, int]] | None = None
         if self.enabled:
             self._open_read_only() if read_only else self._open()
+
+    # -- what does not work --------------------------------------------
+    @property
+    def error(self) -> str | None:
+        """Why the history cannot be read or written now, if that lasts."""
+        if self._broken:
+            return self._broken
+        now = time.monotonic()
+        return next((why for n, until, why in list(self._failed.values())
+                     if n >= FAILS_IN_A_ROW and now < until), None)
+
+    @error.setter
+    def error(self, why: str | None) -> None:
+        if why:
+            self._fails("a statement", why, FAILED_SHORT_S)
+
+    def _fails(self, what: str, why: object,
+               kept: float = FAILED_KEPT_S) -> None:
+        now = time.monotonic()
+        n, until, _ = self._failed.get(what, (0, now, ""))
+        n = n + 1 if now < until else 1
+        self._failed[what] = (n, now + kept, str(why))
+        if n == 1:
+            print(f"history: {what}: {why}", flush=True)
+
+    def _works(self, what: str) -> None:
+        self._failed.pop(what, None)
 
     # -- lifecycle -----------------------------------------------------
     def _open(self) -> None:
@@ -292,10 +347,9 @@ class Store:
             except OSError:
                 pass
             self._conn = conn
-            self.error = None
         except (sqlite3.Error, OSError) as exc:
             self.enabled = False
-            self.error = f"{self.path}: {exc}"
+            self._broken = f"{self.path}: {exc}"
             return
         try:
             rconn = sqlite3.connect(self.path, check_same_thread=False,
@@ -317,7 +371,7 @@ class Store:
             self._conn.execute("SELECT 1 FROM meta LIMIT 1")
         except (sqlite3.Error, OSError) as exc:
             self.enabled = False
-            self.error = f"{self.path}: {exc}"
+            self._broken = f"{self.path}: {exc}"
 
     def close(self) -> None:
         with self._rlock:
@@ -345,9 +399,10 @@ class Store:
                 cur = self._conn.execute(sql, params)
                 if commit:
                     self._conn.commit()
-                return cur
+            self._works(_what(sql))
+            return cur
         except (sqlite3.Error, ValueError) as exc:  # also UnicodeEncodeError
-            self.error = str(exc)
+            self._fails(_what(sql), exc)
             return None
 
     def _query(self, sql: str, params: tuple = ()) -> list[dict]:
@@ -356,9 +411,10 @@ class Store:
         try:
             with self._lock:
                 rows = self._conn.execute(sql, params).fetchall()
+            self._works(_what(sql))
             return [dict(r) for r in rows]
         except (sqlite3.Error, ValueError) as exc:
-            self.error = str(exc)
+            self._fails(_what(sql), exc)
             return []
 
     def _read(self, sql: str, params: tuple = ()) -> list[dict]:
@@ -369,9 +425,10 @@ class Store:
         try:
             with self._rlock:
                 rows = self._rconn.execute(sql, params).fetchall()
+            self._works(_what(sql))
             return [dict(r) for r in rows]
         except (sqlite3.Error, ValueError) as exc:
-            self.error = str(exc)
+            self._fails(_what(sql), exc)
             return []
 
     # -- events --------------------------------------------------------
@@ -534,6 +591,7 @@ class Store:
         seen = self._query("SELECT MAX(started_at) AS at FROM service_starts "
                            "WHERE unit = ?", (RUNS,))
         last = seen[0]["at"] if seen else None
+        self._judge_clock(now, last)
         known = last is not None and last <= now and not self._query(
             "SELECT 1 FROM samples WHERE ts > ?1 AND ts <= ?2 UNION ALL "
             "SELECT 1 FROM health_checks WHERE ran_at > ?1 AND ran_at <= ?2 "
@@ -548,8 +606,29 @@ class Store:
                     "start_key NOT IN (SELECT start_key FROM service_starts "
                     "WHERE unit = ?1 ORDER BY started_at DESC LIMIT ?2)",
                     (RUNS, RUNS_KEPT))
+            self._works("this run")
         except sqlite3.Error as exc:
-            self.error = str(exc)
+            self._fails("this run", exc)
+
+    def _judge_clock(self, now: float, last: float | None) -> None:
+        """At the start: nobody saw the clock while the dashboard was off."""
+        noted = self._query("SELECT value FROM meta WHERE key = ?",
+                            ("clock_jumped",))
+        try:
+            since = now - float(noted[0]["value"])
+        except (IndexError, ValueError):
+            since = TRUST_S
+        if last is None or not 0 <= now - last < TRUST_S:
+            # Off for longer than a day, or the clock is wrong now or was
+            # wrong before. It costs nothing to delete a day later.
+            self.clock.distrust()
+            self._note_jump(now)
+        elif 0 <= since < TRUST_S:
+            self.clock.distrust(since)
+
+    def _note_jump(self, now: float) -> None:
+        self._exec("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                   ("clock_jumped", f"{now:.0f}"))
 
     def _new_run(self, now: float, known: bool) -> None:
         self._conn.execute(
@@ -591,8 +670,9 @@ class Store:
         try:
             with self._lock, self._conn:
                 self._alive()
+            self._works("this run")
         except sqlite3.Error as exc:
-            self.error = str(exc)
+            self._fails("this run", exc)
 
     def end_run(self) -> None:
         """The service stops measuring now."""
@@ -615,6 +695,26 @@ class Store:
                     and began - alive >= PAUSE_LEAST_S):
                 out.append([int(alive), int(began)])
             alive = max(last, alive or last)
+        return out
+
+    def run_key(self) -> str | None:
+        """This run's `start_key`, if it is noted."""
+        return f"{self._run[0]:.3f}" if self._run else None
+
+    def traffic_pauses(self, since: float, until: float) -> list[list[int]]:
+        """pauses(), for the traffic alone: without what the proxy's logs
+        still told afterwards."""
+        got = self._read("SELECT value FROM meta WHERE key = ?", (READ_BACK,))
+        try:
+            read = {int(float(k)): float(v) for k, v in
+                    (json.loads(got[0]["value"]) if got else {}).items()}
+        except (ValueError, TypeError, AttributeError):
+            read = {}
+        out = []
+        for at, to, *more in self.pauses(since, until):
+            upto = min(to, int(read.get(to, to)))
+            if upto - at >= PAUSE_LEAST_S:
+                out.append([at, upto, *more])
         return out
 
     # -- health checks -------------------------------------------------
@@ -671,8 +771,9 @@ class Store:
                     self._conn.execute(
                         "DELETE FROM sample_peaks WHERE day < ?",
                         ((newest - SAMPLES_KEPT_S) // 86400,))
+            self._works("the samples")
         except sqlite3.Error as exc:
-            self.error = str(exc)
+            self._fails("the samples", exc)
 
     def samples(self, since: float, step: int) -> list[dict]:
         """Averages over `step` seconds, oldest first. Nothing from the
@@ -710,8 +811,9 @@ class Store:
                     "SELECT id, ?, ? FROM ping_targets WHERE key = ?",
                     [(ts, blob, key) for key, ts, blob in rows])
                 self._alive()
+            self._works("the ping minutes")
         except (sqlite3.Error, ValueError) as exc:
-            self.error = str(exc)
+            self._fails("the ping minutes", exc)
 
     def ping_minutes(self, key: str, since: float) -> list[tuple[int, bytes]]:
         rows = self._read(
@@ -723,18 +825,23 @@ class Store:
     # -- audit ---------------------------------------------------------
     def audit(self, actor: str, action: str, outcome: str, target: str = "",
               actor_ip: str = "", detail: str = "", diff: str = "",
-              backup: str = "", now: float | None = None) -> None:
-        """Record an attempt to change something.
+              backup: str = "", now: float | None = None) -> str | None:
+        """Record an attempt to change something. Returns why it was not
+        written, None if it was.
 
         Called for refusals and failures too - "who tried to add a bare root
         and was stopped" is exactly as interesting as what succeeded.
         """
-        self._exec(
+        done = self._exec(
             "INSERT INTO audit(ts, actor, actor_ip, action, target, outcome, "
             "detail, diff, backup) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             tuple(map(_text, (now or time.time(), actor, actor_ip, action,
                               target, outcome, detail[:4000], diff[:20000],
                               backup))))
+        if done is not None:
+            return None
+        return self._broken or self._failed.get(
+            "INSERT audit", (0, 0, "no history"))[2]
 
     def audit_log(self, limit: int = 200, action: str = "",
                   actor: str = "", hide_prefix: str = "") -> list[dict]:
@@ -755,6 +862,16 @@ class Store:
         params.append(int(limit))
         return self._read(sql, tuple(params))
 
+    def sign_ins(self, most: int = 10000) -> list[dict]:
+        """Where each account has signed in from: {account, ip, ts}, once
+        each, the latest time. Failed attempts, however many, are no part of
+        it. As far back as the audit log is kept."""
+        return self._read(
+            "SELECT detail AS account, actor_ip AS ip, MAX(ts) AS ts "
+            "FROM audit WHERE action = 'login' AND outcome = 'ok' "
+            "AND actor_ip != '' GROUP BY detail, actor_ip "
+            "ORDER BY MAX(ts) DESC LIMIT ?", (int(most),))
+
     # -- domain registry -----------------------------------------------
     def note_domains(self, names: list[dict], now: float | None = None) -> None:
         """Upsert observations. Each entry: {name, upstream: bool, client: str}.
@@ -764,34 +881,40 @@ class Store:
         """
         if not self.enabled or self._conn is None or not names:
             return
-        now = now or time.time()
+        try:
+            with self._lock:
+                self._add_domains(names, now or time.time())
+                self._conn.commit()
+            self._works("the domains")
+        except sqlite3.Error as exc:
+            self._fails("the domains", exc)
+
+    def _add_domains(self, names: list[dict], now: float) -> None:
+        """In a transaction of the caller's. An entry that says when it was
+        seen (`ts`) is from before: it may not be the last."""
         rows = []
         for e in names:
             name = (e.get("name") or "").strip().lower()
             if not name:
                 continue
             up = 1 if e.get("upstream") else 0
-            rows.append((name, now, now, up, 0 if up else 1,
-                         e.get("client") or ""))
-        if not rows:
-            return
-        try:
-            with self._lock:
-                self._conn.executemany(
-                    "INSERT INTO domain_registry(name, first_seen, last_seen, "
-                    "went_upstream, was_proxied, last_client) "
-                    "VALUES (?, ?, ?, ?, ?, ?) "
-                    "ON CONFLICT(name) DO UPDATE SET "
-                    "  last_seen = excluded.last_seen, "
-                    "  first_seen = MIN(first_seen, excluded.first_seen), "
-                    "  times_seen = times_seen + 1, "
-                    "  went_upstream = went_upstream + excluded.went_upstream, "
-                    "  was_proxied = was_proxied + excluded.was_proxied, "
-                    "  last_client = excluded.last_client",
-                    rows)
-                self._conn.commit()
-        except sqlite3.Error as exc:
-            self.error = str(exc)
+            at = e.get("ts") or now
+            rows.append((name, at, up, 0 if up else 1, e.get("client") or "",
+                         0 if e.get("ts") else 1))
+        self._conn.executemany(
+            "INSERT INTO domain_registry(name, first_seen, last_seen, "
+            "went_upstream, was_proxied, last_client) "
+            "VALUES (?1, ?2, ?2, ?3, ?4, ?5) "
+            "ON CONFLICT(name) DO UPDATE SET "
+            "  last_client = CASE WHEN ?6 OR ?2 >= last_seen "
+            "    THEN ?5 ELSE last_client END, "
+            "  last_seen = CASE WHEN ?6 OR ?2 >= last_seen "
+            "    THEN ?2 ELSE last_seen END, "
+            "  first_seen = MIN(first_seen, excluded.first_seen), "
+            "  times_seen = times_seen + 1, "
+            "  went_upstream = went_upstream + excluded.went_upstream, "
+            "  was_proxied = was_proxied + excluded.was_proxied",
+            rows)
 
     def domain_first_seen(self, name: str) -> float | None:
         rows = self._query(
@@ -813,16 +936,89 @@ class Store:
         return self._read(sql, tuple(params))
 
     # -- traffic rollups -----------------------------------------------
-    def add_traffic(self, records: list[dict],
-                    now: float | None = None) -> None:
-        """Fold access-log records into time buckets.
+    def log_position(self) -> dict | None:
+        """How far the proxy's logs are counted, as add_traffic() was told.
+        None when that is not known, or when somebody else has counted
+        connections since: a version before 1.9.6, which begins at the end
+        of the logs and says nothing. Its counts are in the newest buckets,
+        or in new rows."""
+        got = self._query("SELECT value FROM meta WHERE key = ?",
+                          (LOG_POSITION,))
+        try:
+            state = json.loads(got[0]["value"])
+            first = int(state["counted"]["from"])
+            if not (isinstance(state["live"], dict)
+                    and isinstance(state["back"], dict)):
+                return None
+        except (IndexError, KeyError, ValueError, TypeError):
+            return None
+        try:
+            with self._lock:
+                self._newest = None
+                return (state if self._traffic_mark(first)
+                        == state["counted"] else None)
+        except sqlite3.Error as exc:
+            self.error = str(exc)
+            return None
+
+    @staticmethod
+    def forget_log_position(path: str) -> None:
+        """The history is off, on purpose: what the proxy logs meanwhile is
+        not counted when it is on again."""
+        if not path or not os.path.isfile(path):
+            return
+        try:
+            conn = sqlite3.connect(path, timeout=5.0)
+            try:
+                with conn:
+                    conn.execute("DELETE FROM meta WHERE key = ?",
+                                 (LOG_POSITION,))
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            pass                    # not a history
+
+    def _traffic_mark(self, first: int, more: dict[int, int] | None = None
+                      ) -> dict:
+        """What somebody else who counts connections changes: how many there
+        are in each bucket from `first` on (`more`: just added), and the
+        last row of both tables. With the lock."""
+        if self._newest is None or first < self._newest[0]:
+            sums = dict(tuple(r) for r in self._conn.execute(
+                "SELECT bucket, SUM(conns) FROM traffic WHERE bucket >= ? "
+                "GROUP BY bucket", (first,)))
+        else:
+            sums = {b: n for b, n in self._newest[1].items() if b >= first}
+            for b, n in (more or {}).items():
+                if b >= first:
+                    sums[b] = sums.get(b, 0) + n
+        self._newest = (first, sums)
+        return {"from": first, "conns": {str(b): sums[b]
+                                         for b in sorted(sums)},
+                "rows": [self._conn.execute(
+                    f"SELECT MAX(rowid) FROM {t}").fetchone()[0]
+                    for t in ("traffic", "sni_traffic")]}
+
+    def add_traffic(self, records: list[dict], now: float | None = None,
+                    logs: dict | None = None, names: list[dict] | None = None,
+                    read_back: dict[str, float] | None = None) -> bool:
+        """Fold access-log records into time buckets. False: nothing of it
+        was written.
+
+        With them, in the same transaction: `logs`, how far the proxy's logs
+        are read with these records, so that the next run goes on there and
+        none is counted twice or left out; `names` for the domain registry;
+        `read_back`, the runs before which the logs are now counted (see
+        READ_BACK).
 
         Individual connections are never stored - only per-bucket totals. That
         keeps the file small and makes it structurally unable to serve as a
         per-connection log of who went where.
         """
-        if not self.enabled or self._conn is None or not records:
-            return
+        if not self.enabled or self._conn is None:
+            return False
+        if not records and logs is None:
+            return True
         by_client: dict[tuple[int, str], list[int]] = {}
         by_sni: dict[tuple[int, str], list[int]] = {}
         for r in records:
@@ -847,8 +1043,12 @@ class Store:
             acc2[2] += fo
             acc2[3] += to
 
+        added: dict[int, int] = {}
+        for (bucket, _), acc in by_client.items():
+            added[bucket] = added.get(bucket, 0) + acc[0]
+        before = self._newest
         try:
-            with self._lock:
+            with self._lock, self._conn:        # one transaction
                 self._conn.executemany(
                     "INSERT INTO traffic(bucket, client_ip, conns, problems, "
                     "from_origin, to_origin) VALUES (?, ?, ?, ?, ?, ?) "
@@ -867,9 +1067,45 @@ class Store:
                     "  from_origin = from_origin + excluded.from_origin, "
                     "  to_origin = to_origin + excluded.to_origin",
                     [(b, s, *v) for (b, s), v in by_sni.items()])
-                self._conn.commit()
-        except sqlite3.Error as exc:
-            self.error = str(exc)
+                if names:
+                    self._add_domains(names, now or time.time())
+                if logs is None:
+                    self._newest = None
+                else:
+                    self._keep_position(logs, added, now or time.time())
+                if read_back:
+                    self._note_read_back(read_back)
+            self._works("the traffic")
+            return True
+        except (sqlite3.Error, ValueError) as exc:
+            with self._lock:
+                if self._conn is not None and self._conn.in_transaction:
+                    self._conn.rollback()   # or the next commit writes it
+                self._newest = before
+            self._fails("the traffic", exc)
+            return False
+
+    def _keep_position(self, logs: dict, added: dict[int, int],
+                       now: float) -> None:
+        # What comes later is in these buckets: rows are counted by the
+        # second in which the proxy wrote them.
+        first = int(now // BUCKET_SECONDS - 2) * BUCKET_SECONDS
+        self._conn.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+            (LOG_POSITION, json.dumps(
+                {**logs, "counted": self._traffic_mark(first, added)})))
+
+    def _note_read_back(self, runs: dict[str, float]) -> None:
+        got = self._conn.execute("SELECT value FROM meta WHERE key = ?",
+                                 (READ_BACK,)).fetchone()
+        try:
+            have = {**(json.loads(got[0]) if got else {}), **runs}
+        except (ValueError, TypeError):
+            have = dict(runs)
+        keep = sorted(have, key=float)[-RUNS_KEPT:]
+        self._conn.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+            (READ_BACK, json.dumps({k: have[k] for k in keep})))
 
     def traffic_series(self, hours: float = 6, client_ip: str = "",
                        buckets: int = 0) -> list[dict]:
@@ -942,18 +1178,25 @@ class Store:
 
         Retention is short on purpose: per-address totals do not get more
         meaningful with age, and a long history invites treating this as an
-        accounting record, which it is not.
+        accounting record, which it is not. For a day after the clock was
+        set, nothing goes: see resources.ClockGuard.
         """
-        now = time.time()
-        if not force and now - self._last_prune < 3600:
+        now, at = time.time(), time.monotonic()
+        before = self.clock.jumped_at
+        self.clock.look(now)
+        if self.clock.jumped_at != before:
+            self._note_jump(now)
+        # By the time that passed: a clock that was ahead would have the
+        # next one wait until it is that late again.
+        if not force and (at - self._last_prune < 3600
+                          or not self.clock.trusted()):
             return {"skipped": True}
-        self._last_prune = now
+        self._last_prune = at
         cutoff = now - self.retention_days * 86400
         bucket_cutoff = int(cutoff)
         out = {}
+        out.update(self._prune_traffic(bucket_cutoff))
         for table, col, val in (
-            ("traffic", "bucket", bucket_cutoff),
-            ("sni_traffic", "bucket", bucket_cutoff),
             ("audit", "ts", cutoff),
             ("ping_minutes", "ts", bucket_cutoff),
         ):
@@ -975,6 +1218,41 @@ class Store:
         cur = self._exec("DELETE FROM domain_registry WHERE last_seen < ?",
                          (now - 365 * 86400,))
         out["domain_registry"] = cur.rowcount if cur is not None else 0
+        return out
+
+    def _prune_traffic(self, cutoff: int) -> dict:
+        """With the newest rows gone, what is kept beside the logs' position
+        to know them by (_traffic_mark) changes, in the same transaction."""
+        out = {"traffic": 0, "sni_traffic": 0}
+        if not self.enabled or self._conn is None:
+            return out
+        before = self._newest
+        try:
+            with self._lock, self._conn:
+                for table in out:
+                    out[table] = self._conn.execute(
+                        f"DELETE FROM {table} WHERE bucket < ?",
+                        (cutoff,)).rowcount
+                got = self._conn.execute(
+                    "SELECT value FROM meta WHERE key = ?",
+                    (LOG_POSITION,)).fetchone()
+                # Only one that this process has kept, or found to be right.
+                if got and before is not None and any(out.values()):
+                    state = json.loads(got[0])
+                    self._newest = None
+                    state["counted"] = self._traffic_mark(
+                        int(state["counted"]["from"]))
+                    self._conn.execute(
+                        "UPDATE meta SET value = ? WHERE key = ?",
+                        (json.dumps(state), LOG_POSITION))
+            self._works("the old traffic")
+        except (sqlite3.Error, ValueError, KeyError, TypeError) as exc:
+            with self._lock:
+                if self._conn is not None and self._conn.in_transaction:
+                    self._conn.rollback()
+                self._newest = before
+            self._fails("the old traffic", exc)
+            return {"traffic": 0, "sni_traffic": 0}
         return out
 
     def stats(self) -> dict:
@@ -1016,10 +1294,12 @@ class NullStore(Store):
         self.path = ""
         self.retention_days = 0
         self.enabled = False
-        self.error = None
+        self._failed = {}
         self._lock = threading.Lock()
         self._conn = None
         self._rlock = threading.Lock()
         self._rconn = None
-        self._last_prune = 0.0
+        self._last_prune = float("-inf")
+        self.clock = ClockGuard()
         self._run = None
+        self._newest = None

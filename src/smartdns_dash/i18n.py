@@ -70,8 +70,16 @@ def size(n: float) -> Msg:
 
 def failed_with(en: str, fa: str, why: object) -> Msg:
     """A sentence of ours, then what a program or the system said, which
-    has no translation: isolated in the Persian one."""
-    return M(f"{en}: {why}", f"{fa}: {ltr(why)}")
+    has no translation: isolated in the Persian one. `why` may be a message
+    of ours as well."""
+    return M(f"{en}: {pick(why) if isinstance(why, dict) else why}",
+             f"{fa}: {fa_part(why)}")
+
+
+def fa_part(what: object) -> str:
+    """Something inside a Persian sentence: a message of ours in Persian,
+    anything else as it is, isolated."""
+    return what["fa"] if isinstance(what, dict) else ltr(what)
 
 
 def pick(msg: Msg | str | None, lang: str = DEFAULT_LANG) -> str:
@@ -80,6 +88,21 @@ def pick(msg: Msg | str | None, lang: str = DEFAULT_LANG) -> str:
     if isinstance(msg, str):
         return msg
     return msg.get(lang) or msg.get("en") or ""
+
+
+def other_words(text: str) -> str:
+    """The Persian of a text that was written down in English only (a row of
+    the audit log), if it is one of the fixed ones of this file, or several
+    of them put together with " | ". Else nothing: one with a name or a
+    number in it is not known here."""
+    if not _FIXED:
+        _FIXED.update((v["en"], v["fa"]) for v in list(globals().values())
+                      if isinstance(v, dict) and set(v) == {"en", "fa"})
+    said = [_FIXED.get(part) for part in (text or "").split(" | ")]
+    return " | ".join(said) if all(said) else ""
+
+
+_FIXED: dict[str, str] = {}
 
 
 def pick_all(msgs: list[Msg | str] | None,
@@ -379,11 +402,11 @@ def unknown_start(unit: str) -> Msg:
              f"زمان شروع {unit} نامعلوم است — آیا در حال اجراست؟")
 
 
-def portwatch_known_bad(port: int, count: int, what: str) -> Msg:
+def portwatch_known_bad(port: int, count: int, what: Msg) -> Msg:
     return M(
-        f"{count} unanswered SYNs to :{port} - {what}. Do NOT proxy this "
-        "host; it must stay on the direct path.",
-        f"{count} بسته‌ی SYN بی‌پاسخ به پورت {port} — {what}. این میزبان را "
+        f"{count} unanswered SYNs to :{port} - {what['en']}. Do NOT proxy "
+        "this host; it must stay on the direct path.",
+        f"{fa(count)} بسته‌ی SYN بی‌پاسخ به پورت {port} — {what['fa']}. این میزبان را "
         "پروکسی نکن؛ باید روی مسیر مستقیم بماند.")
 
 
@@ -393,7 +416,7 @@ def portwatch_unknown(port: int, count: int) -> Msg:
         "so if this is the game's real data channel, adding a domain will not "
         "help - the traffic never reaches sniproxy. Check whether the port is "
         "blocked upstream instead.",
-        f"{count} بسته‌ی SYN بی‌پاسخ به پورت {port}. sniproxy فقط روی ۸۰ و ۴۴۳ "
+        f"{fa(count)} بسته‌ی SYN بی‌پاسخ به پورت {port}. sniproxy فقط روی ۸۰ و ۴۴۳ "
         "گوش می‌دهد، پس اگر این کانال دادهٔ واقعی بازی است، اضافه‌کردن دامنه "
         "کمکی نمی‌کند — ترافیک هرگز به sniproxy نمی‌رسد. در عوض بررسی کن آیا "
         "پورت در بالادست بسته شده.")
@@ -792,9 +815,9 @@ PW_OFF = M(
     "می‌کند، پس فقط با روشن‌کردن عمدی کار می‌کند")
 
 
-def portwatch_failed(why: object) -> Msg:
-    return M(f"The port watch could not start: {why}",
-             f"پایش پورت شروع نشد: {ltr(why)}")
+def portwatch_failed(why: Msg) -> Msg:
+    return M(f"The port watch could not start: {why['en']}",
+             f"پایش پورت شروع نشد: {why['fa']}")
 
 
 def peer_failed(why: object) -> Msg:

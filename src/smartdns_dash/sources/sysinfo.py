@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import threading
 import time
 from collections.abc import Callable, Sequence
 
@@ -28,6 +29,11 @@ _CLK_TCK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
 # The two times come from different clocks, and an apply restarts sniproxy
 # right after it wrote the file.
 STALE_TOLERANCE_S = 0.5
+
+# systemctl is a program, and on a busy machine it may end late or not at all.
+# So many polls in a row without an answer about a unit, and it is said that
+# its state is not known; until then the last one known stands.
+UNSURE_AFTER = 4
 
 
 def process_start_time(pid: int) -> float | None:
@@ -54,20 +60,30 @@ def process_start_time(pid: int) -> float | None:
     return time.time() - age
 
 
-def _systemctl_show(unit: str, props: Sequence[str]) -> dict[str, str]:
-    return next(iter(show_units([unit], props)), {})
-
-
 def show_units(units: Sequence[str], props: Sequence[str],
-               run: Callable | None = None) -> list[dict[str, str]]:
-    """The same properties of several units, in one process. [] if systemctl
-    does not answer."""
-    cmd = ["systemctl", "show", *units, "-p", ",".join(props)]
+               run: Callable | None = None) -> list[dict[str, str] | None]:
+    """The same properties of several units, in one process: one entry for
+    each, None where systemctl did not say. A unit that does not exist is an
+    answer (LoadState=not-found)."""
+    units = list(units)
     try:
-        proc = (run or subprocess.run)(cmd, capture_output=True, text=True,
-                                       timeout=10)
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        return []
+        got = _show(units, props, run)
+        if len(units) == 1:
+            return [got[0] if got else None]
+        if len(got) != len(units):
+            # A name that systemctl refuses ends its answer there, and what
+            # comes after it is missing. So each one alone.
+            return [next(iter(_show([u], props, run)), None) for u in units]
+        return list(got)
+    except (OSError, subprocess.TimeoutExpired):
+        return [None] * len(units)
+
+
+def _show(units: list[str], props: Sequence[str],
+          run: Callable | None) -> list[dict[str, str]]:
+    cmd = ["systemctl", "show", *units, "-p", ",".join(props)]
+    proc = (run or subprocess.run)(cmd, capture_output=True, text=True,
+                                   timeout=10)
     out = []
     # An empty line between two units.
     for block in (proc.stdout or "").split("\n\n"):
@@ -119,7 +135,10 @@ def unit_state(active: str, sub: str, pid: int,
       mute        its process runs, but it does not answer
       unmanaged   it answers, although systemd says it is not running
       down        not running, and nothing says otherwise
+      unknown     systemd did not say, and it was not found to be silent
     """
+    if active in ("", "unknown"):
+        return "mute" if answering is False else "unknown"
     if ((active == "active" and sub == "running") or active == "reloading"):
         return "mute" if answering is False else "up"
     if active == "activating" and sub == "start-post" and pid:
@@ -130,22 +149,28 @@ def unit_state(active: str, sub: str, pid: int,
     return "down"
 
 
+_STATUS = ("ActiveState", "SubState", "MainPID", "ActiveEnterTimestamp",
+           "NRestarts", "Result", "ExecMainStatus",
+           "ExecMainStartTimestampMonotonic")
+
+
 def service_status(unit: str) -> dict:
-    props = _systemctl_show(unit, [
-        "ActiveState", "SubState", "MainPID", "ActiveEnterTimestamp",
-        "NRestarts", "Result", "ExecMainStatus",
-        "ExecMainStartTimestampMonotonic",
-    ])
+    return _status(unit, show_units([unit], _STATUS)[0] or {})
+
+
+def _status(unit: str, props: dict[str, str]) -> dict:
     pid = _number(props, "MainPID")
     started = process_start_time(pid) if pid else None
     main_us = _number(props, "ExecMainStartTimestampMonotonic")
     # Names one start of the main process, whatever the clock does later.
     start_key = (f"{_boot_id()}:{main_us}" if main_us
                  else f"{_boot_id()}:pid{pid}" if pid else "")
+    active, sub = props.get("ActiveState") or "unknown", props.get(
+        "SubState", "")
     return {
         "unit": unit,
-        "active_state": props.get("ActiveState", "unknown"),
-        "sub_state": props.get("SubState", ""),
+        "active_state": active,
+        "sub_state": sub,
         "pid": pid,
         "started_at": started,
         "started_text": props.get("ActiveEnterTimestamp", ""),
@@ -155,8 +180,7 @@ def service_status(unit: str) -> dict:
         # The last start of the main process, even if it has ended since.
         "last_start": _wall_clock(main_us) or started,
         "start_key": start_key,
-        **judged(props.get("ActiveState", "unknown"),
-                 props.get("SubState", ""), pid),
+        **judged(active, sub, pid),
     }
 
 
@@ -164,7 +188,167 @@ def judged(active: str, sub: str, pid: int,
            answering: bool | None = None) -> dict:
     state = unit_state(active, sub, pid, answering)
     return {"state": state, "answering": answering,
-            "healthy": state in ("up", "post_start")}
+            # Not known, and yet it answers: that is what clients need.
+            "healthy": state in ("up", "post_start")
+            or (state == "unknown" and answering is True)}
+
+
+def _start_ticks(pid: int) -> str | None:
+    """When a process started, in the kernel's own count: together with its
+    number it names one process, also if the clock is set. None if it has
+    ended, also when nobody has collected it yet."""
+    try:
+        with open(f"/proc/{pid}/stat", encoding="ascii",
+                  errors="replace") as fh:
+            f = fh.read().rpartition(")")[2].split()
+        return None if f[0] in "ZX" else f[19]
+    except (OSError, IndexError):
+        return None
+
+
+def _unit_of(pid: int | str) -> str | None:
+    """The systemd service a process belongs to, from its cgroup."""
+    try:
+        with open(f"/proc/{pid}/cgroup", encoding="utf-8",
+                  errors="replace") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        _, _, rest = line.partition(":")
+        controller, _, path = rest.partition(":")
+        if controller not in ("", "name=systemd"):
+            continue
+        parts = path.split("/")
+        # A user's own services are not the machine's.
+        if any(p.startswith("user@") for p in parts):
+            return None
+        for part in parts:
+            if part.endswith(".service"):
+                return part
+    return None
+
+
+def running_units() -> dict[str, list[int]] | None:
+    """Every service that has a process, and which: what the kernel says,
+    for when systemctl does not. None: cannot tell on this machine."""
+    if not os.path.isdir("/run/systemd/system"):
+        return None
+    out: dict[str, list[int]] = {}
+    try:
+        pids = [int(p) for p in os.listdir("/proc") if p.isdigit()]
+    except OSError:
+        return None
+    if 1 not in pids:                       # not the whole machine
+        return None
+    for pid in pids:
+        unit = _unit_of(pid)
+        if unit and _start_ticks(pid):
+            out.setdefault(unit, []).append(pid)
+    # This runs as a service itself, or beside some: none at all means that
+    # they cannot be seen from here.
+    return out or None
+
+
+_UNIT_DIRS = ("/etc/systemd/system", "/run/systemd/system",
+              "/usr/lib/systemd/system", "/lib/systemd/system")
+
+
+def _names_of(unit: str) -> set[str]:
+    """A unit's file name, and the one it is only another name for."""
+    name = unit if "." in unit else unit + ".service"
+    out = {name}
+    for folder in _UNIT_DIRS:
+        path = os.path.join(folder, name)
+        if os.path.islink(path):
+            target = os.path.basename(os.path.realpath(path))
+            if target.endswith(".service"):     # not /dev/null: masked
+                out.add(target)
+    return out
+
+
+class UnitWatch:
+    """The state of the watched units, asked again and again, in one process
+    for all of them.
+
+    Not known is not down: when systemctl does not answer, the last known
+    state stands, for UNSURE_AFTER polls, and after that the state is
+    "unknown". But a service that has no process left is down whether or not
+    systemctl says so, and that is known at once from the kernel. Each status
+    also has
+      misses    polls in a row without an answer
+      unsure    so many that it should be said
+      known_at  when systemd last answered about it, None if never
+      alive     without an answer: does it have a process? None: cannot tell
+      pids      those processes, if they are not the one systemd had named
+      stopped   systemd's last word was that it does not run
+    """
+
+    def __init__(self, patience: int = UNSURE_AFTER):
+        self.patience = patience
+        # its status, the start of its process, the service that one is in
+        self._last: dict[str, tuple[dict, str | None, str | None]] = {}
+        self._misses: dict[str, int] = {}
+        # An applied change refreshes the status while a poll may be running.
+        self._lock = threading.Lock()
+
+    def look(self, units: Sequence[str], between: bool = False) -> list[dict]:
+        """`between`: a look between two polls, for a page or after a change.
+        That one does not count as another miss."""
+        units = list(units)
+        shown = [p if p and p.get("ActiveState") else None
+                 for p in show_units(units, _STATUS)]
+        running = running_units() if None in shown else None
+        with self._lock:
+            return [self._one(unit, props) if props
+                    else self._unanswered(unit, running, between)
+                    for unit, props in zip(units, shown, strict=True)]
+
+    def _one(self, unit: str, props: dict[str, str]) -> dict:
+        sv = {**_status(unit, props), "misses": 0, "unsure": False,
+              "known_at": time.time(), "alive": None, "pids": [],
+              "stopped": False}
+        self._misses[unit] = 0
+        pid = sv["pid"]
+        self._last[unit] = (dict(sv), _start_ticks(pid) if pid else None,
+                            _unit_of(pid) if pid else None)
+        return sv
+
+    def _unanswered(self, unit: str, running: dict[str, list[int]] | None,
+                    between: bool) -> dict:
+        n = self._misses[unit] = max(1, self._misses.get(unit, 0)
+                                     + (0 if between else 1))
+        unsure = n >= self.patience
+        was, ticks, service = self._last.get(unit) or (
+            {**_status(unit, {}), "known_at": None, "pids": []}, None, None)
+        sv = {**was, "misses": n, "unsure": unsure, "alive": None}
+        ended = False
+        if sv["pid"] and ticks and _start_ticks(sv["pid"]) == ticks:
+            started = process_start_time(sv["pid"])
+            sv.update(alive=True, started_at=started, uptime_s=(
+                time.time() - started if started else None))
+        else:
+            if running is not None:
+                sv["pids"] = [p for name in _names_of(unit) | {service}
+                              for p in running.get(name or "", ())]
+                sv["alive"] = bool(sv["pids"])
+            else:
+                ended = bool(sv["pid"])     # that much is known
+            if sv["pid"] or not was["known_at"]:
+                # What systemd said last cannot be true any more, or it never
+                # said anything.
+                sv.update(pid=0, started_at=None, uptime_s=None, start_key="",
+                          active_state="unknown", sub_state="")
+        sv["stopped"] = unit_state(sv["active_state"], sv["sub_state"],
+                                   sv["pid"]) == "down"
+        if sv["stopped"]:
+            pass
+        elif sv["alive"] is False or ended:
+            sv.update(active_state="inactive", sub_state="no process")
+        elif unsure:
+            sv.update(active_state="unknown", sub_state="")
+        sv.update(judged(sv["active_state"], sv["sub_state"], sv["pid"]))
+        return sv
 
 
 def accepts_connections(pid: int, port: int = 443) -> bool | None:
@@ -172,7 +356,8 @@ def accepts_connections(pid: int, port: int = 443) -> bool | None:
     or else does process `pid` listen on any port at all?
 
     Read from the kernel's tables. Connecting instead would leave a nameless,
-    failed connection in sniproxy's log every time. None: cannot tell.
+    failed connection in sniproxy's log every time. None: cannot tell. With
+    `port` 0 only what `pid` itself listens on counts.
     """
     sockets, known = set(), False
     for table in ("/proc/net/tcp", "/proc/net/tcp6"):
@@ -212,8 +397,16 @@ def before_last_stop(unit: str, lines: int = 10) -> dict:
     The unit's own log only says that systemd stopped it. Who asked for it
     (a timer, a cron job, somebody's shell) is in the lines before that.
     """
-    props = _systemctl_show(unit, ["ActiveExitTimestampMonotonic",
-                                   "InactiveEnterTimestampMonotonic"])
+    props = show_units([unit], ["ActiveExitTimestampMonotonic",
+                                "InactiveEnterTimestampMonotonic"])[0]
+    if props is None:
+        # Not the same as a unit that was never stopped.
+        return {"unit": unit, "stopped_at": None, "lines": [],
+                "error": i18n.M(
+                    f"systemctl did not answer, so it is not known when "
+                    f"{unit} was last stopped. Try again.",
+                    f"systemctl جواب نداد، پس معلوم نیست {unit} آخرین بار کِی "
+                    "متوقف شده. دوباره امتحان کن.")}
     leaving = _number(props, "ActiveExitTimestampMonotonic")
     stopped = _number(props, "InactiveEnterTimestampMonotonic")
     # "Active" ends when the stop begins, which is the moment we want. A unit

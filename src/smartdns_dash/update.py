@@ -23,14 +23,13 @@ try:
 except ImportError:                         # not on Windows
     fcntl = None                            # type: ignore[assignment]
 
-from . import __version__, identity, oplock, settings, updater
-from .config import Config
-from .i18n import M, Msg
+from . import __version__, identity, oplock, updater
+from .config import Config, ConfigError, load
+from .i18n import RLM, M, Msg, ltr
 from .updater import UpdateError
 
 UNIT = "smartdns-dashboard-update"
 CHECK_EVERY_S = 3600
-STAGES = ("start", "download", "backup", "install", "check", "rollback")
 
 
 def as_tuple(version: str) -> tuple[int, ...]:
@@ -78,7 +77,8 @@ class Checker:
         try:
             latest = source.latest()
             if not as_tuple(latest):
-                raise UpdateError("the latest release has no version number")
+                raise UpdateError("the latest release has no version number",
+                                  "آخرین نسخه شمارهٔ نسخه ندارد")
             got["latest"] = latest
             got["newer"] = as_tuple(latest) > as_tuple(self.current)
             if got["newer"]:
@@ -86,7 +86,7 @@ class Checker:
                     source.read(latest, "CHANGELOG.md", updater.MB).decode(
                         "utf-8", "replace"), self.current, latest)
         except UpdateError as exc:
-            got["error"] = str(exc)
+            got["error"] = exc.msg
         return got
 
 
@@ -94,24 +94,37 @@ class Checker:
 # a run
 # ----------------------------------------------------------------------
 
-def _unit_active() -> bool:
-    try:
-        return subprocess.run(["systemctl", "is-active", "--quiet", UNIT],
-                              capture_output=True, timeout=10).returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
+def _unit_active() -> bool | None:
+    """None: systemctl did not say."""
+    return identity.is_active(UNIT, timeout=10)
+
+
+def _nobody_runs(run: dict) -> bool:
+    """Is the updater of this run gone? Only a definite no says so, or that
+    its unit would have ended itself long ago (RuntimeMaxSec)."""
+    active = _unit_active()
+    if active is None:
+        return time.time() - run["started"] > updater.RUNTIME_MAX_S + 300
+    return not active
+
+
+def _state(cfg: Config) -> dict:
+    with open(os.path.join(folder(cfg), "state.json"),
+              encoding="utf-8") as fh:
+        return json.load(fh)
 
 
 def last_run(cfg: Config) -> dict | None:
     """How the update is going or how it went, from its state file."""
     try:
-        with open(os.path.join(folder(cfg), "state.json"),
-                  encoding="utf-8") as fh:
-            run = json.load(fh)
+        run = _state(cfg)
         if (run["result"] is None and time.time() - run["updated"] > 5
-                and not _unit_active()):
-            # A reboot, for one. Nobody is left to say how it ended.
-            run["result"] = "interrupted"
+                and _nobody_runs(run)):
+            # A reboot, for one. Or it has just said how it ended, and its
+            # unit was gone before it was asked about: so look once more.
+            before, run = run["started"], _state(cfg)
+            if run["result"] is None and run["started"] == before:
+                run["result"] = "interrupted"
         run["running"] = run["result"] is None
         return run
     except (OSError, ValueError, KeyError, TypeError):
@@ -184,14 +197,33 @@ def unavailable() -> Msg | None:
     return None
 
 
+def config_problem(cfg: Config) -> Msg | None:
+    """config.ini was changed and does not load any more, not even in this
+    version. The new version has rules of its own: they are asked after the
+    download, before anything is replaced (install.py --check-only), and not
+    earlier, because that runs what was downloaded. So this stops nothing."""
+    try:
+        load(cfg.path)
+    except (ConfigError, OSError) as exc:
+        why = " ".join(str(exc).split()).rstrip(".")
+        return M(f"config.ini does not load any more: {why}. If the new "
+                 "version does not take it either, the update stops and "
+                 "nothing is changed.",
+                 f"{RLM}config.ini دیگر بار نمی‌شود: {ltr(why)}. اگر نسخهٔ تازه هم "
+                 "آن را قبول نکند، به‌روزرسانی می‌ایستد و چیزی تغییر نمی‌کند.")
+    return None
+
+
 def start(cfg: Config, version: str, by: str) -> None:
     """Start the update in a unit of its own. Raises UpdateError, and
     oplock.Busy while an install or reconfigure runs."""
     if not as_tuple(version):
-        raise UpdateError(f"{version!r} is not a version number")
+        raise UpdateError(f"{version!r} is not a version number",
+                          f"{ltr(version)} شمارهٔ نسخه نیست")
     if as_tuple(version) <= as_tuple(__version__):
         raise UpdateError(f"{version} is not newer than {__version__}, which "
-                          "is installed")
+                          "is installed", f"{ltr(version)} از "
+                          f"{ltr(__version__)} که نصب است تازه‌تر نیست")
     # Until the unit has started: the updater in it waits for it, then holds
     # it to the end.
     with oplock.held("update", version):
@@ -199,11 +231,22 @@ def start(cfg: Config, version: str, by: str) -> None:
 
 
 def _start(cfg: Config, version: str, by: str) -> None:
-    if _unit_active():
-        raise UpdateError(f"an update is running already ({UNIT} is active)")
+    active = _unit_active()
+    if active is None:
+        raise UpdateError(
+            "systemctl does not answer, so it is not known whether an update "
+            "is running, and none was started. Try again in a moment.",
+            "systemctl جواب نمی‌دهد، پس معلوم نیست به‌روزرسانی‌ای در حال "
+            "اجراست یا نه، و چیزی شروع نشد. کمی بعد دوباره امتحان کن.")
+    if active:
+        raise UpdateError(f"an update is running already ({UNIT} is active)",
+                          "یک به‌روزرسانی همین حالا در حال اجراست "
+                          f"({ltr(UNIT)} فعال است)")
     run = last_run(cfg)
     if run and run["running"]:
-        raise UpdateError(f"an update to {run['version']} is running already")
+        raise UpdateError(f"an update to {run['version']} is running already",
+                          f"به‌روزرسانی به {ltr(run['version'])} همین حالا در "
+                          "حال اجراست")
     d = folder(cfg)
     script = os.path.join(d, "updater.py")
     try:
@@ -238,7 +281,8 @@ def _start(cfg: Config, version: str, by: str) -> None:
         state = os.path.join(d, "state.json")
         if os.path.exists(state):
             os.unlink(state)
-        raise UpdateError(f"the update could not be started: {error}")
+        raise UpdateError(f"the update could not be started: {error}",
+                          f"به‌روزرسانی شروع نشد: {ltr(error)}")
 
 
 # ----------------------------------------------------------------------
@@ -251,13 +295,18 @@ def command(cfg: Config, only_check: bool, version: str | None) -> int:
         got = Checker().check()
         print(f"  installed   {__version__}")
         if got["error"]:
-            print(f"  latest      unknown: {got['error']}", file=sys.stderr)
+            print(f"  latest      unknown: {got['error']['en']}",
+                  file=sys.stderr)
             return 1
         latest = got["latest"]
         print(f"  latest      {latest}")
         for c in got["changes"]:
             print(f"\n## {c['version']}\n\n{c['text']}")
         if only_check:
+            if got["newer"]:
+                print("\nThe new version checks config.ini by its own rules "
+                      "after the download. If it does not take it, nothing is "
+                      "changed.")
             return 0
         if not got["newer"]:
             print("  up to date")
@@ -269,7 +318,7 @@ def command(cfg: Config, only_check: bool, version: str | None) -> int:
     if why := unavailable():
         print(why["en"], file=sys.stderr)
         return 2
-    if trial := settings.pending(cfg.path):
+    if trial := identity.trial_waiting(cfg.path):
         # Its deadline could pass while the new version starts: the old
         # settings would come back under it, and the update roll back.
         until = time.strftime("%H:%M:%S", time.localtime(trial["deadline"]))
@@ -304,10 +353,13 @@ def _follow(cfg: Config) -> int:
         time.sleep(1)
     if run["result"] == "ok":
         return 0
-    print({"rolled-back": f"\nThe update failed. {run['from']} is back and "
-                          "running.",
-           "failed": f"\nThe update failed before anything was replaced. "
-                     f"{run['from']} is still running.",
+    why = f": {run['error']}" if run["error"] else ""
+    print({"rolled-back": f"\nThe update failed{why}\n{run['from']} is back "
+                          "and running again.",
+           "failed": f"\nThe update failed{why}\nNothing was changed. "
+                     f"{run['from']} is still installed.",
+           "broken": f"\nThe update failed{why}\nLook at: systemctl status "
+                     "smartdns-dashboard",
            }.get(run["result"], "\nThe update did not finish. Look at: "
                  "systemctl status smartdns-dashboard"), file=sys.stderr)
     return 1

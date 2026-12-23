@@ -18,14 +18,28 @@ import re
 import signal
 import socket
 import subprocess
+import sys
 import time
 
+from . import settings
+from .auth import MAX_PASSWORD
 from .config import Config
 from .i18n import M, Msg
 
 UNIT = "smartdns-dashboard"
 MIN_PASSWORD = 8
 DEFAULT_STATE_DIR = "/var/lib/smartdns-dashboard"
+
+
+def password_problem(password: str, least: int = MIN_PASSWORD) -> str | None:
+    """The rule for the length of a password, however it is set; an account
+    can ask for more (`least`). The installer's own copy of it is tested
+    against this one. Longer than MAX_PASSWORD, and the sign-in would refuse
+    it unread."""
+    if not least <= len(password) <= MAX_PASSWORD:
+        return (f"must be at least {least} characters, and at most "
+                f"{MAX_PASSWORD}")
+    return None
 
 
 class IdentityError(Exception):
@@ -153,7 +167,10 @@ def forget(cfg: Config) -> list[str]:
 
 # What the activity log keeps in its folder: nothing else is deleted there.
 _ACTIVITY_FILES = ("status.json", "notes.json", "recorder.lock",
-                   ".housekeeping.lock", "status.json.tmp", "notes.json.tmp")
+                   ".housekeeping.lock", "status.json.tmp", "notes.json.tmp",
+                   "position.json", "position.json.tmp", "clock.json",
+                   "clock.json.tmp", "unrecorded.json",
+                   "unrecorded.json.tmp")
 _ACTIVITY_DAY = re.compile(
     r"^\d{4}-\d{2}-\d{2}(\.db(\.damaged-\d+x*)?(-wal|-shm|-journal)?"
     r"|\.tsv\.gz|\.idx"
@@ -215,8 +232,80 @@ def forget_activity(cfg: Config) -> tuple[int, list[str]]:
     return len(days), sorted(left)
 
 
-def service_active() -> bool:
-    return _systemctl("is-active", "--quiet")
+# There while systemd runs this machine.
+SYSTEMD = "/run/systemd/system"
+# How often it is asked whether the dashboard runs, before that counts as not
+# known: a systemctl that times out on a busy machine is no "no".
+ASKED = 3
+
+
+def is_active(unit: str, timeout: float = 30) -> bool | None:
+    """Does the unit run? None: systemctl did not say."""
+    try:
+        code = subprocess.run(["systemctl", "is-active", "--quiet", unit],
+                              capture_output=True, timeout=timeout).returncode
+    except FileNotFoundError:
+        return False                    # no systemd, so no unit of it
+    except (OSError, subprocess.SubprocessError):
+        code = -1
+    if code == 0:
+        return True
+    # 3: it does not run. 4: there is no such unit. Anything else is about
+    # systemctl itself.
+    if code in (3, 4) or not os.path.isdir(SYSTEMD):
+        return False
+    return None
+
+
+def service_active() -> bool | None:
+    """Does the dashboard run? None if that cannot be found out: each caller
+    has to decide what is safe then."""
+    for left in range(ASKED, 0, -1):
+        if (runs := _systemctl("is-active", "--quiet")) is not None \
+                or left == 1:
+            return runs
+        time.sleep(1)
+    return None
+
+
+def restart_to_use_it() -> int:
+    """After a command changed the config: restart the dashboard if it runs,
+    and say what was done. Returns the command's exit code."""
+    runs = service_active()
+    if runs is False:
+        print(f"  start the dashboard to use it: systemctl start {UNIT}")
+        return 0
+    if runs is None:
+        # Restarts it only if it runs: one that somebody stopped stays so.
+        if _systemctl("try-restart"):
+            print("  systemctl did not say whether the dashboard runs; if it "
+                  "does, it was restarted to use it")
+            return 0
+        print("  it is not known whether the dashboard runs, and it could not "
+              f"be restarted to use it: systemctl restart {UNIT}",
+              file=sys.stderr)
+        return 1
+    if restart_service():
+        print("  the dashboard was restarted to use it")
+        return 0
+    print(f"  the dashboard did not restart: systemctl restart {UNIT}",
+          file=sys.stderr)
+    return 1
+
+
+# A running dashboard undoes a settings change this long after its time.
+TRIAL_LATE_S = 10
+
+
+def trial_waiting(path: str) -> dict | None:
+    """The settings change that somebody has still to keep or undo. One whose
+    time ran out while the dashboard was down waits for nobody: the next start
+    undoes it (settings.recover), and until then it is in nobody's way."""
+    trial = settings.pending(path)
+    if (trial and time.time() > trial["deadline"] + TRIAL_LATE_S
+            and service_active() is False):
+        return None
+    return trial
 
 
 def stop_service() -> None:
@@ -258,7 +347,13 @@ def stopped():
               if signal.getsignal(s) != signal.SIG_IGN}
     it = Stopped()
     try:
-        it.was_running = service_active()
+        runs = service_active()
+        if runs is None:
+            raise IdentityError(
+                "systemctl does not answer, so it is not known whether the "
+                "dashboard runs, and it must not run during this. Try again "
+                "when the machine is less busy")
+        it.was_running = runs
         if it.was_running:
             stop_service()
         yield it
@@ -281,7 +376,9 @@ def restart_service() -> bool:
     return _systemctl("restart")
 
 
-def _systemctl(*args: str) -> bool:
+def _systemctl(*args: str) -> bool | None:
+    if args[0] == "is-active":
+        return is_active(UNIT)
     try:
         return subprocess.run(["systemctl", *args, UNIT], capture_output=True,
                               timeout=120).returncode == 0

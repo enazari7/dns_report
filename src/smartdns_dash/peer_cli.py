@@ -52,17 +52,7 @@ def run(cfg, args, audit: Callable, firewall: Callable) -> int:
             if offer and (args.host or args.port or args.secret_file):
                 print("--show takes no other option", file=sys.stderr)
                 return 2
-            if trial := settings.pending(cfg.path):
-                # A pairing changes the allow-list, and would end a change
-                # of it that waits to be kept or undone.
-                why = (f"a settings change ({trial['what']}, by "
-                       f"{trial['by']}) is waiting to be kept or undone; "
-                       "decide about it in the Settings panel first")
-                print(f"refused, nothing was changed: {why}",
-                      file=sys.stderr)
-                audit(cfg, "refused", cfg.peer_host, action=(
-                    "settings:peer-offer" if offer
-                    else f"settings:peer-{args.peer_cmd}"), detail=why)
+            if _trial_waits(cfg, args, audit):
                 return 2
             if offer:
                 return _offer(cfg, audit)
@@ -70,14 +60,51 @@ def run(cfg, args, audit: Callable, firewall: Callable) -> int:
             # the list. Taken before the other server is asked, so that a
             # pairing it keeps is kept here too.
             with oplock.list_held(cfg.domains, waiting=oplock.tell_waiting):
+                if _trial_waits(cfg, args, audit):  # begun meanwhile
+                    return 2
+                cfg = _as_it_is_now(cfg, audit)
                 if args.peer_cmd == "unpair":
                     return _unpair(cfg, audit, firewall)
                 return _pair(cfg, args, audit, firewall)
+    except configmod.ConfigError as exc:
+        print(f"refused, nothing was changed: {exc}", file=sys.stderr)
+        audit(cfg, "refused", action=f"peer:{args.peer_cmd}",
+              detail=str(exc)[:2000])
+        return 2
     except oplock.Busy as exc:
         print(f"refused, nothing was changed:\n  {exc}", file=sys.stderr)
         audit(cfg, "refused", action=f"peer:{args.peer_cmd}",
               detail=i18n.pick(exc.msg))
         return 2
+
+
+def _trial_waits(cfg, args, audit: Callable) -> bool:
+    """A pairing changes the allow-list, and would end a change of it that
+    waits to be kept or undone."""
+    trial = identity.trial_waiting(cfg.path)
+    if not trial:
+        return False
+    why = (f"a settings change ({trial['what']}, by {trial['by']}) is waiting "
+           "to be kept or undone; decide about it in the Settings panel first")
+    print(f"refused, nothing was changed: {why}", file=sys.stderr)
+    audit(cfg, "refused", cfg.peer_host, action=(
+        "settings:peer-offer" if getattr(args, "show", False)
+        else f"settings:peer-{args.peer_cmd}"), detail=why)
+    return True
+
+
+def _as_it_is_now(cfg, audit: Callable):
+    """Waiting for the locks takes a while, and the panel may have changed
+    who can connect meanwhile. A settings change whose time ran out while the
+    dashboard was down is undone first, as its next start would."""
+    new, undone = settings.recover(cfg.path)
+    if undone:
+        audit(new, "reverted", action=f"settings:{undone['what']}",
+              detail=undone["reason"],
+              diff=settings.describe(undone["after"], undone["before"]))
+        print(f"  note: the settings change by {undone['by']} was "
+              f"{undone['reason']}; the settings before it are back")
+    return new
 
 
 def _offer(cfg, audit: Callable) -> int:
@@ -148,6 +175,8 @@ def _pair(cfg, args, audit: Callable, firewall: Callable) -> int:
         return refuse(exc.msg["en"])
     except peermod.PeerError as exc:
         return refuse(f"the other server could not be reached: {exc}")
+    # The other server took its time, too.
+    cfg = configmod.load(cfg.path)
     name = str(them.get("name") or "").strip()[:60]
     if not peerapi.valid_name(name):
         name = host
@@ -194,15 +223,7 @@ def _write(cfg, plain: list, secret: list, audit: Callable,
     print(f"  {detail}")
     print(f"  backup: {backup}")
     firewall(new)
-    if identity.service_active():
-        ok = identity.restart_service()
-        print("  the dashboard was restarted to use it" if ok else
-              "  the dashboard did not restart: systemctl restart "
-              "smartdns-dashboard", file=sys.stdout if ok else sys.stderr)
-        return 0 if ok else 1
-    print("  start the dashboard to use it: systemctl start "
-          "smartdns-dashboard")
-    return 0
+    return identity.restart_to_use_it()
 
 
 def _test(cfg, audit: Callable) -> int:

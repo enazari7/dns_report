@@ -160,8 +160,10 @@ def create_app(cfg: Config) -> FastAPI:
     state.broadcaster.for_viewer = lambda event, data: (
         status_frame(data, seen) if event == "status"
         else _sse(event, seen.view(event, data, refresh=False)))
-    # A few seconds of the answers that start a process on every call.
+    # A few seconds of the answers that start a process on every call. Not
+    # over a change of the list: they were of the one before.
     recent = shortcache.Recent(5)
+    state.after_change = recent.clear
     templates = Jinja2Templates(directory=os.path.join(HERE, "templates"))
     templates.env.filters["fa_digits"] = i18n.fa
     templates.env.globals["version"] = __version__     # static files: ?v=
@@ -248,29 +250,34 @@ def create_app(cfg: Config) -> FastAPI:
                 and request.headers.get("x-forwarded-proto", "https")
                 != "http")
 
-    def session_of(request: Request) -> dict | None:
+    def sessions_of(request: Request) -> list[dict]:
+        """Every session whose cookie came with the request, the one that
+        counts first."""
         https = over_https(request)
+        out = []
         # The other name too: up to 1.5.0 there was only one.
         for name in (cookies[https], cookies[not https]):
             sess = auth.read_token(cfg.secret_key, request.cookies.get(name))
             mark = marks.get(sess.get("r")) if sess else None
             if mark and sess.get("m") == mark \
                     and sess.get("jti") not in revoked:
-                return sess
-        return None
+                out.append(sess)
+        return out
+
+    def session_of(request: Request) -> dict | None:
+        return next(iter(sessions_of(request)), None)
 
     def known_logins() -> None:
         """Where each account signed in from lately, from the audit log: a
         restart does not make the operator a stranger to the throttle."""
         try:
-            rows = state.store.audit_log(1000, action="login")
+            rows = state.store.sign_ins()
         except Exception:  # noqa: BLE001 - only a convenience
             return
-        for e in reversed(rows):
-            if (e.get("outcome") == "ok" and e.get("actor_ip")
-                    and e.get("detail") in accounts):
-                throttle.succeeded(e["actor_ip"], e["detail"],
-                                   now=float(e.get("ts") or 0))
+        for e in rows:
+            if e["account"] in accounts:
+                throttle.remember(e["ip"], e["account"],
+                                  time.time() - float(e["ts"] or 0))
 
     def is_viewer(sess: dict) -> bool:
         return sess.get("r") == "viewer"
@@ -367,11 +374,13 @@ def create_app(cfg: Config) -> FastAPI:
         (peerapi.PREFIX + "apply", peerapi.MAX_BODY),
         (peerapi.PREFIX, peerapi.SMALL_BODY)))
 
-    async def json_object(request: Request, sess: dict, action: str) -> dict:
-        """The body, which has to be a JSON object; anything else is refused
-        with 400, and written down."""
+    async def json_object(request: Request, sess: dict, action: str, /,
+                          **kinds) -> dict:
+        """The body, which has to be a JSON object with fields of these
+        `kinds` (bodylimit.body_of); anything else is refused with 400, and
+        written down."""
         try:
-            return await settings_api.body_of(request)
+            return await bodylimit.body_of(request, **kinds)
         except HTTPException as exc:
             raise await refused(request, sess, action, "", exc.status_code,
                                 exc.detail) from None
@@ -403,7 +412,7 @@ def create_app(cfg: Config) -> FastAPI:
                 h in request.headers for h in peerapi.HEADERS):
             # A signature opens the peer API and nothing else; whatever else
             # the request carries, it is not looked at.
-            if once.first(("peer-api:other", addr)):
+            if once.first(("peer-api:other", auth.source_of(addr))):
                 await asyncio.to_thread(
                     state.store.audit, "peer:?", "peer-api:other", "refused",
                     path[:255], actor_ip=addr,
@@ -514,11 +523,13 @@ def create_app(cfg: Config) -> FastAPI:
     @app.post("/logout")
     async def logout(request: Request, csrf: str = Form("")):
         # Without the token any page could sign the operator out.
-        sess = session_of(request)
-        if sess and not auth.check_csrf(cfg.secret_key, sess.get("jti", ""),
-                                        csrf):
-            raise CsrfRefused(*actor(sess, request), "logout")
-        if sess:
+        sessions = sessions_of(request)
+        if sessions and not auth.check_csrf(
+                cfg.secret_key, sessions[0].get("jti", ""), csrf):
+            raise CsrfRefused(*actor(sessions[0], request), "logout")
+        # Both, if the browser has signed in over HTTP and over HTTPS: the
+        # cookies go, and nobody could end the other one any more.
+        for sess in sessions:
             # The cookie may have been copied: the session itself ends, and
             # its live streams with it.
             jti = sess.get("jti", "")
@@ -617,8 +628,9 @@ def create_app(cfg: Config) -> FastAPI:
             "client_ip": client_ip,
             "bucket_seconds": _bucket_seconds(),
             "series": state.store.traffic_series(hours, client_ip),
-            "down": state.store.pauses(time.time() - hours * 3600,
-                                       time.time()),
+            # Not a pause of which the proxy's logs told afterwards.
+            "down": state.store.traffic_pauses(time.time() - hours * 3600,
+                                               time.time()),
             "top_clients": state.store.top_talkers(hours),
             "top_snis": state.store.top_snis(hours),
             "problem_rate": state.store.problem_rate(minutes=hours * 60),
@@ -684,11 +696,11 @@ def create_app(cfg: Config) -> FastAPI:
     async def api_event_ack(request: Request,
                             sess: dict = Depends(require_operator)):
         require_csrf(request, sess)
-        body = await json_object(request, sess, "ack-event")
+        body = await json_object(request, sess, "ack-event", id=(int, str))
         raw = body.get("id")
         who, ip = actor(sess, request)
-        if isinstance(raw, bool) or not isinstance(raw, int | str) or not (
-                str(raw).isascii() and str(raw).isdigit()):
+        # Of at most 18 digits: a longer one is no number SQLite has.
+        if not re.fullmatch(r"[0-9]{1,18}", str(raw)):
             raise await refused(request, sess, "ack-event", str(raw)[:40],
                                 400, i18n.M("That is not an event id.",
                                             "این شمارهٔ رویداد نیست."))
@@ -710,8 +722,13 @@ def create_app(cfg: Config) -> FastAPI:
                     LOGS_AUDIT if is_viewer(sess) else "")),
             "history_enabled": state.store.enabled,
         }
-        return (seen.view("audit", {**got, "who": who.strip()})
-                if is_viewer(sess) else got)
+        if is_viewer(sess):
+            got = seen.view("audit", {**got, "who": who.strip()})
+        # Of what this account is shown: nothing that was left out comes back.
+        for row in got["entries"]:
+            if fa := i18n.other_words(row.get("detail") or ""):
+                row["detail_fa"] = fa
+        return got
 
     @app.get("/api/registry")
     def api_registry(sess: dict = Depends(require_session),
@@ -739,7 +756,8 @@ def create_app(cfg: Config) -> FastAPI:
         if not cfg.probe_enabled:
             raise await refused(request, sess, "probe", "", 403,
                                 i18n.PROBE_OFF)
-        body = await json_object(request, sess, "probe")
+        body = await json_object(request, sess, "probe", domain=str,
+                                 resolver=str)
         name = dom.normalize(body.get("domain") or "")
         if not name or not dom.valid_hostname(name):
             raise await refused(request, sess, "probe", name[:255], 400,
@@ -822,10 +840,10 @@ def create_app(cfg: Config) -> FastAPI:
     @app.get("/healthz")
     async def healthz(request: Request):
         """Up or not, for anyone. How it is set up only for this machine
-        (the installer and the updater ask from here) or a session."""
+        (the installer and the updater ask from here) or the operator."""
         addr = client_addr(request)
         sess = session_of(request)
-        if sess and is_viewer(sess):
+        if sess and sess.get("r") != "operator":
             return {"status": "ok"}
         if (configmod.is_loopback(addr) or sess
                 or addr in await asyncio.to_thread(
@@ -869,14 +887,16 @@ def create_app(cfg: Config) -> FastAPI:
     async def api_watch_set(request: Request,
                             sess: dict = Depends(require_session)):
         require_csrf(request, sess)
-        body = await json_object(request, sess, "watch")
+        body = await json_object(request, sess, "watch", client_ip=str)
         ip = (body.get("client_ip") or "").strip()
         if ip and not _plausible_ip(ip):
             raise HTTPException(400, i18n.NOT_AN_IP)
         state.watches.set(sess.get("jti", ""), ip)
         got = None
         if ip:
-            got = await asyncio.to_thread(state.grepq, ip)
+            # As api_client: a moment's answer is kept, and shared.
+            got = await asyncio.to_thread(recent.get, ("grepq", ip),
+                                          lambda: state.grepq(ip))
             state.grepq_cache[ip] = got
         return await shown(sess, "watch", {"client_ip": ip or None,
                                            "cache": got})
@@ -940,22 +960,37 @@ def create_app(cfg: Config) -> FastAPI:
         def dig_all() -> dict:
             return {qtype: dd.dig(target, server, qtype)
                     for qtype in ("A", "AAAA", "HTTPS")}
-        results = await asyncio.to_thread(recent.get, ("dig", target, server),
-                                          dig_all)
+        # By the list too, which may be changed by hand: an answer from
+        # before is not judged by the list of now.
+        results = await asyncio.to_thread(
+            recent.get, ("dig", target, server, pf.sha256), dig_all)
         a_answers = [a for a in results["A"]["answers"] if _plausible_ip(a)]
         # "Is this being spoofed to us?" is judged against every address that
         # counts as this deployment, so a clone with a different public IP
         # needs no config change.
         ours = cfg.self_ips()
         spoofed_to = [a for a in a_answers if a in ours]
-        spoofed = bool(spoofed_to)
+        # None: dig got no answer, so that is not known.
+        spoofed = bool(spoofed_to) if a_answers or not (
+            results["A"]["error"]) else None
         spoof_ip = cfg.spoof_ip
 
         verdict = (i18n.verdict_proxied(matched, spoof_ip) if matched
                    else i18n.verdict_not_proxied())
 
         warns = []
-        if matched and not spoofed:
+        if matched and spoofed is None:
+            why = results["A"]["error"]
+            warns.append(i18n.failed_with(
+                "This server's own DNS did not answer: clients that use it "
+                "may get no answer either",
+                "DNS خود این سرور جواب نداد؛ شاید کلاینت‌هایش هم جواب نگیرند",
+                why) if server == own else i18n.failed_with(
+                "The resolver did not answer, so it is not known where it "
+                "sends this name",
+                "resolver جواب نداد، پس معلوم نیست این نام را به کجا می‌برد",
+                why))
+        if matched and spoofed is False:
             warns.append(i18n.warn_matched_not_spoofed(target, matched,
                                                        spoof_ip))
         if not matched and spoofed:
@@ -1045,18 +1080,28 @@ def create_app(cfg: Config) -> FastAPI:
     async def api_peer_diff(sess: dict = Depends(require_session)):
         if not cfg.peer_enabled or not cfg.peer_host:
             raise HTTPException(400, i18n.PEER_PASTE)
-        try:
-            return await shown(sess, "peer_diff",
-                               await asyncio.to_thread(state.peer_diff))
-        except peermod.PeerError as exc:
+        # SSH or the signed API, as api_peer_probe. A failure is kept too.
+        got, why = await asyncio.to_thread(
+            recent.get, ("peer-diff", cfg.peer_name, *state._peer_args()),
+            peer_compared)
+        if why:
             raise HTTPException(502, await shown(
-                sess, "error", i18n.peer_failed(exc))) from None
+                sess, "error", i18n.peer_failed(why)))
+        return await shown(sess, "peer_diff", got)
+
+    def peer_compared() -> tuple[dict | None, peermod.PeerError | None]:
+        """Blocking: from a thread."""
+        try:
+            return state.peer_diff(), None
+        except peermod.PeerError as exc:
+            return None, exc
 
     @app.post("/api/peer/paste")
     async def api_peer_paste(request: Request,
                              sess: dict = Depends(require_session)):
         require_csrf(request, sess)
-        body = await json_object(request, sess, "peer-paste")
+        body = await json_object(request, sess, "peer-paste", text=str,
+                                 peer_name=str)
         text = body.get("text") or ""
         if len(text) > 2_000_000:
             raise HTTPException(400, i18n.PASTE_TOO_LARGE)
@@ -1073,7 +1118,9 @@ def create_app(cfg: Config) -> FastAPI:
     async def api_preview(request: Request,
                           sess: dict = Depends(require_operator)):
         require_csrf(request, sess)
-        body = await json_object(request, sess, "domains/preview")
+        body = await json_object(request, sess, "domains/preview", action=str,
+                                 domain=str, comment=str, group=str,
+                                 names=list)
         action = (body.get("action") or "add").strip()
         target = (body.get("domain") or "").strip()
         note = (body.get("comment") or "").strip()
@@ -1135,15 +1182,20 @@ def create_app(cfg: Config) -> FastAPI:
 
     def written_here(result: dict) -> None:
         """After a write to this server's list alone (or one that began):
-        how the other server's compares now, is asked in the background."""
+        how the other server's compares now, is asked in the background.
+        `can_sync`: the page may offer to make the other list the same. It
+        only leads there: the preview, the name to type and every check of a
+        sync are that route's own."""
         if result["ok"] or result.get("backup"):
             state.compare_soon()
+        result["can_sync"] = bool(result["ok"] and peerapi.link_of(cfg))
 
     @app.post("/api/domains/apply")
     async def api_apply(request: Request,
                         sess: dict = Depends(require_operator)):
         require_csrf(request, sess)
-        body = await json_object(request, sess, "domains/apply")
+        body = await json_object(request, sess, "domains/apply", token=str,
+                                 confirm=str)
         token = body.get("token") or ""
         confirm = (body.get("confirm") or "").strip()
 
@@ -1222,8 +1274,10 @@ def create_app(cfg: Config) -> FastAPI:
                     cfg.domains).normalized():
                 out["error"] = i18n.MIRROR_DIVERGED
                 # Seen just now: the alert need not wait for a compare.
-                state.last_peer_diff = peermod.compare(
-                    cfg.domains, peer_text, cfg.display_name, cfg.peer_name)
+                state.last_peer_diff = {
+                    **peermod.compare(cfg.domains, peer_text,
+                                      cfg.display_name, cfg.peer_name),
+                    "compared_at": time.time()}
                 return out, "refused"
 
             if link:
@@ -1282,7 +1336,8 @@ def create_app(cfg: Config) -> FastAPI:
         if not (cfg.peer_enabled and cfg.peer_host):
             raise await refused(request, sess, "domains/apply-both", "", 400,
                                 i18n.PEER_NOT_SET)
-        body = await json_object(request, sess, "domains/apply-both")
+        body = await json_object(request, sess, "domains/apply-both",
+                                 token=str, confirm=str)
         token = body.get("token") or ""
         confirm = (body.get("confirm") or "").strip()
 
@@ -1344,10 +1399,14 @@ def create_app(cfg: Config) -> FastAPI:
             out["refused"] and peerapi.link_of(cfg) and out["error"] in (
                 i18n.MIRROR_FILES_DIFFER, i18n.MIRROR_DIVERGED))
         if out["ok"] and state.last_peer_diff:
-            # They were the same before and got the same change.
+            # They were the same, to the byte, and got the same change.
+            sha = hashlib.sha256(dom.to_bytes(plan.rendered)).hexdigest()
             state.last_peer_diff = {
-                k: v for k, v in state.last_peer_diff.items() if k != "split"}
-            state.last_peer_diff["in_sync"] = True
+                **{k: v for k, v in state.last_peer_diff.items()
+                   if k != "split"},
+                "in_sync": True, "only_mine": [], "only_theirs": [],
+                "my_sha256": sha, "their_sha256": sha,
+                "compared_at": time.time()}
         state.status_cache = await asyncio.to_thread(state._status_once)
         return out
 
@@ -1366,10 +1425,11 @@ def create_app(cfg: Config) -> FastAPI:
         or "make this server's file identical to the other's" (pull) would
         change on the target. Paired servers only."""
         require_csrf(request, sess)
-        body = await json_object(request, sess, "preview:sync")
+        body = await json_object(request, sess, "preview:sync",
+                                 direction=str)
         direction = body.get("direction")
         if direction not in ("push", "pull"):
-            raise HTTPException(400, i18n.M(
+            raise await refused(request, sess, "preview:sync", "", 400, i18n.M(
                 "The direction is push or pull.",
                 "جهت یا push است یا pull."))
         link = peerapi.link_of(cfg)
@@ -1469,7 +1529,8 @@ def create_app(cfg: Config) -> FastAPI:
     async def api_sync_apply(request: Request,
                              sess: dict = Depends(require_operator)):
         require_csrf(request, sess)
-        body = await json_object(request, sess, "sync")
+        body = await json_object(request, sess, "sync", token=str,
+                                 confirm=str, shrink=str)
         plan = state.plans.take(body.get("token") or "")
         if plan is None:
             raise await refused(request, sess, "sync", "", 400,
@@ -1551,7 +1612,7 @@ def create_app(cfg: Config) -> FastAPI:
         """Putting a backup back is a change like any other: first what it
         would change in the list as it is now, and a plan to confirm."""
         require_csrf(request, sess)
-        body = await json_object(request, sess, "preview:restore")
+        body = await json_object(request, sess, "preview:restore", name=str)
         name = str(body.get("name") or "")
         try:
             path = await asyncio.to_thread(_backup_path, cfg, name)
@@ -1579,7 +1640,8 @@ def create_app(cfg: Config) -> FastAPI:
     async def api_backup_restore(request: Request,
                                  sess: dict = Depends(require_operator)):
         require_csrf(request, sess)
-        body = await json_object(request, sess, "restore")
+        body = await json_object(request, sess, "restore", token=str,
+                                 confirm=str)
         plan = state.plans.take(str(body.get("token") or ""))
         if plan is None:
             raise await refused(request, sess, "restore", "", 400,
@@ -1640,7 +1702,8 @@ def create_app(cfg: Config) -> FastAPI:
     async def api_portwatch_ctl(request: Request,
                                 sess: dict = Depends(require_operator)):
         require_csrf(request, sess)
-        body = await json_object(request, sess, "portwatch")
+        body = await json_object(request, sess, "portwatch", action=str,
+                                 client_ip=str)
         action = body.get("action")
         who, addr = actor(sess, request)
         if action == "stop":
@@ -1660,11 +1723,11 @@ def create_app(cfg: Config) -> FastAPI:
                                 400, i18n.NOT_AN_IP)
         try:
             await asyncio.to_thread(state.portwatcher.start, ip)
-        except RuntimeError as exc:
+        except pwmod.CaptureError as exc:
             await asyncio.to_thread(
                 state.store.audit, who, "portwatch:start", "failed", ip or "",
                 actor_ip=addr, detail=str(exc)[:2000])
-            raise HTTPException(500, i18n.portwatch_failed(exc)) from None
+            raise HTTPException(500, i18n.portwatch_failed(exc.msg)) from None
         await asyncio.to_thread(state.store.audit, who, "portwatch:start",
                                 "ok", ip or "", actor_ip=addr)
         return state.portwatcher.snapshot()
@@ -1681,6 +1744,11 @@ def create_app(cfg: Config) -> FastAPI:
     async def events(request: Request, sess: dict = Depends(require_session)):
         ro = is_viewer(sess)
         jti = sess.get("jti", "")
+        until = float(sess.get("exp") or 0)
+
+        def ended() -> bool:
+            """Signed out, or expired, as read_token says it."""
+            return jti in revoked or until < time.time()
         if ro:
             await asyncio.to_thread(seen.refresh)
 
@@ -1699,13 +1767,13 @@ def create_app(cfg: Config) -> FastAPI:
                                        seen if ro else None)
                 last_ping = time.time()
                 while not state.broadcaster.closing:
-                    if await request.is_disconnected() or jti in revoked:
+                    if await request.is_disconnected() or ended():
                         break
                     try:
-                        item = await asyncio.wait_for(q.get(), timeout=15)
+                        item = await asyncio.wait_for(q.get(), timeout=max(
+                            0.05, min(15, until - time.time())))
                         if item is None:
-                            if not (state.broadcaster.closing
-                                    or jti in revoked):
+                            if not (state.broadcaster.closing or ended()):
                                 # Cut off, but welcome: no lost connection.
                                 yield _sse("again", {})
                             break
@@ -1774,7 +1842,9 @@ def _render_metrics(cfg, state) -> str:
            "answers.",
            [({"server": server, "unit": sv.get("unit", "?")},
              1 if sv.get("healthy") else 0)
-            for sv in st.get("services") or []])
+            for sv in st.get("services") or []
+            # Not known is neither; there is no sample then.
+            if sv.get("healthy") or sv.get("state") != "unknown"])
 
     stale = (st.get("staleness") or {})
     metric("smartdns_config_stale", "gauge",

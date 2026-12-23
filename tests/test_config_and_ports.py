@@ -539,6 +539,15 @@ def test_an_allow_list_behind_an_untrusted_local_proxy_is_warned_about(
                    for w in cfgmod.warnings(load(deployment.config)))
 
 
+def _where(key):
+    """(section, key); `section.key` where the name is in two of them."""
+    section, _, key = key.rpartition(".")
+    return section or {
+        "port": "server", "problem_threshold": "alerts", "feed_ring": "poll",
+        "session_hours": "auth", "max_login_attempts": "auth",
+        "max_gb": "activity", "cpu_percent": "health"}[key], key
+
+
 @pytest.mark.parametrize("key, value, says", [
     ("port", "0", "[server] port must be 1 to 65535"),
     ("port", "70000", "[server] port must be 1 to 65535"),
@@ -549,13 +558,21 @@ def test_an_allow_list_behind_an_untrusted_local_proxy_is_warned_about(
     ("feed_ring", "0", "[poll] feed_ring must be 100 to 50000"),
     ("feed_ring", "-1", "[poll] feed_ring must be 100 to 50000"),
     ("feed_ring", "10000000", "[poll] feed_ring must be 100 to 50000"),
+    ("session_hours", "0", "[auth] session_hours must be 1 or more"),
+    ("session_hours", "-3", "[auth] session_hours must be 1 or more"),
+    ("max_login_attempts", "0", "[auth] max_login_attempts must be 1"),
+    ("max_login_attempts", "-1", "[auth] max_login_attempts must be 1"),
+    ("activity.session_hours", "0", "[activity] session_hours must be 1 to"),
+    ("max_gb", "nan", "[activity] max_gb must be a number"),
+    ("max_gb", "inf", "[activity] max_gb must be a number"),
+    ("problem_threshold", "nan", "[alerts] problem_threshold must be a"),
+    ("cpu_percent", "NaN", "[health] cpu_percent must be a number"),
 ])
 def test_numbers_out_of_range_are_refused_when_the_config_loads(
         deployment, key, value, says, capsys):
     from smartdns_dash import settings
     from smartdns_dash.__main__ import main
-    section = {"port": "server", "problem_threshold": "alerts",
-               "feed_ring": "poll"}[key]
+    section, key = _where(key)
     with open(deployment.config, encoding="utf-8") as fh:
         text = settings.set_ini(fh.read(), section, key, value)
     with open(deployment.config, "w", encoding="utf-8") as fh:
@@ -570,11 +587,11 @@ def test_numbers_out_of_range_are_refused_when_the_config_loads(
 @pytest.mark.parametrize("key, value", [
     ("port", "1"), ("port", "65535"), ("problem_threshold", "1"),
     ("problem_threshold", "0.01"), ("feed_ring", "100"),
-    ("feed_ring", "50000")])
+    ("feed_ring", "50000"), ("session_hours", "1"),
+    ("max_login_attempts", "1")])
 def test_numbers_at_the_ends_of_their_range_load(deployment, key, value):
     from smartdns_dash import settings
-    section = {"port": "server", "problem_threshold": "alerts",
-               "feed_ring": "poll"}[key]
+    section, key = _where(key)
     with open(deployment.config, encoding="utf-8") as fh:
         text = settings.set_ini(fh.read(), section, key, value)
     with open(deployment.config, "w", encoding="utf-8") as fh:

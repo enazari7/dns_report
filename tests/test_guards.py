@@ -200,6 +200,16 @@ def test_disable_refuses_a_name_that_is_not_an_active_entry(deployment):
     assert "codmwest.com" in _en(p.blockers)  # names what actually covers it
 
 
+def _restore(deployment, backup):
+    """The way the panel goes: a plan from the backup, then written."""
+    plan = dom.build_restore_plan(str(backup), str(deployment.domains),
+                                  os.path.basename(str(backup)))
+    assert plan.ok, plan.blockers
+    return dom.apply_restore_plan(plan, str(deployment.domains),
+                                  str(deployment.backups),
+                                  str(deployment.update_script), [])
+
+
 def test_restore_from_backup_round_trips(deployment):
     original = deployment.domains.read_text()
     p = dom.build_add_plan(str(deployment.domains), "dl.newgame.net", [])
@@ -207,20 +217,36 @@ def test_restore_from_backup_round_trips(deployment):
                    str(deployment.update_script), [])
     assert "dl.newgame.net" in deployment.domains.read_text()
 
-    bk = dom.list_backups(str(deployment.backups))[-1]
-    r = dom.restore_backup(bk["path"], str(deployment.domains),
-                           str(deployment.backups),
-                           str(deployment.update_script), [])
+    [bk] = dom.list_backups(str(deployment.backups))
+    r = _restore(deployment, bk["path"])
     assert r["ok"] is True
     assert deployment.domains.read_text() == original
 
 
-def test_restore_refuses_paths_outside_the_backup_dir(deployment):
-    r = dom.restore_backup("/etc/passwd", str(deployment.domains),
-                           str(deployment.backups),
-                           str(deployment.update_script), [])
-    assert r["ok"] is False
-    assert "outside" in r["error"]["en"]
+def test_restore_refuses_paths_outside_the_backup_dir(client, deployment):
+    """Only a name of the list of backups is one: no path, and no link in
+    the folder that leads out of it. One that stays inside is a backup."""
+    outside = deployment.root / "elsewhere.txt"
+    outside.write_text("stranger.example.net\n")
+    link = deployment.backups / "domains.txt.20260102-000000"
+    link.symlink_to(outside)
+    good = deployment.backups / "domains.txt.20260101-000000"
+    good.write_text("old.example.com\n")
+    (deployment.backups / "domains.txt.last").symlink_to(good.name)
+    before = deployment.domains.read_text()
+    for name in ("/etc/passwd", str(outside), "../elsewhere.txt",
+                 "../backups/" + good.name, link.name, ""):
+        r = client.post("/api/backups/restore/preview", headers=client.h,
+                        json={"name": name})
+        assert r.status_code == 404, name
+        [row, *_] = client.get("/api/audit").json()["entries"]
+        assert (row["action"], row["outcome"]) == ("preview:restore",
+                                                   "refused")
+        r = client.get("/api/backups/diff", params={"name": name})
+        assert r.status_code == 404 and "stranger" not in r.text, name
+    assert deployment.domains.read_text() == before
+    assert {b["name"] for b in dom.list_backups(str(deployment.backups))} == {
+        good.name, "domains.txt.last"}
 
 
 def test_backup_diff_shows_the_change(deployment):
@@ -443,10 +469,9 @@ def test_a_failed_restore_is_rolled_back(deployment):
     bak = _old_backup(deployment)
     before = deployment.domains.read_text()
     deployment.update_script.write_text("#!/bin/sh\nexit 1\n")
-    r = dom.restore_backup(str(bak), str(deployment.domains),
-                           str(deployment.backups),
-                           str(deployment.update_script), [])
+    r = _restore(deployment, bak)
     assert r["ok"] is False and r["error"]
+    assert r["steps"][-1]["name"] == "restore-backup"
     assert deployment.domains.read_text() == before
 
 
@@ -454,9 +479,7 @@ def test_a_restored_file_is_the_same_bytes_but_counts_as_changed_now(
         deployment):
     bak = _old_backup(deployment)
     started = time.time() - 1
-    r = dom.restore_backup(str(bak), str(deployment.domains),
-                           str(deployment.backups),
-                           str(deployment.update_script), [])
+    r = _restore(deployment, bak)
     assert r["ok"] is True
     assert deployment.domains.read_bytes() == bak.read_bytes()
     assert os.path.getmtime(deployment.domains) > started
@@ -485,9 +508,7 @@ def test_a_symlinked_list_stays_a_symlink(deployment, tmp_path):
         assert r["ok"] is (script == "exit 0"), r
         assert deployment.domains.is_symlink()
         assert ("new.example.net" in real.read_text()) is r["ok"]
-    r = dom.restore_backup(r["backup"], str(deployment.domains),
-                           str(deployment.backups),
-                           str(deployment.update_script), [])
+    r = _restore(deployment, r["backup"])
     assert r["ok"] and deployment.domains.is_symlink()
     assert real.read_text() == before
 
@@ -664,8 +685,8 @@ def test_the_review_of_covered_entries_goes_through_every_guard(
         str(deployment.domains)).active
     assert len(list(deployment.backups.iterdir())) == 1
     bad = client.post("/api/domains/preview", headers=client.h, json={
-        "action": "redundant", "names": "a.example.com"}).json()
-    assert bad["ok"] is False
+        "action": "redundant", "names": "a.example.com"})
+    assert bad.status_code == 400
 
 
 def _covered_plan(c, *names):

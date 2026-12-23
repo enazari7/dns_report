@@ -157,9 +157,14 @@ def check_tls(raw: str) -> tuple[str, str]:
 
 def own_pid() -> int:
     """The running service, so its own listener is not mistaken for somebody
-    else's when the port stays the same."""
+    else's when the port stays the same. 0 also if systemctl does not say,
+    asked three times."""
     from .sources import sysinfo
-    return sysinfo.service_status(UNIT)["pid"]
+    for _ in range(3):
+        st = sysinfo.service_status(UNIT)
+        if st["pid"] or st["active_state"] != "unknown":
+            break
+    return st["pid"]
 
 
 def plan(cfg: Config, listen: str | None = None, port: int | None = None,

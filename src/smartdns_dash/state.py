@@ -12,6 +12,7 @@ import asyncio
 import functools
 import json
 import os
+import random
 import socket
 import sys
 import threading
@@ -23,6 +24,7 @@ from typing import Any
 
 from . import (
     __version__,
+    addresses,
     firewall,
     health,
     healthcenter,
@@ -287,10 +289,17 @@ class AppState:
     # that finds no thread free is a little late.
     POLLERS = 6
     CONSOLE_RECHECK_S = 60
+    # So long the addresses of this machine are remembered: `ip` is a program.
+    ADDRESSES_S = 60
     # How long a passed SSH test of the peer counts.
     PEER_TEST_S = 600
     # While the two lists differ, how often to look whether they still do.
     PEER_RECHECK_S = 300
+    # While they are the same, how often to look whether they still are.
+    PEER_COMPARE_S = 3600
+    # Not so soon after the list here was written: a change of both may still
+    # be on its way to the other server.
+    PEER_SETTLED_S = 600
     HEALTH_TICK_S = 5
 
     def __init__(self, cfg: Config, read_only: bool = False):
@@ -304,6 +313,12 @@ class AppState:
         self.feed: deque[dict] = deque(maxlen=cfg.feed_ring)
         self.feed_seq = 0
         self.tailer = slog.MultiTailer(cfg.log_files, from_end=True)
+        # How far the logs are counted in the history: as it was last kept
+        # there, and at the start of this run (before anything is kept). And
+        # the runs before which they are being read back (Store.add_traffic).
+        self._counted: dict | None = None
+        self._opened_at: dict | None = None
+        self._read_back: dict[str, float] = {}
         self.broadcaster = Broadcaster()
 
         # dnsdist
@@ -320,6 +335,8 @@ class AppState:
         self.plans = dom.PlanStore(ttl_s=300)
         self.write_lock = threading.Lock()
         self.last_change: dict | None = None
+        # Called after each: what was remembered of the list before is old.
+        self.after_change: Callable[[], None] | None = None
         self.change_log: deque[dict] = deque(maxlen=200)
 
         # Persistent diagnostic history. Never an accounting source: see the
@@ -330,8 +347,24 @@ class AppState:
         self.notifiers = (alertmod.build_notifiers(cfg)
                           if cfg.alerts_enabled else [])
         self.restarts = RestartLog(self.store, read_only)
+        # A command looks once, so it says at once what it could not find out.
+        self.units = sysinfo.UnitWatch(1 if read_only
+                                       else sysinfo.UNSURE_AFTER)
         self._console_ok_until = 0.0
+        self._dns_targets: tuple[tuple, float, list[str]] | None = None
+        # The console did not answer in time: so often in a row, and what
+        # was known of it before.
+        self._console_misses = 0
+        self._console_problem: Msg | None = None
+        self._console_worked = False
         self.last_peer_diff: dict | None = None
+        # The last time that could not be done, and why: {ts, reason}. None
+        # after one that could.
+        self.peer_diff_failed: dict | None = None
+        # When the two are compared again by themselves (time.monotonic()),
+        # and which peer that is for.
+        self._compare_at = 0.0
+        self._compare_of: tuple | None = None
         # A write to this server's list alone: the two are to be compared
         # once more (compare_soon).
         self._compare_due = False
@@ -388,13 +421,13 @@ class AppState:
             self._pool, functools.partial(fn, *args))
 
     # -- feed ----------------------------------------------------------
-    def backfill(self, n: int = 200) -> None:
+    def backfill(self, n: int = 200, names: bool = True) -> None:
         """Seed the in-memory ring from the tail of the logs on startup.
 
-        These rows are fed to the domain registry but deliberately NOT to the
-        traffic rollups: the registry's first_seen only moves backwards so
-        replaying is harmless, whereas folding the same connections into a
-        bucket again on every restart would inflate the totals.
+        These rows are only shown. They are deliberately NOT fed to the
+        traffic rollups: folding the same connections into a bucket again on
+        every restart would inflate the totals. The domain registry gets
+        them (`names`) when it cannot get them from resume_logs().
         """
         rows = self.tailer.backfill(n)
         for rec in rows:
@@ -403,8 +436,84 @@ class AppState:
             self.feed.append(rec)
         seen = [{"name": r["sni"], "upstream": False, "client": r["client_ip"]}
                 for r in rows if r["sni"]]
-        if seen:
+        if seen and names:
             self.store.note_domains(seen)
+
+    def resume_logs(self) -> bool:
+        """Open the proxy's logs at their ends, and have what was written
+        since the run before this one stopped read back beside what comes
+        (_poll_logs), into the history alone. False: it is not known where
+        that was, or somebody else counted since; then nothing is."""
+        if not self.store.enabled:
+            if not self.cfg.history_enabled:
+                Store.forget_log_position(self.cfg.history_path)
+            self.tailer.resume(None)
+            return False
+        state = self.store.log_position()
+        try:
+            known = self.tailer.resume(state)
+        except Exception as exc:  # noqa: BLE001 - what comes goes first
+            print("cannot go on in the proxy's logs where the last run "
+                  f"stopped: {exc}", flush=True)
+            state, known = None, False
+            self.tailer = slog.MultiTailer(self.cfg.log_files)
+            self.tailer.resume(None)
+        # The pauses before this run, and before those that did not get to
+        # the end of it: counted from their beginning (0), or from the end
+        # of what is left out.
+        runs = {**((state or {}).get("runs") or {}),
+                (self.store.run_key() or ""): 0}
+        runs.pop("", None)
+        since = max((e["to"] for e in self.tailer.left), default=0)
+        self._read_back = {k: max(v, since) for k, v in runs.items()} \
+            if known else {}
+        self.tailer.left = []
+        # Kept before anything is read: a next run goes on from here.
+        self._opened_at = self._logs_at()
+        self._count_logs([])
+        return state is not None
+
+    def _logs_at(self) -> dict:
+        return {**self.tailer.state(), "runs": self._read_back}
+
+    def _count_logs(self, recs: list[dict], old: bool = False) -> bool:
+        """These connections into the history, with how far the logs are read
+        now. If that fails they are read again later: the log file keeps
+        them, not the memory. `old`: from before what is counted already."""
+        now = self._logs_at()
+        if not self.store.enabled or not recs and now == self._counted:
+            return True
+        if self.tailer.left:            # its file went as it was read back
+            self._read_back, self.tailer.left = {}, []
+            now = self._logs_at()
+        done = {} if self.tailer.behind else self._read_back
+        names = [{"name": r["sni"], "upstream": False,
+                  "client": r["client_ip"], **({"ts": r["ts"]} if old else {})}
+                 for r in recs if r["sni"]]
+        if done:
+            now = {**now, "runs": {}}
+        if self.store.add_traffic(recs, logs=now, names=names,
+                                  read_back=done):
+            if done:
+                self._read_back = {}
+            self._counted = now
+            return True
+        kept = self._counted or self._opened_at
+        if kept and not self.tailer.read_again(slog.read_between(kept, now)):
+            self._read_back = {}
+        return False
+
+    # What the proxy logged while the dashboard was off is read back beside
+    # what comes, for this long in each turn of _poll_logs, about a second:
+    # a fifth of one CPU.
+    READ_BACK_S = 0.2
+
+    def _read_logs_back(self, seconds: float) -> None:
+        """A turn of it: a few pieces, each kept as it is read."""
+        until = time.monotonic() + seconds
+        while self.tailer.behind and time.monotonic() < until:
+            if not self._count_logs(self.tailer.read_back(1 << 17), old=True):
+                return                      # tried again in the next turn
 
     def recent(self, limit: int = 200, client_ip: str = "",
                sni: str = "", problems_only: bool = False,
@@ -449,7 +558,7 @@ class AppState:
         self.health.rename_ping_keys()
         self._loop = asyncio.get_running_loop()
         self.trial.watch()
-        self.backfill(200)
+        self.backfill(200, names=not self.resume_logs())
         self._tasks = [
             asyncio.create_task(self._poll_logs()),
             asyncio.create_task(self._poll_grepq()),
@@ -461,9 +570,14 @@ class AppState:
             self._tasks += [asyncio.create_task(self._poll_resources()),
                             asyncio.create_task(self._poll_health())]
         await self._start_ping()
+        # `ping remove` and `ping set --disable` restart the service.
+        if self.cfg.health_enabled and self.health.ping_gone():
+            self._tasks.append(asyncio.create_task(self._look_at_ping()))
         if self.cfg.activity_enabled:
             self._tasks.append(asyncio.create_task(self._run_collector()))
         elif os.path.isdir(self.cfg.activity_dir):
+            from .activity import store as activity_store
+            activity_store.forget_position(self.cfg.activity_dir)
             self._tasks.append(asyncio.create_task(self._tidy_activity()))
 
     async def stop(self) -> None:
@@ -486,24 +600,45 @@ class AppState:
         self.sampler.flush()
         self.store.close()
 
-    async def _start_ping(self) -> None:
-        """Probe what the settings say, from now on."""
+    async def _start_ping(self) -> bool:
+        """Probe what the settings say, from now on. False: it did."""
         async with self._ping_turn:
             want = (list(self.cfg.ping_targets), self.cfg.ping_interval)
             if want == self._pinging:
-                return
+                return False
             old, self.pinger, self._pinging = self.pinger, None, want
             if old:
                 await old.stop()
             if not any(t.enabled for t in want[0]):
-                return
+                return True
             mine = await asyncio.to_thread(pingset.own_addresses, self.cfg)
             new = ping.Prober(*want, self._keep_ping, mine,
                               self.cfg.probe_resolver)
             if old:
                 new.carry_on(old)
+            # A restart: the minute that goes on has begun before it.
+            minute = int(time.time() // 60 * 60)
+            for t in new.targets:
+                for ts, rtts in await self._bg(self.store.ping_minutes, t.key,
+                                               minute):
+                    if ts == minute:
+                        new.take_up(t.key, ts, rtts)
             self.pinger = new
             await new.start()
+            return True
+
+    def _ping_check(self) -> list:
+        return [c for c in self.health.checks() if c.id == "ping"]
+
+    async def _look_at_ping(self) -> None:
+        """Now, and not up to five minutes later: a target that is not
+        pinged any more has no problem any more."""
+        try:
+            if await asyncio.to_thread(self.health.run, self._ping_check(),
+                                       300):
+                await self.broadcaster.publish("health", {})
+        except Exception as exc:  # noqa: BLE001 - its next round may work
+            print(f"ping: {exc}", flush=True)
 
     def _ping_errors(self) -> dict:
         # Read once: the settings may swap it for another meanwhile.
@@ -511,24 +646,30 @@ class AppState:
         return dict(pinger.error) if pinger else {}
 
     def ping_view(self, hours: int, public: bool) -> dict:
-        """ping.view(), kept a moment: a week is 30,000 rows, and every open
-        tab asks for the same."""
+        """ping.view(). Its lines are kept a moment: a week is 30,000 rows,
+        and every open tab asks for the same. Its verdict never is."""
+        pinger = self.pinger
         with self._ping_seen_lock:
-            key = (hours, public, tuple(self.cfg.ping_targets),
+            key = (hours, tuple(self.cfg.ping_targets),
                    self.cfg.ping_interval)
-            now = time.time()
+            now = time.monotonic()
             self._ping_seen = {k: v for k, v in self._ping_seen.items()
                                if v[0] > now}
             if key not in self._ping_seen:
-                got = ping.view(self.cfg, self.store, self.pinger, hours,
-                                public)
                 self._ping_seen[key] = (
-                    now + min(60, got["step"] / 12), got)
-            return self._ping_seen[key][1]
+                    now + min(60, ping.STEPS[hours] / 12),
+                    ping.series(self.cfg, self.store, pinger, hours,
+                                time.time()))
+            kept = self._ping_seen[key][1]
+        return ping.view(self.cfg, self.store, pinger, hours, public,
+                         kept=kept)
 
     def _ping_changed(self) -> None:
+        async def change() -> None:
+            if await self._start_ping() and self.cfg.health_enabled:
+                await self._look_at_ping()
         self._tasks = [t for t in self._tasks if not t.done()]
-        self._tasks.append(asyncio.ensure_future(self._start_ping()))
+        self._tasks.append(asyncio.ensure_future(change()))
 
     async def _keep_ping(self, rows: list) -> None:
         """Every minute: keep it, and look at once if a target is now better
@@ -551,8 +692,7 @@ class AppState:
                 self.cfg, self.store, time.time(), live, errors)}
             if now == self._ping_levels:
                 return False
-            ran = self.health.run([c for c in self.health.checks()
-                                   if c.id == "ping"])
+            ran = self.health.run(self._ping_check())
             if ran:             # else another check runs: in a minute
                 self._ping_levels = now
             return ran
@@ -567,6 +707,10 @@ class AppState:
         while True:
             try:
                 recs = await self._bg(self.tailer.read_new)
+                # Fold into time buckets for the charts, and note the SNIs
+                # so the domain registry outlives the dnsdist ring: before
+                # anything else can fail, as they are read now.
+                kept = await self._bg(self._count_logs, recs)
                 if recs:
                     batch = []
                     for r in recs:
@@ -575,14 +719,9 @@ class AppState:
                         self.feed.append(r)
                         batch.append(r)
                     await self.broadcaster.publish("feed", batch)
-                    # Fold into time buckets for the charts, and note the SNIs
-                    # so the domain registry outlives the dnsdist ring.
-                    await self._bg(self.store.add_traffic, batch)
-                    seen = [{"name": r["sni"], "upstream": False,
-                             "client": r["client_ip"]}
-                            for r in batch if r["sni"]]
-                    if seen:
-                        await self._bg(self.store.note_domains, seen)
+                if kept and self.tailer.behind:
+                    await self._bg(self._read_logs_back,
+                                   self.READ_BACK_S * interval)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - a poller must not die
@@ -614,7 +753,7 @@ class AppState:
         except Exception as exc:  # noqa: BLE001 - shown in the panel
             return {"client_ip": client_ip, "ts": time.time(),
                     "unproxied": [], "proxied": [], "rows": 0,
-                    "error": str(exc)}
+                    "error": getattr(exc, "msg", None) or i18n.plain(str(exc))}
 
     def _grepq_once(self, client_ip: str) -> dict:
         rows = self.console.grepq(client_ip, self.cfg.grepq_limit)
@@ -660,7 +799,7 @@ class AppState:
         while True:
             try:
                 await self._bg(self.store.note_alive)
-                data = await self._bg(self._status_once)
+                data = await self._bg(self._status_once, True)
                 self.status_cache = data
                 await self.broadcaster.publish("status", data)
                 if self.cfg.alerts_enabled:
@@ -723,17 +862,22 @@ class AppState:
             return {"enabled": self.cfg.activity_enabled, "recording": False,
                     "state": "unknown", "error": type(exc).__name__}
 
-    def _status_once(self) -> dict:
+    def _status_once(self, poll: bool = False) -> dict:
+        """`poll`: this is the regular one, whose misses count. A page or an
+        applied change may ask in between, any number of times."""
+        counts = poll or self.read_only
         cfg = self.cfg
         watch = [cfg.domains]
         if cfg.generated_proxy:
             watch.append(cfg.generated_proxy)
         pf = dom.parse(cfg.domains)
         units = dict.fromkeys([*cfg.restart, cfg.staleness_unit])
-        services = [sysinfo.service_status(u) for u in units]
+        services = self.units.look(units, between=not counts)
         dns, console_problem = self._ask_services(
-            services, pf.entries[0].suffix if pf.entries else "localhost")
+            services, pf.entries[0].suffix if pf.entries else "localhost",
+            counts)
         for sv in services:
+            del sv["alive"], sv["pids"], sv["stopped"]
             self.restarts.note(sv)
         stale = sysinfo.staleness(
             cfg.staleness_unit, watch,
@@ -783,7 +927,7 @@ class AppState:
                 "problem": console_problem,
                 # True, False, or None if it was not asked
                 "dns_answers": dns,
-                "dns_asked": cfg.dns_targets(),
+                "dns_asked": self.dns_targets(),
             },
             "logs": self.tailer.stats(),
             "feed_len": len(self.feed),
@@ -792,27 +936,62 @@ class AppState:
             "uptime_s": time.time() - self.started,
         }
 
-    def _ask_services(self, services: list[dict],
-                      name: str) -> tuple[bool | None, str | None]:
+    def dns_targets(self, again: bool = False) -> list[str]:
+        """cfg.dns_targets(), which starts a process, remembered a moment:
+        for as long as they are this machine's. That there is none (yet, or
+        `ip` did not answer) is not remembered."""
+        key = (self.cfg.dns_check, self.cfg.local_ip)
+        now, kept = time.monotonic(), self._dns_targets
+        if (again or kept is None or kept[0] != key
+                or now - kept[1] >= self.ADDRESSES_S
+                or not all(map(addresses.is_local, kept[2]))):
+            found = self.cfg.dns_targets()
+            if found:
+                self._dns_targets = (key, now, found)
+            elif not again:
+                self._dns_targets = None
+            return list(found)
+        return list(kept[2])
+
+    def _ask_services(self, services: list[dict], name: str,
+                      counts: bool = True) -> tuple[bool | None, Msg | None]:
         """Find out who really answers, and put that into each service.
 
         Returns whether dnsdist answers a DNS query, and what is wrong with
         its console. The query is one UDP packet, so it is sent on every poll.
-        The console costs a process: while all is well, once a minute.
+        The console costs a process: while all is well, once a minute. One
+        that does not answer in time is no problem yet while DNS is answered
+        (and only then: else it is all there is to know):
+        the last known stands, for as many times as a unit's state does.
         """
         cfg = self.cfg
         dnsdist = next((s for s in services
                         if s["unit"].startswith("dnsdist")), None)
-        targets = cfg.dns_targets() if dnsdist else []
+        targets = self.dns_targets() if dnsdist else []
         dns = dd.answers(name, targets) if targets else None
+        if dns is False:
+            # Before that is believed: are these still our addresses?
+            now_ours = self.dns_targets(again=True)
+            if now_ours and now_ours != targets:
+                dns = dd.answers(name, now_ours)
         now = time.monotonic()
-        sure = dns is not False and (dnsdist is None or dnsdist["healthy"])
+        # Without a word of systemd or of DNS, only the console can say.
+        sure = dns is not False and (dnsdist is None or (
+            dnsdist["healthy"] and bool(dns or not dnsdist["misses"])))
         if sure and now < self._console_ok_until:
             problem = self.console.available()
         else:
             problem = self.console.problem()
             self._console_ok_until = (0.0 if problem
                                       else now + self.CONSOLE_RECHECK_S)
+            if problem and self.console.no_answer and dns:
+                self._console_misses = max(1, self._console_misses + counts)
+                if self._console_misses < self.units.patience:
+                    problem = self._console_problem
+            else:
+                self._console_misses = 0
+            self._console_problem = problem
+            self._console_worked = self._console_worked or not problem
         for sv in services:
             # Somebody else may hold the port of a service that is not
             # running, so an answer only counts with its process alive or, for
@@ -823,8 +1002,29 @@ class AppState:
                     answering = True
                 elif dns is False and problem:
                     answering = False
+                elif (dns is None and problem and sv["misses"]
+                        and self.console.available() is None
+                        and (self.console.no_answer or self._console_worked)):
+                    # Not asked for DNS, and systemd says nothing: then the
+                    # console is all there is, and it does not answer either.
+                    answering = False
             elif sv["unit"] == cfg.staleness_unit and sv["pid"]:
                 answering = sysinfo.accepts_connections(sv["pid"])
+            elif sv["unit"] == cfg.staleness_unit and sv["pids"]:
+                # systemd did not say, but these are its processes. Only what
+                # they listen on counts: another program may hold the port.
+                got = [sysinfo.accepts_connections(p, 0) for p in sv["pids"]]
+                answering = (True if True in got else
+                             False if False in got else None)
+            elif (sv["unit"] == cfg.staleness_unit and sv["misses"]
+                    and sv["alive"] is None and not sv["stopped"]):
+                # Nobody can say which are its processes. Nothing at all on
+                # the port says enough, though.
+                answering = bool(sysinfo.accepts_connections(0))
+            if (answering and sv["misses"] and not sv["healthy"]
+                    and sv["alive"] is not False):
+                # Whatever systemd said last, that is over.
+                sv.update(active_state="unknown", sub_state="")
             sv.update(sysinfo.judged(sv["active_state"], sv["sub_state"],
                                      sv["pid"], answering))
         return dns, problem
@@ -858,6 +1058,7 @@ class AppState:
             restarts_per_hour=self.cfg.alerts_restarts)
         findings += self._peer_carried()
         findings += self._activity_findings()
+        findings = alertmod.standing(status, self.store, findings)
         # With dnsdist gone, the DNS checks only repeat it.
         silent = any(f.fingerprint in ("service:dnsdist:down", "dnsdist:dns")
                      for f in findings)
@@ -963,8 +1164,24 @@ class AppState:
 
     def peer_diff(self) -> dict:
         """Compare the two lists now. Remembered, so that the alert rule can
-        flag a difference without asking the peer on every poll."""
+        flag a difference without asking the peer on every poll. However it
+        goes, the next one that nobody asks for is about an hour away: not
+        at the same moment on both servers, nor at the full hour."""
         args = self._peer_args()
+        self._compare_of = args
+        self._compare_at = time.monotonic() + (
+            self.PEER_COMPARE_S * random.uniform(0.8, 1.0))
+        try:
+            return self._peer_diff(args)
+        except peermod.PeerError as exc:
+            if args == self._peer_args():
+                self.peer_diff_failed = {
+                    "ts": time.time(),
+                    "reason": getattr(exc, "msg", None)
+                    or i18n.peer_said(exc)}
+            raise
+
+    def _peer_diff(self, args: tuple) -> dict:
         if link := peerapi.link_of(self.cfg):
             raw, _ = peerapi.fetch(link)
             text = raw.decode("utf-8", "surrogateescape")
@@ -978,7 +1195,7 @@ class AppState:
             if not diff["in_sync"] and old.get("split"):
                 # Still how "apply to both" left them.
                 diff["split"] = old["split"]
-            self.last_peer_diff = diff
+            self.last_peer_diff, self.peer_diff_failed = diff, None
         return diff
 
     def note_split(self, plan: dom.Plan, peer_state: str) -> None:
@@ -1023,10 +1240,10 @@ class AppState:
                 if self.read_only or f.subject == self.cfg.peer_name]
 
     async def _poll_peer(self) -> None:
-        """Somebody may have fixed a difference by hand. Nothing is asked of
-        the peer while the two are the same. Once at the start of a paired
-        one all the same: a comparison that was due when the dashboard
-        stopped is not known any more."""
+        """Somebody may have fixed a difference by hand, or made one: see
+        _recheck_peer. Once at the start of a paired one in any case: a
+        comparison that was due when the dashboard stopped is not known any
+        more."""
         if (not self.read_only and self.cfg.peer_enabled
                 and peerapi.link_of(self.cfg)):
             self._compare_due = True
@@ -1098,17 +1315,20 @@ class AppState:
     async def _tidy_activity(self) -> None:
         """While nothing records, what is kept still follows the settings:
         days past keep_days go, old fast days are archived, the size limit
-        holds. At start (a settings change restarts) and every hour."""
+        holds. At start (a settings change restarts) and every hour, or
+        sooner while several days wait to be archived (store.Pace)."""
         from .activity import search, store
+        clock = store.Clock(self.cfg.activity_dir)
 
         def work() -> list[dict]:
             search.low_priority()
-            return store.tidy(self.cfg)
+            return store.tidy(self.cfg, pace=pace, clock=clock)
         # Its own thread: the lowest priority stays with it, not with a
         # thread of the shared pool.
         pool = ThreadPoolExecutor(1, "activity-tidy")
         loop = asyncio.get_running_loop()
         while True:
+            pace = store.Pace()
             try:
                 done = await loop.run_in_executor(pool, work)
                 for e in (e for e in done if e["action"] == "failed"):
@@ -1121,7 +1341,8 @@ class AppState:
             except Exception as exc:  # noqa: BLE001 - said, tried again
                 print(f"activity log: housekeeping failed: "
                       f"{type(exc).__name__}: {exc}", flush=True)
-            await asyncio.sleep(self.ACTIVITY_TIDY_S)
+            await asyncio.sleep(pace.STEADY_S if pace.more
+                                else self.ACTIVITY_TIDY_S)
 
     async def _stop_collector(self) -> None:
         proc = self.collector_proc
@@ -1313,12 +1534,53 @@ class AppState:
             return
         diff = self.last_peer_diff
         if self._compare_due or self._peer_carried() or (
-                diff and diff.get("in_sync") is False):
+                diff and diff.get("in_sync") is False) or self._hour_is_up():
             before = self.last_change
             self.peer_diff()
             # Unless something was written meanwhile: then once more.
             self._compare_due = (self.last_change is not before
                                  or self.write_lock.locked())
+
+    def _hour_is_up(self) -> bool:
+        """The two are the same, as far as is known: is it time to look
+        again? An edit by hand of either list is noticed this way. One
+        question an hour also while the other server is down; and none where
+        the two cannot be compared without anybody's help."""
+        if (self._compare_of == self._peer_args()
+                and time.monotonic() < self._compare_at):
+            return False
+        if self.write_lock.locked() or not self.compares_itself():
+            return False
+        try:
+            ago = time.time() - os.path.getmtime(self.cfg.domains)
+        except OSError:
+            return False
+        return not 0 <= ago < self.PEER_SETTLED_S
+
+    def last_comparison(self) -> dict | None:
+        """How the two lists compared the last time, for the pair's card;
+        None if they were not since the start, or since a change here.
+        `failed`: a later try that did not work."""
+        now, diff, failed = time.time(), self.last_peer_diff, \
+            self.peer_diff_failed
+        out: dict | None = None
+        if diff:
+            ts = float(diff.get("compared_at") or now)
+            out = {"ts": ts, "age_s": max(0.0, now - ts),
+                   "in_sync": diff.get("in_sync") is True,
+                   # The same names; other lines (comments, groups) may not be.
+                   "same_file": (diff.get("in_sync") is True and
+                                 diff.get("my_sha256")
+                                 == diff.get("their_sha256")),
+                   "only_here": len(diff.get("only_mine") or []),
+                   "only_there": len(diff.get("only_theirs") or []),
+                   "unknown": (diff.get("split") or {}).get("peer")
+                   == "unknown"}
+        # Not one from before: a change of both servers compares them too.
+        if failed and failed["ts"] > ((out or {}).get("ts") or 0):
+            out = {**(out or {"ts": None}), "failed": {
+                **failed, "age_s": max(0.0, now - failed["ts"])}}
+        return out
 
     def compares_itself(self) -> bool:
         """Whether the two lists can be compared without anybody's help:
@@ -1463,6 +1725,8 @@ class AppState:
     def _settings_changed(self) -> None:
         if self.last_peer_test() is None:
             self.peer_test = self.last_peer_diff = None
+        if self._compare_of not in (None, self._peer_args()):
+            self.peer_diff_failed = None        # it was another one
         # A stream that is open already does not ask again who may connect.
         self.in_loop(self.broadcaster.end_all)
         if self._loop:
@@ -1525,3 +1789,5 @@ class AppState:
         entry["ts"] = time.time()
         self.change_log.appendleft(entry)
         self.last_change = entry
+        if self.after_change:
+            self.after_change()

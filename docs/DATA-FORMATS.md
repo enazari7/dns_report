@@ -130,7 +130,6 @@ dnsdist -c 127.0.0.1:5199 -C <(printf 'setKey("%s")\n' "$SMARTDNS_DNSDIST_KEY") 
 
 | Command | Parser | Used for |
 |---|---|---|
-| `topQueries(50)` | `parse_top()` | top-queries list |
 | `showVersion()` | none, any answer will do | is the console alive |
 | `showServers()` | `parse_show_servers()` | upstream health; parsed loosely by header name |
 
@@ -291,7 +290,7 @@ debugging session — so it is a banner above every panel.
 **Invocation:**
 
 ```bash
-tcpdump -l -n -q -i any '(tcp[tcpflags] & tcp-syn != 0 or (ip6 and ip6[6] == 6 and ip6[53] & 0x02 != 0)) and host <ip> and not port 53 and not port 80 and not port 443'
+tcpdump -l -n -i any '(tcp[tcpflags] & tcp-syn != 0 or (ip6 and ip6[6] == 6 and ip6[53] & 0x02 != 0)) and host <ip> and not port 53 and not port 80 and not port 443'
 ```
 
 **Parser:** `sources/portwatch.py` → `LINE_RE`
@@ -373,7 +372,7 @@ Python then leaves `getpeercert()` empty. `_cert_covers()` returns `None` for
 | `config.ini` | INI, comments kept | `settings.py`: from the Settings panel and `reconfigure`; temp file, mode 600, `os.replace` |
 | `config.ini.<stamp>.bak` | verbatim copy | before every change of `config.ini`; the last 20 are kept |
 | `config.ini.pending` | JSON | the change on trial, until it is kept or undone |
-| `/var/lib/smartdns-dashboard/history.db` | SQLite, see `store.py` | mode 600, WAL. Events, audit, domain registry, traffic, service starts (since 1.9.5 also the dashboard's own runs, as `@dashboard`), health results, resource samples and, since 1.9.0, the ping minutes |
+| `/var/lib/smartdns-dashboard/history.db` | SQLite, see `store.py` | mode 600, WAL. Events, audit, domain registry, traffic, service starts (since 1.9.5 also the dashboard's own runs, as `@dashboard`), health results, resource samples and, since 1.9.0, the ping minutes. Since 1.9.6 `meta` also has `log_position`, where the counting is in the proxy's logs |
 | `/var/lib/smartdns-dashboard/peer-test.json` | JSON | the last test of the other server, for the Settings card (since 1.9.5) |
 | `/var/lib/smartdns-dashboard/signed-out.json` | JSON | session ids that signed out, until they would have expired (since 1.9.2) |
 | `/var/lib/smartdns-dashboard/identity.json` | JSON | which machine this is, to notice a clone (`identity.py`) |
@@ -385,8 +384,12 @@ Python then leaves `getpeercert()` empty. `_cert_covers()` returns `None` for
 | `<activity dir>/archive/<day>.tsv.gz` | gzip of tab-separated text, sorted by address | an older day. Its header names the columns; an address is not a person |
 | `<activity dir>/archive/<day>.idx` | JSON | where each address begins in it, and `conn_time` as above: it says what the `time` of a connection in the `.tsv.gz` is |
 | `<activity dir>/archive/<day>.names.json.gz` | JSON | which part of it holds which name |
-| `<activity dir>/status.json` | JSON | the recorder's status, at least once a minute; since 1.9.1 also `late` (rows of a day already archived, not written) and `kernel_packets_total`, `kernel_drops_total` (since the recorder started) |
+| `<activity dir>/status.json` | JSON | the recorder's status, at least once a minute; since 1.9.1 also `late` (rows of a day already archived, not written), since 1.9.6 `written_until`, and `kernel_packets_total`, `kernel_drops_total` (since the recorder started) |
 | `<activity dir>/recorder.lock` | the recorder's pid | held while the recorder runs (since 1.9.1) |
+| `<activity dir>/position.json` | JSON | where the recorder is in the proxy's logs, once every day file is written; the day files have it too, as `log_position` in `meta` (since 1.9.6) |
+| `<activity dir>/unrecorded.json` | JSON, `[[from, to, "dns" or "all"], ...]` | when for a minute or more no DNS answers, or nothing at all, were recorded (since 1.9.6) |
+| `<activity dir>/clock.json` | JSON | the last time that the recorder trusted, and whether the clock jumped since (since 1.9.6) |
+| `<activity dir>/.housekeeping.lock` | empty | keeps two rounds of archiving and deleting apart |
 | `<activity dir>/notes.json` | JSON | since 1.9.1: when this server first ran a version that names itself in the day files, and whether the notice about older days was dismissed |
 | `/metrics` | Prometheus text format | `_render_metrics` in `app.py`; an answer, not a file |
 

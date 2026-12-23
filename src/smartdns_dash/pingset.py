@@ -15,7 +15,7 @@ import sys
 import time
 from collections.abc import Callable
 
-from . import addresses, identity, ping, settings
+from . import addresses, i18n, identity, ping, settings
 from .config import Config
 from .i18n import M, Msg
 from .store import NullStore, Store
@@ -236,7 +236,7 @@ def run(cfg: Config, args, audit: Callable) -> int:
     # Not while an update, install.py or another command changes the config
     # or restarts the dashboard; and the restart must not cut a change of
     # the list in half.
-    from . import i18n, oplock
+    from . import oplock
     try:
         with oplock.held("ping"), oplock.list_held(
                 cfg.domains, waiting=oplock.tell_waiting):
@@ -262,28 +262,19 @@ def _write(cfg: Config, todo: list, detail: str, audit: Callable) -> int:
           diff=settings.describe(before, todo),
           backup=os.path.basename(backup))
     print(f"  {detail}\n  backup: {backup}")
-    if not identity.service_active():
-        print("  start the dashboard to use it: systemctl start "
-              "smartdns-dashboard")
-        return 0
-    if identity.restart_service():
-        print("  the dashboard was restarted to use it")
-        return 0
-    print("  the dashboard did not restart: systemctl restart "
-          "smartdns-dashboard", file=sys.stderr)
-    return 1
+    return identity.restart_to_use_it()
 
 
 def _test(cfg: Config, t: ping.Target) -> int:
     got = asyncio.run(ping.test(t, own_addresses(cfg), cfg.probe_resolver))
     where = got["address"] or t.host
+    why = f", {i18n.pick(got['error'])}" if got["error"] else ""
     if got["avg"] is None:
-        print(f"  {t.name} ({where}): no answer"
-              + (f", {got['error']}" if got["error"] else ""))
+        print(f"  {t.name} ({where}): no answer{why}")
         return 1
     print(f"  {t.name} ({where}): {got['sent'] - got['lost']} of "
           f"{got['sent']} answered, {got['avg']:g} ms on average, jitter "
-          f"{got['jitter'] or 0:g} ms")
+          f"{got['jitter'] or 0:g} ms{why}")
     print(f"  limits that fit: --ok-ms {got['ok_ms']} --warn-ms "
           f"{got['warn_ms']}")
     return 0
@@ -293,6 +284,7 @@ def _show(cfg: Config, as_json: bool) -> int:
     store = (Store(cfg.history_path, cfg.history_retention_days,
                    read_only=True) if cfg.history_enabled else NullStore())
     got = ping.brief(cfg, store, time.time())
+    unread = store.error
     store.close()
     if as_json:
         print(json.dumps(got, ensure_ascii=False))
@@ -302,6 +294,8 @@ def _show(cfg: Config, as_json: bool) -> int:
               "--slot 1 --host ADDRESS --label NAME")
         return 0
     print(f"one packet to each every {got['interval']} s")
+    if not got["history"]:
+        print(f"  {no_history(unread)}")
     for t in got["targets"]:
         print(f"  {t['slot']}  {line(t)}")
         print(f"     normal up to {t['ok_ms']:g} ms, warning up to "
@@ -310,19 +304,45 @@ def _show(cfg: Config, as_json: bool) -> int:
     return 0
 
 
+def no_history(why: str | None) -> str:
+    """Why this command does not know the numbers."""
+    return (f"the history cannot be read ({why}), so " if why else
+            "the history is off, so ") + "only the panel shows how they do"
+
+
 def line(t: dict) -> str:
-    """One target of ping.brief() in a line, for `ping show` and `status`."""
+    """One target of ping.brief() in a line, for `ping show` and `status`:
+    what the badge in the panel says, and the last hour."""
     where = f"{t['method']} {t['host']}" + (
         f":{t['port']}" if t["method"] == "tcp" else "")
+    head = f"{t['label']} ({where}): "
     if not t["enabled"]:
-        return f"{t['label']} ({where}): off"
-    if t["avg_ms"] is None and t["loss_percent"] is None:
-        return f"{t['label']} ({where}): {t['level']}, nothing measured yet"
-    avg = "no answer" if t["avg_ms"] is None else f"{t['avg_ms']:g} ms"
-    level = t["level"]
-    if t["why"] == "silent":
-        level = ("" if level == "unknown" else f"{level}, ") + \
-            "waiting for an answer"
-    return (f"{t['label']} ({where}): {level}, {avg}, "
+        return head + "off"
+    level, why, reason = t["level"], t["why"], (
+        f": {t['error']}" if t["error"] else "")
+    if why == "no_history":
+        return head + "not known here"
+    if why == "unreachable":
+        return f"{head}{level}, unreachable{reason}"
+    if why == "waiting":
+        # Measured before, but not in the last minutes: is the service on?
+        return head + ("nothing measured yet" if t["loss_percent"] is None
+                       else f"nothing measured in the last "
+                            f"{ping.STALE_S // 60} minutes")
+    said = ""
+    if why == "silent":
+        said = "waiting for an answer"
+    elif why == "down":
+        said = f"no answer{reason}"
+    elif why == "loss":
+        said = f"losing packets, {t['value']:g}% in 15 minutes"
+    elif why == "slow":
+        said = (f"{'very ' if level == 'bad' else ''}slow, "
+                f"{t['value']:g} ms now")
+    level = ", ".join(w for w in ("" if level == "unknown" else level, said)
+                      if w)
+    avg = ("no answer" if t["avg_ms"] is None else
+           f"{t['avg_ms']:g} ms on average")
+    return (f"{head}{level}, {avg}, "
             f"{t['loss_percent']:g}% lost in the last hour")
 

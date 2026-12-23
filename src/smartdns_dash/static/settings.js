@@ -321,6 +321,25 @@ function drawPeerResult() {
     : alertBox('warn', t(r.ssh || r.version ? 'set.peerUnfit' : 'set.peerFailed', a));
 }
 
+/* How the two lists compared the last time. The time, and not an age: a
+   page left open does not hear of the next comparison. */
+function drawCompared() {
+  const p = SET.peer, c = p.compared, at = (x) => timeSpan(fullTime(x.ts));
+  if (!p.enabled || !(p.host || p.host_set)) { $('setPeerCompared').innerHTML = ''; return; }
+  const out = [], say = (warn, html) => out.push(warn ? alertBox('warn', html) : `<p class="hint">${html}</p>`);
+  const open = ` <a class="link" href="#peer">${t('tab.peer')}</a>`;
+  if (!c) say(false, t('set.cmpNone') + (p.compares ? '' : open));
+  else if (c.ts) {
+    if (c.unknown) say(true, t('set.cmpHalf', { t: at(c) }) + open);
+    else if (!c.in_sync) say(true, t('set.cmpDiffer', { t: at(c), a: c.only_here, b: c.only_there }) + open);
+    else say(!c.same_file, t(c.same_file ? 'set.cmpSame' : 'set.cmpNames', { t: at(c) }) + (c.same_file ? '' : open));
+  }
+  const f = c && c.failed;
+  if (f) say(true, f.reason ? t('set.cmpFailed', { t: at(f), w: esc(msg(f.reason)) }) : t('set.cmpFailedOnly', { t: at(f) }));
+  if (p.compares) say(false, t('set.cmpHourly'));
+  $('setPeerCompared').innerHTML = out.join('');
+}
+
 /* The operator opened this place: the last test is too old, or there is
    none. One request; the form can be used meanwhile. */
 async function testPeerIfOld() {
@@ -350,6 +369,7 @@ setInterval(() => {
 }, 30000);
 
 function drawPeerForm() {
+  drawCompared();
   if (SET.peer.withheld) { drawPeerWithheld(); return; }
   const p = SET.peer, paired = p.method === 'api';
   if (!PEER_DIRTY) {
@@ -360,6 +380,7 @@ function drawPeerForm() {
   /* The address is the pairing's while there is one. */
   $('setPeerHost').disabled = paired;
   $('setPeerTest').disabled = PEER_DIRTY || !p.enabled || !p.host;
+  $('setPeerReset').classList.toggle('hidden', !PEER_DIRTY);
   const ssh = t('set.peerSsh', {
     u: `<bdi class="mono">${esc(p.ssh_user)}</bdi>`, p: String(p.ssh_port),
     k: p.has_key ? t('set.peerKey') : t('set.peerNoKey') });
@@ -441,7 +462,14 @@ function askUnpair() {
   });
 }
 
-function peerEdited() { PEER_DIRTY = true; $('setPeerTest').disabled = true; }
+/** Changed is what differs from what is saved. */
+function peerEdited() {
+  const p = SET && SET.peer;
+  PEER_DIRTY = !p || $('setPeerOn').checked !== p.enabled || $('setPeerHost').value !== p.host || $('setPeerName').value !== p.name;
+  $('setPeerTest').disabled = PEER_DIRTY || !p.enabled || !p.host;
+  $('setPeerReset').classList.toggle('hidden', !PEER_DIRTY);
+}
+$('setPeerReset').addEventListener('click', () => { PEER_DIRTY = false; drawPeerForm(); });
 ['setPeerHost', 'setPeerName'].forEach((id) => $(id).addEventListener('input', peerEdited));
 $('setPeerOn').addEventListener('change', peerEdited);
 
@@ -541,6 +569,10 @@ async function saveRole(role) {
 }
 
 /* ================= a newer version ================= */
+/* One look at a time, however often the panel is opened meanwhile. */
+let UPD_NEXT = 0;
+function updateAgain() { clearTimeout(UPD_NEXT); UPD_NEXT = setTimeout(loadUpdate, 1500); }
+
 async function loadUpdate(force) {
   const current = asking('update');
   let problem = '';
@@ -560,7 +592,7 @@ async function loadUpdate(force) {
     return;
   }
   UPD_WATCHING = running;
-  if (running) setTimeout(loadUpdate, 1500);
+  if (running) updateAgain();
   drawUpdate();
   if (problem) box400($('updOut'), problem);
   applyRole();
@@ -577,7 +609,8 @@ function updResult(run) {
     broken: t('upd.broken', v), interrupted: t('upd.interrupted', v) }[run.result] || esc(run.result);
   return alertBox(run.result === 'ok' ? 'ok' : 'error',
     `<strong>${text}</strong> <span class="meta">${run.updated ? timeSpan(fullTime(run.updated)) : '-'}</span>`
-    + (run.error ? `<br><bdi dir="ltr">${esc(run.error)}</bdi>` : ''));
+    /* `why` is since 1.9.6 the same in both languages. */
+    + (run.error ? `<br><bdi>${esc(msg(run.why || run.error))}</bdi>` : ''));
 }
 
 function updLog(run) {
@@ -604,15 +637,17 @@ function drawUpdate() {
   parts.push(`<dl class="kv"><dt>${t('upd.current')}</dt><dd class="mono">${esc(UPD.current)}</dd>
     <dt>${t('upd.latest')}</dt><dd class="mono">${esc(UPD.latest || '—')}</dd></dl>`);
   if (UPD.error) {
-    parts.push(alertBox('warn', `${t('upd.noAnswer')}<br><bdi dir="ltr">${esc(UPD.error)}</bdi>`));
+    parts.push(alertBox('warn', `${t('upd.noAnswer')}<br><bdi>${esc(msg(UPD.error))}</bdi>`));
   } else if (!UPD.newer) {
     parts.push(alertBox('ok', t('upd.none')));
   }
   (UPD.changes || []).forEach((c) => parts.push(`<details open><summary><bdi>${esc(c.version)}</bdi></summary>
     <div class="changes" dir="ltr">${esc(unwrap(c.text))}</div></details>`));
   if (UPD.newer && UPD.unavailable) parts.push(alertBox('warn', esc(msg(UPD.unavailable))));
+  if (UPD.newer && UPD.config_problem) parts.push(alertBox('warn', `<bdi>${esc(msg(UPD.config_problem))}</bdi>`));
   if (canGo) {
-    parts.push(`<p class="hint">${t('upd.how')}</p><div class="confirm-row">
+    parts.push(`<p class="hint">${t('upd.how')} ${helpButton('helpUpdate')}</p>${helpText('helpUpdate', t('upd.howMore'))}
+      <div class="confirm-row">
       <label for="updConfirm" class="lbl">${t('allow.typeToConfirm', { t: esc(UPD.latest) })}</label>
       <input id="updConfirm" size="10" autocomplete="off" dir="ltr">
       <button id="updGo" class="danger">${t('upd.go', { v: esc(UPD.latest) })}</button></div>`);
@@ -639,7 +674,7 @@ async function startUpdate() {
     UPD = { ...UPD, ...got };
     UPD_WATCHING = true;
     drawUpdate();
-    setTimeout(loadUpdate, 1500);
+    updateAgain();
   } catch (e) {
     $('updGo').disabled = false;
     box400($('updOut'), e.message);
