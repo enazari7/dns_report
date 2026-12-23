@@ -1169,9 +1169,15 @@ def exit_ips(look: Look) -> Result:
               "سایتی که آدرس خروجی گوگل را می‌گوید جواب نداد."),
             M("the Google address is not known", "آدرس گوگل معلوم نیست"),
             needs=0, fix=see))
-    for which, change in changed.items():
-        # Not later than now: noted by a clock that was ahead.
-        change = changed[which] = {**change, "at": min(change["at"], look.now)}
+    for which in changed:
+        change = changed[which] = dict(changed[which])
+        # Later than now: noted by a clock that was ahead, or it is this one
+        # that is behind. Until that shows, both are kept.
+        noted = change.pop("noted", change["at"])
+        if noted > look.now:
+            change.update(at=min(change["at"], look.now), noted=noted)
+        else:
+            change["at"] = noted
         en, fa = words[which]
         when = i18n.at(change["at"], "%Y-%m-%d %H:%M")
         text = M(f"The {en} exit address changed from {change['from']} to "
@@ -1180,6 +1186,7 @@ def exit_ips(look: Look) -> Result:
                  f"{_ltr(change['to'])} عوض شد ({when['fa']}).")
         if look.now - change["at"] >= CHANGE_SHOWN_S:
             details.append(text)
+            change.pop("noted", None)       # a day has gone by since then
         else:
             # With the address in its name, each change is something new.
             problems.append(Problem(
@@ -1278,6 +1285,7 @@ ACTIVITY_SHORT = {
     "capped": M("stopped at its limit", "در حد متوقف شد"),
     "disk_full": M("disk full", "دیسک پر"),
     "late": M("no heartbeat", "بی‌ضربان"),
+    "no_card": M("a network card is missing", "یک کارت شبکه نیست"),
     "near": M("near its limit", "نزدیک حد"),
     "fast_too_big": M("limit too small", "حد کوچک است"),
     "drops": M("answers lost", "جواب‌ها از دست رفت"),

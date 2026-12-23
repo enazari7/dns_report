@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -14,6 +15,7 @@ import pytest
 
 from smartdns_dash import alerts, checks, config, i18n, ping, resources, update
 from smartdns_dash.activity import collector as coll
+from smartdns_dash.activity import overview
 from smartdns_dash.resources import FIELDS
 from smartdns_dash.sources import dnsdist as dd
 from smartdns_dash.sources import sysinfo
@@ -250,6 +252,176 @@ def test_the_metrics_say_nothing_that_is_not_known(world):
             "smartdns_feed_buffered_rows"} <= names()
 
 
+@pytest.mark.parametrize("what", ["the list", "the start"])
+def test_the_metrics_leave_out_what_could_not_be_read(
+        world, monkeypatch, what):
+    from smartdns_dash.app import _render_metrics
+    world.poll()
+    if what == "the list":
+        os.remove(world.cfg.domains)
+        os.mkdir(world.cfg.domains)
+        gone = "smartdns_allowlist_"
+    else:                                   # of sniproxy
+        monkeypatch.setattr(sysinfo, "running_units", lambda: None)
+        world.silent = True
+        world.restart()
+        gone = "smartdns_config_stale"
+    assert not world.poll().get("error")
+    names = {line.split("{")[0] for line in _render_metrics(
+        world.cfg, world.now).splitlines() if not line.startswith("#")}
+    assert not [n for n in names if n.startswith(gone)]
+    assert len([n for n in names if n.startswith(
+        ("smartdns_allowlist_", "smartdns_config_stale"))]) == 2
+
+
+# -- a disk without room (1.9.7) ------------------------------------------------
+
+@pytest.fixture
+def full(world, monkeypatch):
+    """Which writes of the events fail now, by a word in the statement."""
+    fails = []
+    real = Store._exec
+
+    def exec_(self, sql, params=(), commit=True):
+        if " events" in sql and not sql.startswith("SELECT") and any(
+                word in sql for word in fails):
+            self._fails("events", "database or disk is full")
+            return None
+        return real(self, sql, params, commit)
+    monkeypatch.setattr(Store, "_exec", exec_)
+    return fails
+
+
+def rows(world):
+    return world.now.store._query("SELECT * FROM events ORDER BY id")
+
+
+@pytest.mark.parametrize("fails", ["events", "notified_at = ?"])
+def test_a_full_disk_does_not_keep_a_problem_from_being_told_once(
+        world, full, fails):
+    full.append(fails)                      # no room at all, or for one write
+    down, up = {"dnsdist": UP}, {"sniproxy": UP, "dnsdist": UP}
+    for _ in range(2):                      # and the next time as well
+        world.units = down
+        world.poll(5)
+        assert world.news() == [("critical", "service:sniproxy:down")]
+        assert world.open() == ["service:sniproxy:down"]
+        world.units = up
+        world.poll(5)
+        assert world.news() == [("resolved", "service:sniproxy:down")]
+        assert world.open() == []
+    world.units = down
+    world.poll(2)
+    world.news()
+    full.clear()                            # there is room again
+    world.poll(2)
+    assert (world.news(), world.open()) == ([], ["service:sniproxy:down"])
+    got = rows(world)
+    assert [bool(e["resolved_at"]) for e in got] == [True, True, False]
+    assert all(e["notified_at"] for e in got)
+    assert world.now.store._unwritten == {}
+    world.restart()                         # it is in the file now
+    world.poll(2)
+    assert world.news() == []
+    world.units = up
+    world.poll(2)
+    assert world.news() == [("resolved", "service:sniproxy:down")]
+
+
+def test_what_was_open_before_the_disk_was_full_ends_and_comes_again(
+        world, full):
+    down, up = {"dnsdist": UP}, world.units
+    world.units = down
+    world.poll()
+    full.append("events")
+    world.units = up
+    world.poll(2)
+    world.units = down
+    world.poll(2)
+    assert world.news() == [
+        ("critical", "service:sniproxy:down"),
+        ("resolved", "service:sniproxy:down"),
+        ("critical", "service:sniproxy:down")]
+    full.clear()
+    world.poll(2)
+    assert world.news() == [] and len(rows(world)) == 2
+
+
+def test_one_that_did_not_take_it_gets_it_when_there_is_room_again(
+        world, full):
+    class Late(Told):
+        def send(self, event, lang="en"):
+            return works and super().send(event, lang)
+    works, late = False, Late()
+    world.now.notifiers.append(late)
+    full.append("events")
+    world.units = {"dnsdist": UP}
+    world.poll(2)
+    full.clear()
+    world.poll()
+    works, late.retry_at = True, 0.0
+    world.poll(2)
+    assert late.sent == world.news() == [("critical", "service:sniproxy:down")]
+
+
+def test_a_dashboard_that_starts_on_a_full_disk_still_tells(
+        world, monkeypatch):
+    world.now.store.close()
+    real = sys.modules["smartdns_dash.store"].sqlite3.connect
+
+    def connect(*a, **k):
+        raise sys.modules["smartdns_dash.store"].sqlite3.OperationalError(
+            "database or disk is full")
+    monkeypatch.setattr(sys.modules["smartdns_dash.store"].sqlite3,
+                        "connect", connect)
+    world.units = {"dnsdist": UP}
+    world.restart()
+    monkeypatch.setattr(sys.modules["smartdns_dash.store"].sqlite3,
+                        "connect", real)
+    world.poll(3)
+    assert world.news() == [("critical", "service:sniproxy:down")]
+
+
+def test_without_a_history_no_event_is_kept_anywhere():
+    s = NullStore()
+    s.open_event("a", "service", "critical")
+    assert s.open_events() == s.recent_events() == []
+    assert s.events_pending_notification() == [] and not s._unwritten
+
+
+def test_an_event_that_is_not_in_the_file_yet_can_be_acknowledged(
+        world, full):
+    full.append("events")
+    s = world.now.store
+    s.open_event("a", "service", "warning")
+    first = s.open_events()[0]["id"]
+    assert re.fullmatch("[0-9]{1,18}", str(first))      # as the page's
+    assert s.ack_event(first) and s.open_events()[0]["acked_at"]
+    # One that can never be written does not hold up the others.
+    s.open_event("b", "service", "warning", "\ud800")
+    s.open_event("c", "service", "warning")
+    full.clear()
+    s.write_events()
+    assert [e["fingerprint"] for e in rows(world)] == ["a", "c"]
+    assert rows(world)[0]["acked_at"]
+    assert len(s.open_events()) == 3
+    s.open_event("d", "service", "warning")
+    assert not s.ack_event(first)           # a page from before: not "d"
+    assert not [e for e in s.open_events()
+                if e["fingerprint"] == "d" and e["acked_at"]]
+
+
+def test_problems_that_ended_do_not_pile_up_on_a_full_disk(world, full):
+    full.append("events")
+    s = world.now.store
+    s.open_event("open", "service", "warning")
+    for i in range(s.UNWRITTEN_MAX + 50):
+        s.open_event(f"x{i}", "service", "warning")
+        s.close_event(f"x{i}")
+    assert len(s._unwritten) <= s.UNWRITTEN_MAX + 1
+    assert [e["fingerprint"] for e in s.open_events()] == ["open"]
+
+
 # -- a restart while something is wrong (1.9.7) ---------------------------------
 
 @pytest.fixture
@@ -444,6 +616,46 @@ def test_failures_are_not_over_because_nothing_is_counted_yet(
     assert world.news() == [("resolved", "traffic:problem_rate")]
 
 
+def test_a_restart_without_an_address_does_not_end_a_dns_without_answers(
+        world, monkeypatch):
+    says = [False]
+    monkeypatch.setattr(dd, "answers", lambda *a, **k: says[0])
+    world.poll(2)
+    assert world.news() == [("warning", "dnsdist:dns")]
+    where = AppState.dns_targets
+    monkeypatch.setattr(AppState, "dns_targets", lambda s, again=False: [])
+    world.restart()                         # the network is not up yet
+    world.poll(3)
+    assert (world.news(), world.open()) == ([], ["dnsdist:dns"])
+    monkeypatch.setattr(AppState, "dns_targets", where)
+    world.poll(2)
+    assert (world.news(), world.open()) == ([], ["dnsdist:dns"])
+    # Switched off in the config, it is no question any more.
+    monkeypatch.setattr(AppState, "dns_targets", lambda s, again=False: [])
+    world.cfg.dns_check = "off"
+    world.poll()
+    assert world.open() == []
+
+
+def test_right_after_a_start_what_nobody_knows_is_not_fine(
+        world, monkeypatch):
+    monkeypatch.setattr(sysinfo, "running_units", lambda: None)
+    monkeypatch.setattr(AppState, "dns_targets", lambda s, again=False: [])
+    world.silent = True
+    world.restart()
+    for _ in range(sysinfo.UNSURE_AFTER - 1):
+        st = world.poll()
+        assert "unknown" in [sv["state"] for sv in st["services"]
+                             if sv["unit"] == "dnsdist"]
+        server = world.now.overview()["server"]
+        assert server["level"] == "warn"
+        assert [f["id"] for f in server["findings"]] == [
+            "service:dnsdist:unknown"]
+        assert (world.news(), world.open()) == ([], [])     # but no news
+    world.cfg.health_role = "heavy-only"
+    assert world.now.overview()["server"]["level"] == "ok"
+
+
 # -- only the proxy is used (1.9.7) ---------------------------------------------
 
 def test_dnsdist_need_not_run_where_only_the_proxy_is_used(world):
@@ -460,8 +672,8 @@ def test_dnsdist_need_not_run_where_only_the_proxy_is_used(world):
     world.cfg.health_role = "heavy-only"        # in the Settings panel
     assert world.now.overview()["server"]["level"] == "ok"
     world.poll(3)
-    assert (world.news(), world.open()) == (
-        [("resolved", "service:dnsdist:down")], [])
+    # Nobody is told that it is over: dnsdist is as dead as before.
+    assert (world.news(), world.open()) == ([], [])
     world.silent = True                         # nor when nobody can say
     world.poll(sysinfo.UNSURE_AFTER + 1)
     assert world.open() == ["service:sniproxy:unknown"]
@@ -471,6 +683,22 @@ def test_dnsdist_need_not_run_where_only_the_proxy_is_used(world):
     world.cfg.health_role = "dns"
     world.poll()
     assert "service:dnsdist:down" in world.open()
+
+
+def test_what_an_older_version_said_of_dnsdist_ends_without_a_word(world):
+    world.units, world.cfg.health_role = {"sniproxy": UP}, "heavy-only"
+    s = world.now.store
+    for name, kind in (("service:dnsdist:down", "service"),
+                       ("dnsdist:console", "datasource"),
+                       ("service:sniproxy:down", "service")):
+        s.open_event(name, kind, "critical")
+        s.mark_notified(s.open_events()[0]["id"])
+    for ev in s.open_events():
+        s.mark_notified(ev["id"])
+    world.restart()
+    world.poll(3)
+    assert world.open() == []               # what did end is still told
+    assert world.news() == [("resolved", "service:sniproxy:down")]
 
 
 # -- the clock (1.9.7) ----------------------------------------------------------
@@ -617,6 +845,25 @@ def test_a_new_exit_address_is_no_news_for_ever_after_a_clock_ahead(
         data = got.data
 
 
+def test_one_run_with_the_clock_behind_does_not_lose_a_new_exit_address(
+        cfg, monkeypatch):
+    monkeypatch.setattr(checks.shutil, "which", lambda name: name)
+    now = time.time()
+    data = {"public": "198.51.100.8", "google": "198.51.100.8", "changed": {
+        "public": {"from": "198.51.100.7", "to": "198.51.100.8",
+                   "at": now - 3600}}}
+    want = i18n.at(now - 3600, "%Y-%m-%d %H:%M")["en"]
+    for later, shown in ((0, 1), (-30 * DAY, 1), (60, 1), (DAY, 0)):
+        got = checks.exit_ips(looks(cfg, "198.51.100.8\n", previous=data,
+                                    now=now + later))
+        assert len(got.problems) == shown
+        data = json.loads(json.dumps(got.data))
+        if later >= 0:
+            assert data["changed"]["public"]["at"] == now - 3600
+            assert want in (got.problems[0].detail["en"] if shown
+                            else got.details[-1]["en"])
+
+
 def test_a_long_problem_stays_in_the_history_when_it_ends(tmp_path):
     s = Store(str(tmp_path / "h.db"))
     now = time.time()
@@ -627,6 +874,21 @@ def test_a_long_problem_stays_in_the_history_when_it_ends(tmp_path):
             s.close_event(name, now=now - ended * DAY)
     s.prune(force=True)
     assert {e["fingerprint"] for e in s.recent_events()} == {"long", "open"}
+    s.close()
+
+
+def test_a_long_problem_that_just_ended_is_among_the_newest(tmp_path):
+    s = Store(str(tmp_path / "h.db"))
+    now = time.time()
+    s.open_event("long", "service", "warning", now=now - 50 * DAY)
+    s.open_event("open", "service", "warning", now=now - 50 * DAY)
+    for i in range(12):
+        s.open_event(f"x{i}", "service", "warning", now=now - 9 * DAY + i)
+        s.close_event(f"x{i}", now=now - 9 * DAY + i)
+    s.open_event("open", "service", "warning", now=now)
+    s.close_event("long", now=now - 60)
+    assert [e["fingerprint"] for e in s.recent_events(4)] == [
+        "open", "long", "x11", "x10"]
     s.close()
 
 
@@ -662,6 +924,20 @@ def test_a_service_that_was_started_again_is_not_down(world, monkeypatch):
     procs["unbound.service"] = []           # and it ended again
     assert unbound()["state"] == "down"
     assert ("critical", "service:unbound:down") in world.news()
+
+
+# -- the words of a problem of the activity log (1.9.7) -------------------------
+
+def test_every_problem_of_the_activity_log_has_a_few_words():
+    with open(overview.__file__, encoding="utf-8") as fh:
+        text = fh.read()
+    codes = set(re.findall(
+        r'"level": "(?:bad|warn)",\s*"code": "(\w+)"', text)
+        + re.findall(r'\badd\("(?:bad|warn)", "(\w+)"', text))
+    assert {"no_card", "stopped", "write", "day_aside"} <= codes
+    assert codes <= set(checks.ACTIVITY_SHORT)
+    for words in checks.ACTIVITY_SHORT.values():
+        assert words["en"] and re.search("[\u0600-\u06ff]", words["fa"])
 
 
 # -- what the page shows (1.9.7) ------------------------------------------------
