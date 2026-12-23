@@ -1108,6 +1108,14 @@ class AppState:
                 f.fingerprint.startswith(f"service:{unit}:")
                 for f in findings):
             findings.append(alertmod.not_asked(unit))
+        # Nobody has said yet whether it runs, and nothing else shows it.
+        # That is no news so soon after a start, but it is not "fine" either.
+        named = {f.subject for f in findings if f.kind == "service"}
+        findings += alertmod.of_role([
+            alertmod.not_asked(sv["unit"])
+            for sv in status.get("services") or []
+            if sv["state"] == "unknown" and not sv["healthy"]
+            and sv["unit"] not in named], self.cfg.health_role)
         return {
             "ts": time.time(),
             "window_minutes": minutes,
@@ -1134,7 +1142,7 @@ class AppState:
                 "kind"] in ("service", "config", "datasource") and ev[
                 "fingerprint"] != "dashboard:status")
         findings = alertmod.standing(status, self.store, findings,
-                                     self._not_judged_yet(rate))
+                                     self._not_judged_yet(status, rate))
         # With dnsdist gone, the DNS checks only repeat it.
         silent = any(f.fingerprint in ("service:dnsdist:down", "dnsdist:dns")
                      for f in findings)
@@ -1144,14 +1152,22 @@ class AppState:
                                                  "health:psn"))],
             self.cfg.health_role)
 
-    def _not_judged_yet(self, rate: dict) -> frozenset[str]:
+    def _not_judged_yet(self, status: dict, rate: dict) -> frozenset[str]:
         """Right after a start too few connections may be counted yet (some
-        are still read back) to say that the failures are over."""
+        are still read back) to say that the failures are over. And while
+        this server's addresses are not known, nobody asks dnsdist."""
+        out = set()
+        d = status.get("dnsdist") or {}
+        if (d.get("dns_answers", True) is None and not d.get("problem")
+                and (self.cfg.dns_check or "").strip().lower() == "auto"
+                and any(sv["unit"].startswith("dnsdist")
+                        for sv in status.get("services") or [])):
+            out.add("dnsdist:dns")
         young = time.monotonic() - self._started_mono < (
             health.WINDOW_MINUTES * 60)
         if young and (rate.get("conns") or 0) < alertmod.MIN_CONNS:
-            return frozenset({"traffic:problem_rate"})
-        return frozenset()
+            out.add("traffic:problem_rate")
+        return frozenset(out)
 
     def summary(self) -> dict:
         """This server in one flat record, for a list of many servers."""
@@ -1212,7 +1228,8 @@ class AppState:
         try:
             rate = self.store.problem_rate(minutes=15)
             findings = self._findings(status, rate)
-            self.alert_summary = alertmod.reconcile(self.store, findings)
+            self.alert_summary = alertmod.reconcile(
+                self.store, findings, role=self.cfg.health_role)
             if self.notifiers:
                 self.alert_summary.update(alertmod.dispatch(
                     self.store, self.notifiers,
@@ -1228,7 +1245,7 @@ class AppState:
             if self.store.open_events():
                 alertmod.reconcile(self.store, self._findings(
                     status, self.store.problem_rate(minutes=15)),
-                    open_new=False)
+                    open_new=False, role=self.cfg.health_role)
         except Exception as exc:  # noqa: BLE001 - must never kill the poller
             print(f"events: {exc}", flush=True)
 

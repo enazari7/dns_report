@@ -462,7 +462,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                 entry.backup = state.trial.change(changes,
                                                   entry.actor or "?")
         await asyncio.to_thread(work)
-        state.status_cache = await asyncio.to_thread(state._status_once)
+        state.status_cache = await asyncio.to_thread(state._status_or_why)
 
     # -- who this server is --------------------------------------------
     @app.post("/api/settings/identity/auto")
@@ -499,7 +499,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             entry.detail = (f"{was.get('hostname')} / {was.get('public_ip')} "
                             f"-> {now['hostname']} / {now['public_ip']}")
             await asyncio.to_thread(identity.record, cfg)
-            state.status_cache = await asyncio.to_thread(state._status_once)
+            state.status_cache = await asyncio.to_thread(state._status_or_why)
             return {"ok": True}
 
     # -- what this server is for ---------------------------------------
@@ -580,7 +580,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                 entry.backup = state.trial.change(plain + secret,
                                                   entry.actor or "?")
         await asyncio.to_thread(work)
-        state.status_cache = await asyncio.to_thread(state._status_once)
+        state.status_cache = await asyncio.to_thread(state._status_or_why)
 
     @app.post("/api/settings/peer/offer")
     async def api_peer_offer(request: Request,

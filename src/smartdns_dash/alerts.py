@@ -507,22 +507,27 @@ def carried(store) -> list[Finding]:
 
 
 def reconcile(store, findings: list[Finding],
-              now: float | None = None, open_new: bool = True) -> dict:
+              now: float | None = None, open_new: bool = True,
+              role: str = "") -> dict:
     """Open what is true, close what no longer is.
 
     Closing matters as much as opening: an event that never resolves teaches
     people to ignore the badge. With alerts turned off nothing is opened,
-    but what was opened before still closes when it is no longer true.
+    but what was opened before still closes when it is no longer true. What
+    is only left out on a server of this `role` closes too, but it may well
+    be as it was: nobody is told that it is over.
     """
     now = now or time.time()
+    store.write_events()
     live = {f.fingerprint for f in findings}
     for f in findings if open_new else ():
         store.open_event(f.fingerprint, f.kind, f.severity, f.subject,
                          f.detail, now=now, parts=f.parts, seen=f.seen)
     closed = 0
     for ev in store.open_events():
-        if (ev["fingerprint"] not in live
-                and store.close_event(ev["fingerprint"], now=now)):
+        if ev["fingerprint"] not in live and store.close_event(
+                ev["fingerprint"], now=now,
+                tell=bool(of_role([_as_recorded(ev)], role))):
             closed += 1
     return {"open": len(live), "closed": closed}
 
@@ -542,8 +547,9 @@ class Notifier:
     name = "base"
 
     def __init__(self):
-        self.accepted: set[int] = set()     # events, while they are pending
-        self.ended: set[int] = set()        # their ends, likewise
+        # Events, while they are pending (see _which), and their ends.
+        self.accepted: set[tuple[str, float]] = set()
+        self.ended: set[tuple[str, float]] = set()
         self.retry_at = 0.0                 # monotonic
 
     def enabled(self) -> bool:
@@ -556,6 +562,11 @@ class Notifier:
         """That something that was told has ended. Short: the subject, and
         how long it lasted."""
         return self.send(resolved(event), lang)
+
+
+def _which(event: dict) -> tuple[str, float]:
+    """Names an event. Its id may change: see Store._change()."""
+    return event["fingerprint"], event["started_at"]
 
 
 def resolved(event: dict) -> dict:
@@ -717,14 +728,14 @@ def dispatch(store, notifiers: list[Notifier], lang: str = "en",
     pending = [ev for ev in store.events_pending_notification()
                if ev["fingerprint"] not in UNTOLD]
     for n in active:
-        n.accepted &= {ev["id"] for ev in pending}
+        n.accepted &= set(map(_which, pending))
     for ev in pending:
         if order.get(ev.get("severity"), 2) > cutoff:
             skipped += 1
             continue
         delivered = False
         for n in active:
-            if ev["id"] in n.accepted or now < n.retry_at:
+            if _which(ev) in n.accepted or now < n.retry_at:
                 continue
             try:
                 ok = n.send(ev, lang)
@@ -732,16 +743,16 @@ def dispatch(store, notifiers: list[Notifier], lang: str = "en",
                 log.warning("notifier %s raised: %s", n.name, exc)
                 ok = False
             if ok:
-                n.accepted.add(ev["id"])
+                n.accepted.add(_which(ev))
                 delivered = True
             else:
                 n.retry_at = now + RETRY_S
         sent += delivered
-        if all(ev["id"] in n.accepted for n in active):
-            store.mark_notified(ev["id"])
+        if (all(_which(ev) in n.accepted for n in active)
+                and store.mark_notified(ev["id"])):
             # It may come again, when something is added to it.
             for n in active:
-                n.accepted.discard(ev["id"])
+                n.accepted.discard(_which(ev))
     sent += _dispatch_ends(store, active, lang, now)
     return {"sent": sent, "skipped": skipped,
             "notifiers": [n.name for n in active]}
@@ -756,12 +767,12 @@ def _dispatch_ends(store, active: list[Notifier], lang: str,
     """Tell, once, that something that was told has ended."""
     pending = store.events_pending_resolution(time.time() - ENDS_KEPT_S)
     for n in active:
-        n.ended &= {ev["id"] for ev in pending}
+        n.ended &= set(map(_which, pending))
     sent = 0
     for ev in pending:
         delivered = False
         for n in active:
-            if ev["id"] in n.ended or now < n.retry_at:
+            if _which(ev) in n.ended or now < n.retry_at:
                 continue
             try:
                 ok = n.send_resolved(ev, lang)
@@ -769,15 +780,15 @@ def _dispatch_ends(store, active: list[Notifier], lang: str,
                 log.warning("notifier %s raised: %s", n.name, exc)
                 ok = False
             if ok:
-                n.ended.add(ev["id"])
+                n.ended.add(_which(ev))
                 delivered = True
             else:
                 n.retry_at = now + RETRY_S
         sent += delivered
-        if all(ev["id"] in n.ended for n in active):
-            store.mark_resolution_notified(ev["id"])
+        if (all(_which(ev) in n.ended for n in active)
+                and store.mark_resolution_notified(ev["id"])):
             for n in active:
-                n.ended.discard(ev["id"])
+                n.ended.discard(_which(ev))
     return sent
 
 

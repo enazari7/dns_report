@@ -265,7 +265,7 @@ function drawFailing() {
       <td class="name ${r.sni === '(none)' ? 'phrase' : ''}"><button class="link ${r.sni === '(none)' ? '' : 'mono'}"
         data-row="${i}" title="${esc(r.sni === '(none)' ? t('ov.noNameHelp') : t('ov.seeInFeed'))}">${esc(ovName(r.sni))}</button></td>
       <td class="phrase">${esc(t('ov.failedOf', { p: r.problems, c: r.of }))}</td>
-      <td class="meter-cell"><meter min="0" max="1" value="${r.share}"></meter></td>
+      <td class="meter-cell" aria-hidden="true"><meter min="0" max="1" value="${r.share}"></meter></td>
       <td class="num">${pct(r.share)}</td></tr>`).join('') + more
     : emptyRow(4, t('ov.failingNone', { m: OV.window_minutes }));
   /* The buttons of what stands there already ask for the rows of then. */
@@ -384,7 +384,11 @@ function menu(open) {
 $('menuBtn').addEventListener('click', () =>
   menu(!document.body.classList.contains('menu-open')));
 $('shade').addEventListener('click', () => menu(false));
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') menu(false); });
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || $('menuBtn').getAttribute('aria-expanded') !== 'true') return;
+  menu(false);
+  $('menuBtn').focus({ preventScroll: true });
+});
 
 drawAll();
 overviewNow();

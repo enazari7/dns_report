@@ -36,6 +36,7 @@ import ipaddress
 import socket
 import ssl
 import time
+from collections.abc import Collection
 
 from . import i18n
 from .i18n import M
@@ -96,9 +97,38 @@ def resolve_via(name: str, resolver: str, timeout: float = 3.0,
     return out
 
 
+def _tcp_result(port: int) -> dict:
+    return {"port": port, "open": False, "ms": None, "error": None}
+
+
+def _tls_result() -> dict:
+    return {"ok": False, "error": None, "protocol": None, "cipher": None,
+            "cert_names": [], "sni_respected": None, "ms": None}
+
+
+def _http_result() -> dict:
+    return {"ok": False, "status": None, "server": None, "error": None,
+            "ms": None}
+
+
+def _unanswered(res: dict, timeout: float) -> dict:
+    """What a check says of a host that never answers, after the same wait,
+    and without any connection to it."""
+    t0 = time.monotonic()
+    try:
+        ours, other = socket.socketpair()
+        with ours, other:
+            ours.settimeout(timeout)
+            ours.recv(1)                # nobody writes to it
+    except OSError as exc:
+        res["error"] = exc.strerror or str(exc)
+    res["ms"] = round((time.monotonic() - t0) * 1000)
+    return res
+
+
 def tcp_connect(host: str, port: int, timeout: float = DEFAULT_TIMEOUT) -> dict:
     t0 = time.monotonic()
-    res = {"port": port, "open": False, "ms": None, "error": None}
+    res = _tcp_result(port)
     try:
         with socket.create_connection((host, port), timeout=timeout):
             res["open"] = True
@@ -116,8 +146,7 @@ def tls_with_sni(host_ip: str, sni: str, port: int = 443,
     selected a certificate based on the SNI, which is exactly the mechanism
     sniproxy relies on to route.
     """
-    res = {"ok": False, "error": None, "protocol": None, "cipher": None,
-           "cert_names": [], "sni_respected": None, "ms": None}
+    res = _tls_result()
     t0 = time.monotonic()
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     # Not verifying: we are asking "does the handshake complete for this SNI",
@@ -217,8 +246,7 @@ def _cert_covers(name: str, cert_names: list[str]) -> bool | None:
 def http_with_host(host_ip: str, host_header: str, port: int = 80,
                    timeout: float = DEFAULT_TIMEOUT) -> dict:
     """Send a minimal HEAD with a Host header and read the status line."""
-    res = {"ok": False, "status": None, "server": None, "error": None,
-           "ms": None}
+    res = _http_result()
     t0 = time.monotonic()
     req = (f"HEAD / HTTP/1.1\r\nHost: {host_header}\r\n"
            "User-Agent: smartdns-dashboard-probe/1\r\n"
@@ -253,8 +281,12 @@ def http_with_host(host_ip: str, host_header: str, port: int = 80,
 def probe(name: str, resolver: str = "1.1.1.1",
           extra_ports: tuple = EXTRA_PORTS,
           timeout: float = DEFAULT_TIMEOUT,
-          spoof_ips: set | None = None) -> dict:
-    """Everything the operator needs in order to decide, in one call."""
+          spoof_ips: set | None = None,
+          silent: Collection[str] = frozenset()) -> dict:
+    """Everything the operator needs in order to decide, in one call.
+
+    `silent`: addresses that are not connected to. One of them reads like a
+    host that answers on no port, and takes as long."""
     name = name.strip().lower().rstrip(".")
     result: dict = {
         "name": name,
@@ -308,10 +340,17 @@ def probe(name: str, resolver: str = "1.1.1.1",
     # Run the checks concurrently: a probe that takes 30 seconds will not get
     # used while someone is on the phone with a player.
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-        f_tls = pool.submit(tls_with_sni, target, name, 443, timeout)
-        f_http = pool.submit(http_with_host, target, name, 80, timeout)
-        f_ports = {p: pool.submit(tcp_connect, target, p, min(timeout, 3.0))
-                   for p in extra_ports}
+        short = min(timeout, 3.0)
+        if target in silent:
+            f_tls = pool.submit(_unanswered, _tls_result(), timeout)
+            f_http = pool.submit(_unanswered, _http_result(), timeout)
+            f_ports = {p: pool.submit(_unanswered, _tcp_result(p), short)
+                       for p in extra_ports}
+        else:
+            f_tls = pool.submit(tls_with_sni, target, name, 443, timeout)
+            f_http = pool.submit(http_with_host, target, name, 80, timeout)
+            f_ports = {p: pool.submit(tcp_connect, target, p, short)
+                       for p in extra_ports}
         result["tls"] = f_tls.result()
         result["http"] = f_http.result()
         result["ports"] = [f_ports[p].result() for p in extra_ports]

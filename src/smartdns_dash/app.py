@@ -742,10 +742,12 @@ def create_app(cfg: Config) -> FastAPI:
                                 i18n.PROBE_RESOLVER)
         # The read-only account is not told that an address is one of this
         # server's own (viewer.py): it is an address like any other then.
+        # Nor is anything of the two servers looked at from the inside for it.
+        ro = is_viewer(sess)
         result = await asyncio.to_thread(
             probemod.probe, name, resolver, probemod.EXTRA_PORTS,
-            cfg.probe_timeout,
-            {cfg.spoof_ip} if is_viewer(sess) else cfg.self_ips())
+            cfg.probe_timeout, {cfg.spoof_ip} if ro else cfg.self_ips(),
+            await asyncio.to_thread(seen.servers) if ro else frozenset())
         pf = await asyncio.to_thread(dom.parse, cfg.domains)
         result["matched_suffix"] = dom.match_suffix(name, pf)
         result["already_listed"] = bool(result["matched_suffix"])
@@ -1121,7 +1123,7 @@ def create_app(cfg: Config) -> FastAPI:
         written_here(result)
         result["plan"] = plan.to_dict()
         # Applying to both servers is /api/domains/apply-both, not a flag here.
-        state.status_cache = await asyncio.to_thread(state._status_once)
+        state.status_cache = await asyncio.to_thread(state._status_or_why)
         return result
 
     def mirror(plan: dom.Plan, who: str = "") -> tuple[dict, str]:
@@ -1285,7 +1287,7 @@ def create_app(cfg: Config) -> FastAPI:
         out["can_sync"] = bool(
             out["refused"] and peerapi.link_of(cfg) and out["error"] in (
                 i18n.MIRROR_FILES_DIFFER, i18n.MIRROR_DIVERGED))
-        state.status_cache = await asyncio.to_thread(state._status_once)
+        state.status_cache = await asyncio.to_thread(state._status_or_why)
         return out
 
     # -- making one server's file identical to the other's --------------
@@ -1474,7 +1476,7 @@ def create_app(cfg: Config) -> FastAPI:
             await asyncio.to_thread(state.comparisons.outdated,
                                     state._peer_args())
             state.compare_soon()
-        state.status_cache = await asyncio.to_thread(state._status_once)
+        state.status_cache = await asyncio.to_thread(state._status_or_why)
         return {**out, "outcome": outcome, "direction": plan.direction,
                 "target": plan.target}
 
@@ -1562,7 +1564,7 @@ def create_app(cfg: Config) -> FastAPI:
             diff=plan.diff, backup=result.get("backup") or "")
         written_here(result)
         result["plan"] = plan.to_dict()
-        state.status_cache = await asyncio.to_thread(state._status_once)
+        state.status_cache = await asyncio.to_thread(state._status_or_why)
         return result
 
     @app.get("/api/changes")
@@ -1726,16 +1728,19 @@ def _render_metrics(cfg, state) -> str:
             if sv.get("healthy") or sv.get("state") != "unknown"])
 
     stale = (st.get("staleness") or {})
+    # Without the start of the service there is nothing to compare with.
+    compared = known and bool((stale.get("service") or {}).get("started_at"))
     metric("smartdns_config_stale", "gauge",
            "1 when a service is running a config older than the files on disk.",
            [({"server": server, "unit": stale.get("unit", "?")},
-             1 if stale.get("stale") else 0)] if known else [])
+             1 if stale.get("stale") else 0)] if compared else [])
     metric("smartdns_config_stale_seconds", "gauge",
            "How far behind the running config is.",
            [({"server": server}, int(stale.get("lag_s") or 0))]
-           if known else [])
+           if compared else [])
 
     d = st.get("domains") or {}
+    known = known and not d.get("error")
     metric("smartdns_allowlist_entries", "gauge",
            "Active suffixes in the allow-list.",
            [({"server": server}, d.get("count") or 0)] if known else [])

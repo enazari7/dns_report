@@ -3,10 +3,14 @@
 Each method of `Reads` gives the data of the route of the same name: a dict
 that is ready for JSON, or a text. None knows of a request or a session:
 
-* It is what the operator may see. The route passes it through the read-only
-  account's filter (viewer.py) before it goes to that account.
-* An argument that makes no sense raises `BadArgument`; a number outside its
-  range is moved into it. Who may ask at all is for the caller to decide.
+* It is what the operator may see, by default and in every method. Before any
+  of it goes to the read-only account the caller must pass it through that
+  account's filter (viewer.py), and ask audit() with `hide_logs` and lookup()
+  with `public_only`: the filter does not make up for these two.
+* A text that is no address, host name or log raises `BadArgument`, and a
+  number outside its range is moved into it. The types are the caller's to
+  keep: what is no number or no text is not looked for, and raises what
+  Python raises. Who may ask at all is for the caller to decide too.
 * All of them block (files, SQLite, dig, journalctl): call them in a thread.
 
 Nothing here writes to the list, the config or the history.
@@ -134,8 +138,10 @@ class Reads:
 
     def audit(self, limit: int = 200, action: str = "", who: str = "",
               hide_logs: bool = False) -> dict:
-        """`hide_logs`: without what was looked up in the activity log. See
-        in_persian for the rest of the route's answer."""
+        """`hide_logs`: without what was looked up in the activity log. By
+        default it is there: for the read-only account the caller must set
+        it, and use the filter. See in_persian for the rest of the route's
+        answer."""
         return {
             "entries": self.state.store.audit_log(
                 max(1, min(int(limit), 1000)), action=action.strip(),
@@ -159,6 +165,7 @@ class Reads:
         """BadArgument if `client_ip` is no address."""
         if not plausible_ip(client_ip):
             raise BadArgument(i18n.NOT_AN_IP)
+        limit = max(1, min(int(limit), 2000))
         state = self.state
         proxied_rows = state.recent(limit=limit, client_ip=client_ip)
         grep = (state.grepq_cache.get(client_ip)
@@ -195,7 +202,8 @@ class Reads:
                public_only: bool = False) -> dict:
         """Is the name proxied, by the list and by what the resolver says?
         `public_only`: for a reader that is not told this server's other
-        addresses. BadArgument as lookup_of."""
+        addresses. By default it is told: for the read-only account the
+        caller must set it, and use the filter. BadArgument as lookup_of."""
         cfg = self.cfg
         target, server = self.lookup_of(name, resolver)
         pf = dom.parse(cfg.domains)

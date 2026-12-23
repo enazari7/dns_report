@@ -21,6 +21,7 @@ ROUTES = [
     ("/api/registry", {"contains": " a ", "limit": -5},
      lambda r: r.registry(-5, " a ")),
     (f"/api/client/{CLIENT}", {}, lambda r: r.client(CLIENT)),
+    (f"/api/client/{CLIENT}", {"limit": -5}, lambda r: r.client(CLIENT, -5)),
     ("/api/lookup", {"name": "sg.msdkfaas.com"},
      lambda r: r.lookup("sg.msdkfaas.com")),
     ("/api/lookup", {"name": "Example.org.", "resolver": " 192.0.2.53 "},
@@ -52,6 +53,15 @@ def test_a_route_answers_what_its_function_gives(
     # Plain data: what JSON makes of it is the answer.
     assert _timeless(json.loads(json.dumps(read(reads)))) == _timeless(
         r.json())
+
+
+def test_how_many_rows_of_a_client_is_kept_within_bounds(reads, monkeypatch):
+    asked = []
+    monkeypatch.setattr(reads.state, "recent",
+                        lambda limit, client_ip: asked.append(limit) or [])
+    for limit in (-5, 0, 7, 10**9):
+        reads.client(CLIENT, limit)
+    assert asked == [1, 1, 7, 2000]
 
 
 def test_the_audit_rows_and_their_persian_words(client, reads):

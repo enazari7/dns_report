@@ -2619,6 +2619,17 @@ function knowingDays(opts) {
 const linksOf = (html) => [...html.matchAll(/<a class="to-logs mono" href="([^"]*)" title="([^"]*)" data-time="([^"]*)">/g)]
   .map((m) => [decodeURIComponent(m[1].replace(/&amp;/g, '&')), m[2]]);
 
+test('the history of the events is sorted by their ends, so each row says its end', () => {
+  const p = knowingDays();
+  const ended = p.run('Date.now() / 1000') - 3600, began = ended - 3 * 86400;
+  p.run(`EVENTS = { enabled: true, open: [], recent: [
+    { id: 1, severity: 'info', started_at: ${ended}, fingerprint: 'x', subject: 'a', detail_en: '' },
+    { id: 2, severity: 'info', started_at: ${began}, resolved_at: ${ended}, fingerprint: 'y', subject: 'b', detail_en: '' }] }; renderEvents()`);
+  const [open, over] = p.$('evHistory').innerHTML.split('</tr>');
+  assert.doesNotMatch(open, /until/);
+  assert.ok(over.includes(`>until ${p.run(`timeSpan(fullTime(${ended}))`)}</span>`), over);
+});
+
 test('a time in a list leads to Logs at that moment: a complaint with an address, a slice without', () => {
   const p = knowingDays();
   const row = { seq: 1, date: '2026-12-17', time: '14:20:05', client_ip: '192.0.2.7', sni: 'a.example', origin_ip: '198.51.100.1', duration: 1 };
@@ -3696,6 +3707,37 @@ test('a panel drawn again keeps the elements that did not change, with the keybo
   assert.equal(box.querySelectorAll('.fresh').length, 0);
 });
 
+test('drawn again in place is the same as written anew, also where two rows have the same key', () => {
+  /* Two connections of one client to one name in the same second. */
+  const p = real({ box: 'tbody' });
+  const draw = (html) => { p.document.body.next = html; p.run("patch($('box'), document.body.next)"); };
+  const settle = () => p.timers.splice(0).forEach((x) => x.f());
+  draw(rowsOf('t1', 't1'));
+  const first = p.$('box').children[0];
+  for (const ids of [['t2', 't1', 't1'], ['t3', 't2', 't1', 't1'], ['t3', 't1'], ['t1', 't1', 't1']]) {
+    draw(rowsOf(...ids)); settle();
+    assert.deepEqual(p.$('box').children.map((r) => r.dataset.rowId), ids);
+  }
+  assert.ok(p.$('box').children[0] === first, 'the first is still the first');
+  /* And whatever comes, in any order: rows, other tags, several numbers in one line. */
+  let seed = 7;
+  const rnd = (n) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
+  const part = () => [
+    () => `<div data-row-id="k${rnd(4)}">${rnd(30)}</div>`, () => `<p data-row-id="k${rnd(4)}">${rnd(30)}</p>`,
+    () => `<div class="lg-nums"><b>${rnd(30)} <i>x${rnd(3)}</i> ${rnd(30)}</b></div>`,
+    () => `<span>${rnd(9)}</span>`, () => `text ${rnd(3)}`][rnd(5)]();
+  const q = real();
+  for (let i = 0; i < 1500; i++) {
+    const html = Array.from({ length: 1 + rnd(6) }, part).join('');
+    q.document.body.next = html;
+    q.run("patch($('box'), document.body.next)");
+    const now = q.$('box').textContent;
+    q.timers.splice(0).forEach((x) => x.f());
+    assert.equal(q.$('box').innerHTML.replace(/ class=""/g, ''), html, `round ${i}`);
+    assert.equal(now, q.$('box').textContent, 'and it says so while the digits move');
+  }
+});
+
 test('a panel drawn again leaves alone what another script draws in it', () => {
   const p = real();
   const draw = (n) => { p.document.body.next = `<div data-row-id="x"><b>${n}</b><div class="plot" data-keep></div></div>`; p.run("patch($('box'), document.body.next)"); };
@@ -3896,8 +3938,15 @@ test('every movement is of transform or opacity, ends by itself, and can be swit
   }
   const off = /animation: none !important; transition: none !important;/;
   assert.match(css.split('@media (prefers-reduced-motion: reduce)').pop(), off);
-  const button = css.slice(css.lastIndexOf('html[data-motion="off"]'));
+  const button = css.slice(css.lastIndexOf('\n/*', css.lastIndexOf('html[data-motion="off"]')));
   assert.match(button, off);
+  for (const what of ['*', '*::before', '*::after']) assert.ok(button.includes(`html[data-motion="off"] ${what}${what === '*::after' ? ' {' : ','}`), what);
+  /* Nothing after "::" counts inside :is(), :not(), :where() or :has(): the browser drops it without a word. */
+  assert.doesNotMatch(css.replace(/\/\*[^]*?\*\//g, ''), /:(?:is|not|where|has)\([^)]*::/);
+  /* What is wrong is readable from its first moment. */
+  assert.match(css, /\.problem-row\.fresh \{ animation: settle/);
+  assert.match(css, /\.panel\.enter :has\(\.problem-row, \.alert\.error\) \{ animation: none; \}/);
+  assert.doesNotMatch(frames.find((x) => x[1] === 'settle')[0], /opacity/);
 });
 
 test('what a screen reader hears has a name: groups, tabs, meters and charts', () => {
@@ -3984,4 +4033,25 @@ test('an allow-list without the paired server is saved only after that was said'
   edit();
   const [plainOne] = await press();
   assert.equal((await p.asked(() => plainOne.reply({ locks_out: null })))[0].path, '/api/settings/access/apply');
+});
+
+test('saving the other server sends one request, and its result stays beside the test of the connection', async () => {
+  const p = openPage();
+  const paired = { ...SETTINGS, peer: { ...SETTINGS.peer, enabled: true, host: '192.0.2.12', name: 'BRAVO', test: null } };
+  p.run(`LANG = 'en'; TAB = 'settings'; SET = ${JSON.stringify(SETTINGS)}; drawSettings()`);
+  p.$('setPeerOn').checked = true; p.$('setPeerHost').value = '192.0.2.12'; p.$('setPeerName').value = 'BRAVO';
+  const press = () => p.$('setPeerSave').dispatchEvent({ type: 'click' });
+  const sent = await p.asked(press);
+  assert.deepEqual(sent.map((r) => r.path), ['/api/settings/peer']);
+  assert.ok(p.$('setPeerSave').disabled, 'no second one while it runs');
+  const [again] = await p.asked(() => sent[0].reply({ ok: true }));
+  assert.equal(again.path, '/api/settings');
+  const after = await p.asked(() => again.reply(paired));
+  assert.ok(!p.$('setPeerSave').disabled);
+  assert.match(p.$('setPeerResult').innerHTML, /Saved/);
+  const ready = after.find((r) => r.path === '/api/peer/ready');
+  if (ready) await ready.reply({ ok: true, version: '1.9.7', ts: Date.now() / 1000, age_s: 0, method: 'ssh', ssh: true });
+  assert.match(p.$('setPeerResult').innerHTML, /Saved/);
+  p.run('peerEdited()'); p.run('drawPeerResult()');
+  assert.doesNotMatch(p.$('setPeerResult').innerHTML, /Saved/);
 });
