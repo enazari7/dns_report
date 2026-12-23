@@ -3902,3 +3902,50 @@ test('what a screen reader hears has a name: groups, tabs, meters and charts', (
   for (const [tag] of logs.matchAll(/<svg[^>]*role="(?:img|meter)"[\s\S]*?>/g)) assert.match(tag, /aria-label/, tag);
   assert.match(logs, /id="lgShare"[^>]*aria-label/);
 });
+
+test('the watch of blocked ports keeps its place and its rows, round after round', async () => {
+  const p = real();
+  p.run("LANG = 'en'; TAB = 'ports'");
+  const row = (dport, unanswered) => ({ client_ip: '192.0.2.9', dst_ip: '198.51.100.4', dport, unanswered, answered: 0, verdict: 'closed' });
+  const got = (...rows) => ({ running: true, available: true, config_enabled: true, rows });
+  await (await p.asked('pollPortwatch()'))[0].reply(got(row(3074, 1), row(5223, 1)));
+  const box = p.$('pwOut'), table = box.querySelector('table'), writes = box.writes;
+  await (await p.asked('pollPortwatch()'))[0].reply(got(row(3074, 8), row(5223, 1)));
+  assert.ok(box.querySelector('table') === table, 'the same table, so what is scrolled stays where it is');
+  assert.equal(box.writes, writes, 'and nothing was written anew');
+  assert.deepEqual(table.querySelectorAll('td').slice(0, 4).map((c) => c.textContent), ['192.0.2.9', '198.51.100.4', '3074', '8']);
+});
+
+test('the menu of an address: closed by Escape or by going on, and the keyboard is back where it was', () => {
+  const p = real();
+  p.run("LANG = 'en'");
+  const cell = p.$('cell');
+  cell.className = 'panel active';
+  cell.innerHTML = '<button data-ipm="192.0.2.9">192.0.2.9</button><button>next</button>';
+  const [b, next] = cell.children;
+  const open = () => { p.document.body.now = b; p.run('ipMenuOpen(document.body.now)'); return p.document.body.querySelector('#ipMenu'); };
+  const menu = open();
+  assert.ok(menu.contains(p.document.activeElement));
+  p.document.activeElement.fire('keydown', { key: 'Escape' });
+  assert.ok(!menu.isConnected && p.document.activeElement === b);
+  /* Drawn again meanwhile: the button with the same address. */
+  const second = open();
+  cell.innerHTML = '<button data-ipm="192.0.2.8">192.0.2.8</button><button data-ipm="192.0.2.9">192.0.2.9</button>';
+  p.document.activeElement.fire('keydown', { key: 'Escape' });
+  assert.ok(!second.isConnected && p.document.activeElement === cell.children[1]);
+  /* Tab leaves it: nothing stays open behind the keyboard. */
+  cell.append(b, next);
+  const third = open();
+  p.document.activeElement.fire('focusout', { relatedTarget: next });
+  assert.ok(!third.isConnected);
+});
+
+test('giving the keyboard back after a refresh never scrolls the page', () => {
+  /* Only where the operator pressed something is a field shown and entered. */
+  const pressed = { 'app.js': 8, 'logs.js': 1, 'settings.js': 1 };
+  for (const f of ['app', 'common', 'health', 'logs', 'motion', 'ping', 'overview', 'settings']) {
+    const text = readFileSync(new URL(`../src/smartdns_dash/static/${f}.js`, import.meta.url), 'utf8');
+    const plain = (text.match(/\.focus\(\)/g) || []).length;
+    assert.equal(plain, pressed[f + '.js'] || 0, `${f}.js: a focus() without preventScroll`);
+  }
+});

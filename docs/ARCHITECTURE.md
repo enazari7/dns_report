@@ -153,6 +153,7 @@ src/smartdns_dash/
     ├── app.js            the panels, their strings, the live stream
     ├── overview.js       the first screen, the strip and the sidebar
     ├── chart.js          the charts, plain SVG
+    ├── motion.js         drawing a panel again in place, and what may move
     ├── ping.js           the ping lanes, and their Settings card
     ├── health.js         the Health panel
     ├── settings.js       the Settings panel

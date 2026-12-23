@@ -550,6 +550,7 @@ const STR = {
   'ov.collecting': ['collecting', 'در حال ثبت'],
   'ov.off': ['off', 'خاموش'],
   'events.clone': ['Cloned server', 'سرور کلون‌شده'],
+  'events.status': ['Server state', 'وضعیت سرور'],
   'ov.source': ['source: %s', 'منبع: %s'],
   'ov.spoof': ['Public address', 'آدرس عمومی'],
   'ov.unknown': ['unknown', 'نامعلوم'],
@@ -2948,6 +2949,7 @@ function subjectOf(fingerprint, subject) {
   if (fingerprint === 'dnsdist:console') return t('ov.dnsdist');
   if (fingerprint === 'identity:public_ip') return t('ov.spoof');
   if (fingerprint === 'identity:clone') return t('events.clone');
+  if (fingerprint === 'dashboard:status') return t('events.status');
   return subject;
 }
 

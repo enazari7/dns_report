@@ -930,6 +930,8 @@ smartdns-dashboard/
 │   ├── test_settings.py        the Settings panel, the trial and the way back
 │   ├── test_update.py          updating, and coming back from a bad release
 │   ├── test_health.py          the health checks, their schedule and alert rules
+│   ├── test_state_poll.py      the status poll when a part of it fails, after a
+│   │                           restart, and with a wrong clock
 │   ├── test_resources.py       what is used: reading it, keeping a week of it
 │   ├── test_live.py            what open pages are sent
 │   ├── test_ping.py            the ping monitor: numbers, verdicts, settings
@@ -938,6 +940,7 @@ smartdns-dashboard/
 │   ├── test_docs.py            examples, commands and routes in the docs are real
 │   ├── test_installer.py       install.py integrity and non-interactive flags
 │   ├── frontend.test.mjs       the page's scripts, with a pretend page (node)
+│   ├── dom.mjs                 the small document that pretend page is made of
 │   ├── installer_sandbox.sh    the real installer, as root, in a throwaway box
 │   ├── peer_sandbox.sh         two real installs, paired, one change on both
 │   └── capture_sandbox.sh      the activity log's capture opened for real
