@@ -938,6 +938,7 @@
         [t('lg.t.names'), num(T.names), ''],
         [t('lg.t.failed'), num(T.failed), T.failed ? `${num(T.conn_failed)} ${t('lg.b.conn')} · ${t('lg.noSni', { n: num(T.no_sni) })}` : '', T.failed ? 'bad' : ''],
       ]));
+      o.push(hints(res));
       o.push(`<div class="split lg-ipsplit">
         <div class="card"><h2>${t('lg.heat')} ${helpButton('lgHeatWhy')}</h2>
           ${helpText('lgHeatWhy', t('lg.heatHint'))}

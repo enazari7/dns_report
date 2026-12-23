@@ -441,11 +441,19 @@ than the one holding the address (two NICs, policy routing), name them:
 It looks again every minute (since 1.9.7). An interface that was deleted and made
 again, or one that has the addresses now, is recorded within about a minute,
 without a restart; the others go on untouched. Logs says for which minutes some
-answers are missing, and which address no interface has at the moment.
+answers are missing, and which address no interface has at the moment. Of several
+interfaces named in the config those that are there are recorded, and the others
+are said and looked for. At most 16 are recorded at the same time.
+
+An answer that leaves by a VLAN or a macvlan is counted once, not again on the
+interface under it. That is not so for interfaces named in the config (name the one
+or the other), nor for an ipvlan, or a bond or bridge whose member has a DNS address
+of its own.
 
 **When it cannot.** If the capture does not open (no such interface, no
 permission), the recorder writes why and stops; the dashboard tries again
-after 1, 5 and 15 minutes, then every hour. One critical condition says so in
+after 1, 5 and 15 minutes, then every hour. With no interface to record on it
+looks for one every minute instead (since 1.9.7). One critical condition says so in
 Health and History, with the reason, and `activity status` shows
 `NOT RECORDING since …: cannot open the network capture on …`. A server with
 no DNS traffic at all is not an error: the recorder reports every minute

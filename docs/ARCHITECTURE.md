@@ -502,7 +502,9 @@ something answers UDP port 53, outside loopback, read from /proc/net/udp and
 udp6, or `SMARTDNS_BIND_IPS` when nothing is listening. The recorder writes a
 status file at least once a minute, with no traffic too. When the capture
 cannot open it writes the reason instead and ends with exit code 3; the
-dashboard starts it again after 1, 5 and 15 minutes, then every hour, and
+dashboard starts it again after 1, 5 and 15 minutes, then every hour, or, when
+there was no card to record on, as soon as one is there and up (it looks every
+minute, since 1.9.7), and
 turns that status into one condition (`activity:capture`) for as long as it
 lasts. `activity on` opens the capture once before it switches anything on.
 `tests/capture_sandbox.sh` opens it for real, on a veth interface, under the

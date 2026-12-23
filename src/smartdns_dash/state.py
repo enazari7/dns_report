@@ -1535,15 +1535,21 @@ class AppState:
         if st and st.get("state") == "failed":
             # One condition while it lasts, whatever the retries: one event.
             err = str(st.get("error") or "")[:300]
+            again = i18n.M(
+                "The network card is looked for every minute",
+                "هر دقیقه دنبال کارت شبکه می‌گردد") if (
+                st.get("away") is True) else i18n.M(
+                "The dashboard tries again after 1, 5 and 15 minutes, then "
+                "every hour",
+                "داشبورد پس از ۱، ۵ و ۱۵ دقیقه و بعد هر ساعت دوباره امتحان "
+                "می‌کند")
             return [alertmod.Finding(
                 "activity:capture", "activity", "critical", subject,
                 i18n.M(f"The activity log is on but records nothing: {err}. "
-                       "The dashboard tries again after 1, 5 and 15 minutes, "
-                       "then every hour; `smartdns-dashboard activity status` "
+                       f"{again['en']}; `smartdns-dashboard activity status` "
                        "shows the same.",
                        f"گزارش فعالیت روشن است اما چیزی ثبت نمی‌کند: {err}. "
-                       "داشبورد پس از ۱، ۵ و ۱۵ دقیقه و بعد هر ساعت دوباره "
-                       "امتحان می‌کند؛ `smartdns-dashboard activity status` "
+                       f"{again['fa']}؛ `smartdns-dashboard activity status` "
                        "هم همین را نشان می‌دهد."),
                 short=i18n.M("cannot open the network capture",
                              "ضبط شبکه باز نمی‌شود"))]

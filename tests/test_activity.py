@@ -1027,6 +1027,11 @@ def test_a_capture_that_cannot_open_is_one_event_with_the_reason(act_cfg):
         ("activity:capture", "critical")]
     assert ENODEV in found[0].detail["en"] and ENODEV in found[0].detail["fa"]
     assert "1, 5 and 15 minutes" in found[0].detail["en"]
+    # With no card at all it is not a matter of trying again.
+    coll.write_failed(act_cfg, ENODEV, {"interfaces": ["ens9"]}, away=True)
+    [f] = AppState(act_cfg)._activity_findings()
+    assert "looked for every minute" in f.detail["en"]
+    assert "15 minutes" not in f.detail["en"] and "۱۵" not in f.detail["fa"]
 
 
 def test_the_service_tries_again_after_1_5_15_then_60_minutes(

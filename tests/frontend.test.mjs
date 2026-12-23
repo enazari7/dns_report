@@ -1711,6 +1711,15 @@ test("a domain's timeline: a bar per hour at the server's time, each time named 
   assert.equal(new Set(labels).size, labels.length, 'each label once');
 });
 
+test('the profile of an address says what the log does not have, like the others', async () => {
+  const L = openLogs();
+  await L.open('logs/ip/192.0.2.10');
+  await L.pending('/api/activity/search').reply({ id: 'P', done: true, progress: [1, 1], result: {
+    view: 'ip', ip: '192.0.2.10', totals: {}, heat: { days: [], cells: [] }, names: [],
+    notes: [{ en: 'Nothing was recorded <then>', fa: 'x' }] } });
+  assert.match(L.$('lgOut').innerHTML, /class="hint">(Nothing was recorded &lt;then&gt;|x)</);
+});
+
 test('switching the language after picking a name keeps the address profile', async () => {
   const L = openLogs();
   await L.open('logs/ip/192.0.2.10');

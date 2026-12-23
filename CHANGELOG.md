@@ -64,9 +64,14 @@ Going back to 1.9.6 works.
 
 ### Activity log
 - **A network card that goes away and comes back** (a VLAN, a bond, a tunnel) is
-  recorded again within about a minute, without a restart. One that is down costs no
-  CPU.
-- A DNS answer that leaves by a VLAN is counted once.
+  recorded again within about a minute, without a restart, also when it was the only
+  one. One that is down costs no CPU. Of several cards named in the settings those
+  that are there are recorded, and the missing one is said.
+- A DNS answer that leaves by a VLAN, a VLAN on a VLAN or a macvlan is counted once.
+- At most 16 network cards are recorded at the same time; Logs says when there are
+  more.
+- Reading what was logged while the dashboard was off no longer stops after one slow
+  step.
 - Profiles, searches and the CSV say what the log does not have: time before the
   recording began, time stopped at a limit, and answers of a card that was not
   recorded.
