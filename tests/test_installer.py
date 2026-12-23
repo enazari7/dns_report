@@ -1271,3 +1271,19 @@ def test_the_installer_takes_only_copied_values_for_copied(installer_module):
         "warning        name is DNS-01",
         "fix            smartdns-dashboard reconfigure --name auto"]
     assert installer_module.copied_values("=== ready? ===\n  fix  x\n") == []
+
+
+@pytest.mark.parametrize("opts, listen", [
+    ({"listen": "192.0.2.11"}, ["--listen", "192.0.2.11"]),
+    ({"listen": None, "expose": "9443"}, ["--expose", "9443"]),
+    ({"listen": None, "expose": None}, [])])
+def test_a_clones_new_listen_address_is_passed_on(installer_module,
+                                                  monkeypatch, opts, listen):
+    calls = []
+    monkeypatch.setattr(
+        installer_module, "run", lambda cmd, **kw: calls.append(cmd)
+        or subprocess.CompletedProcess(cmd, 0, "", ""))
+    installer_module.new_identity("python", {}, {"password": "pass-phrase-1",
+                                                 **opts})
+    (cmd,) = calls
+    assert cmd[cmd.index("/dev/stdin") + 1:] == listen

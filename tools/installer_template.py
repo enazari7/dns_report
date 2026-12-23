@@ -872,9 +872,14 @@ def expose(venv_py, env, opts):
 def new_identity(venv_py, env, opts):
     """Hand over to the app. The password travels on stdin: not in the process
     list, not in a file."""
-    r = run([venv_py, "-m", "smartdns_dash", "reconfigure", "--new-identity",
-             "--password-file", "/dev/stdin"],
-            cwd="/", input=opts["password"] + "\n",
+    cmd = [venv_py, "-m", "smartdns_dash", "reconfigure", "--new-identity",
+           "--password-file", "/dev/stdin"]
+    # A clone may have to listen on another address than its original.
+    if opts.get("expose"):
+        cmd += ["--expose", opts["expose"]]
+    elif opts.get("listen"):
+        cmd += ["--listen", opts["listen"]]
+    r = run(cmd, cwd="/", input=opts["password"] + "\n",
             **handing_on_the_lock(env))
     print((r.stdout or "").rstrip())
     if r.returncode != 0:
@@ -1255,7 +1260,7 @@ def main(argv):
             used += ["--expose", "--allow-ips", "--trusted-proxy",
                      "--behind-proxy", "--tls"]
         if opts["new_identity"]:
-            used += ["--password", "--password-file"]
+            used += ["--password", "--password-file", "--listen", "--bind"]
         ignored = [f for f in ignored if f not in used]
 
     say("Verifying the embedded payload")
