@@ -2113,3 +2113,25 @@ def test_a_new_pairing_starts_from_the_beginning(two):
         _by_itself(a)
         _hour(a.state)
     assert _warned(a.state) == []
+
+
+def test_taking_the_other_server_off_the_allow_list_is_said_before(paired):
+    a, b = paired.a, paired.b
+
+    def ask(how, *allow, **more):
+        return a.client.post(f"/api/settings/access/{how}", headers=a.h,
+                             json={"allow_ips": list(allow), **more}).json()
+    assert ask("preview", OPERATOR, "192.0.2.0/24")["peer_note"] is None
+    assert ask("preview", OPERATOR, B_ADDR, "203.0.113.5")[
+        "peer_note"] is None
+    assert ask("preview")["peer_note"] is None       # empty lets all in
+    got = ask("preview", OPERATOR)
+    assert got["locks_out"] is None
+    for lang in ("en", "fa"):
+        assert "BRAVO" in got["peer_note"][lang], lang
+        assert B_ADDR in got["peer_note"][lang], lang
+    # Nothing is refused for it, and what it says is so.
+    assert ask("apply", OPERATOR)["peer_note"] == got["peer_note"]
+    a.state.peer_diff()
+    with pytest.raises(peermod.PeerError):
+        b.state.peer_diff()

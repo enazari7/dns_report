@@ -105,7 +105,7 @@ def test_no_parameter_of_any_page_is_an_error_of_the_server(raw, deployment):
         for text in ODD:
             path = route.path
             for p in dep.path_params:
-                path = path.replace("{%s}" % p.name, "x")
+                path = path.replace("{" + p.name + "}", "x")
             for name in names:
                 asked += 1
                 # The others that are needed get something.

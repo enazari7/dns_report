@@ -46,6 +46,17 @@ def plain(text: str) -> Msg:
     return {"en": text, "fa": text}
 
 
+def peer_shut_out(name: str, host: str) -> Msg:
+    return M(f"{name} ({host}) is paired with this server and is not on this "
+             "list: its calls will be refused. \"Apply to both\", a sync and "
+             "the hourly comparison then no longer work from there; from "
+             f"here they still do. Add {host} to the list to keep both ways.",
+             f"{ltr(name)} ({ltr(host)}) با این سرور جفت است و در این فهرست "
+             "نیست: درخواست‌هایش رد می‌شود. «اعمال روی هر دو»، یکسان کردن دو لیست و "
+             "مقایسهٔ ساعتی دیگر از آن‌جا کار نمی‌کند؛ از این‌جا هنوز کار "
+             f"می‌کند. برای حفظ هر دو جهت {ltr(host)} را به فهرست اضافه کن.")
+
+
 def ltr(text: object) -> str:
     """A path, an address or a program's own words inside a Persian
     sentence: isolated, so that they keep their order."""

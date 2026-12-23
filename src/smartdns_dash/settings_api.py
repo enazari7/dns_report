@@ -343,6 +343,11 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                                  or after.allow_ips),
                 "diff": settings.describe(before, changes),
                 "locks_out": addr if out else None,
+                # The other server's own calls: the pair would work one way.
+                "peer_note": (i18n.peer_shut_out(cfg.peer_name, cfg.peer_host)
+                              if "allow_ips" in new and peerapi.paired(cfg)
+                              and not configmod.allowed_client(
+                                  after, cfg.peer_host) else None),
                 **after.listening(), "allow_ips": after.allow_ips}
 
     def seen_as(after: Config, addr: str) -> str:
