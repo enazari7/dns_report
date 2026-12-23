@@ -222,8 +222,9 @@ def _to_us(cfg: Config, dest: str) -> str:
     """Does a rule for this address of the machine hold for the dashboard?"""
     if not dest:
         return YES
-    bound = cfg.bind[0]
-    return MAYBE if bound in ("0.0.0.0", "::") else _within(bound, dest)
+    each = {MAYBE if b in ("0.0.0.0", "::") else _within(b, dest)
+            for b in cfg.bind if not _loopback(b)}
+    return each.pop() if len(each) == 1 else MAYBE
 
 
 def _in_ports(port: int, ports: list[tuple[int, int]] | None) -> str:
