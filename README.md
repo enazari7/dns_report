@@ -907,12 +907,16 @@ smartdns-dashboard/
 │   ├── conftest.py             a throwaway deployment per test
 │   ├── test_parsers.py         reference inputs for every text format
 │   ├── test_guards.py          the write path, one test per guard
+│   ├── test_whole_list.py      the list is the old one or the new one, whenever
+│   │                           a write is cut off
 │   ├── test_core_paths.py      apply, both servers, restore: what is refused
 │   ├── test_restore_plan.py    restoring a backup through a preview
 │   ├── test_app.py             HTTP surface, auth, CSRF, i18n
 │   ├── test_routes.py          every changing route: its CSRF token and its role
 │   ├── test_sessions.py        signing in and out, and the sign-in limit
 │   ├── test_viewer_view.py     what the read-only account is shown
+│   ├── test_reads.py           the same answers from the shared reading functions
+│   ├── test_odd_input.py       input that no page sends: 400, not 500
 │   ├── test_process_calls.py   how many processes a page load starts
 │   ├── test_config_and_ports.py  port safety, proxy handling, allow-list
 │   ├── test_store_and_alerts.py  history, retention, rules, notifiers

@@ -106,7 +106,12 @@ src/smartdns_dash/
 ├── probe.py         active "can sniproxy route this?" test
 ├── report.py        `report`: what carried the traffic, from the history
 │
+├── reads.py         what the read routes give, as functions without a request,
+│                    a session or an account; before the read-only filter
+│
 ├── peerapi.py       the signed API of a pair: signing, checking, calling
+├── comparisons.py   how the last comparisons of the two lists went, kept in
+│                    a file beside the history
 ├── peer_routes.py   its receiving side
 ├── peer_cli.py      `peer pair|unpair|test`
 │
