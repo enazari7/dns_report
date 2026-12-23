@@ -937,6 +937,8 @@ smartdns-dashboard/
 │   ├── test_ping.py            the ping monitor: numbers, verdicts, settings
 │   ├── test_activity.py        the activity log: recording, keeping, searching
 │   ├── test_read_on.py         a restart neither loses nor doubles a connection
+│   ├── test_recorded.py        what the log says it did not record, and cards
+│   │                           that go, come back or change
 │   ├── test_docs.py            examples, commands and routes in the docs are real
 │   ├── test_installer.py       install.py integrity and non-interactive flags
 │   ├── frontend.test.mjs       the page's scripts, with a pretend page (node)

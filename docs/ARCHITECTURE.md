@@ -128,6 +128,8 @@ src/smartdns_dash/
 │   ├── views.py          what Logs shows: an address, a name, a time
 │   │                     slice, a complaint
 │   ├── overview.py       the place's head: state, disk, days left, problems
+│   ├── reads.py          what can be read of it, as plain functions without
+│   │                     a request: the routes call them
 │   └── control.py        on/off and the settings: one implementation for
 │                         the panel and the command line
 ├── sources/         one module per external text format (see docs/DATA-FORMATS)
