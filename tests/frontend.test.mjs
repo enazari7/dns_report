@@ -3958,3 +3958,30 @@ test('giving the keyboard back after a refresh never scrolls the page', () => {
     assert.equal(plain, pressed[f + '.js'] || 0, `${f}.js: a focus() without preventScroll`);
   }
 });
+
+test('an allow-list without the paired server is saved only after that was said', async () => {
+  const p = openPage();
+  p.run(`LANG = 'en'; SET = ${JSON.stringify(SETTINGS)}; drawSettings()`);
+  const note = { en: 'BRAVO is <not> on this list.', fa: 'x' };
+  const press = () => p.asked(() => p.$('setAccessGo').dispatchEvent({ type: 'click' }));
+  const edit = () => { p.$('setAllow').value = '198.51.100.7'; p.$('setAllow').dispatchEvent({ type: 'input' }); };
+  edit();
+  const [first] = await press();
+  assert.equal(first.path, '/api/settings/access/preview');
+  assert.deepEqual(await p.asked(() => first.reply({ locks_out: null, peer_note: note })), [], 'nothing is sent yet');
+  assert.match(p.$('setAccessOut').innerHTML, /BRAVO is &lt;not&gt; on this list\. Nothing is saved yet/);
+  assert.ok(!p.$('setAccessGo').disabled);
+  const [again] = await press();
+  const [apply] = await p.asked(() => again.reply({ locks_out: null, peer_note: note }));
+  assert.equal(apply.path, '/api/settings/access/apply');
+  await apply.reply({ detail: 'no' }, 400);
+  /* Another edit is another question. */
+  edit();
+  assert.doesNotMatch(p.$('setAccessOut').innerHTML, /BRAVO/);
+  const [third] = await press();
+  assert.deepEqual(await p.asked(() => third.reply({ locks_out: null, peer_note: note })), []);
+  /* Without a pair, or with it on the list, one press is enough. */
+  edit();
+  const [plainOne] = await press();
+  assert.equal((await p.asked(() => plainOne.reply({ locks_out: null })))[0].path, '/api/settings/access/apply');
+});
