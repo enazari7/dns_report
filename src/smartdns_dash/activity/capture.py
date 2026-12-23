@@ -17,6 +17,12 @@ of a core per 1,000 queries a second.
 
 Not seen: DNS over TCP, and a query that got no answer.
 
+An interface may go down and come up again, or be deleted and made again
+under the same name (a VLAN, a bond, a tunnel). The first is an error on the
+socket, which has to be taken from it, and then goes on by itself. The second
+is another interface to the kernel: the old socket hears nothing any more.
+`follow` opens a new one, and leaves the others alone.
+
 Every packet is hostile input: anybody can send us a query, and our answer
 repeats its question. The parser bounds every offset, follows no
 compression pointer in the question (there is none in a well-formed one),
@@ -30,6 +36,7 @@ import mmap
 import select
 import socket
 import struct
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
@@ -48,7 +55,12 @@ TP_STATUS_USER = 1
 # Ancillary loads of classic BPF.
 SKF_AD_OFF = -0x1000
 SKF_AD_PKTTYPE = 4
+SKF_AD_PROTOCOL = 0
 SKF_AD_IFINDEX = 8
+SKF_AD_VLAN_TAG = 44
+SKF_AD_VLAN_TAG_PRESENT = 48
+SKF_LL_OFF = -0x200000      # from the start of the Ethernet header
+ETH_P_8021Q = 0x8100
 
 # Opcodes.
 LD_W_ABS = 0x20
@@ -76,11 +88,36 @@ def _u32(n: int) -> int:
     return n & 0xFFFFFFFF
 
 
-def bpf_program(loopback_index: int) -> list[tuple[int, int, int, int]]:
+def bpf_program(loopback_index: int, vlans: tuple[int, ...] = ()
+                ) -> list[tuple[int, int, int, int]]:
     """Outgoing UDP from port 53, IPv4 or IPv6, not on loopback. The packet
     as a SOCK_DGRAM socket sees it: starting at the IP header. IPv4
-    fragments after the first are left out (they carry no UDP header)."""
+    fragments after the first are left out (they carry no UDP header).
+
+    What leaves by a VLAN's interface leaves by the one under it as well,
+    tagged. `vlans`: the ids that have a capture of their own on theirs, so
+    that an answer is not counted twice; what is tagged otherwise is kept."""
+    # The tag is beside the packet, or, where the card cannot insert it,
+    # in its Ethernet header.
+    tagged = [
+        (LD_W_ABS, _u32(SKF_AD_OFF + SKF_AD_VLAN_TAG_PRESENT)),
+        (JEQ_K, 0, None, "beside"),
+        (LD_W_ABS, _u32(SKF_AD_OFF + SKF_AD_PROTOCOL)),
+        (JEQ_K, ETH_P_8021Q, None, "untagged"),
+        (LD_H_ABS, _u32(SKF_LL_OFF + 14)),
+        (JEQ_K, 0, "id", "id"),                 # in any case
+        "beside",
+        (LD_W_ABS, _u32(SKF_AD_OFF + SKF_AD_VLAN_TAG)),
+        "id",
+        (ALU_AND_K, 0xFFF),
+        *((JEQ_K, i, "theirs", None) for i in vlans[:200]),
+        (JEQ_K, 0, "untagged", "untagged"),
+        "theirs",
+        (RET_K, 0),
+        "untagged",
+    ] if vlans else []
     return _assemble([
+        *tagged,
         (LD_W_ABS, _u32(SKF_AD_OFF + SKF_AD_PKTTYPE)),
         (JEQ_K, PACKET_OUTGOING, None, "drop"),
         (LD_W_ABS, _u32(SKF_AD_OFF + SKF_AD_IFINDEX)),
@@ -135,23 +172,31 @@ def _assemble(src: list) -> list[tuple[int, int, int, int]]:
 
 
 def run_bpf(prog: list[tuple[int, int, int, int]], packet: bytes,
-            pkttype: int, ifindex: int) -> int:
+            pkttype: int, ifindex: int, tag: int | None = None,
+            inline: bool = False) -> int:
     """An interpreter of the few instructions above, for the tests: what
-    the kernel would keep of `packet` (0: dropped)."""
+    the kernel would keep of `packet` (0: dropped). `tag`: its VLAN tag,
+    beside it or (`inline`) in its Ethernet header."""
+    beside = {
+        SKF_AD_PKTTYPE: pkttype, SKF_AD_IFINDEX: ifindex,
+        SKF_AD_PROTOCOL: ETH_P_8021Q if inline else 0x0800,
+        SKF_AD_VLAN_TAG: 0 if tag is None or inline else tag,
+        SKF_AD_VLAN_TAG_PRESENT: int(tag is not None and not inline)}
+    beside = {_u32(SKF_AD_OFF + k): v for k, v in beside.items()}
     a = x = 0
     pc = 0
     while True:
         code, jt, jf, k = prog[pc]
         pc += 1
         if code == LD_W_ABS:
-            if k == _u32(SKF_AD_OFF + SKF_AD_PKTTYPE):
-                a = pkttype
-            elif k == _u32(SKF_AD_OFF + SKF_AD_IFINDEX):
-                a = ifindex
+            if k in beside:
+                a = beside[k]
             else:
                 if k + 4 > len(packet):
                     return 0
                 a = struct.unpack_from(">I", packet, k)[0]
+        elif code == LD_H_ABS and k == _u32(SKF_LL_OFF + 14):
+            a = tag or 0
         elif code == LD_H_ABS:
             if k + 2 > len(packet):
                 return 0
@@ -297,18 +342,29 @@ class CaptureError(Exception):
     where = None        # the interfaces.Choice it was opened with, if any
 
 
+def index_of(interface: str) -> int:
+    """The kernel's number of an interface; 0: there is none."""
+    try:
+        return socket.if_nametoindex(interface)
+    except OSError:
+        return 0
+
+
 class _Ring:
     """One interface: its socket and the ring it shares with the kernel."""
 
-    def __init__(self, interface: str, prog: ctypes.Array, count: int):
+    def __init__(self, interface: str, prog: list[tuple[int, int, int, int]]):
+        # Which card the name is of, looked up before the bind: one that is
+        # replaced in between is then seen to be another.
+        self.index = index_of(interface)
         # Protocol 0: the socket receives nothing until it is bound, so not a
         # packet of another interface reaches the ring in between.
         s = socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, 0)
         try:
             # The filter before anything can arrive: attached before the
             # ring and before the bind.
-            s.setsockopt(socket.SOL_SOCKET, SO_ATTACH_FILTER, struct.pack(
-                "HL", count, ctypes.addressof(prog)))
+            self.sock = s
+            self.filter(prog)
             s.setsockopt(SOL_PACKET, PACKET_VERSION, TPACKET_V3)
             s.setsockopt(SOL_PACKET, PACKET_RX_RING, struct.pack(
                 "IIIIIII", BLOCK, BLOCKS, FRAME, BLOCK * BLOCKS // FRAME,
@@ -325,8 +381,19 @@ class _Ring:
             s.close()
             raise
         self.interface = interface
-        self.sock = s
         self.block = 0
+
+    def filter(self, prog: list[tuple[int, int, int, int]]) -> None:
+        """What the kernel keeps; also in place of the one before."""
+        insns = ctypes.create_string_buffer(
+            b"".join(struct.pack("HBBI", *i) for i in prog))
+        self.sock.setsockopt(socket.SOL_SOCKET, SO_ATTACH_FILTER, struct.pack(
+            "HL", len(prog), ctypes.addressof(insns)))
+        self.prog = prog
+
+    def is_there(self) -> bool:
+        """Whether the name is still of the card this is bound to."""
+        return self.index != 0 and index_of(self.interface) == self.index
 
     def close(self) -> None:
         try:
@@ -339,25 +406,24 @@ class Capture:
     """One socket and ring per interface. Needs root (CAP_NET_RAW). `read`
     hands every answer of the blocks that are ready to
     `sink(second, Answer)`. Opening any of the interfaces fails: nothing is
-    left open, and CaptureError says which one and why."""
+    left open, and CaptureError says which one and why.
+
+    `vlans`: {interface: {the interface of a VLAN on it: its id}}, of those
+    whose answers are to be read there alone (interfaces.Choice.vlans)."""
 
     def __init__(self, ours: frozenset[bytes], interfaces: list[str],
-                 loopback: str = "lo"):
+                 loopback: str = "lo",
+                 vlans: dict[str, dict[str, int]] | None = None):
         if not interfaces:
             raise CaptureError("no interface to open the network capture on")
         self.ours = ours
         self.interfaces = list(interfaces)
-        try:
-            lo = socket.if_nametoindex(loopback)
-        except OSError:
-            lo = 1
-        prog = bpf_program(lo)
-        insns = b"".join(struct.pack("HBBI", *i) for i in prog)
-        self._prog = ctypes.create_string_buffer(insns)
+        self._lo = index_of(loopback) or 1
         self.rings: list[_Ring] = []
         for name in self.interfaces:
             try:
-                self.rings.append(_Ring(name, self._prog, len(prog)))
+                self.rings.append(_Ring(name, self._prog(
+                    name, vlans, self.interfaces)))
             except OSError as exc:
                 self.close()
                 raise CaptureError(
@@ -368,6 +434,14 @@ class Capture:
             self._poll.register(r.sock, select.POLLIN)
         self.packets = 0
         self.unreadable = 0
+        # What the kernel counted for a socket that was closed since.
+        self._gone = [0, 0]
+
+    def _prog(self, name: str, vlans: dict[str, dict[str, int]] | None,
+              open_on: list[str]) -> list[tuple[int, int, int, int]]:
+        on = (vlans or {}).get(name, {})
+        return bpf_program(self._lo, tuple(sorted(
+            {i for vlan, i in on.items() if vlan in open_on})))
 
     def _drain(self, r: _Ring, sink: Callable[[int, Answer], None]) -> int:
         got = 0
@@ -390,19 +464,88 @@ class Capture:
     def read(self, sink: Callable[[int, Answer], None],
              wait_ms: int = 500) -> int:
         """Everything that is ready; waits up to `wait_ms` if nothing is.
-        Returns, also with no traffic at all, after `wait_ms` at the most."""
+        Returns, also with no traffic at all, after `wait_ms` at the most;
+        after twice that when an interface goes down."""
         got = sum(self._drain(r, sink) for r in self.rings)
         if got:
             return got
-        self._poll.poll(wait_ms)
-        return sum(self._drain(r, sink) for r in self.rings)
+        errors = [fd for fd, what in self._poll.poll(wait_ms)
+                  if what & ~select.POLLIN]
+        got = sum(self._drain(r, sink) for r in self.rings)
+        if errors:
+            # The interface went down, or away. Until the error is taken,
+            # `poll` does not wait any more, for any of them.
+            for r in self.rings:
+                if r.sock.fileno() in errors:
+                    r.sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+            if not got:
+                # Whatever it is: never round and round without a pause.
+                time.sleep(wait_ms / 1000)
+        return got
+
+    def follow(self, interfaces: list[str],
+               vlans: dict[str, dict[str, int]] | None,
+               sink: Callable[[int, Answer], None]
+               ) -> tuple[list[str], list[str], dict[str, str]]:
+        """Capture on `interfaces` from now on. A socket whose card is still
+        the same one stays as it is: nothing of it is lost or read twice.
+        Returns (the cards that were replaced or are gone, those opened now,
+        {those that cannot be opened: why}); never raises for a card."""
+        stale = []
+        for r in list(self.rings):
+            there = r.is_there()
+            if there and r.interface in interfaces:
+                continue
+            if not there:
+                stale.append(r.interface)
+            self._drain(r, sink)
+            self._drop(r)
+        opened, failed = [], {}
+        have = {r.interface for r in self.rings}
+        for name in interfaces:
+            if name in have:
+                continue
+            try:
+                r = _Ring(name, self._prog(name, None, []))
+            except OSError as exc:
+                failed[name] = str(exc)
+                continue
+            self.rings.append(r)
+            self._poll.register(r.sock, select.POLLIN)
+            opened.append(name)
+        self.interfaces = [r.interface for r in self.rings]
+        for r in self.rings:
+            prog = self._prog(r.interface, vlans, self.interfaces)
+            if prog != r.prog:
+                try:
+                    r.filter(prog)
+                except OSError:
+                    pass            # as it was; the next look tries again
+        return stale, opened, failed
+
+    def _drop(self, r: _Ring) -> None:
+        """Close one of several; what the kernel counted for it stays."""
+        try:
+            seen, drops = self._count(r)
+            self._gone[0] += seen
+            self._gone[1] += drops
+        except OSError:
+            pass
+        self._poll.unregister(r.sock)
+        self.rings.remove(r)
+        r.close()
+
+    @staticmethod
+    def _count(r: _Ring) -> tuple[int, int]:
+        seen, drops, _ = struct.unpack("III", r.sock.getsockopt(
+            SOL_PACKET, PACKET_STATISTICS, 12))
+        return seen, drops
 
     def stats(self) -> dict:
         """The kernel's count since the last call: seen and dropped."""
-        seen = drops = 0
+        (seen, drops), self._gone = self._gone, [0, 0]
         for r in self.rings:
-            a, b, _ = struct.unpack("III", r.sock.getsockopt(
-                SOL_PACKET, PACKET_STATISTICS, 12))
+            a, b = self._count(r)
             seen += a
             drops += b
         return {"kernel_packets": seen, "kernel_drops": drops}

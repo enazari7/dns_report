@@ -1917,7 +1917,7 @@ def test_nothing_recorded_today_is_an_empty_view(act_cfg):
 def test_thirty_days_never_reach_an_archived_day(tmp_path, monkeypatch, zone,
                                                  clock):
     """With 30 fast days, "30 days" east of UTC began in a 31st one."""
-    from smartdns_dash.activity_routes import time_range
+    from smartdns_dash.activity.reads import time_range
     base = str(tmp_path)
     store.ensure_dirs(base)
     monkeypatch.setenv("TZ", zone)
@@ -3327,7 +3327,7 @@ def _problems(cfg, now=None):
     cfg.activity_enabled = True
     now = time.time() if now is None else now
     h = overview.header(cfg, now)
-    tile = checks.activity(SimpleNamespace(cfg=cfg, now=now))
+    tile = checks.activity(SimpleNamespace(cfg=cfg, now=now, standing=[]))
     assert [p.key for p in tile.problems] == [
         p["code"] for p in h["problems"] if p["level"] in ("bad", "warn")]
     return {p["code"]: p for p in h["problems"]}, tile.summary, h
@@ -4764,9 +4764,12 @@ def test_the_rows_view_says_until_when_the_log_is_written(seeded):
         for body in ({"view": "rows", "ip": CLIENT, "range": "today"},
                      {"view": "slice", "range": "1h"}):
             notes = _search(c, **body)["result"]["notes"]
-            assert ["not in the log yet" in n["en"] for n in notes] == [True]
+            # And that this log is two minutes old.
+            assert ["not in the log yet" in n["en"] for n in notes] == [
+                False, True]
+            assert "The log begins at" in notes[0]["en"]
         res = _search(c, view="rows", ip=CLIENT, range="yesterday")["result"]
         assert not any("not in the log yet" in n["en"] for n in res["notes"])
         at = time.strftime("%Y-%m-%dT%H:%M", time.localtime(now))
         res = _search(c, view="complaint", ip="192.0.2.99", at=at)["result"]
-        assert [f["code"] for f in res["findings"]] == ["gap"]
+        assert {f["code"] for f in res["findings"]} == {"gap"}

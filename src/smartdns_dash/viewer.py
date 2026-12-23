@@ -19,6 +19,14 @@ client. In a text nothing tells the two apart, so it is hidden, with one
 exception: the service logs. sniproxy, dnsdist and unbound know nothing of the
 dashboard's allow-list and proxy, so an address of those in their logs is a
 client's, often the operator's own, and stays.
+
+Only what is this server's own is ever replaced. What somebody sent, in the
+request or as a client (a name looked up, a pasted list, the names a client
+asked for, what a name points to in the DNS), is given back as it came, by its
+field and never by its value: if it changed with the value, the answer would
+say which values are withheld. For the same reason no answer says of such a
+value whether it is one of this server's, and the names of the allow-list,
+which every account sees, are the same in every answer.
 """
 
 from __future__ import annotations
@@ -35,8 +43,10 @@ from . import config as configmod
 
 MARK = "•••"
 
-# Keys whose values are the clients' addresses: always shown.
-CLIENT_KEYS = frozenset({"client_ip", "client", "clients", "you"})
+# Keys whose values are the clients' addresses, or the name they came for:
+# always shown.
+CLIENT_KEYS = frozenset({"client_ip", "client", "clients", "watched_clients",
+                         "you", "sni"})
 
 # Audit rows of these actions are about the access, the other server or
 # this server's addresses: the viewer sees that they happened, not what.
@@ -167,6 +177,14 @@ class _Hider:
                 self.ips or self.nets):
             s = _ADDRESS.sub(self._found, s)
         return _AROUND.sub(MARK, s) if _THEIRS in s else s
+
+
+class Sent:
+    """Somebody else's text in an answer: left as it is (see above)."""
+    __slots__ = ("value",)
+
+    def __init__(self, value: Any):
+        self.value = value
 
 
 class Filter:
@@ -300,11 +318,13 @@ class Filter:
     @staticmethod
     def _walk(obj: Any, text: Any) -> Any:
         def walk(x: Any) -> Any:
+            if isinstance(x, Sent):
+                return x.value
             if isinstance(x, str):
                 return text(x)
             if isinstance(x, dict):
-                return {k: (v if k in CLIENT_KEYS else walk(v))
-                        for k, v in x.items()}
+                return {k: (v if k in CLIENT_KEYS and not isinstance(v, Sent)
+                            else walk(v)) for k, v in x.items()}
             if isinstance(x, list | tuple):
                 return [walk(v) for v in x]
             if isinstance(x, set | frozenset):
@@ -357,14 +377,23 @@ def _settings(f: Filter, d: dict) -> dict:
     return d
 
 
+def _compared(c: Any) -> dict | None:
+    """How the two lists compared, without why a try did not work."""
+    if not isinstance(c, dict):
+        return None
+    c = {**c}
+    if c.get("failed"):
+        c["failed"] = {k: c["failed"].get(k) for k in ("ts", "age_s")}
+    if c.get("auto"):
+        c["auto"] = _compared(c["auto"])
+    return c
+
+
 def _peer(f: Filter, p: dict) -> dict:
     """That there is another server, its name if that is no address,
     whether it answered the last test, and how the two lists compared: that
     it failed, but not why."""
-    test, compared = p.get("test"), p.get("compared")
-    if isinstance(compared, dict) and compared.get("failed"):
-        compared = {**compared, "failed": {
-            k: compared["failed"].get(k) for k in ("ts", "age_s")}}
+    test = p.get("test")
     name = str(p.get("name") or "")
     return {
         "enabled": bool(p.get("enabled")),
@@ -377,7 +406,7 @@ def _peer(f: Filter, p: dict) -> dict:
         "test": ({"ok": bool(test.get("ok")), "ts": test.get("ts"),
                   "age_s": test.get("age_s")}
                  if isinstance(test, dict) else None),
-        "compared": compared if isinstance(compared, dict) else None,
+        "compared": _compared(p.get("compared")),
         "compares": bool(p.get("compares")),
         "withheld": True,
     }
@@ -387,6 +416,8 @@ def _probe(f: Filter, d: dict) -> dict:
     name = str(d.get("name") or "")
     out = {k: v for k, v in d.items() if k not in ("host", "method")}
     out["name"] = "" if is_address(name) else name
+    if "compared" in out:
+        out["compared"] = _compared(out["compared"])
     return out
 
 
@@ -406,6 +437,14 @@ def _audit(f: Filter, d: dict) -> dict:
     for e in d.get("entries") or []:
         e = {**e, "actor_ip": ""}
         action, actor = str(e.get("action") or ""), str(e.get("actor") or "")
+        if actor and actor == f.cfg.viewer_username:
+            # What this account did: the name is the one it sent. What a probe
+            # said names addresses that are not this server's to hide, and
+            # may be its own: then none is shown, whichever it is.
+            rows.append({**e, "action": Sent(action),
+                         "target": Sent(e.get("target") or ""),
+                         "detail": _no_address(f, e.get("detail") or "")})
+            continue
         if actor.startswith("peer:"):
             e["actor"] = _no_address(f, actor)
         if action.startswith(QUIET_ACTIONS):
@@ -465,14 +504,42 @@ def _feed_rows(f: Filter, rows: list) -> list:
             r = dict(r)
             if "listener_ip" in r and f.text(str(r["listener_ip"])) == MARK:
                 r["listener_ip"] = MARK
+            if r.get("raw"):
+                r["raw"] = Sent(_line(f, str(r["raw"])))
             out.append(r)
         else:
             out.append(r)
     return out
 
 
+def _line(f: Filter, line: str) -> str:
+    """client -> this server -> origin [name] ...: the client's address and
+    the name it came for are the client's, as in the fields of their own."""
+    parts = line.split(" -> ", 2)
+    if len(parts) != 3:
+        return MARK
+    origin, sep, rest = parts[2].partition(" [")
+    return f"{parts[0]} -> {f.text(parts[1])} -> {f.text(origin)}{sep}{rest}"
+
+
+def _asked(f: Filter, d: Any) -> Any:
+    """What dnsdist knows of one client: the names are the client's."""
+    if not isinstance(d, dict):
+        return d
+    return {**d, **{
+        k: [{**r, "name": Sent(r.get("name")),
+             "matched_suffix": Sent(r.get("matched_suffix"))}
+            for r in d[k]]
+        for k in ("unproxied", "proxied") if isinstance(d.get(k), list)}}
+
+
+def _watch(f: Filter, d: dict) -> dict:
+    return {**d, "cache": _asked(f, d.get("cache"))}
+
+
 def _client(f: Filter, d: dict) -> dict:
-    return {**d, "proxy_rows": _feed_rows(f, d.get("proxy_rows") or [])}
+    return {**d, "proxy_rows": _feed_rows(f, d.get("proxy_rows") or []),
+            "grepq": _asked(f, d.get("grepq"))}
 
 
 def _feed(f: Filter, d: Any) -> Any:
@@ -482,7 +549,58 @@ def _feed(f: Filter, d: Any) -> Any:
 
 
 def _lookup(f: Filter, d: dict) -> dict:
-    return {**d, "resolver": ""}
+    """The name is the caller's, and so is what it points to in the DNS,
+    unless this server answers for it. What the resolver said when it failed
+    is this server's. That an address is one of this server's, the route does
+    not say."""
+    listed = bool(d.get("matched_suffix"))
+    # Only then the first warning quotes why (and none the name).
+    quoted = listed and d.get("spoofed_now") is None
+    return {**d, "resolver": "",
+            **{k: Sent(d.get(k)) for k in (
+                "name", "matched_suffix", "verdict", "covering_candidates")},
+            "dig": {q: {**a, "answers": a["answers"] if listed
+                        else Sent(a["answers"])}
+                    for q, a in (d.get("dig") or {}).items()},
+            "warnings": (d.get("warnings") if quoted
+                         else Sent(d.get("warnings")))}
+
+
+def _probed(f: Filter, d: dict) -> dict:
+    """What a name and the server behind it say on the internet. Ours is
+    only which resolver was asked, and what it said when it failed."""
+    found = d.get("resolve") or {}
+    return {**{k: Sent(v) for k, v in d.items()},
+            "resolve": {**found, "addresses": Sent(found.get("addresses"))},
+            "verdict": (Sent(d.get("verdict")) if found.get("addresses")
+                        else d.get("verdict"))}
+
+
+def _lists(f: Filter, d: dict) -> dict:
+    """The two lists compared: the names of this server's are seen by every
+    account (/api/domains)."""
+    return {**d, **{k: Sent(d.get(k)) for k in ("only_mine", "both")}}
+
+
+def _pasted(f: Filter, d: dict, named: bool = False) -> dict:
+    """The same with a list that the caller sent, and maybe its name."""
+    mine, theirs = f.text(d["my_name"]), d["their_name"]
+    if not named:
+        theirs = f.text(theirs)
+    return {**_lists(f, d), "only_theirs": Sent(d["only_theirs"]),
+            "my_name": Sent(mine), "their_name": Sent(theirs),
+            "message": Sent(i18n.peer_in_sync() if d["in_sync"] else
+                            i18n.peer_diverged(
+                                len(d["only_mine"]), len(d["only_theirs"]),
+                                mine, theirs))}
+
+
+def _pasted_named(f: Filter, d: dict) -> dict:
+    return _pasted(f, d, True)
+
+
+def _triage(f: Filter, d: dict) -> dict:
+    return {k: v if k == "server" else Sent(v) for k, v in d.items()}
 
 
 def _healthz(f: Filter, d: dict) -> dict:
@@ -499,5 +617,12 @@ SHAPES = {
     "feed": _feed,
     "client": _client,
     "lookup": _lookup,
+    "probe": _probed,
+    "peer_diff": _lists,
+    "peer_paste": _pasted,
+    "peer_paste_named": _pasted_named,
+    "triage": _triage,
+    "watch": _watch,
+    "unproxied": _asked,
     "healthz": _healthz,
 }

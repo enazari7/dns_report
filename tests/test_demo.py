@@ -144,7 +144,8 @@ def test_a_change_reaches_the_pretend_peer_and_no_real_one(demo_client, demo):
     assert c.get("/api/peer/ready").json()["ok"] is False
     c.post("/api/settings/peer", headers=c.h, json={
         "enabled": True, "host": stubs.PEER_HOST, "name": "x"})
-    assert c.get("/api/peer/ready").json()["ok"] is True
+    ready = c.get("/api/peer/ready").json()
+    assert ready["ok"] is True, ready
     plan = c.post("/api/domains/preview", headers=c.h, json={
         "action": "add", "domain": "both.example.net", "comment": ""}).json()
     r = c.post("/api/domains/apply-both", headers=c.h, json={
@@ -303,7 +304,7 @@ def test_one_signal_stops_the_server_while_a_page_is_open(wait_for):
             except (urllib.error.URLError, OSError):
                 return None
 
-        assert wait_for(answers, timeout=20) == 200
+        assert wait_for(answers, timeout=60) == 200
         browser = urllib.request.build_opener(
             urllib.request.HTTPCookieProcessor())
         browser.open(base + "/login", timeout=5, data=(

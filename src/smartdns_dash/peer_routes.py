@@ -365,6 +365,10 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                 cfg.backup_dir, cfg.update_script, cfg.restart,
                 suffix=".sync" if sync else ".peer",
                 allow_shrink=not sync or req.get("shrink") is True)
+            if sync and result["ok"]:
+                # The other server's own list, as it is.
+                await asyncio.to_thread(state.other_has, hashlib.sha256(
+                    content).hexdigest())
         finally:
             state.write_lock.release()
 
@@ -423,6 +427,8 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         await asyncio.to_thread(audit, f"peer:{caller.name}",
                                 f"peer:{kind}", "applied", ip=ip,
                                 detail=detail)
+        if kind == "synced-from-me" and _SHA.fullmatch(sha):
+            await asyncio.to_thread(state.other_has, sha)
         return answer(caller, nonce_of(request), 200, {"ok": True})
 
     # -- the other dashboard now answers on another port ---------------

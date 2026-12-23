@@ -257,8 +257,9 @@ def test_bind_addresses_are_this_servers_own(server, client, monkeypatch):
     assert c.resolved_local_ip == "10.0.0.8"
     assert {"10.0.0.5", "10.0.0.8", "10.0.0.9"} <= c.self_ips()
     asked = []
-    monkeypatch.setattr("smartdns_dash.app.dd.dig", lambda name, srv, qtype: (
-        asked.append(srv) or {"answers": [], "error": None}))
+    monkeypatch.setattr(
+        "smartdns_dash.sources.dnsdist.dig", lambda name, srv, qtype: (
+            asked.append(srv) or {"answers": [], "error": None}))
     client.get("/api/lookup?name=sg.msdkfaas.com")
     assert set(asked) == {"10.0.0.8"}
 
@@ -887,14 +888,16 @@ def test_nothing_of_the_original_stays_beside_its_history(tmp_path):
     for n in [*names, "mine.txt"]:
         (hot / n).write_text("192.0.2.9")
     Store(str(tmp_path / "history.db"), 14).close()
-    for n in ("peer-test.json", "signed-out.json", "config-note.txt"):
+    for n in ("peer-test.json", "peer-compared.json", "signed-out.json",
+              "config-note.txt"):
         (tmp_path / n).write_text("x")
     cfg = SimpleNamespace(activity_dir=str(tmp_path / "activity"),
                           history_path=str(tmp_path / "history.db"))
     days, left = identity.forget_activity(cfg)
     assert days == 2 and [os.path.basename(p) for p in left] == ["mine.txt"]
     assert sorted(os.path.basename(p) for p in identity.forget(cfg)) == [
-        "history.db", "peer-test.json", "signed-out.json"]
+        "history.db", "peer-compared.json", "peer-test.json",
+        "signed-out.json"]
     assert sorted(os.listdir(tmp_path)) == ["activity", "config-note.txt"]
 
 

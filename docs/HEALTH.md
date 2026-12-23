@@ -55,7 +55,9 @@ dnsdist that came from a change made in this dashboard is shown, but is no
 warning. If systemctl itself does not answer, as on a very busy machine, that is
 not "not running": after four looks in a row it is a warning that the service
 could not be checked. A service that is really down is critical at once anyway:
-the kernel says that none of its processes is left, or it does not answer.
+the kernel says that none of its processes is left, or it does not answer. A unit
+that is masked is off on purpose: it is mentioned in the details and is no problem,
+unless it is one the dashboard restarts or watches ([services] in config.ini).
 
 **DNS.** Five queries for random names under `example.com`, to the address
 dnsdist listens on ([dnsdist] `dns_check`). No cache can know them, so they take
@@ -168,7 +170,7 @@ The role can also be set in the Settings panel:
 |---|---|
 | `dns` | clients use this server as their DNS |
 | `dns-psn-direct` | the same, but PlayStation names go directly |
-| `heavy-only` | only the proxy is used. DNS is not checked, and dnsdist need not run |
+| `heavy-only` | only the proxy is used. DNS is not checked, dnsdist need not run, and nothing about it raises an alert |
 
 ---
 

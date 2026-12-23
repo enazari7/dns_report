@@ -16,6 +16,7 @@
       <button class="seg-btn" data-lang="en" lang="en">EN</button>
     </div>
     <button id="themeBtn" class="icon-btn" data-i18n-title="act.theme">{{ icon('theme') }}</button>
+    <button id="motionBtn" class="icon-btn" type="button">{{ icon('motion') }}</button>
     <form method="post" action="{{ base }}/logout">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <button class="icon-btn" data-i18n-title="act.signout">{{ icon('out') }}</button>
@@ -26,6 +27,7 @@
   {% include "_logs.html" %}
 </main>
 <script src="{{ base }}/static/common.js?v={{ version }}"></script>
+<script src="{{ base }}/static/motion.js?v={{ version }}"></script>
 <script src="{{ base }}/static/logs.js?v={{ version }}"></script>
 </body>
 </html>

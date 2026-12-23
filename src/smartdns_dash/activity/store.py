@@ -2049,8 +2049,11 @@ class Clock:
         self.timer = timer
         self._at: float | None = None
         self._wall = 0.0
+        self._unsaved: dict | None = None
 
     def _read(self) -> dict | None:
+        if self._unsaved is not None:
+            return dict(self._unsaved)
         try:
             with open(self.path, encoding="utf-8") as fh:
                 got = json.load(fh)
@@ -2121,12 +2124,23 @@ class Clock:
         if not doubt:
             ok, held = wall, 0.0
         first = doubt and was["first"] and not (jumps and ahead)
+        noted = {"ok": ok, "wall": wall, "held": held, "doubt": doubt,
+                 "first": first}
         tmp = self.path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            os.chmod(tmp, 0o600)
-            json.dump({"ok": ok, "wall": wall, "held": held,
-                       "doubt": doubt, "first": first}, fh)
-        os.replace(tmp, self.path)
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                os.chmod(tmp, 0o600)
+                json.dump(noted, fh)
+            os.replace(tmp, self.path)
+            self._unsaved = None
+        except OSError:
+            # No space: deleting what is too old is what makes some. This
+            # process goes by what it knows until it can be written.
+            self._unsaved = noted
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
         return ok
 
 
@@ -2141,8 +2155,12 @@ def housekeeping(base: str, now: float, pol: Policy, disk_total: int,
     leaves it (and returns nothing)."""
     if not os.path.isdir(base):
         return []
-    fd = os.open(os.path.join(base, ".housekeeping.lock"),
-                 os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fd = os.open(os.path.join(base, ".housekeeping.lock"),
+                     os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError:
+        # No space for a file, not even an empty one: the folder will do.
+        fd = os.open(base, os.O_RDONLY)
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -2338,22 +2356,26 @@ def unread_days(base: str, files: dict[str, str]) -> list[str]:
         d for d in days(base) if d >= day_of(since)]
 
 
-# When nothing was recorded, or no DNS answers were: [from, to, what], in a
+# When nothing was recorded, or no DNS answers were, or only some of them
+# (one of several network cards): [from, to, what], in a
 # file of its own beside the days, for as long as it is of one of them.
 UNRECORDED = "unrecorded.json"
 # Shorter is not noted: a restart takes some seconds, and an address asks for
 # a name again within about a minute. It is what a search may still say.
 UNRECORDED_LEAST_S = 60
 UNRECORDED_MAX = 500
+# What says more about the same time.
+_LESS = {"some": ("dns", "all"), "dns": ("all",)}
 
 
 def unrecorded(base: str) -> list[list]:
-    """[[from, to, "dns" (the connections were read back) or "all"], ...],
-    the oldest first."""
+    """[[from, to, "dns" (the connections are there), "some" (so are some of
+    the DNS answers) or "all"], ...], the oldest first. Before 1.9.7 "some"
+    is read as "all"."""
     try:
         with open(os.path.join(base, UNRECORDED), encoding="utf-8") as fh:
             got = json.load(fh)
-        return sorted([float(a), float(b), "dns" if what == "dns" else "all"]
+        return sorted([float(a), float(b), what if what in _LESS else "all"]
                       for a, b, what in got)
     except (OSError, ValueError, TypeError):
         return []
@@ -2370,8 +2392,9 @@ def note_unrecorded(base: str, since: float, until: float, what: str) -> None:
         else:
             out.append([a, b, kind])
     # What says less than another about the same time goes.
-    out = [e for e in out if e[2] == "all" or not any(
-        x[2] == "all" and x[0] <= e[0] and e[1] <= x[1] for x in out)]
+    out = [e for e in out if not any(
+        x[2] in _LESS.get(e[2], ()) and x[0] <= e[0] and e[1] <= x[1]
+        for x in out)]
     first = min(days(base), default=None)
     if first:
         out = [e for e in out if e[1] > _utc_midnight(first)
