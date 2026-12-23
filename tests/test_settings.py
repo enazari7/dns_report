@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import os
 import pathlib
@@ -18,6 +19,7 @@ import pytest
 from smartdns_dash import expose, identity, settings
 from smartdns_dash.config import load
 from smartdns_dash.sources import peer
+from smartdns_dash.state import AppState
 
 OUTSIDE = "198.51.100.7"
 
@@ -631,6 +633,21 @@ def test_accepting_the_identity_only_while_there_is_a_warning(
         assert c.get("/api/settings").json()["identity"]["clone"] is None
 
 
+def test_a_setting_that_was_saved_is_not_answered_with_an_error(
+        cfg, signed_in, audit, monkeypatch):
+    """The status is made anew after it, and that may fail by itself."""
+    def broken(*a, **k):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(AppState, "_status_once", broken)
+    with signed_in(cfg) as c:
+        assert c.do("health", role="heavy-only").status_code == 200
+        assert c.do("peer", **PEER).status_code == 200
+        monkeypatch.setattr(identity.socket, "gethostname", lambda: "other")
+        assert c.do("identity/accept").status_code == 200
+        assert c.get("/api/settings").json()["identity"]["clone"] is None
+        assert {o for _, o in audit(c)} == {"applied"}
+
+
 # ----------------------------------------------------------------------
 # the other server
 # ----------------------------------------------------------------------
@@ -878,7 +895,9 @@ def test_two_writers_never_share_a_temporary_file(deployment, monkeypatch):
                         lambda a, b: used.append(a) or real(a, b))
     settings.write(deployment.config, [("server", "name", "one")])
     settings.write(deployment.config, [("server", "name", "two")])
-    assert len(set(used)) == 2 and all(not os.path.exists(u) for u in used)
+    # Of each write the copy of the old file and the new one.
+    assert len(used) == len(set(used)) == 4
+    assert all(not os.path.exists(u) for u in used)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs Linux")
@@ -954,6 +973,63 @@ def test_every_tab_hears_how_a_trial_ended(cfg, signed_in, monkeypatch):
         assert (last["id"], last["outcome"], last["by"]) == (
             trial["id"], "kept", "admin")
         assert ("trial", "kept") in told
+
+
+def test_a_change_undone_before_the_server_runs_starts_nothing(
+        cfg, monkeypatch):
+    """There is no event loop yet, or none any more. A task made then is never
+    run: cleaned up in the middle of an import, it ended the start on Python
+    3.10. After a loop it cannot even be made."""
+    state = AppState(cfg)
+    told = []
+
+    async def publish(event, data):
+        told.append(event)
+
+    def called(event, data):
+        told.append("made")
+        return publish(event, data)
+    monkeypatch.setattr(state.broadcaster, "publish", called)
+
+    async def nothing():
+        pass
+    asyncio.run(nothing())
+    for name in ("t", "u"):
+        _, p = settings.begin(cfg.path, [("server", "name", name)], "access",
+                              "admin", window=0)
+        _, undone = settings.recover(cfg.path)
+        state.trial_ended(undone)
+        assert state.last_trial["id"] == p["id"] and not told
+    log = [(e["action"], e["outcome"]) for e in state.store.audit_log()]
+    assert log == [("settings:access", "reverted")] * 2
+    state.store.close()
+
+
+def test_settings_that_cannot_listen_are_undone_in_the_same_process(
+        cfg, monkeypatch, capsys):
+    import uvicorn
+
+    from smartdns_dash import __main__ as cli
+    from smartdns_dash.store import Store
+    before = cfg.name
+    new, _ = settings.begin(cfg.path, [("server", "name", "on-trial")],
+                            "access", "admin")
+    ran = []
+
+    def run(self, sockets=None):
+        async def serve():
+            ran.append(self.config.app.state.dash.cfg.name)
+        asyncio.run(serve())
+        if len(ran) == 1:
+            raise SystemExit(1)         # what uvicorn does
+        self.started = True
+    monkeypatch.setattr(uvicorn.Server, "run", run)
+    assert cli._serve(new) == 0
+    assert ran == ["on-trial", before]
+    assert "the old config is back" in capsys.readouterr().out
+    assert not settings.pending(cfg.path)
+    assert [e["outcome"] for e in Store(cfg.history_path).audit_log()
+            if e["action"] == "settings:access"] == ["reverted"]
 
 
 def test_reconfigure_that_ends_a_trial_says_so(cfg, signed_in, deployment):

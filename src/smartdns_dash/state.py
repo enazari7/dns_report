@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import hashlib
 import json
+import math
 import os
 import random
 import socket
@@ -18,13 +20,14 @@ import sys
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from . import (
     __version__,
     addresses,
+    comparisons,
     firewall,
     health,
     healthcenter,
@@ -308,6 +311,7 @@ class AppState:
         self.cfg = cfg
         self.read_only = read_only
         self.started = time.time()
+        self._started_mono = time.monotonic()
 
         # Live proxy feed
         self.feed: deque[dict] = deque(maxlen=cfg.feed_ring)
@@ -357,6 +361,14 @@ class AppState:
         self._console_misses = 0
         self._console_problem: Msg | None = None
         self._console_worked = False
+        # Nothing is known of it yet: neither that it answers, nor that it
+        # does not, only that it did not in time.
+        self._console_unsure = False
+        self._console_known = False
+        # The status could not be made: so often in a row.
+        self._blind = 0
+        # The last trouble of each side job of the status poll, said once.
+        self._trouble: dict[str, str] = {}
         self.last_peer_diff: dict | None = None
         # The last time that could not be done, and why: {ts, reason}. None
         # after one that could.
@@ -368,6 +380,15 @@ class AppState:
         # A write to this server's list alone: the two are to be compared
         # once more (compare_soon).
         self._compare_due = False
+        # When _poll_peer looks again (time.monotonic()).
+        self._peer_look = 0.0
+        self._started = time.monotonic()
+        # The ones nobody asked for, over a restart too.
+        self.comparisons = comparisons.Comparisons(
+            os.path.join(os.path.dirname(cfg.history_path) or ".",
+                         "peer-compared.json"), read_only)
+        # The paired server that the last firewall_sync() let in.
+        self._let_in: str | None = None
         self.peer_test: dict | None = None
         # The same, as it was last kept in a file: only to be shown.
         self._peer_test_kept = self._read_peer_test()
@@ -774,6 +795,9 @@ class AppState:
             + [{"name": e["name"], "upstream": False, "client": client_ip}
                for e in proxied])
         for e in unproxied + proxied:
+            # `first_seen` is the name's, whoever asked for it; this one is
+            # when this client did.
+            e["client_seen"] = e["first_seen"]
             stored = self.store.domain_first_seen(e["name"])
             if stored is not None:
                 e["first_seen"] = min(e.get("first_seen", stored), stored)
@@ -797,26 +821,59 @@ class AppState:
     async def _poll_status(self) -> None:
         interval = max(3.0, self.cfg.status_ms / 1000.0)
         while True:
-            try:
-                await self._bg(self.store.note_alive)
-                data = await self._bg(self._status_once, True)
-                self.status_cache = data
-                await self.broadcaster.publish("status", data)
-                if self.cfg.alerts_enabled:
-                    await self._bg(self._alerts_once, data)
-                    await self.broadcaster.publish("events", {
-                        "open": await self._bg(
-                            self.store.open_events),
-                        "summary": self.alert_summary})
-                else:
-                    await self._bg(self._close_only, data)
-                await self._bg(self._note_update)
-                await self._bg(self.store.prune)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:  # noqa: BLE001
-                self.status_cache = {"ts": time.time(), "error": str(exc)}
+            await self._apart("the note that it is on",
+                              self._bg(self.store.note_alive))
+            await self._apart("the status", self._new_status())
+            await self._apart("the alerts", self._new_alerts())
+            await self._apart("how the last update ended",
+                              self._bg(self._note_update))
+            await self._apart("the old history", self._bg(self.store.prune))
             await asyncio.sleep(interval)
+
+    async def _apart(self, what: str, job: Awaitable) -> None:
+        """One part of the status poll. If it fails (a full disk), that is
+        said once in the journal, and the others still do theirs: none of
+        them says anything about the server's status."""
+        try:
+            await job
+            self._trouble.pop(what, None)
+        except Exception as exc:  # noqa: BLE001 - a poller must not die
+            why = f"{type(exc).__name__}: {exc}"
+            if self._trouble.get(what) != why:
+                print(f"status poll: {what}: {why}", flush=True)
+            self._trouble[what] = why
+
+    async def _new_status(self) -> None:
+        data = await self._bg(self._status_or_why, True)
+        self.status_cache = data
+        if data.get("error"):
+            self._blind += 1
+            raise RuntimeError(data["error"])
+        self._blind = 0
+        await self.broadcaster.publish("status", data)
+
+    async def _new_alerts(self) -> None:
+        """From the status. That there is none is told only after some polls;
+        until then nothing is opened or closed."""
+        data = self.status_cache
+        if data.get("error") and self._blind < sysinfo.UNSURE_AFTER:
+            return
+        if self.cfg.alerts_enabled:
+            await self._bg(self._alerts_once, data)
+            await self.broadcaster.publish("events", {
+                "open": await self._bg(self.store.open_events),
+                "summary": self.alert_summary})
+        else:
+            await self._bg(self._close_only, data)
+
+    def _status_or_why(self, poll: bool = False) -> dict:
+        """The status, or only the reason why there is none: what is in the
+        last one may not be true any more."""
+        try:
+            return self._status_once(poll)
+        except Exception as exc:  # noqa: BLE001 - said by _findings()
+            return {"ts": time.time(),
+                    "error": str(exc) or type(exc).__name__}
 
     async def _poll_resources(self) -> None:
         while True:
@@ -925,6 +982,9 @@ class AppState:
             "dnsdist": {
                 "console": cfg.console,
                 "problem": console_problem,
+                # It has not answered in time since the start, which is not
+                # called a problem yet.
+                "unsure": self._console_unsure,
                 # True, False, or None if it was not asked
                 "dns_answers": dns,
                 "dns_asked": self.dns_targets(),
@@ -981,6 +1041,7 @@ class AppState:
         if sure and now < self._console_ok_until:
             problem = self.console.available()
         else:
+            unsure = False
             problem = self.console.problem()
             self._console_ok_until = (0.0 if problem
                                       else now + self.CONSOLE_RECHECK_S)
@@ -988,8 +1049,11 @@ class AppState:
                 self._console_misses = max(1, self._console_misses + counts)
                 if self._console_misses < self.units.patience:
                     problem = self._console_problem
+                    unsure = not self._console_known
             else:
                 self._console_misses = 0
+            self._console_known = not unsure
+            self._console_unsure = unsure
             self._console_problem = problem
             self._console_worked = self._console_worked or not problem
         for sv in services:
@@ -1034,13 +1098,26 @@ class AppState:
         minutes = health.WINDOW_MINUTES
         status = self.status_cache
         if not status.get("ts"):
-            status = self._status_once()
+            status = self._status_or_why()
         if self.store.enabled:
             rate = self.store.problem_rate(minutes=minutes)
             failing = self.store.failing_snis(minutes=minutes)
         else:
             rate, failing = self._recent_failures(minutes)
         findings = self._findings(status, rate)
+        unit = self.cfg.staleness_unit
+        if status.get("error") and not any(
+                f.fingerprint.startswith(f"service:{unit}:")
+                for f in findings):
+            findings.append(alertmod.not_asked(unit))
+        # Nobody has said yet whether it runs, and nothing else shows it.
+        # That is no news so soon after a start, but it is not "fine" either.
+        named = {f.subject for f in findings if f.kind == "service"}
+        findings += alertmod.of_role([
+            alertmod.not_asked(sv["unit"])
+            for sv in status.get("services") or []
+            if sv["state"] == "unknown" and not sv["healthy"]
+            and sv["unit"] not in named], self.cfg.health_role)
         return {
             "ts": time.time(),
             "window_minutes": minutes,
@@ -1057,15 +1134,42 @@ class AppState:
             problem_threshold=self.cfg.alerts_problem_threshold,
             restarts_per_hour=self.cfg.alerts_restarts)
         findings += self._peer_carried()
+        findings += self._not_compared()
         findings += self._activity_findings()
-        findings = alertmod.standing(status, self.store, findings)
+        if status.get("error"):
+            # Nothing of what the status tells is known now, so what was
+            # found before stands.
+            findings.append(alertmod.unreadable(status["error"]))
+            findings += alertmod.recorded(self.store, lambda ev: ev[
+                "kind"] in ("service", "config", "datasource") and ev[
+                "fingerprint"] != "dashboard:status")
+        findings = alertmod.standing(status, self.store, findings,
+                                     self._not_judged_yet(status, rate))
         # With dnsdist gone, the DNS checks only repeat it.
         silent = any(f.fingerprint in ("service:dnsdist:down", "dnsdist:dns")
                      for f in findings)
-        return findings + [
+        return alertmod.of_role(findings + [
             f for f in self.health.findings()
             if not (silent and f.fingerprint in ("health:dns",
-                                                 "health:psn"))]
+                                                 "health:psn"))],
+            self.cfg.health_role)
+
+    def _not_judged_yet(self, status: dict, rate: dict) -> frozenset[str]:
+        """Right after a start too few connections may be counted yet (some
+        are still read back) to say that the failures are over. And while
+        this server's addresses are not known, nobody asks dnsdist."""
+        out = set()
+        d = status.get("dnsdist") or {}
+        if (d.get("dns_answers", True) is None and not d.get("problem")
+                and (self.cfg.dns_check or "").strip().lower() == "auto"
+                and any(sv["unit"].startswith("dnsdist")
+                        for sv in status.get("services") or [])):
+            out.add("dnsdist:dns")
+        young = time.monotonic() - self._started_mono < (
+            health.WINDOW_MINUTES * 60)
+        if young and (rate.get("conns") or 0) < alertmod.MIN_CONNS:
+            out.add("traffic:problem_rate")
+        return frozenset(out)
 
     def summary(self) -> dict:
         """This server in one flat record, for a list of many servers."""
@@ -1126,7 +1230,8 @@ class AppState:
         try:
             rate = self.store.problem_rate(minutes=15)
             findings = self._findings(status, rate)
-            self.alert_summary = alertmod.reconcile(self.store, findings)
+            self.alert_summary = alertmod.reconcile(
+                self.store, findings, role=self.cfg.health_role)
             if self.notifiers:
                 self.alert_summary.update(alertmod.dispatch(
                     self.store, self.notifiers,
@@ -1142,7 +1247,7 @@ class AppState:
             if self.store.open_events():
                 alertmod.reconcile(self.store, self._findings(
                     status, self.store.problem_rate(minutes=15)),
-                    open_new=False)
+                    open_new=False, role=self.cfg.health_role)
         except Exception as exc:  # noqa: BLE001 - must never kill the poller
             print(f"events: {exc}", flush=True)
 
@@ -1162,26 +1267,27 @@ class AppState:
                     peerapi.key_id(link.secret))
         return ("ssh", *self._ssh_args())
 
-    def peer_diff(self) -> dict:
+    def peer_diff(self, by_itself: bool = False) -> dict:
         """Compare the two lists now. Remembered, so that the alert rule can
         flag a difference without asking the peer on every poll. However it
-        goes, the next one that nobody asks for is about an hour away: not
-        at the same moment on both servers, nor at the full hour."""
+        goes, the next one that nobody asks for (`by_itself`) is about an
+        hour away: not at the same moment on both servers, nor at the full
+        hour."""
         args = self._peer_args()
         self._compare_of = args
         self._compare_at = time.monotonic() + (
             self.PEER_COMPARE_S * random.uniform(0.8, 1.0))
         try:
-            return self._peer_diff(args)
+            return self._peer_diff(args, by_itself)
         except peermod.PeerError as exc:
             if args == self._peer_args():
-                self.peer_diff_failed = {
-                    "ts": time.time(),
-                    "reason": getattr(exc, "msg", None)
-                    or i18n.peer_said(exc)}
+                reason = getattr(exc, "msg", None) or i18n.peer_said(exc)
+                self.peer_diff_failed = {"ts": time.time(), "reason": reason}
+                if by_itself:
+                    self.comparisons.did_not(args, reason)
             raise
 
-    def _peer_diff(self, args: tuple) -> dict:
+    def _peer_diff(self, args: tuple, by_itself: bool) -> dict:
         if link := peerapi.link_of(self.cfg):
             raw, _ = peerapi.fetch(link)
             text = raw.decode("utf-8", "surrogateescape")
@@ -1195,8 +1301,37 @@ class AppState:
             if not diff["in_sync"] and old.get("split"):
                 # Still how "apply to both" left them.
                 diff["split"] = old["split"]
-            self.last_peer_diff, self.peer_diff_failed = diff, None
+            self.note_diff(diff)
+            self.comparisons.worked(args, diff, by_itself)
         return diff
+
+    def note_diff(self, diff: dict) -> None:
+        """How the two lists compare is known now, whatever failed before."""
+        self.last_peer_diff, self.peer_diff_failed = diff, None
+
+    def other_has(self, sha256: str) -> None:
+        """The other server's list is the one with this SHA-256 now: it was
+        written, or read, by a change of both or a sync. If it is this
+        server's too, that is a comparison, made without asking again.
+        Blocking; the write itself is over, so nothing here fails it."""
+        try:
+            with open(self.cfg.domains, "rb") as fh:
+                here = fh.read()
+            if hashlib.sha256(here).hexdigest() == sha256:
+                diff = peermod.compare(
+                    self.cfg.domains, here.decode("utf-8", "surrogateescape"),
+                    self.cfg.display_name, self.cfg.peer_name)
+                if diff["same_file"]:
+                    diff["compared_at"] = time.time()
+                    self.note_diff(diff)
+                    self.comparisons.worked(self._peer_args(), diff, True)
+                    return
+        except (OSError, peermod.PeerError) as exc:
+            print(f"could not read the list after a change: {exc}",
+                  flush=True)
+        # Another one than this server's: the next look tells how.
+        self.comparisons.outdated(self._peer_args())
+        self._compare_due = True
 
     def note_split(self, plan: dom.Plan, peer_state: str) -> None:
         """"Apply to both" stopped half-way: the other server has the new
@@ -1216,7 +1351,7 @@ class AppState:
                               new if changed else here.normalized(),
                               cfg.display_name, cfg.peer_name)
         diff.update({
-            "in_sync": False,
+            "in_sync": False, "same_file": False,
             "my_count": len(here.normalized()),
             "their_count": len(new) if changed else None,
             "my_sha256": here.sha256, "my_lines": len(here.lines),
@@ -1227,7 +1362,8 @@ class AppState:
                       "here_changed": here.sha256 != plan.file_sha256},
         })
         diff["message"] = alertmod.rule_peer_diverged(diff)[0].detail
-        self.last_peer_diff = diff
+        self.note_diff(diff)
+        self.comparisons.outdated(self._peer_args())
 
     def _peer_carried(self) -> list:
         """That the two differ, as it was last recorded: for as long as this
@@ -1238,6 +1374,17 @@ class AppState:
         # Not one about a server that is no longer the other one.
         return [f for f in alertmod.carried(self.store)
                 if self.read_only or f.subject == self.cfg.peer_name]
+
+    def _not_compared(self) -> list:
+        """The two are to be compared by themselves, and that has not worked
+        for a while. Shown, and told to nobody (alerts.UNTOLD)."""
+        if not (self.cfg.peer_enabled and self.cfg.peer_host
+                and self.compares_itself()):
+            return []
+        return alertmod.rule_not_compared(
+            self.comparisons.trouble(
+                self._peer_args(), 0.0 if self.read_only
+                else time.monotonic() - self._started), self.cfg.peer_name)
 
     async def _poll_peer(self) -> None:
         """Somebody may have fixed a difference by hand, or made one: see
@@ -1255,6 +1402,7 @@ class AppState:
             except Exception as exc:  # noqa: BLE001 - the next one may work
                 print(f"could not compare with the peer again: {exc}",
                       flush=True)
+            self._peer_look = time.monotonic() + self.PEER_RECHECK_S
             await asyncio.sleep(self.PEER_RECHECK_S)
 
     # -- the activity log's collector, a child process -------------------
@@ -1264,6 +1412,9 @@ class AppState:
     # fill the journal.
     COLLECTOR_BACKOFF_S = (60, 300, 900, 3600)
     COLLECTOR_STEADY_S = 600
+    # With no network card to record on, it is looked for this often instead,
+    # and the collector started once there is one.
+    COLLECTOR_LOOK_S = 60
     collector_proc: asyncio.subprocess.Process | None = None
     collector_starts = 0
     # When this service started it: its status file from before that is
@@ -1277,6 +1428,7 @@ class AppState:
         self.collector_since = coll.service_started()
         fails = 0
         last_reason = None
+        found = False                   # started because there is a card
         while True:
             started = time.monotonic()
             try:
@@ -1295,20 +1447,33 @@ class AppState:
             wait = self.COLLECTOR_BACKOFF_S[
                 min(fails, len(self.COLLECTOR_BACKOFF_S) - 1)]
             fails += 1
-            reason = f"ended ({code})"
+            reason, away = f"ended ({code})", False
             if code == coll.EXIT_NO_CAPTURE:
                 st = coll.read_status(self.cfg) or {}
                 reason = st.get("error") or "cannot open the network capture"
+                # Not when it saw none again at once: then the look is wrong.
+                away = st.get("away") is True and not (
+                    found and time.monotonic() - started
+                    < self.COLLECTOR_LOOK_S)
             elif code == coll.EXIT_NO_FOLDER:
                 reason = "could not use its folder"
             coll.SERVICE["ended"] = reason
             # The reason once, then only that it is still so.
-            print(f"activity collector: {reason}; trying again in "
-                  f"{wait // 60} min" if reason != last_reason else
-                  f"activity collector: still the same; trying again in "
-                  f"{wait // 60} min", flush=True)
+            again = ("looking for it every minute" if away else
+                     f"trying again in {wait // 60} min")
+            print(f"activity collector: {reason}; {again}"
+                  if reason != last_reason else
+                  f"activity collector: still the same; {again}", flush=True)
             last_reason = reason
-            await asyncio.sleep(wait)
+            found = False
+            if not away:
+                await asyncio.sleep(wait)
+                continue
+            for _ in range(wait // self.COLLECTOR_LOOK_S):
+                await asyncio.sleep(self.COLLECTOR_LOOK_S)
+                found = await asyncio.to_thread(coll.is_card_back, self.cfg)
+                if found:
+                    break
 
     ACTIVITY_TIDY_S = 3600
 
@@ -1367,25 +1532,37 @@ class AppState:
         # A time ahead of now is from before the clock was set back.
         if updated < since <= now + 60:
             st = None                    # from before this start
+        if st and st.get("state") == "stopped":
+            st = None                    # it ended, and is started again
         if st and st.get("state") == "failed":
             # One condition while it lasts, whatever the retries: one event.
             err = str(st.get("error") or "")[:300]
+            again = i18n.M(
+                "The network card is looked for every minute",
+                "هر دقیقه دنبال کارت شبکه می‌گردد") if (
+                st.get("away") is True) else i18n.M(
+                "The dashboard tries again after 1, 5 and 15 minutes, then "
+                "every hour",
+                "داشبورد پس از ۱، ۵ و ۱۵ دقیقه و بعد هر ساعت دوباره امتحان "
+                "می‌کند")
             return [alertmod.Finding(
                 "activity:capture", "activity", "critical", subject,
                 i18n.M(f"The activity log is on but records nothing: {err}. "
-                       "The dashboard tries again after 1, 5 and 15 minutes, "
-                       "then every hour; `smartdns-dashboard activity status` "
+                       f"{again['en']}; `smartdns-dashboard activity status` "
                        "shows the same.",
                        f"گزارش فعالیت روشن است اما چیزی ثبت نمی‌کند: {err}. "
-                       "داشبورد پس از ۱، ۵ و ۱۵ دقیقه و بعد هر ساعت دوباره "
-                       "امتحان می‌کند؛ `smartdns-dashboard activity status` "
+                       f"{again['fa']}؛ `smartdns-dashboard activity status` "
                        "هم همین را نشان می‌دهد."),
                 short=i18n.M("cannot open the network capture",
                              "ضبط شبکه باز نمی‌شود"))]
         if not st or not -60 <= now - updated <= 300:
+            # Nothing new about what was wrong before: that stands.
+            before = alertmod.recorded(
+                self.store, lambda ev: ev["kind"] == "activity")
             if any(-60 <= now - t <= 300 for t in (updated, since)):
-                return []                # starting: not five minutes yet
-            return [alertmod.Finding(
+                return before            # starting: not five minutes yet
+            return [f for f in before if f.fingerprint != "activity:collector"
+                    ] + [alertmod.Finding(
                 "activity:collector", "activity", "warning", subject,
                 i18n.M("The activity log is on, but its collector has not "
                        "reported for five minutes: nothing is being "
@@ -1532,11 +1709,13 @@ class AppState:
     def _recheck_peer(self) -> None:
         if not (self.cfg.peer_enabled and self.cfg.peer_host):
             return
+        if self.compares_itself():
+            self.comparisons.begin(self._peer_args())
         diff = self.last_peer_diff
         if self._compare_due or self._peer_carried() or (
                 diff and diff.get("in_sync") is False) or self._hour_is_up():
             before = self.last_change
-            self.peer_diff()
+            self.peer_diff(by_itself=True)
             # Unless something was written meanwhile: then once more.
             self._compare_due = (self.last_change is not before
                                  or self.write_lock.locked())
@@ -1559,28 +1738,60 @@ class AppState:
 
     def last_comparison(self) -> dict | None:
         """How the two lists compared the last time, for the pair's card;
-        None if they were not since the start, or since a change here.
-        `failed`: a later try that did not work."""
+        `ts` is None if they were not since the start, or since a change
+        here. `failed`: a later try that did not work. `auto`: the last one
+        that nobody asked for, over a restart too (comparisons.shown).
+        `next_at`: about when the next one is. None if there is nothing of
+        all this. Blocking: it reads the list."""
         now, diff, failed = time.time(), self.last_peer_diff, \
             self.peer_diff_failed
-        out: dict | None = None
+        auto = self.comparisons.shown(self._peer_args(), self._list_sha256())
+        next_at = self._next_comparison()
+        if not (diff or failed or auto or next_at):
+            return None
+        out: dict = {"ts": None}
         if diff:
             ts = float(diff.get("compared_at") or now)
-            out = {"ts": ts, "age_s": max(0.0, now - ts),
-                   "in_sync": diff.get("in_sync") is True,
-                   # The same names; other lines (comments, groups) may not be.
-                   "same_file": (diff.get("in_sync") is True and
-                                 diff.get("my_sha256")
-                                 == diff.get("their_sha256")),
-                   "only_here": len(diff.get("only_mine") or []),
-                   "only_there": len(diff.get("only_theirs") or []),
+            out = {"ts": ts, "age_s": comparisons.age(ts, now),
+                   **comparisons.brief(diff),
                    "unknown": (diff.get("split") or {}).get("peer")
                    == "unknown"}
-        # Not one from before: a change of both servers compares them too.
-        if failed and failed["ts"] > ((out or {}).get("ts") or 0):
-            out = {**(out or {"ts": None}), "failed": {
-                **failed, "age_s": max(0.0, now - failed["ts"])}}
-        return out
+        # Always the later one: whatever compares them forgets it
+        # (note_diff). By their times it would not show when the clock was
+        # set back in between.
+        if failed:
+            out["failed"] = {**failed,
+                             "age_s": comparisons.age(failed["ts"], now)}
+        return {**out, "auto": auto, "next_at": next_at}
+
+    def _list_sha256(self) -> str | None:
+        try:
+            with open(self.cfg.domains, "rb") as fh:
+                return hashlib.sha256(fh.read()).hexdigest()
+        except OSError:
+            return None
+
+    def _next_comparison(self) -> float | None:
+        """About when _recheck_peer compares the two again: the first look
+        of _poll_peer after which nothing speaks against it."""
+        if self.read_only or not (self.cfg.peer_enabled and self.cfg.peer_host
+                                  and self.compares_itself()):
+            return None
+        now = time.monotonic()
+        look = max(now, self._peer_look)
+        wait = 0.0
+        if not (self._compare_due or self._peer_carried() or (
+                self.last_peer_diff or {}).get("in_sync") is False):
+            if self._compare_of == self._peer_args():
+                wait = self._compare_at - look
+            try:
+                ago = time.time() - os.path.getmtime(self.cfg.domains)
+            except OSError:
+                return None
+            if 0 <= ago < self.PEER_SETTLED_S:
+                wait = max(wait, now + self.PEER_SETTLED_S - ago - look)
+        looks = max(0, math.ceil(wait / self.PEER_RECHECK_S))
+        return time.time() + look - now + looks * self.PEER_RECHECK_S
 
     def compares_itself(self) -> bool:
         """Whether the two lists can be compared without anybody's help:
@@ -1722,15 +1933,23 @@ class AppState:
         else:
             call()
 
+    def _if_running(self, call: Callable[[], None]) -> None:
+        """What starts a task. Before the server runs and after it nobody is
+        connected; a task made then is never run, or cannot be made at all."""
+        if self._loop and self._loop.is_running():
+            self._loop.call_soon_threadsafe(call)
+
     def _settings_changed(self) -> None:
         if self.last_peer_test() is None:
             self.peer_test = self.last_peer_diff = None
         if self._compare_of not in (None, self._peer_args()):
             self.peer_diff_failed = None        # it was another one
+        self.comparisons.drop_other(
+            self._peer_args() if self.cfg.peer_enabled and self.cfg.peer_host
+            else ())
         # A stream that is open already does not ask again who may connect.
         self.in_loop(self.broadcaster.end_all)
-        if self._loop:
-            self.in_loop(self._ping_changed)
+        self._if_running(self._ping_changed)
 
     def _note_update(self) -> None:
         """How an update ended: the process that started it is gone."""
@@ -1748,7 +1967,7 @@ class AppState:
         self.last_trial = {"id": trial["id"], "outcome": outcome, "by": by,
                            "ts": time.time()}
         info = dict(self.last_trial)
-        self.in_loop(lambda: asyncio.ensure_future(
+        self._if_running(lambda: asyncio.ensure_future(
             self.broadcaster.publish("trial", info)))
 
     def trial_ended(self, trial: dict) -> None:
@@ -1773,7 +1992,8 @@ class AppState:
     def firewall_sync(self, cfg: Config, actor: str) -> dict:
         """The ufw rules for the dashboard's port, made to fit `cfg`. Every
         rule added or removed is in the audit log."""
-        rep = firewall.sync(cfg)
+        rep = firewall.sync(cfg, was=self._let_in)
+        self._let_in = firewall.partner(cfg)
         for what in rep.added:
             self.store.audit(actor, "firewall", "applied", f"allow {what}")
         for what in rep.removed:

@@ -9,6 +9,7 @@ import types
 
 import pytest
 
+from smartdns_dash import __version__
 from smartdns_dash.sources import dnsdist
 
 # The fixture in conftest.py replaces it in every test.
@@ -76,8 +77,11 @@ def test_logout_needs_the_csrf_token(client):
 ])
 def test_the_login_page_says_what_went_wrong(anon_client, query, shown):
     page = anon_client.get("/login?" + query).text
-    said = page.split('<div class="alert error">')[1].split("</div>")[0]
-    assert said.endswith(shown)
+    said = page.split('<div class="alert error" role="alert">')[1].split("</div>")[0]
+    # In both languages, and nothing else: the page shows the browser's own.
+    assert len(re.findall("<span", said)) == 2
+    assert re.search(r'class="say-en"[^>]*>[^<]*' + re.escape(shown) + "</span>", said), said
+    assert re.search(r'class="say-fa"[^>]*>[^<]*[\u0600-\u06ff][^<]*</span>', said), said
 
 
 def test_the_login_page_shows_no_words_from_the_address(anon_client):
@@ -268,7 +272,18 @@ def test_healthz_needs_no_auth(cfg, client_from):
     with client_from(cfg, "127.0.0.1") as c:
         assert c.get("/healthz").json() == {
             "status": "ok", "listen": "127.0.0.1", "port": cfg.port,
-            "scheme": "http", "proxy_trusted": False}
+            "scheme": "http", "proxy_trusted": False,
+            "version": __version__}
+
+
+@pytest.mark.parametrize("header", [
+    "X-Forwarded-For", "X-Real-IP", "Forwarded", "Via"])
+def test_healthz_tells_nobody_behind_a_proxy_which_version_runs(
+        cfg, client_from, header):
+    """nginx on this machine that the dashboard was not told about."""
+    with client_from(cfg, "127.0.0.1") as c:
+        got = c.get("/healthz", headers={header: "198.51.100.7"}).json()
+        assert got["status"] == "ok" and "version" not in got
 
 
 def test_healthz_tells_others_only_that_it_is_up(cfg, client_from):
@@ -276,7 +291,8 @@ def test_healthz_tells_others_only_that_it_is_up(cfg, client_from):
         assert c.get("/healthz").json() == {"status": "ok"}
         c.post("/login", data={"username": "admin",
                                "password": "correct horse battery staple"})
-        assert c.get("/healthz").json()["port"] == cfg.port
+        got = c.get("/healthz").json()
+        assert got["port"] == cfg.port and "version" not in got
 
 
 def test_feed_parsed_the_seed_log(client):
@@ -385,14 +401,17 @@ def test_dig_is_never_run_for_anything_but_a_host_name(monkeypatch):
 
 def test_only_an_operator_may_choose_the_lookup_resolver(
         client, viewer_client):
+    """For the read-only account any address is refused, also the one that
+    is asked anyway: it is not shown to it, so no answer may tell it."""
     ask = {"name": "a.example.com", "resolver": "192.0.2.53"}
     assert viewer_client.get("/api/lookup", params=ask).status_code == 403
     assert client.get("/api/lookup", params=ask).status_code == 200
     own = client.get("/api/lookup",
                      params={"name": "a.example.com"}).json()["resolver"]
-    for resolver in ("", own):
+    for resolver, status in (("", 200), (own, 403)):
         assert viewer_client.get("/api/lookup", params={
-            "name": "a.example.com", "resolver": resolver}).status_code == 200
+            "name": "a.example.com",
+            "resolver": resolver}).status_code == status
 
 
 def test_lookup_rejects_a_non_ip_resolver(client):

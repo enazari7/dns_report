@@ -95,6 +95,22 @@ case "$1 $*" in
 esac
 EOF
 sed -i "s#@W@#$B_#g" "$B_/systemctl"
+# ufw as far as the dashboard uses it: on, with a list of rules.
+cat > "$B_/ufw" <<'EOF'
+#!/bin/bash
+rules=@W@/ufw.rules; touch $rules
+case "$*" in
+  "status numbered")
+    printf 'Status: active\n\n'
+    n=0; while IFS='|' read -r to from why; do
+      n=$((n + 1)); printf '[%2d] %-26s ALLOW IN    %-26s # %s\n' $n "$to" "$from" "$why"
+    done < $rules ;;
+  "allow from "*) echo "$7/tcp|$3|${11}" >> $rules ;;
+  "--force delete "*) sed -i "$3d" $rules ;;
+  *) echo "the dashboard must not run: ufw $*" >&2; exit 1 ;;
+esac
+EOF
+sed -i "s#@W@#$B_#g" "$B_/ufw"
 printf '#!/bin/sh\nexit 0\n' > "$B_/dnsdist"; chmod +x "$B_"/*
 export PATH="$B_:/usr/local/bin:$PATH" HOME=/root
 # Nothing from the internet in here: the packages fetched before.
@@ -104,6 +120,8 @@ CFG=/etc/smartdns-dashboard/config.ini
 say()  { printf '\n######## %s\n' "$*"; }
 is()   { if [ "$2" = "$3" ]; then echo "ok    $1: $2"; else echo "FAIL  $1: got '$2', want '$3'"; exit 1; fi; }
 has()  { case "$2" in *"$3"*) echo "ok    $1" ;; *) echo "FAIL  $1: '$3' not in: $2"; exit 1 ;; esac; }
+opened() { cut -d'|' -f1,2 "$B_/ufw.rules" | sort | xargs; }     # by ufw
+ready() { (smartdns-dashboard doctor --ready --json || true) | "$PY" -c "import json,sys; d=json.load(sys.stdin); r={i['id']: i for i in d['items']}; print($1)"; }
 conf() { sed -n "/^\[$1\]/,/^\[/s/^$2 = //p" $CFG; }
 wait_for() { for _ in $(seq 240); do [ -e "$W/$1" ] && return 0; [ -e "$W/failed" ] && exit 1; sleep .5; done
              echo "FAIL  waited for $1"; touch "$W/failed"; exit 1; }
@@ -133,6 +151,11 @@ touch "$W/$ME.installed"
 if [ "$ME" = a ]; then
   wait_for b.installed
   say "offer to pair"
+  # By hand, as docs/FLEET.md says; it has to outlive a restart.
+  ufw allow from "$OTHER" to any port $PORT proto tcp comment smartdns-dashboard-peer
+  systemctl restart
+  has "a rule made before pairing stays" "$(opened)" "$PORT/tcp|$OTHER"
+  is "and is not forgotten" "$(ready 'r["firewall"]["state"]')" look
   smartdns-dashboard peer pair --show > "$W/offer" 2>&1 || { cat "$W/offer"; exit 1; }
   has "it shows the address and port" "$(cat "$W/offer")" "port     $PORT"
   ( umask 077; sed -n 's/^  secret   //p' "$W/offer" > "$W/secret" )
@@ -145,6 +168,7 @@ if [ "$ME" = a ]; then
   is "the secret is kept (not shown)" "$([ "$(conf peer api_secret)" = "$(cat "$W/secret")" ] && echo same)" same
   is "config mode" "$(stat -c %a $CFG)" 600
   is "on the allow-list" "$(conf server allow_ips)" "$ALLOW, $OTHER"
+  is "ufw lets it in, once" "$(opened)" "$PORT/tcp|$MY $PORT/tcp|$OTHER"
   is "the offer is used up" "$(ls /etc/smartdns-dashboard/config.ini.peer-offer 2>/dev/null || true)" ""
   has "in the audit log by the other's name" "$(audit)" "peer:BRAVO | peer:pair | applied"
   is "no secret in the audit log" "$(audit | grep -c "$(cat "$W/secret")" || true)" 0
@@ -176,9 +200,11 @@ else
   is "no secret in the output" "$(grep -c "$(cat "$W/secret")" <<<"$out" || true)" 0
   is "the other server" "$(conf peer host) $(conf peer api_port) $(conf peer name)" "$OTHER $PORT ALPHA"
   is "on the allow-list" "$(conf server allow_ips)" "$ALLOW, $OTHER"
+  has "ufw lets it in" "$(opened)" "$PORT/tcp|$OTHER"
   touch "$W/b.paired"
   wait_for a.checked
   has "the test goes through the API" "$(smartdns-dashboard peer test)" "signed API"
+  is "the readiness check has the pair and ufw" "$(ready 'r["pairing"]["state"], r["firewall"]["state"]')" "ready ready"
   is "status says so" "$(smartdns-dashboard status --json | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["peer"]["method"])')" api
 
   say "apply to both, from the web page"
@@ -233,6 +259,7 @@ else
   say "unpair"
   smartdns-dashboard peer unpair >/dev/null
   is "the allow-list as before" "$(conf server allow_ips)" "$ALLOW"
+  is "ufw as before" "$(opened)" "$PORT/tcp|$MY"
   is "the secret is gone" "$(conf peer api_secret)" ""
   is "status" "$(smartdns-dashboard status --json | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["peer"]["method"])')" ssh
   touch "$W/b.done"

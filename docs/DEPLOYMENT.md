@@ -2,7 +2,8 @@
 
 From a bare server to a working dashboard, in order, with the check that proves
 each step worked. The README covers the same ground more briefly; this is the
-runbook.
+runbook. Only the commands, for one new server, a pair, a clone, or an update of
+all servers: [FLEET.md](FLEET.md).
 
 **The dashboard runs as root.** It writes `domains.txt`, runs the update script
 and calls `systemctl restart`. Anyone who reaches it and passes the login has
@@ -21,15 +22,15 @@ server is baked in, so the same checkout installs unchanged on any of them.
 |---|---|---|
 | Ubuntu 22.04, 24.04 | 3.10, 3.12 | works as is; the venv package is installed automatically |
 | Debian 12 | 3.11 | works as is |
-| Debian 11, Ubuntu 20.04 | 3.9, 3.8 | install a newer Python alongside, e.g. `apt-get install python3.11 python3.11-venv` — the installer finds it |
+| Debian 11, Ubuntu 20.04 | 3.9, 3.8 | their repositories have no newer Python: upgrade the system to Debian 12 or Ubuntu 22.04, or newer |
 | RHEL / Alma / Rocky 9 | 3.9 | `dnf install python3.11` — the installer finds it |
 | Fedora 38+ | 3.11+ | works as is |
 | openSUSE Leap 15.5+ | 3.6 | `zypper install python311` |
 | Arch | current | works as is |
 
-The installer picks the newest `python3.X` ≥ 3.10 on `PATH` by itself, so on
-the older distributions you install one package and re-run; you do not have to
-tell it which interpreter to use.
+`deploy/install.sh` picks the newest `python3.X` ≥ 3.10 on `PATH` by itself, so
+where a newer Python is a package you install that and re-run. With the single
+file, name it: `python3.11 install.py`.
 
 What it **observes** is a dnsdist + sniproxy deployment. On a box without
 those, it installs and starts, `doctor` reports what is missing, and the panels
@@ -64,25 +65,19 @@ argument is visible to every user in the process list.
 
 ## Step 1 — Get the code onto the server
 
-### Option A — git (preferred)
+### Option A — the release's install.py (one file, no git)
 
 ```bash
+V=1.9.7
 cd /root
-git clone https://github.com/enazari7/dns_report
-cd dns_report
+curl -fLO https://github.com/enazari7/dns_report/releases/download/v$V/install.py
+curl -fLO https://github.com/enazari7/dns_report/releases/download/v$V/install.py.sha256
+sha256sum -c install.py.sha256       # install.py: OK
 ```
 
-### Option B — one file, when git or binary transfer is a problem
-
-Build the single-file installer on a machine that has the repo:
-
-```bash
-python3 tools/build_installer.py     # writes ./install.py
-```
-
-Copy `install.py` to the server by any means — it is designed to survive an
-SFTP client in text mode, which corrupts archives. Then verify it arrived
-intact **before** running it:
+A server without github.com: do this elsewhere and copy `install.py` to the
+server by any means — it is designed to survive an SFTP client in text mode,
+which corrupts archives. Then verify it arrived intact **before** running it:
 
 ```bash
 python3 install.py --check-only      # as root also: does it take the config.ini here
@@ -93,21 +88,35 @@ python3 install.py --check-only      # as root also: does it take the config.ini
 > `sudo python3 install.py --extract-only` unpacks the readable tree to
 > `/opt/smartdns-dashboard`, over the program files that are there, and installs
 > nothing. `install.py` is in `.gitignore`; every release has a fresh one, with
-> its checksum.
+> its checksum. To build it from a checkout: `python3 tools/build_installer.py`.
+
+### Option B — git
+
+Name the release. Without `--branch` you get `main`, which may hold changes that
+are not released yet.
+
+```bash
+V=1.9.7
+cd /root
+git clone --branch v$V https://github.com/enazari7/dns_report
+cd dns_report
+```
+
+git says that this is a "detached HEAD": that is right for a release.
 
 ---
 
 ## Step 2 — Install
 
 ```bash
-sudo bash deploy/install.sh        # from a git checkout
-# or
 sudo python3 install.py            # from the single file
+# or
+sudo bash deploy/install.sh        # from a git checkout
 ```
 
 Either one:
 
-1. checks prerequisites and reports what is missing;
+1. checks prerequisites and the room on the disk, and reports what is missing;
 2. creates a virtualenv at `/opt/smartdns-dashboard/venv`;
 3. installs the dependencies from `requirements.txt` and the app into it, and
    links `/usr/local/bin/smartdns-dashboard`;
@@ -119,9 +128,19 @@ Either one:
 7. creates `/root/smartdns-backups` and `/var/lib/smartdns-dashboard`, both 700;
 8. installs the systemd unit;
 9. runs `doctor` and the read-only selftests;
-10. enables and starts the service.
+10. enables and starts the service;
+11. asks `doctor --ready` whether the server is ready, and prints the answer
+    (since 1.9.7).
 
 Re-running upgrades the code and leaves the config alone.
+
+- **A slow network.** Fetching the Python packages is tried three times, with a
+  pause in between. If it still fails, the installer says which version runs
+  now: none on a new server, else the one from before.
+- **apt.** If the venv package is missing it is installed with apt. apt is told to
+  restart no service for it, so dnsdist and unbound run on. If apt fails, its
+  own reason is shown.
+- **The label** is `auto`, the host name, unless you give one with `--name`.
 
 - `--no-start` does all of it except step 10: the service is neither enabled
   nor started.
@@ -135,14 +154,13 @@ Non-interactive, for a provisioning script:
 
 ```bash
 sudo python3 install.py --yes \
-  --name DNS-01 --language fa \
-  --peer-host 10.0.0.2 --peer-name DNS-02 \
+  --language fa \
   --password-file /root/.dash-pw \
   --viewer-password-file /root/.dash-viewer-pw \
   --allow-ips 10.8.0.0/24
 ```
 
-**Check:**
+**Check:** the installer ends with `READY`, or with what to do. And:
 
 ```bash
 systemctl is-active smartdns-dashboard      # active
@@ -153,14 +171,27 @@ journalctl -u smartdns-dashboard -n 20
 
 ## Step 3 — Verify the environment, then the data
 
-`doctor` first. It exits non-zero on anything fatal.
+`doctor --ready` is the short answer (since 1.9.7): 15 lines, each `ready`,
+`look at this` or `NOT READY`, with what to do. It asks the running service, DNS,
+the firewall, the disk, the clock and the other server, takes at most 10 seconds
+and changes nothing.
+
+```bash
+smartdns-dashboard doctor --ready           # --json for a script
+```
+
+Its exit code: 0 ready, 1 only things to look at, 2 something is not ready.
+
+`doctor` is the long one, with the same 15 lines at its end. Its exit code is
+about its own checks: non-zero on anything fatal.
 
 ```bash
 smartdns-dashboard doctor
 ```
 
 It reports the listen port's safety, everything else listening on the host,
-whether the DNS machinery still owns `:53`, which paths are readable or
+whether dnsdist holds `:53` for clients (a resolver that listens on loopback
+only does not count, and a `heavy-only` server needs none), which paths are readable or
 writable, which optional tools are missing, and whether the console key and
 spoof target resolved.
 
@@ -438,9 +469,22 @@ address of that kind. On a server whose answers leave by another interface
 than the one holding the address (two NICs, policy routing), name them:
 `interfaces = eth0, eth1`.
 
+It looks again every minute (since 1.9.7). An interface that was deleted and made
+again, or one that has the addresses now, is recorded within about a minute,
+without a restart; the others go on untouched. Logs says for which minutes some
+answers are missing, and which address no interface has at the moment. Of several
+interfaces named in the config those that are there are recorded, and the others
+are said and looked for. At most 16 are recorded at the same time.
+
+An answer that leaves by a VLAN or a macvlan is counted once, not again on the
+interface under it. That is not so for interfaces named in the config (name the one
+or the other), nor for an ipvlan, or a bond or bridge whose member has a DNS address
+of its own.
+
 **When it cannot.** If the capture does not open (no such interface, no
 permission), the recorder writes why and stops; the dashboard tries again
-after 1, 5 and 15 minutes, then every hour. One critical condition says so in
+after 1, 5 and 15 minutes, then every hour. With no interface to record on it
+looks for one every minute instead (since 1.9.7). One critical condition says so in
 Health and History, with the reason, and `activity status` shows
 `NOT RECORDING since …: cannot open the network capture on …`. A server with
 no DNS traffic at all is not an error: the recorder reports every minute
@@ -501,16 +545,31 @@ version is put back and the update ends. That needs version 1.4.0 and access to 
 to PyPI (pypi.org and files.pythonhosted.org) whenever the release pins other
 versions of the Python packages (`requirements.txt`, `constraints.txt`), or
 when the virtualenv has to be rebuilt (an OS upgrade replaced its Python).
-Otherwise PyPI is not contacted. Without github.com:
+Otherwise PyPI is not contacted.
+
+**Without github.com:** download the release's `install.py` on another machine
+(Step 1, Option A), copy it to the server and run it:
 
 ```bash
-cd /root/dns_report && git pull
-sudo bash deploy/install.sh
-# or: copy a fresh install.py and run it
+sudo python3 install.py --yes
 ```
 
+**From a git checkout:** fetch the release, not `main`:
+
+```bash
+V=1.9.7
+cd /root/dns_report && git fetch --tags && git checkout v$V
+sudo bash deploy/install.sh --yes
+```
+
+**These two do not go back by themselves.** They look for room on the disk, and
+keep the version before if the Python packages cannot be fetched. But they make
+no copy of the whole program, and nobody watches the new version. If it does not
+answer, the installer says which version was there and how to go back: run that
+release's `install.py` the same way. The config stays as it is.
+
 The config is left alone; the systemd unit is replaced. Read `CHANGELOG.md`
-for anything that needs an action, then run `smartdns-dashboard doctor`.
+for anything that needs an action, then run `smartdns-dashboard doctor --ready`.
 
 An update, `install.py` and `smartdns-dashboard reconfigure` run one at a time:
 while one runs, the others refuse and say which one runs, since when, and its
@@ -598,7 +657,10 @@ The dashboard never modified anything in the DNS deployment except
 
 | Symptom | Look at |
 |---|---|
+| Is everything in order? | `doctor --ready` |
 | Service refuses to start, "port belongs to …" | `doctor`, then `reconfigure --port` |
+| Service does not start, the listen address is not this machine's (a clone) | `reconfigure --listen ADDRESS`; [CLONING.md](CLONING.md#values-written-out-in-the-config) |
+| The two servers cannot be paired | ufw on the first one: [FLEET.md](FLEET.md#pair-two-servers) |
 | 403 on every request including the login page | `allow_ips` vs what the server sees |
 | Login loops back to the login page | the browser dropped the cookie: the proxy serves plain HTTP and does not send `X-Forwarded-Proto` |
 | Live feed arrives in clumps | `proxy_buffering off;` missing in nginx |

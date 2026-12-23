@@ -29,6 +29,7 @@ from ..config import Config
 from ..i18n import M
 from ..sources import sniproxy_log as slog
 from . import collector, interfaces, search, store
+from .capture import CARDS_MAX, TOO_MANY
 
 GB = store.GB
 # Until a day has been archived here, an archived day is taken as this share
@@ -370,7 +371,13 @@ def header(cfg: Config, now: float | None = None) -> dict:
         "never": is_now.get("never", ""),
         "interfaces": where.get("interfaces") or [],
         "found_from": _why(where), "source": where.get("source") or "",
-        "addresses": where.get("addresses") or [],
+        # Those on a network card; the others are not recorded.
+        "addresses": [a for a in where.get("addresses") or []
+                      if a not in (where.get("unmatched") or [])],
+        "unmatched": list(where.get("unmatched") or []),
+        "no_card": st.get("no_card") if isinstance(
+            st.get("no_card"), dict) else {},
+        "away": st.get("away") is True,
         "error": is_now["error"],
         "trouble": _dicts(st.get("trouble")),
         "bad_days": _dicts(st.get("bad_days")),
@@ -406,7 +413,8 @@ def header(cfg: Config, now: float | None = None) -> dict:
         "clock": _held_back(base, have, pol, now),
     }
     out["problems"] = problems(out, cfg)
-    for k in ("trouble", "bad_days", "read_back", "clock", "waiting", "aside", "dir", "never"):
+    for k in ("trouble", "bad_days", "read_back", "clock", "waiting", "aside",
+              "dir", "never", "no_card", "away"):
         out.pop(k)              # said in the problems
     return out
 
@@ -698,6 +706,44 @@ def _file_problems(h: dict) -> list[dict]:
     return out
 
 
+def _card_problems(h: dict) -> list[dict]:
+    """What dnsdist answers on, or the config names, and is not recorded."""
+    out = []
+    if h["state"] != "recording":
+        return out
+    if h.get("no_card"):
+        # Each with its reason, as the system gives it.
+        most = f"حداکثر {i18n.fa(CARDS_MAX)} کارت هم‌زمان ثبت می‌شوند"
+        en = ", ".join(f"{n} ({why})" for n, why in h["no_card"].items())
+        fa = "، ".join(
+            f"\u2066{n}\u2069 (" + (most if why == TOO_MANY else
+                                    f"\u2066{why}\u2069") + ")"
+            for n, why in h["no_card"].items())
+        out.append({"level": "warn", "code": "no_card", "text": M(
+            f"Nothing is recorded on the network card {en}.",
+            f"روی کارت شبکهٔ {fa} چیزی ثبت نمی‌شود."), "fix": M(
+            "It is looked for every minute, and recorded when it is there. If "
+            "a name is wrong or a card is gone for good, correct it in the "
+            "settings below; with too many, name there those that DNS answers "
+            "leave by.",
+            "هر دقیقه دنبالش می‌گردد و وقتی باشد ثبت می‌کند. اگر نامی غلط است "
+            "یا کارتی برای همیشه رفته، در تنظیمات پایین درستش کن؛ اگر کارت‌ها "
+            "زیادند، آن‌جا همان‌هایی را نام ببر که جواب‌های DNS از آن‌ها خارج "
+            "می‌شوند.")})
+    if h.get("unmatched"):
+        some = ", ".join(h["unmatched"])
+        out.append({"level": "info", "code": "unmatched", "text": M(
+            f"dnsdist listens on {some}, but no network card has that now: "
+            "answers from there are not recorded.",
+            f"dnsdist روی \u2066{some}\u2069 گوش می‌دهد، اما حالا هیچ کارت "
+            "شبکه‌ای آن را ندارد: جواب‌های آن‌جا ثبت نمی‌شوند."), "fix": M(
+            "Nothing to do if that is meant to be so (an address that moves "
+            "between servers). It is looked for every minute.",
+            "اگر باید همین‌طور باشد (آدرسی که بین سرورها جابه‌جا می‌شود) کاری "
+            "لازم نیست. هر دقیقه دنبالش می‌گردد.")})
+    return out
+
+
 # Why connections of a time when none was recorded are not read afterwards
 # (sniproxy_log.MultiTailer.left).
 _LEFT_OUT = {
@@ -774,7 +820,8 @@ class Gap:
     fix: M
     # Only DNS answers are missing: the connections of the time are there.
     dns_only: bool = False
-    off: bool = False           # one of many (store.unrecorded)
+    off: bool = False           # one of many (store.unrecorded), and
+    kind: str = ""              # which: dns | some | all
 
 
 def log_gaps(cfg: Config, now: float | None = None) -> list[Gap]:
@@ -789,13 +836,15 @@ def log_gaps(cfg: Config, now: float | None = None) -> list[Gap]:
         return time.strftime("%Y-%m-%d %H:%M:%S" if full else "%H:%M:%S",
                              time.localtime(ts))
     try:
-        for a, b, what in store.unrecorded(cfg.activity_dir):
+        off = store.unrecorded(cfg.activity_dir)
+        for a, b, what in off:
             t0, t1 = (at(x, store.day_of(x) != store.day_of(now))
                       for x in (a, b))
-            out.append(_off_gap(a, b, what == "dns", (t0, t1)))
+            out.append(_off_gap(a, b, what, (t0, t1)))
         until = collector.written_until(st)
+        out += _not_kept(cfg, now, until, off)
         if until is None:
-            return out              # nothing was ever recorded
+            return out              # no recorder has said anything
         until = min(until, now)
         t = at(until, store.day_of(until) != store.day_of(now))
         if recorder_state(st, cfg.activity_enabled, now)["state"] in (
@@ -835,12 +884,79 @@ def log_gaps(cfg: Config, now: float | None = None) -> list[Gap]:
     return out
 
 
-def _off_gap(t0: float, t1: float, dns_only: bool, said: tuple[str, str],
+def _not_kept(cfg: Config, now: float, until: float | None,
+              off: list[list]) -> list[Gap]:
+    """The time before the log begins, and the days in it that have none.
+    `off`: what is said already (store.unrecorded)."""
+    base = cfg.activity_dir
+    have = store.days(base) if os.path.isdir(base) else {}
+    began, sure = collector.beginning(cfg)
+    if began is None and not have:
+        # A recorder of 1.9.6 or older that never wrote a row left no trace
+        # of when it began.
+        return [] if until is not None or off else [Gap(
+            -math.inf, math.inf, M(
+            "Nothing was recorded on this server yet.",
+            "روی این سرور هنوز چیزی ثبت نشده."), M(
+            "The top of Logs says whether it records now.",
+            "بالای لاگ‌ها می‌گوید حالا ثبت می‌کند یا نه."))]
+
+    def at(ts: float) -> str:
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
+    nothing = M("What is not here from then says nothing.",
+                "آن‌چه از آن موقع این‌جا نیست چیزی نمی‌گوید.")
+    out = []
+    kept = store._utc_midnight(min(have)) if have else began
+    first = max(began, kept) if began is not None else kept
+    if first > now:
+        first = kept                # by a clock that was wrong then
+    t = at(first)
+    out.append(Gap(-math.inf, first, M(
+        f"Nothing was recorded before {t}: the recording began then.",
+        f"پیش از \u2066{t}\u2069 چیزی ثبت نمی‌شد: ثبت از آن موقع شروع شد.")
+        if sure and first == began else M(
+        f"The log begins at {t}: what was before was not recorded, or is "
+        "deleted by now.",
+        f"لاگ از \u2066{t}\u2069 شروع می‌شود: پیش از آن چیزی ثبت نشده یا تا "
+        "حالا پاک شده."), nothing))
+    # A day without a file: of a server that was off, or that nobody asked
+    # anything, or deleted. The last days are of the recorder's own words.
+    days = [store._utc_midnight(d) for d in sorted(have)]
+    end = store._utc_midnight(store.day_of(min(until or now, now)))
+    holes = [(a + 86400, b) for a, b in zip(days, [*days, end][1:],
+                                            strict=True)
+             if b - a > 86400 and not any(
+                 x <= a + 86400 and b <= y and what == "all"
+                 for x, y, what in off)]
+    for a, b in holes:
+        out.append(Gap(a, b, M(
+            f"The log has nothing at all from {at(a)} to {at(b)}: it was not "
+            "recorded, or is deleted by now.",
+            f"لاگ از \u2066{at(a)}\u2069 تا \u2066{at(b)}\u2069 هیچ چیز ندارد: "
+            "ثبت نشده یا تا حالا پاک شده."), nothing))
+    return out
+
+
+def _off_gap(t0: float, t1: float, kind: str, said: tuple[str, str],
              n: int = 1) -> Gap:
-    """A time when nothing was recorded; of `n`, the last one."""
+    """A time when nothing was recorded; of `n`, the last one. `kind`: as
+    in store.unrecorded."""
     a, b = said
-    what = ("no DNS answers were", "جواب‌های DNS ثبت نشدند") if dns_only \
-        else ("nothing was", "چیزی ثبت نشد")
+    dns_only = kind != "all"
+    if kind == "some" and n == 1:
+        return Gap(t0, t1, M(
+            f"Between {a} and {b} not all DNS answers were recorded: a "
+            "network card was replaced, or an address moved to another one.",
+            f"بین \u2066{a}\u2069 و \u2066{b}\u2069 همهٔ جواب‌های DNS ثبت "
+            "نشدند: یک کارت شبکه عوض شد یا آدرسی به کارت دیگری رفت."), M(
+            "That a name was not asked for then says nothing. The "
+            "connections are here.",
+            "این‌که نامی آن موقع پرسیده نشده چیزی نمی‌گوید. اتصال‌ها این‌جا "
+            "هستند."), True, True, kind)
+    what = ("nothing was", "چیزی ثبت نشد") if not dns_only else (
+        "not all DNS answers were", "همهٔ جواب‌های DNS ثبت نشدند") \
+        if kind == "some" else ("no DNS answers were",
+                                "جواب‌های DNS ثبت نشدند")
     text = M(f"Between {a} and {b} {what[0]} recorded: the recorder was off, "
              "or could not record.",
              f"بین \u2066{a}\u2069 و \u2066{b}\u2069 {what[1]}: ضبط‌کننده "
@@ -858,7 +974,7 @@ def _off_gap(t0: float, t1: float, dns_only: bool, said: tuple[str, str],
         "این‌که نامی آن موقع پرسیده نشده چیزی نمی‌گوید. اتصال‌ها این‌جا هستند: "
         "بعداً از لاگ پروکسی خوانده شدند.") if dns_only else M(
         "What is not here from then says nothing.",
-        "آن‌چه از آن موقع این‌جا نیست چیزی نمی‌گوید."), dns_only, True)
+        "آن‌چه از آن موقع این‌جا نیست چیزی نمی‌گوید."), dns_only, True, kind)
 
 
 # So many times off are said one by one; more, in one sentence.
@@ -874,7 +990,8 @@ def gaps_in(gaps: list[Gap], t0: float, t1: float) -> list[Gap]:
         said = tuple(time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(x))
                      for x in (last.t0, last.t1))
         hit = [g for g in hit if not g.off] + [_off_gap(
-            last.t0, last.t1, all(g.dns_only for g in offs), said, len(offs))]
+            last.t0, last.t1, next(k for k in ("all", "some", "dns") if any(
+                g.kind == k for g in offs)), said, len(offs))]
     seen: dict[str, Gap] = {}
     for g in hit:
         seen.setdefault(g.text["en"], g)
@@ -898,6 +1015,12 @@ def problems(h: dict, cfg: Config) -> list[dict]:
         out.append({"level": "bad", "code": "capture", "text": M(
             f"Not recording: {h['error']}",
             f"ثبت نمی‌شود: {h['error']}"), "fix": M(
+            "The network card is looked for every minute, and recording goes "
+            "on when it is there. If another one is meant, name it in the "
+            "settings below.",
+            "هر دقیقه دنبال کارت شبکه می‌گردد و وقتی باشد ثبت ادامه پیدا "
+            "می‌کند. اگر کارت دیگری منظور است، در تنظیمات پایین نامش را "
+            "بنویس.") if h.get("away") else M(
             "Name the network interface the DNS answers leave by in the "
             "settings below; the dashboard tries again after 1, 5 and 15 "
             "minutes, then every hour.",
@@ -966,6 +1089,7 @@ def problems(h: dict, cfg: Config) -> list[dict]:
                      "is right, there is nothing to do.",
                      "اگر تاریخ غلط است، پیش از آن ساعت را تنظیم کن. اگر درست "
                      "است، کاری لازم نیست.")})
+    out += _card_problems(h)
     out += _file_problems(h)
     if h["enabled"]:
         out += _read_back(h)

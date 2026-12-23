@@ -319,17 +319,30 @@ def health_url(config: str) -> str:
 
 def answers(config: str) -> bool:
     """Does the dashboard serve, and not only run?"""
+    return health(config) is not None
+
+
+def health(config: str) -> dict | None:
+    """What the dashboard that runs says of itself on /healthz: {} if it only
+    says that it is there, None if it does not answer."""
     # No proxy from the environment, and the certificate is our own.
     web = urllib.request.build_opener(
         urllib.request.ProxyHandler({}),
         urllib.request.HTTPSHandler(context=ssl._create_unverified_context()))
     try:
-        web.open(health_url(config), timeout=5).close()
+        with web.open(health_url(config), timeout=5) as r:
+            said = r.read(65536)
     except urllib.error.HTTPError as exc:
-        return exc.code == 403          # allow_ips without this machine
-    except (OSError, ValueError, configparser.Error):
-        return False
-    return True
+        # 403: allow_ips without this machine
+        return {} if exc.code == 403 else None
+    except (OSError, ValueError, http.client.HTTPException,
+            configparser.Error):
+        return None
+    try:
+        got = json.loads(said)
+    except ValueError:
+        return {}
+    return got if isinstance(got, dict) else {}
 
 
 def comes_up(config: str, seconds: float = HEALTHY_WITHIN_S) -> bool:
@@ -458,12 +471,19 @@ def _fa(n: int) -> str:
     return str(n).translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
 
 
+def space_for_update(app: str) -> tuple[int, int]:
+    """(needed, free) beside the program: a copy of it, and the new one."""
+    size = sum(os.lstat(os.path.join(d, f)).st_size
+               for d, _, files in os.walk(app) for f in files)
+    return (2 * size + 100 * MB,
+            shutil.disk_usage(os.path.dirname(app)).free)
+
+
 def keep_previous(app: str, unit: str, folder: str) -> str:
     """A complete copy of what runs now, next to it."""
     previous = app + ".previous"
-    need = sum(os.lstat(os.path.join(d, f)).st_size
-               for d, _, files in os.walk(app) for f in files)
-    if shutil.disk_usage(os.path.dirname(app)).free < 2 * need + 100 * MB:
+    need, free = space_for_update(app)
+    if free < need:
         raise UpdateError(
             "not enough disk space to keep the previous version; nothing was "
             "installed", "فضای دیسک برای نگه داشتن نسخهٔ قبلی کافی نیست؛ "

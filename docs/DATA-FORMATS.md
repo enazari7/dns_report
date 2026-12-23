@@ -384,13 +384,13 @@ Python then leaves `getpeercert()` empty. `_cert_covers()` returns `None` for
 | `<activity dir>/archive/<day>.tsv.gz` | gzip of tab-separated text, sorted by address | an older day. Its header names the columns; an address is not a person |
 | `<activity dir>/archive/<day>.idx` | JSON | where each address begins in it, and `conn_time` as above: it says what the `time` of a connection in the `.tsv.gz` is |
 | `<activity dir>/archive/<day>.names.json.gz` | JSON | which part of it holds which name |
-| `<activity dir>/status.json` | JSON | the recorder's status, at least once a minute; since 1.9.1 also `late` (rows of a day already archived, not written), since 1.9.6 `written_until`, and `kernel_packets_total`, `kernel_drops_total` (since the recorder started) |
+| `<activity dir>/status.json` | JSON | the recorder's status, at least once a minute; since 1.9.1 also `late` (rows of a day already archived, not written), since 1.9.6 `written_until`, and `kernel_packets_total`, `kernel_drops_total` (since the recorder started); since 1.9.7 `no_card` (`{interface: why}`, of those it cannot record on now) and, while `state` is `failed`, `away` (there is no interface to record on; it is looked for every minute) |
 | `<activity dir>/recorder.lock` | the recorder's pid | held while the recorder runs (since 1.9.1) |
 | `<activity dir>/position.json` | JSON | where the recorder is in the proxy's logs, once every day file is written; the day files have it too, as `log_position` in `meta` (since 1.9.6) |
-| `<activity dir>/unrecorded.json` | JSON, `[[from, to, "dns" or "all"], ...]` | when for a minute or more no DNS answers, or nothing at all, were recorded (since 1.9.6) |
+| `<activity dir>/unrecorded.json` | JSON, `[[from, to, "dns", "some" or "all"], ...]` | when for a minute or more no DNS answers, some of them not (`some`, since 1.9.7), or nothing at all, were recorded (since 1.9.6) |
 | `<activity dir>/clock.json` | JSON | the last time that the recorder trusted, and whether the clock jumped since (since 1.9.6) |
 | `<activity dir>/.housekeeping.lock` | empty | keeps two rounds of archiving and deleting apart |
-| `<activity dir>/notes.json` | JSON | since 1.9.1: when this server first ran a version that names itself in the day files, and whether the notice about older days was dismissed |
+| `<activity dir>/notes.json` | JSON | since 1.9.1: when this server first ran a version that names itself in the day files, and whether the notice about older days was dismissed; since 1.9.7 `began`: `{ts, sure}`, when the recording began here |
 | `/metrics` | Prometheus text format | `_render_metrics` in `app.py`; an answer, not a file |
 
 ---

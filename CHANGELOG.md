@@ -4,6 +4,105 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.9.7]
+
+The release before every server gets the dashboard: a new look, a page that moves
+where it helps, everything the third full review found, and what a roll-out over
+many servers needs.
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`.
+Nothing changes in dnsdist, unbound or sniproxy, and there are no new config keys.
+Going back to 1.9.6 works.
+
+### A new look
+- **One design for everything:** panels, tables, charts, forms and the login page,
+  in both themes. Colour says something: blue is what can be pressed or is chosen,
+  green, yellow and red are states. Field borders, hints and tags are readable in
+  both themes, and Persian text has the room it needs.
+- **It moves where that helps.** Panels fade in when they are opened, a changed
+  number rolls to its new value, charts draw in once and then change in place, new
+  rows of the live feed slide in, a state that changes glows once, a finished
+  change gets a tick, a wrong confirmation word a small shake. Nothing loops, and
+  no text or state waits for a movement.
+- **"Reduce motion"** beside the theme button switches all of it off in this
+  browser. So does the system's own setting, and nothing moves in a tab that is not
+  in view.
+- **A refresh no longer disturbs.** Only what changed is written, so the page does
+  not jump, the keyboard and a selection stay where they are, an open tooltip and a
+  scrolled list stay too, and a page left open all day no longer grows in memory.
+- The first paint is in the language and theme of this browser, the login page
+  too. Empty lists say what to do next.
+
+### Fleet
+- **"Is this server ready?"** `smartdns-dashboard doctor` ends with fifteen lines:
+  ready, look at this, or not ready, each with what to do. `doctor --ready` prints
+  only that, `--json` in one line for a loop over many servers. It only reads. It
+  asks the running dashboard for its version, reads firewall rules in their order,
+  and says so when something cannot be judged. The installer shows it at the end.
+- **Clones:** `reconfigure --new-identity` asks for this machine's address when the
+  copied one is not here, cleans up the copied pairing, and turns the original's
+  other server off (its address is kept). It also stops a dashboard that is between
+  two tries to start.
+- **Pairing says what the firewall needs,** and gives the paired server a ufw rule
+  of its own, for the dashboard's port only. It goes when the pair is undone. A
+  rule somebody else made is never changed.
+- The installer tries pip three times, looks at the free disk space first, keeps
+  apt from restarting services, and says which version runs when it gives up.
+- `docs/FLEET.md` goes through a roll-out step by step.
+
+### Health and alerts
+- **What is not known is neither fine nor over.** The Overview says that a state
+  could not be read instead of "Healthy"; a restart of the dashboard no longer sends
+  "Resolved" for a problem that is still there, nor the alert again.
+- **When two paired servers could not compare their lists** for a day, or three
+  times in a row, Health says so (without a message). The pair's card says when they
+  were last compared by themselves, over a restart too, and when they will be again.
+- A clock that is wrong at boot no longer deletes the newest days of the charts.
+  Ping loss, log growth and a changed exit address are right again after a clock is
+  corrected.
+- Role heavy-only: no alerts about dnsdist. A service masked on purpose is only
+  mentioned, unless it is watched.
+- A problem stays in History for 60 days from its end.
+
+### Activity log
+- **A network card that goes away and comes back** (a VLAN, a bond, a tunnel) is
+  recorded again within about a minute, without a restart, also when it was the only
+  one. One that is down costs no CPU. Of several cards named in the settings those
+  that are there are recorded, and the missing one is said.
+- A DNS answer that leaves by a VLAN, a VLAN on a VLAN or a macvlan is counted once.
+- At most 16 network cards are recorded at the same time; Logs says when there are
+  more.
+- Reading what was logged while the dashboard was off no longer stops after one slow
+  step.
+- Profiles, searches and the CSV say what the log does not have: time before the
+  recording began, time stopped at a limit, and answers of a card that was not
+  recorded.
+- On a full disk old days are still deleted.
+
+### Corrected
+- After a refused word both ways to apply are possible again; the direction of a
+  sync cannot be changed while it is written; a refused Acknowledge says why; saving
+  the other server keeps what is typed in the other cards.
+- "A client, live" links to when this client asked for the name; the column is
+  "first seen (by anyone)".
+- "Compare" says when two files have the same names but other lines.
+- `/metrics` says nothing of a state that could not be read.
+- On a full disk an alert and its end are still told, each once, and written to
+  History when there is room again (after a start on a full disk only told).
+- History lists events by when they ended, the open ones first.
+- Right after a start the Overview does not call a service fine before anybody could
+  ask about it.
+- New settings that cannot start, or that nobody kept, are undone in the same start.
+  Before, that start could end with an error (rarely on Python 3.10, always when the
+  dashboard could not listen, and always on 3.14): only the next one worked, and
+  the audit log did not say that they were undone.
+
+### Hardening
+- The allow-list and `config.ini` are the old file or the new one at every moment,
+  also when the disk is full or the power goes; so are their backups.
+- What the read-only account is shown, and input that no page sends.
+- Undoing a pairing, or pairing anew, never leaves an empty allow-list.
+
 ## [1.9.6]
 
 A patch release: the smaller findings of the second full review, and a few

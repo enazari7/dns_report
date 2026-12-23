@@ -8,6 +8,7 @@ rotation does not require restarting the dashboard.
 from __future__ import annotations
 
 import configparser
+import errno
 import hashlib
 import io
 import ipaddress
@@ -25,7 +26,7 @@ from .addresses import (
     parse_bind_ips,
     resolve_public_ip,
 )
-from .i18n import M, Msg
+from .i18n import M, Msg, ltr
 
 DEFAULT_CONFIG_PATH = "/etc/smartdns-dashboard/config.ini"
 
@@ -822,6 +823,34 @@ def is_this_server(c: Config, peer: str) -> bool:
         c.env().get(c.public_ip_var, "").strip()}
 
 
+def not_an_address_here(addr: str) -> bool:
+    """Can nothing listen on this address, because this machine has not got
+    it? The kernel says: a list of the interfaces does not know of an address
+    that may be taken without being there (ip_nonlocal_bind). Port 0, so no
+    port is touched. False for a name, and for what cannot be found out."""
+    try:
+        ip = ipaddress.ip_address(addr.strip())
+    except ValueError:
+        return False
+    if ip.is_loopback or ip.is_unspecified or str(ip) in local_addresses():
+        return False
+    try:
+        with socket.socket(socket.AF_INET6 if ip.version == 6
+                           else socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind((str(ip), 0))
+    except OSError as exc:
+        return exc.errno == errno.EADDRNOTAVAIL
+    return False
+
+
+def address_to_listen_on(c: Config) -> str:
+    """One this machine has, for a command that sets a new one: its own local
+    address if that is right, else the first. A word to replace without any."""
+    mine = local_addresses()
+    own = c.resolved_local_ip
+    return own if own in mine else mine[0] if mine else "ADDRESS"
+
+
 def copied_values(c: Config) -> list[dict]:
     """Explicit values that do not fit this machine: {option, detail, fix}.
 
@@ -849,6 +878,20 @@ def copied_values(c: Config) -> list[dict]:
         add("public_ip", c.public.pinned)
 
     mine = local_addresses()
+    if not_an_address_here(c.bind[0]):
+        # First of what matters: with this one the dashboard does not start.
+        have = ", ".join(mine) or "none"
+        add("bind", M(
+            f"[server] bind is {c.bind[0]}, but this machine has not got that "
+            f"address (it has {have}), so the dashboard cannot start. On a "
+            "clone it is the original's; a VPN's is there only while the VPN "
+            "is up.",
+            f"مقدار [server] bind برابر {c.bind[0]} است، ولی این ماشین آن آدرس "
+            f"را ندارد (آدرس‌هایش: {'، '.join(mine) or 'هیچ'})؛ پس داشبورد "
+            "بالا نمی‌آید. روی کلون، آدرس سرور اصلی است؛ آدرس VPN هم فقط وقتی "
+            "هست که VPN وصل باشد."),
+            "smartdns-dashboard reconfigure --listen "
+            f"{address_to_listen_on(c)}")
     local = c.local_ip.strip()
     if local.lower() not in ("", "auto") and mine and local not in mine:
         add("local_ip", M(
@@ -896,24 +939,36 @@ def warnings(c: Config) -> list[str | Msg]:
     concerns clients, so it is an alert rule (alerts.rule_identity)."""
     out: list[str | Msg] = list(c.public.notes)
     if not c.spoof_ip:
-        out.append(
+        out.append(M(
             "Could not determine the address that listed domains are spoofed "
             f"to. Tried [server] public_ip, {c.env_file}, {c.dnsdist_conf} "
             "and the network interfaces. Investigate > "
             "A name will still work but cannot confirm a spoofed answer. Set "
-            "[server] public_ip explicitly to fix.")
+            "[server] public_ip explicitly to fix.",
+            "معلوم نشد نام‌های فهرست به کدام آدرس فرستاده می‌شوند. این‌ها "
+            f"امتحان شد: {ltr('[server] public_ip')}، {ltr(c.env_file)}، "
+            f"{ltr(c.dnsdist_conf)} و رابط‌های شبکه. «بررسی ← یک نام» کار "
+            "می‌کند، ولی نمی‌تواند آدرس جایگزین را در جواب تأیید کند. برای رفع "
+            f"آن، {ltr('[server] public_ip')} را خودت تنظیم کن."))
     if plain_http(c):
         out.append(PLAIN_HTTP)
     if c.metrics_enabled and not c.metrics_token:
-        out.append(
+        out.append(M(
             "[metrics] is enabled, but has no token, so /metrics refuses "
-            "every request. Set [metrics] token.")
+            "every request. Set [metrics] token.",
+            f"بخش {ltr('[metrics]')} روشن است ولی توکن ندارد، پس "
+            f"{ltr('/metrics')} همهٔ درخواست‌ها را رد می‌کند. مقدار token را در "
+            f"{ltr('[metrics]')} بگذار."))
     if c.triage_enabled:
-        out.append(
+        out.append(M(
             "[triage] the client triage page is unauthenticated by design. It "
             "reveals only whether the dashboard has seen the caller's own "
             "address, but it is still a public endpoint - keep it off unless "
-            "you want players using it.")
+            "you want players using it.",
+            f"صفحهٔ خودآزمایی کلاینت ({ltr('[triage]')}) عمداً بدون ورود باز "
+            "می‌شود. فقط می‌گوید داشبورد آدرس خود بازدیدکننده را دیده یا نه، "
+            "ولی باز هم صفحه‌ای عمومی است؛ اگر نمی‌خواهی بازیکن‌ها از آن "
+            "استفاده کنند، خاموشش نگه دار."))
     if (not c.is_public_bind and not c.behind_proxy
             and any(not is_loopback(e) for e in c.allow_ips)):
         out.append(M(
@@ -928,8 +983,12 @@ def warnings(c: Config) -> list[str | Msg]:
             "نمی‌گیرد. پراکسی را مورد اعتماد کن (--trusted-proxy 127.0.0.1) "
             "یا اجازه دادن را به خود پراکسی بسپار."))
     if c.behind_proxy and "*" in _split_list(c.forwarded_allow_ips):
-        out.append(
+        out.append(M(
             "forwarded_allow_ips is '*'. Any client could then spoof its own "
             "source address in X-Forwarded-For and defeat the login rate "
-            "limit. Set it to the proxy's address.")
+            "limit. Set it to the proxy's address.",
+            f"مقدار forwarded_allow_ips برابر {ltr('*')} است. این‌طور هر "
+            "کلاینتی می‌تواند در X-Forwarded-For آدرس مبدأ خودش را جعل کند و "
+            "محدودیت تلاش برای ورود را دور بزند. آن را برابر آدرس پروکسی "
+            "بگذار."))
     return out

@@ -206,28 +206,71 @@ def rule_config_stale(status: dict) -> list[Finding]:
                          if f.get("stale")]))]
 
 
-def standing(status: dict, store, findings: list[Finding]) -> list[Finding]:
+def standing(status: dict, store, findings: list[Finding],
+             more: frozenset[str] = frozenset()) -> list[Finding]:
     """`findings`, and what was found about a service before, for as long as
     systemd does not say whether it is still so. Not known is not over: the
-    event is neither closed nor told again when systemd answers."""
-    services = {sv.get("unit", "?"): sv for sv in status.get("services") or []
-                if sv.get("state") == "unknown"}
-    if not services:
-        return findings
-    stands = {}
-    for unit, sv in services.items():
-        stands[f"service:{unit}:unmanaged"] = unit
-        if not sv.get("answering"):
-            stands[f"service:{unit}:down"] = unit
+    event is neither closed nor told again when systemd answers. Right after
+    a start the same goes for that itself, and for the console: they are said
+    after some polls only. `more`: others of which nothing is known now."""
+    stands = dict.fromkeys(more, "")
+    if (status.get("dnsdist") or {}).get("unsure"):
+        stands["dnsdist:console"] = ""
+    for sv in status.get("services") or []:
+        if sv.get("state") != "unknown":
+            continue
+        unit = sv.get("unit", "?")
+        if not sv.get("unsure"):
+            stands[f"service:{unit}:unknown"] = unit
+        if not sv.get("back"):          # else it was started again
+            stands[f"service:{unit}:unmanaged"] = unit
+            if not sv.get("answering"):
+                stands[f"service:{unit}:down"] = unit
         if not sv.get("started_at"):
             stands[f"stale:{unit}"] = unit
+    if not stands:
+        return findings
     have = {f.fingerprint for f in findings}
-    kept = [_as_recorded(ev) for ev in store.open_events()
-            if ev["fingerprint"] in stands and ev["fingerprint"] not in have]
+    kept = recorded(store, lambda ev: ev["fingerprint"] in stands
+                    and ev["fingerprint"] not in have)
     # One of them says more than that it could not be checked.
     said = {f"service:{stands[f.fingerprint]}:unknown" for f in kept
-            if f.kind == "service"}
-    return [f for f in findings if f.fingerprint not in said] + kept
+            if f.kind == "service"
+            and not f.fingerprint.endswith(":unknown")}
+    return [f for f in findings + kept if f.fingerprint not in said]
+
+
+def recorded(store, which) -> list[Finding]:
+    """The open events for which `which` is true, as findings."""
+    return [_as_recorded(ev) for ev in store.open_events() if which(ev)]
+
+
+def unreadable(why: str) -> Finding:
+    """The status could not be made, so none of its rules can say a thing."""
+    return Finding(
+        "dashboard:status", "datasource", "warning", "dashboard",
+        M(f"The state of this server could not be read: {why}. Whether its "
+          "services run is not known until that works again.",
+          f"وضعیت این سرور خوانده نشد: {i18n.ltr(why)}. تا وقتی این درست "
+          "نشود، معلوم نیست سرویس‌هایش در حال اجرا هستند یا نه."),
+        short=NOT_CHECKED)
+
+
+def not_asked(unit: str) -> Finding:
+    return Finding(
+        f"service:{unit}:unknown", "service", "warning", unit,
+        M(f"It could not be checked whether {unit} is running.",
+          f"معلوم نیست {unit} در حال اجراست یا نه."), short=NOT_CHECKED)
+
+
+def of_role(findings: list[Finding], role: str) -> list[Finding]:
+    """Without what is expected otherwise on such a server: with heavy-only
+    nobody uses its DNS, and dnsdist need not run."""
+    if role != "heavy-only":
+        return findings
+    return [f for f in findings if not f.fingerprint.startswith(
+        ("dnsdist:", "service:dnsdist", "health:dns:"))
+        and f.fingerprint != "health:dns"]
 
 
 def _as_recorded(ev: dict) -> Finding:
@@ -255,8 +298,12 @@ def rule_console_unreachable(status: dict) -> list[Finding]:
         short=M("console unreachable", "کنسول در دسترس نیست"))]
 
 
+# Fewer connections than this say nothing about the share that fails.
+MIN_CONNS = 20
+
+
 def rule_problem_rate(rate_info: dict, threshold: float = 0.25,
-                      min_conns: int = 20) -> list[Finding]:
+                      min_conns: int = MIN_CONNS) -> list[Finding]:
     """Origin NONE or empty SNI as a share of recent connections.
 
     Needs a minimum sample: two failures out of three connections at 4am is
@@ -341,6 +388,34 @@ def rule_peer_diverged(diff: dict | None) -> list[Finding]:
         short=M("another list", "لیست متفاوت"),
         # Each comparison of the two lists is one.
         seen=str(diff.get("compared_at") or ""))]
+
+
+def rule_not_compared(trouble: tuple[str, str] | None,
+                      name: str) -> list[Finding]:
+    """The hourly look at the other server's list does not work. `trouble`:
+    see comparisons.Comparisons.trouble."""
+    if not trouble:
+        return []
+    late = trouble[0] == "late"
+    return [Finding(
+        fingerprint="peer:not-compared",
+        kind="peer", severity="warning", subject=name,
+        detail=M(
+            ("For more than 24 hours" if late else
+             "Three times in a row, about an hour apart,")
+            + " this dashboard could not compare the two servers' "
+            "allow-lists by itself. If they differ now, nothing here says "
+            "so. The last error is in Settings, at the other server. This "
+            "goes away as soon as a comparison works.",
+            ("بیش از ۲۴ ساعت است که" if late else
+             "سه بار پشت سر هم، هر بار با فاصلهٔ حدود یک ساعت،")
+            + " این داشبورد نتوانسته لیست دو سرور را خودش مقایسه کند. اگر "
+            "الان یکسان نباشند، اینجا چیزی آن را نشان نمی‌دهد. آخرین خطا در "
+            "تنظیمات، بخش سرور دیگر است. با اولین مقایسهٔ موفق این هشدار "
+            "برداشته می‌شود."),
+        short=M("lists not compared", "لیست‌ها مقایسه نشده‌اند"),
+        # Each try that failed is one.
+        seen=trouble[1])]
 
 
 def rule_allowlist_issues(status: dict) -> list[Finding]:
@@ -432,22 +507,27 @@ def carried(store) -> list[Finding]:
 
 
 def reconcile(store, findings: list[Finding],
-              now: float | None = None, open_new: bool = True) -> dict:
+              now: float | None = None, open_new: bool = True,
+              role: str = "") -> dict:
     """Open what is true, close what no longer is.
 
     Closing matters as much as opening: an event that never resolves teaches
     people to ignore the badge. With alerts turned off nothing is opened,
-    but what was opened before still closes when it is no longer true.
+    but what was opened before still closes when it is no longer true. What
+    is only left out on a server of this `role` closes too, but it may well
+    be as it was: nobody is told that it is over.
     """
     now = now or time.time()
+    store.write_events()
     live = {f.fingerprint for f in findings}
     for f in findings if open_new else ():
         store.open_event(f.fingerprint, f.kind, f.severity, f.subject,
                          f.detail, now=now, parts=f.parts, seen=f.seen)
     closed = 0
     for ev in store.open_events():
-        if (ev["fingerprint"] not in live
-                and store.close_event(ev["fingerprint"], now=now)):
+        if ev["fingerprint"] not in live and store.close_event(
+                ev["fingerprint"], now=now,
+                tell=bool(of_role([_as_recorded(ev)], role))):
             closed += 1
     return {"open": len(live), "closed": closed}
 
@@ -467,8 +547,9 @@ class Notifier:
     name = "base"
 
     def __init__(self):
-        self.accepted: set[int] = set()     # events, while they are pending
-        self.ended: set[int] = set()        # their ends, likewise
+        # Events, while they are pending (see _which), and their ends.
+        self.accepted: set[tuple[str, float]] = set()
+        self.ended: set[tuple[str, float]] = set()
         self.retry_at = 0.0                 # monotonic
 
     def enabled(self) -> bool:
@@ -481,6 +562,11 @@ class Notifier:
         """That something that was told has ended. Short: the subject, and
         how long it lasted."""
         return self.send(resolved(event), lang)
+
+
+def _which(event: dict) -> tuple[str, float]:
+    """Names an event. Its id may change: see Store._change()."""
+    return event["fingerprint"], event["started_at"]
 
 
 def resolved(event: dict) -> dict:
@@ -617,6 +703,11 @@ class TelegramNotifier(Notifier):
 RETRY_S = 60
 
 
+# Shown on the dashboard like any other, and never told by a message, neither
+# that it began nor that it ended: nobody has to act on it at once.
+UNTOLD = frozenset({"peer:not-compared"})
+
+
 def dispatch(store, notifiers: list[Notifier], lang: str = "en",
              min_severity: str = "warning") -> dict:
     """Send pending events to every enabled notifier.
@@ -634,16 +725,17 @@ def dispatch(store, notifiers: list[Notifier], lang: str = "en",
     skipped = 0
     if not active:
         return {"sent": 0, "skipped": 0, "notifiers": []}
-    pending = store.events_pending_notification()
+    pending = [ev for ev in store.events_pending_notification()
+               if ev["fingerprint"] not in UNTOLD]
     for n in active:
-        n.accepted &= {ev["id"] for ev in pending}
+        n.accepted &= set(map(_which, pending))
     for ev in pending:
         if order.get(ev.get("severity"), 2) > cutoff:
             skipped += 1
             continue
         delivered = False
         for n in active:
-            if ev["id"] in n.accepted or now < n.retry_at:
+            if _which(ev) in n.accepted or now < n.retry_at:
                 continue
             try:
                 ok = n.send(ev, lang)
@@ -651,16 +743,16 @@ def dispatch(store, notifiers: list[Notifier], lang: str = "en",
                 log.warning("notifier %s raised: %s", n.name, exc)
                 ok = False
             if ok:
-                n.accepted.add(ev["id"])
+                n.accepted.add(_which(ev))
                 delivered = True
             else:
                 n.retry_at = now + RETRY_S
         sent += delivered
-        if all(ev["id"] in n.accepted for n in active):
-            store.mark_notified(ev["id"])
+        if (all(_which(ev) in n.accepted for n in active)
+                and store.mark_notified(ev["id"])):
             # It may come again, when something is added to it.
             for n in active:
-                n.accepted.discard(ev["id"])
+                n.accepted.discard(_which(ev))
     sent += _dispatch_ends(store, active, lang, now)
     return {"sent": sent, "skipped": skipped,
             "notifiers": [n.name for n in active]}
@@ -675,12 +767,12 @@ def _dispatch_ends(store, active: list[Notifier], lang: str,
     """Tell, once, that something that was told has ended."""
     pending = store.events_pending_resolution(time.time() - ENDS_KEPT_S)
     for n in active:
-        n.ended &= {ev["id"] for ev in pending}
+        n.ended &= set(map(_which, pending))
     sent = 0
     for ev in pending:
         delivered = False
         for n in active:
-            if ev["id"] in n.ended or now < n.retry_at:
+            if _which(ev) in n.ended or now < n.retry_at:
                 continue
             try:
                 ok = n.send_resolved(ev, lang)
@@ -688,15 +780,15 @@ def _dispatch_ends(store, active: list[Notifier], lang: str,
                 log.warning("notifier %s raised: %s", n.name, exc)
                 ok = False
             if ok:
-                n.ended.add(ev["id"])
+                n.ended.add(_which(ev))
                 delivered = True
             else:
                 n.retry_at = now + RETRY_S
         sent += delivered
-        if all(ev["id"] in n.ended for n in active):
-            store.mark_resolution_notified(ev["id"])
+        if (all(_which(ev) in n.ended for n in active)
+                and store.mark_resolution_notified(ev["id"])):
             for n in active:
-                n.ended.discard(ev["id"])
+                n.ended.discard(_which(ev))
     return sent
 
 

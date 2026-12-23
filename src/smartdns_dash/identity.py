@@ -12,6 +12,7 @@ Reporting is all that happens by itself. Giving the clone its own identity
 from __future__ import annotations
 
 import contextlib
+import glob
 import json
 import os
 import re
@@ -154,12 +155,17 @@ def forget(cfg: Config) -> list[str]:
     everything else of the original is gone too, and not before: until then
     the clone warning says what is to be done."""
     files = history_files(cfg)
-    # Beside it: the last test of the original's other server, and who had
-    # signed out of the original.
+    # Beside it: the last test of the original's other server, how the two
+    # compared, and who had signed out of the original.
     beside = os.path.dirname(cfg.history_path) or "."
     files += [p for p in (os.path.join(beside, n) for n in
-                          ("peer-test.json", "signed-out.json"))
+                          ("peer-test.json", "peer-compared.json",
+                           "peer-told.json", "signed-out.json",
+                           os.path.join("update", "state.json")))
               if os.path.isfile(p)]
+    # How the original's updates went: they would be told as this server's.
+    files += sorted(glob.glob(os.path.join(
+        glob.escape(beside), "update", "ended-*.json")))
     for path in files:
         os.unlink(path)
     return files
@@ -308,6 +314,19 @@ def trial_waiting(path: str) -> dict | None:
     return trial
 
 
+def _comes_up() -> bool:
+    """Is it being started? In the seconds between two tries of a service
+    that cannot start, systemd does not call it active, and starts it again."""
+    try:
+        said = subprocess.run(
+            ["systemctl", "show", "-p", "ActiveState", UNIT],
+            capture_output=True, text=True, timeout=30).stdout or ""
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return bool(re.search(r"^ActiveState=(activating|reloading|active)$",
+                          said, re.M))
+
+
 def stop_service() -> None:
     """The running service holds the old key and an open history database."""
     if not _systemctl("stop"):
@@ -335,7 +354,8 @@ class Stopped:
 
 @contextlib.contextmanager
 def stopped():
-    """The dashboard stopped, and started again if it was running, however
+    """The dashboard stopped, and started again if it was running or was
+    being started, however
     this ends: also by Ctrl-C, by the end of the SSH session or by an error.
     A signal comes out of it as KeyboardInterrupt. From the main thread."""
     def interrupted(num, frame):
@@ -353,9 +373,11 @@ def stopped():
                 "systemctl does not answer, so it is not known whether the "
                 "dashboard runs, and it must not run during this. Try again "
                 "when the machine is less busy")
-        it.was_running = runs
+        it.was_running = runs or _comes_up()
         if it.was_running:
             stop_service()
+        else:
+            _systemctl("stop")      # one that is started just now, for one
         yield it
     finally:
         while True:

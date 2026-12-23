@@ -71,7 +71,7 @@ a proxy. There is no bounty; this is a small self-hosted tool.
 | Pre-auth gate | `allow_ips` enforced in middleware before authentication |
 | Request size | counted as the bytes arrive, before anything is authenticated: 16 KiB for sign-in, 16 KiB for the API between two servers (16 MiB for a list to be applied, at most two at a time, and only with headers that fit the pair), 8 MiB for everything else; over it the answer is 413 and the rest is not read. A password longer than 1024 characters is refused before it is hashed |
 | Repeated refusals | refusals that anyone can repeat without signing in (a sign-in during a lockout, a signed request outside the peer API, one inside it without the pair's key) are written down at most once a minute per address (an IPv6 address by its /64) and kind |
-| Firewall | with ufw active, the dashboard's port is opened only for the allowed addresses or the trusted proxy, by rules with the comment `smartdns-dashboard`; never for everybody, never another rule, never ufw's state or default policy |
+| Firewall | with ufw active, the dashboard's port is opened only for the allowed addresses or the trusted proxy, by rules with the comment `smartdns-dashboard`, and for the paired server by one with `smartdns-dashboard-peer` (since 1.9.7); never for everybody, never another rule, never ufw's state or default policy |
 | Audit | every change and every refusal, from the panel and from `reconfigure` (actor `cli/root`), and every firewall rule added or removed; never a secret's value |
 | CSP | `default-src 'none'`; no external origin, no CDN; the one font is served by the dashboard itself |
 | Other headers | `X-Frame-Options: DENY`, `nosniff`, `no-referrer`, HSTS when serving TLS |
@@ -116,8 +116,9 @@ once, within 15 minutes. The second server's operator types it in there, and
 that server says hello with it. Then both keep the pairing in `config.ini`
 (mode 600): the other's address, port, name and identity, and the secret,
 which is never shown again and never logged. Each puts the other's address on
-its own `allow_ips` (if it has an allow-list) and so on its ufw rules for the
-dashboard's port; unpairing takes away what pairing added. A cloned VM does not
+its own `allow_ips` (if it has an allow-list) and gives it a ufw rule of its own
+for the dashboard's port; unpairing takes away what pairing added, and never
+leaves an empty allow-list where there was one (it would let everybody in). A cloned VM does not
 keep a copied pairing after `reconfigure --new-identity`.
 
 **Every request** is signed: HMAC-SHA256 with the shared secret over the
@@ -187,7 +188,7 @@ of the dashboard altogether is for a later release.
 - [ ] `forwarded_allow_ips` is the proxy's address, not `*`
 - [ ] `/metrics` disabled, unless something really scrapes it
 - [ ] `/triage` disabled unless you want players using it
-- [ ] `doctor` exits clean, and `ss -tlnp` shows `8083`/`9100` on loopback only
+- [ ] `doctor --ready` says READY, or you know why not, and `ss -tlnp` shows `8083`/`9100` on loopback only
 - [ ] `reconfigure --new-identity` run on any cloned VM
 - [ ] two servers that share a list: paired (Settings > The other server), and
       the SSH key between them removed

@@ -29,6 +29,8 @@ class Ufw:
         # (to, source, comment)
         self.rules: list[tuple[str, str, str]] = list(rules or [])
         self.iptables = iptables
+        self.firewalld = ""             # firewall-cmd --state
+        self.nft = ""                   # nft list chains
         self.calls: list[list[str]] = []
 
     def text(self) -> str:
@@ -47,6 +49,10 @@ class Ufw:
         if args[0] == "iptables":
             assert args[1:] == ["-S", "INPUT"], args
             return subprocess.CompletedProcess(args, 0, self.iptables, "")
+        if args == ["firewall-cmd", "--state"]:
+            return subprocess.CompletedProcess(args, 0, self.firewalld, "")
+        if args == ["nft", "list", "chains"]:
+            return subprocess.CompletedProcess(args, 0, self.nft, "")
         assert args[0] == "ufw", args
         if args[1:] == ["status", "numbered"]:
             return subprocess.CompletedProcess(args, 0, self.text(), "")
@@ -188,7 +194,7 @@ def test_without_ufw_nothing_is_changed_and_that_is_said(cfg, ufw,
                    for call in ufw.calls)
     assert f"ufw is {word}" in rep.warnings[0]["en"]
     # iptables would drop it: said, with the command, and not done.
-    assert "iptables -I INPUT -p tcp --dport 9443 -j ACCEPT" in \
+    assert "iptables -I INPUT -s 192.0.2.5 -p tcp --dport 9443 -j ACCEPT" in \
         rep.warnings[1]["en"]
     assert all(call[1:] == ["-S", "INPUT"]
                for call in ufw.calls if call[0] == "iptables")
@@ -297,3 +303,345 @@ def test_reconfigure_sets_the_rules_and_says_so(deployment, ufw, capsys):
     assert [(e["actor"], e["action"], e["outcome"], e["target"])
             for e in log][:1] == [
         ("cli/root", "firewall", "applied", "allow from 192.0.2.5 port 9450")]
+
+
+# ----------------------------------------------------------------------
+# the other server of a pair
+# ----------------------------------------------------------------------
+
+PEER, HERS = "192.0.2.2", firewall.PEER_COMMENT
+
+
+def paired(cfg, host=PEER, **kw):
+    return exposed(cfg, peer_enabled=True, peer_host=host, peer_port=9443,
+                   peer_api_secret="ab" * 32, **kw)
+
+
+def from_peers(ufw):
+    return [src for _, src, c in ufw.rules if c == HERS]
+
+
+@pytest.mark.parametrize("kw, others", [
+    ({"allow_ips": []}, set()),
+    ({"allow_ips": ["192.0.2.5"]}, {("9443/tcp", "192.0.2.5")}),
+    ({"behind_proxy": True, "forwarded_allow_ips": "203.0.113.80"},
+     {("9443/tcp", "203.0.113.80")})])
+def test_the_paired_server_always_gets_in_and_goes_when_unpaired(
+        cfg, ufw, kw, others):
+    ufw.rules = list(MANUAL)
+    c = dataclasses.replace(paired(cfg), **kw)
+    rep = firewall.sync(c)
+    assert f"from {PEER} port 9443" in rep.added
+    assert ("9443/tcp", PEER, HERS) in ufw.rules and ufw.ours() == others
+    assert firewall.missing(c, firewall.status()) == []
+    again = firewall.sync(c)
+    assert not again.added and not again.removed
+    if not kw.get("allow_ips") and not kw.get("behind_proxy"):
+        for lang in ("en", "fa"):
+            assert PEER in rep.warnings[0][lang]
+    # Unpaired: its rule goes, and no other.
+    rep = firewall.sync(dataclasses.replace(
+        c, peer_api_secret="", peer_port=0), was=PEER)
+    assert rep.removed == [f"from {PEER} port 9443"]
+    assert ufw.ours() == others and from_peers(ufw) == []
+    assert [r for r in ufw.rules if r[2] not in (OURS, HERS)] == MANUAL
+
+
+def test_the_paired_servers_rule_follows_its_address_and_our_port(cfg, ufw):
+    firewall.sync(paired(cfg, allow_ips=[]))
+    firewall.sync(paired(cfg, "192.0.2.3", allow_ips=[]))
+    assert from_peers(ufw) == ["192.0.2.3"]
+    firewall.sync(dataclasses.replace(paired(cfg, "192.0.2.3", allow_ips=[]),
+                                      port=9450))
+    assert ufw.rules == [("9450/tcp", "192.0.2.3", HERS)]
+    # Nothing from outside gets here: no rule either.
+    firewall.sync(dataclasses.replace(paired(cfg), bind=["127.0.0.1"]))
+    assert ufw.rules == []
+
+
+def test_a_rule_somebody_made_is_not_replaced_or_deleted(cfg, ufw):
+    """ufw keeps one rule per address and port: adding ours would take the
+    comment off theirs, and unpairing would then delete it."""
+    theirs = [("9443/tcp", PEER, "by hand"), ("9443", "192.0.2.5", "")]
+    ufw.rules = list(theirs)
+    c = paired(cfg, allow_ips=["192.0.2.5"])
+    rep = firewall.sync(c)
+    assert not rep.added and ufw.rules == theirs
+    assert firewall.missing(c, rep) == []
+    firewall.sync(dataclasses.replace(c, peer_api_secret=""))
+    assert ufw.rules == theirs
+
+
+def test_the_rule_of_an_allowed_partner_stays_while_it_is_allowed(cfg, ufw):
+    """Paired with an empty list, then put on one, then unpaired."""
+    firewall.sync(paired(cfg, allow_ips=[]))
+    both = paired(cfg, allow_ips=[PEER])
+    firewall.sync(both)
+    assert [r[1] for r in ufw.rules] == [PEER]
+    firewall.sync(dataclasses.replace(both, peer_api_secret=""), was=PEER)
+    assert ufw.rules == [("9443/tcp", PEER, OURS)]
+    firewall.sync(exposed(cfg, allow_ips=["192.0.2.5"]))
+    assert [r[1] for r in ufw.rules] == ["192.0.2.5"]
+
+
+def test_the_rule_of_an_earlier_version_is_taken_over(cfg, ufw):
+    """1.9.6 made a plain one for a partner on the allow-list."""
+    ufw.rules = [("9443/tcp", PEER, OURS)]
+    firewall.sync(paired(cfg, allow_ips=[]))
+    assert ufw.rules == [("9443/tcp", PEER, HERS)]
+
+
+def test_what_no_rule_lets_in_is_known(cfg, ufw):
+    c = paired(cfg, allow_ips=["192.0.2.5", "198.51.100.0/24"])
+    ufw.rules = [("9443/tcp", "198.51.100.0/24", OURS)]
+    assert firewall.missing(c, firewall.status()) == ["192.0.2.5", PEER]
+    ufw.rules = [("9443/tcp", "192.0.2.0/24", ""), *ufw.rules]
+    assert firewall.missing(c, firewall.status()) == []
+    ufw.rules = [("9443/tcp", "Anywhere", "")]
+    assert firewall.missing(c, firewall.status()) == []
+
+
+# ----------------------------------------------------------------------
+# iptables, firewalld and nftables: read, and said
+# ----------------------------------------------------------------------
+
+SSH = "-A INPUT -p tcp -m tcp --dport 22 -j ACCEPT\n"
+EST = "-A INPUT -m state --state RELATED,ESTABLISHED -j ACCEPT\n"
+
+
+@pytest.mark.parametrize("rules, shut", [
+    (EST + SSH + "-A INPUT -j REJECT --reject-with icmp-host-prohibited\n",
+     True),
+    (EST + SSH + "-A INPUT -j DROP\n", True),
+    (SSH + "-A INPUT -p tcp -j DROP\n", True),
+    (SSH + "-A INPUT -p tcp -m tcp --dport 9000:9999 -j DROP\n", True),
+    # Something before it lets the port in, or may.
+    ("-A INPUT -p tcp -m tcp --dport 9443 -j ACCEPT\n-A INPUT -j DROP\n",
+     False),
+    ("-A INPUT -p tcp -m multiport --dports 80,9443 -j ACCEPT\n"
+     "-A INPUT -j DROP\n", False),
+    ("-A INPUT -s 192.0.2.5/32 -p tcp -m tcp --dport 9443 -j ACCEPT\n"
+     "-A INPUT -j DROP\n", False),
+    ("-A INPUT -j MINE\n-A INPUT -j DROP\n", False),
+    # Not for everybody, or not for this port.
+    ("-A INPUT -s 192.0.2.66/32 -j DROP\n", False),
+    ("-A INPUT -p udp -j DROP\n", False),
+    (SSH + "-A INPUT -p tcp -m tcp --dport 23 -j DROP\n", False),
+    (SSH, False)])
+def test_a_last_rule_that_refuses_everything_counts_as_shut(cfg, ufw, rules,
+                                                            shut):
+    ufw.state = "inactive"
+    ufw.iptables = "-P INPUT ACCEPT\n" + rules
+    rep = firewall.sync(exposed(cfg, allow_ips=["192.0.2.5"]))
+    assert any("iptables -I INPUT" in w["en"] for w in rep.warnings) is shut
+
+
+@pytest.mark.parametrize("firewalld, nft, named", [
+    ("running\n", "", "firewalld"),
+    ("not running\n", "table inet mine {\n\tchain in {\n\t\ttype filter hook "
+     "input priority filter; policy drop;\n\t}\n}\n", "nftables"),
+    # iptables' own tables, and one that has nothing to do with it.
+    ("", "table ip filter {\n\tchain INPUT {\n\t\ttype filter hook input "
+     "priority filter; policy accept;\n\t}\n}\ntable ip nat {\n\tchain INPUT "
+     "{\n\t\ttype nat hook input priority 100; policy accept;\n\t}\n}\n"
+     "table inet x {\n\tchain out {\n\t\ttype filter hook output priority "
+     "filter; policy accept;\n\t}\n}\n", None)])
+def test_another_firewall_is_named_and_not_touched(cfg, ufw, firewalld, nft,
+                                                   named):
+    ufw.state, ufw.firewalld, ufw.nft = "inactive", firewalld, nft
+    rep = firewall.sync(exposed(cfg, allow_ips=["192.0.2.5"]))
+    assert len(rep.warnings) == (2 if named else 1)
+    if named:
+        for lang in ("en", "fa"):
+            assert named in rep.warnings[1][lang]
+            assert "9443" in rep.warnings[1][lang]
+
+
+@pytest.mark.parametrize("config, sources", [
+    ({"allow_ips": ["192.0.2.5", "127.0.0.1", "2001:db8::/32"]},
+     ["192.0.2.5", "2001:db8::/32"]),
+    ({"allow_ips": ["192.0.2.5"], "forwarded_allow_ips": "192.0.2.20"},
+     ["192.0.2.20"]),                           # behind this proxy
+    ({"allow_ips": []}, None),                  # everybody may
+    ({"allow_ips": ["127.0.0.1"]}, [])])        # nobody from outside may
+@pytest.mark.parametrize("pair", [False, True])
+def test_the_iptables_command_opens_it_for_those_who_may(cfg, ufw, config,
+                                                         sources, pair):
+    ufw.state = "inactive"
+    ufw.iptables = "-P INPUT DROP\n"
+    c = dataclasses.replace(
+        (paired if pair else exposed)(cfg), **config,
+        behind_proxy="forwarded_allow_ips" in config)
+    said = " ".join(w["en"] for w in firewall.sync(c).warnings)
+    if sources is None:
+        assert said.endswith(
+            "To open it: iptables -I INPUT -p tcp --dport 9443 -j ACCEPT")
+        return
+    sources = sources + [PEER] * pair
+    want = "; ".join(
+        f"{'ip6tables' if ':' in s else 'iptables'} -I INPUT -s {s} -p tcp "
+        "--dport 9443 -j ACCEPT" for s in sources)
+    if want:
+        assert said.endswith("To open it: " + want)
+    else:
+        assert "iptables" not in said
+
+
+# ----------------------------------------------------------------------
+# the first rule that fits decides
+# ----------------------------------------------------------------------
+
+def rules_of(text: str) -> str:
+    return "Status: active\n\n" + "".join(
+        f"[{n:2}] {line}\n" for n, line in enumerate(text.splitlines(), 1))
+
+
+MINE = "9443/tcp                   ALLOW IN    192.0.2.5      # smartdns-dashboard\n"
+
+
+@pytest.mark.parametrize("before, after, says, by", [
+    ("", "", "in", 1),
+    ("9443/tcp   DENY IN     Anywhere\n", "", "out", 1),
+    ("9443/tcp   REJECT IN   192.0.2.0/24    (log)\n", "", "out", 1),
+    ("Anywhere   DENY IN     192.0.2.5\n", "", "out", 1),
+    ("", "9443/tcp   DENY IN     Anywhere\n", "in", 1),
+    # About others: another address, port, protocol or direction, or IPv6.
+    ("9443/tcp   DENY IN     198.51.100.7\n", "", "in", 2),
+    ("9444:9999/tcp   DENY IN     Anywhere\n", "", "in", 2),
+    ("9443/udp   DENY IN     Anywhere\n", "", "in", 2),
+    ("9443/tcp   DENY OUT    Anywhere    (out)\n", "", "in", 2),
+    ("9443/tcp (v6)   DENY IN     Anywhere (v6)\n", "", "in", 2),
+    ("192.0.2.77 9443/tcp   DENY IN     Anywhere\n", "", "in", 2),
+    ("OpenSSH   DENY IN     Anywhere\n", "", "in", 2),
+    # It may be about this one.
+    ("Some Program   DENY IN     Anywhere\n", "", "unsure", 1),
+    ("9443/tcp on eth1   DENY IN     Anywhere\n", "", "unsure", 1),
+    # The same answer, whether it fits or not.
+    ("Some Program   ALLOW IN    Anywhere\n", "", "in", 2)])
+def test_ufw_is_read_as_ufw_reads_it(cfg, before, after, says, by):
+    c = dataclasses.replace(exposed(cfg), bind=["192.0.2.11"])
+    state, rules = firewall.parse(rules_of(before + MINE + after))
+    assert len(rules) == (before + MINE + after).count("\n")
+    got, rule = firewall.verdict(c, rules, "192.0.2.5")
+    assert (got, rule.num) == (says, by)
+
+
+@pytest.mark.parametrize("to, source", [
+    ("9443/tcp", "192.0.2.0/24"), ("Anywhere", "192.0.2.0/24"),
+    ("9000:9999/tcp", "Anywhere"), ("80,443,9443/tcp", "192.0.2.5"),
+    ("Anywhere/tcp", "192.0.2.5/tcp"), ("9443", "Anywhere")])
+def test_a_wider_rule_lets_in_too(cfg, to, source):
+    c = exposed(cfg, allow_ips=["192.0.2.5"])
+    _, rules = firewall.parse(rules_of(f"{to}   ALLOW IN    {source}\n"))
+    assert firewall.missing(c, firewall.Report("active", all=rules)) == []
+
+
+def test_an_ipv6_rule_says_nothing_about_ipv4(cfg):
+    c = exposed(cfg, allow_ips=["192.0.2.5", "2001:db8::5"])
+    _, rules = firewall.parse(rules_of(
+        "9443/tcp (v6)   ALLOW IN    Anywhere (v6)\n"))
+    assert firewall.missing(c, firewall.Report("active", all=rules)) == [
+        "192.0.2.5"]
+
+
+def test_a_refusing_rule_above_ours_is_said_and_left(cfg, ufw, monkeypatch):
+    text = rules_of("9443/tcp   DENY IN     Anywhere\n" + MINE)
+    monkeypatch.setattr(ufw, "text", lambda: text)
+    rep = firewall.sync(exposed(cfg, allow_ips=["192.0.2.5"]))
+    assert not rep.added and not rep.removed
+    (w,) = rep.warnings
+    for lang in ("en", "fa"):
+        assert "192.0.2.5" in w[lang] and "ufw delete 1" in w[lang]
+    assert "9443/tcp DENY Anywhere" in w["en"]
+
+
+# ----------------------------------------------------------------------
+# a rule made by hand before the two are paired
+# ----------------------------------------------------------------------
+
+def test_a_rule_made_for_a_pairing_to_come_stays_and_is_said(cfg, ufw):
+    ufw.rules = [("9443/tcp", PEER, HERS)]
+    c = exposed(cfg, allow_ips=["192.0.2.5"])
+    for _ in range(2):                          # every start does this
+        rep = firewall.sync(c)
+        assert from_peers(ufw) == [PEER] and not rep.removed
+        said = [w for w in rep.warnings if "not paired" in w["en"]]
+        assert len(said) == 1 and PEER in said[0]["fa"]
+    # Another one was unpaired: this is not its rule.
+    assert not firewall.sync(c, was="192.0.2.3").removed
+    # Paired with it: said no more, and gone when unpaired.
+    two = paired(cfg, allow_ips=["192.0.2.5"])
+    assert firewall.sync(two).warnings == []
+    assert firewall.sync(c, was=firewall.partner(two)).removed == [
+        f"from {PEER} port 9443"]
+
+
+def test_the_running_dashboard_knows_whom_it_let_in(cfg, ufw):
+    from smartdns_dash.state import AppState
+    state = AppState(paired(cfg, allow_ips=[]), read_only=False)
+    try:
+        state.firewall_sync(state.cfg, "dashboard")
+        assert from_peers(ufw) == [PEER]
+        state.firewall_sync(exposed(cfg, allow_ips=[]), "admin")
+        assert from_peers(ufw) == []
+    finally:
+        state.store.close()
+
+
+# ----------------------------------------------------------------------
+# iptables: what can be judged, and what cannot
+# ----------------------------------------------------------------------
+
+DROPS = "-P INPUT DROP\n"
+TO_9443 = "-p tcp -m tcp --dport 9443 -j ACCEPT\n"
+
+
+@pytest.mark.parametrize("text, says", [
+    ("-P INPUT ACCEPT\n", ""),
+    ("-P INPUT ACCEPT\n-A INPUT -p tcp -m multiport --dports 22 -j f2b-sshd\n",
+     ""),
+    ("-P INPUT ACCEPT\n-A INPUT -j ufw-before-input\n", ""),
+    (DROPS + "-A INPUT -s 192.0.2.5/32 " + TO_9443, "in"),
+    (DROPS + "-A INPUT -s 192.0.2.0/24 -j ACCEPT\n", "in"),
+    (DROPS + "-A INPUT -p tcp -m multiport --dports 22,9000:9999 -j ACCEPT\n",
+     ""),
+    (DROPS + EST + "-A INPUT -i lo -j ACCEPT\n-A INPUT -s 192.0.2.5/32 "
+     '-m comment --comment "the office -j DROP" ' + TO_9443, "in"),
+    (DROPS + "-A INPUT -p tcp -m state --state NEW --dport 9443 -s 192.0.2.5 "
+     "-j ACCEPT\n", "in"),
+    (DROPS + "-A INPUT ! -s 198.51.100.0/24 " + TO_9443, "in"),
+    (DROPS, "out"), (DROPS + EST + SSH, "out"),
+    (DROPS + "-A INPUT -s 198.51.100.7/32 " + TO_9443, "out"),
+    # The refusing one comes first.
+    (DROPS + "-A INPUT -s 192.0.2.0/24 -j DROP\n-A INPUT " + TO_9443, "out"),
+    ("-P INPUT ACCEPT\n-A INPUT -p tcp -m tcp --dport 9443 -j DROP\n", "out"),
+    # Not known here.
+    (DROPS + "-A INPUT -j MINE\n", "unsure"),
+    (DROPS + "-A INPUT -i eth0 " + TO_9443, "unsure"),
+    (DROPS + "-A INPUT -s 192.0.2.5/32 -m limit --limit 5/min " + TO_9443,
+     "unsure"),
+    ("-P INPUT ACCEPT\n-A INPUT -m set --match-set bad src -j DROP\n",
+     "unsure")])
+def test_iptables_is_judged_where_it_can_be(cfg, ufw, text, says):
+    ufw.iptables = text
+    c = exposed(cfg, allow_ips=["192.0.2.5"])
+    got, shut = firewall.iptables(c)
+    assert got == says and shut == ["192.0.2.5"] * (says in ("out", "unsure"))
+
+
+def test_only_who_is_shut_out_is_in_the_iptables_command(cfg, ufw):
+    ufw.state = "inactive"
+    ufw.iptables = DROPS + "-A INPUT -s 192.0.2.5/32 " + TO_9443
+    c = exposed(cfg, allow_ips=["192.0.2.5", "192.0.2.6"])
+    said = firewall.sync(c).warnings[1]["en"]
+    assert "-s 192.0.2.6 " in said and "-s 192.0.2.5 " not in said
+
+
+@pytest.mark.parametrize("bind, says", [
+    (["192.0.2.11"], "in"), (["192.0.2.77"], "out"),
+    (["192.0.2.11", "192.0.2.77"], "unsure"), (["0.0.0.0"], "unsure")])
+def test_a_rule_about_one_of_the_listen_addresses(cfg, bind, says):
+    c = dataclasses.replace(exposed(cfg), bind=bind)
+    _, rules = firewall.parse(rules_of(
+        "192.0.2.77 9443/tcp   DENY IN     Anywhere\n" + MINE))
+    assert firewall.verdict(c, rules, "192.0.2.5")[0] == says

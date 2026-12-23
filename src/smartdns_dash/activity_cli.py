@@ -285,7 +285,9 @@ def _status(cfg) -> int:
                 float(st.get("failed_since") or 0)))
             print(f"  collector    NOT RECORDING since {since}: "
                   f"{st.get('error')}")
-            print("               the dashboard tries again after 1, 5 and "
+            print("               the dashboard looks for the network card "
+                  "every minute" if st.get("away") is True else
+                  "               the dashboard tries again after 1, 5 and "
                   "15 minutes, then every hour")
         else:
             last = st.get("last_answer")
@@ -301,7 +303,8 @@ def _status(cfg) -> int:
             for p in h["problems"]:
                 if p["code"] in ("late", "write", "files", "day_damaged",
                                  "day_left", "day_aside", "clock",
-                                 "read_back", "left_out"):
+                                 "read_back", "left_out", "no_card",
+                                 "unmatched"):
                     print(f"  problem      {p['text']['en']}")
                     print(f"               {p['fix']['en']}")
             lost = overview.losses(st)

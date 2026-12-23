@@ -34,6 +34,13 @@ deleted at once to make room; only when none is left does it stop. Either
 way its status file says so, and the dashboard turns that into an event.
 It never deletes fast-search days to make room.
 
+Once a minute the writer thread asks where dnsdist's answers leave now
+(interfaces.find), and the capture thread looks whether the network cards are
+still the ones it opened: one that was deleted and made again, or that has
+the addresses now, is opened in place, and the others go on untouched
+(`_follow`). When none is left, the recorder ends as one whose capture does
+not open, and the dashboard looks for one every minute (`is_card_back`).
+
 The capture thread writes that file at least once a minute, also when no
 packet arrives at all (an idle server is "recording", not "silent") and
 while the writer is busy. When the capture cannot be opened it writes why
@@ -47,6 +54,7 @@ ends at once with EXIT_BUSY.
 from __future__ import annotations
 
 import collections
+import errno
 import fcntl
 import json
 import os
@@ -55,13 +63,23 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import replace
 
 from .. import __version__
 from ..config import Config
 from ..sources import domains as dom
 from ..sources import sniproxy_log as slog
 from . import interfaces, search, store
-from .capture import Answer, Capture, CaptureError, our_addresses, safe_name
+from .capture import (
+    CARDS_MAX,
+    TOO_MANY,
+    Answer,
+    Capture,
+    CaptureError,
+    index_of,
+    our_addresses,
+    safe_name,
+)
 
 FLUSH_S = 60
 # What was lost lately (answers the kernel dropped before they were read,
@@ -113,8 +131,11 @@ def take_lock(cfg: Config) -> int | None:
     except BlockingIOError:
         os.close(fd)
         return None
-    os.ftruncate(fd, 0)
-    os.write(fd, f"{os.getpid()}\n".encode())
+    try:
+        os.ftruncate(fd, 0)
+        os.write(fd, f"{os.getpid()}\n".encode())
+    except OSError:
+        pass            # no space for the number: the lock holds without it
     return fd
 
 
@@ -161,6 +182,62 @@ def note_first_start(cfg: Config, now: float | None = None) -> dict:
         except OSError:
             pass
     return notes
+
+
+def note_beginning(cfg: Config, now: float) -> None:
+    """When the first recorder began to record here: written once, kept. On
+    a server that recorded before 1.9.7, what can be said of it."""
+    notes = read_notes(cfg)
+    if "began" in notes:
+        return
+    ts, sure = beginning(cfg, notes)
+    if not store.days(cfg.activity_dir) and (read_status(cfg) or {}).get(
+            "state", "failed") == "failed":
+        ts, sure = now, True        # the first of all
+    notes["began"] = {"ts": now if ts is None else ts, "sure": sure}
+    try:
+        write_notes(cfg, notes)
+    except OSError:
+        pass                        # with the next start
+
+
+def beginning(cfg: Config, notes: dict | None = None
+              ) -> tuple[float | None, bool]:
+    """(since when there may be something in the log, whether it is known
+    that the recording began then). (None, False): nothing ever recorded.
+
+    Without a note of it (1.9.6 and older): the first day that is kept, from
+    its first half hour with something in it. That a recorder started just
+    before is known since 1.9.1."""
+    notes = read_notes(cfg) if notes is None else notes
+
+    def of(key: str) -> float | None:
+        try:
+            return float(notes[key]["ts"])
+        except (KeyError, TypeError, ValueError):
+            return None
+    base = cfg.activity_dir
+    have = store.days(base) if os.path.isdir(base) else {}
+    first = min(have, default=None)
+    began = of("began")
+    # Older days than that: the clock was wrong then.
+    if began is not None and (first is None or store.day_of(began) <= first):
+        return began, bool(notes["began"].get("sure"))
+    if first is None:
+        return of("first_start"), False
+    midnight = store._utc_midnight(first)
+    started = of("first_start")
+    if started is not None and started < midnight:
+        return started, False       # what was before is deleted
+    counts = store.slot_counts(store.hot_path(base, first)) \
+        if have[first]["kind"] == "hot" else None
+    used = [i for i in range(store.SLOTS) if counts["answers"][i]
+            or counts["conns"][i]] if counts else []
+    at = midnight + used[0] * store.SLOT_S if used else midnight
+    if started is not None and store.day_of(started) == first \
+            and started - store.SLOT_S < at:
+        return started, True
+    return at, False
 
 
 def status_path(cfg: Config) -> str:
@@ -217,15 +294,38 @@ def written_until(st: dict | None) -> float | None:
         return None
 
 
+def _note_capped(cfg: Config, old: dict | None, now: float) -> None:
+    """A recorder that was stopped at a limit when it ended read the proxy's
+    logs on and kept nothing of them: of that time the connections are
+    missing too, and none is read back."""
+    old = old or {}
+    disk = old.get("disk") if isinstance(old.get("disk"), dict) else {}
+    since = written_until(old)
+    if since is None or not (old.get("state") == "capped" or (
+            old.get("state") == "stopped" and disk.get("capped"))):
+        return
+    try:
+        # One that was killed said so a minute before at the most.
+        until = float(old.get("updated") or now) + (
+            FLUSH_S if old["state"] == "capped" else 0)
+        store.note_unrecorded(cfg.activity_dir, since, min(until, now), "all")
+    except store.ERRORS as exc:
+        print(f"activity log: notes: {store.said(exc)}", flush=True)
+
+
 def write_failed(cfg: Config, error: str, where: dict,
-                 clock: Callable[[], float] = time.time) -> dict:
-    """The capture could not be opened: say why, and since when."""
+                 clock: Callable[[], float] = time.time,
+                 away: bool = False) -> dict:
+    """The capture could not be opened: say why, and since when. `away`:
+    there is no interface to record on, and the dashboard looks for one."""
     now = clock()
     old = read_status(cfg) or {}
+    _note_capped(cfg, old, now)
     since = old.get("failed_since") if old.get("state") == "failed" else None
     st = {"pid": os.getpid(), "state": "failed", "error": error,
           "updated": now, "failed_since": since or now,
-          "written_until": written_until(old), "interfaces": where}
+          "written_until": written_until(old), "interfaces": where,
+          "away": away}
     store.ensure_dirs(cfg.activity_dir)
     write_file(cfg, st)
     return st
@@ -238,6 +338,8 @@ def write_stopped(cfg: Config, st: dict, error: str,
     now = clock()
     store.ensure_dirs(cfg.activity_dir)
     old = read_status(cfg) or {}
+    # What ended says how it was itself, unless it never got to run.
+    _note_capped(cfg, {**st, "updated": now} if "state" in st else old, now)
     since = old.get("stopped_since") if (
         error and old.get("state") == "stopped" and old.get("error")) else None
     write_file(cfg, {**st, "state": "stopped", "error": error,
@@ -248,18 +350,37 @@ def write_stopped(cfg: Config, st: dict, error: str,
 
 def open_capture(cfg: Config, ours: frozenset[bytes] = frozenset(),
                  capture: Callable[..., object] = Capture,
-                 where: Callable[[Config], interfaces.Choice] = interfaces.find
-                 ) -> tuple[object, interfaces.Choice]:
+                 where: Callable[[Config], interfaces.Choice] = interfaces.find,
+                 some: bool = False) -> tuple[object, interfaces.Choice]:
     """Find the interfaces and open the capture on them; CaptureError says
-    why not. `activity on` calls it too, as a test before switching on."""
+    why not. `activity on` calls it too, as a test before switching on.
+    `some`: those that are there will do, if one is; the others are in
+    `missing`, and the recorder looks for them every minute."""
     choice = where(cfg)
+    names = choice.interfaces
+    there = [n for n in names if index_of(n)]
     try:
         if choice.error:
             raise CaptureError(choice.error)
-        return capture(ours, choice.interfaces), choice
+        if some and there:
+            choice.missing.update((n, os.strerror(errno.ENODEV)) for n in names
+                                  if n not in there)
+            names = there
+        choice.missing.update(dict.fromkeys(names[CARDS_MAX:], TOO_MANY))
+        return capture(ours, names[:CARDS_MAX], **(
+            {"above": choice.above} if choice.above else {})), choice
     except CaptureError as exc:
-        exc.where = choice
+        exc.where, exc.away = choice, not there
         raise
+
+
+def is_card_back(cfg: Config) -> bool:
+    """After a recorder ended because there was no interface to record on:
+    whether there is one now. Every minute, and cheap."""
+    try:
+        return interfaces.is_there(cfg)
+    except Exception:  # noqa: BLE001 - not known now
+        return False
 
 
 class Collector:
@@ -280,7 +401,9 @@ class Collector:
         self.base = cfg.activity_dir
         self.ours = our_addresses(spoof_addresses(cfg))
         # First: when there is nothing to record, nothing else is opened.
-        self.cap, self.where = open_capture(cfg, self.ours, capture, where)
+        self.cap, self.where = open_capture(cfg, self.ours, capture, where,
+                                            some=True)
+        self._find = where
         try:
             store.ensure_dirs(self.base)
             self.writer = store.Writer(self.base)
@@ -291,6 +414,7 @@ class Collector:
         # What was left out of what is read back, for a while.
         self.left: list[dict] = []
         self._left_lock = threading.Lock()
+        self._note_lock = threading.Lock()
         # The days it writes to meanwhile.
         self._back_days: set[str] = set()
         # The writer has news for the status file: written, or read back.
@@ -304,6 +428,21 @@ class Collector:
         self._listed: frozenset[str] = frozenset()
         self._refresh_list()
         self.started = clock()
+        # The writer thread's last answer to where the answers leave now, for
+        # the capture thread; another one than before, seen once; until when
+        # every card was as it should be; those that cannot be opened: why;
+        # how many looks found none to record on; and why that ends it.
+        self._found: interfaces.Choice | None = None
+        self._other: set[str] | None = None
+        self._cards_ok = self.started
+        self.no_card = dict(self.where.missing)
+        for name, why in self.no_card.items():
+            print(f"activity log: cannot record on {name} now: {why}",
+                  flush=True)
+        # Those it recorded on since it started, now or before.
+        self._had = set(self.where.interfaces) - self.no_card.keys()
+        self._blind = 0
+        self.lost: CaptureError | None = None
         self.capped = False
         self.disk: dict = {}
         self.not_kept = 0          # rows not kept while capped
@@ -332,14 +471,23 @@ class Collector:
         self._try("clock", lambda: self.time.now(self.clock(),
                                                  store.days(self.base)))
         self._open_logs()
+        _note_capped(cfg, read_status(cfg), self.started)
         # Nobody saw the DNS answers since then.
         self._note_off("dns" if self.reads_on else "all")
 
     def _note_off(self, what: str) -> None:
         """From `written_until` until now, nothing was recorded."""
         since, now = self.written_until or self.started, self.clock()
-        self._try("notes", lambda: store.note_unrecorded(
-            self.base, since, now, what))
+        if what == "dns":
+            # Stopped at a limit first (_note_capped): that part is said.
+            since = max([since, *(b for a, b, kind in store.unrecorded(
+                self.base) if kind == "all" and a <= since <= b)])
+        self._note(since, now, what)
+
+    def _note(self, since: float, until: float, what: str) -> None:
+        with self._note_lock:           # from both threads
+            self._try("notes", lambda: store.note_unrecorded(
+                self.base, since, until, what))
 
     # -- the proxy's logs ----------------------------------------------
     def _open_logs(self) -> None:
@@ -465,6 +613,70 @@ class Collector:
             self._say = True          # the status file says so at once
         return True
 
+    # -- the network cards ---------------------------------------------
+    def _look(self) -> None:
+        """In the writer thread: it runs `ip`, which may take its time."""
+        try:
+            self._found = self._find(self.cfg)
+        except Exception as exc:  # noqa: BLE001 - not known now
+            self._found = interfaces.Choice(error=store.said(exc))
+
+    def _follow(self, now: interfaces.Choice) -> None:
+        """In the capture thread, about once a minute: capture where the
+        answers leave now. An answer that names other cards counts when it
+        came twice in a row; one of a moment when dnsdist is not there to
+        see, or that could not be given, does not. A card that was replaced
+        by another of its name is opened at once."""
+        follow = getattr(self.cap, "follow", None)
+        if follow is None:
+            return
+        at, was = self.clock(), self.where
+        if now.error or not now.interfaces or (
+                now.source == interfaces.FROM_ENV
+                and was.source == interfaces.FROM_SOCKETS):
+            self._other = None
+        elif set(now.interfaces) == set(was.interfaces):
+            # Whatever their order.
+            self.where = replace(now, interfaces=was.interfaces)
+            self._other = None
+        elif self._other == set(now.interfaces):
+            self.where, self._other = now, None
+        else:
+            self._other = set(now.interfaces)
+        stale, opened, failed = follow(self.where.interfaces,
+                                       self.where.above, self.on_answer)
+        for name in opened:
+            print(f"activity log: records on {name} "
+                  + ("again: it was made anew" if name in stale
+                     else "too, from now on"), flush=True)
+        for name in failed:
+            if name not in self.no_card:
+                print(f"activity log: cannot record on {name} now: "
+                      f"{failed[name]}", flush=True)
+        # One that is not wanted any more took no answers with it, and one
+        # that never was there is no news.
+        gone = self._had & failed.keys()
+        if opened or gone:
+            others = set(self.cap.interfaces) - set(opened)
+            self._note(self._cards_ok - READ_LATE_S, at,
+                       "some" if others else "dns")
+        self._had |= set(opened)
+        if stale or opened or failed.keys() != self.no_card.keys():
+            self._say = True
+        self.no_card = failed
+        if self._other is None and not (failed.keys() - gone - {
+                n for n, why in failed.items() if why == TOO_MANY}):
+            self._cards_ok = at
+        self._blind = 0 if self.cap.interfaces else self._blind + 1
+        if self._blind > 1:
+            # As when it does not open at a start, and tried again as then.
+            self.lost = CaptureError(now.error or (
+                "cannot open the network capture on "
+                + "; ".join(f"{k}: {v}" for k, v in failed.items())))
+            self.lost.where = self.where
+            self.lost.away = not any(map(index_of, self.where.interfaces))
+            self.stopping = True
+
     # -- the minute and the hour ---------------------------------------
     def check_disk(self, make_room: bool = False) -> None:
         """Whether recording must stop. With `make_room`, over the size
@@ -532,6 +744,7 @@ class Collector:
             if day < today and int(now) % 86400 > 120 \
                     and day not in self._back_days:
                 self._try("close", lambda day=day: self.writer.close_day(day))
+        self._look()
 
     def minute(self) -> None:
         self._write_minute()
@@ -635,7 +848,7 @@ class Collector:
                 **{d: {"why": why, "what": "merge", "damaged": True}
                    for d, why in self.writer.broken_days().items()},
                 **self.bad_days},
-            "interfaces": self.where.as_dict(),
+            "interfaces": self.where.as_dict(), "no_card": self.no_card,
             "last_answer": self.last_answer,
             # What the proxy logged while no recorder ran, being read back.
             "read_back": {"bytes_left": self.tail.behind,
@@ -664,13 +877,17 @@ class Collector:
         """The writer thread: everything that touches the day files. Its
         connections are its own; it closes them when it ends."""
         search.low_priority()
-        rest = 0.0                      # until the next piece is read back
+        # When the next piece is read back; None: there is none. A minute's
+        # work in between does not put it off.
+        due: float | None = 0.0
         try:
             while True:
                 with self._cv:
                     while not self._work and not self._quit:
-                        if not self._cv.wait(rest):
+                        rest = None if due is None else due - time.monotonic()
+                        if rest is not None and rest <= 0:
                             break           # time for a piece of what was
+                        self._cv.wait(rest)
                     if self._quit:
                         self._work.discard("hour")  # not on the way out
                         if not self._work:
@@ -683,11 +900,12 @@ class Collector:
                 if not work:
                     began = time.monotonic()
                     if self._step_back():
-                        took = time.monotonic() - began
-                        rest = max(0.02, took * (1 / BACK_SHARE - 1))
+                        now = time.monotonic()
+                        due = now + max(0.02, (now - began) * (
+                            1 / BACK_SHARE - 1))
                     else:
                         # Nothing now; stopped at a limit, perhaps later.
-                        rest = FLUSH_S if self.tail.behind else None
+                        due = began + FLUSH_S if self.tail.behind else None
         except store.Stopped:
             pass                        # an archiving given up: the end
         except BaseException as exc:  # noqa: BLE001 - the capture ends too
@@ -720,6 +938,9 @@ class Collector:
                     self.ask("minute")
                     self.write_status()
                     next_minute = now + FLUSH_S
+                if self._found is not None:
+                    found, self._found = self._found, None
+                    self._follow(found)
                 if self._say:
                     self._say = False
                     self.write_status()
@@ -780,16 +1001,7 @@ def _record(cfg: Config) -> int:
     try:
         c = Collector(cfg)
     except CaptureError as exc:
-        choice = getattr(exc, "where", None)
-        write_failed(cfg, str(exc), choice.as_dict() if choice else {})
-        print(f"activity log: {exc}", flush=True)
-        # Not recording is no reason to keep what the settings say goes.
-        try:
-            store.tidy(cfg)
-        except store.ERRORS as tidy_exc:
-            print(f"activity log: housekeeping failed: {tidy_exc}",
-                  flush=True)
-        return EXIT_NO_CAPTURE
+        return _no_capture(cfg, exc)
     except Exception as exc:
         # Before it recorded anything: said as an end in the middle is.
         try:
@@ -802,5 +1014,23 @@ def _record(cfg: Config) -> int:
         c.stopping = True
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
+    note_beginning(cfg, c.started)
     c.run()
-    return 0
+    return _no_capture(cfg, c.lost) if c.lost else 0
+
+
+def _no_capture(cfg: Config, exc: CaptureError) -> int:
+    choice = getattr(exc, "where", None)
+    print(f"activity log: {exc}", flush=True)
+    try:
+        write_failed(cfg, str(exc), choice.as_dict() if choice else {},
+                     away=exc.away)
+    except OSError as file_exc:         # no space for it
+        print(f"activity log: the status file: {store.said(file_exc)}",
+              flush=True)
+    # Not recording is no reason to keep what the settings say goes.
+    try:
+        store.tidy(cfg)
+    except store.ERRORS as tidy_exc:
+        print(f"activity log: housekeeping failed: {tidy_exc}", flush=True)
+    return EXIT_NO_CAPTURE

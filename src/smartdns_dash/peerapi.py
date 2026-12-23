@@ -47,7 +47,7 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from . import __version__
+from . import __version__, auth
 from .i18n import M, Msg, fa
 from .sources.peer import PeerError, version_tuple
 
@@ -84,6 +84,7 @@ HEADERS = (H_KEY, H_TIME, H_NONCE, H_SIG)
 
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 _NONCE = re.compile(r"[0-9a-f]{32}")
+_TIME = re.compile(r"-?[0-9]{1,15}")
 
 
 def new_secret() -> str:
@@ -218,12 +219,12 @@ class Gate:
         `headers` is anything with .get()."""
         now = time.time() if now is None else now
         got = {h: (headers.get(h) or "").strip() for h in HEADERS}
-        if (not all(got.values()) or not got[H_TIME].lstrip("-").isdigit()
+        if (not all(got.values()) or not _TIME.fullmatch(got[H_TIME])
                 or not _NONCE.fullmatch(got[H_NONCE])
                 or not _HEX64.fullmatch(got[H_SIG])):
             raise Refusal(401, "unsigned", UNSIGNED)
         caller = next((c for c in callers
-                       if hmac.compare_digest(key_id(c.secret), got[H_KEY])),
+                       if auth.same_text(got[H_KEY], key_id(c.secret))),
                       None)
         if caller is None:
             raise Refusal(403, "unknown", UNKNOWN)
@@ -385,8 +386,8 @@ def pair_changes(cfg, host: str, port: int, name: str, secret: str,
     allow = [a for a in before if not (old and old != host
                                        and a.strip() == old)]
     added = old if old == host else ""
-    if before and not configmod.allowed_client(
-            dataclasses.replace(cfg, allow_ips=allow), host):
+    if before and not (allow and configmod.allowed_client(
+            dataclasses.replace(cfg, allow_ips=allow), host)):
         allow.append(host)
         added = host
     now = time.time() if now is None else now
@@ -404,7 +405,9 @@ def pair_changes(cfg, host: str, port: int, name: str, secret: str,
 
 def unpair_changes(cfg) -> tuple[list, list]:
     """What unpairing writes: (plain, secret). The address that pairing put
-    on the allow-list goes again; one that was there before stays."""
+    on the allow-list goes again; one that was there before stays. If it was
+    the only one, this machine takes its place: an empty list lets everybody
+    in."""
     plain = [("peer", k, "") for k in PAIR_KEYS
              if k not in ("api_secret", "scheme", "port")]
     plain += [("peer", "api_port", "0"), ("peer", "api_scheme", "http")]
@@ -412,7 +415,8 @@ def unpair_changes(cfg) -> tuple[list, list]:
         allow = [a for a in cfg.allow_ips
                  if a.strip() != cfg.peer_added_allow]
         if allow != list(cfg.allow_ips):
-            plain.insert(0, ("server", "allow_ips", ", ".join(allow)))
+            plain.insert(0, ("server", "allow_ips",
+                             ", ".join(allow) or "127.0.0.1"))
     return plain, [("peer", "api_secret", "")]
 
 
@@ -542,7 +546,7 @@ def call(link: Link, method: str, name: str, payload: dict | None = None,
     if len(data) > MAX_BODY:
         raise PeerError("the other server's answer is too large")
     want = answer_signature(link.secret, hdrs[H_NONCE], status, data)
-    signed = hmac.compare_digest(want, rh.get(H_SIG.lower(), ""))
+    signed = auth.same_text(rh.get(H_SIG.lower(), ""), want)
     try:
         answer = json.loads(data or b"{}")
     except ValueError:

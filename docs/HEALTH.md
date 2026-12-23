@@ -55,7 +55,9 @@ dnsdist that came from a change made in this dashboard is shown, but is no
 warning. If systemctl itself does not answer, as on a very busy machine, that is
 not "not running": after four looks in a row it is a warning that the service
 could not be checked. A service that is really down is critical at once anyway:
-the kernel says that none of its processes is left, or it does not answer.
+the kernel says that none of its processes is left, or it does not answer. A unit
+that is masked is off on purpose: it is mentioned in the details and is no problem,
+unless it is one the dashboard restarts or watches ([services] in config.ini).
 
 **DNS.** Five queries for random names under `example.com`, to the address
 dnsdist listens on ([dnsdist] `dns_check`). No cache can know them, so they take
@@ -128,11 +130,14 @@ files it is not run, and the check warns instead.
 with this DNS setup, only those in `allowed_timers` may be on.
 `provider-downloads.timer` is critical: it restarts unbound again and again.
 
-**unbound: settings.** Reads `/etc/unbound/unbound.conf.d/*.conf`. The root zone
-must forward to exactly the addresses in `forwarders`. A zone of its own may have
-others, but none may use Google. The file `quad9_file` must be there,
-`35-provider-downloads.conf` must not, and `serve-expired-client-timeout` must be
-`expired_client_timeout`.
+**unbound: settings.** Asks unbound itself what it uses now: `unbound-control
+list_forwards` and `get_option`, which only read. The root zone must forward to
+exactly the addresses in `forwarders`. A zone of its own may have others, but
+none may use Google. `serve-expired-client-timeout` must be
+`expired_client_timeout`. Two things are read from the files, that is
+`/etc/unbound/unbound.conf` and what it includes: `quad9_file` must be there and
+`35-provider-downloads.conf` must not. If unbound does not answer, everything is
+read from the files. It also runs again when one of the files changed.
 
 **unbound: load.** `unbound-control stats_noreset`, which leaves the counters
 alone. A warning if queries were dropped because too many were waiting.
@@ -165,7 +170,7 @@ The role can also be set in the Settings panel:
 |---|---|
 | `dns` | clients use this server as their DNS |
 | `dns-psn-direct` | the same, but PlayStation names go directly |
-| `heavy-only` | only the proxy is used. DNS is not checked, and dnsdist need not run |
+| `heavy-only` | only the proxy is used. DNS is not checked, dnsdist need not run, and nothing about it raises an alert |
 
 ---
 

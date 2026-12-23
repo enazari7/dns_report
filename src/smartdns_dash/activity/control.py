@@ -51,7 +51,10 @@ def self_test(cfg: Config) -> tuple[bool, str]:
         return False, str(exc)
     cap.close()
     return True, (f"the network capture opens on "
-                  f"{', '.join(choice.interfaces)} ({choice.why()})")
+                  f"{', '.join(n for n in choice.interfaces if n not in choice.missing)}"
+                  f" ({choice.why()})" + "".join(
+                      f"; not on {n}: {why}" for n, why in
+                      choice.missing.items()))
 
 
 def switch(cfg: Config, on: bool) -> Change:

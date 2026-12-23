@@ -70,6 +70,7 @@ src/smartdns_dash/
 ├── state.py         in-memory feed ring, background pollers, SSE fan-out
 ├── config.py        INI parsing, env-file parsing, identity auto-detection
 ├── preflight.py     port safety and environment checks
+├── ready.py         is this server ready: the last part of doctor
 ├── i18n.py          bilingual server-generated messages
 │
 ├── auth.py          scrypt hashing, signed session token, sign-out, CSRF, throttle
@@ -83,7 +84,8 @@ src/smartdns_dash/
 ├── settings_api.py  the Settings panel's routes
 ├── expose.py        where it listens, who may connect, which proxy is trusted:
 │                    what `reconfigure`, the installer and Settings change
-├── firewall.py      the ufw rules for the dashboard's own port
+├── firewall.py      the ufw rules for the dashboard's own port, and what ufw and
+│                    iptables do with it (read in order)
 ├── addresses.py     which public and local address is ours
 ├── identity.py      noticing a clone, and giving it its own identity
 ├── oplock.py        one at a time: updates, install.py and the commands that
@@ -106,7 +108,12 @@ src/smartdns_dash/
 ├── probe.py         active "can sniproxy route this?" test
 ├── report.py        `report`: what carried the traffic, from the history
 │
+├── reads.py         what the read routes give, as functions without a request,
+│                    a session or an account; before the read-only filter
+│
 ├── peerapi.py       the signed API of a pair: signing, checking, calling
+├── comparisons.py   how the last comparisons of the two lists went, kept in
+│                    a file beside the history
 ├── peer_routes.py   its receiving side
 ├── peer_cli.py      `peer pair|unpair|test`
 │
@@ -128,6 +135,8 @@ src/smartdns_dash/
 │   ├── views.py          what Logs shows: an address, a name, a time
 │   │                     slice, a complaint
 │   ├── overview.py       the place's head: state, disk, days left, problems
+│   ├── reads.py          what can be read of it, as plain functions without
+│   │                     a request: the routes call them
 │   └── control.py        on/off and the settings: one implementation for
 │                         the panel and the command line
 ├── sources/         one module per external text format (see docs/DATA-FORMATS)
@@ -153,6 +162,7 @@ src/smartdns_dash/
     ├── app.js            the panels, their strings, the live stream
     ├── overview.js       the first screen, the strip and the sidebar
     ├── chart.js          the charts, plain SVG
+    ├── motion.js         drawing a panel again in place, and what may move
     ├── ping.js           the ping lanes, and their Settings card
     ├── health.js         the Health panel
     ├── settings.js       the Settings panel
@@ -493,11 +503,20 @@ something answers UDP port 53, outside loopback, read from /proc/net/udp and
 udp6, or `SMARTDNS_BIND_IPS` when nothing is listening. The recorder writes a
 status file at least once a minute, with no traffic too. When the capture
 cannot open it writes the reason instead and ends with exit code 3; the
-dashboard starts it again after 1, 5 and 15 minutes, then every hour, and
+dashboard starts it again after 1, 5 and 15 minutes, then every hour, or, when
+there was no card to record on, as soon as one is there and up (it looks every
+minute, since 1.9.7), and
 turns that status into one condition (`activity:capture`) for as long as it
 lasts. `activity on` opens the capture once before it switches anything on.
 `tests/capture_sandbox.sh` opens it for real, on a veth interface, under the
 unit's own systemd settings.
+
+Since 1.9.7 the writer thread asks once a minute where the answers leave, and the
+capture thread compares the kernel's number of each interface with the one it bound
+to: a socket on an interface that was made anew under its old name hears nothing any
+more, so that one is opened again and the others are not. When both a VLAN's
+interface and the one under it are recorded, the filter of the lower one leaves out
+what carries that VLAN's tag, so that an answer is counted once.
 
 Since 1.9.1 the recorder has two threads. The capture thread only reads: the
 kernel's ring holds about eight seconds of answers, so it must never wait for a

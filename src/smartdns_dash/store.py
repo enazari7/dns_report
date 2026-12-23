@@ -38,6 +38,7 @@ dashboard down with it.
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import pathlib
@@ -241,8 +242,17 @@ def _what(sql: str) -> str:
     return f"{sql.split(None, 1)[0]} {table[1] if table else ''}".strip()
 
 
+def _last_true(ev: dict) -> float:
+    """When an event ended, or was last seen."""
+    return ev["resolved_at"] or ev["last_seen"]
+
+
 class Store:
     """SQLite-backed history. Every method is failure-tolerant by design."""
+
+    UNWRITTEN_MAX = 200
+    NOT_IN_FILE = 10 ** 15      # the ids of events from here on: _change()
+    _new_ids = itertools.count(NOT_IN_FILE)
 
     # Left by _open(): there is no history at all then.
     _broken: str | None = None
@@ -268,6 +278,7 @@ class Store:
         # The connections counted in each of the newest buckets, from the
         # first of them on (_traffic_mark).
         self._newest: tuple[int, dict[int, int]] | None = None
+        self._unwritten: dict[int, dict] = {}       # see _change()
         if self.enabled:
             self._open_read_only() if read_only else self._open()
 
@@ -432,6 +443,67 @@ class Store:
             return []
 
     # -- events --------------------------------------------------------
+    def _change(self, event_id: int, new: dict | None = None, **to) -> bool:
+        """Change an event, or write a `new` one.
+
+        What cannot be written, on a full disk, is kept in memory: every read
+        of the events answers with it, so that each is still told, and told
+        once, and it is tried again. A new event has an id of its own until
+        it is in the file. False if it is not even known which event it is.
+        """
+        if not self.enabled and not self._broken:       # no history is wanted
+            return False
+        kept = self._unwritten.get(event_id, new)
+        is_new = event_id >= self.NOT_IN_FILE
+        if is_new and kept is None:       # it has another id by now
+            return False
+        ev = {**(kept or {}), **to}
+        cols = [c for c in ev if c != "id"]
+        values = tuple(ev[c] for c in cols)
+        if is_new:
+            cur = self._exec(
+                f"INSERT INTO events({', '.join(cols)}) "
+                f"VALUES ({', '.join('?' * len(cols))})", values)
+        else:
+            cur = self._exec(
+                f"UPDATE events SET {', '.join(f'{c} = ?' for c in cols)} "
+                "WHERE id = ?", (*values, event_id))
+        if cur is not None:
+            self._unwritten.pop(event_id, None)
+            return bool(cur.rowcount)
+        if kept is None:
+            row = self._query("SELECT * FROM events WHERE id = ?", (event_id,))
+            if not row:
+                return False
+            ev = {**row[0], **to}
+        self._unwritten[event_id] = {**ev, "id": event_id}
+        over = [i for i, e in list(self._unwritten.items())
+                if i >= self.NOT_IN_FILE and e["resolved_at"]]
+        for i in over[:-self.UNWRITTEN_MAX]:
+            self._unwritten.pop(i, None)
+        return True
+
+    def write_events(self) -> None:
+        """Try again to write what could not be written of the events."""
+        # Not all of them, if each has to wait for another program.
+        until = time.monotonic() + 2
+        for i in list(self._unwritten):
+            if time.monotonic() < until:
+                self._change(i)
+
+    def _event_rows(self, where: str, params: tuple, which) -> list[dict]:
+        """The events for which `where` is true in the file, or `which` of
+        what could not be written there."""
+        rows = self._query(f"SELECT * FROM events {where}", params)
+        kept = dict(self._unwritten)
+        return [r for r in rows if r["id"] not in kept] + [
+            dict(e) for e in kept.values() if which(e)]
+
+    def _open_rows(self, fingerprint: str) -> list[dict]:
+        return self._event_rows(
+            "WHERE fingerprint = ? AND resolved_at IS NULL", (fingerprint,),
+            lambda e: e["fingerprint"] == fingerprint and not e["resolved_at"])
+
     def open_event(self, fingerprint: str, kind: str, severity: str,
                    subject: str = "", detail: dict | None = None,
                    now: float | None = None,
@@ -452,17 +524,17 @@ class Store:
         now = now or time.time()
         d = detail or {}
         parts = parts or []
-        told = (severity, subject, d.get("en", ""), d.get("fa", ""),
-                json.dumps(parts, ensure_ascii=False))
-        old = _events(self._query(
-            "SELECT * FROM events WHERE fingerprint = ? "
-            "AND resolved_at IS NULL", (fingerprint,)))
+        told = {"severity": severity, "subject": subject,
+                "detail_en": d.get("en", ""), "detail_fa": d.get("fa", ""),
+                "parts": json.dumps(parts, ensure_ascii=False),
+                "last_seen": now, "observed": seen}
+        old = _events(self._open_rows(fingerprint))
         if not old:
-            self._exec(
-                "INSERT INTO events(severity, subject, detail_en, detail_fa, "
-                "parts, fingerprint, kind, started_at, last_seen, observed) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (*told, fingerprint, kind, now, now, seen))
+            self._change(next(self._new_ids), {
+                **told, "fingerprint": fingerprint, "kind": kind,
+                "started_at": now, "resolved_at": None, "occurrences": 1,
+                "notified_at": None, "acked_at": None,
+                "resolved_notified_at": None})
             return
         rank = ("info", "warning", "critical").index
         before = {p["key"]: p for p in old[0]["parts"]}
@@ -475,14 +547,11 @@ class Store:
                 > (rank(was["severity"]), was["grade"]))
         more = (any(map(worse, parts))
                 or rank(severity) > rank(old[0]["severity"]))
-        self._exec(
-            "UPDATE events SET severity = ?, subject = ?, detail_en = ?, "
-            "detail_fa = ?, parts = ?, last_seen = ?, observed = ?, "
-            "occurrences = occurrences + ?"
-            + (", notified_at = NULL, acked_at = NULL" if more else "")
-            + " WHERE fingerprint = ? AND resolved_at IS NULL",
-            (*told, now, seen, int(seen != old[0].get("observed", "")),
-             fingerprint))
+        if more:
+            told.update(notified_at=None, acked_at=None)
+        for ev in old:
+            self._change(ev["id"], **told, occurrences=ev["occurrences"]
+                         + (seen != old[0]["observed"]))
 
     def rename_parts(self, fingerprint: str, renamed) -> None:
         """Give the parts of these events the keys that `renamed` makes of
@@ -495,61 +564,69 @@ class Store:
                 self._exec("UPDATE events SET parts = ? WHERE id = ?",
                            (json.dumps(parts, ensure_ascii=False), ev["id"]))
 
-    def close_event(self, fingerprint: str, now: float | None = None) -> bool:
-        """Mark a condition as no longer true. Returns True if one was open."""
-        cur = self._exec(
-            "UPDATE events SET resolved_at = ? "
-            "WHERE fingerprint = ? AND resolved_at IS NULL",
-            (now or time.time(), fingerprint))
-        return bool(cur is not None and cur.rowcount)
+    def close_event(self, fingerprint: str, now: float | None = None,
+                    tell: bool = True) -> bool:
+        """Mark a condition as no longer true. Returns True if one was open.
+        Without `tell`, nobody is told that it ended."""
+        now = now or time.time()
+        to = {"resolved_at": now}
+        if not tell:
+            to["resolved_notified_at"] = now
+        done = [self._change(ev["id"], **to)
+                for ev in self._open_rows(fingerprint)]
+        return any(done)
 
     def open_events(self) -> list[dict]:
-        return _events(self._query(
-            "SELECT * FROM events WHERE resolved_at IS NULL "
-            "ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'warning' "
-            "THEN 1 ELSE 2 END, started_at DESC"))
+        rank = {"critical": 0, "warning": 1}
+        return _events(sorted(
+            self._event_rows("WHERE resolved_at IS NULL", (),
+                             lambda e: not e["resolved_at"]),
+            key=lambda e: (rank.get(e["severity"], 2), -e["started_at"])))
 
     def recent_events(self, limit: int = 200,
                       since: float | None = None) -> list[dict]:
-        if since:
-            return _events(self._query(
-                "SELECT * FROM events WHERE started_at >= ? "
-                "ORDER BY started_at DESC LIMIT ?", (since, int(limit))))
-        return _events(self._query(
-            "SELECT * FROM events ORDER BY started_at DESC LIMIT ?",
-            (int(limit),)))
+        """The newest first: those that are open, then by when they ended. A
+        long one that ended just now is news, however long ago it began."""
+        since, limit = since or 0, int(limit)
+        return _events(sorted(
+            self._event_rows(
+                "WHERE COALESCE(resolved_at, last_seen) >= ? ORDER BY "
+                "COALESCE(resolved_at, last_seen) DESC LIMIT ?",
+                (since, limit), lambda e: _last_true(e) >= since),
+            key=_last_true, reverse=True)[:limit])
 
     def ack_event(self, event_id: int, now: float | None = None) -> bool:
-        cur = self._exec("UPDATE events SET acked_at = ? WHERE id = ?",
-                         (now or time.time(), int(event_id)))
-        return bool(cur is not None and cur.rowcount)
+        return self._change(int(event_id), acked_at=now or time.time())
 
     def events_pending_notification(self) -> list[dict]:
         """Open events that no notifier has claimed yet."""
-        return self._query(
-            "SELECT * FROM events WHERE resolved_at IS NULL "
-            "AND notified_at IS NULL ORDER BY started_at")
+        return sorted(self._event_rows(
+            "WHERE resolved_at IS NULL AND notified_at IS NULL", (),
+            lambda e: not e["resolved_at"] and not e["notified_at"]),
+            key=lambda e: e["started_at"])
 
-    def mark_notified(self, event_id: int, now: float | None = None) -> None:
-        self._exec("UPDATE events SET notified_at = ? WHERE id = ?",
-                   (now or time.time(), int(event_id)))
+    def mark_notified(self, event_id: int, now: float | None = None) -> bool:
+        return self._change(int(event_id), notified_at=now or time.time())
 
     def events_pending_resolution(self, since: float) -> list[dict]:
         """Events that were told and have ended since then, but whose end
         has not been told yet. Older ones are not news any more (a version
         before 1.5.2 may have closed them)."""
-        if not self._has_column("events", "resolved_notified_at"):
+        if (not self._unwritten
+                and not self._has_column("events", "resolved_notified_at")):
             return []
-        return self._query(
-            "SELECT * FROM events WHERE resolved_at IS NOT NULL "
+        return sorted(self._event_rows(
+            "WHERE resolved_at IS NOT NULL "
             "AND resolved_at >= ? AND notified_at IS NOT NULL "
-            "AND resolved_notified_at IS NULL ORDER BY resolved_at",
-            (since,))
+            "AND resolved_notified_at IS NULL", (since,),
+            lambda e: (e["resolved_at"] or 0) >= since and e["resolved_at"]
+            and e["notified_at"] and not e["resolved_notified_at"]),
+            key=lambda e: e["resolved_at"])
 
     def mark_resolution_notified(self, event_id: int,
-                                 now: float | None = None) -> None:
-        self._exec("UPDATE events SET resolved_notified_at = ? WHERE id = ?",
-                   (now or time.time(), int(event_id)))
+                                 now: float | None = None) -> bool:
+        return self._change(int(event_id),
+                            resolved_notified_at=now or time.time())
 
     def _has_column(self, table: str, column: str) -> bool:
         return any(r["name"] == column for r in self._query(
@@ -588,8 +665,12 @@ class Store:
         if not self.enabled or self._conn is None:
             return
         now = time.time()
-        seen = self._query("SELECT MAX(started_at) AS at FROM service_starts "
-                           "WHERE unit = ?", (RUNS,))
+        # The run before this one is the last that was written, not the one
+        # with the latest time: a clock that was far ahead for one run would
+        # be believed until that date.
+        seen = self._query("SELECT started_at AS at FROM service_starts "
+                           "WHERE unit = ? ORDER BY rowid DESC LIMIT 1",
+                           (RUNS,))
         last = seen[0]["at"] if seen else None
         self._judge_clock(now, last)
         known = last is not None and last <= now and not self._query(
@@ -732,9 +813,10 @@ class Store:
         """Write some minutes at once, and fold what is older than a day.
 
         Rows "from the future" are what a clock that was ahead and has been
-        put right leaves behind: they go. `prune` is False for a while after
-        the clock jumped ahead, so that a wrong clock cannot throw away the
-        week before it.
+        put right leaves behind: they go. `prune` is False for as long as the
+        clock is not to be trusted, and then nothing goes at all: ahead, it
+        would throw away the week before it, and behind, as at a boot before
+        the time is set, the newest days.
         """
         if not self.enabled or self._conn is None:
             return
@@ -747,11 +829,10 @@ class Store:
                  for r in rows for f in FIELDS if r.get(f) is not None]
         try:
             with self._lock, self._conn:        # one transaction
-                for table in ("samples", "samples_5m"):
+                for table in (("samples", "samples_5m", "sample_peaks")
+                              if prune else ()):
                     self._conn.execute(f"DELETE FROM {table} WHERE ts > ?",
                                        (newest + 300,))
-                self._conn.execute("DELETE FROM sample_peaks WHERE ts > ?",
-                                   (newest + 300,))
                 self._conn.executemany(
                     f"INSERT OR REPLACE INTO samples({cols}) VALUES ({marks})",
                     [(r["ts"], *(r.get(f) for f in FIELDS)) for r in rows])
@@ -1208,9 +1289,10 @@ class Store:
             "DELETE FROM service_starts WHERE started_at < ? AND started_at < "
             "(SELECT MAX(started_at) FROM service_starts AS s "
             "WHERE s.unit = service_starts.unit)", (cutoff,))
-        # Resolved events are kept longer - they are the thing you look back at.
+        # Resolved events are kept longer - they are the thing you look back
+        # at. Counted from their end: one that was open for months is news.
         cur = self._exec(
-            "DELETE FROM events WHERE resolved_at IS NOT NULL AND started_at < ?",
+            "DELETE FROM events WHERE resolved_at < ?",
             (now - max(self.retention_days, 60) * 86400,))
         out["events"] = cur.rowcount if cur is not None else 0
         # The registry is tiny and its whole value is being long-lived, but drop
@@ -1303,3 +1385,4 @@ class NullStore(Store):
         self.clock = ClockGuard()
         self._run = None
         self._newest = None
+        self._unwritten = {}

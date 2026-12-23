@@ -356,6 +356,15 @@ def test_metrics_shape(anon_client):
             assert " " in line, f"malformed sample: {line!r}"
 
 
+def test_a_scrape_before_the_first_poll_gets_the_numbers(anon_client):
+    """Prometheus may ask in the first second; a series that is not there
+    then looks like one that ended."""
+    anon_client.app.state.dash.status_cache = {}
+    body = anon_client.get("/metrics",
+                           params={"token": "test-metrics-token"}).text
+    assert "\nsmartdns_allowlist_entries" in body
+
+
 def test_metrics_exposes_no_per_client_data(anon_client):
     """Per-address byte counters here would be an accounting record by the back
     door, and Prometheus keeps them far longer than the retention window."""
@@ -499,7 +508,10 @@ def test_remote_apply_script_has_its_own_rollback():
     the local side cannot reach in and fix it."""
     from smartdns_dash.sources import peer
     assert "ROLLED_BACK" in peer.REMOTE_APPLY
-    assert "cp -p \"$BAK\" \"$DOMAINS\"" in peer.REMOTE_APPLY
+    # By a rename, never by a copy over the live list, which can end half way.
+    assert 'mv -f "$KEPT" "$DOMAINS"' in peer.REMOTE_APPLY
+    assert 'cp -p "$BAK" "$TMP"' in peer.REMOTE_APPLY
+    assert '"$BAK" "$DOMAINS"' not in peer.REMOTE_APPLY
     # And a restart failure must be a non-zero exit, not a silent success.
     assert "exit 4" in peer.REMOTE_APPLY
 

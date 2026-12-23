@@ -231,19 +231,10 @@ document.addEventListener('sd:tab', (e) => {
 /* ================= drawing ================= */
 const STRIP_GOES_TO = ['overview', 'traffic', 'events'];
 
-/** Drawn again every ten seconds or oftener: only if something in it has
- *  changed, and the keyboard stays where it was. */
-function drawAgain(el, html) {
-  if (el.drawnHtml === html && el.innerHTML) return false;
-  keepFocus(el, () => { el.innerHTML = html; });
-  el.drawnHtml = html;
-  return true;
-}
-
 function drawStrip() {
-  drawAgain($('strip'), ovAnswers().map((a, i) => `
+  patch($('strip'), ovAnswers().map((a, i) => `
     <button class="cell lv-${a.level}" data-go="${STRIP_GOES_TO[i]}">
-      ${icon(a.level)}
+      <span class="badge">${icon(a.level)}</span>
       <span class="cell-label">${esc(a.label)}</span>
       <strong>${esc(a.word)}</strong>
       <span class="cell-sub" title="${esc(a.sub)}">${esc(a.sub)}</span>
@@ -252,10 +243,10 @@ function drawStrip() {
 
 function drawProblems() {
   const list = ovProblems();
-  $('ovProblems').innerHTML = !OV ? stateHtml(OV_ERROR ? 'error' : 'loading', OV_ERROR || t('ov.loading'))
+  patch($('ovProblems'), !OV ? stateHtml(OV_ERROR ? 'error' : 'loading', OV_ERROR || t('ov.loading'), 2)
     : ovLost() ? `<div class="problem-row lv-unknown">${icon('unknown')}<div><strong>${t('ov.unreachable')}</strong></div></div>`
     : list.length ? list.map((f) => problemRow(f, ovSince(f.id))).join('')
-    : nothingWrong();
+    : nothingWrong());
 }
 
 /* The worst few, so that the ping lanes below fit on a laptop's screen; the
@@ -264,27 +255,26 @@ const OV_FAIL_FEW = 5;
 let OV_FAIL_ALL = false;
 
 function drawFailing() {
-  if (!OV) return;
+  if (!OV) { if (!OV_ERROR) patch($('ovFailing'), emptyRow(4, '', 'loading', 8)); return; }
   $('ovWindow').textContent = t('ov.failingSub', { m: OV.window_minutes });
   const all = ovFailing(), rows = OV_FAIL_ALL ? all : all.slice(0, OV_FAIL_FEW);
-  const more = all.length > OV_FAIL_FEW ? `<tr class="more"><td colspan="4"><button class="link" data-more>${
+  const more = all.length > OV_FAIL_FEW ? `<tr class="more" data-row-id=" more"><td colspan="4"><button class="link" data-more>${
     OV_FAIL_ALL ? t('ov.failFewer', { n: OV_FAIL_FEW }) : t('ov.failAll', { n: all.length })}</button></td></tr>` : '';
   const body = $('ovFailing');
-  const html = rows.length ? rows.map((r, i) => `<tr>
+  const html = rows.length ? rows.map((r, i) => `<tr data-row-id="${esc(r.sni)}">
       <td class="name ${r.sni === '(none)' ? 'phrase' : ''}"><button class="link ${r.sni === '(none)' ? '' : 'mono'}"
         data-row="${i}" title="${esc(r.sni === '(none)' ? t('ov.noNameHelp') : t('ov.seeInFeed'))}">${esc(ovName(r.sni))}</button></td>
       <td class="phrase">${esc(t('ov.failedOf', { p: r.problems, c: r.of }))}</td>
-      <td class="meter-cell"><meter min="0" max="1" value="${r.share}"></meter></td>
+      <td class="meter-cell" aria-hidden="true"><meter min="0" max="1" value="${r.share}"></meter></td>
       <td class="num">${pct(r.share)}</td></tr>`).join('') + more
     : emptyRow(4, t('ov.failingNone', { m: OV.window_minutes }));
   /* The buttons of what stands there already ask for the rows of then. */
-  keepFocus(body, () => { body.innerHTML = html; });
-  body.querySelectorAll('[data-row]').forEach((b) => b.addEventListener('click', () =>
-    ovOpenFeed(rows[b.dataset.row].sni, true)));
-  body.querySelectorAll('[data-more]').forEach((b) => b.addEventListener('click', () => {
+  patch(body, html);
+  body.querySelectorAll('[data-row]').forEach((b) => { b.onclick = () => ovOpenFeed(rows[b.dataset.row].sni, true); });
+  body.querySelectorAll('[data-more]').forEach((b) => { b.onclick = () => {
     OV_FAIL_ALL = !OV_FAIL_ALL;
     drawFailing();
-  }));
+  }; });
 }
 
 /** A part that is fine is one line, its detail on hover; a problem, or a
@@ -294,25 +284,25 @@ function ovBrief(c, level) {
 }
 
 function drawComponents() {
-  if (!LAST_STATUS) { $('ovComp').innerHTML = stateHtml('loading'); return; }
+  if (!LAST_STATUS) { patch($('ovComp'), stateHtml('loading', '', 11)); return; }
   const level = (c) => (ovLost() ? 'unknown' : c.level);
   const html = ovComponents(LAST_STATUS).map((c) => ovBrief(c, level(c)) ? `
-    <div class="comp brief lv-${level(c)}"${c.note ? ` title="${esc(c.note)}"` : ''}>${icon(level(c))}
+    <div class="comp brief lv-${level(c)}" data-row-id="${esc(c.name)}"${c.note ? ` title="${esc(c.note)}"` : ''}>${icon(level(c))}
       <span class="comp-name">${c.goto ? `<button class="link" data-goto="${c.goto}" title="${t('ov.open')}">${esc(c.name)}</button>`
         : `<bdi>${esc(c.name)}</bdi>`}</span>
       <span class="comp-state"><bdi>${esc(c.state)}</bdi></span></div>` : `
-    <div class="comp lv-${level(c)}">${icon(level(c))}
+    <div class="comp lv-${level(c)}" data-row-id="${esc(c.name)}">${icon(level(c))}
       <span class="comp-name"><bdi>${esc(c.name)}</bdi></span>
       <span class="comp-state"><bdi>${esc(c.state)}</bdi></span>
       <span class="comp-note${c.wrap ? ' wrap' : ''}"><bdi>${esc(c.note)}</bdi>${c.lastStop
         ? ` <button class="link" data-laststop="${esc(c.lastStop)}">${t('ov.whyStopped')}</button>` : ''}${c.goto
         ? ` <button class="link" data-goto="${c.goto}">${t('ov.open')}</button>` : ''}</span></div>`).join('');
-  if (!drawAgain($('ovComp'), html)) return;
-  $('ovComp').querySelectorAll('[data-goto]').forEach((b) =>
-    b.addEventListener('click', () => showTab(b.dataset.goto)));
-  $('ovComp').querySelectorAll('[data-laststop]').forEach((b) =>
-    b.addEventListener('click', () => showLastStop(b.dataset.laststop)));
+  if (!patch($('ovComp'), html)) return;
+  $('ovComp').querySelectorAll('[data-goto]').forEach((b) => { b.onclick = () => showTab(b.dataset.goto); });
+  $('ovComp').querySelectorAll('[data-laststop]').forEach((b) => { b.onclick = () => showLastStop(b.dataset.laststop); });
 }
+
+const OV_CHART_H = 222;     // with its legend, what style.css keeps free for it
 
 function drawOvTraffic() {
   document.querySelectorAll('.hour').forEach((b) => {
@@ -321,44 +311,42 @@ function drawOvTraffic() {
   });
   if (!HISTORY_ENABLED) {
     $('ovChart').innerHTML = stateHtml('empty', t('traffic.historyOff'));
-    $('ovClients').innerHTML = emptyRow(4, t('traffic.historyOff'));
+    patch($('ovClients'), emptyRow(4, t('traffic.historyOff')));
     return;
   }
   /* Nor the data of another range: the one asked for has not come, or failed. */
   if (!OV_TRAFFIC || OV_TRAFFIC.hours !== OV_HOURS) {
-    $('ovChart').innerHTML = stateHtml(OV_TRAFFIC_ERROR ? 'error' : 'loading', OV_TRAFFIC_ERROR);
-    $('ovClients').innerHTML = emptyRow(4, OV_TRAFFIC_ERROR, OV_TRAFFIC_ERROR ? 'error' : 'loading');
+    $('ovChart').innerHTML = stateHtml(OV_TRAFFIC_ERROR ? 'error' : 'loading', OV_TRAFFIC_ERROR, 9);
+    patch($('ovClients'), emptyRow(4, OV_TRAFFIC_ERROR, OV_TRAFFIC_ERROR ? 'error' : 'loading', 8));
     return;
   }
-  drawTraffic($('ovChart'), OV_TRAFFIC, 190);
+  drawTraffic($('ovChart'), OV_TRAFFIC, OV_CHART_H);
   const rows = OV_TRAFFIC.top_clients.slice(0, 8);
   const html = rows.length ? rows.map((r) => `<tr data-row-id="${esc(r.client_ip)}">
       <td><button class="link mono" data-ip="${esc(r.client_ip)}" title="${esc(t('ov.debugClient'))}">${esc(r.client_ip)}</button></td>
       <td class="num">${num(r.conns)}</td><td class="num">${num(r.problems)}</td>
       <td class="num">${bytes(r.from_origin + r.to_origin)}</td></tr>`).join('')
     : emptyRow(4, t('traffic.empty'));
-  keepFocus($('ovClients'), () => { $('ovClients').innerHTML = html; });
-  $('ovClients').querySelectorAll('[data-ip]').forEach((b) =>
-    b.addEventListener('click', () => ovDebugClient(b.dataset.ip)));
+  patch($('ovClients'), html);
+  $('ovClients').querySelectorAll('[data-ip]').forEach((b) => { b.onclick = () => ovDebugClient(b.dataset.ip); });
 }
+
+const ovFeedRow = (r) => `<tr data-row-id="${r.seq}" class="${r.problem ? 'problem' : ''}">
+      ${rowTimeCell(r)}<td>${ipCell(r.client_ip)}</td><td class="name">${sniCell(r)}</td>
+      <td>${originCell(r, false)}</td><td class="num">${bytes(r.from_origin)}</td></tr>`;
 
 function drawOvFeed() {
   if (TAB !== 'overview') return;
   const rows = feedRows.slice(-10).reverse();
-  const html = rows.length ? rows.map((r) => `<tr data-row-id="${r.seq}" class="${r.problem ? 'problem' : ''}">
-      ${rowTimeCell(r)}<td>${ipCell(r.client_ip)}</td><td class="name">${sniCell(r)}</td>
-      <td>${originCell(r, false)}</td><td class="num">${bytes(r.from_origin)}</td></tr>`).join('')
-    : feedNone(5);
+  const html = rows.length ? rows.map(ovFeedRow).join('') : feedNone(5, 10);
   const body = $('ovFeed'), at = document.activeElement;
   const held = at && at.closest && body.contains && body.contains(at);
   /* The row the keyboard is on goes down with the others, and stays the last
      one rather than leave: nobody loses their place to a new connection. */
   const row = held ? at.closest('[data-row-id]') : null;
   const gone = row && rows.length && !rows.some((r) => String(r.seq) === row.dataset.rowId);
-  keepFocus(body, () => {
-    body.innerHTML = html;
-    if (gone) { body.deleteRow(body.rows.length - 1); body.append(row); }
-  });
+  if (!gone) { patch(body, html); return; }
+  patch(body, rows.slice(0, -1).map(ovFeedRow).join('') + row.outerHTML);
 }
 
 function drawAll() {
@@ -396,7 +384,11 @@ function menu(open) {
 $('menuBtn').addEventListener('click', () =>
   menu(!document.body.classList.contains('menu-open')));
 $('shade').addEventListener('click', () => menu(false));
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') menu(false); });
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || $('menuBtn').getAttribute('aria-expanded') !== 'true') return;
+  menu(false);
+  $('menuBtn').focus({ preventScroll: true });
+});
 
 drawAll();
 overviewNow();

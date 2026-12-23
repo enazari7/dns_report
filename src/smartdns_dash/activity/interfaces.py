@@ -9,15 +9,22 @@ IPv4; ::, any), loopback aside. `[activity] interfaces` in the config file overr
 server whose answers leave by another interface than the one holding the
 address (policy routing, two NICs).
 
-Read-only: it reads /proc and runs `ip -o addr show`, nothing else.
+What leaves by the interface of a VLAN or a macvlan leaves by the one it is
+on as well, and by the one that one is on. When several of them are found,
+`above` tells the capture how to know the answers of the others, which are
+read there. Interfaces named in the config are taken as they are.
+
+Read-only: it reads /proc and runs `ip -o addr show` and `ip link show`,
+nothing else.
 """
 
 from __future__ import annotations
 
 import ipaddress
+import json
 import subprocess
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 DNS_PORT = 53
 WILDCARD = {"0.0.0.0", "::"}
@@ -28,6 +35,11 @@ FROM_SOCKETS = "sockets"
 FROM_ENV = "env"
 
 
+# The packets of an interface as the one under it sends them: from this
+# Ethernet address ("": any), with these VLAN ids, the outermost first.
+Way = tuple[str, tuple[int, ...]]
+
+
 @dataclass
 class Choice:
     """Where to capture, and why there."""
@@ -36,13 +48,23 @@ class Choice:
     addresses: list[str] = field(default_factory=list)
     unmatched: list[str] = field(default_factory=list)
     error: str = ""
+    # {interface: {another one on it: how what it sends is known there}}.
+    above: dict[str, dict[str, Way]] = field(default_factory=dict)
+    # Those that are not captured on for now: why (collector.open_capture).
+    missing: dict[str, str] = field(default_factory=dict)
+
+    def matched(self) -> list[str]:
+        """The addresses that are recorded."""
+        return [a for a in self.addresses if a not in self.unmatched]
 
     def why(self) -> str:
         if self.source == FROM_CONFIG:
             return "set in [activity] interfaces"
         what = ("the addresses dnsdist listens on" if self.source ==
                 FROM_SOCKETS else "SMARTDNS_BIND_IPS")
-        return f"found from {what}: {', '.join(self.addresses)}"
+        return (f"found from {what}: {', '.join(self.matched())}"
+                + (f"; on no interface now: {', '.join(self.unmatched)}"
+                   if self.unmatched else ""))
 
     def as_dict(self) -> dict:
         return {"interfaces": self.interfaces, "source": self.source,
@@ -105,6 +127,67 @@ def parse_ip_addr(text: str) -> dict[str, list[str]]:
             continue
         name = parts[1].rstrip(":").split("@")[0]
         out.setdefault(name, []).append(parts[3].split("/")[0])
+    return out
+
+
+@dataclass(frozen=True)
+class Link:
+    kind: str = ""              # vlan | macvlan | another word of the kernel's
+    under: str = ""             # the interface it is on
+    vlan: int = 0
+    mac: str = ""
+    up: bool = False
+
+
+def parse_links(text: str) -> dict[str, Link]:
+    """`ip -d -j link show`."""
+    out = {}
+    try:
+        for e in json.loads(text):
+            info = e.get("linkinfo") or {}
+            out[e["ifname"]] = Link(
+                info.get("info_kind") or "", e.get("link") or "",
+                int((info.get("info_data") or {}).get("id") or 0),
+                e.get("address") or "", "UP" in (e.get("flags") or []))
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return {}
+    return out
+
+
+def links() -> dict[str, Link]:
+    """Empty when `ip` does not say: then nothing is known to be on
+    another one."""
+    try:
+        got = subprocess.run(["ip", "-d", "-j", "link", "show"],
+                             capture_output=True, text=True, timeout=10,
+                             check=False)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    return parse_links(got.stdout) if got.returncode == 0 else {}
+
+
+def ways(names: list[str], have: dict[str, Link]
+         ) -> dict[str, dict[str, Way]]:
+    """Of `names`, those that are on another one of them, however many are
+    in between. A macvlan has an Ethernet address of its own (but one that
+    took over that of the interface under it cannot be told from it)."""
+    out: dict[str, dict[str, Way]] = {}
+    for name in names:
+        at, ids, other = name, (), False
+        for _ in range(8):              # the kernel's own bound
+            link = have.get(at)
+            if link is None or link.under not in have \
+                    or link.kind not in ("vlan", "macvlan"):
+                break
+            if link.kind == "vlan":
+                ids = (link.vlan, *ids)
+            else:
+                other = True
+            at = link.under
+            mac = have[name].mac if other else ""
+            if at in names and (ids or mac and mac != have[at].mac):
+                out.setdefault(at, {})[name] = (
+                    mac if mac != have[at].mac else "", ids)
     return out
 
 
@@ -178,4 +261,15 @@ def find(cfg) -> Choice:
         ifaddrs = interface_addresses()
     except RuntimeError as exc:
         return Choice(error=str(exc))
-    return choose([], listening(), cfg.bind_ips(), ifaddrs)
+    found = choose([], listening(), cfg.bind_ips(), ifaddrs)
+    # Nothing is on another one where there is only one.
+    return replace(found, above=ways(found.interfaces, links())) \
+        if len(found.interfaces) > 1 else found
+
+
+def is_there(cfg) -> bool:
+    """Whether one of the interfaces to capture on is there, and up."""
+    choice = find(cfg)
+    have = links()
+    return not choice.error and any(
+        n in have and have[n].up for n in choice.interfaces)

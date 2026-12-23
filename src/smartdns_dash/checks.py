@@ -172,7 +172,8 @@ def reapply(cfg: Config) -> str:
 
 def services(look: Look) -> Result:
     props = ("LoadState", "ActiveState", "SubState", "MainPID")
-    rows: list[tuple[str, str, str]] = []           # unit, systemd's word, ours
+    # unit, systemd's word, ours, and whether it is masked
+    rows: list[tuple[str, str, str, bool]] = []
     for attempt in (1, 2):
         shown = sysinfo.show_units(UNITS, props, look.run)
         if not all(p and p.get("ActiveState") for p in shown):
@@ -180,30 +181,42 @@ def services(look: Look) -> Result:
         rows = [(unit, f"{p.get('ActiveState')}/{p.get('SubState')}",
                  sysinfo.unit_state(p.get("ActiveState", ""),
                                     p.get("SubState", ""),
-                                    int(p.get("MainPID") or 0)))
+                                    int(p.get("MainPID") or 0)),
+                 p.get("LoadState") == "masked")
                 for unit, p in zip(UNITS, shown, strict=True)
                 if p.get("LoadState") != "not-found"]
-        if attempt == 2 or all(state in FINE for _, _, state in rows):
+        if attempt == 2 or all(state in FINE for _, _, state, _ in rows):
             break
         look.pause(RESTART_WAIT_S)
     unused = {"dnsdist"} if look.cfg.health_role == "heavy-only" else set()
+    # Masked is off on purpose, unless it is one that is to be watched.
+    watched = {u.removesuffix(".service") for u in look.watched}
+    off = {unit for unit, _, state, masked in rows
+           if masked and state not in FINE and unit not in watched}
     starts = _starts(look)
 
     problems: list[Problem] = []
     details: list[str | Msg] = []
-    for unit, word, state in rows:
+    for unit, word, state, masked in rows:
         en, fa = f"{unit}: {word}", f"{unit}: {word}"
+        if masked:
+            en += ", masked" + (
+                " (switched off on purpose: no problem)" if unit in off else "")
+            fa += "، mask شده" + (
+                " (عمداً خاموش: مشکلی نیست)" if unit in off else "")
         if starts is not None:
             n = len(starts[unit])
             en += f", started {n} times in 24 hours"
             fa += f"، در ۲۴ ساعت {i18n.fa(n)} بار راه افتاده"
         details.append(M(en, fa))
-        if state in FINE or unit in unused:
+        if state in FINE or unit in unused | off:
             continue
         # unbound takes dnsdist down with it.
         again = {"unbound": "systemctl start unbound dnsdist",
                  "dnsdist": "systemctl start dnsdist"}.get(
                      unit, f"systemctl restart {unit}")
+        if masked:                  # nothing can start it as it is
+            again = f"systemctl unmask {unit}; {again}"
         problems.append(Problem(
             unit, "critical", unit,
             M(f"{unit} is not running ({word}).",
@@ -248,11 +261,17 @@ def services(look: Look) -> Result:
                 "--since '24 hours ago' --no-pager -o short-iso "
                 "| grep -E 'Started|Stopping' | tail -20"))
         stopped = list(dict.fromkeys([*stopped, "dnsdist"]))
+    # for "what was logged just before that?"
+    data = {"stopped": stopped, "starts": recent}
+    n = sum(state in FINE for _, _, state, _ in rows)
+    if not n and not problems:
+        return Result(M(
+            f"None of these services runs on this server: {', '.join(UNITS)}.",
+            "هیچ‌کدام از این سرویس‌ها روی این سرور اجرا نمی‌شود: "
+            f"{'، '.join(UNITS)}."), [], details, data, level="idle")
     return _judged(problems, M(
-        f"{len(rows)} services are running.",
-        f"{i18n.fa(len(rows))} سرویس در حال اجراست."), details,
-        # for "what was logged just before that?"
-        {"stopped": stopped, "starts": recent})
+        "1 service is running." if n == 1 else f"{n} services are running.",
+        f"{i18n.fa(n)} سرویس در حال اجراست."), details, data)
 
 
 def _starts(look: Look) -> dict[str, list[float]] | None:
@@ -1150,7 +1169,15 @@ def exit_ips(look: Look) -> Result:
               "سایتی که آدرس خروجی گوگل را می‌گوید جواب نداد."),
             M("the Google address is not known", "آدرس گوگل معلوم نیست"),
             needs=0, fix=see))
-    for which, change in changed.items():
+    for which in changed:
+        change = changed[which] = dict(changed[which])
+        # Later than now: noted by a clock that was ahead, or it is this one
+        # that is behind. Until that shows, both are kept.
+        noted = change.pop("noted", change["at"])
+        if noted > look.now:
+            change.update(at=min(change["at"], look.now), noted=noted)
+        else:
+            change["at"] = noted
         en, fa = words[which]
         when = i18n.at(change["at"], "%Y-%m-%d %H:%M")
         text = M(f"The {en} exit address changed from {change['from']} to "
@@ -1159,6 +1186,7 @@ def exit_ips(look: Look) -> Result:
                  f"{_ltr(change['to'])} عوض شد ({when['fa']}).")
         if look.now - change["at"] >= CHANGE_SHOWN_S:
             details.append(text)
+            change.pop("noted", None)       # a day has gone by since then
         else:
             # With the address in its name, each change is something new.
             problems.append(Problem(
@@ -1222,7 +1250,9 @@ def logs(look: Look) -> Result:
     grown = None
     if "mb" in look.previous:
         hours = (look.now - look.previous["at"]) / 3600
-        if hours < 0.5:             # too short to tell: keep the old mark
+        if hours <= -0.5:           # noted by a clock that was ahead
+            pass
+        elif hours < 0.5:           # too short to tell: keep the old mark
             data = look.previous
             grown = look.previous.get("grown")
         else:
@@ -1255,6 +1285,7 @@ ACTIVITY_SHORT = {
     "capped": M("stopped at its limit", "در حد متوقف شد"),
     "disk_full": M("disk full", "دیسک پر"),
     "late": M("no heartbeat", "بی‌ضربان"),
+    "no_card": M("a network card is missing", "یک کارت شبکه نیست"),
     "near": M("near its limit", "نزدیک حد"),
     "fast_too_big": M("limit too small", "حد کوچک است"),
     "drops": M("answers lost", "جواب‌ها از دست رفت"),
@@ -1282,6 +1313,15 @@ def activity(look: Look) -> Result:
         ACTIVITY_SHORT.get(p["code"], M(p["code"], p["code"])),
         fix="smartdns-dashboard activity status") for p in h["problems"]
         if p["level"] in severity]
+    if h["state"] == "starting":
+        # After a restart of the dashboard: not over because nobody has said
+        # so again yet.
+        found = {p.key for p in problems}
+        problems += [Problem(
+            p["key"], p["severity"], p["subject"], p["detail"],
+            p.get("short") or i18n.plain(p["subject"]),
+            fix=p.get("fix") or "") for p in look.standing
+            if p["key"] not in found]
     used, limit = _size(h["disk"]["used"]), _size(h["disk"]["limit"])
     days = h["plan"]["steady_days"]
     age = (max(0, int(look.now - h["heartbeat"])) if h["heartbeat"]

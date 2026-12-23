@@ -343,6 +343,11 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                                  or after.allow_ips),
                 "diff": settings.describe(before, changes),
                 "locks_out": addr if out else None,
+                # The other server's own calls: the pair would work one way.
+                "peer_note": (i18n.peer_shut_out(cfg.peer_name, cfg.peer_host)
+                              if "allow_ips" in new and peerapi.paired(cfg)
+                              and not configmod.allowed_client(
+                                  after, cfg.peer_host) else None),
                 **after.listening(), "allow_ips": after.allow_ips}
 
     def seen_as(after: Config, addr: str) -> str:
@@ -457,7 +462,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                 entry.backup = state.trial.change(changes,
                                                   entry.actor or "?")
         await asyncio.to_thread(work)
-        state.status_cache = await asyncio.to_thread(state._status_once)
+        state.status_cache = await asyncio.to_thread(state._status_or_why)
 
     # -- who this server is --------------------------------------------
     @app.post("/api/settings/identity/auto")
@@ -494,7 +499,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             entry.detail = (f"{was.get('hostname')} / {was.get('public_ip')} "
                             f"-> {now['hostname']} / {now['public_ip']}")
             await asyncio.to_thread(identity.record, cfg)
-            state.status_cache = await asyncio.to_thread(state._status_once)
+            state.status_cache = await asyncio.to_thread(state._status_or_why)
             return {"ok": True}
 
     # -- what this server is for ---------------------------------------
@@ -575,7 +580,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                 entry.backup = state.trial.change(plain + secret,
                                                   entry.actor or "?")
         await asyncio.to_thread(work)
-        state.status_cache = await asyncio.to_thread(state._status_once)
+        state.status_cache = await asyncio.to_thread(state._status_or_why)
 
     @app.post("/api/settings/peer/offer")
     async def api_peer_offer(request: Request,
@@ -633,7 +638,8 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             if configmod.is_this_server(cfg, host):
                 raise Refused(400, "That is this server itself.",
                               "این همین سرور است.")
-            if isinstance(port, str) and port.strip().isdigit():
+            if (isinstance(port, str) and port.strip().isdecimal()
+                    and len(port) < 20):
                 port = int(port)
             if not isinstance(port, int) or not 1 <= port <= 65535:
                 raise Refused(400, "Enter the other dashboard's port.",

@@ -141,6 +141,12 @@
     'lg.c.now': ['now', 'الان'],
     'lg.c.m30': ['30 min ago', '۳۰ دقیقه پیش'],
     'lg.c.h1': ['1 hour ago', '۱ ساعت پیش'],
+    'lg.c.stripLabel': ['%n moments with activity, %b of them with a failure', '%n لحظه با فعالیت، %b تای آن با خطا'],
+    'lg.g.place': ['Logs', 'لاگ‌ها'],
+    'lg.g.range': ['Which time', 'کدام بازهٔ زمانی'],
+    'lg.g.kind': ['Which rows', 'کدام ردیف‌ها'],
+    'lg.g.side': ['Answered by', 'جواب از'],
+    'lg.g.modes': ['Parts of Logs', 'بخش‌های لاگ'],
     'lg.c.window': ['Look', 'بازه'],
     'lg.c.w': ['±%n min', '±%n دقیقه'],
     'lg.c.site': ['Site (if known)', 'سایت (اگر معلوم است)'],
@@ -424,7 +430,8 @@
     try {
       H = await api('/api/activity/header');
     } catch (e) {
-      $('lgHead').innerHTML = stateHtml('error', e.message);
+      if (!H) patch($('lgHead'), stateHtml('error', e.message));
+      else patch($('lgProblems'), stateHtml('error', e.message));     // what it said last stays
       return;
     }
     drawHeader();
@@ -467,6 +474,7 @@
       aria-label="${esc(t('lg.sizes'))}">${bars}</svg>`;
   }
 
+  let LAST_BEAT = 0;
   function drawHeader() {
     if (!H) return;
     const now = H.now;
@@ -488,7 +496,7 @@
     const gap = isOp && H.gap ? `<div class="problem-row lv-warn lg-gap">
         <div><b>${esc(t('lg.gap', { d: dayWords(H.gap.date) }))}</b></div>
         <button class="ghost end" data-lg-gap="1">${t('lg.gapOk')}</button></div>` : '';
-    $('lgProblems').innerHTML = gap + probs;
+    patch($('lgProblems'), gap + probs);
     /* Whose day the numbers are of: the server's (from tomorrow on, always),
        or, for a file begun by an older version, the log's UTC day. */
     const since = mono(digits(td.since || '00:00'));
@@ -499,9 +507,7 @@
       : td.basis === 'log' ? t('lg.todayLogHint', { t: since })
       : td.early ? t('lg.todayEarlyHint', { t: since, z: zone }) : t('lg.todayHint', { z: zone });
     const counted = (n) => (td.whole === false ? `<span title="${esc(t('lg.counting'))}">…</span>` : compact(n || 0));
-    /* Drawn again every 15 s: the keyboard stays on the "?" it was on. */
-    const at = document.activeElement, kept = at && at.closest && at.closest('#lgHead') && at.dataset.help;
-    $('lgHead').innerHTML = `
+    patch($('lgHead'), `
       <div class="lg-blk lg-state lv-${lv}">
         <div class="lg-big"><span class="dot ${lv === 'ok' ? 'live' : lv}"></span>${esc(stateWord())}
           ${isOp ? `<button class="lg-switch ${H.enabled ? 'on' : ''}" data-lg-mode="settings" role="switch"
@@ -529,7 +535,7 @@
       </div>
       <div class="lg-blk lg-disk">
         <div class="lg-label">${t('lg.disk')}</div>
-        <svg class="lg-gauge lv-${gaugeLv}" viewBox="0 0 100 8" preserveAspectRatio="none" role="meter"
+        <svg class="lg-gauge lv-${gaugeLv}" viewBox="0 0 100 8" preserveAspectRatio="none" role="meter" aria-label="${esc(t('lg.disk'))}"
           aria-valuenow="${Math.round(pct)}" aria-valuemin="0" aria-valuemax="100"><rect class="lg-track" width="100" height="8" rx="4"/>
           ${pct > 0 ? `<rect class="lg-fill" x="${LANG === 'fa' ? (100 - Math.max(pct, 2)).toFixed(2) : 0}" width="${Math.max(pct, 2).toFixed(2)}" height="8" rx="4"/>` : ''}</svg>
         <div class="lg-line"><b>${bytes(d.used)}</b> ${d.limit ? t('lg.ofLimit', { l: bytes(d.limit) }) : `· ${t('lg.noLimit')}`}</div>
@@ -541,20 +547,23 @@
         ${sizesChart(H.sizes || [], 300, 56)}
         <div class="legend"><span><i class="sw lg-sw-hot"></i>${t('lg.fast')}: ${num(H.kept.hot)}</span>
           <span><i class="sw lg-sw-arch"></i>${t('lg.archived')}: ${num(H.kept.archived)}</span></div>
-      </div>`;
-    const again = kept && $('lgHead').querySelector(`[data-help="${kept}"]`);
-    if (again) again.focus();
+      </div>`);
+    /* A beat of its light for each time something new was recorded. */
+    if (H.last_answer && LAST_BEAT && H.last_answer > LAST_BEAT) beat($('lgHead').querySelector('.lg-state .dot'));
+    LAST_BEAT = H.last_answer;
   }
 
   /* ================= modes ================= */
   function setMode(m, push) {
     if (m === 'settings' && H && H.role !== 'operator') m = 'search';
+    const was = MODE;
     MODE = m;
     document.querySelectorAll('[data-lg-mode-btn]').forEach((b) => {
       const on = b.dataset.lgModeBtn === m;
       b.classList.toggle('active', on);
       b.setAttribute('aria-selected', String(on));
     });
+    if (m !== was) once($({ search: 'lgSearchView', complaint: 'lgComplaintView', settings: 'lgSettingsView' }[m]), 'arrive', 220);
     $('lgSearchView').classList.toggle('hidden', m !== 'search');
     $('lgComplaintView').classList.toggle('hidden', m !== 'complaint');
     $('lgSettingsView').classList.toggle('hidden', m !== 'settings');
@@ -674,19 +683,20 @@
 
   function drawNow() {
     if (!NOW) {
-      $('lgOut').innerHTML = NOW_ERROR ? stateHtml('error', errorText(NOW_ERROR)) : stateHtml('loading');
+      patch($('lgOut'), NOW_ERROR ? stateHtml('error', errorText(NOW_ERROR)) : `<div class="card">${stateHtml('loading', '', 12)}</div>`);
       return;
     }
     const pick = (kind, v) => `<button class="link mono" dir="ltr" data-lg-${kind}="${esc(v)}">${esc(v)}</button>`;
     const table = (title, name, rows) => `<div class="card"><h2>${title}</h2><table class="t lg-top"><thead><tr>
       <th>${t(name)}</th><th class="num">${t('col.n')}</th></tr></thead><tbody>${rows}</tbody></table></div>`;
-    $('lgOut').innerHTML = warnings(NOW) + (!NOW.rows.length ? ((NOW.warnings || []).length ? '' : `<div class="card">${stateHtml('empty', t('lg.nowNone'))}</div>`)
-      : `<div class="split">${table(t('lg.nowIps'), 'col.ip', NOW.ips.map((e) => `<tr><td>${pick('ip', e.ip)}</td>
+    const none = (NOW.warnings || []).length ? '' : `<div class="card">${stateHtml('empty', t('lg.nowNone'))}</div>`;
+    patch($('lgOut'), warnings(NOW) + (!NOW.rows.length ? none
+      : `<div class="split">${table(t('lg.nowIps'), 'col.ip', NOW.ips.map((e) => `<tr data-row-id="${esc(e.ip)}"><td>${pick('ip', e.ip)}</td>
           <td class="num">${num(e.n)}</td></tr>`).join(''))}
-        ${table(t('lg.nowNames'), 'col.name', NOW.names.map((e) => `<tr><td class="name">${pick('domain', e.name)}</td>
+        ${table(t('lg.nowNames'), 'col.name', NOW.names.map((e) => `<tr data-row-id="${esc(e.name)}"><td class="name">${pick('domain', e.name)}</td>
           <td class="num">${num(e.n)}</td></tr>`).join(''))}</div>
       <div class="card"><h2>${t('lg.nowRows')}</h2><div class="scroll-x"><table class="t lg-rows">${rowsHead(false)}
-        <tbody>${NOW.rows.map((r) => `<tr class="${failedRow(r) ? 'lg-failrow' : ''}">${rowCells(r, pick)}</tr>`).join('')}</tbody></table></div></div>`);
+        <tbody>${NOW.rows.map((r) => `<tr data-row-id="${esc([r.when, r.ip, r.kind, r.name, r.type].join(' '))}" class="${failedRow(r) ? 'lg-failrow' : ''}">${rowCells(r, pick)}</tr>`).join('')}</tbody></table></div></div>`));
   }
 
   function drawSays() {
@@ -759,7 +769,9 @@
     if (v.error) return stateHtml('error', errorText(v.error));
     return v.res ? v.draw(v.res) : '';
   }
-  function paint(v) { $(v.out).innerHTML = viewHtml(v); }
+  function paint(v) {
+    if (v.job) patch($(v.out), viewHtml(v)); else $(v.out).innerHTML = viewHtml(v);
+  }
 
   /** Search for `req` in the view `v`, in place of what it shows or waits
       for. The other view, and what it waits for, stay as they are. */
@@ -926,6 +938,7 @@
         [t('lg.t.names'), num(T.names), ''],
         [t('lg.t.failed'), num(T.failed), T.failed ? `${num(T.conn_failed)} ${t('lg.b.conn')} · ${t('lg.noSni', { n: num(T.no_sni) })}` : '', T.failed ? 'bad' : ''],
       ]));
+      o.push(hints(res));
       o.push(`<div class="split lg-ipsplit">
         <div class="card"><h2>${t('lg.heat')} ${helpButton('lgHeatWhy')}</h2>
           ${helpText('lgHeatWhy', t('lg.heatHint'))}
@@ -1125,7 +1138,8 @@
       return bad ? `<path d="M${cx - 4} 56l8 8m0-8l-8 8" class="lg-d-x"/>`
         : `<rect x="${cx - 3.5}" y="56.5" width="7" height="7" rx="1.5" class="lg-d-ok"/>`;
     }).join('');
-    return `<svg class="lg-strip" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" dir="ltr" role="img">
+    return `<svg class="lg-strip" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" dir="ltr" role="img"
+      aria-label="${esc(t('lg.c.stripLabel', { n: res.dots.length, b: res.dots.filter((d) => d[3]).length }))}">
       ${ticks}
       <text x="${left - 8}" y="34" class="lg-axis" text-anchor="end">${t('lg.c.lane.dns')}</text>
       <text x="${left - 8}" y="64" class="lg-axis" text-anchor="end">${t('lg.c.lane.conn')}</text>
@@ -1178,7 +1192,7 @@
   async function loadSettings() {
     if (SET_WAIT) { drawSettings(); return; }     // afterRestart() reads them
     const first = !SET_SURE, n = ++SET_ASKED;
-    if (first) $('lgSettingsView').innerHTML = stateHtml('loading');
+    if (first) $('lgSettingsView').innerHTML = `<div class="card">${stateHtml('loading', '', 14)}</div>`;
     let got = null, why = null;
     try { got = await api('/api/activity/settings'); } catch (e) { why = e; }
     if (n !== SET_ASKED || SET_WAIT) return;
@@ -1232,7 +1246,7 @@
           <label for="lgGb">${t('lg.s.limit')}</label>
           <div><input id="lgGb" type="number" min="0" step="1" value="${p.max_gb}" data-writes class="lg-n"> ${t('lg.s.gb')}
             <span class="meta">${t('lg.s.and')}</span>
-            <input id="lgShare" type="number" min="0" max="90" step="1" value="${p.max_share}" data-writes class="lg-n"> ${t('lg.s.share')}
+            <input id="lgShare" type="number" min="0" max="90" step="1" value="${p.max_share}" data-writes class="lg-n" aria-label="${esc(t('lg.s.limit'))}, ${esc(t('lg.s.share'))}"> ${t('lg.s.share')}
             <p class="hint" id="lgLimitIs"></p></div>
           <span class="lbl">${t('lg.s.atLimit')}</span>
           <div class="choices">
@@ -1347,6 +1361,7 @@
     } catch (e) {
       if (!e.status) { await afterRestart('lg.s.unsure'); return; }
       say.innerHTML = `<div class="alert error">${esc(e.message)}</div>`;
+      if (!on) wrongWord($('lgOffName'), B.dataset.serverName || '');
       return;
     }
     await afterRestart();
@@ -1365,8 +1380,10 @@
       await api('/api/activity/settings', { method: 'POST', body });
       await afterRestart();
     } catch (e) {
-      if (e.status) out.innerHTML = `<span class="bad-text">${esc(e.message)}</span>`;
-      else await afterRestart('lg.s.unsure');
+      if (e.status) {
+        out.innerHTML = `<span class="bad-text" role="alert">${esc(e.message)}</span>`;
+        wrongWord($('lgConfirm'), B.dataset.serverName || '');
+      } else await afterRestart('lg.s.unsure');
     } finally {
       SAVING = false;
       if ($('lgSave')) $('lgSave').disabled = !SET_SURE;
@@ -1500,6 +1517,7 @@
   function applyStrings() {
     ROOT.querySelectorAll('[data-lg]').forEach((el) => { el.textContent = t(el.dataset.lg); });
     ROOT.querySelectorAll('[data-lg-ph]').forEach((el) => { el.placeholder = t(el.dataset.lgPh); });
+    ROOT.querySelectorAll('[data-lg-label]').forEach((el) => { el.setAttribute('aria-label', t(el.dataset.lgLabel)); });
     $('lgQ').title = t('lg.go');
     $('lgFrom').title = t('lg.from');
     $('lgTo').title = t('lg.to');
@@ -1515,7 +1533,7 @@
   /* In the panel: open when the place opens, redraw with the language. */
   let timer = null;
   function opened(hash) {
-    if (!H) $('lgHead').innerHTML = stateHtml('loading');
+    if (!H) patch($('lgHead'), stateHtml('loading', '', 6));
     if (!H) loadHeader().then(() => { applyStrings(); follow(hash); });
     else { loadHeader(); follow(hash); }
     clearInterval(timer);
@@ -1557,6 +1575,7 @@
       applyLang();
     }));
     bindTheme($('themeBtn'));
+    bindMotion($('motionBtn'));
     watchDay();
     applyLang();
     ROOT.classList.add('active');

@@ -597,3 +597,70 @@ def test_numbers_at_the_ends_of_their_range_load(deployment, key, value):
     with open(deployment.config, "w", encoding="utf-8") as fh:
         fh.write(text)
     load(deployment.config)
+
+
+# --------------------------------------------------------------------------
+# doctor: who answers DNS here, and does this server have to
+# --------------------------------------------------------------------------
+
+def _on_53(addr, process):
+    return {"addr": addr, "port": 53, "process": process, "pid": 9}
+
+
+@pytest.mark.parametrize("live, listening, others", [
+    ([_on_53("127.0.0.53%lo", "systemd-resolve")], False, []),
+    ([_on_53("127.0.0.1", "unbound"), _on_53("[::1]".strip("[]"), "unbound")],
+     False, []),
+    ([_on_53("0.0.0.0", "systemd-resolve")], False, ["systemd-resolve"]),
+    ([_on_53("192.0.2.1", "dnsdist"),
+      _on_53("127.0.0.53%lo", "systemd-resolve")], True, []),
+    ([_on_53("0.0.0.0", "")], True, []),         # nobody says whose it is
+    ([], False, [])])
+def test_port_53_is_only_fine_when_dnsdist_answers_clients_on_it(
+        monkeypatch, cfg, capsys, live, listening, others):
+    monkeypatch.setattr(preflight, "listeners", lambda: list(live))
+    [row] = preflight.dns_stack_intact()
+    assert (row["listening"], row["others"]) == (listening, others)
+    preflight.report(cfg)
+    [line] = [x for x in capsys.readouterr().out.splitlines()
+              if ":53 " in x and ("held by" in x or "listening on" in x)]
+    assert line.split()[0] == ("ok" if listening else "warning")
+
+
+def test_listeners_without_ss_say_whether_it_is_loopback(monkeypatch):
+    """/proc/net/tcp has the addresses too: the resolved stub is loopback."""
+    import builtins
+    import io
+    real = builtins.open
+    head = "  sl  local_address rem_address   st\n"
+    files = {"/proc/net/tcp": head + "   0: 3500007F:0035 00000000:0000 0A\n",
+             "/proc/net/tcp6": head}
+    monkeypatch.setattr(preflight.shutil, "which", lambda *a, **k: None)
+    monkeypatch.setattr(builtins, "open", lambda p, *a, **k: (
+        io.StringIO(files[p]) if p in files else real(p, *a, **k)))
+    assert [(l["addr"], l["port"]) for l in preflight.listeners()] == [
+        ("127.0.0.53", 53)]
+    assert preflight.dns_stack_intact()[0]["listening"] is False
+
+
+def test_doctor_asks_a_proxy_only_server_for_no_dns(cfg, monkeypatch, capsys):
+    cfg = dataclasses.replace(cfg, health_role="heavy-only",
+                              dnsdist_conf="/nowhere/dnsdist.conf")
+    real = preflight.shutil.which
+    monkeypatch.setattr(preflight.shutil, "which", lambda name, *a, **k: (
+        None if name == "dnsdist" else f"/usr/bin/{name}"
+        if name != "ss" else real(name)))
+    monkeypatch.setattr(preflight, "listeners", list)
+    monkeypatch.setattr(type(cfg), "dnsdist_key", lambda self: "")
+    d = preflight.run(cfg)
+    assert not [t for t in d["tools"] if t["tool"] == "dnsdist"
+                and t["required"]]
+    preflight.report(cfg)
+    out = capsys.readouterr().out
+    assert "FATAL" not in out, out
+    assert "is dnsdist running" not in out
+    assert "console key not readable" not in out.lower()
+    # Every other role needs it.
+    full = preflight.run(dataclasses.replace(cfg, health_role="dns"))
+    assert [t for t in full["tools"] if t["tool"] == "dnsdist"
+            and t["required"] and not t["found"]]
