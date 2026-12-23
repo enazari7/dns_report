@@ -458,12 +458,19 @@ def _fa(n: int) -> str:
     return str(n).translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
 
 
+def space_for_update(app: str) -> tuple[int, int]:
+    """(needed, free) beside the program: a copy of it, and the new one."""
+    size = sum(os.lstat(os.path.join(d, f)).st_size
+               for d, _, files in os.walk(app) for f in files)
+    return (2 * size + 100 * MB,
+            shutil.disk_usage(os.path.dirname(app)).free)
+
+
 def keep_previous(app: str, unit: str, folder: str) -> str:
     """A complete copy of what runs now, next to it."""
     previous = app + ".previous"
-    need = sum(os.lstat(os.path.join(d, f)).st_size
-               for d, _, files in os.walk(app) for f in files)
-    if shutil.disk_usage(os.path.dirname(app)).free < 2 * need + 100 * MB:
+    need, free = space_for_update(app)
+    if free < need:
         raise UpdateError(
             "not enough disk space to keep the previous version; nothing was "
             "installed", "فضای دیسک برای نگه داشتن نسخهٔ قبلی کافی نیست؛ "

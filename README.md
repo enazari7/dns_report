@@ -920,6 +920,7 @@ smartdns-dashboard/
 │   ├── test_features.py        roles, groups, charts, probe, metrics, triage
 │   ├── test_probe_decide.py    probe verdicts from canned measurements
 │   ├── test_report.py          the `report` command
+│   ├── test_ready.py           `doctor --ready`: every row, and that it only reads
 │   ├── test_demo.py            the demo feeds the app and cleans up
 │   ├── test_expose.py          outside access: every refusal, on and off
 │   ├── test_firewall.py        the dashboard's own ufw rules

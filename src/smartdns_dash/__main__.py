@@ -66,9 +66,15 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("run", help="start the web server")
     sub.add_parser("check", help="validate config and exit")
-    sub.add_parser("doctor",
-                   help="full environment check: port safety, what else is "
-                        "listening, paths, tools, data sources")
+    dc = sub.add_parser("doctor",
+                        help="full environment check: port safety, what else "
+                             "is listening, paths, tools, data sources, and "
+                             "whether this server is ready")
+    dc.add_argument("--ready", action="store_true",
+                    help="only the last part: is this server ready? Exit code "
+                         "0 ready, 1 something to look at, 2 not ready")
+    dc.add_argument("--json", action="store_true",
+                    help="with --ready: one line of JSON instead")
 
     ss = sub.add_parser("status",
                         help="version, health, public IP and clone warning "
@@ -229,10 +235,12 @@ def main(argv: list[str] | None = None) -> int:
             cfg = load(args.config)
     except ConfigError as exc:
         print(f"config error:\n\n{exc}\n", file=sys.stderr)
-        if cmd == "status" and args.json:
+        if cmd in ("status", "doctor") and args.json:
             # Still one line, so a loop over many servers has a row for it.
             print(json.dumps({"version": __version__,
                               "hostname": socket.gethostname(),
+                              **({"ready": "not", "items": []}
+                                 if cmd == "doctor" else {}),
                               "error": "config error"}))
         return 2
 
@@ -279,8 +287,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if cmd == "doctor":
-        from . import preflight
-        return preflight.report(cfg)
+        from . import preflight, ready
+        if args.ready or args.json:
+            return ready.report(cfg, args.json)
+        rc = preflight.report(cfg)
+        print()
+        ready.report(cfg)
+        return rc
 
     if cmd == "make-cert":
         return _make_cert(cfg, args)

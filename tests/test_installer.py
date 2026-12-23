@@ -1118,3 +1118,156 @@ def test_what_an_old_dashboard_reads_goes_only_when_none_runs(
                                            "expose": None}, [], False,
                            True) == 0
     assert bool(left) is tidied
+
+
+# -- a mirror that does not answer, apt, the disk, and the label -------------
+
+@pytest.fixture
+def pip(installer_module, tmp_path, monkeypatch):
+    """fill_venv() with a pretend pip that answers from `fails`."""
+    venv = tmp_path / "app" / "venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "bin" / "python").write_text("")
+    monkeypatch.setattr(installer_module, "venv_has_pip", lambda p: True)
+    monkeypatch.setattr(installer_module, "install_app", lambda *a: None)
+    slept, tries = [], []
+
+    def run(cmd, **kw):
+        if "pip" not in cmd:
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        tries.append(cmd)
+        why = state.fails.pop(0) if state.fails else ""
+        return subprocess.CompletedProcess(cmd, int(bool(why)), "", why)
+    monkeypatch.setattr(installer_module, "run", run)
+    monkeypatch.setattr(installer_module.time, "sleep", slept.append)
+    state = types.SimpleNamespace(
+        fails=[], slept=slept, tries=tries, venv=venv,
+        go=lambda: installer_module.fill_venv("t", str(venv),
+                                              str(venv / "bin" / "python")))
+    return state
+
+
+def _has_version(venv, version):
+    pkg = venv / "lib" / "python3.10" / "site-packages" / "smartdns_dash"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text(f'__version__ = "{version}"\n')
+
+
+def test_pip_is_tried_again_before_an_install_gives_up(pip, capsys):
+    pip.fails = ["ReadTimeoutError: pypi.org", "ReadTimeoutError: pypi.org"]
+    pip.go()
+    assert len(pip.tries) == 3 and len(pip.slept) == 2
+    out = capsys.readouterr().out
+    assert out.count("trying again") == 2 and "ReadTimeoutError" in out
+    assert sum(pip.slept) <= 60                 # nobody waits for an hour
+    at = pip.tries[0].index("--timeout")
+    assert int(pip.tries[0][at + 1]) <= 15
+    # A full disk is not better a moment later.
+    pip.tries.clear()
+    pip.fails = ["OSError: [Errno 28] No space left on device"]
+    with pytest.raises(SystemExit):
+        pip.go()
+    assert len(pip.tries) == 1
+
+
+@pytest.mark.parametrize("old, runs, says", [
+    ("1.9.5", True, "still runs, as before: version 1.9.5"),
+    ("1.9.5", False, "Version 1.9.5 is still installed, and is not running"),
+    ("1.9.5", None, "Version 1.9.5 is still installed."),
+    ("", False, "is not installed yet")])
+def test_after_pip_gave_up_it_says_what_runs(
+        pip, installer_module, monkeypatch, capsys, old, runs, says):
+    from smartdns_dash import updater
+    if old:
+        _has_version(pip.venv, old)
+    monkeypatch.setattr(installer_module, "service_running", lambda: runs)
+    pip.fails = ["no route to pypi.org"] * 3
+    with pytest.raises(SystemExit):
+        pip.go()
+    err = capsys.readouterr().err
+    assert says in " ".join(err.split())
+    # An update has its own words for that; it takes the reason only.
+    assert updater.reason(err.splitlines()) == \
+        "pip install failed: no route to pypi.org"
+
+
+def test_apt_restarts_nothing_and_asks_nothing(installer_module, monkeypatch):
+    calls = []
+    monkeypatch.setattr(installer_module, "pkg_manager", lambda: "apt-get")
+    monkeypatch.setattr(installer_module, "run", lambda cmd, **kw: calls.append(
+        (cmd, kw.get("env") or {})) or subprocess.CompletedProcess(
+            cmd, 0, "", ""))
+    assert installer_module.apt_install(["python3-venv"]) == (
+        "python3-venv", "")
+    assert [c[1] for c, _ in calls] == ["update", "install"]
+    for _, env in calls:
+        assert env["NEEDRESTART_SUSPEND"] == "1"
+        assert env["NEEDRESTART_MODE"] == "l"
+        assert env["DEBIAN_FRONTEND"] == "noninteractive"
+        assert env["PATH"] == os.environ["PATH"]
+    install = calls[1][0]
+    assert "--no-install-recommends" in install
+    assert "Dpkg::Options::=--force-confold" in install
+    assert install[-1] == "python3-venv"
+
+
+def test_why_apt_failed_is_shown(installer_module, monkeypatch, capsys):
+    from smartdns_dash import updater
+    why = "E: Unable to locate package python3-venv"
+
+    def run(cmd, **kw):
+        if cmd[0] == "apt-get":
+            return subprocess.CompletedProcess(
+                cmd, 100, "Reading package lists...\n", why + "\n")
+        return subprocess.CompletedProcess(
+            cmd, 1, "ensurepip is not available\n", "")
+    monkeypatch.setattr(installer_module, "pkg_manager", lambda: "apt-get")
+    monkeypatch.setattr(installer_module, "run", run)
+    with pytest.raises(SystemExit):
+        installer_module.create_venv("/nowhere/venv")
+    assert why in updater.reason(capsys.readouterr().err.splitlines())
+    import importlib.util
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
+    with pytest.raises(SystemExit):
+        installer_module.ensure_venv_module()
+    assert why in updater.reason(capsys.readouterr().err.splitlines())
+
+
+def test_a_full_disk_is_said_before_anything_is_changed(
+        installer_module, tmp_path, monkeypatch, capsys):
+    app = tmp_path / "opt" / "app"
+    monkeypatch.setattr(installer_module, "APP_DIR", str(app))
+    free = types.SimpleNamespace(free=120 << 20)
+    monkeypatch.setattr(installer_module.shutil, "disk_usage",
+                        lambda p: free)
+    with pytest.raises(SystemExit):
+        installer_module.check_space()
+    err = capsys.readouterr().err
+    assert "120 MB free" in err and "Nothing was changed" in err
+    # Renewing some of the packages takes less.
+    _has_version(app / "venv", "1.9.5")
+    installer_module.check_space()
+    free.free = 10 << 20
+    with pytest.raises(SystemExit):
+        installer_module.check_space()
+
+
+def test_the_label_follows_the_hostname_unless_one_is_given(new_config):
+    new_config(name=None)
+    assert re.search("^name = auto$", new_config.path.read_text(), re.M)
+    new_config.path.unlink()
+    new_config(name="EDGE-1")
+    assert re.search("^name = EDGE-1$", new_config.path.read_text(), re.M)
+
+
+def test_the_installer_takes_only_copied_values_for_copied(installer_module):
+    """Other parts of doctor have rows that begin the same."""
+    assert installer_module.copied_values(
+        "=== paths ===\n  warning  x is missing\n\n"
+        "=== values from another server ===\n"
+        "  warning        name is DNS-01\n"
+        "  fix            smartdns-dashboard reconfigure --name auto\n\n"
+        "=== ready? ===\n  warning        something else\n") == [
+        "warning        name is DNS-01",
+        "fix            smartdns-dashboard reconfigure --name auto"]
+    assert installer_module.copied_values("=== ready? ===\n  fix  x\n") == []
