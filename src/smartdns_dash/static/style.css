@@ -1038,6 +1038,7 @@ html[dir="rtl"] .lg-sbar { transform: scaleX(-1); }
 .pg-lane + .pg-lane { border-top: 1px solid var(--line-soft); }
 .pg-head { display: flex; align-items: center; justify-content: space-between; gap: 0 14px; height: 37px; min-width: 0; }
 .pg-who { display: grid; grid-template-columns: minmax(0, max-content) max-content; align-items: center; gap: 0 8px; min-width: 0; line-height: 1.45; }
+.pg-who .pg-word { justify-self: start; }                         /* not as wide as a long address under it */
 .pg-who .pg-addr { grid-column: 1 / -1; }
 html[dir="rtl"] .pg-who .pg-addr { text-align: right; }     /* it is written left to right */
 .pg-head strong { font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; font-weight: 650; }
