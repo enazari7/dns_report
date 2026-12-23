@@ -64,6 +64,18 @@ def test_new_connections_keep_arriving_in_the_feed(demo_client, wait_for):
     assert wait_for(lambda: last_seq() > first), "no new connections arrived"
 
 
+def test_the_network_goes_on_like_the_seeded_week(monkeypatch):
+    clock = [1_790_000_000.0]
+    monkeypatch.setattr(world.time, "time", lambda: clock[0])
+    cards = world.NetworkCards()
+    assert cards.read() == (0, 0)
+    clock[0] += 60
+    load = world._daily_curve(clock[0])
+    for got, usual in zip(cards.read(), (world.NET_RX, world.NET_TX),
+                          strict=True):
+        assert 0.69 * usual * load <= got / 60 <= 1.41 * usual * load
+
+
 def test_every_access_log_line_is_understood_by_the_app(demo):
     for rel in ("log/https_access.log", "log/http_access.log"):
         with open(demo.path(rel)) as fh:

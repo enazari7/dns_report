@@ -104,10 +104,14 @@ p95, jitter}`) and `series`, the same per `step` seconds. `host`, `address`,
 
 ### `GET /api/resources?hours=` — session
 
-`hours` is 3, 24 or 168. `{enabled, hours, step, series, now, peaks, limits}`:
+`hours` is 1, 3, 6, 24 or 168 (1 and 6 since 1.9.8).
+`{enabled, hours, step, series, now, peaks, limits}`:
 one row per `step` seconds, the newest sample, the highest value of each field in
 7 days with its time, and what systemd allows the dashboard. A field that is not
-known on this server is `null`.
+known on this server is `null`. `net_rx` and `net_tx` are bytes per second; the
+page shows them as megabits (x 8 / 1,000,000). `fields` (since 1.9.8), for example
+`fields=net_rx,net_tx`, leaves only those in `series`, `now` and `peaks`; 400 for a
+name that is not a field.
 
 ## Status and live data
 

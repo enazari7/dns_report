@@ -1073,6 +1073,159 @@ test('a size always has its unit, also in Persian text', () => {
   assert.equal(p.run('bytes(122880)'), '\u2066۱۲۰ KB\u2069');
 });
 
+/* ================= 1.9.8: rates in megabits, amounts in bytes ================= */
+
+test('a rate is bytes a second x 8 / 1,000,000, in both languages', () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  const of = (mbit) => p.run(`rate(${mbit * 1e6 / 8})`);
+  assert.equal(p.run('rate(125000)'), '1 Mb/s');                 // 125,000 x 8 = a million bits
+  assert.deepEqual([0, 0.12, 0.994, 1.25, 48.5, 99.94, 940, 1250].map(of),
+    ['0 Mb/s', '0.12 Mb/s', '0.99 Mb/s', '1.3 Mb/s', '48.5 Mb/s', '99.9 Mb/s', '940 Mb/s', '1,250 Mb/s']);
+  /* A little is not nothing, and what is not known is no zero. */
+  assert.deepEqual([0.001, 0.0049, 0.005].map(of), ['<0.01 Mb/s', '<0.01 Mb/s', '0.01 Mb/s']);
+  assert.deepEqual([...p.run('[null, undefined, NaN].map(rate)')], ['—', '—', '—']);
+  p.run("LANG = 'fa'");
+  assert.deepEqual([0.12, 48.5, 0.001].map(of),
+    ['۰٫۱۲ مگابیت بر ثانیه', '۴۸٫۵ مگابیت بر ثانیه', 'کمتر از ۰٫۰۱ مگابیت بر ثانیه']);
+  /* An amount stays what it was. */
+  assert.equal(p.run('bytes(125000)'), '\u2066۱۲۲ KB\u2069');
+});
+
+test('the axis of a rate has round megabits, not converted round bytes', () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  const marks = (mbit) => [...p.run(`niceRates(${mbit * 1e6 / 8}).map(mbits)`)];
+  assert.deepEqual(marks(48.5), ['0', '20', '40', '60']);
+  assert.deepEqual(marks(0.1), ['0', '0.05', '0.1']);
+  assert.deepEqual(marks(310), ['0', '200', '400']);
+});
+
+const NET_ROW = (ts, rx, tx) => ({ ts, net_rx: rx * 1e6 / 8, net_tx: tx * 1e6 / 8 });
+const netAnswer = (more) => ({ enabled: true, ts: 1790000000, hours: 6, step: 300, down: [], limits: {},
+  series: [NET_ROW(1789999100, 10, 20), NET_ROW(1789999400, 30, 0.2)], now: NET_ROW(1789999960, 48.5, 0.12),
+  peaks: { net_rx: { value: 95e6 / 8, ts: 1789990000 }, net_tx: { value: 210e6 / 8, ts: 1789990000 } }, ...more });
+const cells = (html) => [...html.matchAll(/<b><bdi>([^<]*)</g)].map((m) => m[1]);
+async function netPage(lang, answer, opts) {
+  const p = openPage(opts);
+  p.run(`LANG = '${lang}'; TAB = 'overview'`);
+  const [r] = await p.asked('loadNet()');
+  await r.reply(answer);
+  return p;
+}
+
+test('the network card has what goes in and out now, on average and at its peak', async () => {
+  let p = await netPage('en', netAnswer());
+  let html = p.$('ovNet').innerHTML;
+  assert.deepEqual(cells(html), ['48.5', '20', '95', '0.12', '10.1', '210']);
+  assert.match(html, /<td>Mb\/s<\/td><th>Now<\/th><th>Average<\/th><th>7-day peak</);
+  assert.match(html, /title="48\.5 Mb\/s"/);
+  assert.match(html, /received[^]*sent/);
+  p = await netPage('fa', netAnswer());
+  html = p.$('ovNet').innerHTML;
+  assert.deepEqual(cells(html), ['۴۸٫۵', '۲۰', '۹۵', '۰٫۱۲', '۱۰٫۱', '۲۱۰']);
+  assert.match(html, /<td>مگابیت بر ثانیه<\/td><th>الان<\/th><th>میانگین<\/th><th>اوج ۷ روز</);
+  assert.doesNotMatch(html, /undefined|NaN|[KMG]B/);
+});
+
+test('a network sample that has got old is not "now"', async () => {
+  const p = await netPage('en', netAnswer({ now: NET_ROW(1790000000 - 170, 5, 5) }), { dom: true });
+  assert.equal(cells(p.$('ovNet').innerHTML)[0], '5');
+  p.later(20000);
+  p.run('drawNet()');
+  const html = p.$('ovNet').innerHTML;
+  assert.deepEqual([cells(html)[0], cells(html)[3]], ['—', '—']);
+  assert.match(html, /last known/);
+  assert.equal(cells(html)[1], '20');
+});
+
+test('the network card says why it is empty, and keeps what it had when an answer fails', async () => {
+  const p = openPage({ dom: true });
+  p.run("LANG = 'en'; TAB = 'overview'; drawNet()");
+  assert.match(p.$('ovNet').innerHTML, /state-loading/);
+  const [no] = await p.asked('loadNet()');
+  await no.reply({ detail: 'the server is restarting' }, 503);
+  assert.match(p.$('ovNet').innerHTML, /state-error[^]*restarting/);
+  const [yes] = await p.asked('loadNet()');
+  await yes.reply(netAnswer());
+  const [again] = await p.asked('loadNet()');
+  await again.reply({ detail: 'the server is restarting' }, 503);
+  assert.equal(cells(p.$('ovNet').innerHTML)[1], '20');
+  /* Of another range it would be a wrong chart. */
+  const [other] = await p.asked('OV_HOURS = 24; loadNet()');
+  assert.equal(other.path, '/api/resources?hours=24&fields=net_rx,net_tx');
+  await other.reply({ detail: 'the server is restarting' }, 503);
+  assert.match(p.$('ovNet').innerHTML, /state-error/);
+  for (const [more, said] of [[{ series: [] }, /first samples/], [{ series: [], enabled: false }, /switched off/i],
+    [{ series: [{ ts: 1, net_rx: null, net_tx: null }] }, /Not known/]]) {
+    assert.match((await netPage('en', netAnswer(more))).$('ovNet').innerHTML, said);
+  }
+});
+
+test('one range for the row: either switch sets it, and both show it', async () => {
+  const hour = (h) => Object.assign(new Element(), { dataset: { h: String(h) }, on: false,
+    classList: { toggle(c, v) { this.of.on = v; }, add() {}, remove() {}, contains: () => false } });
+  const all = [6, 24, 6, 24].map(hour);
+  all.forEach((b) => { b.classList.of = b; });
+  const p = openPage({ all: { '.hour': all } });
+  const asked = await p.asked(() => { all[3].listeners.click[0](); });
+  assert.deepEqual(all.map((b) => b.on), [false, true, false, true]);
+  assert.ok(asked.some((r) => r.path.startsWith('/api/resources?hours=24&')));
+  assert.ok(asked.some((r) => r.path.startsWith('/api/traffic?hours=24')));
+  const html = readFileSync(new URL('../templates/index.html', STATIC), 'utf8');
+  assert.equal((html.match(/\{\{ hours\(\) \}\}/g) || []).length, 2);
+});
+
+test('Health shows the network in megabits, its axis too, and files in bytes', () => {
+  const p = openPage();
+  const row = { ...NET_ROW(1789999960, 48.5, 0.12), db_bytes: 5 * 1048576 };
+  p.run(`RES = ${JSON.stringify(netAnswer({ hours: 3, step: 60, series: [row], now: row }))}`);
+  for (const [lang, title, now, peak] of [['en', 'Network speed, Mb/s', '48.5', '95 Mb/s'],
+    ['fa', 'سرعت شبکه، مگابیت بر ثانیه', '۴۸٫۵', '۹۵ مگابیت بر ثانیه']]) {
+    p.run(`LANG = '${lang}'; drawResources()`);
+    const html = p.$('resCharts').innerHTML, net = html.split('<h3>').find((x) => x.startsWith(title));
+    assert.ok(net, title);
+    assert.ok(net.includes(`<bdi>${now}</bdi>`) && net.includes(`<bdi>${peak}</bdi>`), net);
+    assert.doesNotMatch(net, /[KMG]B/);
+    assert.match(html, /5 MB|۵ MB/);
+    p.run(`const c${lang} = resourceCharts().find((c) => c.lines[0].field === 'net_rx'); drawLines($('net${lang}'), RES, c${lang})`);
+    const axis = [...p.$('net' + lang).innerHTML.matchAll(/text-anchor="end">([^<]*)</g)].map((m) => m[1]);
+    assert.deepEqual(axis, lang === 'fa' ? ['۰', '۶۰'] : ['0', '60']);
+  }
+});
+
+test('the card of the network has its unit over the axis, and every mark a number', () => {
+  const p = openPage();
+  p.run(`LANG = 'en'; NET = ${JSON.stringify(netAnswer())}`);
+  p.run("drawLines($('big'), NET, { title: 'x', lines: NET_LINES(), show: rate, ticks: niceRates, tick: mbits, least: 1, height: 210, left: 40, unit: t('net.unit'), linked: true })");
+  const html = p.$('big').innerHTML;
+  assert.match(html, /<text x="0" y="10">Mb\/s</);
+  assert.deepEqual([...html.matchAll(/text-anchor="end">([^<]*)</g)].map((m) => m[1]), ['0', '10', '20', '30']);
+});
+
+test('without a target the ping card stays in its place and says what to do', () => {
+  const p = openPage();
+  const none = "PING = { ts: 1790000000, hours: 6, step: 120, interval: 10, targets: [] }; drawPing()";
+  p.run(`LANG = 'en'; ${none}`);
+  assert.match(p.$('ovPing').innerHTML, /Nothing is pinged yet[^]*data-go="settings"/);
+  const viewer = openPage({ body: { role: 'viewer' } });
+  viewer.run(`LANG = 'fa'; ${none}`);
+  assert.match(viewer.$('ovPing').innerHTML, /جایی پینگ نمی‌شود/);
+  assert.doesNotMatch(viewer.$('ovPing').innerHTML, /<button/);
+});
+
+test('the ping card is as high with one target as with three', () => {
+  const p = openPage();
+  const high = (n) => n * (p.run(`pingPlotH(${n})`) + 47) + 13;
+  for (const n of [1, 2, 3]) assert.ok(high(n) <= 314 && high(n) > 310, `${n}: ${high(n)}`);
+});
+
+test('the row has the columns of the rows around it, and ping comes first on a phone', () => {
+  const css = readFileSync(new URL('style.css', STATIC), 'utf8');
+  assert.match(css, /"fail comp" "ping net" "chart clients" "feed feed"/);
+  assert.match(css, /"fail" "ping" "net" "chart"/);
+});
+
 const pingTarget = (more) => ({ slot: 1, label: 'Tunnel exit', method: 'icmp', port: 443, enabled: true,
   ok_ms: 80, warn_ms: 150, loss_warn: 2, loss_bad: 10, now: 60, series: [],
   state: { level: 'ok', why: '', value: 60 },
@@ -1206,7 +1359,7 @@ test('a target is named by its label, else its address, else its number in the p
   const bare = pingTarget({ slot: 2, label: '', host: 'game.example.net', method: 'tcp', port: 443 });
   const hidden = pingTarget({ slot: 3, label: '' });
   const { html } = pingPage('en', named, bare, hidden);
-  assert.match(html, /<strong><bdi>Tunnel exit<\/bdi><\/strong>\s*<span class="pg-addr mono">198\.51\.100\.40<\/span>/);
+  assert.match(html, /<strong><bdi>Tunnel exit<\/bdi><\/strong>\s*<span class="pg-word.*<\/span>\s*<span class="pg-addr mono">198\.51\.100\.40<\/span>/);
   assert.match(html, /<strong><bdi>game\.example\.net:443<\/bdi><\/strong>\s*<span class="pg-word/);
   assert.match(html, /<strong><bdi>Target 3<\/bdi>/);
   assert.match(pingPage('fa', hidden).html, /<strong><bdi>مقصد ۳<\/bdi>/);
@@ -1616,7 +1769,7 @@ test('without the history, a new range still draws the ping lanes again', async 
   hour.dataset.h = '24';
   const p = openPage({ body: { history: '' }, all: { '.hour': [hour] } });
   const asked = await p.asked(() => { hour.listeners.click[0](); });
-  assert.deepEqual(asked.map((r) => r.path), ['/api/ping?hours=24']);
+  assert.deepEqual(asked.map((r) => r.path), ['/api/resources?hours=24&fields=net_rx,net_tx', '/api/ping?hours=24']);
 });
 
 test("the live debug view follows the client the server watches, not what is typed", () => {

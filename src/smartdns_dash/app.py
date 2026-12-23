@@ -38,6 +38,7 @@ from . import (
     peer_routes,
     peerapi,
     ping,
+    resources,
     settings_api,
     shortcache,
     viewer,
@@ -664,11 +665,15 @@ def create_app(cfg: Config) -> FastAPI:
 
     @app.get("/api/resources")
     def api_resources(sess: dict = Depends(require_session),
-                      hours: int = 3):
-        if hours not in (3, 24, 168):
-            raise HTTPException(400, "hours must be 3, 24 or 168")
+                      hours: int = 3, fields: str = ""):
+        # 1 and 6 are the Overview's, for its network card.
+        if hours not in (1, 3, 6, 24, 168):
+            raise HTTPException(400, "hours must be 1, 3, 6, 24 or 168")
+        wanted = tuple(fields.split(",")) if fields else resources.FIELDS
+        if not set(wanted) <= set(resources.FIELDS):
+            raise HTTPException(400, "fields: not one of a sample's")
         return {"enabled": cfg.health_enabled, "ts": time.time(),
-                **state.sampler.view(hours)}
+                **state.sampler.view(hours, wanted)}
 
     @app.get("/api/events")
     def api_events(sess: dict = Depends(require_session),

@@ -1,4 +1,4 @@
-/* Ping: how well this server reaches up to three places. The chart on the
+/* Ping: how well this server reaches up to three places. The card on the
  * Overview, above Traffic and on the same time axis, and its Settings card.
  *
  * A lane per target, because each has thresholds of its own. In a lane the
@@ -23,9 +23,13 @@ const pingOld = () => PING_AT > 0 && Date.now() - PING_AT >= PING_STALE_MS;
 
 async function loadPing() {
   const current = asking('ping');
-  const got = await api('/api/ping?hours=' + OV_HOURS).catch(() => null);
+  let failed = '';
+  const got = await api('/api/ping?hours=' + OV_HOURS).catch((e) => { failed = e.message; });
   if (!current()) return;
-  if (!got) { pingAge(); return; }
+  if (!got) {
+    if (PING) pingAge(); else patch($('ovPing'), stateHtml('error', failed));
+    return;
+  }
   PING = got;
   PING_AT = Date.now();
   drawPing();
@@ -179,10 +183,16 @@ function pingHover(el, ax, rows, pauses, tip) {
   });
 }
 
+/* What a lane has besides its plot, the legend and the axis: style.css. */
+const PING_FOOT_H = 35;
+/** One target has the height of three, so the card never changes its own. */
+const pingPlotH = (n) => (PHONE.matches ? Math.floor((420 - PING_FOOT_H) / n) - 74
+  : Math.floor((rowBody() - PING_FOOT_H) / n) - 47);
+
 /** One lane: zones, the spread of the answers, the line, the losses. */
-function drawPingLane(el, x, last) {
+function drawPingLane(el, x, last, n = 1) {
   drawFitting(el, (width) => {
-    const ax = pingAxis(width), top = 4, h = 58, base = top + h, height = base + (last ? 18 : 5);
+    const ax = pingAxis(width), top = 4, h = pingPlotH(n), base = top + h, height = base + (last ? 18 : 5);
     const max = pingTop(x), y = (v) => base - (Math.min(v, max) / max) * h;
     const zones = pingZones(ax, y, x, max), id = (z) => `pg${x.slot}${z.name}`;
     const marks = [0, x.ok_ms, x.warn_ms].filter((v, i) => v < max && (i < 2 || y(x.ok_ms) - y(v) > 11));
@@ -216,24 +226,17 @@ function pingStats(x) {
     + cell(t('pg.jitter'), pingMs(s.jitter)) + cell(t('pg.lost15'), pingPct(st.loss), lost, pingLossHelp(x));
 }
 
-/* Until the first answer: as many lanes as this browser saw last time, so that
-   what is below them is at once where it will stay. */
-(function keepPlace() {
-  const n = Math.min(3, Number(prefs.get('sd_ping_lanes')) || 0);
-  if (!n) return;
-  $('ovPingPane').classList.remove('hidden');
-  $('ovHoursHigh').append($('ovHours'));
-  $('ovPing').innerHTML = `<div class="pg-wait n${n}">${stateHtml('loading', '', n * 4)}</div>`;
-})();
+/** Nobody has chosen a target: the card says where, and stays in its place. */
+function pingNone() {
+  return quietHtml('idle', READONLY ? t('pg.noneSeen') : t('pg.none'),
+    READONLY ? '' : `<button class="link" data-go="settings">${t('pg.choose')}</button>`);
+}
 
 function drawPing() {
-  if (!PING) return;
+  if (!PING) { if (!$('ovPing').innerHTML) patch($('ovPing'), stateHtml('loading', '', 11)); return; }
   const xs = PING.targets.filter((x) => x.enabled);
-  $('ovPingPane').classList.toggle('hidden', !xs.length);
-  prefs.set('sd_ping_lanes', String(xs.length));
-  /* One range for both charts, on the upper one. */
-  $(xs.length ? 'ovHoursHigh' : 'ovHoursLow').append($('ovHours'));
-  if (!xs.length) return;
+  $('pgLegend').classList.toggle('hidden', !xs.length);
+  if (!xs.length) { patch($('ovPing'), pingNone()); return; }
   PING_OLD = pingOld();
   $('pgPauseKey').classList.toggle('hidden', !(PING.down || []).length);
   $('pgEveryNote').textContent = ' · ' + t('pg.legend', { n: num(PING.interval) });
@@ -242,13 +245,14 @@ function drawPing() {
     const day = serverDay(PING.ts) === serverDay(Date.now() / 1000) ? 1 : 99;
     const word = PING_OLD ? t('pg.lastKnown', { w: chartWhen(PING.ts, day) }) : pingWord(x);
     const why = PING_OLD ? pingWord(x) : msg(x.error) || (x.state.why === 'loss' && x.state.loss_next ? pingLossHelp(x) : '');
-    return `<div class="pg-lane" data-row-id="lane${x.slot}"><div class="pg-head">
+    return `<div class="pg-lane" data-row-id="lane${x.slot}"><div class="pg-head"><div class="pg-who">
     <strong><bdi>${esc(pingTitle(x))}</bdi></strong>
-    ${x.label && where ? `<span class="pg-addr mono">${esc(where)}</span>` : ''}
-    <span class="pg-word pg-s-${level}" title="${esc(why)}">${icon(level)} ${word}</span></div>
-    <div class="pg-plot" data-keep></div></div><div class="pg-stats" data-row-id="now${x.slot}">${pingStats(x)}</div>`;
+    <span class="pg-word pg-s-${level}" title="${esc(why)}">${icon(level)} ${word}</span>
+    ${x.label && where ? `<span class="pg-addr mono">${esc(where)}</span>` : ''}</div>
+    <div class="pg-stats">${pingStats(x)}</div></div>
+    <div class="pg-plot" data-keep></div></div>`;
   }).join(''));
-  $('ovPing').querySelectorAll('.pg-plot').forEach((el, i) => drawPingLane(el, xs[i], i === xs.length - 1));
+  $('ovPing').querySelectorAll('.pg-plot').forEach((el, i) => drawPingLane(el, xs[i], i === xs.length - 1, xs.length));
 }
 
 /* ================= Settings ================= */

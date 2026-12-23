@@ -503,6 +503,27 @@ def _seed_audit(store, now: float) -> None:
                     detail=detail, now=at(hours))
 
 
+# Bytes a second, received and sent, at the usual load.
+NET_RX, NET_TX = 2.4e6, 2.6e6
+
+
+class NetworkCards:
+    """Stands in for resources.network: counters that go on where the seeded
+    week ends."""
+
+    def __init__(self):
+        self._at, self._sum = time.time(), [0.0, 0.0]
+        self._rng = random.Random()
+
+    def read(self) -> tuple[int, int]:
+        now = time.time()
+        secs, self._at = max(0.0, now - self._at), now
+        for i, usual in enumerate((NET_RX, NET_TX)):
+            self._sum[i] += (secs * usual * _daily_curve(now)
+                             * self._rng.uniform(0.7, 1.4))
+        return int(self._sum[0]), int(self._sum[1])
+
+
 def _seed_samples(store, now: float, days: int, rng: random.Random) -> None:
     """A week of made-up load that ends at what this machine shows."""
     from .. import resources
@@ -525,8 +546,8 @@ def _seed_samples(store, now: float, days: int, rng: random.Random) -> None:
                                    - 0.4 * left), 1),
             "conntrack": round(14 * load * rng.uniform(0.9, 1.1), 1),
             "conntrack_n": int(36_000 * load),
-            "net_rx": int(2.4e6 * load * rng.uniform(0.7, 1.4)),
-            "net_tx": int(2.6e6 * load * rng.uniform(0.7, 1.4)),
+            "net_rx": int(NET_RX * load * rng.uniform(0.7, 1.4)),
+            "net_tx": int(NET_TX * load * rng.uniform(0.7, 1.4)),
             "self_cpu": round(1.4 * load * rng.uniform(0.7, 1.6), 1),
             "self_mem_bytes": int(8.8e7 * rng.uniform(0.97, 1.05)),
             "db_bytes": int(max(4e6, 3.4e7 - 2.2e6 * left)),

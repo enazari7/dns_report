@@ -4,6 +4,42 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.9.8]
+
+The Overview shows how fast the network is, beside how good it is, and every rate
+is in megabits per second.
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`.
+Nothing changes in dnsdist, unbound or sniproxy, and there are no new config keys.
+Going back to 1.9.7 works.
+
+### Overview
+- **Network quality** (ping) is in the column of "Failing now" and "Traffic", with
+  the same width and edges, so its time axis stands exactly over the one of Traffic.
+- **Network speed** is new beside it, in the column of "Components" and "Busiest
+  clients": received and sent now, on average over the chosen time, and the 7-day
+  peak, with a chart. The two cards are equally high, with one ping target or with
+  three, and on a laptop (1366x768) both are on the first screen.
+- One range (1 h, 6 h, 24 h, 7 d) for the two and for Traffic; it can be chosen on
+  either card. Pointing at a moment in one chart marks it in the others.
+- Without a ping target the card stays in its place and leads to Settings, instead
+  of leaving a gap.
+- On a phone the two stand under each other, ping first, and the page moves less
+  while it loads.
+
+### Units
+- **Rates are in megabits per second** (Mb/s, bytes x 8 / 1,000,000) on the
+  Overview and in Health: values, axis, peaks, tooltips and the table. Before, they
+  were in bytes per second.
+- **Amounts stay in bytes** (KB, MB, GB): what a client or a connection moved,
+  files, the disk. They are now labelled "data volume".
+
+### Under the hood
+- Nothing new is measured: the card reads the samples that are taken once a minute
+  anyway, and only their two network fields. `/api/resources` also takes `hours=1`
+  and `hours=6`, and `fields=`; its numbers are bytes per second as before.
+- The demo simulates the server's network traffic too.
+
 ## [1.9.7]
 
 The release before every server gets the dashboard: a new look, a page that moves

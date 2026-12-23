@@ -229,6 +229,14 @@ document.addEventListener('sd:tab', (e) => {
 });
 
 /* ================= drawing ================= */
+/* The row of the ping lanes and the network's speed: what is under the two
+ * titles is as high in both, however many targets there are, and is there from
+ * the start (style.css, --lanes and --speed). Lower on a laptop, where it has
+ * to fit; on a phone they stand under each other. */
+const LAPTOP = matchMedia('(min-width: 821px) and (max-width: 1400px)');
+const PHONE = matchMedia('(max-width: 640px)');
+const rowBody = () => (LAPTOP.matches ? 294 : 336);
+const NET_TABLE_H = 84;
 const STRIP_GOES_TO = ['overview', 'traffic', 'events'];
 
 function drawStrip() {
@@ -302,13 +310,87 @@ function drawComponents() {
   $('ovComp').querySelectorAll('[data-laststop]').forEach((b) => { b.onclick = () => showLastStop(b.dataset.laststop); });
 }
 
+/* ================= the network's speed ================= */
+/* What Health > Network speed shows, beside the ping lanes and over their
+ * range: the samples that are taken once a minute anyway. */
+let NET = null;             // GET /api/resources, its two network fields
+let NET_AT = 0;             // when it came
+let NET_ERROR = '';
+const NET_OLD_S = 180;      // a sample older than this is not "now"
+const NET_LINES = () => [{ field: 'net_rx', name: t('res.rx') }, { field: 'net_tx', name: t('res.tx') }];
+
+async function loadNet() {
+  const current = asking('net');
+  try {
+    const got = await api(`/api/resources?hours=${OV_HOURS}&fields=net_rx,net_tx`);
+    if (!current()) return;
+    NET = got;
+    NET_AT = Date.now();
+    NET_ERROR = '';
+  } catch (e) {
+    if (!current()) return;
+    NET_ERROR = e.message;    // the next round tries again
+  }
+  drawNet();
+}
+
+/** The mean over the range that is shown; null without a sample. */
+function netAverage(rows, field) {
+  const known = rows.map((r) => r[field]).filter((v) => v != null);
+  return known.length ? known.reduce((a, b) => a + b, 0) / known.length : null;
+}
+
+function netTable() {
+  const now = NET.now, age = now ? NET.ts - now.ts + (Date.now() - NET_AT) / 1000 : 0, old = age > NET_OLD_S;
+  const cell = (v, cls, more) => `<td class="${cls}" title="${esc(rate(v) + (more || ''))}"><b><bdi>${v == null ? '—' : mbits(v)}</bdi></b></td>`;
+  return `<table class="nt"><thead><tr><td>${t('net.unit')}</td><th>${t('net.now')}</th><th>${t('pg.avg')}</th><th>${t('net.peak')}</th></tr></thead>
+    <tbody>${NET_LINES().map((l, i) => {
+    const peak = NET.peaks[l.field];
+    return `<tr data-row-id="${l.field}"><th><i class="key ${i ? 'sw-to' : 'sw-from'}"></i>${esc(l.name)}</th>
+      ${cell(now && !old ? now[l.field] : null, 'nt-now', old ? '. ' + t('pg.lastKnown', { w: chartWhen(now.ts, 99) }) : '')}
+      ${cell(netAverage(NET.series, l.field), '')}
+      ${cell(peak && peak.value, '', peak ? ` (${chartWhen(peak.ts, 99)})` : '')}</tr>`;
+  }).join('')}</tbody></table><div class="nt-plot" data-keep></div>`;
+}
+
+function drawNet() {
+  const el = $('ovNet');
+  /* Neither data nor an error of another range under the one that is chosen. */
+  if (!NET || (NET_ERROR && NET.hours !== OV_HOURS)) {
+    patch(el, stateHtml(NET_ERROR ? 'error' : 'loading', NET_ERROR, 9));
+    return;
+  }
+  const known = NET.series.some((r) => r.net_rx != null);
+  if (!known) {
+    patch(el, stateHtml('empty', !NET.enabled ? t('hc.off') : NET.series.length ? t('res.none') : t('res.wait')));
+    return;
+  }
+  patch(el, netTable());
+  /* The averages end with the last five minutes that are saved: up to now. */
+  const last = NET.series[NET.series.length - 1];
+  const series = NET.now && NET.now.ts > last.ts ? [...NET.series, NET.now] : NET.series;
+  drawLines(el.querySelector('.nt-plot'), { ...NET, series }, { title: `${t('net.title')}, ${t('net.unit')}`,
+    lines: NET_LINES(), show: rate, ticks: niceRates, tick: mbits, least: 0.1 * MBIT,
+    height: (PHONE.matches ? 300 : rowBody()) - NET_TABLE_H, left: 40, right: 6, unit: t('net.unit'), linked: true });
+}
+
+const netNow = poll(60000, ['overview'], loadNet);
+document.addEventListener('sd:tab', (e) => {
+  if (e.detail !== 'overview') return;
+  if (Date.now() - NET_AT >= 60000) netNow(); else drawNet();
+});
+
 const OV_CHART_H = 222;     // with its legend, what style.css keeps free for it
 
-function drawOvTraffic() {
+function showHours() {
   document.querySelectorAll('.hour').forEach((b) => {
     b.classList.toggle('active', +b.dataset.h === OV_HOURS);
     b.setAttribute('aria-pressed', String(+b.dataset.h === OV_HOURS));
   });
+}
+
+function drawOvTraffic() {
+  showHours();
   if (!HISTORY_ENABLED) {
     $('ovChart').innerHTML = stateHtml('empty', t('traffic.historyOff'));
     patch($('ovClients'), emptyRow(4, t('traffic.historyOff')));
@@ -350,7 +432,7 @@ function drawOvFeed() {
 }
 
 function drawAll() {
-  drawStrip(); drawProblems(); drawFailing(); drawComponents(); drawOvTraffic(); drawOvFeed();
+  drawStrip(); drawProblems(); drawFailing(); drawComponents(); drawNet(); drawOvTraffic(); drawOvFeed();
   $('phoneTab').textContent = TAB ? tabTitle() : '';
 }
 
@@ -366,13 +448,16 @@ document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-go]');
   if (b) showTab(b.dataset.go);
 });
-/* One range for the ping lanes and the Traffic chart: without the history
-   there is no Traffic chart, and the lanes are drawn again all the same. */
+/* One range for the ping lanes, the network's speed and the Traffic chart,
+   whichever of the two switches is pressed. Without the history there is no
+   Traffic chart, and the lanes are drawn again all the same. */
 document.querySelectorAll('.hour').forEach((b) => b.addEventListener('click', () => {
   OV_HOURS = +b.dataset.h;
   OV_TRAFFIC_ERROR = '';
   /* Not at once: an answer that comes soon changes the chart in place. */
   if (HISTORY_ENABLED) setTimeout(() => { if (OV_TRAFFIC && OV_TRAFFIC.hours !== OV_HOURS) drawOvTraffic(); }, 300);
+  showHours();
+  loadNet();
   if (HISTORY_ENABLED) loadOverviewTraffic(); else announce('traffic');
 }));
 

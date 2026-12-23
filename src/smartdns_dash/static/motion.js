@@ -146,7 +146,7 @@ function patchNode(a, b) {
 
 /* ================= numbers ================= */
 /* Where a changed number is worth seeing change. */
-const ROLLING = '.pg-stats b, .lg-nums b, .lg-tile b, .cell strong, .cell-sub, .now strong';
+const ROLLING = '.pg-stats b, .nt b, .lg-nums b, .lg-tile b, .cell strong, .cell-sub, .now strong';
 const NUMBER = /[0-9۰-۹][0-9۰-۹.,٬٫:]*/g;
 
 /** The digits of `node` that differ from those of `was` roll in. The text is

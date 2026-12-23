@@ -452,9 +452,10 @@ async def _record_once(cfg, w, rng, started: float, last: int | None,
 
 def run(port: int | None = None, clients: int = 12, rate: float = 8.0,
         trouble: bool = False) -> int:
-    from .. import ping, preflight, update
+    from .. import ping, preflight, resources, update
     from ..__main__ import main
     from ..sources import dnsdist
+    from .world import NetworkCards
 
     if not os.path.isdir("/proc/self"):
         print("the demo needs Linux (on Windows, run it inside WSL)",
@@ -483,6 +484,8 @@ def run(port: int | None = None, clients: int = 12, rate: float = 8.0,
         update.unavailable = lambda: None
         # Nor its name: a screenshot of the demo shows nothing real.
         socket.gethostname = lambda: "demo-dns-01"
+        # The seeded week goes on, instead of this machine's own traffic.
+        resources.network = NetworkCards().read
         # Port 53 belongs to a real server, if there is one here.
         dnsdist.DNS_PORT = demo.dns.port
         print(f"""

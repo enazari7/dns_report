@@ -49,7 +49,7 @@ explanation sits behind the **?** beside its title.
 
 | Menu | Panel | What it answers |
 |---|---|---|
-| **Overview** | | The first screen: what is failing now, the state of every component, network quality, traffic, the latest connections and the busiest clients. |
+| **Overview** | | The first screen: what is failing now, the state of every component, network quality and speed, traffic, the latest connections and the busiest clients. |
 | **Traffic** | Live | Merged tail of `https_access.log` and `http_access.log`, streamed over SSE. Rows flagged when the origin is `NONE` or the SNI is empty. |
 | | By client | Bandwidth and connection counts over time, top clients and top destinations. Inline SVG, no chart library. |
 | **Domains** | Domain list | Every active suffix, plus duplicates, unparsable lines, and entries already covered by a broader suffix. Adding, disabling, removing duplicates and commenting out covered entries go through the guarded flow. |
@@ -173,6 +173,10 @@ latency, red where packets were lost.
 A packet every 10 seconds to each (5 to 60 can be set), ICMP or a TCP connect,
 from the address you choose if the server has several. It costs the dashboard
 about 13 seconds of CPU time and 0.1 MB of disk a day for three targets.
+
+Beside it, **Network speed** (since 1.9.8) shows what the server's network cards
+receive and send, in megabits per second. Rates are always in Mb/s; amounts of data
+are in KB, MB or GB.
 
 The badge, the big number and the event say the same thing: the median of the
 last three finished minutes, and a level changes only once it has lasted three

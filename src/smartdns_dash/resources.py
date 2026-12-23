@@ -299,29 +299,36 @@ class Sampler:
             return None
         return sum(rows) / len(rows)
 
-    def view(self, hours: int) -> dict:
+    def view(self, hours: int, fields: tuple[str, ...] = FIELDS) -> dict:
         """For the charts: the series, the last value, the week's peaks, and
-        when the dashboard was off."""
+        when the dashboard was off. With `fields` only those, for a chart that
+        needs two of them."""
         now = time.time()
         # About as many points as a chart has room for.
         step = 60 if hours <= 3 else 300 if hours <= 24 else 1800
         unsaved = list(self._unsaved)
         if not self.store.enabled:
             unsaved = list(self.recent)
-            rows = unsaved if step == 60 else averaged(unsaved, step)
+            rows = (unsaved if step == 60
+                    else averaged(unsaved, step, fields))
         else:
-            rows = self.store.samples(now - hours * 3600, step)
+            rows = self.store.samples(now - hours * 3600, step, fields)
             if step == 60 and unsaved:
                 rows = [r for r in rows
                         if r["ts"] < unsaved[0]["ts"]] + unsaved
         peaks = self.store.sample_peaks(now - 7 * 86400)
         for r in unsaved:
-            for f in FIELDS:
+            for f in fields:
                 if r[f] is not None and r[f] > (peaks.get(f) or {"value": -1}
                                                 )["value"]:
                     peaks[f] = {"value": r[f], "ts": r["ts"]}
-        return {"hours": hours, "step": step, "series": rows,
-                "now": self.recent[-1] if self.recent else None,
+        recent = self.recent[-1] if self.recent else None
+        if fields != FIELDS:
+            keep = ("ts", *fields)
+            rows = [{f: r[f] for f in keep} for r in rows]
+            recent = recent and {f: recent[f] for f in keep}
+            peaks = {f: p for f, p in peaks.items() if f in fields}
+        return {"hours": hours, "step": step, "series": rows, "now": recent,
                 "down": self.store.pauses(now - hours * 3600, now),
                 "peaks": peaks, "limits": {
                     **self.limits, "mem_total": memory()["total"],
@@ -329,14 +336,15 @@ class Sampler:
                     "cores": os.cpu_count()}}
 
 
-def averaged(rows: list[dict], step: int) -> list[dict]:
+def averaged(rows: list[dict], step: int,
+             fields: tuple[str, ...] = FIELDS) -> list[dict]:
     groups: dict[int, list[dict]] = {}
     for r in rows:
         groups.setdefault(r["ts"] // step * step, []).append(r)
     out = []
     for ts, group in sorted(groups.items()):
         row: dict = {"ts": ts}
-        for f in FIELDS:
+        for f in fields:
             known = [r[f] for r in group if r[f] is not None]
             row[f] = round(sum(known) / len(known), 2) if known else None
         out.append(row)

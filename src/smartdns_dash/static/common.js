@@ -70,6 +70,7 @@ const FMT = {
   s: ['%n s', '%n ثانیه'], min: ['%n min', '%n دقیقه'], h: ['%n h', '%n ساعت'],
   day: ['%n day', '%n روز'], days: ['%n days', '%n روز'],
   pct: ['%n%', '%n٪'], pctLess: ['<%n%', 'کمتر از %n٪'], ms: ['%n ms', '%n ms'],
+  rate: ['%n Mb/s', '%n مگابیت بر ثانیه'], rateLess: ['<%n Mb/s', 'کمتر از %n مگابیت بر ثانیه'],
   months: [['Jan', 'ژانویه'], ['Feb', 'فوریه'], ['Mar', 'مارس'], ['Apr', 'آوریل'], ['May', 'مه'],
     ['Jun', 'ژوئن'], ['Jul', 'ژوئیه'], ['Aug', 'اوت'], ['Sep', 'سپتامبر'], ['Oct', 'اکتبر'],
     ['Nov', 'نوامبر'], ['Dec', 'دسامبر']],
@@ -115,6 +116,21 @@ function bytes(n) {
   if (v >= 1024 && i < units.length - 1) { v = round1(v / 1024); i++; }
   const s = `${num(Math.sign(n) * v, { useGrouping: false })} ${units[i]}`;
   return LANG === 'fa' ? ltr(s) : s;
+}
+
+/* The network is measured in bytes a second and shown in megabits a second,
+ * the unit of links and providers: x 8 / 1,000,000. What is an amount and not
+ * a rate (a client's traffic, a file, the disk) stays in bytes(). */
+const MBIT = 1e6 / 8;
+/** The number alone: 0.12, 48.5, 940. Two decimals below one, none from 100. */
+function mbits(n) {
+  const v = n / MBIT, k = v < 0.995 ? 100 : v < 99.95 ? 10 : 1;
+  return num(Math.round(v * k) / k);
+}
+/** Bytes a second, as megabits: 48.5 Mb/s. A little is not written as nothing. */
+function rate(n) {
+  if (n == null || !isFinite(n)) return '—';
+  return n > 0 && n / MBIT < 0.005 ? fmtWord('rateLess', num(0.01)) : fmtWord('rate', mbits(n));
 }
 
 /** A percentage of 0 to 100. A little is not written as nothing. */
