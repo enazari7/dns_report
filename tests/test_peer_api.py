@@ -8,6 +8,7 @@ at the other's app instead of the network: nothing leaves this machine.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 import json
 import os
@@ -292,6 +293,20 @@ def test_pairing_puts_each_on_the_others_allow_list_and_firewall(two):
     two.b.client.post("/api/settings/peer/unpair", headers=two.b.h)
     assert two.b.cfg.allow_ips == [OPERATOR]
     assert two.ufw[B_PORT].ours() == {OPERATOR}
+
+
+def test_a_pairing_never_leaves_an_empty_allow_list(cfg):
+    """An empty one lets everybody in. The page never leaves the other server
+    alone on it; a hand may."""
+    c = dataclasses.replace(cfg, allow_ips=["192.0.2.2"], peer_enabled=True,
+                            peer_added_allow="192.0.2.2")
+    plain, _ = peerapi.unpair_changes(c)
+    assert ("server", "allow_ips", "127.0.0.1") in plain
+    # Paired anew, from another address.
+    plain, _ = peerapi.pair_changes(c, "192.0.2.3", 9443, "B", "s", "http",
+                                    "b", "")
+    assert ("server", "allow_ips", "192.0.2.3") in plain
+    assert ("peer", "added_allow", "192.0.2.3") in plain
 
 
 def test_an_address_that_was_allowed_before_stays_after_unpairing(two):

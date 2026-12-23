@@ -386,8 +386,8 @@ def pair_changes(cfg, host: str, port: int, name: str, secret: str,
     allow = [a for a in before if not (old and old != host
                                        and a.strip() == old)]
     added = old if old == host else ""
-    if before and not configmod.allowed_client(
-            dataclasses.replace(cfg, allow_ips=allow), host):
+    if before and not (allow and configmod.allowed_client(
+            dataclasses.replace(cfg, allow_ips=allow), host)):
         allow.append(host)
         added = host
     now = time.time() if now is None else now
@@ -405,7 +405,9 @@ def pair_changes(cfg, host: str, port: int, name: str, secret: str,
 
 def unpair_changes(cfg) -> tuple[list, list]:
     """What unpairing writes: (plain, secret). The address that pairing put
-    on the allow-list goes again; one that was there before stays."""
+    on the allow-list goes again; one that was there before stays. If it was
+    the only one, this machine takes its place: an empty list lets everybody
+    in."""
     plain = [("peer", k, "") for k in PAIR_KEYS
              if k not in ("api_secret", "scheme", "port")]
     plain += [("peer", "api_port", "0"), ("peer", "api_scheme", "http")]
@@ -413,7 +415,8 @@ def unpair_changes(cfg) -> tuple[list, list]:
         allow = [a for a in cfg.allow_ips
                  if a.strip() != cfg.peer_added_allow]
         if allow != list(cfg.allow_ips):
-            plain.insert(0, ("server", "allow_ips", ", ".join(allow)))
+            plain.insert(0, ("server", "allow_ips",
+                             ", ".join(allow) or "127.0.0.1"))
     return plain, [("peer", "api_secret", "")]
 
 

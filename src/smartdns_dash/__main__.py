@@ -702,9 +702,8 @@ def _rewrite(cfg, args, todo: list, password: str | None,
     paired = bool(args.new_identity and cfg.peer_api_secret)
     if paired:
         plain, secret = peerapi.unpair_changes(cfg)
-        # An empty allow-list lets everybody in: not by way of unpairing.
-        dropped = [(s, k, v or expose.LOOPBACK if k == "allow_ips" else v)
-                   for s, k, v in plain + secret if (s, k) not in said]
+        dropped = [(s, k, v) for s, k, v in plain + secret
+                   if (s, k) not in said]
         print("  [peer] pairing = (removed - it was the original server's; "
               "pair this one: smartdns-dashboard peer pair)")
         for _, k, v in dropped:

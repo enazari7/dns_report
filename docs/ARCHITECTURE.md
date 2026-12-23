@@ -84,7 +84,8 @@ src/smartdns_dash/
 ├── settings_api.py  the Settings panel's routes
 ├── expose.py        where it listens, who may connect, which proxy is trusted:
 │                    what `reconfigure`, the installer and Settings change
-├── firewall.py      the ufw rules for the dashboard's own port
+├── firewall.py      the ufw rules for the dashboard's own port, and what ufw and
+│                    iptables do with it (read in order)
 ├── addresses.py     which public and local address is ours
 ├── identity.py      noticing a clone, and giving it its own identity
 ├── oplock.py        one at a time: updates, install.py and the commands that

@@ -36,11 +36,13 @@ Going back to 1.9.6 works.
 ### Fleet
 - **"Is this server ready?"** `smartdns-dashboard doctor` ends with fifteen lines:
   ready, look at this, or not ready, each with what to do. `doctor --ready` prints
-  only that, `--json` in one line for a loop over many servers. It only reads. The
-  installer shows it at the end.
+  only that, `--json` in one line for a loop over many servers. It only reads. It
+  asks the running dashboard for its version, reads firewall rules in their order,
+  and says so when something cannot be judged. The installer shows it at the end.
 - **Clones:** `reconfigure --new-identity` asks for this machine's address when the
   copied one is not here, cleans up the copied pairing, and turns the original's
-  other server off (its address is kept).
+  other server off (its address is kept). It also stops a dashboard that is between
+  two tries to start.
 - **Pairing says what the firewall needs,** and gives the paired server a ufw rule
   of its own, for the dashboard's port only. It goes when the pair is undone. A
   rule somebody else made is never changed.
@@ -95,6 +97,7 @@ Going back to 1.9.6 works.
 - The allow-list and `config.ini` are the old file or the new one at every moment,
   also when the disk is full or the power goes; so are their backups.
 - What the read-only account is shown, and input that no page sends.
+- Undoing a pairing, or pairing anew, never leaves an empty allow-list.
 
 ## [1.9.6]
 
