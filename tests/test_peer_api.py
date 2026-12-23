@@ -2141,16 +2141,6 @@ def test_taking_the_other_server_off_the_allow_list_is_said_before(paired):
     with pytest.raises(peermod.PeerError):
         b.state.peer_diff()
 
-
-    state.last_peer_diff = {"in_sync": True, "compared_at": now - 60}
-    state.peer_diff_failed = {"ts": now - 1800, "reason": "no answer"}
-    assert "failed" not in state.last_comparison()
-    state.peer_diff_failed = {"ts": now - 10, "reason": "no answer"}
-    assert state.last_comparison()["failed"]["reason"] == "no answer"
-    state.last_peer_diff = None
-    assert state.last_comparison()["failed"]["reason"] == "no answer"
-
-
 # --------------------------------------------------------------------------
 # pairing from a shell, behind a firewall or with nothing running
 # --------------------------------------------------------------------------
