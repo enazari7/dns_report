@@ -205,11 +205,7 @@ class Plan:
     view: str
     query: store.Query
     work: Callable[[Cancel, Progress], dict]
-    filters: Filters = Filters()
-    offset: int = 0             # the first row, of rows
-    archive: bool = False       # a domain profile with the archived days
-    at: int = 0                 # of a complaint: the moment,
-    window: int = 0             # and the seconds on each side of it
+    what: str                   # for the audit log
 
 
 def _asked_complaint(body: dict) -> tuple[int, int]:
@@ -217,6 +213,12 @@ def _asked_complaint(body: dict) -> tuple[int, int]:
     window = body.get("window")
     return parse_local(str(body.get("at") or "")), window \
         if window in views.COMPLAINT_WINDOWS else views.COMPLAINT_WINDOW_S
+
+
+def _what(q: store.Query, f: Filters) -> str:
+    return (f"ip={q.ip or '*'} domain={q.domain or '*'} "
+            f"from={search._local(q.t0)} to={search._local(q.t1)} "
+            f"{f.describe()}")
 
 
 def plan(cfg: Config, body: dict, now: float | None = None) -> Plan:
@@ -236,7 +238,10 @@ def plan(cfg: Config, body: dict, now: float | None = None) -> Plan:
             raise search.BadQuery("A complaint needs the address.",
                                   "برای شکایت آدرس لازم است.")
         return Plan(view, q, lambda c, p: complaint(
-            cfg, q.ip, at, window, q.domain, c, p), at=at, window=window)
+            cfg, q.ip, at, window, q.domain, c, p), (
+            f"complaint ip={q.ip} at={search._local(at)} "
+            f"+-{window // 60} min" + (f" site={q.domain}" if q.domain
+                                       else "")))
     q = search.make_query(ip, domain, *time_range(body, now))
     if view == "ip" and not q.ip:
         raise search.BadQuery("An address profile needs the address.",
@@ -244,17 +249,19 @@ def plan(cfg: Config, body: dict, now: float | None = None) -> Plan:
     if view == "domain" and not q.domain:
         raise search.BadQuery("A domain profile needs the domain.",
                               "نمای دامنه به دامنه نیاز دارد.")
+    what = f"{view} {_what(q, f)}"
     if view == "ip":
-        return Plan(view, q, lambda c, p: ip_profile(cfg, q, f, c, p), f)
+        return Plan(view, q, lambda c, p: ip_profile(cfg, q, f, c, p), what)
     if view == "domain":
         arch = body.get("archive") is True
         return Plan(view, q, lambda c, p: domain_profile(
-            cfg, q, f, c, p, arch), f, archive=arch)
+            cfg, q, f, c, p, arch), what + (" with archive" if arch else ""))
     if view == "slice":
         return Plan(view, q, lambda c, p: time_slice(cfg, q, f, c, p, paging),
-                    f)
-    return Plan(view, q, lambda c, p: rows(cfg, q, f, c, p, paging), f,
-                paging.offset)
+                    what)
+    return Plan(view, q, lambda c, p: rows(cfg, q, f, c, p, paging),
+                what + (f", rows from {paging.offset}" if paging.offset
+                        else ""))
 
 
 # -- the same as a CSV --------------------------------------------------------
@@ -262,7 +269,8 @@ def plan(cfg: Config, body: dict, now: float | None = None) -> Plan:
 @dataclass(frozen=True)
 class ExportPlan:
     query: store.Query
-    filters: Filters
+    keep: Callable[[dict], bool]
+    what: str                   # for the audit log
 
 
 def plan_export(cfg: Config, body: dict, now: float | None = None
@@ -278,7 +286,7 @@ def plan_export(cfg: Config, body: dict, now: float | None = None
     else:
         q = search.make_query(ip, str(body.get("domain") or ""),
                               *time_range(body, now))
-    return ExportPlan(q, f)
+    return ExportPlan(q, f.keep, _what(q, f))
 
 
 def export(cfg: Config, jobs: search.Jobs, owner: str, p: ExportPlan
@@ -286,7 +294,6 @@ def export(cfg: Config, jobs: search.Jobs, owner: str, p: ExportPlan
     """Started: `next()` until it is None is the whole file, from the lines
     that say what the log does not have of the range to one that says why it
     ended before its end."""
-    return search.Export(jobs, owner, cfg.activity_dir, p.query,
-                         p.filters.keep,
+    return search.Export(jobs, owner, cfg.activity_dir, p.query, p.keep,
                          said=lambda: [g.text["en"] for g in
                                        _gaps(cfg, p.query)])

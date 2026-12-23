@@ -980,7 +980,7 @@ def test_no_interface_to_find_is_said_and_the_config_can_name_it():
 ENODEV = "cannot open the network capture on ens9: [Errno 19] No such device"
 
 
-def _refuse(cfg, ours=frozenset(), capture=None, where=None):
+def _refuse(cfg, ours=frozenset(), capture=None, where=None, some=False):
     from smartdns_dash.activity import interfaces as itf
     e = cap.CaptureError(ENODEV)
     e.where = itf.Choice(["ens9"], itf.FROM_CONFIG)

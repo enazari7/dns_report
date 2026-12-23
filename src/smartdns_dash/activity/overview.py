@@ -711,7 +711,7 @@ def _card_problems(h: dict) -> list[dict]:
     out = []
     if h["state"] != "recording":
         return out
-    if h["no_card"]:
+    if h.get("no_card"):
         # Each with its reason, as the system gives it.
         most = f"حداکثر {i18n.fa(CARDS_MAX)} کارت هم‌زمان ثبت می‌شوند"
         en = ", ".join(f"{n} ({why})" for n, why in h["no_card"].items())
