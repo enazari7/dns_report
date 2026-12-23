@@ -106,7 +106,11 @@ def test_async_routes_do_no_blocking_work_on_the_event_loop():
         for node in ast.walk(fn):
             if isinstance(node, ast.Call):
                 name = _name(node.func)
-                if name in BLOCKING or name.startswith("state.store."):
+                if name == "asked":         # it calls the read it is given
+                    name = _name(node.args[0])
+                if name in BLOCKING or name.startswith("state.store.") or (
+                        name.startswith("reads.") and name not in (
+                            "reads.lookup_of", "reads.own_resolver")):
                     found.append(f"{fn.name}: {name}() line {node.lineno}")
     assert found == []
 

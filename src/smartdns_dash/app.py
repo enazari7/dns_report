@@ -13,6 +13,7 @@ import os
 import re
 import secrets
 import time
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request, Response
@@ -44,7 +45,8 @@ from . import (
 from . import config as configmod
 from . import probe as probemod
 from .config import Config
-from .sources import dnsdist as dd
+from .reads import BadArgument, Reads, in_persian
+from .reads import plausible_ip as _plausible_ip
 from .sources import domains as dom
 from .sources import peer as peermod
 from .sources import portwatch as pwmod
@@ -71,10 +73,6 @@ def minutes_said(n: int, lang: str) -> str:
     if lang == "fa":
         return f"{i18n.fa(n)} دقیقهٔ"
     return "1 minute" if n == 1 else f"{n} minutes"
-
-# The audit rows of the Logs place (activity_routes): what was searched for,
-# exported or downloaded.
-LOGS_AUDIT = "logs:"
 
 # A refused CSRF token is written down under the action's own name where it
 # has one; otherwise under its path, as a viewer's refusal is.
@@ -163,6 +161,7 @@ def create_app(cfg: Config) -> FastAPI:
     # A few seconds of the answers that start a process on every call. Not
     # over a change of the list: they were of the one before.
     recent = shortcache.Recent(5)
+    reads = Reads(cfg, state, recent)
     state.after_change = recent.clear
     templates = Jinja2Templates(directory=os.path.join(HERE, "templates"))
     templates.env.filters["fa_digits"] = i18n.fa
@@ -282,6 +281,13 @@ def create_app(cfg: Config) -> FastAPI:
 
     def is_viewer(sess: dict) -> bool:
         return sess.get("r") == "viewer"
+
+    def asked(read: Callable, *args):
+        """One of `reads`; an argument it refuses is the caller's mistake."""
+        try:
+            return read(*args)
+        except BadArgument as exc:
+            raise HTTPException(exc.status, exc.msg) from None
 
     async def shown(sess: dict, kind: str, data):
         """`data` as this session may see it (see viewer.py)."""
@@ -609,16 +615,7 @@ def create_app(cfg: Config) -> FastAPI:
     # -- groups --------------------------------------------------------
     @app.get("/api/groups")
     def api_groups(sess: dict = Depends(require_session)):
-        pf = dom.parse(cfg.domains)
-        return {
-            "groups": pf.groups(),
-            "ungrouped": pf.ungrouped_count(),
-            "disabled": [{"suffix": e.suffix, "lineno": e.lineno,
-                          "group": e.group, "comment": e.comment}
-                         for e in pf.disabled],
-            "error": pf.error,
-            "howto": i18n.GROUP_HOWTO,
-        }
+        return reads.groups()
 
     # -- history, charts, events ---------------------------------------
     @app.get("/api/history")
@@ -628,23 +625,7 @@ def create_app(cfg: Config) -> FastAPI:
     @app.get("/api/traffic")
     def api_traffic(sess: dict = Depends(require_session),
                     hours: float = 6, client_ip: str = ""):
-        hours = max(0.25, min(float(hours), 24 * 30))
-        if client_ip and not _plausible_ip(client_ip):
-            raise HTTPException(400, i18n.NOT_AN_IP)
-        return {
-            "hours": hours,
-            "ts": time.time(),          # the charts end now, by this clock
-            "client_ip": client_ip,
-            "bucket_seconds": _bucket_seconds(),
-            "series": state.store.traffic_series(hours, client_ip),
-            # Not a pause of which the proxy's logs told afterwards.
-            "down": state.store.traffic_pauses(time.time() - hours * 3600,
-                                               time.time()),
-            "top_clients": state.store.top_talkers(hours),
-            "top_snis": state.store.top_snis(hours),
-            "problem_rate": state.store.problem_rate(minutes=hours * 60),
-            "disclaimer": i18n.NOT_ACCOUNTING,
-        }
+        return asked(reads.traffic, hours, client_ip)
 
     # -- health checks -------------------------------------------------
     @app.get("/api/health")
@@ -690,15 +671,7 @@ def create_app(cfg: Config) -> FastAPI:
     @app.get("/api/events")
     def api_events(sess: dict = Depends(require_session),
                    limit: int = 100, open_only: bool = False):
-        limit = max(1, min(int(limit), 500))
-        got = {
-            "enabled": cfg.alerts_enabled,
-            "open": state.store.open_events(),
-            "recent": [] if open_only else state.store.recent_events(limit),
-            "summary": state.alert_summary,
-            "notifiers": [n.name for n in state.notifiers if n.enabled()],
-            "min_severity": cfg.alerts_min_severity,
-        }
+        got = reads.events(limit, open_only)
         return seen.view("events", got) if is_viewer(sess) else got
 
     @app.post("/api/events/ack")
@@ -724,32 +697,18 @@ def create_app(cfg: Config) -> FastAPI:
                   limit: int = 200, action: str = "", who: str = ""):
         # What was looked up in the activity log is not for the read-only
         # account, whoever looked.
-        got = {
-            "entries": state.store.audit_log(
-                max(1, min(int(limit), 1000)), action=action.strip(),
-                actor=who.strip(), hide_prefix=(
-                    LOGS_AUDIT if is_viewer(sess) else "")),
-            "history_enabled": state.store.enabled,
-        }
+        got = reads.audit(limit, action, who, hide_logs=is_viewer(sess))
         if is_viewer(sess):
             got = seen.view("audit", {**got, "who": who.strip()})
         # Of what this account is shown: nothing that was left out comes back.
-        for row in got["entries"]:
-            if fa := i18n.other_words(row.get("detail") or ""):
-                row["detail_fa"] = fa
+        in_persian(got["entries"])
         return got
 
     @app.get("/api/registry")
     def api_registry(sess: dict = Depends(require_session),
                      limit: int = 300, contains: str = "",
                      upstream_only: bool = False):
-        pf = dom.parse(cfg.domains)
-        rows = state.store.domains_seen(max(1, min(int(limit), 2000)),
-                                        contains.strip(), upstream_only)
-        for r in rows:
-            r["matched_suffix"] = dom.match_suffix(r["name"], pf)
-        return {"domains": rows, "history_enabled": state.store.enabled,
-                "disclaimer": i18n.NOT_ACCOUNTING}
+        return reads.registry(limit, contains, upstream_only)
 
     # -- probe ---------------------------------------------------------
     @app.post("/api/probe")
@@ -921,140 +880,29 @@ def create_app(cfg: Config) -> FastAPI:
                          limit: int = 300):
         """The combined view: proxied traffic and unproxied queries for one
         client, side by side. This is the primary debugging workflow."""
-        if not _plausible_ip(client_ip):
-            raise HTTPException(400, i18n.NOT_AN_IP)
-        proxied_rows = state.recent(limit=limit, client_ip=client_ip)
-        grep = (state.grepq_cache.get(client_ip)
-                if client_ip in state.watches.clients() else None)
-        if grep is None:
-            # Every call would ask dnsdist again: a moment's answer is kept.
-            grep = await asyncio.to_thread(
-                recent.get, ("grepq", client_ip),
-                lambda: state.grepq(client_ip))
-
-        state.mark_seen(grep.get("unproxied", []), proxied_rows)
-        return await shown(sess, "client", {
-            "client_ip": client_ip,
-            "proxy_rows": proxied_rows,
-            "grepq": grep,
-            "proxy_sni_count": len({r["sni"] for r in proxied_rows
-                                    if r["sni"]}),
-            "permitted_hint": i18n.PERMITTED_HINT,
-        })
+        return await shown(sess, "client", await asyncio.to_thread(
+            asked, reads.client, client_ip, limit))
 
     @app.get("/api/domains")
     def api_domains(sess: dict = Depends(require_session)):
-        pf = dom.parse(cfg.domains)
-        return {
-            "path": cfg.domains,
-            "error": pf.error,
-            "mtime": pf.mtime,
-            "entries": [{"lineno": e.lineno, "suffix": e.suffix,
-                         "comment": e.comment} for e in pf.entries],
-            "duplicates": pf.duplicates,
-            "invalid": pf.invalid,
-            "redundant": pf.redundant(),
-        }
+        return reads.domains()
 
     @app.get("/api/lookup")
     async def api_lookup(name: str, sess: dict = Depends(require_session),
                          resolver: str = ""):
-        target = dom.normalize(name)
-        if not dom.valid_hostname(target):
-            raise HTTPException(400, i18n.invalid_hostname(target))
-        pf = await asyncio.to_thread(dom.parse, cfg.domains)
-        matched = dom.match_suffix(target, pf)
-        own = cfg.resolved_local_ip or "127.0.0.1"
-        server = resolver.strip() or own
-        if not _plausible_ip(server):
-            raise HTTPException(400, i18n.RESOLVER_NOT_IP)
-        if is_viewer(sess) and resolver.strip() and not (
-                await may_name(server, own)):
+        ro = is_viewer(sess)
+        target, server = asked(reads.lookup_of, name, resolver)
+        if ro and resolver.strip() and not (
+                await may_name(server, reads.own_resolver())):
             raise HTTPException(403, i18n.LOOKUP_RESOLVER)
-
-        def dig_all() -> dict:
-            return {qtype: dd.dig(target, server, qtype)
-                    for qtype in ("A", "AAAA", "HTTPS")}
-        # By the list too, which may be changed by hand: an answer from
-        # before is not judged by the list of now.
-        results = await asyncio.to_thread(
-            recent.get, ("dig", target, server, pf.sha256), dig_all)
-        a_answers = [a for a in results["A"]["answers"] if _plausible_ip(a)]
-        # "Is this being spoofed to us?" is judged against every address that
-        # counts as this deployment, so a clone with a different public IP
-        # needs no config change.
-        # The read-only account hears of the public one only, unless this
-        # server answers for the name: else it could ask which are ours.
-        ours = (cfg.self_ips() if matched or not is_viewer(sess)
-                else {cfg.spoof_ip})
-        spoofed_to = [a for a in a_answers if a in ours]
-        # None: dig got no answer, so that is not known.
-        spoofed = bool(spoofed_to) if a_answers or not (
-            results["A"]["error"]) else None
-        spoof_ip = cfg.spoof_ip
-
-        verdict = (i18n.verdict_proxied(matched, spoof_ip) if matched
-                   else i18n.verdict_not_proxied())
-
-        warns = []
-        if matched and spoofed is None:
-            why = results["A"]["error"]
-            warns.append(i18n.failed_with(
-                "This server's own DNS did not answer: clients that use it "
-                "may get no answer either",
-                "DNS خود این سرور جواب نداد؛ شاید کلاینت‌هایش هم جواب نگیرند",
-                why) if server == own else i18n.failed_with(
-                "The resolver did not answer, so it is not known where it "
-                "sends this name",
-                "resolver جواب نداد، پس معلوم نیست این نام را به کجا می‌برد",
-                why))
-        if matched and spoofed is False:
-            warns.append(i18n.warn_matched_not_spoofed(target, matched,
-                                                       spoof_ip))
-        if not matched and spoofed:
-            warns.append(i18n.warn_spoofed_not_matched(target,
-                                                       spoofed_to[0]))
-        if matched and results["AAAA"]["answers"]:
-            warns.append(i18n.warn_aaaa_present())
-        if dom.is_bare_root(target) and not matched:
-            warns.append(i18n.warn_bare_root_lookup(target))
-
-        return await shown(sess, "lookup", {
-            "name": target,
-            "matched_suffix": matched,
-            "is_proxied": bool(matched),
-            "is_bare_root": dom.is_bare_root(target),
-            "resolver": server,
-            "dig": results,
-            "spoofed_now": spoofed,
-            "spoofed_to": spoofed_to,
-            "spoof_ip": spoof_ip,
-            "spoof_source": cfg.spoof_source,
-            "verdict": verdict,
-            "warnings": warns,
-            "covering_candidates": sorted(
-                s for s in pf.active if dom.matches(target, s)),
-        })
+        return await shown(sess, "lookup", await asyncio.to_thread(
+            asked, reads.lookup, target, server, ro))
 
     @app.get("/api/logs/{which}", response_class=PlainTextResponse)
     async def api_logs(which: str, sess: dict = Depends(require_session),
                        lines: int = 200):
-        lines = max(10, min(lines, 2000))
-        mapping = {
-            "sniproxy-error": cfg.error_log,
-            "update": cfg.update_log,
-        }
-        if which in mapping:
-            text = await asyncio.to_thread(sysinfo.tail_file, mapping[which],
-                                           lines)
-        elif which in set(cfg.restart) | {cfg.staleness_unit, "unbound"}:
-            # journalctl, a process: a moment's answer is kept.
-            text = await asyncio.to_thread(
-                recent.get, ("journal", which, lines),
-                lambda: sysinfo.journal(which, lines))
-        else:
-            raise HTTPException(404, i18n.UNKNOWN_LOG)
-        return await shown(sess, "logs", text)
+        return await shown(sess, "logs", await asyncio.to_thread(
+            asked, reads.logs, which, lines))
 
     @app.get("/api/services/{unit}/last-stop")
     async def api_last_stop(unit: str,
@@ -1625,9 +1473,7 @@ def create_app(cfg: Config) -> FastAPI:
 
     @app.get("/api/backups")
     def api_backups(sess: dict = Depends(require_session)):
-        base = os.path.basename(cfg.domains)
-        return {"dir": cfg.backup_dir,
-                "backups": dom.list_backups(cfg.backup_dir, base)}
+        return reads.backups()
 
     @app.get("/api/backups/diff", response_class=PlainTextResponse)
     def api_backup_diff(name: str, sess: dict = Depends(require_session)):
@@ -1831,11 +1677,6 @@ def _sse(event: str, data) -> str:
 
 
 
-def _bucket_seconds() -> int:
-    from .store import BUCKET_SECONDS
-    return BUCKET_SECONDS
-
-
 def _esc_label(v: str) -> str:
     return str(v).replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ")
 
@@ -1979,18 +1820,6 @@ def _triage_for(state, cfg, ip: str) -> dict:
         "findings": findings,
         "limitation": i18n.TRIAGE_LIMITATION,
     }
-
-
-def _plausible_ip(s: str) -> bool:
-    """An address, and only that. An IPv6 scope id (`%...`) is free text."""
-    import ipaddress
-    if "%" in s:
-        return False
-    try:
-        ipaddress.ip_address(s.strip())
-        return True
-    except ValueError:
-        return False
 
 
 def _backup_path(cfg, name: str) -> str:
