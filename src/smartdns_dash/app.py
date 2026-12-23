@@ -289,6 +289,13 @@ def create_app(cfg: Config) -> FastAPI:
             return data
         return await asyncio.to_thread(seen.view, kind, data)
 
+    async def may_name(resolver: str, ours: str) -> bool:
+        """May the read-only account name this resolver? Only the one it gets
+        anyway; and if that one is not shown to it, none: the answer would
+        say that it is the one."""
+        return resolver == ours and (
+            await asyncio.to_thread(seen.view, "error", ours) == ours)
+
     def viewer_health(view: dict) -> dict:
         """The Health panel for the read-only account: the activity log's
         tile says whether it records, in one line, and nothing else."""
@@ -767,12 +774,16 @@ def create_app(cfg: Config) -> FastAPI:
         if not _plausible_ip(resolver):
             raise await refused(request, sess, "probe", name, 400,
                                 i18n.RESOLVER_NOT_IP)
-        if resolver != cfg.probe_resolver and sess.get("r") == "viewer":
+        if is_viewer(sess) and body.get("resolver") and not (
+                await may_name(resolver, cfg.probe_resolver)):
             raise await refused(request, sess, "probe", name, 403,
                                 i18n.PROBE_RESOLVER)
+        # The read-only account is not told that an address is one of this
+        # server's own (viewer.py): it is an address like any other then.
         result = await asyncio.to_thread(
             probemod.probe, name, resolver, probemod.EXTRA_PORTS,
-            cfg.probe_timeout, cfg.self_ips())
+            cfg.probe_timeout,
+            {cfg.spoof_ip} if is_viewer(sess) else cfg.self_ips())
         pf = await asyncio.to_thread(dom.parse, cfg.domains)
         result["matched_suffix"] = dom.match_suffix(name, pf)
         result["already_listed"] = bool(result["matched_suffix"])
@@ -836,7 +847,8 @@ def create_app(cfg: Config) -> FastAPI:
             target = client_ip
         elif not s and not cfg.triage_enabled:
             raise HTTPException(404, "the triage page is disabled")
-        return await asyncio.to_thread(_triage_for, state, cfg, target)
+        got = await asyncio.to_thread(_triage_for, state, cfg, target)
+        return await shown(s, "triage", got) if s else got
 
     @app.get("/healthz")
     async def healthz(request: Request):
@@ -955,7 +967,8 @@ def create_app(cfg: Config) -> FastAPI:
         server = resolver.strip() or own
         if not _plausible_ip(server):
             raise HTTPException(400, i18n.RESOLVER_NOT_IP)
-        if server != own and sess.get("r") == "viewer":
+        if is_viewer(sess) and resolver.strip() and not (
+                await may_name(server, own)):
             raise HTTPException(403, i18n.LOOKUP_RESOLVER)
 
         def dig_all() -> dict:
@@ -969,7 +982,10 @@ def create_app(cfg: Config) -> FastAPI:
         # "Is this being spoofed to us?" is judged against every address that
         # counts as this deployment, so a clone with a different public IP
         # needs no config change.
-        ours = cfg.self_ips()
+        # The read-only account hears of the public one only, unless this
+        # server answers for the name: else it could ask which are ours.
+        ours = (cfg.self_ips() if matched or not is_viewer(sess)
+                else {cfg.spoof_ip})
         spoofed_to = [a for a in a_answers if a in ours]
         # None: dig got no answer, so that is not known.
         spoofed = bool(spoofed_to) if a_answers or not (
@@ -1107,9 +1123,12 @@ def create_app(cfg: Config) -> FastAPI:
         if len(text) > 2_000_000:
             raise HTTPException(400, i18n.PASTE_TOO_LARGE)
         try:
-            return await shown(sess, "peer_diff", await asyncio.to_thread(
-                peermod.compare, cfg.domains, text, cfg.display_name,
-                body.get("peer_name") or cfg.peer_name))
+            named = body.get("peer_name")
+            return await shown(
+                sess, "peer_paste_named" if named else "peer_paste",
+                await asyncio.to_thread(
+                    peermod.compare, cfg.domains, text, cfg.display_name,
+                    named or cfg.peer_name))
         except peermod.PeerError as exc:
             raise HTTPException(400, await shown(
                 sess, "error", i18n.peer_failed(exc))) from None
