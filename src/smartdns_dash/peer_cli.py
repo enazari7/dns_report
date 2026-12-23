@@ -14,10 +14,12 @@ from __future__ import annotations
 
 import datetime
 import os
+import socket
 import sys
 from collections.abc import Callable
 
 from . import config as configmod
+from . import firewall as firewallmod
 from . import i18n, identity, oplock, peerapi, settings
 from .sources import peer as peermod
 
@@ -116,12 +118,22 @@ def _offer(cfg, audit: Callable) -> int:
         audit(cfg, "refused", action="settings:peer-offer",
               detail="listens on loopback only")
         return 2
-    offer = peerapi.make_offer(cfg.path, "cli/root")
     bound = cfg.bind[0]
     where = ([bound] if bound not in ("0.0.0.0", "::") else [
         a for a in dict.fromkeys([cfg.resolved_local_ip,
                                   *configmod.local_addresses()])
         if a and not configmod.is_loopback(a)])
+    if where and not _answers(where[0], cfg.port):
+        print("refused: the dashboard does not answer on "
+              f"{where[0]}:{cfg.port}, so the other server could not reach it "
+              "and no secret was made. It is not running, or runs with the "
+              "address from before:\n"
+              "  systemctl restart smartdns-dashboard\n"
+              "  smartdns-dashboard doctor", file=sys.stderr)
+        audit(cfg, "refused", action="settings:peer-offer",
+              detail=f"nothing answers on {where[0]}:{cfg.port}")
+        return 2
+    offer = peerapi.make_offer(cfg.path, "cli/root")
     until = datetime.datetime.fromtimestamp(offer["until"]).strftime("%H:%M")
     audit(cfg, "applied", action="settings:peer-offer",
           detail=f"offer to pair made, valid for {peerapi.OFFER_S // 60} "
@@ -135,7 +147,51 @@ def _offer(cfg, audit: Callable) -> int:
           "file only root can read and run\n  smartdns-dashboard peer pair "
           f"--host {where[0] if where else 'ADDRESS'} --port {cfg.port} "
           "--secret-file FILE")
+    for line in _offer_firewall(cfg):
+        print(line)
     return 0
+
+
+def _answers(addr: str, port: int) -> bool:
+    """Does something listen there? Asked of this machine itself."""
+    try:
+        with socket.create_connection((addr, port), timeout=3):
+            return True
+    except OSError:
+        return False
+
+
+def _offer_firewall(cfg) -> list[str]:
+    """The other server's address is not known yet, so nothing was opened for
+    it, and with a firewall its first call may not get here."""
+    rep = firewallmod.status()
+    if rep.state == "active":
+        if any(r.lets_in and r.port == cfg.port and r.source == "Anywhere"
+               for r in rep.all):
+            return []
+        cmd = firewallmod.allow_command("OTHER_ADDRESS", cfg.port,
+                                        firewallmod.PEER_COMMENT)
+        return ["", "ufw is on here. Unless the other server's address is "
+                "allowed already, let it in", "first, on this server "
+                "(OTHER_ADDRESS is the other server's local address):",
+                f"  {cmd}",
+                "Once paired, the dashboard looks after that rule itself."]
+    if rep.state == "unknown":
+        return ["", "ufw did not answer. If it is on, the other server has to "
+                f"be let in to port {cfg.port} first."]
+    said = i18n.pick_all(firewallmod.without_ufw(cfg))
+    return ["", *said] if said else []
+
+
+def _source_towards(host: str) -> str:
+    """The address this server is seen with there. No packet is sent."""
+    try:
+        with socket.socket(socket.AF_INET6 if ":" in host
+                           else socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect((host, 9))
+            return s.getsockname()[0]
+    except OSError:
+        return "THIS_ADDRESS"
 
 
 def _read_secret(path: str) -> str:
@@ -174,7 +230,14 @@ def _pair(cfg, args, audit: Callable, firewall: Callable) -> int:
     except peerapi.Refused as exc:
         return refuse(exc.msg["en"])
     except peermod.PeerError as exc:
-        return refuse(f"the other server could not be reached: {exc}")
+        rc = refuse(f"the other server could not be reached: {exc}")
+        cmd = firewallmod.allow_command(_source_towards(host), args.port,
+                                        firewallmod.PEER_COMMENT)
+        print("  Is its dashboard running, and is this its address and port? "
+              "If a firewall is on\n  there, it has to let this server in "
+              f"first. On that server, with ufw:\n    {cmd}",
+              file=sys.stderr)
+        return rc
     # The other server took its time, too.
     cfg = configmod.load(cfg.path)
     name = str(them.get("name") or "").strip()[:60]

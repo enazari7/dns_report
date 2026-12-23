@@ -38,6 +38,7 @@ from . import (
     identity,
     oplock,
     peer_cli,
+    peerapi,
     pingset,
     settings,
     update,
@@ -45,10 +46,12 @@ from . import (
 from .config import (
     DEFAULT_CONFIG_PATH,
     ConfigError,
+    address_to_listen_on,
     config_path,
     copied_values,
     load,
     local_addresses,
+    not_an_address_here,
 )
 from .config import warnings as cfg_warnings
 
@@ -294,6 +297,7 @@ def main(argv: list[str] | None = None) -> int:
                 with oplock.held("reconfigure"):
                     pass
                 try:
+                    _clones_address(cfg, args)
                     password = _new_password(args)
                 except KeyboardInterrupt:
                     print("\nnothing was changed", file=sys.stderr)
@@ -678,14 +682,28 @@ def _rewrite(cfg, args, todo: list, password: str | None,
     if password:
         secrets.append(("auth", "password_hash", auth.hash_password(password)))
         print("  [auth] password_hash = (new - this user has to log in again)")
-    # A clone carries the original's pairing, secret and all.
-    dropped = ([("peer", k, "0" if k == "port" else "")
-                for k in ("api_secret", "port", "remote_hostname",
-                          "remote_public_ip", "paired_at", "added_allow")]
-               if args.new_identity and cfg.peer_api_secret else [])
-    if dropped:
+    # A clone carries the original's pairing, secret and all, and its other
+    # server. An option given now has the last word.
+    said = {t[:2] for t in todo}
+    dropped = []
+    paired = bool(args.new_identity and cfg.peer_api_secret)
+    if paired:
+        plain, secret = peerapi.unpair_changes(cfg)
+        # An empty allow-list lets everybody in: not by way of unpairing.
+        dropped = [(s, k, v or expose.LOOPBACK if k == "allow_ips" else v)
+                   for s, k, v in plain + secret if (s, k) not in said]
         print("  [peer] pairing = (removed - it was the original server's; "
               "pair this one: smartdns-dashboard peer pair)")
+        for _, k, v in dropped:
+            if k == "allow_ips":
+                print(f"  [server] allow_ips = {v}")
+    peer_off = bool(args.new_identity and cfg.peer_enabled and not said & {
+        ("peer", "enabled"), ("peer", "host")})
+    if peer_off:
+        dropped.append(("peer", "enabled", "false"))
+        print(f"  [peer] enabled = false  ({cfg.peer_name} @ {cfg.peer_host} "
+              "is the original's other server. Its address is kept; nothing "
+              "is sent there until you turn it on or pair again)")
     # The account that reads the original's activity log goes with it.
     logs_account = cfg.logs_username or cfg.logs_password_hash
     if args.new_identity and logs_account:
@@ -714,8 +732,9 @@ def _rewrite(cfg, args, todo: list, password: str | None,
                    detail="; ".join(
                        ["new identity"] * bool(args.new_identity)
                        + [f"[{s}] {k} renewed" for s, k, _ in secrets]
-                       + ["the copied peer pairing removed"]
-                       * bool(dropped and cfg.peer_api_secret)
+                       + ["the copied peer pairing removed"] * paired
+                       + [f"the original's other server {cfg.peer_host} "
+                          "turned off"] * peer_off
                        + [f"the original server's logs account "
                           f"{cfg.logs_username!r} removed"]
                        * bool(args.new_identity and logs_account)
@@ -760,6 +779,9 @@ def _rewrite(cfg, args, todo: list, password: str | None,
         if gone:
             print(f"  deleted {gone} earlier backup(s) of config.ini: they "
                   "hold the original server's secrets")
+        # An offer to pair that the original made holds one as well.
+        with contextlib.suppress(OSError):
+            peerapi.drop_offer(new.path)
         if kept := settings.backups(new.path):
             raise identity.IdentityError(
                 f"{half}these copies of the original's could not be deleted: "
@@ -835,6 +857,40 @@ def _cli_firewall(cfg) -> None:
                    detail=what[:2000])
     for w in i18n.pick_all(rep.warnings):
         print(f"  ufw: {w}")
+
+
+def _clones_address(cfg, args) -> None:
+    """A clone of a server that listens on one address of its own has that
+    address in its config, and does not start with it. So a new identity asks
+    for this machine's, before anything is stopped or deleted."""
+    if args.expose is not None:
+        return
+    given = args.bind if args.listen is None else args.listen
+    addr = (cfg.bind[0] if given is None else given).split(",")[0].strip()
+    if not not_an_address_here(addr):
+        return
+    mine = local_addresses()
+    why = (f"this machine has not got the address {addr}, on which the "
+           "dashboard is to listen")
+    if given is not None or not sys.stdin.isatty():
+        raise identity.IdentityError(
+            f"{why}. It has {', '.join(mine) or 'none'}. Say on which one: "
+            f"the same command with --listen {address_to_listen_on(cfg)}")
+    print(f"\n{why[0].upper()}{why[1:]}.\nIt was the original server's. This "
+          f"one has {', '.join(mine) or 'none'}.")
+    offered = address_to_listen_on(cfg) if mine else expose.LOOPBACK
+    while True:
+        try:
+            typed = input(f"Listen on [{offered}]: ").strip() or offered
+        except EOFError:
+            raise identity.IdentityError(f"{why}; give --listen") from None
+        try:
+            expose.check_listen(typed)
+        except expose.ExposeError as exc:
+            print(f"  {exc}")
+            continue
+        args.listen, args.bind = typed, None
+        return
 
 
 def _new_password(args) -> str | None:
@@ -927,7 +983,6 @@ def _access_changes(cfg, args) -> list[expose.Change]:
 
 
 def _selftest(cfg, what: str, client_ip: str | None, seconds: int) -> int:
-    from . import peerapi
     from .sources import dnsdist as dd
     from .sources import domains as dom
     from .sources import peer as peermod

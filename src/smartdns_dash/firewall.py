@@ -3,12 +3,17 @@
 With ufw on, a port that nobody opened is closed, whatever the allow-list
 says. So when who may connect changes, the rules follow: one rule for each
 allowed address, or for the trusted proxy only, on the dashboard's port.
+The other server of a pair always gets one (PEER_COMMENT), for as long as it
+is paired: it comes straight to this port, whoever else may, or whatever
+proxy the people come through.
 
-Only rules with the comment COMMENT are ever added or removed. ufw itself is
-never turned on or off, its default policy is never changed, and any other
-rule, also one for the same port that somebody added by hand, stays. Without
-ufw, or with it off, nothing is changed; if iptables would still drop the
-port, that is said, with the command, and nothing more.
+Only rules with one of the two comments are ever added or removed. ufw itself
+is never turned on or off, its default policy is never changed, and any other
+rule, also one for the same port that somebody added by hand, stays: where
+there is one for an address already, ours is not added, because ufw would put
+it in the place of theirs. Without ufw, or with it off, nothing is changed; if
+iptables would still drop the port, or firewalld or nftables may, that is
+said, with the command, and nothing more.
 
 The rules follow from the config, so whatever brings an older config back
 (the 2-minute revert) brings the older rules back too.
@@ -27,12 +32,16 @@ from .config import LOOPBACK, Config
 from .i18n import M, Msg
 
 COMMENT = "smartdns-dashboard"
+# The rule of the paired server. A comment of its own says which one goes when
+# the two are unpaired; versions before 1.9.7 leave it alone.
+PEER_COMMENT = "smartdns-dashboard-peer"
 TIMEOUT_S = 15
 
 # [ 3] 9443/tcp                   ALLOW IN    192.0.2.5          # smartdns-dashboard
 _RULE = re.compile(
     r"^\[\s*(?P<num>\d+)\]\s+(?P<to>\S+)(?:\s+\(v6\))?\s+(?P<action>ALLOW|DENY|"
-    r"REJECT|LIMIT)(?:\s+(?:IN|OUT|FWD))?\s+(?P<src>\S+)(?:\s+\(v6\))?"
+    r"REJECT|LIMIT)(?:\s+(?P<dir>IN|OUT|FWD))?\s+(?P<src>\S+)"
+    r"(?:\s+\(v6\))?"
     r"(?:\s+on\s+\S+)?(?:\s+#\s*(?P<comment>.*?))?\s*$")
 
 
@@ -43,6 +52,8 @@ class Rule:
     port: int | None
     proto: str
     ours: bool
+    peer: bool = False              # ours, and for the paired server
+    lets_in: bool = True            # ALLOW or LIMIT, for what comes in
 
 
 @dataclass
@@ -51,6 +62,7 @@ class Report:
     unknown (ufw did not answer)."""
     state: str = "unknown"
     rules: list[Rule] = field(default_factory=list)       # ours, after
+    all: list[Rule] = field(default_factory=list)         # everybody's
     added: list[str] = field(default_factory=list)
     removed: list[str] = field(default_factory=list)
     failed: list[str] = field(default_factory=list)
@@ -88,8 +100,12 @@ def parse(text: str) -> tuple[str, list[Rule]]:
         to = m["to"]
         port_s, _, proto = to.partition("/")
         port = int(port_s) if port_s.isdigit() else None
+        comment = (m["comment"] or "").strip()
         rules.append(Rule(int(m["num"]), m["src"], port, proto or "any",
-                          (m["comment"] or "").strip() == COMMENT))
+                          comment in (COMMENT, PEER_COMMENT),
+                          comment == PEER_COMMENT,
+                          m["action"] in ("ALLOW", "LIMIT")
+                          and m["dir"] in (None, "IN")))
     return state, rules
 
 
@@ -117,6 +133,50 @@ def wanted(cfg: Config) -> list[str] | None:
                    if e.strip() and not _loopback(e.strip())})
 
 
+def partner(cfg: Config) -> str | None:
+    """The paired server's address, which gets a rule whatever wanted() says.
+    None if there is no such server, or nothing from outside gets here."""
+    from . import peerapi  # it is much more than this needs
+
+    host = cfg.peer_host.strip()
+    if (not cfg.is_public_bind or not peerapi.paired(cfg)
+            or not peerapi.is_ip(host) or _loopback(host)):
+        return None
+    return host
+
+
+def _on_port(cfg: Config, r: Rule) -> bool:
+    return r.port == cfg.port and r.proto in ("tcp", "any")
+
+
+def _covers(rule: str, source: str) -> bool:
+    """Does a rule from `rule` hold for everybody in `source`?"""
+    try:
+        net = ipaddress.ip_network(source, strict=False)
+        if rule == "Anywhere":
+            return True
+        return net.subnet_of(ipaddress.ip_network(rule, strict=False))
+    except (ValueError, TypeError):         # TypeError: IPv4 and IPv6
+        return False
+
+
+def missing(cfg: Config, rep: Report) -> list[str]:
+    """The sources that should get in and that no rule of ufw lets in,
+    whoever made it. Only what `ufw status` shows of them is known."""
+    need = list(wanted(cfg) or ())
+    if (peer := partner(cfg)) and peer not in need:
+        need.append(peer)
+    return [s for s in need if not any(
+        r.lets_in and _on_port(cfg, r) and _covers(r.source, s)
+        for r in rep.all)]
+
+
+def allow_command(source: str, port: int, comment: str = "") -> str:
+    """The command that lets one address in to one port."""
+    return (f"ufw allow from {source} to any port {port} proto tcp"
+            + (f" comment {comment}" if comment else ""))
+
+
 def _same(a: str, b: str) -> bool:
     try:
         return (ipaddress.ip_network(a, strict=False)
@@ -135,13 +195,63 @@ def status(run: Callable | None = None) -> Report:
     if proc.returncode:
         return Report("unknown")
     state, rules = parse(proc.stdout)
-    return Report(state, [r for r in rules if r.ours])
+    return Report(state, [r for r in rules if r.ours], rules)
 
 
 def open_command(cfg: Config) -> str:
     """What the operator can run to open the port to everyone. Without the
     comment: then it is theirs, and never taken away by the dashboard."""
     return f"ufw allow {cfg.port}/tcp"
+
+
+_FINAL = ("ACCEPT", "DROP", "REJECT")
+_GOES_ON = ("LOG", "NFLOG", "ULOG", "MARK", "CONNMARK", "TRACE")
+
+
+def _has_port(words: list[str], port: int) -> bool | None:
+    """Is a rule of `iptables -S` about this port? None: about any port."""
+    for flag in ("--dport", "--dports", "--destination-ports"):
+        if flag not in words[:-1]:
+            continue
+        at = words.index(flag)
+        got = False
+        for part in words[at + 1].split(","):
+            low, _, high = part.partition(":")
+            if low.isdigit():
+                got = got or int(low) <= port <= (
+                    int(high) if high.isdigit() else int(low))
+        return got != (words[at - 1] == "!")
+    return None
+
+
+def _end_blocks(text: str, port: int) -> bool:
+    """Does INPUT end, for this port, at a DROP or REJECT for everything? Its
+    rules are read in order. One that asks for more (an address, an interface,
+    a state) decides nothing here, and after a jump to a chain of somebody's
+    own it is not known any more: then this does not claim it."""
+    for line in text.splitlines():
+        words = line.split()
+        if words[:2] != ["-A", "INPUT"] or "-j" not in words[:-1]:
+            continue
+        at = words.index("-j")
+        target, about = words[at + 1], _has_port(words, port)
+        asks = [w for w in words[2:at] if w.startswith("-")
+                and w not in ("-p", "-m", "--dport", "--dports",
+                              "--destination-ports", "--comment")]
+        proto = words[words.index("-p") + 1] if "-p" in words[:at] else "tcp"
+        if about is False or proto not in ("tcp", "all"):
+            continue
+        if target not in _FINAL:
+            if target not in _GOES_ON:
+                return False
+            continue
+        if target == "ACCEPT":
+            # Let in, or some are: who, is not judged.
+            if about or not asks:
+                return False
+        elif not asks:
+            return True
+    return False
 
 
 def _iptables_blocks(cfg: Config, run: Callable | None) -> bool:
@@ -154,9 +264,74 @@ def _iptables_blocks(cfg: Config, run: Callable | None) -> bool:
         return False
     text = proc.stdout or ""
     if not re.search(r"^-P INPUT (DROP|REJECT)", text, re.M):
-        return False
+        return _end_blocks(text, cfg.port)
     return not re.search(
         rf"^-A INPUT .*--dport {cfg.port}\b.*-j ACCEPT", text, re.M)
+
+
+# Where iptables keeps its rules in nftables: read through iptables.
+_IPTABLES_TABLE = r"ip6? (filter|nat|mangle|raw|security)"
+
+
+def other_firewalls(run: Callable | None = None) -> list[str]:
+    """Those besides ufw and iptables that decide about what comes in:
+    "firewalld", "nftables". Their rules are not read; that is said."""
+    out = []
+
+    def says(*args: str) -> str:
+        if shutil.which(args[0]) is None:
+            return ""
+        try:
+            return _run(run, list(args)).stdout or ""
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+    if says("firewall-cmd", "--state").strip() == "running":
+        out.append("firewalld")
+    table = ""
+    # Only the names of the chains, not the rules: those may be thousands.
+    for line in says("nft", "list", "chains").splitlines():
+        words = line.split()
+        if words[:1] == ["table"]:
+            table = " ".join(words[1:3])
+        elif ("type filter hook input" in line and table != "inet firewalld"
+              and not re.fullmatch(_IPTABLES_TABLE, table)):
+            out.append("nftables")
+            break
+    return out
+
+
+def _others_warning(cfg: Config, others: list[str]) -> Msg:
+    names = " and ".join(others)
+    cmd = ("firewall-cmd --permanent --add-port="
+           f"{cfg.port}/tcp && firewall-cmd --reload"
+           if "firewalld" in others else "nft list ruleset")
+    return M(
+        f"{names} decides on this server too about what comes in. Its rules "
+        f"are not read or changed here: see to it that port {cfg.port} is "
+        f"open for whoever may connect. {cmd}",
+        f"\u2066{names}\u2069 هم روی این سرور دربارهٔ ورودی‌ها تصمیم می‌گیرد. "
+        "قانون‌هایش این‌جا خوانده یا عوض نمی‌شود؛ خودت مطمئن شو پورت "
+        f"{cfg.port} برای کسانی که باید وصل شوند باز است. \u2066{cmd}\u2069")
+
+
+def without_ufw(cfg: Config, run: Callable | None = None) -> list[Msg]:
+    """What keeps, or may keep, the dashboard's port shut where ufw does not
+    decide. Only read."""
+    out: list[Msg] = []
+    if not cfg.is_public_bind:
+        return out
+    if _iptables_blocks(cfg, run):
+        cmd = f"iptables -I INPUT -p tcp --dport {cfg.port} -j ACCEPT"
+        out.append(M(
+            f"iptables drops what is not allowed, and port "
+            f"{cfg.port} is not: the dashboard cannot be reached "
+            f"from outside. To open it: {cmd}",
+            f"iptables هر چیزی را که اجازه ندارد رها می‌کند و پورت "
+            f"{cfg.port} اجازه ندارد: داشبورد از بیرون در دسترس "
+            f"نیست. برای باز کردنش: \u2066{cmd}\u2069"))
+    if others := other_firewalls(run):
+        out.append(_others_warning(cfg, others))
+    return out
 
 
 def sync(cfg: Config, run: Callable | None = None) -> Report:
@@ -170,56 +345,76 @@ def sync(cfg: Config, run: Callable | None = None) -> Report:
                 f"ufw is {what}: no firewall rule was added or removed.",
                 f"ufw {'نصب نیست' if rep.state == 'missing' else 'خاموش است'}"
                 ": هیچ قانون فایروالی اضافه یا حذف نشد."))
-            if cfg.is_public_bind and _iptables_blocks(cfg, run):
-                cmd = (f"iptables -I INPUT -p tcp --dport {cfg.port} "
-                       "-j ACCEPT")
-                rep.warnings.append(M(
-                    f"iptables drops what is not allowed, and port "
-                    f"{cfg.port} is not: the dashboard cannot be reached "
-                    f"from outside. To open it: {cmd}",
-                    f"iptables هر چیزی را که اجازه ندارد رها می‌کند و پورت "
-                    f"{cfg.port} اجازه ندارد: داشبورد از بیرون در دسترس "
-                    f"نیست. برای باز کردنش: \u2066{cmd}\u2069"))
+            rep.warnings += without_ufw(cfg, run)
         else:
             rep.warnings.append(M(
                 "ufw did not answer, so its rules are not known and were "
                 "not changed.",
                 "ufw جواب نداد؛ قانون‌هایش معلوم نیست و تغییر داده نشد."))
         return rep
-    want = wanted(cfg)
+    want, peer = wanted(cfg), partner(cfg)
     if want is None:
         cmd = open_command(cfg)
         rep.warnings.append(M(
+            (f"Only the paired server {peer} gets a rule. " if peer else "") +
             "Nobody is on the allow-list and there is no trusted proxy, so "
             f"ufw is not opened for everyone. To do that yourself: {cmd} "
             "(better: put the addresses that may connect on the allow-list). "
             "The dashboard's earlier rules for this port stay until then.",
+            (f"فقط سرور جفت‌شده \u2066{peer}\u2069 قانون دارد. " if peer
+             else "") +
             "کسی در فهرست مجاز نیست و پراکسی مورد اعتمادی هم نیست؛ پس ufw "
             f"برای همه باز نشد. اگر خودت می‌خواهی: \u2066{cmd}\u2069 (بهتر: "
             "آدرس‌هایی را که باید وصل شوند در فهرست مجاز بگذار). قانون‌های "
             "قبلی داشبورد برای این پورت تا آن موقع می‌مانند."))
-    have = rep.rules
     keep_port = want is None
-    for src in want or ():
-        if any(r.port == cfg.port and _same(r.source, src) for r in have):
+    need = [(src, COMMENT) for src in want or ()]
+    if peer and not any(_same(peer, src) for src in want or ()):
+        need.append((peer, PEER_COMMENT))
+    for src, comment in need:
+        there = [r for r in rep.all
+                 if _on_port(cfg, r) and _same(r.source, src)]
+        theirs = [r for r in there if not r.ours]
+        # Ours with the other comment does for an allowed address. For the
+        # paired server it gets the peer's, which goes when unpaired.
+        if any(r.ours and (r.peer or comment == COMMENT) for r in there):
+            continue
+        if theirs:
+            if not any(r.lets_in for r in theirs):
+                rep.warnings.append(M(
+                    f"A rule of yours in ufw keeps {src} away from port "
+                    f"{cfg.port}. It was left as it is.",
+                    f"یک قانون خودت در ufw جلوی \u2066{src}\u2069 را برای پورت "
+                    f"{cfg.port} می‌گیرد. دست نخورد."))
             continue
         args = ["ufw", "allow", "from", src, "to", "any", "port",
-                str(cfg.port), "proto", "tcp", "comment", COMMENT]
+                str(cfg.port), "proto", "tcp", "comment", comment]
         _do(run, args, f"from {src} port {cfg.port}", rep.added, rep.failed)
+
+    def stale(r: Rule) -> bool:
+        if r.port != cfg.port:
+            return True
+        if any(_same(r.source, s) for s in want or ()):
+            return False
+        if peer and _same(r.source, peer):
+            # The plain one has the peer's in its place by now, if ufw took
+            # it: nothing is taken away before.
+            return not r.peer and any(x.peer and _same(x.source, peer)
+                                      and x.port == cfg.port for x in rules)
+        return r.peer or not keep_port
     for _ in range(64):
         st, rules = _numbered(run)
         if st != "active":
             break
-        stale = next((r for r in rules if r.ours and not (
-            r.port == cfg.port and (keep_port or any(
-                _same(r.source, s) for s in want or ())))), None)
-        if stale is None:
+        old = next((r for r in rules if r.ours and stale(r)), None)
+        if old is None:
             break
-        if not _do(run, ["ufw", "--force", "delete", str(stale.num)],
-                   f"from {stale.source} port {stale.port}", rep.removed,
+        if not _do(run, ["ufw", "--force", "delete", str(old.num)],
+                   f"from {old.source} port {old.port}", rep.removed,
                    rep.failed):
             break
-    rep.rules = status(run).rules
+    after = status(run)
+    rep.rules, rep.all = after.rules, after.all
     return rep
 
 

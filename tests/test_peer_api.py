@@ -51,7 +51,7 @@ class Ufw:
 
     def __call__(self, args, **kw):
         ok = subprocess.CompletedProcess(args, 0, "", "")
-        if args[0] == "iptables":
+        if args[0] in ("iptables", "nft", "firewall-cmd"):
             return subprocess.CompletedProcess(args, 0, "", "")
         assert args[0] == "ufw", args
         if args[1:] == ["status", "numbered"]:
@@ -130,8 +130,11 @@ def _login(c, who: str = OPERATOR, password: str = "") -> dict:
 
 @pytest.fixture
 def lan(monkeypatch):
+    from smartdns_dash import peer_cli
     net = Net()
     monkeypatch.setattr(peerapi, "transport", net)
+    monkeypatch.setattr(peer_cli, "_answers",
+                        lambda addr, port: (addr, port) in net.at)
     return net
 
 
@@ -386,6 +389,8 @@ def test_a_copied_pairing_is_not_kept_by_a_new_identity(two, monkeypatch,
     secret = _pair(two)
     two.b.state.store.close()
     monkeypatch.setattr(identity, "service_active", lambda: False)
+    monkeypatch.setattr("smartdns_dash.__main__.not_an_address_here",
+                        lambda addr: False)
     rc = main(["-c", str(two.paths["b"]), "reconfigure", "--new-identity",
                "--password", "a new long password here"])
     assert rc == 0, capsys.readouterr()
@@ -1793,3 +1798,66 @@ def test_the_card_forgets_a_failed_try_once_the_two_were_compared(paired):
     assert state.last_comparison()["failed"]["reason"] == "no answer"
     state.last_peer_diff = None
     assert state.last_comparison()["failed"]["reason"] == "no answer"
+
+
+# --------------------------------------------------------------------------
+# pairing from a shell, behind a firewall or with nothing running
+# --------------------------------------------------------------------------
+
+def test_no_secret_is_shown_where_nothing_listens(two, capsys):
+    from smartdns_dash.__main__ import main
+    del two.net.at[(A_ADDR, A_PORT)]
+    assert main(["-c", str(two.paths["a"]), "peer", "pair", "--show"]) == 2
+    out, err = capsys.readouterr()
+    assert "secret " not in out and not re.search("[0-9a-f]{64}", out + err)
+    assert f"does not answer on {A_ADDR}:{A_PORT}" in err
+    assert "systemctl restart smartdns-dashboard" in err
+    assert peerapi.read_offer(str(two.paths["a"])) is None
+    assert [(e["action"], e["outcome"]) for e in _audit(two.a)][0] == (
+        "settings:peer-offer", "refused")
+
+
+def test_the_command_line_says_what_the_firewall_needs(two, capsys, tmp_path,
+                                                       monkeypatch):
+    from smartdns_dash import peer_cli
+    from smartdns_dash.__main__ import main
+    show = ["-c", str(two.paths["a"]), "peer", "pair", "--show"]
+    assert main(show) == 0
+    out = capsys.readouterr().out
+    allow = (f"ufw allow from {{}} to any port {A_PORT} proto tcp comment "
+             + firewall.PEER_COMMENT)
+    assert allow.format("OTHER_ADDRESS") in out
+    # Open for everybody already: nothing to do.
+    two.ufw[A_PORT].rules = [(f"{A_PORT}/tcp", "Anywhere", "")]
+    assert main(show) == 0
+    out = capsys.readouterr().out
+    assert "ufw" not in out
+    # The second server cannot get through: what to do, and where.
+    f = tmp_path / "secret"
+    f.write_text(re.search("[0-9a-f]{64}", out)[0] + "\n")
+    del two.net.at[(A_ADDR, A_PORT)]
+    monkeypatch.setattr(peer_cli, "_source_towards", lambda host: B_ADDR)
+    assert main(["-c", str(two.paths["b"]), "peer", "pair", "--host", A_ADDR,
+                 "--port", str(A_PORT), "--secret-file", str(f)]) == 2
+    err = capsys.readouterr().err
+    assert "could not be reached" in err and allow.format(B_ADDR) in err
+
+
+def test_pairing_opens_ufw_for_the_other_server_on_both(two):
+    """Also with an empty allow-list, which names nobody."""
+    for side in (two.a, two.b):
+        r = side.client.post("/api/settings/access/apply", headers=side.h,
+                             json={"allow_ips": []})
+        assert r.status_code == 200, r.text
+        k = side.client.post("/api/settings/access/keep", headers=side.h,
+                             json={"id": r.json()["trial"]["id"]})
+        assert k.status_code == 200, k.text
+    _pair(two)
+    for side, other in ((two.a, B_ADDR), (two.b, A_ADDR)):
+        assert [(src, c) for _, src, c in two.ufw[side.port].rules
+                if c == firewall.PEER_COMMENT] == [
+            (other, firewall.PEER_COMMENT)]
+        r = side.client.post("/api/settings/peer/unpair", headers=side.h)
+        assert r.status_code == 200, r.text
+        assert not [r for r in two.ufw[side.port].rules
+                    if r[2] == firewall.PEER_COMMENT]
