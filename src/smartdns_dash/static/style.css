@@ -801,6 +801,7 @@ html[dir="rtl"] .login-card .sub { text-align: right; }
   :is(#evHistory, #auBody) td { border: 0; }
   :is(#evHistory, #auBody) td:empty { display: none; }
   :is(#evHistory, #auBody) td.wrap { flex: 1 0 100%; max-width: none; }
+  #evHistory td { max-width: none; }          /* a time with its date, whole */
 }
 
 /* Settings > The other server: pairing. The secret is one long word. */
