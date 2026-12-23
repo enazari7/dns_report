@@ -249,6 +249,31 @@ def test_a_plan_outlives_a_busy_moment(client):
     assert "Another change" in refused[0]["detail"]
 
 
+def _no_status(monkeypatch, state) -> None:
+    def full(*a, **k):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(state, "_status_once", full)
+
+
+def test_a_change_that_was_written_is_not_answered_with_an_error(
+        client, deployment, monkeypatch):
+    """The status is made anew after it, and that may fail by itself."""
+    _no_status(monkeypatch, client.app.state.dash)
+    p = _preview(client)
+    r = client.post("/api/domains/apply", headers=client.h, json={
+        "token": p["token"], "confirm": p["target"]})
+    assert r.status_code == 200 and r.json()["ok"] is True
+    assert "dl.newgame.net" in deployment.domains.read_text()
+    assert "No space left" in client.app.state.dash.status_cache["error"]
+    name = client.get("/api/backups").json()["backups"][0]["name"]
+    plan = client.post("/api/backups/restore/preview", headers=client.h,
+                       json={"name": name}).json()
+    r = client.post("/api/backups/restore", headers=client.h,
+                    json={"token": plan["token"], "confirm": name})
+    assert r.status_code == 200 and r.json()["ok"] is True
+    assert "dl.newgame.net" not in deployment.domains.read_text()
+
+
 def test_every_refused_apply_is_in_the_audit_log(client):
     r = client.post("/api/domains/apply", headers=client.h,
                     json={"token": "nope", "confirm": "x"})

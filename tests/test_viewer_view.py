@@ -10,7 +10,9 @@ import json
 import os
 import pathlib
 import re
+import socket
 import time
+import types
 
 import pytest
 
@@ -49,6 +51,8 @@ WITHHELD = {
 
 MINE = ["192.0.2.61", "192.0.2.62", "192.0.2.46"]
 MINE_V6 = ["2001:db8::61", "fe80::61"]
+# What answers on the two servers, by every address of theirs.
+SERVERS = [*MINE, "192.0.2.66", "203.0.113.67", "203.0.113.99"]
 OLD = "192.0.2.77"
 
 
@@ -710,19 +714,30 @@ def _asks(c, dig, value: str) -> dict[str, str]:
 
 @pytest.fixture
 def asking(setup, deployment, stub_dig, monkeypatch):
-    """The read-only account, on a server that answers and probes nothing."""
+    """The read-only account, on a server where a probe finds something on the
+    addresses of the two servers and nobody else answers. `reached`: where a
+    connection was made to."""
     from fastapi.testclient import TestClient
 
     from smartdns_dash import probe
     from smartdns_dash.app import create_app
     setup.probe_enabled = True
-    for name in ("tls_with_sni", "http_with_host"):
-        monkeypatch.setattr(probe, name, lambda *a, **k: {
-            "ok": False, "error": "refused"})
-    monkeypatch.setattr(probe, "tcp_connect", lambda host, port, t=0: {
-        "port": port, "open": False, "ms": 0, "error": "refused"})
-    monkeypatch.setattr(probe, "_public", lambda a: False)
+    setup.probe_timeout = 0.05
+    reached = []
+
+    def connection(address, timeout=None, **kw):
+        reached.append(address)
+        if address[0] in SERVERS:
+            a, b = socket.socketpair()
+            b.close()
+            return a
+        time.sleep(timeout)
+        raise TimeoutError("timed out")
+    # Of the module's own, not of everybody's.
+    monkeypatch.setattr(probe, "socket", types.SimpleNamespace(**{
+        **vars(socket), "create_connection": connection}))
     with TestClient(create_app(setup)) as c:
+        c.reached = reached
         dash = c.app.state.dash
         monkeypatch.setattr(dash.console, "run", lambda *a, **k: "")
         _signed_in(c, "viewer", deployment.viewer_password)
@@ -758,6 +773,179 @@ def test_no_answer_tells_a_withheld_value_from_another(
     if withheld[0].isdigit():
         assert "VALUE" in a["watched"] and "VALUE" in a["client"]
         assert "VALUE" in a["status"]
+
+
+def _points_to(monkeypatch, *addresses):
+    from smartdns_dash import probe
+    monkeypatch.setattr(probe, "resolve_via", lambda name, resolver, **k: {
+        "addresses": list(addresses), "error": None, "resolver": resolver})
+
+
+def _probed(c):
+    t0 = time.monotonic()
+    r = c.post("/api/probe", headers=c.h, json={"domain": "points.example.org"})
+    assert r.status_code == 200, r.text
+    return r.json(), time.monotonic() - t0
+
+
+@pytest.mark.parametrize("address", [
+    "192.0.2.61", "192.0.2.46", "192.0.2.66", "203.0.113.67"])
+def test_a_probe_does_not_look_at_the_servers_from_the_inside(
+        asking, setup, monkeypatch, address):
+    """It reads like a host that answers on no port, and takes as long."""
+    setup.probe_timeout = 0.2
+    # An address of the internet, as these stand for.
+    from smartdns_dash import probe
+    assert probe._public(address)
+    _points_to(monkeypatch, "198.51.100.77")
+    other, _ = _probed(asking)
+    assert {a[0] for a in asking.reached} == {"198.51.100.77"}
+    assert len(asking.reached) == 2 + len(probe.EXTRA_PORTS)
+    asking.reached.clear()
+    _points_to(monkeypatch, address)
+    ours, took = _probed(asking)
+    assert asking.reached == []
+
+    def alike(d, address):
+        checks = [d["tls"], d["http"], *d["ports"]]
+        assert all(x.pop("ms") >= 190 for x in checks)
+        d.pop("ts")
+        return json.dumps(d).replace(address, "ADDRESS")
+    assert alike(ours, address) == alike(other, "198.51.100.77")
+    assert ours["tls"]["error"] == "timed out" and ours["proxyable"] is False
+    # Ten checks, six at a time.
+    assert took >= 0.38
+    rows = asking.get("/api/audit", params={"action": "probe"}).json()
+    a, b = rows["entries"][:2]
+    assert {**a, "id": 0, "ts": 0} == {**b, "id": 0, "ts": 0}
+
+
+def test_a_probe_knows_the_other_server_by_its_name_too(
+        asking, setup, monkeypatch):
+    setup.peer_host = "peerhost9.example.net"
+    asked = []
+
+    def named(host, *a, **k):
+        asked.append(host)
+        return [(socket.AF_INET, 1, 6, "", ("192.0.2.166", 0))]
+    monkeypatch.setattr(socket, "getaddrinfo", named)
+    _points_to(monkeypatch, "192.0.2.166")
+    _probed(asking)
+    assert asked == ["peerhost9.example.net"] and asking.reached == []
+
+
+def test_the_operator_s_probe_is_as_before(client, cfg, monkeypatch):
+    from smartdns_dash import config as configmod
+    from smartdns_dash import probe
+    monkeypatch.setattr(configmod, "local_addresses", lambda: list(MINE))
+    cfg.probe_enabled = True
+    seen = []
+    monkeypatch.setattr(probe, "tcp_connect", lambda host, port, t=0: (
+        seen.append(host), {"port": port, "open": True, "ms": 1,
+                            "error": None})[1])
+    for name in ("tls_with_sni", "http_with_host"):
+        monkeypatch.setattr(probe, name, lambda *a, **k: {
+            "ok": False, "error": "refused"})
+    _points_to(monkeypatch, MINE[0])
+    got, _ = _probed(client)
+    assert seen == [] and "this deployment's own address" in \
+        got["verdict"]["en"]
+    _points_to(monkeypatch, "192.0.2.66")
+    got, _ = _probed(client)
+    assert set(seen) == {"192.0.2.66"} and all(p["open"] for p in got["ports"])
+
+
+INTERNAL = ["192.0.2.61", "192.0.2.161", "10.1.2.3", "172.16.4.5",
+            "192.168.7.8", "100.64.7.7", "169.254.1.2", "127.0.0.5",
+            "fe80::61", "fd00::7", "fec0::7", "::ffff:10.1.2.3",
+            "2001:db8::61"]
+
+
+@pytest.mark.parametrize("address", INTERNAL)
+@pytest.mark.parametrize("name", ["me.lan", "sg.msdkfaas.com"])
+def test_an_internal_address_in_the_dns_is_never_shown(
+        asking, stub_dig, monkeypatch, name, address):
+    """Whether it is ours or not: that would be the answer to "is it?". A
+    name of the allow-list or any other."""
+    qtype = "AAAA" if ":" in address else "A"
+    stub_dig.answers = {
+        (name, qtype): ["alias.example.org.", address, PUBLIC],
+        (name, "HTTPS"): [f"1 . alpn=h2 ipv4hint={address},{PUBLIC}",
+                          "\\# 4 0A010203"]}
+    r = asking.get("/api/lookup", params={"name": name})
+    assert address not in r.text and "0A010203" not in r.text
+    # How many there are, and the address clients are sent to, as they were.
+    dig = r.json()["dig"]
+    assert dig[qtype]["answers"] == ["alias.example.org.", "•••", PUBLIC]
+    assert dig["HTTPS"]["answers"] == [
+        f"1 . alpn=h2 ipv4hint=•••,{PUBLIC}", "•••"]
+    if ":" not in address:
+        _points_to(monkeypatch, address)
+        asked = asking.post("/api/probe", headers=asking.h,
+                            json={"domain": name})
+        assert asked.status_code == 200 and address not in asked.text
+
+
+@pytest.mark.parametrize("address", ["8.8.4.4", "2001:4860:4860::8844"])
+def test_an_address_of_the_internet_is_shown_as_it_is(
+        asking, stub_dig, address):
+    """Nothing is connected to: a well-known resolver, only as a text."""
+    qtype = "AAAA" if ":" in address else "A"
+    stub_dig.answers = {("me.lan", qtype): [address],
+                        ("me.lan", "HTTPS"): [f"1 {address} alpn=h2"]}
+    dig = asking.get("/api/lookup", params={"name": "me.lan"}).json()["dig"]
+    assert dig[qtype]["answers"] == [address]
+    assert dig["HTTPS"]["answers"] == [f"1 {address} alpn=h2"]
+
+
+def test_the_operator_sees_internal_addresses(client, stub_dig):
+    stub_dig.answers = {("me.lan", "A"): INTERNAL[:8]}
+    got = client.get("/api/lookup", params={"name": "me.lan"}).json()
+    assert got["dig"]["A"]["answers"] == INTERNAL[:8]
+
+
+def test_rows_of_an_operator_who_had_this_name_before(asking):
+    """What a row says of the set-up is left out whoever is written there."""
+    store = asking.app.state.dash.store
+    for action, target in (
+            ("settings:access", "allow_ips"), ("settings:peer", "192.0.2.66"),
+            ("firewall", "allow 192.0.2.77 port 8443"),
+            ("peer:pair", "192.0.2.77"), ("reconfigure", "192.0.2.77"),
+            ("sync:push", "192.0.2.77"), ("domains/apply-both", "192.0.2.77"),
+            ("probe", "a.example.org")):
+        store.audit("viewer", action, "applied", target, detail="192.0.2.77",
+                    diff="-allow_ips = 100.64.7.7\n+allow_ips = 100.64.7.8"
+                    if action != "sync:push" else "")
+    r = asking.get("/api/audit", params={"who": "viewer", "limit": 8})
+    rows = r.json()["entries"]
+    assert len(rows) == 8 and "192.0.2." not in r.text
+    for e in rows:
+        assert e["action"] == "domains/apply-both" or \
+            "100.64.7." not in e["diff"], e
+    # What the account does itself it still reads, and what it was refused.
+    _asked = asking.post("/api/domains/preview", headers=asking.h, json={})
+    assert _asked.status_code == 403
+    first = asking.get("/api/audit", params={"limit": 1}).json()["entries"][0]
+    assert (first["action"], first["detail"]) == (
+        "domains/preview", "read-only account")
+    assert next(e for e in rows if e["action"] == "probe")["target"] == \
+        "a.example.org"
+
+
+def test_every_action_of_its_own_is_one_this_account_can_do(asking):
+    """Written down by what it really does, one after the other."""
+    from smartdns_dash import viewer
+    before = {e["id"] for e in asking.app.state.dash.store.audit_log(1000)}
+    asking.post("/api/health/run", headers=asking.h, json={})
+    asking.post("/api/probe", headers=asking.h, json={"domain": "-"})
+    asking.post("/api/watch", headers=asking.h, json={"client_ip": 5})
+    asking.post("/api/peer/paste", headers=asking.h, json={"text": 5})
+    asking.get("/api/activity/jobs/1")
+    asking.post("/logout", headers=asking.h)
+    rows = [e for e in asking.app.state.dash.store.audit_log(1000)
+            if e["id"] not in before]
+    assert {e["actor"] for e in rows} == {"viewer"}
+    assert {e["action"] for e in rows} | {"login"} == viewer.OWN_ACTIONS
 
 
 def test_many_pasted_addresses_come_back_as_they_were(asking):
