@@ -1,6 +1,6 @@
 {# The page: a sidebar, one status strip that stays on every panel, the
    overview, and the panels from _panels.html. #}
-{% from "_icons.html" import icon, sprite %}
+{% from "_icons.html" import icon, sprite, brand %}
 {% include "_head.html" %}
 <body data-csrf="{{ csrf }}"
       data-local-ip="{{ local_ip }}"
@@ -24,6 +24,7 @@
 
 <aside class="side" id="side">
   <div class="side-head">
+    {{ brand() }}
     <strong id="brandName" class="mono">{{ server_name }}</strong>
     <span id="brandSpoof" class="mono meta">{{ spoof_ip or '—' }}</span>
     <button id="eventsBtn" class="badge-btn hidden"
@@ -33,6 +34,7 @@
      row of sub-tabs over the panel moves between them. The panels keep
      their old #names, so old links still work. #}
   <nav>
+    <i class="nav-ink"></i>
     <button class="tab" data-tab="overview">{{ icon('overview') }}<span data-i18n="tab.overview"></span></button>
     <button class="navgrp" data-group="traffic" data-first="feed">{{ icon('feed') }}<span data-i18n="grp.traffic"></span></button>
     <button class="navgrp" data-group="domains" data-first="allow">{{ icon('allow') }}<span data-i18n="grp.domains"></span><span id="allowBadge" class="nav-count hidden"></span></button>
@@ -51,6 +53,7 @@
         <button class="seg-btn" data-lang="en" lang="en">EN</button>
       </div>
       <button id="themeBtn" class="icon-btn" data-i18n-title="hdr.theme">{{ icon('theme') }}</button>
+      <button id="motionBtn" class="icon-btn" type="button">{{ icon('motion') }}</button>
       <form method="post" action="{{ base }}/logout">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <button class="icon-btn" data-i18n-title="hdr.signout">{{ icon('out') }}</button>
@@ -62,7 +65,7 @@
 <div id="shade" class="shade"></div>
 
 <div class="page">
-  <div id="strip" class="strip"></div>
+  <div id="strip" class="strip">{% for _ in range(3) %}<div class="cell lv-unknown"><span class="badge"></span><span class="cell-label">&nbsp;</span><strong>&nbsp;</strong><span class="cell-sub">&nbsp;</span></div>{% endfor %}</div>
   <div id="linkBanner" class="banner hidden" role="alert"></div>
   <div id="newBanner" class="banner note hidden" role="status"></div>
   <div id="trialBanner" class="banner hidden"></div>
@@ -150,6 +153,7 @@
 </div>
 
 <script src="{{ base }}/static/common.js?v={{ version }}"></script>
+<script src="{{ base }}/static/motion.js?v={{ version }}"></script>
 <script src="{{ base }}/static/app.js?v={{ version }}"></script>
 <script src="{{ base }}/static/chart.js?v={{ version }}"></script>
 <script src="{{ base }}/static/overview.js?v={{ version }}"></script>

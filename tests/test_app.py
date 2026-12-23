@@ -76,8 +76,11 @@ def test_logout_needs_the_csrf_token(client):
 ])
 def test_the_login_page_says_what_went_wrong(anon_client, query, shown):
     page = anon_client.get("/login?" + query).text
-    said = page.split('<div class="alert error">')[1].split("</div>")[0]
-    assert said.endswith(shown)
+    said = page.split('<div class="alert error" role="alert">')[1].split("</div>")[0]
+    # In both languages, and nothing else: the page shows the browser's own.
+    assert len(re.findall("<span", said)) == 2
+    assert re.search(r'class="say-en"[^>]*>[^<]*' + re.escape(shown) + "</span>", said), said
+    assert re.search(r'class="say-fa"[^>]*>[^<]*[\u0600-\u06ff][^<]*</span>', said), said
 
 
 def test_the_login_page_shows_no_words_from_the_address(anon_client):

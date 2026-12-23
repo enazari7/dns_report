@@ -453,8 +453,10 @@ def create_app(cfg: Config) -> FastAPI:
         # Whole minutes, rounded up: never more than the lockout itself.
         n = max(1, min(int(minutes) if minutes.isdigit() else 1,
                        math.ceil(throttle.lockout_s / 60)))
-        said = i18n.pick(LOGIN_ERRORS.get(error), lang).format(
-            n=minutes_said(n, lang))
+        # In both languages: which one is shown is the browser's choice.
+        known = LOGIN_ERRORS.get(error)
+        said = known and {k: i18n.pick(known, k).format(n=minutes_said(n, k))
+                          for k in ("en", "fa")}
         return templates.TemplateResponse(request, "login.html", {
             "error": said,
             "server_name": cfg.display_name,

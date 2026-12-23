@@ -19,14 +19,14 @@ const MORE_TAB = { logs: 'tab.logs' };
 /* ================= checks ================= */
 async function loadHealth() {
   const current = asking('health');
-  if (!HC) $('hcList').innerHTML = stateHtml('loading', t('hc.loading'));
+  if (!HC) patch($('hcList'), stateHtml('loading', t('hc.loading'), 12));
   let got;
   try {
     got = await api('/api/health');
   } catch (e) {
     /* What was shown stays; beside the button, why it is not new. */
     if (current() && HC) $('hcNote').textContent = e.message;
-    else if (current()) $('hcList').innerHTML = stateHtml('error', e.message);
+    else if (current()) patch($('hcList'), stateHtml('error', e.message));
     return;
   }
   if (!current()) return;
@@ -56,23 +56,18 @@ function drawHealth() {
   if (!HC) return;
   drawCheckNow();
   if (!HC.checks.length) {
-    $('hcList').innerHTML = stateHtml('empty', HC.enabled ? t('hc.none') : t('hc.off'));
+    patch($('hcList'), stateHtml('empty', HC.enabled ? t('hc.none') : t('hc.off')));
     return;
   }
   const rank = (c) => ['bad', 'warn'].indexOf(c.level) + 1 || 3;
-  const at = document.activeElement && document.activeElement.closest('#hcList details');
   const sorted = [...HC.checks].sort((a, b) => rank(a) - rank(b)), fine = (c) => rank(c) === 3;
-  const group = (name, list) => (list.length ? `<div class="checks ${name}">${list.map(checkHtml).join('')}</div>` : '');
-  $('hcList').innerHTML = group('failing', sorted.filter((c) => !fine(c))) + group('', sorted.filter(fine));
-  $('hcList').querySelectorAll('summary').forEach((s) => s.addEventListener('click', () => {
+  const group = (name, list) => (list.length ? `<div class="checks ${name}" data-row-id="${name || 'fine'}">${list.map(checkHtml).join('')}</div>` : '');
+  patch($('hcList'), group('failing', sorted.filter((c) => !fine(c))) + group('', sorted.filter(fine)));
+  $('hcList').querySelectorAll('summary').forEach((s) => { s.onclick = () => {
     HC_OPEN[s.parentElement.dataset.check] = !s.parentElement.open;
-  }));
-  $('hcList').querySelectorAll('[data-goto]').forEach((b) =>
-    b.addEventListener('click', () => showTab(b.dataset.goto)));
-  $('hcList').querySelectorAll('[data-laststop]').forEach((b) =>
-    b.addEventListener('click', () => showLastStop(b.dataset.laststop)));
-  /* Drawn again every minute: the keyboard stays where it was. */
-  if (at) $('hcList').querySelector(`[data-check="${at.dataset.check}"] summary`).focus();
+  }; });
+  $('hcList').querySelectorAll('[data-goto]').forEach((b) => { b.onclick = () => showTab(b.dataset.goto); });
+  $('hcList').querySelectorAll('[data-laststop]').forEach((b) => { b.onclick = () => showLastStop(b.dataset.laststop); });
 }
 
 /** One tile. Open, it takes a whole row: what was found, and what to do. */
@@ -82,7 +77,7 @@ function checkHtml(c) {
   const open = c.id in HC_OPEN ? HC_OPEN[c.id] : failing;
   const all = msg(c.summary);
   const said = c.problems.length ? c.problems.map((p) => msg(p.short)).join(LIST_COMMA()) : all;
-  return `<details data-check="${esc(c.id)}" class="lv-${c.level}" ${open ? 'open' : ''}>
+  return `<details data-check="${esc(c.id)}" class="lv-${c.level}" ${open ? 'open' : ''} data-row-id="hc-${esc(c.id)}">
     <summary title="${esc(all)}">${icon(c.level)}<span class="name">${words.name()}</span>
       <span class="word">${HC_WORDS[c.level]()}</span>${c.ran_at ? `<span class="meta"${timeAttrs(fullTime(c.ran_at), t('hc.ago', { a: span(HC.ts - c.ran_at) }))}>${dateTime(c.ran_at)}</span>` : '<span class="meta">-</span>'}
       <span class="said">${esc(said)}</span></summary>
@@ -117,7 +112,7 @@ $('hcNow').addEventListener('click', async () => {
 /* ================= resources ================= */
 async function loadResources() {
   const current = asking('resources');
-  if (!RES) $('resCharts').innerHTML = stateHtml('loading', t('res.loading'));
+  if (!RES) patch($('resCharts'), stateHtml('loading', t('res.loading'), 9));
   let got;
   try {
     got = await api('/api/resources?hours=' + RES_HOURS);
@@ -167,11 +162,11 @@ function drawResources() {
   });
   $('resNote').innerHTML = HISTORY_ENABLED ? (RES.down || []).length ? `<span class="legend">${pauseKey()}</span>` : '' : esc(t('res.short'));
   if (!RES.series.length) {
-    $('resCharts').innerHTML = stateHtml('empty', RES.enabled ? t('res.wait') : t('hc.off'));
+    patch($('resCharts'), stateHtml('empty', RES.enabled ? t('res.wait') : t('hc.off')));
     return;
   }
   const charts = resourceCharts();
-  $('resCharts').innerHTML = charts.map((c) => {
+  patch($('resCharts'), charts.map((c, n) => {
     const values = c.lines.map((l, i) => {
       const v = RES.now && RES.now[l.field];
       const key = c.lines.length > 1 ? `<i class="key ${i ? 'sw-to' : 'sw-from'}"></i>` : '';
@@ -181,10 +176,10 @@ function drawResources() {
     const top = c.lines.filter((l) => RES.peaks[l.field]).map((l) => ({ name: l.name, ...RES.peaks[l.field] }));
     const peak = top.map((p) => `<bdi>${esc(c.show(p.value))}</bdi>`).join(' / ');
     const when = top.map((p) => (p.name ? p.name + ': ' : '') + c.show(p.value) + ' (' + chartWhen(p.ts, 99) + ')').join(LIST_COMMA());
-    return `<div class="${c.wide ? 'wide' : ''}"><h3>${esc(c.title)}</h3><div class="now">${values.join('')}</div>
-      <div class="plot"></div><div class="peak meta" title="${esc(when)}">${peak
+    return `<div class="${c.wide ? 'wide' : ''}" data-row-id="res${n}"><h3>${esc(c.title)}</h3><div class="now">${values.join('')}</div>
+      <div class="plot" data-keep></div><div class="peak meta" title="${esc(when)}">${peak
         ? t('res.peak', { v: peak }) + (top.length === 1 ? ` <bdi>(${esc(chartWhen(top[0].ts, 99))})</bdi>` : '') : ''}</div></div>`;
-  }).join('');
+  }).join(''));
   $('resCharts').querySelectorAll('.plot').forEach((el, i) => {
     if (RES.series.some((r) => charts[i].lines.some((l) => r[l.field] != null))) drawLines(el, RES, charts[i]);
     else el.innerHTML = stateHtml('empty', t('res.none'));
