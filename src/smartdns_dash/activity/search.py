@@ -439,10 +439,12 @@ CONN_TIME = "conn_time"
 
 def csv_lines(base: str, q: Query, limit: int = EXPORT_MAX,
               cancelled: Callable[[], bool] = lambda: False,
-              keep: Callable[[dict], bool] | None = None
+              keep: Callable[[dict], bool] | None = None,
+              said: Callable[[], list[str]] = list
               ) -> tuple[Iterator[str], dict]:
     """The rows as CSV, a day at a time in time order. The dict counts the
-    rows as they go out.
+    rows as they go out. `said`: what is to be known of the range (what the
+    log does not have of it), a line each at the top.
 
     Each day's file is read once. A connection that began before midnight
     and ended after it is in the next file, so a day goes out when that one
@@ -465,6 +467,8 @@ def csv_lines(base: str, q: Query, limit: int = EXPORT_MAX,
                   "\n")
         buf.write(f"# {CONN_TIME}: a connection's time is when it began "
                   "(start)\n")
+        for line in said():
+            buf.write(f"# {line}\n")
         w.writerow(["when", *store.COLUMNS, CONN_TIME])
         yield buf.getvalue()
 
@@ -639,14 +643,17 @@ class Export:
 
     def __init__(self, jobs: Jobs, owner: str, base: str, q: Query,
                  keep: Callable[[dict], bool] | None = None,
-                 limit: int = EXPORT_MAX):
+                 limit: int = EXPORT_MAX,
+                 said: Callable[[], list[str]] = list):
         self.box: queue.Queue = queue.Queue(self.AHEAD)
         self.count = {"rows": 0, "capped": False}
         # Why it ended before its end, once `next` has said it is over.
         self.error = ""
+        self._over = False
 
         def work(cancelled: Callable[[], bool], _progress) -> dict:
-            lines, self.count = csv_lines(base, q, limit, cancelled, keep)
+            lines, self.count = csv_lines(base, q, limit, cancelled, keep,
+                                          said)
             try:
                 for chunk in lines:
                     if not self._put(chunk, cancelled):
@@ -669,15 +676,28 @@ class Export:
         return False
 
     def next(self) -> str | None:
-        """The next chunk; None at the end. Blocks: call it in a thread."""
-        while True:
+        """The next chunk, and when it ended before its end a last line
+        that says why; None at the end. Blocks: call it in a thread."""
+        got = None
+        while not self._over:
             try:
                 got = self.box.get(timeout=0.2)
             except queue.Empty:
-                if self.job.done or self.job.cancel.is_set():
-                    return None
-                continue
-            return got
+                if not (self.job.done or self.job.cancel.is_set()):
+                    continue
+            break
+        if got is None and not self._over:
+            self._over = True
+            return self._last_line()
+        return got
+
+    def _last_line(self) -> str | None:
+        if self.error:
+            return ("# stopped: the log could not be read to the end "
+                    f"({self.error}); there may be more rows\n")
+        if self.job.cancel.is_set():
+            return "# stopped before the end: cancelled\n"
+        return None
 
     def stop(self) -> None:
         """The reader is gone, or done: the job ends."""

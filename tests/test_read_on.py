@@ -1429,13 +1429,13 @@ def test_a_check_says_what_is_not_in_the_log_yet(cfg, monkeypatch):
     c.writer.close()
     coll.write_stopped(cfg, c.status(), "it broke", clock=lambda: now)
     assert "log ends at" in check(now)[1][1]
-    # A server that never recorded, and a status file of 1.9.5.
+    # No word of a recorder: the log alone. And a status file of 1.9.5.
     os.unlink(coll.status_path(cfg))
     os.unlink(os.path.join(cfg.activity_dir, store.UNRECORDED))
-    assert overview.log_gaps(cfg, now) == []
+    assert overview.gaps_in(overview.log_gaps(cfg, now), T0 - 3600, now) == []
     pathlib.Path(coll.status_path(cfg)).write_text(json.dumps(
         {"state": "recording", "updated": now - 20, "pid": os.getpid()}))
-    assert overview.log_gaps(cfg, now)[0].t0 == now - 140
+    assert overview.log_gaps(cfg, now)[-1].t0 == now - 140
 
 
 def test_a_torn_line_does_not_hide_what_is_before_it(cfg):
@@ -1649,6 +1649,11 @@ def test_a_time_off_is_said_when_its_connections_are_read_back(cfg):
     """Off for ten minutes yesterday. The connections are there, the DNS
     answers are not: that a name was not asked for means nothing."""
     now = time.time()
+    store.ensure_dirs(cfg.activity_dir)
+    w = store.Writer(cfg.activity_dir)      # it has recorded for days
+    w.add_dns(int(now - 2 * DAY), CLIENTS[0], "a.example.com", 1, 0, True)
+    w.flush()
+    w.close()
     proxy = Proxy(cfg, now - DAY)
     record(cfg, proxy.t)
     proxy.log(100, 6)
