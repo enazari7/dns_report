@@ -635,3 +635,13 @@ def test_only_who_is_shut_out_is_in_the_iptables_command(cfg, ufw):
     c = exposed(cfg, allow_ips=["192.0.2.5", "192.0.2.6"])
     said = firewall.sync(c).warnings[1]["en"]
     assert "-s 192.0.2.6 " in said and "-s 192.0.2.5 " not in said
+
+
+@pytest.mark.parametrize("bind, says", [
+    (["192.0.2.11"], "in"), (["192.0.2.77"], "out"),
+    (["192.0.2.11", "192.0.2.77"], "unsure"), (["0.0.0.0"], "unsure")])
+def test_a_rule_about_one_of_the_listen_addresses(cfg, bind, says):
+    c = dataclasses.replace(exposed(cfg), bind=bind)
+    _, rules = firewall.parse(rules_of(
+        "192.0.2.77 9443/tcp   DENY IN     Anywhere\n" + MINE))
+    assert firewall.verdict(c, rules, "192.0.2.5")[0] == says
