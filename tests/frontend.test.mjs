@@ -3136,8 +3136,8 @@ test('the forms the server writes its rows in are those this page reads', () => 
   /* A form that changes there without changing here would fall back to English
      machine text without anybody noticing. */
   for (const [file, piece, example] of [
-    ['activity_routes.py', 'f"complaint ip={q.ip} at={search._local(at)} "', 'complaint ip=192.0.2.1 at=2026-12-17 14:20 +-10 min'],
-    ['activity_routes.py', 'f"from={search._local(q.t0)} to={search._local(q.t1)} "', 'slice ip=* domain=* from=2026-12-17 14:20 to=2026-12-17 14:50 kind=all side=all, rows from 500'],
+    ['activity/reads.py', 'f"complaint ip={q.ip} at={search._local(at)} "', 'complaint ip=192.0.2.1 at=2026-12-17 14:20 +-10 min'],
+    ['activity/reads.py', 'f"from={search._local(q.t0)} to={search._local(q.t1)} "', 'slice ip=* domain=* from=2026-12-17 14:20 to=2026-12-17 14:50 kind=all side=all, rows from 500'],
     ['activity/views.py', 'f"kind={self.kind} side={self.side}"', 'ip=* domain=a.example from=2026-12-17 14:20 to=2026-12-17 14:50 kind=conn side=ours failed-only'],
     ['activity_routes.py', '"today\'s busiest addresses and names, and the "', "today's busiest addresses and names, and the newest rows"],
     ['settings_api.py', '"on trial until it is confirmed"', 'on trial until it is confirmed'],
