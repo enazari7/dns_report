@@ -301,7 +301,8 @@ def _status(cfg) -> int:
             for p in h["problems"]:
                 if p["code"] in ("late", "write", "files", "day_damaged",
                                  "day_left", "day_aside", "clock",
-                                 "read_back", "left_out"):
+                                 "read_back", "left_out", "no_card",
+                                 "unmatched"):
                     print(f"  problem      {p['text']['en']}")
                     print(f"               {p['fix']['en']}")
             lost = overview.losses(st)

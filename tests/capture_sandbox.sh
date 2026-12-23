@@ -16,6 +16,10 @@
 #     ProtectHome, MemoryMax, CPUQuota, Nice, ...), finds that interface,
 #     reports every minute with no traffic at all, and records answers;
 #   - the ping monitor may ping, and connect, from inside those settings;
+#   - an interface that goes down costs no CPU; made again under the same
+#     name it is recorded again, without the recorder ending; an answer that
+#     leaves by a VLAN is recorded once; with no interface left it ends with
+#     exit code 3 and says so;
 #   - on an interface that does not exist it ends with exit code 3 and says
 #     why in its status file, without a traceback.
 #
@@ -34,13 +38,16 @@ esac
 n=$$; NS=capns$n; VA=capa$n; VB=capb$n
 HERE=198.51.100.1; THERE=198.51.100.2; SPOOF=203.0.113.80
 W=/var/lib/smartdns-capsandbox-$n           # not /tmp: PrivateTmp hides it
+VL=capv$n
 UNIT=smartdns-capsandbox-$n
-RESP=""
+RESP=""; RESP2=""
 
 cleanup() {
-  systemctl stop "$UNIT.service" "$UNIT-bad.service" "$UNIT-ping.service" 2>/dev/null || true
-  systemctl reset-failed "$UNIT.service" "$UNIT-bad.service" "$UNIT-ping.service" 2>/dev/null || true
+  systemctl stop "$UNIT.service" "$UNIT-bad.service" "$UNIT-ping.service" "$UNIT-card.service" 2>/dev/null || true
+  systemctl reset-failed "$UNIT.service" "$UNIT-bad.service" "$UNIT-ping.service" "$UNIT-card.service" 2>/dev/null || true
   [ -n "$RESP" ] && kill "$RESP" 2>/dev/null || true
+  [ -n "$RESP2" ] && kill "$RESP2" 2>/dev/null || true
+  ip link del "$VL" 2>/dev/null || true
   ip link del "$VA" 2>/dev/null || true
   ip netns del "$NS" 2>/dev/null || true
   rm -rf "$W" "/var/lib/$UNIT" "/run/$UNIT"
@@ -210,6 +217,92 @@ for how in "--method icmp" "--method icmp --source $HERE" "--method tcp --port 9
   cat "$W/ping.log"
   grep -q "4 of 4 answered" "$W/ping.log" || fail "not every ping was answered ($how)"
 done
+
+echo "== an interface that goes down, and one made again under its name"
+# The recorder's minute is five seconds here; all else is as it is.
+"$PY" - "$W" <<'EOF'
+import sys
+from smartdns_dash import settings
+w = sys.argv[1]
+text = open(f"{w}/config.ini").read()
+text = settings.set_ini(text, "activity", "dir", f"{w}/activity-card")
+text = settings.set_ini(text, "history", "path", f"{w}/history-card.db")
+open(f"{w}/card.ini", "w").write(text)
+EOF
+chmod 600 "$W/card.ini"
+card() {
+  ip link add "$VA" type veth peer name "$VB" netns "$NS"
+  ip addr add "$HERE/30" dev "$VA"; ip link set "$VA" up
+  ip -n "$NS" addr add "$THERE/30" dev "$VB"; ip -n "$NS" link set "$VB" up
+}
+cat > "$W/ask.py" <<'EOF'
+import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.settimeout(3)
+q = b"\x12\x34\x01\x00\x00\x01" + bytes(6) + b"".join(
+    bytes([len(p)]) + p.encode() for p in sys.argv[2].split(".")) + b"\0\0\1\0\1"
+s.sendto(q, (sys.argv[1], 53))
+s.recvfrom(512)
+EOF
+ask() { ip netns exec "$NS" ping -c 3 -i 0.3 -W 3 -q "$1" > /dev/null || fail "$1 is not reached"
+        ip netns exec "$NS" "$PY" "$W/ask.py" "$1" "$2" || fail "no answer for $2"; }
+within() {   # $1: seconds, then the command that is to succeed
+  local i s=$1; shift
+  for i in $(seq $((s * 5))); do "$@" && return 0; sleep 0.2; done; return 1
+}
+cpu() { systemctl show "$UNIT-card.service" -p CPUUsageNSec --value; }
+ST="$W/activity-card/status.json"; LOG="$W/card.log"
+state_is() { [ "$(status "$ST" state)" = "$1" ]; }
+broke() { cat "$LOG"; fail "$*"; }
+systemd-run --quiet --unit="$UNIT-card" "${props[@]}" -p "StandardOutput=append:$LOG" \
+  -p "StandardError=append:$LOG" "$PY" -c "import sys
+from smartdns_dash.activity import collector
+collector.FLUSH_S = 5
+from smartdns_dash.__main__ import main
+sys.exit(main(['-c', '$W/card.ini', 'collect']))"
+within 30 state_is recording || broke "the collector did not start"
+ask "$HERE" before.example
+ip link set "$VA" down; sleep 1
+c0=$(cpu); sleep 5; used=$(( ($(cpu) - c0) / 50000000 ))
+echo "while it is down: $used% of a core"
+[ "$used" -lt 20 ] || broke "an interface that is down costs CPU"
+ip link set "$VA" up
+ask "$HERE" upagain.example
+sleep 1; ip link del "$VA"; card
+within 30 grep -q "records on $VA again" "$LOG" || broke "the new interface is not recorded"
+ask "$HERE" madeagain.example
+names="before.example upagain.example madeagain.example"
+if ip link add link "$VA" name "$VL" type vlan id 100 2>/dev/null; then
+  ip addr add 203.0.113.93/30 dev "$VL"; ip link set "$VL" up
+  ip -n "$NS" link add link "$VB" name "$VL" type vlan id 100
+  ip -n "$NS" addr add 203.0.113.94/30 dev "$VL"; ip -n "$NS" link set "$VL" up
+  sed "s/$HERE/203.0.113.93/" "$W/answer.py" > "$W/answer2.py"
+  "$PY" "$W/answer2.py" & RESP2=$!
+  within 40 grep -q "records on $VL too" "$LOG" || broke "the VLAN is not recorded"
+  ask 203.0.113.93 vlan.example; ask "$HERE" parent.example
+  names="$names vlan.example parent.example"
+else
+  echo "(no VLANs in this kernel: that part is left out)"
+fi
+sleep 7
+"$PY" - "$W/activity-card" $names <<'EOF' || broke "not every answer was recorded once"
+import sys, time
+from smartdns_dash.activity import search, store
+now = int(time.time())
+got = {}
+for r in search.rows(sys.argv[1], store.Query(now - 900, now + 60)):
+    got[r["name"]] = got.get(r["name"], 0) + r["count"]
+print("recorded:", got)
+sys.exit(got != dict.fromkeys(sys.argv[2:], 1))
+EOF
+ip link del "$VA"
+within 40 state_is failed || broke "with no interface left it goes on"
+echo "with none left: $(status "$ST" error)"
+ended() { systemctl show "$UNIT-card.service" -p ExecMainStatus --value | grep -qx 3; }
+within 10 ended || broke "it did not end with exit code 3"
+grep -q Traceback "$LOG" && broke "a traceback in the collector's output"
+echo "--- its output"; cat "$LOG"
+card
 
 echo "== an interface that does not exist, under the same unit settings"
 set +e

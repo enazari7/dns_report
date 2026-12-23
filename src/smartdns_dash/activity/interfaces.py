@@ -9,6 +9,10 @@ IPv4; ::, any), loopback aside. `[activity] interfaces` in the config file overr
 server whose answers leave by another interface than the one holding the
 address (policy routing, two NICs).
 
+What leaves by a VLAN's interface leaves by the one it is on as well. When
+both are found, `vlans` tells the capture which answers to leave to the
+VLAN's own. Interfaces named in the config are taken as they are.
+
 Read-only: it reads /proc and runs `ip -o addr show`, nothing else.
 """
 
@@ -17,11 +21,12 @@ from __future__ import annotations
 import ipaddress
 import subprocess
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 DNS_PORT = 53
 WILDCARD = {"0.0.0.0", "::"}
 UDP_TABLES = ("/proc/net/udp", "/proc/net/udp6")
+VLANS = "/proc/net/vlan/config"
 
 FROM_CONFIG = "config"
 FROM_SOCKETS = "sockets"
@@ -36,13 +41,21 @@ class Choice:
     addresses: list[str] = field(default_factory=list)
     unmatched: list[str] = field(default_factory=list)
     error: str = ""
+    # {interface: {the interface of a VLAN on it: its id}}, both chosen.
+    vlans: dict[str, dict[str, int]] = field(default_factory=dict)
+
+    def matched(self) -> list[str]:
+        """The addresses that are recorded."""
+        return [a for a in self.addresses if a not in self.unmatched]
 
     def why(self) -> str:
         if self.source == FROM_CONFIG:
             return "set in [activity] interfaces"
         what = ("the addresses dnsdist listens on" if self.source ==
                 FROM_SOCKETS else "SMARTDNS_BIND_IPS")
-        return f"found from {what}: {', '.join(self.addresses)}"
+        return (f"found from {what}: {', '.join(self.matched())}"
+                + (f"; on no interface now: {', '.join(self.unmatched)}"
+                   if self.unmatched else ""))
 
     def as_dict(self) -> dict:
         return {"interfaces": self.interfaces, "source": self.source,
@@ -106,6 +119,29 @@ def parse_ip_addr(text: str) -> dict[str, list[str]]:
         name = parts[1].rstrip(":").split("@")[0]
         out.setdefault(name, []).append(parts[3].split("/")[0])
     return out
+
+
+def parse_vlans(text: str) -> dict[str, dict[str, int]]:
+    """/proc/net/vlan/config ("eth0.100 | 100 | eth0") as {the interface
+    under it: {the VLAN's interface: its id}}."""
+    out: dict[str, dict[str, int]] = {}
+    for line in text.splitlines():
+        parts = [p.strip() for p in line.split("|")]
+        if len(parts) == 3 and parts[1].isdecimal():
+            out.setdefault(parts[2], {})[parts[0]] = int(parts[1])
+    return out
+
+
+def vlans_among(names: list[str], path: str = "") -> dict[str, dict[str, int]]:
+    """Those of `names` that are on another one of `names`."""
+    try:
+        with open(path or VLANS, encoding="utf-8", errors="replace") as fh:
+            have = parse_vlans(fh.read())
+    except OSError:
+        return {}                   # this kernel has none
+    out = {under: {v: i for v, i in on.items() if v in names}
+           for under, on in have.items() if under in names}
+    return {under: on for under, on in out.items() if on}
 
 
 def interface_addresses() -> dict[str, list[str]]:
@@ -178,4 +214,5 @@ def find(cfg) -> Choice:
         ifaddrs = interface_addresses()
     except RuntimeError as exc:
         return Choice(error=str(exc))
-    return choose([], listening(), cfg.bind_ips(), ifaddrs)
+    found = choose([], listening(), cfg.bind_ips(), ifaddrs)
+    return replace(found, vlans=vlans_among(found.interfaces))
