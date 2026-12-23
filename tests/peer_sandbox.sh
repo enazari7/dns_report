@@ -151,6 +151,11 @@ touch "$W/$ME.installed"
 if [ "$ME" = a ]; then
   wait_for b.installed
   say "offer to pair"
+  # By hand, as docs/FLEET.md says; it has to outlive a restart.
+  ufw allow from "$OTHER" to any port $PORT proto tcp comment smartdns-dashboard-peer
+  systemctl restart
+  has "a rule made before pairing stays" "$(opened)" "$PORT/tcp|$OTHER"
+  is "and is not forgotten" "$(ready 'r["firewall"]["state"]')" look
   smartdns-dashboard peer pair --show > "$W/offer" 2>&1 || { cat "$W/offer"; exit 1; }
   has "it shows the address and port" "$(cat "$W/offer")" "port     $PORT"
   ( umask 077; sed -n 's/^  secret   //p' "$W/offer" > "$W/secret" )
@@ -163,7 +168,7 @@ if [ "$ME" = a ]; then
   is "the secret is kept (not shown)" "$([ "$(conf peer api_secret)" = "$(cat "$W/secret")" ] && echo same)" same
   is "config mode" "$(stat -c %a $CFG)" 600
   is "on the allow-list" "$(conf server allow_ips)" "$ALLOW, $OTHER"
-  has "ufw lets it in" "$(opened)" "$PORT/tcp|$OTHER"
+  is "ufw lets it in, once" "$(opened)" "$PORT/tcp|$MY $PORT/tcp|$OTHER"
   is "the offer is used up" "$(ls /etc/smartdns-dashboard/config.ini.peer-offer 2>/dev/null || true)" ""
   has "in the audit log by the other's name" "$(audit)" "peer:BRAVO | peer:pair | applied"
   is "no secret in the audit log" "$(audit | grep -c "$(cat "$W/secret")" || true)" 0

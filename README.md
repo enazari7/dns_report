@@ -454,6 +454,9 @@ ufw allow from 192.0.2.5 to any port 9443 proto tcp comment 'smartdns-dashboard'
 - A paired server's address always gets a rule for this port, also when nobody is
   on the allow-list or a proxy is trusted. Its comment is
   `smartdns-dashboard-peer`; it goes when you unpair (since 1.9.7).
+- ufw takes the first rule that fits. If a rule of yours above the dashboard's
+  refuses somebody who may connect, that is said, with the command, and the rule
+  stays (since 1.9.7).
 - Only rules with one of these two comments are ever added or removed.
   ufw is never turned on or off, its default policy is never changed, and every
   other rule stays, also one for the same port that you added yourself.

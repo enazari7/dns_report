@@ -166,8 +166,8 @@ def _offer_firewall(cfg) -> list[str]:
     it, and with a firewall its first call may not get here."""
     rep = firewallmod.status()
     if rep.state == "active":
-        if any(r.lets_in and r.port == cfg.port and r.source == "Anywhere"
-               for r in rep.all):
+        if firewallmod.verdict(cfg, rep.all, firewallmod.EVERYBODY)[0] \
+                == firewallmod.IN:
             return []
         cmd = firewallmod.allow_command("OTHER_ADDRESS", cfg.port,
                                         firewallmod.PEER_COMMENT)
@@ -285,7 +285,7 @@ def _write(cfg, plain: list, secret: list, audit: Callable,
             print(f"  [server] allow_ips = {v}")
     print(f"  {detail}")
     print(f"  backup: {backup}")
-    firewall(new)
+    firewall(new, cfg)
     return identity.restart_to_use_it()
 
 

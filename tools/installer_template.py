@@ -99,6 +99,9 @@ TRIAL_LATE_S = 10
 # There while systemd runs this machine.
 SYSTEMD = "/run/systemd/system"
 LIST_FD = None
+# What there was when install() began to replace things: the virtualenv, the
+# version in it, and the pid of the dashboard (0: none, or not known).
+BEFORE = None
 
 # pip is tried this often, after these pauses: a mirror that does not answer
 # for a moment is no reason to start all over. Its own patience is cut for
@@ -165,7 +168,10 @@ def warn(msg):
 
 def die(msg, code=1):
     """An update shows the first paragraph as its reason (updater.reason),
-    on one line: say why there, and what to do by hand after a blank line."""
+    on one line: say why there, and what to do by hand after a blank line.
+    From the moment that something is replaced it also says what runs now."""
+    if BEFORE is not None:
+        msg += "\n\n      " + what_runs_now()
     print("\n" + paint(31, "  x " + msg, sys.stderr) + "\n", file=sys.stderr)
     sys.exit(code)
 
@@ -1028,8 +1034,8 @@ def fill_venv(tree, venv_dir, venv_py):
                 "it\n"
                 "      is behind the same restrictions as the clients, you "
                 "may\n"
-                "      need a proxy:  https_proxy=... python3 install.py\n\n"
-                "      %s" % (out[-2000:], what_runs_now(venv_dir)))
+                "      need a proxy:  https_proxy=... python3 install.py"
+                % out[-2000:])
         warn("pip could not install the packages; trying again in %d s:\n"
              "      %s" % (pause, (out.splitlines() or ["(it did not say "
                                                         "why)"])[-1].strip()))
@@ -1055,15 +1061,38 @@ def version_in(venv_dir):
     return ""
 
 
-def what_runs_now(venv_dir):
-    """After an install that gave up before it came to the service."""
-    old, runs = version_in(venv_dir), service_running()
-    if old and runs:
-        return ("The dashboard still runs, as before: version %s. This "
-                "install did not stop it." % old)
-    if old:
-        return ("Version %s is still installed%s." % (
-            old, "" if runs is None else ", and is not running"))
+def main_pid():
+    """Of the running dashboard. 0: it does not run, or that is not known."""
+    try:
+        said = run(["systemctl", "show", "-p", "MainPID",
+                    "smartdns-dashboard"], timeout=30).stdout or ""
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    m = re.search(r"^MainPID=(\d+)$", said, re.M)
+    return int(m[1]) if m else 0
+
+
+def what_runs_now():
+    """After an install that gave up before it came to the service. What is
+    on the disk may be newer than what runs."""
+    venv_dir, old, pid = BEFORE
+    disk, runs = version_in(venv_dir), service_running()
+    if runs:
+        now = main_pid()
+        if old and pid and now == pid:
+            return ("The dashboard still runs, as before: version %s. This "
+                    "install did not stop it." % old) + (
+                "\n      Version %s is on the disk already and not in use yet. "
+                "Run this again\n      when the cause is gone." % disk
+                if disk != old else "")
+        if pid and now:
+            return "The dashboard was started again: version %s runs." % disk
+        return ("The dashboard runs. Which version, says: "
+                "smartdns-dashboard doctor --ready")
+    if disk:
+        return "Version %s is %s%s." % (
+            disk, "still installed" if disk == old else "on the disk now",
+            "" if runs is None else ", and is not running")
     return ("The dashboard is not installed yet. dnsdist, unbound and "
             "sniproxy were not touched.")
 
@@ -1335,6 +1364,7 @@ def copied_values(doctor):
 
 
 def install(tree, names, opts, ignored, extract_only, no_start):
+    global BEFORE
     say("Installing application to %s" % APP_DIR)
     edited_unit = None if extract_only else save_edited_unit()
     os.makedirs(APP_DIR, exist_ok=True)
@@ -1358,6 +1388,7 @@ def install(tree, names, opts, ignored, extract_only, no_start):
     venv_dir = os.path.join(APP_DIR, "venv")
     venv_py = os.path.join(venv_dir, "bin", "python")
     before = version_in(venv_dir)
+    BEFORE = (venv_dir, before, main_pid())
     install_venv(tree, venv_dir)
     link_command(venv_dir)
 
@@ -1438,6 +1469,7 @@ def install(tree, names, opts, ignored, extract_only, no_start):
         r = run(["systemctl", "enable", "smartdns-dashboard"])
         if r.returncode != 0:
             warn("it will not start at boot:\n      " + (r.stderr or ""))
+        BEFORE = None           # from here on it is the new one
         r = run(["systemctl", "restart", "smartdns-dashboard"])
         if r.returncode != 0 or not wait_until_it_answers(tree, cfg):
             print(r.stderr or "")

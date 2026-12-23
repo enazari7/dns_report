@@ -387,6 +387,8 @@ class AppState:
         self.comparisons = comparisons.Comparisons(
             os.path.join(os.path.dirname(cfg.history_path) or ".",
                          "peer-compared.json"), read_only)
+        # The paired server that the last firewall_sync() let in.
+        self._let_in: str | None = None
         self.peer_test: dict | None = None
         # The same, as it was last kept in a file: only to be shown.
         self._peer_test_kept = self._read_peer_test()
@@ -1945,7 +1947,8 @@ class AppState:
     def firewall_sync(self, cfg: Config, actor: str) -> dict:
         """The ufw rules for the dashboard's port, made to fit `cfg`. Every
         rule added or removed is in the audit log."""
-        rep = firewall.sync(cfg)
+        rep = firewall.sync(cfg, was=self._let_in)
+        self._let_in = firewall.partner(cfg)
         for what in rep.added:
             self.store.audit(actor, "firewall", "applied", f"allow {what}")
         for what in rep.removed:

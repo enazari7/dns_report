@@ -80,25 +80,56 @@ def service(cfg) -> Row:
     u = _unit(identity.UNIT)
     scheme = "https" if cfg.serving_https else "http"
     where = f"{scheme}://{cfg.bind[0]}:{cfg.port}"
-    active, answers = u.get("ActiveState", ""), updater.answers(cfg.path)
+    active, health = u.get("ActiveState", ""), updater.health(cfg.path)
     logs = f"journalctl -u {identity.UNIT} -n 50"
+    restart = f"systemctl restart {identity.UNIT}"
     if active and active != "active":
         return Row(NOT, f"version {__version__} is installed, and the service "
                    f"is {active}", f"systemctl enable --now {identity.UNIT}; "
                    f"if that fails: {logs}")
-    if not answers:
+    if health is None:
         return Row(NOT, f"the service runs, and does not answer on {where}"
                    if active else f"nothing answers on {where}", logs)
+    started = sysinfo.process_start_time(int(u.get("MainPID") or 0))
+    same, runs = _this_version_runs(health, started)
+    if same is False:
+        return Row(NOT, f"{runs} runs, and version {__version__} is "
+                   "installed: it is not in use yet", restart)
+    if same is None:
+        return Row(LOOK, f"something answers on {where}. Whether it is "
+                   f"version {__version__}, which is installed, could not be "
+                   "found out", restart)
     if not active:
         return Row(LOOK, f"version {__version__} answers on {where}, and "
-                   "systemctl does not say whether it is the service")
+                   "systemctl does not say whether it is the service",
+                   f"systemctl status {identity.UNIT}")
     if u.get("UnitFileState") in ("disabled", "masked"):
         return Row(LOOK, f"version {__version__} runs, but does not start "
                    "with the machine", f"systemctl enable {identity.UNIT}")
-    started = sysinfo.process_start_time(int(u.get("MainPID") or 0))
     since = (time.strftime(", running since %Y-%m-%d %H:%M",
                            time.localtime(started)) if started else "")
     return Row(READY, f"version {__version__}{since}, answers on {where}")
+
+
+def _installed_at() -> float:
+    """When the program files that this runs from were written."""
+    return os.stat(os.path.join(os.path.dirname(__file__),
+                                "__init__.py")).st_mtime
+
+
+def _this_version_runs(health: dict,
+                       started: float | None) -> tuple[bool | None, str]:
+    """Is what runs what is installed? None: not known. It says so itself
+    since 1.9.7. One that only says how it listens is older. One that says
+    nothing (this machine is not on its allow-list) was started before or
+    after the installed files were written."""
+    if version := health.get("version"):
+        return version == __version__, f"version {version}"
+    if "listen" in health:
+        return False, "an older version"
+    if not started:
+        return None, ""
+    return started >= _installed_at(), "an older version"
 
 
 def config_in_use(cfg) -> Row:
@@ -106,13 +137,19 @@ def config_in_use(cfg) -> Row:
     started = sysinfo.process_start_time(pid)
     if not started:
         return Row(LOOK, "could not be checked: the service does not run, or "
-                   "systemctl does not say")
+                   "systemctl does not say",
+                   f"systemctl status {identity.UNIT}")
     written = os.stat(cfg.path).st_mtime
     if written <= started + 1 or _by_the_panel(cfg, written):
         return Row(READY, "the running dashboard uses config.ini as it is")
     return Row(LOOK, "config.ini was changed after the dashboard started, so "
                "it may still use the old values",
                f"systemctl restart {identity.UNIT}")
+
+
+# What the dashboard itself writes in config.ini, as the audit log has it.
+_WRITES = ("settings:", "peer:pair", "peer:moved", "activity:on",
+           "activity:off", "activity:settings")
 
 
 def _by_the_panel(cfg, written: float) -> bool:
@@ -125,6 +162,8 @@ def _by_the_panel(cfg, written: float) -> bool:
     try:
         return any(-5 <= e["ts"] - written <= 20
                    and not str(e["actor"]).startswith("cli/")
+                   and str(e["action"]).startswith(_WRITES)
+                   and e["outcome"] in ("applied", "started", "reverted")
                    for e in store.audit_log(limit=50))
     finally:
         store.close()
@@ -141,9 +180,10 @@ def port(cfg) -> Row:
     if p["fatal"]:
         free = preflight.pick_free_port(cfg.bind[0])
         return Row(NOT, p["fatal"], "smartdns-dashboard reconfigure --port "
-                   f"{free}" if free else "")
+                   f"{free}" if free else "smartdns-dashboard doctor")
     if p["warnings"]:
-        return Row(LOOK, "; ".join(p["warnings"]))
+        return Row(LOOK, "; ".join(p["warnings"]), "smartdns-dashboard "
+                   "doctor")
     return Row(READY, f"{at}, clear of the ports that DNS needs")
 
 
@@ -245,7 +285,7 @@ def files(cfg) -> Row:
     if bad:
         return Row(NOT, "; ".join(bad + soft), "smartdns-dashboard doctor")
     if soft:
-        return Row(LOOK, "; ".join(soft))
+        return Row(LOOK, "; ".join(soft), "smartdns-dashboard doctor")
     return Row(READY, "everything the dashboard reads, writes and starts is "
                "there")
 
@@ -255,14 +295,28 @@ def files(cfg) -> Row:
 # ----------------------------------------------------------------------
 
 def reach(cfg) -> Row:
+    listed = (f"{len(cfg.allow_ips)} address(es) or ranges on the allow-list"
+              if cfg.allow_ips else "")
+    if cfg.behind_proxy:
+        through = (f"through the proxy {cfg.forwarded_allow_ips}: "
+                   + (listed or "whoever it lets in"))
+        if not cfg.is_public_bind:
+            return Row(READY, through)
+        if listed:
+            return Row(READY, f"{through}; the same who reach port "
+                       f"{cfg.port} without it")
+        if firewall.others_kept_out(cfg, firewall.status()):
+            return Row(READY, f"{through}. ufw keeps others away from port "
+                       f"{cfg.port}")
+        return Row(LOOK, f"{through}, and whoever reaches port {cfg.port} "
+                   "without it: they get the login page",
+                   f"let only the proxy in to port {cfg.port}, in the "
+                   "firewall")
     if not cfg.is_public_bind:
         return Row(READY, "only from this machine, or through an SSH tunnel")
     how = "over plain HTTP" if plain_http(cfg) else "over HTTPS"
-    if cfg.behind_proxy:
-        return Row(READY, f"through the proxy {cfg.forwarded_allow_ips}")
-    if cfg.allow_ips:
-        return Row(READY, f"{len(cfg.allow_ips)} address(es) or ranges on the "
-                   f"allow-list, {how}")
+    if listed:
+        return Row(READY, f"{listed}, {how}")
     return Row(LOOK if plain_http(cfg) else READY,
                f"everybody gets the login page, {how}",
                "smartdns-dashboard reconfigure --allow-ips YOUR-ADDRESS"
@@ -277,38 +331,82 @@ def fire(cfg) -> Row:
     if rep.state == "unknown":
         return Row(LOOK, "could not be checked: ufw did not answer",
                    "ufw status numbered")
-    if rep.state == "active":
-        shut = firewall.missing(cfg, rep)
-        if shut:
-            return Row(NOT, "ufw is on and does not let in "
-                       + ", ".join(shut) + f" to port {cfg.port}",
-                       "; ".join(firewall.allow_command(
-                           s, cfg.port, firewall.PEER_COMMENT
-                           if s == firewall.partner(cfg) else firewall.COMMENT)
-                           for s in shut))
-        if firewall.wanted(cfg) is None and not any(
-                r.lets_in and r.port == cfg.port and r.source == "Anywhere"
-                for r in rep.all):
+    return _ufw(cfg, rep) if rep.state == "active" else _without_ufw(
+        cfg, "ufw is off" if rep.state == "inactive"
+        else "ufw is not installed")
+
+
+def _ufw(cfg, rep) -> Row:
+    judged = firewall.judged(cfg, rep)
+    shut = [(s, r) for s, v, r in judged if v == firewall.OUT]
+    if shut:
+        says, do = [], []
+        if none := [s for s, r in shut if r is None]:
+            says.append("does not let in " + ", ".join(none)
+                        + f" to port {cfg.port}")
+            do += [firewall.allow_command(
+                s, cfg.port, firewall.PEER_COMMENT
+                if s == firewall.partner(cfg) else firewall.COMMENT)
+                for s in none]
+        for s, r in shut:
+            if r:
+                says.append(f"its rule {r.num} ({r.text}) keeps {s} away from "
+                            f"port {cfg.port}, before any other is asked")
+                do.append(f"ufw delete {r.num}")
+        # The numbers change with every one that is deleted.
+        do = list(dict.fromkeys(do))
+        if sum(d.startswith("ufw delete") for d in do) > 1:
+            do = ["ufw status numbered"]
+        return Row(NOT, "ufw is on and " + "; ".join(says), "; ".join(do))
+    unsure = [(s, r) for s, v, r in judged if v == firewall.UNSURE]
+    everybody = firewall.wanted(cfg) is None
+    if everybody and not unsure:
+        v, r = firewall.verdict(cfg, rep.all, firewall.EVERYBODY)
+        if v == firewall.OUT:
             return Row(LOOK, "ufw is on and nobody is on the allow-list, so "
                        "the dashboard opened its port for nobody",
                        "smartdns-dashboard reconfigure --allow-ips "
                        "YOUR-ADDRESS")
-        return Row(READY, "ufw is on and lets in who may connect")
-    off = "ufw is off" if rep.state == "inactive" else "ufw is not installed"
-    if firewall._iptables_blocks(cfg, None):
-        if not (cmd := firewall.iptables_command(cfg)):
-            return Row(READY, f"{off}, and iptables lets nobody in: only this "
-                       "machine is on the allow-list")
-        return Row(NOT, f"{off}, and iptables does not let anybody in to port "
-                   f"{cfg.port}", cmd)
+        unsure = [("some", r)] if v == firewall.UNSURE else []
+    if unsure:
+        return Row(LOOK, "ufw is on, and not every rule can be judged here: "
+                   + "; ".join(f"rule {r.num} ({r.text}) may keep {s} away "
+                               f"from port {cfg.port}, or let them in"
+                               for s, r in unsure), "ufw status numbered")
+    if strays := firewall.strays(cfg, rep):
+        return Row(LOOK, "ufw is on, and lets in "
+                   + ", ".join(r.source for r in strays) + " as the other "
+                   "server, but this server is not paired",
+                   f"smartdns-dashboard peer pair --show, or ufw delete "
+                   f"{strays[0].num}")
+    return Row(READY, "ufw is on and lets in who may connect")
+
+
+def _without_ufw(cfg, off: str) -> Row:
+    state, shut = firewall.iptables(cfg)
+    if state and firewall.iptables_command(cfg) == "":
+        return Row(READY, f"{off}. Only this machine is on the allow-list, so "
+                   "nothing has to be open")
+    if state == firewall.OUT:
+        return Row(NOT, f"{off}, and iptables does not let in "
+                   + (", ".join(shut) or "everybody")
+                   + f" to port {cfg.port}",
+                   firewall.iptables_command(cfg, shut))
     if others := firewall.other_firewalls():
         return Row(LOOK, f"{off}, and {' and '.join(others)} decides what "
                    "comes in. Its rules are not read here",
                    "firewall-cmd --list-all" if "firewalld" in others
                    else "nft list ruleset")
-    return Row(LOOK, f"{off}, and no other firewall was found: only the "
-               "allow-list keeps others away" if cfg.allow_ips else
-               f"{off}, and no other firewall was found")
+    if state == firewall.UNSURE:
+        return Row(LOOK, f"{off}. iptables filters here; its rules are not "
+                   "judged", "iptables -S INPUT")
+    if state == firewall.IN:
+        return Row(READY, f"{off}; iptables filters, and lets in who may "
+                   "connect")
+    return Row(LOOK, f"{off}, and no other firewall was found" + (
+        ": only the allow-list keeps others away" if cfg.allow_ips else ""),
+        "nothing, if a router in front keeps others away; else README.md, "
+        "section 4")
 
 
 # ----------------------------------------------------------------------
@@ -322,7 +420,8 @@ def who(cfg) -> Row:
                    "smartdns-dashboard reconfigure --new-identity (or "
                    "--accept-identity if it is the same server)")
     if cfg.public.mismatch:
-        return Row(NOT, i18n.pick(cfg.public.mismatch))
+        return Row(NOT, i18n.pick(cfg.public.mismatch),
+                   "smartdns-dashboard doctor, which lists every address")
     copied = copied_values(cfg)
     if copied:
         return Row(LOOK, "config.ini has values that do not fit this server: "
@@ -400,7 +499,7 @@ def disk(cfg) -> Row:
         elif used >= cfg.health_disk_percent:
             soft.append(text)
     if not seen:
-        return Row(LOOK, "could not be checked")
+        return Row(LOOK, "could not be checked", "df -h")
     if os.path.isdir(app):
         need, room = updater.space_for_update(app)
         if room < need:
@@ -446,7 +545,8 @@ def half_done(cfg) -> Row:
         how = "ok"          # it runs: installed by hand since, for one
     # Asked by the install that an update started: that is this very one.
     if last.get("running") and not os.environ.get(oplock.FD_VAR):
-        return Row(LOOK, "an update is running")
+        return Row(LOOK, "an update is running", "wait for it: journalctl "
+                   f"-fu {update.UNIT}")
     if how in ("interrupted", "broken"):
         return Row(NOT, f"the last update (to {version}) was {how}"
                    if how == "interrupted" else f"the last update (to "
@@ -481,8 +581,9 @@ def known_problems(cfg) -> Row:
         return Row(READY, "none; the health checks are switched off")
     checks = health["checks"].values()
     if not checks:
-        return Row(LOOK, "the health checks have not run yet",
-                   "wait some minutes and ask again")
+        return Row(LOOK, "the health checks have not run yet. The first ones "
+                   "run half a minute after a start", "wait a minute, then: "
+                   "smartdns-dashboard doctor --ready")
     if all(c["level"] == "unknown" for c in checks):
         return Row(LOOK, "the results of the health checks are too old",
                    f"systemctl status {identity.UNIT}")
@@ -496,8 +597,8 @@ ITEMS: tuple[tuple[str, str, Callable, float], ...] = (
     ("dns", "DNS and proxy", dns_and_proxy, 5),
     ("console", "dnsdist console", console, 4),
     ("files", "files and tools", files, LIMIT_S),
-    ("reach", "who can reach it", reach, LIMIT_S),
-    ("firewall", "firewall", fire, LIMIT_S),
+    ("reach", "who can reach it", reach, 6),
+    ("firewall", "firewall", fire, 6),
     ("identity", "which server it is", who, LIMIT_S),
     ("pairing", "the other server", pairing, SLOW_S),
     ("activity", "activity log", activity_log, LIMIT_S),
@@ -530,7 +631,8 @@ def check(cfg) -> dict:
             row = fn(cfg)
         except Exception as exc:  # noqa: BLE001 - said, and not ready
             row = Row(LOOK, "could not be checked: "
-                      f"{str(exc) or type(exc).__name__}")
+                      f"{str(exc) or type(exc).__name__}",
+                      "smartdns-dashboard doctor")
         got.setdefault(key, row)
     # Daemons: what still hangs at the end does not keep the command alive.
     began = time.monotonic()
@@ -542,7 +644,9 @@ def check(cfg) -> dict:
     for key, limit, t in threads:
         t.join(max(0.0, began + min(limit, ALL_S) - time.monotonic()))
         got.setdefault(key, Row(LOOK, "could not be checked: no answer "
-                                f"within {limit:g} seconds"))
+                                f"within {limit:g} seconds",
+                                "ask again: smartdns-dashboard doctor "
+                                "--ready"))
     secrets = _secrets(cfg)
 
     def clean(text: str) -> str:

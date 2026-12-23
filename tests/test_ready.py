@@ -45,7 +45,7 @@ def machine(deployment, monkeypatch, tmp_path):
         path=deployment.config,
         units={u: dict(running) for u in ("smartdns-dashboard", "dnsdist",
                                           "unbound", "sniproxy")},
-        started=time.time() + 5, answers=True, rcode=0, console=None,
+        started=time.time() + 5, answers=True, runs=__version__, rcode=0, console=None,
         no_answer=False, clock="yes\n", percent=40.0, free=50 << 30,
         udp=["0.0.0.0"], app=app, room=(100 << 20, 50 << 30),
         listeners=[{"addr": "0.0.0.0", "port": 53, "process": "dnsdist",
@@ -56,7 +56,11 @@ def machine(deployment, monkeypatch, tmp_path):
                         "SubState": "dead", "MainPID": "0"}) for u in units])
     monkeypatch.setattr(sysinfo, "process_start_time",
                         lambda pid: m.started if pid else None)
-    monkeypatch.setattr(updater, "answers", lambda config: m.answers)
+    monkeypatch.setattr(updater, "health", lambda config: None
+                        if not m.answers else {
+                            "status": "ok", "listen": "127.0.0.1",
+                            "version": m.runs} if m.runs else {
+                                "status": "ok"})
     monkeypatch.setattr(updater, "APP_DIR", str(app))
     monkeypatch.setattr(updater, "space_for_update", lambda a: m.room)
     monkeypatch.setattr(ready.preflight, "listeners", lambda: m.listeners)
@@ -178,7 +182,7 @@ def test_each_thing_that_is_wrong_is_said_in_its_row(machine, change, row,
     rows = machine.check()
     assert (rows[row]["state"], says in rows[row]["text"]) == (state, True), \
         rows[row]
-    assert state == "look" or rows[row]["do"]
+    assert all(r["do"] for r in rows.values() if r["state"] != "ready")
 
 
 @pytest.mark.parametrize("cfg, ufw, iptables, state, says", [
@@ -187,7 +191,24 @@ def test_each_thing_that_is_wrong_is_said_in_its_row(machine, change, row,
     (OUTSIDE, ufw_text(state="inactive"), "-P INPUT DROP\n", "not",
      "iptables does not let"),
     ({**OUTSIDE, "allow_ips": ["127.0.0.1"]}, None, "-P INPUT DROP\n",
-     "ready", "lets nobody in"),
+     "ready", "Only this machine is on the allow-list"),
+    (OUTSIDE, None, "-P INPUT DROP\n-A INPUT -s 192.0.2.5/32 -p tcp -m tcp "
+     "--dport 9443 -j ACCEPT\n", "ready", "iptables filters, and lets in"),
+    (OUTSIDE, None, "-P INPUT DROP\n-A INPUT -j MINE\n", "look",
+     "iptables filters here; its rules are not judged"),
+    (OUTSIDE, ufw_text(("Anywhere", "192.0.2.0/24")), "", "ready", "lets in"),
+    (OUTSIDE, ufw_text(("9000:9999/tcp", "Anywhere")), "", "ready", "lets in"),
+    (OUTSIDE, ufw_text(("9443/tcp", "Anywhere")).replace("ALLOW", "DENY "), "",
+     "not", "its rule 1 (9443/tcp DENY Anywhere) keeps 192.0.2.5 away"),
+    (OUTSIDE, ufw_text(("Mail", "Anywhere"), ("9443/tcp", "192.0.2.5")
+                       ).replace("ALLOW", "DENY ", 1), "", "look",
+     "rule 1 (Mail DENY Anywhere) may keep 192.0.2.5 away"),
+    (OUTSIDE, ufw_text(("9443/tcp", "192.0.2.5"),
+                       ("9443/tcp", "192.0.2.2  # smartdns-dashboard-peer")),
+     "", "look", "lets in 192.0.2.2 as the other server"),
+    ({**OUTSIDE, "allow_ips": []}, ufw_text(
+        ("9443/tcp", "192.0.2.66"), ("9443/tcp", "Anywhere")
+        ).replace("ALLOW", "DENY ", 1), "", "look", "may keep some away"),
     (OUTSIDE, ufw_text(("22/tcp", "Anywhere")), "", "not",
      "does not let in 192.0.2.5"),
     (OUTSIDE, ufw_text(("9443/tcp", "192.0.2.5")), "", "ready", "lets in"),
@@ -206,7 +227,8 @@ def test_the_firewall_row(machine, monkeypatch, cfg, ufw, iptables, state,
     machine.ufw, machine.iptables = ufw, iptables
     row = machine.check(**cfg)["firewall"]
     assert (row["state"], says in row["text"]) == (state, True), row
-    if "192.0.2.2" in says:
+    assert row["do"] or state == "ready"
+    if state == "not" and "192.0.2.2" in says:
         assert row["do"] == ("ufw allow from 192.0.2.2 to any port 9443 proto "
                              "tcp comment smartdns-dashboard-peer")
     if "does not let" in says and iptables:
@@ -236,6 +258,55 @@ def test_who_can_reach_it(machine):
     assert machine.check(**{**OUTSIDE, "allow_ips": []})["reach"][
         "state"] == "look"
     assert machine.check(**OUTSIDE)["reach"]["state"] == "ready"
+
+
+NGINX = {"behind_proxy": True, "forwarded_allow_ips": "192.0.2.20",
+         "port": 9443}
+
+
+@pytest.mark.parametrize("cfg, ufw, state, says", [
+    ({"bind": ["127.0.0.1"], "forwarded_allow_ips": "127.0.0.1"}, None,
+     "ready", "through the proxy 127.0.0.1: whoever it lets in"),
+    ({"bind": ["127.0.0.1"], "allow_ips": ["192.0.2.5"]}, None, "ready",
+     "1 address(es) or ranges on the allow-list"),
+    ({"bind": ["0.0.0.0"]}, None, "look", "whoever reaches port 9443"),
+    ({"bind": ["0.0.0.0"]}, ufw_text(("9443/tcp", "Anywhere")), "look",
+     "whoever reaches port 9443"),
+    ({"bind": ["0.0.0.0"]}, ufw_text(("22/tcp", "Anywhere"),
+                                     ("9443/tcp", "192.0.2.20")), "ready",
+     "ufw keeps others away")])
+def test_who_can_reach_it_through_a_proxy(machine, cfg, ufw, state, says):
+    machine.ufw = ufw
+    row = machine.check(**{**NGINX, **cfg})["reach"]
+    assert (row["state"], says in row["text"]) == (state, True), row
+    assert "only from this machine" not in row["text"]
+
+
+@pytest.mark.parametrize("runs, started, state", [
+    ("1.9.6", 5, "not"),                # it says so itself
+    (__version__, -3600, "ready"),      # whatever the clock says
+    (None, 5, "ready"), (None, -3600, "not")])
+def test_the_version_that_runs_counts_not_the_installed_one(
+        machine, monkeypatch, runs, started, state):
+    now = time.time()
+    monkeypatch.setattr(ready, "_installed_at", lambda: now)
+    machine.runs, machine.started = runs, now + started
+    row = machine.check()["service"]
+    assert row["state"] == state, row
+    if state == "not":
+        assert row["do"] == "systemctl restart smartdns-dashboard"
+        assert f"version {__version__} is installed" in row["text"]
+
+
+def test_an_older_dashboard_does_not_say_its_version(machine, monkeypatch):
+    monkeypatch.setattr(updater, "health", lambda config: {
+        "status": "ok", "listen": "127.0.0.1", "port": 9443})
+    assert machine.check()["service"]["state"] == "not"
+    # Nothing is known: not ready, and said.
+    monkeypatch.setattr(updater, "health", lambda config: {"status": "ok"})
+    machine.started = None
+    row = machine.check()["service"]
+    assert row["state"] == "look" and "could not be found out" in row["text"]
 
 
 @pytest.mark.parametrize("got, state, says", [
@@ -298,6 +369,9 @@ def test_a_change_of_the_panel_is_in_use_and_one_of_a_shell_is_not(machine):
     store = Store(machine.cfg.history_path)
     store.audit("cli/root", "reconfigure", "applied")
     assert machine.check()["config"]["state"] == "look"
+    store.audit("admin", "login", "ok")             # writes nothing there
+    store.audit("admin", "settings:access", "refused")
+    assert machine.check()["config"]["state"] == "look"
     store.audit("admin", "settings:access", "applied")
     store.close()
     assert machine.check()["config"]["state"] == "ready"
@@ -359,6 +433,7 @@ def test_what_hangs_costs_its_own_row_and_no_more(machine, monkeypatch):
     assert rows["slow"]["state"] == rows["breaks"]["state"] == "look"
     assert "within 0.3 seconds" in rows["slow"]["text"]
     assert "could not be checked" in rows["breaks"]["text"]
+    assert rows["slow"]["do"] and rows["breaks"]["do"]
     assert rows["fine"]["state"] == "ready" and r["ready"] == "look"
     assert max(limit for *_, limit in ready.ITEMS) <= ready.ALL_S
 

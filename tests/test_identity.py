@@ -824,9 +824,11 @@ def test_a_dashboard_that_did_not_run_is_not_started(monkeypatch):
     calls = []
     monkeypatch.setattr(identity, "_systemctl",
                         lambda *a: bool(calls.append(a[0])))
+    monkeypatch.setattr(identity, "_comes_up", lambda: False)
     with pytest.raises(KeyboardInterrupt), identity.stopped():
         raise KeyboardInterrupt
-    assert calls == ["is-active"]
+    # Stopped all the same: it may have been started a moment ago.
+    assert calls == ["is-active", "stop"]
 
 
 def test_the_password_is_asked_for_before_anything_is_locked(
@@ -888,17 +890,22 @@ def test_nothing_of_the_original_stays_beside_its_history(tmp_path):
     for n in [*names, "mine.txt"]:
         (hot / n).write_text("192.0.2.9")
     Store(str(tmp_path / "history.db"), 14).close()
+    (tmp_path / "update").mkdir()
     for n in ("peer-test.json", "peer-compared.json", "signed-out.json",
-              "config-note.txt"):
+              "peer-told.json", "update/state.json", "update/ended-7.json",
+              "update/previous.service", "config-note.txt"):
         (tmp_path / n).write_text("x")
     cfg = SimpleNamespace(activity_dir=str(tmp_path / "activity"),
                           history_path=str(tmp_path / "history.db"))
     days, left = identity.forget_activity(cfg)
     assert days == 2 and [os.path.basename(p) for p in left] == ["mine.txt"]
     assert sorted(os.path.basename(p) for p in identity.forget(cfg)) == [
-        "history.db", "peer-compared.json", "peer-test.json",
-        "signed-out.json"]
-    assert sorted(os.listdir(tmp_path)) == ["activity", "config-note.txt"]
+        "ended-7.json", "history.db", "peer-compared.json",
+        "peer-test.json", "peer-told.json", "signed-out.json", "state.json"]
+    assert sorted(os.listdir(tmp_path)) == ["activity", "config-note.txt",
+                                            "update"]
+    # The way back to the version before is not about who this server is.
+    assert os.listdir(tmp_path / "update") == ["previous.service"]
 
 
 # -- 1.9.6: one rule for the length of a password ----------------------------
@@ -1210,3 +1217,38 @@ def test_a_new_identity_cleans_up_a_pairing_as_unpairing_does(
                    ("server", "allow_ips", "192.0.2.2"))
     assert _renew(c, password_file) == 0
     assert load(c.path).allow_ips == ["127.0.0.1"]
+
+
+@pytest.mark.parametrize("state, again", [
+    ("activating", True), ("active", True), ("inactive", False),
+    ("failed", False)])
+def test_a_dashboard_between_two_tries_to_start_is_stopped_too(
+        monkeypatch, state, again):
+    """`systemctl is-active` calls it not active, and systemd starts it a
+    moment later, on the history that is being deleted."""
+    import subprocess
+    calls = []
+
+    def run(cmd, **kw):
+        calls.append(cmd[1])
+        return subprocess.CompletedProcess(
+            cmd, 3 if cmd[1] == "is-active" else 0,
+            f"ActiveState={state}\n" if cmd[1] == "show" else "", "")
+    monkeypatch.setattr(identity.subprocess, "run", run)
+    with identity.stopped() as service:
+        assert "stop" in calls and service.was_running is again
+    assert ("start" in calls) is again
+
+
+def test_a_new_identity_names_the_originals_ways_to_tell(
+        original, password_file, systemctl, capsys):
+    from smartdns_dash import settings
+    settings.write(original.path, [
+        ("metrics", "token", "the-original-token"),
+        ("alerts", "webhook_url", "https://hook.example.net/original")])
+    assert main(["-c", original.path, "reconfigure", "--new-identity",
+                 "--password-file", password_file]) == 0
+    out = capsys.readouterr().out
+    assert "[metrics] token, [alerts] webhook_url in config.ini: kept" in out
+    assert "telegram" not in out
+    assert "the-original" not in out and "hook.example" not in out
