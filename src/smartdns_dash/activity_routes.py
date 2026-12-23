@@ -40,6 +40,24 @@ LIMITS = {**dict.fromkeys(("hot_days", "keep_days", "max_gb", "max_share"),
                           bodylimit.NUMBER), "at_limit": str}
 
 
+def _range(p: reads.Plan | reads.ExportPlan) -> str:
+    q = p.query
+    return (f"ip={q.ip or '*'} domain={q.domain or '*'} "
+            f"from={search._local(q.t0)} to={search._local(q.t1)} "
+            f"{p.filters.describe()}")
+
+
+def asked(p: reads.Plan) -> str:
+    """What was searched for, as the audit log has it."""
+    q, at = p.query, p.at
+    if p.view == "complaint":
+        return (f"complaint ip={q.ip} at={search._local(at)} "
+                f"+-{p.window // 60} min"
+                + (f" site={q.domain}" if q.domain else ""))
+    return (f"{p.view} {_range(p)}" + (" with archive" if p.archive else "")
+            + (f", rows from {p.offset}" if p.offset else ""))
+
+
 def register(app: FastAPI, cfg: Config, state: AppState,
              session_of: Callable[[Request], dict | None],
              actor: Callable[[dict, Request], tuple],
@@ -158,7 +176,8 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         except search.BadQuery as exc:
             raise HTTPException(400, exc.msg) from None
         job = jobs.run(sess.get("jti", ""), p.query, p.work)
-        await audit(sess, request, "logs:search", p.what, "search " + p.what)
+        what = asked(p)
+        await audit(sess, request, "logs:search", what, "search " + what)
         for _ in range(20):          # a search of fast days is done by now
             if job.done:
                 break
@@ -191,7 +210,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             p = reads.plan_export(cfg, body)
         except search.BadQuery as exc:
             raise HTTPException(400, exc.msg) from None
-        what = p.what
+        what = _range(p)
         # Who asked is written down before anything is read: an export cut
         # short is in the audit log too.
         await audit(sess, request, "logs:export", what,

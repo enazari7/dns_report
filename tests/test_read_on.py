@@ -1295,7 +1295,13 @@ def test_a_recount_that_never_began_is_no_error(tmp_path, monkeypatch):
     assert w.pending == 1 and w.open_days() == []
 
 
-def test_a_day_of_17_that_is_counted_is_not_somebody_elses(cfg):
+def test_a_day_of_17_that_is_counted_is_not_somebody_elses(cfg,
+                                                           monkeypatch):
+    # The day is over and closed within the minute, and that cuts a count
+    # short that is not done yet: the next opening would do it.
+    start = store._Recount.start
+    monkeypatch.setattr(store._Recount, "start",
+                        lambda self: (start(self), self.join()))
     base = cfg.activity_dir
     proxy = Proxy(cfg)
     w = store.Writer(base)
