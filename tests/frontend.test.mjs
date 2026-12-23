@@ -2619,6 +2619,17 @@ function knowingDays(opts) {
 const linksOf = (html) => [...html.matchAll(/<a class="to-logs mono" href="([^"]*)" title="([^"]*)" data-time="([^"]*)">/g)]
   .map((m) => [decodeURIComponent(m[1].replace(/&amp;/g, '&')), m[2]]);
 
+test('the history of the events is sorted by their ends, so each row says its end', () => {
+  const p = knowingDays();
+  const ended = p.run('Date.now() / 1000') - 3600, began = ended - 3 * 86400;
+  p.run(`EVENTS = { enabled: true, open: [], recent: [
+    { id: 1, severity: 'info', started_at: ${ended}, fingerprint: 'x', subject: 'a', detail_en: '' },
+    { id: 2, severity: 'info', started_at: ${began}, resolved_at: ${ended}, fingerprint: 'y', subject: 'b', detail_en: '' }] }; renderEvents()`);
+  const [open, over] = p.$('evHistory').innerHTML.split('</tr>');
+  assert.doesNotMatch(open, /until/);
+  assert.ok(over.includes(`>until ${p.run(`timeSpan(fullTime(${ended}))`)}</span>`), over);
+});
+
 test('a time in a list leads to Logs at that moment: a complaint with an address, a slice without', () => {
   const p = knowingDays();
   const row = { seq: 1, date: '2026-12-17', time: '14:20:05', client_ip: '192.0.2.7', sni: 'a.example', origin_ip: '198.51.100.1', duration: 1 };

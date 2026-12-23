@@ -189,6 +189,7 @@ const STR = {
   'events.ack':         ['Acknowledge', 'تأیید دیدن'],
   'events.acked':       ['acknowledged', 'دیده شد'],
   'events.since':       ['for %d', 'به مدت %d'],
+  'events.until':       ['until %t', 'تا %t'],
   'events.notifiers':   ['notifying via: %n', 'اطلاع‌رسانی از طریق: %n'],
   'events.inAppOnly':   ['in-app only', 'فقط داخل برنامه'],
   'events.disabled':    ['Alerting is disabled in config.ini.',
@@ -3071,7 +3072,8 @@ function renderEvents() {
     <td><span class="tag ${e.severity === 'critical' ? 'bad'
       : e.severity === 'warning' ? 'warn' : ''}">${esc(severityWord(e.severity))}</span></td>
     ${timeCell(e.started_at, {})}
-    <td>${esc(dur(e.started_at, e.resolved_at))}${e.resolved_at ? '' : ' …'}</td>
+    <td>${esc(dur(e.started_at, e.resolved_at))}${e.resolved_at
+      ? ` <span class="meta">${esc(t('events.until')).replace('%t', () => timeSpan(fullTime(e.resolved_at)))}</span>` : ' …'}</td>
     <td class="name">${esc(subjectOf(e.fingerprint, e.subject || e.kind))}${e.kind === 'activity' && !READONLY ? ` <a class="link lg-xlink" href="#logs">${t('ov.open')}</a>` : ''}</td>
     <td class="wrap">${esc(LANG === 'fa' ? (e.detail_fa || e.detail_en) : e.detail_en)}</td>
   </tr>`).join('') : emptyRow(5, t('events.none')));
