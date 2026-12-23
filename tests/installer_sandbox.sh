@@ -44,6 +44,8 @@ if [ "${1:-}" != --inside ]; then
 fi
 
 W="$2"; PY="${PYTHON:-python3}"
+# What fails is explained by the service's own log, and that goes with $W.
+trap '[ $? = 0 ] || { echo "-- the end of the log of the service"; tail -40 "$W/service.log"; } 2>/dev/null' EXIT
 mount --make-rprivate / 2>/dev/null || true
 # A /run of its own, for the lock that an update, install.py and reconfigure
 # share. The name server setting may live there; it is kept.
@@ -119,7 +121,8 @@ json() { smartdns-dashboard status --json | "$PY" -c "import json,sys; d=json.lo
 install() { "$PY" "$1" "${@:2}" > "$W/out" 2>&1 || { tail -50 "$W/out"; exit 1; }; }
 refuses() { if "$PY" "${BY:-$W/install.py}" "$@" > "$W/out" 2>&1; then echo "FAIL  this should not have worked: $*"; exit 1; fi; }
 ready() { (smartdns-dashboard doctor --ready --json || true) | "$PY" -c "import json,sys; d=json.load(sys.stdin); r={i['id']: i for i in d['items']}; print($1)"; }
-login() { curl -s -o /dev/null -w '%{redirect_url}' -d "username=admin&password=$1" "http://${2:-127.0.0.1}:$port/login"; }
+# A busy machine may need more than the 3 s of a start until it listens.
+login() { curl -s --retry 30 --retry-delay 1 --retry-connrefused -o /dev/null -w '%{redirect_url}' -d "username=admin&password=$1" "http://${2:-127.0.0.1}:$port/login"; }
 works() {
   cd /root
   is "long form from $PWD" "$($LONG --version)" "$VERSION"
