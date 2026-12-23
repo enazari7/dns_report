@@ -834,13 +834,17 @@ class Collector:
         """The writer thread: everything that touches the day files. Its
         connections are its own; it closes them when it ends."""
         search.low_priority()
-        rest = 0.0                      # until the next piece is read back
+        # When the next piece is read back; None: there is none. A minute's
+        # work in between does not put it off.
+        due: float | None = 0.0
         try:
             while True:
                 with self._cv:
                     while not self._work and not self._quit:
-                        if not self._cv.wait(rest):
+                        rest = None if due is None else due - time.monotonic()
+                        if rest is not None and rest <= 0:
                             break           # time for a piece of what was
+                        self._cv.wait(rest)
                     if self._quit:
                         self._work.discard("hour")  # not on the way out
                         if not self._work:
@@ -853,11 +857,12 @@ class Collector:
                 if not work:
                     began = time.monotonic()
                     if self._step_back():
-                        took = time.monotonic() - began
-                        rest = max(0.02, took * (1 / BACK_SHARE - 1))
+                        now = time.monotonic()
+                        due = now + max(0.02, (now - began) * (
+                            1 / BACK_SHARE - 1))
                     else:
                         # Nothing now; stopped at a limit, perhaps later.
-                        rest = FLUSH_S if self.tail.behind else None
+                        due = began + FLUSH_S if self.tail.behind else None
         except store.Stopped:
             pass                        # an archiving given up: the end
         except BaseException as exc:  # noqa: BLE001 - the capture ends too
