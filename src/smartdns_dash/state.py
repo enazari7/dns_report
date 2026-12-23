@@ -1393,6 +1393,9 @@ class AppState:
     # fill the journal.
     COLLECTOR_BACKOFF_S = (60, 300, 900, 3600)
     COLLECTOR_STEADY_S = 600
+    # With no network card to record on, it is looked for this often instead,
+    # and the collector started once there is one.
+    COLLECTOR_LOOK_S = 60
     collector_proc: asyncio.subprocess.Process | None = None
     collector_starts = 0
     # When this service started it: its status file from before that is
@@ -1406,6 +1409,7 @@ class AppState:
         self.collector_since = coll.service_started()
         fails = 0
         last_reason = None
+        found = False                   # started because there is a card
         while True:
             started = time.monotonic()
             try:
@@ -1424,20 +1428,33 @@ class AppState:
             wait = self.COLLECTOR_BACKOFF_S[
                 min(fails, len(self.COLLECTOR_BACKOFF_S) - 1)]
             fails += 1
-            reason = f"ended ({code})"
+            reason, away = f"ended ({code})", False
             if code == coll.EXIT_NO_CAPTURE:
                 st = coll.read_status(self.cfg) or {}
                 reason = st.get("error") or "cannot open the network capture"
+                # Not when it saw none again at once: then the look is wrong.
+                away = st.get("away") is True and not (
+                    found and time.monotonic() - started
+                    < self.COLLECTOR_LOOK_S)
             elif code == coll.EXIT_NO_FOLDER:
                 reason = "could not use its folder"
             coll.SERVICE["ended"] = reason
             # The reason once, then only that it is still so.
-            print(f"activity collector: {reason}; trying again in "
-                  f"{wait // 60} min" if reason != last_reason else
-                  f"activity collector: still the same; trying again in "
-                  f"{wait // 60} min", flush=True)
+            again = ("looking for it every minute" if away else
+                     f"trying again in {wait // 60} min")
+            print(f"activity collector: {reason}; {again}"
+                  if reason != last_reason else
+                  f"activity collector: still the same; {again}", flush=True)
             last_reason = reason
-            await asyncio.sleep(wait)
+            found = False
+            if not away:
+                await asyncio.sleep(wait)
+                continue
+            for _ in range(wait // self.COLLECTOR_LOOK_S):
+                await asyncio.sleep(self.COLLECTOR_LOOK_S)
+                found = await asyncio.to_thread(coll.is_card_back, self.cfg)
+                if found:
+                    break
 
     ACTIVITY_TIDY_S = 3600
 

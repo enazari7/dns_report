@@ -18,8 +18,9 @@
 #   - the ping monitor may ping, and connect, from inside those settings;
 #   - an interface that goes down costs no CPU; made again under the same
 #     name it is recorded again, without the recorder ending; an answer that
-#     leaves by a VLAN is recorded once; with no interface left it ends with
-#     exit code 3 and says so;
+#     leaves by a VLAN, a VLAN on that one or a macvlan is recorded once; with
+#     no interface left it ends with exit code 3, says so and sees it come back;
+#   - of two interfaces that are named, the one that is there is recorded;
 #   - on an interface that does not exist it ends with exit code 3 and says
 #     why in its status file, without a traceback.
 #
@@ -46,7 +47,7 @@ cleanup() {
   systemctl stop "$UNIT.service" "$UNIT-bad.service" "$UNIT-ping.service" "$UNIT-card.service" 2>/dev/null || true
   systemctl reset-failed "$UNIT.service" "$UNIT-bad.service" "$UNIT-ping.service" "$UNIT-card.service" 2>/dev/null || true
   [ -n "$RESP" ] && kill "$RESP" 2>/dev/null || true
-  [ -n "$RESP2" ] && kill "$RESP2" 2>/dev/null || true
+  [ -n "$RESP2" ] && kill $RESP2 2>/dev/null || true
   ip link del "$VL" 2>/dev/null || true
   ip link del "$VA" 2>/dev/null || true
   ip netns del "$NS" 2>/dev/null || true
@@ -278,9 +279,24 @@ if ip link add link "$VA" name "$VL" type vlan id 100 2>/dev/null; then
   ip -n "$NS" addr add 203.0.113.94/30 dev "$VL"; ip -n "$NS" link set "$VL" up
   sed "s/$HERE/203.0.113.93/" "$W/answer.py" > "$W/answer2.py"
   "$PY" "$W/answer2.py" & RESP2=$!
-  within 40 grep -q "records on $VL too" "$LOG" || broke "the VLAN is not recorded"
+  # A VLAN on the VLAN, and a macvlan.
+  ip link add link "$VL" name "${VL}q" type vlan id 7
+  ip addr add 203.0.113.97/30 dev "${VL}q"; ip link set "${VL}q" up
+  ip -n "$NS" link add link "$VL" name "${VL}q" type vlan id 7
+  ip -n "$NS" addr add 203.0.113.98/30 dev "${VL}q"; ip -n "$NS" link set "${VL}q" up
+  ip link add link "$VA" name "${VL}m" type macvlan mode bridge
+  ip addr add 203.0.113.101/30 dev "${VL}m"; ip link set "${VL}m" up
+  ip -n "$NS" addr add 203.0.113.102/30 dev "$VB"
+  sed "s/$HERE/203.0.113.97/" "$W/answer.py" > "$W/answer3.py"
+  sed "s/$HERE/203.0.113.101/" "$W/answer.py" > "$W/answer4.py"
+  "$PY" "$W/answer3.py" & RESP2="$RESP2 $!"
+  "$PY" "$W/answer4.py" & RESP2="$RESP2 $!"
+  for i in "$VL" "${VL}q" "${VL}m"; do
+    within 40 grep -q "records on $i too" "$LOG" || broke "$i is not recorded"
+  done
   ask 203.0.113.93 vlan.example; ask "$HERE" parent.example
-  names="$names vlan.example parent.example"
+  ask 203.0.113.97 nested.example; ask 203.0.113.101 macvlan.example
+  names="$names vlan.example parent.example nested.example macvlan.example"
 else
   echo "(no VLANs in this kernel: that part is left out)"
 fi
@@ -302,7 +318,30 @@ ended() { systemctl show "$UNIT-card.service" -p ExecMainStatus --value | grep -
 within 10 ended || broke "it did not end with exit code 3"
 grep -q Traceback "$LOG" && broke "a traceback in the collector's output"
 echo "--- its output"; cat "$LOG"
+# What the dashboard asks every minute then.
+back() { "$PY" -c "import sys
+from smartdns_dash.activity import collector
+from smartdns_dash.config import load
+sys.exit(not collector.is_card_back(load('$W/card.ini')))"; }
+back && fail "an interface that is gone counts as back"
 card
+back || fail "an interface that is back is not seen"
+
+echo "== two named interfaces, one of them not there"
+"$PY" - "$W" "$VA" <<'EOF'
+import sys
+from smartdns_dash import settings
+w = sys.argv[1]
+text = open(f"{w}/card.ini").read()
+text = settings.set_ini(text, "activity", "interfaces", f"nosuch1, {sys.argv[2]}")
+open(f"{w}/card.ini", "w").write(text)
+EOF
+systemctl reset-failed "$UNIT-card.service" 2>/dev/null || true
+systemd-run --quiet --unit="$UNIT-card" "${props[@]}" -p "StandardOutput=append:$LOG" \
+  -p "StandardError=append:$LOG" "$PY" -m smartdns_dash -c "$W/card.ini" collect
+within 30 state_is recording || broke "the interface that is there is not recorded"
+grep "cannot record on nosuch1" "$LOG" || broke "nothing is said of the other"
+systemctl stop "$UNIT-card.service"
 
 echo "== an interface that does not exist, under the same unit settings"
 set +e
