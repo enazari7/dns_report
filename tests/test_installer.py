@@ -1174,13 +1174,18 @@ def test_pip_is_tried_again_before_an_install_gives_up(pip, capsys):
     ("1.9.5", True, "still runs, as before: version 1.9.5"),
     ("1.9.5", False, "Version 1.9.5 is still installed, and is not running"),
     ("1.9.5", None, "Version 1.9.5 is still installed."),
+    ("1.9.5", 8, "was started again: version 1.9.5 runs"),
     ("", False, "is not installed yet")])
 def test_after_pip_gave_up_it_says_what_runs(
         pip, installer_module, monkeypatch, capsys, old, runs, says):
     from smartdns_dash import updater
     if old:
         _has_version(pip.venv, old)
-    monkeypatch.setattr(installer_module, "service_running", lambda: runs)
+    monkeypatch.setattr(installer_module, "service_running",
+                        lambda: runs and bool(runs))
+    monkeypatch.setattr(installer_module, "main_pid",
+                        lambda: 8 if runs == 8 else 7)
+    monkeypatch.setattr(installer_module, "BEFORE", (str(pip.venv), old, 7))
     pip.fails = ["no route to pypi.org"] * 3
     with pytest.raises(SystemExit):
         pip.go()
@@ -1287,3 +1292,36 @@ def test_a_clones_new_listen_address_is_passed_on(installer_module,
                                                  **opts})
     (cmd,) = calls
     assert cmd[cmd.index("/dev/stdin") + 1:] == listen
+
+
+def test_an_install_that_gives_up_later_tells_what_runs_from_what_is_there(
+        installer_module, monkeypatch, tmp_path, capsys):
+    """The new files are in place and the old process still runs."""
+    from smartdns_dash import updater
+    venv = tmp_path / "venv"
+    _has_version(venv, "1.9.7")
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / "smartdns-dashboard.service").write_text("[Unit]\n")
+    monkeypatch.setattr(installer_module, "UNIT", str(tmp_path / "unit"))
+    monkeypatch.setattr(installer_module, "BEFORE", (str(venv), "1.9.5", 42))
+
+    def run(cmd, **kw):
+        if cmd[1] == "daemon-reload":
+            return subprocess.CompletedProcess(cmd, 1, "", "no reload")
+        return subprocess.CompletedProcess(cmd, 0, "MainPID=42\n", "")
+    monkeypatch.setattr(installer_module, "run", run)
+    with pytest.raises(SystemExit):
+        installer_module.install_unit(str(app))
+    err = capsys.readouterr().err
+    said = " ".join(err.split())
+    assert "still runs, as before: version 1.9.5" in said
+    assert "Version 1.9.7 is on the disk already and not in use yet" in said
+    assert "no reload" in updater.reason(err.splitlines())
+
+
+def test_before_anything_is_replaced_nothing_is_said_about_versions(
+        installer_module, capsys):
+    with pytest.raises(SystemExit):
+        installer_module.die("no")
+    assert "runs" not in capsys.readouterr().err

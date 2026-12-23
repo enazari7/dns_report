@@ -828,10 +828,17 @@ def create_app(cfg: Config) -> FastAPI:
         sess = session_of(request)
         if sess and sess.get("r") != "operator":
             return {"status": "ok"}
-        if (configmod.is_loopback(addr) or sess
-                or addr in await asyncio.to_thread(
-                    recent.get, "addresses", configmod.local_addresses)):
-            return {"status": "ok", **cfg.listening()}
+        here = configmod.is_loopback(addr) or addr in await asyncio.to_thread(
+            recent.get, "addresses", configmod.local_addresses)
+        if here or sess:
+            # Which version runs, for `doctor --ready`: not for whoever comes
+            # through a proxy on this machine that nobody told us about.
+            asks_itself = here and not any(
+                h in request.headers for h in (
+                    "x-forwarded-for", "x-forwarded-host", "x-real-ip",
+                    "forwarded", "via"))
+            return {"status": "ok", **cfg.listening(),
+                    **({"version": __version__} if asks_itself else {})}
         return {"status": "ok"}
 
     # -- read-only API -------------------------------------------------

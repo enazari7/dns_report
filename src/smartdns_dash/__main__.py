@@ -764,7 +764,7 @@ def _rewrite(cfg, args, todo: list, password: str | None,
                    action=f"settings:{p['what']}",
                    detail=f"the change on trial by {p['by']} was ended by "
                    "reconfigure, which wrote the same settings")
-    _cli_firewall(new)
+    _cli_firewall(new, cfg)
 
     if args.new_identity:
         half = "the config has its new secret and password, but "
@@ -854,10 +854,10 @@ def _cli_audit(cfg, outcome: str, target: str = "", *,
         print(f"  note: not in the audit log: {why}", file=sys.stderr)
 
 
-def _cli_firewall(cfg) -> None:
-    """The dashboard's own ufw rules, made to fit what was just written.
-    Every rule added or removed is in the audit log."""
-    rep = firewall.sync(cfg)
+def _cli_firewall(cfg, before=None) -> None:
+    """The dashboard's own ufw rules, made to fit what was just written, and
+    what it was `before`. Every rule added or removed is in the audit log."""
+    rep = firewall.sync(cfg, was=before and firewall.partner(before))
     for what in rep.added:
         print(f"  ufw: allowed {what}")
         _cli_audit(cfg, "applied", f"allow {what}", action="firewall")
@@ -956,6 +956,15 @@ def _left_from_the_original(cfg) -> list[str]:
         out.append(f"{cfg.tls_cert} and its key were kept; a self-signed pair "
                    "copied from another server is replaced with: "
                    "smartdns-dashboard make-cert")
+    tells = [f"[{where}] {key}" for where, key, value in (
+        ("metrics", "token", cfg.metrics_token),
+        ("alerts", "webhook_url", cfg.alerts_webhook_url),
+        ("alerts", "telegram_token", cfg.alerts_telegram_token),
+        ("alerts", "telegram_chat_id", cfg.alerts_telegram_chat)) if value]
+    if tells:
+        out.append(f"{', '.join(tells)} in config.ini: kept. They are the "
+                   "original's; give this server its own if they should "
+                   "differ")
     if cfg.peer_enabled:
         out.append(f"the peer is still {cfg.peer_name} @ {cfg.peer_host}")
     return out

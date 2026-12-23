@@ -144,7 +144,8 @@ def ufw(monkeypatch):
     fakes = {A_PORT: Ufw(), B_PORT: Ufw()}
     real = firewall.sync
     monkeypatch.setattr(firewall, "sync",
-                        lambda cfg, run=None: real(cfg, fakes[cfg.port]))
+                        lambda cfg, run=None, was=None: real(
+                            cfg, fakes[cfg.port], was))
     monkeypatch.setattr(firewall, "_runner", fakes[A_PORT])
     monkeypatch.setattr(firewall.shutil, "which",
                         lambda name, *a, **k: f"/usr/sbin/{name}")

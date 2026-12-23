@@ -319,17 +319,30 @@ def health_url(config: str) -> str:
 
 def answers(config: str) -> bool:
     """Does the dashboard serve, and not only run?"""
+    return health(config) is not None
+
+
+def health(config: str) -> dict | None:
+    """What the dashboard that runs says of itself on /healthz: {} if it only
+    says that it is there, None if it does not answer."""
     # No proxy from the environment, and the certificate is our own.
     web = urllib.request.build_opener(
         urllib.request.ProxyHandler({}),
         urllib.request.HTTPSHandler(context=ssl._create_unverified_context()))
     try:
-        web.open(health_url(config), timeout=5).close()
+        with web.open(health_url(config), timeout=5) as r:
+            said = r.read(65536)
     except urllib.error.HTTPError as exc:
-        return exc.code == 403          # allow_ips without this machine
-    except (OSError, ValueError, configparser.Error):
-        return False
-    return True
+        # 403: allow_ips without this machine
+        return {} if exc.code == 403 else None
+    except (OSError, ValueError, http.client.HTTPException,
+            configparser.Error):
+        return None
+    try:
+        got = json.loads(said)
+    except ValueError:
+        return {}
+    return got if isinstance(got, dict) else {}
 
 
 def comes_up(config: str, seconds: float = HEALTHY_WITHIN_S) -> bool:

@@ -81,15 +81,26 @@ With ufw on, the dashboard opens its port for the allowed addresses itself.
   ready          config in use        the running dashboard uses config.ini as it is
   ready          address and port     192.0.2.11:9443, clear of the ports that DNS needs
   [...]
-  READY. Nothing was changed.
+  look at this   known problems       the health checks have not run yet. The first ones run half a minute after a start
+                 do                   wait a minute, then: smartdns-dashboard doctor --ready
+
+  ready, with 1 item to look at. Nothing was changed.
 ```
 
-`NOT READY` or `look at this` is followed by a line `do`, with the command that
-helps. Do that, then ask again:
+The last item is right on a new server: the dashboard has just started. Wait a
+minute, then ask again:
 
 ```bash
 smartdns-dashboard doctor --ready
 ```
+
+```
+  READY. Nothing was changed.
+```
+
+`NOT READY` or `look at this` is followed by a line `do`, with what helps. Do
+that, then ask again. With ufw off and no other firewall, `firewall` stays at
+`look at this`: only you know whether a router in front keeps others away.
 
 **6. Open it:** `http://192.0.2.11:9443`, user `admin`.
 
@@ -121,8 +132,9 @@ smartdns-dashboard reconfigure --listen 192.0.2.11
 systemctl restart smartdns-dashboard
 ```
 
-**2. On the first server, if ufw is on:** let the second one in. Only this once;
-afterwards the dashboard looks after this rule.
+**2. On the first server, if ufw is on:** let the second one in. Only this once:
+when the two are paired, the dashboard looks after this rule. If you do not pair
+them after all, delete it; until then `doctor --ready` reminds you.
 
 ```bash
 ufw allow from 192.0.2.12 to any port 9443 proto tcp comment smartdns-dashboard-peer
@@ -233,6 +245,13 @@ copied from the original is deleted. You see, among other lines:
   deleted /var/lib/smartdns-dashboard/history.db
 ```
 
+Then make sure that it runs. The command above starts the dashboard only if it
+was running, or trying to:
+
+```bash
+systemctl restart smartdns-dashboard
+```
+
 Without `--listen` it asks for the address, if the one in the config is not an
 address of this machine. Without a terminal it refuses instead, and changes
 nothing.
@@ -255,6 +274,10 @@ smartdns-dashboard doctor --ready
 `which server it is` must say `ready`, with the clone's own name and public
 address. Then [pair it](#pair-two-servers) with its own other server, if it has
 one.
+
+The lines that begin with `note:` in step 3 name what was kept and may still be
+the original's, such as the token of `/metrics` or where alerts are sent. Give the
+clone its own if they should differ.
 
 More about what is kept and what is deleted: [CLONING.md](CLONING.md).
 
@@ -300,7 +323,8 @@ that fails, and says which. Name the version, so that all get the same.
 
 ```bash
 V=1.9.7
-while read -r host; do
+while read -r host || [ -n "$host" ]; do
+  host=${host%$'\r'}; [ -n "$host" ] || continue
   echo "== $host"
   ssh -n -o BatchMode=yes -o ConnectTimeout=5 "root@$host" \
       /usr/local/bin/smartdns-dashboard update --version $V \
@@ -335,7 +359,8 @@ For servers without github.com, and for those older than 1.4.0. Download and
 check `install.py` as in [step 2 above](#install-on-a-new-server), then:
 
 ```bash
-while read -r host; do
+while read -r host || [ -n "$host" ]; do
+  host=${host%$'\r'}; [ -n "$host" ] || continue
   echo "== $host"
   scp -q -o BatchMode=yes install.py "root@$host:/root/install.py" < /dev/null \
     && ssh -n -o BatchMode=yes "root@$host" python3 /root/install.py --yes \
@@ -356,7 +381,8 @@ says so; run the `install.py` of the version before the same way.
 seconds, and changes nothing. All servers, one line each:
 
 ```bash
-while read -r host; do
+while read -r host || [ -n "$host" ]; do
+  host=${host%$'\r'}; [ -n "$host" ] || continue
   line=$(ssh -n -o BatchMode=yes -o ConnectTimeout=5 "root@$host" \
          /usr/local/bin/smartdns-dashboard doctor --ready --json 2>/dev/null)
   [ -n "$line" ] || line='{"ready": "not", "items": [], "error": "unreachable, or older than 1.9.7"}'
@@ -390,7 +416,8 @@ instead of the host name, or a server with no firewall at all.
 ## Check every server
 
 ```bash
-while read -r host; do
+while read -r host || [ -n "$host" ]; do
+  host=${host%$'\r'}; [ -n "$host" ] || continue
   line=$(ssh -n -o BatchMode=yes -o ConnectTimeout=5 "root@$host" \
          /usr/local/bin/smartdns-dashboard status --json 2>/dev/null)
   [ -n "$line" ] || line='{"error": "unreachable, or older than 1.3.1"}'

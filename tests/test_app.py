@@ -9,6 +9,7 @@ import types
 
 import pytest
 
+from smartdns_dash import __version__
 from smartdns_dash.sources import dnsdist
 
 # The fixture in conftest.py replaces it in every test.
@@ -271,7 +272,18 @@ def test_healthz_needs_no_auth(cfg, client_from):
     with client_from(cfg, "127.0.0.1") as c:
         assert c.get("/healthz").json() == {
             "status": "ok", "listen": "127.0.0.1", "port": cfg.port,
-            "scheme": "http", "proxy_trusted": False}
+            "scheme": "http", "proxy_trusted": False,
+            "version": __version__}
+
+
+@pytest.mark.parametrize("header", [
+    "X-Forwarded-For", "X-Real-IP", "Forwarded", "Via"])
+def test_healthz_tells_nobody_behind_a_proxy_which_version_runs(
+        cfg, client_from, header):
+    """nginx on this machine that the dashboard was not told about."""
+    with client_from(cfg, "127.0.0.1") as c:
+        got = c.get("/healthz", headers={header: "198.51.100.7"}).json()
+        assert got["status"] == "ok" and "version" not in got
 
 
 def test_healthz_tells_others_only_that_it_is_up(cfg, client_from):
@@ -279,7 +291,8 @@ def test_healthz_tells_others_only_that_it_is_up(cfg, client_from):
         assert c.get("/healthz").json() == {"status": "ok"}
         c.post("/login", data={"username": "admin",
                                "password": "correct horse battery staple"})
-        assert c.get("/healthz").json()["port"] == cfg.port
+        got = c.get("/healthz").json()
+        assert got["port"] == cfg.port and "version" not in got
 
 
 def test_feed_parsed_the_seed_log(client):

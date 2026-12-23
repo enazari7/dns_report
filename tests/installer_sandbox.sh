@@ -183,6 +183,10 @@ is "the label follows the hostname" "$(conf name | head -1)" auto
 has "the installer ends with the readiness check" "$(cat "$W/out")" "=== ready? ==="
 is "which says that the service runs" "$(ready 'r["service"]["state"], r["config"]["state"], r["port"]["state"]')" "ready ready ready"
 is "and that dnsdist sends clients elsewhere" "$(ready 'd["ready"], r["identity"]["state"]')" "not not"
+init="$(ls /opt/smartdns-dashboard/venv/lib/python3*/site-packages/smartdns_dash/__init__.py)"
+cp -p "$init" "$W/init.py"; sed -i 's/^__version__ = .*/__version__ = "99.9.9"/' "$init"
+has "nor is a server on which an older version still runs" "$(ready 'r["service"]["state"], r["service"]["text"]')" "not version $VERSION runs"
+cp -p "$W/init.py" "$init"
 
 say "the dashboard updates itself"
 # The new version is watched for 10 s here instead of 60, in this copy only.

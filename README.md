@@ -203,18 +203,35 @@ To look at it first, without a server: `make demo` in a checkout on Linux or
 WSL runs the real app against simulated traffic. See
 [CONTRIBUTING.md](CONTRIBUTING.md#running-it-locally).
 
+Runs on any systemd Linux with Python 3.10+: Ubuntu 22.04, Debian 12,
+RHEL/Alma/Rocky 9 (with its `python3.11` package), Fedora, openSUSE, Arch. See
+the table in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#step-0--prerequisites).
+
+As root, on the server:
+
+```bash
+V=1.9.7
+curl -fLO https://github.com/enazari7/dns_report/releases/download/v$V/install.py
+curl -fLO https://github.com/enazari7/dns_report/releases/download/v$V/install.py.sha256
+sha256sum -c install.py.sha256       # install.py: OK
+python3 install.py                   # asks for a password
+```
+
+It ends with the answer to "is this server ready?" Step by step, with every
+output, also for a pair, a clone, and updating all servers:
+[docs/FLEET.md](docs/FLEET.md).
+
 ### From a git checkout
 
 ```bash
-git clone https://github.com/enazari7/dns_report
+V=1.9.7
+git clone --branch v$V https://github.com/enazari7/dns_report
 cd dns_report
 sudo bash deploy/install.sh
 ```
 
-Runs on any systemd Linux with Python 3.10+ — Ubuntu, Debian, RHEL/Alma/Rocky,
-Fedora, openSUSE, Arch. On a distribution whose default `python3` is older,
-install a newer one alongside and re-run; the installer finds it by itself. See
-the table in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#step-0--prerequisites).
+Without `--branch` you get `main`, which may hold changes that are not released
+yet.
 
 `deploy/install.sh` builds `install.py` from the checkout and runs it, so a git
 install and a single-file install go through exactly the same steps and take
@@ -229,7 +246,7 @@ python3 -m venv /opt/smartdns-dashboard/venv
 /opt/smartdns-dashboard/venv/bin/smartdns-dashboard --help
 ```
 
-### From a single file (no git on the server)
+### The single file
 
 `install.py` is a **build artifact, not the source.** It is the repository
 zipped, base64-encoded and pasted into a Python file, so that one text file can
@@ -260,39 +277,42 @@ python3 install.py --check-only     # verify it arrived intact
 sudo python3 install.py
 ```
 
-Build it yourself with `python3 tools/build_installer.py`, or download
-`install.py` and its `.sha256` from the
-[latest release](https://github.com/enazari7/dns_report/releases/latest).
+All releases: [github.com](https://github.com/enazari7/dns_report/releases).
 
 Either installer creates a virtualenv at `/opt/smartdns-dashboard/venv`, puts
 the `smartdns-dashboard` command on the `PATH` (run it as root), writes
 `/etc/smartdns-dashboard/config.ini` (mode 600), generates a `secret_key`, asks
 for a label / peer / password, picks a port that is free and clear of the DNS
 stack, installs the systemd unit, runs `doctor` and the read-only selftests,
-and starts the service. Re-running upgrades the code and leaves the config
-alone. On a cloned VM add `--new-identity`.
+starts the service, and says whether the server is ready. Re-running upgrades
+the code and leaves the config alone. On a cloned VM add `--new-identity` and
+`--listen` with its own address.
 
 Non-interactive, e.g. for a provisioning script:
 
 ```bash
 sudo python3 install.py --yes \
-  --name DNS-01 --language fa \
-  --peer-host 10.0.0.2 --peer-name DNS-02 \
+  --language fa \
   --password-file /root/.dash-pw \
-  --allow-ips 10.8.0.0/24
+  --listen 192.0.2.11 --allow-ips 192.0.2.0/24
 ```
 
-Single-server deployments just omit `--peer-host`; **Compare servers** falls
-back to paste mode.
+The label is the host name, unless you give one with `--name`. A second server
+is paired afterwards ([section 5](#5-two-servers-pairing-for-the-diff-and-apply-to-both));
+without one, **Compare servers** works by pasting.
 
 ### Verify before trusting anything
 
 ```bash
+smartdns-dashboard doctor --ready
 smartdns-dashboard doctor
 smartdns-dashboard selftest all --client-ip <a client IP>
 ```
 
-They work from any directory. `doctor` is the one to run first. It reports the listen port's safety, what
+They work from any directory and change nothing. `doctor --ready` is the one to
+run first (since 1.9.7): 15 lines, each `ready`, `look at this` or `NOT READY`
+with what to do. Its exit code is 0, 1 or 2 for those; `--json` is for scripts.
+`doctor` has the details. It reports the listen port's safety, what
 else is listening on the host, whether the DNS machinery still owns its ports,
 which paths are readable or writable, which optional tools are missing, and
 whether the dnsdist console key resolved, and every public address it found with
@@ -431,12 +451,19 @@ ufw allow from 192.0.2.5 to any port 9443 proto tcp comment 'smartdns-dashboard'
   (`ufw allow 9443/tcp`), which is then your rule.
 - Listening on `127.0.0.1` only: the dashboard's rules are removed. Its rules
   for an old address or port are removed once the new ones are in place.
-- Only rules with the comment `smartdns-dashboard` are ever added or removed.
+- A paired server's address always gets a rule for this port, also when nobody is
+  on the allow-list or a proxy is trusted. Its comment is
+  `smartdns-dashboard-peer`; it goes when you unpair (since 1.9.7).
+- ufw takes the first rule that fits. If a rule of yours above the dashboard's
+  refuses somebody who may connect, that is said, with the command, and the rule
+  stays (since 1.9.7).
+- Only rules with one of these two comments are ever added or removed.
   ufw is never turned on or off, its default policy is never changed, and every
   other rule stays, also one for the same port that you added yourself.
 - ufw not installed or off: nothing is changed, and that is said. If iptables
-  would still drop the port, the command to open it is shown; iptables is never
-  changed.
+  would still drop the port, the command to open it for the allowed addresses is
+  shown; iptables is never changed. If firewalld or nftables decides here, that
+  is said, but their rules are not read (since 1.9.7).
 - The 2-minute revert puts the old rules back with the old settings. Every rule
   that is added or removed is in the audit log.
 
@@ -508,15 +535,16 @@ ss -tlnp | grep -E '9443|8083|9100|:53'
 From 1.6.0 the two dashboards of a pair talk to each other through a small
 signed API on the port they already use, instead of SSH as root
 ([SECURITY.md](SECURITY.md#the-two-servers-of-a-pair-the-peer-api)). Both
-must listen on the local network (`--listen`), and both must run 1.6.0. Then,
-once:
+must listen on the local network (`--listen`), and both must run 1.6.0. If the
+first server has ufw on, let the second one in before you start
+([every step with its output](docs/FLEET.md#pair-two-servers)). Then, once:
 
 1. On the first server, **Settings > The other server > Pair the two
    dashboards > Show a pairing secret**. It shows this server's address, port
    and a secret, once; the secret can be used for 15 minutes.
 2. On the second server, the same box: enter that address, port and secret,
-   and **Pair**. Both keep the pairing, and each puts the other on its
-   allow-list (if it has one) and its ufw rules for the dashboard's port.
+   and **Pair**. Both keep the pairing. Each puts the other on its allow-list
+   (if it has one), and lets it in to the dashboard's port in ufw (if ufw is on).
 
 From a shell it is the same:
 
@@ -614,13 +642,16 @@ never edits `dnsdist.conf`: regenerate it and restart dnsdist.
 
 ```bash
 smartdns-dashboard doctor                          # which address, from where
-smartdns-dashboard reconfigure --new-identity --name auto
+smartdns-dashboard reconfigure --new-identity --name auto --listen 192.0.2.13
+smartdns-dashboard doctor --ready
 ```
 
 A clone carries its source's session key, password and history.
 `--new-identity` replaces the first two, **deletes the history** and the
-original's activity log and logs account, restarts the
-service and keeps everything else. The dashboard warns when a server looks like
+original's activity log and logs account, removes the pairing, turns the
+original's other server off, restarts the service and keeps everything else.
+`--listen` is the clone's own address; without it you are asked, if the one in
+the config is not this machine's. The dashboard warns when a server looks like
 a clone, and never acts on it by itself. Details:
 [docs/CLONING.md](docs/CLONING.md). Checking and updating many servers:
 [docs/FLEET.md](docs/FLEET.md).
