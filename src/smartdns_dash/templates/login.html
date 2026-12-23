@@ -1,64 +1,58 @@
 <!doctype html>
-<html lang="{{ lang }}" {% if lang == 'fa' %}dir="rtl"{% endif %}>
+{# Both languages are in the page: which one is shown follows this browser's
+   own choice (static/theme.js), and the server's setting where it has none. #}
+{% macro say(en, fa) %}<span class="say-en" lang="en">{{ en }}</span><span class="say-fa" lang="fa">{{ fa }}</span>{% endmacro %}
+<html lang="{{ lang }}" dir="{{ 'rtl' if lang == 'fa' else 'ltr' }}" data-both>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
 <title>{{ server_name }}</title>
+<link rel="preload" href="{{ base }}/static/vazirmatn.woff2" as="font" type="font/woff2" crossorigin>
 <script src="{{ base }}/static/theme.js?v={{ version }}"></script>
 <link rel="stylesheet" href="{{ base }}/static/style.css?v={{ version }}">
 <link rel="icon" href="{{ base }}/static/icon.svg" type="image/svg+xml">
 </head>
 <body class="login-body" data-lang="{{ lang }}">
 <main class="login-card">
+  {# What this server does: a device, the server in the middle, the site. #}
+  <svg class="login-path" viewBox="0 0 404 116" aria-hidden="true">
+    <path class="wire" d="M92 60H312"/>
+    <circle class="pkt" cx="92" cy="60" r="4"/><circle class="pkt two" cx="202" cy="60" r="4"/>
+    <circle class="node" cx="84" cy="60" r="19"/><path class="g" d="M76 57h16v8a3 3 0 0 1-3 3h-10a3 3 0 0 1-3-3zM80 62h3M81.500 60.500v3M88 62h.1"/>
+    <rect class="mid" x="178" y="36" width="48" height="48" rx="13"/><path class="g" d="M191 53h22M191 60h14M191 67h18"/>
+    <circle class="node" cx="320" cy="60" r="19"/><path class="g" d="M320 51a9 9 0 1 0 0 18a9 9 0 1 0 0-18M311 60h18M320 51c-5 5-5 13 0 18M320 51c5 5 5 13 0 18"/>
+  </svg>
   <div class="login-head">
     <h1>Smart DNS</h1>
     <p class="sub mono">{{ server_name }}</p>
   </div>
 
-  {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+  {% if error %}<div class="alert error" role="alert">{{ say(error.en, error.fa) }}</div>{% endif %}
 
   {% if insecure %}
-  <div class="alert warn">
-    {% if lang == 'fa' %}
-    HTTP ساده: رمز بدون رمزنگاری از شبکه رد می‌شود. فقط پشت پروکسی خودت یا روی
-    یک شبکهٔ خصوصی وارد شو.
-    {% else %}
-    Plain HTTP: your password crosses the network unencrypted. Sign in only
-    behind your own proxy or on a private network.
-    {% endif %}
-  </div>
+  <div class="alert warn">{{ say(
+    "Plain HTTP: your password crosses the network unencrypted. Sign in only behind your own proxy or on a private network.",
+    "HTTP ساده: رمز بدون رمزنگاری از شبکه رد می‌شود. فقط پشت پروکسی خودت یا روی یک شبکهٔ خصوصی وارد شو.") }}</div>
   {% endif %}
 
   <form method="post" action="{{ base }}/login" autocomplete="off">
     <label>
-      {% if lang == 'fa' %}نام کاربری{% else %}Username{% endif %}
+      {{ say("Username", "نام کاربری") }}
       <input type="text" name="username" autocomplete="username" autofocus
              required dir="ltr">
     </label>
     <label>
-      {% if lang == 'fa' %}رمز عبور{% else %}Password{% endif %}
+      {{ say("Password", "رمز عبور") }}
       <input type="password" name="password" autocomplete="current-password"
              required dir="ltr">
     </label>
-    <button type="submit" class="primary">
-      {% if lang == 'fa' %}ورود{% else %}Sign in{% endif %}
-    </button>
+    <button type="submit" class="primary">{{ say("Sign in", "ورود") }}</button>
   </form>
 
-  <p class="foot">
-    {% if lang == 'fa' %}
-    این داشبورد با دسترسی root اجرا می‌شود و می‌تواند سرویس‌ها را ری‌استارت کند
-    و لیست دامنه‌ها را تغییر دهد. بعد از چند تلاش ناموفق پشت سر هم، ورود از همان
-    آدرس مدتی بسته می‌شود؛ تلاش‌های ناموفق زیاد برای یک حساب، از هر جا که باشد،
-    ورود به آن حساب را از جاهای تازه کند می‌کند.
-    {% else %}
-    This dashboard runs as root and can restart services and edit the
-    allow-list. After several failed attempts, signing in from that address is
-    blocked for a while; many failed attempts on one account, from anywhere,
-    slow down signing in to it from new places.
-    {% endif %}
-  </p>
+  <p class="foot">{{ say(
+    "This dashboard runs as root and can restart services and edit the allow-list. After several failed attempts, signing in from that address is blocked for a while; many failed attempts on one account, from anywhere, slow down signing in to it from new places.",
+    "این داشبورد با دسترسی root اجرا می‌شود و می‌تواند سرویس‌ها را ری‌استارت کند و لیست دامنه‌ها را تغییر دهد. بعد از چند تلاش ناموفق پشت سر هم، ورود از همان آدرس مدتی بسته می‌شود؛ تلاش‌های ناموفق زیاد برای یک حساب، از هر جا که باشد، ورود به آن حساب را از جاهای تازه کند می‌کند.") }}</p>
 </main>
 </body>
 </html>

@@ -34,8 +34,8 @@ function check(name, STR, html, scripts) {
   // Keys referenced from the markup and from t() calls in the script,
   // including either side of t(cond ? 'a' : 'b').
   const used = new Set([
-    ...html.matchAll(/data-i18n(?:-html|-ph|-title)?="([^"]+)"/g),
-    ...html.matchAll(/data-lg(?:-ph)?="([^"]+)"/g),
+    ...html.matchAll(/data-i18n(?:-html|-ph|-title|-label)?="([^"]+)"/g),
+    ...html.matchAll(/data-lg(?:-ph|-label)?="([^"]+)"/g),
     ...scripts.matchAll(/\bt\('([^']+)'/g),
     ...scripts.matchAll(/\bt\([^()']*\? '([^']+)' : '[^']+'/g),
     ...scripts.matchAll(/\bt\([^()']*\? '[^']+' : '([^']+)'/g),

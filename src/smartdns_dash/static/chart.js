@@ -98,7 +98,7 @@ function pauseBoxes(down, x, left, right) {
 }
 
 const pauseMarks = (boxes, top, height) => boxes.map((b) =>
-  `<rect class="pause" x="${b.x.toFixed(1)}" y="${top}" width="${b.w.toFixed(1)}" height="${height}"/>`).join('');
+  `<rect class="pause hatched" fill="url(#hatch)" x="${b.x.toFixed(1)}" y="${top}" width="${b.w.toFixed(1)}" height="${height}"/>`).join('');
 
 /** The newest three, and how many more there are. */
 function pauseLines(text) {
@@ -123,14 +123,7 @@ function drawFitting(el, render) {
   });
   el.chartRender = () => {
     el.chartWidth = el.clientWidth;
-    if (!el.chartWidth) return;                     // hidden; the observer calls back
-    /* Its table stays open, and where it was scrolled to. */
-    const was = el.querySelector('details[open] .scroll'), at = was && was.scrollTop;
-    keepFocus(el, () => {
-      render(el.chartWidth);
-      const now = was && el.querySelector('details .scroll'), table = now && now.closest('details');
-      if (table) { table.open = true; now.scrollTop = at; }
-    });
+    if (el.chartWidth) render(el.chartWidth);       // else hidden; the observer calls back
   };
   if (!el.chartWatch) {
     drawFitting.watched.push(el);
@@ -142,13 +135,63 @@ function drawFitting(el, render) {
   el.chartRender();
 }
 
+/** The frame of a chart. Drawn again, the svg, its cursor and its tooltip are
+ *  the ones that were there, and only what is in them is new: the pointer, the
+ *  keyboard and the open tooltip stay where they are.
+ *  `c`: { width, height, label, top, h, cursor, inside, under }; `cursor` is
+ *  its width, 1 for a line; `under` what stands below the chart, as HTML. */
+function chartFrame(el, c) {
+  const svg = el.chartSvg;
+  if (svg && svg.isConnected && el.contains(svg)) {
+    svg.setAttribute('width', c.width);
+    svg.setAttribute('height', c.height);
+    svg.setAttribute('aria-label', c.label);
+    const mark = svg.querySelector('.cursor');
+    mark.setAttribute('y', c.top);
+    mark.setAttribute('height', c.h);
+    mark.setAttribute('width', c.cursor);
+    svg.querySelector('.drawn').innerHTML = c.inside;
+    patch(el.lastElementChild, c.under || '');
+    return;
+  }
+  const mark = `<rect class="cursor${c.cursor === 1 ? ' line-cursor' : ''} hidden" y="${c.top}" height="${c.h}" width="${c.cursor}"/>`;
+  el.innerHTML = `<div class="chart-box" dir="ltr">
+      <svg class="chart" width="${c.width}" height="${c.height}" role="img" tabindex="0" aria-label="${c.label}">
+        ${c.cursor === 1 ? '' : mark}<g class="drawn">${c.inside}</g>${c.cursor === 1 ? mark : ''}</svg>
+      <div class="tip hidden" role="status"></div></div><div class="chart-under">${c.under || ''}</div>`;
+  el.chartSvg = el.querySelector('svg.chart');
+  drawIn(el, c);
+}
+
+/** The first time a chart is seen, it is drawn from left to right, or its
+ *  bars grow. Never again: from then on it changes in place. */
+function drawIn(el, c) {
+  if (el.chartSeen) return;
+  el.chartSeen = true;
+  if (calm()) return;
+  const svg = el.chartSvg, bars = [...svg.querySelectorAll('.bar')];
+  if (bars.length) {
+    bars.forEach((b, i) => b.querySelectorAll('path').forEach((p) => {
+      p.style.animationDelay = `${Math.round((i / bars.length) * 260)}ms`;
+    }));
+    once(svg, 'bars-in', 900);
+    return;
+  }
+  const from = +(svg.querySelector('.axis') || svg).getAttribute('x1') + 1;
+  const veil = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+  Object.entries({ class: 'veil', x: from, y: 0, width: Math.max(0, c.width - from + 2), height: c.top + c.h - 1 })
+    .forEach(([k, v]) => veil.setAttribute(k, v));
+  svg.append(veil);
+  setTimeout(() => veil.remove(), 800);
+}
+
 function drawTraffic(el, data, height, withTable) {
   drawFitting(el, (width) => renderBars(el, data, height, withTable, width));
 }
 
 function renderBars(el, data, height, withTable, width) {
   if (!(data.series || []).length) {
-    el.innerHTML = `<div class="empty">${esc(t('traffic.empty'))}</div>`;
+    el.innerHTML = stateHtml('empty', t('traffic.empty'));
     return;
   }
   const left = 52, right = 6, top = 10, strip = 26, axis = 20, gap = 16;
@@ -194,17 +237,16 @@ function renderBars(el, data, height, withTable, width) {
     }
   });
 
-  const label = t('traffic.chartTitle');
-  el.innerHTML = `<div class="chart-box" dir="ltr">
-      <svg class="chart" width="${width}" height="${height}" role="img" tabindex="0"
-           aria-label="${chartLabel(label, pauses)}">
-        <rect class="cursor hidden" y="${top}" height="${sBase - top}" width="${slot}"/>${out.join('')}${pauseMarks(pauses, top, sBase - top)}</svg>
-      <div class="tip hidden" role="status"></div></div>
-    <div class="legend">
+  const table = withTable && el.querySelector('details');
+  chartFrame(el, {
+    width, height, label: chartLabel(t('traffic.chartTitle'), pauses), top, h: sBase - top, cursor: slot,
+    inside: out.join('') + pauseMarks(pauses, top, sBase - top),
+    under: `<div class="legend">
       <span><i class="sw sw-from"></i>${esc(t('traffic.fromOrigin'))}</span>
       <span><i class="sw sw-to"></i>${esc(t('traffic.toOrigin'))}</span>
       <span><i class="sw sw-bad"></i>${esc(t('ov.failShare'))}</span>${pauses.length ? pauseKey() : ''}
-    </div>${withTable ? chartTable(bars) : ''}`;
+    </div>${withTable ? chartTable(bars, !!(table && table.open)) : ''}`,
+  });
   chartHover(el, {
     count: bars.length, width, pauses, down: data.down, span: (i) => [bars[i].ts, bars[i].end],
     pick: (x) => (x < left ? -1 : Math.floor((x - left) / slot)),
@@ -237,8 +279,8 @@ function tableWhen(ts) {
   return `<td${timeAttrs(full)}>${esc(shortTime(full))}</td>`;
 }
 
-function chartTable(bars) {
-  return `<details><summary>${esc(t('ch.table'))}</summary><div class="scroll short"><table class="t">
+function chartTable(bars, open) {
+  return `<details${open ? ' open' : ''}><summary>${esc(t('ch.table'))}</summary><div class="scroll short"><table class="t">
     <thead><tr><th>${esc(t('col.time'))}</th>
       <th class="num">${esc(t('traffic.fromOrigin'))}</th><th class="num">${esc(t('traffic.toOrigin'))}</th>
       <th class="num">${esc(t('col.conns'))}</th><th class="num">${esc(t('col.problems'))}</th></tr></thead>
@@ -252,10 +294,14 @@ function chartTable(bars) {
 /* Charts over the same time: the pointer in one marks that time in the others.
  * element -> { cursor, find(ts) -> x or null } */
 const LINKED = new Map();
+function linkCharts(el, cursor, find) {
+  /* What was replaced meanwhile goes: nobody may ever point at a chart. */
+  LINKED.forEach((c, old) => { if (!c.cursor.isConnected) LINKED.delete(old); });
+  LINKED.set(el, { cursor, find });
+}
 function markTime(from, ts) {
   LINKED.forEach((c, el) => {
-    if (!c.cursor.isConnected) { LINKED.delete(el); return; }
-    if (el === from) return;
+    if (el === from || !c.cursor.isConnected) return;
     const x = ts == null ? null : c.find(ts);
     c.cursor.classList.toggle('hidden', x == null);
     if (x != null) c.cursor.setAttribute('x', x);
@@ -266,92 +312,95 @@ function markTime(from, ts) {
  *  pick(x) -> index, at(index) -> x, and tip(index) -> [when, ...rows].
  *  time(index) and find(time) link it to the others over the same time.
  *  `pauses` (the marks) are places of their own, and a point whose span(index)
- *  has a pause of `down` in it says so too. */
+ *  has a pause of `down` in it says so too.
+ *
+ *  Called again after each drawing: the chart listens once (`el.hover`), and
+ *  an open tooltip goes on, at the same place, with the new numbers. */
 function chartHover(el, g) {
-  const svg = el.querySelector('svg.chart');
-  const tip = el.querySelector('.tip');
-  const cursor = el.querySelector('.cursor');
-  let cur = -1;
-  if (g.time) LINKED.set(el, { cursor, find: g.find });
+  const svg = el.chartSvg || el.querySelector('svg.chart');
+  const cursor = svg.querySelector('.cursor');
+  if (g.time) linkCharts(el, cursor, g.find);
   /* Points and marks, from left to right: what the arrow keys go through. */
   const stops = Array.from({ length: g.count }, (_, i) => ({ i, x: g.at(i) }))
     .concat((g.pauses || []).map((box) => ({ box, x: box.x + box.w / 2 })))
     .sort((a, b) => a.x - b.x);
+  if (el.hover && el.hover.svg === svg) {
+    const was = el.hover.stops[el.hover.cur];
+    Object.assign(el.hover, { g, stops });
+    if (!was) return;
+    /* The nearest place of the same kind to where it was. */
+    let to = -1;
+    stops.forEach((s, n) => {
+      if (!s.box === !was.box && (to < 0 || Math.abs(s.x - was.x) < Math.abs(stops[to].x - was.x))) to = n;
+    });
+    if (to < 0) hoverHide(el); else hoverShow(el, to);
+    return;
+  }
+  el.hover = { svg, cursor, tip: el.querySelector('.tip'), g, stops, cur: -1 };
+  const pick = (e) => {
+    const h = el.hover, px = e.clientX - svg.getBoundingClientRect().left;
+    const near = e.pointerType === 'touch' ? 8 : 2;         // a finger is wider than a mark
+    const on = h.stops.findIndex((s) => s.box && px >= s.box.x - near && px <= s.box.x + s.box.w + near);
+    const i = on < 0 ? h.g.pick(px) : 0;
+    const n = on < 0 ? h.stops.findIndex((s) => s.i === i) : on;
+    if (i < 0 || n < 0) hoverHide(el); else hoverShow(el, n);
+  };
+  svg.addEventListener('pointermove', pick);
+  svg.addEventListener('pointerdown', pick);
+  svg.addEventListener('pointerleave', () => hoverHide(el));
+  svg.addEventListener('blur', () => hoverHide(el));
+  svg.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { hoverHide(el); return; }
+    const d = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0;
+    if (!d) return;
+    e.preventDefault();
+    hoverShow(el, el.hover.cur < 0 ? el.hover.stops.length - 1 : el.hover.cur + d);
+  });
+}
 
-  function say(text) {
+function hoverHide(el) {
+  const h = el.hover;
+  h.cur = -1;
+  if (h.g.time) markTime(el, null);
+  h.tip.classList.add('hidden');
+  h.cursor.classList.add('hidden');
+}
+
+function hoverShow(el, n) {
+  const h = el.hover, { g, tip, cursor } = h;
+  if (!h.stops.length) return;
+  h.cur = Math.max(0, Math.min(h.stops.length - 1, n));
+  const { i, box, x } = h.stops[h.cur];
+  const add = (cls, ...bits) => {
     const d = document.createElement('div');
-    d.className = 'pause-note';
-    d.textContent = text;
+    if (cls) d.className = cls;
+    d.append(...bits);
     tip.append(d);
-  }
-  function place(x) {
-    tip.classList.remove('hidden');
-    const w = tip.offsetWidth;
-    tip.style.left = Math.max(0, Math.min(g.width - w, x < g.width / 2 ? x + 14 : x - w - 14)) + 'px';
-  }
-  function show(n) {
-    cur = Math.max(0, Math.min(stops.length - 1, n));
-    const { i, box, x } = stops[cur];
-    tip.textContent = '';
-    tip.dir = LANG === 'fa' ? 'rtl' : 'ltr';
-    if (box) {
-      cursor.classList.add('hidden');
-      if (g.time) markTime(el, null);
-      pauseLines(box.text).forEach(say);
-      place(x);
-      return;
-    }
+  };
+  const say = (text) => add('pause-note', text);
+  tip.textContent = '';
+  tip.dir = LANG === 'fa' ? 'rtl' : 'ltr';
+  cursor.classList.toggle('hidden', !!box);
+  if (g.time) markTime(el, box ? null : g.time(i));
+  if (box) pauseLines(box.text).forEach(say);
+  else {
     const [time, ...rows] = g.tip(i);
     cursor.setAttribute('x', g.cursor(i));
-    cursor.classList.remove('hidden');
-    if (g.time) markTime(el, g.time(i));
-    const row = ([key, value, name]) => {
-      const d = document.createElement('div');
-      if (key) {
-        const k = document.createElement('i');
-        k.className = 'key ' + key;
-        d.append(k);
-      }
-      const v = document.createElement('strong');
+    add('when', time);
+    rows.forEach(([key, value, name]) => {
+      const k = document.createElement('i'), v = document.createElement('strong');
+      k.className = 'key ' + key;
       v.textContent = value;
-      d.append(v, ' ' + name);
-      tip.append(d);
-    };
-    const when = document.createElement('div');
-    when.className = 'when';
-    when.textContent = time;
-    tip.append(when);
-    rows.forEach(row);
+      add('', ...(key ? [k] : []), v, ' ' + name);
+    });
     if (g.span) {
       const [from, to] = g.span(i);
       pauseLines((g.down || []).filter((p) => p[0] < to && p[1] > from).map(pauseText)).forEach(say);
     }
-    place(x);
   }
-  function hide() {
-    cur = -1;
-    if (g.time) markTime(el, null);
-    tip.classList.add('hidden');
-    cursor.classList.add('hidden');
-  }
-  const pick = (e) => {
-    const px = e.clientX - svg.getBoundingClientRect().left;
-    const near = e.pointerType === 'touch' ? 8 : 2;         // a finger is wider than a mark
-    const on = stops.findIndex((s) => s.box && px >= s.box.x - near && px <= s.box.x + s.box.w + near);
-    const i = on < 0 ? g.pick(px) : 0;
-    if (i < 0) hide(); else show(on < 0 ? stops.findIndex((s) => s.i === i) : on);
-  };
-  svg.addEventListener('pointermove', pick);
-  svg.addEventListener('pointerdown', pick);
-  svg.addEventListener('pointerleave', hide);
-  svg.addEventListener('blur', hide);
-  svg.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { hide(); return; }
-    const d = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0;
-    if (!d) return;
-    e.preventDefault();
-    show(cur < 0 ? stops.length - 1 : cur + d);
-  });
+  tip.classList.remove('hidden');
+  const w = tip.offsetWidth;
+  tip.style.left = Math.max(0, Math.min(g.width - w, x < g.width / 2 ? x + 14 : x - w - 14)) + 'px';
 }
 
 /* ================= lines ================= */
@@ -414,10 +463,8 @@ function drawLines(el, data, c) {
       /* A single sample would be a line without a length. */
       out.push(`<path class="line l${i + 1}" d="M${points.length > 1 ? points.join('L') : points[0] + 'h1'}"/>`);
     }));
-    el.innerHTML = `<div class="chart-box" dir="ltr">
-        <svg class="chart" width="${width}" height="${height}" role="img" tabindex="0" aria-label="${chartLabel(c.title, pauses)}">
-          <rect class="cursor line-cursor hidden" y="${top}" height="${base - top}" width="1"/>${out.join('')}${pauseMarks(pauses, top, base - top)}</svg>
-        <div class="tip hidden" role="status"></div></div>`;
+    chartFrame(el, { width, height, label: chartLabel(c.title, pauses), top, h: base - top, cursor: 1,
+      inside: out.join('') + pauseMarks(pauses, top, base - top) });
     chartHover(el, {
       count: rows.length, width, pauses, down: data.down, span: (i) => [rows[i].ts - data.step / 2, rows[i].ts + data.step / 2],
       pick: (px) => (px < left ? -1 : nearest(rows, start + ((px - left) / plotW) * (end - start))),

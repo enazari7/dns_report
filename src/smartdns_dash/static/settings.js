@@ -21,11 +21,14 @@ let UPD_WATCHING = false;
 let ROLE_PICK = null;       // the role chosen in its card, not saved yet
 
 function alertBox(kind, html) { return `<div class="alert ${kind}">${html}</div>`; }
+/** It is saved, or undone, or paired: with the tick. */
+const savedBox = (html) => doneHtml(html);
 function post(path, body) { return api(path, { method: 'POST', body: body || {} }); }
 
 async function loadSettings() {
   const current = asking('settings');
-  if (!SET) $('setState').innerHTML = stateHtml('loading');
+  if (!SET) $('setState').innerHTML = `<div class="card">${stateHtml('loading', '', 14)}</div>`;
+  $('tab-settings').classList.toggle('unread', !SET);
   let got;
   try {
     got = await api('/api/settings');
@@ -35,15 +38,16 @@ async function loadSettings() {
   }
   if (!current()) return;
   $('setState').innerHTML = '';
+  $('tab-settings').classList.remove('unread');
   SET = got;
-  if (MOVED) ACCESS_NOTE = () => alertBox('ok', t('set.saved'));
+  if (MOVED) ACCESS_NOTE = () => savedBox(t('set.saved'));
   MOVED = false;
   /* The server says how it ended, whichever tab or timer ended it. */
   const last = got.last_trial;
   if (!got.access.trial && TRIAL_SEEN && last && last.id === TRIAL_SEEN) {
     const u = { u: esc(last.by) };
-    const how = { kept: () => alertBox('ok', t('set.keptBy', u)),
-                  undone: () => alertBox('ok', t('set.undoneBy', u)),
+    const how = { kept: () => savedBox(t('set.keptBy', u)),
+                  undone: () => savedBox(t('set.undoneBy', u)),
                   reverted: () => alertBox('warn', t('set.wentBack')) }[last.outcome];
     if (how) ACCESS_NOTE = how;
   }
@@ -97,7 +101,7 @@ async function endTrial(how) {
   try {
     await post(`/api/settings/access/${how}`, { id: SET.access.trial.id });
     TRIAL_SEEN = null;
-    ACCESS_NOTE = () => alertBox('ok', how === 'keep' ? t('set.kept') : t('set.undone'));
+    ACCESS_NOTE = () => savedBox(how === 'keep' ? t('set.kept') : t('set.undone'));
   } catch (e) {
     ACCESS_NOTE = () => alertBox('error', esc(e.message));
   }
@@ -162,7 +166,7 @@ function drawFirewall() {
 function drawAccessOut() {
   const box = $('setAccessOut');
   if (!LOCKS_OUT) {
-    box.innerHTML = ACCESS_NOTE ? ACCESS_NOTE() : '';
+    patch(box, ACCESS_NOTE ? ACCESS_NOTE() : '');
     return;
   }
   const typed = $('setConfirm') ? $('setConfirm').value : '';
@@ -203,7 +207,7 @@ $('setAccessGo').addEventListener('click', async () => {
     const was = SET.access, done = await post('/api/settings/access/apply', body);
     LOCKS_OUT = null;
     ACCESS_DIRTY = false;
-    ACCESS_NOTE = () => alertBox(done.restart ? 'info' : 'ok', done.restart ? whereNow(done, was) : t('set.saved'));
+    ACCESS_NOTE = () => (done.restart ? alertBox('info', whereNow(done, was)) : savedBox(t('set.saved')));
     SET.access = { ...was, ...done };
     MOVED = done.restart;
     TRIAL_ENDS = done.trial ? Date.now() + done.trial.seconds_left * 1000 : 0;
@@ -212,6 +216,7 @@ $('setAccessGo').addEventListener('click', async () => {
   } catch (e) {
     $('setAccessGo').disabled = false;
     box400($('setAccessOut'), e.message);
+    if (LOCKS_OUT) wrongWord($('setConfirm'), LOCKS_OUT);
   }
 });
 
@@ -279,7 +284,7 @@ async function saveIdentity(what, body) {
   let out;
   try {
     await post('/api/settings/identity/' + what, body);
-    out = alertBox('ok', t('set.saved'));
+    out = savedBox(t('set.saved'));
   } catch (e) {
     out = alertBox('error', esc(e.message));
   }
@@ -321,23 +326,12 @@ function drawPeerResult() {
     : alertBox('warn', t(r.ssh || r.version ? 'set.peerUnfit' : 'set.peerFailed', a));
 }
 
-/* How the two lists compared the last time. The time, and not an age: a
-   page left open does not hear of the next comparison. */
+/* How the two lists compared the last time (app.js comparedHtml). */
 function drawCompared() {
-  const p = SET.peer, c = p.compared, at = (x) => timeSpan(fullTime(x.ts));
-  if (!p.enabled || !(p.host || p.host_set)) { $('setPeerCompared').innerHTML = ''; return; }
-  const out = [], say = (warn, html) => out.push(warn ? alertBox('warn', html) : `<p class="hint">${html}</p>`);
-  const open = ` <a class="link" href="#peer">${t('tab.peer')}</a>`;
-  if (!c) say(false, t('set.cmpNone') + (p.compares ? '' : open));
-  else if (c.ts) {
-    if (c.unknown) say(true, t('set.cmpHalf', { t: at(c) }) + open);
-    else if (!c.in_sync) say(true, t('set.cmpDiffer', { t: at(c), a: c.only_here, b: c.only_there }) + open);
-    else say(!c.same_file, t(c.same_file ? 'set.cmpSame' : 'set.cmpNames', { t: at(c) }) + (c.same_file ? '' : open));
-  }
-  const f = c && c.failed;
-  if (f) say(true, f.reason ? t('set.cmpFailed', { t: at(f), w: esc(msg(f.reason)) }) : t('set.cmpFailedOnly', { t: at(f) }));
-  if (p.compares) say(false, t('set.cmpHourly'));
-  $('setPeerCompared').innerHTML = out.join('');
+  const p = SET.peer, box = $('setPeerCompared');
+  if (!p.enabled || !(p.host || p.host_set)) { patch(box, ''); return; }
+  patch(box, comparedHtml(p.compared)
+    + `<p class="hint">${p.compares ? t('set.cmpHourly') : ''} <a class="link" href="#peer">${t('tab.peer')}</a></p>`);
 }
 
 /* The operator opened this place: the last test is too old, or there is
@@ -457,7 +451,7 @@ function askUnpair() {
     try {
       SET.peer = await post('/api/settings/peer/unpair');
       drawPeerForm();
-      $('setPeerResult').innerHTML = alertBox('ok', t('set.saved'));
+      $('setPeerResult').innerHTML = savedBox(t('set.saved'));
     } catch (e) { $('setPeerResult').innerHTML = alertBox('error', esc(e.message)); }
   });
 }
@@ -477,8 +471,14 @@ $('setPeerSave').addEventListener('click', async () => {
   try {
     await post('/api/settings/peer', {
       enabled: $('setPeerOn').checked, host: $('setPeerHost').value, name: $('setPeerName').value });
-    /* The other panels know the peer from the page itself. */
-    location.reload();
+    PEER_DIRTY = false;
+    LAST_PROBE = null;          // Compare servers asks again
+    /* Not by loading the page again: what is typed in the other cards stays. */
+    await loadSettings();
+    PEER_NAME = SET.peer.name || 'peer';
+    $('peerProbe').textContent = t('peer.probe') + ' ' + PEER_NAME;
+    $('setPeerResult').innerHTML = savedBox(t('set.saved'));
+    api('/api/status').then(renderStatus).catch(() => {});
   } catch (e) { $('setPeerResult').innerHTML = alertBox('error', esc(e.message)); }
 });
 $('setPeerTest').addEventListener('click', async () => {
@@ -518,7 +518,7 @@ $('setPairGo').addEventListener('click', async () => {
       host: $('setPairHost').value.trim(), port: $('setPairPort').value.trim(),
       secret: $('setPairSecret').value.trim() });
     $('setPairSecret').value = '';
-    $('setPairOut').innerHTML = alertBox('ok', t('set.pairDone', { n: `<bdi>${esc(SET.peer.name)}</bdi>` }));
+    $('setPairOut').innerHTML = savedBox(t('set.pairDone', { n: `<bdi>${esc(SET.peer.name)}</bdi>` }));
     PEER_DIRTY = false;
     drawPeerForm();
   } catch (e) {
@@ -559,7 +559,7 @@ async function saveRole(role) {
   try {
     await post('/api/settings/health', { role });
     ROLE_PICK = null;
-    out = alertBox('ok', t('set.saved'));
+    out = savedBox(t('set.saved'));
   } catch (e) {
     out = alertBox('error', esc(e.message));
   }
@@ -626,8 +626,8 @@ function drawUpdate() {
   const box = $('updOut'), run = UPD.run;
   $('updCheck').disabled = !!(run && run.running);
   if (run && run.running) {
-    box.innerHTML = alertBox('info', `<strong>${t('upd.running', { v: esc(run.version) })}</strong>
-      ${updStage(run.stage)}<br>${t('upd.goesOn')}`) + updLog(run);
+    patch(box, alertBox('info', `<strong>${t('upd.running', { v: esc(run.version) })}</strong>
+      ${updStage(run.stage)}<br>${t('upd.goesOn')}`) + updLog(run));
     return;
   }
   const typed = $('updConfirm') ? $('updConfirm').value : '';
@@ -678,6 +678,7 @@ async function startUpdate() {
   } catch (e) {
     $('updGo').disabled = false;
     box400($('updOut'), e.message);
+    wrongWord($('updConfirm'), UPD.latest);
   }
 }
 

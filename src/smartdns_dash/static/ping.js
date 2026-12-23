@@ -179,13 +179,6 @@ function pingHover(el, ax, rows, pauses, tip) {
   });
 }
 
-function pingSvg(ax, height, top, h, label, inside) {
-  return `<div class="chart-box" dir="ltr"><svg class="chart" width="${ax.width}" height="${height}" role="img"
-      tabindex="0" aria-label="${label}">${inside}
-      <rect class="cursor line-cursor hidden" y="${top}" height="${h}" width="1"/></svg>
-    <div class="tip hidden" role="status"></div></div>`;
-}
-
 /** One lane: zones, the spread of the answers, the line, the losses. */
 function drawPingLane(el, x, last) {
   drawFitting(el, (width) => {
@@ -194,7 +187,7 @@ function drawPingLane(el, x, last) {
     const zones = pingZones(ax, y, x, max), id = (z) => `pg${x.slot}${z.name}`;
     const marks = [0, x.ok_ms, x.warn_ms].filter((v, i) => v < max && (i < 2 || y(x.ok_ms) - y(v) > 11));
     const pauses = pauseBoxes(PING.down, ax.x, ax.left, width - ax.right);
-    el.innerHTML = pingSvg(ax, height, top, h, chartLabel(pingTitle(x), pauses), `
+    chartFrame(el, { width, height, label: chartLabel(pingTitle(x), pauses), top, h, cursor: 1, inside: `
       <defs>${zones.map((z) => `<clipPath id="${id(z)}"><rect ${z.box}/></clipPath>`).join('')}</defs>
       ${zones.map((z) => `<rect class="pg-zone pg-z-${z.name}" ${z.box}/>
         <rect class="pg-edge pg-e-${z.name}" x="${ax.left - 3}" width="3" ${z.box.replace(/^x="[^"]*" width="[^"]*" /, '')}/>`).join('')}
@@ -202,8 +195,7 @@ function drawPingLane(el, x, last) {
       ${marks.map((v) => `<text x="${ax.left - 8}" y="${y(v) + 4}" text-anchor="end">${num(v)}</text>`).join('')}
       ${pingArea(x, ax, y)}${pingLoss(x, ax, top, h)}
       ${zones.map((z) => pingLine(x, ax, y, 'pg-' + z.name, id(z))).join('')}${pingOver(x, ax, top, max)}${pauseMarks(pauses, top, h)}
-      ${last ? pingTimes(ax, height - 2) : ''}`);
-    if (!x.series.length) return;
+      ${last ? pingTimes(ax, height - 2) : ''}` });
     pingHover(el, ax, x.series, pauses, (p) => [pingWhen(p.ts),
       ['pg-k-' + pingZone(x, p.med), pingMs(p.med), t('pg.median')],
       ['', pingMs(p.avg), t('pg.avg')],
@@ -224,27 +216,38 @@ function pingStats(x) {
     + cell(t('pg.jitter'), pingMs(s.jitter)) + cell(t('pg.lost15'), pingPct(st.loss), lost, pingLossHelp(x));
 }
 
+/* Until the first answer: as many lanes as this browser saw last time, so that
+   what is below them is at once where it will stay. */
+(function keepPlace() {
+  const n = Math.min(3, Number(prefs.get('sd_ping_lanes')) || 0);
+  if (!n) return;
+  $('ovPingPane').classList.remove('hidden');
+  $('ovHoursHigh').append($('ovHours'));
+  $('ovPing').innerHTML = `<div class="pg-wait n${n}">${stateHtml('loading', '', n * 4)}</div>`;
+})();
+
 function drawPing() {
   if (!PING) return;
   const xs = PING.targets.filter((x) => x.enabled);
   $('ovPingPane').classList.toggle('hidden', !xs.length);
+  prefs.set('sd_ping_lanes', String(xs.length));
   /* One range for both charts, on the upper one. */
   $(xs.length ? 'ovHoursHigh' : 'ovHoursLow').append($('ovHours'));
   if (!xs.length) return;
   PING_OLD = pingOld();
   $('pgPauseKey').classList.toggle('hidden', !(PING.down || []).length);
   $('pgEveryNote').textContent = ' · ' + t('pg.legend', { n: num(PING.interval) });
-  $('ovPing').innerHTML = xs.map((x) => {
+  patch($('ovPing'), xs.map((x) => {
     const level = PING_OLD ? 'unknown' : PING_LEVEL[x.state.level] || 'unknown', where = pingWhere(x);
     const day = serverDay(PING.ts) === serverDay(Date.now() / 1000) ? 1 : 99;
     const word = PING_OLD ? t('pg.lastKnown', { w: chartWhen(PING.ts, day) }) : pingWord(x);
     const why = PING_OLD ? pingWord(x) : msg(x.error) || (x.state.why === 'loss' && x.state.loss_next ? pingLossHelp(x) : '');
-    return `<div class="pg-lane"><div class="pg-head">
+    return `<div class="pg-lane" data-row-id="lane${x.slot}"><div class="pg-head">
     <strong><bdi>${esc(pingTitle(x))}</bdi></strong>
     ${x.label && where ? `<span class="pg-addr mono">${esc(where)}</span>` : ''}
     <span class="pg-word pg-s-${level}" title="${esc(why)}">${icon(level)} ${word}</span></div>
-    <div class="pg-plot"></div></div><div class="pg-stats">${pingStats(x)}</div>`;
-  }).join('');
+    <div class="pg-plot" data-keep></div></div><div class="pg-stats" data-row-id="now${x.slot}">${pingStats(x)}</div>`;
+  }).join(''));
   $('ovPing').querySelectorAll('.pg-plot').forEach((el, i) => drawPingLane(el, xs[i], i === xs.length - 1));
 }
 

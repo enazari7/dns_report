@@ -2,16 +2,16 @@
    operator and by activity.html for the logs account; static/logs.js draws
    it. The read-only account never gets this markup. #}
 {% from "_icons.html" import help %}
-<section class="panel lg" id="tab-logs" tabindex="-1">
+<section class="panel lg" id="tab-logs" tabindex="-1" data-lg-label="lg.g.place">
   <div id="lgProblems" class="lg-problems"></div>
   <div id="lgHead" class="lg-head"></div>
-  <div class="lg-modes" role="tablist">
-    <button class="lg-mode active" role="tab" data-lg-mode-btn="search"><span data-lg="lg.mode.search"></span></button>
-    <button class="lg-mode" role="tab" data-lg-mode-btn="complaint"><span data-lg="lg.mode.complaint"></span></button>
-    <button class="lg-mode" role="tab" data-lg-mode-btn="settings" id="lgModeSettings"><span data-lg="lg.mode.settings"></span></button>
+  <div class="lg-modes" role="tablist" data-lg-label="lg.g.modes">
+    <button class="lg-mode active" role="tab" aria-selected="true" aria-controls="lgSearchView" data-lg-mode-btn="search"><span data-lg="lg.mode.search"></span></button>
+    <button class="lg-mode" role="tab" aria-selected="false" aria-controls="lgComplaintView" data-lg-mode-btn="complaint"><span data-lg="lg.mode.complaint"></span></button>
+    <button class="lg-mode" role="tab" aria-selected="false" aria-controls="lgSettingsView" data-lg-mode-btn="settings" id="lgModeSettings"><span data-lg="lg.mode.settings"></span></button>
   </div>
 
-  <div id="lgSearchView">
+  <div id="lgSearchView" role="tabpanel" data-lg-label="lg.mode.search">
     <div class="card lg-searchcard">
       <form id="lgForm" class="lg-box" autocomplete="off" role="search">
         <input id="lgQ" type="search" dir="ltr" spellcheck="false" data-lg-ph="lg.q" aria-describedby="lgSays">
@@ -19,7 +19,7 @@
       </form>
       <p id="lgSays" class="lg-says" aria-live="polite"></p>
       <div class="lg-chips">
-        <div class="seg" role="group">
+        <div class="seg" role="group" data-lg-label="lg.g.range">
           <button type="button" aria-pressed="false" data-lg-range="1h" data-lg="lg.r.1h"></button>
           <button type="button" aria-pressed="true" data-lg-range="today" class="active" data-lg="lg.r.today"></button>
           <button type="button" aria-pressed="false" data-lg-range="yesterday" data-lg="lg.r.yesterday"></button>
@@ -30,12 +30,12 @@
         <span id="lgCustom" class="hidden lg-custom">
           <input id="lgFrom" type="datetime-local" dir="ltr"> – <input id="lgTo" type="datetime-local" dir="ltr">
         </span>
-        <div class="seg" role="group">
+        <div class="seg" role="group" data-lg-label="lg.g.kind">
           <button type="button" aria-pressed="true" data-lg-kind="all" class="active" data-lg="lg.f.all"></button>
           <button type="button" aria-pressed="false" data-lg-kind="dns" data-lg="lg.f.dns"></button>
           <button type="button" aria-pressed="false" data-lg-kind="conn" data-lg="lg.f.conn"></button>
         </div>
-        <div class="seg" role="group">
+        <div class="seg" role="group" data-lg-label="lg.g.side">
           <button type="button" aria-pressed="true" data-lg-side="all" class="active" data-lg="lg.f.all"></button>
           <button type="button" aria-pressed="false" data-lg-side="ours" data-lg="lg.f.ours"></button>
           <button type="button" aria-pressed="false" data-lg-side="upstream" data-lg="lg.f.upstream"></button>
@@ -47,7 +47,7 @@
     <div id="lgOut"></div>
   </div>
 
-  <div id="lgComplaintView" class="hidden">
+  <div id="lgComplaintView" class="hidden" role="tabpanel" data-lg-label="lg.mode.complaint">
     <div class="card">
       <p class="hint"><span data-lg="lg.c.intro"></span> {{ help('lgCHelp') }}</p>
       <p class="hint help-text hidden" id="lgCHelp" data-lg="lg.c.help"></p>
@@ -60,7 +60,7 @@
             <button type="button" class="chip" data-lg-at="30" data-lg="lg.c.m30"></button>
             <button type="button" class="chip" data-lg-at="60" data-lg="lg.c.h1"></button></div></div>
         <div class="field-col"><span class="lbl" data-lg="lg.c.window"></span>
-          <div class="seg" role="group">
+          <div class="seg" role="group" data-lg-label="lg.c.window">
             <button type="button" aria-pressed="false" data-lg-win="300" data-lg-w></button>
             <button type="button" aria-pressed="true" data-lg-win="600" data-lg-w class="active"></button>
             <button type="button" aria-pressed="false" data-lg-win="1800" data-lg-w></button></div></div>
@@ -72,5 +72,5 @@
     <div id="lgCOut"></div>
   </div>
 
-  <div id="lgSettingsView" class="hidden"></div>
+  <div id="lgSettingsView" class="hidden" role="tabpanel" data-lg-label="lg.mode.settings"></div>
 </section>

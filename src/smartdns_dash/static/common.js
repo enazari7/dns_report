@@ -76,6 +76,8 @@ const FMT = {
   loading: ['Loading…', 'در حال بارگذاری…'],
   help: ['What is this?', 'این چیست؟'],
   retry: ['Try again in a moment, or reload the page.', 'کمی بعد دوباره امتحان کن، یا صفحه را دوباره بارگذاری کن.'],
+  motion: ['Reduce motion', 'کم کردن حرکت‌ها'],
+  motionSystem: ['Motion is off: this device asks for less of it.', 'حرکت‌ها خاموش است: تنظیم خود این دستگاه حرکت کمتر می‌خواهد.'],
   copyNo: ['This browser lets a page copy only over HTTPS. Select the text and copy it instead.',
     'این مرورگر فقط روی HTTPS اجازهٔ کپی به صفحه می‌دهد. متن را انتخاب و کپی کن.'],
   noAnswer: ['The dashboard did not answer. It may be restarting, or the connection is down.',
@@ -305,13 +307,24 @@ function keepTyped(el, draw) {
 
 /* ================= states ================= */
 /** Loading, empty or failed: one look for each, everywhere. `text` is
- *  plain text; an error says what to do as well. */
-function stateHtml(kind, text) {
+ *  plain text; an error says what to do as well. `lines`: while it loads, a
+ *  place as high as what will come, so that nothing below it jumps. */
+function stateHtml(kind, text, lines) {
   if (kind === 'error') {
     return `<div class="alert error state-error" role="alert">${esc(text)} <span class="meta">${esc(fmtWord('retry'))}</span></div>`;
   }
-  if (kind === 'loading') return `<p class="state-loading" role="status">${esc(text || fmtWord('loading'))}</p>`;
-  return `<p class="empty">${esc(text)}</p>`;
+  if (kind === 'loading') {
+    const said = esc(text || fmtWord('loading'));
+    return lines ? `<div class="state-loading waits" role="status"><span class="sr">${said}</span>${'<i class="sk"></i>'.repeat(lines)}</div>`
+      : `<p class="state-loading" role="status">${said}</p>`;
+  }
+  return quietHtml('idle', text);
+}
+
+/** Nothing here, and nothing wrong: an icon, a friendly line, and where there
+ *  is one the thing to do next. `next` is HTML, a link or a button. */
+function quietHtml(name, text, next) {
+  return `<div class="empty nice"><svg class="i" aria-hidden="true"><use href="#i-${name}"/></svg><span>${esc(text)}</span>${next || ''}</div>`;
 }
 
 /* ================= help behind a "?" ================= */
@@ -336,6 +349,7 @@ function helpWords() {
     b.title = fmtWord('help');
     b.setAttribute('aria-label', fmtWord('help'));
   });
+  document.dispatchEvent(new CustomEvent('sd:lang'));
 }
 document.addEventListener('click', (e) => {
   const b = e.target.closest && e.target.closest('[data-help]');
@@ -343,7 +357,7 @@ document.addEventListener('click', (e) => {
   if (!text) return;
   const open = !HELP_OPEN.has(b.dataset.help);
   if (open) HELP_OPEN.add(b.dataset.help); else HELP_OPEN.delete(b.dataset.help);
-  text.classList.toggle('hidden', !open);
+  unfold(text, open);
   b.setAttribute('aria-expanded', String(open));
 });
 

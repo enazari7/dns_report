@@ -45,7 +45,7 @@
       <div class="scroll">
         <table class="t">
           <thead><tr>
-            <th data-i18n="col.firstSeen">first seen</th>
+            <th data-i18n="col.firstByAny">first seen (by anyone)</th>
             <th class="wide" data-i18n="col.name">name</th>
             <th class="num" data-i18n="col.qty">qty</th>
             <th data-i18n="col.types">types</th>
@@ -199,6 +199,7 @@
     <h2><span data-i18n="tab.peer"></span> {{ help('helpPeer') }}</h2>
     <p class="hint help-text hidden" id="helpPeer" data-i18n-html="peer.help"></p>
   </div>
+  <div class="card hidden" id="peerLast"></div>
   <div class="card hidden" id="syncCard">
     <h2><span data-i18n="sync.title">Make the two files identical</span> {{ help('helpSync') }}</h2>
     <p class="hint help-text hidden" id="helpSync" data-i18n="sync.help"></p>
@@ -522,6 +523,16 @@
       </div>
     </div>
     <div class="card">
+      <h2 data-i18n="set.idTitle">This server</h2>
+      <div id="setIdWarn"></div>
+      <div class="scroll-x"><table class="t">
+        <thead><tr id="setIdHead"></tr></thead>
+        <tbody id="setIdNow"></tbody>
+      </table></div>
+      <div id="setIdGo" class="btn-line"></div>
+      <div id="setIdOut"></div>
+    </div>
+    <div class="card">
       <h2 data-i18n="set.roleTitle">What this server is for</h2>
       <p class="hint" data-i18n="set.roleHelp"></p>
       <div id="setRole" class="choices"></div>
@@ -539,16 +550,6 @@
         <button id="updCheck" data-writes data-i18n="upd.checkNow">Check for an update</button>
       </div>
       <div id="updOut"></div>
-    </div>
-    <div class="card">
-      <h2 data-i18n="set.idTitle">This server</h2>
-      <div id="setIdWarn"></div>
-      <div class="scroll-x"><table class="t">
-        <thead><tr id="setIdHead"></tr></thead>
-        <tbody id="setIdNow"></tbody>
-      </table></div>
-      <div id="setIdGo" class="btn-line"></div>
-      <div id="setIdOut"></div>
     </div>
     <div class="card">
       <h2 data-i18n="set.peerTitle">The other server</h2>
