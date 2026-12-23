@@ -169,7 +169,8 @@ def forget(cfg: Config) -> list[str]:
 _ACTIVITY_FILES = ("status.json", "notes.json", "recorder.lock",
                    ".housekeeping.lock", "status.json.tmp", "notes.json.tmp",
                    "position.json", "position.json.tmp", "clock.json",
-                   "clock.json.tmp")
+                   "clock.json.tmp", "unrecorded.json",
+                   "unrecorded.json.tmp")
 _ACTIVITY_DAY = re.compile(
     r"^\d{4}-\d{2}-\d{2}(\.db(\.damaged-\d+x*)?(-wal|-shm|-journal)?"
     r"|\.tsv\.gz|\.idx"

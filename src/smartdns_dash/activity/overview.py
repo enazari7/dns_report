@@ -712,6 +712,10 @@ _LEFT_OUT = {
               "لاگ پروکسی مال آن وقت پیش از خوانده شدن فشرده یا پاک شده بود"),
     "older": M("the proxy's log had been replaced by an older file",
                "به جای لاگ پروکسی فایل قدیمی‌تری گذاشته شده بود"),
+    "clock": M("after a power cut the server's clock was behind, and the "
+               "proxy's lines of that time cannot be told from older ones",
+               "پس از قطع برق ساعت سرور عقب بود و خط‌های آن وقت لاگ پروکسی از "
+               "خط‌های قدیمی‌تر جدا نمی‌شوند"),
 }
 _NO_DNS = M("The DNS answers of that time cannot be read afterwards: they "
             "are not in any file.",
@@ -768,6 +772,9 @@ class Gap:
     t1: float
     text: M
     fix: M
+    # Only DNS answers are missing: the connections of the time are there.
+    dns_only: bool = False
+    off: bool = False           # one of many (store.unrecorded)
 
 
 def log_gaps(cfg: Config, now: float | None = None) -> list[Gap]:
@@ -782,8 +789,13 @@ def log_gaps(cfg: Config, now: float | None = None) -> list[Gap]:
         return time.strftime("%Y-%m-%d %H:%M:%S" if full else "%H:%M:%S",
                              time.localtime(ts))
     try:
-        until = float(st.get("written_until")
-                      or float(st["updated"]) - 2 * collector.FLUSH_S)
+        for a, b, what in store.unrecorded(cfg.activity_dir):
+            t0, t1 = (at(x, store.day_of(x) != store.day_of(now))
+                      for x in (a, b))
+            out.append(_off_gap(a, b, what == "dns", (t0, t1)))
+        until = collector.written_until(st)
+        if until is None:
+            return out              # nothing was ever recorded
         until = min(until, now)
         t = at(until, store.day_of(until) != store.day_of(now))
         if recorder_state(st, cfg.activity_enabled, now)["state"] in (
@@ -823,12 +835,49 @@ def log_gaps(cfg: Config, now: float | None = None) -> list[Gap]:
     return out
 
 
+def _off_gap(t0: float, t1: float, dns_only: bool, said: tuple[str, str],
+             n: int = 1) -> Gap:
+    """A time when nothing was recorded; of `n`, the last one."""
+    a, b = said
+    what = ("no DNS answers were", "جواب‌های DNS ثبت نشدند") if dns_only \
+        else ("nothing was", "چیزی ثبت نشد")
+    text = M(f"Between {a} and {b} {what[0]} recorded: the recorder was off, "
+             "or could not record.",
+             f"بین \u2066{a}\u2069 و \u2066{b}\u2069 {what[1]}: ضبط‌کننده "
+             "خاموش بود یا نمی‌توانست ثبت کند.")
+    if n > 1:
+        text = M(f"At {n} times in this range {what[0]} recorded, the last "
+                 f"one from {a} to {b}: the recorder was off, or could not "
+                 "record.",
+                 f"در این بازه {i18n.fa(n)} بار {what[1]}، آخرین بار از "
+                 f"\u2066{a}\u2069 تا \u2066{b}\u2069: ضبط‌کننده خاموش بود یا "
+                 "نمی‌توانست ثبت کند.")
+    return Gap(t0, t1, text, M(
+        "That a name was not asked for then says nothing. The connections "
+        "are here: they were read from the proxy's log afterwards.",
+        "این‌که نامی آن موقع پرسیده نشده چیزی نمی‌گوید. اتصال‌ها این‌جا هستند: "
+        "بعداً از لاگ پروکسی خوانده شدند.") if dns_only else M(
+        "What is not here from then says nothing.",
+        "آن‌چه از آن موقع این‌جا نیست چیزی نمی‌گوید."), dns_only, True)
+
+
+# So many times off are said one by one; more, in one sentence.
+OFF_SAID = 3
+
+
 def gaps_in(gaps: list[Gap], t0: float, t1: float) -> list[Gap]:
     """Those that a range (t1 not included) touches, each text once."""
+    hit = [g for g in gaps if g.t0 < t1 and g.t1 > t0]
+    offs = [g for g in hit if g.off]
+    if len(offs) > OFF_SAID:
+        last = max(offs, key=lambda g: g.t1)
+        said = tuple(time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(x))
+                     for x in (last.t0, last.t1))
+        hit = [g for g in hit if not g.off] + [_off_gap(
+            last.t0, last.t1, all(g.dns_only for g in offs), said, len(offs))]
     seen: dict[str, Gap] = {}
-    for g in gaps:
-        if g.t0 < t1 and g.t1 > t0:
-            seen.setdefault(g.text["en"], g)
+    for g in hit:
+        seen.setdefault(g.text["en"], g)
     return list(seen.values())
 
 

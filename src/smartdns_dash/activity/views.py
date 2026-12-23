@@ -444,6 +444,8 @@ def complaint(base: str, ip: str, at: int, window: int = COMPLAINT_WINDOW_S,
     # what was found.
     gaps = list(gaps)
     whole = not w.unread and not gaps
+    # Everything but some DNS answers: enough for what did work.
+    known = not w.unread and all(g.dns_only for g in gaps)
     findings += [{"level": "warn", "code": "gap", "text": g.text,
                   "fix": g.fix} for g in gaps]
     if w.unread:
@@ -537,11 +539,11 @@ def complaint(base: str, ip: str, at: int, window: int = COMPLAINT_WINDOW_S,
                      "سلامت دیده می‌شود."),
             "names": [{"name": n, "n": c, "listed": listed(n)}
                       for n, c in dns_bad.most_common(20)]})
-    if want_site and rows and whole:
+    if want_site and rows and known:
         asked = [r for r in dns if site_of(r["name"]) == want_site]
         went = [r for r in conns if r["name"] and
                 site_of(r["name"]) == want_site]
-        if not asked and not went:
+        if whole and not asked and not went:
             findings.append({
                 "level": "warn", "code": "site_not_asked",
                 "text": _open_too(M(
