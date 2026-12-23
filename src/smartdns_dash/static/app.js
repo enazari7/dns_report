@@ -2390,21 +2390,26 @@ let LAST_PEER = null;
 function comparedHtml(c) {
   const at = (x) => timeSpan(fullTime(x.ts));
   const back = (x) => span(x.age_s == null ? Date.now() / 1000 - x.ts : x.age_s);
-  const auto = (c && c.auto) || {}, no = auto.failed || (auto.ts ? null : c && c.failed);
+  const auto = (c && c.auto) || {};
+  /* What is known now: from this run of the dashboard, else what the last
+     automatic one found, over a restart too. */
+  const last = c && c.ts ? c : auto.ts ? auto : null;
+  /* The later try that did not work; not one from before another that did. */
+  const no = [c && c.failed, auto.failed].filter((f) => f && f.ts > ((last || {}).ts || 0)).sort((a, b) => b.ts - a.ts)[0];
   let level = 'idle', head = t('cmp.none');
   if (c && c.unknown) [level, head] = ['warn', t('set.cmpHalf', { t: at(c) })];
-  else if (c && c.stale) head = t('cmp.stale');
-  else if (c && c.ts) {
-    if (!c.in_sync) [level, head] = ['warn', t('cmp.differ', { a: c.only_here, b: c.only_there })];
-    else [level, head] = c.same_file ? ['ok', t('cmp.same')] : ['warn', t('cmp.names')];
+  else if (last && last.stale) head = t('cmp.stale');
+  else if (last) {
+    if (!last.in_sync) [level, head] = ['warn', t('cmp.differ', { a: last.only_here, b: last.only_there })];
+    else [level, head] = last.same_file ? ['ok', t('cmp.same')] : ['warn', t('cmp.names')];
   }
   const said = [];
   if (auto.ts) said.push(t('cmp.auto', { t: at(auto), a: back(auto) }));
-  if (c && c.ts && !c.unknown && c.ts !== auto.ts) said.push(t('cmp.at', { t: at(c) }));
+  if (c && c.ts && !c.unknown && Math.abs(c.ts - (auto.ts || 0)) > 5) said.push(t('cmp.at', { t: at(c) }));
   if (c && c.next_at) said.push(t('cmp.next', { t: at({ ts: c.next_at }) }));
   return `<div class="cmp-row lv-${level}"><span class="badge">${icon(level)}</span>
       <div><strong>${head}</strong>${said.length ? `<div class="meta">${said.join(' · ')}</div>` : ''}</div></div>`
-    + (no && no.ts ? `<div class="alert warn">${no.reason ? t('set.cmpFailed', { t: at(no), w: esc(msg(no.reason)) })
+    + (no ? `<div class="alert warn">${no.reason ? t('set.cmpFailed', { t: at(no), w: esc(msg(no.reason)) })
       : t('set.cmpFailedOnly', { t: at(no) })}</div>` : '');
 }
 let LAST_PROBE = null;      // whether the other server answers, and how

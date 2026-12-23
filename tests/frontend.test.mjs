@@ -3136,8 +3136,8 @@ test('the forms the server writes its rows in are those this page reads', () => 
   /* A form that changes there without changing here would fall back to English
      machine text without anybody noticing. */
   for (const [file, piece, example] of [
-    ['activity_routes.py', 'f"complaint ip={q.ip} at={search._local(at)} "', 'complaint ip=192.0.2.1 at=2026-12-17 14:20 +-10 min'],
-    ['activity_routes.py', 'f"from={search._local(q.t0)} to={search._local(q.t1)} "', 'slice ip=* domain=* from=2026-12-17 14:20 to=2026-12-17 14:50 kind=all side=all, rows from 500'],
+    ['activity/reads.py', 'f"complaint ip={q.ip} at={search._local(at)} "', 'complaint ip=192.0.2.1 at=2026-12-17 14:20 +-10 min'],
+    ['activity/reads.py', 'f"from={search._local(q.t0)} to={search._local(q.t1)} "', 'slice ip=* domain=* from=2026-12-17 14:20 to=2026-12-17 14:50 kind=all side=all, rows from 500'],
     ['activity/views.py', 'f"kind={self.kind} side={self.side}"', 'ip=* domain=a.example from=2026-12-17 14:20 to=2026-12-17 14:50 kind=conn side=ours failed-only'],
     ['activity_routes.py', '"today\'s busiest addresses and names, and the "', "today's busiest addresses and names, and the newest rows"],
     ['settings_api.py', '"on trial until it is confirmed"', 'on trial until it is confirmed'],
@@ -3272,9 +3272,18 @@ test('the pair card says when the lists were compared and what came of it', () =
   html = plain(card({ ...c, auto: { ts: now - 120, age_s: 120, in_sync: true, same_file: true }, next_at: now + 3480 }));
   assert.match(html, /Last automatic comparison: 15:28:00 \(2 min ago\)/);
   assert.match(html, /the next at about 16:28:00/);
-  assert.match(plain(card({ ...c, stale: true })), /changed after the last comparison/);
-  assert.doesNotMatch(card({ ...c, stale: true }), /lv-ok/);
-  assert.match(plain(card({ ...c, auto: { failed: { ts: now - 60, age_s: 60, reason: { en: 'no answer', fa: 'x' } } } })), /at 15:29:00, did not work: no answer/);
+  /* After a restart there is only that one, and its own verdict stands,
+     unless a list was written since. */
+  const auto = { ts: now - 120, age_s: 120, in_sync: true, same_file: true, only_here: 0, only_there: 0, stale: false };
+  html = card({ ts: null, auto, next_at: null });
+  assert.match(html, /lv-ok/); assert.match(plain(html), /have the same list\s*Last automatic/); assert.doesNotMatch(html, /last compared/);
+  html = card({ ts: null, auto: { ...auto, stale: true }, next_at: null });
+  assert.match(plain(html), /changed after the last comparison/); assert.doesNotMatch(html, /lv-ok/);
+  assert.match(card({ ...c, ts: now - 30, auto: { ...auto, stale: true } }), /lv-ok/, 'compared by hand since');
+  /* One comparison, noted twice within a moment, is one. */
+  assert.doesNotMatch(plain(card({ ...c, ts: now - 120.4, auto })), /last compared/);
+  assert.doesNotMatch(card({ ...c, auto: { ts: null, failed: { ts: now - 900, age_s: 900, reason: 'x' } } }), /did not work/, 'it worked since');
+  assert.match(plain(card({ ...c, auto: { ts: null, failed: { ts: now - 60, age_s: 60, reason: { en: 'no answer', fa: 'x' } } } })), /at 15:29:00, did not work: no answer/);
   p.run("LANG = 'fa'");
   assert.match(plain(card({ ...c, in_sync: false, only_here: 3, only_there: 1 })), /فقط اینجا: ۳؛ فقط روی سرور دیگر: ۱/);
 });
