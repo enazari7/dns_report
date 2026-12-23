@@ -323,8 +323,8 @@ def _comes_up() -> bool:
             capture_output=True, text=True, timeout=30).stdout or ""
     except (OSError, subprocess.SubprocessError):
         return False
-    return said.strip().partition("=")[2] in ("activating", "reloading",
-                                              "active")
+    return bool(re.search(r"^ActiveState=(activating|reloading|active)$",
+                          said, re.M))
 
 
 def stop_service() -> None:
