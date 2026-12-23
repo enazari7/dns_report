@@ -9,16 +9,19 @@ IPv4; ::, any), loopback aside. `[activity] interfaces` in the config file overr
 server whose answers leave by another interface than the one holding the
 address (policy routing, two NICs).
 
-What leaves by a VLAN's interface leaves by the one it is on as well. When
-both are found, `vlans` tells the capture which answers to leave to the
-VLAN's own. Interfaces named in the config are taken as they are.
+What leaves by the interface of a VLAN or a macvlan leaves by the one it is
+on as well, and by the one that one is on. When several of them are found,
+`above` tells the capture how to know the answers of the others, which are
+read there. Interfaces named in the config are taken as they are.
 
-Read-only: it reads /proc and runs `ip -o addr show`, nothing else.
+Read-only: it reads /proc and runs `ip -o addr show` and `ip link show`,
+nothing else.
 """
 
 from __future__ import annotations
 
 import ipaddress
+import json
 import subprocess
 import sys
 from dataclasses import dataclass, field, replace
@@ -26,11 +29,15 @@ from dataclasses import dataclass, field, replace
 DNS_PORT = 53
 WILDCARD = {"0.0.0.0", "::"}
 UDP_TABLES = ("/proc/net/udp", "/proc/net/udp6")
-VLANS = "/proc/net/vlan/config"
 
 FROM_CONFIG = "config"
 FROM_SOCKETS = "sockets"
 FROM_ENV = "env"
+
+
+# The packets of an interface as the one under it sends them: from this
+# Ethernet address ("": any), with these VLAN ids, the outermost first.
+Way = tuple[str, tuple[int, ...]]
 
 
 @dataclass
@@ -41,8 +48,10 @@ class Choice:
     addresses: list[str] = field(default_factory=list)
     unmatched: list[str] = field(default_factory=list)
     error: str = ""
-    # {interface: {the interface of a VLAN on it: its id}}, both chosen.
-    vlans: dict[str, dict[str, int]] = field(default_factory=dict)
+    # {interface: {another one on it: how what it sends is known there}}.
+    above: dict[str, dict[str, Way]] = field(default_factory=dict)
+    # Those that are not captured on for now: why (collector.open_capture).
+    missing: dict[str, str] = field(default_factory=dict)
 
     def matched(self) -> list[str]:
         """The addresses that are recorded."""
@@ -121,27 +130,65 @@ def parse_ip_addr(text: str) -> dict[str, list[str]]:
     return out
 
 
-def parse_vlans(text: str) -> dict[str, dict[str, int]]:
-    """/proc/net/vlan/config ("eth0.100 | 100 | eth0") as {the interface
-    under it: {the VLAN's interface: its id}}."""
-    out: dict[str, dict[str, int]] = {}
-    for line in text.splitlines():
-        parts = [p.strip() for p in line.split("|")]
-        if len(parts) == 3 and parts[1].isdecimal():
-            out.setdefault(parts[2], {})[parts[0]] = int(parts[1])
+@dataclass(frozen=True)
+class Link:
+    kind: str = ""              # vlan | macvlan | another word of the kernel's
+    under: str = ""             # the interface it is on
+    vlan: int = 0
+    mac: str = ""
+    up: bool = False
+
+
+def parse_links(text: str) -> dict[str, Link]:
+    """`ip -d -j link show`."""
+    out = {}
+    try:
+        for e in json.loads(text):
+            info = e.get("linkinfo") or {}
+            out[e["ifname"]] = Link(
+                info.get("info_kind") or "", e.get("link") or "",
+                int((info.get("info_data") or {}).get("id") or 0),
+                e.get("address") or "", "UP" in (e.get("flags") or []))
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return {}
     return out
 
 
-def vlans_among(names: list[str], path: str = "") -> dict[str, dict[str, int]]:
-    """Those of `names` that are on another one of `names`."""
+def links() -> dict[str, Link]:
+    """Empty when `ip` does not say: then nothing is known to be on
+    another one."""
     try:
-        with open(path or VLANS, encoding="utf-8", errors="replace") as fh:
-            have = parse_vlans(fh.read())
-    except OSError:
-        return {}                   # this kernel has none
-    out = {under: {v: i for v, i in on.items() if v in names}
-           for under, on in have.items() if under in names}
-    return {under: on for under, on in out.items() if on}
+        got = subprocess.run(["ip", "-d", "-j", "link", "show"],
+                             capture_output=True, text=True, timeout=10,
+                             check=False)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    return parse_links(got.stdout) if got.returncode == 0 else {}
+
+
+def ways(names: list[str], have: dict[str, Link]
+         ) -> dict[str, dict[str, Way]]:
+    """Of `names`, those that are on another one of them, however many are
+    in between. A macvlan has an Ethernet address of its own (but one that
+    took over that of the interface under it cannot be told from it)."""
+    out: dict[str, dict[str, Way]] = {}
+    for name in names:
+        at, ids, other = name, (), False
+        for _ in range(8):              # the kernel's own bound
+            link = have.get(at)
+            if link is None or link.under not in have \
+                    or link.kind not in ("vlan", "macvlan"):
+                break
+            if link.kind == "vlan":
+                ids = (link.vlan, *ids)
+            else:
+                other = True
+            at = link.under
+            mac = have[name].mac if other else ""
+            if at in names and (ids or mac and mac != have[at].mac):
+                out.setdefault(at, {})[name] = (
+                    mac if mac != have[at].mac else "", ids)
+    return out
 
 
 def interface_addresses() -> dict[str, list[str]]:
@@ -215,4 +262,14 @@ def find(cfg) -> Choice:
     except RuntimeError as exc:
         return Choice(error=str(exc))
     found = choose([], listening(), cfg.bind_ips(), ifaddrs)
-    return replace(found, vlans=vlans_among(found.interfaces))
+    # Nothing is on another one where there is only one.
+    return replace(found, above=ways(found.interfaces, links())) \
+        if len(found.interfaces) > 1 else found
+
+
+def is_there(cfg) -> bool:
+    """Whether one of the interfaces to capture on is there, and up."""
+    choice = find(cfg)
+    have = links()
+    return not choice.error and any(
+        n in have and have[n].up for n in choice.interfaces)

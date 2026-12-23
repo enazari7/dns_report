@@ -7,6 +7,7 @@ is asked in tests/capture_sandbox.sh."""
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import errno
 import io
@@ -20,11 +21,19 @@ from types import SimpleNamespace
 
 import pytest
 
-from smartdns_dash import settings
+from smartdns_dash import settings, state
 from smartdns_dash.activity import capture as cap
 from smartdns_dash.activity import collector as coll
+from smartdns_dash.activity import (
+    control,
+    overview,
+    reads,
+    search,
+    store,
+    views,
+)
 from smartdns_dash.activity import interfaces as itf
-from smartdns_dash.activity import overview, reads, search, store, views
+from smartdns_dash.state import AppState
 
 DAY = 86400
 CLIENT = "198.51.100.23"
@@ -328,6 +337,201 @@ def test_one_of_two_named_cards_is_gone(cfg, kernel):
                 if p["code"] == "no_card"]
 
 
+def test_a_card_that_is_away_when_the_recorder_starts(cfg, kernel, capsys):
+    """The one that is there is recorded, the other said and looked for."""
+    del kernel.cards["eth1"]
+    r = Recorder(cfg, "eth0", "eth1", source=itf.FROM_CONFIG)
+    assert list(kernel.open()) == ["eth0"]
+    assert "cannot record on eth1 now" in capsys.readouterr().out
+    r.c.write_status()
+    said, = [p for p in overview.header(cfg)["problems"]
+             if p["code"] == "no_card"]
+    assert "eth1 (No such device)" in said["text"]["en"]
+    assert "eth1" in said["text"]["fa"] and "name is wrong" in said["fix"]["en"]
+    began = r.clock()
+    r.minutes(3)
+    # Whether it ever was there is not known: nothing is said to be missing.
+    assert store.unrecorded(cfg.activity_dir) == []
+    kernel.make("eth1")
+    r.minutes()
+    r.c.write_status()
+    assert sorted(kernel.open()) == ["eth0", "eth1"]
+    assert "no_card" not in [p["code"] for p in
+                             overview.header(cfg)["problems"]]
+    (a, b, what), = store.unrecorded(cfg.activity_dir)
+    assert a <= began and b == r.clock() and what == "some"
+
+
+def test_the_test_before_switching_on_wants_every_named_card(cfg, kernel,
+                                                             monkeypatch):
+    cfg.activity_interfaces = ["eth0", "nosuch0"]
+    ok, why = control.self_test(cfg)
+    assert not ok and "nosuch0" in why
+
+
+def test_the_time_a_card_was_away_is_said_whole(cfg, kernel):
+    r = Recorder(cfg, "eth0", "eth1", source=itf.FROM_CONFIG)
+    r.minutes(2)
+    went = r.clock()
+    del kernel.cards["eth1"]
+    r.minutes(10)
+    # Also if the recorder never sees it again.
+    (a, b, what), = store.unrecorded(cfg.activity_dir)
+    assert a <= went and b == r.clock() and what == "some"
+    kernel.make("eth1")
+    r.minutes(5)
+    (a, b, what), = store.unrecorded(cfg.activity_dir)
+    assert a <= went and b == r.clock() - 240 and what == "some"
+
+
+def test_a_card_that_is_gone_with_its_address_took_nothing_along(cfg, kernel):
+    """A tunnel taken down for good: no answer can leave by it."""
+    kernel.make("tun0")
+    r = Recorder(cfg, "eth0", "tun0")
+    r.minutes(3)
+    del kernel.cards["tun0"]
+    r.now = itf.Choice(["eth0"], itf.FROM_SOCKETS, ["192.0.2.1"])
+    r.c._other = {"eth0"}                       # seen a minute before
+    r.minutes(10)
+    assert list(kernel.open()) == ["eth0"]
+    assert store.unrecorded(cfg.activity_dir) == []
+
+
+def test_no_more_cards_than_there_is_memory_for(cfg, kernel):
+    names = [f"tap{n:02d}" for n in range(cap.CARDS_MAX + 3)]
+    kernel.make(*names)
+    r = Recorder(cfg, *names)
+    first = kernel.open()
+    assert list(first) == names[:cap.CARDS_MAX]
+    r.minutes(3)
+    assert kernel.open() == first and len(kernel.sockets) == cap.CARDS_MAX
+    assert store.unrecorded(cfg.activity_dir) == []
+    r.c.write_status()
+    said, = [p for p in overview.header(cfg)["problems"]
+             if p["code"] == "no_card"]
+    for lang, most in (("en", "at most 16"), ("fa", "۱۶")):
+        assert most in said["text"][lang] and names[-1] in said["text"][lang]
+        assert names[0] not in said["text"][lang]
+    # One of them makes room.
+    r.now = itf.Choice(names[1:], itf.FROM_SOCKETS, ["192.0.2.1"])
+    r.minutes(2)
+    assert names[cap.CARDS_MAX] in kernel.open()
+    assert len(kernel.open()) == cap.CARDS_MAX
+
+
+class Service:
+    """The dashboard's keeping of its recorder, with a clock of its own: the
+    recorder ends as `ends(minute)` says, at once or after so many minutes."""
+
+    def __init__(self, cfg, monkeypatch, ends):
+        self.t, self.started, self.ends = 0.0, [], ends
+        self.cfg, self.back = cfg, lambda minute: False
+        self.st = AppState(cfg)
+        service = self
+
+        class Proc:
+            returncode = None
+
+            async def wait(self):
+                service.started.append(service.t / 60)
+                ran, code, away = service.ends(service.t / 60)
+                service.t += ran * 60
+                if code is None:
+                    raise asyncio.CancelledError
+                if code == coll.EXIT_NO_CAPTURE:
+                    coll.write_failed(cfg, "no card", {}, away=away)
+                return code
+
+        async def spawn(*a, **k):
+            return Proc()
+
+        async def sleep(s):
+            self.t += s
+            if self.t > 86400:
+                raise asyncio.CancelledError
+        monkeypatch.setattr(state, "asyncio", SimpleNamespace(**{
+            **vars(asyncio), "create_subprocess_exec": spawn,
+            "sleep": sleep}))
+        monkeypatch.setattr(state, "time", SimpleNamespace(**{
+            **vars(time), "monotonic": lambda: self.t}))
+        monkeypatch.setattr(coll, "is_card_back",
+                            lambda cfg: self.back(self.t / 60))
+
+    def run(self):
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(self.st._run_collector())
+        return self.started
+
+
+NO_CARD, OTHER = (0, coll.EXIT_NO_CAPTURE, True), (0, coll.EXIT_NO_CAPTURE,
+                                                   False)
+
+
+def test_a_card_that_is_back_is_recorded_within_the_minute(cfg, monkeypatch,
+                                                           capsys):
+    """Away from minute 60 to 85 or to 500: no more than a minute is lost
+    after it, however long it was away."""
+    for back in (85.5, 500.5):
+        s = Service(cfg, monkeypatch, lambda m, back=back: (
+            (62, coll.EXIT_NO_CAPTURE, True) if m < 60 else NO_CARD
+            if m < back else (0, None, False)))
+        s.back = lambda m, back=back: m >= back
+        began = s.run()
+        assert began[0] == 0 and back <= began[-1] <= back + 1
+        assert len(began) < 14                  # not every minute
+    assert "looking for it every minute" in capsys.readouterr().out
+
+
+def test_any_other_failure_is_tried_again_ever_later(cfg, monkeypatch):
+    s = Service(cfg, monkeypatch, lambda m: OTHER)
+    s.back = lambda m: True
+    assert s.run()[:6] == [0, 1, 6, 21, 81, 141]
+    # Nor does a look that is wrong start it every minute.
+    s = Service(cfg, monkeypatch, lambda m: NO_CARD)
+    s.back = lambda m: True
+    assert len(s.run()) < 60
+
+
+def test_a_card_counts_as_back_when_it_is_there_and_up(cfg, monkeypatch):
+    have = {}
+    monkeypatch.setattr(itf, "links", lambda: have)
+    monkeypatch.setattr(itf, "interface_addresses",
+                        lambda: {n: ["192.0.2.1"] for n in have})
+    monkeypatch.setattr(itf, "listening", lambda: ["192.0.2.1"])
+    for named in (["eth0", "eth5"], []):
+        cfg.activity_interfaces = named
+        have.clear()
+        assert not coll.is_card_back(cfg)
+        have["eth0"] = itf.Link()
+        assert not coll.is_card_back(cfg)
+        have["eth0"] = itf.Link(up=True)
+        assert coll.is_card_back(cfg)
+    monkeypatch.setattr(itf, "links", lambda: 1 / 0)
+    assert not coll.is_card_back(cfg)
+
+
+@pytest.mark.parametrize("why, away", [
+    (errno.ENODEV, True), (errno.ENOMEM, False)])
+def test_only_a_card_that_is_not_there_is_looked_for(cfg, kernel, monkeypatch,
+                                                     why, away):
+    if away:
+        kernel.cards.clear()
+    else:
+        monkeypatch.setattr(cap.mmap, "mmap", lambda *a: (_ for _ in ()).throw(
+            OSError(why, os.strerror(why))))
+    monkeypatch.setattr(itf, "find", lambda c: itf.Choice(["eth0"],
+                                                          itf.FROM_CONFIG))
+    real = coll.Collector
+    monkeypatch.setattr(coll, "Collector",
+                        lambda c: real(c, where=itf.find))
+    assert coll.main(cfg) == coll.EXIT_NO_CAPTURE
+    assert coll.read_status(cfg)["away"] is away
+    said, = [p for p in overview.header(cfg)["problems"]
+             if p["code"] == "capture"]
+    assert ("every minute" in said["fix"]["en"]) is away
+    assert ("هر دقیقه" in said["fix"]["fa"]) is away
+
+
 def test_an_address_on_no_card_is_not_shown_as_recorded(cfg, kernel):
     r = Recorder(cfg, "eth0")
     r.now = itf.Choice(["eth0"], itf.FROM_SOCKETS,
@@ -350,13 +554,25 @@ def test_an_address_on_no_card_is_not_shown_as_recorded(cfg, kernel):
 # VLANs
 # --------------------------------------------------------------------------
 
-VLAN_CONFIG = """\
-VLAN Dev name\t | VLAN ID
-Name-Type: VLAN_NAME_TYPE_RAW_PLUS_VID_NO_PAD
-eth0.100       | 100  | eth0
-eth0.200       | 200  | eth0
-eth1.100       | 100  | eth1
-"""
+def links_json(*of):
+    """`ip -d -j link show` of (name, kind, the one under it, id, mac)."""
+    return json.dumps([{
+        "ifname": name, "address": mac, "flags": ["BROADCAST", "UP"],
+        **({"link": under} if under else {}),
+        "linkinfo": {"info_kind": kind, "info_data": {"id": vlan}}
+        if kind == "vlan" else {"info_kind": kind}}
+        for name, kind, under, vlan, mac in of])
+
+
+E0, M0 = "02:00:00:00:00:01", "02:00:00:00:00:02"
+LINKS = links_json(
+    ("eth0", "veth", "eth9", 0, E0), ("eth0.100", "vlan", "eth0", 100, E0),
+    ("eth0.100.7", "vlan", "eth0.100", 7, E0),
+    ("eth0.200", "vlan", "eth0", 200, E0),
+    ("mac0", "macvlan", "eth0", 0, M0),
+    ("mac0.5", "vlan", "mac0", 5, M0),
+    ("same0", "macvlan", "eth0", 0, E0),            # passthru
+    ("eth1", "", "", 0, E0), ("eth1.100", "vlan", "eth1", 100, E0))
 
 
 def answer():
@@ -364,24 +580,64 @@ def answer():
     return bytes([0x45, *[0] * 8, 17, *[0] * 10]) + b"\0\x35" + bytes(20)
 
 
-@pytest.mark.parametrize("inline", [False, True])
-def test_a_vlans_answers_are_left_to_its_own_capture(inline):
+def frame(*ids, mac=E0, inline=0):
+    """The Ethernet header, with the tags from `inline` on in it, and the one
+    beside the packet."""
+    tags = b"".join(b"\x81\0" + (0x6000 | i).to_bytes(2, "big")
+                    for i in ids[inline:])
+    return {"tag": 0x6000 | ids[0] if inline and ids else None,
+            "ether": bytes(6) + bytes.fromhex(mac.replace(":", "")) + tags
+            + b"\x08\0"}
+
+
+@pytest.mark.parametrize("beside", [0, 1])
+def test_the_answers_of_an_interface_above_are_left_to_its_own_capture(
+        beside):
     out = cap.PACKET_OUTGOING
-    prog = cap.bpf_program(1, (100, 300))
 
-    def kept(tag, prog=prog):
-        return cap.run_bpf(prog, answer(), out, 2, tag, inline) > 0
-    assert not kept(100) and not kept(300)
-    assert not kept(0x6000 | 100)               # with a priority
-    assert kept(None) and kept(200) and kept(0)
-    assert kept(100, cap.bpf_program(1))
-    assert cap.run_bpf(prog, answer(), 0, 2) == 0       # what comes in
+    def kept(prog, *ids, mac=E0):
+        return cap.run_bpf(prog, answer(), out, 2,
+                           **frame(*ids, mac=mac, inline=beside)) > 0
+    vlans = cap.bpf_program(1, (("", (100,)), ("", (300,))))
+    assert not kept(vlans, 100) and not kept(vlans, 300)
+    assert not kept(vlans, 100, 7)              # it came by that one too
+    assert kept(vlans) and kept(vlans, 200) and kept(vlans, 0)
+    assert kept(vlans, 200, 100)
+    deep = cap.bpf_program(1, (("", (100, 7)),))
+    assert not kept(deep, 100, 7)
+    assert kept(deep, 100) and kept(deep, 100, 8) and kept(deep, 7)
+    assert kept(deep, 7, 100) and kept(deep)
+    macs = cap.bpf_program(1, ((M0, ()), (M0, (9,))))
+    assert not kept(macs, mac=M0) and not kept(macs, 5, mac=M0)
+    assert kept(macs) and kept(macs, 5) and kept(macs, 9)
+    tagged = cap.bpf_program(1, ((M0, (100,)),))
+    assert not kept(tagged, 100, mac=M0)
+    assert kept(tagged, mac=M0) and kept(tagged, 100)
+    # As many as there can be, and what comes in or is no answer.
+    most = cap.bpf_program(1, tuple((M0, (n, n)) for n in range(
+        1, cap.CARDS_MAX)))
+    assert not kept(most, 15, 15, mac=M0) and kept(most, 15, 14, mac=M0)
+    for prog in (vlans, deep, macs, most):
+        assert cap.run_bpf(prog, answer(), 0, 2, **frame()) == 0
 
 
-def test_only_what_is_found_by_itself_leaves_vlans_out(tmp_path, monkeypatch):
-    path = tmp_path / "config"
-    path.write_text(VLAN_CONFIG)
-    monkeypatch.setattr(itf, "VLANS", str(path))
+@pytest.mark.parametrize("names, above", [
+    (["eth0", "eth0.100", "eth1.100"], {"eth0": {"eth0.100": ("", (100,))}}),
+    # What is in between is not captured on, or is as well.
+    (["eth0", "eth0.100.7"], {"eth0": {"eth0.100.7": ("", (100, 7))}}),
+    (["eth0.100.7", "eth0.100", "eth0"], {
+        "eth0": {"eth0.100.7": ("", (100, 7)), "eth0.100": ("", (100,))},
+        "eth0.100": {"eth0.100.7": ("", (7,))}}),
+    (["eth0", "mac0"], {"eth0": {"mac0": (M0, ())}}),
+    (["eth0", "mac0.5"], {"eth0": {"mac0.5": (M0, (5,))}}),
+    (["mac0", "mac0.5"], {"mac0": {"mac0.5": ("", (5,))}}),
+    (["eth0", "same0"], {}), (["eth0", "eth1"], {}), (["eth0", "gone0"], {})])
+def test_an_interface_is_followed_down_to_all_it_is_on(names, above):
+    assert itf.ways(names, itf.parse_links(LINKS)) == above
+
+
+def test_only_what_is_found_by_itself_leaves_others_out(monkeypatch):
+    monkeypatch.setattr(itf, "links", lambda: itf.parse_links(LINKS))
     monkeypatch.setattr(itf, "interface_addresses", lambda: {
         "eth0": ["192.0.2.1"], "eth0.100": ["192.0.2.65"],
         "eth0.200": ["192.0.2.129"], "eth1.100": ["192.0.2.193"]})
@@ -390,36 +646,37 @@ def test_only_what_is_found_by_itself_leaves_vlans_out(tmp_path, monkeypatch):
     auto = SimpleNamespace(activity_interfaces=[], bind_ips=list)
     got = itf.find(auto)
     assert got.interfaces == ["eth0", "eth0.100", "eth1.100"]
-    assert got.vlans == {"eth0": {"eth0.100": 100}}
+    assert got.above == {"eth0": {"eth0.100": ("", (100,))}}
     named = SimpleNamespace(activity_interfaces=["eth0", "eth0.100"],
                             bind_ips=list)
-    assert itf.find(named).vlans == {}
-    path.unlink()                               # a kernel without VLANs
-    assert itf.find(auto).vlans == {}
+    assert itf.find(named).above == {}
+    for broken in ("", "[]", "{}", "[1]", '[{"ifname": "eth0", "linkinfo": 1}]'):
+        assert itf.ways(got.interfaces, itf.parse_links(broken)) == {}
 
 
 def test_a_vlan_that_comes_and_goes_changes_what_its_parent_records(
         cfg, kernel):
+    W, X = ("", (100,)), ("", (9,))
     kernel.make("eth0.100")
     r = Recorder(cfg, "eth0")
     ring, = r.c.cap.rings
     assert ring.prog == cap.bpf_program(2)
     r.now = itf.Choice(["eth0", "eth0.100"], itf.FROM_SOCKETS, ["192.0.2.1"],
-                       vlans={"eth0": {"eth0.100": 100}})
+                       above={"eth0": {"eth0.100": W}})
     r.minutes(2)
     assert r.c.cap.rings[0] is ring
-    assert ring.prog == cap.bpf_program(2, (100,))
+    assert ring.prog == cap.bpf_program(2, (W,))
     # Deleted: until it is there again its answers, if any, are the parent's.
     del kernel.cards["eth0.100"]
     r.minutes()
     assert r.c.cap.rings == [ring] and ring.prog == cap.bpf_program(2)
     # And from the first moment, when both are there at the start.
-    c = cap.Capture(frozenset(), ["eth0"], vlans={"eth0": {"eth0.9": 9}})
+    c = cap.Capture(frozenset(), ["eth0"], above={"eth0": {"eth0.9": X}})
     assert c.rings[0].prog == cap.bpf_program(2)
     kernel.make("eth0.9")
-    choice = itf.Choice(["eth0", "eth0.9"], vlans={"eth0": {"eth0.9": 9}})
+    choice = itf.Choice(["eth0", "eth0.9"], above={"eth0": {"eth0.9": X}})
     c, _ = coll.open_capture(cfg, where=lambda _c: choice)
-    assert c.rings[0].prog == cap.bpf_program(2, (9,))
+    assert c.rings[0].prog == cap.bpf_program(2, (X,))
 
 
 # --------------------------------------------------------------------------

@@ -980,7 +980,7 @@ def test_no_interface_to_find_is_said_and_the_config_can_name_it():
 ENODEV = "cannot open the network capture on ens9: [Errno 19] No such device"
 
 
-def _refuse(cfg, ours=frozenset(), capture=None, where=None):
+def _refuse(cfg, ours=frozenset(), capture=None, where=None, some=False):
     from smartdns_dash.activity import interfaces as itf
     e = cap.CaptureError(ENODEV)
     e.where = itf.Choice(["ens9"], itf.FROM_CONFIG)
@@ -1726,17 +1726,20 @@ def test_what_is_kept_follows_the_settings_while_nothing_records(
     st = AppState(act_cfg)
     st.ACTIVITY_TIDY_S = 3600
 
+    want = {store.day_of(now - 86400 * 40): "archive",
+            store.day_of(now - 86400): "hot"}
+
+    def kinds():
+        return {d: e["kind"] for d, e in store.days(base).items()}
+
     async def once():
         task = asyncio.create_task(st._tidy_activity())
-        for _ in range(100):
+        end = time.monotonic() + 60         # a busy machine
+        while kinds() != want and time.monotonic() < end:
             await asyncio.sleep(0.05)
-            if len(store.days(base)) == 2:
-                break
         task.cancel()
     asyncio.run(once())
-    kinds = {d: e["kind"] for d, e in store.days(base).items()}
-    assert kinds == {store.day_of(now - 86400 * 40): "archive",
-                     store.day_of(now - 86400): "hot"}
+    assert kinds() == want
     # The recorder that cannot open its capture tidies before it ends.
     _fill(base, int(now) - 86400 * 300, n_ips=3)
     act_cfg.activity_enabled = True
@@ -4375,9 +4378,25 @@ def test_many_waiting_days_go_one_after_the_other_with_pauses(act_cfg,
     act_cfg.activity_hot_days = 2
     _busy_days(base, now, range(1, 12), quiet=4)
     c = _recorder(act_cfg, now)
-    read = c.cap.read
-    # So slow that archiving a day takes it no more than some seconds.
-    c.cap.read = lambda *a, **kw: (time.sleep(0.0005), read(*a, **kw))[1]
+    # Its clock stands still from the asking for a day to be archived until
+    # that is done, however long this machine takes to do it.
+    read, ask, hour, idle = c.cap.read, c.ask, c.hour, threading.Event()
+
+    def asked(what):
+        if what == "hour":
+            idle.clear()
+        ask(what)
+
+    def worked():
+        try:
+            hour()
+        finally:
+            idle.set()
+
+    def ticked(*a, **kw):
+        assert idle.wait(60)
+        return read(*a, **kw)
+    c.ask, c.hour, c.cap.read = asked, worked, ticked
     at = []
     real = store.archive_day
     monkeypatch.setattr(store, "archive_day", lambda b, day, *a: (

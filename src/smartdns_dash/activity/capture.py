@@ -55,12 +55,11 @@ TP_STATUS_USER = 1
 # Ancillary loads of classic BPF.
 SKF_AD_OFF = -0x1000
 SKF_AD_PKTTYPE = 4
-SKF_AD_PROTOCOL = 0
 SKF_AD_IFINDEX = 8
 SKF_AD_VLAN_TAG = 44
 SKF_AD_VLAN_TAG_PRESENT = 48
 SKF_LL_OFF = -0x200000      # from the start of the Ethernet header
-ETH_P_8021Q = 0x8100
+ETH_P_VLAN = (0x8100, 0x88A8)
 
 # Opcodes.
 LD_W_ABS = 0x20
@@ -88,36 +87,60 @@ def _u32(n: int) -> int:
     return n & 0xFFFFFFFF
 
 
-def bpf_program(loopback_index: int, vlans: tuple[int, ...] = ()
+def _of_another(n: int, mac: str, ids: tuple[int, ...]) -> list:
+    """Drops what another interface sent through this one: from the
+    Ethernet address `mac`, if there is one, and with the VLAN `ids`, the
+    outermost first; more tags may follow. The outermost tag is beside the
+    packet, or, where the card cannot insert it, in its Ethernet header like
+    the others. `n` makes the labels its own."""
+    out, over = [], f"over{n}"
+    if mac:
+        raw = bytes.fromhex(mac.replace(":", ""))
+        out += [(LD_W_ABS, _u32(SKF_LL_OFF + 6)),
+                (JEQ_K, int.from_bytes(raw[:4], "big"), None, over),
+                (LD_H_ABS, _u32(SKF_LL_OFF + 10)),
+                (JEQ_K, int.from_bytes(raw[4:], "big"), None, over)]
+
+    def inline(ids: tuple[int, ...], where: str) -> list:
+        got = []
+        for i, vlan in enumerate(ids):
+            is_tag = f"{where}{n}.{i}"
+            got += [(LD_H_ABS, _u32(SKF_LL_OFF + 12 + 4 * i)),
+                    (JEQ_K, ETH_P_VLAN[0], is_tag, None),
+                    (JEQ_K, ETH_P_VLAN[1], None, over),
+                    is_tag,
+                    (LD_H_ABS, _u32(SKF_LL_OFF + 14 + 4 * i)),
+                    (ALU_AND_K, 0xFFF),
+                    (JEQ_K, vlan, None, over)]
+        return [*got, (RET_K, 0)]
+    if not ids:
+        return [*out, (RET_K, 0), over]
+    return [*out,
+            (LD_W_ABS, _u32(SKF_AD_OFF + SKF_AD_VLAN_TAG_PRESENT)),
+            (JEQ_K, 0, f"none{n}", None),
+            (LD_W_ABS, _u32(SKF_AD_OFF + SKF_AD_VLAN_TAG)),
+            (ALU_AND_K, 0xFFF),
+            (JEQ_K, ids[0], None, over),
+            *inline(ids[1:], "beside"),
+            f"none{n}",
+            *inline(ids, "inline"),
+            over]
+
+
+def bpf_program(loopback_index: int,
+                others: tuple[tuple[str, tuple[int, ...]], ...] = ()
                 ) -> list[tuple[int, int, int, int]]:
     """Outgoing UDP from port 53, IPv4 or IPv6, not on loopback. The packet
     as a SOCK_DGRAM socket sees it: starting at the IP header. IPv4
     fragments after the first are left out (they carry no UDP header).
 
-    What leaves by a VLAN's interface leaves by the one under it as well,
-    tagged. `vlans`: the ids that have a capture of their own on theirs, so
-    that an answer is not counted twice; what is tagged otherwise is kept."""
-    # The tag is beside the packet, or, where the card cannot insert it,
-    # in its Ethernet header.
-    tagged = [
-        (LD_W_ABS, _u32(SKF_AD_OFF + SKF_AD_VLAN_TAG_PRESENT)),
-        (JEQ_K, 0, None, "beside"),
-        (LD_W_ABS, _u32(SKF_AD_OFF + SKF_AD_PROTOCOL)),
-        (JEQ_K, ETH_P_8021Q, None, "untagged"),
-        (LD_H_ABS, _u32(SKF_LL_OFF + 14)),
-        (JEQ_K, 0, "id", "id"),                 # in any case
-        "beside",
-        (LD_W_ABS, _u32(SKF_AD_OFF + SKF_AD_VLAN_TAG)),
-        "id",
-        (ALU_AND_K, 0xFFF),
-        *((JEQ_K, i, "theirs", None) for i in vlans[:200]),
-        (JEQ_K, 0, "untagged", "untagged"),
-        "theirs",
-        (RET_K, 0),
-        "untagged",
-    ] if vlans else []
+    What leaves by the interface of a VLAN or a macvlan leaves by the one
+    under it as well. `others`: how to know what was sent by those that have
+    a capture of their own (interfaces.Way), so that an answer is not counted
+    twice; what is tagged otherwise is kept."""
     return _assemble([
-        *tagged,
+        *(x for n, (mac, ids) in enumerate(others)
+          for x in _of_another(n, mac, ids)),
         (LD_W_ABS, _u32(SKF_AD_OFF + SKF_AD_PKTTYPE)),
         (JEQ_K, PACKET_OUTGOING, None, "drop"),
         (LD_W_ABS, _u32(SKF_AD_OFF + SKF_AD_IFINDEX)),
@@ -173,15 +196,14 @@ def _assemble(src: list) -> list[tuple[int, int, int, int]]:
 
 def run_bpf(prog: list[tuple[int, int, int, int]], packet: bytes,
             pkttype: int, ifindex: int, tag: int | None = None,
-            inline: bool = False) -> int:
+            ether: bytes = b"") -> int:
     """An interpreter of the few instructions above, for the tests: what
-    the kernel would keep of `packet` (0: dropped). `tag`: its VLAN tag,
-    beside it or (`inline`) in its Ethernet header."""
+    the kernel would keep of `packet` (0: dropped). `tag`: its VLAN tag
+    beside it; `ether`: its Ethernet header, with the tags in it."""
     beside = {
         SKF_AD_PKTTYPE: pkttype, SKF_AD_IFINDEX: ifindex,
-        SKF_AD_PROTOCOL: ETH_P_8021Q if inline else 0x0800,
-        SKF_AD_VLAN_TAG: 0 if tag is None or inline else tag,
-        SKF_AD_VLAN_TAG_PRESENT: int(tag is not None and not inline)}
+        SKF_AD_VLAN_TAG: tag or 0, SKF_AD_VLAN_TAG_PRESENT: int(
+            tag is not None)}
     beside = {_u32(SKF_AD_OFF + k): v for k, v in beside.items()}
     a = x = 0
     pc = 0
@@ -191,12 +213,16 @@ def run_bpf(prog: list[tuple[int, int, int, int]], packet: bytes,
         if code == LD_W_ABS:
             if k in beside:
                 a = beside[k]
+            elif k >= _u32(SKF_LL_OFF):
+                a = struct.unpack_from(">I", ether + packet,
+                                       k - _u32(SKF_LL_OFF))[0]
             else:
                 if k + 4 > len(packet):
                     return 0
                 a = struct.unpack_from(">I", packet, k)[0]
-        elif code == LD_H_ABS and k == _u32(SKF_LL_OFF + 14):
-            a = tag or 0
+        elif code == LD_H_ABS and k >= _u32(SKF_LL_OFF):
+            a = struct.unpack_from(">H", ether + packet,
+                                   k - _u32(SKF_LL_OFF))[0]
         elif code == LD_H_ABS:
             if k + 2 > len(packet):
                 return 0
@@ -340,6 +366,7 @@ class CaptureError(Exception):
     and why, in the operating system's words."""
 
     where = None        # the interfaces.Choice it was opened with, if any
+    away = False        # there is no such interface now, and that is all
 
 
 def index_of(interface: str) -> int:
@@ -348,6 +375,12 @@ def index_of(interface: str) -> int:
         return socket.if_nametoindex(interface)
     except OSError:
         return 0
+
+
+# So many interfaces at once: each has a ring of 4 MB, and the service is
+# allowed 512 MB in all. A wildcard address may lead to any number of them.
+CARDS_MAX = 16
+TOO_MANY = f"at most {CARDS_MAX} are recorded at the same time"
 
 
 class _Ring:
@@ -408,12 +441,12 @@ class Capture:
     `sink(second, Answer)`. Opening any of the interfaces fails: nothing is
     left open, and CaptureError says which one and why.
 
-    `vlans`: {interface: {the interface of a VLAN on it: its id}}, of those
-    whose answers are to be read there alone (interfaces.Choice.vlans)."""
+    `above`: {interface: {another one on it: how its packets are known}}, of
+    those whose answers are to be read there alone (interfaces.Choice)."""
 
     def __init__(self, ours: frozenset[bytes], interfaces: list[str],
                  loopback: str = "lo",
-                 vlans: dict[str, dict[str, int]] | None = None):
+                 above: dict[str, dict[str, tuple]] | None = None):
         if not interfaces:
             raise CaptureError("no interface to open the network capture on")
         self.ours = ours
@@ -423,7 +456,7 @@ class Capture:
         for name in self.interfaces:
             try:
                 self.rings.append(_Ring(name, self._prog(
-                    name, vlans, self.interfaces)))
+                    name, above, self.interfaces)))
             except OSError as exc:
                 self.close()
                 raise CaptureError(
@@ -437,11 +470,11 @@ class Capture:
         # What the kernel counted for a socket that was closed since.
         self._gone = [0, 0]
 
-    def _prog(self, name: str, vlans: dict[str, dict[str, int]] | None,
+    def _prog(self, name: str, above: dict[str, dict[str, tuple]] | None,
               open_on: list[str]) -> list[tuple[int, int, int, int]]:
-        on = (vlans or {}).get(name, {})
+        on = (above or {}).get(name, {})
         return bpf_program(self._lo, tuple(sorted(
-            {i for vlan, i in on.items() if vlan in open_on})))
+            {way for other, way in on.items() if other in open_on})))
 
     def _drain(self, r: _Ring, sink: Callable[[int, Answer], None]) -> int:
         got = 0
@@ -484,7 +517,7 @@ class Capture:
         return got
 
     def follow(self, interfaces: list[str],
-               vlans: dict[str, dict[str, int]] | None,
+               above: dict[str, dict[str, tuple]] | None,
                sink: Callable[[int, Answer], None]
                ) -> tuple[list[str], list[str], dict[str, str]]:
         """Capture on `interfaces` from now on. A socket whose card is still
@@ -505,6 +538,9 @@ class Capture:
         for name in interfaces:
             if name in have:
                 continue
+            if len(self.rings) >= CARDS_MAX:
+                failed[name] = TOO_MANY
+                continue
             try:
                 r = _Ring(name, self._prog(name, None, []))
             except OSError as exc:
@@ -515,7 +551,7 @@ class Capture:
             opened.append(name)
         self.interfaces = [r.interface for r in self.rings]
         for r in self.rings:
-            prog = self._prog(r.interface, vlans, self.interfaces)
+            prog = self._prog(r.interface, above, self.interfaces)
             if prog != r.prog:
                 try:
                     r.filter(prog)

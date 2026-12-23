@@ -29,6 +29,7 @@ from ..config import Config
 from ..i18n import M
 from ..sources import sniproxy_log as slog
 from . import collector, interfaces, search, store
+from .capture import CARDS_MAX, TOO_MANY
 
 GB = store.GB
 # Until a day has been archived here, an archived day is taken as this share
@@ -376,6 +377,7 @@ def header(cfg: Config, now: float | None = None) -> dict:
         "unmatched": list(where.get("unmatched") or []),
         "no_card": st.get("no_card") if isinstance(
             st.get("no_card"), dict) else {},
+        "away": st.get("away") is True,
         "error": is_now["error"],
         "trouble": _dicts(st.get("trouble")),
         "bad_days": _dicts(st.get("bad_days")),
@@ -412,7 +414,7 @@ def header(cfg: Config, now: float | None = None) -> dict:
     }
     out["problems"] = problems(out, cfg)
     for k in ("trouble", "bad_days", "read_back", "clock", "waiting", "aside",
-              "dir", "never", "no_card"):
+              "dir", "never", "no_card", "away"):
         out.pop(k)              # said in the problems
     return out
 
@@ -710,17 +712,24 @@ def _card_problems(h: dict) -> list[dict]:
     if h["state"] != "recording":
         return out
     if h.get("no_card"):
-        names = ", ".join(h["no_card"])
-        why = next(iter(h["no_card"].values()))
+        # Each with its reason, as the system gives it.
+        most = f"حداکثر {i18n.fa(CARDS_MAX)} کارت هم‌زمان ثبت می‌شوند"
+        en = ", ".join(f"{n} ({why})" for n, why in h["no_card"].items())
+        fa = "، ".join(
+            f"\u2066{n}\u2069 (" + (most if why == TOO_MANY else
+                                    f"\u2066{why}\u2069") + ")"
+            for n, why in h["no_card"].items())
         out.append({"level": "warn", "code": "no_card", "text": M(
-            f"Nothing is recorded on the network card {names}: {why}.",
-            f"روی کارت شبکهٔ \u2066{names}\u2069 چیزی ثبت نمی‌شود: "
-            f"\u2066{why}\u2069."), "fix": M(
-            "It is looked for every minute, and recorded again when it is "
-            "there. If it is gone for good, take it out of the settings "
-            "below.",
-            "هر دقیقه دنبالش می‌گردد و وقتی باشد دوباره ثبت می‌کند. اگر برای "
-            "همیشه رفته، از تنظیمات پایین برش دار.")})
+            f"Nothing is recorded on the network card {en}.",
+            f"روی کارت شبکهٔ {fa} چیزی ثبت نمی‌شود."), "fix": M(
+            "It is looked for every minute, and recorded when it is there. If "
+            "a name is wrong or a card is gone for good, correct it in the "
+            "settings below; with too many, name there those that DNS answers "
+            "leave by.",
+            "هر دقیقه دنبالش می‌گردد و وقتی باشد ثبت می‌کند. اگر نامی غلط است "
+            "یا کارتی برای همیشه رفته، در تنظیمات پایین درستش کن؛ اگر کارت‌ها "
+            "زیادند، آن‌جا همان‌هایی را نام ببر که جواب‌های DNS از آن‌ها خارج "
+            "می‌شوند.")})
     if h.get("unmatched"):
         some = ", ".join(h["unmatched"])
         out.append({"level": "info", "code": "unmatched", "text": M(
@@ -1006,6 +1015,12 @@ def problems(h: dict, cfg: Config) -> list[dict]:
         out.append({"level": "bad", "code": "capture", "text": M(
             f"Not recording: {h['error']}",
             f"ثبت نمی‌شود: {h['error']}"), "fix": M(
+            "The network card is looked for every minute, and recording goes "
+            "on when it is there. If another one is meant, name it in the "
+            "settings below.",
+            "هر دقیقه دنبال کارت شبکه می‌گردد و وقتی باشد ثبت ادامه پیدا "
+            "می‌کند. اگر کارت دیگری منظور است، در تنظیمات پایین نامش را "
+            "بنویس.") if h.get("away") else M(
             "Name the network interface the DNS answers leave by in the "
             "settings below; the dashboard tries again after 1, 5 and 15 "
             "minutes, then every hour.",

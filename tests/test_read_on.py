@@ -15,6 +15,7 @@ import json
 import os
 import pathlib
 import random
+import select
 import shutil
 import signal
 import sqlite3
@@ -320,35 +321,75 @@ def test_a_dashboard_killed_at_any_step_counts_every_connection_once(
     assert every_step(tmp_path, cfg, work, check) > 20
 
 
+def test_reading_back_goes_on_beside_the_minutes(cfg, monkeypatch):
+    """Pieces so slow that a minute's work always comes before the next."""
+    monkeypatch.setattr(coll, "FLUSH_S", 0.05)
+    c = recorder(cfg)
+    pieces = []
+
+    def piece():
+        time.sleep(0.05)                        # and so 0.2 s of rest
+        pieces.append(time.monotonic())
+        return True
+    c._step_back = piece
+    end = time.monotonic() + 20
+    c.run(until=lambda: len(pieces) > 3 or time.monotonic() > end)
+    assert len(pieces) > 3
+
+
 def test_killed_again_and_again_while_the_logs_turn(cfg):
     """Recorder and dashboard as they run, with their threads and tasks,
     killed at any moment, some of the time not running at all, while the
-    proxy goes on and its logs are renamed and truncated."""
+    proxy goes on and its logs are renamed and truncated.
+
+    logrotate keeps three files here, so what nobody read for four turns is
+    gone for good. Two rounds of three are therefore killed only some time
+    after both have read all there was, however long a busy machine takes to
+    start them; the third wherever they are, start-up included."""
     rnd = random.Random(7)
     now = time.time()
     proxy = Proxy(cfg, now)
 
-    def record_on():
+    def telling(write, tail, ready):
+        """`write`, and a byte into `ready` once it kept all there was."""
+        def f(*a, **kw):
+            got = write(*a, **kw)
+            if not tail().behind:
+                os.write(ready, b"1")
+            return got
+        return f
+
+    def record_on(ready):
         coll.FLUSH_S = 0.1
         coll.HOUSEKEEPING_S = 0.3
-        recorder(cfg).run()
+        # Not behind everything else a busy machine does, nor resting much.
+        search.low_priority = lambda: None
+        coll.BACK_SHARE = 0.8
+        c = recorder(cfg)
+        c.writer.flush = telling(c.writer.flush, lambda: c.tail, ready)
+        c.run()
 
-    def count_on():
+    def count_on(ready):
         async def go():
             cfg.log_ms = 200
             st = AppState(cfg)
             st.store.begin_run()
             st.resume_logs()
+            st.store.add_traffic = telling(st.store.add_traffic,
+                                           lambda: st.tailer, ready)
             await st._poll_logs()
         asyncio.run(go())
 
-    def start(work) -> int:
+    def start(work) -> tuple[int, int]:
+        r, w = os.pipe()
+        os.set_blocking(w, False)               # nobody reads it all
         pid = os.fork()
         if pid == 0:
             with contextlib.suppress(BaseException):
-                work()
+                work(w)
             os._exit(1)
-        return pid
+        os.close(w)
+        return pid, r
 
     def turn(n):
         """logrotate, both ways, the second file of it not compressed yet."""
@@ -366,7 +407,13 @@ def test_killed_again_and_again_while_the_logs_turn(cfg):
     record(cfg, now)
     dashboard(cfg)
     for n in range(12):
-        pids = [start(w) for w in (record_on, count_on)]
+        pids = dict(start(w) for w in (record_on, count_on))
+        wait = set(pids.values()) if n % 3 else set()
+        limit = time.monotonic() + 120
+        while wait:
+            wait -= set(select.select(wait, [], [], 0.1)[0])
+            proxy.log(1, 0.3)
+            assert time.monotonic() < limit, "they do not begin to read"
         end = time.monotonic() + 0.35 + rnd.random() * 0.4
         turned = False
         while time.monotonic() < end:
@@ -375,9 +422,10 @@ def test_killed_again_and_again_while_the_logs_turn(cfg):
                 turn(n)
                 turned = True
             time.sleep(rnd.random() * 0.05)
-        for pid in pids:
+        for pid, r in pids.items():
             os.kill(pid, signal.SIGKILL)
             _, status = os.waitpid(pid, 0)
+            os.close(r)
             assert os.WIFSIGNALED(status)       # it was still running
         proxy.log(rnd.randrange(200), 0.3)
         if n % 3 == 2:
@@ -1295,7 +1343,13 @@ def test_a_recount_that_never_began_is_no_error(tmp_path, monkeypatch):
     assert w.pending == 1 and w.open_days() == []
 
 
-def test_a_day_of_17_that_is_counted_is_not_somebody_elses(cfg):
+def test_a_day_of_17_that_is_counted_is_not_somebody_elses(cfg,
+                                                           monkeypatch):
+    # The day is over and closed within the minute, and that cuts a count
+    # short that is not done yet: the next opening would do it.
+    start = store._Recount.start
+    monkeypatch.setattr(store._Recount, "start",
+                        lambda self: (start(self), self.join()))
     base = cfg.activity_dir
     proxy = Proxy(cfg)
     w = store.Writer(base)
