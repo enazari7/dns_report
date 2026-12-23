@@ -979,7 +979,6 @@ html[dir="rtl"] .lg-sbar { transform: scaleX(-1); }
 .bad-text { color: var(--bad); }
 .warn-text { color: var(--warn); }
 .lg .card + .card { border-top: 1px solid var(--line); }
-.activity-page .lg-head { border-top: 1px solid var(--line); }
 
 @media (max-width: 1240px) {
   .lg-head { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -1044,7 +1043,7 @@ html[dir="rtl"] .lg-sbar { transform: scaleX(-1); }
 .pg-word:is(.pg-s-warn, .pg-s-bad) { font-weight: 600; }
 .pg-s-warn { color: var(--q-warn-t); }
 .pg-s-bad { color: var(--q-bad-t); }
-.pg-stats { display: grid; grid-template-columns: minmax(0, 1.35fr) repeat(4, minmax(0, 1fr)); align-items: center; gap: 4px; }
+.pg-stats { display: grid; grid-template-columns: minmax(0, 1.35fr) repeat(3, minmax(0, 1fr)) minmax(max-content, 1fr); align-items: center; gap: 4px; }
 .pg-stats span { display: block; font-size: 11.5px; color: var(--fg-dim); white-space: nowrap; }
 .pg-stats b { font-size: 14.5px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .pg-stats .pg-now b { font-size: 23px; line-height: 1.25; font-weight: 680; letter-spacing: -.02em; }

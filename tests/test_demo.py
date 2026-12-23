@@ -144,7 +144,8 @@ def test_a_change_reaches_the_pretend_peer_and_no_real_one(demo_client, demo):
     assert c.get("/api/peer/ready").json()["ok"] is False
     c.post("/api/settings/peer", headers=c.h, json={
         "enabled": True, "host": stubs.PEER_HOST, "name": "x"})
-    assert c.get("/api/peer/ready").json()["ok"] is True
+    ready = c.get("/api/peer/ready").json()
+    assert ready["ok"] is True, ready
     plan = c.post("/api/domains/preview", headers=c.h, json={
         "action": "add", "domain": "both.example.net", "comment": ""}).json()
     r = c.post("/api/domains/apply-both", headers=c.h, json={

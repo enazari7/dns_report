@@ -41,6 +41,7 @@ export class El extends Node {
   constructor(doc, tag) { super(); this.doc = doc; this.localName = tag; this.nodeName = tag.toUpperCase(); }
 
   get id() { return this.getAttribute('id') || ''; }
+  set id(v) { this.setAttribute('id', v); }
   get title() { return this.getAttribute('title') || ''; }
   set title(v) { this.setAttribute('title', v); }
   get className() { return this.getAttribute('class') || ''; }
@@ -83,6 +84,7 @@ export class El extends Node {
     n.parentNode = this;
     return n;
   }
+  appendChild(n) { return this.insertBefore(n, null); }
   append(...nodes) { nodes.forEach((n) => this.insertBefore(typeof n === 'string' ? new Text(n) : n, null)); }
   contains(n) { for (; n; n = n.parentNode) if (n === this) return true; return false; }
   get isConnected() { let n = this; while (n.parentNode) n = n.parentNode; return n === this.doc.body; }
