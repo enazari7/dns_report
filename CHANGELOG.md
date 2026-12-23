@@ -80,6 +80,11 @@ Going back to 1.9.6 works.
   "first seen (by anyone)".
 - "Compare" says when two files have the same names but other lines.
 - `/metrics` says nothing of a state that could not be read.
+- On a full disk an alert and its end are still told, each once, and written to
+  History when there is room again (after a start on a full disk only told).
+- History lists events by when they ended, the open ones first.
+- Right after a start the Overview does not call a service fine before anybody could
+  ask about it.
 
 ### Hardening
 - The allow-list and `config.ini` are the old file or the new one at every moment,
