@@ -83,7 +83,7 @@ function patchKids(el, next) {
   for (const n of [...el.childNodes]) {
     const key = keyOf(n);
     if (!key) loose.push(n);
-    else if (wanted.has(key)) keyed.set(key, n);
+    else if (wanted.has(key)) keyed.set(key, [...(keyed.get(key) || []), n]);
     else n.remove();                      // first, so that the others need not move
   }
   const news = [];
@@ -92,9 +92,14 @@ function patchKids(el, next) {
     const key = keyOf(n);
     let was = null;
     if (key) {
-      was = keyed.get(key) || null;
-      keyed.delete(key);                  // the same key twice: the second is a new one
-      if (was && was.nodeName !== n.nodeName) { was.remove(); was = null; }
+      /* Two rows may have the same key (two connections in one second): the
+         first goes with the first, and so on. */
+      was = (keyed.get(key) || []).shift() || null;
+      if (was && was.nodeName !== n.nodeName) {
+        if (was === at) at = at.nextSibling;
+        was.remove();
+        was = null;
+      }
     } else {
       const k = loose.findIndex((x, i) => i >= j && alike(x, n));
       if (k >= 0) {
@@ -107,10 +112,12 @@ function patchKids(el, next) {
       if (key && n.nodeType === 1) news.push(n);
       continue;
     }
-    patchNode(was, n);
+    /* In its place first: a text whose digits roll is not one node any more. */
     if (was === at) at = at.nextSibling; else el.insertBefore(was, at);
+    patchNode(was, n);
   }
   for (; j < loose.length; j++) loose[j].remove();
+  keyed.forEach((left) => left.forEach((n) => n.remove()));
   if (news.length <= NEWS_MAX) news.forEach((n) => once(n, 'fresh', 1500));
 }
 
