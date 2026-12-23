@@ -459,7 +459,8 @@ def create_app(cfg: Config) -> FastAPI:
             return RedirectResponse(cfg.root_path + "/", status_code=302)
         lang = i18n.normalize_lang(cfg.language)
         # Whole minutes, rounded up: never more than the lockout itself.
-        n = max(1, min(int(minutes) if minutes.isdigit() else 1,
+        n = max(1, min(int(minutes) if re.fullmatch("[0-9]{1,9}", minutes)
+                       else 1,
                        math.ceil(throttle.lockout_s / 60)))
         said = i18n.pick(LOGIN_ERRORS.get(error), lang).format(
             n=minutes_said(n, lang))

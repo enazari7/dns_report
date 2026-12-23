@@ -633,7 +633,8 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             if configmod.is_this_server(cfg, host):
                 raise Refused(400, "That is this server itself.",
                               "این همین سرور است.")
-            if isinstance(port, str) and port.strip().isdigit():
+            if (isinstance(port, str) and port.strip().isdecimal()
+                    and len(port) < 20):
                 port = int(port)
             if not isinstance(port, int) or not 1 <= port <= 65535:
                 raise Refused(400, "Enter the other dashboard's port.",

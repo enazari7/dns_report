@@ -47,7 +47,7 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from . import __version__
+from . import __version__, auth
 from .i18n import M, Msg, fa
 from .sources.peer import PeerError, version_tuple
 
@@ -84,6 +84,7 @@ HEADERS = (H_KEY, H_TIME, H_NONCE, H_SIG)
 
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 _NONCE = re.compile(r"[0-9a-f]{32}")
+_TIME = re.compile(r"-?[0-9]{1,15}")
 
 
 def new_secret() -> str:
@@ -218,12 +219,12 @@ class Gate:
         `headers` is anything with .get()."""
         now = time.time() if now is None else now
         got = {h: (headers.get(h) or "").strip() for h in HEADERS}
-        if (not all(got.values()) or not got[H_TIME].lstrip("-").isdigit()
+        if (not all(got.values()) or not _TIME.fullmatch(got[H_TIME])
                 or not _NONCE.fullmatch(got[H_NONCE])
                 or not _HEX64.fullmatch(got[H_SIG])):
             raise Refusal(401, "unsigned", UNSIGNED)
         caller = next((c for c in callers
-                       if hmac.compare_digest(key_id(c.secret), got[H_KEY])),
+                       if auth.same_text(got[H_KEY], key_id(c.secret))),
                       None)
         if caller is None:
             raise Refusal(403, "unknown", UNKNOWN)
@@ -542,7 +543,7 @@ def call(link: Link, method: str, name: str, payload: dict | None = None,
     if len(data) > MAX_BODY:
         raise PeerError("the other server's answer is too large")
     want = answer_signature(link.secret, hdrs[H_NONCE], status, data)
-    signed = hmac.compare_digest(want, rh.get(H_SIG.lower(), ""))
+    signed = auth.same_text(rh.get(H_SIG.lower(), ""), want)
     try:
         answer = json.loads(data or b"{}")
     except ValueError:
