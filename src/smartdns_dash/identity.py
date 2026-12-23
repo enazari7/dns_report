@@ -154,11 +154,12 @@ def forget(cfg: Config) -> list[str]:
     everything else of the original is gone too, and not before: until then
     the clone warning says what is to be done."""
     files = history_files(cfg)
-    # Beside it: the last test of the original's other server, and who had
-    # signed out of the original.
+    # Beside it: the last test of the original's other server, how the two
+    # compared, and who had signed out of the original.
     beside = os.path.dirname(cfg.history_path) or "."
     files += [p for p in (os.path.join(beside, n) for n in
-                          ("peer-test.json", "signed-out.json"))
+                          ("peer-test.json", "peer-compared.json",
+                           "signed-out.json"))
               if os.path.isfile(p)]
     for path in files:
         os.unlink(path)

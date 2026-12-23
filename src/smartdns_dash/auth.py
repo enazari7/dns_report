@@ -362,7 +362,14 @@ class OncePer:
 
 
 def constant_time_user_check(given: str, expected: str) -> bool:
-    return hmac.compare_digest(given.encode(), expected.encode())
+    return same_text(given, expected)
+
+
+def same_text(given: str, expected: str) -> bool:
+    """compare_digest takes text only if it is ASCII, and `given` is
+    whatever somebody sent."""
+    return hmac.compare_digest(given.encode("utf-8", "surrogatepass"),
+                               expected.encode("utf-8", "surrogatepass"))
 
 
 def new_secret_key() -> str:
@@ -394,13 +401,13 @@ def csrf_token(secret_key: str, session_jti: str) -> str:
 def check_csrf(secret_key: str, session_jti: str, given: str | None) -> bool:
     if not given:
         return False
-    return hmac.compare_digest(csrf_token(secret_key, session_jti), given)
+    return same_text(given, csrf_token(secret_key, session_jti))
 
 
 __all__ = [
     "cookie_name", "account_mark", "hash_password", "verify_password",
     "make_token", "read_token", "LoginThrottle", "OncePer", "Revoked",
     "source_of",
-    "constant_time_user_check",
+    "constant_time_user_check", "same_text",
     "new_secret_key", "secure_cookie_kwargs", "csrf_token", "check_csrf",
 ]
