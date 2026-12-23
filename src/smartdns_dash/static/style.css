@@ -1291,7 +1291,7 @@ html[data-theme="light"] .tip { background: var(--surface); }
 /* ---- Logs ---- */
 .lg-box button { border-radius: var(--r-m); padding-inline: 20px; }
 .lg-ipsplit, .lg-domsplit { gap: var(--gap); }
-#lgOut > * { margin-bottom: var(--gap); }
+#lgOut > *, #lgCOut > * { margin-bottom: var(--gap); }
 .activity-page .act-main { padding-inline: 14px; }
 
 /* ---- nothing here, not yet here ---- */
