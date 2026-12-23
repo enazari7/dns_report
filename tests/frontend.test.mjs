@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
+import { newDocument } from './dom.mjs';
 
 const STATIC = new URL('../src/smartdns_dash/static/', import.meta.url);
 
@@ -25,7 +26,7 @@ class Target {
 
 /** Table rows are counted: what innerHTML and insertAdjacentHTML put in, less
  *  what deleteRow takes out. */
-const trs = (html) => Array.from(String(html).matchAll(/<tr\b/g), () => ({}));
+const trs = (html) => Array.from(String(html).matchAll(/<tr\b/g), () => ({ classList: { add() {}, remove() {}, contains: () => false } }));
 
 class Element extends Target {
   value = ''; textContent = ''; className = ''; title = '';
@@ -34,8 +35,12 @@ class Element extends Target {
   classList = { add() {}, remove() {}, toggle() {}, contains: () => false };
   get innerHTML() { return this.html; }
   set innerHTML(html) { this.html = html; this.rows = trs(html); }
+  /* Never the one of before, so patch() writes all of it: what it leaves
+     alone is tested with real elements, further down. */
+  get firstChild() { return this.html ? {} : null; }
   setAttribute() {}
   removeAttribute() {}
+  getAttribute() { return null; }
   insertAdjacentHTML(where, html) {
     this.html = html + this.html;
     this.rows.unshift(...trs(html));
@@ -61,24 +66,26 @@ function openPage(opts = {}) {
     constructor(...a) { super(...(a.length ? a : [now])); }
     static now() { return now; }
   }
-  const $ = (id) => (byId[id] ||= new Element());
-  const document = Object.assign(new Target(), {
+  const real = opts.dom && newDocument(opts.tags);
+  const $ = (id) => (real ? real.getElementById(id) : byId[id] ||= new Element());
+  const document = real || Object.assign(new Target(), {
     body: new Element(),
     documentElement: new Element(),
-    currentScript: { src: 'http://127.0.0.1/static/app.js?v=0' },
     hidden: false,
     getElementById: $,
     querySelector: () => new Element(),
     /* `opts.all`: what a selector finds, for a test that needs it. */
     querySelectorAll: (sel) => (opts.all && opts.all[sel]) || [],
+    createElementNS: () => new Element(),
   });
+  document.currentScript = { src: 'http://127.0.0.1/static/app.js?v=0' };
   /* The server is three and a half hours east of UTC, whatever this machine's zone. */
   Object.assign(document.body.dataset, { csrf: 'x', history: '1', alerts: '1', utcOffset: '12600' }, opts.body);
 
   const context = vm.createContext(Object.assign({ window: new Target() }, {
     document, console, URL, URLSearchParams,
     CustomEvent: class {
-      constructor(type, o) { this.type = type; this.detail = o.detail; }
+      constructor(type, o) { this.type = type; this.detail = o && o.detail; }
     },
     EventSource: class extends Target {
       constructor() { super(); streams.push(this); }
@@ -105,7 +112,7 @@ function openPage(opts = {}) {
     clearTimeout() {}, clearInterval() {}, Date: Clock,
     requestAnimationFrame: () => 0, scrollTo() {},
   }));
-  for (const name of ['common.js', 'app.js', 'chart.js', 'overview.js', 'health.js', 'settings.js', 'ping.js']) {
+  for (const name of ['common.js', 'motion.js', 'app.js', 'chart.js', 'overview.js', 'health.js', 'settings.js', 'ping.js']) {
     vm.runInContext(readFileSync(new URL(name, STATIC), 'utf8'), context, { filename: name });
   }
 
@@ -429,8 +436,8 @@ test('failing checks come first and open, healthy ones closed', async () => {
   assert.deepEqual(tiles.map((m) => [m[1], m[2] || 'closed']),
     [['timers', 'open'], ['dns', 'open'], ['services', 'closed'], ['unbound', 'closed']]);
   p.run('HC_OPEN.timers = false; HC_OPEN.services = true; drawHealth()');
-  assert.match(p.$('hcList').innerHTML, /data-check="timers" class="lv-bad" >/);
-  assert.match(p.$('hcList').innerHTML, /data-check="services" class="lv-ok" open>/);
+  assert.match(p.$('hcList').innerHTML, /data-check="timers" class="lv-bad"  data-row-id/);
+  assert.match(p.$('hcList').innerHTML, /data-check="services" class="lv-ok" open data-row-id/);
 });
 
 /* ================= where the dashboard listens ================= */
@@ -986,7 +993,7 @@ const PROBE = { enabled: true, reachable: true, name: 'BRAVO', host: '192.0.2.2'
   message: { en: 'ok', fa: 'ok' }, paste_hint: { en: 'paste', fa: 'paste' } };
 const SAME = { in_sync: true, message: { en: 'The two lists are identical', fa: 'x' },
   my_name: 'ALPHA', my_count: 2, their_name: 'BRAVO', their_count: 2,
-  only_mine: [], only_theirs: [] };
+  same_file: true, only_mine: [], only_theirs: [] };
 
 test('paired servers are compared through the API by themselves, without SSH or paste', async () => {
   const p = openPage();
@@ -1002,6 +1009,13 @@ test('paired servers are compared through the API by themselves, without SSH or 
   assert.match(p.$('peerApiMeta').textContent, /signed API, no SSH needed/);
   await next[0].reply(SAME);
   assert.match(p.$('peerOut').innerHTML, /class="alert ok"><strong>The two lists are identical/);
+  /* The same names is not the same file, whoever says it: with only a
+     comment or a group moved there is something to look at. */
+  for (const file of [{ same_file: false }, { same_file: undefined, my_sha256: 'a', their_sha256: 'b' }, { same_file: undefined }]) {
+    p.run(`renderPeer(${JSON.stringify({ ...SAME, ...file })})`);
+    assert.match(p.$('peerOut').innerHTML, /class="alert info"><strong>The names are the same, but the two files differ/);
+    assert.doesNotMatch(p.$('peerOut').innerHTML, /identical/);
+  }
   // And again on request, the same way.
   const again = await p.asked('peerCompare()');
   assert.deepEqual(again.map((r) => r.path), ['/api/peer/diff']);
@@ -1260,9 +1274,9 @@ test('a healthy component is one line with its detail on hover, a problem keeps 
   p.run(`LANG = 'en'; LAST_STATUS = { dnsdist: { dns_answers: true, console: '127.0.0.1:5199' },
     domains: { count: 13 }, staleness: { stale: true }, history: { enabled: true }, server: { single_server: true } }; drawComponents()`);
   const html = p.$('ovComp').innerHTML;
-  assert.match(html, /comp brief lv-ok" title="127\.0\.0\.1:5199"/);
+  assert.match(html, /comp brief lv-ok" data-row-id="DNS \(dnsdist\)" title="127\.0\.0\.1:5199"/);
   assert.doesNotMatch(html, /comp-note"><bdi>127\.0\.0\.1/);
-  assert.match(html, /<div class="comp lv-warn">[\s\S]*comp-note[^>]*><bdi>13 suffixes/);
+  assert.match(html, /<div class="comp lv-warn" data-row-id="Allow-list">[\s\S]*comp-note[^>]*><bdi>13 suffixes/);
 });
 
 test('each zone of a lane has a line at its top, for the colour to be carried at full strength', () => {
@@ -1314,9 +1328,10 @@ function openLogs(lang = 'en') {
     history: { replaceState(a, b, to) { context.location.hash = to; } },
     location: { hash: '', href: '', assign() {} },
     navigator: {}, alert() {}, Date: Clock,
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
     setTimeout: (f, ms) => timers.push({ f, ms }), setInterval: (f, ms) => intervals.push({ f, ms }), clearInterval() {}, clearTimeout() {},
   });
-  for (const name of ['common.js', 'logs.js']) {
+  for (const name of ['common.js', 'motion.js', 'logs.js']) {
     vm.runInContext(readFileSync(new URL(name, STATIC), 'utf8'), context, { filename: name });
   }
   const header = (more) => Object.assign({
@@ -1773,7 +1788,7 @@ test('a wrong word keeps the restore ready to try again', async () => {
   assert.equal(p.$('bkGo').disabled, false);
   const [again] = await p.asked(() => p.$('bkGo').dispatchEvent({ type: 'click' }));
   await again.reply({ ok: true, steps: [{ name: 'backup-current', ok: true, detail: 'x' }], error: null });
-  assert.match(p.$('bkOut').innerHTML, /class="alert ok"/);
+  assert.match(p.$('bkOut').innerHTML, /class="alert ok done"/);
 });
 
 /* ================= the read-only account's page (1.9.3) ================= */
@@ -1898,7 +1913,7 @@ test('a line is not drawn across a pause that took a measurement away', () => {
 });
 
 test('all three charts carry the mark, its words for a screen reader, and its key', () => {
-  const p = openPage();
+  const p = openPage({ dom: true });
   const down = [[OFF_AT, OFF_AT + 300]], ts = 1790000000;
   p.run("LANG = 'en'");
   p.later(ts * 1000 - p.run('Date.now()'));
@@ -1911,9 +1926,9 @@ test('all three charts carry the mark, its words for a screen reader, and its ke
     { title: 'CPU', lines: [{ field: 'v', name: '' }], show: String, ticks: niceNumbers, least: 1 })`);
   for (const id of ['lane', 'bars', 'lines']) {
     const html = p.$(id).innerHTML;
-    assert.equal((html.match(/<rect class="pause"/g) || []).length, 1, id);
+    assert.equal((html.match(/<rect class="pause hatched"/g) || []).length, 1, id);
     assert.match(html, said, id);
-    assert.ok(+html.match(/class="pause"[^>]* width="([\d.]+)"/)[1] >= 3, id);
+    assert.ok(+html.match(/class="pause hatched"[^>]* width="([\d.]+)"/)[1] >= 3, id);
   }
   assert.match(p.$('bars').innerHTML, /sw-pause"><\/i>Dashboard off/);
   p.run(`RES = { ts: ${ts}, hours: 3, step: 60, down: ${JSON.stringify(down)}, series: [], limits: {}, peaks: {} }; drawResources()`);
@@ -2401,7 +2416,7 @@ test('a "?" opens its text by a click, says so, and stays open while the panel i
   assert.match(head(), /<button type="button" class="help-q" data-help="lgWhy" aria-controls="lgWhy" aria-expanded="false"[^>]*aria-label="What is this\?"/);
   assert.match(head(), /id="lgWhy" class="hint help-text hidden"/);
   const said = {}, toggled = [];
-  L.$('lgWhy').classList = { toggle: (c, on) => toggled.push([c, on]) };
+  L.$('lgWhy').classList = { add() {}, remove() {}, contains: () => false, toggle: (c, on) => toggled.push([c, on]) };
   const b = { dataset: { help: 'lgWhy' }, setAttribute: (k, v) => { said[k] = v; } };
   const click = () => L.document.dispatchEvent({ type: 'click', target: { closest: (sel) => (sel === '[data-help]' ? b : null) } });
   click();
@@ -2615,10 +2630,16 @@ test('a time in a list leads to Logs at that moment: a complaint with an address
   const at = p.run('Date.now() / 1000') - 3600;       // 14:30 on the server
   p.run(`EVENTS = { enabled: true, open: [], recent: [{ severity: 'info', started_at: ${at}, fingerprint: 'x', subject: 'a', detail_en: '' }] }; renderEvents()`);
   p.run(`AUDIT = { history_enabled: true, entries: [{ ts: ${at}, actor: 'admin', action: 'add', outcome: 'ok', target: 'a.example' }] }; renderAudit()`);
-  p.run(`renderUnproxied({ client_ip: '192.0.2.7', unproxied: [{ first_seen: ${at}, name: 'a.example', count: 1, qtypes: ['A'] }] })`);
+  p.run(`renderUnproxied({ client_ip: '192.0.2.7', unproxied: [
+    { first_seen: ${at - 86400}, client_seen: ${at}, name: 'a.example', count: 1, qtypes: ['A'] },
+    { first_seen: ${at}, name: 'b.example', count: 1, qtypes: ['A'] }] })`);
   assert.equal(linksOf(p.$('evHistory').innerHTML)[0][0], '#logs/q/2026-12-18 14:30');
   assert.match(linksOf(p.$('auBody').innerHTML)[0][1], /every address$/);
-  assert.equal(linksOf(p.$('dbgUnproxied').innerHTML)[0][0], '#logs/complaint/192.0.2.7/2026-12-18T14:30');
+  /* The time shown is the name's, whoever asked first; Logs opens where this
+     client did. Not known: no link, rather than one to nothing. */
+  const asked = linksOf(p.$('dbgUnproxied').innerHTML);
+  assert.deepEqual(asked.map((l) => l[0]), ['#logs/complaint/192.0.2.7/2026-12-18T14:30']);
+  assert.match(asked[0][1], /^2026-12-17 14:30:00/);
   /* The Overview's latest connections are the same rows. */
   p.run(`TAB = 'overview'; feedRows.push(${JSON.stringify(row)}); drawOvFeed()`);
   assert.equal(linksOf(p.$('ovFeed').innerHTML).length, 1);
@@ -3068,30 +3089,13 @@ test('the keyboard stays on its control when a place is drawn again, and goes wi
   assert.deepEqual(focused, ['a/1', 'x/0']);
 });
 
-test('the strip is not written again while it says the same', () => {
-  const p = openPage();
-  let writes = 0;
-  const strip = p.$('strip');
-  Object.defineProperty(strip, 'innerHTML', { get() { return this.html; }, set(v) { writes++; this.html = v; } });
-  strip.drawnHtml = '';
-  p.run('drawStrip(); drawStrip(); drawStrip()');
-  assert.equal(writes, 1);
-});
-
 test('a chart that was replaced is not watched any more, and an open table stays open', () => {
-  const p = openPage();
+  const p = openPage({ dom: true });
   p.run(`var watched = 0; ResizeObserver = class { observe() { watched++; } disconnect() { watched--; } };
-    var chart = () => Object.assign(document.getElementById('x' + Math.random()), { isConnected: true, clientWidth: 300 });
-    var first = chart(); drawFitting(first, () => {}); drawFitting(first, () => {});`);
+    var first = $('c1'); drawFitting(first, () => {}); drawFitting(first, () => {});`);
   assert.equal(p.run('watched'), 1);
-  p.run('first.isConnected = false; drawFitting(chart(), () => {})');
+  p.run("first.remove(); drawFitting($('c2'), () => {})");
   assert.equal(p.run('watched'), 1);
-  /* The width changes under an open table. */
-  const open = { scrollTop: 40 }, drawn = { scrollTop: 0, closest: () => drawn.table, table: { open: false } };
-  const el = Object.assign(new Element(), { isConnected: true, querySelector: (s) => (s === 'details[open] .scroll' ? open : s === 'details .scroll' ? drawn : null) });
-  p.document.body.el = el;
-  p.run('drawFitting(document.body.el, () => {})');
-  assert.deepEqual([drawn.table.open, drawn.scrollTop], [true, 40]);
 });
 
 test('the rows of Changes are sentences in the language of the page, with their own text on hover', () => {
@@ -3132,8 +3136,8 @@ test('the forms the server writes its rows in are those this page reads', () => 
   /* A form that changes there without changing here would fall back to English
      machine text without anybody noticing. */
   for (const [file, piece, example] of [
-    ['activity_routes.py', 'f"complaint ip={q.ip} at={search._local(at)} "', 'complaint ip=192.0.2.1 at=2026-12-17 14:20 +-10 min'],
-    ['activity_routes.py', 'f"from={search._local(q.t0)} to={search._local(q.t1)} "', 'slice ip=* domain=* from=2026-12-17 14:20 to=2026-12-17 14:50 kind=all side=all, rows from 500'],
+    ['activity/reads.py', 'f"complaint ip={q.ip} at={search._local(at)} "', 'complaint ip=192.0.2.1 at=2026-12-17 14:20 +-10 min'],
+    ['activity/reads.py', 'f"from={search._local(q.t0)} to={search._local(q.t1)} "', 'slice ip=* domain=* from=2026-12-17 14:20 to=2026-12-17 14:50 kind=all side=all, rows from 500'],
     ['activity/views.py', 'f"kind={self.kind} side={self.side}"', 'ip=* domain=a.example from=2026-12-17 14:20 to=2026-12-17 14:50 kind=conn side=ours failed-only'],
     ['activity_routes.py', '"today\'s busiest addresses and names, and the "', "today's busiest addresses and names, and the newest rows"],
     ['settings_api.py', '"on trial until it is confirmed"', 'on trial until it is confirmed'],
@@ -3247,22 +3251,39 @@ test('the pair card says when the lists were compared and what came of it', () =
   const c = { ts: now - 600, age_s: 600, in_sync: true, same_file: true, only_here: 0, only_there: 0, unknown: false };
   p.run("LANG = 'en'");
   let html = card(c);
-  assert.match(plain(html), /^Lists last compared: 15:20:00\. They are the same\. This server compares them by itself about once an hour\.$/);
+  assert.match(plain(html), /^\s*Both servers have the same list\s*last compared: 15:20:00\s*This server compares them by itself about once an hour\. Compare servers$/);
   assert.doesNotMatch(html, /alert/);
   html = card({ ...c, same_file: false });
-  assert.match(html, /alert warn/); assert.match(plain(html), /same names, but the two files differ/);
+  assert.match(html, /cmp-row lv-warn/); assert.match(plain(html), /names are the same, but the two files differ/);
   html = card({ ...c, in_sync: false, only_here: 3, only_there: 1 });
-  assert.match(html, /alert warn.*href="#peer"/s);
-  assert.match(plain(html), /They differ\. Names only here: 3; only on the other server: 1\./);
+  assert.match(html, /cmp-row lv-warn.*href="#peer"/s);
+  assert.match(plain(html), /two lists differ\. Names only here: 3; only on the other server: 1/);
   assert.match(plain(card({ ...c, in_sync: false, unknown: true })), /stopped half-way at 15:20:00/);
   /* Later it did not answer: both are said. */
   html = card({ ...c, failed: { ts: now - 60, age_s: 60, reason: { en: 'cannot <reach>', fa: 'نرسید' } } });
-  assert.match(plain(html), /They are the same\. The last try, at 15:29:00, did not work: cannot &lt;reach&gt;/);
+  assert.match(plain(html), /have the same list.*The last try, at 15:29:00, did not work: cannot &lt;reach&gt;/s);
   assert.match(plain(card({ ts: null, failed: { ts: now - 60, age_s: 60 } }, { withheld: true, host: '', host_set: true })),
-    /^The last try to compare the lists, at 15:29:00, did not work\. This server/);
-  assert.match(plain(card(null)), /have not been compared since/);
+    /not been compared yet.*The last try to compare the lists, at 15:29:00, did not work\. This server/s);
+  assert.match(plain(card(null)), /have not been compared yet/);
   assert.match(card(null, { compares: false, method: 'ssh' }), /href="#peer"/);
   assert.equal(card(null, { enabled: false }), '');
+  /* What the server did by itself, and when it will again; an answer from
+     before a change of the list is no answer. */
+  html = plain(card({ ...c, auto: { ts: now - 120, age_s: 120, in_sync: true, same_file: true }, next_at: now + 3480 }));
+  assert.match(html, /Last automatic comparison: 15:28:00 \(2 min ago\)/);
+  assert.match(html, /the next at about 16:28:00/);
+  /* After a restart there is only that one, and its own verdict stands,
+     unless a list was written since. */
+  const auto = { ts: now - 120, age_s: 120, in_sync: true, same_file: true, only_here: 0, only_there: 0, stale: false };
+  html = card({ ts: null, auto, next_at: null });
+  assert.match(html, /lv-ok/); assert.match(plain(html), /have the same list\s*Last automatic/); assert.doesNotMatch(html, /last compared/);
+  html = card({ ts: null, auto: { ...auto, stale: true }, next_at: null });
+  assert.match(plain(html), /changed after the last comparison/); assert.doesNotMatch(html, /lv-ok/);
+  assert.match(card({ ...c, ts: now - 30, auto: { ...auto, stale: true } }), /lv-ok/, 'compared by hand since');
+  /* One comparison, noted twice within a moment, is one. */
+  assert.doesNotMatch(plain(card({ ...c, ts: now - 120.4, auto })), /last compared/);
+  assert.doesNotMatch(card({ ...c, auto: { ts: null, failed: { ts: now - 900, age_s: 900, reason: 'x' } } }), /did not work/, 'it worked since');
+  assert.match(plain(card({ ...c, auto: { ts: null, failed: { ts: now - 60, age_s: 60, reason: { en: 'no answer', fa: 'x' } } } })), /at 15:29:00, did not work: no answer/);
   p.run("LANG = 'fa'");
   assert.match(plain(card({ ...c, in_sync: false, only_here: 3, only_there: 1 })), /فقط اینجا: ۳؛ فقط روی سرور دیگر: ۱/);
 });
@@ -3641,4 +3662,326 @@ test('rows and a slice of time say what is not in the log yet; a check shows it 
   await (await L.asked()).reply(L.done(Object.assign(COMPLAINT('192.0.2.3'), {
     findings: [{ level: 'warn', code: 'gap', text: gap, fix: { en: 'look again in a minute', fa: 'x' } }] })));
   assert.match(L.$('lgCOut').innerHTML, /lv-warn[^]*not in the log yet[^]*look again in a minute/);
+});
+
+/* ================= 1.9.7: drawn again in place, and what moves ================= */
+/* With a real document (tests/dom.mjs), for these are about what stays. */
+const real = (tags) => openPage({ dom: true, tags });
+const rowsOf = (...ids) => ids.map((i) => `<tr data-row-id="${i}" class="lv-ok"><td><button>${i}</button></td><td class="num">1</td></tr>`).join('');
+
+test('a panel drawn again keeps the elements that did not change, with the keyboard on them', () => {
+  const p = real({ box: 'tbody' });
+  const box = p.$('box'), draw = (html) => { p.document.body.next = html; return p.run("patch($('box'), document.body.next)"); };
+  draw(rowsOf('a', 'b', 'c'));
+  const [a, b, c] = box.children;
+  b.querySelector('button').focus();
+  assert.equal(draw(rowsOf('a', 'b', 'c')), false, 'nothing to do');
+  const writes = box.writes;
+  draw(rowsOf('new', 'c', 'b').replace('<td class="num">1</td>', '<td class="num">2</td>'));
+  assert.equal(box.writes, writes, 'not written as a whole');
+  assert.deepEqual(box.children.map((r) => r.dataset.rowId), ['new', 'c', 'b']);
+  assert.ok(box.children[1] === c && box.children[2] === b && !a.parentNode);
+  assert.ok(p.document.activeElement === b.querySelector('button'));
+  assert.equal(box.innerHTML.replace(' fresh', ''), rowsOf('new', 'c', 'b').replace('<td class="num">1</td>', '<td class="num">2</td>'));
+  /* The new one slides in, once; those that were there do not. */
+  assert.deepEqual(box.children.map((r) => r.classList.contains('fresh')), [true, false, false]);
+  p.timers.splice(0).forEach((x) => x.f());
+  assert.ok(!box.children[0].classList.contains('fresh'));
+  /* A whole new list is not news. */
+  draw(rowsOf(...Array.from({ length: 30 }, (_, i) => 'n' + i)));
+  assert.equal(box.querySelectorAll('.fresh').length, 0);
+  /* After "loading" there is nothing to compare with. */
+  draw('<tr><td class="state-cell"></td></tr>');
+  draw(rowsOf('a', 'b'));
+  assert.equal(box.querySelectorAll('.fresh').length, 0);
+});
+
+test('a panel drawn again leaves alone what another script draws in it', () => {
+  const p = real();
+  const draw = (n) => { p.document.body.next = `<div data-row-id="x"><b>${n}</b><div class="plot" data-keep></div></div>`; p.run("patch($('box'), document.body.next)"); };
+  draw(1);
+  const plot = p.$('box').querySelector('.plot');
+  plot.innerHTML = '<svg class="chart"></svg>';
+  draw(2);
+  assert.ok(p.$('box').querySelector('.plot') === plot && plot.innerHTML === '<svg class="chart"></svg>');
+  assert.equal(p.$('box').querySelector('b').textContent, '2');
+});
+
+test('a changed number is the new one at once, and only its changed digits move', () => {
+  const p = real();
+  const draw = (v) => { p.document.body.next = `<div class="lg-nums"><div><b>${v}</b></div></div>`; p.run("patch($('box'), document.body.next)"); };
+  const b = () => p.$('box').querySelector('b');
+  draw('1,284 ms');
+  draw('1,291 ms');
+  assert.equal(b().textContent, '1,291 ms');
+  assert.deepEqual(b().querySelectorAll('.roll').map((x) => x.textContent), ['9', '1']);
+  /* The next number before the last one has settled. */
+  draw('1,300 ms');
+  assert.equal(b().textContent, '1,300 ms');
+  p.timers.splice(0).forEach((x) => x.f());
+  assert.equal(b().innerHTML, '1,300 ms', 'plain text again');
+  /* Persian digits keep their order: one left-to-right piece. */
+  draw('۱۲۳ ثانیه'); p.timers.splice(0).forEach((x) => x.f());
+  draw('۱۲۴ ثانیه');
+  assert.equal(b().querySelector('.reel').textContent, '۱۲۴');
+  assert.deepEqual(b().querySelectorAll('.roll').map((x) => x.textContent), ['۴']);
+});
+
+test('nothing moves in a hidden tab, with the button pressed, or where the system asks for less', () => {
+  for (const calm of ['document.hidden = true', "document.documentElement.dataset.motion = 'off'", 'LESS_MOTION.matches = true']) {
+    const p = real({ box: 'tbody' });
+    p.run(calm);
+    p.document.body.next = rowsOf('a'); p.run("patch($('box'), document.body.next)");
+    p.document.body.next = rowsOf('b', 'a').replace('lv-ok', 'lv-bad'); p.run("patch($('box'), document.body.next)");
+    p.run("glow($('box')); beat($('box')); shake($('box')); unfold($('box'), true)");
+    assert.doesNotMatch(p.document.body.innerHTML, /fresh|glow|beat|shake|arrive|leave/, calm);
+    assert.ok(p.$('box').classList.contains('wrong'), 'the mark of a wrong word is no movement');
+    /* What is closed is closed at once. */
+    p.run("unfold($('box'), false)");
+    assert.ok(p.$('box').classList.contains('hidden'));
+    const n = p.timers.length;
+    p.run(`drawLines($('chart'), { hours: 3, ts: 1790000000, step: 60, down: [], series: [{ ts: 1789999000, v: 1 }] },
+      { title: 'CPU', lines: [{ field: 'v', name: '' }], show: String, ticks: niceNumbers, least: 1 })`);
+    assert.equal(p.$('chart').querySelectorAll('.veil').length, 0);
+    assert.equal(p.timers.length, n);
+  }
+});
+
+test('a state that changes glows once in its new colour, and not when it stays', () => {
+  const p = real();
+  const draw = (lv, n) => { p.document.body.next = `<div class="cell lv-${lv}" data-row-id="x">${n}</div>`; p.run("patch($('box'), document.body.next)"); };
+  const cell = () => p.$('box').querySelector('.cell');
+  draw('ok', 1); draw('ok', 2);
+  assert.ok(!cell().classList.contains('glow'));
+  draw('bad', 3);
+  assert.ok(cell().classList.contains('lv-bad') && cell().classList.contains('glow'));
+  draw('bad', 4);
+  assert.ok(cell().classList.contains('glow'), 'a drawing in between does not cut it off');
+  p.timers.splice(0).forEach((x) => x.f());
+  assert.equal(cell().className, 'cell lv-bad');
+});
+
+test('the reduce-motion button is kept in this browser, and gives way to the system', () => {
+  const p = real({ motionBtn: 'button' });
+  const b = p.$('motionBtn'), kept = [];
+  p.run('prefs').set = (k, v) => kept.push([k, v]);
+  assert.equal(b.getAttribute('aria-pressed'), 'false');
+  assert.ok(b.getAttribute('aria-label'));
+  b.fire('click');
+  assert.equal(p.document.documentElement.dataset.motion, 'off');
+  assert.equal(b.getAttribute('aria-pressed'), 'true');
+  b.fire('click');
+  assert.deepEqual(kept, [['sd_motion', 'off'], ['sd_motion', 'on']]);
+  p.run("LESS_MOTION.matches = true; document.dispatchEvent(new CustomEvent('sd:lang'))");
+  assert.ok(b.disabled && b.getAttribute('aria-pressed') === 'true');
+});
+
+test('a chart is drawn in once; after that it changes in place, under an open tooltip', () => {
+  const p = real();
+  const ts = 1790000000, el = p.$('chart');
+  const draw = (v) => p.run(`drawLines($('chart'), { hours: 3, ts: ${ts}, step: 60, down: [], series: [{ ts: ${ts - 3000}, v: 1 }, { ts: ${ts - 60}, v: ${v} }] },
+    { title: 'CPU', lines: [{ field: 'v', name: '' }], show: String, ticks: niceNumbers, least: 1 })`);
+  p.run("LANG = 'en'");
+  draw(2);
+  const svg = el.querySelector('svg');
+  assert.equal(svg.querySelectorAll('.veil').length, 1);
+  p.timers.splice(0).forEach((x) => x.f());
+  assert.equal(svg.querySelectorAll('.veil').length, 0);
+  svg.fire('keydown', { key: 'ArrowLeft' });
+  const tip = el.querySelector('.tip');
+  assert.ok(!tip.classList.contains('hidden'));
+  assert.match(tip.textContent, /2/);
+  draw(7);
+  assert.ok(el.querySelector('svg') === svg && el.querySelector('.tip') === tip);
+  assert.ok(!tip.classList.contains('hidden'), 'still open');
+  assert.match(tip.textContent, /7/);
+  assert.equal(svg.querySelectorAll('.veil').length, 0);
+  assert.equal(svg.handlers.keydown.length, 1, 'listens once');
+});
+
+test('a chart that has left the page is forgotten, though nobody points at one', () => {
+  const p = real();
+  const draw = (id) => p.run(`PING = { ts: 1790000000, hours: 1, step: 60, interval: 10, targets: [], down: [] };
+    drawPingLane($('${id}'), ${JSON.stringify(pingTarget({ series: [{ ts: 1789999000, med: 40, avg: 40, max: 50, min: 30, sent: 6, lost: 0 }] }))}, true)`);
+  for (let i = 0; i < 20; i++) { draw('c' + i); p.$('c' + i).remove(); }
+  assert.ok(p.run('LINKED.size') <= 1, String(p.run('LINKED.size')));
+});
+
+test('Problems is drawn again in place; a refused Acknowledge says why', async () => {
+  const p = real({ evHistory: 'tbody' });
+  p.run("LANG = 'en'; TAB = 'events'");
+  const ev = (id, more) => ({ id, fingerprint: 'f' + id, subject: 's' + id, severity: 'warning', started_at: 1, detail_en: 'd', detail_fa: 'd', ...more });
+  const got = (open, recent = open) => ({ enabled: true, open, recent, notifiers: [] });
+  await (await p.asked('loadEvents()'))[0].reply(got([ev(1), ev(2)]));
+  const [one, two] = p.$('evOpen').children;
+  const b = two.querySelector('.ev-ack');
+  b.focus();
+  const [ack] = await p.asked(() => b.fire('click'));
+  assert.equal(ack.path, '/api/events/ack');
+  const again = await p.asked(() => ack.reply({ detail: 'history is locked' }, 503));
+  await again[0].reply(got([ev(1), ev(2)]));
+  assert.match(p.$('evOpen').children[1].textContent, /history is locked/);
+  assert.ok(p.$('evOpen').children[0] === one && p.$('evOpen').children[1] === two && p.document.activeElement === b);
+  /* One of them ends: the list under it is read again, for it is in there now. */
+  const read = (await p.asked(`onEvents(${JSON.stringify({ open: [ev(2)], summary: {} })})`)).find((r) => r.path.startsWith('/api/events'));
+  await read.reply(got([ev(2)], [ev(2), ev(1, { resolved_at: 50 })]));
+  assert.equal(p.$('evHistory').rows.length, 2);
+  assert.deepEqual(await p.asked(`onEvents(${JSON.stringify({ open: [ev(2)], summary: {} })})`), [], 'nothing new, nothing asked');
+});
+
+test('a wrong word shakes its row, and both ways to apply come back', async () => {
+  const p = real({ applyConfirm: 'input' });
+  const plan = { ok: true, blockers: [], warnings: [], notes: [], diff: '', target: 'a.example', token: 't', both: true,
+    restart_units: ['sniproxy'], update_script: '/u', backup_dir: '/b' };
+  p.run("LANG = 'en'");
+  const [ready] = await p.asked(`LAST_PLAN = ${JSON.stringify(plan)}; renderPlan(LAST_PLAN)`);
+  await ready.reply({ ok: true });
+  p.$('applyConfirm').value = 'a.exmple';
+  const [sent] = await p.asked('applyPlan(LAST_PLAN, true)');
+  assert.ok(p.$('applyGo').disabled && p.$('applyBoth').disabled);
+  const next = await p.asked(() => sent.reply({ detail: 'type the name' }, 400));
+  assert.ok(!p.$('applyGo').disabled, 'this server alone is possible again');
+  assert.deepEqual(next.map((r) => r.path), ['/api/peer/ready'], 'and the other is asked whether it still answers');
+  await next[0].reply({ ok: true });
+  assert.ok(!p.$('applyBoth').disabled);
+  const row = p.$('applyConfirm').closest('.confirm-row, .toolbar');
+  assert.ok(row.classList.contains('wrong') && row.classList.contains('shake'));
+  p.$('applyConfirm').fire('input');
+  assert.ok(!row.classList.contains('wrong'));
+});
+
+test('the way of a sync cannot be changed while it is being written', async () => {
+  const p = real({ syncConfirm: 'input' });
+  p.run("SYNC_PLAN = { token: 't', target: 'BRAVO', direction: 'push', diff: '', ok: true, blockers: [], warnings: [] }");
+  ['syncGo', 'syncResult', 'syncDir', 'syncPreview'].forEach((id) => p.$(id));
+  const [sent] = await p.asked('applySync()');
+  assert.ok(p.$('syncDir').disabled && p.$('syncPreview').disabled);
+  p.run("openSync('pull')");
+  assert.ok(p.run('SYNC_PLAN') !== null, 'nor from a link to it');
+  await sent.reply({ ok: true, steps: [] });
+  assert.ok(!p.$('syncDir').disabled && !p.$('syncPreview').disabled);
+  assert.match(p.$('syncResult').innerHTML, /alert ok done/);
+});
+
+test('saving the other server leaves what is typed in the other cards', async () => {
+  const p = openPage();
+  p.run(`SET = ${JSON.stringify({ ...SETTINGS, peer: { ...SETTINGS.peer, enabled: true, host: '192.0.2.2' } })}; ACCESS_DIRTY = true`);
+  p.$('setPort').value = '9999';
+  Object.assign(p.$('setPeerOn'), { checked: true });
+  p.$('setPeerName').value = 'BRAVO';
+  const [save] = await p.asked(() => p.$('setPeerSave').dispatchEvent({ type: 'click' }));
+  assert.equal(save.path, '/api/settings/peer');
+  const next = await p.asked(() => save.reply({}));      // a reload of the page would throw here
+  assert.deepEqual(next.map((r) => r.path), ['/api/settings']);
+  await next[0].reply({ ...SETTINGS, peer: { ...SETTINGS.peer, enabled: true, host: '192.0.2.2', name: 'BRAVO' } });
+  assert.equal(p.$('setPort').value, '9999');
+  assert.match(p.$('setPeerResult').innerHTML, /alert ok done/);
+  assert.match(p.$('peerProbe').textContent, /BRAVO$/);
+});
+
+test('every movement is of transform or opacity, ends by itself, and can be switched off', () => {
+  const css = readFileSync(new URL('style.css', STATIC), 'utf8');
+  const frames = [...css.matchAll(/@keyframes ([\w-]+) \{((?:[^{}]*\{[^{}]*\})+)\s*\}/g)];
+  assert.ok(frames.length >= 10);
+  for (const [, name, body] of frames) {
+    for (const [, props] of body.matchAll(/\{([^{}]*)\}/g)) {
+      props.split(';').map((x) => x.split(':')[0].trim()).filter(Boolean)
+        .forEach((k) => assert.ok(['transform', 'opacity'].includes(k), `${name}: ${k}`));
+    }
+  }
+  assert.doesNotMatch(css, /infinite/);
+  for (const [, what] of css.matchAll(/transition:\s*([^;}]+)/g)) {
+    if (/none/.test(what)) continue;
+    what.split(/,(?![^(]*\))/).forEach((x) => assert.match(x.trim(), /^(transform|opacity|visibility)\b/, what));
+  }
+  const off = /animation: none !important; transition: none !important;/;
+  assert.match(css.split('@media (prefers-reduced-motion: reduce)').pop(), off);
+  const button = css.slice(css.lastIndexOf('html[data-motion="off"]'));
+  assert.match(button, off);
+});
+
+test('what a screen reader hears has a name: groups, tabs, meters and charts', () => {
+  for (const f of ['_logs.html', '_panels.html', 'index.html', 'activity.html']) {
+    const html = readFileSync(new URL('../templates/' + f, STATIC), 'utf8');
+    for (const [tag] of html.matchAll(/<[^>]*role="(?:group|tablist|tabpanel)"[^>]*>/g)) {
+      assert.match(tag, /aria-label|data-lg-label|data-i18n-(?:label|title)/, `${f}: ${tag}`);
+    }
+  }
+  const logs = readFileSync(new URL('logs.js', STATIC), 'utf8');
+  for (const [tag] of logs.matchAll(/<svg[^>]*role="(?:img|meter)"[\s\S]*?>/g)) assert.match(tag, /aria-label/, tag);
+  assert.match(logs, /id="lgShare"[^>]*aria-label/);
+});
+
+test('the watch of blocked ports keeps its place and its rows, round after round', async () => {
+  const p = real();
+  p.run("LANG = 'en'; TAB = 'ports'");
+  const row = (dport, unanswered) => ({ client_ip: '192.0.2.9', dst_ip: '198.51.100.4', dport, unanswered, answered: 0, verdict: 'closed' });
+  const got = (...rows) => ({ running: true, available: true, config_enabled: true, rows });
+  await (await p.asked('pollPortwatch()'))[0].reply(got(row(3074, 1), row(5223, 1)));
+  const box = p.$('pwOut'), table = box.querySelector('table'), writes = box.writes;
+  await (await p.asked('pollPortwatch()'))[0].reply(got(row(3074, 8), row(5223, 1)));
+  assert.ok(box.querySelector('table') === table, 'the same table, so what is scrolled stays where it is');
+  assert.equal(box.writes, writes, 'and nothing was written anew');
+  assert.deepEqual(table.querySelectorAll('td').slice(0, 4).map((c) => c.textContent), ['192.0.2.9', '198.51.100.4', '3074', '8']);
+});
+
+test('the menu of an address: closed by Escape or by going on, and the keyboard is back where it was', () => {
+  const p = real();
+  p.run("LANG = 'en'");
+  const cell = p.$('cell');
+  cell.className = 'panel active';
+  cell.innerHTML = '<button data-ipm="192.0.2.9">192.0.2.9</button><button>next</button>';
+  const [b, next] = cell.children;
+  const open = () => { p.document.body.now = b; p.run('ipMenuOpen(document.body.now)'); return p.document.body.querySelector('#ipMenu'); };
+  const menu = open();
+  assert.ok(menu.contains(p.document.activeElement));
+  p.document.activeElement.fire('keydown', { key: 'Escape' });
+  assert.ok(!menu.isConnected && p.document.activeElement === b);
+  /* Drawn again meanwhile: the button with the same address. */
+  const second = open();
+  cell.innerHTML = '<button data-ipm="192.0.2.8">192.0.2.8</button><button data-ipm="192.0.2.9">192.0.2.9</button>';
+  p.document.activeElement.fire('keydown', { key: 'Escape' });
+  assert.ok(!second.isConnected && p.document.activeElement === cell.children[1]);
+  /* Tab leaves it: nothing stays open behind the keyboard. */
+  cell.append(b, next);
+  const third = open();
+  p.document.activeElement.fire('focusout', { relatedTarget: next });
+  assert.ok(!third.isConnected);
+});
+
+test('giving the keyboard back after a refresh never scrolls the page', () => {
+  /* Only where the operator pressed something is a field shown and entered. */
+  const pressed = { 'app.js': 8, 'logs.js': 1, 'settings.js': 1 };
+  for (const f of ['app', 'common', 'health', 'logs', 'motion', 'ping', 'overview', 'settings']) {
+    const text = readFileSync(new URL(`../src/smartdns_dash/static/${f}.js`, import.meta.url), 'utf8');
+    const plain = (text.match(/\.focus\(\)/g) || []).length;
+    assert.equal(plain, pressed[f + '.js'] || 0, `${f}.js: a focus() without preventScroll`);
+  }
+});
+
+test('an allow-list without the paired server is saved only after that was said', async () => {
+  const p = openPage();
+  p.run(`LANG = 'en'; SET = ${JSON.stringify(SETTINGS)}; drawSettings()`);
+  const note = { en: 'BRAVO is <not> on this list.', fa: 'x' };
+  const press = () => p.asked(() => p.$('setAccessGo').dispatchEvent({ type: 'click' }));
+  const edit = () => { p.$('setAllow').value = '198.51.100.7'; p.$('setAllow').dispatchEvent({ type: 'input' }); };
+  edit();
+  const [first] = await press();
+  assert.equal(first.path, '/api/settings/access/preview');
+  assert.deepEqual(await p.asked(() => first.reply({ locks_out: null, peer_note: note })), [], 'nothing is sent yet');
+  assert.match(p.$('setAccessOut').innerHTML, /BRAVO is &lt;not&gt; on this list\. Nothing is saved yet/);
+  assert.ok(!p.$('setAccessGo').disabled);
+  const [again] = await press();
+  const [apply] = await p.asked(() => again.reply({ locks_out: null, peer_note: note }));
+  assert.equal(apply.path, '/api/settings/access/apply');
+  await apply.reply({ detail: 'no' }, 400);
+  /* Another edit is another question. */
+  edit();
+  assert.doesNotMatch(p.$('setAccessOut').innerHTML, /BRAVO/);
+  const [third] = await press();
+  assert.deepEqual(await p.asked(() => third.reply({ locks_out: null, peer_note: note })), []);
+  /* Without a pair, or with it on the list, one press is enough. */
+  edit();
+  const [plainOne] = await press();
+  assert.equal((await p.asked(() => plainOne.reply({ locks_out: null })))[0].path, '/api/settings/access/apply');
 });

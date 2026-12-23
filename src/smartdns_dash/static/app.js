@@ -12,7 +12,7 @@
 
 const B = document.body;
 const LOCAL_IP = B.dataset.localIp || '127.0.0.1';
-const PEER_NAME = B.dataset.peerName || 'peer';
+let PEER_NAME = B.dataset.peerName || 'peer';      // Settings may give it another
 const ROLE = B.dataset.role || 'operator';
 const READONLY = ROLE === 'viewer';
 /* On every button that changes something. A courtesy to the read-only account:
@@ -550,6 +550,7 @@ const STR = {
   'ov.collecting': ['collecting', 'در حال ثبت'],
   'ov.off': ['off', 'خاموش'],
   'events.clone': ['Cloned server', 'سرور کلون‌شده'],
+  'events.status': ['Server state', 'وضعیت سرور'],
   'ov.source': ['source: %s', 'منبع: %s'],
   'ov.spoof': ['Public address', 'آدرس عمومی'],
   'ov.unknown': ['unknown', 'نامعلوم'],
@@ -697,6 +698,7 @@ const STR = {
   'set.movedTunnel': ['Through a tunnel:', 'از راه تونل:'],
   'set.discard':  ['Discard', 'صرف‌نظر'],
   'set.cancel':   ['Cancel', 'انصراف'],
+  'set.peerOut':  ['Nothing is saved yet. Press Save again to save it like this.', 'هنوز چیزی ذخیره نشده. برای ذخیره به همین شکل، دوباره «ذخیره» را بزن.'],
   'set.lockTitle': ['You lock yourself out.', 'راه خودت را می‌بندی.'],
   'set.lockOut':  ['The dashboard will not answer %ip any more, the address you are connected from.',
                    'داشبورد دیگر به %ip جواب نمی‌دهد؛ همان آدرسی که از آن وصلی.'],
@@ -1092,17 +1094,24 @@ const STR = {
                    'فقط این سرور تغییر کرد: نام‌های %n یکسان است، ولی خط‌های دیگر فایلش (توضیح‌ها، گروه‌ها) فرق دارد.'],
   'sync.nowUnknown': ['Only this server was changed. %n could not be asked for its list: %w', 'فقط این سرور تغییر کرد. لیست %n را نشد پرسید: %w'],
   'sync.offer':   ['Make the other server the same…', 'سرور دیگر را هم همین‌طور کن…'],
-  'set.cmpSame':  ['Lists last compared: %t. They are the same.', 'آخرین مقایسهٔ دو لیست: %t. یکسان بودند.'],
-  'set.cmpNames': ['Lists last compared: %t. The same names, but the two files differ in other lines (comments, groups).',
-                   'آخرین مقایسهٔ دو لیست: %t. نام‌ها یکسان بودند، ولی خط‌های دیگر دو فایل (توضیح‌ها، گروه‌ها) فرق داشتند.'],
-  'set.cmpDiffer': ['Lists last compared: %t. They differ. Names only here: %a; only on the other server: %b.',
-                   'آخرین مقایسهٔ دو لیست: %t. فرق داشتند. نام‌های فقط اینجا: %a؛ فقط روی سرور دیگر: %b.'],
+  'next.clear':   ['Show all of them', 'نمایش همه'],
+  'next.add':     ['Add the first one', 'افزودن اولین دامنه'],
+  'next.type':    ['Type an address', 'نوشتن یک آدرس'],
+  'col.firstByAny': ['first seen (by anyone)', 'اولین مشاهده (از هر کسی)'],
+  'cmp.same':     ['Both servers have the same list', 'هر دو سرور یک لیست دارند'],
+  'cmp.names':    ['The names are the same, but the two files differ in other lines (comments, groups)',
+                   'نام‌ها یکسان است، ولی خط‌های دیگر دو فایل (توضیح‌ها، گروه‌ها) فرق دارد'],
+  'cmp.differ':   ['The two lists differ. Names only here: %a; only on the other server: %b',
+                   'دو لیست فرق دارند. نام‌های فقط اینجا: %a؛ فقط روی سرور دیگر: %b'],
+  'cmp.none':     ['The two lists have not been compared yet', 'دو لیست هنوز مقایسه نشده‌اند'],
+  'cmp.stale':    ['The list was changed after the last comparison', 'بعد از آخرین مقایسه، لیست تغییر کرده است'],
+  'cmp.auto':     ['Last automatic comparison: %t (%a ago)', 'آخرین مقایسهٔ خودکار: %t (%a پیش)'],
+  'cmp.at':       ['last compared: %t', 'آخرین مقایسه: %t'],
+  'cmp.next':     ['the next at about %t', 'بعدی حدود %t'],
   'set.cmpHalf':  ['“Apply to both servers” stopped half-way at %t: whether the other server has the new list is not known.',
                    '«اعمال روی هر دو سرور» در %t نیمه‌کاره ماند: معلوم نیست سرور دیگر لیست جدید را دارد یا نه.'],
   'set.cmpFailed': ['The last try, at %t, did not work: %w', 'آخرین تلاش برای مقایسه، در %t، انجام نشد: %w'],
   'set.cmpFailedOnly': ['The last try to compare the lists, at %t, did not work.', 'آخرین تلاش برای مقایسهٔ لیست‌ها، در %t، انجام نشد.'],
-  'set.cmpNone':  ['The two lists have not been compared since the dashboard started or the list was changed here.',
-                   'از زمان شروع داشبورد یا آخرین تغییر لیست این سرور، دو لیست مقایسه نشده‌اند.'],
   'set.cmpHourly': ['This server compares them by itself about once an hour.', 'این سرور خودش حدود هر یک ساعت آن‌ها را مقایسه می‌کند.'],
 };
 
@@ -1124,6 +1133,9 @@ function applyLang() {
   });
   document.querySelectorAll('[data-i18n-title]').forEach((el) => {
     el.title = t(el.dataset.i18nTitle);
+  });
+  document.querySelectorAll('[data-i18n-label]').forEach((el) => {
+    el.setAttribute('aria-label', t(el.dataset.i18nLabel));
   });
   helpWords();
   document.querySelectorAll('.seg-btn').forEach((b) => {
@@ -1156,6 +1168,7 @@ document.querySelectorAll('.seg-btn').forEach((b) => {
 
 /* ================= theme ================= */
 bindTheme($('themeBtn'));
+bindMotion($('motionBtn'));
 
 /* ================= helpers ================= */
 /** A table cell with a time in it; in full, and how long ago, on hover.
@@ -1223,7 +1236,8 @@ function logsFind(kind, value, from, to, filters) {
 
 /** A cell with a time written in full (fullTime(), or the server's own). */
 function timeTd(full, leads, more) {
-  const href = leads ? logsAt(full, leads) : '';
+  /* `at`: the time to look at there, where it is another than the one shown. */
+  const href = leads ? logsAt(leads.at ? fullTime(leads.at) : full, leads) : '';
   if (!href) return `<td${timeAttrs(full, more)}>${esc(shortTime(full))}</td>`;
   const does = !leads.ip ? (leads.to ? t('at.bar') : t('at.slice'))
     : href.startsWith('#logs/ip/') ? t('at.barOf', { ip: ltr(leads.ip) }) : t('at.complaint', { ip: ltr(leads.ip) });
@@ -1331,10 +1345,23 @@ function ago(ts) {
   return ts ? span(Date.now() / 1000 - ts) : '-';
 }
 /** A table that is loading, empty or failed: the state across its row.
- *  `kind`: 'loading', 'error', or empty. */
-function emptyRow(cols, text, kind) {
-  return `<tr><td colspan="${cols}" class="state-cell">${stateHtml(kind || 'empty', text)}</td></tr>`;
+ *  `kind`: 'loading' (`lines` rows high), 'error', or empty. */
+function emptyRow(cols, text, kind, lines) {
+  return `<tr><td colspan="${cols}" class="state-cell">${stateHtml(kind || 'empty', text, lines)}</td></tr>`;
 }
+/** Nothing here, and what to do about it: a button that brings the keyboard
+ *  to the field of `focus`, or clears the filter in it (`clear`). */
+function emptyNext(cols, text, words, focus, clear) {
+  return `<tr><td colspan="${cols}" class="state-cell">${quietHtml('idle', text,
+    `<button class="link" data-next="${focus}"${clear ? ' data-clear="1"' : ''}>${words}</button>`)}</td></tr>`;
+}
+document.addEventListener('click', (e) => {
+  const b = e.target.closest && e.target.closest('[data-next]');
+  if (!b) return;
+  const field = $(b.dataset.next);
+  if (b.dataset.clear) { field.value = ''; field.dispatchEvent(new Event('input', { bubbles: true })); }
+  field.focus();
+});
 
 /** Two questions of one kind can be answered in the wrong order. Returns a
  *  function that says whether this one is still the last that was asked. */
@@ -1433,7 +1460,24 @@ function showTab(name) {
   }
   if (TAB_LOADERS[name]) TAB_LOADERS[name]();
   announce('tab', route.split(/[/?]/)[0] === name ? route : name);
+  placeInk();
+  once($('tab-' + name), 'enter', 500);
 }
+/** The mark behind the open place in the menu goes to it. */
+function placeInk() {
+  const ink = document.querySelector('.nav-ink'), to = document.querySelector('.side nav > .active');
+  if (!ink || !to) return;
+  const first = !ink.classList.contains('placed');
+  if (first) ink.style.transition = 'none';           // it has come from nowhere
+  ink.style.height = `${to.offsetHeight}px`;
+  ink.style.transform = `translateY(${to.offsetTop}px)`;
+  if (!first) return;
+  void ink.offsetWidth;
+  ink.style.transition = '';
+  ink.classList.add('placed');
+}
+window.addEventListener('resize', placeInk);
+document.addEventListener('sd:redraw', placeInk);
 document.querySelectorAll('.tab').forEach((btn) => {
   btn.addEventListener('click', () => { showTab(btn.dataset.tab); window.scrollTo(0, 0); });
 });
@@ -1641,10 +1685,10 @@ async function onHello(h) {
 }
 
 /** Why there is no row to show: not read yet, not readable, or none. */
-function feedNone(cols) {
+function feedNone(cols, lines) {
   if (!FEED_READ && !feedRows.length) {
     const why = FEED_ERROR || (LINK_LOST ? t('ov.unreachable') : '');
-    return emptyRow(cols, why, why ? 'error' : 'loading');
+    return emptyRow(cols, why, why ? 'error' : 'loading', lines);
   }
   return emptyRow(cols, feedRows.length ? t('feed.noneMatch') : t('feed.empty'));
 }
@@ -1679,6 +1723,14 @@ function ipMenuClose() {
   if (m) m.remove();
 }
 
+/** Back to the address the menu was opened from: its table may have been drawn
+ *  again meanwhile, and then the same address in it. */
+function ipMenuBack(btn) {
+  const to = btn.isConnected ? btn
+    : [...document.querySelectorAll('.panel.active [data-ipm]')].find((b) => b.dataset.ipm === btn.dataset.ipm);
+  if (to) to.focus({ preventScroll: true });
+}
+
 function ipMenuOpen(btn) {
   ipMenuClose();
   const ip = btn.dataset.ipm;
@@ -1707,9 +1759,11 @@ function ipMenuOpen(btn) {
     if (go.dataset.ipgo === 'watch') { showTab('debug'); $('dbgClient').value = ip; dbgLoad(ip); }
     if (go.dataset.ipgo === 'copy') copyText(ip).then((done) => { if (!done) btn.title = copyNo(); });
   });
+  /* Tab goes on from the button, and the menu does not stay behind. */
+  m.addEventListener('focusout', (e) => { if (e.relatedTarget && !m.contains(e.relatedTarget)) ipMenuClose(); });
   m.addEventListener('keydown', (e) => {
     const items = [...m.querySelectorAll('[data-ipgo]')], i = items.indexOf(document.activeElement);
-    if (e.key === 'Escape') { ipMenuClose(); btn.focus(); }
+    if (e.key === 'Escape') { e.stopPropagation(); ipMenuClose(); ipMenuBack(btn); }
     if (e.key === 'ArrowDown') { e.preventDefault(); items[(i + 1) % items.length].focus(); }
     if (e.key === 'ArrowUp') { e.preventDefault(); items[(i - 1 + items.length) % items.length].focus(); }
   });
@@ -1750,9 +1804,14 @@ document.addEventListener('sd:logs-go', (e) => {
 /** The seconds a connection took, in a column of them. */
 const seconds = (v) => num(v, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-function feedRowHtml(r, fresh) {
-  const cls = (r.problem ? 'problem ' : '') + (fresh ? 'fresh' : '');
-  return `<tr class="${cls}">
+/** The first `n` rows of a table have just come: they slide in. A whole
+ *  batch at once does not: that is a list, not news. */
+function news(body, n) {
+  if (n <= NEWS_MAX) [...body.rows].slice(0, n).forEach((tr) => once(tr, 'fresh', 1500));
+}
+
+function feedRowHtml(r) {
+  return `<tr class="${r.problem ? 'problem' : ''}">
     ${rowTimeCell(r)}<td>${esc(r.source)}</td>
     <td>${ipCell(r.client_ip)}</td><td class="name">${sniCell(r)}</td>
     <td>${originCell(r, true)}</td>
@@ -1765,6 +1824,7 @@ function onFeed(batch) {
   batch.forEach((r) => feedRows.push(r));
   while (feedRows.length > FEED_MAX) feedRows.shift();
   announce('feed', batch);
+  beat($('sseDot'));
 
   if (!$('fPause').checked) {
     const body = $('feedBody');
@@ -1772,7 +1832,8 @@ function onFeed(batch) {
     if (shown.length) {
       if (body.querySelector('.state-cell')) body.innerHTML = '';
       body.insertAdjacentHTML('afterbegin',
-        shown.reverse().map((r) => feedRowHtml(r, true)).join(''));      // the newest on top
+        shown.reverse().map(feedRowHtml).join(''));      // the newest on top
+      news(body, shown.length);
       while (body.rows.length > FEED_MAX) body.deleteRow(body.rows.length - 1);
     }
     $('fMeta').textContent = t('feed.buffered', { n: feedRows.length });
@@ -1785,7 +1846,8 @@ function onFeed(batch) {
     LAST_CLIENT_ROWS = mine.concat(LAST_CLIENT_ROWS || []).slice(0, DBG_MAX);
     const tb = $('dbgProxied');
     if (tb.querySelector('.state-cell')) tb.innerHTML = '';
-    tb.insertAdjacentHTML('afterbegin', mine.map((r) => dbgProxiedRow(r, true)).join(''));
+    tb.insertAdjacentHTML('afterbegin', mine.map(dbgProxiedRow).join(''));
+    news(tb, mine.length);
     while (tb.rows.length > DBG_MAX) tb.deleteRow(tb.rows.length - 1);
   }
 }
@@ -1793,7 +1855,7 @@ function onFeed(batch) {
 function redrawFeed() {
   const rows = feedRows.filter(feedMatches).slice().reverse();
   $('feedBody').innerHTML = rows.length
-    ? rows.map((r) => feedRowHtml(r, false)).join('')
+    ? rows.map(feedRowHtml).join('')
     : feedNone(8);
   $('fMeta').textContent = t('feed.shown', { s: rows.length, n: feedRows.length });
 }
@@ -1814,9 +1876,8 @@ let CLIENT_ERROR = null;    // or could not be
 let WATCHED = '';
 const DBG_MAX = 300;        // rows in the proxied table, as many as it loads
 
-function dbgProxiedRow(r, fresh) {
-  const cls = (r.problem ? 'problem ' : '') + (fresh ? 'fresh' : '');
-  return `<tr class="${cls}">${rowTimeCell(r)}<td class="name">${sniCell(r)}</td>
+function dbgProxiedRow(r) {
+  return `<tr class="${r.problem ? 'problem' : ''}">${rowTimeCell(r)}<td class="name">${sniCell(r)}</td>
     <td>${originCell(r, false)}</td><td class="num">${bytes(r.from_origin)}</td>
     <td class="num">${bytes(r.to_origin)}</td>
     <td class="num">${seconds(r.duration)}</td></tr>`;
@@ -1833,12 +1894,12 @@ function renderUnproxied(d) {
   if (!d) return;
   const tb = $('dbgUnproxied');
   if (d.error) {
-    tb.innerHTML = emptyRow(5, t('dbg.grepqFailed') + ': ' + msg(d.error), 'error');
+    patch(tb, emptyRow(5, t('dbg.grepqFailed') + ': ' + msg(d.error), 'error'));
     return;
   }
   const rows = d.unproxied || [];
   if (!rows.length) {
-    tb.innerHTML = emptyRow(5, t('dbg.noUnproxied'));
+    patch(tb, emptyRow(5, t('dbg.noUnproxied')));
   } else {
     const html = rows.map((e) => {
       const listed = e.matched_suffix
@@ -1848,21 +1909,21 @@ function renderUnproxied(d) {
         ? `<span class="tag ok" title="${esc(t('dbg.alsoProxiedT'))}">${t('dbg.alsoProxied')}</span>`
         : '';
       return `<tr data-row-id="${esc(e.name)}">
-        ${timeCell(e.first_seen, { ip: d.client_ip })}
+        ${timeTd(fullTime(e.first_seen), e.client_seen ? { ip: d.client_ip, at: e.client_seen } : null)}
         <td class="name">${esc(e.name)}${listed}${seen}</td>
         <td class="num">${num(e.count)}</td>
         <td>${esc((e.qtypes || []).join(','))}</td>
         <td><button class="ghost" ${WRITES} data-add="${esc(e.name)}">${t('dbg.addBtn')}</button></td>
       </tr>`;
     }).join('');
-    keepFocus(tb, () => { tb.innerHTML = html; });
+    patch(tb, html);
     tb.querySelectorAll('button[data-add]').forEach((b) => {
-      b.addEventListener('click', () => {
+      b.onclick = () => {
         showTab('allow');
         $('addDomain').value = b.dataset.add;
         $('addNote').value = t('dbg.noteFor') + ' ' + ($('dbgClient').value || '');
         $('addDomain').focus();
-      });
+      };
     });
   }
   $('dbgMeta').textContent = t('dbg.summary', {
@@ -1874,10 +1935,11 @@ function renderUnproxied(d) {
 
 function renderClientRows(rows) {
   LAST_CLIENT_ROWS = rows;
-  $('dbgProxied').innerHTML = rows && rows.length ? rows.map((r) => dbgProxiedRow(r, false)).join('')
+  $('dbgProxied').innerHTML = rows && rows.length ? rows.map(dbgProxiedRow).join('')
     : rows ? emptyRow(6, t('dbg.noProxied'))
       : CLIENT_BUSY ? emptyRow(6, t('dbg.loading'), 'loading')
-        : CLIENT_ERROR ? emptyRow(6, CLIENT_ERROR, 'error') : emptyRow(6, t('dbg.pick'));
+        : CLIENT_ERROR ? emptyRow(6, CLIENT_ERROR, 'error')
+          : emptyNext(6, t('dbg.pick'), t('next.type'), 'dbgClient');
 }
 
 async function dbgLoad(ip) {
@@ -2068,7 +2130,8 @@ function renderAllow() {
     <td class="name">${esc(e.suffix)}</td>
     <td class="name">${esc(e.comment)}</td>
     <td><button class="ghost" ${WRITES} data-dis="${esc(e.suffix)}">${t('allow.disableBtn')}</button></td>
-  </tr>`).join('') : emptyRow(4, f ? t('allow.noneMatch') : t('allow.none'));
+  </tr>`).join('') : (f ? emptyNext(4, t('allow.noneMatch'), t('next.clear'), 'allowFilter', true)
+    : READONLY ? emptyRow(4, t('allow.none')) : emptyNext(4, t('allow.none'), t('next.add'), 'addDomain'));
   $('allowBody').querySelectorAll('button[data-dis]').forEach((b) => {
     b.addEventListener('click', () =>
       preview('disable', b.dataset.dis, t('allow.disableNote')));
@@ -2170,6 +2233,11 @@ async function peerReady(p) {
   $('bothWhy').textContent = r.ok ? '' : t('mirror.notNow', { w: msg(r.reason) });
 }
 
+/** What came of a guarded change; if it worked, with the tick. */
+function outcomeHtml(ok, html, kind = 'error') {
+  return ok ? doneHtml(html) : `<div class="alert ${kind}">${html}</div>`;
+}
+
 function stepList(steps) {
   return (steps || []).map((s) =>
     `<li>${s.ok ? '✓' : '✗'} ${esc(s.name)}` +
@@ -2196,23 +2264,20 @@ async function applyPlan(p, both) {
         '</div>');
     } else if (both) {
       const peer = r.peer || {};
-      out.push(`<div class="alert ${peer.ok ? 'ok' : 'error'}">
-        <strong>${peer.ok ? t('mirror.peerOk') : t('mirror.peerFail')}</strong>
+      out.push(outcomeHtml(peer.ok, `<strong>${peer.ok ? t('mirror.peerOk') : t('mirror.peerFail')}</strong>
         ${peer.error ? esc(msg(peer.error)) : ''}
-        <ul>${stepList(peer.steps)}</ul></div>`);
+        <ul>${stepList(peer.steps)}</ul>`));
       const loc = r.local;
       if (loc) {
-        out.push(`<div class="alert ${loc.ok ? 'ok' : 'error'}">
-          <strong>${loc.ok ? t('allow.applied') : t('allow.failed')}</strong>
+        out.push(outcomeHtml(loc.ok, `<strong>${loc.ok ? t('allow.applied') : t('allow.failed')}</strong>
           ${loc.error ? esc(msg(loc.error)) : ''}
-          <ul>${stepList(loc.steps)}</ul></div>`);
+          <ul>${stepList(loc.steps)}</ul>`));
       }
       if (r.error) out.push(`<div class="alert warn">${esc(msg(r.error))}</div>`);
     } else {
-      out.push(`<div class="alert ${r.ok ? 'ok' : 'error'}">
-        <strong>${r.ok ? t('allow.applied') : t('allow.failed')}</strong>
+      out.push(outcomeHtml(r.ok, `<strong>${r.ok ? t('allow.applied') : t('allow.failed')}</strong>
         ${r.error ? esc(msg(r.error)) : ''}
-        <ul>${stepList(r.steps)}</ul></div>`);
+        <ul>${stepList(r.steps)}</ul>`));
     }
     $('applyOut').innerHTML = out.join('');
     if (!both) offerSync('applyOut', r);
@@ -2222,8 +2287,11 @@ async function applyPlan(p, both) {
   } catch (e) {
     p.busy = false;
     $('applyOut').innerHTML = `<div class="alert error">${esc(e.message)}</div>`;
-    const btn = both ? $('applyBoth') : $('applyGo');
-    if (btn) btn.disabled = false;
+    wrongWord($('applyConfirm'), p.target);
+    /* Both buttons are off while one works: the one for this server is back
+       at once, the one for both when the other server still answers. */
+    if ($('applyGo')) $('applyGo').disabled = false;
+    if ($('applyBoth')) peerReady(p);
   }
 }
 
@@ -2316,6 +2384,35 @@ function renderLookup(d) {
 
 /* ================= peer diff ================= */
 let LAST_PEER = null;
+
+/** When the two lists were last compared and what came of it: in Compare
+ *  servers and in Settings, from the same answer (`compared` of the peer).
+ *  Times, not ages alone: a page left open does not hear of the next one. */
+function comparedHtml(c) {
+  const at = (x) => timeSpan(fullTime(x.ts));
+  const back = (x) => span(x.age_s == null ? Date.now() / 1000 - x.ts : x.age_s);
+  const auto = (c && c.auto) || {};
+  /* What is known now: from this run of the dashboard, else what the last
+     automatic one found, over a restart too. */
+  const last = c && c.ts ? c : auto.ts ? auto : null;
+  /* The later try that did not work; not one from before another that did. */
+  const no = [c && c.failed, auto.failed].filter((f) => f && f.ts > ((last || {}).ts || 0)).sort((a, b) => b.ts - a.ts)[0];
+  let level = 'idle', head = t('cmp.none');
+  if (c && c.unknown) [level, head] = ['warn', t('set.cmpHalf', { t: at(c) })];
+  else if (last && last.stale) head = t('cmp.stale');
+  else if (last) {
+    if (!last.in_sync) [level, head] = ['warn', t('cmp.differ', { a: last.only_here, b: last.only_there })];
+    else [level, head] = last.same_file ? ['ok', t('cmp.same')] : ['warn', t('cmp.names')];
+  }
+  const said = [];
+  if (auto.ts) said.push(t('cmp.auto', { t: at(auto), a: back(auto) }));
+  if (c && c.ts && !c.unknown && Math.abs(c.ts - (auto.ts || 0)) > 5) said.push(t('cmp.at', { t: at(c) }));
+  if (c && c.next_at) said.push(t('cmp.next', { t: at({ ts: c.next_at }) }));
+  return `<div class="cmp-row lv-${level}"><span class="badge">${icon(level)}</span>
+      <div><strong>${head}</strong>${said.length ? `<div class="meta">${said.join(' · ')}</div>` : ''}</div></div>`
+    + (no ? `<div class="alert warn">${no.reason ? t('set.cmpFailed', { t: at(no), w: esc(msg(no.reason)) })
+      : t('set.cmpFailedOnly', { t: at(no) })}</div>` : '');
+}
 let LAST_PROBE = null;      // whether the other server answers, and how
 
 /* Paired, the comparison goes through the signed API by itself and the SSH
@@ -2341,6 +2438,8 @@ function drawProbeOfPeer(d) {
   if (!d) return;
   drawSyncCard(d);
   const paired = !!(d.enabled && d.method === 'api');
+  $('peerLast').innerHTML = d.enabled ? comparedHtml(d.compared) : '';
+  $('peerLast').classList.toggle('hidden', !d.enabled);
   $('peerApiCard').classList.toggle('hidden', !paired);
   $('peerManual').classList.toggle('hidden', paired);
   if (paired) {
@@ -2357,10 +2456,16 @@ function drawProbeOfPeer(d) {
   $('peerFetch').disabled = !(d.enabled && d.reachable);
 }
 
+/** The same names is one thing, the same file another: comments and groups are
+ *  lines too. An answer that does not say (a pasted list) knows only names. */
+const sameFile = (d) => (d.same_file === undefined ? !!d.my_sha256 && d.my_sha256 === d.their_sha256 : d.same_file);
+
 function renderPeer(d) {
   if (!d) return;
   const parts = ['<div class="card">'];
-  parts.push(`<div class="alert ${d.in_sync ? 'ok' : 'warn'}"><strong>${esc(msg(d.message))}</strong></div>`);
+  const names = d.in_sync && !sameFile(d);
+  parts.push(names ? `<div class="alert info"><strong>${t('cmp.names')}</strong></div>`
+    : `<div class="alert ${d.in_sync ? 'ok' : 'warn'}"><strong>${esc(msg(d.message))}</strong></div>`);
   parts.push(`<p class="meta">${esc(t('peer.counts', {
     a: d.my_name, x: d.my_count, b: d.their_name, y: d.their_count }))}</p>`);
   if (d.only_mine.length) {
@@ -2449,28 +2554,33 @@ async function applySync() {
   if (!p || p.busy) return;
   p.busy = true;
   $('syncGo').disabled = true;
+  /* The other way would take this preview, and with it the result, away. */
+  $('syncDir').disabled = $('syncPreview').disabled = true;
   $('syncResult').innerHTML = `<div class="alert info">${t('sync.running')}</div>`;
   try {
     const r = await api('/api/peer/sync/apply', { method: 'POST', body: {
       token: p.token, confirm: $('syncConfirm').value.trim(),
       shrink: p.shrink ? $('syncShrink').value.trim() : '' } });
     const n = `<bdi>${esc(p.target)}</bdi>`;
-    $('syncResult').innerHTML = `<div class="alert ${r.ok ? 'ok' : r.outcome === 'refused' ? 'warn' : 'error'}">
-      <strong>${r.ok ? t('sync.done', { s: n }) : t('sync.failed')}</strong>
+    $('syncResult').innerHTML = outcomeHtml(r.ok, `<strong>${r.ok ? t('sync.done', { s: n }) : t('sync.failed')}</strong>
       ${r.error ? esc(msg(r.error)) : ''}
       ${r.told === false ? '<br>' + t('sync.notTold') : ''}
-      <ul>${stepList(r.steps)}</ul></div>`;
+      <ul>${stepList(r.steps)}</ul>`, r.outcome === 'refused' ? 'warn' : 'error');
     SYNC_PLAN = null;
     loadChanges();
   } catch (e) {
     p.busy = false;
     $('syncResult').innerHTML = `<div class="alert error">${esc(e.message)}</div>`;
+    wrongWord($('syncConfirm'), p.target);
     $('syncGo').disabled = false;
+  } finally {
+    $('syncDir').disabled = $('syncPreview').disabled = false;
   }
 }
 
 function openSync(direction) {
   location.hash = '#peer';
+  if (SYNC_PLAN && SYNC_PLAN.busy) return;      // one is being written: its result comes there
   $('syncDir').value = direction;
   previewSync();
 }
@@ -2485,7 +2595,7 @@ async function offerSync(id, r) {
   const out = $(id + 'Sync');   // this one, whatever is previewed meanwhile
   let d = null, w = '';
   try { d = await api('/api/peer/diff'); } catch (e) { w = e.message; }
-  if (d && d.in_sync && d.my_sha256 === d.their_sha256) {
+  if (d && d.in_sync && sameFile(d)) {
     out.innerHTML = `<div class="alert ok">${esc(t('sync.nowSame', { n }))}</div>`;
     return;
   }
@@ -2645,9 +2755,9 @@ function renderRestore(again) {
     const r = mine.done;
     $('bkGo').disabled = READONLY || !!(mine.busy || r);
     if (r) {
-      $('bkOut').innerHTML = `<div class="alert ${r.ok ? 'ok' : 'error'}">
-        <strong>${!r.ok ? t('allow.failed') : (p.restart_units || []).length ? t('bk.restored') : t('bk.restoredNo')}</strong>
-        ${r.error ? esc(msg(r.error)) : ''}<ul>${stepList(r.steps)}</ul></div>`;
+      $('bkOut').innerHTML = outcomeHtml(r.ok, `<strong>${!r.ok ? t('allow.failed')
+        : (p.restart_units || []).length ? t('bk.restored') : t('bk.restoredNo')}</strong>
+        ${r.error ? esc(msg(r.error)) : ''}<ul>${stepList(r.steps)}</ul>`);
       offerSync('bkOut', r);
     }
   };
@@ -2667,6 +2777,7 @@ function renderRestore(again) {
       mine.busy = false;
       if (BK !== mine) return;
       $('bkOut').innerHTML = `<div class="alert error">${esc(e.message)}</div>`;
+      wrongWord($('bkConfirm'), p.target);
       $('bkGo').disabled = false;
     }
   };
@@ -2730,7 +2841,7 @@ function renderPortwatch(d) {
       `<th>${t('col.client')}</th><th>${t('col.dest')}</th><th class="num">${t('col.port')}</th>` +
       `<th class="num">${t('col.unans')}</th><th class="num">${t('col.ans')}</th><th>${t('col.reading')}</th>` +
       '</tr></thead><tbody>' +
-      d.rows.map((r) => `<tr class="${r.unanswered ? 'problem' : ''}">
+      d.rows.map((r) => `<tr data-row-id="${esc(`${r.client_ip} ${r.dst_ip} ${r.dport}`)}" class="${r.unanswered ? 'problem' : ''}">
         <td>${ipCell(r.client_ip)}</td><td>${esc(r.dst_ip)}</td>
         <td class="num">${r.dport}</td><td class="num">${num(r.unanswered)}</td>
         <td class="num">${num(r.answered)}</td>
@@ -2740,7 +2851,7 @@ function renderPortwatch(d) {
     parts.push(stateHtml('empty', t('pw.noneYet')));
   }
   parts.push('</div>');
-  $('pwOut').innerHTML = parts.join('');
+  patch($('pwOut'), parts.join(''));
 
   clearTimeout(pwTimer);
   if (d.running) pwAgain(2000);
@@ -2834,6 +2945,7 @@ function applyRole() {
 
 /* ================= events ================= */
 let EVENTS = null;
+let ACK_NO = null;          // { id, why }: what the server said to an Acknowledge
 
 /** Most subjects are names (a service, a file). These are descriptions. */
 function subjectOf(fingerprint, subject) {
@@ -2843,6 +2955,7 @@ function subjectOf(fingerprint, subject) {
   if (fingerprint === 'dnsdist:console') return t('ov.dnsdist');
   if (fingerprint === 'identity:public_ip') return t('ov.spoof');
   if (fingerprint === 'identity:clone') return t('events.clone');
+  if (fingerprint === 'dashboard:status') return t('events.status');
   return subject;
 }
 
@@ -2862,12 +2975,13 @@ function headline(f) {
   return short ? name + ': ' + short : name;
 }
 
-/** One problem, for the overview and the events. `end`: a button or a tag. */
-function problemRow(f, since, end) {
+/** One problem, for the overview and the events. `end`: a button or a tag;
+ *  `more`: what stands under its text. */
+function problemRow(f, since, end, more) {
   const lv = { critical: 'bad', warning: 'warn' }[f.severity] || 'idle';
-  return `<div class="problem-row lv-${lv}">${icon(lv)}
+  return `<div class="problem-row lv-${lv}" data-row-id="${esc(f.fingerprint || f.id)}">${icon(lv)}
     <div><strong>${esc(headline(f))}</strong> <span class="meta">${esc(since)}</span>
-    ${partsHtml(f.parts, f.detail ? msg(f.detail) : LANG === 'fa' ? f.detail_fa || f.detail_en : f.detail_en)}</div>${end || ''}</div>`;
+    ${partsHtml(f.parts, f.detail ? msg(f.detail) : LANG === 'fa' ? f.detail_fa || f.detail_en : f.detail_en)}${more || ''}</div>${end || ''}</div>`;
 }
 function nothingWrong() {
   return `<div class="problem-row lv-ok">${icon('ok')}<div><strong>${t('events.none')}</strong></div></div>`;
@@ -2891,7 +3005,14 @@ function onEvents(d) {
   if (!d) return;
   updateEventBadge(d.open || []);
   announce('events', d);
-  if (EVENTS) { EVENTS.open = d.open; renderEvents(); }
+  if (!EVENTS) return;
+  /* One opened or ended: the list under it has to say so too. */
+  const ids = (list) => (list || []).map((e) => e.id).sort().join();
+  const moved = ids(d.open) !== ids(EVENTS.open);
+  EVENTS.open = d.open;
+  if (TAB !== 'events') return;       // it is read again when it is opened
+  renderEvents();
+  if (moved) loadEvents();
 }
 
 function updateEventBadge(open) {
@@ -2911,46 +3032,49 @@ $('eventsBtn').addEventListener('click', () => {
 async function loadEvents() {
   await readList('ev', { path: '/api/events?limit=200',
     state: (kind, text) => {
-      $('evOpen').innerHTML = stateHtml(kind, text);
-      $('evHistory').innerHTML = emptyRow(5, text, kind);
+      patch($('evOpen'), stateHtml(kind, text, 2));
+      patch($('evHistory'), emptyRow(5, text, kind, 8));
     },
     show: (d) => { EVENTS = d; renderEvents(); } });
+}
+
+async function acknowledge(b) {
+  const id = +b.dataset.id;
+  ACK_NO = null;
+  b.disabled = true;
+  try { await api('/api/events/ack', { method: 'POST', body: { id } }); }
+  catch (e) { ACK_NO = { id, why: e.message }; }
+  b.disabled = false;
+  await loadEvents();
 }
 
 function renderEvents() {
   if (!EVENTS) return;
   const d = EVENTS;
   if (!d.enabled) {
-    $('evOpen').innerHTML = stateHtml('empty', t('events.disabled'));
-    $('evHistory').innerHTML = emptyRow(5, t('events.disabled'));
+    patch($('evOpen'), stateHtml('empty', t('events.disabled')));
+    patch($('evHistory'), emptyRow(5, t('events.disabled')));
     return;
   }
   const open = d.open || [];
   updateEventBadge(open);
 
-  $('evOpen').innerHTML = open.length ? open.map((e) => problemRow(e, t('events.since', { d: dur(e.started_at) }),
-    e.acked_at ? `<span class="tag ok">${t('events.acked')}</span>`
-      : READONLY ? '' : `<button class="ghost ev-ack" data-id="${e.id}">${t('events.ack')}</button>`)).join('')
-    : nothingWrong();
-
-  $('evOpen').querySelectorAll('.ev-ack').forEach((b) => {
-    b.addEventListener('click', async () => {
-      b.disabled = true;
-      try { await api('/api/events/ack', { method: 'POST', body: { id: +b.dataset.id } }); }
-      catch (e) { /* surfaced on reload */ }
-      loadEvents();
-    });
-  });
+  const end = (e) => (e.acked_at ? `<span class="tag ok">${t('events.acked')}</span>`
+    : READONLY ? '' : `<button class="ghost ev-ack" data-id="${e.id}">${t('events.ack')}</button>`);
+  const no = (e) => (ACK_NO && ACK_NO.id === e.id ? `<p class="bad-text" role="alert">${esc(ACK_NO.why)}</p>` : '');
+  patch($('evOpen'), open.length ? open.map((e) => problemRow(e, t('events.since', { d: dur(e.started_at) }), end(e), no(e))).join('')
+    : nothingWrong());
+  $('evOpen').querySelectorAll('.ev-ack').forEach((b) => { b.onclick = () => acknowledge(b); });
 
   const rows = d.recent || [];
-  $('evHistory').innerHTML = rows.length ? rows.map((e) => `<tr>
+  patch($('evHistory'), rows.length ? rows.map((e) => `<tr data-row-id="${e.id}">
     <td><span class="tag ${e.severity === 'critical' ? 'bad'
       : e.severity === 'warning' ? 'warn' : ''}">${esc(severityWord(e.severity))}</span></td>
     ${timeCell(e.started_at, {})}
     <td>${esc(dur(e.started_at, e.resolved_at))}${e.resolved_at ? '' : ' …'}</td>
     <td class="name">${esc(subjectOf(e.fingerprint, e.subject || e.kind))}${e.kind === 'activity' && !READONLY ? ` <a class="link lg-xlink" href="#logs">${t('ov.open')}</a>` : ''}</td>
     <td class="wrap">${esc(LANG === 'fa' ? (e.detail_fa || e.detail_en) : e.detail_en)}</td>
-  </tr>`).join('') : emptyRow(5, t('events.none'));
+  </tr>`).join('') : emptyRow(5, t('events.none')));
 
   const notif = (d.notifiers || []).filter((n) => n !== 'log');
   $('evMeta').textContent = notif.length

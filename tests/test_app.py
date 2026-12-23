@@ -76,8 +76,11 @@ def test_logout_needs_the_csrf_token(client):
 ])
 def test_the_login_page_says_what_went_wrong(anon_client, query, shown):
     page = anon_client.get("/login?" + query).text
-    said = page.split('<div class="alert error">')[1].split("</div>")[0]
-    assert said.endswith(shown)
+    said = page.split('<div class="alert error" role="alert">')[1].split("</div>")[0]
+    # In both languages, and nothing else: the page shows the browser's own.
+    assert len(re.findall("<span", said)) == 2
+    assert re.search(r'class="say-en"[^>]*>[^<]*' + re.escape(shown) + "</span>", said), said
+    assert re.search(r'class="say-fa"[^>]*>[^<]*[\u0600-\u06ff][^<]*</span>', said), said
 
 
 def test_the_login_page_shows_no_words_from_the_address(anon_client):
@@ -385,14 +388,17 @@ def test_dig_is_never_run_for_anything_but_a_host_name(monkeypatch):
 
 def test_only_an_operator_may_choose_the_lookup_resolver(
         client, viewer_client):
+    """For the read-only account any address is refused, also the one that
+    is asked anyway: it is not shown to it, so no answer may tell it."""
     ask = {"name": "a.example.com", "resolver": "192.0.2.53"}
     assert viewer_client.get("/api/lookup", params=ask).status_code == 403
     assert client.get("/api/lookup", params=ask).status_code == 200
     own = client.get("/api/lookup",
                      params={"name": "a.example.com"}).json()["resolver"]
-    for resolver in ("", own):
+    for resolver, status in (("", 200), (own, 403)):
         assert viewer_client.get("/api/lookup", params={
-            "name": "a.example.com", "resolver": resolver}).status_code == 200
+            "name": "a.example.com",
+            "resolver": resolver}).status_code == status
 
 
 def test_lookup_rejects_a_non_ip_resolver(client):

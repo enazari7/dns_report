@@ -878,7 +878,9 @@ def test_two_writers_never_share_a_temporary_file(deployment, monkeypatch):
                         lambda a, b: used.append(a) or real(a, b))
     settings.write(deployment.config, [("server", "name", "one")])
     settings.write(deployment.config, [("server", "name", "two")])
-    assert len(set(used)) == 2 and all(not os.path.exists(u) for u in used)
+    # Of each write the copy of the old file and the new one.
+    assert len(used) == len(set(used)) == 4
+    assert all(not os.path.exists(u) for u in used)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs Linux")

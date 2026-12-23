@@ -588,8 +588,12 @@ class Store:
         if not self.enabled or self._conn is None:
             return
         now = time.time()
-        seen = self._query("SELECT MAX(started_at) AS at FROM service_starts "
-                           "WHERE unit = ?", (RUNS,))
+        # The run before this one is the last that was written, not the one
+        # with the latest time: a clock that was far ahead for one run would
+        # be believed until that date.
+        seen = self._query("SELECT started_at AS at FROM service_starts "
+                           "WHERE unit = ? ORDER BY rowid DESC LIMIT 1",
+                           (RUNS,))
         last = seen[0]["at"] if seen else None
         self._judge_clock(now, last)
         known = last is not None and last <= now and not self._query(
@@ -732,9 +736,10 @@ class Store:
         """Write some minutes at once, and fold what is older than a day.
 
         Rows "from the future" are what a clock that was ahead and has been
-        put right leaves behind: they go. `prune` is False for a while after
-        the clock jumped ahead, so that a wrong clock cannot throw away the
-        week before it.
+        put right leaves behind: they go. `prune` is False for as long as the
+        clock is not to be trusted, and then nothing goes at all: ahead, it
+        would throw away the week before it, and behind, as at a boot before
+        the time is set, the newest days.
         """
         if not self.enabled or self._conn is None:
             return
@@ -747,11 +752,10 @@ class Store:
                  for r in rows for f in FIELDS if r.get(f) is not None]
         try:
             with self._lock, self._conn:        # one transaction
-                for table in ("samples", "samples_5m"):
+                for table in (("samples", "samples_5m", "sample_peaks")
+                              if prune else ()):
                     self._conn.execute(f"DELETE FROM {table} WHERE ts > ?",
                                        (newest + 300,))
-                self._conn.execute("DELETE FROM sample_peaks WHERE ts > ?",
-                                   (newest + 300,))
                 self._conn.executemany(
                     f"INSERT OR REPLACE INTO samples({cols}) VALUES ({marks})",
                     [(r["ts"], *(r.get(f) for f in FIELDS)) for r in rows])
@@ -1208,9 +1212,10 @@ class Store:
             "DELETE FROM service_starts WHERE started_at < ? AND started_at < "
             "(SELECT MAX(started_at) FROM service_starts AS s "
             "WHERE s.unit = service_starts.unit)", (cutoff,))
-        # Resolved events are kept longer - they are the thing you look back at.
+        # Resolved events are kept longer - they are the thing you look back
+        # at. Counted from their end: one that was open for months is news.
         cur = self._exec(
-            "DELETE FROM events WHERE resolved_at IS NOT NULL AND started_at < ?",
+            "DELETE FROM events WHERE resolved_at < ?",
             (now - max(self.retention_days, 60) * 86400,))
         out["events"] = cur.rowcount if cur is not None else 0
         # The registry is tiny and its whole value is being long-lived, but drop

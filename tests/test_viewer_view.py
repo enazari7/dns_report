@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import pathlib
 import re
 import time
@@ -628,3 +629,205 @@ def test_a_difference_from_the_server_of_before_is_not_kept_nor_shown(setup):
     seen = json.dumps(viewer.Filter(setup).view("overview", told, False))
     assert "peer:diverged" in seen and OLD not in seen
     dash.store.close()
+
+
+# --------------------------------------------------------------------------
+# what the read-only account sends comes back as it was
+# --------------------------------------------------------------------------
+
+def _asks(c, dig, value: str) -> dict[str, str]:
+    """Everything this account can send a value with, and the answers, the
+    value itself written VALUE and without what differs between any two."""
+    from smartdns_dash import probe
+    is_ip = value.replace(".", "").isdigit() or ":" in value
+
+    def resolve(name, resolver, timeout=3.0, port=0):
+        return {"addresses": [value] if is_ip else [], "error": None,
+                "resolver": resolver}
+    probe.resolve_via, real = resolve, probe.resolve_via
+    # A name of the caller's choice points where the caller wants it to.
+    dig.answers = {("points.example.org", "A"): [value],
+                   ("points.example.org", "HTTPS"): [f"1 {value}. alpn=h2"]}
+    c.app.state.dash.after_change()     # nothing is remembered of before
+    out = {}
+
+    def ask(what, method, path, **kw):
+        r = getattr(c, method)(path, headers=c.h, **kw)
+        out[what] = f"{r.status_code} {r.text}"
+    try:
+        ask("lookup", "get", "/api/lookup", params={"name": value})
+        ask("lookup of what points to it", "get", "/api/lookup",
+            params={"name": "points.example.org"})
+        ask("lookup's resolver", "get", "/api/lookup",
+            params={"name": "a.example.org", "resolver": value})
+        ask("probe", "post", "/api/probe", json={"domain": value})
+        ask("probe of what points to it", "post", "/api/probe",
+            json={"domain": "points.example.org"})
+        ask("probe's resolver", "post", "/api/probe",
+            json={"domain": "a.example.org", "resolver": value})
+        ask("pasted", "post", "/api/peer/paste",
+            json={"text": f"a.example\n{value}\n{value} b.example\n"})
+        ask("pasted name", "post", "/api/peer/paste",
+            json={"text": "a.example", "peer_name": f"x {value}"})
+        ask("client", "get", f"/api/client/{value}")
+        ask("triage", "get", "/api/triage", params={"client_ip": value})
+        ask("traffic", "get", "/api/traffic", params={"client_ip": value})
+        ask("watch", "post", "/api/watch", json={"client_ip": value})
+        ask("watched", "get", "/api/watch")
+        # As the live stream has it: made anew for each status.
+        dash = c.app.state.dash
+        dash.status_cache = dash._status_once()
+        ask("status", "get", "/api/status")
+        ask("watch nothing", "post", "/api/watch", json={"client_ip": ""})
+        dash.status_cache = dash._status_once()
+        ask("feed", "get", "/api/feed", params={"sni": value})
+        ask("feed of a client", "get", "/api/feed",
+            params={"client_ip": value})
+        ask("registry", "get", "/api/registry", params={"contains": value})
+        ask("audit by whom", "get", "/api/audit", params={"who": value})
+        ask("audit of what", "get", "/api/audit", params={"action": value})
+        ask("backup", "get", "/api/backups/diff", params={"name": value})
+        ask("log", "get", f"/api/logs/{value}")
+        ask("not theirs", "get", f"/api/activity/jobs/{value}")
+        ask("last stop", "get", f"/api/services/{value}/last-stop")
+        ask("refused change", "post", "/api/domains/preview",
+            json={"action": "add", "domain": value})
+        ask("audit", "get", "/api/audit", params={
+            "who": "viewer", "limit": 5})
+    finally:
+        probe.resolve_via = real
+
+    def same(text: str) -> str:
+        text = re.sub(re.escape(value), "VALUE", text, flags=re.I)
+        text = re.sub(r'"(id|ts|age_s|ms|seq|mtime|first_ts|since|hours'
+                      r'|bytes|rows|updated|audit|uptime_s)":\s*[-\d.e]+',
+                      r'"\1":0', text)
+        # Of the text that was sent, and so another for each.
+        text = re.sub(r'"their_sha256":"\w+"', "", text)
+        return re.sub(r"(?<![\d.])\d{9,}\.\d+", "0", text)
+    return {k: same(v) for k, v in out.items()}
+
+
+@pytest.fixture
+def asking(setup, deployment, stub_dig, monkeypatch):
+    """The read-only account, on a server that answers and probes nothing."""
+    from fastapi.testclient import TestClient
+
+    from smartdns_dash import probe
+    from smartdns_dash.app import create_app
+    setup.probe_enabled = True
+    for name in ("tls_with_sni", "http_with_host"):
+        monkeypatch.setattr(probe, name, lambda *a, **k: {
+            "ok": False, "error": "refused"})
+    monkeypatch.setattr(probe, "tcp_connect", lambda host, port, t=0: {
+        "port": port, "open": False, "ms": 0, "error": "refused"})
+    monkeypatch.setattr(probe, "_public", lambda a: False)
+    with TestClient(create_app(setup)) as c:
+        dash = c.app.state.dash
+        monkeypatch.setattr(dash.console, "run", lambda *a, **k: "")
+        _signed_in(c, "viewer", deployment.viewer_password)
+        yield c
+
+
+@pytest.mark.parametrize("withheld, other", [
+    ("192.0.2.61", "192.0.2.161"),              # this server's
+    ("192.0.2.66", "192.0.2.166"),              # the other one's
+    ("203.0.113.99", "203.0.113.98"),           # on the allow-list
+    ("192.0.2.202", "192.0.2.212"),             # the trusted proxy
+    ("2001:db8::61", "2001:db8::62"),
+    ("peerhost9.example.net", "peerhost8.example.net")])
+def test_no_answer_tells_a_withheld_value_from_another(
+        asking, stub_dig, withheld, other):
+    """The read-only account may send any value with any request. Were the
+    answer another one for a value that is withheld, it could ask for them
+    one by one."""
+    a, b = (_asks(asking, stub_dig, v) for v in (withheld, other))
+    told = {}
+    for k in a:
+        if a[k] != b[k]:
+            n = len(os.path.commonprefix([a[k], b[k]]))
+            told[k] = (a[k][max(0, n - 60):n + 60], b[k][max(0, n - 60):n + 60])
+    assert told == {}, "\n".join(f"{k}: {v}" for k, v in told.items())
+    # It was asked something, and the value came back as it was sent.
+    assert "VALUE" in a["pasted name"]
+    if ":" not in withheld:
+        assert "VALUE" in a["pasted"]
+        assert a["lookup"].startswith("200") and "VALUE" in a["lookup"]
+        assert a["probe"].startswith("200") and "VALUE" in a["probe"]
+        assert "VALUE" in a["audit"]
+    if withheld[0].isdigit():
+        assert "VALUE" in a["watched"] and "VALUE" in a["client"]
+        assert "VALUE" in a["status"]
+
+
+def test_many_pasted_addresses_come_back_as_they_were(asking):
+    import ipaddress
+    sent = sorted(str(a) for net in ("192.0.2.0/24", "198.51.100.0/24",
+                                     "203.0.113.0/24")
+                  for a in ipaddress.ip_network(net))
+    r = asking.post("/api/peer/paste", headers=asking.h,
+                    json={"text": "\n".join(sent)}).json()
+    assert r["only_theirs"] == sent and r["their_count"] == len(sent)
+
+
+def test_what_is_ours_is_hidden_also_beside_the_same_value_from_the_caller(
+        asking, setup, stub_dig, monkeypatch):
+    """By its place in the answer, not by its value."""
+    from smartdns_dash.sources import dnsdist as dd
+    monkeypatch.setattr(dd, "dig", lambda name, server, qtype="A", **k: {
+        "error": f"communications error to {server}#53: refused",
+        "server": server, "qtype": qtype, "answers": []})
+    with open(setup.domains, "a") as fh:
+        fh.write("192.0.2.61\n")
+    r = asking.get("/api/lookup", params={"name": "192.0.2.61"}).json()
+    assert r["name"] == r["matched_suffix"] == "192.0.2.61"
+    assert r["dig"]["A"]["server"] == "•••" and r["resolver"] == ""
+    assert "192.0.2.61" not in json.dumps([r["dig"], r["warnings"]])
+    # The answer of a name this server answers for is its own.
+    monkeypatch.setattr(dd, "dig", lambda name, server, qtype="A", **k: {
+        "error": None, "server": server, "qtype": qtype,
+        "answers": ["192.0.2.61"]})
+    r = asking.get("/api/lookup", params={"name": "sg.msdkfaas.com"}).json()
+    assert r["spoofed_now"] is True and "192.0.2.61" not in json.dumps(r)
+    # A name of the other server that nobody sent, and the names of the two.
+    setup.name = "192.0.2.62"
+    setup.peer_name = "192.0.2.66"
+    r = asking.post("/api/peer/paste", headers=asking.h, json={
+        "text": "192.0.2.62\n192.0.2.66"}).json()
+    assert (r["my_name"], r["their_name"]) == ("•••", "•••")
+    assert r["only_theirs"] == ["192.0.2.62", "192.0.2.66"]
+    assert "192.0.2.6" not in json.dumps(r["message"])
+    # The list itself is the one that every account sees, as it sees it.
+    listed = {e["suffix"] for e in asking.get("/api/domains").json()["entries"]}
+    assert set(r["only_mine"]) == listed and "192.0.2.61" in listed
+
+
+def test_what_a_client_asked_for_is_shown_as_it_is(setup, deployment):
+    """An own machine is a client too: names it asks for would tell."""
+    from smartdns_dash import viewer
+    from smartdns_dash.sources import sniproxy_log
+    f = viewer.Filter(setup)
+    f.refresh()
+    rows = [sniproxy_log.parse_line(
+        f"2026-08-02 15:17:14 {ip}:39460 -> 192.0.2.46:443 -> "
+        f"192.0.2.66:443 [{name}] 4363/4363 bytes tx 1628/1628 bytes rx "
+        "0.751 seconds")
+        for ip, name in ((CLIENT, "peerhost9.example.net"),
+                         (CLIENT, "peerhost8.example.net"))]
+    a, b = f.view("feed", {"rows": rows}, refresh=False)["rows"]
+    assert {**b, "sni": 0, "raw": 0} == {**a, "sni": 0, "raw": 0}
+    assert a["raw"].replace("peerhost9", "peerhost8") == b["raw"]
+    for r in (a, b):
+        assert CLIENT in r["raw"] and r["sni"] in r["raw"]
+        assert "192.0.2" not in json.dumps(r)
+    asked = {"client_ip": CLIENT, "proxied": [], "unproxied": [
+        {"name": "peerhost9.example.net", "matched_suffix": None}],
+        "error": "cannot connect to 192.0.2.64:5199"}
+    for kind, data in (("unproxied", asked),
+                       ("watch", {"client_ip": CLIENT, "cache": asked}),
+                       ("client", {"proxy_rows": [], "grepq": asked})):
+        said = json.dumps(f.view(kind, data, refresh=False))
+        assert "peerhost9.example.net" in said and "192.0.2.64" not in said
+    assert f.view("overview", {"failing": [
+        {"sni": "peerhost9.example.net"}]}, refresh=False) == {
+            "failing": [{"sni": "peerhost9.example.net"}]}

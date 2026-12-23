@@ -907,12 +907,16 @@ smartdns-dashboard/
 │   ├── conftest.py             a throwaway deployment per test
 │   ├── test_parsers.py         reference inputs for every text format
 │   ├── test_guards.py          the write path, one test per guard
+│   ├── test_whole_list.py      the list is the old one or the new one, whenever
+│   │                           a write is cut off
 │   ├── test_core_paths.py      apply, both servers, restore: what is refused
 │   ├── test_restore_plan.py    restoring a backup through a preview
 │   ├── test_app.py             HTTP surface, auth, CSRF, i18n
 │   ├── test_routes.py          every changing route: its CSRF token and its role
 │   ├── test_sessions.py        signing in and out, and the sign-in limit
 │   ├── test_viewer_view.py     what the read-only account is shown
+│   ├── test_reads.py           the same answers from the shared reading functions
+│   ├── test_odd_input.py       input that no page sends: 400, not 500
 │   ├── test_process_calls.py   how many processes a page load starts
 │   ├── test_config_and_ports.py  port safety, proxy handling, allow-list
 │   ├── test_store_and_alerts.py  history, retention, rules, notifiers
@@ -920,6 +924,7 @@ smartdns-dashboard/
 │   ├── test_features.py        roles, groups, charts, probe, metrics, triage
 │   ├── test_probe_decide.py    probe verdicts from canned measurements
 │   ├── test_report.py          the `report` command
+│   ├── test_ready.py           `doctor --ready`: every row, and that it only reads
 │   ├── test_demo.py            the demo feeds the app and cleans up
 │   ├── test_expose.py          outside access: every refusal, on and off
 │   ├── test_firewall.py        the dashboard's own ufw rules
@@ -930,14 +935,19 @@ smartdns-dashboard/
 │   ├── test_settings.py        the Settings panel, the trial and the way back
 │   ├── test_update.py          updating, and coming back from a bad release
 │   ├── test_health.py          the health checks, their schedule and alert rules
+│   ├── test_state_poll.py      the status poll when a part of it fails, after a
+│   │                           restart, and with a wrong clock
 │   ├── test_resources.py       what is used: reading it, keeping a week of it
 │   ├── test_live.py            what open pages are sent
 │   ├── test_ping.py            the ping monitor: numbers, verdicts, settings
 │   ├── test_activity.py        the activity log: recording, keeping, searching
 │   ├── test_read_on.py         a restart neither loses nor doubles a connection
+│   ├── test_recorded.py        what the log says it did not record, and cards
+│   │                           that go, come back or change
 │   ├── test_docs.py            examples, commands and routes in the docs are real
 │   ├── test_installer.py       install.py integrity and non-interactive flags
 │   ├── frontend.test.mjs       the page's scripts, with a pretend page (node)
+│   ├── dom.mjs                 the small document that pretend page is made of
 │   ├── installer_sandbox.sh    the real installer, as root, in a throwaway box
 │   ├── peer_sandbox.sh         two real installs, paired, one change on both
 │   └── capture_sandbox.sh      the activity log's capture opened for real

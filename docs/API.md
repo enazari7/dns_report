@@ -160,7 +160,14 @@ Every component's state. Also pushed over SSE every `status_ms`.
 A service's `state` can also be `unknown` (since 1.9.6): systemctl did not answer, which is not "down". Then the last known
 state stands for three looks; from the fourth on `unsure` is true, a warning says
 that the service could not be checked, and `healthy` is true only if it answers.
-`dnsdist.problem` is bilingual since 1.9.6.
+`back` (since 1.9.7): systemd last said that it does not run, but a process of it
+has started since, so it is `unknown` and not `down`.
+`dnsdist.problem` is bilingual since 1.9.6; `dnsdist.unsure` (since 1.9.7): the
+console has not answered in time since the start, which is not called a problem yet.
+
+When the state cannot be read at all the answer is only `{ts, error}` (since 1.9.7
+also in the stream). After four looks in a row that is the alert `dashboard:status`,
+and `/metrics` leaves out what it does not know.
 
 `smartdns-dashboard status --json` carries the same block as `logs`,
 and one for the ping targets and their last hour (since 1.9.0):
@@ -255,7 +262,8 @@ session without an open `/events` stream loses its watch after 30 seconds.
 
 The combined debugging view: `proxy_rows` (what sniproxy routed) plus `grepq`
 (what went upstream), with `seen_in_proxy_log` cross-referenced per name, plus
-the bilingual `permitted_hint`.
+the bilingual `permitted_hint`. A name's `first_seen` is of anybody who asked for it;
+`client_seen` (since 1.9.7) is when this client did.
 
 ---
 
@@ -417,8 +425,9 @@ is not on the internet is not probed.
 
 The probe returns `{enabled, reachable, message, paste_hint}`, and with a peer
 configured its `host` and `name`. The other two return `{only_mine,
-only_theirs, both, in_sync, my_count, their_count, message}` with a bilingual
-`message`.
+only_theirs, both, in_sync, same_file, my_count, their_count, message}` with a
+bilingual `message`. `same_file` (since 1.9.7): not only the same names, but the
+same file. The probe also has `compared`, as in `GET /api/settings` below.
 
 ---
 
@@ -570,7 +579,9 @@ numbers are of the log's own day, which starts at midnight UTC (`basis: "log"`,
 update are still being counted. `why` says why the numbers are of the
 log's day: `old` (a day begun by an older version) or `archived` (yesterday was
 archived early; since 1.9.6). New problem codes since 1.9.6: `read_back` and
-`left_out` (connections from while nothing was recorded) and `clock`.
+`left_out` (connections from while nothing was recorded) and `clock`; since 1.9.7:
+`no_card` (a network card that cannot be recorded on) and `unmatched`. `unmatched`
+is also a list beside `addresses`: what dnsdist listens on and no card has now.
 
 `losses`, for the operator only (since 1.9.2): what the recorder could not keep
 since it started (`kernel_drops`, `dropped`, `late`, `not_kept` and, since
@@ -625,7 +636,10 @@ search when it starts a new one.
 Since 1.9.5 a result has `warnings`, texts in both languages, when a day beside
 the range could not be read, and a name's profile has `notes` on what its numbers
 count; since 1.9.6 the rows and a time slice have `notes` on what is not in the
-log yet. A day inside the range that cannot be read is an error.
+log yet. Since 1.9.7 profiles have those notes too, and the CSV begins with them;
+they also name the time before the recording began, days without anything, and the
+time of a network card that was not recorded. A day inside the range that cannot be
+read is an error.
 
 400 on a bad view, address, name or range.
 
@@ -718,7 +732,11 @@ the peer and its last test.
 api_min_version, method, pairing, offer, test, compares, compared}`. `compares`
 says whether the two lists are compared by themselves; `compared` is the last
 time they were: `{ts, age_s, in_sync, same_file, only_here, only_there, unknown,
-failed: {ts, age_s, reason}}` or `null` (since 1.9.6). `method` is how this server
+failed: {ts, age_s, reason}, auto, next_at}` or `null` (since 1.9.6); its `ts` is
+`null` when they were not since the start or since a change here. Since 1.9.7 `auto`
+is the last one made without being asked for, also over a restart: the same numbers,
+`stale` when one of the lists was written since, and `failed`, a later try that did
+not work; `next_at` is about when the next one is. `method` is how this server
 reaches the other one: `api` (paired), `ssh` (not paired) or `none`.
 `pairing` is `{port, scheme, hostname, public_ip, since, added_allow}` or
 `null`; `offer` is `{until}` while an offer to pair is open, else `null`.
@@ -743,8 +761,11 @@ router). `last_trial` is `{id, outcome, by, ts}` or `null`.
 ```
 
 What is left out stays as it is. Returns `{notes, restart, on_trial, diff,
-locks_out, listen, port, scheme, proxy_trusted, allow_ips}` and changes nothing.
+locks_out, peer_note, listen, port, scheme, proxy_trusted, allow_ips}` and changes
+nothing.
 `locks_out` is your own address if it could not connect any more, else `null`.
+`peer_note` (since 1.9.7) says, in both languages, that the paired server is not on
+the new list, so that its calls would be refused; else `null`.
 The refusals are those of `reconfigure --listen`. Before 1.5.1 the body had a
 `what`.
 
