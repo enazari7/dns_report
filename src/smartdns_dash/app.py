@@ -742,10 +742,12 @@ def create_app(cfg: Config) -> FastAPI:
                                 i18n.PROBE_RESOLVER)
         # The read-only account is not told that an address is one of this
         # server's own (viewer.py): it is an address like any other then.
+        # Nor is anything of the two servers looked at from the inside for it.
+        ro = is_viewer(sess)
         result = await asyncio.to_thread(
             probemod.probe, name, resolver, probemod.EXTRA_PORTS,
-            cfg.probe_timeout,
-            {cfg.spoof_ip} if is_viewer(sess) else cfg.self_ips())
+            cfg.probe_timeout, {cfg.spoof_ip} if ro else cfg.self_ips(),
+            await asyncio.to_thread(seen.servers) if ro else frozenset())
         pf = await asyncio.to_thread(dom.parse, cfg.domains)
         result["matched_suffix"] = dom.match_suffix(name, pf)
         result["already_listed"] = bool(result["matched_suffix"])

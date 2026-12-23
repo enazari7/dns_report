@@ -27,12 +27,16 @@ field and never by its value: if it changed with the value, the answer would
 say which values are withheld. For the same reason no answer says of such a
 value whether it is one of this server's, and the names of the allow-list,
 which every account sees, are the same in every answer.
+
+One thing the DNS says is not given back: an address that is not one of the
+internet reads MARK, whether it is ours or anybody's.
 """
 
 from __future__ import annotations
 
 import ipaddress
 import re
+import socket
 import threading
 import time
 from collections.abc import Iterable
@@ -58,6 +62,13 @@ QUIET_ACTIONS = ("settings:access", "settings:peer", "settings:identity",
 # that was added or taken out. What was said about the other server goes: it
 # may be one this server is no longer paired with.
 PEER_ACTIONS = ("mirror:", "sync:", "preview:sync", "domains/apply-both")
+
+# What the read-only account can do itself, by the name it is written down
+# under. What it was refused elsewhere has no target and says no more than
+# that. Not "every row under its name": before, the name may have been an
+# operator's.
+OWN_ACTIONS = frozenset({"probe", "health-check", "login", "logout",
+                         "peer-paste", "watch", "logs"})
 
 FAILED = i18n.M("Failed. The reason is not shown to the read-only account.",
                 "ناموفق. دلیلش به حساب فقط‌خواندنی نشان داده نمی‌شود.")
@@ -287,6 +298,22 @@ class Filter:
                 keep.append(v)
         return tuple(sorted(set(keep), key=lambda v: (-len(v), v)))
 
+    def servers(self) -> frozenset[str]:
+        """The IPv4 addresses of this server and of the other one, but the
+        one clients are sent to. Blocking: from a thread."""
+        cfg = self.cfg
+        words = {*cfg.self_ips(), *self._theirs()}
+        host = str(cfg.peer_host or "").strip()
+        if host and not is_address(host):
+            try:
+                words |= {i[4][0] for i in socket.getaddrinfo(
+                    host, None, socket.AF_INET)}
+            except (OSError, UnicodeError):
+                pass
+        ips = {_address(w.removesuffix("/32")) for w in words}
+        return frozenset(str(ip) for ip in ips - {
+            None, _address(str(cfg.spoof_ip or ""))})
+
     def _hiders(self) -> tuple[_Hider, _Hider]:
         """(for every text, for the service logs)."""
         values = self.values()
@@ -421,14 +448,22 @@ def _probe(f: Filter, d: dict) -> dict:
     return out
 
 
-def _no_address(f: Filter, x: Any) -> Any:
+def _no_address(f: Filter, x: Any, but_global: bool = False) -> Any:
     """`x` without any address at all, but the public one: for what was
-    written about another server, which may be one of before."""
+    written about another server, which may be one of before.
+
+    `but_global`: those of the internet stay. For what the DNS says: an
+    internal address is left out whether it is ours or not, else a name that
+    points to it would tell which."""
     public = _address(str(f.cfg.spoof_ip or ""))
 
     def out(m: re.Match) -> str:
         ip = _address(m[1])
-        return m[0] if ip is None or ip == public else _THEIRS
+        if ip is None or ip == public or (
+                but_global and ip.is_global
+                and not getattr(ip, "is_site_local", False)):
+            return m[0]
+        return _THEIRS
     return f._walk(x, lambda s: _AROUND.sub(MARK, _ADDRESS.sub(out, s)))
 
 
@@ -437,13 +472,15 @@ def _audit(f: Filter, d: dict) -> dict:
     for e in d.get("entries") or []:
         e = {**e, "actor_ip": ""}
         action, actor = str(e.get("action") or ""), str(e.get("actor") or "")
-        if actor and actor == f.cfg.viewer_username:
+        if (actor and actor == f.cfg.viewer_username
+                and action in OWN_ACTIONS):
             # What this account did: the name is the one it sent. What a probe
             # said names addresses that are not this server's to hide, and
             # may be its own: then none is shown, whichever it is.
             rows.append({**e, "action": Sent(action),
                          "target": Sent(e.get("target") or ""),
-                         "detail": _no_address(f, e.get("detail") or "")})
+                         "detail": _no_address(f, e.get("detail") or ""),
+                         "diff": ""})
             continue
         if actor.startswith("peer:"):
             e["actor"] = _no_address(f, actor)
@@ -550,17 +587,22 @@ def _feed(f: Filter, d: Any) -> Any:
 
 def _lookup(f: Filter, d: dict) -> dict:
     """The name is the caller's, and so is what it points to in the DNS,
-    unless this server answers for it. What the resolver said when it failed
-    is this server's. That an address is one of this server's, the route does
-    not say."""
+    unless this server answers for it; but of the addresses only those of the
+    internet. What the resolver said when it failed is this server's. That an
+    address is one of this server's, the route does not say."""
     listed = bool(d.get("matched_suffix"))
     # Only then the first warning quotes why (and none the name).
     quoted = listed and d.get("spoofed_now") is None
+
+    def answers(a: dict) -> Any:
+        # An older dig writes an HTTPS record as hex, addresses and all.
+        got = [MARK if s.startswith("\\#") else s
+               for s in _no_address(f, a["answers"], but_global=True)]
+        return got if listed else Sent(got)
     return {**d, "resolver": "",
             **{k: Sent(d.get(k)) for k in (
                 "name", "matched_suffix", "verdict", "covering_candidates")},
-            "dig": {q: {**a, "answers": a["answers"] if listed
-                        else Sent(a["answers"])}
+            "dig": {q: {**a, "answers": answers(a)}
                     for q, a in (d.get("dig") or {}).items()},
             "warnings": (d.get("warnings") if quoted
                          else Sent(d.get("warnings")))}
@@ -568,7 +610,9 @@ def _lookup(f: Filter, d: dict) -> dict:
 
 def _probed(f: Filter, d: dict) -> dict:
     """What a name and the server behind it say on the internet. Ours is
-    only which resolver was asked, and what it said when it failed."""
+    only which resolver was asked, and what it said when it failed. Addresses
+    as in _lookup: the resolver may be one that knows internal names."""
+    d = {**_no_address(f, d, but_global=True), "name": d.get("name")}
     found = d.get("resolve") or {}
     return {**{k: Sent(v) for k, v in d.items()},
             "resolve": {**found, "addresses": Sent(found.get("addresses"))},
