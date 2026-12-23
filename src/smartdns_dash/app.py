@@ -1070,6 +1070,10 @@ def create_app(cfg: Config) -> FastAPI:
         got = await asyncio.to_thread(
             recent.get, ("peer-probe", cfg.peer_enabled, cfg.peer_name,
                          *state._peer_args()), peer_probe)
+        # Not from that moment: how the two lists compared is known here.
+        got = {**got, "compared": (
+            await asyncio.to_thread(state.last_comparison)
+            if got["enabled"] else None)}
         return await shown(sess, "peer_probe", got)
 
     def peer_probe() -> dict:
@@ -1294,10 +1298,10 @@ def create_app(cfg: Config) -> FastAPI:
                     cfg.domains).normalized():
                 out["error"] = i18n.MIRROR_DIVERGED
                 # Seen just now: the alert need not wait for a compare.
-                state.last_peer_diff = {
+                state.note_diff({
                     **peermod.compare(cfg.domains, peer_text,
                                       cfg.display_name, cfg.peer_name),
-                    "compared_at": time.time()}
+                    "compared_at": time.time()})
                 return out, "refused"
 
             if link:
@@ -1398,6 +1402,10 @@ def create_app(cfg: Config) -> FastAPI:
             if not out["ok"] and peer.get("state") in ("changed", "unknown"):
                 # The peer has, or may have, the new list; this one may not.
                 await asyncio.to_thread(state.note_split, plan, peer["state"])
+            elif out["ok"]:
+                # They were the same, to the byte, and got the same change.
+                await asyncio.to_thread(state.other_has, hashlib.sha256(
+                    dom.to_bytes(plan.rendered)).hexdigest())
         finally:
             state.write_lock.release()
 
@@ -1421,15 +1429,6 @@ def create_app(cfg: Config) -> FastAPI:
         out["can_sync"] = bool(
             out["refused"] and peerapi.link_of(cfg) and out["error"] in (
                 i18n.MIRROR_FILES_DIFFER, i18n.MIRROR_DIVERGED))
-        if out["ok"] and state.last_peer_diff:
-            # They were the same, to the byte, and got the same change.
-            sha = hashlib.sha256(dom.to_bytes(plan.rendered)).hexdigest()
-            state.last_peer_diff = {
-                **{k: v for k, v in state.last_peer_diff.items()
-                   if k != "split"},
-                "in_sync": True, "only_mine": [], "only_theirs": [],
-                "my_sha256": sha, "their_sha256": sha,
-                "compared_at": time.time()}
         state.status_cache = await asyncio.to_thread(state._status_once)
         return out
 
@@ -1583,6 +1582,11 @@ def create_app(cfg: Config) -> FastAPI:
         who, ip = actor(sess, request)
         try:
             out = await asyncio.to_thread(sync_now, plan, link, who)
+            if out["ok"]:
+                # What was read there, or what was written there.
+                await asyncio.to_thread(
+                    state.other_has, plan.file_sha256
+                    if plan.direction == "push" else plan.peer_sha256)
         except (peermod.PeerError, OSError) as exc:
             out = {"ok": False, "state": "unknown", "steps": [],
                    "error": i18n.mirror_stopped(exc)}
@@ -1610,9 +1614,9 @@ def create_app(cfg: Config) -> FastAPI:
             actor_ip=ip, detail=detail[:2000], diff=plan.diff,
             backup=os.path.basename(out.get("backup") or "")
             if plan.direction == "pull" else "")
-        if out["ok"]:
-            state.last_peer_diff = None
-        if out["ok"] or out.get("state") != "unchanged":
+        if not out["ok"] and out.get("state") != "unchanged":
+            await asyncio.to_thread(state.comparisons.outdated,
+                                    state._peer_args())
             state.compare_soon()
         state.status_cache = await asyncio.to_thread(state._status_once)
         return {**out, "outcome": outcome, "direction": plan.direction,

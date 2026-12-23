@@ -377,14 +377,23 @@ def _settings(f: Filter, d: dict) -> dict:
     return d
 
 
+def _compared(c: Any) -> dict | None:
+    """How the two lists compared, without why a try did not work."""
+    if not isinstance(c, dict):
+        return None
+    c = {**c}
+    if c.get("failed"):
+        c["failed"] = {k: c["failed"].get(k) for k in ("ts", "age_s")}
+    if c.get("auto"):
+        c["auto"] = _compared(c["auto"])
+    return c
+
+
 def _peer(f: Filter, p: dict) -> dict:
     """That there is another server, its name if that is no address,
     whether it answered the last test, and how the two lists compared: that
     it failed, but not why."""
-    test, compared = p.get("test"), p.get("compared")
-    if isinstance(compared, dict) and compared.get("failed"):
-        compared = {**compared, "failed": {
-            k: compared["failed"].get(k) for k in ("ts", "age_s")}}
+    test = p.get("test")
     name = str(p.get("name") or "")
     return {
         "enabled": bool(p.get("enabled")),
@@ -397,7 +406,7 @@ def _peer(f: Filter, p: dict) -> dict:
         "test": ({"ok": bool(test.get("ok")), "ts": test.get("ts"),
                   "age_s": test.get("age_s")}
                  if isinstance(test, dict) else None),
-        "compared": compared if isinstance(compared, dict) else None,
+        "compared": _compared(p.get("compared")),
         "compares": bool(p.get("compares")),
         "withheld": True,
     }
@@ -407,6 +416,8 @@ def _probe(f: Filter, d: dict) -> dict:
     name = str(d.get("name") or "")
     out = {k: v for k, v in d.items() if k not in ("host", "method")}
     out["name"] = "" if is_address(name) else name
+    if "compared" in out:
+        out["compared"] = _compared(out["compared"])
     return out
 
 

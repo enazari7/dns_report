@@ -1783,13 +1783,333 @@ def test_no_sync_is_offered_without_a_pairing_or_after_a_failure(
 
 def test_the_card_forgets_a_failed_try_once_the_two_were_compared(paired):
     """An hourly look failed, and then "Apply to both" went well: that
-    compared them, and the older failure says nothing any more."""
-    state = paired.a.state
+    compared them, and the older failure says nothing any more. A failure
+    after a comparison is said, whatever the clock did in between."""
+    b = paired.b
+    b.state.peer_diff()
+    there = paired.net.at.pop((A_ADDR, A_PORT))
+    # The clock was wrong until now, by a day.
+    b.state.last_peer_diff["compared_at"] += 86400
+    with pytest.raises(peermod.PeerError):
+        b.state.peer_diff()
+    got = _card(b)["compared"]
+    assert got["in_sync"] is True and got["age_s"] == 0
+    assert "cannot reach" in got["failed"]["reason"]["en"]
+    paired.net.at[(A_ADDR, A_PORT)] = there
+    # And a failure of tomorrow is over all the same.
+    b.state.peer_diff_failed["ts"] += 86400
+    assert _apply_both(paired)["ok"]
+    assert "failed" not in _card(b)["compared"]
+
+
+# --------------------------------------------------------------------------
+# the last comparison that nobody asked for (1.9.7)
+# --------------------------------------------------------------------------
+
+def _by_itself(side) -> dict | None:
+    """The hour is up, the poller looks, and this is what the card says."""
+    _settled(side)
+    side.state._compare_at = 0
+    try:
+        side.state._recheck_peer()
+    except peermod.PeerError:
+        pass
+    return _card(side)["compared"]["auto"]
+
+
+def _again(side):
+    """The dashboard after a restart. To be closed."""
+    from smartdns_dash.state import AppState
+    return AppState(load(side.cfg.path))
+
+
+def _warned(state) -> list[dict]:
+    return [f for f in state.overview()["server"]["findings"]
+            if f["id"] == "peer:not-compared"]
+
+
+def _hour(state, n: float = 1) -> None:
+    """As if everything that is kept had happened `n` hours earlier."""
+    kept = state.comparisons._kept
+    for k in ("since", "worked", "counted"):
+        if kept[k] is not None:
+            kept[k] -= n * 3600
+    for k in ("good", "failed"):
+        if kept[k]:
+            kept[k]["ts"] -= n * 3600
+    state.comparisons._write()
+
+
+def test_the_last_automatic_comparison_is_kept_over_a_restart(paired):
+    a, b = paired.a, paired.b
+    assert (_card(a)["compared"] or {}).get("auto") is None
+    auto = _by_itself(a)
+    assert {k: auto[k] for k in ("in_sync", "same_file", "only_here",
+                                 "only_there", "stale")} == {
+        "in_sync": True, "same_file": True, "only_here": 0, "only_there": 0,
+        "stale": False}
+    assert 0 <= auto["age_s"] < 60 and "failed" not in auto
+    path = a.state.comparisons.path
+    assert os.stat(path).st_mode & 0o777 == 0o600
+    assert paired.secret not in pathlib.Path(path).read_text()
+    # Somebody presses Compare: that is not the automatic one.
+    b.domains.write_text(b.domains.read_text() + NEW + "\n")
+    _hour(a.state)
+    ts = _card(a)["compared"]["auto"]["ts"]
+    assert a.client.get("/api/peer/diff").json()["in_sync"] is False
+    got = _card(a)["compared"]
+    assert got["in_sync"] is False and got["ts"] > ts
+    assert got["auto"]["ts"] == ts and got["auto"]["in_sync"] is True
+
+    new = _again(a)
+    try:
+        shown = new.last_comparison()
+        assert shown["ts"] is None and shown["auto"]["ts"] == ts
+        assert 3500 < shown["auto"]["age_s"] < 3700
+        # The next one is of the list as it is now.
+        new._compare_at = 0
+        new._compare_due = True
+        new._recheck_peer()
+        shown = new.last_comparison()["auto"]
+        assert (shown["in_sync"], shown["only_there"]) == (False, 1)
+    finally:
+        new.store.close()
+
+
+def test_a_try_that_failed_leaves_the_last_one_that_worked(paired):
+    a = paired.a
+    ts = _by_itself(a)["ts"]
+    there = paired.net.at.pop((B_ADDR, B_PORT))
+    auto = _by_itself(a)
+    assert auto["ts"] == ts and auto["in_sync"] is True
+    assert "cannot reach" in auto["failed"]["reason"]["en"]
+    assert 0 <= auto["failed"]["age_s"] < 60
+    # The probe of the Compare page says the same, and not why to everybody.
+    got = a.client.get("/api/peer/probe").json()
+    assert got["reachable"] is False
+    assert got["compared"]["auto"]["failed"]["reason"] == \
+        auto["failed"]["reason"]
+    from smartdns_dash import viewer
+    f = viewer.Filter(a.cfg)
+    for kind in ("peer_probe", "settings"):
+        d = got if kind == "peer_probe" else a.client.get(
+            "/api/settings").json()
+        d = f.view(kind, d)
+        c = (d if kind == "peer_probe" else d["peer"])["compared"]
+        assert set(c["auto"]["failed"]) == set(c["failed"]) == {"ts", "age_s"}
+        assert c["auto"]["in_sync"] is True
+    # None that worked at all: only the failure.
+    a.state.comparisons._kept = None
+    auto = _by_itself(a)
+    assert auto["ts"] is None and auto["failed"]["ts"]
+    paired.net.at[(B_ADDR, B_PORT)] = there
+    assert "failed" not in _by_itself(a)
+
+
+def test_a_comparison_of_another_list_is_said_to_be_one(paired):
+    """A change here does not delete the last one: it is out of date."""
+    a, b = paired.a, paired.b
+    assert _by_itself(a)["stale"] is False
+    there = paired.net.at.pop((B_ADDR, B_PORT))
+    a.domains.write_text(a.domains.read_text() + "# by hand\n")
+    auto = _card(a)["compared"]["auto"]
+    assert auto["stale"] is True and auto["in_sync"] is True
+    new = _again(a)
+    new.store.close()
+    assert new.last_comparison()["auto"]["stale"] is True
+    paired.net.at[(B_ADDR, B_PORT)] = there
+    auto = _by_itself(a)
+    assert auto["stale"] is False and auto["same_file"] is False
+    # The other one took this list over, and says so.
+    p = b.client.post("/api/peer/sync/preview", headers=b.h,
+                      json={"direction": "pull"}).json()
+    assert b.client.post("/api/peer/sync/apply", headers=b.h, json={
+        "token": p["token"], "confirm": p["target"]}).json()["ok"]
+    for side in (a, b):
+        got = _card(side)["compared"]
+        assert got["same_file"] and got["auto"]["same_file"], side.cfg.name
+        assert got["auto"]["stale"] is False
+
+
+@pytest.mark.parametrize("how", ["both", "push"])
+def test_a_change_of_both_is_a_comparison_of_its_own(paired, how):
+    """Never compared before, and nobody is asked: they are the same."""
+    a, b = paired.a, paired.b
+    if how == "both":
+        b.state.last_peer_diff = None
+        assert _apply_both(paired)["ok"]
+        sides = (b,)
+    else:
+        a.domains.write_text(a.domains.read_text() + NEW + "\n")
+        p = a.client.post("/api/peer/sync/preview", headers=a.h,
+                          json={"direction": "push"}).json()
+        assert a.client.post("/api/peer/sync/apply", headers=a.h, json={
+            "token": p["token"], "confirm": p["target"]}).json()["ok"]
+        sides = (a, b)
+    for side in sides:
+        got = _card(side)["compared"]
+        for c in (got, got["auto"]):
+            assert c["ts"] and c["age_s"] < 60 and c["in_sync"]
+            assert c["same_file"] and c["only_here"] == c["only_there"] == 0
+        assert got["auto"]["stale"] is False
+
+
+def test_what_is_kept_is_of_this_other_server_only(paired):
+    a = paired.a
+    assert _by_itself(a)["in_sync"] is True
+    path = pathlib.Path(a.state.comparisons.path)
+    text = path.read_text()
+    old, a.cfg.peer_host = a.cfg.peer_host, "192.0.2.3"
+    assert (a.state.last_comparison() or {}).get("auto") is None
+    a.cfg.peer_host = old
+    assert a.state.last_comparison()["auto"]
+    # What cannot be read is none, and no error.
+    good = json.loads(text)
+    for bad in ("", "[]", "null", "{}", text[:40], json.dumps(
+            {**good, "since": float("nan")}), json.dumps(
+            {**good, "good": {"ts": "x"}}), json.dumps({**good, "args": 5})):
+        path.write_text(bad)
+        new = _again(a)
+        new.store.close()
+        assert (new.last_comparison() or {}).get("auto") is None, bad
+    path.write_text(text)
+    new = _again(a)
+    new.store.close()
+    assert new.last_comparison()["auto"]["in_sync"] is True
+    # Unpairing takes it away.
+    r = a.client.post("/api/settings/peer/unpair", headers=a.h)
+    assert r.status_code == 200 and not path.exists()
+    assert (r.json()["compared"] or {}).get("auto") is None
+
+
+def test_when_the_next_comparison_is(paired):
+    a = paired.a
+    a.state._compare_due = False
+    _settled(a)
+    a.state.peer_diff()
     now = time.time()
-    state.last_peer_diff = {"in_sync": True, "compared_at": now - 60}
-    state.peer_diff_failed = {"ts": now - 1800, "reason": "no answer"}
-    assert "failed" not in state.last_comparison()
-    state.peer_diff_failed = {"ts": now - 10, "reason": "no answer"}
-    assert state.last_comparison()["failed"]["reason"] == "no answer"
-    state.last_peer_diff = None
-    assert state.last_comparison()["failed"]["reason"] == "no answer"
+    due = now + a.state._compare_at - time.monotonic()
+    at = _card(a)["compared"]["next_at"]
+    # The first look of the poller after the hour is up.
+    assert due - 1 <= at <= due + a.state.PEER_RECHECK_S + 1
+    # They differ: at the next look.
+    paired.b.domains.write_text("other.example.net\n")
+    a.state.peer_diff()
+    assert _card(a)["compared"]["next_at"] <= now + a.state.PEER_RECHECK_S + 5
+    # Not where nothing is compared by itself.
+    a.cfg.peer_api_secret = ""
+    assert (a.state.last_comparison() or {}).get("next_at") is None
+
+
+def test_the_answer_says_whether_the_two_files_are_the_same(paired):
+    a, b = paired.a, paired.b
+    assert a.client.get("/api/peer/diff").json()["same_file"] is True
+
+    def pasted(text):
+        return a.client.post("/api/peer/paste", headers=a.h,
+                             json={"text": text}).json()
+    text = b.domains.read_text()
+    assert pasted(text)["same_file"] is True
+    got = pasted(text + "# a comment\n")
+    assert got["in_sync"] is True and got["same_file"] is False
+    assert pasted(text + NEW)["same_file"] is False
+
+
+class _Heard:
+    name = "heard"
+
+    def __init__(self):
+        from smartdns_dash.alerts import Notifier
+        Notifier.__init__(self)
+        self.got = []
+
+    def enabled(self):
+        return True
+
+    def send(self, event, lang="en"):
+        self.got.append(event["fingerprint"])
+        return True
+
+    def send_resolved(self, event, lang="en"):
+        return self.send(event, lang)
+
+
+def test_three_failed_hours_are_a_warning_and_no_message(paired):
+    a = paired.a
+    heard = _Heard()
+    a.state.notifiers = [heard]
+    _by_itself(a)
+    there = paired.net.at.pop((B_ADDR, B_PORT))
+    for n in (1, 2, 3):
+        assert _warned(a.state) == [], n
+        _hour(a.state)
+        for _ in range(4):              # several looks are one try
+            _by_itself(a)
+    [f] = _warned(a.state)
+    assert f["severity"] == "warning" and f["subject"] == "BRAVO"
+    assert "Three times" in f["detail"]["en"] and "سه بار" in f["detail"]["fa"]
+    for lang in ("en", "fa"):           # why is for the operator, elsewhere
+        assert B_ADDR not in f["detail"][lang]
+
+    def events() -> list[tuple]:
+        return [(e["id"], e["occurrences"])
+                for e in a.state.store.recent_events()
+                if e["fingerprint"] == "peer:not-compared"]
+    a.state._alerts_once(a.state._status_once())
+    assert len(events()) == 1
+
+    # After a restart it is the same one, before anything was tried again.
+    new = _again(a)
+    try:
+        assert len(_warned(new)) == 1
+        new._alerts_once(new._status_once())
+        assert events() == [(events()[0][0], 1)]
+        assert any(e["fingerprint"] == "peer:not-compared"
+                   for e in new.store.open_events())
+    finally:
+        new.store.close()
+
+    paired.net.at[(B_ADDR, B_PORT)] = there
+    _by_itself(a)
+    assert _warned(a.state) == []
+    a.state._alerts_once(a.state._status_once())
+    assert not any(e["fingerprint"] == "peer:not-compared"
+                   for e in a.state.store.open_events())
+    assert "peer:not-compared" not in heard.got
+
+
+def test_a_day_without_a_comparison_is_a_warning(paired):
+    a = paired.a
+    _by_itself(a)
+    # The dashboard was off for two days: no try has failed yet.
+    _hour(a.state, 48)
+    assert _warned(a.state) == []
+    paired.net.at.pop((B_ADDR, B_PORT))
+    _by_itself(a)
+    assert "24 hours" in _warned(a.state)[0]["detail"]["en"]
+    # Nobody is warned where nothing is compared, or not any more.
+    a.cfg.peer_enabled = False
+    assert _warned(a.state) == []
+    a.cfg.peer_enabled = True
+    assert len(_warned(a.state)) == 1
+    r = a.client.post("/api/settings/peer/unpair", headers=a.h)
+    assert r.status_code == 200 and _warned(a.state) == []
+
+
+def test_none_was_made_all_day_though_the_dashboard_ran(paired):
+    a = paired.a
+    _by_itself(a)
+    _hour(a.state, 25)
+    assert _warned(a.state) == []
+    a.state._started -= 25 * 3600
+    assert len(_warned(a.state)) == 1
+
+
+def test_a_new_pairing_starts_from_the_beginning(two):
+    _pair(two)
+    a = two.a
+    two.net.at.pop((B_ADDR, B_PORT))
+    for _ in range(2):
+        _by_itself(a)
+        _hour(a.state)
+    assert _warned(a.state) == []

@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import hashlib
 import json
+import math
 import os
 import random
 import socket
@@ -25,6 +27,7 @@ from typing import Any
 from . import (
     __version__,
     addresses,
+    comparisons,
     firewall,
     health,
     healthcenter,
@@ -368,6 +371,13 @@ class AppState:
         # A write to this server's list alone: the two are to be compared
         # once more (compare_soon).
         self._compare_due = False
+        # When _poll_peer looks again (time.monotonic()).
+        self._peer_look = 0.0
+        self._started = time.monotonic()
+        # The ones nobody asked for, over a restart too.
+        self.comparisons = comparisons.Comparisons(
+            os.path.join(os.path.dirname(cfg.history_path) or ".",
+                         "peer-compared.json"), read_only)
         self.peer_test: dict | None = None
         # The same, as it was last kept in a file: only to be shown.
         self._peer_test_kept = self._read_peer_test()
@@ -1057,6 +1067,7 @@ class AppState:
             problem_threshold=self.cfg.alerts_problem_threshold,
             restarts_per_hour=self.cfg.alerts_restarts)
         findings += self._peer_carried()
+        findings += self._not_compared()
         findings += self._activity_findings()
         findings = alertmod.standing(status, self.store, findings)
         # With dnsdist gone, the DNS checks only repeat it.
@@ -1162,26 +1173,27 @@ class AppState:
                     peerapi.key_id(link.secret))
         return ("ssh", *self._ssh_args())
 
-    def peer_diff(self) -> dict:
+    def peer_diff(self, by_itself: bool = False) -> dict:
         """Compare the two lists now. Remembered, so that the alert rule can
         flag a difference without asking the peer on every poll. However it
-        goes, the next one that nobody asks for is about an hour away: not
-        at the same moment on both servers, nor at the full hour."""
+        goes, the next one that nobody asks for (`by_itself`) is about an
+        hour away: not at the same moment on both servers, nor at the full
+        hour."""
         args = self._peer_args()
         self._compare_of = args
         self._compare_at = time.monotonic() + (
             self.PEER_COMPARE_S * random.uniform(0.8, 1.0))
         try:
-            return self._peer_diff(args)
+            return self._peer_diff(args, by_itself)
         except peermod.PeerError as exc:
             if args == self._peer_args():
-                self.peer_diff_failed = {
-                    "ts": time.time(),
-                    "reason": getattr(exc, "msg", None)
-                    or i18n.peer_said(exc)}
+                reason = getattr(exc, "msg", None) or i18n.peer_said(exc)
+                self.peer_diff_failed = {"ts": time.time(), "reason": reason}
+                if by_itself:
+                    self.comparisons.did_not(args, reason)
             raise
 
-    def _peer_diff(self, args: tuple) -> dict:
+    def _peer_diff(self, args: tuple, by_itself: bool) -> dict:
         if link := peerapi.link_of(self.cfg):
             raw, _ = peerapi.fetch(link)
             text = raw.decode("utf-8", "surrogateescape")
@@ -1195,8 +1207,37 @@ class AppState:
             if not diff["in_sync"] and old.get("split"):
                 # Still how "apply to both" left them.
                 diff["split"] = old["split"]
-            self.last_peer_diff, self.peer_diff_failed = diff, None
+            self.note_diff(diff)
+            self.comparisons.worked(args, diff, by_itself)
         return diff
+
+    def note_diff(self, diff: dict) -> None:
+        """How the two lists compare is known now, whatever failed before."""
+        self.last_peer_diff, self.peer_diff_failed = diff, None
+
+    def other_has(self, sha256: str) -> None:
+        """The other server's list is the one with this SHA-256 now: it was
+        written, or read, by a change of both or a sync. If it is this
+        server's too, that is a comparison, made without asking again.
+        Blocking; the write itself is over, so nothing here fails it."""
+        try:
+            with open(self.cfg.domains, "rb") as fh:
+                here = fh.read()
+            if hashlib.sha256(here).hexdigest() == sha256:
+                diff = peermod.compare(
+                    self.cfg.domains, here.decode("utf-8", "surrogateescape"),
+                    self.cfg.display_name, self.cfg.peer_name)
+                if diff["same_file"]:
+                    diff["compared_at"] = time.time()
+                    self.note_diff(diff)
+                    self.comparisons.worked(self._peer_args(), diff, True)
+                    return
+        except (OSError, peermod.PeerError) as exc:
+            print(f"could not read the list after a change: {exc}",
+                  flush=True)
+        # Another one than this server's: the next look tells how.
+        self.comparisons.outdated(self._peer_args())
+        self._compare_due = True
 
     def note_split(self, plan: dom.Plan, peer_state: str) -> None:
         """"Apply to both" stopped half-way: the other server has the new
@@ -1216,7 +1257,7 @@ class AppState:
                               new if changed else here.normalized(),
                               cfg.display_name, cfg.peer_name)
         diff.update({
-            "in_sync": False,
+            "in_sync": False, "same_file": False,
             "my_count": len(here.normalized()),
             "their_count": len(new) if changed else None,
             "my_sha256": here.sha256, "my_lines": len(here.lines),
@@ -1227,7 +1268,8 @@ class AppState:
                       "here_changed": here.sha256 != plan.file_sha256},
         })
         diff["message"] = alertmod.rule_peer_diverged(diff)[0].detail
-        self.last_peer_diff = diff
+        self.note_diff(diff)
+        self.comparisons.outdated(self._peer_args())
 
     def _peer_carried(self) -> list:
         """That the two differ, as it was last recorded: for as long as this
@@ -1238,6 +1280,17 @@ class AppState:
         # Not one about a server that is no longer the other one.
         return [f for f in alertmod.carried(self.store)
                 if self.read_only or f.subject == self.cfg.peer_name]
+
+    def _not_compared(self) -> list:
+        """The two are to be compared by themselves, and that has not worked
+        for a while. Shown, and told to nobody (alerts.UNTOLD)."""
+        if not (self.cfg.peer_enabled and self.cfg.peer_host
+                and self.compares_itself()):
+            return []
+        return alertmod.rule_not_compared(
+            self.comparisons.trouble(
+                self._peer_args(), 0.0 if self.read_only
+                else time.monotonic() - self._started), self.cfg.peer_name)
 
     async def _poll_peer(self) -> None:
         """Somebody may have fixed a difference by hand, or made one: see
@@ -1255,6 +1308,7 @@ class AppState:
             except Exception as exc:  # noqa: BLE001 - the next one may work
                 print(f"could not compare with the peer again: {exc}",
                       flush=True)
+            self._peer_look = time.monotonic() + self.PEER_RECHECK_S
             await asyncio.sleep(self.PEER_RECHECK_S)
 
     # -- the activity log's collector, a child process -------------------
@@ -1532,11 +1586,13 @@ class AppState:
     def _recheck_peer(self) -> None:
         if not (self.cfg.peer_enabled and self.cfg.peer_host):
             return
+        if self.compares_itself():
+            self.comparisons.begin(self._peer_args())
         diff = self.last_peer_diff
         if self._compare_due or self._peer_carried() or (
                 diff and diff.get("in_sync") is False) or self._hour_is_up():
             before = self.last_change
-            self.peer_diff()
+            self.peer_diff(by_itself=True)
             # Unless something was written meanwhile: then once more.
             self._compare_due = (self.last_change is not before
                                  or self.write_lock.locked())
@@ -1559,28 +1615,60 @@ class AppState:
 
     def last_comparison(self) -> dict | None:
         """How the two lists compared the last time, for the pair's card;
-        None if they were not since the start, or since a change here.
-        `failed`: a later try that did not work."""
+        `ts` is None if they were not since the start, or since a change
+        here. `failed`: a later try that did not work. `auto`: the last one
+        that nobody asked for, over a restart too (comparisons.shown).
+        `next_at`: about when the next one is. None if there is nothing of
+        all this. Blocking: it reads the list."""
         now, diff, failed = time.time(), self.last_peer_diff, \
             self.peer_diff_failed
-        out: dict | None = None
+        auto = self.comparisons.shown(self._peer_args(), self._list_sha256())
+        next_at = self._next_comparison()
+        if not (diff or failed or auto or next_at):
+            return None
+        out: dict = {"ts": None}
         if diff:
             ts = float(diff.get("compared_at") or now)
-            out = {"ts": ts, "age_s": max(0.0, now - ts),
-                   "in_sync": diff.get("in_sync") is True,
-                   # The same names; other lines (comments, groups) may not be.
-                   "same_file": (diff.get("in_sync") is True and
-                                 diff.get("my_sha256")
-                                 == diff.get("their_sha256")),
-                   "only_here": len(diff.get("only_mine") or []),
-                   "only_there": len(diff.get("only_theirs") or []),
+            out = {"ts": ts, "age_s": comparisons.age(ts, now),
+                   **comparisons.brief(diff),
                    "unknown": (diff.get("split") or {}).get("peer")
                    == "unknown"}
-        # Not one from before: a change of both servers compares them too.
-        if failed and failed["ts"] > ((out or {}).get("ts") or 0):
-            out = {**(out or {"ts": None}), "failed": {
-                **failed, "age_s": max(0.0, now - failed["ts"])}}
-        return out
+        # Always the later one: whatever compares them forgets it
+        # (note_diff). By their times it would not show when the clock was
+        # set back in between.
+        if failed:
+            out["failed"] = {**failed,
+                             "age_s": comparisons.age(failed["ts"], now)}
+        return {**out, "auto": auto, "next_at": next_at}
+
+    def _list_sha256(self) -> str | None:
+        try:
+            with open(self.cfg.domains, "rb") as fh:
+                return hashlib.sha256(fh.read()).hexdigest()
+        except OSError:
+            return None
+
+    def _next_comparison(self) -> float | None:
+        """About when _recheck_peer compares the two again: the first look
+        of _poll_peer after which nothing speaks against it."""
+        if self.read_only or not (self.cfg.peer_enabled and self.cfg.peer_host
+                                  and self.compares_itself()):
+            return None
+        now = time.monotonic()
+        look = max(now, self._peer_look)
+        wait = 0.0
+        if not (self._compare_due or self._peer_carried() or (
+                self.last_peer_diff or {}).get("in_sync") is False):
+            if self._compare_of == self._peer_args():
+                wait = self._compare_at - look
+            try:
+                ago = time.time() - os.path.getmtime(self.cfg.domains)
+            except OSError:
+                return None
+            if 0 <= ago < self.PEER_SETTLED_S:
+                wait = max(wait, now + self.PEER_SETTLED_S - ago - look)
+        looks = max(0, math.ceil(wait / self.PEER_RECHECK_S))
+        return time.time() + look - now + looks * self.PEER_RECHECK_S
 
     def compares_itself(self) -> bool:
         """Whether the two lists can be compared without anybody's help:
@@ -1727,6 +1815,9 @@ class AppState:
             self.peer_test = self.last_peer_diff = None
         if self._compare_of not in (None, self._peer_args()):
             self.peer_diff_failed = None        # it was another one
+        self.comparisons.drop_other(
+            self._peer_args() if self.cfg.peer_enabled and self.cfg.peer_host
+            else ())
         # A stream that is open already does not ask again who may connect.
         self.in_loop(self.broadcaster.end_all)
         if self._loop:

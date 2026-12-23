@@ -343,6 +343,34 @@ def rule_peer_diverged(diff: dict | None) -> list[Finding]:
         seen=str(diff.get("compared_at") or ""))]
 
 
+def rule_not_compared(trouble: tuple[str, str] | None,
+                      name: str) -> list[Finding]:
+    """The hourly look at the other server's list does not work. `trouble`:
+    see comparisons.Comparisons.trouble."""
+    if not trouble:
+        return []
+    late = trouble[0] == "late"
+    return [Finding(
+        fingerprint="peer:not-compared",
+        kind="peer", severity="warning", subject=name,
+        detail=M(
+            ("For more than 24 hours" if late else
+             "Three times in a row, about an hour apart,")
+            + " this dashboard could not compare the two servers' "
+            "allow-lists by itself. If they differ now, nothing here says "
+            "so. The last error is in Settings, at the other server. This "
+            "goes away as soon as a comparison works.",
+            ("بیش از ۲۴ ساعت است که" if late else
+             "سه بار پشت سر هم، هر بار با فاصلهٔ حدود یک ساعت،")
+            + " این داشبورد نتوانسته لیست دو سرور را خودش مقایسه کند. اگر "
+            "الان یکسان نباشند، اینجا چیزی آن را نشان نمی‌دهد. آخرین خطا در "
+            "تنظیمات، بخش سرور دیگر است. با اولین مقایسهٔ موفق این هشدار "
+            "برداشته می‌شود."),
+        short=M("lists not compared", "لیست‌ها مقایسه نشده‌اند"),
+        # Each try that failed is one.
+        seen=trouble[1])]
+
+
 def rule_allowlist_issues(status: dict) -> list[Finding]:
     d = status.get("domains") or {}
     out = []
@@ -617,6 +645,11 @@ class TelegramNotifier(Notifier):
 RETRY_S = 60
 
 
+# Shown on the dashboard like any other, and never told by a message, neither
+# that it began nor that it ended: nobody has to act on it at once.
+UNTOLD = frozenset({"peer:not-compared"})
+
+
 def dispatch(store, notifiers: list[Notifier], lang: str = "en",
              min_severity: str = "warning") -> dict:
     """Send pending events to every enabled notifier.
@@ -634,7 +667,8 @@ def dispatch(store, notifiers: list[Notifier], lang: str = "en",
     skipped = 0
     if not active:
         return {"sent": 0, "skipped": 0, "notifiers": []}
-    pending = store.events_pending_notification()
+    pending = [ev for ev in store.events_pending_notification()
+               if ev["fingerprint"] not in UNTOLD]
     for n in active:
         n.accepted &= {ev["id"] for ev in pending}
     for ev in pending:

@@ -196,6 +196,9 @@ def compare(local_path: str, peer_text: str, my_name: str,
     result["my_sha256"], result["my_lines"] = mine.sha256, len(mine.lines)
     result["their_sha256"], result["their_lines"] = text_sha256_lines(
         peer_text)
+    # The same names, and every other line too.
+    result["same_file"] = bool(result["in_sync"] and result["my_sha256"]
+                               == result["their_sha256"])
     # diff_lists already supplies a bilingual message.
     return result
 
