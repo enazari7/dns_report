@@ -4777,7 +4777,18 @@ def test_a_first_look_after_a_long_time_off_is_no_news(act_cfg):
     assert "clock" in _problems(act_cfg, now + 60 + 90 * 86400)[0]
 
 
-def test_the_rows_view_says_until_when_the_log_is_written(seeded):
+@pytest.fixture
+def in_utc(monkeypatch):
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+def test_the_rows_view_says_until_when_the_log_is_written(in_utc, seeded):
+    # In UTC: the log begins with a UTC day. East of it "today" is a part of
+    # that day for the first hours after midnight, and rightly has no note.
     now = time.time()
     st = {"state": "recording", "updated": now, "pid": os.getpid(),
           "started": now - 900, "written_until": now - 40}
