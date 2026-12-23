@@ -499,7 +499,10 @@ def test_remote_apply_script_has_its_own_rollback():
     the local side cannot reach in and fix it."""
     from smartdns_dash.sources import peer
     assert "ROLLED_BACK" in peer.REMOTE_APPLY
-    assert "cp -p \"$BAK\" \"$DOMAINS\"" in peer.REMOTE_APPLY
+    # By a rename, never by a copy over the live list, which can end half way.
+    assert 'mv -f "$KEPT" "$DOMAINS"' in peer.REMOTE_APPLY
+    assert 'cp -p "$BAK" "$TMP"' in peer.REMOTE_APPLY
+    assert '"$BAK" "$DOMAINS"' not in peer.REMOTE_APPLY
     # And a restart failure must be a non-zero exit, not a silent success.
     assert "exit 4" in peer.REMOTE_APPLY
 
