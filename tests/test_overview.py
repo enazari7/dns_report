@@ -206,10 +206,10 @@ def test_every_id_the_logs_account_page_asks_for_exists():
     wanted = set(re.findall(r"\$\('([\w-]+)'\)", script))
     assert len(wanted) > 30
     assert wanted - have == set()
-    # The shared formatter first, then the Logs place: nothing of the
-    # dashboard's own.
+    # The shared formatter and what moves first, then the Logs place: nothing
+    # of the dashboard's own.
     assert re.findall(r'src="[^"]*/static/(\w+)\.js', page) == [
-        "common", "logs"]
+        "common", "motion", "logs"]
     assert '{% include "_head.html" %}' in page
     assert '{% include "_logs.html" %}' in page
     index = (PACKAGE / "templates" / "index.html").read_text(
