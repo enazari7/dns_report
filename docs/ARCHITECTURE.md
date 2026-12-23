@@ -252,7 +252,8 @@ recording was off on purpose, after a new identity or with another log path the
 reading starts at the end. After a power cut a log may be shorter than it was
 read, or hold other bytes there: the position keeps a hash of the bytes before it,
 and the reading goes on at the first line newer than the last one counted. DNS answers are read off the network, so those from
-while the dashboard was off are gone.
+while the dashboard was off are gone. The log keeps when that was, from a minute
+on, so that a check over such a time concludes nothing from missing DNS answers.
 
 **`grepq` output is parsed positionally with a shape guard.** Field 3 is the
 upstream server only when it looks like `ip:port`; otherwise it is the query id

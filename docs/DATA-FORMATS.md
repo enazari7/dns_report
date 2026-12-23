@@ -387,6 +387,7 @@ Python then leaves `getpeercert()` empty. `_cert_covers()` returns `None` for
 | `<activity dir>/status.json` | JSON | the recorder's status, at least once a minute; since 1.9.1 also `late` (rows of a day already archived, not written), since 1.9.6 `written_until`, and `kernel_packets_total`, `kernel_drops_total` (since the recorder started) |
 | `<activity dir>/recorder.lock` | the recorder's pid | held while the recorder runs (since 1.9.1) |
 | `<activity dir>/position.json` | JSON | where the recorder is in the proxy's logs, once every day file is written; the day files have it too, as `log_position` in `meta` (since 1.9.6) |
+| `<activity dir>/unrecorded.json` | JSON, `[[from, to, "dns" or "all"], ...]` | when for a minute or more no DNS answers, or nothing at all, were recorded (since 1.9.6) |
 | `<activity dir>/clock.json` | JSON | the last time that the recorder trusted, and whether the clock jumped since (since 1.9.6) |
 | `<activity dir>/.housekeeping.lock` | empty | keeps two rounds of archiving and deleting apart |
 | `<activity dir>/notes.json` | JSON | since 1.9.1: when this server first ran a version that names itself in the day files, and whether the notice about older days was dismissed |
