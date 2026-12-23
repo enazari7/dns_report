@@ -303,7 +303,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             return answer(caller, nonce, 500, {"detail": msg,
                                                "code": "pair"})
         finally:
-            state.status_cache = await asyncio.to_thread(state._status_once)
+            state.status_cache = await asyncio.to_thread(state._status_or_why)
 
     # -- "apply to both", this server's half ---------------------------
     @app.post(peerapi.PREFIX + "apply")
@@ -392,7 +392,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                        if result.get("error") else "")),
             diff=diff[:20000] if outcome != "refused" else "",
             backup=result.get("backup") or "")
-        state.status_cache = await asyncio.to_thread(state._status_once)
+        state.status_cache = await asyncio.to_thread(state._status_or_why)
         return answer(caller, nonce, 200, {
             "ok": result["ok"], "state": result["state"],
             "differs": result["differs"], "steps": result["steps"],

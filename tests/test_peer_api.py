@@ -847,6 +847,25 @@ def test_pull_makes_this_file_identical_and_tells_the_other_server(paired):
     assert there["actor"] == "peer:BRAVO" and "admin" in there["detail"]
 
 
+def test_a_failed_status_makes_no_error_of_what_was_done_on_both(
+        two, monkeypatch):
+    """Each server makes its status anew after a change, and that may fail
+    by itself: the other one still gets a signed answer."""
+    def broken(*a, **k):
+        raise OSError(28, "No space left on device")
+    for side in (two.a, two.b):
+        monkeypatch.setattr(side.state, "_status_once", broken)
+    _pair(two)
+    assert two.a.cfg.peer_name == "BRAVO" and two.b.cfg.peer_name == "ALPHA"
+    r = _apply_both(two)
+    assert r["ok"] is True and r["peer"]["state"] == "changed", r
+    for direction, source in (("push", two.b), ("pull", two.a)):
+        _differ_in_comments_and_disabled_lines(source)
+        _, r = _sync(two.b, direction)
+        assert r.status_code == 200 and r.json()["ok"] is True, r.text
+    assert two.a.domains.read_bytes() == two.b.domains.read_bytes()
+
+
 def test_the_typed_name_is_the_target_servers(paired):
     _differ_in_comments_and_disabled_lines(paired.b)
     before = paired.a.domains.read_bytes()
