@@ -63,6 +63,7 @@ from dataclasses import dataclass, field
 
 from .. import __version__
 from ..resources import JUMP_S, TRUST_S
+from ..sources import sniproxy_log as slog
 from .capture import QTYPES, RCODES
 
 DNS_ROW = struct.Struct("<IBHBH")       # name id, minute, qtype, flags, count
@@ -2047,6 +2048,7 @@ class Clock:
         self.path = os.path.join(base, self.FILE)
         self.timer = timer
         self._at: float | None = None
+        self._wall = 0.0
 
     def _read(self) -> dict | None:
         try:
@@ -2075,16 +2077,26 @@ class Clock:
         """How long until the clock is believed."""
         return max(0.0, TRUST_S - (self._read() or {"held": 0.0})["held"])
 
+    def jumped(self, wall: float) -> bool:
+        """Whether the clock moved otherwise than the time since the last
+        look here. Costs nothing: for every minute."""
+        return self._at is not None and abs(
+            wall - self._wall - (self.timer() - self._at)) > JUMP_S
+
     def now(self, wall: float, have: Iterable[str] = ()) -> float:
         """The time to go by, noted. `have`: the days kept, all that is known
-        at the first look of all."""
+        at the first look of all, and of a time when a version before 1.9.6
+        ran, which does not look."""
         at, before = self.timer(), self._at
-        self._at = at
+        self._at, self._wall = at, wall
         was = self._read()
+        # Days of a clock that was ahead once say nothing.
+        days_ = [d for d in map(_utc_midnight, have) if d <= wall + TRUST_S]
+        ok = min(wall, max(days_) + 86400) if days_ else wall
+        if was and before is None and not was["doubt"] and days_ \
+                and ok > was["wall"]:
+            was["ok"] = was["wall"] = ok
         if was is None:
-            # Days of a clock that was ahead once say nothing.
-            days_ = [d for d in map(_utc_midnight, have) if d <= wall + TRUST_S]
-            ok = min(wall, max(days_) + 86400) if days_ else wall
             was = {"ok": ok, "wall": ok, "held": 0.0, "doubt": False,
                    "first": True}
             jumps = False
@@ -2305,26 +2317,70 @@ def tidy(cfg, now: float | None = None, pace: Pace | None = None,
     pace.need = d["near"] == "disk"
     now = time.time() if now is None else now
     return housekeeping(base, now, Policy.of(cfg), d["total_bytes"],
-                        lambda: unread_days(base), pace=pace,
+                        unread_days(base, cfg.log_files), pace=pace,
                         clock=clock or Clock(base))
 
 
-def unread_days(base: str) -> list[str]:
+def unread_days(base: str, files: dict[str, str]) -> list[str]:
     """The days whose connections the next recorder still reads back: it
     records nothing now, but it will. Archived, they would come too late."""
     at = read_position(base)
     if at is None:
         return []
     try:
-        since = min((float(m["ts"]) for m in at["live"].values()
-                     if m.get("ts")), default=None)
-    except (TypeError, ValueError, AttributeError):
-        since = None
-    if since is None:
+        # As the next one will: from the oldest line it has not read.
+        tail = slog.MultiTailer(files)
+        tail.resume(at)
+        since = tail.back_ts()
+    except Exception:  # noqa: BLE001 - then it reads nothing back either
         return []
-    if at["back"]:                      # and before that: a day at the most
-        since -= 86400
-    return [d for d in days(base) if d >= day_of(since)]
+    return [] if since is None else [
+        d for d in days(base) if d >= day_of(since)]
+
+
+# When nothing was recorded, or no DNS answers were: [from, to, what], in a
+# file of its own beside the days, for as long as it is of one of them.
+UNRECORDED = "unrecorded.json"
+# Shorter is not noted: a restart takes some seconds, and an address asks for
+# a name again within about a minute. It is what a search may still say.
+UNRECORDED_LEAST_S = 60
+UNRECORDED_MAX = 500
+
+
+def unrecorded(base: str) -> list[list]:
+    """[[from, to, "dns" (the connections were read back) or "all"], ...],
+    the oldest first."""
+    try:
+        with open(os.path.join(base, UNRECORDED), encoding="utf-8") as fh:
+            got = json.load(fh)
+        return sorted([float(a), float(b), "dns" if what == "dns" else "all"]
+                      for a, b, what in got)
+    except (OSError, ValueError, TypeError):
+        return []
+
+
+def note_unrecorded(base: str, since: float, until: float, what: str) -> None:
+    if until - since < UNRECORDED_LEAST_S:
+        return
+    out: list[list] = []
+    for a, b, kind in sorted([*unrecorded(base), [since, until, what]]):
+        # Neighbours are one, also with a moment of recording in between.
+        if out and out[-1][2] == kind and a - out[-1][1] < UNRECORDED_LEAST_S:
+            out[-1][1] = max(out[-1][1], b)
+        else:
+            out.append([a, b, kind])
+    # What says less than another about the same time goes.
+    out = [e for e in out if e[2] == "all" or not any(
+        x[2] == "all" and x[0] <= e[0] and e[1] <= x[1] for x in out)]
+    first = min(days(base), default=None)
+    if first:
+        out = [e for e in out if e[1] > _utc_midnight(first)
+               or e[1] == until]
+    path = os.path.join(base, UNRECORDED)
+    with open(path + ".tmp", "w", encoding="utf-8") as fh:
+        os.chmod(path + ".tmp", 0o600)
+        json.dump(out[-UNRECORDED_MAX:], fh)
+    os.replace(path + ".tmp", path)
 
 
 def disk(base: str, max_percent: float, pol: Policy | None = None) -> dict:

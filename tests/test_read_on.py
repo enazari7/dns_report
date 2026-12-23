@@ -1412,7 +1412,7 @@ def test_a_check_says_what_is_not_in_the_log_yet(cfg, monkeypatch):
     for ip in (CLIENTS[0], "192.0.2.99"):
         got = check(now, ip)
         assert {code for code, _ in got} == {"gap"}
-        assert "again in a minute" in got[0][1]
+        assert any("again in a minute" in text for _, text in got)
         (code, text), = check(T0 - 3000, ip)
         assert code == "gap" and "read from" in text
     while c.tail.behind:
@@ -1424,11 +1424,11 @@ def test_a_check_says_what_is_not_in_the_log_yet(cfg, monkeypatch):
     # What it did find stays.
     c.writer.add_conn(now - 5, CLIENTS[0], "bad.example.com", 1, 1, 1, 1)
     c.minute()
-    assert [f for f, _ in check(now)] == ["gap", "conn_failed"]
+    assert [f for f, _ in check(now)] == ["gap", "gap", "conn_failed"]
     # Nothing is recorded any more.
     c.writer.close()
     coll.write_stopped(cfg, c.status(), "it broke", clock=lambda: now)
-    assert "log ends at" in check(now)[0][1]
+    assert "log ends at" in check(now)[1][1]
     # A server that never recorded, and a status file of 1.9.5.
     os.unlink(coll.status_path(cfg))
     assert overview.log_gaps(cfg, now) == []
@@ -1568,3 +1568,270 @@ def test_zeroes_alone_are_nothing_to_read_back(cfg):
     dashboard(cfg)
     assert recorded(cfg) == each_once(proxy)
     all_counted(cfg, proxy)
+
+
+# --------------------------------------------------------------------------
+# when nothing was recorded
+# --------------------------------------------------------------------------
+
+def verdicts(cfg, at, now, ip="192.0.2.99", site=""):
+    """A check, as the page asks for it: [(code, text)]."""
+    from smartdns_dash.activity import overview
+    cfg.activity_enabled = True
+    gaps = overview.gaps_in(overview.log_gaps(cfg, now), at - 300, at + 301)
+    return [(f["code"], f["text"]["en"]) for f in views.complaint(
+        cfg.activity_dir, ip, int(at), 300, site, gaps=gaps)["findings"]]
+
+
+def test_a_capture_that_fails_for_hours_does_not_move_the_log_on(cfg):
+    now = time.time()
+    c = recorder(cfg, now - 3 * 3600)
+    c.minute()
+    c.write_status()
+    c.writer.close()
+    until = coll.read_status(cfg)["written_until"]
+    for ago in (3 * 3600 - 60, 3600, 60):       # tried again and again
+        coll.write_failed(cfg, "no permission", {},
+                          clock=lambda ago=ago: now - ago)
+    assert coll.read_status(cfg)["written_until"] == until
+    (code, text), = verdicts(cfg, now - 1800, now)
+    assert code == "gap" and "log ends at" in text
+    # One that ends with an error at each start says nothing newer either.
+    coll.write_stopped(cfg, {"pid": 1}, "it broke", clock=lambda: now)
+    assert coll.read_status(cfg)["written_until"] == until
+    # It works again: that time stays one of which nothing is known.
+    c = recorder(cfg, now)
+    c.minute()
+    c.write_status()
+    c.writer.close()
+    (code, text), = verdicts(cfg, now - 1800, now + 5)
+    assert code == "gap" and "no DNS answers were recorded" in text
+    assert verdicts(cfg, now - 4 * 3600, now + 5)[0][0] == "silent"
+
+
+@pytest.mark.parametrize("state, at", [
+    ({"state": "recording", "updated": 1000}, 880),
+    ({"state": "stopped", "updated": 1000}, 1000),
+    ({"state": "stopped", "updated": 1000, "stopped_since": 700}, 700),
+    ({"state": "failed", "updated": 1000, "failed_since": 400}, 400),
+    ({"state": "capped", "updated": 1000}, None), (None, None), ({}, None)])
+def test_until_when_an_older_status_file_has_everything(state, at):
+    assert coll.written_until(state) == at
+
+
+def test_stopped_at_a_limit_the_log_does_not_go_on(cfg, monkeypatch):
+    now = [time.time() - 7200]
+    c = coll.Collector(cfg, capture=NoPackets, where=here,
+                       clock=lambda: now[0])
+    c.minute()
+    capped = {"why": "disk", "percent": 95, "max_percent": 85, "warn": True,
+              "near": "disk", "capped": True, "total_bytes": 1, "bytes": 1,
+              "max_bytes": 0, "free_bytes": 1}
+    real = store.disk
+    monkeypatch.setattr(store, "disk", lambda *a: capped)
+    for _ in range(3):
+        c.minute()
+        now[0] += 1800
+    c.write_status()
+    (code, text), = verdicts(cfg, now[0] - 1800, now[0])
+    assert code == "gap" and "log ends at" in text
+    monkeypatch.setattr(store, "disk", real)
+    c.minute()                                  # there is room again
+    c.minute()
+    c.write_status()
+    c.writer.close()
+    (code, text), = verdicts(cfg, now[0] - 1800, now[0] + 400)
+    assert code == "gap" and "nothing was recorded" in text
+
+
+def test_a_time_off_is_said_when_its_connections_are_read_back(cfg):
+    """Off for ten minutes yesterday. The connections are there, the DNS
+    answers are not: that a name was not asked for means nothing."""
+    now = time.time()
+    proxy = Proxy(cfg, now - DAY)
+    record(cfg, proxy.t)
+    proxy.log(100, 6)
+    record(cfg, now).write_status()
+    at = now - DAY + 300
+    got = verdicts(cfg, at, now, CLIENTS[0], "google.com")
+    assert [code for code, _ in got] == ["gap"]
+    assert "no DNS answers were recorded" in got[0][1]
+    assert [code for code, _ in verdicts(cfg, at, now)] == ["gap"]
+    # An hour before that, all of it is known.
+    assert [code for code, _ in verdicts(cfg, at - 3600, now)] == ["silent"]
+
+
+def test_what_did_work_is_still_said_beside_a_time_off(cfg):
+    now = T0
+    record(cfg, now - 700)
+    c = recorder(cfg, now - 500)
+    c.writer.add_dns(now - 300, CLIENTS[0], "a.example.com", 1, 0, True)
+    c.writer.add_conn(now - 299, CLIENTS[0], "a.example.com", 1, 1, 1, 0)
+    c.minute()
+    c.clock = lambda: now
+    c.minute()
+    c.write_status()
+    c.writer.close()
+    got = verdicts(cfg, now - 400, now, CLIENTS[0], "a.example.com")
+    assert [code for code, _ in got] == ["gap", "site_ok"]
+
+
+def test_times_off_are_kept_with_their_days(cfg):
+    base = cfg.activity_dir
+    store.ensure_dirs(base)
+    note = store.note_unrecorded
+    note(base, T0, T0 + 50, "dns")              # a restart
+    assert store.unrecorded(base) == []
+    note(base, T0, T0 + 100, "dns")
+    note(base, T0 + 130, T0 + 200, "dns")       # a neighbour
+    note(base, T0 + 1000, T0 + 1100, "dns")
+    assert store.unrecorded(base) == [[T0, T0 + 200, "dns"],
+                                      [T0 + 1000, T0 + 1100, "dns"]]
+    note(base, T0 + 900, T0 + 1200, "all")
+    assert store.unrecorded(base)[1:] == [[T0 + 900, T0 + 1200, "all"]]
+    for n in range(store.UNRECORDED_MAX + 5):
+        note(base, T0 + 5000 + n * 500, T0 + 5100 + n * 500, "dns")
+    assert len(store.unrecorded(base)) == store.UNRECORDED_MAX
+    # Gone with the days, and with the server it is of.
+    w = store.Writer(base)
+    w.add_dns(T0 + 40 * DAY, CLIENTS[0], "a.example.com", 1, 0, True)
+    w.flush()
+    w.close()
+    note(base, T0 + 41 * DAY, T0 + 41 * DAY + 500, "all")
+    assert store.unrecorded(base) == [
+        [T0 + 41 * DAY, T0 + 41 * DAY + 500, "all"]]
+    from smartdns_dash import identity
+    assert identity.forget_activity(cfg)[1] == []
+    pathlib.Path(base).mkdir(exist_ok=True)
+    pathlib.Path(base, store.UNRECORDED).write_text('{"x": 1}')
+    assert store.unrecorded(base) == []
+
+
+def test_many_times_off_in_a_long_range_are_one_sentence(cfg):
+    from smartdns_dash.activity import overview
+    store.ensure_dirs(cfg.activity_dir)
+    for n in range(5):
+        store.note_unrecorded(cfg.activity_dir, T0 + n * 1000,
+                              T0 + n * 1000 + 100, "dns")
+    gaps = overview.log_gaps(cfg, T0 + DAY)
+    assert len(overview.gaps_in(gaps, T0, T0 + 2500)) == 3
+    one, = overview.gaps_in(gaps, T0, T0 + DAY)
+    assert "At 5 times" in one.text["en"] and one.dns_only
+
+
+# --------------------------------------------------------------------------
+# quiet logs, and clocks
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("dated", [True, False])
+@pytest.mark.parametrize("files", [7, 9, 14, 70])
+def test_a_quiet_log_with_many_turned_files(cfg, files, dated):
+    """One line a day, a file each, none compressed: no restart reads one of
+    them again, however many there are."""
+    now = time.time() - 3600
+    proxy = Proxy(cfg)
+    path = cfg.http_log
+    for n in range(files, 0, -1):
+        proxy.t = now - n * DAY
+        p = path + (time.strftime("-%Y%m%d", time.localtime(now - n * DAY))
+                    if dated else f".{n}")
+        pathlib.Path(p).write_text(proxy.line())
+        os.utime(p, (proxy.t, proxy.t))
+    t = slog.MultiTailer({"http": path})
+    t.resume(None)
+    state = t.state()
+    # As a run left it that read the newest while it was the log.
+    state["live"]["http"]["ts"] = proxy.t
+    for _ in range(4):
+        t = slog.MultiTailer({"http": path})
+        t.resume(json.loads(json.dumps(state)))
+        assert not t.behind
+        state = t.state()
+
+
+def test_days_recorded_by_an_older_version_are_a_sign_of_life(cfg):
+    """1.9.6, then ten days of 1.9.5, then 1.9.6: the clock did not jump."""
+    from smartdns_dash.activity import overview
+    now, base, pol = time.time(), cfg.activity_dir, store.Policy.of(cfg)
+    w = store.Writer(base)
+    for back in range(46):
+        w.add_conn(now - back * DAY, CLIENTS[0], "a.example.com", 1, 1, 1, 0)
+    w.flush()
+    w.close()
+    store.Clock(base).now(now - 10 * DAY)
+    clock = store.Clock(base)
+    assert clock.now(now, store.days(base)) == now
+    assert overview._held_back(base, store.days(base), pol, now) is None
+
+
+def test_a_day_begun_by_a_wrong_clock_is_no_sign_of_life(cfg):
+    """It jumps ahead while the recorder runs, which is restarted before the
+    hour is over: the day it has written meanwhile proves nothing."""
+    base, now = cfg.activity_dir, time.time()
+    ahead, t = [0], [0.0]
+    c = coll.Collector(cfg, capture=NoPackets, where=here,
+                       clock=lambda: now + t[0] + ahead[0],
+                       timer=lambda: t[0])
+    ahead[0] = 400 * DAY
+    t[0] += 60
+    c.writer.add_dns(int(c.clock()), CLIENTS[0], "a.example.com", 1, 0, True)
+    c.minute()
+    c.writer.close()
+    assert max(store.days(base)) == store.day_of(now + 400 * DAY)
+    again = store.Clock(base)
+    assert again.now(c.clock() + 60, store.days(base)) < now + DAY
+
+
+def test_a_quiet_log_keeps_no_days_from_the_archive(cfg):
+    """While the capture cannot open: only what is really not read yet."""
+    now, base = time.time(), cfg.activity_dir
+    old = Proxy(cfg, now - 60 * DAY)
+    pathlib.Path(cfg.http_log).write_text(old.line())
+    proxy = Proxy(cfg, now - 60)
+    pathlib.Path(cfg.https_log).write_text(proxy.line())
+    w = store.Writer(base)
+    for back in range(46):
+        w.add_conn(now - back * DAY, CLIENTS[0], "a.example.com", 1, 1, 1, 0)
+    w.flush()
+    w.close()
+    recorder(cfg, now).writer.close()
+    assert store.unread_days(base, cfg.log_files) == []
+    proxy.t = now
+    with open(cfg.https_log, "a") as fh:
+        fh.write(proxy.line())
+    assert store.unread_days(base, cfg.log_files) == [
+        d for d in sorted(store.days(base)) if d >= store.day_of(proxy.t)]
+
+
+@pytest.mark.parametrize("set_right", [True, False])
+def test_a_clock_behind_after_a_power_cut_is_said(cfg, set_right):
+    """The proxy's lines until NTP has set it are not newer than what was
+    read, and look as if they had been."""
+    proxy = Proxy(cfg)
+    record(cfg)
+    dashboard(cfg)
+    proxy.log(100)
+    record(cfg, proxy.t)
+    p = pathlib.Path(cfg.https_log)
+    p.write_text("".join(p.read_text().splitlines(True)[:-3]))
+    real = proxy.t
+    proxy.t -= 300
+    for _ in range(20):
+        with open(p, "a") as fh:
+            fh.write(proxy.line(2))
+    n = len(proxy.names)
+    if set_right:
+        proxy.t = real + 100
+        for _ in range(5):
+            with open(p, "a") as fh:
+                fh.write(proxy.line(1))
+    c = record(cfg, real + 200)
+    assert recorded(cfg) == Counter(proxy.names[:100] + proxy.names[n:])
+    left, = c.left
+    assert left["why"] == "clock" and left["from"] < left["to"] <= real
+    from smartdns_dash.activity import overview
+    c.write_status()
+    cfg.activity_enabled = True
+    said, = [x["text"]["en"] for x in overview.header(
+        cfg, real + 200)["problems"] if x["code"] == "left_out"]
+    assert "clock was behind" in said

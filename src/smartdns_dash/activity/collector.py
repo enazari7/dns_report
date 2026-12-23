@@ -198,6 +198,25 @@ def write_file(cfg: Config, st: dict) -> None:
     os.replace(tmp, path)
 
 
+def written_until(st: dict | None) -> float | None:
+    """Until when the log has everything, as a status file tells it: a
+    recorder that records nothing (the capture does not open, a limit) says
+    the same as before. Without that (1.9.5 and older), what its state
+    says."""
+    st = st or {}
+    try:
+        if st.get("written_until"):
+            return float(st["written_until"])
+        if st.get("state") == "recording":
+            return float(st["updated"]) - 2 * FLUSH_S
+        at = {"stopped": st.get("stopped_since") or st.get("updated"),
+              "failed": st.get("failed_since"),
+              "capped": st.get("started")}.get(st.get("state"))
+        return float(at) if at else None
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def write_failed(cfg: Config, error: str, where: dict,
                  clock: Callable[[], float] = time.time) -> dict:
     """The capture could not be opened: say why, and since when."""
@@ -206,7 +225,7 @@ def write_failed(cfg: Config, error: str, where: dict,
     since = old.get("failed_since") if old.get("state") == "failed" else None
     st = {"pid": os.getpid(), "state": "failed", "error": error,
           "updated": now, "failed_since": since or now,
-          "interfaces": where}
+          "written_until": written_until(old), "interfaces": where}
     store.ensure_dirs(cfg.activity_dir)
     write_file(cfg, st)
     return st
@@ -222,7 +241,9 @@ def write_stopped(cfg: Config, st: dict, error: str,
     since = old.get("stopped_since") if (
         error and old.get("state") == "stopped" and old.get("error")) else None
     write_file(cfg, {**st, "state": "stopped", "error": error,
-                     "updated": now, "stopped_since": since or now})
+                     "updated": now, "stopped_since": since or now,
+                     "written_until": st.get("written_until")
+                     or written_until(old)})
 
 
 def open_capture(cfg: Config, ours: frozenset[bytes] = frozenset(),
@@ -275,8 +296,9 @@ class Collector:
         # The writer has news for the status file: written, or read back.
         self._say = False
         # Until when everything is in the files, but for what is read back.
-        self.written_until: float | None = (read_status(cfg) or {}).get(
-            "written_until")
+        self.written_until = written_until(read_status(cfg))
+        # Whether the connections since then are read back.
+        self.reads_on = False
         self.back_rows = 0
         self._list_mtime = -1.0
         self._listed: frozenset[str] = frozenset()
@@ -310,6 +332,14 @@ class Collector:
         self._try("clock", lambda: self.time.now(self.clock(),
                                                  store.days(self.base)))
         self._open_logs()
+        # Nobody saw the DNS answers since then.
+        self._note_off("dns" if self.reads_on else "all")
+
+    def _note_off(self, what: str) -> None:
+        """From `written_until` until now, nothing was recorded."""
+        since, now = self.written_until or self.started, self.clock()
+        self._try("notes", lambda: store.note_unrecorded(
+            self.base, since, now, what))
 
     # -- the proxy's logs ----------------------------------------------
     def _open_logs(self) -> None:
@@ -324,6 +354,7 @@ class Collector:
                   f"last recorder stopped: {store.said(exc)}", flush=True)
             self.tail = slog.MultiTailer(self.cfg.log_files)
             self.tail.resume(None)
+            self.reads_on = False
             # Later than any state that could not be understood.
             self.writer.go_on(store.Resume(seq=int(time.time() * 1000)))
             self._keep_logs([], back=True)
@@ -334,7 +365,7 @@ class Collector:
         if at.state and old and "version" not in old:
             at = store.Resume(days=at.days, conns=at.conns, seq=at.seq)
         self.writer.go_on(at)
-        self.tail.resume(at.state)
+        self.reads_on = self.tail.resume(at.state) and at.state is not None
         self.left = list((at.state or {}).get("left") or [])
         # Written for some days and not for others when it was killed.
         rows: list[tuple] = []
@@ -446,7 +477,9 @@ class Collector:
             d = store.disk(self.base, self.cfg.activity_max_disk_percent,
                            pol)
         self.disk = d
-        self.capped = d["capped"]
+        was, self.capped = self.capped, d["capped"]
+        if was and not self.capped:
+            self._note_off("all")
 
     def _try(self, what: str, work: Callable[[], object]) -> None:
         """`work`, whose error with the files is said, not raised: once in
@@ -465,10 +498,17 @@ class Collector:
 
     def _flush(self) -> None:
         at = self.clock()
+        if self.time.jumped(at):
+            # Before what comes now begins a day by the new time: that day
+            # would look like a sign that the time is right.
+            self._try("clock", lambda: self.time.now(at, store.days(
+                self.base)))
         self._try("write", self.writer.flush)
         if "write" not in self.trouble:
-            # What came a moment before may not have been read by then.
-            self.written_until, self._say = at - READ_LATE_S, True
+            self._say = True
+            if not self.capped:
+                # What came a moment before may not have been read by then.
+                self.written_until = at - READ_LATE_S
 
     def _write_minute(self) -> None:
         """What came since the last time, to the disk."""

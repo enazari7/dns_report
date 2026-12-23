@@ -146,6 +146,9 @@ ZEROES_MAX = 4 << 20
 # A copy of a truncated log that logrotate has compressed already is read
 # for its last lines, up to this size.
 GZ_MAX_BYTES = 8 << 20
+# How far back a log that was cut short is looked through for a clock that
+# was behind: some minutes of a busy one.
+CLOCK_LOOK = 4 << 20
 # How much of what was written while nobody read is read afterwards, of each
 # log: at most so many hours up to its last line, and so many bytes.
 BACK_MAX_S = 86400
@@ -155,7 +158,10 @@ BACK_MAX_BYTES = 1 << 30
 BACK_SLACK_S = 60
 # What logrotate adds to a name: .1, -20261223, -2026122314. Not .gz.
 _ROTATED = re.compile(r"[.-][0-9][0-9._-]*")
-KNOWN_KEPT = 8
+# So many files beside a log are looked at, the newest; and they are known by
+# their heads, with some that went since.
+BESIDE_MAX = 64
+KNOWN_KEPT = 80
 
 
 def _digest(head: bytes) -> str:
@@ -529,9 +535,10 @@ class Tailer:
                    for k in self._known)
 
     def _know(self, heads: list[dict]) -> None:
+        """`heads`: the oldest first. The newest stay the longest."""
         for h in heads:
-            if h["n"] and h not in self._known:
-                self._known.append(h)
+            if h["n"]:
+                self._known = [k for k in self._known if k != h] + [h]
         self._known = self._known[-KNOWN_KEPT:]
 
     def _last_before(self, fd: int, at: int) -> float | None:
@@ -817,17 +824,19 @@ class Tailer:
 
     def _beside(self) -> list[int]:
         """The files logrotate has made of this one, open: its name with a
-        number or a date after it. Not compressed ones."""
+        number or a date after it, the oldest first. Not compressed ones."""
         folder, name = os.path.split(self.path)
         out: list[int] = []
+        found = []
         try:
-            names = sorted(n for n in os.listdir(folder or ".")
-                           if n.startswith(name)
-                           and _ROTATED.fullmatch(n, len(name)))
+            for n in os.listdir(folder or "."):
+                if n.startswith(name) and _ROTATED.fullmatch(n, len(name)):
+                    path = os.path.join(folder, n)
+                    with contextlib.suppress(OSError):
+                        found.append((os.lstat(path).st_mtime, path))
         except OSError:
             return out
-        for n in names[:64]:
-            path = os.path.join(folder, n)
+        for _, path in sorted(found)[-BESIDE_MAX:]:
             try:
                 if stat.S_ISREG(os.lstat(path).st_mode):
                     out.append(os.open(path, os.O_RDONLY | os.O_CLOEXEC))
@@ -933,6 +942,7 @@ class Tailer:
             fds.insert(0, cur.fd)
         used: list[int] = []
         self.cut, older = None, False
+        behind: list[dict] = []
         follow = None               # the newest file that is not at the path
 
         def upto_end(fd: int, m: dict, end: int | None = None) -> None:
@@ -970,6 +980,9 @@ class Tailer:
                     older = older or other
                     self.cut = since
                     at = _seek_time(fd, 0, end, since + 1, self.parse)
+                    if not other and (back := self._clock_back(fd, at)):
+                        behind = [{"from": back, "to": since,
+                                   "why": "clock"}]
                     last = _parsed(self.parse, os.pread(
                         fd, size - end, end).replace(b"\0", b"").decode(
                         "utf-8", "replace"))
@@ -1012,7 +1025,7 @@ class Tailer:
             self._old = [_File(os.dup(follow[0]), *follow[1:]), now, now]
         self._know([_head(fd) for fd in fds if not (cur and fd == cur.fd)])
         _close_all([fd for fd in fds if not (cur and fd == cur.fd)])
-        left = []
+        left = behind
         if whole and self._packed_unread(since, heads):
             whole = False
         if not whole or older:
@@ -1025,6 +1038,23 @@ class Tailer:
         if cut:
             left.append({"from": since, "to": cut, "why": "long"})
         return got, left
+
+    def _clock_back(self, fd: int, at: int) -> float | None:
+        """In a log that was cut short: lines before `at`, and so not newer
+        than the last one that was read, that all the same came after it. The
+        clock was behind when the server started again, and was set later.
+        The time of the first of them, if the lines show it: there the time
+        goes back."""
+        lo = max(0, at - CLOCK_LOOK)
+        last = back = None
+        for line in os.pread(fd, at - lo, lo).split(b"\n"):
+            rec = _parsed(self.parse, line.replace(b"\0", b"").decode(
+                "utf-8", "replace"))
+            if rec:
+                if last is not None and rec["ts"] < last - 1:
+                    back = rec["ts"]
+                last = rec["ts"]
+        return back
 
     def _bounded(self, pieces: list[_Piece]) -> tuple[list[_Piece], float]:
         """`pieces` without what is over the bounds, the oldest first, and
