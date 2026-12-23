@@ -313,21 +313,25 @@ function testAge(r) {
 }
 const testAgo = (r) => `<span class="peer-age" title="${esc(dateTime(r.ts))}">${esc(t('hc.ago', { a: span(testAge(r)) }))}</span>`;
 
+let PEER_SAVED = false;     // the last thing done with this form
+
 /* What the last test said, and when. Drawn again without the form around
    it, which somebody may be using. */
 function drawPeerResult() {
   const p = SET.peer, r = p.test, paired = p.method === 'api', box = $('setPeerResult');
   const need = esc(paired ? p.api_min_version : p.min_version);
-  if (PEER_ASKING) { box.innerHTML = stateHtml('loading', t('set.peerTesting')); return; }
+  /* That it was saved stays while the connection is tested by itself. */
+  const saved = PEER_SAVED ? savedBox(t('set.saved')) : '';
+  if (PEER_ASKING) { box.innerHTML = saved + stateHtml('loading', t('set.peerTesting')); return; }
   if (!r) {
-    box.innerHTML = `<p class="hint">${t(paired ? 'set.peerApiUntested' : 'set.peerUntested', { v: need })}</p>`;
+    box.innerHTML = saved + `<p class="hint">${t(paired ? 'set.peerApiUntested' : 'set.peerUntested', { v: need })}</p>`;
     return;
   }
   const a = { a: testAgo(r), v: esc(r.version), w: esc(msg(r.reason)) };
   const old = testAge(r) > PEER_TEST_S;
-  box.innerHTML = r.ok
+  box.innerHTML = saved + (r.ok
     ? alertBox(old ? 'info' : 'ok', t('set.peerOk', a)) + (old ? `<p class="hint">${t('set.peerOld')}</p>` : '')
-    : alertBox('warn', t(r.ssh || r.version ? 'set.peerUnfit' : 'set.peerFailed', a));
+    : alertBox('warn', t(r.ssh || r.version ? 'set.peerUnfit' : 'set.peerFailed', a)));
 }
 
 /* How the two lists compared the last time (app.js comparedHtml). */
@@ -463,6 +467,7 @@ function askUnpair() {
 /** Changed is what differs from what is saved. */
 function peerEdited() {
   const p = SET && SET.peer;
+  PEER_SAVED = false;
   PEER_DIRTY = !p || $('setPeerOn').checked !== p.enabled || $('setPeerHost').value !== p.host || $('setPeerName').value !== p.name;
   $('setPeerTest').disabled = PEER_DIRTY || !p.enabled || !p.host;
   $('setPeerReset').classList.toggle('hidden', !PEER_DIRTY);
@@ -472,20 +477,24 @@ $('setPeerReset').addEventListener('click', () => { PEER_DIRTY = false; drawPeer
 $('setPeerOn').addEventListener('change', peerEdited);
 
 $('setPeerSave').addEventListener('click', async () => {
+  $('setPeerSave').disabled = true;
   try {
     await post('/api/settings/peer', {
       enabled: $('setPeerOn').checked, host: $('setPeerHost').value, name: $('setPeerName').value });
     PEER_DIRTY = false;
+    PEER_SAVED = true;
     LAST_PROBE = null;          // Compare servers asks again
     /* Not by loading the page again: what is typed in the other cards stays. */
     await loadSettings();
     PEER_NAME = SET.peer.name || 'peer';
     $('peerProbe').textContent = t('peer.probe') + ' ' + PEER_NAME;
-    $('setPeerResult').innerHTML = savedBox(t('set.saved'));
+    drawPeerResult();
     api('/api/status').then(renderStatus).catch(() => {});
   } catch (e) { $('setPeerResult').innerHTML = alertBox('error', esc(e.message)); }
+  $('setPeerSave').disabled = false;
 });
 $('setPeerTest').addEventListener('click', async () => {
+  PEER_SAVED = false;
   $('setPeerTest').disabled = true;
   $('setPeerResult').innerHTML = alertBox('info', t('set.peerTesting'));
   try {
