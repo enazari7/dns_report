@@ -4177,8 +4177,9 @@ def test_a_clock_set_back_stops_no_timer(act_cfg, deployment, log_line):
     c.read_log = lambda: logs.append(ticks[0])
     c.run(until=lambda: ticks[0] > 520)
     minutes = [100, 160, 220, 280, 340, 400, 460, 520]
-    # Each minute, and once more as soon as the minute is in the files.
-    assert [t for t, _ in said if t in minutes] == minutes
+    # Each minute, and once more as soon as the minute is in the files: with
+    # a quick writer that is at the same tick.
+    assert sorted({t for t, _ in said if t in minutes}) == minutes
     assert len(said) <= 2 * len(minutes) + 1
     assert len(logs) >= 400
     st = coll.read_status(act_cfg)
