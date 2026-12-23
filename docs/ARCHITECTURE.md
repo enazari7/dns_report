@@ -502,6 +502,13 @@ lasts. `activity on` opens the capture once before it switches anything on.
 `tests/capture_sandbox.sh` opens it for real, on a veth interface, under the
 unit's own systemd settings.
 
+Since 1.9.7 the writer thread asks once a minute where the answers leave, and the
+capture thread compares the kernel's number of each interface with the one it bound
+to: a socket on an interface that was made anew under its old name hears nothing any
+more, so that one is opened again and the others are not. When both a VLAN's
+interface and the one under it are recorded, the filter of the lower one leaves out
+what carries that VLAN's tag, so that an answer is counted once.
+
 Since 1.9.1 the recorder has two threads. The capture thread only reads: the
 kernel's ring holds about eight seconds of answers, so it must never wait for a
 disk. It hands what it read to the writer thread under a lock held only for

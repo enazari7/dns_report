@@ -438,6 +438,11 @@ address of that kind. On a server whose answers leave by another interface
 than the one holding the address (two NICs, policy routing), name them:
 `interfaces = eth0, eth1`.
 
+It looks again every minute (since 1.9.7). An interface that was deleted and made
+again, or one that has the addresses now, is recorded within about a minute,
+without a restart; the others go on untouched. Logs says for which minutes some
+answers are missing, and which address no interface has at the moment.
+
 **When it cannot.** If the capture does not open (no such interface, no
 permission), the recorder writes why and stops; the dashboard tries again
 after 1, 5 and 15 minutes, then every hour. One critical condition says so in
