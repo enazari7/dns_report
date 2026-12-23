@@ -99,7 +99,8 @@ smartdns-dashboard doctor --ready
 ```
 
 `NOT READY` or `look at this` is followed by a line `do`, with what helps. Do
-that, then ask again.
+that, then ask again. With ufw off and no other firewall, `firewall` stays at
+`look at this`: only you know whether a router in front keeps others away.
 
 **6. Open it:** `http://192.0.2.11:9443`, user `admin`.
 

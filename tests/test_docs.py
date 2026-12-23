@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import pathlib
 import re
+import shutil
+import subprocess
 
 import pytest
 
@@ -235,3 +237,24 @@ def test_the_tables_in_the_docs_are_whole():
                     broken.append(f"{path.name}:{n - len(rows)}: {rows}")
                 rows = []
     assert broken == []
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="the loops need bash")
+@pytest.mark.parametrize("servers", [
+    "192.0.2.11\n192.0.2.12\n", "192.0.2.11\n192.0.2.12",
+    "192.0.2.11\r\n\r\n\n192.0.2.12\r\n"])
+def test_the_loops_over_all_servers_ask_every_one_of_them(tmp_path, servers):
+    """Run as they are written, with an ssh that only notes whom it is for."""
+    loops = [b for b in re.findall(r"^```bash\n(.*?)^```", _read(
+        ROOT / "docs" / "FLEET.md"), re.M | re.S) if "servers.txt" in b
+        and "while" in b]
+    assert len(loops) == 4
+    (tmp_path / "servers.txt").write_bytes(servers.encode())
+    fakes = ('ssh() { for a in "$@"; do case $a in root@*) '
+             'echo "$a" >> asked;; esac; done; }\nscp() { :; }\n')
+    for loop in loops:
+        (tmp_path / "asked").unlink(missing_ok=True)
+        subprocess.run(["bash", "-c", fakes + loop], cwd=tmp_path, check=True,
+                       capture_output=True, timeout=30)
+        assert (tmp_path / "asked").read_text().split() == [
+            "root@192.0.2.11", "root@192.0.2.12"], loop
