@@ -185,6 +185,7 @@ is kept, so the "7-day peak" is a real one and not an average.
 - The dashboard's CPU and memory include whatever it started, the checks for
   example. The CPU is a share of its quota (`CPUQuota`).
 - Network is the traffic of the real network cards. What goes through a tunnel
-  crosses one of them too and is not counted twice.
+  crosses one of them too and is not counted twice. It is a rate, in megabits per
+  second (Mb/s); amounts of data are in bytes (KB, MB, GB) everywhere.
 - Without the history database there are only the last 3 hours, gone after a
   restart.

@@ -437,22 +437,29 @@ function linePieces(rows, field, step, down, mid = 0) {
   return pieces;
 }
 
+/** Round megabits a second, for values in bytes a second. */
+const niceRates = (max) => niceNumbers(max / MBIT).map((v) => v * MBIT);
+
 /** One small chart. `c`: { title, lines: [{ field, name }], show, ticks, least },
- *  at most two lines, all of the same unit. `data`: from GET /api/resources. */
+ *  at most two lines, all of the same unit. `data`: from GET /api/resources.
+ *  Also `tick`, how a value is written at the axis; and for a chart of a card
+ *  of its own `height`, `left` and the `unit` over the axis, and `linked` to the others over that time. */
 function drawLines(el, data, c) {
   drawFitting(el, (width) => {
-    const height = 72, left = 34, right = 4, top = 6, axis = 15;
+    const { height = 72, left = 34, right = 4 } = c, top = c.unit ? 22 : 6, axis = 15, tall = height > 100;
+    const tick = c.tick || ((v) => c.show(v).replace('.0', ''));
     const rows = data.series, plotW = width - left - right, base = height - axis;
     const end = Math.max(data.ts, rows[rows.length - 1].ts), start = end - data.hours * 3600;
     const values = rows.flatMap((r) => c.lines.map((l) => r[l.field] || 0));
     const ticks = c.ticks(Math.max(c.least, ...values)), yMax = ticks[ticks.length - 1];
     const x = (ts) => left + Math.max(0, (ts - start) / (end - start)) * plotW;
     const y = (v) => base - (v / yMax) * (base - top);
-    /* There is room for two labels: nothing, and the top. */
+    /* A small one has room for two labels: nothing, and the top. */
     const out = ticks.map((v, i) => `<line class="${v ? 'grid' : 'axis'}" x1="${left}" x2="${width - right}" y1="${y(v)}" y2="${y(v)}"/>`
-      + (i === 0 || i === ticks.length - 1
-        ? `<text x="${left - 5}" y="${y(v) + 4}" text-anchor="end">${esc(i ? c.show(v).replace('.0', '') : num(0))}</text>` : ''));
-    const every = LABEL_STEPS.find((s) => (s / (end - start)) * plotW >= 46);
+      + (tall || i === 0 || i === ticks.length - 1
+        ? `<text x="${left - 5}" y="${y(v) + 4}" text-anchor="end">${esc(i ? tick(v) : num(0))}</text>` : ''));
+    if (c.unit) out.push(`<text x="0" y="10">${esc(c.unit)}</text>`);
+    const every = LABEL_STEPS.find((s) => (s / (end - start)) * plotW >= (tall ? 62 : 46)) || 604800;
     const off = -SERVER_TZ;
     for (let ts = Math.ceil((start - off) / every) * every + off; ts < end; ts += every) {
       if (x(ts) < width - 34) out.push(`<text x="${x(ts)}" y="${height - 1}">${esc(chartTime(ts, data.hours))}</text>`);
@@ -469,6 +476,7 @@ function drawLines(el, data, c) {
       count: rows.length, width, pauses, down: data.down, span: (i) => [rows[i].ts - data.step / 2, rows[i].ts + data.step / 2],
       pick: (px) => (px < left ? -1 : nearest(rows, start + ((px - left) / plotW) * (end - start))),
       at: (i) => x(rows[i].ts), cursor: (i) => x(rows[i].ts),
+      ...(c.linked ? { time: (i) => rows[i].ts, find: (ts) => (ts < start || ts > end ? null : x(ts)) } : {}),
       tip: (i) => [chartWhen(rows[i].ts, data.hours), ...c.lines.map((l, n) =>
         [n ? 'sw-to' : 'sw-from', rows[i][l.field] == null ? '-' : c.show(rows[i][l.field]), l.name])],
     });

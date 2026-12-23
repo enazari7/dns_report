@@ -108,25 +108,30 @@
           <h2 data-i18n="ov.components"></h2>
           <div id="ovComp"></div>
         </div>
-        <div class="pane p-ping hidden" id="ovPingPane">
-          <h2><span data-i18n="pg.title"></span> <span class="meta"><span data-i18n="pg.sub"></span><span id="pgEveryNote"></span></span>
-            <span class="legend pg-legend"><span><i class="sw pg-b-ok"></i><span data-i18n="pg.normal"></span></span>
-              <span><i class="sw pg-b-warn"></i><span data-i18n="hc.warn"></span></span>
-              <span><i class="sw pg-b-bad"></i><span data-i18n="pg.critical"></span></span>
-              <span><i class="sw pg-k-loss"></i><span data-i18n="pg.lostKey"></span></span>
-              <span><i class="sw pg-k-range"></i><span data-i18n="pg.range"></span></span>
-              <span id="pgPauseKey" class="hidden"><i class="sw sw-pause"></i><span data-i18n="ch.pause"></span></span></span>
-            <span id="ovHoursHigh"></span></h2>
-          <div id="ovPing"></div>
-        </div>
-        <div class="pane p-chart">
-          <h2><span data-i18n="ov.trafficTitle"></span>
-            <span id="ovHoursLow"><span class="seg hours" id="ovHours">
+        {% macro hours() %}<span class="seg hours" role="group" data-i18n-title="ov.hours">
               <button class="hour" data-h="1" data-i18n="win.h1"></button>
               <button class="hour" data-h="6" data-i18n="win.h6"></button>
               <button class="hour" data-h="24" data-i18n="win.h24"></button>
               <button class="hour" data-h="168" data-i18n="win.d7"></button>
-            </span></span></h2>
+            </span>{% endmacro %}
+        <div class="pane p-ping">
+          <h2><span data-i18n="pg.title"></span> <span class="meta"><span data-i18n="pg.sub"></span><span id="pgEveryNote"></span></span>
+            {{ hours() }}</h2>
+          <div id="ovPing"></div>
+          <div class="legend pg-legend" id="pgLegend"><span><i class="sw pg-b-ok"></i><span data-i18n="pg.normal"></span></span>
+              <span><i class="sw pg-b-warn"></i><span data-i18n="hc.warn"></span></span>
+              <span><i class="sw pg-b-bad"></i><span data-i18n="pg.critical"></span></span>
+              <span><i class="sw pg-k-loss"></i><span data-i18n="pg.lostKey"></span></span>
+              <span><i class="sw pg-k-range"></i><span data-i18n="pg.range"></span></span>
+              <span id="pgPauseKey" class="hidden"><i class="sw sw-pause"></i><span data-i18n="ch.pause"></span></span></div>
+        </div>
+        <div class="pane p-net">
+          <h2><span data-i18n="net.title"></span>
+            {{ hours() }}</h2>
+          <div id="ovNet"></div>
+        </div>
+        <div class="pane p-chart">
+          <h2><span data-i18n="ov.trafficTitle"></span> <span class="meta" data-i18n="ov.volume"></span></h2>
           <div id="ovChart"></div>
         </div>
         <div class="pane p-feed">

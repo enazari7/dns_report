@@ -856,11 +856,13 @@ class Store:
         except sqlite3.Error as exc:
             self._fails("the samples", exc)
 
-    def samples(self, since: float, step: int) -> list[dict]:
+    def samples(self, since: float, step: int,
+                fields: tuple[str, ...] = FIELDS) -> list[dict]:
         """Averages over `step` seconds, oldest first. Nothing from the
         future: a clock that was ahead may have left some."""
-        cols = ", ".join(("ts", *FIELDS))
-        means = ", ".join(f"ROUND(AVG({f}), 2) AS {f}" for f in FIELDS)
+        fields = tuple(f for f in FIELDS if f in fields)    # names of ours only
+        cols = ", ".join(("ts", *fields))
+        means = ", ".join(f"ROUND(AVG({f}), 2) AS {f}" for f in fields)
         until = int(time.time()) + 300
         return self._query(
             f"SELECT ts / ? * ? AS ts, {means} FROM (SELECT {cols} FROM "

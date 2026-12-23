@@ -134,6 +134,8 @@ function resourceCharts() {
   const has = (field) => RES.series.some((r) => r[field] != null);
   const share = { show: asPercent, ticks: niceNumbers, least: 5 };
   const size = { show: asBytes, ticks: niceBytes, least: 1024 };
+  /* Two rates side by side: their unit is in the title. */
+  const speed = { show: rate, now: mbits, ticks: niceRates, tick: mbits, least: 0.1 * MBIT };
   const limits = RES.limits;
   const disks = [{ field: 'disk_root', name: '/' }];
   if (has('disk_log')) disks.push({ field: 'disk_log', name: '/var/log' });
@@ -145,7 +147,7 @@ function resourceCharts() {
     { title: t('res.mem'), lines: memory, ...share },
     { title: t('res.disk'), lines: disks, ...share },
     { title: t('res.conntrack'), lines: [{ field: 'conntrack', name: '' }], ...share },
-    { title: t('res.net'), lines: [{ field: 'net_rx', name: t('res.rx') }, { field: 'net_tx', name: t('res.tx') }], wide: true, ...size },
+    { title: t('res.net'), lines: [{ field: 'net_rx', name: t('res.rx') }, { field: 'net_tx', name: t('res.tx') }], wide: true, ...speed },
     { title: limits.cpu_quota ? t('res.selfCpu') : t('res.selfCpuFree'), lines: [{ field: 'self_cpu', name: '' }], ...share },
     limits.mem_max ? { title: t('res.selfMem'), lines: [{ field: 'self_mem', name: '' }], ...share }
       : { title: t('res.selfMemFree'), lines: [{ field: 'self_mem_bytes', name: '' }], ...size },
@@ -170,7 +172,7 @@ function drawResources() {
     const values = c.lines.map((l, i) => {
       const v = RES.now && RES.now[l.field];
       const key = c.lines.length > 1 ? `<i class="key ${i ? 'sw-to' : 'sw-from'}"></i>` : '';
-      return `<span>${key}<strong><bdi>${v == null ? '—' : esc(c.show(v))}</bdi></strong>
+      return `<span>${key}<strong><bdi>${v == null ? '—' : esc((c.now || c.show)(v))}</bdi></strong>
         <span class="meta">${esc(l.name)}</span></span>`;
     });
     const top = c.lines.filter((l) => RES.peaks[l.field]).map((l) => ({ name: l.name, ...RES.peaks[l.field] }));

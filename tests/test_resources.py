@@ -375,6 +375,47 @@ def test_one_calm_minute_starts_the_ten_again(cfg, proc):
 # the web side
 # --------------------------------------------------------------------------
 
+def test_a_chart_may_ask_for_the_fields_it_draws(client):
+    s = client.app.state.dash.sampler
+    now = int(time.time())
+    rows = [{**dict.fromkeys(FIELDS), "ts": now - 60 * n, "cpu": 5.0,
+             "net_rx": 1000 * n, "net_tx": 7} for n in range(3, 0, -1)]
+    s.store.add_samples(rows)
+    s.recent.append({**rows[-1], "steal": None})
+    for hours, step in ((1, 60), (6, 300), (24, 300), (168, 1800)):
+        r = client.get(f"/api/resources?hours={hours}&fields=net_rx,net_tx")
+        got = r.json()
+        assert got["step"] == step and got["enabled"] is True
+        assert got["series"] and all(
+            set(row) == {"ts", "net_rx", "net_tx"} for row in got["series"])
+        assert got["now"] == {"ts": now - 60, "net_rx": 1000, "net_tx": 7}
+        assert got["peaks"]["net_rx"]["value"] == 3000      # bytes a second
+        assert set(got["peaks"]) == {"net_rx", "net_tx"}
+    # Without the parameter everything, as before.
+    whole = client.get("/api/resources?hours=3").json()
+    assert set(whole["series"][0]) == {"ts", *FIELDS}
+    assert "cpu" in whole["peaks"]
+
+
+@pytest.mark.parametrize("fields", [
+    "steal", "net_rx,", "net_rx,nothing", "ts) FROM samples --", "*"])
+def test_only_fields_of_a_sample_can_be_asked_for(client, fields):
+    r = client.get("/api/resources", params={"hours": 6, "fields": fields})
+    assert r.status_code == 400
+
+
+def test_chosen_fields_without_a_history(proc):
+    s = Sampler(NullStore())
+    for _ in range(8):
+        proc.minute(rx=1000, tx=2000)
+        s.sample()
+    for hours in (1, 6):
+        got = s.view(hours, ("net_rx",))
+        assert {tuple(r) for r in got["series"]} == {("ts", "net_rx")}
+        assert set(got["now"]) == {"ts", "net_rx"}
+        assert got["peaks"]["net_rx"]["value"] == 1000
+
+
 def test_the_charts_have_three_spans(client):
     r = client.get("/api/resources?hours=168").json()
     assert r["enabled"] is True and r["step"] == 1800
