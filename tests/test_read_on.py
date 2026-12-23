@@ -1431,6 +1431,7 @@ def test_a_check_says_what_is_not_in_the_log_yet(cfg, monkeypatch):
     assert "log ends at" in check(now)[1][1]
     # A server that never recorded, and a status file of 1.9.5.
     os.unlink(coll.status_path(cfg))
+    os.unlink(os.path.join(cfg.activity_dir, store.UNRECORDED))
     assert overview.log_gaps(cfg, now) == []
     pathlib.Path(coll.status_path(cfg)).write_text(json.dumps(
         {"state": "recording", "updated": now - 20, "pid": os.getpid()}))
