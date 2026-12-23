@@ -256,8 +256,9 @@ def test_bind_addresses_are_this_servers_own(server, client, monkeypatch):
     assert c.resolved_local_ip == "10.0.0.8"
     assert {"10.0.0.5", "10.0.0.8", "10.0.0.9"} <= c.self_ips()
     asked = []
-    monkeypatch.setattr("smartdns_dash.app.dd.dig", lambda name, srv, qtype: (
-        asked.append(srv) or {"answers": [], "error": None}))
+    monkeypatch.setattr(
+        "smartdns_dash.sources.dnsdist.dig", lambda name, srv, qtype: (
+            asked.append(srv) or {"answers": [], "error": None}))
     client.get("/api/lookup?name=sg.msdkfaas.com")
     assert set(asked) == {"10.0.0.8"}
 
