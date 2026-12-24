@@ -793,10 +793,8 @@ def series(cfg, store, prober: Prober | None, hours: int,
 
 
 def view(cfg, store, prober: Prober | None, hours: int,
-         public: bool = False, now: float | None = None,
-         kept: dict | None = None) -> dict:
-    """For the chart. `public`: for the read-only account, which gets the
-    names and the numbers but no addresses. `label` is the one that was
+         now: float | None = None, kept: dict | None = None) -> dict:
+    """For the chart. `label` is the one that was
     given, maybe none: the page names the target itself. `kept`: a series()
     of a moment ago. The verdict is always of now, and the one that Health
     comes to: levels()."""
@@ -822,11 +820,10 @@ def view(cfg, store, prober: Prober | None, hours: int,
             # Not there: added this very moment.
             **(kept["lines"].get(t.slot)
                or {"stats": numbers([]), "series": []}),
+            "host": t.host, "source": t.source,
+            "address": prober.address.get(t.key) if prober else None,
+            "error": errors.get(t.key),
         }
-        if not public:
-            row.update(host=t.host, source=t.source,
-                       address=prober.address.get(t.key) if prober else None,
-                       error=errors.get(t.key))
         out.append(row)
     return {"ts": now, "hours": hours, "step": STEPS[hours],
             "interval": cfg.ping_interval, "targets": out,

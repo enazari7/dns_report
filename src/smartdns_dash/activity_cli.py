@@ -7,13 +7,12 @@ decision taken on the machine: the panel cannot make or remove it."""
 
 from __future__ import annotations
 
-import getpass
 import os
 import sys
 import time
 from collections.abc import Callable
 
-from . import auth, i18n, identity, oplock, settings
+from . import auth, i18n, identity, oplock, settings, user_cli, users
 from .activity import collector, control, interfaces, overview, store
 
 
@@ -54,8 +53,7 @@ def add_parsers(sub) -> None:
     ls.add_parser("remove", help="remove it; its sessions end")
 
 
-# This account reads who asked for what: longer than the others' minimum.
-MIN_PASSWORD = 12
+MIN_PASSWORD = users.MIN_LOGS_PASSWORD
 
 
 def run(cfg, args, audit: Callable) -> int:
@@ -81,7 +79,8 @@ def run(cfg, args, audit: Callable) -> int:
     if args.cmd == "logs-account" and args.logs_cmd == "set":
         # Before the lock: nothing has to wait until somebody has typed it.
         try:
-            pw = _read_password(args.password_file)
+            pw = user_cli.read_password(args.password_file,
+                                        "the logs account")
         except (OSError, ValueError) as exc:
             print(f"refused: {exc}", file=sys.stderr)
             return 2
@@ -180,25 +179,14 @@ def _set(cfg, args, audit: Callable) -> int:
                   "; ".join([ch.detail, *ch.said]))
 
 
-def _read_password(path: str | None) -> str:
-    if path == "-":
-        return sys.stdin.readline().rstrip("\r\n")
-    if path:
-        with open(path, encoding="utf-8") as fh:
-            return fh.readline().rstrip("\r\n")
-    pw = getpass.getpass("Password for the logs account: ")
-    if pw != getpass.getpass("Repeat: "):
-        raise ValueError("the passwords do not match")
-    return pw
-
-
 def _set_account(cfg, args, audit: Callable, pw: str) -> int:
     name = args.username.strip()
     if not name or not name.isprintable() or len(name) > 60:
         print("refused: not a usable user name", file=sys.stderr)
         return 2
-    if name in (cfg.username, cfg.viewer_username):
-        print("refused: the logs account needs a name of its own",
+    if name != cfg.logs_username and name in users.Users(cfg).all():
+        print("refused: the logs account needs a name of its own; there is a "
+              f"user {name} already (smartdns-dashboard user list)",
               file=sys.stderr)
         return 2
     if problem := identity.password_problem(pw, MIN_PASSWORD):

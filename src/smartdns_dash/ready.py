@@ -30,6 +30,7 @@ from . import (
     peerapi,
     preflight,
     resources,
+    systems,
     update,
     updater,
 )
@@ -619,6 +620,9 @@ def _secrets(cfg) -> set[str]:
     got |= {cfg.secret_key, cfg.metrics_token, cfg.alerts_telegram_token,
             cfg.alerts_webhook_url, cfg.peer_api_secret, cfg.password_hash,
             cfg.viewer_password_hash, cfg.logs_password_hash}
+    kept = systems.kept(cfg.path).get()
+    got |= {kept["webhook"][k] for k in ("secret", "url")
+            if kept["webhook"]} | {r["token"] for r in kept["references"]}
     return {s for s in got if s and len(s) >= 6}
 
 

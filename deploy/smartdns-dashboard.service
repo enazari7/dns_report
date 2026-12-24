@@ -49,8 +49,17 @@ CPUQuota=60%
 # The quota caps the dashboard; these decide who wins when the box is busy.
 # dnsdist and sniproxy run at the defaults (Nice=0, weights 100), so under
 # contention the kernel favours them. They cost nothing when it is idle.
+#
+# "idle" gives the dashboard only the processor time that nobody else wants.
+# A small weight is not enough: a task that wakes up, such as dnsdist with a
+# query, could still wait milliseconds behind it. systemd knows the word since
+# version 252. An older one (Ubuntu 22.04) says in the journal that it ignores
+# that line and keeps the 20; there the ExecStartPost sets the kernel's switch
+# itself, which exists since Linux 5.15.
 Nice=10
 CPUWeight=20
+CPUWeight=idle
+ExecStartPost=-+/bin/sh -c 'if [ -e /sys/fs/cgroup/system.slice/%n/cpu.idle ]; then echo 1 > /sys/fs/cgroup/system.slice/%n/cpu.idle; fi'
 IOWeight=20
 
 StandardOutput=journal

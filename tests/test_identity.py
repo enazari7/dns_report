@@ -396,6 +396,18 @@ def test_new_identity_replaces_secret_password_and_history_only(
     assert systemctl == ["is-active", "stop", "start"]
 
 
+def test_a_new_identity_ends_the_originals_tokens(
+        original, password_file, systemctl, capsys):
+    """They were given for the server this one was cloned from."""
+    from smartdns_dash import systems
+    systems.Tokens(original).add("billing", ["monitor"], "192.0.2.50")
+    assert main(["-c", original.path, "reconfigure", "--new-identity",
+                 "--password-file", password_file]) == 0
+    assert systems.Tokens(load(original.path)).live() == []
+    assert not os.path.exists(systems.path_of(original.path))
+    assert "API tokens" in capsys.readouterr().out
+
+
 def test_new_identity_copes_with_files_that_go_away_with_the_service(
         original, password_file, monkeypatch):
     """SQLite removes its -wal file when the stopping service closes it."""

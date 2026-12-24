@@ -487,3 +487,12 @@ def test_it_only_reads(machine, monkeypatch, deployment):
     for secret in (machine.cfg.secret_key, machine.cfg.password_hash,
                    machine.cfg.dnsdist_key(), SECRET):
         assert secret not in text
+
+
+def test_what_other_systems_are_given_is_a_secret_too(machine):
+    from smartdns_dash import webhooks
+    assert not {None, ""} & ready._secrets(machine.cfg)
+    secret = webhooks.Webhook(machine.cfg).set(
+        "https://203.0.113.9/hook?key=abcdef", "", "admin")
+    assert {secret, "https://203.0.113.9/hook?key=abcdef"} <= ready._secrets(
+        machine.cfg)

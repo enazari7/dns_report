@@ -11,6 +11,8 @@
     smartdns-dashboard update         # install the latest release
     smartdns-dashboard peer pair      # pair with the other server's dashboard
     smartdns-dashboard demo           # try it locally with simulated data
+    smartdns-dashboard user list      # who may sign in
+    smartdns-dashboard api token list # the tokens of other systems
     smartdns-dashboard activity on    # the per-address activity log
     smartdns-dashboard logs-account set  # the account that may search it
     smartdns-dashboard collect        # (started by the service itself)
@@ -31,6 +33,7 @@ import sys
 from . import (
     __version__,
     activity_cli,
+    api_cli,
     auth,
     expose,
     firewall,
@@ -41,7 +44,10 @@ from . import (
     peerapi,
     pingset,
     settings,
+    systems,
     update,
+    user_cli,
+    users,
 )
 from .config import (
     DEFAULT_CONFIG_PATH,
@@ -170,6 +176,8 @@ def main(argv: list[str] | None = None) -> int:
 
     peer_cli.add_parser(sub)
     activity_cli.add_parsers(sub)
+    user_cli.add_parser(sub)
+    api_cli.add_parser(sub)
     pingset.add_parser(sub)
     sub.add_parser("collect", help="the activity log's collector; the "
                                    "dashboard's service starts it itself")
@@ -343,6 +351,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if cmd in ("activity", "logs-account"):
         return activity_cli.run(cfg, args, _cli_audit)
+
+    if cmd == "user":
+        return user_cli.run(cfg, args, _cli_audit)
+
+    if cmd == "api":
+        return api_cli.run(cfg, args, _cli_audit, _cli_firewall)
 
     if cmd == "ping":
         return pingset.run(cfg, args, _cli_audit)
@@ -724,6 +738,13 @@ def _rewrite(cfg, args, todo: list, password: str | None,
         print(f"  [auth] logs account {cfg.logs_username!r} = (removed - it "
               "was the original server's; make one for this server: "
               "smartdns-dashboard logs-account set)")
+    others = [u["name"] for u in users.Users(cfg).view()
+              if u["name"] not in (cfg.username, cfg.viewer_username,
+                                   cfg.logs_username)]
+    if args.new_identity and others:
+        print(f"  users = ({', '.join(others)} removed - they were the "
+              "original server's; add this server's own: smartdns-dashboard "
+              "user add)")
     forgot_days: int | None = None
 
     before = [(s, k, settings.current(cfg, s, k)) for s, k, _ in todo]
@@ -750,6 +771,8 @@ def _rewrite(cfg, args, todo: list, password: str | None,
                        + [f"the original server's logs account "
                           f"{cfg.logs_username!r} removed"]
                        * bool(args.new_identity and logs_account)
+                       + [f"the original server's users {', '.join(others)} "
+                          "removed"] * bool(args.new_identity and others)
                        + [f"the original server's activity log deleted "
                           f"({forgot_days} days)"] * bool(forgot_days)),
                    backup=os.path.basename(backup))
@@ -791,6 +814,22 @@ def _rewrite(cfg, args, todo: list, password: str | None,
         if gone:
             print(f"  deleted {gone} earlier backup(s) of config.ini: they "
                   "hold the original server's secrets")
+        try:
+            users.Users(new).forget_others()
+        except OSError as exc:
+            raise identity.IdentityError(
+                f"{half}the original's users could not be removed: {exc}"
+            ) from exc
+        # The other systems know the original, not this one.
+        try:
+            if systems.forget(new.path):
+                print("  deleted the original server's API tokens, webhook "
+                      "and reference servers")
+                _cli_firewall(new, cfg)
+        except OSError as exc:
+            raise identity.IdentityError(
+                f"{half}the original's API tokens could not be removed: "
+                f"{exc}") from exc
         # An offer to pair that the original made holds one as well.
         with contextlib.suppress(OSError):
             peerapi.drop_offer(new.path)
@@ -949,7 +988,7 @@ def _left_from_the_original(cfg) -> list[str]:
         out.append(f"the label is still {cfg.display_name}; --name auto "
                    "follows the hostname")
     if cfg.viewer_username:
-        out.append(f"the read-only account {cfg.viewer_username} keeps its "
+        out.append(f"the viewer {cfg.viewer_username} keeps the "
                    "password ([auth] viewer_password_hash)")
     if cfg.serving_https:
         out.append(f"{cfg.tls_cert} and its key were kept; a self-signed pair "

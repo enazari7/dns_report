@@ -267,6 +267,8 @@ def _start(cfg: Config, version: str, by: str) -> None:
         proc = subprocess.run(
             ["systemd-run", "--quiet", "--collect", f"--unit={UNIT}",
              "--description=Update of the Smart DNS dashboard",
+             # Not the idle class of the service: on a busy server that could
+             # hold an update for longer than its steps may take.
              "--property=Nice=10", "--property=CPUWeight=20",
              "--property=IOWeight=20",
              f"--property=RuntimeMaxSec={updater.RUNTIME_MAX_S}", *source,

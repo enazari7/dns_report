@@ -29,7 +29,7 @@ function post(path, body) { return api(path, { method: 'POST', body: body || {} 
 async function loadSettings() {
   const current = asking('settings');
   if (!SET) $('setState').innerHTML = `<div class="card">${stateHtml('loading', '', 14)}</div>`;
-  $('tab-settings').classList.toggle('unread', !SET);
+  ['tab-settings', 'tab-systems'].forEach((id) => $(id).classList.toggle('unread', !SET));
   let got;
   try {
     got = await api('/api/settings');
@@ -39,7 +39,7 @@ async function loadSettings() {
   }
   if (!current()) return;
   $('setState').innerHTML = '';
-  $('tab-settings').classList.remove('unread');
+  ['tab-settings', 'tab-systems'].forEach((id) => $(id).classList.remove('unread'));
   SET = got;
   if (MOVED) ACCESS_NOTE = () => savedBox(t('set.saved'));
   MOVED = false;
@@ -135,12 +135,8 @@ function drawAccess() {
   drawFirewall();
 }
 
-/* The read-only account is told whether these are set, not what they are. */
+/* A viewer is told whether these are set, not what they are. */
 function withheldAccess(w) {
-  if (w.listen) {
-    $('setListen').insertAdjacentHTML('beforeend', `<option value="">${t('set.listenOne')} (${t('set.hidden')})</option>`);
-    $('setListen').value = '';
-  }
   $('setAllow').placeholder = w.allow_ips ? t('set.hiddenN', { n: num(w.allow_ips) }) : t('set.notSet');
   $('setProxy').placeholder = w.trusted_proxy ? t('set.hiddenSet') : t('set.notSet');
 }
@@ -259,8 +255,7 @@ function drawIdentity() {
   $('setIdWarn').innerHTML = warn.join('');
 
   const changed = fields.filter((f) => id.now[f] !== id.auto[f]);
-  const hidden = id.withheld || [];
-  const cell = (from, f, differs) => `<td class="name ${differs ? 'differs' : ''}"><bdi>${hidden.includes(f) ? t('set.hidden') : esc(from[f] || '—')}</bdi>
+  const cell = (from, f, differs) => `<td class="name ${differs ? 'differs' : ''}"><bdi>${esc(from[f] || '—')}</bdi>
     <div class="meta"><bdi>${esc(from[f + '_source'])}</bdi></div></td>`;
   $('setIdHead').innerHTML = `<th></th><th>${t('set.nowUsed')}</th>`
     + (IDENTITY_OPEN ? `<th>${t('set.detected')}</th>` : '');
@@ -337,7 +332,7 @@ function drawPeerResult() {
 /* How the two lists compared the last time (app.js comparedHtml). */
 function drawCompared() {
   const p = SET.peer, box = $('setPeerCompared');
-  if (!p.enabled || !(p.host || p.host_set)) { patch(box, ''); return; }
+  if (!p.enabled || !p.host) { patch(box, ''); return; }
   patch(box, comparedHtml(p.compared)
     + `<p class="hint">${p.compares ? t('set.cmpHourly') : ''} <a class="link" href="#peer">${t('tab.peer')}</a></p>`);
 }
@@ -346,7 +341,7 @@ function drawCompared() {
    none. One request; the form can be used meanwhile. */
 async function testPeerIfOld() {
   const p = SET && SET.peer;
-  if (!p || READONLY || p.withheld || PEER_ASKING || TAB !== 'settings') return;
+  if (!p || READONLY || PEER_ASKING || TAB !== 'systems') return;
   if (!p.enabled || !p.host || (p.test && testAge(p.test) <= PEER_TEST_S)) return;
   if (PEER_ASK_NO && Date.now() - PEER_ASK_NO < 60000) return;
   PEER_ASKING = true;
@@ -365,14 +360,13 @@ async function testPeerIfOld() {
 setInterval(() => {
   /* So that its age goes on, and green ends when it should; not over what a
      button has said there meanwhile. */
-  if (SET && TAB === 'settings' && !document.hidden && $('setPeerResult').querySelector('.peer-age')) {
-    (SET.peer.withheld ? drawPeerWithheld : drawPeerResult)();
+  if (SET && TAB === 'systems' && !document.hidden && $('setPeerResult').querySelector('.peer-age')) {
+    drawPeerResult();
   }
 }, 30000);
 
 function drawPeerForm() {
   drawCompared();
-  if (SET.peer.withheld) { drawPeerWithheld(); return; }
   const p = SET.peer, paired = p.method === 'api';
   if (!PEER_DIRTY) {
     $('setPeerOn').checked = p.enabled;
@@ -410,23 +404,6 @@ function drawPeerForm() {
     $('setPairBox').dataset.seen = '1';
   }
   drawOffer();
-  applyRole();
-}
-
-/* The read-only account: that there is another server, its name, and
-   whether it answered; how it is reached is the operator's. */
-function drawPeerWithheld() {
-  const p = SET.peer, r = p.test;
-  $('setPeerOn').checked = p.enabled;
-  $('setPeerHost').value = '';
-  $('setPeerHost').placeholder = p.host_set ? t('set.hiddenSet') : t('set.notSet');
-  $('setPeerName').value = p.name;
-  $('setPeerTest').disabled = true;
-  $('setPeerHow').innerHTML = esc(t('set.peerHidden'));
-  $('setPairBox').classList.add('hidden');
-  $('setPeerResult').innerHTML = !r ? `<p class="hint">${t('set.peerNotTested')}</p>`
-    : alertBox(!r.ok ? 'warn' : testAge(r) > PEER_TEST_S ? 'info' : 'ok',
-      t(r.ok ? 'set.peerAnswers' : 'set.peerSilent', { a: testAgo(r) }));
   applyRole();
 }
 
@@ -708,5 +685,6 @@ document.addEventListener('sd:trial', loadSettings);
    which every panel shows. */
 STATUS_AT_OPEN.then((d) => { if (d && d.trial && !TRIAL_ENDS) loadSettings(); });
 document.addEventListener('sd:tab', (e) => {
-  if (e.detail === 'settings') { loadSettings().then(testPeerIfOld); loadUpdate(); }
+  if (e.detail === 'settings') { loadSettings(); loadUpdate(); }
+  if (e.detail === 'systems') loadSettings().then(testPeerIfOld);
 });

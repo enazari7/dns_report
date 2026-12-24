@@ -249,6 +249,7 @@ class Paging:
     offset: int = 0
     after: str = ""
     back: list[str] = field(default_factory=list)
+    size: int = PAGE
 
     @classmethod
     def of(cls, body: dict) -> Paging:
@@ -267,9 +268,10 @@ class Paging:
                 _uncursor(b)
         return cls(offset, after, back)
 
-    def page(self, rows: Iterator[dict], n: int = PAGE
+    def page(self, rows: Iterator[dict], n: int = 0
              ) -> tuple[list[dict], dict]:
         """The page, and where the next and the previous ones begin."""
+        n = n or self.size
         if not self.after:
             skip = min(self.offset, MAX_OFFSET)
             top = heapq.nsmallest(skip + n + 1, rows, key=order)[skip:]

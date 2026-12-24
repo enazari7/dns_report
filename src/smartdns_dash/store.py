@@ -247,6 +247,12 @@ def _last_true(ev: dict) -> float:
     return ev["resolved_at"] or ev["last_seen"]
 
 
+def changed_at(event: dict) -> float:
+    """When it began, ended or was acknowledged, whichever was last."""
+    return float(max(event["started_at"], event["resolved_at"] or 0,
+                     event["acked_at"] or 0))
+
+
 class Store:
     """SQLite-backed history. Every method is failure-tolerant by design."""
 
@@ -575,6 +581,15 @@ class Store:
         done = [self._change(ev["id"], **to)
                 for ev in self._open_rows(fingerprint)]
         return any(done)
+
+    def event_of(self, fingerprint: str, started_at: float) -> dict | None:
+        """One event, whatever its id is by now."""
+        rows = _events(self._event_rows(
+            "WHERE fingerprint = ? AND ABS(started_at - ?) < 0.002",
+            (fingerprint, started_at),
+            lambda e: e["fingerprint"] == fingerprint
+            and abs(e["started_at"] - started_at) < 0.002))
+        return rows[0] if rows else None
 
     def open_events(self) -> list[dict]:
         rank = {"critical": 0, "warning": 1}
@@ -946,13 +961,13 @@ class Store:
         return self._read(sql, tuple(params))
 
     def sign_ins(self, most: int = 10000) -> list[dict]:
-        """Where each account has signed in from: {account, ip, ts}, once
+        """Where each user has signed in from: {account, ip, ts}, once
         each, the latest time. Failed attempts, however many, are no part of
         it. As far back as the audit log is kept."""
         return self._read(
-            "SELECT detail AS account, actor_ip AS ip, MAX(ts) AS ts "
+            "SELECT actor AS account, actor_ip AS ip, MAX(ts) AS ts "
             "FROM audit WHERE action = 'login' AND outcome = 'ok' "
-            "AND actor_ip != '' GROUP BY detail, actor_ip "
+            "AND actor_ip != '' GROUP BY actor, actor_ip "
             "ORDER BY MAX(ts) DESC LIMIT ?", (int(most),))
 
     # -- domain registry -----------------------------------------------
@@ -1017,6 +1032,17 @@ class Store:
         sql += " ORDER BY last_seen DESC LIMIT ?"
         params.append(int(limit))
         return self._read(sql, tuple(params))
+
+    # -- small things kept by name -------------------------------------
+    def get_meta(self, key: str) -> str | None:
+        got = self._query("SELECT value FROM meta WHERE key = ?", (key,))
+        return got[0]["value"] if got else None
+
+    def set_meta(self, key: str, value: str) -> bool:
+        """False: it could not be written."""
+        return self._exec(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+            (key, value)) is not None
 
     # -- traffic rollups -----------------------------------------------
     def log_position(self) -> dict | None:
@@ -1218,6 +1244,50 @@ class Store:
             "FROM traffic WHERE bucket >= ? GROUP BY client_ip "
             "ORDER BY (SUM(from_origin) + SUM(to_origin)) DESC LIMIT ?",
             (since, int(limit)))
+
+    # The same between two times, for /api/v1. The first bucket is the one
+    # that `t0` is in, the last the one before `t1`.
+    def traffic_between(self, t0: float, t1: float,
+                        client_ip: str = "") -> list[dict]:
+        since = int(t0 // BUCKET_SECONDS * BUCKET_SECONDS)
+        if client_ip:
+            return self._read(
+                "SELECT bucket, conns, problems, from_origin, to_origin "
+                "FROM traffic WHERE bucket >= ? AND bucket < ? "
+                "AND client_ip = ? ORDER BY bucket", (since, t1, client_ip))
+        return self._read(
+            "SELECT bucket, SUM(conns) AS conns, SUM(problems) AS problems, "
+            "SUM(from_origin) AS from_origin, SUM(to_origin) AS to_origin "
+            "FROM traffic WHERE bucket >= ? AND bucket < ? GROUP BY bucket "
+            "ORDER BY bucket", (since, t1))
+
+    CLIENTS_BY = {"bytes": "SUM(from_origin) + SUM(to_origin)",
+                  "conns": "SUM(conns)", "problems": "SUM(problems)"}
+
+    def clients_between(self, t0: float, t1: float, limit: int,
+                        by: str = "bytes") -> list[dict]:
+        since = int(t0 // BUCKET_SECONDS * BUCKET_SECONDS)
+        return self._read(
+            "SELECT client_ip, SUM(conns) AS conns, SUM(problems) AS problems, "
+            "SUM(from_origin) AS from_origin, SUM(to_origin) AS to_origin, "
+            "MAX(bucket) AS last_bucket "
+            "FROM traffic WHERE bucket >= ? AND bucket < ? GROUP BY client_ip "
+            f"ORDER BY {self.CLIENTS_BY[by]} DESC, client_ip LIMIT ?",
+            (since, t1, int(limit)))
+
+    def events_changed(self, since: float, limit: int,
+                       told: int | None = None) -> list[dict]:
+        """Events that began, ended or were acknowledged at `since` or
+        later, the earliest change first. `told`: of those at `since`, only
+        the ones with a higher id."""
+        first = -1 if told is None else told
+        at = ("MAX(started_at, COALESCE(resolved_at, 0), "
+              "COALESCE(acked_at, 0))")
+        return _events(sorted(self._event_rows(
+            f"WHERE {at} > ? OR ({at} = ? AND id > ?) "
+            f"ORDER BY {at}, id LIMIT ?", (since, since, first, int(limit)),
+            lambda e: (changed_at(e), e["id"]) > (since, first)),
+            key=lambda e: (changed_at(e), e["id"]))[:int(limit)])
 
     def top_snis(self, hours: float = 6, limit: int = 15) -> list[dict]:
         since = int((time.time() - hours * 3600) // BUCKET_SECONDS

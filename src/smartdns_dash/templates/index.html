@@ -43,7 +43,7 @@
     <button class="navgrp" data-group="history" data-first="events">{{ icon('events') }}<span data-i18n="grp.history"></span></button>
     <button class="tab" data-tab="health">{{ icon('health') }}<span data-i18n="tab.health"></span></button>
     <button class="navgrp" data-group="tools" data-first="ports">{{ icon('ports') }}<span data-i18n="grp.tools"></span></button>
-    <button class="tab" data-tab="settings">{{ icon('settings') }}<span data-i18n="tab.settings"></span></button>
+    <button class="navgrp" data-group="settings" data-first="settings">{{ icon('settings') }}<span data-i18n="grp.settings"></span></button>
   </nav>
   <div class="side-foot">
     <span id="roleChip" class="chip hidden"></span>
@@ -93,6 +93,11 @@
   <div class="subtabs hidden" data-group="tools">
     <button class="tab subtab" data-tab="ports"><span data-i18n="tab.ports"></span></button>
     <button class="tab subtab" data-tab="service-logs"><span data-i18n="tab.service-logs"></span></button>
+  </div>
+  <div class="subtabs hidden" data-group="settings">
+    <button class="tab subtab" data-tab="settings"><span data-i18n="tab.settings"></span></button>
+    {% if role != 'viewer' %}<button class="tab subtab" data-tab="users"><span data-i18n="tab.users"></span></button>{% endif %}
+    <button class="tab subtab" data-tab="systems"><span data-i18n="tab.systems"></span></button>
   </div>
   <main>
     <section class="panel active" id="tab-overview">
@@ -165,6 +170,7 @@
 <script src="{{ base }}/static/health.js?v={{ version }}"></script>
 <script src="{{ base }}/static/settings.js?v={{ version }}"></script>
 <script src="{{ base }}/static/ping.js?v={{ version }}"></script>
+<script src="{{ base }}/static/systems.js?v={{ version }}"></script>
 {% if role != 'viewer' %}<script src="{{ base }}/static/logs.js?v={{ version }}"></script>{% endif %}
 </body>
 </html>

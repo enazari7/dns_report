@@ -191,7 +191,7 @@ smartdns-dashboard peer test
   ok: a change can be applied to both
 ```
 
-The same works in the panel: **Settings > The other server** on each.
+The same works in the panel: **Settings > Other systems > The other server** on each.
 
 What pairing changes on each server:
 

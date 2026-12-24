@@ -2,7 +2,8 @@
 
 With ufw on, a port that nobody opened is closed, whatever the allow-list
 says. So when who may connect changes, the rules follow: one rule for each
-allowed address, or for the trusted proxy only, on the dashboard's port.
+allowed address, or for the trusted proxy only, on the dashboard's port, and
+one for each address that an API token may be used from.
 The other server of a pair always gets one (PEER_COMMENT), for as long as it
 is paired: it comes straight to this port, whoever else may, or whatever
 proxy the people come through.
@@ -32,6 +33,7 @@ from typing import Any
 
 from .config import LOOPBACK, Config
 from .i18n import M, Msg
+from .systems import Tokens
 
 COMMENT = "smartdns-dashboard"
 # The rule of the paired server. A comment of its own says which one goes when
@@ -191,6 +193,14 @@ def partner(cfg: Config) -> str | None:
     return host
 
 
+def systems(cfg: Config) -> list[str]:
+    """Where the API tokens may come from: each gets a rule too, whatever the
+    allow-list says. Through a trusted proxy they come from the proxy."""
+    if not cfg.is_public_bind or cfg.behind_proxy:
+        return []
+    return [a for a in Tokens(cfg).sources() if not _loopback(a)]
+
+
 def _on_port(cfg: Config, r: Rule) -> bool:
     return r.port == cfg.port and r.proto in ("tcp", "any")
 
@@ -272,8 +282,9 @@ def verdict(cfg: Config, rules: list[Rule],
 
 
 def _named(cfg: Config) -> list[str]:
-    """Everybody that wanted() names, and the paired server."""
-    named = list(wanted(cfg) or ())
+    """Everybody that wanted() names, the other systems, and the paired
+    server."""
+    named = list(dict.fromkeys([*(wanted(cfg) or ()), *systems(cfg)]))
     if (peer := partner(cfg)) and peer not in named:
         named.append(peer)
     return named
@@ -545,8 +556,9 @@ def sync(cfg: Config, run: Callable | None = None,
             "آدرس‌هایی را که باید وصل شوند در فهرست مجاز بگذار). قانون‌های "
             "قبلی داشبورد برای این پورت تا آن موقع می‌مانند."))
     keep_port = want is None
-    need = [(src, COMMENT) for src in want or ()]
-    if peer and not any(_same(peer, src) for src in want or ()):
+    want = list(dict.fromkeys([*(want or ()), *systems(cfg)]))
+    need = [(src, COMMENT) for src in want]
+    if peer and not any(_same(peer, src) for src in want):
         need.append((peer, PEER_COMMENT))
     for src, comment in need:
         there = [r for r in rep.all
@@ -568,7 +580,7 @@ def sync(cfg: Config, run: Callable | None = None,
     def stale(r: Rule) -> bool:
         if r.port != cfg.port:
             return True
-        if any(_same(r.source, s) for s in want or ()):
+        if any(_same(r.source, s) for s in want):
             return r.peer and not peer and any(
                 x.ours and not x.peer and _same(x.source, r.source)
                 and x.port == cfg.port for x in rules)

@@ -418,6 +418,27 @@ def rule_not_compared(trouble: tuple[str, str] | None,
         seen=trouble[1])]
 
 
+def rule_webhook(trouble: dict | None) -> list[Finding]:
+    """The other system has not been told anything for a while. It is not
+    named: the read-only accounts see the events."""
+    if not trouble:
+        return []
+    return [Finding(
+        fingerprint="webhook:failing", kind="webhook", severity="warning",
+        subject="webhook",
+        detail=M(
+            "The system that should be told about problems (Settings -> Other "
+            "systems) has received nothing for more than 15 minutes. What "
+            "waits for it is tried again for 24 hours. The last error is in "
+            "Settings, at the webhook.",
+            "سیستمی که باید از مشکل‌ها خبردار شود (تنظیمات ← سیستم‌های دیگر) "
+            "بیش از ۱۵ دقیقه است که چیزی دریافت نکرده. آنچه منتظر آن است تا "
+            "۲۴ ساعت دوباره فرستاده می‌شود. آخرین خطا در تنظیمات، بخش وب‌هوک "
+            "است."),
+        short=M("not received", "دریافت نشده"),
+        seen=str(int(trouble["since"])))]
+
+
 def rule_allowlist_issues(status: dict) -> list[Finding]:
     d = status.get("domains") or {}
     out = []

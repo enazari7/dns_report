@@ -448,6 +448,12 @@ class FromAddress:
 
 
 @pytest.fixture
+def from_address():
+    """`from_address(app, "203.0.113.45")`: the same app, asked from there."""
+    return FromAddress
+
+
+@pytest.fixture
 def client_from():
     """`with client_from(cfg, "203.0.113.45") as c:` - a TestClient whose
     requests arrive from that address."""

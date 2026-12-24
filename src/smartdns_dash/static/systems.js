@@ -1,0 +1,408 @@
+/* Settings > Users and API, and Settings > Other systems: who may sign in,
+ * the tokens of other systems, the webhook and the reference servers; and
+ * "Compare with a reference server" in Compare servers.
+ *
+ * Every rule here is the server's. A list is drawn again when it changes, a
+ * form is not: what somebody is typing stays. What ends something asks first,
+ * in the card itself. A token or a secret is shown once, and gone when the
+ * page is left.
+ */
+'use strict';
+
+const SY = { users: null, tokens: null, hook: null, refs: null };
+/* What each card says of the last thing done in it: () => html, so that it is
+   in the right language after a change of that. */
+const SY_SAID = { us: null, tk: null, wh: null, rf: null };
+/* The question that waits for its answer: { card, html(), go(), yes } */
+let SY_ASK = null;
+
+const pill = (kind, words) => `<span class="pill ${kind}">${words}</span>`;
+const mono = (text) => `<bdi class="mono" dir="ltr">${esc(text)}</bdi>`;
+const roleName = (r) => ({ operator: t('us.admin'), viewer: t('us.viewer'), logs: t('us.logs') }[r] || esc(r));
+const when = (ts) => (ts ? timeSpan(fullTime(ts, false)) : t('sy.never'));
+/** A cell that is a line of its own card on a phone, with its column's name. */
+const cell = (label, html, cls) => `<td data-l="${esc(label)}" ${cls ? `class="${cls}"` : ''}><div>${html}</div></td>`;
+
+function sayIn(card, fn) { SY_SAID[card] = fn; $(`${card}Out`) && patch($(`${card}Out`), fn ? fn() : ''); }
+const wrongIn = (card, e) => sayIn(card, () => alertBox('error', esc(e.message)));
+
+/** A secret, once: shown whole, with a button that copies it. */
+function onceHtml(words, secret) {
+  return alertBox('ok', `<strong>${words}</strong> ${t('sy.once')}
+    <div class="once"><code class="mono" dir="ltr">${esc(secret)}</code>
+    <button type="button" data-copy="${esc(secret)}">${t('sy.copy')}</button></div>`);
+}
+
+/* ================= a question first ================= */
+function askFirst(card, html, go, yes, danger = true) {
+  SY_ASK = { card, html, go, yes, danger };
+  sayIn(card, null);
+  drawAsk();
+  const first = $(`${card}Ask`).querySelector('input, [data-ask="yes"]');
+  if (first) first.focus();
+}
+function drawAsk() {
+  ['us', 'tk', 'wh', 'rf'].forEach((card) => {
+    const box = $(`${card}Ask`);
+    if (!box) return;
+    const a = SY_ASK && SY_ASK.card === card ? SY_ASK : null;
+    if (!a) { box.innerHTML = ''; return; }
+    const typed = box.querySelector('input') ? box.querySelector('input').value : '';
+    box.innerHTML = `<form class="alert ${a.danger ? 'warn' : 'info'} asks">${a.html()}
+      <span class="btn-line"><button type="submit" data-ask="yes" class="${a.danger ? 'danger' : 'primary'}">${a.yes()}</button>
+      <button type="button" data-ask="no">${t('set.cancel')}</button></span></form>`;
+    if (box.querySelector('input')) box.querySelector('input').value = typed;
+    box.querySelector('form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const input = box.querySelector('input'), value = input ? input.value : '';
+      box.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+      try {
+        await a.go(value);
+        SY_ASK = null;
+      } catch (err) { wrongIn(card, err); }
+      drawAsk();
+    });
+  });
+}
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest && e.target.closest('[data-ask="no"], [data-copy]');
+  if (!b) return;
+  if (b.dataset.copy) {
+    const ok = await copyText(b.dataset.copy);
+    b.textContent = ok ? t('sy.copied') : copyNo();
+    return;
+  }
+  SY_ASK = null;
+  drawSystems();
+});
+
+/* ================= users ================= */
+function drawUsers() {
+  const box = $('usList');
+  if (!box || !SY.users) return;
+  const rows = SY.users.users.map((u) => {
+    const me = u.you ? 'disabled' : '', n = esc(u.name);
+    const roles = ['operator', 'viewer', 'logs'].map((r) =>
+      `<option value="${r}" ${r === u.role ? 'selected' : ''}>${roleName(r)}</option>`).join('');
+    return `<tr data-key="${n}">
+      ${cell(t('us.name'), `${mono(u.name)}${u.you ? ` <span class="tag">${t('us.you')}</span>` : ''}`, 'name')}
+      ${cell(t('us.role'), `<select data-us="role" data-n="${n}" aria-label="${t('us.role')}" ${me}>${roles}</select>`)}
+      ${cell(t('us.state'), u.disabled ? pill('warn', t('us.off')) : pill('ok', t('us.on')))}
+      ${cell(t('us.last'), when(u.last_login))}
+      <td class="acts"><button data-us="${u.disabled ? 'enable' : 'disable'}" data-n="${n}" ${me}>${u.disabled ? t('us.enable') : t('us.disable')}</button>
+        <button data-us="password" data-n="${n}">${t('us.reset')}</button>
+        <button data-us="remove" data-n="${n}" class="danger" ${me}>${t('us.remove')}</button></td></tr>`;
+  }).join('');
+  patch(box, (SY.users.trouble ? alertBox('error', esc(SY.users.trouble)) : '')
+    + `<table class="t cards"><thead><tr><th>${t('us.name')}</th><th>${t('us.role')}</th><th>${t('us.state')}</th>
+      <th>${t('us.last')}</th><th></th></tr></thead><tbody>${rows}</tbody></table>`);
+  [...$('usRole').options].forEach((o) => { o.textContent = roleName(o.value); });
+  drawRoleHint();
+}
+const least = (role) => t('us.min', { n: num(SY.users ? SY.users.min_password[role] : 8) });
+function drawRoleHint() {
+  const r = $('usRole').value;
+  $('usRoleHint').textContent = `${{ operator: t('us.adminHint'), viewer: t('us.viewerHint'), logs: t('us.logsHint') }[r]} ${least(r)}`;
+}
+async function userDo(what, body) {
+  SY.users = await post(`/api/settings/users/${what}`, body);
+  drawUsers();
+}
+function userAsk(what, name, role) {
+  const n = mono(name);
+  const go = async (typed) => {
+    await userDo(what, { name, role, password: typed });
+    sayIn('us', () => savedBox(what === 'enable' ? t('us.enabled', { n }) : t('us.ended', { n })));
+  };
+  if (what === 'enable') { go().catch((e) => wrongIn('us', e)); return; }
+  const field = (label) => `<label for="usNew">${label}</label>
+      <input id="usNew" type="password" size="20" dir="ltr" autocomplete="new-password">`;
+  const words = {
+    remove: () => t('us.askRemove', { n }), disable: () => t('us.askDisable', { n }),
+    role: () => t('us.askRole', { n, r: roleName(role) }) + (role === 'logs' ? field(`${t('us.askLogs')} ${least(role)}`) : ''),
+    password: () => field(t('us.askPassword', { n })),
+  }[what];
+  const yes = { remove: () => t('us.remove'), disable: () => t('us.disable'), role: () => t('us.change'), password: () => t('us.reset') }[what];
+  askFirst('us', words, go, yes, what !== 'password');
+}
+if ($('usList')) {
+  $('usList').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-us]');
+    if (b) userAsk(b.dataset.us, b.dataset.n);
+  });
+  $('usList').addEventListener('change', (e) => {
+    const s = e.target.closest('select[data-us]');
+    if (!s) return;
+    const role = s.value, was = SY.users.users.find((u) => u.name === s.dataset.n);
+    /* Not before the answer: the list says what is. */
+    s.value = was ? was.role : role;
+    userAsk('role', s.dataset.n, role);
+  });
+  $('usRole').addEventListener('change', drawRoleHint);
+  $('usForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = $('usName').value.trim();
+    $('usAdd').disabled = true;
+    try {
+      await userDo('add', { name, password: $('usPass').value, role: $('usRole').value });
+      $('usName').value = $('usPass').value = '';
+      sayIn('us', () => savedBox(t('us.added', { n: mono(name) })));
+    } catch (err) { wrongIn('us', err); }
+    $('usAdd').disabled = false;
+  });
+}
+
+/* ================= API tokens ================= */
+const SCOPE_WORDS = {
+  monitor: () => t('tk.sMonitor'), alerts: () => t('tk.sAlerts'), traffic: () => t('tk.sTraffic'),
+  logs: () => t('tk.sLogs'), 'domains:read': () => t('tk.sDomains'),
+};
+function drawTokens() {
+  const box = $('tkList'), d = SY.tokens;
+  if (!box || !d) return;
+  const soon = Date.now() / 1000 + 14 * 86400;
+  const rows = d.tokens.map((k) => `<tr data-key="${esc(k.id)}">
+      ${cell(t('us.name'), mono(k.name), 'name')}
+      ${cell(t('tk.scopesCol'), k.scopes.map((s) => `<span class="tag" title="${esc(SCOPE_WORDS[s] ? SCOPE_WORDS[s]() : s)}">${mono(s)}</span>`).join(' '))}
+      ${cell(t('tk.from'), k.from.map(mono).join('<br>'))}
+      ${cell(t('tk.used'), k.last_used ? `${when(k.last_used)}<br>${mono(k.last_from)}` : t('sy.never'))}
+      ${cell(t('tk.until'), k.expired ? pill('warn', t('tk.expired'))
+    : `${when(k.expires)}${k.expires < soon ? ` ${pill('warn', t('tk.soon'))}` : ''}`)}
+      <td class="acts"><button class="danger" data-tk="${esc(k.name)}">${t('tk.revoke')}</button></td></tr>`).join('');
+  patch(box, (d.trouble ? alertBox('error', esc(d.trouble)) : '') + (rows
+    ? `<table class="t cards"><thead><tr><th>${t('us.name')}</th><th>${t('tk.scopesCol')}</th><th>${t('tk.from')}</th>
+      <th>${t('tk.used')}</th><th>${t('tk.until')}</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
+    : `<p class="hint">${t('tk.none')}</p>`));
+  if (!$('tkScopes').firstChild) {
+    $('tkScopes').innerHTML = d.scopes.map((s) => `<label class="check"><input type="checkbox" value="${esc(s)}">
+      <span>${mono(s)} <span class="hint" data-scope="${esc(s)}"></span></span></label>`).join('');
+  }
+  $('tkScopes').querySelectorAll('[data-scope]').forEach((el) => {
+    el.textContent = SCOPE_WORDS[el.dataset.scope] ? SCOPE_WORDS[el.dataset.scope]() : '';
+  });
+  $('tkHow').innerHTML = `${d.https ? '' : `${t('tk.plain')} `}${t('tk.how', {
+    a: mono(`${location.origin}${BASE}/api/v1/`), o: mono('openapi.json'), g: mono('docs/API-v1.md') })}
+    ${d.fingerprint ? `<br>${t('tk.fingerprint')} ${mono(d.fingerprint)}` : ''}`;
+}
+if ($('tkList')) {
+  $('tkList').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-tk]');
+    if (!b) return;
+    const name = b.dataset.tk;
+    askFirst('tk', () => t('tk.askRevoke', { n: mono(name) }), async () => {
+      SY.tokens = await post('/api/settings/tokens/revoke', { name });
+      drawTokens();
+      sayIn('tk', () => savedBox(t('tk.revoked', { n: mono(name) })));
+    }, () => t('tk.revoke'));
+  });
+  $('tkForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = $('tkName').value.trim();
+    $('tkAdd').disabled = true;
+    try {
+      const got = await post('/api/settings/tokens/add', { name, sources: $('tkFrom').value, days: Number($('tkDays').value) || 0,
+        scopes: [...$('tkScopes').querySelectorAll('input:checked')].map((i) => i.value) });
+      const { token } = got;
+      delete got.token;
+      SY.tokens = got;
+      $('tkName').value = $('tkFrom').value = '';
+      $('tkScopes').querySelectorAll('input').forEach((i) => { i.checked = false; });
+      drawTokens();
+      sayIn('tk', () => onceHtml(t('tk.made', { n: mono(name) }), token));
+    } catch (err) { wrongIn('tk', err); }
+    $('tkAdd').disabled = false;
+  });
+}
+
+/* ================= the webhook ================= */
+function drawHook() {
+  const box = $('whNow'), h = SY.hook;
+  if (!box || !h) return;
+  $('whUrlWord').textContent = h.set ? t('wh.other') : t('wh.url');
+  const why = h.failed ? alertBox('warn', t('wh.failing', { t: when(h.since || h.failed.at), w: esc(msg(h.failed.why)) })) : '';
+  patch(box, !h.set ? `<p class="hint">${t('wh.none')}</p>` : `<dl class="kv">
+      <dt>${t('wh.url')}</dt><dd>${mono(h.url)}</dd>
+      ${h.pin ? `<dt>${t('sy.pin')}</dt><dd class="wrap">${mono(h.pin)}</dd>` : ''}
+      <dt>${t('wh.last')}</dt><dd>${h.last_ok ? when(h.last_ok) : t('wh.notYet')}</dd>
+      <dt>${t('wh.waiting')}</dt><dd>${num(h.waiting)}</dd></dl>${why}
+    <div class="btn-line"><button data-wh="test">${t('wh.test')}</button>
+      <button data-wh="secret">${t('wh.newSecret')}</button>
+      <button data-wh="remove" class="danger">${t('us.remove')}</button></div>`);
+}
+if ($('whNow')) {
+  $('whNow').addEventListener('click', async (e) => {
+    const b = e.target.closest('button[data-wh]');
+    if (!b) return;
+    if (b.dataset.wh === 'test') {
+      b.disabled = true;
+      try {
+        const got = await post('/api/settings/webhook/test');
+        sayIn('wh', () => savedBox(t('wh.tested', { m: num(got.ms) })));
+      } catch (err) { wrongIn('wh', err); }
+      b.disabled = false;
+      return;
+    }
+    if (b.dataset.wh === 'remove') {
+      askFirst('wh', () => t('wh.askRemove'), async () => {
+        SY.hook = await post('/api/settings/webhook/remove');
+        drawHook();
+        sayIn('wh', () => savedBox(t('wh.removed')));
+      }, () => t('us.remove'));
+      return;
+    }
+    askFirst('wh', () => t('wh.askSecret'), async () => {
+      const { secret, ...now } = await post('/api/settings/webhook/secret');
+      SY.hook = now;
+      drawHook();
+      sayIn('wh', () => onceHtml(t('wh.secret'), secret));
+    }, () => t('wh.newSecret'));
+  });
+  $('whForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const go = async () => {
+      const { secret, ...now } = await post('/api/settings/webhook/set', { url: $('whUrl').value, pin: $('whPin').value });
+      SY.hook = now;
+      $('whUrl').value = $('whPin').value = '';
+      drawHook();
+      sayIn('wh', () => onceHtml(t('wh.secret'), secret));
+    };
+    if (SY.hook && SY.hook.set) askFirst('wh', () => t('wh.askReplace', { u: mono(SY.hook.url) }), go, () => t('set.save'));
+    else go().catch((err) => wrongIn('wh', err));
+  });
+}
+
+/* ================= reference servers ================= */
+/** How the last comparison went, in a line. */
+function refLast(r) {
+  const l = r.last || {};
+  const said = !l.ts ? t('rf.notYet') : l.in_sync
+    ? (l.same_file || !l.other_lines ? t('rf.same') : t('rf.lines', { n: num(l.other_lines) }))
+    : t('rf.differ', { a: num(l.only_here), b: num(l.only_there) });
+  const f = l.failed;
+  return `${said}${l.ts ? ` · <span class="meta">${when(l.ts)}</span>` : ''}`
+    + (f ? `<br><span class="hint">${t('rf.failed', { t: when(f.ts), w: f.why ? esc(msg(f.why)) : t('rf.adminSees') })}</span>` : '');
+}
+function drawRefs() {
+  const refs = SY.refs;
+  if (!refs) return;
+  const rows = refs.map((r) => `<tr data-key="${esc(r.id)}">
+      ${cell(t('us.name'), `${mono(r.name)}${r.url ? `<br><span class="meta" title="${esc(r.url)}">${mono(r.url.replace(/^https?:\/\//, ''))}</span>` : ''}`, 'name')}
+      ${cell(t('rf.last'), refLast(r))}
+      ${cell(t('rf.auto'), `<input type="checkbox" data-rf-auto="${esc(r.id)}" aria-label="${t('rf.auto')}" ${WRITES} ${r.auto ? 'checked' : ''}>`)}
+      <td class="acts"><button data-rf="${esc(r.id)}">${t('rf.go')}</button>
+        ${READONLY ? '' : `<button class="danger" data-rf-remove="${esc(r.id)}">${t('us.remove')}</button>`}</td></tr>`).join('');
+  patch($('rfList'), rows ? `<table class="t cards"><thead><tr><th>${t('us.name')}</th><th>${t('rf.last')}</th><th>${t('rf.auto')}</th><th></th></tr></thead>
+    <tbody>${rows}</tbody></table>` : `<p class="hint">${t('rf.none')}</p>`);
+  /* The same in Compare servers, where there is one to compare with. */
+  const pick = $('prWhich'), was = pick.value;
+  $('peerRefs').classList.toggle('hidden', !refs.length);
+  pick.innerHTML = refs.map((r) => `<option value="${esc(r.id)}">${esc(r.name)}</option>`).join('');
+  if (refs.some((r) => r.id === was)) pick.value = was;
+  const one = refs.find((r) => r.id === pick.value) || refs[0];
+  $('prLast').innerHTML = one ? refLast(one) : '';
+  applyRole();
+}
+/** To Compare servers, with the answer under it. */
+async function compareRef(id) {
+  if (TAB !== 'peer') location.hash = '#peer';
+  $('prWhich').value = id;
+  const name = ((SY.refs || []).find((r) => r.id === id) || {}).name || '';
+  const box = $('refOut');
+  box.innerHTML = `<div class="card">${stateHtml('loading', t('peer.apiReading', { n: name }))}</div>`;
+  $('peerRefs').scrollIntoView({ block: 'start' });
+  const current = asking('ref-diff');
+  $('prGo').disabled = true;
+  try {
+    const d = await api('/api/references/diff?id=' + encodeURIComponent(id));
+    if (!current()) return;
+    LAST_REF = d;
+    box.innerHTML = compareHtml(d);
+  } catch (e) {
+    if (current()) { LAST_REF = null; box.innerHTML = `<div class="card">${stateHtml('error', e.message)}</div>`; }
+  }
+  if (current()) $('prGo').disabled = false;
+  loadRefs();
+}
+let LAST_REF = null;
+$('prGo').addEventListener('click', () => compareRef($('prWhich').value));
+$('prWhich').addEventListener('change', drawRefs);
+$('rfList').addEventListener('click', (e) => {
+  const go = e.target.closest('button[data-rf]'), no = e.target.closest('button[data-rf-remove]');
+  if (go) compareRef(go.dataset.rf);
+  if (!no) return;
+  const r = SY.refs.find((x) => x.id === no.dataset.rfRemove);
+  askFirst('rf', () => t('rf.askRemove', { n: mono(r.name) }), async () => {
+    SY.refs = (await post('/api/settings/references/remove', { id: r.id })).references;
+    drawRefs();
+    sayIn('rf', () => savedBox(t('rf.removed', { n: mono(r.name) })));
+  }, () => t('us.remove'));
+});
+$('rfList').addEventListener('change', async (e) => {
+  const box = e.target.closest('input[data-rf-auto]');
+  if (!box) return;
+  box.disabled = true;
+  try {
+    SY.refs = (await post('/api/settings/references/auto', { id: box.dataset.rfAuto, on: box.checked })).references;
+    sayIn('rf', () => savedBox(t('set.saved')));
+  } catch (err) { box.checked = !box.checked; wrongIn('rf', err); }
+  box.disabled = false;
+  drawRefs();
+});
+if ($('rfForm')) {
+  $('rfForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = $('rfName').value.trim();
+    $('rfAdd').disabled = true;
+    sayIn('rf', () => stateHtml('loading', t('rf.asking')));
+    try {
+      const got = await post('/api/settings/references/add', {
+        name, url: $('rfUrl').value, token: $('rfToken').value, pin: $('rfPin').value });
+      SY.refs = got.references;
+      ['rfName', 'rfUrl', 'rfToken', 'rfPin'].forEach((id) => { $(id).value = ''; });
+      $('rfNew').open = false;
+      drawRefs();
+      sayIn('rf', () => savedBox(`${t('rf.added', { n: mono(name) })} ${esc(msg(got.diff.message))}`));
+    } catch (err) { wrongIn('rf', err); }
+    $('rfAdd').disabled = false;
+  });
+}
+
+/* ================= reading them ================= */
+async function readInto(what, path, box, draw, pickOut = (d) => d) {
+  const current = asking('sy-' + what);
+  if (!SY[what] && $(box)) $(box).innerHTML = stateHtml('loading', '', 4);
+  try {
+    const got = pickOut(await api(path));
+    if (!current()) return;
+    SY[what] = got;
+    draw();
+  } catch (e) {
+    if (current() && $(box)) $(box).innerHTML = stateHtml('error', t('set.loadFailed', { e: e.message }));
+  }
+}
+const loadUsers = () => readInto('users', '/api/settings/users', 'usList', drawUsers);
+const loadTokens = () => readInto('tokens', '/api/settings/tokens', 'tkList', drawTokens);
+const loadHook = () => readInto('hook', '/api/settings/webhook', 'whNow', drawHook);
+const loadRefs = () => readInto('refs', '/api/references', 'rfList', drawRefs, (d) => d.references);
+
+function drawSystems() {
+  drawUsers(); drawTokens(); drawHook(); drawRefs(); drawAsk();
+  Object.entries(SY_SAID).forEach(([card, fn]) => { if (fn && $(`${card}Out`)) patch($(`${card}Out`), fn()); });
+  if (LAST_REF) $('refOut').innerHTML = compareHtml(LAST_REF);
+}
+function openedSystems(tab) {
+  /* A secret does not wait there for whoever comes next. */
+  if (tab !== 'users') SY_SAID.us = SY_SAID.tk = null;
+  if (tab !== 'systems') SY_SAID.wh = SY_SAID.rf = null;
+  ['us', 'tk', 'wh', 'rf'].forEach((card) => { if (!SY_SAID[card] && $(`${card}Out`)) $(`${card}Out`).innerHTML = ''; });
+  SY_ASK = null;
+  drawAsk();
+  if (tab === 'users') { loadUsers(); loadTokens(); }
+  if (tab === 'systems') { loadRefs(); if (!READONLY) loadHook(); }
+  if (tab === 'peer') loadRefs();
+}
+document.addEventListener('sd:tab', (e) => openedSystems(e.detail));
+document.addEventListener('sd:redraw', drawSystems);
+/* The webhook says how it goes while it is looked at. */
+if (!READONLY) poll(15000, ['systems'], loadHook);
+if (TAB) openedSystems(TAB);

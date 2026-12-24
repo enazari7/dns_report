@@ -64,7 +64,7 @@ sudo python3 install.py --new-identity --listen 192.0.2.13 --password-file /root
 | | |
 |---|---|
 | **New** | `secret_key`, so no session from the original is valid here; the password |
-| **Deleted** | `/var/lib/smartdns-dashboard/history.db`: traffic, events and the audit log. They describe the original server; so does the record of its last update. Since 1.9.2 also the original's activity log (who asked for what) and its logs account. There is no undo |
+| **Deleted** | `/var/lib/smartdns-dashboard/history.db`: traffic, events and the audit log. They describe the original server; so does the record of its last update. Since 1.10.0 also every other user, the API tokens, the webhook and the reference servers. Since 1.9.2 also the original's activity log (who asked for what) and its logs account. There is no undo |
 | **Deleted from the config** | the pairing with the original's other server, with what pairing had added to the allow-list and to ufw; an offer to pair that is still open; and every earlier `config.ini` backup: they hold the original's secrets |
 | **Turned off** (since 1.9.7) | the other server: `[peer] enabled = false`. It is the original's, and "Apply to both" on the clone would write there. Its address stays in the config, unused, until you turn it on or pair again |
 | **Asked for** (since 1.9.7) | the listen address, if the one in the config is not an address of this machine: with it the dashboard would not start. `--listen` gives it at once |
@@ -81,7 +81,7 @@ command: `--peer-host 192.0.2.14`, or `--peer-enabled true` for the one that is
 there.
 
 It prints what it kept that may still belong to the original: the label, the
-read-only account's password, the TLS certificate and key, the token of
+viewer's password, the TLS certificate and key, the token of
 `/metrics` and where alerts are sent (only the names of these options, never
 what is in them).
 

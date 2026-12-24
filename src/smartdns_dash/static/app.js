@@ -48,7 +48,10 @@ const STR = {
   'tab.health':  ['Health', 'سلامت'],
   'tab.logs':    ['Logs', 'لاگ‌ها'],
   'tab.service-logs': ['Service logs', 'لاگ سرویس‌ها'],
-  'tab.settings': ['Settings', 'تنظیمات'],
+  'tab.settings': ['This server', 'این سرور'],
+  'tab.users':   ['Users and API', 'کاربران و API'],
+  'tab.systems': ['Other systems', 'سیستم‌های دیگر'],
+  'grp.settings': ['Settings', 'تنظیمات'],
   'tab.traffic': ['By client', 'به تفکیک کلاینت'],
   'tab.events':  ['Problems', 'مشکلات'],
   'tab.audit':   ['Changes', 'تغییرات'],
@@ -106,9 +109,9 @@ const STR = {
   'col.times':       ['times', 'تعداد'],
   'col.listed':      ['listed', 'در لیست'],
 
-  'role.viewer':     ['read-only', 'فقط‌خواندنی'],
-  'role.viewerHint': ['This account can see everything and change nothing.',
-                      'این حساب همه‌چیز را می‌بیند و چیزی را تغییر نمی‌دهد.'],
+  'role.viewer':     ['viewer', 'فقط مشاهده'],
+  'role.viewerHint': ['This account sees every place except Logs, and changes nothing.',
+                      'این حساب همه‌جا را جز لاگ‌ها می‌بیند و نمی‌تواند چیزی را عوض کند.'],
 
   'probe.run':       ['Test first', 'اول تست کن'],
   'probe.running':   ['testing from this server…', 'در حال تست از این سرور…'],
@@ -971,18 +974,11 @@ const STR = {
   'audit.none':      ['Nothing recorded with these filters.', 'با این فیلترها چیزی ثبت نشده است.'],
   'reg.none':        ['No name seen yet. Names appear here once a client asks for them.', 'هنوز نامی دیده نشده. نام‌ها وقتی کلاینتی آن‌ها را بپرسد اینجا می‌آیند.'],
   /* 1.9.2: what the read-only account is not shown */
-  'ro.hidden':    ['••• stands for an address of this server or of the other one, or for a detail that may name one: hidden from the read-only account.',
-                   '••• جای آدرسی از این سرور یا سرور دیگر است، یا جزئیاتی که شاید آن را بگوید: برای حساب فقط‌خواندنی پنهان است.'],
-  'set.hidden':   ['hidden', 'پنهان'],
-  'set.hiddenN':  ['%n set, hidden from the read-only account', '%n مورد تنظیم شده، برای حساب فقط‌خواندنی پنهان'],
-  'set.hiddenSet': ['set, hidden from the read-only account', 'تنظیم شده، برای حساب فقط‌خواندنی پنهان'],
+  'ro.hidden':    ['••• stands for what only an admin sees: who may open the dashboard, and the secrets and addresses of other systems.',
+                   '••• به‌جای چیزی است که فقط مدیر می‌بیند: چه کسی می‌تواند داشبورد را باز کند، و رازها و آدرس‌های سیستم‌های دیگر.'],
+  'set.hiddenN':  ['%n set, shown to an admin only', '%n مورد تنظیم شده، فقط مدیر می‌بیند'],
+  'set.hiddenSet': ['set, shown to an admin only', 'تنظیم شده، فقط مدیر می‌بیند'],
   'set.notSet':   ['not set', 'تنظیم نشده'],
-  'set.peerHidden': ['How this server reaches the other one is hidden from the read-only account.',
-                   'این‌که این سرور چطور به سرور دیگر وصل می‌شود برای حساب فقط‌خواندنی پنهان است.'],
-  'set.peerAnswers': ['The other server passed the last test, %a.', 'سرور دیگر در آخرین آزمایش قبول شد، %a.'],
-  'set.peerSilent': ['The other server did not pass the last test, %a.', 'سرور دیگر در آخرین آزمایش قبول نشد، %a.'],
-  'set.peerNotTested': ['The connection to the other server has not been tested yet.',
-                   'اتصال به سرور دیگر هنوز آزمایش نشده است.'],
   'peer.other':   ['the other server', 'سرور دیگر'],
   /* 1.9.6: a time leads to Logs */
   'at.complaint': ['Check %ip around this time in Logs', '%ip را حوالی همین زمان در لاگ‌ها بررسی کن'],
@@ -1041,13 +1037,13 @@ const STR = {
   'aq.noName':    ['connections without a site name only', 'فقط اتصال‌های بدون نام سایت'],
   'aq.archive':   ['the archive too', 'آرشیو هم خوانده شد'],
   'aq.from':      ['from row %n on', 'از ردیف %n به بعد'],
-  'as.operator':  ['as the operator', 'به عنوان اپراتور'],
-  'as.viewer':    ['the read-only account', 'حساب فقط‌خواندنی'],
-  'as.logs':      ['the logs account', 'حساب لاگ‌ها'],
+  'as.operator':  ['as an admin', 'به عنوان مدیر'],
+  'as.viewer':    ['a viewer', 'کاربر فقط مشاهده'],
+  'as.logs':      ['a user of the logs only', 'کاربر فقط لاگ‌ها'],
   'as.today':     ['today', 'امروز'],
   'as.now':       ['Today\'s busiest addresses and names, and the newest rows', 'پرکارترین آدرس‌ها و نام‌های امروز، و تازه‌ترین ردیف‌ها'],
-  'as.noLogs':    ['The read-only account does not see the activity log', 'حساب فقط‌خواندنی لاگ فعالیت را نمی‌بیند'],
-  'as.opOnly':    ['Only the operator changes how the log is kept', 'فقط اپراتور نحوهٔ نگه‌داری لاگ را عوض می‌کند'],
+  'as.noLogs':    ['A viewer does not see the activity log', 'کاربر فقط مشاهده لاگ فعالیت را نمی‌بیند'],
+  'as.opOnly':    ['Only an admin changes how the log is kept', 'فقط مدیر نحوهٔ نگه‌داری لاگ را عوض می‌کند'],
   'as.lock':      ['Too many failed attempts', 'تلاش ناموفق بیش از حد'],
   'as.lockAccount': ['Too many failed attempts for this account', 'تلاش ناموفق بیش از حد برای این حساب'],
   'as.lockName':  ['Too many failed attempts for this name', 'تلاش ناموفق بیش از حد برای این نام'],
@@ -1123,6 +1119,136 @@ const STR = {
   'set.cmpFailed': ['The last try, at %t, did not work: %w', 'آخرین تلاش برای مقایسه، در %t، انجام نشد: %w'],
   'set.cmpFailedOnly': ['The last try to compare the lists, at %t, did not work.', 'آخرین تلاش برای مقایسهٔ لیست‌ها، در %t، انجام نشد.'],
   'set.cmpHourly': ['This server compares them by itself about once an hour.', 'این سرور خودش حدود هر یک ساعت آن‌ها را مقایسه می‌کند.'],
+
+  /* 1.10.0: users, API tokens, the webhook and the reference servers */
+  'us.title':     ['Users', 'کاربران'],
+  'us.help':      ['Removing or disabling a user, a new password or another role ends that user’s sessions at once.',
+                   'با حذف یا غیرفعال کردن یک کاربر، رمز تازه یا نقش دیگر، نشست‌های او همان لحظه بسته می‌شود.'],
+  'us.name':      ['Name', 'نام'],
+  'us.role':      ['Role', 'نقش'],
+  'us.state':     ['State', 'وضعیت'],
+  'us.last':      ['Last sign-in', 'آخرین ورود'],
+  'us.admin':     ['admin', 'مدیر'],
+  'us.viewer':    ['viewer', 'فقط مشاهده'],
+  'us.logs':      ['logs', 'لاگ‌ها'],
+  'us.adminHint': ['An admin may do everything here, also manage users.', 'مدیر همهٔ کارهای اینجا را می‌تواند انجام دهد، از جمله مدیریت کاربران.'],
+  'us.viewerHint': ['A viewer sees every place except Logs, and changes nothing.', 'این نقش همه‌جا را جز لاگ‌ها می‌بیند و نمی‌تواند چیزی را عوض کند.'],
+  'us.logsHint':  ['The logs role sees the activity log and nothing else.', 'این نقش فقط لاگ فعالیت را می‌بیند.'],
+  'us.min':       ['The password has at least %n characters.', 'رمز دست‌کم %n نویسه دارد.'],
+  'us.you':       ['you', 'شما'],
+  'us.on':        ['active', 'فعال'],
+  'us.off':       ['disabled', 'غیرفعال'],
+  'us.pass':      ['Password', 'رمز'],
+  'us.addTitle':  ['Add a user', 'افزودن کاربر'],
+  'us.add':       ['Add', 'افزودن'],
+  'us.enable':    ['Enable', 'فعال کن'],
+  'us.disable':   ['Disable', 'غیرفعال کن'],
+  'us.reset':     ['New password', 'رمز تازه'],
+  'us.remove':    ['Remove', 'حذف'],
+  'us.change':    ['Change', 'عوض کن'],
+  'us.added':     ['%n was added.', '%n اضافه شد.'],
+  'us.enabled':   ['%n can sign in again.', '%n دوباره می‌تواند وارد شود.'],
+  'us.ended':     ['Done. The sessions of %n have ended.', 'انجام شد. نشست‌های %n بسته شد.'],
+  'us.askRemove': ['Remove %n? Whoever is signed in with it is out at once.', '%n حذف شود؟ هر کس با آن وارد شده همان لحظه بیرون می‌رود.'],
+  'us.askDisable': ['Disable %n? Whoever is signed in with it is out at once. It can be enabled again.', '%n غیرفعال شود؟ هر کس با آن وارد شده همان لحظه بیرون می‌رود. بعداً می‌شود دوباره فعالش کرد.'],
+  'us.askRole':   ['Make %n: %r? This user has to sign in again.', 'نقش %n بشود: %r؟ این کاربر باید دوباره وارد شود.'],
+  'us.askLogs':   ['This role needs a new password.', 'این نقش رمز تازه می‌خواهد.'],
+  'us.askPassword': ['A new password for %n:', 'رمز تازه برای %n:'],
+  'sy.never':     ['never', 'هرگز'],
+  'sy.once':      ['Copy it now: it is shown this once.', 'همین حالا کپی‌اش کن: فقط همین یک بار نشان داده می‌شود.'],
+  'sy.copy':      ['Copy', 'کپی'],
+  'sy.copied':    ['Copied', 'کپی شد'],
+  'sy.pin':       ['Certificate fingerprint', 'اثر انگشت گواهی'],
+  'sy.pinPh':     ['SHA-256, only if it is self-signed', 'فقط اگر خودامضا است'],
+  'tk.title':     ['API tokens', 'توکن‌های API'],
+  'tk.help':      ['With a token another system reads this server over the API. It opens what is ticked, from its own addresses, and nothing else. One token for each system: then one can be revoked without the others noticing.',
+                   'با توکن، یک سیستم دیگر از راه API این سرور را می‌خواند. فقط آنچه تیک خورده را، فقط از آدرس‌های خودش باز می‌کند. برای هر سیستم یک توکن جدا: این‌طور باطل کردن یکی به بقیه کاری ندارد.'],
+  'tk.addTitle':  ['Make a token', 'ساخت توکن'],
+  'tk.name':      ['For which system', 'برای کدام سیستم'],
+  'tk.from':      ['Its addresses', 'آدرس‌هایش'],
+  'tk.days':      ['Good for (days)', 'اعتبار (روز)'],
+  'tk.scopes':    ['What it may read', 'چه چیزی را بخواند'],
+  'tk.scopesCol': ['May read', 'می‌خواند'],
+  'tk.make':      ['Make the token', 'توکن را بساز'],
+  'tk.made':      ['The token of %n.', 'توکن %n.'],
+  'tk.used':      ['Last used', 'آخرین استفاده'],
+  'tk.until':     ['Good until', 'اعتبار تا'],
+  'tk.expired':   ['expired', 'منقضی'],
+  'tk.soon':      ['soon', 'به‌زودی'],
+  'tk.none':      ['No tokens: no other system can read this server.', 'توکنی نیست: هیچ سیستم دیگری این سرور را نمی‌خواند.'],
+  'tk.revoke':    ['Revoke', 'باطل کن'],
+  'tk.revoked':   ['The token of %n does not work any more.', 'توکن %n دیگر کار نمی‌کند.'],
+  'tk.askRevoke': ['Revoke the token of %n? That system is shut out at once, and it cannot be undone.', 'توکن %n باطل شود؟ آن سیستم همان لحظه قطع می‌شود و برگشتی ندارد.'],
+  'tk.sMonitor':  ['health, services, ping, network speed', 'سلامت، سرویس‌ها، پینگ، سرعت شبکه'],
+  'tk.sAlerts':   ['problems, open and over', 'مشکل‌های باز و تمام‌شده'],
+  'tk.sTraffic':  ['traffic by address', 'ترافیک به تفکیک آدرس'],
+  'tk.sLogs':     ['the activity log; each search is written down', 'لاگ فعالیت؛ هر جستجو ثبت می‌شود'],
+  'tk.sDomains':  ['the domain list, for a server that compares its own', 'لیست دامنه‌ها، برای سروری که لیستش را مقایسه می‌کند'],
+  'tk.plain':     ['This dashboard is open over plain HTTP: a token works from private addresses only.', 'این داشبورد با HTTP ساده باز است: توکن فقط از آدرس‌های خصوصی کار می‌کند.'],
+  'tk.how':       ['The API is at %a. What it answers is in its %o; the guide for developers is %g of the project.', 'API در %a است. جواب‌هایش در %o آن نوشته شده؛ راهنمای برنامه‌نویس‌ها %g پروژه است.'],
+  'tk.fingerprint': ['SHA-256 fingerprint of this dashboard’s certificate:', 'اثر انگشت گواهی این داشبورد:'],
+  'wh.title':     ['Webhook for alerts', 'وب‌هوک هشدارها'],
+  'wh.help':      ['One other system is told when a problem begins, gets worse or is over, signed with a secret. Every 5 minutes it also gets a heartbeat: when those stop, this server or its network is down. What is not received is tried again for 24 hours.',
+                   'یک سیستم دیگر خبردار می‌شود که مشکلی شروع، بدتر یا تمام شده، با امضای یک کلید مخفی. هر ۵ دقیقه یک پیام «زنده‌ام» هم می‌گیرد: وقتی قطع شود، این سرور یا شبکه‌اش از کار افتاده. آنچه نرسد تا ۲۴ ساعت دوباره فرستاده می‌شود.'],
+  'wh.url':       ['Address', 'آدرس'],
+  'wh.other':     ['Another address', 'آدرس دیگر'],
+  'wh.none':      ['No system is told about problems.', 'هیچ سیستمی از مشکل‌ها خبردار نمی‌شود.'],
+  'wh.last':      ['Last received', 'آخرین دریافت'],
+  'wh.notYet':    ['nothing yet', 'هنوز هیچ'],
+  'wh.waiting':   ['Waiting', 'در انتظار'],
+  'wh.failing':   ['Not received since %t: %w', 'از %t دریافت نشده: %w'],
+  'wh.test':      ['Send a test', 'ارسال آزمایشی'],
+  'wh.tested':    ['Received, in %m ms.', 'در %m میلی‌ثانیه دریافت شد.'],
+  'wh.newSecret': ['New secret', 'کلید تازه'],
+  'wh.secret':    ['The secret that signs each message.', 'کلید مخفی که هر پیام را امضا می‌کند.'],
+  'wh.askSecret': ['Make a new secret? The other system refuses every message until it has the new one.', 'کلید تازه ساخته شود؟ تا سیستم دیگر کلید تازه را نداشته باشد همهٔ پیام‌ها را رد می‌کند.'],
+  'wh.askRemove': ['Remove the webhook? Nothing is sent any more, and what waits is dropped.', 'وب‌هوک حذف شود؟ دیگر چیزی فرستاده نمی‌شود و آنچه منتظر است دور ریخته می‌شود.'],
+  'wh.askReplace': ['Send to the new address instead of %u? What waits for the old one is dropped.', 'به‌جای %u به آدرس تازه فرستاده شود؟ آنچه منتظر آدرس قبلی است دور ریخته می‌شود.'],
+  'wh.removed':   ['The webhook was removed.', 'وب‌هوک حذف شد.'],
+  'rf.title':     ['Reference servers', 'سرورهای مرجع'],
+  'rf.help':      ['Another server that runs this dashboard and is not the pair of this one. The two domain lists are compared; nothing is copied, in either direction. The token is made there, in Settings, and needs only <code>domains:read</code>.',
+                   'سرور دیگری که همین داشبورد را دارد و جفت این سرور نیست. دو لیست دامنه مقایسه می‌شوند؛ چیزی در هیچ جهتی کپی نمی‌شود. توکن را آنجا در تنظیمات بساز؛ فقط <code>domains:read</code> لازم دارد.'],
+  'rf.none':      ['No reference server.', 'سرور مرجعی نیست.'],
+  'rf.last':      ['Last comparison', 'آخرین مقایسه'],
+  'rf.notYet':    ['not compared yet', 'هنوز مقایسه نشده'],
+  'rf.same':      ['the same names', 'نام‌ها یکسان'],
+  'rf.lines':     ['the same names, %n of them on another line', 'نام‌ها یکسان، %n تا با خط متفاوت'],
+  'rf.differ':    ['names only here: %a, only there: %b', 'نام فقط اینجا: %a، فقط آنجا: %b'],
+  'rf.failed':    ['The last try, at %t, did not work: %w', 'آخرین تلاش، در %t، انجام نشد: %w'],
+  'rf.adminSees': ['an admin sees why', 'دلیلش را مدیر می‌بیند'],
+  'rf.auto':      ['Every night', 'هر شب'],
+  'rf.addTitle':  ['Add a reference server', 'افزودن سرور مرجع'],
+  'rf.url':       ['Its dashboard', 'داشبوردش'],
+  'rf.token':     ['A token made there', 'توکنی که آنجا ساخته شده'],
+  'rf.add':       ['Check and add', 'بررسی و افزودن'],
+  'rf.asking':    ['Asking it for its list…', 'در حال گرفتن لیستش…'],
+  'rf.added':     ['%n was added.', '%n اضافه شد.'],
+  'rf.removed':   ['%n was removed.', '%n حذف شد.'],
+  'rf.askRemove': ['Remove %n? It is not compared any more.', '%n حذف شود؟ دیگر مقایسه نمی‌شود.'],
+  'rf.compare':   ['Compare with a reference server', 'مقایسه با سرور مرجع'],
+  'rf.which':     ['Which one', 'کدام'],
+  'rf.go':        ['Compare', 'مقایسه'],
+  'rf.otherLines': ['The same names on another line: %n (this server’s first)', 'نام‌های یکسان با خط متفاوت: %n (اول خط این سرور)'],
+  'rf.more':      ['And %n more.', 'و %n تای دیگر.'],
+  'hc.references':  ['Reference servers', 'سرورهای مرجع'],
+  'hc.references?': ['How this domain list compared with those of the reference servers. For information: never a problem of this server.',
+                     'نتیجهٔ مقایسهٔ این لیست دامنه با لیست سرورهای مرجع. فقط برای اطلاع: هیچ‌وقت مشکل این سرور نیست.'],
+  'au.userAdd':    ['User added', 'افزودن کاربر'],
+  'au.userRemove': ['User removed', 'حذف کاربر'],
+  'au.userOff':    ['User disabled', 'غیرفعال کردن کاربر'],
+  'au.userOn':     ['User enabled', 'فعال کردن کاربر'],
+  'au.userPass':   ['New password for a user', 'رمز تازه برای کاربر'],
+  'au.userRole':   ['User’s role changed', 'تغییر نقش کاربر'],
+  'au.tokenAdd':   ['API token made', 'ساخت توکن API'],
+  'au.tokenRevoke': ['API token revoked', 'باطل کردن توکن API'],
+  'au.tokenUse':   ['API token refused', 'رد شدن توکن API'],
+  'au.hookSet':    ['Webhook set', 'تنظیم وب‌هوک'],
+  'au.hookRemove': ['Webhook removed', 'حذف وب‌هوک'],
+  'au.hookSecret': ['New webhook secret', 'کلید تازهٔ وب‌هوک'],
+  'au.hookTest':   ['Webhook test', 'آزمایش وب‌هوک'],
+  'au.refAdd':     ['Reference server added', 'افزودن سرور مرجع'],
+  'au.refRemove':  ['Reference server removed', 'حذف سرور مرجع'],
+  'au.refAuto':    ['Nightly comparison switched', 'تغییر مقایسهٔ شبانه'],
 };
 
 /* The language, the numbers and the times are common.js's. */
@@ -1639,6 +1765,7 @@ const CHECKS = {
   activity: { name: () => t('hc.activity'), help: () => t('hc.activity?'), more: 'logs' },
   ping: { name: () => t('hc.ping'), help: () => t('hc.ping?') },
   warnings: { name: () => t('hc.warnings'), help: () => t('hc.warnings?') },
+  references: { name: () => t('hc.references'), help: () => t('hc.references?') },
 };
 
 /* ================= live feed ================= */
@@ -2330,8 +2457,7 @@ function renderChanges() {
 
 /* ================= lookup ================= */
 let LAST_LOOKUP = null;
-/* The read-only account asks this server's own resolver, by no address. */
-$('lkResolver').value = READONLY ? '' : LOCAL_IP;
+$('lkResolver').value = LOCAL_IP;
 $('lkResolver').disabled = READONLY;   // the server refuses another one
 $('lkGo').addEventListener('click', doLookup);
 $('lkName').addEventListener('keydown', (e) => { if (e.key === 'Enter') doLookup(); });
@@ -2369,7 +2495,7 @@ function renderLookup(d) {
     `<dt>${t('lk.queryName')}</dt><dd>${esc(d.name)}${logsLink('domain', d.name, t('lk.whoAsked'))}</dd>` +
     `<dt>${t('lk.matched')}</dt><dd>${d.matched_suffix ? esc(d.matched_suffix) : t('lk.none')}</dd>` +
     `<dt>${t('lk.bareRoot')}</dt><dd>${d.is_bare_root ? t('word.yes') : t('word.no')}</dd>` +
-    `<dt>${t('lk.resolver')}</dt><dd>${d.resolver ? esc(d.resolver) : t('set.hidden')}</dd>` +
+    `<dt>${t('lk.resolver')}</dt><dd>${esc(d.resolver)}</dd>` +
     `<dt>${t('lk.expected')}</dt><dd>${esc(d.spoof_ip || '—')}</dd>` +
     `<dt>${t('lk.spoofedTo')}</dt><dd>${d.spoofed_now ? esc((d.spoofed_to || []).join(', ')) : d.spoofed_now == null ? t('ov.unknown') : t('word.no')}</dd>` +
     '</dl>');
@@ -2471,23 +2597,35 @@ function drawProbeOfPeer(d) {
 const sameFile = (d) => (d.same_file === undefined ? !!d.my_sha256 && d.my_sha256 === d.their_sha256 : d.same_file);
 
 function renderPeer(d) {
-  if (!d) return;
+  if (d) $('peerOut').innerHTML = compareHtml(d);
+}
+
+/** Two lists beside each other: the pair's, a pasted one, or a reference
+ *  server's (it has an `id`), where a difference is information. */
+function compareHtml(d) {
   const parts = ['<div class="card">'];
   const names = d.in_sync && !sameFile(d);
-  parts.push(names ? `<div class="alert info"><strong>${t('cmp.names')}</strong></div>`
-    : `<div class="alert ${d.in_sync ? 'ok' : 'warn'}"><strong>${esc(msg(d.message))}</strong></div>`);
+  parts.push(d.id ? `<div class="alert ${d.in_sync && sameFile(d) ? 'ok' : 'info'}"><strong>${esc(msg(d.message))}</strong></div>`
+    : names ? `<div class="alert info"><strong>${t('cmp.names')}</strong></div>`
+      : `<div class="alert ${d.in_sync ? 'ok' : 'warn'}"><strong>${esc(msg(d.message))}</strong></div>`);
   parts.push(`<p class="meta">${esc(t('peer.counts', {
     a: d.my_name, x: d.my_count, b: d.their_name, y: d.their_count }))}</p>`);
-  if (d.only_mine.length) {
-    parts.push(`<h2>${esc(t('peer.onlyOn', { s: d.my_name, n: d.only_mine.length }))}</h2>` +
-      '<pre class="diff">' + d.only_mine.map((s) => `<span class="del">${esc(s)}</span>`).join('\n') + '</pre>');
-  }
-  if (d.only_theirs.length) {
-    parts.push(`<h2>${esc(t('peer.onlyOn', { s: d.their_name, n: d.only_theirs.length }))}</h2>` +
-      '<pre class="diff">' + d.only_theirs.map((s) => `<span class="add">${esc(s)}</span>`).join('\n') + '</pre>');
+  const list = (server, names_, cls) => {
+    if (names_.length) {
+      parts.push(`<h2>${esc(t('peer.onlyOn', { s: server, n: names_.length }))}</h2>`
+        + '<pre class="diff">' + names_.map((s) => `<span class="${cls}">${esc(s)}</span>`).join('\n') + '</pre>');
+    }
+  };
+  list(d.my_name, d.only_mine, 'del');
+  list(d.their_name, d.only_theirs, 'add');
+  if (d.other_count) {
+    const at = (line, group) => esc(line) + (group ? `  <i>@${esc(group)}</i>` : '');
+    parts.push(`<h2>${esc(t('rf.otherLines', { n: num(d.other_count) }))}</h2><pre class="diff">`
+      + d.other_lines.map((x) => `<span class="del">${at(x.here, x.group_here)}</span>\n<span class="add">${at(x.there, x.group_there)}</span>`).join('\n')
+      + '</pre>' + (d.other_count > d.other_lines.length ? `<p class="hint">${t('rf.more', { n: num(d.other_count - d.other_lines.length) })}</p>` : ''));
   }
   parts.push('</div>');
-  $('peerOut').innerHTML = parts.join('');
+  return parts.join('');
 }
 
 /* ---- making the two files identical (paired servers) ---- */
@@ -3202,6 +3340,12 @@ const ACTIONS = {
   'sync:push': () => t('au.syncPush'), 'sync:pull': () => t('au.syncPull'), 'peer:pair': () => t('au.pair'),
   'peer:synced-from-me': () => t('au.syncedFromMe'), 'domains/apply': () => t('au.apply'), 'domains/apply-both': () => t('au.applyBoth'),
   portwatch: () => t('au.portwatch'),
+  'user:add': () => t('au.userAdd'), 'user:remove': () => t('au.userRemove'), 'user:disable': () => t('au.userOff'),
+  'user:enable': () => t('au.userOn'), 'user:password': () => t('au.userPass'), 'user:role': () => t('au.userRole'),
+  'token:add': () => t('au.tokenAdd'), 'token:revoke': () => t('au.tokenRevoke'), 'token:use': () => t('au.tokenUse'),
+  'webhook:set': () => t('au.hookSet'), 'webhook:remove': () => t('au.hookRemove'),
+  'webhook:secret': () => t('au.hookSecret'), 'webhook:test': () => t('au.hookTest'),
+  'reference:add': () => t('au.refAdd'), 'reference:remove': () => t('au.refRemove'), 'reference:auto': () => t('au.refAuto'),
 };
 const OUTCOMES = {
   ok: () => t('au.o.ok'), applied: () => t('au.o.ok'), failed: () => t('au.o.failed'),

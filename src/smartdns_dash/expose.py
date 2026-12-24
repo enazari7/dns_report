@@ -74,13 +74,19 @@ def check_listen(addr: str) -> str:
 
 
 def parse_allow_ips(raw: str, behind_proxy: bool = False) -> list[str]:
-    """Validate a list of addresses/CIDRs. Raises rather than skipping a typo:
-    a silently dropped entry is a lockout or a hole, depending on the typo.
-
-    Empty means everybody. Otherwise loopback is always in it: the list
-    applies to every request, so without that a changed home address would
-    lock the operator out of the SSH tunnel too.
+    """The dashboard's allow-list. Empty means everybody. Otherwise loopback
+    is always in it: the list applies to every request, so without that a
+    changed home address would lock the operator out of the SSH tunnel too.
     """
+    out = parse_addresses(raw, behind_proxy)
+    covered = any(ipaddress.ip_address(LOOPBACK) in ipaddress.ip_network(a)
+                  for a in out)
+    return out if covered or not out else [*out, LOOPBACK]
+
+
+def parse_addresses(raw: str, behind_proxy: bool = False) -> list[str]:
+    """Validate a list of addresses/CIDRs. Raises rather than skipping a typo:
+    a silently dropped entry is a lockout or a hole, depending on the typo."""
     out: list[str] = []
     for item in re.split(r"[,\s]+", raw):
         if not item:
@@ -111,9 +117,7 @@ def parse_allow_ips(raw: str, behind_proxy: bool = False) -> list[str]:
                 else str(net))
         if text not in out:
             out.append(text)
-    covered = any(ipaddress.ip_address(LOOPBACK) in ipaddress.ip_network(a)
-                  for a in out)
-    return out if covered or not out else [*out, LOOPBACK]
+    return out
 
 
 def check_proxy(raw: str) -> str:

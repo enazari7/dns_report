@@ -322,7 +322,7 @@ than installing fresh.
 ### Pairing the two (1.6.0 and newer)
 
 Once both run 1.6.0, pair them instead of setting up SSH: on one server
-**Settings > The other server > Show a pairing secret**, on the other enter
+**Settings > Other systems > The other server > Show a pairing secret**, on the other enter
 its address, port and secret and **Pair** (or `smartdns-dashboard peer pair`,
 see the README, section 5). The key below is then not needed; how to remove it
 is in [SECURITY.md](../SECURITY.md#removing-the-ssh-key-once-both-are-paired).
@@ -368,12 +368,8 @@ comment needs a line of its own: after a value it becomes part of the value.
 
 ```ini
 [auth]
-; a second account that sees every panel but Logs and changes nothing. Set both
-; lines or neither: a name without a hash stops the service from starting.
-; The hash is what `smartdns-dashboard hash-password` prints after
-; "password_hash = "; here the line is called viewer_password_hash.
-; viewer_username = viewer
-; viewer_password_hash = scrypt$...
+; More users, with the role admin, viewer or logs, are added in the panel
+; (Settings → Users and API) or with `smartdns-dashboard user add`, not here.
 
 [history]
 ; diagnostic history: events, audit, domain registry, traffic charts
@@ -416,7 +412,7 @@ leaves the config alone and says which options it ignored; there, use
 ### The activity log: Logs (1.7.0, in the panel since 1.8.0)
 
 Which address asked for which name, and when, kept for months. Off by
-default. The operator switches it on in **Logs → Settings**, or root from a
+default. An admin switches it on in **Logs → Settings**, or root from a
 shell; both are the same code and do the same thing:
 
 ```sh

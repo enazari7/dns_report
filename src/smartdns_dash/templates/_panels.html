@@ -241,6 +241,17 @@
     </div>
   </div>
   <div id="peerOut"></div>
+  <div class="card hidden" id="peerRefs">
+    <h2><span data-i18n="rf.compare">Compare with a reference server</span> {{ help('helpPeerRefs') }}</h2>
+    <p class="hint help-text hidden" id="helpPeerRefs" data-i18n-html="rf.help"></p>
+    <div class="toolbar">
+      <div class="field"><label for="prWhich" data-i18n="rf.which">Which one</label>
+        <select id="prWhich" dir="ltr"></select></div>
+      <button id="prGo" class="primary" data-i18n="rf.go">Compare</button>
+    </div>
+    <p id="prLast" class="hint"></p>
+  </div>
+  <div id="refOut"></div>
 </section>
 
 <!-- ================= BACKUPS ================= -->
@@ -532,6 +543,15 @@
       <div id="setIdGo" class="btn-line"></div>
       <div id="setIdOut"></div>
     </div>
+  </div>
+  <div>
+    <div class="card">
+      <div class="card-head">
+        <h2 data-i18n="upd.title">Version</h2>
+        <button id="updCheck" data-writes data-i18n="upd.checkNow">Check for an update</button>
+      </div>
+      <div id="updOut"></div>
+    </div>
     <div class="card">
       <h2 data-i18n="set.roleTitle">What this server is for</h2>
       <p class="hint" data-i18n="set.roleHelp"></p>
@@ -543,14 +563,75 @@
       </div>
     </div>
   </div>
-  <div>
-    <div class="card">
-      <div class="card-head">
-        <h2 data-i18n="upd.title">Version</h2>
-        <button id="updCheck" data-writes data-i18n="upd.checkNow">Check for an update</button>
-      </div>
-      <div id="updOut"></div>
+  </div>
+  <div class="card" id="setPingCard">
+    <h2><span data-i18n="pg.setTitle">Network quality (Ping)</span> {{ help('helpPing') }}</h2>
+    <div class="hint help-text hidden" id="helpPing"><p data-i18n="pg.setHelp"></p><p data-i18n="pg.everyHelp"></p></div>
+    <div class="btn-line pg-every">
+      <label for="pgEvery" class="lbl" data-i18n="pg.every">Ping every</label>
+      <input id="pgEvery" type="number" min="5" max="60" step="1" dir="ltr" inputmode="numeric" data-writes>
+      <span data-i18n="pg.everyUnit">seconds (5 to 60), to every target</span>
+      <span id="pgCost" class="hint"></span>
     </div>
+    <p class="hint pg-every-help" data-i18n="pg.everyShort"></p>
+    <div id="setPing"></div>
+    <div class="btn-line">
+      <button id="pgSave" class="primary" data-writes data-i18n="set.save">Save</button>
+      <button id="pgReset" class="ghost hidden" data-i18n="set.discard">Discard</button>
+    </div>
+    <div id="pgOut"></div>
+  </div>
+</section>
+
+{# Settings > Users and API: for admins only, so the read-only page has none #}
+{% if role != 'viewer' %}
+<section class="panel" id="tab-users">
+  <div class="card">
+    <h2><span data-i18n="us.title">Users</span> {{ help('helpUsers') }}</h2>
+    <p class="hint help-text hidden" id="helpUsers" data-i18n="us.help"></p>
+    <div id="usList"></div>
+    <div id="usAsk"></div>
+    <h3 data-i18n="us.addTitle">Add a user</h3>
+    <form class="toolbar" id="usForm" autocomplete="off">
+      <div class="field"><label for="usName" data-i18n="us.name">Name</label>
+        <input id="usName" type="text" size="14" maxlength="32" dir="ltr" autocomplete="off" autocapitalize="none" spellcheck="false" required></div>
+      <div class="field"><label for="usPass" data-i18n="us.pass">Password</label>
+        <input id="usPass" type="password" size="16" dir="ltr" autocomplete="new-password" required></div>
+      <div class="field"><label for="usRole" data-i18n="us.role">Role</label>
+        <select id="usRole"><option value="viewer"></option><option value="logs"></option><option value="operator"></option></select></div>
+      <button class="primary" id="usAdd" data-i18n="us.add">Add</button>
+    </form>
+    <p class="hint" id="usRoleHint"></p>
+    <div id="usOut"></div>
+  </div>
+  <div class="card">
+    <h2><span data-i18n="tk.title">API tokens</span> {{ help('helpTokens') }}</h2>
+    <p class="hint help-text hidden" id="helpTokens" data-i18n="tk.help"></p>
+    <div id="tkList"></div>
+    <div id="tkAsk"></div>
+    <h3 data-i18n="tk.addTitle">Make a token</h3>
+    <form id="tkForm" autocomplete="off">
+      <div class="toolbar">
+        <div class="field"><label for="tkName" data-i18n="tk.name">For which system</label>
+          <input id="tkName" type="text" size="14" maxlength="32" dir="ltr" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="billing" required></div>
+        <div class="field"><label for="tkFrom" data-i18n="tk.from">Its addresses</label>
+          <input id="tkFrom" type="text" size="26" dir="ltr" autocomplete="off" placeholder="192.0.2.50, 198.51.100.0/28" required></div>
+        <div class="field"><label for="tkDays" data-i18n="tk.days">Good for (days)</label>
+          <input id="tkDays" type="number" min="1" max="3650" value="365" dir="ltr" inputmode="numeric"></div>
+      </div>
+      <fieldset class="scopes"><legend data-i18n="tk.scopes">What it may read</legend><div id="tkScopes"></div></fieldset>
+      <button class="primary" id="tkAdd" data-i18n="tk.make">Make the token</button>
+    </form>
+    <div id="tkOut"></div>
+    <p class="hint" id="tkHow"></p>
+  </div>
+</section>
+{% endif %}
+
+{# Settings > Other systems: the pair, the reference servers, the webhook #}
+<section class="panel" id="tab-systems">
+  <div class="cols">
+  <div>
     <div class="card">
       <h2 data-i18n="set.peerTitle">The other server</h2>
       <label class="check"><input id="setPeerOn" type="checkbox" data-writes>
@@ -601,22 +682,46 @@
       </details>
     </div>
   </div>
+  <div>
+    <div class="card">
+      <h2><span data-i18n="rf.title">Reference servers</span> {{ help('helpRefs') }}</h2>
+      <p class="hint help-text hidden" id="helpRefs" data-i18n-html="rf.help"></p>
+      <div id="rfList"></div>
+      <div id="rfAsk"></div>
+      {% if role != 'viewer' %}
+      <details class="pair" id="rfNew">
+        <summary data-i18n="rf.addTitle">Add a reference server</summary>
+        <form class="toolbar" id="rfForm" autocomplete="off">
+          <div class="field"><label for="rfName" data-i18n="us.name">Name</label>
+            <input id="rfName" type="text" size="12" maxlength="32" dir="ltr" autocomplete="off" required></div>
+          <div class="field"><label for="rfUrl" data-i18n="rf.url">Its dashboard</label>
+            <input id="rfUrl" type="text" size="26" dir="ltr" inputmode="url" autocomplete="off" placeholder="http(s)://192.0.2.10:9443" required></div>
+          <div class="field"><label for="rfToken" data-i18n="rf.token">Token made there</label>
+            <input id="rfToken" type="password" size="26" dir="ltr" autocomplete="off" placeholder="sd1_…" required></div>
+          <div class="field"><label for="rfPin" data-i18n="sy.pin">Certificate fingerprint</label>
+            <input id="rfPin" type="text" size="34" dir="ltr" autocomplete="off" spellcheck="false" data-i18n-ph="sy.pinPh"></div>
+          <button class="primary" id="rfAdd" data-i18n="rf.add">Check and add</button>
+        </form>
+      </details>
+      {% endif %}
+      <div id="rfOut"></div>
+    </div>
+    {% if role != 'viewer' %}
+    <div class="card">
+      <h2><span data-i18n="wh.title">Webhook for alerts</span> {{ help('helpHook') }}</h2>
+      <p class="hint help-text hidden" id="helpHook" data-i18n="wh.help"></p>
+      <div id="whNow"></div>
+      <div id="whAsk"></div>
+      <form class="toolbar" id="whForm" autocomplete="off">
+        <div class="field"><label for="whUrl" id="whUrlWord" data-i18n="wh.url">Address</label>
+          <input id="whUrl" type="text" size="34" dir="ltr" inputmode="url" autocomplete="off" placeholder="http(s)://192.0.2.50/hook" required></div>
+        <div class="field"><label for="whPin" data-i18n="sy.pin">Certificate fingerprint</label>
+          <input id="whPin" type="text" size="34" dir="ltr" autocomplete="off" spellcheck="false" data-i18n-ph="sy.pinPh"></div>
+        <button class="primary" id="whSet" data-i18n="set.save">Save</button>
+      </form>
+      <div id="whOut"></div>
+    </div>
+    {% endif %}
   </div>
-  <div class="card" id="setPingCard">
-    <h2><span data-i18n="pg.setTitle">Network quality (Ping)</span> {{ help('helpPing') }}</h2>
-    <div class="hint help-text hidden" id="helpPing"><p data-i18n="pg.setHelp"></p><p data-i18n="pg.everyHelp"></p></div>
-    <div class="btn-line pg-every">
-      <label for="pgEvery" class="lbl" data-i18n="pg.every">Ping every</label>
-      <input id="pgEvery" type="number" min="5" max="60" step="1" dir="ltr" inputmode="numeric" data-writes>
-      <span data-i18n="pg.everyUnit">seconds (5 to 60), to every target</span>
-      <span id="pgCost" class="hint"></span>
-    </div>
-    <p class="hint pg-every-help" data-i18n="pg.everyShort"></p>
-    <div id="setPing"></div>
-    <div class="btn-line">
-      <button id="pgSave" class="primary" data-writes data-i18n="set.save">Save</button>
-      <button id="pgReset" class="ghost hidden" data-i18n="set.discard">Discard</button>
-    </div>
-    <div id="pgOut"></div>
   </div>
 </section>

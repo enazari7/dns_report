@@ -36,9 +36,12 @@ from . import (
     peerapi,
     ping,
     pingset,
+    references,
     resources,
     settings,
+    systems,
     update,
+    webhooks,
 )
 from . import alerts as alertmod
 from .config import Config, copied_values
@@ -69,11 +72,11 @@ class _Stream(asyncio.Queue):
     one busy second can be a single item with thousands of them."""
 
     def __init__(self, maxsize: int, session: str = "",
-                 viewer: bool = False):
+                 viewer: bool = False, user: str = ""):
         self.rows = 0
         # Whose it is: a signed-out session's stream ends, and the
         # read-only account's gets its own copy of each event.
-        self.session, self.viewer = session, viewer
+        self.session, self.viewer, self.user = session, viewer, user
         super().__init__(maxsize)
 
     @staticmethod
@@ -138,9 +141,15 @@ class Broadcaster:
             self._subs.remove(q)
             q.end()
 
-    async def subscribe(self, session: str = "",
-                        viewer: bool = False) -> _Stream:
-        q = _Stream(self.queue_size, session, viewer)
+    def end_user(self, user: str) -> None:
+        """End the streams of one user: their sessions have just ended."""
+        for q in [q for q in self._subs if user and q.user == user]:
+            self._subs.remove(q)
+            q.end()
+
+    async def subscribe(self, session: str = "", viewer: bool = False,
+                        user: str = "") -> _Stream:
+        q = _Stream(self.queue_size, session, viewer, user)
         async with self._lock:
             self._subs.append(q)
         return q
@@ -350,6 +359,8 @@ class AppState:
                       if cfg.history_enabled else NullStore())
         self.notifiers = (alertmod.build_notifiers(cfg)
                           if cfg.alerts_enabled else [])
+        self.webhook = webhooks.Webhook(cfg, self.store)
+        self.references = references.References(cfg, self.store)
         self.restarts = RestartLog(self.store, read_only)
         # A command looks once, so it says at once what it could not find out.
         self.units = sysinfo.UnitWatch(1 if read_only
@@ -389,6 +400,8 @@ class AppState:
                          "peer-compared.json"), read_only)
         # The paired server that the last firewall_sync() let in.
         self._let_in: str | None = None
+        self._tokens = systems.Tokens(cfg)
+        self._token_sources = set(self._tokens.sources())
         self.peer_test: dict | None = None
         # The same, as it was last kept in a file: only to be shown.
         self._peer_test_kept = self._read_peer_test()
@@ -414,6 +427,7 @@ class AppState:
         self._ping_seen: dict[tuple, tuple[float, dict]] = {}
         self._ping_seen_lock = threading.Lock()
         self.health.ping_errors = self._ping_errors
+        self.health.references = self.references
         self.health.ping_live = lambda: ping.live_of(self.pinger)
 
         # Port watcher
@@ -586,6 +600,8 @@ class AppState:
             asyncio.create_task(self._poll_status()),
             asyncio.create_task(self._poll_peer()),
             asyncio.create_task(self._poll_peer_moved()),
+            asyncio.create_task(self._poll_webhook()),
+            asyncio.create_task(self._poll_references()),
         ]
         if self.cfg.health_enabled:
             self._tasks += [asyncio.create_task(self._poll_resources()),
@@ -603,6 +619,7 @@ class AppState:
 
     async def stop(self) -> None:
         self.trial.stop()
+        self.webhook.stopping = True
         self.health.stop()
         self.store.end_run()
         await self._stop_collector()
@@ -666,7 +683,7 @@ class AppState:
         pinger = self.pinger
         return dict(pinger.error) if pinger else {}
 
-    def ping_view(self, hours: int, public: bool) -> dict:
+    def ping_view(self, hours: int) -> dict:
         """ping.view(). Its lines are kept a moment: a week is 30,000 rows,
         and every open tab asks for the same. Its verdict never is."""
         pinger = self.pinger
@@ -682,8 +699,7 @@ class AppState:
                     ping.series(self.cfg, self.store, pinger, hours,
                                 time.time()))
             kept = self._ping_seen[key][1]
-        return ping.view(self.cfg, self.store, pinger, hours, public,
-                         kept=kept)
+        return ping.view(self.cfg, self.store, pinger, hours, kept=kept)
 
     def _ping_changed(self) -> None:
         async def change() -> None:
@@ -885,6 +901,38 @@ class AppState:
                 print(f"could not read what this server uses: {exc}",
                       flush=True)
             await asyncio.sleep(resources.SAMPLE_S)
+
+    async def _poll_references(self) -> None:
+        while True:
+            await asyncio.sleep(60)
+            try:
+                await asyncio.to_thread(self.look_at_tokens)
+                if await asyncio.to_thread(self.references.due):
+                    await asyncio.to_thread(self.references.nightly)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - the next one may work
+                print(f"reference servers: {exc}", flush=True)
+
+    def look_at_tokens(self) -> None:
+        """A token that has expired since the last look: its addresses have
+        no more business at the port."""
+        now = set(self._tokens.sources())
+        if self._token_sources - now:
+            self.firewall_sync(self.cfg, "dashboard")
+        self._token_sources = now
+
+    async def _poll_webhook(self) -> None:
+        while True:
+            try:
+                if self.webhook.current() and await asyncio.to_thread(
+                        self.webhook.due):
+                    await asyncio.to_thread(self.webhook.step)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - the next one may work
+                print(f"webhook: {exc}", flush=True)
+            await asyncio.sleep(1)
 
     async def _poll_health(self) -> None:
         while True:
@@ -1136,6 +1184,7 @@ class AppState:
         findings += self._peer_carried()
         findings += self._not_compared()
         findings += self._activity_findings()
+        findings += alertmod.rule_webhook(self.webhook.failing())
         if status.get("error"):
             # Nothing of what the status tells is known now, so what was
             # found before stands.
@@ -1232,6 +1281,7 @@ class AppState:
             findings = self._findings(status, rate)
             self.alert_summary = alertmod.reconcile(
                 self.store, findings, role=self.cfg.health_role)
+            self.webhook.note(self.store.open_events(), self.store.event_of)
             if self.notifiers:
                 self.alert_summary.update(alertmod.dispatch(
                     self.store, self.notifiers,
@@ -1248,6 +1298,7 @@ class AppState:
                 alertmod.reconcile(self.store, self._findings(
                     status, self.store.problem_rate(minutes=15)),
                     open_new=False, role=self.cfg.health_role)
+            self.webhook.note(self.store.open_events(), self.store.event_of)
         except Exception as exc:  # noqa: BLE001 - must never kill the poller
             print(f"events: {exc}", flush=True)
 

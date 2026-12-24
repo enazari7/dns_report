@@ -27,6 +27,7 @@ server, two, or a cloned VM at a new address. See section 6.
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Installing it, step by step, with the check that proves each step worked |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | How the pieces fit, and **§4: the parts that look wrong but are not** |
 | [docs/DATA-FORMATS.md](docs/DATA-FORMATS.md) | Every external text format parsed, with reference samples. The file that goes stale first |
+| [docs/API-v1.md](docs/API-v1.md) | For developers of other systems: the read-only API with tokens, and the signed webhook |
 | [docs/API.md](docs/API.md) | Every HTTP route, its role requirement and its response shape |
 | [docs/CLONING.md](docs/CLONING.md) | Moving it, cloning a VM, changing addresses |
 | [docs/HEALTH.md](docs/HEALTH.md) | Every health check: what it reads, what it expects, and why it is safe |
@@ -53,7 +54,7 @@ explanation sits behind the **?** beside its title.
 | **Traffic** | Live | Merged tail of `https_access.log` and `http_access.log`, streamed over SSE. Rows flagged when the origin is `NONE` or the SNI is empty. |
 | | By client | Bandwidth and connection counts over time, top clients and top destinations. Inline SVG, no chart library. |
 | **Domains** | Domain list | Every active suffix, plus duplicates, unparsable lines, and entries already covered by a broader suffix. Adding, disabling, removing duplicates and commenting out covered entries go through the guarded flow. |
-| | Compare servers | Normalized active list from both boxes, showing what exists on only one; through the paired API, SSH or paste. When paired, it can also make the other server's file identical to this one (or this one to the other's), comments and groups included. |
+| | Compare servers | Normalized active list from both boxes, showing what exists on only one; through the paired API, SSH or paste. When paired, it can also make the other server's file identical to this one (or this one to the other's), comments and groups included. The list can also be compared with that of a reference server, which only reads. |
 | | Backups | Everything in `/root/smartdns-backups/`, the last made first, diffed against current. Restoring one is a change like any other: preview, the backup's name typed, a backup of the current list first. |
 | **Investigate** | A client, live | Pick a client IP. One side: what sniproxy actually routed. Other side: what that client asked for that went upstream, i.e. **not** proxied. The candidate list when a game breaks. |
 | | A name | Does this hostname match an active suffix, which one, and what does `dig` return from this server right now. |
@@ -62,14 +63,16 @@ explanation sits behind the **?** beside its title.
 | **Health** | | Is the DNS setup as it should be: services, DNS answers, relay rules, timers, unbound, exit addresses, sniproxy errors, resources. Charts of what the server and this dashboard use on top, one tile per check below; what is wrong comes first and is open. Checks only read and show the command for a fix. See [docs/HEALTH.md](docs/HEALTH.md). |
 | **Tools** | Blocked ports | TCP SYNs to ports other than 53/80/443 that never got a SYN-ACK. Opt-in; runs a live capture. |
 | | Service logs | `sniproxy` error log, `update.log`, and journals for sniproxy / dnsdist / unbound. |
-| **Settings** | | Where the dashboard listens and who may open it, what this server is called and which addresses it has, the other server, what the server is for, which places it pings, and updates. |
+| **Settings** | This server | Where the dashboard listens and who may open it, what this server is called and which addresses it has, what it is for, which places it pings, and updates. |
+| | Users and API | Who may sign in and with which role, and the tokens of other systems. For admins only. |
+| | Other systems | The other server of the pair, the reference servers, and the webhook for alerts. |
 
 Old links to a panel (`#feed`, `#allow`, `#audit` …) still open it. Since 1.9.0
 `#logs` is the Logs place, and the service logs are `#service-logs`.
 
 **Logs** (since 1.8.0, after Investigate) is the activity log: "which address
 asked for which name, and when" for the last months, with its recording
-switch and its settings. The read-only account does not see it; see
+switch and its settings. A viewer does not see it; see
 [The activity log](#the-activity-log) below.
 
 A **status strip** stays on top of every panel and answers three questions: is
@@ -96,13 +99,53 @@ en` changes that. Text the server generates — guard warnings, lookup verdicts,
 staleness messages — ships in both languages, so switching is instant. The
 layout works on a phone and installs to a home screen.
 
-### The accounts
+### Users and roles
 
-| Account | Sees | Changes |
+Any number of users (since 1.10.0), each with a password and one role:
+
+| Role | Sees | Changes |
 |---|---|---|
-| **operator** (`username`) | everything | everything, through the guards |
-| **read-only** (`viewer_username`, optional) | every panel but Logs, client addresses included; not who may open the dashboard, the other server's connection details, this server's own addresses or what was searched in Logs | nothing |
-| **logs** (`logs-account set`, optional) | Logs only | nothing |
+| **admin** | everything | everything, through the guards |
+| **viewer** | every place but Logs, with the addresses of clients and servers; not who may open the dashboard, the users, the tokens, the webhook, or what was searched in Logs | nothing |
+| **logs** | Logs only | nothing |
+
+An admin manages them in **Settings → Users and API**, or root on the server:
+
+```sh
+smartdns-dashboard user list
+smartdns-dashboard user add sara --role viewer      # asks for the password
+smartdns-dashboard user password sara
+smartdns-dashboard user role sara admin
+smartdns-dashboard user disable sara                # enable, remove
+```
+
+A user who is removed or disabled, or gets another password or role, is signed
+out at once. There is always an active admin: the last one cannot be removed.
+The accounts of `[auth]` in config.ini go on as users, with their passwords.
+
+### Other systems: API, webhook, reference servers
+
+Since 1.10.0. All of it is off until an admin sets it up.
+
+- **API** (`/api/v1`): another system reads health, alerts, traffic by address or
+  the activity log with a token. Each token opens only what was ticked, only
+  from its own addresses, and ends by itself after a year. It changes nothing on
+  the server. The guide is [docs/API-v1.md](docs/API-v1.md).
+- **Webhook**: this server tells one address when a problem begins, gets worse or
+  is over, signed, and says every 5 minutes that it is alive.
+- **Reference servers**: other servers with this dashboard that are not the pair.
+  The domain list is compared with theirs, on demand and once a night. Nothing
+  is copied, and a difference is information, not a problem.
+
+```sh
+smartdns-dashboard api token add central --scopes monitor,alerts --from 192.0.2.50
+smartdns-dashboard api webhook set https://central.example.com/hook
+smartdns-dashboard api reference add DNS-A https://192.0.2.10:9443
+```
+
+The dashboard answers other systems slowly rather than disturb the DNS service:
+it uses only the processor time that nothing else wants, limits each token,
+and runs heavy questions one at a time.
 
 ### One thing to be clear about
 
@@ -122,10 +165,10 @@ the dashboard records, per client address, every DNS answer the server sends
 and every proxied connection (time, name, bytes, duration, result). It reads
 these passively: nothing in dnsdist, unbound or sniproxy is configured for it.
 
-The operator switches it on in **Logs → Settings** (or `sudo
-smartdns-dashboard activity on`; the same self-test first, either way). An
-optional **logs** account sees the Logs place and nothing else; the read-only
-account never sees it.
+An admin switches it on in **Logs → Settings** (or `sudo
+smartdns-dashboard activity on`; the same self-test first, either way). A user
+with the role **logs** sees the Logs place and nothing else; a viewer never
+sees it.
 
 ```sh
 sudo smartdns-dashboard activity on       # tests the capture first
@@ -543,7 +586,7 @@ must listen on the local network (`--listen`), and both must run 1.6.0. If the
 first server has ufw on, let the second one in before you start
 ([every step with its output](docs/FLEET.md#pair-two-servers)). Then, once:
 
-1. On the first server, **Settings > The other server > Pair the two
+1. On the first server, **Settings > Other systems > The other server > Pair the two
    dashboards > Show a pairing secret**. It shows this server's address, port
    and a secret, once; the secret can be used for 15 minutes.
 2. On the second server, the same box: enter that address, port and secret,
@@ -949,7 +992,7 @@ smartdns-dashboard/
 │   ├── test_app.py             HTTP surface, auth, CSRF, i18n
 │   ├── test_routes.py          every changing route: its CSRF token and its role
 │   ├── test_sessions.py        signing in and out, and the sign-in limit
-│   ├── test_viewer_view.py     what the read-only account is shown
+│   ├── test_viewer_view.py     what a viewer is shown
 │   ├── test_reads.py           the same answers from the shared reading functions
 │   ├── test_odd_input.py       input that no page sends: 400, not 500
 │   ├── test_process_calls.py   how many processes a page load starts
@@ -969,6 +1012,12 @@ smartdns-dashboard/
 │   ├── test_peer_api.py        the signed API of a pair, and pairing
 │   ├── test_settings.py        the Settings panel, the trial and the way back
 │   ├── test_update.py          updating, and coming back from a bad release
+│   ├── test_users.py           users and roles, and what ends their sessions
+│   ├── test_api_v1.py          the API for other systems: tokens, limits, and
+│   │                           every answer against the OpenAPI document
+│   ├── test_references.py      comparing with a server that is not the pair
+│   ├── test_webhooks.py        the signed webhook: order, retries, heartbeat,
+│   │                           and where it may not go
 │   ├── test_health.py          the health checks, their schedule and alert rules
 │   ├── test_state_poll.py      the status poll when a part of it fails, after a
 │   │                           restart, and with a wrong clock
