@@ -1190,6 +1190,7 @@ const STR = {
   'wh.help':      ['One other system is told when a problem begins, gets worse or is over, signed with a secret. Every 5 minutes it also gets a heartbeat: when those stop, this server or its network is down. What is not received is tried again for 24 hours.',
                    'یک سیستم دیگر خبردار می‌شود که مشکلی شروع، بدتر یا تمام شده، با امضای یک کلید مخفی. هر ۵ دقیقه یک پیام «زنده‌ام» هم می‌گیرد: وقتی قطع شود، این سرور یا شبکه‌اش از کار افتاده. آنچه نرسد تا ۲۴ ساعت دوباره فرستاده می‌شود.'],
   'wh.url':       ['Address', 'آدرس'],
+  'wh.other':     ['Another address', 'آدرس دیگر'],
   'wh.none':      ['No system is told about problems.', 'هیچ سیستمی از مشکل‌ها خبردار نمی‌شود.'],
   'wh.last':      ['Last received', 'آخرین دریافت'],
   'wh.notYet':    ['nothing yet', 'هنوز هیچ'],

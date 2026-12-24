@@ -216,6 +216,7 @@ if ($('tkList')) {
 function drawHook() {
   const box = $('whNow'), h = SY.hook;
   if (!box || !h) return;
+  $('whUrlWord').textContent = h.set ? t('wh.other') : t('wh.url');
   const why = h.failed ? alertBox('warn', t('wh.failing', { t: when(h.since || h.failed.at), w: esc(msg(h.failed.why)) })) : '';
   patch(box, !h.set ? `<p class="hint">${t('wh.none')}</p>` : `<dl class="kv">
       <dt>${t('wh.url')}</dt><dd>${mono(h.url)}</dd>

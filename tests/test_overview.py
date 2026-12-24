@@ -186,6 +186,29 @@ def test_a_viewer_has_no_page_of_users_and_tokens(viewer_client):
     assert 'id="tab-systems"' in page and 'id="rfList"' in page
 
 
+def test_every_element_of_the_page_is_closed_where_it_should_be(
+        client, viewer_client):
+    """A </div> too many ends the panel early, and what follows it is shown
+    in every place."""
+    from html.parser import HTMLParser
+
+    class Page(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.open = []
+
+        def handle_starttag(self, tag, attrs):
+            if tag not in ("br", "hr", "img", "input", "link", "meta"):
+                self.open.append(tag)
+
+        def handle_endtag(self, tag):
+            assert self.open.pop() == tag, self.getpos()
+    for c in (client, viewer_client):
+        page = Page()
+        page.feed(c.get("/").text)
+        assert page.open == []
+
+
 def test_no_element_id_is_repeated(client):
     ids = re.findall(r'\sid="([^"]+)"', client.get("/").text)
     assert sorted(ids) == sorted(set(ids))
