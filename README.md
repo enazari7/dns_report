@@ -969,6 +969,7 @@ smartdns-dashboard/
 │   ├── test_peer_api.py        the signed API of a pair, and pairing
 │   ├── test_settings.py        the Settings panel, the trial and the way back
 │   ├── test_update.py          updating, and coming back from a bad release
+│   ├── test_users.py           users and roles, and what ends their sessions
 │   ├── test_health.py          the health checks, their schedule and alert rules
 │   ├── test_state_poll.py      the status poll when a part of it fails, after a
 │   │                           restart, and with a wrong clock

@@ -382,9 +382,9 @@ async def _no_wait(_seconds):
     return None
 
 
-def test_the_read_only_account_sees_no_address(cfg, viewer_client,
-                                               monkeypatch):
-    """Names and numbers, and not whom this server watches."""
+def test_a_viewer_sees_whom_this_server_pings(cfg, viewer_client,
+                                              monkeypatch):
+    """Since 1.10.0. What is stored of a check still has no address."""
     state = viewer_client.app.state.dash
     t = ping.Target(1, "198.51.100.40")             # without a label
     monkeypatch.setattr(state.cfg, "ping_targets", [t])
@@ -395,9 +395,8 @@ def test_the_read_only_account_sees_no_address(cfg, viewer_client,
                        checks.ErrorCounter())
     found = checks.ping(look)
     assert found.problems and "198.51.100.40" not in repr(found)
-    for path in ("/api/ping?hours=1", "/api/settings", "/api/status"):
-        text = viewer_client.get(path).text
-        assert "198.51.100.40" not in text, path
+    for path in ("/api/ping?hours=1", "/api/settings"):
+        assert "198.51.100.40" in viewer_client.get(path).text, path
     # No name in English either: the page says "Target 1" in its language.
     got, = viewer_client.get("/api/ping").json()["targets"]
     assert (got["slot"], got["label"]) == (1, "")
@@ -631,16 +630,13 @@ def test_the_rules_do_not_depend_on_the_interval(interval, rows, level, why):
 
 def test_a_target_that_cannot_be_asked_is_not_waiting():
     """A name that does not resolve: a warning with its reason, not
-    "Waiting" for ever. The read-only account gets the word only."""
+    "Waiting" for ever."""
     from smartdns_dash.store import NullStore
     t = ping.Target(1, "nowhere.example.net")
     live = Live(t, [], error="cannot resolve: no such name")
-    for public in (False, True):
-        x = ping.view(Cfg(t), NullStore(), live, 1, public)["targets"][0]
-        assert (x["state"]["level"], x["state"]["why"]) == ("warn",
-                                                           "unreachable")
-        assert ("error" in x) is not public
-        assert ("nowhere" in json.dumps(x)) is not public
+    x = ping.view(Cfg(t), NullStore(), live, 1)["targets"][0]
+    assert (x["state"]["level"], x["state"]["why"]) == ("warn", "unreachable")
+    assert "no such name" in x["error"]
 
 
 def test_test_now_of_a_switched_off_target(client, cfg, quiet, monkeypatch):
@@ -748,9 +744,9 @@ def test_a_new_interval_is_not_answered_from_the_old_one(client, cfg,
                                                         monkeypatch):
     state = client.app.state.dash
     monkeypatch.setattr(state.cfg, "ping_targets", [T])
-    assert state.ping_view(1, False)["interval"] == 10
+    assert state.ping_view(1)["interval"] == 10
     monkeypatch.setattr(state.cfg, "ping_interval", 30)
-    assert state.ping_view(1, False)["interval"] == 30
+    assert state.ping_view(1)["interval"] == 30
 
 
 def test_the_prober_is_read_once_while_it_may_be_swapped(client):
@@ -1426,7 +1422,7 @@ def test_the_charts_answer_says_when_the_dashboard_was_off(client):
         assert client.get(f"/api/{path}").json()["down"] == want, path
 
 
-def test_the_read_only_account_gets_the_pauses_and_no_way_to_a_target(
+def test_a_viewer_gets_the_pauses_and_no_key_of_a_target(
         cfg, viewer_client, monkeypatch):
     state = viewer_client.app.state.dash
     monkeypatch.setattr(state.cfg, "ping_targets", [T])
@@ -1439,7 +1435,7 @@ def test_the_read_only_account_gets_the_pauses_and_no_way_to_a_target(
     for path in ("overview", "events", "health", "ping?hours=1"):
         text = viewer_client.get(f"/api/{path}").text
         assert "Target 1" in text or path.startswith("ping"), path
-        assert old_key(T) not in text and T.host not in text, path
+        assert old_key(T) not in text, path
     state.store._exec("DELETE FROM service_starts")
     state.store.note_start("@dashboard", f"{now - 9000:.3f}", now - 1800, False)
     state.store.note_start("@dashboard", f"{now - 1500:.3f}", now, True)
@@ -1780,11 +1776,11 @@ def test_the_badge_is_not_older_than_the_health_tile(client, cfg, monkeypatch,
             LOST if ms is None else ms * 10] * 6))) for i in ago]
         asyncio.run(state._keep_ping(rows))
         tile = next(r for r in state.health.current() if r["id"] == "ping")
-        return tile["level"], [state.ping_view(hours, public)["targets"][0][
-            "state"]["level"] for public in (False, True)]
+        return tile["level"], [state.ping_view(hours)["targets"][0][
+            "state"]["level"] for _ in range(2)]
     assert kept(50, range(20, 3, -1)) == ("ok", ["ok", "ok"])
     assert kept(None, (3, 2, 1)) == ("bad", ["bad", "bad"])
-    assert len(asked) == 1              # for both accounts, and both times
+    assert len(asked) == 1              # for both times, and both asking
 
 
 def test_a_target_that_is_gone_has_no_problem_any_more(seen):

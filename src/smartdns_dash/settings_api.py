@@ -239,8 +239,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             "firewall": firewall_now(),
             "last_trial": state.last_trial,
             "identity": identity_now(), "peer": peer_now(),
-            # Whom this server watches is not for the read-only account.
-            "ping": None if sess.get("r") == "viewer" else ping_now(),
+            "ping": ping_now(),
             "health": {"enabled": cfg.health_enabled,
                        "role": cfg.health_role}})
 

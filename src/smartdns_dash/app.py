@@ -41,6 +41,8 @@ from . import (
     resources,
     settings_api,
     shortcache,
+    users,
+    users_api,
     viewer,
 )
 from . import config as configmod
@@ -153,9 +155,9 @@ def create_app(cfg: Config) -> FastAPI:
     # Signed-out sessions, kept beside the history so a restart keeps them.
     revoked = auth.Revoked(os.path.join(
         os.path.dirname(cfg.history_path) or ".", "signed-out.json"))
-    # What the read-only account is shown: one place decides it, for every
-    # answer and every event of the live stream.
-    seen = viewer.Filter(cfg)
+    # What a viewer is shown: one place decides it, for every answer and
+    # every event of the live stream.
+    seen = viewer.Filter(cfg, names=lambda: people.names("viewer"))
     state.broadcaster.for_viewer = lambda event, data: (
         status_frame(data, seen) if event == "status"
         else _sse(event, seen.view(event, data, refresh=False)))
@@ -182,11 +184,21 @@ def create_app(cfg: Config) -> FastAPI:
         await asyncio.to_thread(dom.tidy, cfg.domains, cfg.backup_dir)
         await state.start()
         await asyncio.to_thread(seen.refresh)
+        await asyncio.to_thread(people.finish)
         await asyncio.to_thread(known_logins)
+        looking = asyncio.create_task(look_at_users())
         try:
             yield
         finally:
+            looking.cancel()
             await state.stop()
+
+    async def look_at_users() -> None:
+        """A command may remove a user while none of their pages asks for
+        anything: a live stream ends all the same. One os.stat() a second."""
+        while True:
+            await asyncio.sleep(1)
+            people.all()
 
     app = FastAPI(title="Smart DNS Dashboard", docs_url=None, redoc_url=None,
                   openapi_url=None, lifespan=lifespan,
@@ -195,20 +207,22 @@ def create_app(cfg: Config) -> FastAPI:
                                 scope=cfg.root_path + "/"), name="static")
     app.state.cfg = cfg
     app.state.dash = state
+    app.state.seen = seen
 
     serving_https = cfg.serving_https
     cookies = {https: auth.cookie_name(cfg.secret_key, https)
                for https in (True, False)}
 
-    # role -> (user name, password hash, mark of a current session)
-    accounts = {"operator": (cfg.username, cfg.password_hash)}
-    if cfg.viewer_username:
-        accounts["viewer"] = (cfg.viewer_username, cfg.viewer_password_hash)
-    # Sees the activity log and nothing else (1.7.0).
-    if cfg.logs_username:
-        accounts["logs"] = (cfg.logs_username, cfg.logs_password_hash)
-    marks = {role: auth.account_mark(cfg.secret_key, *account)
-             for role, account in accounts.items()}
+    # Who may sign in: [auth] of the config and users.json beside it. A
+    # change by a command is seen here without a restart.
+    people = users.Users(cfg)
+    people.guard = state.trial.lock
+    app.state.users = people
+
+    def sessions_ended(name: str) -> None:
+        """From any thread: the open pages of this user get nothing more."""
+        state.in_loop(lambda: state.broadcaster.end_user(name))
+    people.ended = sessions_ended
 
     # -- helpers -------------------------------------------------------
     def client_addr(request: Request) -> str:
@@ -258,10 +272,9 @@ def create_app(cfg: Config) -> FastAPI:
         out = []
         # The other name too: up to 1.5.0 there was only one.
         for name in (cookies[https], cookies[not https]):
-            sess = auth.read_token(cfg.secret_key, request.cookies.get(name))
-            mark = marks.get(sess.get("r")) if sess else None
-            if mark and sess.get("m") == mark \
-                    and sess.get("jti") not in revoked:
+            sess = people.session(auth.read_token(
+                cfg.secret_key, request.cookies.get(name)))
+            if sess and sess.get("jti") not in revoked:
                 out.append(sess)
         return out
 
@@ -269,14 +282,15 @@ def create_app(cfg: Config) -> FastAPI:
         return next(iter(sessions_of(request)), None)
 
     def known_logins() -> None:
-        """Where each account signed in from lately, from the audit log: a
+        """Where each user signed in from lately, from the audit log: a
         restart does not make the operator a stranger to the throttle."""
         try:
             rows = state.store.sign_ins()
         except Exception:  # noqa: BLE001 - only a convenience
             return
+        there = people.all()
         for e in rows:
-            if e["account"] in accounts:
+            if e["account"] in there:
                 throttle.remember(e["ip"], e["account"],
                                   time.time() - float(e["ts"] or 0))
 
@@ -486,12 +500,10 @@ def create_app(cfg: Config) -> FastAPI:
     async def login(request: Request, username: str = Form(""),
                     password: str = Form("")):
         ip = client_addr(request)
-        role, stored = None, cfg.password_hash
-        for r, (name, hashed) in accounts.items():
-            if auth.constant_time_user_check(username, name):
-                role, stored = r, hashed
-        known = role is not None
-        wait = throttle.locked_for(ip, role, name=username)
+        user = people.find(username)
+        known = user is not None
+        named = user["name"] if user else None
+        wait = throttle.locked_for(ip, named, name=username)
         if wait > 0:
             # Slowed down for the account, not for where it comes from.
             whose = ("" if throttle.locked_for(ip) > 0
@@ -506,28 +518,29 @@ def create_app(cfg: Config) -> FastAPI:
                 cfg.root_path + "/login?error=locked"
                 f"&minutes={max(1, math.ceil(wait / 60))}", status_code=302)
 
-        named = role
         # Always one check, and not in a thread: the next attempt must find
-        # this one counted.
-        if not auth.verify_password(password, stored):
-            role = None
-        if role is None:
+        # this one counted. A disabled user hears what a wrong password does.
+        right = auth.verify_password(password, user["hash"] if user
+                                     else cfg.password_hash)
+        if not (user and right and not user["disabled"]):
             throttle.record_failure(ip, named, name=username)
             # People do type a password into the name field, so a name that
             # does not exist is not written down.
             await asyncio.to_thread(
                 state.store.audit, username if known else "?", "login",
                 "failed", actor_ip=ip,
-                detail="" if known else "unknown user name")
+                detail="unknown user name" if not known
+                else "this user is disabled" if user["disabled"] else "")
             await asyncio.sleep(FAILED_LOGIN_DELAY)  # blunt the guessing rate
             return RedirectResponse(cfg.root_path + "/login?error=bad",
                                     status_code=302)
 
-        throttle.succeeded(ip, role)
+        role = user["role"]
+        throttle.succeeded(ip, named)
         hours = (cfg.activity_session_hours if role == "logs"
                  else cfg.session_hours)
         token = auth.make_token(cfg.secret_key, username, hours,
-                                role=role, mark=marks[role])
+                                role=role, mark=people.mark(user))
         await asyncio.to_thread(state.store.audit, username, "login", "ok",
                                 actor_ip=ip, detail=role)
         resp = RedirectResponse(cfg.root_path + "/", status_code=302)
@@ -578,16 +591,11 @@ def create_app(cfg: Config) -> FastAPI:
                 "user": sess.get("u") or "",
                 "utc_offset": _utc_offset(),
             })
-        ro = is_viewer(sess)
         return templates.TemplateResponse(request, "index.html", {
-            "server_name": (seen.text(cfg.display_name) if ro
-                            else cfg.display_name),
+            "server_name": cfg.display_name,
             "spoof_ip": cfg.spoof_ip,
-            # Not for the read-only account: see viewer.py.
-            "local_ip": "" if ro else cfg.resolved_local_ip,
-            "peer_name": (cfg.peer_name if not ro else
-                          "" if viewer.is_address(cfg.peer_name)
-                          else seen.text(cfg.peer_name)),
+            "local_ip": cfg.resolved_local_ip,
+            "peer_name": cfg.peer_name,
             "csrf": auth.csrf_token(cfg.secret_key, sess.get("jti", "")),
             "lang": i18n.normalize_lang(cfg.language),
             "base": cfg.root_path,
@@ -660,7 +668,7 @@ def create_app(cfg: Config) -> FastAPI:
     def api_ping(sess: dict = Depends(require_session), hours: int = 6):
         if hours not in ping.STEPS:
             raise HTTPException(400, "hours must be 1, 6, 24 or 168")
-        got = state.ping_view(hours, is_viewer(sess))
+        got = state.ping_view(hours)
         return seen.view("ping", got) if is_viewer(sess) else got
 
     @app.get("/api/resources")
@@ -706,7 +714,7 @@ def create_app(cfg: Config) -> FastAPI:
         # account, whoever looked.
         got = reads.audit(limit, action, who, hide_logs=is_viewer(sess))
         if is_viewer(sess):
-            got = seen.view("audit", {**got, "who": who.strip()})
+            got = seen.view("audit", got)
         # Of what this account is shown: nothing that was left out comes back.
         in_persian(got["entries"])
         return got
@@ -745,9 +753,9 @@ def create_app(cfg: Config) -> FastAPI:
                 await may_name(resolver, cfg.probe_resolver)):
             raise await refused(request, sess, "probe", name, 403,
                                 i18n.PROBE_RESOLVER)
-        # The read-only account is not told that an address is one of this
-        # server's own (viewer.py): it is an address like any other then.
-        # Nor is anything of the two servers looked at from the inside for it.
+        # A viewer chooses the name, and with it where it points. So nothing
+        # of the two servers is looked at from the inside for them, and the
+        # answer does not say why.
         ro = is_viewer(sess)
         result = await asyncio.to_thread(
             probemod.probe, name, resolver, probemod.EXTRA_PORTS,
@@ -1627,10 +1635,12 @@ def create_app(cfg: Config) -> FastAPI:
                                 "ok", ip or "", actor_ip=addr)
         return state.portwatcher.snapshot()
 
-    settings_api.register(app, cfg, state, settings_api.Guards(
+    guards = settings_api.Guards(
         require_session, require_operator, settings_csrf, actor, client_addr,
         lambda sess, kind, data: (seen.view(kind, data) if is_viewer(sess)
-                                  else data)))
+                                  else data))
+    settings_api.register(app, cfg, state, guards)
+    users_api.register(app, cfg, state, guards, people)
     peer_routes.register(app, cfg, state, client_addr)
     activity_routes.register(app, cfg, state, session_of, actor, require_csrf)
 
@@ -1642,13 +1652,15 @@ def create_app(cfg: Config) -> FastAPI:
         until = float(sess.get("exp") or 0)
 
         def ended() -> bool:
-            """Signed out, or expired, as read_token says it."""
-            return jti in revoked or until < time.time()
+            """Signed out, expired, or not this user's any more."""
+            return (jti in revoked or until < time.time()
+                    or people.session(sess) is None)
         if ro:
             await asyncio.to_thread(seen.refresh)
 
         async def gen():
-            q = await state.broadcaster.subscribe(jti, ro)
+            q = await state.broadcaster.subscribe(
+                jti, ro, sess.get("u") or "")
             state.watches.connected(jti)
             try:
                 # `started` tells a restarted server, which counts from 1

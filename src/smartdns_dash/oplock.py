@@ -54,6 +54,8 @@ NAMES = {
                  "smartdns-dashboard activity"),
     "logs-account": ("smartdns-dashboard logs-account",
                      "smartdns-dashboard logs-account"),
+    "user": ("smartdns-dashboard user, or a change of a user in Settings",
+             "smartdns-dashboard user یا تغییر یک کاربر در تنظیمات"),
     "ping": ("smartdns-dashboard ping", "smartdns-dashboard ping"),
 }
 

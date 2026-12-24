@@ -946,13 +946,13 @@ class Store:
         return self._read(sql, tuple(params))
 
     def sign_ins(self, most: int = 10000) -> list[dict]:
-        """Where each account has signed in from: {account, ip, ts}, once
+        """Where each user has signed in from: {account, ip, ts}, once
         each, the latest time. Failed attempts, however many, are no part of
         it. As far back as the audit log is kept."""
         return self._read(
-            "SELECT detail AS account, actor_ip AS ip, MAX(ts) AS ts "
+            "SELECT actor AS account, actor_ip AS ip, MAX(ts) AS ts "
             "FROM audit WHERE action = 'login' AND outcome = 'ok' "
-            "AND actor_ip != '' GROUP BY detail, actor_ip "
+            "AND actor_ip != '' GROUP BY actor, actor_ip "
             "ORDER BY MAX(ts) DESC LIMIT ?", (int(most),))
 
     # -- domain registry -----------------------------------------------

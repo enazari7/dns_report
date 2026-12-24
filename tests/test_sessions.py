@@ -354,6 +354,8 @@ def test_the_live_stream_ends_when_the_session_does(cfg):
     async def read(lasts):
         r = await route.endpoint(request, sess={
             "u": "admin", "r": "operator", "jti": f"s{lasts}",
+            "m": auth.account_mark(cfg.secret_key, cfg.username,
+                                   cfg.password_hash),
             "exp": time.time() + lasts})
         started, got = time.monotonic(), []
         async for frame in r.body_iterator:

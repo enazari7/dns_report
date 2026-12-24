@@ -1,7 +1,7 @@
-"""What the read-only account is shown: the clients' addresses, and not how
-this server is set up (viewer.py). Every GET route and every kind of live
-event is walked as that account, with a config whose values are written
-nowhere else, so that looking for them in the answers is a real check."""
+"""What a viewer is shown (viewer.py): everything but the Logs, and but who
+may open the dashboard. Every GET route and every kind of live event is
+walked as a viewer, with a config whose values are written nowhere else, so
+that looking for them in the answers is a real check."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ import pytest
 from smartdns_dash import settings
 
 CLIENT = "198.51.100.20"          # a client in the access log (conftest)
-ME = "198.51.100.5"               # where the read-only account comes from
+ME = "198.51.100.5"               # where the viewer comes from
 PUBLIC = "203.0.113.7"            # where clients are sent (dnsdist.conf)
 
 # Each of these is somewhere in the config or is one of the machine's own
@@ -28,6 +28,12 @@ WITHHELD = {
     "allow-list network": "198.51.100.0/25",
     "allow-list address": "203.0.113.99",
     "trusted proxy": "192.0.2.202",
+    # No setting names them any more: only what was written down.
+    "address once allowed": "192.0.2.78",
+    "address the firewall let in": "192.0.2.79",
+}
+# The approved change of 1.10.0: these a viewer sees.
+SHOWN = {
     "local address": "192.0.2.61",
     "second local address": "192.0.2.62",
     "listener address": "192.0.2.46",
@@ -39,10 +45,7 @@ WITHHELD = {
     "peer public address": "203.0.113.67",
     "peer port": "18443",
     "own IPv6 address": "2001:db8::61",
-    "own IPv6 address, written out": "2001:DB8:0:0:0:0:0:61",
-    "local address, as IPv6": "::ffff:192.0.2.61",
-    "peer address, as IPv6": "::FFFF:C000:242",
-    # The other server of before, which no setting names any more.
+    # The other server of before.
     "old peer address": "192.0.2.77",
     "old peer port": "17443",
     "old peer user": "olduser9",
@@ -167,6 +170,8 @@ def _seed_old_pair(dash):
             (f"peer:{OLD}", "peer:pair", OLD, "paired with "
              f"{OLD} (oldpeer9.example.net)", f"+[peer] host = {OLD}"),
             ("admin", "settings:peer-pair", OLD, "over http port 17443",
+             "-[server] allow_ips = 192.0.2.78\n"
+             f"+[server] allow_ips = 192.0.2.78, {OLD}\n"
              "+[peer] api_port = 17443"),
             ("admin", "mirror:add", "kept.example.com",
              f"Stopped: {gone}", "+kept.example.com"),
@@ -174,9 +179,9 @@ def _seed_old_pair(dash):
              f"by admin on {OLD}", "+kept.example.com"),
             ("admin", "sync:push", OLD,
              f"olduser9@{OLD}: Permission denied", "+kept.example.com"),
-            ("admin", "firewall", f"allow {OLD}", "", ""),
+            ("admin", "firewall", "allow 192.0.2.79", "", ""),
             ("cli/root", "reconfigure", "allow_ips", "",
-             f"-[server] allow_ips = {OLD}/32")):
+             "-[server] allow_ips = 192.0.2.79/32")):
         st.audit(who, action, "failed", target, detail=detail, diff=diff)
     dash.record_change({
         "action": "add (both)", "target": "kept.example.com", "ok": False,
@@ -242,7 +247,7 @@ def _walk(c, app) -> dict[str, str]:
     return got
 
 
-def test_the_read_only_account_sees_no_access_peer_or_own_address(
+def test_a_viewer_sees_the_two_servers_and_not_who_may_open_the_dashboard(
         setup, deployment, log_line, wait_for, stub_dig, monkeypatch):
     from fastapi.testclient import TestClient
 
@@ -257,8 +262,8 @@ def test_the_read_only_account_sees_no_access_peer_or_own_address(
         _signed_in(c, "viewer", deployment.viewer_password)
         seen = _walk(c, app)
 
-    # The check is real: the routes answered, and the operator is shown
-    # every one of them.
+    # The check is real: the routes answered, and the admin is shown every
+    # one of them.
     answered = {p for p, text in seen.items() if text.startswith("200 ")}
     assert {"/", "/api/settings", "/api/status", "/api/health",
             "/api/events", "/api/audit", "/api/portwatch", "/api/lookup",
@@ -267,32 +272,38 @@ def test_the_read_only_account_sees_no_access_peer_or_own_address(
             f"/api/client/{CLIENT}"} <= answered
     everything = "\n".join(operator.values())
     assert [k for k, v in WITHHELD.items() if v not in everything] == []
+    everything = "\n".join(seen.values())
+    assert [k for k, v in SHOWN.items() if v not in everything] == []
 
     for path in ("POST /api/watch", f"/api/client/{CLIENT}"):
-        assert "192.0.2.64" in operator[path], path
+        assert "192.0.2.64" in operator[path] and "192.0.2.64" in seen[path]
     leaks = [f"{path}: {what}" for path, text in seen.items()
              for what, value in WITHHELD.items() if value in text]
     assert leaks == []
-    # That something was done, and to which name, stays.
     rows = json.loads(seen["/api/audit"][4:])["entries"]
     kept = [e for e in rows if e["target"] == "kept.example.com"]
     assert len(kept) == 2 and all(
-        e["detail"] == "•••" and e["diff"] == "+kept.example.com"
+        OLD in e["detail"] and e["diff"] == "+kept.example.com"
         for e in kept)
-    assert {e["actor"] for e in rows if e["actor"].startswith("peer:")} == {
-        "peer:•••", "peer:PEER-01", "peer:?"}
+    # A pairing also changes the allow-list: that line goes, the rest stays.
+    pair, = [e for e in rows if e["action"] == "settings:peer-pair"]
+    assert pair["diff"] == "+[peer] api_port = 17443"
+    # That something was done stays, also where no more is said.
+    quiet = {e["action"] for e in rows if e.get("withheld")}
+    assert {"settings:access", "firewall", "reconfigure"} <= quiet <= {
+        "settings:access", "firewall", "reconfigure", "peer-api:version"}
+    assert all(e["target"] in ("", "•••") and e["diff"] == "" for e in rows
+               if e.get("withheld"))
+    assert {e["actor_ip"] for e in rows} == {""}
     changes = json.loads(seen["/api/changes"][4:])["changes"]
-    assert [(e["ok"], e["target"]) for e in changes] == [
-        (False, "dl.newgame.net"), (True, "kept.example.com"),
-        (False, "kept.example.com")]
-    assert "read-only account" in changes[0]["error"]["en"]
+    assert "http://192.0.2.66:18443" in changes[0]["error"]["en"]
     assert CLIENT in seen["/api/logs/update"]
     # Nor anything that was looked up in the activity log.
     assert "logs:search" not in seen["/api/audit"]
     assert "searched" not in seen["/api/audit"]
 
 
-def test_the_read_only_account_still_sees_the_clients_and_the_public_address(
+def test_a_viewer_sees_the_clients_and_that_something_is_withheld(
         setup, deployment, log_line, wait_for):
     from fastapi.testclient import TestClient
 
@@ -312,75 +323,50 @@ def test_the_read_only_account_still_sees_the_clients_and_the_public_address(
         assert PUBLIC in c.get("/").text
         # What is withheld is said to be set, or how many there are.
         assert s["access"]["withheld"] == {
-            "listen": False, "allow_ips": 2, "trusted_proxy": True,
-            "addresses": 3}
-        assert s["peer"]["enabled"] and s["peer"]["host_set"]
-        assert s["peer"]["name"] == "PEER-01"
+            "allow_ips": 2, "trusted_proxy": True}
+        assert s["access"]["allow_ips"] == []
+        assert s["access"]["trusted_proxy"] == ""
+        assert s["identity"]["now"]["local_ip"] == "192.0.2.61"
+        assert (s["peer"]["host"], s["peer"]["ssh_user"]) == (
+            "192.0.2.66", "peeruser9")
+        assert s["peer"]["pairing"]["added_allow"] == ""
+        assert s["peer"]["offer"] is None
         assert c.get("/healthz").json() == {"status": "ok"}
         feed = c.get("/api/feed").json()["rows"]
-        assert {r["listener_ip"] for r in feed} == {"•••"}
-        rows = c.get("/api/audit").json()["entries"]
-        quiet = [r for r in rows if r["action"].startswith("settings:")]
-        assert quiet and all(r["withheld"] and r["diff"] == ""
-                             for r in quiet)
-        assert {r["actor_ip"] for r in rows} == {""}
+        assert "192.0.2.46" in {r["listener_ip"] for r in feed}
 
 
-def test_how_the_lists_compared_is_shown_without_the_other_servers_address(
-        setup, deployment, monkeypatch):
+def test_a_viewer_does_not_hear_of_an_offer_to_pair(setup, deployment):
     from fastapi.testclient import TestClient
 
     from smartdns_dash import peerapi
     from smartdns_dash.app import create_app
-    from smartdns_dash.sources.peer import PeerError
-    text = pathlib.Path(setup.domains).read_bytes()
-
-    def compared(c):
-        return c.get("/api/settings").json()["peer"]["compared"]
     with TestClient(create_app(setup)) as c:
-        state = c.app.state.dash
-
-        def gone(method, url, *a, **k):
-            raise PeerError(f"cannot reach {url.split('/api/')[0]}: refused")
-        monkeypatch.setattr(peerapi, "transport", gone)
-        monkeypatch.setattr(peerapi, "fetch", lambda link: (
-            text + b"theirs.example.net\n", ""))
-        state.peer_diff()
-        monkeypatch.undo()
-        monkeypatch.setattr(peerapi, "transport", gone)
-        with pytest.raises(PeerError):
-            state.peer_diff()
+        offer = peerapi.make_offer(setup.path, "admin")
         _signed_in(c, "admin", deployment.password)
-        seen = compared(c)
-        assert "192.0.2.66:18443" in seen["failed"]["reason"]["en"]
+        assert c.get("/api/settings").json()["peer"]["offer"]
         _signed_in(c, "viewer", deployment.viewer_password)
-        peer = c.get("/api/settings").json()["peer"]
-        got = peer["compared"]
-        assert (got["in_sync"], got["only_there"]) == (False, 1)
-        assert got["ts"] == seen["ts"] and peer["compares"] is True
-        assert set(got["failed"]) == {"ts", "age_s"}
-        assert "192.0.2.66" not in json.dumps(peer)
+        r = c.get("/api/settings")
+        assert r.json()["peer"]["offer"] is None
+        assert offer["secret"] not in r.text
 
 
-def test_a_peer_named_by_its_address_is_not_named_to_the_read_only_account(
+def test_a_change_of_a_user_is_seen_by_a_viewer_and_not_whose(
         setup, deployment):
+    """And so are the tokens, the webhook and the reference servers."""
     from fastapi.testclient import TestClient
 
     from smartdns_dash.app import create_app
-    setup.peer_name = "192.0.2.66"
     with TestClient(create_app(setup)) as c:
+        store = c.app.state.dash.store
+        actions = ("user:add", "token:revoke", "webhook:save",
+                   "reference:add", "logs-account:set", "peer-api:other")
+        for a in actions:
+            store.audit("admin", a, "applied", "target9", detail="detail9")
         _signed_in(c, "viewer", deployment.viewer_password)
-        assert c.get("/api/settings").json()["peer"]["name"] == ""
-        r = c.post("/api/peer/paste", headers=c.h, json={"text": "a.example"})
-        assert r.status_code == 200 and "192.0.2.66" not in r.text
-        setup_store = c.app.state.dash.store
-        setup_store.audit("peer:192.0.2.66", "peer:moved", "applied")
-        for who, rows in (("", 1), ("peer:192.0.2.66", 0)):
-            got = c.get("/api/audit", params={
-                "action": "peer:moved", "who": who}).json()["entries"]
-            assert len(got) == rows, "asking by the name is no way around"
-        assert 'data-peer-name=""' in c.get("/").text
-        assert 'data-local-ip=""' in c.get("/").text
+        r = c.get("/api/audit")
+        assert set(actions) <= {e["action"] for e in r.json()["entries"]}
+        assert "target9" not in r.text and "detail9" not in r.text
 
 
 def _frames(q) -> list[str]:
@@ -391,7 +377,7 @@ def _frames(q) -> list[str]:
     return out
 
 
-def test_every_live_event_for_the_read_only_account_is_filtered(
+def test_every_live_event_for_a_viewer_is_filtered(
         setup, deployment, log_line, wait_for):
     from fastapi.testclient import TestClient
 
@@ -413,7 +399,7 @@ def test_every_live_event_for_the_read_only_account_is_filtered(
                                        "summary": {}})
             await b.publish("feed", feed)
             await b.publish("trouble", {"where": "logs",
-                                        "message": "192.0.2.61 said no"})
+                                        "message": "192.0.2.202 said no"})
             await b.publish("unproxied", {"client_ip": CLIENT,
                                           "unproxied": [], "proxied": []})
             await b.publish("health", {})
@@ -425,36 +411,19 @@ def test_every_live_event_for_the_read_only_account_is_filtered(
     for frame in [*mine, first]:
         assert [k for k, v in WITHHELD.items() if v in frame] == [], frame
     assert CLIENT in mine[2] and CLIENT in mine[4]
-    # The operator's frames are the ones made once for every tab.
-    assert "192.0.2.64" in theirs[1] and "192.0.2.46" in theirs[2]
+    # The admin's frames are the ones made once for every tab.
+    assert "192.0.2.202" in theirs[3] and "192.0.2.46" in mine[2]
     status = json.loads(mine[0].split("data: ", 1)[1])
     assert set(status["activity"]) <= {"enabled", "recording", "state"}
 
 
 def test_a_value_is_withheld_only_where_it_stands_alone():
     """192.0.2.6 is not 192.0.2.61, and a name inside another is not it."""
-    from smartdns_dash import viewer
-
-    class C:
-        bind = ["127.0.0.1"]
-        local_ip = "192.0.2.6"
-        resolved_local_ip = "192.0.2.6"
-        allow_ips = ["127.0.0.1"]
-        forwarded_allow_ips = "*"
-        peer_host = "dns2"
-        peer_remote_hostname = peer_remote_public_ip = peer_added_allow = ""
-        peer_name = "two"
-        console = "127.0.0.1:5199"
-        dns_check = "auto"
-        spoof_ip = "203.0.113.7"
-
-        def bind_ips(self):
-            return []
-    f = viewer.Filter(C())
-    f._mine_at = time.monotonic()            # nothing more to look up
+    f = _filter(allow_ips=["192.0.2.6", "dns2"], local_ip="192.0.2.5",
+                resolved_local_ip="192.0.2.5")
     said = f.text("192.0.2.6, 192.0.2.61, 192.0.2.6:53, [192.0.2.6]. dns2 "
-                  "dns22 my-dns2 127.0.0.1:5199 127.0.0.1 203.0.113.7")
-    assert said == ("•••, 192.0.2.61, •••:53, [•••]. ••• dns22 my-dns2 ••• "
+                  "dns22 my-dns2 127.0.0.1 203.0.113.7")
+    assert said == ("•••, 192.0.2.61, •••:53, [•••]. ••• dns22 my-dns2 "
                     "127.0.0.1 203.0.113.7")
 
 
@@ -486,8 +455,10 @@ class _C:
     """As much of a config as the filter reads."""
     bind = ["127.0.0.1"]
     local_ip = resolved_local_ip = "192.0.2.6"
+    # The last four are the two servers' own.
     allow_ips = ["198.51.100.20/32", "203.0.113.0/25", "2001:db8:5::9",
-                 "203.0.113.7/32"]
+                 "192.0.2.99", "fw.example.net", "203.0.113.7/32",
+                 "192.0.2.66", "::ffff:192.0.2.6", "2001:DB8:0::61"]
     forwarded_allow_ips = "192.0.2.202"
     peer_host = "192.0.2.66"
     peer_ssh_user = "peeruser9"
@@ -516,47 +487,36 @@ def _filter(**changed):
 
 
 @pytest.mark.parametrize("said, shown", [
-    ("::ffff:192.0.2.6", "•••"), ("::FFFF:c000:206", "•••"),
-    ("192.0.2.6/32 192.0.2.6/24", "••• •••"),
-    ("2001:DB8:0::61, 2001:0db8::0061%eth0 [2001:db8::61]:53",
+    ("::ffff:192.0.2.99", "•••"), ("::FFFF:c000:263", "•••"),
+    ("192.0.2.99/32 192.0.2.99/24", "••• •••"),
+    ("2001:DB8:5::9, 2001:0db8:5::0009%eth0 [2001:db8:5::9]:53",
      "•••, ••• [•••]:53"),
     ("198.51.100.20 ::ffff:198.51.100.20", "••• •••"),
     ("203.0.113.0/25 203.0.113.5/25 203.0.113.5", "••• ••• 203.0.113.5"),
-    ("PEERHOST9.EXAMPLE.NET", "•••"),
-    # With what belongs to the address of the other server.
-    ("cannot reach http://192.0.2.66:9443: refused",
-     "cannot reach http://•••: refused"),
-    ("http://[2001:db8:6:0::66]:9443/x", "http://•••/x"),
-    ("connect to host 192.0.2.66 port 2222: refused",
-     "connect to host •••: refused"),
-    ("root@192.0.2.66: Permission denied", "•••: Permission denied"),
-    # The user goes with the address; alone it is a word like any other.
-    ("peeruser9 is a word", "peeruser9 is a word"),
-    ("peer:192.0.2.66 by admin", "peer:••• by admin"),
+    ("FW.EXAMPLE.NET fw.example.net.org", "••• fw.example.net.org"),
+    # The two servers are shown, also where they are on the list.
+    ("root@192.0.2.66: Permission denied",) * 2,
+    ("http://[2001:db8:6:0::66]:9443/x PEERHOST9.EXAMPLE.NET",) * 2,
+    ("192.0.2.6 ::ffff:192.0.2.6 2001:db8::61",) * 2,
     # Not these: another address, a time, a port, the public address.
-    ("192.0.2.60 1.192.0.2.6 192.0.2.6.1 at 15:17:14 in 12:30",) * 2,
+    ("192.0.2.60 1.192.0.2.99 192.0.2.99.1 at 15:17:14 in 12:30",) * 2,
     ("203.0.113.7 ::ffff:203.0.113.7 127.0.0.1 admin two one",) * 2,
-    ("2001:db8::62 2001:db8::6 ::1 a::b::c",) * 2,
+    ("2001:db8::62 2001:db8:5::6 ::1 a::b::c",) * 2,
 ])
 def test_an_address_is_recognised_however_it_is_written(said, shown):
     assert _filter().text(said) == shown
 
 
 def test_a_client_stays_visible_in_its_own_field_and_in_the_service_logs():
-    """The operator's own address is on the allow-list, and theirs is a
-    client too. In a text of the dashboard it is hidden; the services' logs
-    know no allow-list, only clients."""
+    """The admin's own address is on the allow-list, and theirs is a client
+    too. In a text of the dashboard it is hidden; the services' logs and the
+    live feed know no allow-list, only clients."""
     f = _filter()
     row = {"client_ip": "198.51.100.20", "note": "198.51.100.20"}
-    assert f.view("feed", {"rows": [row]}, refresh=False)["rows"] == [
+    assert f.view("health", {"rows": [row]}, refresh=False)["rows"] == [
         {"client_ip": "198.51.100.20", "note": "•••"}]
-    log = "198.51.100.20:4000 -> 192.0.2.6:443, 192.0.2.66, 192.0.2.202"
-    assert f.view("logs", log, refresh=False) == (
-        "198.51.100.20:4000 -> •••:443, •••, 192.0.2.202")
-    # Unless that address is this server's or the other one's as well.
-    f = _filter(allow_ips=["192.0.2.66", "2001:db8::61"])
-    assert f.view("logs", "192.0.2.66 2001:db8::61", refresh=False) == (
-        "••• •••")
+    for kind in ("logs", "feed"):
+        assert f.view(kind, [row], refresh=False) == [row]
 
 
 def test_the_own_ipv6_addresses_are_read_without_a_process(tmp_path):
@@ -571,44 +531,18 @@ def test_the_own_ipv6_addresses_are_read_without_a_process(tmp_path):
     assert addresses.local_addresses_v6(str(tmp_path / "none")) == []
 
 
-def test_the_ssh_users_name_is_not_missing_all_over_the_page():
-    """`dns` and `smartdns` are likely names for it, and words of the page:
-    ids of checks, paths, texts. With the address it still goes."""
-    for user in ("dns", "smartdns"):
-        f = _filter(peer_ssh_user=user)
-        page = {"id": "dns", "text": "DNS answers, /etc/smartdns/domains.txt"}
-        assert f.view("health", page, refresh=False) == page
-        assert f.text(f"{user}@192.0.2.66: Permission denied") == (
-            "•••: Permission denied")
-
-
-def test_an_allowed_address_that_becomes_the_other_servers_is_hidden_as_such():
-    """Nothing new is withheld then, but it is somebody else's now: also
-    in the service logs, and with its port."""
-    f = _filter(peer_host="", peer_remote_hostname="",
-                peer_remote_public_ip="", allow_ips=["192.0.2.66"])
+def test_an_allowed_address_that_becomes_the_other_servers_is_shown():
+    f = _filter(peer_host="", allow_ips=["192.0.2.66"])
     line = {"line": "192.0.2.66:4000 -> x"}
-    assert f.view("logs", line, refresh=False) == line      # a client's
+    assert "192.0.2.66" not in str(f.view("health", line, refresh=False))
     f.cfg.peer_host = "192.0.2.66"
-    assert "192.0.2.66" not in str(f.view("logs", line, refresh=False))
-    assert "9443" not in f.text("cannot reach http://192.0.2.66:9443/x")
+    assert f.view("health", line, refresh=False) == line
 
 
-def test_the_read_only_account_reads_which_list_was_replaced():
-    f = _filter(peer_name="BRAVO")
-    rows = [{"action": "sync:push", "actor": "admin", "target": t,
-             "detail": "to 192.0.2.66"} for t in ("BRAVO", "192.0.2.66")]
-    a, b = f.view("audit", {"entries": rows}, refresh=False)["entries"]
-    assert a["target"] == "BRAVO" and a["detail"] == "•••"
-    assert "192.0.2.66" not in str(b)
-
-
-def test_a_difference_from_the_server_of_before_is_not_kept_nor_shown(setup):
+def test_a_difference_from_the_server_of_before_is_not_kept(setup):
     """The pair was changed while "the two servers differ" was open. Until
-    the first look at the new one it stayed, with the old one's address,
-    also in the read-only account's Overview."""
+    the first look at the new one it stayed, with the old one's address."""
     from smartdns_dash import alerts as alertmod
-    from smartdns_dash import viewer
     from smartdns_dash.state import AppState
     dash = AppState(setup)
 
@@ -622,16 +556,6 @@ def test_a_difference_from_the_server_of_before_is_not_kept_nor_shown(setup):
     alertmod.reconcile(dash.store, [])
     alertmod.reconcile(dash.store, [differs(setup.peer_name)])
     assert "peer:diverged" in json.dumps(dash.overview())
-    # ...and whatever it says, no address of a server reaches this account.
-    setup.peer_name = OLD
-    alertmod.reconcile(dash.store, [])
-    alertmod.reconcile(dash.store, [differs(OLD)])
-    setup.peer_name = OLD
-    told = dash.overview()
-    assert OLD in json.dumps(told)
-    setup.peer_name = "PEER-01"
-    seen = json.dumps(viewer.Filter(setup).view("overview", told, False))
-    assert "peer:diverged" in seen and OLD not in seen
     dash.store.close()
 
 
@@ -745,17 +669,17 @@ def asking(setup, deployment, stub_dig, monkeypatch):
 
 
 @pytest.mark.parametrize("withheld, other", [
-    ("192.0.2.61", "192.0.2.161"),              # this server's
-    ("192.0.2.66", "192.0.2.166"),              # the other one's
     ("203.0.113.99", "203.0.113.98"),           # on the allow-list
     ("192.0.2.202", "192.0.2.212"),             # the trusted proxy
-    ("2001:db8::61", "2001:db8::62"),
-    ("peerhost9.example.net", "peerhost8.example.net")])
+    ("2001:db8:5::9", "2001:db8:5::8"),
+    ("fw.example.net", "fx.example.net")])
 def test_no_answer_tells_a_withheld_value_from_another(
-        asking, stub_dig, withheld, other):
-    """The read-only account may send any value with any request. Were the
+        asking, setup, stub_dig, withheld, other):
+    """A viewer may send any value with any request. Were the
     answer another one for a value that is withheld, it could ask for them
     one by one."""
+    setup.allow_ips = [*setup.allow_ips, "2001:db8:5::9", "fw.example.net"]
+    assert withheld in asking.app.state.seen.values()
     a, b = (_asks(asking, stub_dig, v) for v in (withheld, other))
     told = {}
     for k in a:
@@ -873,7 +797,15 @@ def test_an_internal_address_in_the_dns_is_never_shown(
         (name, "HTTPS"): [f"1 . alpn=h2 ipv4hint={address},{PUBLIC}",
                           "\\# 4 0A010203"]}
     r = asking.get("/api/lookup", params={"name": name})
-    assert address not in r.text and "0A010203" not in r.text
+    # The resolver that was asked is this server's own, and shown.
+    got = r.json()
+    assert got.pop("resolver") == "192.0.2.61"
+    assert {a.pop("server") for a in got["dig"].values()} == {"192.0.2.61"}
+    # Of a name on the list it says so when it leads to this server.
+    ours = got.pop("spoofed_to")
+    assert set(ours) <= {PUBLIC, "192.0.2.61"}
+    assert name == "sg.msdkfaas.com" or set(ours) <= {PUBLIC}
+    assert address not in json.dumps(got) and "0A010203" not in r.text
     # How many there are, and the address clients are sent to, as they were.
     dig = r.json()["dig"]
     assert dig[qtype]["answers"] == ["alias.example.org.", "•••", PUBLIC]
@@ -904,25 +836,23 @@ def test_the_operator_sees_internal_addresses(client, stub_dig):
     assert got["dig"]["A"]["answers"] == INTERNAL[:8]
 
 
-def test_rows_of_an_operator_who_had_this_name_before(asking):
-    """What a row says of the set-up is left out whoever is written there."""
+def test_rows_of_an_admin_who_had_this_name_before(asking):
+    """What a row says of who may come in is left out whoever is written
+    there."""
     store = asking.app.state.dash.store
     for action, target in (
-            ("settings:access", "allow_ips"), ("settings:peer", "192.0.2.66"),
-            ("firewall", "allow 192.0.2.77 port 8443"),
-            ("peer:pair", "192.0.2.77"), ("reconfigure", "192.0.2.77"),
-            ("sync:push", "192.0.2.77"), ("domains/apply-both", "192.0.2.77"),
+            ("settings:access", "allow_ips"), ("firewall", "allow 192.0.2.79"),
+            ("settings:peer-pair", "x"), ("reconfigure", "192.0.2.79"),
             ("probe", "a.example.org")):
-        store.audit("viewer", action, "applied", target, detail="192.0.2.77",
-                    diff="-allow_ips = 100.64.7.7\n+allow_ips = 100.64.7.8"
-                    if action != "sync:push" else "")
-    r = asking.get("/api/audit", params={"who": "viewer", "limit": 8})
+        store.audit("viewer", action, "applied", target,
+                    detail="" if target == "x" else "192.0.2.79",
+                    diff="-[server] allow_ips = 100.64.7.7\n"
+                    "+[server] allow_ips = 100.64.7.8")
+    r = asking.get("/api/audit", params={"who": "viewer", "limit": 5})
     rows = r.json()["entries"]
-    assert len(rows) == 8 and "192.0.2." not in r.text
-    for e in rows:
-        assert e["action"] == "domains/apply-both" or \
-            "100.64.7." not in e["diff"], e
-    # What the account does itself it still reads, and what it was refused.
+    assert len(rows) == 5 and "192.0.2." not in r.text
+    assert "100.64.7." not in r.text
+    # What a viewer does they still read, and what they were refused.
     _asked = asking.post("/api/domains/preview", headers=asking.h, json={})
     assert _asked.status_code == 403
     first = asking.get("/api/audit", params={"limit": 1}).json()["entries"][0]
@@ -930,6 +860,16 @@ def test_rows_of_an_operator_who_had_this_name_before(asking):
         "domains/preview", "read-only account")
     assert next(e for e in rows if e["action"] == "probe")["target"] == \
         "a.example.org"
+
+
+def test_what_another_viewer_looked_up_is_shown_as_well(asking):
+    people = asking.app.state.users
+    people.add("view2", "another-password", "viewer")
+    asking.app.state.dash.store.audit(
+        "view2", "probe", "ok", "203.0.113.99", detail="at 192.168.7.8")
+    row, = asking.get("/api/audit", params={
+        "who": "view2"}).json()["entries"]
+    assert (row["target"], row["detail"]) == ("203.0.113.99", "at •••")
 
 
 def test_every_action_of_its_own_is_one_this_account_can_do(asking):
@@ -958,64 +898,43 @@ def test_many_pasted_addresses_come_back_as_they_were(asking):
     assert r["only_theirs"] == sent and r["their_count"] == len(sent)
 
 
-def test_what_is_ours_is_hidden_also_beside_the_same_value_from_the_caller(
+def test_what_is_withheld_is_hidden_also_beside_the_same_value_sent(
         asking, setup, stub_dig, monkeypatch):
     """By its place in the answer, not by its value."""
     from smartdns_dash.sources import dnsdist as dd
     monkeypatch.setattr(dd, "dig", lambda name, server, qtype="A", **k: {
-        "error": f"communications error to {server}#53: refused",
-        "server": server, "qtype": qtype, "answers": []})
+        "error": "refused by 203.0.113.99", "server": server,
+        "qtype": qtype, "answers": []})
     with open(setup.domains, "a") as fh:
-        fh.write("192.0.2.61\n")
-    r = asking.get("/api/lookup", params={"name": "192.0.2.61"}).json()
-    assert r["name"] == r["matched_suffix"] == "192.0.2.61"
-    assert r["dig"]["A"]["server"] == "•••" and r["resolver"] == ""
-    assert "192.0.2.61" not in json.dumps([r["dig"], r["warnings"]])
-    # The answer of a name this server answers for is its own.
-    monkeypatch.setattr(dd, "dig", lambda name, server, qtype="A", **k: {
-        "error": None, "server": server, "qtype": qtype,
-        "answers": ["192.0.2.61"]})
-    r = asking.get("/api/lookup", params={"name": "sg.msdkfaas.com"}).json()
-    assert r["spoofed_now"] is True and "192.0.2.61" not in json.dumps(r)
-    # A name of the other server that nobody sent, and the names of the two.
-    setup.name = "192.0.2.62"
-    setup.peer_name = "192.0.2.66"
+        fh.write("203.0.113.99\n")
+    r = asking.get("/api/lookup", params={"name": "203.0.113.99"}).json()
+    assert r["name"] == r["matched_suffix"] == "203.0.113.99"
+    assert r["dig"]["A"]["server"] == r["resolver"] == "192.0.2.61"
+    assert "203.0.113.99" not in json.dumps([r["dig"], r["warnings"]])
+    # A name of a server that nobody sent, and the names of the two.
     r = asking.post("/api/peer/paste", headers=asking.h, json={
-        "text": "192.0.2.62\n192.0.2.66"}).json()
-    assert (r["my_name"], r["their_name"]) == ("•••", "•••")
-    assert r["only_theirs"] == ["192.0.2.62", "192.0.2.66"]
-    assert "192.0.2.6" not in json.dumps(r["message"])
-    # The list itself is the one that every account sees, as it sees it.
+        "text": "203.0.113.99\n192.0.2.66"}).json()
+    # The list itself is the one that every user sees, as they see it.
     listed = {e["suffix"] for e in asking.get("/api/domains").json()["entries"]}
-    assert set(r["only_mine"]) == listed and "192.0.2.61" in listed
+    assert set(r["only_mine"]) == listed - {"203.0.113.99"}
+    assert r["both"] == ["203.0.113.99"]
 
 
-def test_what_a_client_asked_for_is_shown_as_it_is(setup, deployment):
-    """An own machine is a client too: names it asks for would tell."""
+def test_what_a_client_asked_for_is_shown_as_it_is(setup):
+    """A client may ask for a name of the allow-list: it would tell."""
     from smartdns_dash import viewer
-    from smartdns_dash.sources import sniproxy_log
+    setup.allow_ips = [*setup.allow_ips, "peerhost8.example.net"]
     f = viewer.Filter(setup)
     f.refresh()
-    rows = [sniproxy_log.parse_line(
-        f"2026-08-02 15:17:14 {ip}:39460 -> 192.0.2.46:443 -> "
-        f"192.0.2.66:443 [{name}] 4363/4363 bytes tx 1628/1628 bytes rx "
-        "0.751 seconds")
-        for ip, name in ((CLIENT, "peerhost9.example.net"),
-                         (CLIENT, "peerhost8.example.net"))]
-    a, b = f.view("feed", {"rows": rows}, refresh=False)["rows"]
-    assert {**b, "sni": 0, "raw": 0} == {**a, "sni": 0, "raw": 0}
-    assert a["raw"].replace("peerhost9", "peerhost8") == b["raw"]
-    for r in (a, b):
-        assert CLIENT in r["raw"] and r["sni"] in r["raw"]
-        assert "192.0.2" not in json.dumps(r)
+    assert "peerhost8.example.net" in f.values()
     asked = {"client_ip": CLIENT, "proxied": [], "unproxied": [
-        {"name": "peerhost9.example.net", "matched_suffix": None}],
-        "error": "cannot connect to 192.0.2.64:5199"}
+        {"name": "peerhost8.example.net", "matched_suffix": None}],
+        "error": "cannot connect to 192.0.2.202:5199"}
     for kind, data in (("unproxied", asked),
                        ("watch", {"client_ip": CLIENT, "cache": asked}),
                        ("client", {"proxy_rows": [], "grepq": asked})):
         said = json.dumps(f.view(kind, data, refresh=False))
-        assert "peerhost9.example.net" in said and "192.0.2.64" not in said
+        assert "peerhost8.example.net" in said and "192.0.2.202" not in said
     assert f.view("overview", {"failing": [
-        {"sni": "peerhost9.example.net"}]}, refresh=False) == {
-            "failing": [{"sni": "peerhost9.example.net"}]}
+        {"sni": "peerhost8.example.net"}]}, refresh=False) == {
+            "failing": [{"sni": "peerhost8.example.net"}]}

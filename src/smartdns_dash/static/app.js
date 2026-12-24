@@ -106,7 +106,7 @@ const STR = {
   'col.times':       ['times', 'تعداد'],
   'col.listed':      ['listed', 'در لیست'],
 
-  'role.viewer':     ['read-only', 'فقط‌خواندنی'],
+  'role.viewer':     ['viewer', 'فقط مشاهده'],
   'role.viewerHint': ['This account can see everything and change nothing.',
                       'این حساب همه‌چیز را می‌بیند و چیزی را تغییر نمی‌دهد.'],
 
@@ -971,18 +971,11 @@ const STR = {
   'audit.none':      ['Nothing recorded with these filters.', 'با این فیلترها چیزی ثبت نشده است.'],
   'reg.none':        ['No name seen yet. Names appear here once a client asks for them.', 'هنوز نامی دیده نشده. نام‌ها وقتی کلاینتی آن‌ها را بپرسد اینجا می‌آیند.'],
   /* 1.9.2: what the read-only account is not shown */
-  'ro.hidden':    ['••• stands for an address of this server or of the other one, or for a detail that may name one: hidden from the read-only account.',
-                   '••• جای آدرسی از این سرور یا سرور دیگر است، یا جزئیاتی که شاید آن را بگوید: برای حساب فقط‌خواندنی پنهان است.'],
-  'set.hidden':   ['hidden', 'پنهان'],
-  'set.hiddenN':  ['%n set, hidden from the read-only account', '%n مورد تنظیم شده، برای حساب فقط‌خواندنی پنهان'],
-  'set.hiddenSet': ['set, hidden from the read-only account', 'تنظیم شده، برای حساب فقط‌خواندنی پنهان'],
+  'ro.hidden':    ['••• stands for what only an admin sees: who may open the dashboard, and the secrets and addresses of other systems.',
+                   '••• به‌جای چیزی است که فقط مدیر می‌بیند: چه کسی می‌تواند داشبورد را باز کند، و رازها و آدرس‌های سیستم‌های دیگر.'],
+  'set.hiddenN':  ['%n set, shown to an admin only', '%n مورد تنظیم شده، فقط مدیر می‌بیند'],
+  'set.hiddenSet': ['set, shown to an admin only', 'تنظیم شده، فقط مدیر می‌بیند'],
   'set.notSet':   ['not set', 'تنظیم نشده'],
-  'set.peerHidden': ['How this server reaches the other one is hidden from the read-only account.',
-                   'این‌که این سرور چطور به سرور دیگر وصل می‌شود برای حساب فقط‌خواندنی پنهان است.'],
-  'set.peerAnswers': ['The other server passed the last test, %a.', 'سرور دیگر در آخرین آزمایش قبول شد، %a.'],
-  'set.peerSilent': ['The other server did not pass the last test, %a.', 'سرور دیگر در آخرین آزمایش قبول نشد، %a.'],
-  'set.peerNotTested': ['The connection to the other server has not been tested yet.',
-                   'اتصال به سرور دیگر هنوز آزمایش نشده است.'],
   'peer.other':   ['the other server', 'سرور دیگر'],
   /* 1.9.6: a time leads to Logs */
   'at.complaint': ['Check %ip around this time in Logs', '%ip را حوالی همین زمان در لاگ‌ها بررسی کن'],
@@ -1041,13 +1034,13 @@ const STR = {
   'aq.noName':    ['connections without a site name only', 'فقط اتصال‌های بدون نام سایت'],
   'aq.archive':   ['the archive too', 'آرشیو هم خوانده شد'],
   'aq.from':      ['from row %n on', 'از ردیف %n به بعد'],
-  'as.operator':  ['as the operator', 'به عنوان اپراتور'],
-  'as.viewer':    ['the read-only account', 'حساب فقط‌خواندنی'],
-  'as.logs':      ['the logs account', 'حساب لاگ‌ها'],
+  'as.operator':  ['as an admin', 'به عنوان مدیر'],
+  'as.viewer':    ['a viewer', 'کاربر فقط مشاهده'],
+  'as.logs':      ['a user of the logs only', 'کاربر فقط لاگ‌ها'],
   'as.today':     ['today', 'امروز'],
   'as.now':       ['Today\'s busiest addresses and names, and the newest rows', 'پرکارترین آدرس‌ها و نام‌های امروز، و تازه‌ترین ردیف‌ها'],
-  'as.noLogs':    ['The read-only account does not see the activity log', 'حساب فقط‌خواندنی لاگ فعالیت را نمی‌بیند'],
-  'as.opOnly':    ['Only the operator changes how the log is kept', 'فقط اپراتور نحوهٔ نگه‌داری لاگ را عوض می‌کند'],
+  'as.noLogs':    ['A viewer does not see the activity log', 'کاربر فقط مشاهده لاگ فعالیت را نمی‌بیند'],
+  'as.opOnly':    ['Only an admin changes how the log is kept', 'فقط مدیر نحوهٔ نگه‌داری لاگ را عوض می‌کند'],
   'as.lock':      ['Too many failed attempts', 'تلاش ناموفق بیش از حد'],
   'as.lockAccount': ['Too many failed attempts for this account', 'تلاش ناموفق بیش از حد برای این حساب'],
   'as.lockName':  ['Too many failed attempts for this name', 'تلاش ناموفق بیش از حد برای این نام'],
@@ -2330,8 +2323,7 @@ function renderChanges() {
 
 /* ================= lookup ================= */
 let LAST_LOOKUP = null;
-/* The read-only account asks this server's own resolver, by no address. */
-$('lkResolver').value = READONLY ? '' : LOCAL_IP;
+$('lkResolver').value = LOCAL_IP;
 $('lkResolver').disabled = READONLY;   // the server refuses another one
 $('lkGo').addEventListener('click', doLookup);
 $('lkName').addEventListener('keydown', (e) => { if (e.key === 'Enter') doLookup(); });
@@ -2369,7 +2361,7 @@ function renderLookup(d) {
     `<dt>${t('lk.queryName')}</dt><dd>${esc(d.name)}${logsLink('domain', d.name, t('lk.whoAsked'))}</dd>` +
     `<dt>${t('lk.matched')}</dt><dd>${d.matched_suffix ? esc(d.matched_suffix) : t('lk.none')}</dd>` +
     `<dt>${t('lk.bareRoot')}</dt><dd>${d.is_bare_root ? t('word.yes') : t('word.no')}</dd>` +
-    `<dt>${t('lk.resolver')}</dt><dd>${d.resolver ? esc(d.resolver) : t('set.hidden')}</dd>` +
+    `<dt>${t('lk.resolver')}</dt><dd>${esc(d.resolver)}</dd>` +
     `<dt>${t('lk.expected')}</dt><dd>${esc(d.spoof_ip || '—')}</dd>` +
     `<dt>${t('lk.spoofedTo')}</dt><dd>${d.spoofed_now ? esc((d.spoofed_to || []).join(', ')) : d.spoofed_now == null ? t('ov.unknown') : t('word.no')}</dd>` +
     '</dl>');

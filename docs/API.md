@@ -810,6 +810,13 @@ restart first, so that nothing comes in unseen.
 | POST | `/api/settings/ping` | operator, CSRF | `{"interval": 10, "targets": [{slot, host, label, method, port, source, enabled, ok_ms, warn_ms, loss_warn, loss_bad}]}`, all of them: one that is missing is removed. Takes effect without a restart. Returns `ping` as in `/api/settings` |
 | POST | `/api/settings/ping/test` | operator, CSRF | One target as above. Sends four packets now and changes nothing: `{sent, lost, loss, min, avg, max, p95, jitter, address, error, ok_ms, warn_ms}`, the last two being limits that would fit |
 | POST | `/api/settings/health` | operator, CSRF | `{"role": "dns"}`, or `dns-psn-direct` or `heavy-only`: what the health checks expect |
+| GET | `/api/settings/users` | operator | `{users: [{name, role, disabled, created, you, last_login}], min_password}`. No hash, ever (since 1.10.0) |
+| POST | `/api/settings/users/add` | operator, CSRF | `{"name", "password", "role"}`; the role is `admin`, `viewer` or `logs`. Each of these six returns the same as the `GET`, and a refusal is a 400 with the reason |
+| POST | `/api/settings/users/remove` | operator, CSRF | `{"name"}`. The user's sessions and live pages end. 409 for yourself, 400 for the last active admin; so for `disable` and `role` |
+| POST | `/api/settings/users/disable` | operator, CSRF | `{"name"}` |
+| POST | `/api/settings/users/enable` | operator, CSRF | `{"name"}`. Sessions from before do not come back |
+| POST | `/api/settings/users/password` | operator, CSRF | `{"name", "password"}`. The user's sessions end, your own as well |
+| POST | `/api/settings/users/role` | operator, CSRF | `{"name", "role"}` |
 
 Since 1.9.1 an offer, a pairing and an unpairing are refused while a change of
 who may connect is on trial, and so is the other server's hello: they would

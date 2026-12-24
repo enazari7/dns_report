@@ -1924,7 +1924,7 @@ def test_a_try_that_failed_leaves_the_last_one_that_worked(paired):
     assert auto["ts"] == ts and auto["in_sync"] is True
     assert "cannot reach" in auto["failed"]["reason"]["en"]
     assert 0 <= auto["failed"]["age_s"] < 60
-    # The probe of the Compare page says the same, and not why to everybody.
+    # The probe of the Compare page says the same, to a viewer as well.
     got = a.client.get("/api/peer/probe").json()
     assert got["reachable"] is False
     assert got["compared"]["auto"]["failed"]["reason"] == \
@@ -1936,7 +1936,7 @@ def test_a_try_that_failed_leaves_the_last_one_that_worked(paired):
             "/api/settings").json()
         d = f.view(kind, d)
         c = (d if kind == "peer_probe" else d["peer"])["compared"]
-        assert set(c["auto"]["failed"]) == set(c["failed"]) == {"ts", "age_s"}
+        assert c["auto"]["failed"]["reason"] == auto["failed"]["reason"]
         assert c["auto"]["in_sync"] is True
     # None that worked at all: only the failure.
     a.state.comparisons._kept = None

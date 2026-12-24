@@ -4654,7 +4654,7 @@ def test_nothing_waits_while_the_logs_accounts_password_is_typed(
         deployment, monkeypatch):
     """An update, or a change in the panel, could not start until somebody
     had typed it."""
-    from smartdns_dash import activity_cli, identity, oplock
+    from smartdns_dash import identity, oplock, user_cli
     from smartdns_dash.__main__ import main
     monkeypatch.setattr(identity, "service_active", lambda: False)
     held = []
@@ -4664,7 +4664,7 @@ def test_nothing_waits_while_the_logs_accounts_password_is_typed(
         held.append(1)
         return real(*a, **k)
     monkeypatch.setattr(oplock, "held", noted)
-    monkeypatch.setattr(activity_cli, "_read_password", lambda f: (
+    monkeypatch.setattr(user_cli, "read_password", lambda *a: (
         held.append("typed"), LOGS_PASSWORD)[1])
     assert main(["-c", deployment.config, "logs-account", "set"]) == 0
     assert held == ["typed", 1]

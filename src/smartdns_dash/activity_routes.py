@@ -29,10 +29,10 @@ from .config import Config
 from .i18n import M
 from .state import AppState
 
-NOT_YOURS = M("The read-only account cannot see the activity log.",
-              "حساب فقط‌خواندنی نمی‌تواند گزارش فعالیت را ببیند.")
-OPERATOR_ONLY = M("Only the operator can change how the log is kept.",
-                  "فقط اپراتور می‌تواند نحوهٔ نگه‌داری لاگ را عوض کند.")
+NOT_YOURS = M("A viewer cannot see the activity log.",
+              "کاربر فقط مشاهده نمی‌تواند گزارش فعالیت را ببیند.")
+OPERATOR_ONLY = M("Only an admin can change how the log is kept.",
+                  "فقط مدیر می‌تواند نحوهٔ نگه‌داری لاگ را عوض کند.")
 # What a search or an export, and the settings, have in their bodies.
 ASKED = {"view": str, "ip": str, "domain": str, "at": str, "window": int,
          "range": str, "from": str, "to": str, "filters": dict}

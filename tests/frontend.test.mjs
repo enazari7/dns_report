@@ -1245,7 +1245,7 @@ test('a lost packet is a red mark as long as its share, and a dead minute is all
   assert.deepEqual([...html.matchAll(/ height="([\d.]+)"/g)].map((m) => +m[1]), [29, 58]);
 });
 
-test('a target without a label or an address is drawn, for the read-only account', () => {
+test('a target without a label or an address is drawn', () => {
   const p = openPage();
   p.run(`LANG = 'en'; PING = { ts: 1790000000, hours: 6, step: 120, interval: 10, targets: [${JSON.stringify(pingTarget({ label: '' }))}] }; drawPing()`);
   const html = p.$('ovPing').innerHTML;
@@ -1972,8 +1972,8 @@ function openAs(role) {
 }
 
 /** What the page is told and draws, one after the other. */
-const DRAWN = (role) => [
-  `SET = ${JSON.stringify({ ...SETTINGS, peer: { ...SETTINGS.peer, enabled: true, host: '192.0.2.2', withheld: role === 'viewer' } })}; drawSettings()`,
+const DRAWN = [
+  `SET = ${JSON.stringify({ ...SETTINGS, peer: { ...SETTINGS.peer, enabled: true, host: '192.0.2.2' } })}; drawSettings()`,
   "UPD = { latest: '9.9.9', current: '1.0.0', newer: true, run: null }; drawSettings()",
   "GROUPS = { groups: [{ name: 'games', active: ['b.example.com'], disabled: ['a.example.com'], total: 2 }], disabled: [{ suffix: 'a.example.com' }] }; renderGroups()",
   'renderPortwatch({ running: false, available: true, config_enabled: true, rows: [] })',
@@ -1993,7 +1993,7 @@ test('the read-only account: every control that changes something is off, and sa
       for (const [id, el] of p.controls()) assert.deepEqual([el.disabled, el.title], [true, why], `${id} ${when}`);
     };
     off('at the opening');
-    for (const code of DRAWN('viewer')) {
+    for (const code of DRAWN) {
       const drawn = p.more();
       p.run(code);
       off(`after ${code.slice(0, 40)}`);
@@ -2019,7 +2019,7 @@ test('the operator: nothing is off for the role, and no chip', () => {
   assert.equal(p.$('roleChip').className, 'chip hidden');
   assert.equal(p.$('roleChip').textContent, '');
   p.controls().forEach(([id]) => on(id, 'at the opening'));
-  for (const code of DRAWN('operator')) {
+  for (const code of DRAWN) {
     const drawn = p.more();
     p.run(code);
     assert.deepEqual([drawn.disabled, drawn.title], [false, ''], code.slice(0, 40));
@@ -2654,7 +2654,7 @@ test('nothing is tested by itself where nothing is set, for the read-only accoun
   p = openPage({ body: { role: 'viewer' } });
   p.run("LANG = 'en'");
   assert.deepEqual(await openPeerCard(p, { ok: true, ts: 1, age_s: 7200 },
-    { ...PAIRED, withheld: true, host: '', host_set: true }), []);
+    PAIRED), []);
   assert.match(p.$('setPeerResult').innerHTML, /alert info.*2 h ago/);
   /* The settings are read for a change on trial while another place is open. */
   p = openPage();
@@ -3285,7 +3285,7 @@ test('the rows of Changes are sentences in the language of the page, with their 
   assert.match(html, /همهٔ کارهای 192\.0\.2\.11، از 2026-12-17 10:00 تا 2026-12-18 09:00، فقط جواب‌های DNS/);
   const c = 'complaint ip=192.0.2.11 at=2026-12-17 14:20 +-10 min site=example.com';
   assert.match(cells('fa', { action: 'logs:search', target: c, detail: 'search ' + c }), /شکایت 192\.0\.2\.11 حوالی 2026-12-17 14:20، ±۱۰ دقیقه، example\.com/);
-  assert.match(cells('fa', { action: 'login', detail: 'operator' }), /title="operator">به عنوان اپراتور</);
+  assert.match(cells('fa', { action: 'login', detail: 'operator' }), /title="operator">به عنوان مدیر</);
   const x = 'ip=192.0.2.11 domain=example.com from=2026-12-17 10:00 to=2026-12-17 11:00 kind=all side=all';
   html = cells('en', { action: 'logs:export', target: x, detail: `CSV export ${x}: 1284 rows (stopped at the limit)` });
   assert.match(html, /Rows of 192\.0\.2\.11 for example\.com, 2026-12-17 10:00 to 11:00/);
@@ -3435,7 +3435,7 @@ test('the pair card says when the lists were compared and what came of it', () =
   /* Later it did not answer: both are said. */
   html = card({ ...c, failed: { ts: now - 60, age_s: 60, reason: { en: 'cannot <reach>', fa: 'نرسید' } } });
   assert.match(plain(html), /have the same list.*The last try, at 15:29:00, did not work: cannot &lt;reach&gt;/s);
-  assert.match(plain(card({ ts: null, failed: { ts: now - 60, age_s: 60 } }, { withheld: true, host: '', host_set: true })),
+  assert.match(plain(card({ ts: null, failed: { ts: now - 60, age_s: 60 } })),
     /not been compared yet.*The last try to compare the lists, at 15:29:00, did not work\. This server/s);
   assert.match(plain(card(null)), /have not been compared yet/);
   assert.match(card(null, { compares: false, method: 'ssh' }), /href="#peer"/);

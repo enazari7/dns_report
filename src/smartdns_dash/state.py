@@ -69,11 +69,11 @@ class _Stream(asyncio.Queue):
     one busy second can be a single item with thousands of them."""
 
     def __init__(self, maxsize: int, session: str = "",
-                 viewer: bool = False):
+                 viewer: bool = False, user: str = ""):
         self.rows = 0
         # Whose it is: a signed-out session's stream ends, and the
         # read-only account's gets its own copy of each event.
-        self.session, self.viewer = session, viewer
+        self.session, self.viewer, self.user = session, viewer, user
         super().__init__(maxsize)
 
     @staticmethod
@@ -138,9 +138,15 @@ class Broadcaster:
             self._subs.remove(q)
             q.end()
 
-    async def subscribe(self, session: str = "",
-                        viewer: bool = False) -> _Stream:
-        q = _Stream(self.queue_size, session, viewer)
+    def end_user(self, user: str) -> None:
+        """End the streams of one user: their sessions have just ended."""
+        for q in [q for q in self._subs if user and q.user == user]:
+            self._subs.remove(q)
+            q.end()
+
+    async def subscribe(self, session: str = "", viewer: bool = False,
+                        user: str = "") -> _Stream:
+        q = _Stream(self.queue_size, session, viewer, user)
         async with self._lock:
             self._subs.append(q)
         return q
@@ -666,7 +672,7 @@ class AppState:
         pinger = self.pinger
         return dict(pinger.error) if pinger else {}
 
-    def ping_view(self, hours: int, public: bool) -> dict:
+    def ping_view(self, hours: int) -> dict:
         """ping.view(). Its lines are kept a moment: a week is 30,000 rows,
         and every open tab asks for the same. Its verdict never is."""
         pinger = self.pinger
@@ -682,8 +688,7 @@ class AppState:
                     ping.series(self.cfg, self.store, pinger, hours,
                                 time.time()))
             kept = self._ping_seen[key][1]
-        return ping.view(self.cfg, self.store, pinger, hours, public,
-                         kept=kept)
+        return ping.view(self.cfg, self.store, pinger, hours, kept=kept)
 
     def _ping_changed(self) -> None:
         async def change() -> None:

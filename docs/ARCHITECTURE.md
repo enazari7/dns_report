@@ -117,6 +117,13 @@ src/smartdns_dash/
 ├── peer_routes.py   its receiving side
 ├── peer_cli.py      `peer pair|unpair|test`
 │
+├── users.py         who may sign in, and as what: [auth] of the config and
+│                    users.json; what ends a session
+├── user_cli.py      `user list|add|remove|disable|enable|password|role`
+├── users_api.py     the routes of Settings -> Users
+├── keptfile.py      a small JSON file that the service and the commands
+│                    both read and change, one at a time
+│
 ├── activity_routes.py  the Logs place's routes: the operator and the logs
 │                    account read, the operator changes; never the viewer
 ├── activity_cli.py  `activity on|off|set|status`, `logs-account set|remove`

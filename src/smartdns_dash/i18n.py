@@ -150,8 +150,8 @@ OBSERVE_FIRST = M(
     "CODM را از کار انداخت.")
 
 READ_ONLY = M(
-    "This account is read-only. Sign in as the operator to make changes.",
-    "این حساب فقط‌خواندنی است. برای اعمال تغییر با حساب اپراتور وارد شو.")
+    "A viewer changes nothing. Sign in as an admin to make changes.",
+    "این کاربر فقط مشاهده می‌کند. برای اعمال تغییر با حساب مدیر وارد شو.")
 
 PEER_NOT_SET = M(
     "No second server is set up. See Settings.",
@@ -243,14 +243,14 @@ def invalid_hostname(target: str) -> Msg:
 
 
 LOOKUP_RESOLVER = M(
-    "Only an operator may ask a resolver other than this server's own.",
-    "فقط اپراتور می‌تواند از resolver دیگری جز خود این سرور بپرسد.")
+    "Only an admin may ask a resolver other than this server's own.",
+    "فقط مدیر می‌تواند از resolver دیگری جز خود این سرور بپرسد.")
 
 
 PROBE_RESOLVER = M(
-    "Only an operator may probe through a resolver other than the configured "
+    "Only an admin may probe through a resolver other than the configured "
     "one.",
-    "فقط اپراتور می‌تواند بررسی را با resolver دیگری جز مقدار تنظیم‌شده انجام "
+    "فقط مدیر می‌تواند بررسی را با resolver دیگری جز مقدار تنظیم‌شده انجام "
     "دهد.")
 
 

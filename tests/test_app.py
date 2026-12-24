@@ -401,14 +401,13 @@ def test_dig_is_never_run_for_anything_but_a_host_name(monkeypatch):
 
 def test_only_an_operator_may_choose_the_lookup_resolver(
         client, viewer_client):
-    """For the read-only account any address is refused, also the one that
-    is asked anyway: it is not shown to it, so no answer may tell it."""
+    """A viewer may name the one that is asked anyway, and no other."""
     ask = {"name": "a.example.com", "resolver": "192.0.2.53"}
     assert viewer_client.get("/api/lookup", params=ask).status_code == 403
     assert client.get("/api/lookup", params=ask).status_code == 200
     own = client.get("/api/lookup",
                      params={"name": "a.example.com"}).json()["resolver"]
-    for resolver, status in (("", 200), (own, 403)):
+    for resolver, status in (("", 200), (own, 200), ("192.0.2.54", 403)):
         assert viewer_client.get("/api/lookup", params={
             "name": "a.example.com",
             "resolver": resolver}).status_code == status
