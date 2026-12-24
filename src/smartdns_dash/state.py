@@ -36,9 +36,11 @@ from . import (
     peerapi,
     ping,
     pingset,
+    references,
     resources,
     settings,
     update,
+    webhooks,
 )
 from . import alerts as alertmod
 from .config import Config, copied_values
@@ -356,6 +358,8 @@ class AppState:
                       if cfg.history_enabled else NullStore())
         self.notifiers = (alertmod.build_notifiers(cfg)
                           if cfg.alerts_enabled else [])
+        self.webhook = webhooks.Webhook(cfg, self.store)
+        self.references = references.References(cfg, self.store)
         self.restarts = RestartLog(self.store, read_only)
         # A command looks once, so it says at once what it could not find out.
         self.units = sysinfo.UnitWatch(1 if read_only
@@ -420,6 +424,7 @@ class AppState:
         self._ping_seen: dict[tuple, tuple[float, dict]] = {}
         self._ping_seen_lock = threading.Lock()
         self.health.ping_errors = self._ping_errors
+        self.health.references = self.references
         self.health.ping_live = lambda: ping.live_of(self.pinger)
 
         # Port watcher
@@ -592,6 +597,8 @@ class AppState:
             asyncio.create_task(self._poll_status()),
             asyncio.create_task(self._poll_peer()),
             asyncio.create_task(self._poll_peer_moved()),
+            asyncio.create_task(self._poll_webhook()),
+            asyncio.create_task(self._poll_references()),
         ]
         if self.cfg.health_enabled:
             self._tasks += [asyncio.create_task(self._poll_resources()),
@@ -609,6 +616,7 @@ class AppState:
 
     async def stop(self) -> None:
         self.trial.stop()
+        self.webhook.stopping = True
         self.health.stop()
         self.store.end_run()
         await self._stop_collector()
@@ -891,6 +899,28 @@ class AppState:
                       flush=True)
             await asyncio.sleep(resources.SAMPLE_S)
 
+    async def _poll_references(self) -> None:
+        while True:
+            await asyncio.sleep(60)
+            try:
+                if await asyncio.to_thread(self.references.due):
+                    await asyncio.to_thread(self.references.nightly)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - the next one may work
+                print(f"reference servers: {exc}", flush=True)
+
+    async def _poll_webhook(self) -> None:
+        while True:
+            try:
+                if self.webhook.due():
+                    await asyncio.to_thread(self.webhook.step)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - the next one may work
+                print(f"webhook: {exc}", flush=True)
+            await asyncio.sleep(1)
+
     async def _poll_health(self) -> None:
         while True:
             try:
@@ -1141,6 +1171,7 @@ class AppState:
         findings += self._peer_carried()
         findings += self._not_compared()
         findings += self._activity_findings()
+        findings += alertmod.rule_webhook(self.webhook.failing())
         if status.get("error"):
             # Nothing of what the status tells is known now, so what was
             # found before stands.
@@ -1237,6 +1268,7 @@ class AppState:
             findings = self._findings(status, rate)
             self.alert_summary = alertmod.reconcile(
                 self.store, findings, role=self.cfg.health_role)
+            self.webhook.note(self.store.open_events(), self.store.event_of)
             if self.notifiers:
                 self.alert_summary.update(alertmod.dispatch(
                     self.store, self.notifiers,
@@ -1253,6 +1285,7 @@ class AppState:
                 alertmod.reconcile(self.store, self._findings(
                     status, self.store.problem_rate(minutes=15)),
                     open_new=False, role=self.cfg.health_role)
+            self.webhook.note(self.store.open_events(), self.store.event_of)
         except Exception as exc:  # noqa: BLE001 - must never kill the poller
             print(f"events: {exc}", flush=True)
 

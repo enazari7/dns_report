@@ -1,0 +1,228 @@
+"""The routes of the API tokens (Settings -> Users and API), the webhook and
+the reference servers (Settings -> Other systems): for admins only, reading
+as well.
+The API tokens (what they open is apiv1.py), the webhook (webhooks.py) and
+the reference servers (references.py). Comparing with one of these is for the
+read-only account as well, which is not told where it is."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import re
+import ssl
+
+from fastapi import Depends, FastAPI, HTTPException, Request
+
+from . import i18n, oplock, outbound, shortcache, systems
+from .bodylimit import body_of
+from .config import Config
+from .settings import SettingsError
+from .settings_api import Guards, recorder
+from .state import AppState
+
+
+def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
+             tokens: systems.Tokens) -> None:
+    session, operator = guards.session, guards.operator
+    recorded = recorder(state, guards)
+
+    def not_while_updating() -> None:
+        if busy := state.updating():
+            raise HTTPException(409, busy)
+
+    # -- the tokens ----------------------------------------------------
+    def fingerprint() -> str:
+        """SHA-256 of the certificate that this dashboard shows: the other
+        side pins it when nobody it knows has signed it."""
+        if not cfg.serving_https:
+            return ""
+        try:
+            with open(cfg.tls_cert, encoding="ascii") as fh:
+                pem = re.search("-----BEGIN CERTIFICATE-----.+?-----END "
+                                "CERTIFICATE-----", fh.read(), re.S)
+            return hashlib.sha256(ssl.PEM_cert_to_DER_cert(
+                pem.group())).hexdigest() if pem else ""
+        except (OSError, ValueError):
+            return ""
+
+    def tokens_view() -> dict:
+        return {"fingerprint": fingerprint(),
+                "tokens": tokens.view(state.store.get_meta),
+                "scopes": systems.SCOPES, "days": systems.DAYS,
+                "https": cfg.serving_https or cfg.behind_proxy,
+                "trouble": tokens.file.trouble}
+
+    @app.get("/api/settings/tokens")
+    def api_tokens(sess: dict = Depends(operator)):
+        return tokens_view()
+
+    @app.post("/api/settings/tokens/add")
+    async def api_token_add(request: Request, sess: dict = Depends(operator)):
+        """`token` is in this answer only."""
+        async with recorded(request, sess, "token:add") as entry:
+            body = await body_of(request, name=str, scopes=list, sources=str,
+                                 days=int)
+            name = (body.get("name") or "").strip()
+            entry.target = name if systems.NAME.fullmatch(name) else "?"
+
+            def work() -> str:
+                not_while_updating()
+                with oplock.held("api"):
+                    token, row = tokens.add(
+                        name, [s for s in body.get("scopes") or []
+                               if isinstance(s, str)],
+                        body.get("sources") or "",
+                        body.get("days") or systems.DAYS, entry.actor)
+                entry.detail = systems.said(row)
+                state.firewall_sync(cfg, entry.actor)
+                return token
+            token = await asyncio.to_thread(work)
+            return {**await asyncio.to_thread(tokens_view), "token": token}
+
+    @app.post("/api/settings/tokens/revoke")
+    async def api_token_revoke(request: Request,
+                               sess: dict = Depends(operator)):
+        async with recorded(request, sess, "token:revoke") as entry:
+            body = await body_of(request, name=str)
+            name = (body.get("name") or "").strip()
+            entry.target = name if systems.NAME.fullmatch(name) else "?"
+
+            def work() -> None:
+                not_while_updating()
+                with oplock.held("api"):
+                    entry.detail = systems.said(tokens.revoke(name))
+                state.firewall_sync(cfg, entry.actor)
+            await asyncio.to_thread(work)
+            return await asyncio.to_thread(tokens_view)
+
+    # -- the webhook ---------------------------------------------------
+    @app.get("/api/settings/webhook")
+    def api_webhook(sess: dict = Depends(operator)):
+        return state.webhook.view()
+
+    @app.post("/api/settings/webhook/set")
+    async def api_webhook_set(request: Request,
+                              sess: dict = Depends(operator)):
+        """`secret` is in this answer only."""
+        async with recorded(request, sess, "webhook:set") as entry:
+            body = await body_of(request, url=str, pin=str)
+
+            def work() -> str:
+                not_while_updating()
+                url = outbound.check_url(body.get("url") or "")
+                entry.target = outbound.host_of(url)
+                with oplock.held("api"):
+                    return state.webhook.set(url, body.get("pin") or "",
+                                             entry.actor)
+            secret = await asyncio.to_thread(work)
+            return {**await asyncio.to_thread(state.webhook.view),
+                    "secret": secret}
+
+    @app.post("/api/settings/webhook/secret")
+    async def api_webhook_secret(request: Request,
+                                 sess: dict = Depends(operator)):
+        """`secret` is in this answer only."""
+        async with recorded(request, sess, "webhook:secret"):
+            def work() -> str:
+                not_while_updating()
+                with oplock.held("api"):
+                    return state.webhook.new_secret()
+            secret = await asyncio.to_thread(work)
+            return {**await asyncio.to_thread(state.webhook.view),
+                    "secret": secret}
+
+    @app.post("/api/settings/webhook/remove")
+    async def api_webhook_remove(request: Request,
+                                 sess: dict = Depends(operator)):
+        async with recorded(request, sess, "webhook:remove") as entry:
+            def work() -> None:
+                not_while_updating()
+                with oplock.held("api"):
+                    entry.target = state.webhook.remove()
+            await asyncio.to_thread(work)
+            return await asyncio.to_thread(state.webhook.view)
+
+    @app.post("/api/settings/webhook/test")
+    async def api_webhook_test(request: Request,
+                               sess: dict = Depends(operator)):
+        """One message now. Nothing is changed by it."""
+        async with recorded(request, sess, "webhook:test"):
+            return await asyncio.to_thread(state.webhook.test)
+
+    # -- the reference servers -----------------------------------------
+    refs = state.references
+    recent = shortcache.Recent(5)
+
+    @app.get("/api/references")
+    def api_references(sess: dict = Depends(session)):
+        return {"references": refs.view(admin=sess.get("r") == "operator")}
+
+    @app.get("/api/references/diff")
+    async def api_references_diff(id: str, sess: dict = Depends(session)):
+        def work() -> tuple[dict | None, SettingsError | None]:
+            try:
+                return refs.diff(id), None
+            except SettingsError as exc:
+                return None, exc
+        # Ten who press the button are one question to the other server.
+        got, why = await asyncio.to_thread(recent.get, id, work)
+        if why:
+            raise HTTPException(502, why.msg if sess.get("r") == "operator"
+                                else i18n.M(
+                "The comparison did not work. An admin sees why, in "
+                "Settings -> Other systems.",
+                "مقایسه انجام نشد. دلیلش را مدیر در تنظیمات ← سیستم‌های دیگر "
+                "می‌بیند."))
+        return got
+
+    @app.post("/api/settings/references/add")
+    async def api_reference_add(request: Request,
+                                sess: dict = Depends(operator)):
+        """It is asked before it is kept. `diff` is what came of that."""
+        async with recorded(request, sess, "reference:add") as entry:
+            body = await body_of(request, name=str, url=str, token=str,
+                                 pin=str)
+            name = (body.get("name") or "").strip()
+            entry.target = name if systems.NAME.fullmatch(name) else "?"
+
+            def work() -> dict:
+                not_while_updating()
+                url = outbound.check_url(body.get("url") or "")
+                entry.detail = outbound.host_of(url)
+                with oplock.held("api"):
+                    return refs.add(name, url, body.get("token") or "",
+                                    body.get("pin") or "", entry.actor)
+            diff = await asyncio.to_thread(work)
+            return {"references": await asyncio.to_thread(refs.view, True),
+                    "diff": diff}
+
+    @app.post("/api/settings/references/remove")
+    async def api_reference_remove(request: Request,
+                                   sess: dict = Depends(operator)):
+        async with recorded(request, sess, "reference:remove") as entry:
+            body = await body_of(request, id=str)
+
+            def work() -> None:
+                not_while_updating()
+                with oplock.held("api"):
+                    entry.target = refs.remove(body.get("id") or "")["name"]
+            await asyncio.to_thread(work)
+            return {"references": await asyncio.to_thread(refs.view, True)}
+
+    @app.post("/api/settings/references/auto")
+    async def api_reference_auto(request: Request,
+                                 sess: dict = Depends(operator)):
+        """Whether it is compared by itself, once a night."""
+        async with recorded(request, sess, "reference:auto") as entry:
+            body = await body_of(request, id=str, on=bool)
+
+            def work() -> None:
+                not_while_updating()
+                on = bool(body.get("on"))
+                with oplock.held("api"):
+                    entry.target = refs.set_auto(body.get("id") or "",
+                                                 on)["name"]
+                entry.detail = "on" if on else "off"
+            await asyncio.to_thread(work)
+            return {"references": await asyncio.to_thread(refs.view, True)}

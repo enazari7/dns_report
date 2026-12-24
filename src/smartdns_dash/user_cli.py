@@ -1,6 +1,6 @@
 """`smartdns-dashboard user list|add|remove|disable|enable|password|role`.
 
-The same changes as Settings -> Users, by the same code (users.py). A running
+The same changes as Settings -> Users and API, by the same code (users.py). A running
 dashboard sees them at once: there is nothing to restart, and the sessions of
 a user who was removed or disabled end within a second.
 """

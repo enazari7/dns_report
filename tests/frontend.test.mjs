@@ -112,7 +112,7 @@ function openPage(opts = {}) {
     clearTimeout() {}, clearInterval() {}, Date: Clock,
     requestAnimationFrame: () => 0, scrollTo() {},
   }));
-  for (const name of ['common.js', 'motion.js', 'app.js', 'chart.js', 'overview.js', 'health.js', 'settings.js', 'ping.js']) {
+  for (const name of ['common.js', 'motion.js', 'app.js', 'chart.js', 'overview.js', 'health.js', 'settings.js', 'ping.js', 'systems.js']) {
     vm.runInContext(readFileSync(new URL(name, STATIC), 'utf8'), context, { filename: name });
   }
 
@@ -2601,7 +2601,7 @@ const tested = (age, more = {}) => ({ ok: true, ssh: false, version: '1.9.4', re
   ts: Date.UTC(2026, 11, 18, 12) / 1000 - age, age_s: age, ...more });
 /** Settings opened as the operator does; returns the requests that came of it. */
 async function openPeerCard(p, test, peer = PAIRED) {
-  const [req] = (await p.asked("TAB = 'settings'; document.listeners['sd:tab'].forEach((f) => { try { f({ detail: 'settings' }); } catch (e) {} })"))
+  const [req] = (await p.asked("TAB = 'systems'; document.listeners['sd:tab'].forEach((f) => { try { f({ detail: 'systems' }); } catch (e) {} })"))
     .filter((r) => r.path === '/api/settings');
   return p.asked(() => req.reply({ ...SETTINGS, peer: { ...peer, test } }));
 }
@@ -4162,8 +4162,8 @@ test('the menu of an address: closed by Escape or by going on, and the keyboard 
 
 test('giving the keyboard back after a refresh never scrolls the page', () => {
   /* Only where the operator pressed something is a field shown and entered. */
-  const pressed = { 'app.js': 8, 'logs.js': 1, 'settings.js': 1 };
-  for (const f of ['app', 'common', 'health', 'logs', 'motion', 'ping', 'overview', 'settings']) {
+  const pressed = { 'app.js': 8, 'logs.js': 1, 'settings.js': 1, 'systems.js': 1 };
+  for (const f of ['app', 'common', 'health', 'logs', 'motion', 'ping', 'overview', 'settings', 'systems']) {
     const text = readFileSync(new URL(`../src/smartdns_dash/static/${f}.js`, import.meta.url), 'utf8');
     const plain = (text.match(/\.focus\(\)/g) || []).length;
     assert.equal(plain, pressed[f + '.js'] || 0, `${f}.js: a focus() without preventScroll`);
@@ -4200,7 +4200,7 @@ test('an allow-list without the paired server is saved only after that was said'
 test('saving the other server sends one request, and its result stays beside the test of the connection', async () => {
   const p = openPage();
   const paired = { ...SETTINGS, peer: { ...SETTINGS.peer, enabled: true, host: '192.0.2.12', name: 'BRAVO', test: null } };
-  p.run(`LANG = 'en'; TAB = 'settings'; SET = ${JSON.stringify(SETTINGS)}; drawSettings()`);
+  p.run(`LANG = 'en'; TAB = 'systems'; SET = ${JSON.stringify(SETTINGS)}; drawSettings()`);
   p.$('setPeerOn').checked = true; p.$('setPeerHost').value = '192.0.2.12'; p.$('setPeerName').value = 'BRAVO';
   const press = () => p.$('setPeerSave').dispatchEvent({ type: 'click' });
   const sent = await p.asked(press);
@@ -4216,4 +4216,99 @@ test('saving the other server sends one request, and its result stays beside the
   assert.match(p.$('setPeerResult').innerHTML, /Saved/);
   p.run('peerEdited()'); p.run('drawPeerResult()');
   assert.doesNotMatch(p.$('setPeerResult').innerHTML, /Saved/);
+});
+
+/* ================= 1.10.0: users, tokens, other systems ================= */
+const USERS = { users: [{ name: 'admin', role: 'operator', you: true, disabled: false, last_login: 1790000000 },
+  { name: 'sara', role: 'viewer', you: false, disabled: false, last_login: null },
+  { name: 'noc', role: 'logs', you: false, disabled: true, last_login: null }],
+trouble: '', min_password: { operator: 8, viewer: 8, logs: 12 } };
+const TOKENS = { fingerprint: 'ab'.repeat(32), https: true, days: 365, trouble: '',
+  scopes: ['monitor', 'alerts', 'traffic', 'logs', 'domains:read'],
+  tokens: [{ id: '0a1b2c3d', name: 'central', scopes: ['monitor'], from: ['192.0.2.50'], created: 1, expires: 1999999999,
+    expired: false, by: 'admin', last_used: null, last_from: null }] };
+const REFS = [{ id: 'r1', name: 'DNS-A', url: 'https://203.0.113.80:9443', pin: '', auto: true,
+  last: { ts: 1790000000, in_sync: false, same_file: false, only_here: 2, only_there: 1, other_lines: 0, failed: null } }];
+const press = (p, box, sel, data) => p.asked(() => p.$(box).dispatchEvent({ type: 'click',
+  target: { closest: (q) => (q.includes(sel) ? { dataset: data } : null) } }));
+
+test('each part of Settings asks only for its own', async () => {
+  const p = openPage();
+  const paths = async (tab) => (await p.asked(`openedSystems('${tab}')`)).map((r) => r.path);
+  assert.deepEqual(await paths('users'), ['/api/settings/users', '/api/settings/tokens']);
+  assert.deepEqual(await paths('systems'), ['/api/references', '/api/settings/webhook']);
+  assert.deepEqual(await paths('peer'), ['/api/references']);
+  assert.deepEqual(await paths('settings'), []);
+});
+
+test('one cannot shut oneself out in the list of users, and a name is only text', () => {
+  const p = openPage();
+  const evil = { ...USERS.users[1], name: '<img src=x>' };
+  p.run(`LANG = 'en'; SY.users = ${JSON.stringify({ ...USERS, users: [...USERS.users, evil] })}; drawUsers()`);
+  const html = p.$('usList').innerHTML;
+  const rows = html.split('<tr data-key=').slice(1);
+  assert.equal((rows[0].match(/ disabled>/g) || []).length, 3, 'role, disable and remove');
+  assert.match(rows[0], /data-us="password" data-n="admin">/);
+  assert.equal((rows[1].match(/ disabled>/g) || []).length, 0);
+  assert.match(rows[2], /data-us="enable"/);
+  assert.doesNotMatch(html, /<img/);
+});
+
+test('removing a user asks first, and sends nothing before the answer', async () => {
+  const p = openPage();
+  p.run(`LANG = 'en'; SY.users = ${JSON.stringify(USERS)}; drawUsers()`);
+  assert.deepEqual(await press(p, 'usList', 'data-us', { us: 'remove', n: 'sara' }), []);
+  assert.match(p.run('SY_ASK.html()'), /sara/);
+  assert.equal(p.run('SY_ASK.danger'), true);
+  const [r] = await p.asked("void SY_ASK.go('')");
+  assert.equal(r.path, '/api/settings/users/remove');
+  await r.reply({ ...USERS, users: USERS.users.slice(0, 1) });
+  assert.doesNotMatch(p.$('usList').innerHTML, /sara/);
+  assert.match(p.$('usOut').innerHTML, /sara/);
+});
+
+test('a token and a secret are shown once, and are gone when the place is left', () => {
+  const p = openPage();
+  p.run(`LANG = 'en'; sayIn('tk', () => onceHtml('x', 'sd1_secret')); sayIn('wh', () => onceHtml('y', 'whsecret'))`);
+  assert.match(p.$('tkOut').innerHTML, /sd1_secret/);
+  p.run("openedSystems('overview')");
+  assert.doesNotMatch(p.$('tkOut').innerHTML + p.$('whOut').innerHTML, /secret/);
+  assert.equal(p.run('SY_SAID.tk'), null);
+});
+
+test('the tokens say when they end and what they read, and the fingerprint is there for the other side', () => {
+  const p = openPage();
+  const soon = { ...TOKENS.tokens[0], id: 'x', name: 'portal', expires: 1 };
+  p.run(`LANG = 'en'; SY.tokens = ${JSON.stringify({ ...TOKENS, tokens: [...TOKENS.tokens, { ...soon, expired: true }] })}; drawTokens()`);
+  assert.match(p.$('tkList').innerHTML, /central/);
+  assert.match(p.$('tkList').innerHTML, /expired/);
+  assert.match(p.$('tkHow').innerHTML, /(ab){32}/);
+  assert.doesNotMatch(p.$('tkHow').innerHTML, /plain HTTP/);
+  p.run('SY.tokens.https = false; drawTokens()');
+  assert.match(p.$('tkHow').innerHTML, /plain HTTP/);
+});
+
+test('a comparison with a reference server says its own sentence and shows the other lines', async () => {
+  const p = openPage();
+  p.run(`LANG = 'en'; TAB = 'peer'; SY.refs = ${JSON.stringify(REFS)}; drawRefs()`);
+  assert.match(p.$('prLast').innerHTML, /names only here: 2, only there: 1/);
+  const [r] = await p.asked("void compareRef('r1')");
+  assert.equal(r.path, '/api/references/diff?id=r1');
+  await r.reply({ id: 'r1', in_sync: true, same_file: false, message: { en: 'The same names.', fa: 'x' },
+    my_name: 'A', their_name: 'DNS-A', my_count: 1, their_count: 1, only_mine: [], only_theirs: [],
+    other_count: 3, other_lines: [{ name: 'a.example', here: 'a.example # <b>', there: 'a.example', group_here: 'g', group_there: null }] });
+  const html = p.$('refOut').innerHTML;
+  assert.match(html, /The same names\./);
+  assert.match(html, /a\.example # &lt;b&gt; {2}<i>@g<\/i>/);
+  assert.match(html, /And 2 more/);
+  assert.equal(p.$('peerOut').innerHTML, '', 'the pair is somewhere else');
+});
+
+test('a card of the webhook that is typed in is not drawn over', () => {
+  const p = openPage();
+  p.$('whUrl').value = 'https://half';
+  p.run(`LANG = 'en'; SY.hook = { set: true, url: 'https://c.example/h', pin: '', last_ok: null, waiting: 3, since: 5,
+    failed: { at: 5, why: { en: 'no <answer>', fa: 'x' } } }; drawHook()`);
+  assert.equal(p.$('whUrl').value, 'https://half');
+  assert.match(p.$('whNow').innerHTML, /no &lt;answer&gt;/);
 });

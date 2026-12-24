@@ -30,6 +30,7 @@ from fastapi.templating import Jinja2Templates
 from . import (
     __version__,
     activity_routes,
+    apiv1,
     auth,
     bodylimit,
     checks,
@@ -41,6 +42,8 @@ from . import (
     resources,
     settings_api,
     shortcache,
+    systems,
+    systems_api,
     users,
     users_api,
     viewer,
@@ -401,7 +404,8 @@ def create_app(cfg: Config) -> FastAPI:
     app.add_middleware(bodylimit.BodyLimit, root_path=cfg.root_path, limits=(
         ("/login", bodylimit.LOGIN), ("/logout", bodylimit.LOGIN),
         (peerapi.PREFIX + "apply", peerapi.MAX_BODY),
-        (peerapi.PREFIX, peerapi.SMALL_BODY)))
+        (peerapi.PREFIX, peerapi.SMALL_BODY),
+        (apiv1.PREFIX, bodylimit.LOGIN)))
 
     async def json_object(request: Request, sess: dict, action: str, /,
                           **kinds) -> dict:
@@ -430,6 +434,9 @@ def create_app(cfg: Config) -> FastAPI:
                  and request.method == "POST"
                  and peerapi.read_offer(cfg.path) is not None)
         addr = client_addr(request)
+        if path.startswith(apiv1.PREFIX):
+            # Other systems, each from its token's own addresses.
+            return await ask_api(request, call_next)
         if (cfg.allow_ips and not hello
                 and not configmod.allowed_client(cfg, addr)):
             # The address as this server sees it: behind a NAT or a proxy it
@@ -1641,6 +1648,9 @@ def create_app(cfg: Config) -> FastAPI:
                                   else data))
     settings_api.register(app, cfg, state, guards)
     users_api.register(app, cfg, state, guards, people)
+    tokens = app.state.tokens = systems.Tokens(cfg)
+    systems_api.register(app, cfg, state, guards, tokens)
+    ask_api = apiv1.register(app, cfg, state, tokens, client_addr, over_https)
     peer_routes.register(app, cfg, state, client_addr)
     activity_routes.register(app, cfg, state, session_of, actor, require_csrf)
 

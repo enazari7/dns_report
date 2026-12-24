@@ -104,6 +104,8 @@ class Look:
     ping_errors: dict = field(default_factory=dict)
     # the minutes the prober has not handed over yet, by key
     ping_live: dict = field(default_factory=dict)
+    # (name, how the last comparison went) of each reference server
+    references: list[tuple[str, Msg]] = field(default_factory=list)
     # the problems that its last run that could tell has found, as stored
     standing: list[dict] = field(default_factory=list)
 
@@ -1538,6 +1540,19 @@ def warnings(look: Look) -> Result:
         [f"{n}x {text}" for n, text in often])
 
 
+def references(look: Look) -> Result:
+    """How this list compared with those of the reference servers. Never a
+    problem of this server: whoever reads it may want to know."""
+    if not look.references:
+        return skipped("No reference server is set.",
+                       "سرور مرجعی تنظیم نشده است.")
+    lines = [M(f"{name}: {text['en']}", f"{i18n.ltr(name)}: {text['fa']}")
+             for name, text in look.references]
+    return Result(M("; ".join(m["en"] for m in lines) + ".",
+                    "؛ ".join(m["fa"] for m in lines) + "."),
+                  details=lines if len(lines) > 1 else [], level="ok")
+
+
 # ----------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -1568,4 +1583,5 @@ CHECKS = (
     Check("activity", activity, "fast"),
     Check("ping", ping, "fast"),
     Check("warnings", warnings, "slow"),
+    Check("references", references, "slow"),
 )

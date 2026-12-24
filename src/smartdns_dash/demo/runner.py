@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
 import shlex
@@ -15,6 +16,7 @@ import threading
 import time
 
 from .. import __version__, auth, updater
+from ..config import load
 from ..sources import domains as dom
 from .stubs import PEER_HOST, PROGRAMS
 from .world import (
@@ -35,6 +37,7 @@ from .world import (
 USER, PASSWORD = "admin", "demo-password"
 VIEWER, VIEWER_PASSWORD = "viewer", "demo-viewer"
 LOGS, LOGS_PASSWORD = "logs", "demo-logs-password"
+REFERENCE = "https://203.0.113.80:9443"
 
 # Stands in for update-smartdns.sh: regenerate from domains.txt, then have the
 # proxy restarted. The loop at the end mirrors `systemctl restart`, which
@@ -289,6 +292,57 @@ class Demo:
         return {"PATH": self.bin + os.pathsep + os.environ.get("PATH", ""),
                 updater.SOURCE_VAR: self.path("releases")}
 
+    # -- users and other systems ---------------------------------------
+    def ask(self, method: str, url: str, *_, **_more):
+        """Stands in for outbound.ask: the systems that this server asks are
+        in the demo's own network, and that is not there."""
+        from .. import outbound
+        if url.startswith(REFERENCE):
+            text = DOMAINS_TXT.replace("   # api\n", "\n").replace(
+                "eu.battle.net\n", "eu.battle.net\nus.battle.net\n"
+                "cdn.demo-game.example.com\n").replace(
+                "sg.msdkfaas.com\n", "")
+            return outbound.Answer(200, {}, json.dumps(
+                {"text": text}).encode())
+        if self.trouble:
+            raise outbound.Failed(
+                "central.example.com does not answer (demo).",
+                "central.example.com جواب نمی‌دهد (دمو).")
+        return outbound.Answer(204, {}, b"")
+
+    def _seed_systems(self) -> None:
+        """Somebody of every role, a token of two systems, a webhook and a
+        reference server. What is made up here opens nothing: the demo listens
+        on loopback, and those addresses are not there."""
+        from .. import outbound, references, systems, users, webhooks
+        from ..store import Store
+        cfg = load(self.config)
+        people = users.Users(cfg)
+        for name, role in (("sara", "viewer"), ("night-shift", "viewer"),
+                           ("noc", "logs")):
+            people.add(name, secrets.token_urlsafe(12), role)
+        people.set_disabled("night-shift", True)
+        real, outbound.ask = outbound.ask, self.ask
+        store = Store(cfg.history_path)
+        try:
+            tokens = systems.Tokens(cfg)
+            for name, scopes, sources, days in (
+                    ("central", ["monitor", "alerts"], "192.0.2.50", 365),
+                    ("portal", ["traffic"], "198.51.100.0/28", 10)):
+                row = tokens.add(name, scopes, sources, days=days,
+                                 by=USER)[1]
+                tokens.note_use(row, sources.split("/")[0])
+            tokens.write_used(store)
+            webhooks.Webhook(cfg, store).set(
+                "https://central.example.com/hook", "", USER)
+            references.References(cfg, store).add(
+                "DEMO-DNS-A", REFERENCE,
+                "sd1_" + secrets.token_hex(4) + "_"
+                + secrets.token_urlsafe(32), by=USER)
+        finally:
+            store.close()
+            outbound.ask = real
+
     # -- the pretend sniproxy ------------------------------------------
     def _start_proxy(self) -> None:
         """A real process, because the app reads its start time from /proc.
@@ -332,6 +386,7 @@ class Demo:
         seed_activity(self.path("activity"),
                       read_generated(self.path("etc/domains.proxy")),
                       self.clients)
+        self._seed_systems()
         now = time.time()
         self.world.burst(200, now - 600, now)     # the feed opens populated
         self._start_proxy()
@@ -452,7 +507,7 @@ async def _record_once(cfg, w, rng, started: float, last: int | None,
 
 def run(port: int | None = None, clients: int = 12, rate: float = 8.0,
         trouble: bool = False) -> int:
-    from .. import ping, preflight, resources, update
+    from .. import outbound, ping, preflight, resources, update
     from ..__main__ import main
     from ..sources import dnsdist
     from .world import NetworkCards
@@ -480,6 +535,7 @@ def run(port: int | None = None, clients: int = 12, rate: float = 8.0,
         from ..state import AppState
         AppState._run_collector = demo_recorder
         ping.Prober.probe, ping.Prober._resolve = demo_probe, demo_resolve
+        outbound.ask = demo.ask
         # The pretend systemd-run updates any copy, because it updates none.
         update.unavailable = lambda: None
         # Nor its name: a screenshot of the demo shows nothing real.
@@ -492,9 +548,9 @@ def run(port: int | None = None, clients: int = 12, rate: float = 8.0,
   Smart DNS dashboard - DEMO. Simulated data; nothing real is touched.
 
     open        http://127.0.0.1:{port}/
-    operator    {USER} / {PASSWORD}
-    read-only   {VIEWER} / {VIEWER_PASSWORD}
-    activity    {LOGS} / {LOGS_PASSWORD}  (made-up rows)
+    admin       {USER} / {PASSWORD}
+    viewer      {VIEWER} / {VIEWER_PASSWORD}
+    logs        {LOGS} / {LOGS_PASSWORD}  (made-up rows)
 
     traffic     {rate:g} connections/s from {clients} clients
     files       {demo.root}  (deleted on exit)

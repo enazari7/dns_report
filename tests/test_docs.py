@@ -53,8 +53,11 @@ def _unknown_options(capsys, text: str) -> list[str]:
             continue
         words = [command]
         # Their options are those of a subcommand.
-        if command in ("peer", "logs-account", "activity", "ping"):
+        if command in ("peer", "logs-account", "activity", "ping",
+                       "user"):
             words += re.findall(r"^\s*([a-z]+)", rest)[:1]
+        if command == "api":
+            words += re.findall(r"^\s*([a-z]+)\s+([a-z]+)", rest)[0]
         if used - _options(capsys, *words):
             bad.append(f"{' '.join(words)} {sorted(used)}")
     return bad
@@ -99,6 +102,9 @@ def test_the_api_reference_lists_every_route_with_the_right_role(cfg):
     # The other dashboard of a pair: a signature, no session.
     for method, path in [k for k in real if k[1].startswith("/api/peer/v1/")]:
         real[method, path] = "signature"
+    # Another system: a token, no session.
+    for method, path in [k for k in real if k[1].startswith("/api/v1/")]:
+        real[method, path] = "API token"
 
     text = _read(ROOT / "docs/API.md")
     listed = {}
@@ -106,7 +112,7 @@ def test_the_api_reference_lists_every_route_with_the_right_role(cfg):
             re.findall(r"^\| (\w+) \| `([^`?]+)[^`]*` \| ([^|,]+)", text, re.M)
             + re.findall(r"^### `([^\n]*?) ?(/[^`?]*)[^`]*` — (\w+)", text,
                          re.M)):
-        for method in re.findall(r"GET|POST", methods):
+        for method in re.findall(r"GET|POST|DELETE", methods):
             listed[method, path] = role.strip()
     assert listed == real
 

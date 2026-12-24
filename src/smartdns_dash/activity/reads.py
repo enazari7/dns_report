@@ -215,7 +215,14 @@ def _asked_complaint(body: dict) -> tuple[int, int]:
         if window in views.COMPLAINT_WINDOWS else views.COMPLAINT_WINDOW_S
 
 
-def _what(q: store.Query, f: Filters) -> str:
+def say_complaint(q: store.Query, at: int, window: int) -> str:
+    """What was asked, for the audit log. The same for a search is `say`."""
+    return (f"complaint ip={q.ip} at={search._local(at)} "
+            f"+-{window // 60} min" + (f" site={q.domain}" if q.domain
+                                       else ""))
+
+
+def say(q: store.Query, f: Filters) -> str:
     return (f"ip={q.ip or '*'} domain={q.domain or '*'} "
             f"from={search._local(q.t0)} to={search._local(q.t1)} "
             f"{f.describe()}")
@@ -238,10 +245,8 @@ def plan(cfg: Config, body: dict, now: float | None = None) -> Plan:
             raise search.BadQuery("A complaint needs the address.",
                                   "برای شکایت آدرس لازم است.")
         return Plan(view, q, lambda c, p: complaint(
-            cfg, q.ip, at, window, q.domain, c, p), (
-            f"complaint ip={q.ip} at={search._local(at)} "
-            f"+-{window // 60} min" + (f" site={q.domain}" if q.domain
-                                       else "")))
+            cfg, q.ip, at, window, q.domain, c, p),
+            say_complaint(q, at, window))
     q = search.make_query(ip, domain, *time_range(body, now))
     if view == "ip" and not q.ip:
         raise search.BadQuery("An address profile needs the address.",
@@ -249,7 +254,7 @@ def plan(cfg: Config, body: dict, now: float | None = None) -> Plan:
     if view == "domain" and not q.domain:
         raise search.BadQuery("A domain profile needs the domain.",
                               "نمای دامنه به دامنه نیاز دارد.")
-    what = f"{view} {_what(q, f)}"
+    what = f"{view} {say(q, f)}"
     if view == "ip":
         return Plan(view, q, lambda c, p: ip_profile(cfg, q, f, c, p), what)
     if view == "domain":
@@ -286,7 +291,7 @@ def plan_export(cfg: Config, body: dict, now: float | None = None
     else:
         q = search.make_query(ip, str(body.get("domain") or ""),
                               *time_range(body, now))
-    return ExportPlan(q, f.keep, _what(q, f))
+    return ExportPlan(q, f.keep, say(q, f))
 
 
 def export(cfg: Config, jobs: search.Jobs, owner: str, p: ExportPlan

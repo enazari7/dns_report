@@ -5,7 +5,7 @@
     peer unpair
     peer test
 
-The same as Settings > The other server, with the same audit entries; the
+The same as Settings > Other systems > The other server, with the same audit entries; the
 actor is the CLI's. A pairing written here is taken up by the running
 service when it restarts, which this does if the service is running.
 """
@@ -143,7 +143,7 @@ def _offer(cfg, audit: Callable) -> int:
     print(f"  address  {' or '.join(where) or '?'}")
     print(f"  port     {cfg.port}")
     print(f"  secret   {offer['secret']}\n")
-    print("There: Settings > The other server > Pair, or put the secret in a "
+    print("There: Settings > Other systems > The other server > Pair, or put the secret in a "
           "file only root can read and run\n  smartdns-dashboard peer pair "
           f"--host {where[0] if where else 'ADDRESS'} --port {cfg.port} "
           "--secret-file FILE")
@@ -298,7 +298,7 @@ def _test(cfg, audit: Callable) -> int:
                               cfg.peer_ssh_port, cfg.peer_ssh_key,
                               cfg.peer_ssh_timeout), "method": "ssh"}
     else:
-        print("no other server is set: Settings > The other server, or "
+        print("no other server is set: Settings > Other systems > The other server, or "
               "smartdns-dashboard peer pair", file=sys.stderr)
         return 2
     how = ("signed API" if got["method"] == "api" else

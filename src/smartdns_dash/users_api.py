@@ -1,4 +1,4 @@
-"""The routes of Settings -> Users: for admins only, reading as well."""
+"""The routes of Settings -> Users and API: for admins only, reading as well."""
 
 from __future__ import annotations
 

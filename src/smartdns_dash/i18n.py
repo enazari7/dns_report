@@ -872,7 +872,7 @@ SYNC_SAME = M("The two files are already identical.",
 
 SYNC_NEEDS_PAIRING = M(
     "Making the two files identical needs the two dashboards to be paired "
-    "(Settings, The other server). Over SSH it is not offered.",
+    "(Settings, Other systems). Over SSH it is not offered.",
     "یکسان کردن دو فایل نیاز دارد که دو داشبورد جفت شده باشند (تنظیمات، سرور "
     "دیگر). از راه SSH این کار پیشنهاد نمی‌شود.")
 

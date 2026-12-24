@@ -74,7 +74,7 @@ src/smartdns_dash/
 ├── i18n.py          bilingual server-generated messages
 │
 ├── auth.py          scrypt hashing, signed session token, sign-out, CSRF, throttle
-├── viewer.py        what the read-only account is shown: one filter for every
+├── viewer.py        what a viewer is shown: one filter for every
 │                    route and the live stream
 ├── bodylimit.py     how large a request may be, counted before it is read
 ├── shortcache.py    the last answer of a call that starts a process, for seconds
@@ -120,12 +120,26 @@ src/smartdns_dash/
 ├── users.py         who may sign in, and as what: [auth] of the config and
 │                    users.json; what ends a session
 ├── user_cli.py      `user list|add|remove|disable|enable|password|role`
-├── users_api.py     the routes of Settings -> Users
+├── users_api.py     the routes of the users, in Settings
+│
+├── systems.py       other systems that may read this server: their tokens,
+│                    kept in systems.json beside the config
+├── api_cli.py       `api token|webhook|reference ...`
+├── systems_api.py   the routes of tokens, webhook and references
+├── webhooks.py      telling one of them what goes wrong: signed, in order,
+│                    tried again for a day; the heartbeat
+├── references.py    comparing the domain list with another server's, now or
+│                    once a night; reading only
+├── outbound.py      a request to an address that an admin typed in: what it
+│                    may be pointed at, and one time limit for all of it
+├── apiv1.py         /api/v1: who gets in, how often, and every answer
+├── apidoc.py        its OpenAPI document
+│
 ├── keptfile.py      a small JSON file that the service and the commands
 │                    both read and change, one at a time
 │
-├── activity_routes.py  the Logs place's routes: the operator and the logs
-│                    account read, the operator changes; never the viewer
+├── activity_routes.py  the Logs place's routes: admins and the role logs
+│                    read, admins change; never a viewer
 ├── activity_cli.py  `activity on|off|set|status`, `logs-account set|remove`
 ├── activity/        the per-address activity log (§8)
 │   ├── capture.py        DNS answers leaving the machine, read passively:
@@ -161,7 +175,7 @@ src/smartdns_dash/
 │   ├── world.py          the simulated traffic
 │   └── stubs.py          stand-ins for the programs the dashboard runs
 ├── templates/       index.html (with _head, _icons, _panels), activity.html
-│                    (the logs account's page), login.html, triage.html
+│                    (the page of the role logs), login.html, triage.html
 └── static/          no build step; each file is loaded as it is
     ├── theme.js          the theme, before anything is painted
     ├── common.js         shared by both pages, first: t(), and the one way
@@ -172,7 +186,8 @@ src/smartdns_dash/
     ├── motion.js         drawing a panel again in place, and what may move
     ├── ping.js           the ping lanes, and their Settings card
     ├── health.js         the Health panel
-    ├── settings.js       the Settings panel
+    ├── settings.js       Settings: this server, and its pair
+    ├── systems.js        Settings: users, tokens, webhook, references
     ├── logs.js           the Logs place, in the panel and on its own page
     ├── sw.js             service worker: the shell only, never an answer
     └── style.css, manifest, icon, font
@@ -397,21 +412,32 @@ root on the box. Everything below follows from that.
   dashboard warns about the unencrypted password and does not block. Refused is
   what would hurt the server or cannot work: a port of the DNS stack or in use,
   an address this machine does not have, a list so wide that it means nothing.
-- **What can lock the operator out is on trial** when it is changed in the
+- **What can lock an admin out is on trial** when it is changed in the
   panel: address, port and allow-list go back after 2 minutes without a Keep.
 - **`allow_ips`** is optional and enforced in middleware before authentication.
 - **Password**: scrypt (n=16384), never stored or logged in plaintext.
 - **Session**: HMAC-SHA256-signed token in an HttpOnly cookie. The **role is
-  inside the signed payload**, so a viewer cannot become an operator by editing
-  a cookie.
+  inside the signed payload**, so a viewer cannot become an admin by editing
+  a cookie; and it is compared with the user's role on every request.
+- **Users** (`users.py`, since 1.10.0): up to three stay in `[auth]` of
+  config.ini, where 1.9.x reads them, and the others are in `users.json`
+  beside it. So going back to an older version keeps those three working.
+- **Other systems** (since 1.10.0): tokens, the webhook and the reference
+  servers are in `systems.json` beside the config. `/api/v1` takes a token and
+  nothing else, and no other route takes one. What this server asks or tells
+  other machines goes through `outbound.py`, which decides where it may go.
+- **DNS first**: the service is in the kernel's idle class (`CPUWeight=idle`):
+  a small weight still let a query wait milliseconds behind the dashboard.
+  Besides, `/api/v1` keeps its answers for a short time, limits each token and
+  runs the heavy questions one at a time.
 - **CSRF**: a token bound to the session's `jti`, required on every
   state-changing POST.
 - **Signing out** ends the session on the server too: its id is refused until
   the token would have expired, also after a restart.
-- **The read-only account** gets the same routes with some fields taken out, by
-  one filter (`viewer.py`) for every route and the live stream: who may open the
-  dashboard, the other server's connection details, this server's own addresses.
-  It keeps client addresses, because it is used to help clients.
+- **A viewer** gets the same routes with some fields taken out, by one filter
+  (`viewer.py`) for every route and the live stream: who may open the dashboard,
+  the users, tokens and webhook, and where the reference servers are. It keeps
+  the addresses of clients and servers, because it is used to help clients.
 - **Login throttle**: per source address, per account from that source (so one
   account's sign-in does not clear another's failures), and per account from
   anywhere. Behind a proxy, `X-Forwarded-For` is
@@ -426,11 +452,10 @@ root on the box. Everything below follows from that.
   cached, and never echoed into an error message or a log line.
 - **Port safety**: ports belonging to the DNS/proxy stack are refused at config
   load and again before the server starts. See `preflight.RESERVED`.
-- **The activity log (Logs) is the operator's and the logs account's**, never
-  the read-only viewer's: no menu item, every route refuses (and the refusal
+- **The activity log (Logs) is for admins and the role logs**, never for a
+  viewer: no menu item, every route refuses (and the refusal
   is audited), and the viewer's status, its live stream included, says only
-  whether it records. The optional `logs` account (made from the command line
-  by root) sees Logs and nothing else; its sessions are short. Every search,
+  whether it records. The role logs sees Logs and nothing else; its sessions are short. Every search,
   export, download and change is in the audit log with what was asked.
   Switching on runs the capture self-test and refuses with its reason;
   switching off, and settings that delete days, take the server's name
@@ -586,7 +611,7 @@ reason (slow, lost packets, no answer) is told again, a better one is not. Setti
 
 A hostname that leads to this server itself, as every proxied name does when
 the server uses its own DNS, is asked at `[probe] resolver` instead. The
-read-only account gets labels and numbers, not addresses.
+viewer gets labels and numbers, not addresses.
 
 ## 9. Internationalisation
 
@@ -636,7 +661,7 @@ right-to-left is unreadable.
    `${WRITES}` on every button that changes something.
 4. A read-only endpoint in `app.py` behind `require_session`. If it carries an
    address of this server or of the other one, pass it through `viewer.Filter`
-   for the read-only account.
+   for a viewer.
 5. Its loading, empty and error states with `stateHtml`, and its numbers with
    the formatters of `common.js`.
 
@@ -666,8 +691,8 @@ after a minute, for as long as the condition is open; the others do not.
 - **No automatic domain addition.** Ever. See §6.
 - **No JS build step, no CDN, no external fonts.** See §7.
 - **No per-connection figures in the history database or `/metrics`.** See
-  §8. The activity log is the one place that has them, never for the
-  read-only account.
+  §8. The activity log is the one place that has them, never for a
+  viewer.
 - **No agent on the clients.** Everything is inferred from what the server can
   already see.
 - **It does not read the router.** The `Permited` address-list gates the DNAT

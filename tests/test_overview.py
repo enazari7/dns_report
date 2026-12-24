@@ -147,7 +147,7 @@ def test_every_panel_has_exactly_one_way_in(client):
     panels = re.findall(r'<section class="panel[^>]*id="tab-([\w-]+)"', page)
     tabs = re.findall(r'data-tab="([\w-]+)"', page)
     assert sorted(panels) == sorted(tabs)
-    assert len(set(tabs)) == len(tabs) == 15
+    assert len(set(tabs)) == len(tabs) == 17
 
 
 def test_the_menu_has_nine_places_and_old_links_still_open_a_panel(client):
@@ -164,7 +164,8 @@ def test_the_menu_has_nine_places_and_old_links_still_open_a_panel(client):
         == {"traffic": ["feed", "traffic"],
             "domains": ["allow", "peer", "backups"],
             "investigate": ["debug", "lookup"],
-            "history": ["events", "audit"], "tools": ["ports", "service-logs"]}
+            "history": ["events", "audit"], "tools": ["ports", "service-logs"],
+            "settings": ["settings", "users", "systems"]}
     # A place opens its first panel; the panels keep their #names.
     for group, first in re.findall(
             r'data-group="(\w+)" data-first="(\w+)"', nav):
@@ -174,6 +175,15 @@ def test_the_menu_has_nine_places_and_old_links_still_open_a_panel(client):
     # Logs is a place of the operator's (1.8.0), the fifth.
     assert 'data-tab="logs"' in nav and "logs.js" in page
     assert 'id="tab-logs"' in page
+
+
+def test_a_viewer_has_no_page_of_users_and_tokens(viewer_client):
+    page = viewer_client.get("/").text
+    for name in ("tab-users", 'data-tab="users"', "tkForm", "usForm", "whForm",
+                 "rfForm", "whNow"):
+        assert name not in page, name
+    # The other part of it is there: the names of the reference servers.
+    assert 'id="tab-systems"' in page and 'id="rfList"' in page
 
 
 def test_no_element_id_is_repeated(client):
@@ -296,7 +306,7 @@ def test_the_home_screen_app_opens_the_dashboard(client):
 def test_no_shipped_script_or_style_names_an_external_origin():
     files = [p for p in (PACKAGE / "static").iterdir()
              if p.suffix in (".js", ".css", ".webmanifest")]
-    assert len(files) == 13             # motion.js too, since 1.9.7
+    assert len(files) == 14             # systems.js too, since 1.10.0
     for p in files:
         body = p.read_text(encoding="utf-8").replace(
             "https://api.telegram.org", "")     # a configured notifier target

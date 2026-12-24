@@ -29,7 +29,7 @@ function post(path, body) { return api(path, { method: 'POST', body: body || {} 
 async function loadSettings() {
   const current = asking('settings');
   if (!SET) $('setState').innerHTML = `<div class="card">${stateHtml('loading', '', 14)}</div>`;
-  $('tab-settings').classList.toggle('unread', !SET);
+  ['tab-settings', 'tab-systems'].forEach((id) => $(id).classList.toggle('unread', !SET));
   let got;
   try {
     got = await api('/api/settings');
@@ -39,7 +39,7 @@ async function loadSettings() {
   }
   if (!current()) return;
   $('setState').innerHTML = '';
-  $('tab-settings').classList.remove('unread');
+  ['tab-settings', 'tab-systems'].forEach((id) => $(id).classList.remove('unread'));
   SET = got;
   if (MOVED) ACCESS_NOTE = () => savedBox(t('set.saved'));
   MOVED = false;
@@ -341,7 +341,7 @@ function drawCompared() {
    none. One request; the form can be used meanwhile. */
 async function testPeerIfOld() {
   const p = SET && SET.peer;
-  if (!p || READONLY || PEER_ASKING || TAB !== 'settings') return;
+  if (!p || READONLY || PEER_ASKING || TAB !== 'systems') return;
   if (!p.enabled || !p.host || (p.test && testAge(p.test) <= PEER_TEST_S)) return;
   if (PEER_ASK_NO && Date.now() - PEER_ASK_NO < 60000) return;
   PEER_ASKING = true;
@@ -360,7 +360,7 @@ async function testPeerIfOld() {
 setInterval(() => {
   /* So that its age goes on, and green ends when it should; not over what a
      button has said there meanwhile. */
-  if (SET && TAB === 'settings' && !document.hidden && $('setPeerResult').querySelector('.peer-age')) {
+  if (SET && TAB === 'systems' && !document.hidden && $('setPeerResult').querySelector('.peer-age')) {
     drawPeerResult();
   }
 }, 30000);
@@ -685,5 +685,6 @@ document.addEventListener('sd:trial', loadSettings);
    which every panel shows. */
 STATUS_AT_OPEN.then((d) => { if (d && d.trial && !TRIAL_ENDS) loadSettings(); });
 document.addEventListener('sd:tab', (e) => {
-  if (e.detail === 'settings') { loadSettings().then(testPeerIfOld); loadUpdate(); }
+  if (e.detail === 'settings') { loadSettings(); loadUpdate(); }
+  if (e.detail === 'systems') loadSettings().then(testPeerIfOld);
 });

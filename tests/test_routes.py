@@ -31,6 +31,9 @@ NO_CSRF = {
     ("POST", "/api/peer/v1/apply"),
     ("POST", "/api/peer/v1/event"),
     ("POST", "/api/peer/v1/moved"),
+    # Another system: a token, and a session counts for nothing
+    # (test_api_v1.py).
+    ("DELETE", "/api/v1/jobs/{job_id}"),
 }
 
 # Who else than the operator may send one that needs a session.
@@ -60,6 +63,8 @@ BODIES = {
     "/api/settings/users/password": {"name": "viewer",
                                      "password": "a-good-password"},
     "/api/settings/users/role": {"name": "viewer", "role": "admin"},
+    "/api/settings/tokens/add": {"name": "x", "scopes": ["monitor"],
+                                 "sources": "192.0.2.50"},
     "/api/settings/peer": {"enabled": True, "host": "192.0.2.3",
                            "name": "dns-03"},
     "/api/settings/ping": {"interval": 30, "targets": []},
@@ -215,7 +220,8 @@ def test_a_session_is_no_signature(sign_in, deployment):
         before = what_is(c, deployment.root)
         signed = [k for k in changing(c.app)
                   if k[1].startswith(peerapi.PREFIX)]
-        assert set(signed) == NO_CSRF - {("POST", "/login")}
+        assert set(signed) == NO_CSRF - {
+            ("POST", "/login"), ("DELETE", "/api/v1/jobs/{job_id}")}
         for method, path in signed:
             for headers in ({}, {"X-CSRF-Token": c.csrf}):
                 r = send(c, method, path, headers)
@@ -340,6 +346,16 @@ READS_FIELDS = {
     "/api/settings/users/add": {"name": TEXT, "password": TEXT, "role": TEXT},
     "/api/settings/users/password": {"name": TEXT, "password": TEXT},
     "/api/settings/users/role": {"name": TEXT, "role": TEXT},
+    "/api/settings/tokens/add": {"name": TEXT, "scopes": LIST,
+                                 "sources": TEXT, "days": WHOLE},
+    "/api/settings/tokens/revoke": {"name": TEXT},
+    "/api/settings/webhook/set": {"url": TEXT, "pin": TEXT},
+    **{f"/api/settings/webhook/{what}": {}
+       for what in ("secret", "test", "remove")},
+    "/api/settings/references/add": {"name": TEXT, "url": TEXT, "token": TEXT,
+                                     "pin": TEXT},
+    "/api/settings/references/remove": {"id": TEXT},
+    "/api/settings/references/auto": {"id": TEXT, "on": YES},
     "/api/settings/peer": {"enabled": YES, "host": TEXT, "name": TEXT},
     "/api/settings/peer/pair": {"host": TEXT, "port": (int, str),
                                 "secret": TEXT},
@@ -379,7 +395,7 @@ def test_a_field_of_the_wrong_type_is_an_answer_and_never_an_error(
     bad = []
     with sign_in("admin") as c:
         paths = {p for m, p in changing(c.app)
-                 if not p.startswith(peerapi.PREFIX)
+                 if not p.startswith((peerapi.PREFIX, "/api/v1/"))
                  and p not in ("/login", "/logout")}
         assert paths == set(READS_FIELDS)
 

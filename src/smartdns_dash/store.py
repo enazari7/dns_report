@@ -576,6 +576,15 @@ class Store:
                 for ev in self._open_rows(fingerprint)]
         return any(done)
 
+    def event_of(self, fingerprint: str, started_at: float) -> dict | None:
+        """One event, whatever its id is by now."""
+        rows = _events(self._event_rows(
+            "WHERE fingerprint = ? AND ABS(started_at - ?) < 0.002",
+            (fingerprint, started_at),
+            lambda e: e["fingerprint"] == fingerprint
+            and abs(e["started_at"] - started_at) < 0.002))
+        return rows[0] if rows else None
+
     def open_events(self) -> list[dict]:
         rank = {"critical": 0, "warning": 1}
         return _events(sorted(
@@ -1018,6 +1027,17 @@ class Store:
         params.append(int(limit))
         return self._read(sql, tuple(params))
 
+    # -- small things kept by name -------------------------------------
+    def get_meta(self, key: str) -> str | None:
+        got = self._query("SELECT value FROM meta WHERE key = ?", (key,))
+        return got[0]["value"] if got else None
+
+    def set_meta(self, key: str, value: str) -> bool:
+        """False: it could not be written."""
+        return self._exec(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+            (key, value)) is not None
+
     # -- traffic rollups -----------------------------------------------
     def log_position(self) -> dict | None:
         """How far the proxy's logs are counted, as add_traffic() was told.
@@ -1218,6 +1238,49 @@ class Store:
             "FROM traffic WHERE bucket >= ? GROUP BY client_ip "
             "ORDER BY (SUM(from_origin) + SUM(to_origin)) DESC LIMIT ?",
             (since, int(limit)))
+
+    # The same between two times, for /api/v1. The first bucket is the one
+    # that `t0` is in, the last the one before `t1`.
+    def traffic_between(self, t0: float, t1: float,
+                        client_ip: str = "") -> list[dict]:
+        since = int(t0 // BUCKET_SECONDS * BUCKET_SECONDS)
+        if client_ip:
+            return self._read(
+                "SELECT bucket, conns, problems, from_origin, to_origin "
+                "FROM traffic WHERE bucket >= ? AND bucket < ? "
+                "AND client_ip = ? ORDER BY bucket", (since, t1, client_ip))
+        return self._read(
+            "SELECT bucket, SUM(conns) AS conns, SUM(problems) AS problems, "
+            "SUM(from_origin) AS from_origin, SUM(to_origin) AS to_origin "
+            "FROM traffic WHERE bucket >= ? AND bucket < ? GROUP BY bucket "
+            "ORDER BY bucket", (since, t1))
+
+    CLIENTS_BY = {"bytes": "SUM(from_origin) + SUM(to_origin)",
+                  "conns": "SUM(conns)", "problems": "SUM(problems)"}
+
+    def clients_between(self, t0: float, t1: float, limit: int,
+                        by: str = "bytes") -> list[dict]:
+        since = int(t0 // BUCKET_SECONDS * BUCKET_SECONDS)
+        return self._read(
+            "SELECT client_ip, SUM(conns) AS conns, SUM(problems) AS problems, "
+            "SUM(from_origin) AS from_origin, SUM(to_origin) AS to_origin, "
+            "MAX(bucket) AS last_bucket "
+            "FROM traffic WHERE bucket >= ? AND bucket < ? GROUP BY client_ip "
+            f"ORDER BY {self.CLIENTS_BY[by]} DESC, client_ip LIMIT ?",
+            (since, t1, int(limit)))
+
+    def events_changed(self, since: float, limit: int) -> list[dict]:
+        """Events that began, ended or were acknowledged at `since` or
+        later, the earliest change first."""
+        def at(e: dict) -> float:
+            return max(e["started_at"], e["resolved_at"] or 0,
+                       e["acked_at"] or 0)
+        return _events(sorted(self._event_rows(
+            "WHERE MAX(started_at, COALESCE(resolved_at, 0), "
+            "COALESCE(acked_at, 0)) >= ? ORDER BY MAX(started_at, "
+            "COALESCE(resolved_at, 0), COALESCE(acked_at, 0)) LIMIT ?",
+            (since, int(limit)), lambda e: at(e) >= since),
+            key=at)[:int(limit)])
 
     def top_snis(self, hours: float = 6, limit: int = 15) -> list[dict]:
         since = int((time.time() - hours * 3600) // BUCKET_SECONDS

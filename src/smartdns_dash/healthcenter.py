@@ -38,6 +38,7 @@ from .checks import (
 )
 from .config import Config
 from .i18n import M, Msg
+from .references import References
 from .sources import dnsdist
 from .sources.dnsdist import DnsdistConsole
 from .sources.quiet import Quiet, Stopped
@@ -112,6 +113,7 @@ class HealthCenter:
         self._owed: dict[str, tuple[Check, float]] = {}
         self.ping_errors: Callable[[], dict] = dict
         self.ping_live: Callable[[], dict] = dict
+        self.references = References(cfg, store)
 
     def rename_ping_keys(self) -> None:
         """What a version before 1.9.5 left: an event that is open is not
@@ -257,7 +259,8 @@ class HealthCenter:
                     self.errors, self._ask, old.get("data") or {},
                     self.watched, self.applied_at(),
                     ping_errors=self.ping_errors(),
-                    ping_live=self.ping_live(), standing=_standing(old))
+                    ping_live=self.ping_live(), standing=_standing(old),
+                    references=self.references.said())
         try:
             result = check.look(look)
         except Stopped:
