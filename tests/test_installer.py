@@ -78,9 +78,16 @@ def test_the_unit_yields_to_dns_and_the_proxy():
     unit = (ROOT / "deploy" / "smartdns-dashboard.service").read_text()
     service = unit.split("[Service]")[1].split("[Install]")[0]
     settings = dict(re.findall(r"^(\w+)=(.*)$", service, flags=re.M))
-    wanted = {"Nice": "10", "CPUWeight": "20", "IOWeight": "20",
+    wanted = {"Nice": "10", "CPUWeight": "idle", "IOWeight": "20",
               "MemoryMax": "512M", "CPUQuota": "60%"}
     assert {k: settings.get(k) for k in wanted} == wanted
+    # A systemd before 252 ignores "idle" and keeps the weight above it; there
+    # the kernel is told directly, and a kernel without the switch is fine.
+    assert re.findall("^CPUWeight=(.*)$", service, flags=re.M) == [
+        "20", "idle"]
+    post = settings["ExecStartPost"]
+    assert post.startswith("-+/bin/sh -c 'if [ -e ")
+    assert post.count("/sys/fs/cgroup/system.slice/%n/cpu.idle") == 2
 
 
 def test_reinstalling_replaces_the_unit_and_reloads_systemd(

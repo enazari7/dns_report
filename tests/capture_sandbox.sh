@@ -140,7 +140,7 @@ while IFS= read -r line; do
   case "$line" in ''|'#'*|'['*) continue ;; esac
   key=${line%%=*}
   case "$key" in
-    Type|ExecStart|Restart|RestartSec|WorkingDirectory|StandardOutput|StandardError|SyslogIdentifier) continue ;;
+    Type|ExecStart|ExecStartPost|Restart|RestartSec|WorkingDirectory|StandardOutput|StandardError|SyslogIdentifier) continue ;;
     StateDirectory|RuntimeDirectory) line="$key=$UNIT" ;;
     Environment) case "$line" in *SMARTDNS_DASH_CONFIG*) continue ;; esac ;;
   esac
@@ -157,7 +157,7 @@ systemd-run --quiet --unit="$UNIT" "${props[@]}" "$PY" -m smartdns_dash -c "$W/c
 ST="$W/activity/status.json"
 for _ in $(seq 150); do [ "$(status "$ST" state)" = recording ] && break; sleep 0.2; done
 [ "$(status "$ST" state)" = recording ] || fail "the collector did not start recording"
-systemctl show "$UNIT.service" -p PrivateTmp -p ProtectHome -p MemoryMax -p CPUQuotaPerSecUSec -p Nice -p ProtectKernelTunables
+systemctl show "$UNIT.service" -p PrivateTmp -p ProtectHome -p MemoryMax -p CPUQuotaPerSecUSec -p Nice -p CPUWeight -p ProtectKernelTunables
 "$PY" -c "import json,sys; i=json.load(open(sys.argv[1]))['interfaces']; print('captures on', i['interfaces'], 'from', i['source'], i['addresses']); sys.exit('$VA' not in i['interfaces'])" "$ST" \
   || fail "$VA is not among the interfaces"
 
