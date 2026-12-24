@@ -175,6 +175,33 @@ def test_a_damaged_file_is_not_written_over_and_lets_nobody_in(cfg):
     assert path.read_text() == '{"users": [{"name": "x"'
 
 
+@pytest.mark.parametrize("field", ["epoch", "created", "hash", "disabled"])
+def test_a_user_without_a_field_is_damage_as_well(cfg, field):
+    users.Users(cfg).add("ann", PW, "admin")
+    path = pathlib.Path(users.path_of(cfg.path))
+    data = json.loads(path.read_text())
+    del data["users"][0][field]
+    path.write_text(json.dumps(data))
+    people = users.Users(cfg)
+    assert names(people) == {"admin": "operator", "viewer": "viewer"}
+    assert people.file.trouble
+
+
+def test_whoever_gets_the_role_logs_gets_a_password_long_enough(people, cfg,
+                                                                client):
+    people.add("ann", "8-chars!", "viewer")
+    for password in ("", "8-chars!"):
+        with pytest.raises(users.Refused):
+            people.set_role("ann", "logs", password)
+    assert names(people)["ann"] == "viewer"
+    people.do("role", "ann", "a-longer-password", "logs")
+    assert names(people)["ann"] == "logs"
+    assert sign_in(client, "ann", "a-longer-password")
+    # Any other role leaves it as it is.
+    people.set_role("ann", "admin")
+    assert sign_in(client, "ann", "a-longer-password")
+
+
 # --------------------------------------------------------------------------
 # sessions
 # --------------------------------------------------------------------------
@@ -328,6 +355,9 @@ def test_the_command_makes_changes_and_writes_them_down(cfg, tmp_path,
     assert run(cfg, "user", "add", "ann", "--role", "admin",
                "--password-file", str(f)) == 0
     assert run(cfg, "user", "role", "ann", "viewer") == 0
+    assert run(cfg, "user", "role", "ann", "logs", "--password-file",
+               str(f)) == 0
+    assert run(cfg, "user", "role", "ann", "viewer") == 0
     assert run(cfg, "user", "disable", "ann") == 0
     assert run(cfg, "user", "enable", "ann") == 0
     f.write_text("another-password\n")
@@ -348,7 +378,7 @@ def test_the_command_makes_changes_and_writes_them_down(cfg, tmp_path,
     assert ("cli/root", "user:add", "applied", "ann") in rows
     assert ("cli/root", "user:remove", "refused", "admin") in rows
     assert ("cli/root", "user:remove", "applied", "ann") in rows
-    assert len(rows) == 7
+    assert len(rows) == 9
     assert PW not in text and "scrypt$" not in text
 
 

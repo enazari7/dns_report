@@ -145,6 +145,8 @@ class Webhook:
                 self._state = json.loads(
                     (self.store and self.store.get_meta(KEY)) or "null")
                 self._state["out"], self._state["told"]  # noqa: B018
+                # It may have been down when the dashboard was stopped.
+                self._down = bool(self._state["since"])
             except (ValueError, TypeError, KeyError):
                 self._state = None
         if not self._state or self._state["for"] != hook["id"]:
@@ -251,11 +253,10 @@ class Webhook:
 
     def step(self, now: float | None = None) -> None:
         """Send what is due, one after the other."""
-        hook = self.current()
-        if not hook:
-            return
         for _ in range(AT_ONCE):
-            if self.stopping:
+            # Each time: it may be removed by now, or have another secret.
+            hook = self.current()
+            if self.stopping or not hook:
                 return
             at = now or time.time()
             with self._lock:
@@ -327,7 +328,9 @@ class Webhook:
             print(f"webhook: {why['en']}", flush=True)
         st.update(failed={"at": now, "why": why}, since=st["since"] or now)
         if down:
-            self._hold, self._down = now + WAITS[0], True
+            self._hold = now + WAITS[0]
+        if down or not one:         # a heartbeat refused: all of them are
+            self._down = True
         if one:
             one["next"] = now + WAITS[min(one["tries"], len(WAITS) - 1)]
             one["tries"] += 1

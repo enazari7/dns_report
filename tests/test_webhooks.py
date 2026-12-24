@@ -233,6 +233,39 @@ def test_when_it_is_back_nothing_waits_out_its_hour(hook, receiver):
     assert hook.view()["failed"] is None
 
 
+@pytest.mark.parametrize("restarted", [False, True])
+@pytest.mark.parametrize("answer", [401, 503])
+def test_nor_after_a_wrong_secret_or_a_restart(hook, receiver, cfg, answer,
+                                               restarted):
+    receiver.answer = answer
+    down(hook, "x", T0)
+    note(hook, T0)
+    for t in (0, 11, 45, 110, 420, 1330):
+        hook.step(T0 + t)
+    if restarted:
+        hook = webhooks.Webhook(cfg, hook.store)
+    receiver.answer = 200
+    receiver.got.clear()
+    for t in (1660, 1661):          # the heartbeat of that time
+        hook.step(T0 + t)
+    assert receiver.told == [("alert.opened", "service:x:down")]
+
+
+def test_nothing_goes_to_an_address_that_was_just_removed(hook, receiver):
+    for name in "xyz":
+        down(hook, name, T0)
+    note(hook, T0)
+    real = hook._post
+
+    def post(to, body):
+        why = real(to, body)
+        hook.remove()
+        return why
+    hook._post = post
+    hook.step(T0)
+    assert len(receiver.got) == 1
+
+
 def test_a_restart_forgets_nothing_and_repeats_nothing(hook, receiver, cfg):
     down(hook, "x", T0)
     note(hook, T0)
@@ -412,6 +445,23 @@ def test_a_slow_answer_has_one_limit_for_all_of_it(
     with pytest.raises(outbound.Failed) as e:
         hook.test()
     assert time.monotonic() - t < 2 and "within" in e.value.msg["en"]
+
+
+def test_all_addresses_of_a_name_have_one_limit_together(monkeypatch):
+    clock, given = [100.0], []
+    monkeypatch.setattr(outbound.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, port, **k: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", (f"203.0.113.{i}", port))
+        for i in range(1, 9)])
+
+    def connect(address, timeout):
+        given.append(timeout)
+        clock[0] += min(timeout, 2)
+        raise TimeoutError("timed out")
+    monkeypatch.setattr(socket, "create_connection", connect)
+    with pytest.raises(outbound.Failed):
+        outbound.ask("GET", "https://x.example/", timeout=5)
+    assert given == [5, 3, 1]
 
 
 def test_nobody_there(hook, receiver):

@@ -83,7 +83,9 @@ def _check(data: dict) -> None:
     for u in data["users"]:
         if not (isinstance(u["name"], str) and u["name"]
                 and isinstance(u["hash"], str) and u["role"] in ROLES
-                and isinstance(u["disabled"], bool)):
+                and isinstance(u["disabled"], bool)
+                and isinstance(u["epoch"], int)
+                and isinstance(u["created"], int | float)):
             raise ValueError("a user in it is not one")
         if u["name"] in names:
             raise ValueError("a user is in it twice")
@@ -247,9 +249,10 @@ class Users:
             self.set_password(name, password)
             return f"a new password; {over}"
         if what == "role":
-            was = self.set_role(name, role)
+            was = self.set_role(name, role, password)
             return (f"role {SAID[was['role']]['en']} -> "
-                    f"{SAID[_role(role)]['en']}; {over}")
+                    f"{SAID[_role(role)]['en']}"
+                    f"{', a new password' if password else ''}; {over}")
         if what == "remove":
             was = self.remove(name)
             return f"removed (role {SAID[was['role']]['en']}); {over}"
@@ -289,15 +292,21 @@ class Users:
             u.update(disabled=disabled, epoch=_next(u))
         return self._change(do, name)
 
-    def set_role(self, name: str, role: str) -> dict:
+    def set_role(self, name: str, role: str, password: str = "") -> dict:
+        """With a new password where the role asks for a longer one: how long
+        the one of now is, nobody knows."""
         role = _role(role)
+        hashed = ""
+        if password or least(role) > identity.MIN_PASSWORD:
+            _password(password, role)
+            hashed = auth.hash_password(password)
 
         def do(users: dict) -> None:
             u = users[name]
             if u["role"] == role:
                 raise Refused("same", f"{name} has this role already.",
                               f"{name} از قبل همین نقش را دارد.")
-            u.update(role=role, epoch=_next(u))
+            u.update(role=role, epoch=_next(u), hash=hashed or u["hash"])
         return self._change(do, name)
 
     def set_password(self, name: str, password: str) -> dict:

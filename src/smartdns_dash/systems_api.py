@@ -8,9 +8,12 @@ read-only account as well, which is not told where it is."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import re
 import ssl
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 
@@ -30,6 +33,12 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
     def not_while_updating() -> None:
         if busy := state.updating():
             raise HTTPException(409, busy)
+
+    @contextlib.contextmanager
+    def changing() -> Iterator[None]:
+        not_while_updating()
+        with oplock.held("api"):
+            yield
 
     # -- the tokens ----------------------------------------------------
     def fingerprint() -> str:
@@ -153,6 +162,10 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
     # -- the reference servers -----------------------------------------
     refs = state.references
     recent = shortcache.Recent(5)
+    # Another server may take its time: that is not to use up the threads
+    # that all of the dashboard shares.
+    comparing = ThreadPoolExecutor(1, "references")
+    going: dict[str, asyncio.Future] = {}
 
     @app.get("/api/references")
     def api_references(sess: dict = Depends(session)):
@@ -166,7 +179,17 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
             except SettingsError as exc:
                 return None, exc
         # Ten who press the button are one question to the other server.
-        got, why = await asyncio.to_thread(recent.get, id, work)
+        try:
+            key = refs.get(id)["id"]
+        except SettingsError as exc:
+            got, why = None, exc
+        else:
+            if key not in going:
+                going[key] = asyncio.get_running_loop().run_in_executor(
+                    comparing, recent.get, key, work)
+                going[key].add_done_callback(
+                    lambda _done: going.pop(key, None))
+            got, why = await asyncio.shield(going[key])
         if why:
             raise HTTPException(502, why.msg if sess.get("r") == "operator"
                                 else i18n.M(
@@ -190,9 +213,9 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
                 not_while_updating()
                 url = outbound.check_url(body.get("url") or "")
                 entry.detail = outbound.host_of(url)
-                with oplock.held("api"):
-                    return refs.add(name, url, body.get("token") or "",
-                                    body.get("pin") or "", entry.actor)
+                return refs.add(name, url, body.get("token") or "",
+                                body.get("pin") or "", entry.actor,
+                                held=changing)
             diff = await asyncio.to_thread(work)
             return {"references": await asyncio.to_thread(refs.view, True),
                     "diff": diff}

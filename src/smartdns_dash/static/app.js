@@ -1152,6 +1152,7 @@ const STR = {
   'us.askRemove': ['Remove %n? Whoever is signed in with it is out at once.', '%n حذف شود؟ هر کس با آن وارد شده همان لحظه بیرون می‌رود.'],
   'us.askDisable': ['Disable %n? Whoever is signed in with it is out at once. It can be enabled again.', '%n غیرفعال شود؟ هر کس با آن وارد شده همان لحظه بیرون می‌رود. بعداً می‌شود دوباره فعالش کرد.'],
   'us.askRole':   ['Make %n: %r? This user has to sign in again.', 'نقش %n بشود: %r؟ این کاربر باید دوباره وارد شود.'],
+  'us.askLogs':   ['This role needs a new password.', 'این نقش رمز تازه می‌خواهد.'],
   'us.askPassword': ['A new password for %n:', 'رمز تازه برای %n:'],
   'sy.never':     ['never', 'هرگز'],
   'sy.once':      ['Copy it now: it is shown this once.', 'همین حالا کپی‌اش کن: فقط همین یک بار نشان داده می‌شود.'],

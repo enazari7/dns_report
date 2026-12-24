@@ -381,6 +381,7 @@ def test_ten_that_ask_cost_what_one_does(api, monkeypatch):
     ("traffic?hours=5", "query"), ("traffic/clients/nobody", "query"),
     ("traffic/clients?limit=0", "query"),
     ("traffic/clients?limit=1001", "query"),
+    ("traffic/clients?limit=0000001009999999", "query"),
     ("traffic/clients?sort=client_ip", "query"),
     ("ping?hours=5", "query"), ("alerts?since=x", "query"),
     ("logs/search", "query"), ("logs/search?ip=x", "query"),
@@ -442,14 +443,25 @@ def test_what_changed_since_a_cursor(api):
             for a in r["changed"]] == [("service:x:down", True),
                                        ("disk:/", False)]
     assert int(r["next"]) > int(first["next"])
-    # One at a time comes to all of them as well.
-    at, seen = "0", set()
-    for _ in range(5):
+    # One at a time comes to all of them as well, by `next` as it is, also
+    # when many changed at one moment.
+    for i in range(3):
+        api.store.open_event(f"disk:/{i}", "disk", "warning", "/", {},
+                             now=later + 2)
+    at, seen = "0", []
+    for _ in range(6):
         api.app.state.api["kept"].clear()
-        r = c.get(f"/api/v1/alerts?since={at}&limit=1").json()
-        seen |= {a["fingerprint"] for a in r["changed"]}
-        at = str(int(r["next"]) + 1)
-    assert seen == {"service:x:down", "disk:/"}
+        r = c.get("/api/v1/alerts", params={"since": at, "limit": 1}).json()
+        seen += [a["fingerprint"] for a in r["changed"]]
+        at = r["next"]
+    assert seen == ["service:x:down", "disk:/", "disk:/0", "disk:/1",
+                    "disk:/2"]
+    # At the end it is a time again, a little before: what was written late
+    # is not missed.
+    assert at.isdigit() and int(at) == int((later + 2 - 5) * 1000)
+    for bad in ("1.5", "-1", "1.5-", "1-2", "9" * 16, "1.5-2-3"):
+        assert codes(c.get("/api/v1/alerts", params={"since": bad})) == (
+            422, "query"), bad
 
 
 # --------------------------------------------------------------------------
@@ -691,6 +703,60 @@ def test_a_tokens_address_gets_through_the_firewall(cfg):
     cfg.behind_proxy = False
     tokens.revoke("billing")
     assert firewall.systems(cfg) == []
+
+
+def test_an_expired_tokens_address_goes_from_the_firewall(api, monkeypatch):
+    dash, synced = api.app.state.dash, []
+    monkeypatch.setattr(dash, "firewall_sync",
+                        lambda cfg, actor: synced.append(actor))
+    api.token()
+    dash.look_at_tokens()
+    assert synced == []
+    with api.app.state.tokens.file.changing() as d:
+        d["tokens"][-1]["expires"] = int(time.time()) - 1
+    dash.look_at_tokens()
+    dash.look_at_tokens()
+    assert synced == ["dashboard"]
+
+
+def test_traffic_waits_for_its_turn_outside_the_shared_threads(
+        api, monkeypatch):
+    import asyncio
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    go, began = threading.Event(), threading.Event()
+
+    def slow(*_a, **_k):
+        began.set()
+        go.wait(20)
+        return []
+    monkeypatch.setattr(api.store, "traffic_between", slow)
+
+    async def two_threads():
+        asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(2))
+    api.own.portal.call(two_threads)
+    t, got = api.token(), []
+
+    async def call(ip):
+        import httpx
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(
+                api.app, client=(FAR, 1)), base_url="https://testserver",
+                headers={"Authorization": "Bearer " + t}) as c:
+            got.append((await c.get(
+                f"/api/v1/traffic/clients/{ip}")).status_code)
+    waiting = [api.own.portal.start_task_soon(call, f"192.0.2.{i}")
+               for i in range(1, 5)]
+    try:
+        assert began.wait(10)
+
+        async def another():
+            return await asyncio.wait_for(asyncio.to_thread(int, "7"), 5)
+        assert api.own.portal.call(another) == 7
+    finally:
+        go.set()
+        for w in waiting:
+            w.result(20)
+    assert got == [200] * 4
 
 
 def test_a_damaged_file_lets_nobody_in_and_is_not_written_over(cfg):

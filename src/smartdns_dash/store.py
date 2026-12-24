@@ -247,6 +247,12 @@ def _last_true(ev: dict) -> float:
     return ev["resolved_at"] or ev["last_seen"]
 
 
+def changed_at(event: dict) -> float:
+    """When it began, ended or was acknowledged, whichever was last."""
+    return float(max(event["started_at"], event["resolved_at"] or 0,
+                     event["acked_at"] or 0))
+
+
 class Store:
     """SQLite-backed history. Every method is failure-tolerant by design."""
 
@@ -1269,18 +1275,19 @@ class Store:
             f"ORDER BY {self.CLIENTS_BY[by]} DESC, client_ip LIMIT ?",
             (since, t1, int(limit)))
 
-    def events_changed(self, since: float, limit: int) -> list[dict]:
+    def events_changed(self, since: float, limit: int,
+                       told: int | None = None) -> list[dict]:
         """Events that began, ended or were acknowledged at `since` or
-        later, the earliest change first."""
-        def at(e: dict) -> float:
-            return max(e["started_at"], e["resolved_at"] or 0,
-                       e["acked_at"] or 0)
+        later, the earliest change first. `told`: of those at `since`, only
+        the ones with a higher id."""
+        first = -1 if told is None else told
+        at = ("MAX(started_at, COALESCE(resolved_at, 0), "
+              "COALESCE(acked_at, 0))")
         return _events(sorted(self._event_rows(
-            "WHERE MAX(started_at, COALESCE(resolved_at, 0), "
-            "COALESCE(acked_at, 0)) >= ? ORDER BY MAX(started_at, "
-            "COALESCE(resolved_at, 0), COALESCE(acked_at, 0)) LIMIT ?",
-            (since, int(limit)), lambda e: at(e) >= since),
-            key=at)[:int(limit)])
+            f"WHERE {at} > ? OR ({at} = ? AND id > ?) "
+            f"ORDER BY {at}, id LIMIT ?", (since, since, first, int(limit)),
+            lambda e: (changed_at(e), e["id"]) > (since, first)),
+            key=lambda e: (changed_at(e), e["id"]))[:int(limit)])
 
     def top_snis(self, hours: float = 6, limit: int = 15) -> list[dict]:
         since = int((time.time() - hours * 3600) // BUCKET_SECONDS

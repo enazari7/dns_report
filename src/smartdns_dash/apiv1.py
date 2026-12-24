@@ -26,11 +26,13 @@ import hashlib
 import ipaddress
 import json
 import queue
+import re
 import secrets
 import socket
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -43,7 +45,7 @@ from .config import Config
 from .shortcache import Recent
 from .sources import domains as dom
 from .state import AppState
-from .store import BUCKET_SECONDS
+from .store import BUCKET_SECONDS, changed_at
 from .systems import Tokens
 from .webhooks import alert, iso
 
@@ -52,6 +54,8 @@ DAY_S = 86400
 MOST_DAYS = 31
 # Requests that are looked at, or made to wait, at the same moment.
 AT_ONCE = 8
+# What /alerts gives as `next`: milliseconds, or a time and an event's number.
+SINCE = re.compile(r"([0-9]{1,15})|([0-9]{1,11}\.[0-9]{1,9})-([0-9]{1,15})")
 # Percent of the last 10 s in which some program waited for a processor.
 BUSY = 60.0
 # In clear text a token is taken from these only: a LAN, a tunnel, this
@@ -282,7 +286,9 @@ def register(app: FastAPI, cfg: Config, state: AppState, tokens: Tokens,
     once = auth.OncePer(60)
     kept, kept_traffic = Recent(5), Recent(60)
     often, seldom, long = Bucket(60, 30), Bucket(6, 3), Long()
-    one_at_a_time = threading.Lock()
+    # Not the threads that all of the dashboard shares: whoever waits there
+    # for a turn keeps the sign-in waiting.
+    one_at_a_time = ThreadPoolExecutor(1, "api-traffic")
     app.state.api = {"often": often, "seldom": seldom, "long": long,
                      "kept": kept}
     inside = [0]
@@ -365,8 +371,8 @@ def register(app: FastAPI, cfg: Config, state: AppState, tokens: Tokens,
 
     def number(got: dict, name: str, default: int, most: int) -> int:
         text = got.get(name, str(default))
-        if not (text.isascii() and text.isdigit() and 1 <= int(text[:9])
-                <= most):
+        if not (text.isascii() and text.isdigit() and len(text) < 10
+                and 1 <= int(text) <= most):
             raise ApiError(422, "query", f"{name} is a number from 1 to "
                            f"{most}.")
         return int(text)
@@ -531,32 +537,31 @@ def register(app: FastAPI, cfg: Config, state: AppState, tokens: Tokens,
         got = params(request, "since", "limit")
         limit = number(got, "limit", 100, 500)
         since = got.get("since", "0")
-        if not (since.isascii() and since.isdigit() and len(since) < 16):
+        # A time; or, in the middle of many, the last one that was told.
+        if not (m := SINCE.fullmatch(since)):
             raise ApiError(422, "query", "since is the `next` of an answer.")
+        at = float(m[2]) if m[2] else int(m[1]) / 1000
+        told = int(m[3]) if m[3] else None
 
         def make() -> dict:
-            rows = state.store.events_changed(int(since) / 1000, limit)
-            newest = max((max(e["started_at"], e["resolved_at"] or 0,
-                              e["acked_at"] or 0) for e in rows), default=0)
+            rows = state.store.events_changed(at, limit, told)
+            last = changed_at(rows[-1]) if rows else at if m[2] else 0
             # From a little before the last one: two changes at the same
             # moment are not told in the order they are written.
-            after = int((newest - 5) * 1000) if len(rows) < limit \
-                else int(newest * 1000)
+            after = f"{last!r}-{rows[-1]['id']}" if len(rows) == limit \
+                else str(max(int(m[1] or 0), int((last - 5) * 1000)))
             return {"open": [alert(e) for e in state.store.open_events()],
-                    "changed": [alert(e) for e in rows],
-                    "next": str(max(int(since), after))}
+                    "changed": [alert(e) for e in rows], "next": after}
         return await quick(request, ("alerts", since, limit), make)
 
     # -- traffic -------------------------------------------------------
     async def traffic(request: Request, t: dict, key: tuple, t0: int, t1: int,
                       make: Callable[[], dict]) -> Response:
         """At once for a day at most; more is a long query."""
-        def alone() -> dict:
-            with one_at_a_time:
-                return make()
         if t1 - t0 <= DAY_S:
-            return answer(request, await asyncio.to_thread(
-                kept_traffic.get, key, alone), 60)
+            return answer(request, await asyncio.get_running_loop()
+                          .run_in_executor(one_at_a_time, kept_traffic.get,
+                                           key, make), 60)
         return await wait_for(request, t, lambda _stop: make())
 
     def steps(got: dict) -> tuple[int, int]:

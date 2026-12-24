@@ -18,6 +18,7 @@ import re
 import socket
 import ssl
 import threading
+import time
 import urllib.parse
 from dataclasses import dataclass
 
@@ -131,8 +132,9 @@ def host_of(url: str) -> str:
     return u.netloc
 
 
-def _connect(host: str, port: int, https: bool, timeout: float
+def _connect(host: str, port: int, https: bool, until: float
              ) -> socket.socket:
+    """`until`: of time.monotonic(), for all of its addresses together."""
     try:
         found = [i[4][0] for i in socket.getaddrinfo(
             host, port, type=socket.SOCK_STREAM)]
@@ -145,7 +147,9 @@ def _connect(host: str, port: int, https: bool, timeout: float
             why = why or no
             continue
         try:
-            return socket.create_connection((addr, port), timeout)
+            if (left := until - time.monotonic()) <= 0:
+                raise TimeoutError("timed out")
+            return socket.create_connection((addr, port), left)
         except OSError as exc:
             last = exc
     if last is None:
@@ -178,7 +182,8 @@ def ask(method: str, url: str, headers: dict[str, str] | None = None,
     u = urllib.parse.urlsplit(check_url(url))
     https, host = u.scheme == "https", u.hostname or ""
     port = u.port or (443 if https else 80)
-    sock = _connect(host, port, https, timeout)
+    until = time.monotonic() + timeout
+    sock = _connect(host, port, https, until)
     # A read has a limit of its own; this is the one of them all.
     late = threading.Event()
 
@@ -188,7 +193,7 @@ def ask(method: str, url: str, headers: dict[str, str] | None = None,
             sock.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass
-    timer = threading.Timer(timeout, give_up)
+    timer = threading.Timer(max(0.1, until - time.monotonic()), give_up)
     timer.daemon = True
     timer.start()
     # No second connection by itself: that one would not be judged.

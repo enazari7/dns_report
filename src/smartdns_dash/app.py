@@ -201,7 +201,10 @@ def create_app(cfg: Config) -> FastAPI:
         anything: a live stream ends all the same. One os.stat() a second."""
         while True:
             await asyncio.sleep(1)
-            people.all()
+            try:
+                people.all()
+            except Exception as exc:  # noqa: BLE001 - the next look may work
+                print(f"users: {type(exc).__name__}: {exc}", flush=True)
 
     app = FastAPI(title="Smart DNS Dashboard", docs_url=None, redoc_url=None,
                   openapi_url=None, lifespan=lifespan,

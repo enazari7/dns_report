@@ -224,6 +224,73 @@ def test_the_viewer_compares_and_is_not_told_where(viewer_client, other):
     assert r.status_code == 502 and "203.0.113.80" not in r.text
 
 
+def test_a_reference_that_does_not_answer_holds_up_nothing_else(
+        viewer_client, other, monkeypatch, wait_for):
+    """However many ask: they wait for one question, and not in the threads
+    that the sign-in and everything else need."""
+    import asyncio
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    c = viewer_client
+    refs = c.app.state.dash.references
+    ids = [refs.add(n, URL, other.token(name=n))["id"] for n in "ABC"]
+    go, asked = threading.Event(), []
+
+    def slow(ref):
+        asked.append(ref["name"])
+        go.wait(20)
+        raise settings.SettingsError("does not answer", "x")
+    monkeypatch.setattr(references, "fetch", slow)
+
+    async def two_threads():
+        asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(2))
+    c.portal.call(two_threads)
+    got = []
+    people = [threading.Thread(target=lambda k=k: got.append(c.get(
+        "/api/references/diff", params={"id": k}).status_code))
+        for k in ids * 3]
+    try:
+        for p in people:
+            p.start()
+        wait_for(lambda: asked)
+        t = time.monotonic()
+
+        async def another():
+            return await asyncio.wait_for(asyncio.to_thread(int, "7"), 5)
+        assert c.portal.call(another) == 7
+        assert time.monotonic() - t < 5
+    finally:
+        go.set()
+        for p in people:
+            p.join(20)
+    assert got == [502] * 9 and sorted(asked) == ["A", "B", "C"]
+
+
+def test_nobody_waits_while_a_new_reference_is_asked(client, other,
+                                                     monkeypatch):
+    from smartdns_dash import oplock
+    real, free = references.fetch, []
+
+    def fetch(ref):
+        with oplock.held("user"):
+            free.append(True)
+        return real(ref)
+    monkeypatch.setattr(references, "fetch", fetch)
+    r = client.post("/api/settings/references/add", json={
+        "name": "A", "url": URL, "token": other.token()},
+        headers={"X-CSRF-Token": client.csrf})
+    assert r.status_code == 200 and free == [True]
+
+
+def test_nothing_stays_of_one_that_a_command_removed(refs, other, cfg):
+    refs.add("A", URL, other.token(name="a"))
+    refs.add("B", URL, other.token(name="b"))
+    references.References(cfg).remove("A")          # without the history
+    refs.diff("B")
+    assert list(json.loads(refs.store.get_meta("references"))) == [
+        refs.get("B")["id"]]
+
+
 def test_the_command_does_the_same(deployment, cfg, capsys, other,
                                    monkeypatch):
     from smartdns_dash import __main__ as main

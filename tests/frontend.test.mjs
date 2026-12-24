@@ -4276,6 +4276,14 @@ test('a token and a secret are shown once, and are gone when the place is left',
   assert.equal(p.run('SY_SAID.tk'), null);
 });
 
+test('the role logs asks for a new password, another role does not', () => {
+  const p = openPage();
+  p.run(`LANG = 'en'; SY.users = { users: [], min_password: { operator: 8, viewer: 8, logs: 12 } }; userAsk('role', 'ann', 'logs')`);
+  assert.match(p.run('SY_ASK.html()'), /needs a new password\. The password has at least 12 .*type="password"/s);
+  p.run("userAsk('role', 'ann', 'viewer')");
+  assert.doesNotMatch(p.run('SY_ASK.html()'), /password/);
+});
+
 test('the tokens say when they end and what they read, and the fingerprint is there for the other side', () => {
   const p = openPage();
   const soon = { ...TOKENS.tokens[0], id: 'x', name: 'portal', expires: 1 };
@@ -4294,10 +4302,12 @@ test('a comparison with a reference server says its own sentence and shows the o
   assert.match(p.$('prLast').innerHTML, /names only here: 2, only there: 1/);
   const [r] = await p.asked("void compareRef('r1')");
   assert.equal(r.path, '/api/references/diff?id=r1');
+  assert.equal(p.$('prGo').disabled, true, 'not twice at once');
   await r.reply({ id: 'r1', in_sync: true, same_file: false, message: { en: 'The same names.', fa: 'x' },
     my_name: 'A', their_name: 'DNS-A', my_count: 1, their_count: 1, only_mine: [], only_theirs: [],
     other_count: 3, other_lines: [{ name: 'a.example', here: 'a.example # <b>', there: 'a.example', group_here: 'g', group_there: null }] });
   const html = p.$('refOut').innerHTML;
+  assert.equal(p.$('prGo').disabled, false);
   assert.match(html, /The same names\./);
   assert.match(html, /a\.example # &lt;b&gt; {2}<i>@g<\/i>/);
   assert.match(html, /And 2 more/);

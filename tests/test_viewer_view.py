@@ -872,6 +872,25 @@ def test_what_another_viewer_looked_up_is_shown_as_well(asking):
     assert (row["target"], row["detail"]) == ("203.0.113.99", "at •••")
 
 
+def test_who_else_may_sign_in_is_not_shown(asking):
+    """Neither the names, nor the roles, nor who is disabled."""
+    app = asking.app
+    app.state.users.add("nightowl", "another-password", "admin")
+    app.state.users.add("view2", "another-password", "viewer")
+    for name, outcome, said in (
+            ("nightowl", "ok", "operator"),
+            ("nightowl", "failed", "this user is disabled"),
+            ("?", "failed", "unknown user name"), ("view2", "ok", "viewer")):
+        app.state.dash.store.audit(name, "login", outcome, detail=said)
+    app.state.dash.store.audit("nightowl", "logout", "ok")
+    for q in ({"action": "login"}, {"action": "logout"}, {}):
+        r = asking.get("/api/audit", params={"limit": 1000, **q})
+        assert "nightowl" not in r.text and "disabled" not in r.text
+        assert all(e["detail"] == "" for e in r.json()["entries"]
+                   if e["action"] == "login")
+    assert "view2" in asking.get("/api/audit").text
+
+
 def test_every_action_of_its_own_is_one_this_account_can_do(asking):
     """Written down by what it really does, one after the other."""
     from smartdns_dash import viewer

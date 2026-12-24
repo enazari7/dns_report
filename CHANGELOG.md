@@ -43,8 +43,8 @@ do not work, and nothing is sent; all of it is back after the next upgrade.
 
 ### DNS first
 - The dashboard now gets only the processor time that nothing else wants
-  (`CPUWeight=idle`). In a load test, the slowest 1% of DNS answers took as long as
-  without a dashboard.
+  (`CPUWeight=idle`). In a load test with a stand-in for the DNS server, another
+  system asking the API did not make DNS answers slower.
 
 ### Settings
 - Settings has three parts: **This server**, **Users and API** and **Other

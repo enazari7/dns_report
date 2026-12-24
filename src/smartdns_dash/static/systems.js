@@ -99,9 +99,10 @@ function drawUsers() {
   [...$('usRole').options].forEach((o) => { o.textContent = roleName(o.value); });
   drawRoleHint();
 }
+const least = (role) => t('us.min', { n: num(SY.users ? SY.users.min_password[role] : 8) });
 function drawRoleHint() {
-  const r = $('usRole').value, n = SY.users ? SY.users.min_password[r] : 8;
-  $('usRoleHint').textContent = `${{ operator: t('us.adminHint'), viewer: t('us.viewerHint'), logs: t('us.logsHint') }[r]} ${t('us.min', { n: num(n) })}`;
+  const r = $('usRole').value;
+  $('usRoleHint').textContent = `${{ operator: t('us.adminHint'), viewer: t('us.viewerHint'), logs: t('us.logsHint') }[r]} ${least(r)}`;
 }
 async function userDo(what, body) {
   SY.users = await post(`/api/settings/users/${what}`, body);
@@ -114,11 +115,12 @@ function userAsk(what, name, role) {
     sayIn('us', () => savedBox(what === 'enable' ? t('us.enabled', { n }) : t('us.ended', { n })));
   };
   if (what === 'enable') { go().catch((e) => wrongIn('us', e)); return; }
+  const field = (label) => `<label for="usNew">${label}</label>
+      <input id="usNew" type="password" size="20" dir="ltr" autocomplete="new-password">`;
   const words = {
     remove: () => t('us.askRemove', { n }), disable: () => t('us.askDisable', { n }),
-    role: () => t('us.askRole', { n, r: roleName(role) }),
-    password: () => `<label for="usNew">${t('us.askPassword', { n })}</label>
-      <input id="usNew" type="password" size="20" dir="ltr" autocomplete="new-password">`,
+    role: () => t('us.askRole', { n, r: roleName(role) }) + (role === 'logs' ? field(`${t('us.askLogs')} ${least(role)}`) : ''),
+    password: () => field(t('us.askPassword', { n })),
   }[what];
   const yes = { remove: () => t('us.remove'), disable: () => t('us.disable'), role: () => t('us.change'), password: () => t('us.reset') }[what];
   askFirst('us', words, go, yes, what !== 'password');
@@ -309,6 +311,7 @@ async function compareRef(id) {
   box.innerHTML = `<div class="card">${stateHtml('loading', t('peer.apiReading', { n: name }))}</div>`;
   $('peerRefs').scrollIntoView({ block: 'start' });
   const current = asking('ref-diff');
+  $('prGo').disabled = true;
   try {
     const d = await api('/api/references/diff?id=' + encodeURIComponent(id));
     if (!current()) return;
@@ -317,6 +320,7 @@ async function compareRef(id) {
   } catch (e) {
     if (current()) { LAST_REF = null; box.innerHTML = `<div class="card">${stateHtml('error', e.message)}</div>`; }
   }
+  if (current()) $('prGo').disabled = false;
   loadRefs();
 }
 let LAST_REF = null;

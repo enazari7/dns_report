@@ -39,6 +39,7 @@ from . import (
     references,
     resources,
     settings,
+    systems,
     update,
     webhooks,
 )
@@ -399,6 +400,8 @@ class AppState:
                          "peer-compared.json"), read_only)
         # The paired server that the last firewall_sync() let in.
         self._let_in: str | None = None
+        self._tokens = systems.Tokens(cfg)
+        self._token_sources = set(self._tokens.sources())
         self.peer_test: dict | None = None
         # The same, as it was last kept in a file: only to be shown.
         self._peer_test_kept = self._read_peer_test()
@@ -903,6 +906,7 @@ class AppState:
         while True:
             await asyncio.sleep(60)
             try:
+                await asyncio.to_thread(self.look_at_tokens)
                 if await asyncio.to_thread(self.references.due):
                     await asyncio.to_thread(self.references.nightly)
             except asyncio.CancelledError:
@@ -910,10 +914,19 @@ class AppState:
             except Exception as exc:  # noqa: BLE001 - the next one may work
                 print(f"reference servers: {exc}", flush=True)
 
+    def look_at_tokens(self) -> None:
+        """A token that has expired since the last look: its addresses have
+        no more business at the port."""
+        now = set(self._tokens.sources())
+        if self._token_sources - now:
+            self.firewall_sync(self.cfg, "dashboard")
+        self._token_sources = now
+
     async def _poll_webhook(self) -> None:
         while True:
             try:
-                if self.webhook.due():
+                if self.webhook.current() and await asyncio.to_thread(
+                        self.webhook.due):
                     await asyncio.to_thread(self.webhook.step)
             except asyncio.CancelledError:
                 raise

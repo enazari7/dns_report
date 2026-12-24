@@ -346,6 +346,12 @@ def _audit(f: Filter, d: dict) -> dict:
     for e in d.get("entries") or []:
         e = {**e, "actor_ip": ""}
         action, actor = str(e.get("action") or ""), str(e.get("actor") or "")
+        if action in ("login", "logout"):
+            # Who else may sign in, as what, and who is not let in any more,
+            # is for admins.
+            e.update(detail="")
+            if actor not in viewers:
+                e.update(actor=MARK, target="")
         if actor in viewers and action in OWN_ACTIONS:
             # What a viewer did: the name is the one they sent. What a probe
             # said may name an internal address: then none is shown.

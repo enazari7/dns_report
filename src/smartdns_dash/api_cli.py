@@ -208,14 +208,15 @@ def _reference(cfg, args, audit: Callable) -> int:
             # Not an option: those are seen by everybody on the machine.
             token = (getpass.getpass("Its token (sd1_...): ")
                      if sys.stdin.isatty() else sys.stdin.readline())
-        with oplock.held("api"):
-            if what == "add":
-                diff = refs.add(name, args.url, token, args.fingerprint,
-                                "cli")
-            elif what == "remove":
-                refs.remove(name)
-            else:
-                refs.set_auto(name, args.onoff == "on")
+        if what == "add":
+            diff = refs.add(name, args.url, token, args.fingerprint, "cli",
+                            held=lambda: oplock.held("api"))
+        else:
+            with oplock.held("api"):
+                if what == "remove":
+                    refs.remove(name)
+                else:
+                    refs.set_auto(name, args.onoff == "on")
     except (settings.SettingsError, oplock.Busy) as exc:
         print(f"{'not compared' if what == 'compare' else 'refused'}: "
               f"{i18n.pick(exc.msg)}", file=sys.stderr)

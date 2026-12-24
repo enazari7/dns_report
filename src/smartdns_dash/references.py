@@ -10,11 +10,13 @@ comparison went is a small value in the history database.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import secrets
 import threading
 import time
+from collections.abc import Callable
 
 from . import i18n, outbound, systems
 from .config import Config
@@ -134,9 +136,12 @@ class References:
 
     # -- changes, by an admin --------------------------------------------
     def add(self, name: str, url: str, token: str, pin: str = "",
-            by: str = "") -> dict:
+            by: str = "", held: Callable[[], contextlib.
+                                         AbstractContextManager]
+            = contextlib.nullcontext) -> dict:
         """Asked once before it is kept: a mistake shows now. The result of
-        that comparison."""
+        that comparison. `held()` is around the change alone: nobody waits
+        while the other server is asked."""
         name = systems.check_name(name)
         ref = {"id": secrets.token_hex(4), "name": name,
                "url": outbound.check_url(url).rstrip("/"),
@@ -154,7 +159,7 @@ class References:
                 "دسترسی domains:read ساخته می‌شود.")
         self._room(self.all(), name)
         diff = compare(self.cfg, fetch(ref), name)
-        with self.file.changing() as d:
+        with held(), self.file.changing() as d:
             self._room(d["references"], name)
             d["references"].append(ref)
         self._remember(ref, diff=diff)
@@ -213,7 +218,9 @@ class References:
                   gone: bool = False) -> None:
         if not self.store:
             return
-        got = self._results()
+        # Of those that a command removed nothing stays either.
+        there = {x["id"] for x in self.all()} | {ref["id"]}
+        got = {k: v for k, v in self._results().items() if k in there}
         r = got.pop(ref["id"], {})
         if day:
             r["day"] = day

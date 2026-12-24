@@ -32,11 +32,13 @@ def add_parser(sub) -> None:
     pw = u.add_parser("password", help="a new password; the user's sessions "
                                        "end")
     pw.add_argument("name")
-    for p in (ad, pw):
+    ro = u.add_parser("role", help="another role; the user's sessions end. "
+                                   "For the role logs it asks for a new "
+                                   "password")
+    for p in (ad, pw, ro):
         p.add_argument("--password-file", metavar="F",
                        help="read the password from the first line of F "
                             "('-': stdin) instead of asking")
-    ro = u.add_parser("role", help="another role; the user's sessions end")
     ro.add_argument("name")
     ro.add_argument("role", choices=["admin", "viewer", "logs"])
     for name, text in (
@@ -65,7 +67,8 @@ def run(cfg, args, audit: Callable) -> int:
         return _list(people, args.json)
     action, pw = f"user:{args.user_cmd}", ""
     name = args.name.strip()
-    if args.user_cmd in ("add", "password"):
+    if args.user_cmd in ("add", "password") or (
+            args.user_cmd == "role" and args.role == "logs"):
         # Before the lock: nothing has to wait until somebody has typed it.
         try:
             pw = read_password(args.password_file, name)

@@ -842,7 +842,7 @@ restart first, so that nothing comes in unseen.
 | POST | `/api/settings/users/disable` | operator, CSRF | `{"name"}` |
 | POST | `/api/settings/users/enable` | operator, CSRF | `{"name"}`. Sessions from before do not come back |
 | POST | `/api/settings/users/password` | operator, CSRF | `{"name", "password"}`. The user's sessions end, your own as well |
-| POST | `/api/settings/users/role` | operator, CSRF | `{"name", "role"}` |
+| POST | `/api/settings/users/role` | operator, CSRF | `{"name", "role", "password"}`. The password only, and always, for the role `logs`: it asks for a longer one |
 | GET | `/api/settings/tokens` | operator | The API tokens, never the token itself: `{tokens: [{id, name, scopes, from, created, expires, expired, by, last_used, last_from}], scopes, days, https, fingerprint}` (since 1.10.0) |
 | POST | `/api/settings/tokens/add` | operator, CSRF | `{"name", "scopes": ["monitor"], "sources": "192.0.2.50", "days": 365}`. Returns the same as the `GET` and the `token`, in this answer only |
 | POST | `/api/settings/tokens/revoke` | operator, CSRF | `{"name"}`. It stops working at once |
