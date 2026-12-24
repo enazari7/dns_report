@@ -4,6 +4,54 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.10.0]
+
+Users with roles, an API and a webhook for other systems, and comparing the
+domain list with a reference server.
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`.
+Nothing changes in dnsdist, unbound or sniproxy, and there are no new config keys.
+Your accounts go on as users with the same passwords, and nobody is signed out.
+The API, the webhook and the reference servers are off until you set them up.
+**Going back to 1.9.8** works: the accounts of config.ini sign in as before, with
+the passwords they have now. Users added since then cannot sign in there, tokens
+do not work, and nothing is sent; all of it is back after the next upgrade.
+
+### Users
+- Any number of users, each with a password and a role: **admin** (before: the
+  operator), **viewer** or **logs**. Add, remove, disable, a new password or
+  another role: in Settings -> Users and API, or with `smartdns-dashboard user`.
+- A user who is removed, disabled or changed is signed out at once, live pages too.
+- **A viewer sees more:** the addresses of both servers, the ping targets and how
+  the pair is connected. Still not: Logs, who may open the dashboard, users,
+  tokens and the webhook.
+
+### For other systems
+- **API** `/api/v1`, for reading only: health, alerts, traffic by address and the
+  activity log. One token for each system, with what it may read, from which
+  addresses and until when. `docs/API-v1.md` is the guide for developers, and the
+  dashboard serves the OpenAPI document.
+- **Webhook:** one address is told, signed, when a problem begins, gets worse or
+  is over, and every 5 minutes that this server is alive. What does not arrive is
+  tried again for 24 hours.
+
+### Reference servers
+- The domain list can be compared with that of another server with this dashboard
+  that is not the pair: names on one side only, and the same names on another
+  line. On demand, and once a night. It only reads; a difference is shown in Health
+  and is never a problem. That server needs 1.10.0 too.
+
+### DNS first
+- The dashboard now gets only the processor time that nothing else wants
+  (`CPUWeight=idle`). In a load test, the slowest 1% of DNS answers took as long as
+  without a dashboard.
+
+### Settings
+- Settings has three parts: **This server**, **Users and API** and **Other
+  systems**.
+- `smartdns-dashboard api` and `smartdns-dashboard user` do the same from the
+  command line.
+
 ## [1.9.8]
 
 The Overview shows how fast the network is, beside how good it is, and every rate

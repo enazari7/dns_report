@@ -17,7 +17,7 @@ recent past only. `grepq_limit` bounds how much is scanned, and a name's
 apparent first-seen time would walk forward as entries age out — which is why
 the domain registry exists. Since 1.7.0 the activity log keeps every DNS
 answer and proxied connection per address, when it is switched on, by root or
-by the operator in the Logs place: that was a privacy decision, and the owner
+by an admin in the Logs place: that was a privacy decision, and the owner
 made it (ARCHITECTURE §8). It has its own account, and an address is not a person.
 
 **The activity log stays on the server.** Days older than the fast window are
@@ -73,18 +73,18 @@ These are decisions, not gaps. Changing one is a design change.
   outbound HTTP, and the CSP forbids external origins.
 - **No agent on the clients.** Everything is inferred from what the server can
   already see.
-- **No multi-tenant model.** Three fixed accounts at most — the operator, a
-  read-only one and one for the activity log alone — and that is the whole of
-  it.
+- **No multi-tenant model.** Any number of users, but three fixed roles, and
+  everybody with a role sees the same server.
 
 ## Planned by the owner (next phase)
 
 Decided, not started. Keep current changes compatible with these.
 
-- **Machine API for other programs.** A token-authenticated, versioned JSON
-  API (e.g. `/api/v1/...`) separate from the browser session + CSRF flow, so a
-  billing panel, a bot or another server can read status/traffic and, with a
-  separate scope, request changes through the same guarded write path.
+- **Changes over the machine API.** Reading is there since 1.10.0
+  ([API-v1.md](API-v1.md)). Next: with a separate scope, changes through the
+  same guarded write path.
+- **The user's name next to an address**, from the system that gives the
+  addresses out.
 - **Viewing without SSH, from a web page or a proxy on another server.**
   Today: an SSH tunnel, or nginx on another server (README §4). Next:
   possibly a central page that aggregates

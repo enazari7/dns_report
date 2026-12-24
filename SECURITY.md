@@ -25,9 +25,11 @@ a proxy. There is no bounty; this is a small self-hosted tool.
 
 - Reaching any `/api/*` route, `/metrics`, or the write path without valid
   credentials.
-- Escalating from the **read-only** or the **logs** account to the operator, or
-  reading what an account is not shown: the activity log or the access settings
-  as the read-only account, anything but Logs as the logs account.
+- Escalating from the **viewer** or the **logs** role to an admin, or reading
+  what a role is not shown: the activity log, the users or the access settings
+  as a viewer, anything but Logs with the role logs.
+- Reading with an API token what its scopes do not name, or from an address
+  that is not in its list; changing anything at all with one.
 - Bypassing the guarded write path: writing `domains.txt` without a plan
   token, replaying a used plan, or regenerating config without the restart.
 - Writing or reading a file outside the configured paths — the backup-restore
@@ -45,8 +47,8 @@ a proxy. There is no bounty; this is a small self-hosted tool.
 
 ## What is out of scope
 
-- **Anything reachable only after authenticating as the operator.** That
-  account is intended to have root-equivalent power; that is the design, not a
+- **Anything reachable only after authenticating as an admin.** That
+  role is intended to have root-equivalent power; that is the design, not a
   bug.
 - Exposing the port to the internet with no `allow_ips`, no TLS and a weak
   password. `check`, the Settings panel and the login page warn about plain HTTP.
@@ -57,7 +59,7 @@ a proxy. There is no bounty; this is a small self-hosted tool.
   own** address. That is its purpose, it is off by default, and it reports
   nothing about any other address to an unauthenticated caller.
 - Denial of service by pointing `grepq_limit` or the port watcher at a busy
-  box. Both are operator-configurable and documented as costing CPU.
+  box. Both are configurable and documented as costing CPU.
 
 ## What the project already does
 
@@ -65,7 +67,10 @@ a proxy. There is no bounty; this is a small self-hosted tool.
 |---|---|
 | Password | scrypt, n=16384; never stored or logged in plaintext |
 | Session | HMAC-SHA256-signed token, HttpOnly, `SameSite=Lax`, `Secure` when the browser's connection is HTTPS. Ends when the user's password changes, and (since 1.9.2) when the user signs out: the token is refused from then on, also after a restart, and its live stream ends |
-| Role | inside the signed payload, so a cookie edit cannot grant operator. The read-only account sees no row of the audit log about the activity log (what was searched, exported or downloaded), nor (since 1.9.2) the addresses allowed to open the dashboard, the trusted proxy, the other server's connection details or this server's own addresses; it keeps the client addresses it needs to help a client |
+| Role | inside the signed payload, and compared with the user's role on every request, so neither an edited cookie nor an old one grants more. A viewer is not shown the addresses allowed to open the dashboard, the trusted proxy, the users, tokens and webhook, where the reference servers are, or the audit log's rows about these and about the activity log |
+| Users | (since 1.10.0) removing or disabling one, a new password or another role ends that user's sessions and live pages at once. Passwords have at least 8 characters, 12 for the role logs. Only admins manage users, never themselves out of the last admin; the names are not shown to anybody else |
+| API tokens | (since 1.10.0) 256 bits of randomness, shown once, kept as a SHA-256. A token needs a list of addresses, has an end, and works over plain HTTP only from a private address. It opens `/api/v1` and nothing else, to read; a session or a pairing does not open `/api/v1`. Requests are limited per token and answered only when the server has time |
+| Addresses that an admin types in | (since 1.10.0: webhook, reference servers) https, or http to a private address; never this machine itself, checked on the address that is connected to; redirects are not followed; a self-signed certificate is pinned by its SHA-256. Webhook messages are signed with HMAC-SHA256 over the time and the body |
 | CSRF | token bound to the session `jti`, required on every state-changing POST |
 | Login throttle | per source address (an IPv6 address by its /64), per name from that source, which only a sign-in of that same account clears, and per account from anywhere: many failures for one account slow it to one try a minute, except from where it signed in within the last 30 days (after a restart, as far back as the audit log goes); a clock that is set does not change a lockout; memory bounded. `X-Forwarded-For` trusted only from an allowed proxy. Failed logins and sign-outs are in the audit log |
 | Pre-auth gate | `allow_ips` enforced in middleware before authentication |
@@ -83,8 +88,8 @@ a proxy. There is no bounty; this is a small self-hosted tool.
 | Peer API | between the two dashboards of a pair, on the dashboard's own port: HMAC-SHA256 over method, path, time, nonce and body, with a 256-bit secret that never crosses the network; ±60 s, nonces used once, answers signed, 120 requests a minute per address; no session, no CSRF, and no other route takes a signature. Details below |
 | Peer SSH | only until the two are paired: `BatchMode=yes`, `IdentitiesOnly=yes`; only the commands listed below |
 | Metrics | aggregate series only; no per-client counters; refused without a token |
-| File modes | config 600, backups 700, history 700 and 600. Of config.ini the last 20 copies are kept (600); `--new-identity` deletes them all |
-| Activity log | off by default; the operator and an optional **logs** account read it, never the read-only one. That account is made by root on the command line, sees nothing else, and its sessions last 2 hours. The files are mode 600 in a folder of mode 700. Every search, export, download and change is in the audit log with what was asked |
+| File modes | config 600, users.json and systems.json beside it 600, backups 700, history 700 and 600. Of config.ini the last 20 copies are kept (600); `--new-identity` deletes them all |
+| Activity log | off by default; admins and the role **logs** read it, never a viewer. The role logs sees nothing else, and its sessions last 2 hours. An API token with the scope `logs` reads it too. The files are mode 600 in a folder of mode 700. Every search, export, download and change is in the audit log with what was asked |
 
 Tests for most of these live in `tests/test_app.py`, `tests/test_sessions.py`,
 `tests/test_viewer_view.py`, `tests/test_peer_api.py`, `tests/test_activity.py`
@@ -112,7 +117,7 @@ is no new port and no new listener. It allows exactly six calls:
 **Pairing** happens once, in Settings > The other server (or with
 `smartdns-dashboard peer pair`). The first server makes a random secret of
 256 bits and shows it once, with its address and port; it can be taken up
-once, within 15 minutes. The second server's operator types it in there, and
+once, within 15 minutes. The second server's admin types it in there, and
 that server says hello with it. Then both keep the pairing in `config.ini`
 (mode 600): the other's address, port, name and identity, and the secret,
 which is never shown again and never logged. Each puts the other's address on
@@ -176,10 +181,10 @@ The first command only matches a key made with `-C smartdns-dashboard`, as the
 README says; look at the file first if yours was made otherwise. Taking SSH out
 of the dashboard altogether is for a later release.
 
-## Hardening checklist for an operator
+## Hardening checklist
 
 - [ ] `bind = 127.0.0.1` unless you have a reason
-- [ ] a long random password; consider a separate read-only account for anyone
+- [ ] a long random password; a user of their own for everyone, as viewer for anyone
       who only needs to look
 - [ ] if the port is reachable from anywhere but loopback: a firewall or
       `allow_ips` decides who reaches it
