@@ -50,7 +50,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
     async def refuse(sess: dict, request: Request, why: str,
                      detail: M) -> None:
         who, ip = actor(sess, request)
-        path = request.url.path.removeprefix(cfg.root_path)
+        path = request.scope["path"].removeprefix(cfg.root_path)
         await asyncio.to_thread(
             state.store.audit, who, "logs", "refused",
             path.removeprefix("/api/")[:255], actor_ip=ip,

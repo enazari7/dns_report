@@ -36,6 +36,9 @@ _TOKEN = re.compile(r"sd1_([0-9a-f]{8})_([A-Za-z0-9_-]{43})")
 # How often the time a token was last used is written down.
 USED_EVERY_S = 300
 USED = "api_tokens_used"        # its key in the history's meta table
+# So long before a token expires that is said; and so long after, whoever still
+# sends it is told that it has, and does not find a closed door.
+SOON_S, HEARD_S = 14 * 86400, 30 * 86400
 
 
 class Refused(SettingsError):
@@ -102,6 +105,20 @@ def check_name(name: str) -> str:
     return name
 
 
+def _until(days: int) -> int:
+    if type(days) is not int or not 1 <= days <= MAX_DAYS:
+        raise Refused(f"A token is good for 1 to {MAX_DAYS} days.",
+                      "اعتبار توکن بین ۱ و ۳۶۵۰ روز است.")
+    return int(time.time() + days * 86400)
+
+
+def _named(data: dict, name: str) -> dict:
+    row = next((t for t in data["tokens"] if t["name"] == name), None)
+    if row is None:
+        raise Refused("There is no such token.", "چنین توکنی وجود ندارد.")
+    return row
+
+
 def digest(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -126,8 +143,9 @@ class Tokens:
         return [t for t in self.file.get()["tokens"] if t["expires"] > now]
 
     def known_address(self, addr: str) -> bool:
-        """Is it on the list of any token that still works?"""
-        return any(self.allowed(t, addr) for t in self.live())
+        """Is it on the list of any token that works, or did until lately?"""
+        return any(self.allowed(t, addr)
+                   for t in self.live(time.time() - HEARD_S))
 
     @staticmethod
     def allowed(token: dict, addr: str) -> bool:
@@ -138,14 +156,27 @@ class Tokens:
         ip = getattr(ip, "ipv4_mapped", None) or ip
         return any(_covers(a, ip) for a in token["from"])
 
-    def find(self, sent: str) -> dict | None:
-        """The token that this is, if it still works."""
+    def known(self, sent: str) -> dict | None:
+        """The token that this is, also when it has expired."""
         m = _TOKEN.fullmatch(sent)
         if not m:
             return None
         mine = digest(sent)
-        return next((t for t in self.live() if t["id"] == m[1]
+        return next((t for t in self.file.get()["tokens"] if t["id"] == m[1]
                      and hmac.compare_digest(t["sha256"], mine)), None)
+
+    def find(self, sent: str) -> dict | None:
+        """The token that this is, if it still works."""
+        t = self.known(sent)
+        return t if t and t["expires"] > time.time() else None
+
+    def ending(self, now: float | None = None) -> list[dict]:
+        """Those that expire soon (one for a few days: in the last quarter of
+        them), and those that have, until they are extended or revoked."""
+        now = time.time() if now is None else now
+        return [t for t in self.file.get()["tokens"] if t["expires"] - now
+                < min(SOON_S, (t["expires"] - t.get(
+                    "extended", t.get("created", 0))) / 4)]
 
     def sources(self) -> list[str]:
         """Every address that a working token may come from."""
@@ -161,9 +192,7 @@ class Tokens:
                 f"Choose at least one scope of: {', '.join(SCOPES)}.",
                 "دست‌کم یک دسترسی انتخاب کن: "
                 f"\u2066{', '.join(SCOPES)}\u2069")
-        if type(days) is not int or not 1 <= days <= MAX_DAYS:
-            raise Refused(f"A token is good for 1 to {MAX_DAYS} days.",
-                          "اعتبار توکن بین ۱ و ۳۶۵۰ روز است.")
+        until = _until(days)
         try:
             allow = expose.parse_addresses(sources, self.cfg.behind_proxy)
         except expose.TooWide as exc:
@@ -180,11 +209,9 @@ class Tokens:
                 "توکن بدون آدرس‌های مجاز ساخته نمی‌شود: از کجا وصل می‌شود؟")
         tid = secrets.token_hex(4)
         token = f"sd1_{tid}_{secrets.token_urlsafe(32)}"
-        now = time.time()
         row = {"id": tid, "name": name, "sha256": digest(token),
                "scopes": [s for s in SCOPES if s in scopes], "from": allow,
-               "created": int(now), "expires": int(now + days * 86400),
-               "by": by}
+               "created": int(time.time()), "expires": until, "by": by}
         with self.file.changing() as data:
             if any(t["name"] == name for t in data["tokens"]):
                 raise Refused(
@@ -198,12 +225,18 @@ class Tokens:
             data["tokens"].append(row)
         return token, row
 
+    def extend(self, name: str, days: int = DAYS) -> dict:
+        """The same token, good for `days` from now, also one that has
+        expired. The other system notices nothing."""
+        until = _until(days)
+        with self.file.changing() as data:
+            row = _named(data, name)
+            row.update(expires=until, extended=int(time.time()))
+        return dict(row)
+
     def revoke(self, name: str) -> dict:
         with self.file.changing() as data:
-            row = next((t for t in data["tokens"] if t["name"] == name), None)
-            if row is None:
-                raise Refused("There is no such token.",
-                              "چنین توکنی وجود ندارد.")
+            row = _named(data, name)
             data["tokens"].remove(row)
         return row
 

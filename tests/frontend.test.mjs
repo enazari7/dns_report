@@ -94,7 +94,7 @@ function openPage(opts = {}) {
     ResizeObserver: class { observe() {} disconnect() {} },
     fetch: (path, opts) => new Promise((resolve) => {
       requests.push({
-        path, method: (opts && opts.method) || 'GET',
+        path, method: (opts && opts.method) || 'GET', body: opts && opts.body,
         /* A string is sent as it is: a log, a diff. */
         async reply(body, status = 200) {
           const text = typeof body === 'string' ? body : JSON.stringify(body);
@@ -4429,6 +4429,33 @@ test('the answer to one question leaves another one, and whoever types elsewhere
   await second.reply({ ...TOKENS, tokens: [] });
   assert.ok(p.document.activeElement === p.$('tkName'));
   assert.equal(p.$('tkAsk').innerHTML, '');
+});
+
+test('a token is extended by the number of days that is in the box', async () => {
+  const p = systemsPage();
+  p.run("LANG = 'en'");
+  /* What is no number of days is not a year: the server refuses it. */
+  for (const [typed, days] of [['30', 30], [null, 365], ['0', 0], ['', 0]]) {
+    await click(p, 'tkList', '[data-tk-more]');
+    assert.match(p.$('tkAsk').innerHTML, /central[^]*required/);
+    assert.equal(p.$('tkAsk').querySelector('input').value, '365');
+    if (typed !== null) p.$('tkAsk').querySelector('input').value = typed;
+    const [r] = await p.asked(() => p.$('tkAsk').querySelector('form').fire('submit'));
+    assert.equal(r.path, '/api/settings/tokens/extend');
+    assert.deepEqual(JSON.parse(r.body), { name: 'central', days });
+    await r.reply(TOKENS);
+    assert.equal(p.$('tkAsk').innerHTML, '');
+    assert.match(p.$('tkOut').innerHTML, /good until/);
+  }
+});
+
+test('a webhook that would tell of nothing says why', () => {
+  const p = systemsPage();
+  p.run(`SY.hook = { set: true, url: 'https://c.example/h', pin: '', last_ok: null, waiting: 0, failed: null,
+    blind: { en: 'The history is switched off', fa: 'تاریخچه خاموش است' } }; drawHook()`);
+  assert.match(p.$('whNow').innerHTML, /alert error[^]*The history is switched off/);
+  p.run('SY.hook = { ...SY.hook, blind: null }; drawHook()');
+  assert.doesNotMatch(p.$('whNow').innerHTML, /alert error/);
 });
 
 test('a token that is revoked, or a webhook that is removed, takes its secret away', async () => {

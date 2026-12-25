@@ -29,13 +29,15 @@ from .alerts import SEVERITIES, UNTOLD
 from .config import Config
 from .i18n import M, Msg
 from .settings import SettingsError
-from .store import Store
+from .store import Store, Unreadable
 
 KEY = "webhook"                 # in the history's meta table
 HEARTBEAT_S = 300
 WAITS = (10, 30, 60, 300, 900, 3600)
 GIVE_UP_S = 86400
-MOST = 200                      # that wait; beyond it the oldest is dropped
+MOST = 200                      # that wait; what else there is, is told later
+LOST_S = 3600                   # so long an event may not be found
+UNREAD_S = 600                  # so long its own state may not be read
 AT_ONCE = 20                    # sent in one go
 TIMEOUT_S = 5
 FAILING = "webhook:failing"     # the event about itself is not sent
@@ -79,6 +81,10 @@ def _worse(a: str, than: str) -> bool:
     return order.get(a, 9) < order.get(than, 9)
 
 
+class NotYet(Exception):
+    """What is known of the webhook cannot be read just now."""
+
+
 class Webhook:
     def __init__(self, cfg: Config, store: Store | None = None):
         self.cfg, self.store = cfg, store
@@ -89,6 +95,8 @@ class Webhook:
         self._beat = 0.0            # when the next heartbeat is due
         self._hold = 0.0            # nothing is sent before this
         self._down = False          # nobody was there the last time
+        self._full = False          # MOST wait, and there is more to tell
+        self._unread = 0.0          # since when its state cannot be read
         self.stopping = False
 
     # -- what is set -----------------------------------------------------
@@ -98,6 +106,8 @@ class Webhook:
     def set(self, url: str, pin: str, by: str) -> str:
         """The secret, which is shown this once. What waited for another
         address is dropped, and what is open now is told anew."""
+        if why := self.blind():
+            raise SettingsError(why["en"], why["fa"])
         url, pin = outbound.check_url(url), outbound.check_pin(pin)
         secret = secrets.token_urlsafe(32)
         with self.file.changing() as d:
@@ -124,6 +134,27 @@ class Webhook:
             d["webhook"] = None
         return host
 
+    def blind(self) -> Msg | None:
+        """Why it would tell of no problem, and yet say every five minutes
+        that this server is alive."""
+        if not self.cfg.history_enabled:
+            return M(
+                "The history is switched off ([history] enabled in "
+                "config.ini): this server remembers no problems, so the "
+                "webhook would tell of none and still say that all is well.",
+                "تاریخچه خاموش است (enabled در بخش [history] فایل config.ini): "
+                "این سرور هیچ مشکلی را به یاد نمی‌آورد، پس وب‌هوک از هیچ مشکلی "
+                "خبر نمی‌دهد و باز هم می‌گوید همه چیز خوب است.")
+        if not self.cfg.alerts_enabled:
+            return M(
+                "Alerts are switched off ([alerts] enabled in config.ini): "
+                "the webhook would tell of no new problem and still say that "
+                "all is well.",
+                "هشدارها خاموش‌اند (enabled در بخش [alerts] فایل config.ini): "
+                "وب‌هوک از هیچ مشکل تازه‌ای خبر نمی‌دهد و باز هم می‌گوید همه "
+                "چیز خوب است.")
+        return None
+
     def view(self) -> dict:
         """For admins. The state is the running service's, or, from a
         command, what that has written down."""
@@ -131,19 +162,28 @@ class Webhook:
         if not hook:
             return {"set": False, "every_s": HEARTBEAT_S}
         with self._lock:
-            st = self._load(hook)
+            try:
+                st = self._load(hook)
+            except NotYet:
+                return {"set": True, "every_s": HEARTBEAT_S,
+                        "blind": self.blind(), "waiting": None,
+                        "last_ok": None, "failed": None, "since": None,
+                        **{k: hook[k] for k in ("url", "pin", "by",
+                                                "created")}}
             return {"set": True, "every_s": HEARTBEAT_S,
+                    "blind": self.blind(),
                     **{k: hook[k] for k in ("url", "pin", "by", "created")},
                     "waiting": len(st["out"]), "last_ok": st["last_ok"],
                     "failed": st["failed"], "since": st["since"]}
 
     # -- what there is to tell --------------------------------------------
     def _load(self, hook: dict) -> dict:
-        """What is known of this webhook. Called with the lock."""
+        """What is known of this webhook. Called with the lock. NotYet: that
+        cannot be read just now, and is not to be taken for nothing."""
         if self._state is None:
+            kept = self._kept()
             try:
-                self._state = json.loads(
-                    (self.store and self.store.get_meta(KEY)) or "null")
+                self._state = json.loads(kept or "null")
                 self._state["out"], self._state["told"]  # noqa: B018
                 # It may have been down when the dashboard was stopped.
                 self._down = bool(self._state["since"])
@@ -154,6 +194,21 @@ class Webhook:
                            "last_ok": None, "failed": None, "since": None}
             self._beat = self._hold = 0.0
         return self._state
+
+    def _kept(self) -> str | None:
+        """What was written down. A history that is off or broken has
+        nothing; one that is only busy is asked again, for UNREAD_S."""
+        if not self.store or not self.store.enabled:
+            return None
+        try:
+            with self.store.reading() as read:
+                got = read("SELECT value FROM meta WHERE key = ?", (KEY,))
+            return got[0]["value"] if got else None
+        except Unreadable:
+            self._unread = self._unread or time.monotonic()
+            if time.monotonic() - self._unread < UNREAD_S:
+                raise NotYet from None
+            return None
 
     def _save(self) -> None:
         """Called with the lock."""
@@ -172,31 +227,60 @@ class Webhook:
              ended: Callable[[str, float], dict | None],
              now: float | None = None) -> None:
         """After every look at what is wrong: what began, got worse or is
-        over since the last one. `ended(fingerprint, started_at)` is an
-        event that is not open."""
+        over since the last one. `ended(fingerprint, started_at)` is an event
+        that is not among the open ones.
+
+        `told` has what was told or waits. A problem that is not in it is told
+        at the next look, for as long as it is true: so what there is no room
+        for now, or was given up, is not forgotten."""
         hook = self.current()
         if not hook:
             return
         now = now or time.time()
         with self._lock:
-            st = self._load(hook)
+            try:
+                st = self._load(hook)
+            except NotYet:
+                return
             told, out = st["told"], []
             here = {_of(e): e for e in open_events
                     if e["fingerprint"] not in UNTOLD | {FAILING}}
+            room = MOST - len(st["out"])
+            full = False
             for key in [k for k in told if k not in here]:
-                was = told.pop(key)
+                if len(out) >= room:
+                    full = True
+                    break
+                was = told[key]
                 began, _, fingerprint = key.partition(" ")
-                if ev := ended(fingerprint, float(began)):
-                    out.append((key, "alert.resolved", {
-                        **ev, "id": was["id"],
-                        "resolved_at": ev["resolved_at"] or now}))
+                ev = ended(fingerprint, float(began))
+                if ev is None or not ev["resolved_at"]:
+                    # Not found, or open after all: a read did not work, and
+                    # the next may. After an hour it is not there any more.
+                    if now - was.setdefault("lost", now) > LOST_S:
+                        del told[key]
+                        self._written = False
+                    continue
+                del told[key]
+                out.append((key, "alert.resolved", {**ev, "id": was["id"]}))
             for key, ev in here.items():
                 was = told.get(key)
-                if was and was["severity"] == ev["severity"]:
+                # Worse in its severity, or in what the store takes for worse
+                # and has told again: one more address, say, or a token that
+                # has not only little time left but none.
+                at = ev.get("worse_at")
+                worse = was is not None and (
+                    _worse(ev["severity"], was["severity"])
+                    or (at or 0) > (was.get("worse_at") or 0))
+                if was and not worse and was["severity"] == ev["severity"]:
+                    was.pop("lost", None)
+                    continue
+                if len(out) >= room and (was is None or worse):
+                    full = True
                     continue
                 told[key] = {"id": was["id"] if was else ev["id"],
-                             "severity": ev["severity"]}
-                if was is None or _worse(ev["severity"], was["severity"]):
+                             "severity": ev["severity"], "worse_at": at}
+                if was is None or worse:
                     out.append((key, "alert.escalated" if was
                                 else "alert.opened",
                                 {**ev, "id": told[key]["id"]}))
@@ -206,7 +290,10 @@ class Webhook:
                 st["out"].append({
                     "of": key, "tries": 0, "next": now, "at": now,
                     "body": self._delivery(event, alert(ev), now)})
-            del st["out"][:-MOST]
+            if full and not self._full:
+                print(f"webhook: {MOST} messages wait; what else there is to "
+                      "tell is told when there is room", flush=True)
+            self._full = full
             if out or not self._written:
                 self._save()
 
@@ -260,9 +347,12 @@ class Webhook:
                 return
             at = now or time.time()
             with self._lock:
-                st = self._load(hook)
-                self._drop_old(st, at)
-                one = self._next(st, at)
+                try:
+                    st = self._load(hook)
+                    self._drop_old(st, at)
+                    one = self._next(st, at)
+                except NotYet:          # it is alive all the same
+                    st = one = None
                 beat = (one is None and _is(self._beat, at)
                         and _is(self._hold, at))
             if one is None and not beat:
@@ -282,7 +372,9 @@ class Webhook:
             except Exception as exc:  # noqa: BLE001 - said, and tried again
                 why, down = M(type(exc).__name__, type(exc).__name__), True
             with self._lock:
-                if st is not self._state:
+                if st is None and down:
+                    self._hold = at + WAITS[0]
+                if st is None or st is not self._state:
                     return                      # another address by now
                 self._went(st, one, why, down, at)
 
@@ -299,18 +391,28 @@ class Webhook:
         return None
 
     def _drop_old(self, st: dict, now: float) -> None:
+        """What is still wrong then is told anew (note()); and an end whose
+        beginning goes, goes with it."""
         old = [d for d in st["out"] if now - d["at"] > GIVE_UP_S]
-        if old:
-            st["out"] = [d for d in st["out"] if d not in old]
-            print(f"webhook: {len(old)} message(s) were not received within "
-                  "24 hours and are dropped", flush=True)
-            self._save()
+        if not old:
+            return
+        never = {d["of"] for d in old if d["body"]["event"] == "alert.opened"}
+        for d in old:
+            st["told"].pop(d["of"], None)
+        gone = {d["body"]["id"] for d in old}
+        before = len(st["out"])
+        st["out"] = [d for d in st["out"] if d["of"] not in never
+                     and d["body"]["id"] not in gone]
+        print(f"webhook: {before - len(st['out'])} message(s) were not "
+              "received within 24 hours and are dropped; what is still wrong "
+              "is told anew", flush=True)
+        self._save()
 
     def _went(self, st: dict, one: dict | None, why: Msg | None, down: bool,
               now: float) -> None:
         if why is None:
             if one:
-                st["out"].remove(one)
+                st["out"] = [d for d in st["out"] if d is not one]
             if self._down:
                 # It is back: what waits, perhaps for an hour, goes now.
                 for d in st["out"]:
@@ -342,7 +444,10 @@ class Webhook:
         if not hook:
             return None
         with self._lock:
-            st = self._load(hook)
+            try:
+                st = self._load(hook)
+            except NotYet:
+                return None
             if not st["since"] or (now or time.time()) - st[
                     "since"] < FAILING_S:
                 return None

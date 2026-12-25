@@ -16,7 +16,7 @@ Or without make:
 python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt -c constraints.txt   # the versions servers run
 pip install -e ".[dev]"
-pytest -q                           # plain pytest - exactly what CI runs
+pytest -q                           # plain pytest; CI runs the same, four files at a time
 ruff check src tests
 ```
 

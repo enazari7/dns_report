@@ -80,13 +80,13 @@ function drawAsk() {
     if (!box) return;
     const a = SY_ASK && SY_ASK.card === card ? SY_ASK : null;
     /* What was typed belongs to its own question. */
-    const typed = a && box.asks === a && box.querySelector('input') ? box.querySelector('input').value : '';
+    const typed = a && box.asks === a && box.querySelector('input') ? box.querySelector('input').value : null;
     box.asks = a;
     if (!a) { box.innerHTML = ''; return; }
     box.innerHTML = `<form class="alert ${a.danger ? 'warn' : 'info'} asks">${a.html()}
       <span class="btn-line"><button type="submit" data-ask="yes" class="${a.danger ? 'danger' : 'primary'}">${a.yes()}</button>
       <button type="button" data-ask="no">${t('set.cancel')}</button></span></form>`;
-    if (box.querySelector('input')) box.querySelector('input').value = typed;
+    if (typed !== null) box.querySelector('input').value = typed;
     const lock = () => box.querySelectorAll('button').forEach((b) => { b.disabled = !!a.busy; });
     lock();
     box.querySelector('form').addEventListener('submit', async (e) => {
@@ -221,7 +221,8 @@ function drawTokens() {
       ${cell(t('tk.used'), k.last_used ? `${when(k.last_used)}<br>${mono(k.last_from)}` : t('sy.never'))}
       ${cell(t('tk.until'), k.expired ? pill('warn', t('tk.expired'))
     : `${when(k.expires)}${k.expires < soon ? ` ${pill('warn', t('tk.soon'))}` : ''}`)}
-      <td class="acts"><button class="danger" data-tk="${esc(k.name)}">${t('tk.revoke')}</button></td></tr>`).join('');
+      <td class="acts"><button data-tk-more="${esc(k.name)}">${t('tk.extend')}</button>
+        <button class="danger" data-tk="${esc(k.name)}">${t('tk.revoke')}</button></td></tr>`).join('');
   patch(box, (d.trouble ? alertBox('error', esc(d.trouble)) : '') + (rows
     ? `<table class="t cards"><thead><tr><th>${t('us.name')}</th><th>${t('tk.scopesCol')}</th><th>${t('tk.from')}</th>
       <th>${t('tk.used')}</th><th>${t('tk.until')}</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
@@ -239,6 +240,18 @@ function drawTokens() {
 }
 if ($('tkList')) {
   $('tkList').addEventListener('click', (e) => {
+    const more = e.target.closest('button[data-tk-more]');
+    if (more) {
+      const name = more.dataset.tkMore;
+      askFirst('tk', () => `<label for="tkMore">${t('tk.askExtend', { n: mono(name) })}</label>
+        <input id="tkMore" type="number" min="1" max="3650" dir="ltr" inputmode="numeric" required value="${SY.tokens.days}">`, async (typed) => {
+        SY.tokens = await post('/api/settings/tokens/extend', { name, days: Number(typed) });
+        drawTokens();
+        const now = SY.tokens.tokens.find((k) => k.name === name);
+        sayIn('tk', () => savedBox(t('tk.extended', { n: mono(name), t: now ? when(now.expires) : '' })));
+      }, () => t('tk.extend'), false);
+      return;
+    }
     const b = e.target.closest('button[data-tk]');
     if (!b) return;
     const name = b.dataset.tk;
@@ -278,7 +291,7 @@ function drawHook() {
       <dt>${t('wh.url')}</dt><dd>${mono(h.url)}</dd>
       ${h.pin ? `<dt>${t('sy.pin')}</dt><dd>${mono(h.pin)}</dd>` : ''}
       <dt>${t('wh.last')}</dt><dd>${h.last_ok ? when(h.last_ok) : t('wh.notYet')}</dd>
-      <dt>${t('wh.waiting')}</dt><dd>${num(h.waiting)}</dd></dl>${why}
+      <dt>${t('wh.waiting')}</dt><dd>${h.waiting === null ? '–' : num(h.waiting)}</dd></dl>${h.blind ? alertBox('error', esc(msg(h.blind))) : ''}${why}
     <div class="btn-line"><button data-wh="test">${t('wh.test')}</button>
       <button data-wh="secret">${t('wh.newSecret')}</button>
       <button data-wh="remove" class="danger">${t('us.remove')}</button></div>`);

@@ -208,9 +208,10 @@ def test_the_waits_get_longer_and_after_a_day_it_is_given_up(
     note(hook, T0)
     tries, now = [], T0
     while now < T0 + 90000:
-        n = len(receiver.events)
+        n = len(receiver.got)
         hook.step(now)
-        if len(receiver.events) > n:
+        if any(json.loads(b)["event"] != "heartbeat"
+               for _h, b in receiver.got[n:]):
             tries.append(round(now - T0))
         now += 10
     assert tries[:7] == [0, 10, 40, 100, 400, 1300, 4900]
@@ -218,6 +219,107 @@ def test_the_waits_get_longer_and_after_a_day_it_is_given_up(
     assert len({e["id"] for e in receiver.events}) == 1
     assert hook.view()["waiting"] == 0
     assert "24 hours" in capsys.readouterr().out
+    # It is still there, and nobody has heard of it: told anew.
+    receiver.answer = 200
+    receiver.got.clear()
+    for t in (90000, 90010):
+        note(hook, T0 + t)
+        hook.step(T0 + t)
+    assert receiver.told == [("alert.opened", "service:x:down")]
+
+
+def test_no_end_comes_of_what_nobody_heard_the_beginning_of(hook, receiver):
+    receiver.answer = 200
+    down(hook, "known", T0 - 10)
+    note(hook, T0 - 10)
+    hook.step(T0 - 10)
+    receiver.got.clear()
+    receiver.answer = 400
+    down(hook, "x", T0)
+    note(hook, T0)
+    hook.step(T0)
+    for name in ("x", "known"):
+        up(hook, name, T0 + 80000)
+    note(hook, T0 + 80000)
+    hook.step(T0 + 86500)           # the beginning of x is given up
+    receiver.answer = 200
+    receiver.got.clear()
+    for t in (90200, 90210):
+        note(hook, T0 + t)
+        hook.step(T0 + t)
+    assert receiver.told == [("alert.resolved", "service:known:down")]
+
+
+def test_one_more_part_of_a_problem_is_told(hook, receiver):
+    def parts(*keys, t):
+        hook.store.open_event("p", "x", "warning", "p", {"en": "", "fa": ""},
+                              now=t, parts=[{"key": k, "severity": "warning",
+                                             "detail": {"en": k, "fa": k}}
+                                            for k in keys])
+        note(hook, t)
+        hook.step(t)
+        return [e for e, _ in receiver.told]
+    assert parts("a", t=T0) == ["alert.opened"]
+    assert parts("a", t=T0 + 10) == ["alert.opened"]
+    assert parts("a", "b", t=T0 + 20) == ["alert.opened", "alert.escalated"]
+    assert parts("a", "b", t=T0 + 30) == ["alert.opened", "alert.escalated"]
+    assert parts("b", t=T0 + 40) == ["alert.opened", "alert.escalated"]
+
+
+def test_notes_that_cannot_be_read_at_the_start_are_not_lost(
+        cfg, hook, receiver, monkeypatch):
+    down(hook, "x", T0)
+    down(hook, "y", T0)
+    note(hook, T0)
+    hook.step(T0)
+    for name in ("x", "y"):
+        up(hook, name, T0 + 5)
+    receiver.got.clear()
+    again = webhooks.Webhook(cfg, hook.store)
+    path = hook.store.path
+    monkeypatch.setattr(hook.store, "path", path + ".busy")
+    note(again, T0 + 10)
+    again.step(T0 + 10)
+    assert again.failing() is None and again.view()["waiting"] is None
+    # It says that it is alive, and nothing else.
+    assert [json.loads(b)["event"] for _h, b in receiver.got] == ["heartbeat"]
+    again.step(T0 + 11)
+    assert len(receiver.got) == 1
+    receiver.got.clear()
+    monkeypatch.setattr(hook.store, "path", path)
+    note(again, T0 + 20)
+    again.step(T0 + 20)
+    assert sorted(receiver.told) == [("alert.resolved", "service:x:down"),
+                                     ("alert.resolved", "service:y:down")]
+    # Not for ever: then it begins anew, and at least says that it is alive.
+    again = webhooks.Webhook(cfg, hook.store)
+    monkeypatch.setattr(hook.store, "path", path + ".busy")
+    monkeypatch.setattr(webhooks, "UNREAD_S", 0)
+    receiver.got.clear()
+    again.step(T0 + 30)
+    assert len(receiver.got) == 1
+
+
+def test_a_failed_read_ends_nothing_and_loses_no_end(hook, receiver):
+    down(hook, "x", T0)
+    note(hook, T0)
+    hook.step(T0)
+    ev, = hook.store.open_events()
+    # Neither the list nor the event could be read; then only the list.
+    hook.note([], lambda *_a: None, T0 + 5)
+    hook.note([], lambda *_a: ev, T0 + 10)
+    hook.step(T0 + 10)
+    assert receiver.told == [("alert.opened", "service:x:down")]
+    up(hook, "x", T0 + 20)
+    note(hook, T0 + 20)
+    hook.step(T0 + 20)
+    assert receiver.told[1:] == [("alert.resolved", "service:x:down")]
+    # One that is really gone is not looked for for ever.
+    down(hook, "y", T0 + 30)
+    note(hook, T0 + 30)
+    for t in (40, 4000):
+        hook.note([], lambda *_a: None, T0 + t)
+    assert hook._state["told"] == {}
 
 
 def test_when_it_is_back_nothing_waits_out_its_hour(hook, receiver):
@@ -327,6 +429,46 @@ def test_so_many_wait_and_no_more(hook, receiver):
     before = len(receiver.got)
     hook.step(T0)                   # nobody there: one try, not all of them
     assert len(receiver.got) == before + 1
+    # Those that there was no room for are not lost: they come after.
+    up(hook, "s3", T0 + 20)
+    receiver.answer = 200
+    receiver.got.clear()
+    for i in range(20):
+        note(hook, T0 + 30 + i)
+        assert hook.view()["waiting"] <= webhooks.MOST
+        hook.step(T0 + 30 + i)
+    opened = [f for e, f in receiver.told if e == "alert.opened"]
+    assert len(opened) == len(set(opened)) >= webhooks.MOST + 19
+    assert receiver.told.index(("alert.opened", "service:s3:down")) < (
+        receiver.told.index(("alert.resolved", "service:s3:down"))
+    ) if "service:s3:down" in opened else True
+
+
+def test_one_that_was_dropped_while_it_was_sent_does_no_harm(hook, receiver):
+    down(hook, "x", T0)
+    note(hook, T0)
+    real = hook._post
+
+    def post(to, body):
+        hook._state["out"].clear()
+        return real(to, body)
+    hook._post = post
+    hook.step(T0)
+    assert hook.view()["last_ok"] == T0
+
+
+@pytest.mark.parametrize("off", ["history_enabled", "alerts_enabled"])
+def test_it_is_not_set_where_it_would_tell_of_nothing(
+        cfg, receiver, loopback_ok, monkeypatch, off):
+    h = webhooks.Webhook(cfg)
+    h.set(receiver.url, "", "admin")
+    assert h.view()["blind"] is None
+    # Switched off later: that is said where it is looked at.
+    monkeypatch.setattr(cfg, off, False)
+    assert "switched off" in h.view()["blind"]["en"]
+    with pytest.raises(settings.SettingsError) as e:
+        h.set(receiver.url, "", "admin")
+    assert "switched off" in e.value.msg["en"]
 
 
 def test_an_event_says_that_nothing_is_received(hook, receiver):
@@ -462,6 +604,21 @@ def test_all_addresses_of_a_name_have_one_limit_together(monkeypatch):
     with pytest.raises(outbound.Failed):
         outbound.ask("GET", "https://x.example/", timeout=5)
     assert given == [5, 3, 1]
+
+
+def test_looking_up_the_name_has_that_limit_too(monkeypatch):
+    """The DNS server that this one asks may be itself, and down."""
+    go = threading.Event()
+    monkeypatch.setattr(socket, "getaddrinfo",
+                        lambda *_a, **_k: go.wait(20) and [])
+    t = time.monotonic()
+    try:
+        with pytest.raises(outbound.Failed) as e:
+            outbound.ask("GET", "https://x.example/", timeout=0.3)
+        assert time.monotonic() - t < 5 and e.value.down
+        assert "not found in time" in e.value.msg["en"]
+    finally:
+        go.set()
 
 
 def test_nobody_there(hook, receiver):

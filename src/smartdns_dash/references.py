@@ -62,12 +62,13 @@ def fetch(ref: dict) -> str:
     except (ValueError, KeyError, RecursionError):
         code = text = ""
     en, fa = {
-        "token": ("It does not know this token: wrong, revoked or expired.",
-                  "این توکن را نمی‌شناسد: اشتباه، باطل یا منقضی است."),
+        "token": ("It does not take this token: wrong, revoked or expired.",
+                  "این توکن را نمی‌پذیرد: اشتباه، باطل یا منقضی است."),
         "address": ("It does not take this token from this server. There, "
-                    "this server's address has to be in the token's list.",
+                    "this server's address has to be in the token's list, "
+                    "and the token must not have expired.",
                     "این توکن را از این سرور نمی‌پذیرد. آنجا آدرس این سرور باید "
-                    "در فهرست توکن باشد."),
+                    "در فهرست توکن باشد و توکن منقضی نشده باشد."),
         "https": ("It takes a token over https only.",
                   "توکن را فقط با https می‌پذیرد."),
         "scope": ("This token may not read the domain list: it needs the "
@@ -83,7 +84,7 @@ def fetch(ref: dict) -> str:
         f"answered {got.status}).",
         f"آنجا داشبوردی با نسخهٔ 1.10.0 یا جدیدتر نیست (جواب داد "
         f"{got.status})."))
-    if code == "address" and text:
+    if code in ("address", "token") and text:
         said_by_it = i18n.plain(text)["en"][:200]
         en, fa = f"{en} ({said_by_it})", f"{fa} ({i18n.ltr(said_by_it)})"
     raise SettingsError(en, fa)
@@ -123,6 +124,8 @@ class References:
         self.cfg, self.store = cfg, store
         self.file = systems.kept(cfg.path)
         self._lock = threading.Lock()       # one comparison at a time
+        # id -> the night it was asked in, also when that cannot be written.
+        self._asked: dict[str, str] = {}
 
     def all(self) -> list[dict]:
         return self.file.get()["references"]
@@ -195,6 +198,8 @@ class References:
         """Now. `day`: the one that nobody asked for."""
         ref = self.get(key)
         with self._lock:
+            if day:
+                self._asked[ref["id"]] = day
             try:
                 got = compare(self.cfg, fetch(ref), ref["name"])
             except peermod.PeerError as exc:        # our own list
@@ -271,7 +276,8 @@ class References:
             return []
         done = self._results()
         return [(r, day) for r in refs if at >= self._at(r, day)
-                and (done.get(r["id"]) or {}).get("day") != day]
+                and day not in ((done.get(r["id"]) or {}).get("day"),
+                                self._asked.get(r["id"]))]
 
     def nightly(self, now: float | None = None) -> None:
         for ref, day in self.due(now):

@@ -53,6 +53,9 @@ SERVER = {
     "public_ip": S, "exit_ip": maybe(S), "exit_ip_google": maybe(S),
     "started_at": says("Since when the dashboard runs. UTC, ISO-8601", T),
     "utc_offset": says("Of the server's clock, as +0330")}
+GAPS = many(obj({"start": T, "end": T}), description="When nothing was "
+            "counted: the dashboard was off, or it is not kept (any more). "
+            "No traffic there means that nobody knows")
 PING = {
     "slot": I, "label": S, "method": {**S, "enum": ["icmp", "tcp"]},
     "host": S, "port": maybe(I), "level": ref("Level"),
@@ -64,7 +67,7 @@ SCHEMAS: Schema = {
     "Error": obj({
         "code": says("For programs; it stays the same. token, address, "
                      "https, scope, rate, busy, server_busy, too_long, "
-                     "range, time, query, job, failed"),
+                     "range, time, query, job, history, failed"),
         "message": says("For people, in English; it may change")}),
     "Level": LEVEL,
     "Server": obj(SERVER),
@@ -115,23 +118,24 @@ SCHEMAS: Schema = {
         "resolved_at": maybe(T), "acknowledged_at": maybe(T)}),
     "Alerts": obj({
         "open": many(ref("Alert")),
-        "changed": many(ref("Alert"), description="What began, ended or was "
-                        "acknowledged since the cursor, the earliest first. "
+        "changed": many(ref("Alert"), description="What began, got worse, "
+                        "ended or was acknowledged since the cursor, the "
+                        "earliest first. "
                         "The newest may come again in the next answer"),
         "next": says("Send it as `since` the next time")}),
     "Counted": obj(COUNTED),
     "Traffic": obj({
         "counted_by": {"const": "ip"}, "start": T, "end": T, "step_s": I,
         "total": ref("Counted"), "series": many(obj({"at": T, **COUNTED})),
-        "gaps": many(obj({"start": T, "end": T}),
-                     description="When nothing was counted")}),
+        "gaps": GAPS}),
     "Clients": obj({
         "counted_by": {"const": "ip"}, "start": T, "end": T,
-        "clients": many(obj({"ip": S, **COUNTED, "last_seen": T}))}),
+        "clients": many(obj({"ip": S, **COUNTED, "last_seen": T})),
+        "gaps": GAPS}),
     "ClientTraffic": obj({
         "counted_by": {"const": "ip"}, "ip": S, "start": T, "end": T,
         "step_s": I, "total": ref("Counted"),
-        "series": many(obj({"at": T, **COUNTED}))}),
+        "series": many(obj({"at": T, **COUNTED})), "gaps": GAPS}),
     "LogRow": obj({
         "at": T, "ip": S, "kind": {**S, "enum": ["dns", "conn"]},
         "name": S, "proxied": B,
@@ -171,6 +175,7 @@ SAY_NO = {"401": {"$ref": "#/components/responses/Token"},
           "403": {"$ref": "#/components/responses/Forbidden"},
           "422": {"$ref": "#/components/responses/Unprocessable"},
           "429": {"$ref": "#/components/responses/Slow"}}
+NO_HISTORY = {"503": {"$ref": "#/components/responses/History"}}
 LATER = {"202": {"$ref": "#/components/responses/Accepted"}}
 
 
@@ -191,7 +196,8 @@ def body(name: str) -> Schema:
 
 
 def get(scope: str, summary: str, schema: str, text: str = "",
-        params: tuple = (), long: bool = False) -> Schema:
+        params: tuple = (), long: bool = False,
+        history: bool = False) -> Schema:
     return {"get": {
         "summary": summary,
         "description": " ".join(filter(None, (
@@ -205,7 +211,8 @@ def get(scope: str, summary: str, schema: str, text: str = "",
                 "ETag": {"schema": S}}},
             "304": {"description": "The same as the one with the `ETag` that "
                     "was sent in `If-None-Match`"},
-            **(LATER if long else {}), **SAY_NO}}}
+            **(LATER if long else {}), **SAY_NO,
+            **(NO_HISTORY if history else {})}}}
 
 
 PATHS: Schema = {
@@ -230,16 +237,16 @@ PATHS: Schema = {
     "/traffic": get(
         "traffic", "Totals over a range", "Traffic", "At most 31 days, of "
         "what the history keeps. More than 24 hours is a long query.",
-        (START, END), True),
+        (START, END), True, True),
     "/traffic/clients": get(
         "traffic", "The busiest addresses of a range", "Clients",
         "More than 24 hours is a long query.",
         (START, END, param("limit", "", I, default=50, maximum=1000),
          param("sort", "", S, enum=["bytes", "conns", "problems"],
-               default="bytes")), True),
+               default="bytes")), True, True),
     "/traffic/clients/{ip}": get(
         "traffic", "One address over a range", "ClientTraffic",
-        "More than 24 hours is a long query.", (IP, START, END), True),
+        "More than 24 hours is a long query.", (IP, START, END), True, True),
     "/logs/search": get(
         "logs", "Rows of the activity log", "LogPage",
         "An `ip`, a `domain`, or both. At most 31 days, with a domain alone "
@@ -267,7 +274,7 @@ PATHS: Schema = {
             "responses": {"200": {"description": "The answer of the query"},
                           **LATER, "404": {"$ref":
                                            "#/components/responses/Gone"},
-                          **SAY_NO}},
+                          **SAY_NO, **NO_HISTORY}},
         "delete": {
             "summary": "Cancel it", "tags": ["logs"],
             "security": [{"token": []}],
@@ -331,6 +338,8 @@ def document(root_path: str = "") -> Schema:
                              "expired"),
                 "Forbidden": _no("Not from this address, not over plain "
                                  "HTTP, or not with this scope"),
+                "History": _no("The server's history is switched off, or "
+                               "cannot be read now"),
                 "Gone": _no("Not a query of this token, or too long ago"),
                 "Unprocessable": _no("The question is wrong or asks for too "
                                      "much"),

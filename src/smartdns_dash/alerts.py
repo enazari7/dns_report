@@ -14,6 +14,7 @@ answerable.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import time
@@ -437,6 +438,37 @@ def rule_webhook(trouble: dict | None) -> list[Finding]:
             "است."),
         short=M("not received", "دریافت نشده"),
         seen=str(int(trouble["since"])))]
+
+
+def rule_tokens(ending: list[dict], now: float) -> list[Finding]:
+    """API tokens that expire soon, or have. How many, and not
+    which: the read-only accounts see the events."""
+    if not ending:
+        return []
+    parts = []
+    for t in sorted(ending, key=lambda t: t["expires"]):
+        day = time.strftime("%Y-%m-%d", time.localtime(t["expires"]))
+        over = t["expires"] <= now
+        parts.append({
+            "key": hashlib.sha256(t["sha256"].encode()).hexdigest()[:12],
+            # When it ends in fact it is told once more.
+            "severity": "warning", "grade": int(over),
+            "short": M(f"until {day}", f"تا {i18n.ltr(day)}"),
+            "detail": M(
+                f"An API token expired on {day}: the system that uses it is "
+                "refused. Extend or revoke it: Settings -> Users and API.",
+                f"یک توکن API در {i18n.ltr(day)} منقضی شد: سیستمی که از آن "
+                "استفاده می‌کند رد می‌شود. تمدید یا باطلش کن: تنظیمات ← کاربران "
+                "و API.") if over else M(
+                f"An API token expires on {day}. Extend it: Settings -> Users "
+                "and API.",
+                f"یک توکن API در {i18n.ltr(day)} منقضی می‌شود. تمدیدش کن: "
+                "تنظیمات ← کاربران و API.")})
+    return [Finding(
+        fingerprint="api:tokens", kind="api", severity="warning",
+        subject="API", parts=parts, short=parts[0]["short"],
+        detail=M(*(" ".join(p["detail"][lang] for p in parts)
+                   for lang in i18n.LANGS)))]
 
 
 def rule_allowlist_issues(status: dict) -> list[Finding]:

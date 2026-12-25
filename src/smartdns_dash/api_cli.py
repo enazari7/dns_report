@@ -30,7 +30,7 @@ def add_parser(sub) -> None:
                                    "this server over /api/v1, and the one "
                                    "that is told about problems")
     what = a.add_subparsers(dest="api_cmd", required=True)
-    tk = what.add_parser("token", help="add, list or revoke a token")
+    tk = what.add_parser("token", help="add, list, extend or revoke a token")
     t = tk.add_subparsers(dest="token_cmd", required=True)
     ad = t.add_parser("add", help="make a token; it is shown once")
     ad.add_argument("name", help="the system it is for")
@@ -42,6 +42,12 @@ def add_parser(sub) -> None:
                     help="good for so many days (default: %(default)s)")
     ls = t.add_parser("list", help="every token, without the token itself")
     ls.add_argument("--json", action="store_true")
+    ex = t.add_parser("extend", help="the same token, good for longer; also "
+                                     "one that has expired")
+    ex.add_argument("name")
+    ex.add_argument("--days", type=int, default=systems.DAYS,
+                    help="good for so many days from now (default: "
+                         "%(default)s)")
     t.add_parser("revoke", help="it stops working at once"
                  ).add_argument("name")
     wh = what.add_parser("webhook", help="the system that is told about "
@@ -90,6 +96,8 @@ def run(cfg, args, audit: Callable, firewall: Callable) -> int:
                     name, [s.strip() for s in args.scopes.split(",")
                            if s.strip()],
                     args.sources, args.days, "cli")
+            elif args.token_cmd == "extend":
+                token, row = "", tokens.extend(name, args.days)
             else:
                 token, row = "", tokens.revoke(name)
     except (settings.SettingsError, oplock.Busy) as exc:
@@ -104,6 +112,8 @@ def run(cfg, args, audit: Callable, firewall: Callable) -> int:
         print("  The token. It is shown this once only:\n")
         print(token)
         print()
+    elif args.token_cmd == "extend":
+        print(f"  {name}: {systems.said(row)}")
     else:
         print(f"  {name}: revoked")
     firewall(cfg)
@@ -135,10 +145,12 @@ def _webhook(cfg, args, audit: Callable) -> int:
         ok = (time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(v["last_ok"]))
               if v["last_ok"] else "nothing yet")
         print(f"  {v['url']}\n      last received: {ok}; waiting: "
-              f"{v['waiting']}")
+              f"{'not known now' if v['waiting'] is None else v['waiting']}")
         if v["failed"]:
             print(f"      failing: {i18n.pick(v['failed']['why'])}")
-        return 1 if v["failed"] else 0
+        if v["blind"]:
+            print(f"      WARNING: {i18n.pick(v['blind'])}")
+        return 1 if v["failed"] or v["blind"] else 0
     action, secret, done, target = f"webhook:{what}", "", "", ""
     try:
         if what == "set":

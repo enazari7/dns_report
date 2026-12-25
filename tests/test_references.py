@@ -156,6 +156,28 @@ def test_once_a_night_at_a_time_of_its_own(refs, other, monkeypatch):
     assert refs.due(at(12, 5, 5)) == []
 
 
+def test_once_a_night_also_when_nothing_can_be_written(refs, other,
+                                                       monkeypatch):
+    refs.add("DNS-A", URL, other.token())
+    other.asked.clear()
+    monkeypatch.setattr(refs.store, "set_meta", lambda *_a: False)
+    for day in (5, 6):
+        for minute in range(5):
+            refs.nightly(time.mktime((2026, 12, day, 5, 5 + minute, 0, 0, 0,
+                                      -1)))
+    assert len(other.asked) == 2
+
+
+def test_an_expired_token_there_is_said_in_its_words(refs, other):
+    refs.add("DNS-A", URL, other.token())
+    with other.app.state.tokens.file.changing() as d:
+        d["tokens"][0]["expires"] = int(time.time()) - 5
+    with pytest.raises(settings.SettingsError) as e:
+        refs.diff("DNS-A")
+    assert "expired on" in e.value.msg["en"]
+    assert "expired on" in e.value.msg["fa"]
+
+
 def test_a_night_that_did_not_work_is_kept_and_said(refs, other):
     refs.add("DNS-A", URL, other.token())
     other.down = True

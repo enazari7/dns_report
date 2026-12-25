@@ -4,6 +4,59 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.10.2]
+
+The API, the webhook and the reference servers, before other systems depend on
+them.
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`.
+Nothing changes in dnsdist, unbound or sniproxy, and there are no new config keys.
+**Going back to 1.10.1** works; the history file gets one column that it ignores.
+
+### Tokens
+- **Extend** a token, also one that has expired: in Settings -> Users and API, or
+  with `smartdns-dashboard api token extend NAME`. The token itself stays the same.
+- The dashboard reports a problem 14 days before a token expires (for a shorter
+  one: in the last quarter of its life), and once more when it has.
+- Whoever sends an expired token is told that it has expired, and when.
+
+### API
+- **`gaps` in every answer about traffic:** when nothing was counted, or it is no
+  longer kept. Before, that looked like no traffic.
+- `503` with the code `history` when the history is switched off or cannot be read,
+  not an empty answer.
+- The last 24 hours are never a long query.
+- A long question about traffic no longer holds up the pages. It can be cancelled,
+  and it ends after 60 seconds, as the guide says.
+- Not more than 5 requests at the same moment for one token, so that one system
+  does not take the places of another.
+- Closing the connection cancels a long query.
+- `/alerts?since=` also has the problems that got worse.
+- Old answers do not stay in memory.
+- An error of the server is JSON with the code `failed` too.
+- Hardening of the allow-list.
+
+### Webhook
+- What was not received for 24 hours is dropped as before, but a problem that is
+  still there is then told anew.
+- With 200 messages waiting nothing of them is dropped: what else is wrong is told
+  when there is room.
+- A problem that gets worse without a higher severity, such as one more address, is
+  told too, as it is under History.
+- When its own notes cannot be read for a moment after a start, it asks again and
+  does not begin anew.
+- A failed read of the history no longer reports that a problem is over.
+- It cannot be set while the history or the alerts are off, and says so if they
+  are switched off later. Before, it said "alive" and nothing else.
+- Looking up the receiver's name has a time limit too.
+
+### Reference servers
+- On a full disk they are still asked only once a night.
+
+### Documentation
+- `docs/API-v1.md`: the limits as they are, gaps, extending a token, and what the
+  webhook does after a long time without a receiver.
+
 ## [1.10.1]
 
 Fixes for what 1.10.0 added: users, tokens and the new parts of Settings.
