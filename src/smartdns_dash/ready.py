@@ -346,8 +346,7 @@ def _ufw(cfg, rep) -> Row:
             says.append("does not let in " + ", ".join(none)
                         + f" to port {cfg.port}")
             do += [firewall.allow_command(
-                s, cfg.port, firewall.PEER_COMMENT
-                if s == firewall.partner(cfg) else firewall.COMMENT)
+                s, cfg.port, firewall.comment_for(cfg, s))
                 for s in none]
         for s, r in shut:
             if r:

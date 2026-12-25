@@ -28,18 +28,25 @@ function post(path, body) { return api(path, { method: 'POST', body: body || {} 
 
 async function loadSettings() {
   const current = asking('settings');
-  if (!SET) $('setState').innerHTML = `<div class="card">${stateHtml('loading', '', 14)}</div>`;
-  ['tab-settings', 'tab-systems'].forEach((id) => $(id).classList.toggle('unread', !SET));
+  /* Two places wait for this answer: This server, and the card of the other
+     server in Other systems, which without it would look switched off. */
+  if (!SET) {
+    $('setState').innerHTML = `<div class="card">${stateHtml('loading', '', 14)}</div>`;
+    $('setPeerState').innerHTML = stateHtml('loading', '', 4);
+  }
+  ['tab-settings', 'setPeerCard'].forEach((id) => $(id).classList.toggle('unread', !SET));
   let got;
   try {
     got = await api('/api/settings');
   } catch (e) {
-    if (current()) $('setState').innerHTML = stateHtml('error', t('set.loadFailed', { e: e.message }));
+    if (current()) {
+      ['setState', 'setPeerState'].forEach((id) => { $(id).innerHTML = stateHtml('error', t('set.loadFailed', { e: e.message })); });
+    }
     return;
   }
   if (!current()) return;
-  $('setState').innerHTML = '';
-  ['tab-settings', 'tab-systems'].forEach((id) => $(id).classList.remove('unread'));
+  $('setState').innerHTML = $('setPeerState').innerHTML = '';
+  ['tab-settings', 'setPeerCard'].forEach((id) => $(id).classList.remove('unread'));
   SET = got;
   if (MOVED) ACCESS_NOTE = () => savedBox(t('set.saved'));
   MOVED = false;
@@ -152,6 +159,7 @@ function drawFirewall() {
     ? `${t('set.fwActive')} ${rules.length ? rules.join(LANG === 'fa' ? '، ' : ', ') : t('set.fwNone')}`
     : said[fw.state] || t('set.fwUnknown');
   const warn = (fw.warnings || []).map((w) => alertBox('warn', esc(LANG === 'fa' ? w.fa : w.en)));
+  if (fw.warnings_withheld) warn.push(alertBox('warn', t('set.fwHidden', { n: num(fw.warnings_withheld) })));
   const failed = (fw.failed || []).map((e) => alertBox('error', t('set.fwFailed', { e: esc(e) })));
   const urls = (fw.urls || []).map((u) => `<li><a class="mono" dir="ltr" href="${esc(u.url)}">${esc(u.url)}</a>
     — ${esc(LANG === 'fa' ? u.note.fa : u.note.en)}</li>`);

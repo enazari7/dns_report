@@ -4,6 +4,48 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.10.1]
+
+Fixes for what 1.10.0 added: users, tokens and the new parts of Settings.
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`.
+Nothing changes in dnsdist, unbound or sniproxy, and there are no new config keys.
+Made an API token with 1.10.0, and nobody is on the allow-list? Its ufw rule stays
+when the token goes, as the dashboard's earlier rules do without a list. Look with
+`ufw status numbered`, and delete what is not needed with `ufw delete NUMBER`.
+**Going back to 1.10.0** works. It leaves the ufw rules with the comment
+`smartdns-dashboard-token` alone: delete those you do not need by hand.
+
+### Fixed
+- **Users:** the audit log says which role a user had before, not twice the new
+  one.
+- "The config file has changes that are not active yet" no longer stays for ever
+  after an earlier config.ini was put back.
+- `logs-account set` and `logs-account remove` leave the other users with the role
+  logs as they are, and say who else can read the activity log. With several,
+  `remove` asks which one (`--username`).
+- `reconfigure --password-file` says whose password it changed, and which other
+  admins it did not change.
+- **Settings:** after a user's role was changed, the list shows the new role, and
+  the box "every night" of a reference server stays with its own row.
+- A password typed for one user is not in the box for the next one.
+- A new token or secret stays on the page until it is closed or the place is
+  left, also when something else is done in that card.
+- When the settings cannot be read, the card of the other server says so instead
+  of looking switched off.
+- On a phone, a long webhook address and its fingerprint wrap.
+- What is said about a name or an address that a token cannot have is right, and
+  the keyboard goes back to where a question was asked from.
+
+### Changed
+- ufw rules for the addresses of API tokens have a comment of their own,
+  `smartdns-dashboard-token`, and go with the token.
+- Hardening of the firewall rules and of what a viewer is shown.
+
+### Documentation
+- **DNS first:** what to do when a server is so full that its dashboard does not
+  answer, in `docs/FLEET.md` and in Health, under "This dashboard".
+
 ## [1.10.0]
 
 Users with roles, an API and a webhook for other systems, and comparing the

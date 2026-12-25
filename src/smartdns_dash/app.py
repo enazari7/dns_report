@@ -722,9 +722,18 @@ def create_app(cfg: Config) -> FastAPI:
                   limit: int = 200, action: str = "", who: str = ""):
         # What was looked up in the activity log is not for the read-only
         # account, whoever looked.
-        got = reads.audit(limit, action, who, hide_logs=is_viewer(sess))
         if is_viewer(sess):
-            got = seen.view("audit", got)
+            # `who` is looked for in what is shown: asked for in the store it
+            # would say which hidden names there are.
+            who = who.strip()
+            got = seen.view("audit", {
+                **reads.audit(1000 if who else limit, action, hide_logs=True),
+                "me": sess.get("u")})
+            if who:
+                got["entries"] = [e for e in got["entries"]
+                                  if e["actor"] == who][:max(1, limit)]
+        else:
+            got = reads.audit(limit, action, who)
         # Of what this account is shown: nothing that was left out comes back.
         in_persian(got["entries"])
         return got

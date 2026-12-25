@@ -778,7 +778,8 @@ Neither ever has the secret.
 `firewall` is `{state, rules, warnings, failed, checked, urls}`: `state` is
 `active`, `inactive`, `missing` or `unknown`; `rules` are the dashboard's own
 (`[{source, port, proto}]`, comment `smartdns-dashboard`, or
-`smartdns-dashboard-peer` for the paired server); `warnings` and `failed`
+`smartdns-dashboard-peer` for the paired server, `smartdns-dashboard-token` for
+the addresses of API tokens since 1.10.1); `warnings` and `failed`
 are from the last time the rules were changed; `urls` are where it should open
 (`[{kind: "local"|"public", url, note}]`; the public one needs a DNAT on the
 router). `last_trial` is `{id, outcome, by, ts}` or `null`.

@@ -48,6 +48,14 @@ class ExposeError(Exception):
         self.msg: Msg = msg or M(en, en)
 
 
+class TooWide(ExposeError):
+    """`item` names nearly everybody."""
+
+    def __init__(self, item: str, en: str, msg: Msg | None = None):
+        super().__init__(en, msg)
+        self.item = item
+
+
 # ----------------------------------------------------------------------
 # each value on its own
 # ----------------------------------------------------------------------
@@ -106,8 +114,8 @@ def parse_addresses(raw: str, behind_proxy: bool = False) -> list[str]:
                   f"{item} یک آدرس IPv6 است، ولی داشبورد فقط روی IPv4 گوش "
                   "می‌دهد."))
         if net.prefixlen < WIDEST_PREFIX[net.version]:
-            raise ExposeError(
-                f"--allow-ips: {item} is no restriction at all. Leave the "
+            raise TooWide(
+                item, f"--allow-ips: {item} is no restriction at all. Leave the "
                 "list empty to let everybody reach the login page",
                 M(f"{item} is no restriction at all. Leave the list empty to "
                   "let everybody reach the login page.",

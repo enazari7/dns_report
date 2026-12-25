@@ -173,7 +173,7 @@ sees it.
 ```sh
 sudo smartdns-dashboard activity on       # tests the capture first
 sudo smartdns-dashboard activity status   # where it records, and whether
-sudo smartdns-dashboard logs-account set --password-file /root/logs-password
+sudo smartdns-dashboard user add noc --role logs --password-file /root/logs-password
 ```
 
 It reads the interfaces that carry the addresses dnsdist answers on, found by
@@ -501,10 +501,13 @@ ufw allow from 192.0.2.5 to any port 9443 proto tcp comment 'smartdns-dashboard'
 - A paired server's address always gets a rule for this port, also when nobody is
   on the allow-list or a proxy is trusted. Its comment is
   `smartdns-dashboard-peer`; it goes when you unpair (since 1.9.7).
+- So do the addresses of API tokens, with the comment `smartdns-dashboard-token`:
+  such a rule goes with the last token that names the address (since 1.10.1). One
+  that 1.10.0 made has the plain comment, and stays while there is no allow-list.
 - ufw takes the first rule that fits. If a rule of yours above the dashboard's
   refuses somebody who may connect, that is said, with the command, and the rule
   stays (since 1.9.7).
-- Only rules with one of these two comments are ever added or removed.
+- Only rules with one of these three comments are ever added or removed.
   ufw is never turned on or off, its default policy is never changed, and every
   other rule stays, also one for the same port that you added yourself.
 - ufw not installed or off: nothing is changed, and that is said. If iptables

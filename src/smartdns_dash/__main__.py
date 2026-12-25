@@ -708,7 +708,14 @@ def _rewrite(cfg, args, todo: list, password: str | None,
         print("  [auth] secret_key = (new - all sessions invalidated)")
     if password:
         secrets.append(("auth", "password_hash", auth.hash_password(password)))
-        print("  [auth] password_hash = (new - this user has to log in again)")
+        print(f"  [auth] password_hash of {cfg.username!r} = (new - this "
+              "user has to log in again)")
+        others = [u["name"] + (" (disabled)" if u["disabled"] else "")
+                  for u in users.Users(cfg).view()
+                  if u["role"] == "operator" and u["name"] != cfg.username]
+        if others and not args.new_identity:
+            print(f"  note: not of {', '.join(others)}: smartdns-dashboard "
+                  "user password NAME")
     # A clone carries the original's pairing, secret and all, and its other
     # server. An option given now has the last word.
     said = {t[:2] for t in todo}
@@ -764,7 +771,10 @@ def _rewrite(cfg, args, todo: list, password: str | None,
                    diff=settings.describe(before, todo),
                    detail="; ".join(
                        ["new identity"] * bool(args.new_identity)
-                       + [f"[{s}] {k} renewed" for s, k, _ in secrets]
+                       + [f"[{s}] {k} renewed" + (
+                           f" (of {cfg.username})" if k == "password_hash"
+                           and not args.new_identity else "")
+                          for s, k, _ in secrets]
                        + ["the copied peer pairing removed"] * paired
                        + [f"the original's other server {cfg.peer_host} "
                           "turned off"] * peer_off

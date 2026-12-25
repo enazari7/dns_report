@@ -4,12 +4,14 @@ the served OpenAPI document says."""
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import pathlib
 import re
 import threading
 import time
+import types
 
 import pytest
 
@@ -39,11 +41,13 @@ def server(cfg, tmp_path):
 
 
 @pytest.fixture
-def api(server, from_address):
+def api(server, from_address, monkeypatch):
     """`api(FAR)` is a client there; `api.token(...)` makes a token."""
     from fastapi.testclient import TestClient
 
     from smartdns_dash.app import create_app
+    # Not how busy the machine is that runs the tests.
+    monkeypatch.setattr(apiv1, "pressure", lambda: 0.0)
     app = create_app(server)
     app.state.api["pause"] = 0
     # Only what a test opens is open: nothing is closed behind its back.
@@ -707,8 +711,9 @@ def test_a_tokens_address_gets_through_the_firewall(cfg):
 
 def test_an_expired_tokens_address_goes_from_the_firewall(api, monkeypatch):
     dash, synced = api.app.state.dash, []
+    said = {"state": "active", "failed": [], "rules": []}
     monkeypatch.setattr(dash, "firewall_sync",
-                        lambda cfg, actor: synced.append(actor))
+                        lambda cfg, actor: synced.append(actor) or said)
     api.token()
     dash.look_at_tokens()
     assert synced == []
@@ -717,6 +722,63 @@ def test_an_expired_tokens_address_goes_from_the_firewall(api, monkeypatch):
     dash.look_at_tokens()
     dash.look_at_tokens()
     assert synced == ["dashboard"]
+
+
+RULE = {"source": FAR, "port": 9443, "proto": "tcp"}
+
+
+@pytest.mark.parametrize("trouble", [
+    {"state": "active", "failed": [f"from {FAR} port 9443: no"],
+     "rules": [RULE]},
+    {"state": "unknown", "failed": [], "rules": []}])
+def test_a_rule_that_ufw_did_not_take_away_is_tried_again(
+        api, monkeypatch, trouble):
+    from smartdns_dash import state
+    dash, at, clock = api.app.state.dash, [], [1000.0]
+    says = [trouble]
+    monkeypatch.setattr(dash, "firewall_sync",
+                        lambda cfg, actor: at.append(clock[0]) or says[0])
+    monkeypatch.setattr(state, "time", types.SimpleNamespace(**{
+        **vars(time), "monotonic": lambda: clock[0]}))
+    api.token()
+    dash.look_at_tokens()
+    with api.app.state.tokens.file.changing() as d:
+        d["tokens"][-1]["expires"] = int(time.time()) - 1
+
+    def minutes(n):
+        for _ in range(n):
+            dash.look_at_tokens()
+            clock[0] += 60
+    minutes(8)
+    # Not every minute: each one that fails is a line in the audit log.
+    assert [(t - 1000) / 60 for t in at] == [0, 1, 3, 7]
+    minutes(300)
+    assert max(b - a for a, b in itertools.pairwise(at)) <= 3660
+    # Another token that ends does not wait for that.
+    api.token(name="other", sources=OTHER)
+    minutes(1)
+    with api.app.state.tokens.file.changing() as d:
+        d["tokens"][-1]["expires"] = int(time.time()) - 1
+    n = len(at)
+    minutes(1)
+    assert len(at) == n + 1
+    # Its rule is gone; what else ufw refuses is no reason to go on.
+    says[0] = {"state": "active", "failed": ["from 2001:db8::5 port 9443: no"],
+               "rules": []}
+    minutes(62)
+    n = len(at)
+    minutes(120)
+    assert len(at) == n
+
+
+def test_the_advice_for_a_token_is_not_that_of_the_allow_list(api):
+    with pytest.raises(systems.Refused) as e:
+        api.app.state.tokens.add("x", ["monitor"], "0.0.0.0/0")
+    assert "empty" not in e.value.msg["en"] and "خالی" not in e.value.msg["fa"]
+    with pytest.raises(systems.Refused) as e:
+        api.app.state.tokens.add("n" * 65, ["monitor"], FAR)
+    assert "64" in e.value.msg["en"] and "۶۴" in e.value.msg["fa"]
+    api.app.state.tokens.add("noc@" + "n" * 60, ["monitor"], FAR)
 
 
 def test_traffic_waits_for_its_turn_outside_the_shared_threads(

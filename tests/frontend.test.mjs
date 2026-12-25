@@ -4246,7 +4246,7 @@ test('one cannot shut oneself out in the list of users, and a name is only text'
   const evil = { ...USERS.users[1], name: '<img src=x>' };
   p.run(`LANG = 'en'; SY.users = ${JSON.stringify({ ...USERS, users: [...USERS.users, evil] })}; drawUsers()`);
   const html = p.$('usList').innerHTML;
-  const rows = html.split('<tr data-key=').slice(1);
+  const rows = html.split('<tr data-row-id=').slice(1);
   assert.equal((rows[0].match(/ disabled>/g) || []).length, 3, 'role, disable and remove');
   assert.match(rows[0], /data-us="password" data-n="admin">/);
   assert.equal((rows[1].match(/ disabled>/g) || []).length, 0);
@@ -4269,7 +4269,7 @@ test('removing a user asks first, and sends nothing before the answer', async ()
 
 test('a token and a secret are shown once, and are gone when the place is left', () => {
   const p = openPage();
-  p.run(`LANG = 'en'; sayIn('tk', () => onceHtml('x', 'sd1_secret')); sayIn('wh', () => onceHtml('y', 'whsecret'))`);
+  p.run(`LANG = 'en'; TAB = 'users'; sayOnce('tk', 'x', () => 'x', 'sd1_secret'); TAB = 'systems'; sayOnce('wh', 'y', () => 'y', 'whsecret')`);
   assert.match(p.$('tkOut').innerHTML, /sd1_secret/);
   p.run("openedSystems('overview')");
   assert.doesNotMatch(p.$('tkOut').innerHTML + p.$('whOut').innerHTML, /secret/);
@@ -4321,4 +4321,170 @@ test('a card of the webhook that is typed in is not drawn over', () => {
     failed: { at: 5, why: { en: 'no <answer>', fa: 'x' } } }; drawHook()`);
   assert.equal(p.$('whUrl').value, 'https://half');
   assert.match(p.$('whNow').innerHTML, /no &lt;answer&gt;/);
+});
+
+/* ================= 1.10.1 ================= */
+const systemsPage = (tab = 'users') => {
+  const p = real({ usRole: 'select', whUrl: 'input', whPin: 'input' });
+  p.$('usRole').innerHTML = '<option value="viewer"></option>';
+  p.$('usRole').value = 'viewer';
+  p.run(`LANG = 'en'; TAB = '${tab}'; SY.users = ${JSON.stringify(USERS)}; SY.tokens = ${JSON.stringify(TOKENS)};
+    SY.hook = { set: true, url: 'https://c.example/h', pin: '', last_ok: null, waiting: 0 }; SY.refs = ${JSON.stringify(REFS)}`);
+  p.run('drawUsers(); drawTokens(); drawHook(); drawRefs()');
+  return p;
+};
+const click = (p, box, sel) => p.asked(() => { const b = p.$(box).querySelector(sel); b.focus(); b.fire('click'); });
+
+test('a list and a box that somebody has used show what the server says next', () => {
+  const p = systemsPage();
+  const option = (role) => p.$('usList').querySelectorAll('tr').find((r) => r.dataset.rowId === 'sara').querySelector(`[value="${role}"]`);
+  const viewer = option('viewer');
+  p.run("SY.users.users[1].role = 'operator'; drawUsers()");
+  assert.ok(option('viewer') === viewer, 'drawn in place');
+  assert.equal(option('operator').selected, true);
+  const box = p.$('rfList').querySelector('input');
+  box.checked = true;
+  p.run('SY.refs[0].auto = false; drawRefs()');
+  assert.ok(p.$('rfList').querySelector('input') === box);
+  assert.equal(box.checked, false);
+  p.run('SY.refs[0].auto = true; drawRefs()');
+  assert.equal(box.checked, true);
+});
+
+test('the box of a row that went does not become the one of the next row', () => {
+  const p = systemsPage('systems');
+  p.run("SY.refs = [SY.refs[0], { ...SY.refs[0], id: 'r2', name: 'DNS-B', auto: false }]; drawRefs()");
+  const [, second] = p.$('rfList').querySelectorAll('input');
+  p.run('SY.refs = SY.refs.slice(1); drawRefs()');
+  assert.ok(p.$('rfList').querySelector('input') === second);
+});
+
+test('what was typed for one question is not in the next one', async () => {
+  const p = systemsPage();
+  const field = () => p.$('usAsk').querySelector('input');
+  await click(p, 'usList', '[data-us="password"]');
+  field().value = 'for admin';
+  /* The same question, drawn again in another language: it stays. */
+  p.run("LANG = 'fa'; drawSystems(); LANG = 'en'; drawSystems()");
+  assert.equal(field().value, 'for admin');
+  await p.asked(() => p.$('usList').querySelectorAll('[data-us="password"]')[1].fire('click'));
+  assert.match(p.$('usAsk').innerHTML, /sara/);
+  assert.equal(field().value, '');
+});
+
+test('a token that is shown once stays until it is closed, whatever else is done', async () => {
+  const p = systemsPage();
+  p.run("sayOnce('tk', 'one', () => 'The token of one.', 'sd1_one'); sayOnce('tk', 'two', () => 'The token of two.', 'sd1_two')");
+  await click(p, 'tkList', '[data-tk]');
+  assert.match(p.$('tkAsk').innerHTML, /central/);
+  assert.match(p.$('tkOut').innerHTML, /sd1_one[^]*sd1_two/);
+  const [r] = await p.asked(() => p.$('tkAsk').querySelector('form').fire('submit'));
+  assert.equal(r.path, '/api/settings/tokens/revoke');
+  await r.reply({ ...TOKENS, tokens: [] });
+  assert.match(p.$('tkOut').innerHTML, /sd1_one[^]*sd1_two[^]*central/);
+  await click(p, 'tkOut', '[data-once="one"]');
+  assert.doesNotMatch(p.$('tkOut').innerHTML, /sd1_one/);
+  assert.match(p.$('tkOut').innerHTML, /sd1_two/);
+  p.run("openedSystems('overview')");
+  assert.doesNotMatch(p.$('tkOut').innerHTML, /sd1_/);
+  assert.equal(p.run('SY_ONCE.tk.size'), 0);
+});
+
+test('a secret that comes after the place was left is not put into the page', async () => {
+  const p = systemsPage();
+  p.run("TAB = 'users'");
+  p.$('tkName').value = 'late'; p.$('tkFrom').value = '192.0.2.50'; p.$('tkDays').value = '30';
+  const [made] = await p.asked(() => p.$('tkForm').fire('submit'));
+  assert.equal(made.path, '/api/settings/tokens/add');
+  p.run("TAB = 'overview'; openedSystems('overview')");
+  await made.reply({ ...TOKENS, token: 'sd1_late' });
+  const all = () => p.document.body.innerHTML;
+  assert.doesNotMatch(all(), /sd1_late/);
+  p.run("TAB = 'users'; openedSystems('users')");
+  assert.doesNotMatch(all(), /sd1_late/);
+  assert.match(p.$('tkOut').innerHTML, /late[^]*Revoke it and make another one/);
+  p.run("TAB = 'systems'; openedSystems('systems')");
+  await click(p, 'whNow', '[data-wh="secret"]');
+  const [fresh] = await p.asked(() => p.$('whAsk').querySelector('form').fire('submit'));
+  p.run("TAB = 'users'; openedSystems('users')");
+  await fresh.reply({ set: true, url: 'https://c.example/h', pin: '', last_ok: null, waiting: 0, secret: 'whlate' });
+  p.run("TAB = 'systems'; openedSystems('systems')");
+  assert.doesNotMatch(all(), /whlate/);
+  assert.match(p.$('whOut').innerHTML, /not shown/);
+});
+
+test('the answer to one question leaves another one, and whoever types elsewhere, alone', async () => {
+  const p = systemsPage();
+  const submit = async (box) => (await p.asked(() => p.$(box).querySelector('form').fire('submit')))[0];
+  await click(p, 'usList', '[data-us="password"]');
+  const first = await submit('usAsk');
+  await click(p, 'tkList', '[data-tk]');
+  const second = await submit('tkAsk');
+  const form = p.$('tkAsk').querySelector('form');
+  await first.reply(USERS);
+  assert.ok(p.$('tkAsk').querySelector('form') === form, 'not drawn again');
+  assert.equal(p.$('tkAsk').querySelector('[data-ask="yes"]').disabled, true, 'not sent twice');
+  assert.equal(await submit('tkAsk'), undefined);
+  p.$('tkName').focus();
+  await second.reply({ ...TOKENS, tokens: [] });
+  assert.ok(p.document.activeElement === p.$('tkName'));
+  assert.equal(p.$('tkAsk').innerHTML, '');
+});
+
+test('a token that is revoked, or a webhook that is removed, takes its secret away', async () => {
+  const p = systemsPage();
+  p.run("sayOnce('tk', 'central', () => 'x', 'sd1_central'); TAB = 'systems'; sayOnce('wh', 'webhook', () => 'y', 'whsecret')");
+  await click(p, 'tkList', '[data-tk]');
+  const [r] = await p.asked(() => p.$('tkAsk').querySelector('form').fire('submit'));
+  await r.reply({ ...TOKENS, tokens: [] });
+  assert.doesNotMatch(p.$('tkOut').innerHTML, /sd1_central/);
+  await click(p, 'whNow', '[data-wh="remove"]');
+  const [h] = await p.asked(() => p.$('whAsk').querySelector('form').fire('submit'));
+  await h.reply({ set: false });
+  assert.doesNotMatch(p.$('whOut').innerHTML, /whsecret/);
+});
+
+test('after a question the keyboard is where it was asked from, or at the answer', async () => {
+  const p = systemsPage();
+  const at = () => p.document.activeElement;
+  await click(p, 'usList', '[data-us="password"]');
+  const from = p.$('usList').querySelector('[data-us="password"]');
+  assert.ok(at() === p.$('usAsk').querySelector('input'));
+  await click(p, 'usAsk', '[data-ask="no"]');
+  assert.ok(at() === from, 'Cancel');
+  /* Refused: the question is still there, and so is the keyboard. */
+  await click(p, 'usList', '[data-us="password"]');
+  const submit = async () => (await p.asked(() => p.$('usAsk').querySelector('form').fire('submit')))[0];
+  await (await submit()).reply({ detail: 'too short' }, 400);
+  assert.ok(at() === p.$('usAsk').querySelector('input'));
+  await (await submit()).reply(USERS);
+  assert.ok(at() === from, 'done, and the row is still there');
+  /* The row went with it. */
+  const sara = p.$('usList').querySelectorAll('[data-us="remove"]')[1];
+  sara.focus(); sara.fire('click');
+  await (await submit()).reply({ ...USERS, users: [USERS.users[0]] });
+  assert.ok(at() === p.$('usOut'));
+});
+
+test('without the settings the card of the other server says why, and does not look switched off', async () => {
+  const p = real({ setPeerCard: 'div' });
+  const [r] = await p.asked("SET = null; void loadSettings()");
+  assert.ok(p.$('setPeerCard').classList.contains('unread'));
+  assert.match(p.$('setPeerState').innerHTML, /state-loading/);
+  await r.reply({ detail: 'the server is restarting' }, 503);
+  assert.match(p.$('setPeerState').innerHTML, /state-error[^]*restarting/);
+  assert.ok(p.$('setPeerCard').classList.contains('unread'));
+  const css = readFileSync(new URL('style.css', STATIC), 'utf8');
+  assert.match(css, /#setPeerCard\.unread > :not\(h2, #setPeerState\) \{ display: none; \}/);
+  const html = readFileSync(new URL('../templates/_panels.html', STATIC), 'utf8');
+  assert.match(html, /<div class="card" id="setPeerCard">\s*<h2[^>]*>The other server<\/h2>\s*<div id="setPeerState"><\/div>/);
+});
+
+test('the help of "this dashboard" has the commands for a full server', () => {
+  const p = openPage();
+  for (const lang of ['en', 'fa']) {
+    const html = p.run(`LANG = '${lang}'; CHECKS.dashboard.help()`);
+    assert.match(html, /<code class="cmd" dir="ltr">systemctl set-property --runtime smartdns-dashboard\.service CPUWeight=20<\/code>/);
+    assert.match(html, /<code class="cmd" dir="ltr">cd \S+ &amp;&amp; echo 0 &gt; cpu\.idle &amp;&amp; echo 20 &gt; cpu\.weight<\/code>/);
+  }
 });

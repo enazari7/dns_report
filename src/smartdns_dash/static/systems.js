@@ -4,8 +4,8 @@
  *
  * Every rule here is the server's. A list is drawn again when it changes, a
  * form is not: what somebody is typing stays. What ends something asks first,
- * in the card itself. A token or a secret is shown once, and gone when the
- * page is left.
+ * in the card itself. A token or a secret is shown once, until it is closed or
+ * the place is left.
  */
 'use strict';
 
@@ -13,7 +13,10 @@ const SY = { users: null, tokens: null, hook: null, refs: null };
 /* What each card says of the last thing done in it: () => html, so that it is
    in the right language after a change of that. */
 const SY_SAID = { us: null, tk: null, wh: null, rf: null };
-/* The question that waits for its answer: { card, html(), go(), yes } */
+/* A token or a secret stays while something else is done in its card:
+   key => html, for each card. */
+const SY_ONCE = { us: new Map(), tk: new Map(), wh: new Map(), rf: new Map() };
+/* The question that waits for its answer: { card, html(), go(), yes, back } */
 let SY_ASK = null;
 
 const pill = (kind, words) => `<span class="pill ${kind}">${words}</span>`;
@@ -23,57 +26,107 @@ const when = (ts) => (ts ? timeSpan(fullTime(ts, false)) : t('sy.never'));
 /** A cell that is a line of its own card on a phone, with its column's name. */
 const cell = (label, html, cls) => `<td data-l="${esc(label)}" ${cls ? `class="${cls}"` : ''}><div>${html}</div></td>`;
 
-function sayIn(card, fn) { SY_SAID[card] = fn; $(`${card}Out`) && patch($(`${card}Out`), fn ? fn() : ''); }
+function drawSaid(card) {
+  if ($(`${card}Out`)) patch($(`${card}Out`), [...SY_ONCE[card].values(), SY_SAID[card]].map((fn) => (fn ? fn() : '')).join(''));
+}
+function sayIn(card, fn) { SY_SAID[card] = fn; drawSaid(card); }
 const wrongIn = (card, e) => sayIn(card, () => alertBox('error', esc(e.message)));
 
 /** A secret, once: shown whole, with a button that copies it. */
-function onceHtml(words, secret) {
-  return alertBox('ok', `<strong>${words}</strong> ${t('sy.once')}
+function onceHtml(words, secret, key) {
+  return `<div class="alert ok" data-row-id="once ${esc(key)}"><strong>${words}</strong> ${t('sy.once')}
     <div class="once"><code class="mono" dir="ltr">${esc(secret)}</code>
-    <button type="button" data-copy="${esc(secret)}">${t('sy.copy')}</button></div>`);
+    <button type="button" data-copy="${esc(secret)}">${t('sy.copy')}</button>
+    <button type="button" class="ghost" data-once="${esc(key)}">${t('sy.close')}</button></div></div>`;
+}
+/* Where each card is. */
+const SY_HOME = { us: 'users', tk: 'users', wh: 'systems', rf: 'systems' };
+/** `left`: what is said instead if the place was left before the answer came: a
+ *  secret does not wait there for whoever comes next. */
+function sayOnce(card, key, words, secret, left) {
+  if (TAB !== SY_HOME[card]) { sayIn(card, () => alertBox('warn', left())); return; }
+  SY_ONCE[card].set(key, () => onceHtml(words(), secret, key));
+  sayIn(card, null);
 }
 
 /* ================= a question first ================= */
 function askFirst(card, html, go, yes, danger = true) {
-  SY_ASK = { card, html, go, yes, danger };
+  SY_ASK = { card, html, go, yes, danger, back: document.activeElement };
   sayIn(card, null);
   drawAsk();
+  toAsk(card);
+}
+function toAsk(card) {
   const first = $(`${card}Ask`).querySelector('input, [data-ask="yes"]');
   if (first) first.focus();
+}
+/** Whoever has gone on to something else meanwhile stays there. */
+function movedOn(card) {
+  const now = document.activeElement;
+  return !!now && now !== document.body && now.isConnected && !$(`${card}Ask`).contains(now);
+}
+/** The question is gone: back to where it was asked from, or, if that went with
+ *  it, to what is said of it. */
+function backFrom(a) {
+  if (movedOn(a.card)) return;
+  const at = a.back, out = $(`${a.card}Out`);
+  const to = at && at !== document.body && at.isConnected && !at.disabled ? at : out;
+  if (to === out) out.tabIndex = -1;
+  to.focus({ preventScroll: true });
 }
 function drawAsk() {
   ['us', 'tk', 'wh', 'rf'].forEach((card) => {
     const box = $(`${card}Ask`);
     if (!box) return;
     const a = SY_ASK && SY_ASK.card === card ? SY_ASK : null;
+    /* What was typed belongs to its own question. */
+    const typed = a && box.asks === a && box.querySelector('input') ? box.querySelector('input').value : '';
+    box.asks = a;
     if (!a) { box.innerHTML = ''; return; }
-    const typed = box.querySelector('input') ? box.querySelector('input').value : '';
     box.innerHTML = `<form class="alert ${a.danger ? 'warn' : 'info'} asks">${a.html()}
       <span class="btn-line"><button type="submit" data-ask="yes" class="${a.danger ? 'danger' : 'primary'}">${a.yes()}</button>
       <button type="button" data-ask="no">${t('set.cancel')}</button></span></form>`;
     if (box.querySelector('input')) box.querySelector('input').value = typed;
+    const lock = () => box.querySelectorAll('button').forEach((b) => { b.disabled = !!a.busy; });
+    lock();
     box.querySelector('form').addEventListener('submit', async (e) => {
       e.preventDefault();
       const input = box.querySelector('input'), value = input ? input.value : '';
-      box.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+      if (a.busy) return;
+      a.busy = true;
+      lock();
+      let done = false;
       try {
         await a.go(value);
-        SY_ASK = null;
+        done = true;
       } catch (err) { wrongIn(card, err); }
+      a.busy = false;
+      /* Another question meanwhile: it is left as it is. */
+      if (SY_ASK !== a) return;
+      const away = movedOn(card);
+      if (done) SY_ASK = null;
       drawAsk();
+      if (done) backFrom(a); else if (!away) toAsk(card);
     });
   });
 }
 document.addEventListener('click', async (e) => {
-  const b = e.target.closest && e.target.closest('[data-ask="no"], [data-copy]');
+  const b = e.target.closest && e.target.closest('[data-ask="no"], [data-copy], [data-once]');
   if (!b) return;
+  if (b.dataset.once) {
+    const card = Object.keys(SY_ONCE).find((k) => SY_ONCE[k].delete(b.dataset.once));
+    if (card) { drawSaid(card); backFrom({ card }); }
+    return;
+  }
   if (b.dataset.copy) {
     const ok = await copyText(b.dataset.copy);
     b.textContent = ok ? t('sy.copied') : copyNo();
     return;
   }
+  const a = SY_ASK;
   SY_ASK = null;
   drawSystems();
+  if (a) backFrom(a);
 });
 
 /* ================= users ================= */
@@ -84,7 +137,7 @@ function drawUsers() {
     const me = u.you ? 'disabled' : '', n = esc(u.name);
     const roles = ['operator', 'viewer', 'logs'].map((r) =>
       `<option value="${r}" ${r === u.role ? 'selected' : ''}>${roleName(r)}</option>`).join('');
-    return `<tr data-key="${n}">
+    return `<tr data-row-id="${n}">
       ${cell(t('us.name'), `${mono(u.name)}${u.you ? ` <span class="tag">${t('us.you')}</span>` : ''}`, 'name')}
       ${cell(t('us.role'), `<select data-us="role" data-n="${n}" aria-label="${t('us.role')}" ${me}>${roles}</select>`)}
       ${cell(t('us.state'), u.disabled ? pill('warn', t('us.off')) : pill('ok', t('us.on')))}
@@ -161,7 +214,7 @@ function drawTokens() {
   const box = $('tkList'), d = SY.tokens;
   if (!box || !d) return;
   const soon = Date.now() / 1000 + 14 * 86400;
-  const rows = d.tokens.map((k) => `<tr data-key="${esc(k.id)}">
+  const rows = d.tokens.map((k) => `<tr data-row-id="${esc(k.id)}">
       ${cell(t('us.name'), mono(k.name), 'name')}
       ${cell(t('tk.scopesCol'), k.scopes.map((s) => `<span class="tag" title="${esc(SCOPE_WORDS[s] ? SCOPE_WORDS[s]() : s)}">${mono(s)}</span>`).join(' '))}
       ${cell(t('tk.from'), k.from.map(mono).join('<br>'))}
@@ -191,6 +244,7 @@ if ($('tkList')) {
     const name = b.dataset.tk;
     askFirst('tk', () => t('tk.askRevoke', { n: mono(name) }), async () => {
       SY.tokens = await post('/api/settings/tokens/revoke', { name });
+      SY_ONCE.tk.delete(name);
       drawTokens();
       sayIn('tk', () => savedBox(t('tk.revoked', { n: mono(name) })));
     }, () => t('tk.revoke'));
@@ -201,14 +255,14 @@ if ($('tkList')) {
     $('tkAdd').disabled = true;
     try {
       const got = await post('/api/settings/tokens/add', { name, sources: $('tkFrom').value, days: Number($('tkDays').value) || 0,
-        scopes: [...$('tkScopes').querySelectorAll('input:checked')].map((i) => i.value) });
+        scopes: [...$('tkScopes').querySelectorAll('input')].filter((i) => i.checked).map((i) => i.value) });
       const { token } = got;
       delete got.token;
       SY.tokens = got;
       $('tkName').value = $('tkFrom').value = '';
       $('tkScopes').querySelectorAll('input').forEach((i) => { i.checked = false; });
       drawTokens();
-      sayIn('tk', () => onceHtml(t('tk.made', { n: mono(name) }), token));
+      sayOnce('tk', name, () => t('tk.made', { n: mono(name) }), token, () => t('tk.left', { n: mono(name) }));
     } catch (err) { wrongIn('tk', err); }
     $('tkAdd').disabled = false;
   });
@@ -222,7 +276,7 @@ function drawHook() {
   const why = h.failed ? alertBox('warn', t('wh.failing', { t: when(h.since || h.failed.at), w: esc(msg(h.failed.why)) })) : '';
   patch(box, !h.set ? `<p class="hint">${t('wh.none')}</p>` : `<dl class="kv">
       <dt>${t('wh.url')}</dt><dd>${mono(h.url)}</dd>
-      ${h.pin ? `<dt>${t('sy.pin')}</dt><dd class="wrap">${mono(h.pin)}</dd>` : ''}
+      ${h.pin ? `<dt>${t('sy.pin')}</dt><dd>${mono(h.pin)}</dd>` : ''}
       <dt>${t('wh.last')}</dt><dd>${h.last_ok ? when(h.last_ok) : t('wh.notYet')}</dd>
       <dt>${t('wh.waiting')}</dt><dd>${num(h.waiting)}</dd></dl>${why}
     <div class="btn-line"><button data-wh="test">${t('wh.test')}</button>
@@ -245,6 +299,7 @@ if ($('whNow')) {
     if (b.dataset.wh === 'remove') {
       askFirst('wh', () => t('wh.askRemove'), async () => {
         SY.hook = await post('/api/settings/webhook/remove');
+        SY_ONCE.wh.clear();
         drawHook();
         sayIn('wh', () => savedBox(t('wh.removed')));
       }, () => t('us.remove'));
@@ -254,7 +309,7 @@ if ($('whNow')) {
       const { secret, ...now } = await post('/api/settings/webhook/secret');
       SY.hook = now;
       drawHook();
-      sayIn('wh', () => onceHtml(t('wh.secret'), secret));
+      sayOnce('wh', 'webhook', () => t('wh.secret'), secret, () => t('wh.left'));
     }, () => t('wh.newSecret'));
   });
   $('whForm').addEventListener('submit', (e) => {
@@ -264,7 +319,7 @@ if ($('whNow')) {
       SY.hook = now;
       $('whUrl').value = $('whPin').value = '';
       drawHook();
-      sayIn('wh', () => onceHtml(t('wh.secret'), secret));
+      sayOnce('wh', 'webhook', () => t('wh.secret'), secret, () => t('wh.left'));
     };
     if (SY.hook && SY.hook.set) askFirst('wh', () => t('wh.askReplace', { u: mono(SY.hook.url) }), go, () => t('set.save'));
     else go().catch((err) => wrongIn('wh', err));
@@ -285,7 +340,7 @@ function refLast(r) {
 function drawRefs() {
   const refs = SY.refs;
   if (!refs) return;
-  const rows = refs.map((r) => `<tr data-key="${esc(r.id)}">
+  const rows = refs.map((r) => `<tr data-row-id="${esc(r.id)}">
       ${cell(t('us.name'), `${mono(r.name)}${r.url ? `<br><span class="meta" title="${esc(r.url)}">${mono(r.url.replace(/^https?:\/\//, ''))}</span>` : ''}`, 'name')}
       ${cell(t('rf.last'), refLast(r))}
       ${cell(t('rf.auto'), `<input type="checkbox" data-rf-auto="${esc(r.id)}" aria-label="${t('rf.auto')}" ${WRITES} ${r.auto ? 'checked' : ''}>`)}
@@ -387,14 +442,15 @@ const loadRefs = () => readInto('refs', '/api/references', 'rfList', drawRefs, (
 
 function drawSystems() {
   drawUsers(); drawTokens(); drawHook(); drawRefs(); drawAsk();
-  Object.entries(SY_SAID).forEach(([card, fn]) => { if (fn && $(`${card}Out`)) patch($(`${card}Out`), fn()); });
+  Object.keys(SY_SAID).forEach(drawSaid);
   if (LAST_REF) $('refOut').innerHTML = compareHtml(LAST_REF);
 }
 function openedSystems(tab) {
   /* A secret does not wait there for whoever comes next. */
-  if (tab !== 'users') SY_SAID.us = SY_SAID.tk = null;
-  if (tab !== 'systems') SY_SAID.wh = SY_SAID.rf = null;
-  ['us', 'tk', 'wh', 'rf'].forEach((card) => { if (!SY_SAID[card] && $(`${card}Out`)) $(`${card}Out`).innerHTML = ''; });
+  Object.entries(SY_HOME).forEach(([card, home]) => {
+    if (tab !== home) { SY_SAID[card] = null; SY_ONCE[card].clear(); }
+    drawSaid(card);
+  });
   SY_ASK = null;
   drawAsk();
   if (tab === 'users') { loadUsers(); loadTokens(); }

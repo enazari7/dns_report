@@ -419,8 +419,8 @@ shell; both are the same code and do the same thing:
 sudo smartdns-dashboard activity on        # tests the capture, then restarts the dashboard
 sudo smartdns-dashboard activity status    # recording? where? days kept? disk?
 sudo smartdns-dashboard activity set --hot-days 30 --keep-days 183 --max-gb 20
-# optional: an account that sees Logs and nothing else; the password, 12 characters or more, from a file
-sudo smartdns-dashboard logs-account set --password-file /root/logs-password
+# optional: a user who sees Logs and nothing else; the password, 12 characters or more, from a file
+sudo smartdns-dashboard user add noc --role logs --password-file /root/logs-password
 ```
 
 Switching on first opens the capture once, where the recorder would, and
@@ -498,8 +498,8 @@ settings keep at today's rate and which days they would delete.
 
 A config from 1.7 that says `max_gb = 0` keeps no GB limit, but the new
 `max_share` (15% of the disk, when the line is absent) now applies; set
-`max_share = 0` too for no size limit at all. Removing the logs account
-(`logs-account remove`) or switching off keeps the files until they expire.
+`max_share = 0` too for no size limit at all. Removing the users with the role
+logs or switching off keeps the files until they expire.
 
 ---
 
@@ -579,7 +579,11 @@ and `peer pair/unpair`. Each of them, and the update and `install.py`, also
 waits up to two minutes for a change of the allow-list that is being applied
 (the panel's apply runs `update-smartdns.sh`, which restarts dnsdist), so that
 no restart of the dashboard cuts it in half; after that it refuses and says
-so. `logs-account remove` without a logs account changes nothing and exits 2.
+so. `logs-account` is from before 1.10.0, when there was one such account: since
+1.10.1 `set` makes the user `--username` (default `logs`) with the role logs, or
+gives that user a new password, and leaves the others as they are; `remove`
+removes one, asks for `--username` if there are several, and says who is left.
+Without a logs account it changes nothing and exits 2.
 
 ### An update that was interrupted
 
