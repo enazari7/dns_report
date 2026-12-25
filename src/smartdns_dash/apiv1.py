@@ -541,13 +541,47 @@ def register(app: FastAPI, cfg: Config, state: AppState, tokens: Tokens,
                 "reachable": test["ok"] if test else None,
                 "compared_at": iso(last.get("ts"))}
 
+    def problem(f: dict) -> dict:
+        """What is wrong, in a few words of both languages. A check that
+        found several things has the first one's words, and says how many."""
+        parts = f["parts"] or [f]
+        short = i18n.plain("") | (parts[0].get("short") or {})
+        return {"id": f["id"], "severity": f["severity"],
+                "subject": f["subject"], "count": len(parts),
+                "text": {"en": short["en"], "fa": short["fa"]}}
+
+    def domain_list() -> dict | None:
+        """Enough to see that two servers have the same list, or the same
+        names in another order, without the list."""
+        try:
+            with open(cfg.domains, "rb") as fh:
+                raw = fh.read()
+        except OSError:
+            return None
+        names = sorted(set(dom.parse_bytes(raw).active))
+        return {"names": len(names),
+                "sha256": hashlib.sha256(raw).hexdigest(),
+                "names_sha256": hashlib.sha256(
+                    "\n".join(names).encode("utf-8", "surrogateescape")
+                ).hexdigest()}
+
+    def work() -> dict | None:
+        w = state.planned.now()
+        return {"since": iso(w["started"]), "until": iso(w["until"]),
+                "reason": w["reason"]} if w else None
+
     def status() -> dict:
-        v = health.verdict(state.overview())
+        overview = state.overview()
+        v = health.verdict(overview)
         now = state.status_cache
         log = now.get("activity") or {}
         return {
             "generated_at": iso(time.time()), "server": server(),
             "health": {"verdict": level(v["level"]), "failing": v["problems"],
+                       "problems": [
+                           problem(f) for part in ("server", "proxy")
+                           for f in overview[part]["findings"]
+                           if f["severity"] != "info"],
                        "checks": {
                            k: {"level": level(c["level"]),
                                "summary": c["summary"],
@@ -564,6 +598,8 @@ def register(app: FastAPI, cfg: Config, state: AppState, tokens: Tokens,
             "resources": used(state.sampler.recent[-1]
                               if state.sampler.recent else None),
             "peer": pair(),
+            "domains": domain_list(),
+            "planned_work": work(),
             "activity_log": {"recording": bool(log.get("recording")),
                              "days_kept": log.get("days_kept") or 0},
             "open_alerts": len(state.store.open_events())}

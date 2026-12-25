@@ -4,6 +4,7 @@ the served OpenAPI document says."""
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 import json
 import os
@@ -283,7 +284,8 @@ def test_a_token_is_kept_as_a_hash_and_root_only(api):
     t = api.token()
     path = pathlib.Path(systems.path_of(api.app.state.cfg.path))
     text = path.read_text()
-    assert t not in text and t.rpartition("_")[2] not in text
+    secret = t.split("_", 2)[2]         # which may have a "_" itself
+    assert len(secret) == 43 and secret not in text
     assert systems.digest(t) in text
     if os.name == "posix":
         assert path.stat().st_mode & 0o777 == 0o600
@@ -1350,3 +1352,66 @@ def test_a_damaged_file_lets_nobody_in_and_is_not_written_over(cfg):
     with pytest.raises(systems.SettingsError):
         tokens.add("x", ["monitor"], FAR)
     assert path.read_text() == '{"tokens": [{"id": "x"}]}'
+
+
+# --------------------------------------------------------------------------
+# what a page about many servers needs (1.10.3)
+# --------------------------------------------------------------------------
+
+def status_of(api, **kw):
+    api.app.state.api["kept"].clear()
+    r = api.at(FAR, token=api.token(["monitor"], **kw)).get("/api/v1/status")
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_status_says_which_names_the_list_has(api, server):
+    got = status_of(api)["domains"]
+    raw = pathlib.Path(server.domains).read_bytes()
+    assert got["sha256"] == hashlib.sha256(raw).hexdigest()
+    # The same names in another order, with other comments, twice.
+    lines = [x for x in raw.decode().split("\n") if x]
+    pathlib.Path(server.domains).write_text(
+        "# other\n" + "\n".join(reversed(lines)) + "\ncodmwest.com\n")
+    other = status_of(api, name="b")["domains"]
+    assert other["sha256"] != got["sha256"]
+    assert (other["names"], other["names_sha256"]) == (
+        got["names"], got["names_sha256"]) and got["names"] > 2
+    pathlib.Path(server.domains).write_text("codmwest.com\n")
+    assert status_of(api, name="c")["domains"]["names_sha256"] \
+        == hashlib.sha256(b"codmwest.com").hexdigest()
+    os.unlink(server.domains)
+    assert status_of(api, name="d")["domains"] is None
+
+
+def test_status_says_the_problems_in_words_and_not_the_details(
+        api, monkeypatch):
+    part = {"severity": "warning", "key": "a", "grade": 0,
+            "short": {"en": "93% full", "fa": "پر"},
+            "detail": {"en": "seen from 198.51.100.9", "fa": "x"}}
+    finding = {"id": "health:server", "severity": "warning", "kind": "health",
+               "subject": "server", "detail": part["detail"],
+               "short": {"en": "", "fa": ""}, "parts": [part, part]}
+    bare = {**finding, "id": "service:x:down", "severity": "critical",
+            "subject": "x", "parts": [],
+            "short": {"en": "not running", "fa": "خاموش"}}
+    note = {**bare, "id": "info", "severity": "info"}
+    dash = api.app.state.dash
+    real = dash.overview()
+    monkeypatch.setattr(dash, "overview", lambda: {
+        **real, "server": {**real["server"], "findings": [bare, note]},
+        "proxy": {**real["proxy"], "findings": [finding]}})
+    got = status_of(api)["health"]["problems"]
+    assert got == [
+        {"id": "service:x:down", "severity": "critical", "subject": "x",
+         "count": 1, "text": {"en": "not running", "fa": "خاموش"}},
+        {"id": "health:server", "severity": "warning", "subject": "server",
+         "count": 2, "text": {"en": "93% full", "fa": "پر"}}]
+
+
+def test_status_says_planned_work(api):
+    assert status_of(api)["planned_work"] is None
+    api.app.state.dash.planned.begin(30, "a new kernel", "ann")
+    got = status_of(api, name="b")["planned_work"]
+    assert got["reason"] == "a new kernel" and "by" not in got
+    assert got["since"] < got["until"] and got["until"].endswith("Z")

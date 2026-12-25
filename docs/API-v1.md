@@ -79,6 +79,17 @@ no longer need it: it stops at once. If you close the connection before the `202
 that cancels it too. After 60 seconds of work it is given up with `422` and the
 code `too_long`: ask for a shorter range.
 
+## What `/status` says for a page about many servers
+
+Since 1.10.3 one `/status` a minute is enough for it:
+
+- `health.problems`: each problem with its `severity`, `subject`, `count` (how many
+  things were found) and a few words in `text.en` and `text.fa`.
+- `domains`: `sha256` of the domain list as it is, `names`, and `names_sha256` of
+  the names alone (sorted, one on a line). Two servers with the same
+  `names_sha256` serve the same names, whatever the order and the comments.
+- `planned_work`: `since`, `until` and `reason`, or `null`.
+
 ## Traffic is counted by address, not by user
 
 `"counted_by": "ip"` is in every traffic answer. An address can have another
@@ -129,6 +140,7 @@ while DNS still answers. Ask the server's DNS itself before you call it down.
  "event": "alert.opened",
  "server": {"name": "DNS-01", "public_ip": "203.0.113.7", "version": "1.10.0"},
  "sent_at": "2026-12-24T16:20:05Z",
+ "planned_work_until": null,
  "alert": {"id": 412, "fingerprint": "service:sniproxy.service:down",
            "severity": "critical", "kind": "service", "subject": "sniproxy.service",
            "detail": "sniproxy.service is not running (failed/failed). ...",
@@ -142,6 +154,10 @@ while DNS still answers. Ask the server's DNS itself before you call it down.
 - **The same `id` can come twice.** Keep the ids of the last day and drop
   repeats.
 - Redirects are not followed.
+- **Planned work** (since 1.10.3): while an admin works on the server, no problem is
+  told, and `planned_work_until` in the heartbeats says until when. Heartbeats may
+  stop during a restart then. What is still wrong at its end is told as
+  `alert.opened`.
 - `alert.resolved` has the same `alert.id` and `fingerprint` as its
   `alert.opened`, and never comes before it.
 - What could not be delivered for 24 hours is dropped. A problem that is still

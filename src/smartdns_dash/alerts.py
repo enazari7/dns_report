@@ -20,6 +20,7 @@ import logging
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from . import i18n
@@ -155,15 +156,22 @@ def rule_dns_unanswered(status: dict) -> list[Finding]:
         short=M("no DNS answer", "بدون جواب DNS"))]
 
 
-def rule_restarts(status: dict, per_hour: int = 3) -> list[Finding]:
+def rule_restarts(status: dict, per_hour: int = 3,
+                  planned: dict | None = None) -> list[Finding]:
     """A service that somebody or something keeps restarting. systemd calls
-    each restart a success, so nothing else would mention it."""
+    each restart a success, so nothing else would mention it. `planned`: the
+    last planned work, if it is over."""
     out = []
     for sv in status.get("services") or []:
-        unit, n = sv.get("unit", "?"), sv.get("restarts_1h") or 0
+        unit, times = sv.get("unit", "?"), sv.get("restart_times") or []
+        if planned:
+            # Somebody did that on purpose, and it is over.
+            times = [t for t in times
+                     if not planned["started"] <= t <= planned["ended"]]
+        n = len(times)
         if per_hour <= 0 or n < per_hour:
             continue
-        shown = [i18n.at(t) for t in sv["restart_times"][-12:]]
+        shown = [i18n.at(t) for t in times[-12:]]
         more = "… " if n > len(shown) else ""
         cache = unit.startswith("dnsdist")
         out.append(Finding(
@@ -180,7 +188,7 @@ def rule_restarts(status: dict, per_hour: int = 3) -> list[Finding]:
             short=M(f"{n} restarts in an hour",
                     f"{i18n.fa(n)} ری‌استارت در یک ساعت"),
             # Each restart is one.
-            seen=str(sv["restart_times"][-1]) if sv["restart_times"] else ""))
+            seen=str(times[-1]) if times else ""))
     return out
 
 
@@ -471,6 +479,40 @@ def rule_tokens(ending: list[dict], now: float) -> list[Finding]:
                    for lang in i18n.LANGS)))]
 
 
+def rule_certificate(ending: dict | None) -> list[Finding]:
+    """The dashboard's own certificate ends soon, or has ended."""
+    if not ending:
+        return []
+    day = time.strftime("%Y-%m-%d", time.localtime(ending["until"]))
+    day_fa = i18n.ltr(day)
+    en, fa = ((f"The certificate of this dashboard ended on {day}: browsers "
+               "warn, and other systems may refuse it.",
+               f"گواهی این داشبورد در {day_fa} تمام شد: مرورگرها هشدار می‌دهند "
+               "و سیستم‌های دیگر ممکن است آن را نپذیرند.")
+              if ending["over"] else
+              (f"The certificate of this dashboard ends on {day}.",
+               f"گواهی این داشبورد در {day_fa} تمام می‌شود."))
+    if ending["renewed"]:
+        en += (" There is a newer one in its file already: restart the "
+               "dashboard to use it (systemctl restart smartdns-dashboard).")
+        fa += (" گواهی تازه‌تری در فایلش هست: برای استفاده از آن داشبورد را "
+               f"راه‌اندازی دوباره کن ({i18n.ltr('systemctl restart smartdns-dashboard')}).")
+    else:
+        en += (" Renew it and restart the dashboard. A system that knows it "
+               "by its fingerprint needs the new one.")
+        fa += (" تمدیدش کن و داشبورد را راه‌اندازی دوباره کن. سیستمی که آن را "
+               "با اثر انگشت می‌شناسد، اثر انگشت تازه را لازم دارد.")
+    short = (M(f"ended {day}", f"در {day_fa} تمام شد") if ending["over"]
+             else M(f"until {day}", f"تا {day_fa}"))
+    return [Finding(
+        fingerprint="tls:certificate", kind="tls", severity="warning",
+        subject="HTTPS", detail=M(en, fa), short=short,
+        # When it ends in fact it is told once more.
+        parts=[{"key": "certificate", "severity": "warning",
+                "grade": int(ending["over"]), "short": short,
+                "detail": M(en, fa)}])]
+
+
 def rule_allowlist_issues(status: dict) -> list[Finding]:
     d = status.get("domains") or {}
     out = []
@@ -533,12 +575,13 @@ def rule_identity(status: dict) -> list[Finding]:
 def evaluate(status: dict, rate_info: dict,
              peer_diff: dict | None = None,
              problem_threshold: float = 0.25,
-             restarts_per_hour: int = 3) -> list[Finding]:
+             restarts_per_hour: int = 3,
+             planned: dict | None = None) -> list[Finding]:
     """Run every rule. Returns all currently-true conditions."""
     findings: list[Finding] = []
     findings += rule_services_down(status)
     findings += rule_dns_unanswered(status)
-    findings += rule_restarts(status, restarts_per_hour)
+    findings += rule_restarts(status, restarts_per_hour, planned)
     findings += rule_config_stale(status)
     findings += rule_console_unreachable(status)
     findings += rule_allowlist_issues(status)
@@ -598,6 +641,7 @@ class Notifier:
     """
 
     name = "base"
+    sends = True                # to somebody: not during planned work
 
     def __init__(self):
         # Events, while they are pending (see _which), and their ends.
@@ -643,6 +687,7 @@ class LogNotifier(Notifier):
     """
 
     name = "log"
+    sends = False
 
     def __init__(self, enabled: bool = True):
         super().__init__()
@@ -762,13 +807,20 @@ UNTOLD = frozenset({"peer:not-compared"})
 
 
 def dispatch(store, notifiers: list[Notifier], lang: str = "en",
-             min_severity: str = "warning") -> dict:
+             min_severity: str = "warning", quiet: bool = False,
+             ends_since: float | None = None,
+             hold: Callable[[dict], bool] = lambda _ev: False) -> dict:
     """Send pending events to every enabled notifier.
 
     An event is marked notified only when every enabled notifier accepted it.
     One that failed gets it again after RETRY_S, for as long as the condition
     is open. The journal always succeeds, so one success must not count for
     all.
+
+    `quiet`: planned work is going on. The journal gets what begins as
+    always, nobody else gets anything, and what is still true afterwards is
+    told then. `ends_since`: from when on an end is still news. `hold(event)`:
+    this one may only be left over from the work; not told yet.
     """
     now = time.monotonic()
     order = {s: i for i, s in enumerate(SEVERITIES)}
@@ -788,7 +840,8 @@ def dispatch(store, notifiers: list[Notifier], lang: str = "en",
             continue
         delivered = False
         for n in active:
-            if _which(ev) in n.accepted or now < n.retry_at:
+            if (_which(ev) in n.accepted or now < n.retry_at
+                    or n.sends and (quiet or hold(ev))):
                 continue
             try:
                 ok = n.send(ev, lang)
@@ -806,7 +859,9 @@ def dispatch(store, notifiers: list[Notifier], lang: str = "en",
             # It may come again, when something is added to it.
             for n in active:
                 n.accepted.discard(_which(ev))
-    sent += _dispatch_ends(store, active, lang, now)
+    sent += _dispatch_ends(
+        store, active, lang, now, quiet,
+        time.time() - ENDS_KEPT_S if ends_since is None else ends_since)
     return {"sent": sent, "skipped": skipped,
             "notifiers": [n.name for n in active]}
 
@@ -816,16 +871,17 @@ ENDS_KEPT_S = 3600
 
 
 def _dispatch_ends(store, active: list[Notifier], lang: str,
-                   now: float) -> int:
+                   now: float, quiet: bool, since: float) -> int:
     """Tell, once, that something that was told has ended."""
-    pending = store.events_pending_resolution(time.time() - ENDS_KEPT_S)
+    pending = store.events_pending_resolution(since)
     for n in active:
         n.ended &= set(map(_which, pending))
     sent = 0
     for ev in pending:
         delivered = False
         for n in active:
-            if _which(ev) in n.ended or now < n.retry_at:
+            if (_which(ev) in n.ended or now < n.retry_at
+                    or quiet and n.sends):
                 continue
             try:
                 ok = n.send_resolved(ev, lang)

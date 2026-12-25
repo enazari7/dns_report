@@ -70,6 +70,7 @@
   <div id="newBanner" class="banner note hidden" role="status"></div>
   <div id="trialBanner" class="banner hidden"></div>
   <div id="troubleBanner" class="banner hidden" role="alert"></div>
+  <div id="plannedBanner" class="banner hidden" role="status"></div>
   <div id="staleBanner" class="banner hidden"></div>
   <div id="cfgBanner" class="banner note hidden"></div>
 
@@ -171,6 +172,7 @@
 <script src="{{ base }}/static/settings.js?v={{ version }}"></script>
 <script src="{{ base }}/static/ping.js?v={{ version }}"></script>
 <script src="{{ base }}/static/systems.js?v={{ version }}"></script>
+<script src="{{ base }}/static/problems.js?v={{ version }}"></script>
 {% if role != 'viewer' %}<script src="{{ base }}/static/logs.js?v={{ version }}"></script>{% endif %}
 </body>
 </html>

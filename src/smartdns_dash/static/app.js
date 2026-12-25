@@ -1259,6 +1259,54 @@ const STR = {
   'au.refAdd':     ['Reference server added', 'افزودن سرور مرجع'],
   'au.refRemove':  ['Reference server removed', 'حذف سرور مرجع'],
   'au.refAuto':    ['Nightly comparison switched', 'تغییر مقایسهٔ شبانه'],
+  'au.plannedOn':  ['Planned work begun', 'شروع کار برنامه‌ریزی‌شده'],
+  'au.plannedOff': ['Planned work ended', 'پایان کار برنامه‌ریزی‌شده'],
+  'au.noteAdd':    ['Note on a problem', 'یادداشت روی یک مشکل'],
+  'au.noteRemove': ['Note removed', 'حذف یادداشت'],
+
+  'events.certificate': ['HTTPS certificate', 'گواهی HTTPS'],
+  'pb.before':    ['What happened before?', 'قبلش چه شد؟'],
+  'pb.loading':   ['Looking…', 'در حال خواندن…'],
+  'pb.started':   ['%u was started again', '%u دوباره راه‌اندازی شد'],
+  'pb.off':       ['This dashboard was off from %a to %b: what happened then is not known.',
+                   'این داشبورد از %a تا %b خاموش بود: معلوم نیست در این مدت چه شد.'],
+  'pb.began':     ['%p: began', '%p: شروع شد'],
+  'pb.ended':     ['%p: ended', '%p: تمام شد'],
+  'pb.lost':      ['Ping to %t: %l of %s lost, %a to %b', 'پینگ %t: %l از %s گم شد، %a تا %b'],
+  'pb.earlier':   ['%a before the problem', '%a قبل از مشکل'],
+  'pb.nothing':   ['In the hour before it nothing was changed on this dashboard, no service was started, and no other problem or lost ping was seen.',
+                   'در یک ساعت قبل از آن، در این داشبورد چیزی تغییر نکرد، سرویسی راه‌اندازی نشد و مشکل دیگر یا پینگ گم‌شده‌ای دیده نشد.'],
+  'pb.noCause':   ['The hour before it, the latest first. That something came before does not mean that it was the cause.',
+                   'یک ساعت قبل از آن، تازه‌ترین‌ها اول. این که چیزی قبل از مشکل بوده، یعنی لزوماً علتش نبوده.'],
+  'pb.tooOld':    ['This was too long ago: changes, service starts and pings of that time are not kept any more, or not all of them.',
+                   'خیلی وقت گذشته: تغییرها، راه‌اندازی سرویس‌ها و پینگ‌های آن زمان دیگر نگه‌داری نمی‌شوند، یا نه همه‌شان.'],
+  'pb.more':      ['There was more than fits here: the rest is in the audit log.', 'بیشتر از این بود: بقیه در گزارش کارهاست.'],
+  'pb.notes':     ['Notes', 'یادداشت‌ها'],
+  'pb.notesN':    ['Notes (%n)', 'یادداشت‌ها (%n)'],
+  'pb.noNotes':   ['Nobody has written anything yet.', 'هنوز کسی چیزی ننوشته.'],
+  'pb.write':     ['Who looks at it, what it was, what helped. It is shown again when this problem comes back.',
+                   'چه کسی پیگیر است، چه بود، چه کمک کرد. اگر این مشکل برگردد دوباره نشان داده می‌شود.'],
+  'pb.save':      ['Save note', 'ذخیرهٔ یادداشت'],
+  'pb.drop':      ['Remove', 'حذف'],
+  'pb.dropSure':  ['Remove for good', 'حذف برای همیشه'],
+  'pb.earlierTime': ['an earlier time', 'دفعهٔ قبل'],
+
+  'pw.open':      ['Planned work…', 'کار برنامه‌ریزی‌شده…'],
+  'pw.change':    ['Change', 'تغییر'],
+  'pw.reopen':    ['Change planned work…', 'تغییر کار برنامه‌ریزی‌شده…'],
+  'pw.start':     ['Begin', 'شروع'],
+  'pw.end':       ['End now', 'پایان همین حالا'],
+  'pw.until':     ['Planned work until %t', 'کار برنامه‌ریزی‌شده تا %t'],
+  'pw.means':     ['Problems are recorded, but no message is sent.', 'مشکل‌ها ثبت می‌شوند، ولی پیامی فرستاده نمی‌شود.'],
+  'pw.help':      ['For a restart or an upgrade: until it ends, problems are recorded and shown here, but nobody is sent a message. It ends by itself, after 4 hours at the latest; what is still wrong then is told. Everybody sees it on every page, and it is in the audit log.',
+                   'برای راه‌اندازی دوباره یا ارتقا: تا پایانش مشکل‌ها ثبت و اینجا نشان داده می‌شوند، ولی پیامی برای کسی نمی‌رود. خودش تمام می‌شود، حداکثر بعد از ۴ ساعت؛ هر مشکلی که آن وقت مانده باشد خبر داده می‌شود. همه آن را در همهٔ صفحه‌ها می‌بینند و در گزارش کارها ثبت می‌شود.'],
+  'pw.for':       ['For', 'به مدت'],
+  'pw.min':       ['%n minutes', '%n دقیقه'],
+  'pw.same':      ['its end stays: %t', 'پایانش همان: %t'],
+  'pw.hour':      ['1 hour', '۱ ساعت'],
+  'pw.hours':     ['%n hours', '%n ساعت'],
+  'pw.why':       ['Why', 'چرا'],
+  'pw.example':   ['for example: new kernel, restart', 'مثلاً: هستهٔ تازه، راه‌اندازی دوباره'],
 };
 
 /* The language, the numbers and the times are common.js's. */
@@ -3119,6 +3167,7 @@ function subjectOf(fingerprint, subject) {
   if (fingerprint === 'identity:public_ip') return t('ov.spoof');
   if (fingerprint === 'identity:clone') return t('events.clone');
   if (fingerprint === 'dashboard:status') return t('events.status');
+  if (fingerprint === 'tls:certificate') return t('events.certificate');
   return subject;
 }
 
@@ -3225,7 +3274,7 @@ function renderEvents() {
   const end = (e) => (e.acked_at ? `<span class="tag ok">${t('events.acked')}</span>`
     : READONLY ? '' : `<button class="ghost ev-ack" data-id="${e.id}">${t('events.ack')}</button>`);
   const no = (e) => (ACK_NO && ACK_NO.id === e.id ? `<p class="bad-text" role="alert">${esc(ACK_NO.why)}</p>` : '');
-  patch($('evOpen'), open.length ? open.map((e) => problemRow(e, t('events.since', { d: dur(e.started_at) }), end(e), no(e))).join('')
+  patch($('evOpen'), open.length ? open.map((e) => problemRow(e, t('events.since', { d: dur(e.started_at) }), end(e), no(e) + underProblem(e, true))).join('')
     : nothingWrong());
   $('evOpen').querySelectorAll('.ev-ack').forEach((b) => { b.onclick = () => acknowledge(b); });
 
@@ -3237,8 +3286,10 @@ function renderEvents() {
     <td>${esc(dur(e.started_at, e.resolved_at))}${e.resolved_at
       ? ` <span class="meta">${esc(t('events.until')).replace('%t', () => timeSpan(fullTime(e.resolved_at)))}</span>` : ' …'}</td>
     <td class="name">${esc(subjectOf(e.fingerprint, e.subject || e.kind))}${e.kind === 'activity' && !READONLY ? ` <a class="link lg-xlink" href="#logs">${t('ov.open')}</a>` : ''}</td>
-    <td class="wrap">${esc(LANG === 'fa' ? (e.detail_fa || e.detail_en) : e.detail_en)}</td>
+    <td class="wrap">${esc(LANG === 'fa' ? (e.detail_fa || e.detail_en) : e.detail_en)}${e.resolved_at ? underProblem(e, false) : ''}</td>
   </tr>`).join('') : emptyRow(5, t('events.none')));
+
+  putDrafts();
 
   const notif = (d.notifiers || []).filter((n) => n !== 'log');
   $('evMeta').textContent = notif.length
@@ -3361,6 +3412,8 @@ const ACTIONS = {
   'webhook:set': () => t('au.hookSet'), 'webhook:remove': () => t('au.hookRemove'),
   'webhook:secret': () => t('au.hookSecret'), 'webhook:test': () => t('au.hookTest'),
   'reference:add': () => t('au.refAdd'), 'reference:remove': () => t('au.refRemove'), 'reference:auto': () => t('au.refAuto'),
+  'planned:begin': () => t('au.plannedOn'), 'planned:end': () => t('au.plannedOff'),
+  'note:add': () => t('au.noteAdd'), 'note:remove': () => t('au.noteRemove'),
 };
 const OUTCOMES = {
   ok: () => t('au.o.ok'), applied: () => t('au.o.ok'), failed: () => t('au.o.failed'),
@@ -3752,6 +3805,9 @@ if ('serviceWorker' in navigator) {
       .catch(() => { /* not fatal: the dashboard works without it */ });
   });
 }
-if (ALERTS_ENABLED) loadEvents();
-window.addEventListener('DOMContentLoaded', () =>
-  showTab(location.hash.slice(1) || 'overview'));
+/* Not before every script is there: an answer may come between two of them,
+   and problems.js has a part of what is drawn. */
+window.addEventListener('DOMContentLoaded', () => {
+  if (ALERTS_ENABLED) loadEvents();
+  showTab(location.hash.slice(1) || 'overview');
+});

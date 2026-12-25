@@ -1502,3 +1502,34 @@ pre.diff i { font-style: normal; opacity: .7; }
   table.t.cards select { width: 100%; }
   .once { flex-direction: column; align-items: stretch; }
 }
+
+/* ---- what stands under a problem, and planned work (1.10.3) ---- */
+.pb-more { margin-top: 4px; font-size: 12.5px; color: var(--fg-mid); }
+.pb-more .btn-line { margin: 4px 0 0; gap: 4px 16px; }
+.pb-more .notes { list-style: none; margin: 6px 0 0; padding: 0; }
+.notes li { padding: 5px 10px; margin-bottom: 4px; border-inline-start: 2px solid var(--line-strong); }
+.note-text { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fg); unicode-bidi: plaintext; text-align: start; }
+.notes li > button { margin-inline-start: 8px; }
+.note-form { display: grid; gap: 5px; max-width: 620px; margin-top: 6px; }
+.note-form textarea { font-family: var(--font); font-size: 13px; }
+.note-form button { justify-self: start; }
+.before-box { margin-top: 6px; padding: 8px 12px; border: 1px solid var(--line-soft); border-radius: var(--r-m); background: var(--surface); }
+.before { list-style: none; margin: 0 0 6px; padding: 0; }
+.before li { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0 12px; padding: 4px 0; border-top: 1px solid var(--line-soft); }
+.before li:first-child { border-top: 0; }
+.before-at { color: var(--fg-dim); font-family: var(--mono); font-size: 12px; padding-inline-start: 9px; border-inline-start: 3px solid var(--line-strong); }
+.before .lv-bad .before-at { border-color: var(--bad); }
+.before .lv-warn .before-at { border-color: var(--warn); }
+.before .lv-ok .before-at { border-color: var(--ok); }
+.pw-why { flex: 1 1 260px; }
+.pw-why input { width: 100%; }
+#plannedForm:empty { display: none; }
+#plannedForm .hint { margin: 10px 0 8px; }
+#evOpen .problem-row > :is(button, .tag) { align-self: start; }
+@media (max-width: 640px) {
+  .banner-buttons { display: flex; margin: 8px 0 0; }
+  .note-form textarea { font-size: 16px; }
+  #evOpen .problem-row { flex-wrap: wrap; }
+  #evOpen .problem-row > div { flex: 1 1 calc(100% - 28px); }
+  #evOpen .problem-row > :is(button, .tag) { margin-inline-start: 28px; }
+}

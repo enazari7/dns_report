@@ -112,7 +112,7 @@ function openPage(opts = {}) {
     clearTimeout() {}, clearInterval() {}, Date: Clock,
     requestAnimationFrame: () => 0, scrollTo() {},
   }));
-  for (const name of ['common.js', 'motion.js', 'app.js', 'chart.js', 'overview.js', 'health.js', 'settings.js', 'ping.js', 'systems.js']) {
+  for (const name of ['common.js', 'motion.js', 'app.js', 'chart.js', 'overview.js', 'health.js', 'settings.js', 'ping.js', 'systems.js', 'problems.js']) {
     vm.runInContext(readFileSync(new URL(name, STATIC), 'utf8'), context, { filename: name });
   }
 
@@ -1450,7 +1450,7 @@ test('each zone of a lane has a line at its top, for the colour to be carried at
 
 /** logs.js alone, as the logs account's page or the panel's place runs it:
  *  `open(hash, header)` opens the place and answers its header. */
-function openLogs(lang = 'en') {
+function openLogs(lang = 'en', alone = false) {
   const byId = {}, requests = [], intervals = [], timers = [];
   let now = Date.UTC(2026, 11, 18, 12);                     // 15:30 on the server
   class Clock extends Date {
@@ -1463,6 +1463,7 @@ function openLogs(lang = 'en') {
     getElementById: $, querySelector: () => new Element(), querySelectorAll: () => [],
   });
   Object.assign(document.body.dataset, { csrf: 'x', lang, utcOffset: '12600' });
+  if (alone) document.body.classList.contains = (c) => c === 'activity-page';
   $('tab-logs').contains = () => true;
   const settle = async () => { for (let i = 0; i < 10; i++) await new Promise(setImmediate); };
   const context = vm.createContext({
@@ -4514,4 +4515,203 @@ test('the help of "this dashboard" has the commands for a full server', () => {
     assert.match(html, /<code class="cmd" dir="ltr">systemctl set-property --runtime smartdns-dashboard\.service CPUWeight=20<\/code>/);
     assert.match(html, /<code class="cmd" dir="ltr">cd \S+ &amp;&amp; echo 0 &gt; cpu\.idle &amp;&amp; echo 20 &gt; cpu\.weight<\/code>/);
   }
+});
+
+/* ================= 1.10.3: under a problem, and planned work ================= */
+
+const PROBLEM = (id, more) => ({ id, fingerprint: 'service:x:down', subject: 'x', kind: 'service', severity: 'critical',
+  started_at: 1790000000 + id, detail_en: 'x is down', detail_fa: 'd', ...more });
+const NOTE = (id, of, text = 'the <b>cable</b>') => ({ id, started_at: 1790000000 + of, ts: 1790000100, author: 'ann', text });
+async function problems(p, open, recent = open, more = {}) {
+  p.run("LANG = 'en'; TAB = 'events'");
+  await (await p.asked('loadEvents()'))[0].reply({ enabled: true, open, recent, notifiers: [], notes: {}, planned: null, ...more });
+}
+const on = (p, type, e) => p.document.dispatchEvent({ type, ...e });
+const pbButton = (p, key) => [...p.$('evOpen').querySelectorAll('button')].find((b) => `${b.dataset.pb}:${b.dataset.of}` === key);
+
+test('what was written about a problem is there when it returns, and is text', async () => {
+  const p = real({ evHistory: 'tbody' });
+  await problems(p, [PROBLEM(2)], [PROBLEM(2), PROBLEM(1, { resolved_at: 1790000050 })], { notes: { 'service:x:down': [NOTE(9, 1)] } });
+  const html = p.$('evOpen').innerHTML;
+  assert.match(html, /the &lt;b&gt;cable/);
+  assert.match(html, /an earlier time/);
+  assert.doesNotMatch(p.$('evHistory').innerHTML, /cable/, 'the history says only how many');
+  assert.match(p.$('evHistory').innerHTML, /Notes \(1\)/);
+  assert.doesNotMatch(p.$('evHistory').innerHTML, /data-of="2"/, 'what is open has its buttons once, above');
+});
+
+test('the hour before is asked for once it is opened, and says who did what', async () => {
+  const p = real({ evHistory: 'tbody' });
+  await problems(p, [PROBLEM(2)]);
+  const b = { target: pbButton(p, 'before:2') };
+  const [r] = await p.asked(() => on(p, 'click', b));
+  assert.equal(r.path, '/api/events/before?id=2');
+  await r.reply({ id: 2, from: 1789996402, until: 1790000002, changes_known: false, more: false,
+    changes: [{ ts: 1790000000, actor: 'ann', action: 'add', target: 'a<b>.example', outcome: 'applied', detail: '' },
+      { ts: 1789999000, actor: 'cli/root', action: 'update', target: '', outcome: 'failed', detail: 'no <space>' }],
+    starts: [{ unit: 'dnsdist', started_at: 1789998000 }], off: [[1789997000, 1789997100]],
+    problems: [PROBLEM(0, { started_at: 1789999500, resolved_at: 1789999600 })],
+    ping: [{ label: 'gate', from: 1789999200, until: 1789999260, lost: 3, sent: 6 }] });
+  const html = p.$('evOpen').innerHTML;
+  const at = (text) => { assert.ok(html.includes(text), `${text} in ${html}`); return html.indexOf(text); };
+  const order = [at('a&lt;b&gt;.example'), at(': ended'), at(': began'), at('3 of 6'), at('no &lt;space&gt;'), at('dnsdist'), at('This dashboard was off')];
+  assert.deepEqual(order, [...order].sort((a, b) => a - b), 'the last one first');
+  at('are not kept any more');
+  assert.deepEqual(await p.asked('renderEvents()'), [], 'asked once');
+  on(p, 'click', { target: pbButton(p, 'before:2') });
+  assert.doesNotMatch(p.$('evOpen').innerHTML, /dnsdist/);
+});
+
+test('a refusal of the hour before is said, and nothing else is lost', async () => {
+  const p = real({ evHistory: 'tbody' });
+  await problems(p, [PROBLEM(2)]);
+  const [r] = await p.asked(() => on(p, 'click', { target: pbButton(p, 'before:2') }));
+  await r.reply({ detail: 'history is locked' }, 503);
+  assert.match(p.$('evOpen').innerHTML, /history is locked/);
+});
+
+test('a note that is being typed outlives a redraw and a refusal, and is gone once saved', async () => {
+  const p = real({ evHistory: 'tbody' });
+  await problems(p, [PROBLEM(2)]);
+  on(p, 'click', { target: pbButton(p, 'notes:2') });
+  const field = p.$('note2');
+  field.value = 'I look at it';
+  on(p, 'input', { target: field });
+  p.run('renderEvents()');
+  assert.equal(p.$('note2').value, 'I look at it');
+  const form = p.$('evOpen').querySelector('form');
+  const save = () => p.asked(() => on(p, 'submit', { target: form, preventDefault() {} }));
+  const [no] = await save();
+  assert.deepEqual([no.path, JSON.parse(no.body)], ['/api/events/note', { id: 2, text: 'I look at it' }]);
+  let [read] = await p.asked(() => no.reply({ detail: 'the disk is full' }, 500));
+  await read.reply({ enabled: true, open: [PROBLEM(2)], recent: [], notes: {} });
+  assert.match(p.$('evOpen').innerHTML, /the disk is full/);
+  assert.equal(p.$('note2').value, 'I look at it');
+  const [yes] = await save();
+  [read] = await p.asked(() => yes.reply({ ok: true, id: 5 }));
+  await read.reply({ enabled: true, open: [PROBLEM(2)], recent: [], notes: { 'service:x:down': [NOTE(5, 2, 'I look at it')] } });
+  assert.equal(p.$('note2').value, '');
+  assert.match(p.$('evOpen').innerHTML, /note-text">I look at it/);
+});
+
+test('what is typed while a note is being saved is the next note', async () => {
+  const p = real({ evHistory: 'tbody' });
+  await problems(p, [PROBLEM(2)]);
+  on(p, 'click', { target: pbButton(p, 'notes:2') });
+  const type = (text) => { p.$('note2').value = text; on(p, 'input', { target: p.$('note2') }); };
+  type('first');
+  const [saving] = await p.asked(() => on(p, 'submit', { target: p.$('evOpen').querySelector('form'), preventDefault() {} }));
+  type('second');
+  const [read] = await p.asked(() => saving.reply({ ok: true, id: 5 }));
+  await read.reply({ enabled: true, open: [PROBLEM(2)], recent: [], notes: {} });
+  assert.equal(p.$('note2').value, 'second');
+});
+
+test('a problem that gets another id keeps what is open and typed under it; a refusal speaks both languages', async () => {
+  const p = real({ evHistory: 'tbody' });
+  await problems(p, [PROBLEM(2)]);
+  on(p, 'click', { target: pbButton(p, 'notes:2') });
+  p.$('note2').value = 'half a';
+  on(p, 'input', { target: p.$('note2') });
+  const [no] = await p.asked(() => on(p, 'submit', { target: p.$('evOpen').querySelector('form'), preventDefault() {} }));
+  const [read] = await p.asked(() => no.reply({ detail: { en: 'disk is full', fa: 'دیسک پر است' } }, 500));
+  await read.reply({ enabled: true, open: [{ ...PROBLEM(2), id: 77 }], recent: [], notes: {} });
+  assert.equal(p.$('note77').value, 'half a');
+  assert.match(p.$('evOpen').innerHTML, /disk is full/);
+  p.run("LANG = 'fa'; renderEvents()");
+  assert.match(p.$('evOpen').innerHTML, /دیسک پر است/);
+});
+
+test('when it is not known what happened, it is not said that nothing did', async () => {
+  const p = real({ evHistory: 'tbody' });
+  await problems(p, [PROBLEM(2)]);
+  const [r] = await p.asked(() => on(p, 'click', { target: pbButton(p, 'before:2') }));
+  await r.reply({ id: 2, from: 1, until: 2, changes_known: false, more: false, changes: [], starts: [], off: [], problems: [], ping: [] });
+  assert.match(p.$('evOpen').innerHTML, /not kept any more/);
+  assert.doesNotMatch(p.$('evOpen').innerHTML, /nothing was changed/);
+});
+
+test('another reason for planned work leaves its end as it is', async () => {
+  const p = real({ plannedForm: 'form' });
+  const work = { started: 1790000000, until: 1790014400, reason: 'typo', by: 'ann' };
+  p.run(`LANG = 'en'; renderStatus(${JSON.stringify({ ts: 1790003600, server: {}, planned: work })})`);
+  p.$('plannedOpen').dataset.planned = 'open';
+  on(p, 'click', { target: p.$('plannedOpen') });
+  assert.equal(p.$('plannedMinutes').value, '0');
+  p.$('plannedReason').value = 'no typo';
+  p.$('plannedForm').fire('input', {});
+  const [r] = await p.asked(() => p.$('plannedForm').fire('submit', { preventDefault() {} }));
+  assert.deepEqual(JSON.parse(r.body), { minutes: 0, reason: 'no typo' });
+});
+
+test('a note is removed after a second click, and the read-only account has no button for it', async () => {
+  const p = real({ evHistory: 'tbody' });
+  const notes = { notes: { 'service:x:down': [NOTE(9, 2)] } };
+  await problems(p, [PROBLEM(2)], [], notes);
+  const button = (name) => [...p.$('evOpen').querySelectorAll('button')].find((b) => b.dataset[name]);
+  assert.deepEqual(await p.asked(() => on(p, 'click', { target: button('noteAsk') })), []);
+  const [r] = await p.asked(() => on(p, 'click', { target: button('noteDrop') }));
+  assert.deepEqual([r.path, JSON.parse(r.body)], ['/api/events/note/remove', { id: 9 }]);
+  const v = openPage({ dom: true, tags: { evHistory: 'tbody' }, body: { role: 'viewer' } });
+  await problems(v, [PROBLEM(2)], [], notes);
+  on(v, 'click', { target: pbButton(v, 'notes:2') });
+  assert.match(v.$('evOpen').innerHTML, /cable/);
+  assert.doesNotMatch(v.$('evOpen').innerHTML, /data-note-ask|<form/);
+});
+
+test('planned work is on every place until it is over, and can be ended there', async () => {
+  const p = real();
+  const status = (planned) => p.run(`LANG = 'en'; renderStatus(${JSON.stringify({ ts: 1, server: {}, planned })})`);
+  status(null);
+  assert.match(p.$('plannedBanner').className, /hidden/);
+  status({ started: 1790000000, until: 1790001800, reason: 'a <new> kernel', by: 'ann' });
+  assert.doesNotMatch(p.$('plannedBanner').className, /hidden/);
+  const html = p.$('plannedBanner').innerHTML;
+  assert.match(html, /a &lt;new&gt; kernel/);
+  assert.match(html, /ann/);
+  const end = p.$('plannedBanner').querySelector('button');
+  const [r] = await p.asked(() => on(p, 'click', { target: end }));
+  assert.equal(r.path, '/api/planned/end');
+  await r.reply({ planned: null });
+  assert.match(p.$('plannedBanner').className, /hidden/);
+});
+
+test('planned work is begun with a time and a reason; a refusal keeps what was typed', async () => {
+  const p = real({ plannedForm: 'form' });
+  p.run("LANG = 'en'; drawPlanned()");
+  p.$('plannedOpen').dataset.planned = 'open';
+  on(p, 'click', { target: p.$('plannedOpen') });
+  p.$('plannedReason').value = 'restart';
+  p.$('plannedMinutes').value = '60';
+  p.$('plannedForm').fire('input', {});
+  p.run(`renderStatus({ ts: 2, server: {}, planned: null })`);
+  assert.equal(p.$('plannedReason').value, 'restart');
+  const go = () => p.asked(() => p.$('plannedForm').fire('submit', { preventDefault() {} }));
+  const [no] = await go();
+  assert.deepEqual([no.path, JSON.parse(no.body)], ['/api/planned', { minutes: 60, reason: 'restart' }]);
+  await no.reply({ detail: 'the disk is full' }, 400);
+  assert.match(p.$('plannedForm').innerHTML, /the disk is full/);
+  assert.equal(p.$('plannedReason').value, 'restart');
+  const [yes] = await go();
+  await yes.reply({ planned: { started: 1790000000, until: 1790003600, reason: 'restart', by: 'ann' } });
+  assert.equal(p.$('plannedForm').innerHTML, '');
+  assert.match(p.$('plannedBanner').innerHTML, /restart/);
+});
+
+test("the logs account's page says planned work too, and the panel's Logs leaves it to its banner", async () => {
+  const planned = { until: 1790001800, reason: 'a <new> kernel' };
+  const p = openLogs('en', true);
+  await p.open('logs', { role: 'logs', planned });
+  assert.match(p.$('plannedBanner').innerHTML, /Planned work until .*: <bdi>a &lt;new&gt; kernel/);
+  assert.doesNotMatch(p.$('plannedBanner').className, /hidden/);
+  const panel = openLogs();
+  await panel.open('logs', { planned });
+  assert.equal(panel.$('plannedBanner').innerHTML, '');
+});
+
+test('nothing is asked for that a later script draws before all of them are there', async () => {
+  const p = real();
+  const events = (list) => list.filter((r) => r.path.startsWith('/api/events')).length;
+  assert.equal(events(p.opening), 0, 'the events wait for the last script');
+  assert.equal(events(await p.asked("window.fire('DOMContentLoaded')")), 1);
 });

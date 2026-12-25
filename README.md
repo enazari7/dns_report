@@ -123,6 +123,18 @@ A user who is removed or disabled, or gets another password or role, is signed
 out at once. There is always an active admin: the last one cannot be removed.
 The accounts of `[auth]` in config.ini go on as users, with their passwords.
 
+### When you work on the server
+
+```sh
+smartdns-dashboard quiet begin 30 --reason "new kernel, one restart"
+smartdns-dashboard quiet end
+```
+
+Or **History → Problems → Planned work**. Problems are recorded and shown, but no
+message is sent. It ends by itself, after 4 hours at the latest, stands on every
+page, and what is still wrong then is told. Under each problem there is also what
+happened in the hour before it, and room for notes that come back with it.
+
 ### Other systems: API, webhook, reference servers
 
 Since 1.10.0. All of it is off until an admin sets it up.
@@ -1023,6 +1035,8 @@ smartdns-dashboard/
 │   ├── test_references.py      comparing with a server that is not the pair
 │   ├── test_webhooks.py        the signed webhook: order, retries, heartbeat,
 │   │                           and where it may not go
+│   ├── test_problems.py        planned work, notes, the hour before a problem,
+│   │                           and what is said before something ends
 │   ├── test_health.py          the health checks, their schedule and alert rules
 │   ├── test_state_poll.py      the status poll when a part of it fails, after a
 │   │                           restart, and with a wrong clock

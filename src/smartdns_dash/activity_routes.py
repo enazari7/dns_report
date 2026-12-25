@@ -101,6 +101,9 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             cfg, updates() if role == "operator" else None))
         h["role"] = role
         if role != "operator":
+            # Said on every page; the operator's has it from its status.
+            w = await asyncio.to_thread(state.planned.now)
+            h["planned"] = w and {"until": w["until"], "reason": w["reason"]}
             # What the recorder lost is the operator's to act on.
             h.pop("losses", None)
             h["problems"] = [p for p in h["problems"]

@@ -97,6 +97,11 @@ src/smartdns_dash/
 │
 ├── store.py         SQLite diagnostic history (NOT an accounting source)
 ├── alerts.py        rules → findings → reconcile → notifiers
+├── planned.py       planned work: until when nobody is told
+├── certs.py         when the dashboard's own certificate ends
+├── timeline.py      what happened in the hour before a problem
+├── problems_api.py  the routes of these and of the notes on a problem
+├── quiet_cli.py     `quiet begin|end|show`
 ├── health.py        the first screen's verdicts, from the alert rules
 ├── checks.py        the health checks; each reads and returns a result
 ├── healthcenter.py  their schedule, lock and memory, and what becomes a finding
@@ -188,6 +193,8 @@ src/smartdns_dash/
     ├── health.js         the Health panel
     ├── settings.js       Settings: this server, and its pair
     ├── systems.js        Settings: users, tokens, webhook, references
+    ├── problems.js       under a problem: the hour before it, its notes; and
+    │                     planned work
     ├── logs.js           the Logs place, in the panel and on its own page
     ├── sw.js             service worker: the shell only, never an answer
     └── style.css, manifest, icon, font

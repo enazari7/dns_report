@@ -97,6 +97,20 @@ CREATE INDEX IF NOT EXISTS events_open
     ON events(resolved_at, fingerprint);
 CREATE INDEX IF NOT EXISTS events_time ON events(started_at DESC);
 
+-- What people wrote down about a problem (1.10.3). It belongs to the
+-- fingerprint, so that it is there again when the same thing returns, and
+-- `started_at` says of which time it was. An older version leaves it alone.
+CREATE TABLE IF NOT EXISTS problem_notes (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    fingerprint TEXT NOT NULL,
+    started_at  REAL NOT NULL,
+    ts          REAL NOT NULL,
+    author      TEXT NOT NULL,
+    text        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS problem_notes_of
+    ON problem_notes(fingerprint, ts);
+
 -- Every attempt to change something, successful or not.
 CREATE TABLE IF NOT EXISTS audit (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -221,6 +235,7 @@ FAILED_KEPT_S = 2 * 3600        # more than the hour between two prunes
 FAILED_SHORT_S = 600            # of what does not say when it works again
 
 MINUTES_KEPT_S = 86400
+NOTES_KEPT = 50                 # of one kind of problem
 SAMPLES_KEPT_S = 7 * 86400
 
 
@@ -238,7 +253,30 @@ def _text(value: Any) -> Any:
 
 def _events(rows: list[dict]) -> list[dict]:
     """`status` may open a file from before there were parts."""
-    return [{**r, "parts": json.loads(r.get("parts") or "[]")} for r in rows]
+    return [{**{k: v for k, v in r.items() if k != "told_as"},
+             "parts": json.loads(r.get("parts") or "[]")} for r in rows]
+
+
+_RANK = ("info", "warning", "critical").index
+
+
+def graded(ev: dict) -> dict:
+    """What of an event decides whether it got worse."""
+    return {"severity": ev["severity"], "parts": {
+        p["key"]: [p["severity"], p.get("grade")] for p in ev["parts"]}}
+
+
+def worse_than(was: dict, now: dict) -> bool:
+    """Of two such: more severe, one more part, or a part with a `grade` that
+    is worse in severity, or in its grade at the same severity."""
+    def part(key: str, severity: str, grade: int | None) -> bool:
+        if key not in was["parts"]:
+            return True
+        before, its = was["parts"][key]
+        return bool(grade and its is not None and
+                    (_RANK(severity), grade) > (_RANK(before), its))
+    return (_RANK(now["severity"]) > _RANK(was["severity"])
+            or any(part(k, *p) for k, p in now["parts"].items()))
 
 
 def _what(sql: str) -> str:
@@ -308,6 +346,7 @@ class Store:
         # first of them on (_traffic_mark).
         self._newest: tuple[int, dict[int, int]] | None = None
         self._unwritten: dict[int, dict] = {}       # see _change()
+        self._written_as: dict[int, int] = {}       # the id it has now
         if self.enabled:
             self._open_read_only() if read_only else self._open()
 
@@ -372,6 +411,10 @@ class Store:
             # New in 1.10.2: when it was last told again, for being worse.
             if "worse_at" not in have:
                 conn.execute("ALTER TABLE events ADD COLUMN worse_at REAL")
+            # New in 1.10.3: how it was when it was told, if it got worse
+            # since and that is not told yet.
+            if "told_as" not in have:
+                conn.execute("ALTER TABLE events ADD COLUMN told_as TEXT")
             # New in 1.5.2. What ended before it was there is not news.
             if "resolved_notified_at" not in have:
                 conn.execute("ALTER TABLE events ADD COLUMN "
@@ -533,7 +576,8 @@ class Store:
                 f"UPDATE events SET {', '.join(f'{c} = ?' for c in cols)} "
                 "WHERE id = ?", (*values, event_id))
         if cur is not None:
-            self._unwritten.pop(event_id, None)
+            if self._unwritten.pop(event_id, None) and is_new:
+                self._written_as[event_id] = cur.lastrowid
             return bool(cur.rowcount)
         if kept is None:
             row = self._query("SELECT * FROM events WHERE id = ?", (event_id,))
@@ -579,7 +623,8 @@ class Store:
         duration, not one row per poll. A condition can have parts. If there
         is a new one, or it gets worse, it is told again like a new event, and
         nobody has acknowledged that yet. A part with a `grade` can get worse
-        by itself: in severity, or at the same severity in its reason.
+        by itself: in severity, or at the same severity in its reason. If it
+        is better again before anybody was told, there is nothing to tell.
 
         `seen` names what the source looked at (see alerts.Finding.seen). It
         is another occurrence only if that is another one: the poll that
@@ -592,27 +637,32 @@ class Store:
                 "detail_en": d.get("en", ""), "detail_fa": d.get("fa", ""),
                 "parts": json.dumps(parts, ensure_ascii=False),
                 "last_seen": now, "observed": seen}
-        old = _events(self._open_rows(fingerprint))
+        rows = self._open_rows(fingerprint)
+        old = _events(rows)
         if not old:
             self._change(next(self._new_ids), {
                 **told, "fingerprint": fingerprint, "kind": kind,
                 "started_at": now, "resolved_at": None, "occurrences": 1,
                 "notified_at": None, "acked_at": None,
-                "resolved_notified_at": None, "worse_at": None})
+                "resolved_notified_at": None, "worse_at": None,
+                "told_as": None})
             return
-        rank = ("info", "warning", "critical").index
-        before = {p["key"]: p for p in old[0]["parts"]}
-
-        def worse(p: dict) -> bool:
-            was = before.get(p["key"])
-            return was is None or bool(
-                p.get("grade") and "grade" in was
-                and (rank(p["severity"]), p["grade"])
-                > (rank(was["severity"]), was["grade"]))
-        more = (any(map(worse, parts))
-                or rank(severity) > rank(old[0]["severity"]))
-        if more:
-            told.update(notified_at=None, acked_at=None, worse_at=now)
+        first = rows[0]
+        state = {"severity": severity, "parts": {
+            p["key"]: [p["severity"], p.get("grade")] for p in parts}}
+        known = json.loads(first.get("told_as") or "null")
+        if first["notified_at"]:
+            if worse_than(graded(old[0]), state):
+                told.update(
+                    notified_at=None, acked_at=None, worse_at=now,
+                    told_as=json.dumps({**graded(old[0]), "was": {
+                        k: first[k] for k in ("notified_at", "worse_at",
+                                              "acked_at")}}))
+        elif known and not worse_than(known, state):
+            told.update({**known["was"], "told_as": None})
+            told["acked_at"] = first["acked_at"] or told["acked_at"]
+        elif worse_than(graded(old[0]), state):
+            told.update(acked_at=None, worse_at=now)
         for ev in old:
             self._change(ev["id"], **told, occurrences=ev["occurrences"]
                          + (seen != old[0]["observed"]))
@@ -679,10 +729,12 @@ class Store:
             key=lambda e: e["started_at"])
 
     def mark_notified(self, event_id: int, now: float | None = None) -> bool:
-        return self._change(int(event_id), notified_at=now or time.time())
+        return self._change(int(event_id), notified_at=now or time.time(),
+                            told_as=None)
 
     def events_pending_resolution(self, since: float) -> list[dict]:
-        """Events that were told and have ended since then, but whose end
+        """Events that were told, if not how bad they were in the end, and
+        have ended since then, but whose end
         has not been told yet. Older ones are not news any more (a version
         before 1.5.2 may have closed them)."""
         if (not self._unwritten
@@ -690,16 +742,97 @@ class Store:
             return []
         return sorted(self._event_rows(
             "WHERE resolved_at IS NOT NULL "
-            "AND resolved_at >= ? AND notified_at IS NOT NULL "
+            "AND resolved_at >= ? "
+            "AND COALESCE(notified_at, told_as) IS NOT NULL "
             "AND resolved_notified_at IS NULL", (since,),
             lambda e: (e["resolved_at"] or 0) >= since and e["resolved_at"]
-            and e["notified_at"] and not e["resolved_notified_at"]),
+            and (e["notified_at"] or e.get("told_as"))
+            and not e["resolved_notified_at"]),
             key=lambda e: e["resolved_at"])
 
     def mark_resolution_notified(self, event_id: int,
                                  now: float | None = None) -> bool:
         return self._change(int(event_id),
                             resolved_notified_at=now or time.time())
+
+    # -- notes on problems -----------------------------------------------
+    def event(self, event_id: int) -> dict | None:
+        """By its id, or by the one it had before it could be written."""
+        event_id = self._written_as.get(event_id, event_id)
+        rows = _events(self._event_rows("WHERE id = ?", (int(event_id),),
+                                        lambda e: e["id"] == event_id))
+        return rows[0] if rows else None
+
+    def add_note(self, event: dict, author: str, text: str,
+                 now: float | None = None) -> int | None:
+        """Its id; None if it could not be written. Of one kind of problem
+        the newest NOTES_KEPT stay."""
+        cur = self._exec(
+            "INSERT INTO problem_notes(fingerprint, started_at, ts, author, "
+            "text) VALUES (?, ?, ?, ?, ?)",
+            (event["fingerprint"], event["started_at"], now or time.time(),
+             _text(author), _text(text)))
+        if cur is None:
+            return None
+        self._exec(
+            "DELETE FROM problem_notes WHERE fingerprint = ? AND id NOT IN "
+            "(SELECT id FROM problem_notes WHERE fingerprint = ? "
+            "ORDER BY ts DESC, id DESC LIMIT ?)",
+            (event["fingerprint"], event["fingerprint"], NOTES_KEPT))
+        return cur.lastrowid
+
+    def drop_note(self, note_id: int) -> str | None:
+        """Of which kind of problem it was; None if there is no such note.
+        Unreadable if there is and it cannot be removed now."""
+        rows = self._query("SELECT fingerprint FROM problem_notes "
+                           "WHERE id = ?", (int(note_id),))
+        cur = rows and self._exec("DELETE FROM problem_notes WHERE id = ?",
+                                  (int(note_id),))
+        if rows and cur is None:
+            raise Unreadable("the note could not be removed")
+        return rows[0]["fingerprint"] if cur and cur.rowcount else None
+
+    def notes(self) -> dict[str, list[dict]]:
+        """{fingerprint: its notes, the newest first}. There are few: they
+        are typed."""
+        out: dict[str, list[dict]] = {}
+        for r in self._read("SELECT * FROM problem_notes "
+                            "ORDER BY ts DESC, id DESC"):
+            out.setdefault(r.pop("fingerprint"), []).append(r)
+        return out
+
+    # -- what happened in a time -----------------------------------------
+    def events_between(self, t0: float, t1: float, limit: int) -> list[dict]:
+        """Those that began or ended then, the latest first."""
+        def then(ts: float | None) -> bool:
+            return ts is not None and t0 <= ts <= t1
+        return _events(sorted(self._event_rows(
+            "WHERE started_at BETWEEN ? AND ? OR resolved_at BETWEEN ? AND ? "
+            "ORDER BY started_at DESC LIMIT ?", (t0, t1, t0, t1, limit),
+            lambda e: then(e["started_at"]) or then(e["resolved_at"])),
+            key=lambda e: -e["started_at"])[:limit])
+
+    def audit_between(self, t0: float, t1: float, without: tuple[str, ...],
+                      limit: int) -> list[dict]:
+        """The latest first, without these actions (one that ends with a
+        colon: all that begin so) and without what was refused."""
+        whole = [a for a in without if not a.endswith(":")]
+        starts = [a for a in without if a.endswith(":")]
+        return self._read(
+            "SELECT * FROM audit WHERE ts BETWEEN ? AND ? "
+            "AND outcome != 'refused' "
+            f"AND action NOT IN ({', '.join('?' * len(whole))})"
+            + " AND substr(action, 1, ?) != ?" * len(starts)
+            + " ORDER BY ts DESC LIMIT ?",
+            (t0, t1, *whole, *(x for a in starts for x in (len(a), a)),
+             limit))
+
+    def starts_between(self, t0: float, t1: float) -> list[dict]:
+        """Of the watched services; not the first one ever seen."""
+        return self._read(
+            "SELECT unit, started_at FROM service_starts WHERE unit != ? AND "
+            "restart = 1 AND started_at BETWEEN ? AND ? ORDER BY started_at",
+            (RUNS, t0, t1))
 
     def _has_column(self, table: str, column: str) -> bool:
         return any(r["name"] == column for r in self._query(
@@ -1462,6 +1595,11 @@ class Store:
             "DELETE FROM events WHERE resolved_at < ?",
             (now - max(self.retention_days, 60) * 86400,))
         out["events"] = cur.rowcount if cur is not None else 0
+        # A note is worth the most when the same thing returns after months.
+        cur = self._exec("DELETE FROM problem_notes WHERE ts < ? AND "
+                         "fingerprint NOT IN (SELECT fingerprint FROM events "
+                         "WHERE resolved_at IS NULL)", (now - 365 * 86400,))
+        out["problem_notes"] = cur.rowcount if cur is not None else 0
         # The registry is tiny and its whole value is being long-lived, but drop
         # names not seen in a very long time so it cannot grow without bound.
         cur = self._exec("DELETE FROM domain_registry WHERE last_seen < ?",
@@ -1561,4 +1699,4 @@ class NullStore(Store):
         self.clock = ClockGuard()
         self._run = None
         self._newest = None
-        self._unwritten = {}
+        self._unwritten, self._written_as = {}, {}

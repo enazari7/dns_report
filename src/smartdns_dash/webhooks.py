@@ -29,7 +29,7 @@ from .alerts import SEVERITIES, UNTOLD
 from .config import Config
 from .i18n import M, Msg
 from .settings import SettingsError
-from .store import Store, Unreadable
+from .store import Store, Unreadable, graded, worse_than
 
 KEY = "webhook"                 # in the history's meta table
 HEARTBEAT_S = 300
@@ -86,8 +86,9 @@ class NotYet(Exception):
 
 
 class Webhook:
-    def __init__(self, cfg: Config, store: Store | None = None):
-        self.cfg, self.store = cfg, store
+    def __init__(self, cfg: Config, store: Store | None = None,
+                 planned: Callable[[], dict | None] = lambda: None):
+        self.cfg, self.store, self.planned = cfg, store, planned
         self.file = systems.kept(cfg.path)
         self._lock = threading.Lock()
         self._state: dict | None = None
@@ -216,23 +217,28 @@ class Webhook:
             KEY, json.dumps(self._state, ensure_ascii=False)))
 
     def _delivery(self, event: str, alert: dict | None, now: float) -> dict:
+        work = self.planned()
         return {"id": str(uuid.uuid4()), "event": event,
                 "server": {"name": self.cfg.display_name,
                            "public_ip": self.cfg.spoof_ip,
                            "version": __version__},
                 "sent_at": iso(now),
+                # Until then no problem is told: somebody works on it.
+                "planned_work_until": iso(work["until"]) if work else None,
                 "alert": alert}
 
     def note(self, open_events: list[dict],
              ended: Callable[[str, float], dict | None],
-             now: float | None = None) -> None:
+             now: float | None = None,
+             hold: Callable[[dict], bool] = lambda _ev: False) -> None:
         """After every look at what is wrong: what began, got worse or is
         over since the last one. `ended(fingerprint, started_at)` is an event
         that is not among the open ones.
 
         `told` has what was told or waits. A problem that is not in it is told
         at the next look, for as long as it is true: so what there is no room
-        for now, or was given up, is not forgotten."""
+        for now, or was given up, is not forgotten. `hold(event)`: not to be
+        told yet, see alerts.dispatch()."""
         hook = self.current()
         if not hook:
             return
@@ -269,17 +275,26 @@ class Webhook:
                 # and has told again: one more address, say, or a token that
                 # has not only little time left but none.
                 at = ev.get("worse_at")
+                # While nobody was told, it may have got better again.
+                state = graded(ev)
                 worse = was is not None and (
                     _worse(ev["severity"], was["severity"])
-                    or (at or 0) > (was.get("worse_at") or 0))
+                    or (at or 0) > (was.get("worse_at") or 0)
+                    and ("as" not in was or worse_than(was["as"], state)))
+                if (was is None or worse) and hold(ev):
+                    continue
                 if was and not worse and was["severity"] == ev["severity"]:
                     was.pop("lost", None)
+                    if was.get("as") != state:
+                        was.update(worse_at=at, **{"as": state})
+                        self._written = False
                     continue
                 if len(out) >= room and (was is None or worse):
                     full = True
                     continue
                 told[key] = {"id": was["id"] if was else ev["id"],
-                             "severity": ev["severity"], "worse_at": at}
+                             "severity": ev["severity"], "worse_at": at,
+                             "as": state}
                 if was is None or worse:
                     out.append((key, "alert.escalated" if was
                                 else "alert.opened",

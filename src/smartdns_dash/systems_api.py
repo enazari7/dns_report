@@ -10,14 +10,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
-import re
-import ssl
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 
-from . import i18n, oplock, outbound, shortcache, systems
+from . import certs, i18n, oplock, outbound, shortcache, systems
 from .bodylimit import body_of
 from .config import Config
 from .settings import SettingsError
@@ -47,11 +45,7 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
         if not cfg.serving_https:
             return ""
         try:
-            with open(cfg.tls_cert, encoding="ascii") as fh:
-                pem = re.search("-----BEGIN CERTIFICATE-----.+?-----END "
-                                "CERTIFICATE-----", fh.read(), re.S)
-            return hashlib.sha256(ssl.PEM_cert_to_DER_cert(
-                pem.group())).hexdigest() if pem else ""
+            return hashlib.sha256(certs.first_der(cfg.tls_cert)).hexdigest()
         except (OSError, ValueError):
             return ""
 
