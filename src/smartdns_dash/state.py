@@ -402,6 +402,8 @@ class AppState:
         self._let_in: str | None = None
         self._tokens = systems.Tokens(cfg)
         self._token_sources = set(self._tokens.sources())
+        # Of whom ufw kept a rule: not before, waited so long.
+        self._token_retry: tuple[set[str], float, float] = (set(), 0.0, 0.0)
         self.peer_test: dict | None = None
         # The same, as it was last kept in a file: only to be shown.
         self._peer_test_kept = self._read_peer_test()
@@ -916,11 +918,26 @@ class AppState:
 
     def look_at_tokens(self) -> None:
         """A token that has expired since the last look: its addresses have
-        no more business at the port."""
+        no more business at the port. If ufw does not take their rules away,
+        it is asked again: after a minute, then ever later, up to an hour."""
         now = set(self._tokens.sources())
-        if self._token_sources - now:
-            self.firewall_sync(self.cfg, "dashboard")
-        self._token_sources = now
+        gone = self._token_sources - now
+        kept, at, waited = self._token_retry
+        if gone and gone <= kept and time.monotonic() < at:
+            self._token_sources |= now
+            return
+        self._token_sources, self._token_retry = now, (set(), 0.0, 0.0)
+        if not gone:
+            return
+        rep = self.firewall_sync(self.cfg, "dashboard")
+        if rep["state"] != "unknown":
+            # Something else that ufw refuses is no reason to ask again.
+            there = {r["source"] for r in rep["rules"]} if rep["failed"] else ()
+            gone = gone.intersection(there)
+        if gone:
+            wait = min(3600.0, 2 * waited or 55.0)
+            self._token_sources = now | gone
+            self._token_retry = (gone, time.monotonic() + wait, wait)
 
     async def _poll_webhook(self) -> None:
         while True:

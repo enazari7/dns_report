@@ -97,9 +97,14 @@ def test_failures_for_one_account_from_many_addresses_slow_that_account(
         got = c.get("/api/audit", params={"action": "login"},
                     headers={"X-Forwarded-For": "192.0.2.77",
                              "X-Forwarded-Proto": "http"}).json()
-    refused = [e for e in got["entries"] if e["outcome"] == "refused"]
-    assert [e["detail"].split(" (")[0] for e in refused] == [
-        "too many failed attempts for this account"]
+        kept = c.app.state.dash.store.audit_log(50, action="login")
+
+    def refused(rows):
+        return [e["detail"].split(" (")[0] for e in rows
+                if e["outcome"] == "refused"]
+    assert refused(kept) == ["too many failed attempts for this account"]
+    # Whether there is such an account, a viewer is not told.
+    assert refused(got["entries"]) == ["too many failed attempts"]
 
 
 def test_a_restart_remembers_where_the_operator_signed_in(deployment):

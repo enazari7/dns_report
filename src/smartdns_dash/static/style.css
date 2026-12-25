@@ -504,7 +504,7 @@ summary {
 }
 summary:hover { color: var(--fg); }
 
-.kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; font-size: 12.5px; margin: 12px 0; }
+.kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; font-size: 12.5px; margin: 12px 0; }
 .kv dt { color: var(--fg-dim); font-size: 12px; }
 .kv dd { margin: 0; }
 
@@ -1328,7 +1328,7 @@ html[data-theme="light"] .tip { background: var(--surface); }
 .lg-head > .waits { min-height: 150px; }
 @media (max-width: 640px) { .lg-head > .waits { min-height: 310px; } }
 .charts > .waits { min-height: 560px; }
-#tab-settings.unread > :not(#setState) { display: none; }
+#tab-settings.unread > :not(#setState), #setPeerCard.unread > :not(h2, #setPeerState) { display: none; }
 /* The line to the server is cut: said over the page, so that nothing in it
    moves twice for a break of a few seconds. */
 #linkBanner { position: fixed; z-index: 70; bottom: 16px; inset-inline: 0; margin-inline: auto; width: fit-content; max-width: calc(100% - 32px); box-shadow: 0 8px 30px rgb(0 0 0 / .3); }
@@ -1475,7 +1475,9 @@ table.t.cards td { vertical-align: middle; max-width: none; white-space: normal;
 table.t.cards td.acts { white-space: nowrap; }
 table.t.cards td bdi { overflow-wrap: anywhere; }
 table.t.cards td.name bdi { white-space: nowrap; }
-.kv dd.wrap { overflow-wrap: anywhere; }
+#whNow .kv dd { overflow-wrap: anywhere; }
+/* A command to copy, in a sentence: on lines of its own, from the left. */
+.hint code.cmd { display: block; width: fit-content; max-width: 100%; margin: 4px 0; text-align: left; overflow-wrap: anywhere; user-select: all; }
 .asks { margin-top: 10px; }
 .asks .btn-line { margin-top: 8px; }
 .asks label { display: block; margin-bottom: 4px; }

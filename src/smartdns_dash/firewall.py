@@ -8,7 +8,7 @@ The other server of a pair always gets one (PEER_COMMENT), for as long as it
 is paired: it comes straight to this port, whoever else may, or whatever
 proxy the people come through.
 
-Only rules with one of the two comments are ever added or removed. ufw itself
+Only rules with one of the three comments are ever added or removed. ufw itself
 is never turned on or off, its default policy is never changed, and any other
 rule, also one for the same port that somebody added by hand, stays: where
 there is one for an address already, ours is not added, because ufw would put
@@ -39,6 +39,9 @@ COMMENT = "smartdns-dashboard"
 # The rule of the paired server. A comment of its own says which one goes when
 # the two are unpaired; versions before 1.9.7 leave it alone.
 PEER_COMMENT = "smartdns-dashboard-peer"
+# The rules for the addresses of API tokens, since 1.10.1: they go with the
+# last token that names the address, whatever else stays.
+TOKEN_COMMENT = "smartdns-dashboard-token"
 TIMEOUT_S = 15
 
 # [ 3] 9443/tcp                   ALLOW IN    192.0.2.5          # smartdns-dashboard
@@ -63,6 +66,7 @@ class Rule:
     proto: str
     ours: bool
     peer: bool = False              # ours, and for the paired server
+    token: bool = False             # ours, and for a system with a token
     lets_in: bool = True            # ALLOW or LIMIT, for what comes in
     incoming: bool = True
     v6: bool = False                # holds for IPv6 only, else for IPv4 only
@@ -149,7 +153,8 @@ def parse(text: str) -> tuple[str, list[Rule]]:
             int(m["num"]), src or "Anywhere",
             int(port_s) if port_s.isdigit() else None,
             proto or src_proto or "any",
-            comment in (COMMENT, PEER_COMMENT), comment == PEER_COMMENT,
+            comment in (COMMENT, PEER_COMMENT, TOKEN_COMMENT),
+            comment == PEER_COMMENT, comment == TOKEN_COMMENT,
             m["action"] in ("ALLOW", "LIMIT") and incoming, incoming,
             "(v6)" in m["to"] + m["src"] or ":" in src + dest, ports, dest,
             plain and src_plain and not src_ports,
@@ -323,6 +328,18 @@ def allow_command(source: str, port: int, comment: str = "") -> str:
     """The command that lets one address in to one port."""
     return (f"ufw allow from {source} to any port {port} proto tcp"
             + (f" comment {comment}" if comment else ""))
+
+
+def comment_for(cfg: Config, source: str) -> str:
+    """Whose rule the one of `source` is: of the first of these that asks for
+    it, so that it stays as long as any of them does."""
+    if any(_same(source, s) for s in wanted(cfg) or ()):
+        return COMMENT
+    if (peer := partner(cfg)) and _same(source, peer):
+        return PEER_COMMENT
+    if any(_same(source, s) for s in systems(cfg)):
+        return TOKEN_COMMENT
+    return COMMENT
 
 
 def _same(a: str, b: str) -> bool:
@@ -556,20 +573,30 @@ def sync(cfg: Config, run: Callable | None = None,
             "آدرس‌هایی را که باید وصل شوند در فهرست مجاز بگذار). قانون‌های "
             "قبلی داشبورد برای این پورت تا آن موقع می‌مانند."))
     keep_port = want is None
-    want = list(dict.fromkeys([*(want or ()), *systems(cfg)]))
-    need = [(src, COMMENT) for src in want]
-    if peer and not any(_same(peer, src) for src in want):
-        need.append((peer, PEER_COMMENT))
+    want = list(want or ())
+    need = [(src, comment_for(cfg, src)) for src in _named(cfg)]
+    others = [src for src, comment in need if comment == TOKEN_COMMENT]
+
+    def right(r: Rule, comment: str) -> bool:
+        """Is ours the one that `comment` asks for? One with the peer's
+        does for an allowed address while the two are paired. The paired
+        server's gets the peer's, which goes when unpaired; an address that is
+        only allowed gets the plain one, which goes when it is taken off the
+        list. Without a list the plain ones stay, and so does one for a token:
+        it may be there for somebody who was on the list. One that was made by
+        hand for a pairing to come does for a token too, and is left alone."""
+        if comment == PEER_COMMENT:
+            return r.peer
+        if comment == TOKEN_COMMENT:
+            return r.token or (keep_port and not r.peer) or (
+                r.peer and not peer
+                and not (was and _same(r.source, was)))
+        return not r.token and (bool(peer) or not r.peer)
     for src, comment in need:
         there = [r for r in rep.all
                  if _on_port(cfg, r) and _same(r.source, src)]
         theirs = [r for r in there if not r.ours]
-        # Ours with the other comment does for an allowed address while the
-        # two are paired. The paired server's gets the peer's, which goes when
-        # unpaired; an address that is only allowed gets the plain one, which
-        # goes when it is taken off the list.
-        if any(r.ours and (r.peer if comment == PEER_COMMENT
-                           else peer or not r.peer) for r in there):
+        if any(r.ours and right(r, comment) for r in there):
             continue
         if theirs:
             continue
@@ -580,18 +607,18 @@ def sync(cfg: Config, run: Callable | None = None,
     def stale(r: Rule) -> bool:
         if r.port != cfg.port:
             return True
-        if any(_same(r.source, s) for s in want):
-            return r.peer and not peer and any(
-                x.ours and not x.peer and _same(x.source, r.source)
-                and x.port == cfg.port for x in rules)
-        if peer and _same(r.source, peer):
-            # The plain one has the peer's in its place by now, if ufw took
-            # it: nothing is taken away before.
-            return not r.peer and any(x.peer and _same(x.source, peer)
-                                      and x.port == cfg.port for x in rules)
+        # One with another comment has the right one in its place by now, if
+        # ufw took it: nothing is taken away before.
+        for sources, comment in ((want, COMMENT),
+                                 ([peer] if peer else [], PEER_COMMENT),
+                                 (others, TOKEN_COMMENT)):
+            if any(_same(r.source, s) for s in sources):
+                return not right(r, comment) and any(
+                    x.ours and right(x, comment) and x.port == cfg.port
+                    and _same(x.source, r.source) for x in rules)
         if r.peer and not peer and cfg.is_public_bind:
             return bool(was) and _same(r.source, was)
-        return r.peer or not keep_port
+        return r.peer or r.token or not keep_port
     for _ in range(64):
         st, rules = _numbered(run)
         if st != "active":

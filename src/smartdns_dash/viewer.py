@@ -316,8 +316,11 @@ def _settings(f: Filter, d: dict) -> dict:
         "trusted_proxy": bool(a.get("trusted_proxy"))}}
     fw = d.get("firewall")
     if isinstance(fw, dict):
+        # The warnings quote rules and who they are for.
         d["firewall"] = {**fw, "rules": [], "urls": [], "failed": [],
-                         "rules_withheld": len(fw.get("rules") or [])}
+                         "warnings": [],
+                         "rules_withheld": len(fw.get("rules") or []),
+                         "warnings_withheld": len(fw.get("warnings") or [])}
     peer = dict(d.get("peer") or {})
     if peer.get("pairing"):
         peer["pairing"] = {**peer["pairing"], "added_allow": ""}
@@ -342,16 +345,20 @@ def _no_internal(f: Filter, x: Any) -> Any:
 
 
 def _audit(f: Filter, d: dict) -> dict:
+    """`me`: whose answer it is."""
+    d = dict(d)
+    me = d.pop("me", "")
     rows, viewers = [], frozenset(f.names())
     for e in d.get("entries") or []:
         e = {**e, "actor_ip": ""}
         action, actor = str(e.get("action") or ""), str(e.get("actor") or "")
         if action in ("login", "logout"):
             # Who else may sign in, as what, and who is not let in any more,
-            # is for admins. That a lockout was the reason may be read.
-            if e.get("outcome") != "refused":
-                e.update(detail="")
-            if actor not in viewers:
+            # is for admins. That a lockout was the reason may be read, but
+            # not of what: "this account" would say that there is one.
+            e.update(detail="too many failed attempts"
+                     if e.get("outcome") == "refused" else "")
+            if actor != me:
                 e.update(actor=MARK, target="")
         if actor in viewers and action in OWN_ACTIONS:
             # What a viewer did: the name is the one they sent. What a probe

@@ -152,12 +152,23 @@ class Users:
 
     def _catch_up(self, data: dict) -> None:
         """[auth] as config.ini has it now, after a change by a command. The
-        rest of config.ini waits for a restart, as always."""
+        rest of config.ini waits for a restart, as always: only if nothing
+        but changes of users lies between the file that was loaded and the
+        one that is there now, nothing waits. One that was put back by hand
+        is one that was there before, so its followers are not enough."""
+        if not data["wrote"]:
+            return
+        led_to = {self.cfg.file_sha256}
         for before, after in data["wrote"]:
-            if self.cfg.file_sha256 == before:
-                self.cfg.file_sha256 = after
-        if data["wrote"]:
-            self._read_auth()
+            if before in led_to:
+                led_to.add(after)
+        try:
+            now = _sha(self.cfg.path)
+        except OSError:
+            now = ""
+        if now in led_to:
+            self.cfg.file_sha256 = now
+        self._read_auth()
 
     def _read_auth(self) -> None:
         try:
@@ -336,7 +347,8 @@ class Users:
             slots = self._slots()
             users = {n: {**u}
                      for n, u in self._together(data, slots).items()}
-            was = users.get(name)
+            # A copy: do() changes the one in `users`.
+            was = {**users[name]} if name in users else None
             try:
                 do(users)
             except KeyError:

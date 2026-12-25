@@ -95,9 +95,10 @@ def check_name(name: str) -> str:
     name = (name or "").strip()
     if not NAME.fullmatch(name):
         raise Refused(
-            "The name may have letters, digits and . _ - only, at most 32.",
-            "نام فقط می‌تواند حرف و رقم انگلیسی و . _ - داشته باشد، حداکثر ۳۲ "
-            "نویسه.")
+            "The name has 1 to 64 letters, digits and . _ @ - and begins with "
+            "a letter or a digit.",
+            "نام ۱ تا ۶۴ حرف لاتین، رقم و . _ @ - دارد و با حرف یا رقم شروع "
+            "می‌شود.")
     return name
 
 
@@ -165,6 +166,12 @@ class Tokens:
                           "اعتبار توکن بین ۱ و ۳۶۵۰ روز است.")
         try:
             allow = expose.parse_addresses(sources, self.cfg.behind_proxy)
+        except expose.TooWide as exc:
+            raise Refused(
+                f"{exc.item} is no restriction at all: name the addresses "
+                "that the system connects from.",
+                f"\u2066{exc.item}\u2069 عملاً محدودیت نیست: آدرس‌هایی را بنویس "
+                "که آن سیستم از آن‌ها وصل می‌شود.") from None
         except expose.ExposeError as exc:
             raise Refused(exc.msg["en"], exc.msg["fa"]) from None
         if not allow:

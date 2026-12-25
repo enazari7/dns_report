@@ -264,3 +264,21 @@ def test_the_loops_over_all_servers_ask_every_one_of_them(tmp_path, servers):
                        capture_output=True, timeout=30)
         assert (tmp_path / "asked").read_text().split() == [
             "root@192.0.2.11", "root@192.0.2.12"], loop
+
+
+def test_the_emergency_commands_are_the_same_in_the_page_and_the_guide():
+    """What gives a dashboard on a full server a share again."""
+    js = (ROOT / "src/smartdns_dash/static/app.js").read_text(
+        encoding="utf-8")
+    guide = (ROOT / "docs/FLEET.md").read_text(encoding="utf-8")
+    unit = (ROOT / "deploy/smartdns-dashboard.service").read_text(
+        encoding="utf-8")
+    cmds = dict(re.findall(r"const (SHARE_NOW\w*) = '([^']+)';", js))
+    assert set(cmds) == {"SHARE_NOW", "SHARE_NOW_2204"}
+    for cmd in cmds.values():
+        text = cmd.replace("&gt;", ">").replace("&amp;", "&")
+        assert f"```bash\n{text}\n```" in guide
+        assert "smartdns-dashboard.service" in text
+    # As much as the unit gives where systemd does not know "idle".
+    assert "CPUWeight=20" in cmds["SHARE_NOW"] and "\nCPUWeight=20\n" in unit
+    assert "echo 20 " in cmds["SHARE_NOW_2204"]

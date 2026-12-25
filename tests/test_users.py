@@ -274,6 +274,30 @@ def test_what_else_waits_in_the_config_still_waits(cfg, client):
     assert settings.staged(cfg)
 
 
+def test_a_config_that_was_put_back_waits_for_nothing(cfg):
+    """After a start with an earlier config.ini the changes of the users that
+    came after it do not say that something waits, for ever."""
+    p = pathlib.Path(cfg.path)
+    before = p.read_bytes()
+    people = users.Users(cfg)
+    people.add("ops2", PW, "admin")
+    people.remove("admin")              # config.ini changes with it
+    assert p.read_bytes() != before
+    p.write_bytes(before)
+    again = config.load(cfg.path)       # the dashboard starts
+    assert "admin" in users.Users(again).all()
+    assert not settings.staged(again)
+    # The way there is no change that waits either.
+    after = users.Users(again)
+    after.add("ops3", PW, "admin")
+    after.remove("admin")
+    assert not settings.staged(again)
+    # What somebody else changes does.
+    p.write_text(settings.set_ini(p.read_text(), "server", "port", "19555"))
+    after.add("ops4", PW, "logs")
+    assert users.Users(again).all() and settings.staged(again)
+
+
 def test_only_the_users_own_streams_end():
     import asyncio
 
@@ -380,6 +404,96 @@ def test_the_command_makes_changes_and_writes_them_down(cfg, tmp_path,
     assert ("cli/root", "user:remove", "applied", "ann") in rows
     assert len(rows) == 9
     assert PW not in text and "scrypt$" not in text
+
+
+@pytest.fixture
+def still(monkeypatch):
+    """The dashboard does not run."""
+    from smartdns_dash import identity
+    monkeypatch.setattr(identity, "service_active", lambda: False)
+
+
+def test_the_audit_log_says_which_role_it_was(cfg, tmp_path):
+    from smartdns_dash.store import Store
+    people = users.Users(cfg)
+    people.add("ann", PW, "viewer")
+    assert people.do("role", "ann", role="admin").startswith(
+        "role viewer -> admin")
+    assert people.set_disabled("ann", True)["disabled"] is False
+    f = tmp_path / "pw"
+    f.write_text(PW + "\n")
+    assert run(cfg, "user", "role", "ann", "logs", "--password-file",
+               str(f)) == 0
+    s = Store(cfg.history_path)
+    row = s.audit_log(1)[0]
+    s.close()
+    assert row["detail"].startswith("role admin -> logs, a new password")
+
+
+def test_a_new_logs_account_leaves_the_one_that_is_there(cfg, tmp_path,
+                                                         capsys, still):
+    f = tmp_path / "pw"
+    f.write_text(PW + "\n")
+    users.Users(cfg).add("sara", PW, "logs")
+    assert run(cfg, "logs-account", "set", "--password-file", str(f)) == 0
+    now = names(users.Users(config.load(cfg.path)))
+    assert now["sara"] == now["logs"] == "logs"
+    assert "sara can read the activity log as well" in capsys.readouterr().out
+    # The same name again: a new password, and nobody else's.
+    before = users.Users(config.load(cfg.path)).all()
+    f.write_text("another-good-password\n")
+    assert run(cfg, "logs-account", "set", "--password-file", str(f)) == 0
+    after = users.Users(config.load(cfg.path)).all()
+    assert auth.verify_password("another-good-password", after["logs"]["hash"])
+    assert after["sara"]["hash"] == before["sara"]["hash"]
+
+
+def test_removing_a_logs_account_says_whom_and_who_is_left(cfg, capsys,
+                                                           still):
+    people = users.Users(cfg)
+    for name in ("sara", "noc", "old"):
+        people.add(name, PW, "logs")
+    people.set_disabled("old", True)
+    assert run(cfg, "logs-account", "remove") == 2
+    err = capsys.readouterr().err
+    assert "noc, old, sara" in err and "--username" in err
+    assert run(cfg, "logs-account", "remove", "--username", "viewer") == 2
+    assert run(cfg, "logs-account", "remove", "--username", "nobody") == 2
+    capsys.readouterr()
+    assert run(cfg, "logs-account", "remove", "--username", "noc") == 0
+    out = capsys.readouterr().out
+    assert "noc: removed" in out and "sara can read" in out
+    assert "old" not in out             # is disabled, reads nothing
+    now = names(users.Users(config.load(cfg.path)))
+    assert "noc" not in now and {"sara", "old", "viewer", "admin"} <= set(now)
+
+
+def test_a_disabled_logs_account_does_not_come_back_with_a_password(
+        cfg, tmp_path, capsys, still):
+    f = tmp_path / "pw"
+    f.write_text(PW + "\n")
+    people = users.Users(cfg)
+    people.add("logs", PW, "logs")
+    people.set_disabled("logs", True)
+    assert run(cfg, "logs-account", "set", "--password-file", str(f)) == 2
+    assert "user enable logs" in capsys.readouterr().err
+    assert users.Users(config.load(cfg.path)).all()["logs"]["disabled"]
+
+
+def test_a_password_of_reconfigure_says_whose_it_is(cfg, tmp_path, capsys,
+                                                    still):
+    from smartdns_dash.store import Store
+    users.Users(cfg).add("ann", PW, "admin")
+    f = tmp_path / "pw"
+    f.write_text(PW + "\n")
+    assert run(cfg, "reconfigure", "--password-file", str(f)) == 0
+    out = capsys.readouterr().out
+    assert "password_hash of 'admin'" in out
+    assert "not of ann: smartdns-dashboard user password NAME" in out
+    s = Store(cfg.history_path)
+    row = s.audit_log(1)[0]
+    s.close()
+    assert "[auth] password_hash renewed (of admin)" in row["detail"]
 
 
 def test_the_logs_account_command_does_not_take_a_users_name(cfg, tmp_path,

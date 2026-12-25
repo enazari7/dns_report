@@ -32,6 +32,9 @@ class Ufw:
         self.firewalld = ""             # firewall-cmd --state
         self.nft = ""                   # nft list chains
         self.calls: list[list[str]] = []
+        # The real one keeps one rule for an address and a port: the same with
+        # another comment takes its place.
+        self.in_place = False
 
     def text(self) -> str:
         out = [f"Status: {self.state}"]
@@ -60,7 +63,12 @@ class Ufw:
             m = re.fullmatch(r"allow from (\S+) to any port (\d+) proto tcp "
                              r"comment (\S+)", " ".join(args[1:]))
             assert m, args
-            self.rules.append((f"{m[2]}/tcp", m[1], m[3]))
+            new = (f"{m[2]}/tcp", m[1], m[3])
+            for i, r in enumerate(self.rules):
+                if self.in_place and r[:2] == new[:2]:
+                    self.rules[i] = new
+                    return ok
+            self.rules.append(new)
             return ok
         if args[1:3] == ["--force", "delete"]:
             del self.rules[int(args[3]) - 1]
@@ -74,10 +82,11 @@ class Ufw:
         return [r for r in self.rules if r[2] != OURS]
 
 
-@pytest.fixture
-def ufw(monkeypatch):
+@pytest.fixture(params=["in place", "beside"])
+def ufw(monkeypatch, request):
     """A pretend ufw, installed. `ufw.state`, `ufw.rules` to set it up."""
     fake = Ufw()
+    fake.in_place = request.param == "in place"
     monkeypatch.setattr(firewall, "_runner", fake)
     monkeypatch.setattr(firewall.shutil, "which",
                         lambda name, *a, **k: f"/usr/sbin/{name}")
@@ -382,6 +391,91 @@ def test_the_rule_of_an_allowed_partner_stays_while_it_is_allowed(cfg, ufw):
     assert ufw.rules == [("9443/tcp", PEER, OURS)]
     firewall.sync(exposed(cfg, allow_ips=["192.0.2.5"]))
     assert [r[1] for r in ufw.rules] == ["192.0.2.5"]
+
+
+def tokens(monkeypatch, *addresses):
+    """Tokens that are good from these addresses."""
+    monkeypatch.setattr(firewall.Tokens, "sources",
+                        lambda self: list(addresses))
+
+
+FROM_TOKEN = firewall.TOKEN_COMMENT
+
+
+@pytest.mark.parametrize("kw", [
+    {"allow_ips": []}, {"allow_ips": ["192.0.2.5"]},
+    {"allow_ips": [], "peer": True}])
+def test_a_tokens_rule_goes_with_the_token(cfg, ufw, monkeypatch, kw):
+    """Also without an allow-list, where the dashboard's other rules stay."""
+    kw = dict(kw)
+    c = (paired if kw.pop("peer", False) else exposed)(cfg, **kw)
+    ufw.rules = [*MANUAL, ("9443/tcp", "192.0.2.5", OURS)]
+    tokens(monkeypatch, "203.0.113.50", "203.0.113.64/28")
+    firewall.sync(c)
+    rest = [r for r in ufw.rules if r[2] != FROM_TOKEN]
+    assert [r[1] for r in ufw.rules if r[2] == FROM_TOKEN] == [
+        "203.0.113.50", "203.0.113.64/28"]
+    again = firewall.sync(c)
+    assert not again.added and not again.removed
+    tokens(monkeypatch, "203.0.113.64/28")
+    assert firewall.sync(c).removed == ["from 203.0.113.50 port 9443"]
+    tokens(monkeypatch)
+    assert firewall.sync(c).removed == ["from 203.0.113.64/28 port 9443"]
+    assert ufw.rules == rest and ("9443/tcp", "192.0.2.5", OURS) in rest
+
+
+def test_an_address_stays_open_while_anybody_needs_it(cfg, ufw, monkeypatch):
+    """On the allow-list, the paired server and a token's, in turn."""
+    def now():
+        got = [c for to, src, c in ufw.rules if src == PEER]
+        assert len(got) == 1, ufw.rules
+        return got[0]
+    alone, both = exposed(cfg, allow_ips=[]), paired(cfg, allow_ips=[])
+    tokens(monkeypatch, PEER)
+    firewall.sync(alone)
+    assert now() == FROM_TOKEN
+    firewall.sync(both)
+    assert now() == HERS
+    firewall.sync(alone, was=PEER)      # unpaired: the token still works
+    assert now() == FROM_TOKEN
+    listed = exposed(cfg, allow_ips=[PEER])
+    firewall.sync(listed)
+    assert now() == OURS
+    tokens(monkeypatch)
+    firewall.sync(listed)               # revoked: still on the list
+    assert now() == OURS
+    tokens(monkeypatch, PEER)
+    firewall.sync(exposed(cfg, allow_ips=["192.0.2.5"]))
+    assert now() == FROM_TOKEN          # off the list: only the token's
+    tokens(monkeypatch)
+    firewall.sync(exposed(cfg, allow_ips=["192.0.2.5"]))
+    assert [r[1] for r in ufw.rules] == ["192.0.2.5"]
+
+
+def test_a_rule_that_may_be_a_persons_is_not_made_a_tokens(cfg, ufw,
+                                                           monkeypatch):
+    """Without a list the earlier rules stay: with a token's comment this one
+    would go with the token."""
+    ufw.rules = [("9443/tcp", "192.0.2.5", OURS),
+                 ("9443/tcp", "192.0.2.6", "by hand")]
+    tokens(monkeypatch, "192.0.2.5", "192.0.2.6")
+    c, before = exposed(cfg, allow_ips=[]), list(ufw.rules)
+    firewall.sync(c)
+    tokens(monkeypatch)
+    firewall.sync(c)
+    assert ufw.rules == before
+
+
+def test_a_rule_made_for_a_pairing_to_come_is_not_made_a_tokens(
+        cfg, ufw, monkeypatch):
+    """docs/FLEET.md: the rule for the other server is made before pairing."""
+    ufw.rules = [("9443/tcp", PEER, HERS)]
+    c = exposed(cfg, allow_ips=[])
+    tokens(monkeypatch, PEER)
+    firewall.sync(c)
+    tokens(monkeypatch)
+    firewall.sync(c)
+    assert ufw.rules == [("9443/tcp", PEER, HERS)]
 
 
 def test_the_rule_of_an_earlier_version_is_taken_over(cfg, ufw):

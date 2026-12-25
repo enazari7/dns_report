@@ -134,10 +134,17 @@ function patchNode(a, b) {
   stillDigits(a);
   if (a.isEqualNode(b)) return;
   const was = a.getAttribute('class') || '', now = b.getAttribute('class') || '';
-  for (const { name } of [...a.attributes]) if (!b.hasAttribute(name)) a.removeAttribute(name);
+  for (const { name } of [...a.attributes]) {
+    if (b.hasAttribute(name)) continue;
+    a.removeAttribute(name);
+    if (name === 'checked') a.checked = false;
+  }
   for (const { name, value } of [...b.attributes]) {
     const v = name === 'class' ? [value, ...MOVING.filter((c) => a.classList.contains(c))].join(' ') : value;
-    if (a.getAttribute(name) !== v) a.setAttribute(name, v);
+    if (a.getAttribute(name) === v) continue;
+    a.setAttribute(name, v);
+    /* Once somebody has used it, a box or a list does not look at these. */
+    if (name === 'checked' || name === 'selected') a[name] = true;
   }
   if (!b.hasAttribute('data-keep')) patchKids(a, b);
   const from = LEVEL.exec(was), to = LEVEL.exec(now);

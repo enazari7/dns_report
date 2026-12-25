@@ -888,7 +888,57 @@ def test_who_else_may_sign_in_is_not_shown(asking):
         assert "nightowl" not in r.text and "disabled" not in r.text
         assert all(e["detail"] == "" for e in r.json()["entries"]
                    if e["action"] == "login")
-    assert "view2" in asking.get("/api/audit").text
+    # Since 1.10.1 neither another viewer; its own sign-ins say its name.
+    assert "view2" not in asking.get("/api/audit").text
+    app.state.dash.store.audit("viewer", "login", "ok", detail="viewer")
+    own = [e for e in asking.get("/api/audit", params={
+        "action": "login"}).json()["entries"] if e["actor"] == "viewer"]
+    assert own
+
+
+def test_the_audit_log_does_not_say_which_hidden_names_there_are(asking):
+    """Asked for by name, a hidden one gives what an invented one gives."""
+    store = asking.app.state.dash.store
+    asking.app.state.users.add("nightowl", "another-password", "admin")
+    asking.app.state.users.add("view2", "another-password", "viewer")
+    for name in ("nightowl", "view2"):
+        store.audit(name, "login", "ok")
+        store.audit(name, "login", "failed", detail="this user is disabled")
+
+    def rows(**q):
+        return asking.get("/api/audit", params=q).json()["entries"]
+    for name in ("nightowl", "view2", "nobody-at-all"):
+        assert rows(who=name) == [] == rows(who=name, action="login")
+    # Whoever changed something is named, and can be asked for.
+    store.audit("nightowl", "add", "applied", "one.example")
+    store.audit("nightowl", "add", "applied", "two.example")
+    assert [e["target"] for e in rows(who=" nightowl ")] == [
+        "two.example", "one.example"]
+    assert [e["target"] for e in rows(who="nightowl", limit=1)] == [
+        "two.example"]
+
+
+def test_a_lockout_does_not_say_whether_there_is_such_a_name(asking):
+    store = asking.app.state.dash.store
+    for whose in (" for this account", " for this name", ""):
+        store.audit("?", "login", "refused", detail="too many failed attempts"
+                    f"{whose} (more from this address in the next minute are "
+                    "not written down)")
+    rows = asking.get("/api/audit", params={"action": "login"}).json()[
+        "entries"]
+    assert {e["detail"] for e in rows if e["outcome"] == "refused"} == {
+        "too many failed attempts"}
+
+
+def test_of_the_firewalls_warnings_a_viewer_gets_the_number(asking):
+    from smartdns_dash.i18n import M
+    asking.app.state.dash.firewall_report = {
+        "ts": 1.0, "failed": [], "warnings": [M(
+            "Rule 4 of ufw keeps 198.51.100.77 away", "x 198.51.100.77")]}
+    got = asking.get("/api/settings")
+    assert "198.51.100.77" not in got.text
+    fw = got.json()["firewall"]
+    assert (fw["warnings"], fw["warnings_withheld"]) == ([], 1)
 
 
 def test_every_action_of_its_own_is_one_this_account_can_do(asking):

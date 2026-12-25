@@ -9,6 +9,7 @@ you should see:
 - [Update all servers](#update-all-servers)
 - [Are they ready?](#are-they-ready)
 - [Check every server](#check-every-server)
+- [A dashboard that does not answer on a full server](#a-dashboard-that-does-not-answer-on-a-full-server)
 
 The addresses are examples. Put your own in: `192.0.2.11` and `192.0.2.12` are
 two servers on their local network, `192.0.2.50` is your own computer.
@@ -495,6 +496,45 @@ Pairs that still talk over SSH ([pair them](#pair-two-servers)):
 jq -Rr 'split("\t") | .[0] as $host | .[1] | fromjson
   | select(.peer.method == "ssh") | "\($host)\t\(.peer.name)"' fleet.txt
 ```
+
+---
+
+## A dashboard that does not answer on a full server
+
+DNS comes first. Since 1.10.0 the dashboard gets only the processor time that
+nothing else wants, so while other programs keep every processor busy it answers
+slowly or not at all, and its webhook heartbeats may stop. DNS and the proxy are
+not affected by that, and the dashboard comes back by itself when there is time
+again.
+
+If you need it right then, give it a small share, as root. dnsdist and sniproxy
+still have five times as much, and `CPUQuota=60%` still holds:
+
+```bash
+systemctl set-property --runtime smartdns-dashboard.service CPUWeight=20
+```
+
+On Ubuntu 22.04, whose systemd (249) does not know `idle`, the kernel's switch is
+set directly:
+
+```bash
+cd /sys/fs/cgroup/system.slice/smartdns-dashboard.service && echo 0 > cpu.idle && echo 20 > cpu.weight
+```
+
+Both hold until the dashboard or the server restarts. To go back before that:
+
+```bash
+systemctl set-property --runtime smartdns-dashboard.service CPUWeight=idle
+```
+
+or, on Ubuntu 22.04:
+
+```bash
+echo 1 > /sys/fs/cgroup/system.slice/smartdns-dashboard.service/cpu.idle
+```
+
+What fills the processors: `top`, or **Health → Server resources** once the
+dashboard answers.
 
 ---
 

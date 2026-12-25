@@ -686,6 +686,7 @@ const STR = {
   'set.fwMissing': ['ufw is not installed: the dashboard adds no rule.', 'ufw نصب نیست: داشبورد قانونی اضافه نمی‌کند.'],
   'set.fwUnknown': ['ufw did not answer: its rules are not known.', 'ufw جواب نداد: قانون‌هایش معلوم نیست.'],
   'set.fwRule':   ['port %p from %s', 'پورت %p از %s'],
+  'set.fwHidden': ['Warnings about the rules, shown to an admin only: %n', 'هشدار دربارهٔ قانون‌ها که فقط مدیر می‌بیند: %n'],
   'set.fwFailed': ['Could not change: %e', 'تغییر داده نشد: %e'],
   'set.urlsTitle': ['It should open at', 'باید از این نشانی‌ها باز شود'],
   'set.accessTitle': ['Access', 'دسترسی'],
@@ -838,8 +839,8 @@ const STR = {
   'hc.server':    ['Server resources', 'منابع سرور'],
   'hc.server?':   ['Processor, memory, disks and the kernel’s connection table.', 'پردازنده، حافظه، دیسک‌ها و جدول اتصال‌های کرنل.'],
   'hc.dashboard': ['This dashboard', 'همین داشبورد'],
-  'hc.dashboard?': ['What it uses of the processor time and memory that systemd allows it.',
-                    'چقدر از پردازنده و حافظه‌ای را که systemd به آن داده مصرف می‌کند.'],
+  'hc.dashboard?': ['What it uses of the processor time and memory that systemd allows it. DNS comes first: the dashboard gets only the processor time that nothing else wants, so on a server whose processors are full it answers slowly or not at all. To give it a small share until it restarts, as root:%wOn Ubuntu 22.04:%u',
+                    'چقدر از پردازنده و حافظه‌ای را که systemd به آن داده مصرف می‌کند. DNS اول است: داشبورد فقط وقتی از پردازنده سهم می‌گیرد که هیچ برنامهٔ دیگری آن را نخواهد؛ پس روی سروری که پردازنده‌اش پر است دیر جواب می‌دهد یا اصلاً جواب نمی‌دهد. برای این‌که تا ری‌استارت بعدی‌اش سهم کوچکی بگیرد، با کاربر root:%wدر اوبونتو 22.04:%u'],
   'hc.kernel':    ['Kernel log', 'لاگ کرنل'],
   'hc.kernel?':   ['Looks for a lack of memory and a full connection table in the last 24 hours.',
                    'در ۲۴ ساعت گذشته دنبال کمبود حافظه و جدول اتصال پر می‌گردد.'],
@@ -1158,6 +1159,7 @@ const STR = {
   'sy.once':      ['Copy it now: it is shown this once.', 'همین حالا کپی‌اش کن: فقط همین یک بار نشان داده می‌شود.'],
   'sy.copy':      ['Copy', 'کپی'],
   'sy.copied':    ['Copied', 'کپی شد'],
+  'sy.close':     ['Close', 'بستن'],
   'sy.pin':       ['Certificate fingerprint', 'اثر انگشت گواهی'],
   'sy.pinPh':     ['SHA-256, only if it is self-signed', 'فقط اگر خودامضا است'],
   'tk.title':     ['API tokens', 'توکن‌های API'],
@@ -1170,6 +1172,8 @@ const STR = {
   'tk.scopes':    ['What it may read', 'چه چیزی را بخواند'],
   'tk.scopesCol': ['May read', 'می‌خواند'],
   'tk.make':      ['Make the token', 'توکن را بساز'],
+  'tk.left':      ['The token of %n was made after this place was left, so it is not shown. Revoke it and make another one.',
+                   'توکن %n بعد از ترک این بخش ساخته شد و برای همین نشان داده نمی‌شود. باطلش کن و یکی دیگر بساز.'],
   'tk.made':      ['The token of %n.', 'توکن %n.'],
   'tk.used':      ['Last used', 'آخرین استفاده'],
   'tk.until':     ['Good until', 'اعتبار تا'],
@@ -1200,6 +1204,8 @@ const STR = {
   'wh.test':      ['Send a test', 'ارسال آزمایشی'],
   'wh.tested':    ['Received, in %m ms.', 'در %m میلی‌ثانیه دریافت شد.'],
   'wh.newSecret': ['New secret', 'کلید تازه'],
+  'wh.left':      ['The webhook has a new secret. It came after this place was left, so it is not shown: make another one with “New secret”.',
+                   'وب‌هوک کلید تازه دارد. چون بعد از ترک این بخش رسید نشان داده نمی‌شود: با «کلید تازه» یکی دیگر بساز.'],
   'wh.secret':    ['The secret that signs each message.', 'کلید مخفی که هر پیام را امضا می‌کند.'],
   'wh.askSecret': ['Make a new secret? The other system refuses every message until it has the new one.', 'کلید تازه ساخته شود؟ تا سیستم دیگر کلید تازه را نداشته باشد همهٔ پیام‌ها را رد می‌کند.'],
   'wh.askRemove': ['Remove the webhook? Nothing is sent any more, and what waits is dropped.', 'وب‌هوک حذف شود؟ دیگر چیزی فرستاده نمی‌شود و آنچه منتظر است دور ریخته می‌شود.'],
@@ -1748,6 +1754,10 @@ function onTrouble(d) {
 }
 
 /** The health checks, by the id that the server gives them. */
+/* What gives a dashboard that starves a share again: also in docs/FLEET.md.
+   The kernel's switch puts the weight back to 100, as much as dnsdist has. */
+const SHARE_NOW = 'systemctl set-property --runtime smartdns-dashboard.service CPUWeight=20';
+const SHARE_NOW_2204 = 'cd /sys/fs/cgroup/system.slice/smartdns-dashboard.service &amp;&amp; echo 0 &gt; cpu.idle &amp;&amp; echo 20 &gt; cpu.weight';
 const CHECKS = {
   services: { name: () => t('hc.services'), help: () => t('hc.services?') },
   dns: { name: () => t('hc.dns'), help: () => t('hc.dns?') },
@@ -1759,7 +1769,8 @@ const CHECKS = {
   exit: { name: () => t('hc.exit'), help: () => t('hc.exit?') },
   sniproxy: { name: () => t('hc.sniproxy'), help: () => t('hc.sniproxy?') },
   server: { name: () => t('hc.server'), help: () => t('hc.server?') },
-  dashboard: { name: () => t('hc.dashboard'), help: () => t('hc.dashboard?') },
+  dashboard: { name: () => t('hc.dashboard'), help: () => t('hc.dashboard?', {
+    w: `<code class="cmd" dir="ltr">${SHARE_NOW}</code>`, u: `<code class="cmd" dir="ltr">${SHARE_NOW_2204}</code>` }) },
   kernel: { name: () => t('hc.kernel'), help: () => t('hc.kernel?') },
   logs: { name: () => t('hc.logs'), help: () => t('hc.logs?') },
   activity: { name: () => t('hc.activity'), help: () => t('hc.activity?'), more: 'logs' },

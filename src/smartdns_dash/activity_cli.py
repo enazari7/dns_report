@@ -2,8 +2,9 @@
 `smartdns-dashboard logs-account set|remove`.
 
 Recording on and off and how much is kept are decided by activity.control,
-the same code the Logs place's settings use. The logs account stays a
-decision taken on the machine: the panel cannot make or remove it."""
+the same code the Logs place's settings use. `logs-account` is from before
+1.10.0, when there was one: it changes a user with the role logs, by the same
+code as `user` (users.py)."""
 
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ import sys
 import time
 from collections.abc import Callable
 
-from . import auth, i18n, identity, oplock, settings, user_cli, users
+from . import i18n, identity, oplock, settings, user_cli, users
 from .activity import collector, control, interfaces, overview, store
 
 
@@ -42,18 +43,17 @@ def add_parsers(sub) -> None:
     se.add_argument("--confirm", metavar="SERVER_NAME",
                     help="needed when the change deletes days at once")
     la = sub.add_parser("logs-account",
-                        help="the account that sees the activity log and "
-                             "nothing else")
+                        help="a user who sees the activity log and "
+                             "nothing else (more of them: user add --role "
+                             "logs)")
     ls = la.add_subparsers(dest="logs_cmd", required=True)
     st = ls.add_parser("set", help="make it, or give it a new password")
     st.add_argument("--username", default="logs")
     st.add_argument("--password-file", metavar="F",
                     help="read the password from the first line of F "
                          "('-': stdin) instead of asking")
-    ls.add_parser("remove", help="remove it; its sessions end")
-
-
-MIN_PASSWORD = users.MIN_LOGS_PASSWORD
+    rm = ls.add_parser("remove", help="remove it; its sessions end")
+    rm.add_argument("--username", help="which one, if there are several")
 
 
 def run(cfg, args, audit: Callable) -> int:
@@ -71,7 +71,7 @@ def run(cfg, args, audit: Callable) -> int:
         print("the activity log is on already; nothing was changed")
         return 0
     if (args.cmd == "logs-account" and args.logs_cmd == "remove"
-            and not (cfg.logs_username or cfg.logs_password_hash)):
+            and not _logs_users(cfg)):
         print("refused, nothing was changed: there is no logs account",
               file=sys.stderr)
         return 2
@@ -92,7 +92,7 @@ def run(cfg, args, audit: Callable) -> int:
     except oplock.Busy as exc:
         print(f"refused, nothing was changed:\n  {exc}", file=sys.stderr)
         audit(cfg, "refused", cfg.activity_dir if args.cmd == "activity"
-              else cfg.logs_username or getattr(args, "username", ""),
+              else args.username or "",
               action=_action(args), detail=i18n.pick(exc.msg))
         return 2
 
@@ -110,12 +110,7 @@ def _changing(cfg, args, audit: Callable, pw: str) -> int:
         if args.activity_cmd == "set":
             return _set(cfg, args, audit)
         return _switch(cfg, args.activity_cmd == "on", audit)
-    if args.logs_cmd == "remove":
-        return _write(cfg, [("auth", "logs_username", ""),
-                            ("auth", "logs_password_hash", "")],
-                      audit, "logs-account:remove", cfg.logs_username,
-                      "the logs account was removed")
-    return _set_account(cfg, args, audit, pw)
+    return _account(cfg, args, audit, pw)
 
 
 def _switch(cfg, on: bool, audit: Callable) -> int:
@@ -130,7 +125,7 @@ def _switch(cfg, on: bool, audit: Callable) -> int:
         return 2
     for line in ch.said:
         print(f"  {line}")
-    if on and not cfg.logs_username:
+    if on and not _logs_users(cfg):
         print("note: only the operator can search it in the panel. An "
               "account that sees the log and nothing else:\n"
               "  smartdns-dashboard logs-account set", file=sys.stderr)
@@ -179,50 +174,88 @@ def _set(cfg, args, audit: Callable) -> int:
                   "; ".join([ch.detail, *ch.said]))
 
 
-def _set_account(cfg, args, audit: Callable, pw: str) -> int:
-    name = args.username.strip()
-    if not name or not name.isprintable() or len(name) > 60:
-        print("refused: not a usable user name", file=sys.stderr)
+def _logs_users(cfg) -> list[str]:
+    """Everybody with the role logs, also who is disabled."""
+    return sorted(users.Users(cfg).names("logs"))
+
+
+def _account(cfg, args, audit: Callable, pw: str) -> int:
+    """`logs-account set|remove`: one user is changed, and it is said who
+    else can read the activity log."""
+    people = users.Users(cfg)
+    logs, action = _logs_users(cfg), _action(args)
+
+    def refused(why: str) -> int:
+        print(f"refused, nothing was changed: {why}", file=sys.stderr)
         return 2
-    if name != cfg.logs_username and name in users.Users(cfg).all():
-        print("refused: the logs account needs a name of its own; there is a "
-              f"user {name} already (smartdns-dashboard user list)",
+    if args.logs_cmd == "remove":
+        name = (args.username or "").strip() or (
+            logs[0] if len(logs) == 1 else "")
+        if not name:
+            return refused(
+                f"several users have the role logs: {', '.join(logs)}. Say "
+                "which one: --username NAME")
+        what, role = "remove", ""
+    else:
+        name = args.username.strip()
+        what, role = ("password", "") if name in logs else ("add", "logs")
+    there = people.all().get(name)
+    if there and there["role"] != "logs":
+        return refused("the logs account needs a name of its own; there is a "
+                       f"user {name} already (smartdns-dashboard user list)")
+    if there and there["disabled"] and what == "password":
+        return refused(f"{name} is disabled. To let them in again: "
+                       f"smartdns-dashboard user enable {name}")
+    # What is no name could be anything, also a password.
+    target = name if there or users.NAME.fullmatch(name) else "?"
+    # The restart below must not cut a change of the list in half.
+    with oplock.list_held(cfg.domains, waiting=oplock.tell_waiting):
+        return _account_held(cfg, audit, people, what, name, pw, role, action,
+                             target)
+
+
+def _account_held(cfg, audit: Callable, people: users.Users, what: str,
+                  name: str, pw: str, role: str, action: str,
+                  target: str) -> int:
+    try:
+        said = people.do(what, name, password=pw, role=role)
+    except settings.SettingsError as exc:
+        audit(cfg, "failed", target, action=action,
+              detail=i18n.pick(exc.msg)[:2000])
+        print(f"refused, nothing was changed: {i18n.pick(exc.msg)}",
               file=sys.stderr)
         return 2
-    if problem := identity.password_problem(pw, MIN_PASSWORD):
-        print(f"refused: the password {problem}", file=sys.stderr)
-        return 2
-    return _write(cfg, [("auth", "logs_username", name),
-                        ("auth", "logs_password_hash",
-                         auth.hash_password(pw))],
-                  audit, "logs-account:set", name,
-                  f"the logs account {name!r} can sign in; it sees the "
-                  "activity log and nothing else", secret=True)
+    audit(cfg, "applied", target, action=action, detail=said)
+    print(f"  {name}: {said}")
+    if what != "remove":
+        print("  sees the activity log and nothing else")
+    left = [u["name"] for u in people.view() if u["role"] == "logs"
+            and not u["disabled"] and u["name"] != name]
+    if left:
+        print(f"  note: {', '.join(left)} can read the activity log as well "
+              "(smartdns-dashboard user list)")
+    return identity.restart_to_use_it()
 
 
 def _write(cfg, changes: list, audit: Callable, action: str, target: str,
-           detail: str, secret: bool = False) -> int:
-    shown = [c for c in changes if c[1] != "logs_password_hash"]
-    before = [(s, k, control.current(cfg, s, k)) for s, k, _ in shown]
+           detail: str) -> int:
+    before = [(s, k, control.current(cfg, s, k)) for s, k, _ in changes]
     # The restart below must not cut a change of the list in half.
     with oplock.list_held(cfg.domains, waiting=oplock.tell_waiting):
         return _write_held(cfg, changes, audit, action, target, detail,
-                           secret, shown, before)
+                           before)
 
 
 def _write_held(cfg, changes: list, audit: Callable, action: str,
-                target: str, detail: str, secret: bool, shown: list,
-                before: list) -> int:
+                target: str, detail: str, before: list) -> int:
     try:
         new, backup = settings.write(cfg.path, changes)
     except settings.SettingsError as exc:
         print(f"refused, nothing was changed: {exc}", file=sys.stderr)
         audit(cfg, "failed", target, action=action, detail=str(exc)[:2000])
         return 2
-    audit(new, "applied", target, action=action,
-          detail=detail + ("; a new password hash was stored" if secret
-                           else ""),
-          diff=settings.describe(before, shown),
+    audit(new, "applied", target, action=action, detail=detail,
+          diff=settings.describe(before, changes),
           backup=os.path.basename(backup))
     print(f"  {detail}")
     print(f"  backup: {backup}")
@@ -234,7 +267,7 @@ def _status(cfg) -> int:
     print(f"  directory    {cfg.activity_dir}")
     print(f"  kept         {cfg.activity_hot_days} days for fast search, "
           f"{cfg.activity_keep_days} days in all")
-    print(f"  logs account {cfg.logs_username or '(none)'}")
+    print(f"  logs account {', '.join(_logs_users(cfg)) or '(none)'}")
     if not os.path.isdir(cfg.activity_dir):
         print("  nothing recorded yet")
         return 0

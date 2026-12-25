@@ -99,8 +99,10 @@ An admin sets your address, in **Settings → Other systems** or with
 secret, which is shown once. The address is `https`, or `http` to a private
 address. The server then sends a `POST` when a problem
 begins, gets worse or is over, and a `heartbeat` every 5 minutes. **If the
-heartbeats stop, the server or its network is down:** no other message can tell
-you that.
+heartbeats stop, the server or its network is down, or its processors are full:**
+no other message can tell you that. The dashboard gets only the processor time
+that nothing else wants, so on a full server heartbeats can come late or stop
+while DNS still answers. Ask the server's DNS itself before you call it down.
 
 ```json
 {"id": "018f5c1e-7a53-7c1b-9f0a-3f1f5a2f8a10",
