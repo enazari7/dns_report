@@ -654,10 +654,10 @@ def _asks(c, dig, value: str) -> dict[str, str]:
 
 
 @pytest.fixture
-def asking(setup, deployment, stub_dig, monkeypatch):
+def asking(no_alerts, setup, deployment, stub_dig, monkeypatch):
     """The read-only account, on a server where a probe finds something on the
     addresses of the two servers and nobody else answers. `reached`: where a
-    connection was made to."""
+    connection was made to. Two answers, one after the other, are compared."""
     from fastapi.testclient import TestClient
 
     from smartdns_dash import probe
