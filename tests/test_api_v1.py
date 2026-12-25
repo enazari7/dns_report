@@ -284,7 +284,8 @@ def test_a_token_is_kept_as_a_hash_and_root_only(api):
     t = api.token()
     path = pathlib.Path(systems.path_of(api.app.state.cfg.path))
     text = path.read_text()
-    assert t not in text and t.rpartition("_")[2] not in text
+    secret = t.split("_", 2)[2]         # which may have a "_" itself
+    assert len(secret) == 43 and secret not in text
     assert systems.digest(t) in text
     if os.name == "posix":
         assert path.stat().st_mode & 0o777 == 0o600
