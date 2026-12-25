@@ -31,6 +31,7 @@ import secrets
 import socket
 import threading
 import time
+import traceback
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
@@ -38,7 +39,7 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
-from . import __version__, apidoc, auth, health, i18n, outbound, ping
+from . import __version__, apidoc, auth, health, i18n, outbound, ping, store
 from .activity import reads as logs
 from .activity import search, views
 from .config import Config
@@ -52,10 +53,13 @@ from .webhooks import alert, iso
 PREFIX = "/api/v1/"
 DAY_S = 86400
 MOST_DAYS = 31
-# Requests that are looked at, or made to wait, at the same moment.
-AT_ONCE = 8
-# What /alerts gives as `next`: milliseconds, or a time and an event's number.
-SINCE = re.compile(r"([0-9]{1,15})|([0-9]{1,11}\.[0-9]{1,9})-([0-9]{1,15})")
+# 2000 to 2100: nobody means another time, and 0 is no time here (iso()).
+FIRST_TIME, LAST_TIME = 946684800, 4102444800
+# Requests of one token that are looked at at the same moment.
+AT_ONCE = 5
+# What /alerts gives as `next`: milliseconds, or a time and an event's number,
+# which is a long one while the event is in memory only (Store.NOT_IN_FILE).
+SINCE = re.compile(r"([0-9]{1,15})|([0-9]{1,11}\.[0-9]{1,9})-([0-9]{1,16})")
 # Percent of the last 10 s in which some program waited for a processor.
 BUSY = 60.0
 # In clear text a token is taken from these only: a LAN, a tunnel, this
@@ -83,8 +87,11 @@ def when(text: str) -> int:
     """ISO-8601 to seconds; without an offset it is UTC."""
     try:
         at = dt.datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
-        return int((at if at.tzinfo else
-                    at.replace(tzinfo=dt.timezone.utc)).timestamp())
+        got = int((at if at.tzinfo else
+                   at.replace(tzinfo=dt.timezone.utc)).timestamp())
+        if not FIRST_TIME <= got < LAST_TIME:
+            raise ValueError
+        return got
     except (ValueError, OverflowError, OSError):
         raise ApiError(422, "time", f"{text[:40]!r} is not a time like "
                        "2026-12-24T16:00:00Z.") from None
@@ -130,14 +137,15 @@ class Job:
         self.id, self.owner, self.work = secrets.token_hex(8), owner, work
         self.cancel, self.done = threading.Event(), threading.Event()
         self.result: dict | None = None
-        self.error = ""
+        self.no: ApiError | None = None     # why there is no result
         self.finished = 0.0
 
 
 class Long:
     """What takes long: one at a time, for all tokens together. Each may
-    have one running and one waiting; `WAITING` wait in all."""
-    MAX_S, KEEP_S, WAITING, EACH = 60.0, 300.0, 4, 2
+    have one running and one waiting; `WAITING` wait in all. Of the answers
+    that are there to be fetched, each has the last `LAST`."""
+    MAX_S, KEEP_S, WAITING, EACH, LAST = 60.0, 300.0, 4, 2, 4
 
     def __init__(self) -> None:
         self._queue: queue.Queue[Job] = queue.Queue(self.WAITING)
@@ -145,10 +153,53 @@ class Long:
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
 
+    def too_long(self) -> ApiError:
+        return ApiError(422, "too_long", f"Given up after {self.MAX_S:g} "
+                        "seconds: ask for a shorter range.")
+
+    def _forget(self) -> None:
+        """Answers that nobody may fetch any more. Called with the lock."""
+        now = time.monotonic()
+        self._jobs = {k: j for k, j in self._jobs.items()
+                      if not j.done.is_set()
+                      or now - j.finished < self.KEEP_S
+                      and not j.cancel.is_set()}
+        done: dict[str, list[Job]] = {}
+        for j in self._jobs.values():
+            if j.done.is_set():
+                done.setdefault(j.owner, []).append(j)
+        for of in done.values():
+            for j in sorted(of, key=lambda j: j.finished)[:-self.LAST]:
+                del self._jobs[j.id]
+
+    def cancel(self, job: Job) -> None:
+        """Nobody wants its answer. One that waits gives its place back."""
+        job.cancel.set()
+        with self._queue.mutex:
+            if job in self._queue.queue:
+                self._queue.queue.remove(job)
+                job.finished = time.monotonic()
+                job.done.set()
+
+    def fetched(self, job: Job) -> None:
+        """Its answer went out at once: nobody was told its number."""
+        with self._lock:
+            self._jobs.pop(job.id, None)
+
+    def _next(self) -> Job:
+        """Waits for it; and meanwhile no old answer stays in memory."""
+        while True:
+            try:
+                return self._queue.get(timeout=self.KEEP_S / 5
+                                       if self._jobs else None)
+            except queue.Empty:
+                with self._lock:
+                    self._forget()
+
     def _run(self) -> None:
         search.low_priority()
         while True:
-            job = self._queue.get()
+            job = self._next()
             until = time.monotonic() + self.MAX_S
 
             def stop(job: Job = job, until: float = until) -> bool:
@@ -157,26 +208,24 @@ class Long:
                 if not job.cancel.is_set():
                     got = job.work(stop)
                     if time.monotonic() > until:
-                        job.error = "too_long"
+                        job.no = self.too_long()
                     elif not job.cancel.is_set():
                         job.result = got
+            except store.Stopped:
+                job.no = self.too_long()
             except ApiError as exc:
-                job.error = f"{exc.code}:{exc.text}"
+                job.no = exc
             except Exception as exc:  # noqa: BLE001 - said, not raised
                 print(f"api: a long query failed: {type(exc).__name__}: "
                       f"{exc}", flush=True)
-                job.error = "failed"
             job.finished = time.monotonic()
             job.done.set()
 
     def put(self, owner: str, work: Callable) -> Job:
-        now = time.monotonic()
         with self._lock:
-            self._jobs = {k: j for k, j in self._jobs.items()
-                          if not j.done.is_set()
-                          or now - j.finished < self.KEEP_S}
+            self._forget()
             mine = [j for j in self._jobs.values() if j.owner == owner
-                    and not j.done.is_set()]
+                    and not j.done.is_set() and not j.cancel.is_set()]
             if len(mine) >= self.EACH:
                 raise ApiError(429, "busy", "One long query of this token is "
                                "running and one is waiting.", 5)
@@ -276,51 +325,110 @@ def uncursor(text: str) -> dict:
 def register(app: FastAPI, cfg: Config, state: AppState, tokens: Tokens,
              client_addr: Callable[[Request], str],
              over_https: Callable[[Request], bool]) -> Callable:
-    """The routes. Returns what the app's first middleware hands a request
-    for PREFIX to."""
+    """The routes. Returns what a request for PREFIX goes through first:
+    `gate(app, scope, receive, send)`."""
     started = time.time()
     # Bad tokens, by where they come from. Not the sign-in's own count: a
     # system with an old token must not lock out the people behind the same
     # address.
     wrong = auth.LoginThrottle(max_attempts=cfg.max_login_attempts)
-    once = auth.OncePer(60)
-    kept, kept_traffic = Recent(5), Recent(60)
+    once, once_a_day = auth.OncePer(60), auth.OncePer(DAY_S)
+    kept, kept_traffic = Recent(5, 64), Recent(60, 16)
     often, seldom, long = Bucket(60, 30), Bucket(6, 3), Long()
     # Not the threads that all of the dashboard shares: whoever waits there
     # for a turn keeps the sign-in waiting.
+    two_at_a_time = ThreadPoolExecutor(2, "api-quick")
     one_at_a_time = ThreadPoolExecutor(1, "api-traffic")
     app.state.api = {"often": often, "seldom": seldom, "long": long,
                      "kept": kept}
-    inside = [0]
+    inside: dict[str, int] = {}
+    app.state.api["inside"] = inside
 
     @app.exception_handler(ApiError)
     async def said_no(_request: Request, exc: ApiError):
         return exc.answer()
 
-    async def gate(request: Request, call_next: Callable) -> Response:
+    async def gate(inner: Callable, scope: dict, receive: Callable,
+                   send: Callable) -> None:
+        """Plain ASGI: `receive` is the server's own, so that a route can see
+        that whoever asked has gone."""
+        request = Request(scope)
         addr = client_addr(request)
         if not tokens.known_address(addr):
-            return ApiError(403, "address", "No token may be used from here. "
-                            f"This server sees you as {addr}.").answer()
-        if inside[0] >= AT_ONCE:
-            return ApiError(429, "busy", "Too many requests at the same "
-                            "moment.", 5).answer()
-        inside[0] += 1
+            await ApiError(403, "address", "No token may be used from here. "
+                           f"This server sees you as {addr}.").answer()(
+                               scope, receive, send)
+            return
+        # So many for each token. Whoever has none shares theirs with the
+        # others from there: they take no place of one that works.
+        t = tokens.known(sent(request))
+        who = t["id"] if t and tokens.allowed(t, addr) \
+            else "from " + auth.source_of(addr)
+        there = False
+
+        async def pause() -> None:
+            # Whoever asks in a loop is slowed down by it.
+            await asyncio.sleep(app.state.api.get("pause", 1))
+
+        def leave() -> None:
+            nonlocal there
+            if there:
+                there = False
+                inside[who] -= 1
+                if not inside[who]:
+                    del inside[who]
+
+        begun = False
+
+        async def slower(message: dict) -> None:
+            nonlocal begun
+            begun = True
+            if (message["type"] == "http.response.start"
+                    and message["status"] in (401, 403, 429)):
+                leave()             # waiting takes no place
+                await pause()
+            await send(message)
+        if inside.get(who, 0) >= AT_ONCE:
+            await pause()
+            await ApiError(429, "busy", f"More than {AT_ONCE} requests at the "
+                           "same moment.", 1).answer()(scope, receive, send)
+            return
+        inside[who] = inside.get(who, 0) + 1
+        there = True
         try:
-            got = await call_next(request)
-            if got.status_code in (401, 403, 429):
-                # Whoever asks in a loop is slowed down by it.
-                await asyncio.sleep(app.state.api.get("pause", 1))
-            return got
+            await inner(scope, receive, slower)
+        except Exception:           # noqa: BLE001 - said, in the journal too
+            if begun:
+                raise
+            print(f"api: {request.method} {scope['path']!r} failed", flush=True)
+            traceback.print_exc()
+            await ApiError(500, "failed", "Something went wrong on the "
+                           "server. Its journal says what.").answer()(
+                               scope, receive, send)
         finally:
-            inside[0] -= 1
+            leave()
+
+    def sent(request: Request) -> str:
+        """The token that came with it, whatever that is."""
+        head = request.headers.get("authorization", "")
+        return head[7:].strip() if head[:7].lower() == "bearer " else ""
 
     async def token_of(request: Request, scope: str = "") -> dict:
         addr = client_addr(request)
         head = request.headers.get("authorization", "")
-        t = (tokens.find(head[7:].strip())
-             if head[:7].lower() == "bearer " else None)
-        if t is None:
+        t = tokens.known(sent(request))
+        if t and t["expires"] <= time.time() and tokens.allowed(t, addr):
+            # It was a good one: whoever sends it is told what is wrong, and
+            # is not taken for somebody who tries tokens.
+            day = time.strftime("%Y-%m-%d", time.localtime(t["expires"]))
+            if once_a_day.first(t["id"]):
+                await asyncio.to_thread(
+                    state.store.audit, f"api:{t['name']}", "token:use",
+                    "refused", t["name"], actor_ip=addr, detail="it expired "
+                    f"on {day} (written down once a day)")
+            raise ApiError(401, "token", f"This token expired on {day}. An "
+                           "admin of this server can extend it.")
+        if t is None or t["expires"] <= time.time():
             if head and once.first(("token", auth.source_of(addr))):
                 await asyncio.to_thread(
                     state.store.audit, "api:?", "token:use", "refused",
@@ -401,7 +509,8 @@ def register(app: FastAPI, cfg: Config, state: AppState, tokens: Tokens,
 
     async def quick(request: Request, key: Any, make: Callable[[], dict],
                     max_age: int = 5) -> Response:
-        return answer(request, await asyncio.to_thread(kept.get, key, make),
+        return answer(request, await asyncio.get_running_loop()
+                      .run_in_executor(two_at_a_time, kept.get, key, make),
                       max_age)
 
     # -- monitor -------------------------------------------------------
@@ -555,74 +664,98 @@ def register(app: FastAPI, cfg: Config, state: AppState, tokens: Tokens,
         return await quick(request, ("alerts", since, limit), make)
 
     # -- traffic -------------------------------------------------------
-    async def traffic(request: Request, t: dict, key: tuple, t0: int, t1: int,
-                      make: Callable[[], dict]) -> Response:
+    async def traffic(request: Request, t: dict, key: tuple, long_one: bool,
+                      make: Callable[[store.Read], dict]) -> Response:
         """At once for a day at most; more is a long query."""
-        if t1 - t0 <= DAY_S:
-            return answer(request, await asyncio.get_running_loop()
-                          .run_in_executor(one_at_a_time, kept_traffic.get,
-                                           key, make), 60)
-        return await wait_for(request, t, lambda _stop: make())
+        def work(stop: Callable[[], bool]) -> dict:
+            try:
+                with state.store.reading(stop) as read:
+                    return make(read)
+            except store.Unreadable:
+                raise ApiError(503, "history", (
+                    "The history of this server cannot be read now: what the "
+                    "traffic was is not known." if cfg.history_enabled else
+                    "The history of this server is switched off: no traffic "
+                    "is counted."), 60) from None
 
-    def steps(got: dict) -> tuple[int, int]:
-        """The range, in whole steps of the history."""
+        def soon() -> dict:
+            until = time.monotonic() + long.MAX_S
+            try:
+                return work(lambda: time.monotonic() > until)
+            except store.Stopped:
+                raise long.too_long() from None
+        if long_one:
+            return await wait_for(request, t, work)
+        return answer(request, await asyncio.get_running_loop()
+                      .run_in_executor(one_at_a_time, kept_traffic.get, key,
+                                       soon), 60)
+
+    def steps(got: dict) -> tuple[int, int, bool]:
+        """The range, in whole steps of the history, and whether it is a long
+        one. Judged by what was asked: "the last 24 hours" is a day, also
+        with the steps at both ends and the moment that it took to come."""
         t0, t1 = span(got)
         return (t0 // BUCKET_SECONDS * BUCKET_SECONDS,
-                -(-t1 // BUCKET_SECONDS) * BUCKET_SECONDS)
+                -(-t1 // BUCKET_SECONDS) * BUCKET_SECONDS,
+                t1 - t0 > DAY_S + BUCKET_SECONDS)
+
+    def gaps(t0: int, t1: int, read: store.Read) -> list[dict]:
+        return [{"start": iso(a), "end": iso(b)} for a, b in
+                state.store.traffic_gaps(t0, t1, read)]
 
     @app.get(PREFIX + "traffic")
     async def v1_traffic(request: Request):
         t = await token_of(request, "traffic")
-        t0, t1 = steps(params(request, "start", "end"))
+        t0, t1, more = steps(params(request, "start", "end"))
 
-        def make() -> dict:
-            rows = state.store.traffic_between(t0, t1)
+        def make(read: store.Read) -> dict:
+            rows = state.store.traffic_between(t0, t1, read=read)
             return {
                 "counted_by": "ip", "start": iso(t0), "end": iso(t1),
                 "step_s": BUCKET_SECONDS, "total": total(rows),
                 "series": [{"at": iso(r["bucket"]), **counted(r)}
                            for r in rows],
-                "gaps": [{"start": iso(g[0]), "end": iso(g[1])} for g in
-                         state.store.traffic_pauses(t0, min(t1,
-                                                            time.time()))]}
-        return await traffic(request, t, ("all", t0, t1), t0, t1, make)
+                "gaps": gaps(t0, t1, read)}
+        return await traffic(request, t, ("all", t0, t1), more, make)
 
     @app.get(PREFIX + "traffic/clients")
     async def v1_clients(request: Request):
         t = await token_of(request, "traffic")
         got = params(request, "start", "end", "limit", "sort")
-        t0, t1 = steps(got)
+        t0, t1, more = steps(got)
         limit = number(got, "limit", 50, 1000)
         by = one_of(got, "sort", tuple(state.store.CLIENTS_BY), "bytes")
 
-        def make() -> dict:
+        def make(read: store.Read) -> dict:
             return {"counted_by": "ip", "start": iso(t0), "end": iso(t1),
+                    "gaps": gaps(t0, t1, read),
                     "clients": [{
                         "ip": r["client_ip"], **counted(r),
                         "last_seen": iso(r["last_bucket"])}
                         for r in state.store.clients_between(
-                            t0, t1, limit, by)]}
+                            t0, t1, limit, by, read)]}
         return await traffic(request, t, ("clients", t0, t1, limit, by),
-                             t0, t1, make)
+                             more, make)
 
     @app.get(PREFIX + "traffic/clients/{ip}")
     async def v1_client(request: Request, ip: str):
         t = await token_of(request, "traffic")
-        t0, t1 = steps(params(request, "start", "end"))
+        t0, t1, more = steps(params(request, "start", "end"))
         try:
             ip = str(ipaddress.ip_address(ip))
         except ValueError:
             raise ApiError(422, "query", "That is not an IP address."
                            ) from None
 
-        def make() -> dict:
-            rows = state.store.traffic_between(t0, t1, ip)
+        def make(read: store.Read) -> dict:
+            rows = state.store.traffic_between(t0, t1, ip, read)
             return {"counted_by": "ip", "ip": ip, "start": iso(t0),
                     "end": iso(t1), "step_s": BUCKET_SECONDS,
                     "total": total(rows),
                     "series": [{"at": iso(r["bucket"]), **counted(r)}
-                               for r in rows]}
-        return await traffic(request, t, ("client", ip, t0, t1), t0, t1, make)
+                               for r in rows],
+                    "gaps": gaps(t0, t1, read)}
+        return await traffic(request, t, ("client", ip, t0, t1), more, make)
 
     # -- the activity log ----------------------------------------------
     async def wait_for(request: Request, t: dict, work: Callable,
@@ -639,9 +772,11 @@ def register(app: FastAPI, cfg: Config, state: AppState, tokens: Tokens,
         until = time.monotonic() + app.state.api.get("wait", 10)
         while not job.done.is_set() and time.monotonic() < until:
             if await request.is_disconnected():
-                job.cancel.set()
+                long.cancel(job)
                 break
             await asyncio.sleep(0.05)
+        if job.done.is_set():
+            long.fetched(job)
         return job_answer(request, job)
 
     def job_answer(request: Request, job: Job) -> Response:
@@ -650,13 +785,9 @@ def register(app: FastAPI, cfg: Config, state: AppState, tokens: Tokens,
                 {"job": job.id, "done": False}, 202, {
                     "Location": f"{cfg.root_path}{PREFIX}jobs/{job.id}",
                     "Retry-After": "2"})
-        if job.error == "too_long":
-            raise ApiError(422, "too_long", f"Given up after {long.MAX_S:g} "
-                           "seconds: ask for a shorter range.")
-        code, _, text = job.error.partition(":")
-        if text:
-            raise ApiError(422, code, text)
-        if job.error or job.result is None:
+        if job.no:
+            raise job.no
+        if job.result is None:
             raise ApiError(500, "failed", "The query failed. The server's "
                            "journal says why.")
         return answer(request, job.result)
@@ -670,7 +801,7 @@ def register(app: FastAPI, cfg: Config, state: AppState, tokens: Tokens,
     @app.delete(PREFIX + "jobs/{job_id}")
     async def v1_job_cancel(request: Request, job_id: str):
         t = await token_of(request)
-        long.get(t["id"], job_id).cancel.set()
+        long.cancel(long.get(t["id"], job_id))
         return Response(status_code=204)
 
     def query(ip: str, domain: str, t0: int, t1: int):

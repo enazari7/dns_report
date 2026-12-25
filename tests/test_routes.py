@@ -348,6 +348,7 @@ READS_FIELDS = {
     "/api/settings/users/role": {"name": TEXT, "role": TEXT},
     "/api/settings/tokens/add": {"name": TEXT, "scopes": LIST,
                                  "sources": TEXT, "days": WHOLE},
+    "/api/settings/tokens/extend": {"name": TEXT, "days": WHOLE},
     "/api/settings/tokens/revoke": {"name": TEXT},
     "/api/settings/webhook/set": {"url": TEXT, "pin": TEXT},
     **{f"/api/settings/webhook/{what}": {}

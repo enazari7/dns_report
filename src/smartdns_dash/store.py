@@ -31,13 +31,15 @@ Design notes: one file, WAL mode, no ORM. Writes, and the reads that go with
 them, go through one connection and a single lock because SQLite allows one
 writer and the pollers are threaded. The long reads for charts and lists use a
 second connection that only reads: in WAL mode it sees what is committed and
-never waits for the writer, nor the writer for it. Every method tolerates the
-database being unavailable - a broken history file must never take the
-dashboard down with it.
+never waits for the writer, nor the writer for it. A question of another system
+that may take long has a connection to itself, and can be stopped (reading()).
+Every other method tolerates the database being unavailable - a broken history
+file must never take the dashboard down with it.
 """
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 import json
 import os
@@ -46,6 +48,7 @@ import re
 import sqlite3
 import threading
 import time
+from collections.abc import Callable, Iterator
 from typing import Any
 
 from .resources import FIELDS, TRUST_S, ClockGuard
@@ -207,6 +210,8 @@ CLOCK_STEP_S = 60               # the clock was set, by more than this
 # before them was counted afterwards: {start_key: from when on (0: all)}.
 LOG_POSITION = "log_position"
 READ_BACK = "traffic_read_back"
+# Of the traffic before this time some was thrown away, for its age.
+THROWN_AWAY = "traffic_thrown_away"
 
 # What fails now and then (a locked file, a full disk that was cleared) is said
 # in the journal; the history is called unreadable once the same thing has
@@ -247,10 +252,28 @@ def _last_true(ev: dict) -> float:
     return ev["resolved_at"] or ev["last_seen"]
 
 
+def _step_after(ts: float) -> int:
+    """The first step of the traffic that is wholly after `ts`."""
+    return int(-(-ts // BUCKET_SECONDS)) * BUCKET_SECONDS
+
+
 def changed_at(event: dict) -> float:
-    """When it began, ended or was acknowledged, whichever was last."""
+    """When it began, got worse, ended or was acknowledged, whichever was
+    last."""
     return float(max(event["started_at"], event["resolved_at"] or 0,
-                     event["acked_at"] or 0))
+                     event["acked_at"] or 0, event.get("worse_at") or 0))
+
+
+# What a read in reading() is done with.
+Read = Callable[..., list[dict]]
+
+
+class Unreadable(Exception):
+    """There is no history, or it cannot be read now."""
+
+
+class Stopped(Exception):
+    """Whoever asked does not want the answer any more."""
 
 
 class Store:
@@ -346,6 +369,9 @@ class Store:
             if "observed" not in have:
                 conn.execute("ALTER TABLE events ADD COLUMN "
                              "observed TEXT NOT NULL DEFAULT ''")
+            # New in 1.10.2: when it was last told again, for being worse.
+            if "worse_at" not in have:
+                conn.execute("ALTER TABLE events ADD COLUMN worse_at REAL")
             # New in 1.5.2. What ended before it was there is not news.
             if "resolved_notified_at" not in have:
                 conn.execute("ALTER TABLE events ADD COLUMN "
@@ -448,6 +474,38 @@ class Store:
             self._fails(_what(sql), exc)
             return []
 
+    @contextlib.contextmanager
+    def reading(self, stop: Callable[[], bool] = lambda: False
+                ) -> Iterator[Read]:
+        """A connection for one question, as `read(sql, params)`: nobody
+        waits for it, and it ends soon after `stop()` is true. Unlike all the
+        others it says when there is no answer: Unreadable, or Stopped."""
+        if not self.enabled:
+            raise Unreadable(self._broken or "")
+        try:
+            conn = sqlite3.connect(
+                pathlib.Path(self.path).absolute().as_uri() + "?mode=ro",
+                uri=True, check_same_thread=False, timeout=5.0)
+        except (sqlite3.Error, OSError) as exc:
+            raise Unreadable(str(exc)) from None
+        conn.row_factory = sqlite3.Row
+        conn.set_progress_handler(stop, 20000)
+
+        def read(sql: str, params: tuple = ()) -> list[dict]:
+            try:
+                got = [dict(r) for r in conn.execute(sql, params)]
+                self._works(_what(sql))
+                return got
+            except sqlite3.Error as exc:
+                if stop():
+                    raise Stopped from None
+                self._fails(_what(sql), exc)
+                raise Unreadable(str(exc)) from None
+        try:
+            yield read
+        finally:
+            conn.close()
+
     # -- events --------------------------------------------------------
     def _change(self, event_id: int, new: dict | None = None, **to) -> bool:
         """Change an event, or write a `new` one.
@@ -540,7 +598,7 @@ class Store:
                 **told, "fingerprint": fingerprint, "kind": kind,
                 "started_at": now, "resolved_at": None, "occurrences": 1,
                 "notified_at": None, "acked_at": None,
-                "resolved_notified_at": None})
+                "resolved_notified_at": None, "worse_at": None})
             return
         rank = ("info", "warning", "critical").index
         before = {p["key"]: p for p in old[0]["parts"]}
@@ -554,7 +612,7 @@ class Store:
         more = (any(map(worse, parts))
                 or rank(severity) > rank(old[0]["severity"]))
         if more:
-            told.update(notified_at=None, acked_at=None)
+            told.update(notified_at=None, acked_at=None, worse_at=now)
         for ev in old:
             self._change(ev["id"], **told, occurrences=ev["occurrences"]
                          + (seen != old[0]["observed"]))
@@ -775,12 +833,13 @@ class Store:
         self.note_alive(0)
         self._run = None
 
-    def pauses(self, since: float, until: float) -> list[list[int]]:
+    def pauses(self, since: float, until: float,
+               read: Read | None = None) -> list[list[int]]:
         """[[from, to], ...]: when the dashboard was off and measured
         nothing, as far as that is known. After a crash `from` is up to
         ALIVE_S too early: nobody noted the end."""
         runs = sorted((float(r["start_key"]), r["started_at"], r["restart"])
-                      for r in self._read(
+                      for r in (read or self._read)(
                           "SELECT start_key, started_at, restart "
                           "FROM service_starts WHERE unit = ?", (RUNS,)))
         out, alive = [], None
@@ -797,21 +856,55 @@ class Store:
         """This run's `start_key`, if it is noted."""
         return f"{self._run[0]:.3f}" if self._run else None
 
-    def traffic_pauses(self, since: float, until: float) -> list[list[int]]:
+    def traffic_pauses(self, since: float, until: float,
+                       read: Read | None = None) -> list[list[int]]:
         """pauses(), for the traffic alone: without what the proxy's logs
         still told afterwards."""
-        got = self._read("SELECT value FROM meta WHERE key = ?", (READ_BACK,))
+        got = (read or self._read)("SELECT value FROM meta WHERE key = ?",
+                                   (READ_BACK,))
         try:
-            read = {int(float(k)): float(v) for k, v in
+            back = {int(float(k)): float(v) for k, v in
                     (json.loads(got[0]["value"]) if got else {}).items()}
         except (ValueError, TypeError, AttributeError):
-            read = {}
+            back = {}
         out = []
-        for at, to, *more in self.pauses(since, until):
-            upto = min(to, int(read.get(to, to)))
+        for at, to, *more in self.pauses(since, until, read):
+            upto = min(to, int(back.get(to, to)))
             if upto - at >= PAUSE_LEAST_S:
                 out.append([at, upto, *more])
         return out
+
+    def traffic_gaps(self, since: float, until: float, read: Read
+                     ) -> list[list[int]]:
+        """[[from, to], ...]: where no traffic means that nobody knows. The
+        pauses, before them what is not kept any more or was before there was
+        a history, and what is still to come."""
+        now = time.time()
+        if until > now + BUCKET_SECONDS:
+            to_come = [[int(max(since, now)), int(until)]]
+            return (self.traffic_gaps(since, now, read) if since < now
+                    else []) + to_come
+        def least(sql: str, *params: Any) -> float:
+            got = read(sql, params)[0]["at"]
+            return float("inf") if got is None else float(got)
+        there = least("SELECT MIN(bucket) AS at FROM traffic")
+        began = min(there, least(
+            "SELECT MIN(CAST(start_key AS REAL)) AS at FROM service_starts "
+            "WHERE unit = ?", RUNS))
+        # prune() looks once an hour: until then there is a little more.
+        cutoff = now - self.retention_days * 86400
+        gone = read("SELECT value FROM meta WHERE key = ?", (THROWN_AWAY,))
+        began = max([began, min(there, _step_after(cutoff))]
+                    # One that is still to come: the clock was ahead then.
+                    + [_step_after(int(g["value"])) for g in gone
+                       if int(g["value"]) <= now])
+        if began >= until:
+            return [[int(since), int(until)]]
+        # Up to now, and cut then: one that goes on after `until` counts too.
+        out = [[int(since), int(began)]] + [
+            [int(max(began, since, at)), int(min(to, until))]
+            for at, to in self.traffic_pauses(since, now, read)]
+        return [g for g in out if g[0] < g[1]]
 
     # -- health checks -------------------------------------------------
     def save_check(self, check: str, ran_at: float, result: str) -> None:
@@ -1247,15 +1340,16 @@ class Store:
 
     # The same between two times, for /api/v1. The first bucket is the one
     # that `t0` is in, the last the one before `t1`.
-    def traffic_between(self, t0: float, t1: float,
-                        client_ip: str = "") -> list[dict]:
+    def traffic_between(self, t0: float, t1: float, client_ip: str = "",
+                        read: Read | None = None) -> list[dict]:
         since = int(t0 // BUCKET_SECONDS * BUCKET_SECONDS)
+        read = read or self._read
         if client_ip:
-            return self._read(
+            return read(
                 "SELECT bucket, conns, problems, from_origin, to_origin "
                 "FROM traffic WHERE bucket >= ? AND bucket < ? "
                 "AND client_ip = ? ORDER BY bucket", (since, t1, client_ip))
-        return self._read(
+        return read(
             "SELECT bucket, SUM(conns) AS conns, SUM(problems) AS problems, "
             "SUM(from_origin) AS from_origin, SUM(to_origin) AS to_origin "
             "FROM traffic WHERE bucket >= ? AND bucket < ? GROUP BY bucket "
@@ -1265,9 +1359,10 @@ class Store:
                   "conns": "SUM(conns)", "problems": "SUM(problems)"}
 
     def clients_between(self, t0: float, t1: float, limit: int,
-                        by: str = "bytes") -> list[dict]:
+                        by: str = "bytes", read: Read | None = None
+                        ) -> list[dict]:
         since = int(t0 // BUCKET_SECONDS * BUCKET_SECONDS)
-        return self._read(
+        return (read or self._read)(
             "SELECT client_ip, SUM(conns) AS conns, SUM(problems) AS problems, "
             "SUM(from_origin) AS from_origin, SUM(to_origin) AS to_origin, "
             "MAX(bucket) AS last_bucket "
@@ -1277,12 +1372,12 @@ class Store:
 
     def events_changed(self, since: float, limit: int,
                        told: int | None = None) -> list[dict]:
-        """Events that began, ended or were acknowledged at `since` or
-        later, the earliest change first. `told`: of those at `since`, only
-        the ones with a higher id."""
+        """Events that began, got worse, ended or were acknowledged at
+        `since` or later, the earliest change first. `told`: of those at
+        `since`, only the ones with a higher id."""
         first = -1 if told is None else told
         at = ("MAX(started_at, COALESCE(resolved_at, 0), "
-              "COALESCE(acked_at, 0))")
+              "COALESCE(acked_at, 0), COALESCE(worse_at, 0))")
         return _events(sorted(self._event_rows(
             f"WHERE {at} > ? OR ({at} = ? AND id > ?) "
             f"ORDER BY {at}, id LIMIT ?", (since, since, first, int(limit)),
@@ -1387,6 +1482,15 @@ class Store:
                     out[table] = self._conn.execute(
                         f"DELETE FROM {table} WHERE bucket < ?",
                         (cutoff,)).rowcount
+                if out["traffic"]:
+                    # Never back: with a longer retention set later, what is
+                    # gone is still gone.
+                    self._conn.execute(
+                        "INSERT INTO meta(key, value) VALUES (?, ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value = "
+                        "excluded.value WHERE CAST(value AS INTEGER) "
+                        "NOT BETWEEN ? AND ?",
+                        (THROWN_AWAY, cutoff, cutoff, int(time.time())))
                 got = self._conn.execute(
                     "SELECT value FROM meta WHERE key = ?",
                     (LOG_POSITION,)).fetchone()

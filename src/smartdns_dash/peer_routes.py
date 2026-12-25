@@ -39,8 +39,10 @@ MORE = " (more from this address in the next minute are not written down)"
 
 
 def route_path(request: Request, cfg: Config) -> str:
-    """The path as the other server signed it: without root_path."""
-    path = request.url.path
+    """The path as the other server signed it: without root_path. Never
+    request.url for what may be done: that is made with the Host header, so
+    whoever asks can write another path into it."""
+    path = request.scope["path"]
     if cfg.root_path and path.startswith(cfg.root_path + "/"):
         path = path[len(cfg.root_path):]
     return path

@@ -1202,6 +1202,7 @@ class AppState:
         findings += self._not_compared()
         findings += self._activity_findings()
         findings += alertmod.rule_webhook(self.webhook.failing())
+        findings += alertmod.rule_tokens(self._tokens.ending(), time.time())
         if status.get("error"):
             # Nothing of what the status tells is known now, so what was
             # found before stands.

@@ -129,8 +129,9 @@ Since 1.10.0. All of it is off until an admin sets it up.
 
 - **API** (`/api/v1`): another system reads health, alerts, traffic by address or
   the activity log with a token. Each token opens only what was ticked, only
-  from its own addresses, and ends by itself after a year. It changes nothing on
-  the server. The guide is [docs/API-v1.md](docs/API-v1.md).
+  from its own addresses, and ends by itself after a year. The dashboard reports
+  a problem about 14 days before, and an admin can extend it. The API changes nothing
+  on the server. The guide is [docs/API-v1.md](docs/API-v1.md).
 - **Webhook**: this server tells one address when a problem begins, gets worse or
   is over, signed, and says every 5 minutes that it is alive.
 - **Reference servers**: other servers with this dashboard that are not the pair.
@@ -139,6 +140,7 @@ Since 1.10.0. All of it is off until an admin sets it up.
 
 ```sh
 smartdns-dashboard api token add central --scopes monitor,alerts --from 192.0.2.50
+smartdns-dashboard api token extend central --days 365
 smartdns-dashboard api webhook set https://central.example.com/hook
 smartdns-dashboard api reference add DNS-A https://192.0.2.10:9443
 ```

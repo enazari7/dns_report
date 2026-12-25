@@ -89,6 +89,24 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
             token = await asyncio.to_thread(work)
             return {**await asyncio.to_thread(tokens_view), "token": token}
 
+    @app.post("/api/settings/tokens/extend")
+    async def api_token_extend(request: Request,
+                               sess: dict = Depends(operator)):
+        async with recorded(request, sess, "token:extend") as entry:
+            body = await body_of(request, name=str, days=int)
+            name = (body.get("name") or "").strip()
+            entry.target = name if systems.NAME.fullmatch(name) else "?"
+
+            def work() -> None:
+                not_while_updating()
+                with oplock.held("api"):
+                    row = tokens.extend(name, body.get("days") or 0)
+                entry.detail = systems.said(row)
+                # One that had expired: its addresses are let in again.
+                state.firewall_sync(cfg, entry.actor)
+            await asyncio.to_thread(work)
+            return await asyncio.to_thread(tokens_view)
+
     @app.post("/api/settings/tokens/revoke")
     async def api_token_revoke(request: Request,
                                sess: dict = Depends(operator)):

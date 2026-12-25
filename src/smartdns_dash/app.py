@@ -26,6 +26,7 @@ from fastapi.responses import (
 )
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.datastructures import MutableHeaders
 
 from . import (
     __version__,
@@ -147,6 +148,20 @@ class Static(StaticFiles):
             # It is served from static/ but has to cover the page above it.
             resp.headers["Service-Worker-Allowed"] = self._scope
         return resp
+
+
+class Through:
+    """Plain ASGI middleware: a request goes through `way(inner, scope,
+    receive, send)`."""
+
+    def __init__(self, app, way: Callable):
+        self.app, self.way = app, way
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            await self.way(self.app, scope, receive, send)
+        else:
+            await self.app(scope, receive, send)
 
 
 def create_app(cfg: Config) -> FastAPI:
@@ -346,7 +361,7 @@ def create_app(cfg: Config) -> FastAPI:
             # written down, as the read-only account's is.
             if request.method != "GET":
                 who, ip = actor(sess, request)
-                path = request.url.path.removeprefix(cfg.root_path)
+                path = request.scope["path"].removeprefix(cfg.root_path)
                 state.store.audit(who, path.removeprefix("/api/"), "refused",
                                   actor_ip=ip, detail="logs account")
             raise HTTPException(status_code=403, detail=i18n.LOGS_ONLY)
@@ -363,7 +378,7 @@ def create_app(cfg: Config) -> FastAPI:
         if sess.get("r") == "viewer":
             if request.method != "GET":
                 who, ip = actor(sess, request)
-                path = request.url.path.removeprefix(cfg.root_path)
+                path = request.scope["path"].removeprefix(cfg.root_path)
                 state.store.audit(who, path.removeprefix("/api/"), "refused",
                                   actor_ip=ip, detail="read-only account")
             raise HTTPException(status_code=403, detail=i18n.READ_ONLY)
@@ -375,7 +390,7 @@ def create_app(cfg: Config) -> FastAPI:
     def require_csrf(request: Request, sess: dict) -> None:
         given = request.headers.get("X-CSRF-Token")
         if not auth.check_csrf(cfg.secret_key, sess.get("jti", ""), given):
-            path = request.url.path.removeprefix(cfg.root_path)
+            path = request.scope["path"].removeprefix(cfg.root_path)
             raise CsrfRefused(*actor(sess, request), CSRF_ACTIONS.get(
                 path, path.removeprefix("/api/")))
 
@@ -421,8 +436,7 @@ def create_app(cfg: Config) -> FastAPI:
             raise await refused(request, sess, action, "", exc.status_code,
                                 exc.detail) from None
 
-    @app.middleware("http")
-    async def ip_allowlist(request: Request, call_next):
+    async def ip_allowlist(request: Request) -> Response | None:
         """Reject disallowed source addresses before auth even runs.
 
         This is the substitute for a reverse proxy's `allow`/`deny` when there
@@ -437,9 +451,6 @@ def create_app(cfg: Config) -> FastAPI:
                  and request.method == "POST"
                  and peerapi.read_offer(cfg.path) is not None)
         addr = client_addr(request)
-        if path.startswith(apiv1.PREFIX):
-            # Other systems, each from its token's own addresses.
-            return await ask_api(request, call_next)
         if (cfg.allow_ips and not hello
                 and not configmod.allowed_client(cfg, addr)):
             # The address as this server sees it: behind a NAT or a proxy it
@@ -461,26 +472,44 @@ def create_app(cfg: Config) -> FastAPI:
             return PlainTextResponse("forbidden: a signed request goes to "
                                      f"{peerapi.PREFIX} only\n",
                                      status_code=403)
-        return await call_next(request)
+        return None
 
-    @app.middleware("http")
-    async def security_headers(request: Request, call_next):
-        resp = await call_next(request)
-        resp.headers["X-Frame-Options"] = "DENY"
-        resp.headers["X-Content-Type-Options"] = "nosniff"
-        resp.headers["Referrer-Policy"] = "no-referrer"
+    # The two that every request goes through are plain ASGI: through
+    # @app.middleware nothing behind it is told that the client has gone.
+    async def door(inner, scope, receive, send) -> None:
+        request = Request(scope)
+        if peer_routes.route_path(request, cfg).startswith(apiv1.PREFIX):
+            # Other systems, each from its token's own addresses.
+            await ask_api(inner, scope, receive, send)
+        elif (no := await ip_allowlist(request)) is not None:
+            await no(scope, receive, send)
+        else:
+            await inner(scope, receive, send)
+    app.add_middleware(Through, way=door)
+
+    async def security_headers(inner, scope, receive, send) -> None:
+        async def with_headers(message) -> None:
+            if message["type"] == "http.response.start":
+                add_headers(MutableHeaders(scope=message))
+            await send(message)
+        await inner(scope, receive, with_headers)
+    app.add_middleware(Through, way=security_headers)
+
+    def add_headers(headers: MutableHeaders) -> None:
+        headers["X-Frame-Options"] = "DENY"
+        headers["X-Content-Type-Options"] = "nosniff"
+        headers["Referrer-Policy"] = "no-referrer"
         # Still no external origins anywhere: manifest-src and worker-src are
         # needed for the installable-to-home-screen behaviour and are 'self'
         # like everything else.
-        resp.headers["Content-Security-Policy"] = (
+        headers["Content-Security-Policy"] = (
             "default-src 'none'; script-src 'self'; style-src 'self'; "
             "img-src 'self' data:; font-src 'self'; "
             "connect-src 'self'; form-action 'self'; "
             "manifest-src 'self'; worker-src 'self'; "
             "base-uri 'none'; frame-ancestors 'none'")
         if serving_https:
-            resp.headers["Strict-Transport-Security"] = "max-age=31536000"
-        return resp
+            headers["Strict-Transport-Security"] = "max-age=31536000"
 
     # -- auth ----------------------------------------------------------
     @app.get("/login", response_class=HTMLResponse)

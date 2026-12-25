@@ -52,13 +52,14 @@ class Recent:
                     if cleared != self._cleared:
                         return value    # of before: for nobody else
                     now = time.monotonic()
+                    # Those that are old go now, and not once there are too
+                    # many: an answer can be large.
+                    self._got = {k: v for k, v in self._got.items()
+                                 if v[0] > now}
                     self._got[key] = (now + self.seconds, value)
-                    if len(self._got) > self.most:
-                        self._got = {k: v for k, v in self._got.items()
-                                     if v[0] > now}
-                        while len(self._got) > self.most:
-                            del self._got[min(self._got,
-                                              key=lambda k: self._got[k][0])]
+                    while len(self._got) > self.most:
+                        del self._got[min(self._got,
+                                          key=lambda k: self._got[k][0])]
                 return value
             finally:
                 with self._lock:

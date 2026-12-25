@@ -15,7 +15,8 @@ fields are in the OpenAPI document that every server serves at
    ```
 
    It is shown once. One token for each system, so that one can be revoked
-   without the others noticing.
+   without the others noticing. Before it expires an admin can extend it; the
+   token itself stays the same.
 2. Ask:
 
    ```
@@ -49,11 +50,17 @@ The server's first job is DNS. The API gives way to it.
   the same answer.
 - **Send `If-None-Match`** with the last `ETag`. What has not changed costs an
   empty `304`. It pays most for `/domains`, `/server` and past traffic.
-- **60 requests a minute** for a token, 30 at once. **Long queries** (the
-  activity log, more than 24 hours of traffic): 6 a minute, and **one runs at a
-  time**; each token may have one more waiting.
+- **60 requests a minute** for a token; after a pause, 30 in quick succession.
+  **Not more than 5 at the same moment.** Another system's token has its own
+  count.
+- **Long queries** (the activity log, more than 24 hours of traffic): 6 a
+  minute, 3 of them in quick succession. **One runs at a time** on the whole
+  server; each token may have one running and one waiting, all tokens together
+  four waiting.
 - **`429` means wait.** `Retry-After` says how many seconds. It also comes, with
-  the code `server_busy`, when the server itself is short of processor time.
+  the code `server_busy`, when the server itself is short of processor time;
+  short questions are still answered then. A `401`, `403` or `429` usually comes a
+  second late, on purpose.
 - Spread your servers over the minute. Do not ask all of them at second 0.
 
 ### A long query that takes a while
@@ -66,16 +73,27 @@ Location: /api/v1/jobs/4f6c0a1be2d39c77
 Retry-After: 2
 ```
 
-Ask there until it is `200`. `DELETE` it if you no longer need it. Closing the
-connection cancels it too. After 60 seconds of work it is given up with `422`
-and the code `too_long`: ask for a shorter range.
+Ask there until it is `200`; the answer is kept for 5 minutes, and for each token
+only the last 4. `DELETE` it if you
+no longer need it: it stops at once. If you close the connection before the `202`,
+that cancels it too. After 60 seconds of work it is given up with `422` and the
+code `too_long`: ask for a shorter range.
 
 ## Traffic is counted by address, not by user
 
 `"counted_by": "ip"` is in every traffic answer. An address can have another
 user an hour later. **This is for diagnosis, not for billing.** It is also not
-every byte: only what went through the proxy. `gaps` says when nothing was
-counted. Usernames come with a later version.
+every byte: only what went through the proxy. Usernames come with a later version.
+
+**Read `gaps`.** It says for which part of your range nothing was counted: the
+dashboard was off, the time is longer ago than the history is kept (14 days,
+unless the admin has set something else), the server was not there yet, or it is
+still to come. No
+traffic in a gap means "not known", not zero. If the history is switched off or
+cannot be read, you get `503` with the code `history`.
+
+Traffic is counted in steps of 5 minutes. The range is widened to whole steps;
+`start` and `end` in the answer are what was counted.
 
 ## The activity log
 
@@ -97,10 +115,12 @@ GET /api/v1/logs/complaint?ip=192.0.2.77&at=2026-12-23T20:15:00Z
 An admin sets your address, in **Settings → Other systems** or with
 `smartdns-dashboard api webhook set https://central.example.com/hook`, and gets a
 secret, which is shown once. The address is `https`, or `http` to a private
-address. The server then sends a `POST` when a problem
-begins, gets worse or is over, and a `heartbeat` every 5 minutes. **If the
-heartbeats stop, the server or its network is down, or its processors are full:**
-no other message can tell you that. The dashboard gets only the processor time
+address. An IP address with the certificate's fingerprint is safer than a name:
+if this server asks its own DNS, it cannot find your name while DNS is down, which
+is just when it has something to tell. The server then sends a `POST` when a problem
+begins, gets worse (a higher severity, or one more part of it) or is over, and a
+`heartbeat` every 5 minutes. **If the heartbeats stop, the server or its network is
+down, or its processors are full:** no other message can tell you that. The dashboard gets only the processor time
 that nothing else wants, so on a full server heartbeats can come late or stop
 while DNS still answers. Ask the server's DNS itself before you call it down.
 
@@ -124,7 +144,15 @@ while DNS still answers. Ask the server's DNS itself before you call it down.
 - Redirects are not followed.
 - `alert.resolved` has the same `alert.id` and `fingerprint` as its
   `alert.opened`, and never comes before it.
-- If you were away longer: `GET /alerts?since=<next of your last answer>`.
+- What could not be delivered for 24 hours is dropped. A problem that is still
+  there then is told anew as `alert.opened`, with the same `fingerprint`. The end of
+  one can be missing, so after a longer time away compare with the server:
+  `GET /alerts?since=<next of your last answer>`, and its `open` list.
+- At most 200 messages wait. What else is wrong is told when there is room, if it is
+  still wrong then: a short problem in between is only in `GET /alerts`.
+- The webhook needs the server's history and alerts. It cannot be set while one of
+  them is switched off; if that happens later, only heartbeats come, and Settings
+  and `api webhook show` say so.
 
 **Check the signature**, over the body exactly as it came, before you read it:
 
@@ -148,13 +176,19 @@ def genuine(secret: str, headers, body: bytes) -> bool:
 
 | Status | `code` | What to do |
 |---|---|---|
-| 401 | `token` | The token is wrong, revoked or expired: ask the admin |
-| 403 | `address`, `https`, `scope` | The token may not do this, not from here, or not over plain HTTP |
+| 401 | `token` | The token is wrong, revoked or expired (`message` says when): ask the admin |
+| 403 | `address`, `https`, `scope` | The token may not do this, not from here, or not over plain HTTP. `address` also comes when a token expired more than 30 days ago |
 | 404 | `job` | The query is not yours, or its answer is older than 5 minutes |
 | 422 | `query`, `time`, `range`, `too_long` | Correct the question |
 | 429 | `rate`, `busy`, `server_busy` | Wait `Retry-After` seconds |
+| 500 | `failed` | Something went wrong on the server; its journal says what |
+| 503 | `history` | The server's history is off or cannot be read: the traffic is not known |
 
 Programs should use `code`; `message` may change.
+
+**No answer at all** can also mean an expired token: where the server's firewall
+(ufw) is on, it closes the port to an address when its last token expires. The
+server warns its admin 14 days before, or in the last quarter of a shorter life.
 
 ## Versions
 

@@ -736,11 +736,36 @@ def test_the_release_publishes_only_what_passed_every_check():
     text = (ROOT / ".github/workflows/release.yml").read_text()
     publish = text.index("action-gh-release")
     for check in ("merge-base --is-ancestor \"$GITHUB_SHA\" origin/main",
-                  "pytest -q", "node --check", "check-i18n.mjs",
+                  "bash .github/scripts/run-tests.sh", "node --check",
+                  "check-i18n.mjs",
                   "node --test tests/frontend.test.mjs",
                   "bash tests/installer_sandbox.sh",
                   "-r requirements.txt -c constraints.txt"):
         assert -1 < text.find(check) < publish, check
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="a script for bash")
+def test_the_check_runs_every_test_file_and_fails_with_any_of_them(tmp_path):
+    ci = (ROOT / ".github/workflows/ci.yml").read_text()
+    assert ci.count("bash .github/scripts/run-tests.sh") == 2   # two Pythons
+
+    def run():
+        return subprocess.run(
+            ["bash", str(ROOT / ".github/scripts/run-tests.sh"),
+             sys.executable], cwd=tmp_path, capture_output=True, text=True)
+    assert run().returncode != 0                # nothing to run is no pass
+    (tmp_path / "tests/deeper").mkdir(parents=True)
+    assert run().returncode != 0
+    names = ["tests/test_a.py", "tests/test_b.py", "tests/deeper/test_c.py"]
+    for name in names:
+        (tmp_path / name).write_text("def test_it():\n    pass\n")
+    got = run()
+    assert got.returncode == 0, got.stdout + got.stderr
+    assert all(f"== {name} (exit 0)" in got.stdout for name in names)
+    for wrong in ("def test_it():\n    assert False\n", "import nothing_such\n",
+                  "import os\nos._exit(255)\n", "# no test at all\n"):
+        (tmp_path / names[1]).write_text(wrong)
+        assert run().returncode != 0, wrong
 
 
 def test_actions_are_pinned_by_commit():

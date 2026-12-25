@@ -60,7 +60,10 @@ def here(cfg):
 def cfg(deployment, tmp_path):
     p = pathlib.Path(deployment.config)
     text = p.read_text()
+    # From 85 % on it records nothing: that is about the disk of whoever runs
+    # this, and not about the tests.
     for s, k, v in (("activity", "dir", str(tmp_path / "activity")),
+                    ("activity", "max_disk_percent", "99"),
                     ("history", "path", str(tmp_path / "history.db"))):
         text = settings.set_ini(text, s, k, v)
     p.write_text(text)

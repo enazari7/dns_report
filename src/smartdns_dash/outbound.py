@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import http.client
 import ipaddress
+import queue
 import re
 import socket
 import ssl
@@ -132,12 +133,38 @@ def host_of(url: str) -> str:
     return u.netloc
 
 
+def _look_up(host: str, port: int, until: float) -> list[str]:
+    """Its addresses. The system's own look-up knows no limit (it may wait
+    half a minute for a DNS server that is gone), so it is left behind."""
+    got: queue.SimpleQueue = queue.SimpleQueue()
+
+    def work() -> None:
+        try:
+            got.put([i[4][0] for i in socket.getaddrinfo(
+                host, port, type=socket.SOCK_STREAM)])
+        except (OSError, UnicodeError) as exc:
+            got.put(exc)
+    threading.Thread(target=work, name="look-up", daemon=True).start()
+    try:
+        found = got.get(timeout=max(0.1, until - time.monotonic()))
+    except queue.Empty:
+        raise Failed(
+            f"The name {host} was not found in time: the DNS server that this "
+            "server asks does not answer. An IP address in the place of the "
+            "name needs none.",
+            f"نام {host} به‌موقع پیدا نشد: سرور DNS که این سرور از آن می‌پرسد "
+            "جواب نمی‌دهد. اگر به‌جای نام آدرس IP بگذاری به آن نیازی نیست."
+        ) from None
+    if isinstance(found, Exception):
+        raise found
+    return found
+
+
 def _connect(host: str, port: int, https: bool, until: float
              ) -> socket.socket:
     """`until`: of time.monotonic(), for all of its addresses together."""
     try:
-        found = [i[4][0] for i in socket.getaddrinfo(
-            host, port, type=socket.SOCK_STREAM)]
+        found = _look_up(host, port, until)
     except (OSError, UnicodeError):
         raise Failed(f"The name {host} is not found.",
                      f"نام {host} پیدا نشد.") from None

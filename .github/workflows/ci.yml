@@ -46,9 +46,10 @@ jobs:
           ruff check --select F,E9 tools/installer_template.py
 
       - name: Tests
-        # Plain `pytest`, exactly as a contributor runs it. The suite blocks
-        # network access, so a pass here means the same on any machine.
-        run: pytest -q
+        # Plain `pytest`, exactly as a contributor runs it, four files at a
+        # time. The suite blocks network access, so a pass here means the same
+        # on any machine.
+        run: bash .github/scripts/run-tests.sh
 
       - name: Frontend
         run: |
@@ -95,4 +96,4 @@ jobs:
           python -m venv /tmp/v312
           /tmp/v312/bin/pip install -q -r requirements.txt -c constraints.txt
           /tmp/v312/bin/pip install -q -e ".[dev]" -c constraints.txt
-          /tmp/v312/bin/python -m pytest -q
+          bash .github/scripts/run-tests.sh /tmp/v312/bin/python

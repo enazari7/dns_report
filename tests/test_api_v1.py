@@ -15,8 +15,10 @@ import types
 
 import pytest
 
-from smartdns_dash import apidoc, apiv1, systems
+from smartdns_dash import alerts as alertmod
+from smartdns_dash import apidoc, apiv1, shortcache, systems
 from smartdns_dash.activity import store as logstore
+from smartdns_dash.store import READ_BACK, THROWN_AWAY
 
 FAR = "203.0.113.50"                # another system, over HTTPS
 LAN = "192.168.7.8"                 # one in a private network
@@ -174,6 +176,89 @@ def test_a_revoked_or_expired_token_stops_at_once(api):
         d["tokens"][-1]["expires"] = int(time.time()) - 1
     assert codes(api.at(FAR, token=t).get("/api/v1/server")) == (
         401, "token")
+
+
+def test_an_expired_token_is_told_so(api, monkeypatch):
+    t = api.token(["monitor"])
+    now = time.time()
+    c = api.at(FAR, token=t)
+
+    def later(days):
+        with api.app.state.tokens.file.changing() as d:
+            d["tokens"][0]["expires"] = int(now - days * 86400)
+    later(1)
+    day = time.strftime("%Y-%m-%d", time.localtime(int(now - 86400)))
+    # No other token has this address; and each time, it is no try of a
+    # wrong one.
+    for _ in range(8):
+        r = c.get("/api/v1/server")
+        assert codes(r) == (401, "token") and day in r.json()["message"]
+    row, = api.store.audit_log(50, action="token:use")
+    assert (row["actor"], row["target"]) == ("api:billing", "billing")
+    assert day in row["detail"]
+    # Nobody else is told that there was one, and not for ever.
+    assert "expired on" not in api.at(FAR, token=t[:-1] + (
+        "a" if t[-1] != "a" else "b")).get("/api/v1/server").text
+    later(31)
+    assert codes(c.get("/api/v1/server")) == (403, "address")
+
+
+def test_before_a_token_ends_health_says_so(api):
+    """Once for each, once more when it has ended, and not which it is."""
+    dash = api.app.state.dash
+
+    def expires(name, at):
+        with api.app.state.tokens.file.changing() as d:
+            for t in d["tokens"]:
+                if t["name"] == name:
+                    t.update(expires=int(at), created=int(now) - 90 * 86400)
+
+    def event():
+        """Is there one, and is it to be told (again)?"""
+        found = [f for f in dash._findings(dash._status_once(), {})
+                 if f.fingerprint == "api:tokens"]
+        alertmod.reconcile(api.store, found)
+        ev = next((e for e in api.store.open_events()
+                   if e["fingerprint"] == "api:tokens"), None)
+        if ev:
+            new = ev["notified_at"] is None
+            api.store.mark_notified(ev["id"])
+            assert "billing" not in json.dumps(ev)
+            # A date keeps its order in the Persian text.
+            assert re.search("\u2066\\d{4}-\\d\\d-\\d\\d\u2069",
+                             ev["detail_fa"])
+            return len(ev["parts"]), new
+        return None
+    now = time.time()
+    api.token(days=90)
+    api.token(name="other", days=90)
+    assert event() is None
+    expires("billing", now + 13 * 86400)
+    assert event() == (1, True)
+    assert event() == (1, False)
+    expires("other", now + 9 * 86400)
+    assert event() == (2, True)
+    expires("other", now - 60)
+    assert event() == (2, True)
+    assert event() == (2, False)
+    api.app.state.tokens.extend("billing", 90)
+    assert event() == (1, False)
+    # It does not end by itself: it is still expired.
+    expires("other", now - 300 * 86400)
+    assert event() == (1, False)
+    api.app.state.tokens.revoke("other")
+    assert event() is None
+    # One for a few days is not late from the start.
+    api.token(name="short", days=4)
+    assert event() is None
+    with api.app.state.tokens.file.changing() as d:
+        d["tokens"][-1].update(created=int(now) - 3 * 86400,
+                               expires=int(now) + 80000)
+    assert event() == (1, True)
+    # An old one that is extended by a few days: its life begins anew.
+    expires("short", now + 80000)
+    api.app.state.tokens.extend("short", 9)
+    assert event() is None
 
 
 def test_wrong_tokens_are_written_down_once_and_do_not_lock_anybody_out(api):
@@ -466,13 +551,36 @@ def test_what_changed_since_a_cursor(api):
     for bad in ("1.5", "-1", "1.5-", "1-2", "9" * 16, "1.5-2-3"):
         assert codes(c.get("/api/v1/alerts", params={"since": bad})) == (
             422, "query"), bad
+    # The number of an event that is in memory only, on a full disk.
+    assert c.get("/api/v1/alerts", params={
+        "since": f"1.5-{api.store.NOT_IN_FILE + 7}"}).status_code == 200
+
+
+def test_what_got_worse_has_changed_too(api):
+    c = api.at(FAR, token=api.token())
+    later = time.time() + 60
+    api.store.open_event("disk:/", "disk", "warning", "/", {}, now=later)
+    api.app.state.api["kept"].clear()
+    first = c.get("/api/v1/alerts").json()
+    for after, severity, told in ((60, "warning", []),
+                                  (90, "critical", ["critical"])):
+        api.store.open_event("disk:/", "disk", severity, "/", {},
+                             now=later + after)
+        api.app.state.api["kept"].clear()
+        r = c.get("/api/v1/alerts", params={
+            "since": int(first["next"]) + 6000}).json()
+        assert [a["severity"] for a in r["changed"]] == told
 
 
 # --------------------------------------------------------------------------
 # it gives way
 # --------------------------------------------------------------------------
 
-def test_a_token_may_ask_so_often_and_is_told_when_again(api):
+def test_a_token_may_ask_so_often_and_is_told_when_again(api, monkeypatch):
+    # However long the machine that runs this takes for each.
+    monkeypatch.setattr(apiv1, "time", types.SimpleNamespace(
+        **{k: v for k, v in vars(time).items() if k != "monotonic"},
+        monotonic=lambda: 1000.0))
     a = api.at(FAR, token=api.token())
     got = [a.get("/api/v1/server") for _ in range(32)]
     assert [r.status_code for r in got[:30]] == [200] * 30
@@ -616,6 +724,397 @@ def test_more_than_a_day_of_traffic_is_a_long_query(api, monkeypatch):
     assert r.status_code == 200 and r.json()["total"]["conns"] == 8
 
 
+def test_the_last_24_hours_are_a_day(api, monkeypatch):
+    """Not a long query because of the steps of 5 minutes, or because the
+    question was some seconds on its way."""
+    monkeypatch.setattr(apiv1, "pressure", lambda: 80.0)
+    c = api.at(FAR, token=api.token())
+    now = int(time.time())
+    for query in (f"start={z(now - 86400)}&end={z(now)}",
+                  f"start={z(now - 86400 - 20)}",
+                  f"start={z(now - 86400 - 151)}&end={z(now - 151)}"):
+        assert c.get("/api/v1/traffic?" + query).status_code == 200, query
+    assert codes(c.get(f"/api/v1/traffic?start={z(now - 90000)}")) == (
+        429, "server_busy")
+
+
+ENDLESS = ("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) "
+           "SELECT MAX(x) AS bucket FROM c")
+
+
+@pytest.mark.parametrize("how", ["cancelled", "too long"])
+def test_a_long_question_about_traffic_holds_up_nobody_and_can_be_stopped(
+        api, monkeypatch, wait_for, how):
+    long = api.app.state.api["long"]
+    if how == "too long":
+        monkeypatch.setattr(type(long), "MAX_S", 1.0)
+    begun, over = threading.Event(), []
+
+    def endless(_t0, _t1, client_ip="", read=None):
+        begun.set()
+        try:
+            return (read or api.store._read)(ENDLESS)
+        finally:
+            over.append(1)
+    monkeypatch.setattr(api.store, "traffic_between", endless)
+    api.app.state.api["wait"] = 0.1
+    c = api.at(FAR, token=api.token())
+    r = c.get(f"/api/v1/traffic?start={z(time.time() - 14 * 86400)}")
+    assert r.status_code == 202 and begun.wait(10)
+    # Who asks meanwhile has the answer at once: the page, and the API.
+    t = time.monotonic()
+    assert api.store.top_talkers()
+    assert c.get("/api/v1/status").status_code == 200
+    if how == "cancelled":
+        assert time.monotonic() - t < 5 and not over
+        assert c.delete(r.headers["location"]).status_code == 204
+    assert wait_for(lambda: over)
+    if how == "too long":
+        assert wait_for(lambda: c.get(
+            r.headers["location"]).status_code != 202)
+        assert codes(c.get(r.headers["location"])) == (422, "too_long")
+    assert api.store.error is None
+
+
+def test_no_question_about_traffic_uses_the_connection_of_the_pages(
+        api, monkeypatch):
+    c = api.at(FAR, token=api.token())
+    used = []
+    real = api.store._read
+
+    def pages(sql, params=()):
+        if threading.current_thread().name.startswith("api-traffic"):
+            used.append(sql)
+        return real(sql, params)
+    monkeypatch.setattr(api.store, "_read", pages)
+    for path in ("traffic", "traffic/clients", f"traffic/clients/{CLIENT}"):
+        assert c.get("/api/v1/" + path).status_code == 200
+    assert used == []
+
+
+def test_a_short_question_about_traffic_has_a_limit_as_well(
+        api, monkeypatch):
+    monkeypatch.setattr(type(api.app.state.api["long"]), "MAX_S", 0.3)
+    monkeypatch.setattr(api.store, "traffic_between",
+                        lambda *_a, read: read(ENDLESS))
+    c = api.at(FAR, token=api.token())
+    assert codes(c.get("/api/v1/traffic")) == (422, "too_long")
+
+
+def test_what_is_not_known_is_not_zero(api, monkeypatch):
+    c = api.at(FAR, token=api.token())
+    now = int(time.time())
+
+    def gaps(path, days):
+        r = c.get(f"/api/v1/{path}?start={z(now - days * 86400)}&end={z(now)}")
+        assert r.status_code == 200, r.text
+        return r.json()["gaps"]
+    api.app.state.api["seldom"].burst = 99
+    # This server's history began a moment ago, with the oldest traffic.
+    row, = api.store._read("SELECT MIN(bucket) AS at FROM traffic")
+    first = z(row["at"])
+    for path in ("traffic", "traffic/clients", f"traffic/clients/{CLIENT}"):
+        got = gaps(path, 0.5)
+        assert got[0]["end"] == first and got[0]["start"] <= z(now - 43200)
+    # One that has run for a year, and keeps 14 days.
+    api.store._exec("INSERT INTO service_starts(unit, start_key, started_at, "
+                    "restart) VALUES ('@dashboard', ?, ?, 0)",
+                    (f"{now - 365 * 86400:.3f}", now))
+    end = -(-(now - 14 * 86400) // 300) * 300
+    got = gaps("traffic", 20)
+    assert len(got) == 1 and got[0]["start"] <= z(now - 20 * 86400)
+    assert got[0]["end"] in (z(end), z(end + 300))
+    assert gaps("traffic", 13) == []
+    # It was off for an hour, and the proxy's log still told the first half.
+    off, on = now - 50000, now - 46400
+    api.store._exec("UPDATE service_starts SET started_at = ? "
+                    "WHERE unit = '@dashboard'", (off,))
+    api.store._exec("INSERT INTO service_starts(unit, start_key, started_at, "
+                    "restart) VALUES ('@dashboard', ?, ?, 1)",
+                    (f"{on:.3f}", now))
+    api.store.set_meta(READ_BACK, json.dumps({str(on): off + 1800}))
+    api.app.state.api["kept"].clear()
+    got = gaps("traffic", 12.9)
+    assert [g["start"] for g in got] == [z(off)]
+    assert got[0]["end"] == z(off + 1800)
+
+    # Asked for a part of it: only that part, and never nothing.
+    def part(t0, t1):
+        r = c.get("/api/v1/traffic", params={"start": z(t0), "end": z(t1)}
+                  ).json()
+        return r["gaps"], r["start"], r["end"]
+    got, start, end = part(off + 600, off + 1200)
+    assert got == [{"start": start, "end": end}]
+    got, _, end = part(off - 3600, off + 900)
+    assert got == [{"start": z(off), "end": end}]
+    got, start, _ = part(off + 900, off + 7200)
+    assert got == [{"start": start, "end": z(off + 1800)}]
+
+
+def test_what_was_thrown_away_does_not_come_back_as_zero(api):
+    """Kept for 3 days until now, for 14 from now on."""
+    now = int(time.time())
+    api.store._exec("INSERT INTO service_starts(unit, start_key, started_at, "
+                    "restart) VALUES ('@dashboard', ?, ?, 0)",
+                    (f"{now - 90 * 86400:.3f}", now))
+    old = (now - 6 * 86400) // 300 * 300
+    for at in (old, now - 86400):
+        api.store._exec("INSERT INTO traffic(bucket, client_ip, conns) "
+                        "VALUES (?, ?, 1)", (at // 300 * 300, CLIENT))
+    c = api.at(FAR, token=api.token())
+    ask = f"/api/v1/traffic?start={z(now - 8 * 86400)}&end={z(now)}"
+    assert c.get(ask).json()["gaps"] == []
+    for days in (3, 14, 14):
+        api.store.retention_days = days
+        api.store.prune(force=True)
+        # Something older still turns up, from a log that was read late.
+        api.store._exec("INSERT INTO traffic(bucket, client_ip, conns) "
+                        "VALUES (?, ?, 1)", ((now - 20 * 86400) // 300 * 300,
+                                             CLIENT))
+    api.store.prune(force=True)
+    api.app.state.api["kept"].clear()
+    got, = c.get(ask + "&").json()["gaps"]
+    end = -(-(now - 3 * 86400) // 300) * 300
+    assert got["end"] in (z(end), z(end + 300))
+    # Done while the clock was a year ahead: that is not taken for true, and
+    # the next time it is put right.
+    api.store.set_meta(THROWN_AWAY, str(now + 351 * 86400))
+    api.app.state.api["kept"].clear()
+    assert c.get(ask + "&&").json()["gaps"] == []
+    api.store._exec("INSERT INTO traffic(bucket, client_ip, conns) "
+                    "VALUES (?, ?, 1)", ((now - 20 * 86400) // 300 * 300,
+                                         CLIENT))
+    api.store.prune(force=True)
+    assert int(api.store.get_meta(THROWN_AWAY)) < now
+
+
+def test_what_is_still_to_come_is_not_zero(api):
+    c = api.at(FAR, token=api.token())
+    now = int(time.time())
+    for start in (now - 600, now + 86400):
+        r = c.get("/api/v1/traffic", params={
+            "start": z(start), "end": z(now + 100000)}).json()
+        last = r["gaps"][-1]
+        assert last["end"] == r["end"]
+        assert last["start"] >= max(z(now), r["start"])
+    # But the step that is being counted now is no gap.
+    r = c.get("/api/v1/traffic").json()
+    assert all(g["end"] < z(now) for g in r["gaps"])
+    # All of it before that.
+    r = c.get("/api/v1/traffic", params={"start": z(now - 30 * 86400),
+                                         "end": z(now - 20 * 86400)}).json()
+    assert r["total"]["conns"] == 0
+    assert r["gaps"] == [{"start": r["start"], "end": r["end"]}]
+
+
+@pytest.mark.parametrize("days", [0.5, 3])
+def test_without_a_history_there_is_no_answer_about_traffic(
+        api, monkeypatch, days):
+    c = api.at(FAR, token=api.token())
+    api.app.state.api["seldom"].burst = 99
+    ask = f"/api/v1/traffic?start={z(time.time() - days * 86400)}"
+    path = api.store.path
+    monkeypatch.setattr(api.store, "path", path + ".gone")
+    r = c.get(ask)
+    assert codes(r) == (503, "history") and "cannot be read" in r.text
+    assert path not in r.text
+    monkeypatch.setattr(api.store, "path", path)
+    assert c.get(ask).status_code == 200
+    from smartdns_dash.store import NullStore
+    monkeypatch.setattr(api.app.state.dash, "store", NullStore())
+    monkeypatch.setattr(api.app.state.cfg, "history_enabled", False)
+    r = c.get(ask + "&end=" + z(time.time() + 600))
+    assert codes(r) == (503, "history") and "switched off" in r.text
+
+
+def test_an_old_answer_does_not_stay_in_memory(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(shortcache.time, "monotonic", lambda: clock[0])
+    r = shortcache.Recent(60, 3)
+    for i in range(3):
+        r.get(i, lambda: "x")
+    clock[0] += 61
+    r.get("new", lambda: "x")
+    assert list(r._got) == ["new"]
+
+
+def test_nor_does_that_of_a_long_query(api, monkeypatch, wait_for):
+    long = api.app.state.api["long"]
+    monkeypatch.setattr(type(long), "KEEP_S", 0.2)
+    c = api.at(FAR, token=api.token())
+    assert c.get(ASK).status_code == 200
+    assert wait_for(lambda: not long._jobs)
+
+
+def test_an_answer_that_was_given_is_not_kept(api):
+    long = api.app.state.api["long"]
+    api.app.state.api["seldom"].burst = 99
+    c = api.at(FAR, token=api.token())
+    for _ in range(6):
+        assert c.get(ASK).status_code == 200
+    assert long._jobs == {}
+    # And of those that are to be fetched, the last four.
+    api.app.state.api["wait"] = 0
+    where = []
+    for _ in range(6):
+        r = c.get(ASK)
+        if r.status_code == 202:
+            where.append(r.headers["location"])
+            assert long._jobs[where[-1].rpartition("/")[2]].done.wait(20)
+    with long._lock:
+        long._forget()
+    assert len(long._jobs) <= long.LAST
+    assert c.get(where[-1]).status_code == 200
+
+
+def test_one_that_waits_and_is_cancelled_gives_its_place_back(stuck):
+    stuck.app.state.api["wait"] = 0.05
+    stuck.app.state.api["seldom"].burst = 99
+    c = stuck.at(FAR, token=stuck.token())
+    try:
+        assert c.get(ASK).status_code == 202 and stuck.begun.wait(10)
+        for _ in range(8):
+            waits = c.get(ASK)
+            assert waits.status_code == 202, waits.text
+            assert codes(c.get(ASK)) == (429, "busy")
+            assert c.delete(waits.headers["location"]).status_code == 204
+    finally:
+        stuck.let.set()
+
+
+def test_an_error_is_the_kind_of_answer_that_the_guide_promises(
+        api, monkeypatch, capsys):
+    c = api.at(FAR, token=api.token())
+
+    def wrong(*_a, **_k):
+        raise RuntimeError("a secret of the server")
+    monkeypatch.setattr(api.app.state.dash.sampler, "view", wrong)
+    r = c.get("/api/v1/resources")
+    assert codes(r) == (500, "failed") and "secret" not in r.text
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert "RuntimeError" in capsys.readouterr().err
+    for bad in ("9999-12-31T23:59:59Z", "1970-01-01T00:00:00Z", "0001-01-01T00:00:00Z",
+                "2100-01-01T00:00:00Z"):
+        assert codes(c.get("/api/v1/traffic", params={"end": bad})) == (
+            422, "time")
+
+
+def test_a_path_in_the_host_header_opens_nothing(api, monkeypatch):
+    """The allow-list looks at the path of the request, and not at one that
+    whoever asks has written into another header."""
+    from smartdns_dash import peerapi
+    monkeypatch.setattr(api.app.state.cfg, "allow_ips", ["192.0.2.5"])
+    t = api.token()
+    for host in ("x", "x/api/v1/?", "x/api/v1/status?", "x/api/v1/#"):
+        for path in ("/login", "/api/status", "/"):
+            c = api.at(FAR, token=t)
+            assert c.get(path, headers={"Host": host}).status_code == 403, (
+                host, path)
+    # Nor while the hello of another server is let in.
+    monkeypatch.setattr(peerapi, "read_offer", lambda *_a: {"code": "x"})
+    r = api.at(FAR).post("/login", headers={
+        "Host": "x" + peerapi.PREFIX + "hello?"}, data={
+            "username": "admin", "password": "x"}, follow_redirects=False)
+    assert r.status_code == 403
+
+
+def at_once(calls):
+    """What each of them answers, all asked at the same moment."""
+    out = [None] * len(calls)
+
+    def one(i):
+        out[i] = calls[i]()
+    threads = [threading.Thread(target=one, args=(i,))
+               for i in range(len(calls))]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join(30)
+    return out
+
+
+def test_one_system_takes_no_place_of_another(api, monkeypatch, wait_for):
+    go, there = threading.Event(), []
+    real = api.app.state.dash.sampler.view
+
+    def slow(hours):
+        there.append(1)
+        go.wait(20)
+        return real(hours)
+    monkeypatch.setattr(api.app.state.dash.sampler, "view", slow)
+    greedy, other = api.token(), api.token(name="other")
+    got = []
+    clients = [api.at(FAR, token=greedy) for _ in range(apiv1.AT_ONCE)]
+    th = threading.Thread(target=lambda: got.extend(at_once(
+        [lambda c=c: c.get("/api/v1/resources").status_code
+         for c in clients])))
+    th.start()
+    try:
+        assert wait_for(lambda: there)
+        mine = api.at(FAR, token=greedy)
+        assert wait_for(lambda: apiv1.AT_ONCE
+                        in api.app.state.api["inside"].values())
+        assert codes(mine.get("/api/v1/openapi.json")) == (429, "busy")
+        assert api.at(FAR, token=other).get(
+            "/api/v1/openapi.json").status_code == 200
+        # Without a good token: not in the place of one either.
+        assert codes(api.at(FAR, token="x").get("/api/v1/server")) == (
+            401, "token")
+    finally:
+        go.set()
+        th.join(30)
+    assert got == [200] * apiv1.AT_ONCE
+    assert mine.get("/api/v1/openapi.json").status_code == 200
+
+
+def test_whoever_waits_for_a_refusal_takes_no_place(api, wait_for):
+    api.app.state.api["pause"] = 3
+    t = api.token(["monitor"])
+    clients = [api.at(FAR, token=t) for _ in range(apiv1.AT_ONCE + 1)]
+    got, th = [], None
+    th = threading.Thread(target=lambda: got.extend(at_once(
+        [lambda c=c: c.get("/api/v1/alerts").status_code
+         for c in clients])))
+    started = time.monotonic()
+    th.start()
+    c = api.at(FAR, token=t)
+    try:
+        while time.monotonic() - started < 2:
+            assert c.get("/api/v1/openapi.json").status_code == 200
+            time.sleep(0.2)
+    finally:
+        th.join(30)
+    assert set(got) == {403}
+
+
+def test_who_hangs_up_cancels_the_query(stuck, wait_for):
+    """Over a real connection: a test client has none that could end."""
+    import socket
+
+    import uvicorn
+    stuck.app.state.api["wait"] = 30
+    t = stuck.token(sources="127.0.0.1")
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    server = uvicorn.Server(uvicorn.Config(stuck.app, lifespan="off",
+                                           log_config=None))
+    th = threading.Thread(target=server.run, kwargs={"sockets": [sock]},
+                          daemon=True)
+    th.start()
+    try:
+        assert wait_for(lambda: server.started)
+        with socket.create_connection(sock.getsockname(), 10) as c:
+            c.sendall(f"GET {ASK} HTTP/1.1\r\nHost: x\r\nAuthorization: "
+                      f"Bearer {t}\r\n\r\n".encode())
+            assert stuck.begun.wait(10)
+            assert not stuck.stopped
+        assert wait_for(lambda: stuck.stopped)
+    finally:
+        stuck.let.set()
+        server.should_exit = True
+        th.join(15)
+
+
 def test_whoever_is_refused_waits_for_it(api):
     api.app.state.api["pause"] = 0.3
     c = api.at(FAR, token=api.token(["monitor"]))
@@ -654,6 +1153,11 @@ def test_the_command_makes_lists_and_revokes(cli, cfg):
     assert row["scopes"] == ["monitor", "alerts"] and row["by"] == "cli"
     assert cli("add", "billing", "--scopes", "monitor", "--from",
                FAR)[0] == 2
+    code, out, _ = cli("extend", "billing", "--days", "500")
+    assert code == 0 and token not in out
+    assert systems.Tokens(cfg).find(token)["expires"] > (
+        time.time() + 499 * 86400)
+    assert cli("extend", "nobody")[0] == 2
     assert cli("revoke", "billing")[0] == 0
     assert systems.Tokens(cfg).find(token) is None
     assert cli("revoke", "billing")[0] == 2
@@ -665,6 +1169,8 @@ def test_the_command_makes_lists_and_revokes(cli, cfg):
     store.close()
     assert rows == [("token:revoke", "refused", "billing"),
                     ("token:revoke", "applied", "billing"),
+                    ("token:extend", "refused", "nobody"),
+                    ("token:extend", "applied", "billing"),
                     ("token:add", "refused", "billing"),
                     ("token:add", "applied", "billing")]
     assert token not in text
@@ -683,6 +1189,21 @@ def test_an_admin_makes_and_revokes_one_on_the_page(client):
     assert later.json()["tokens"][0]["name"] == "billing"
     assert do("add", name="x", scopes=["monitor"],
               sources="").status_code == 400
+    # The same token, also when it has expired already; and its address is
+    # let in again.
+    tokens = client.app.state.tokens
+    with tokens.file.changing() as d:
+        d["tokens"][0]["expires"] = int(time.time()) - 5
+    assert tokens.find(token) is None and FAR not in tokens.sources()
+    synced = []
+    client.app.state.dash.firewall_sync = lambda _cfg, _who: synced.append(
+        tokens.sources())
+    row, = do("extend", name="billing", days=30).json()["tokens"]
+    assert row["expired"] is False and tokens.find(token)
+    assert synced == [[FAR]]
+    for body in ({"name": "billing"}, {"name": "billing", "days": 4000},
+                 {"name": "x", "days": 3}):
+        assert do("extend", **body).status_code == 400
     assert do("revoke", name="billing").json()["tokens"] == []
     text = client.get("/api/audit").text
     assert token not in text and "token:add" in text

@@ -46,7 +46,7 @@ jobs:
         run: |
           ruff check src tests tools/build_installer.py
           ruff check --select F,E9 tools/installer_template.py
-          pytest -q
+          bash .github/scripts/run-tests.sh
 
       - name: Frontend
         run: |

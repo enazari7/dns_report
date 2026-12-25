@@ -36,10 +36,13 @@ class Text extends Node {
 
 export class El extends Node {
   nodeType = 1; childNodes = []; attrs = new Map(); style = {}; handlers = {};
-  value = ''; checked = false; disabled = false;
+  typed = null; checked = false; disabled = false;
   clientWidth = 800; offsetWidth = 1; offsetHeight = 1;
   constructor(doc, tag) { super(); this.doc = doc; this.localName = tag; this.nodeName = tag.toUpperCase(); }
 
+  /* As the browser: what is in the HTML, until somebody writes into it. */
+  get value() { return this.typed !== null ? this.typed : (this.localName === 'input' && this.getAttribute('value')) || ''; }
+  set value(v) { this.typed = v; }
   get id() { return this.getAttribute('id') || ''; }
   set id(v) { this.setAttribute('id', v); }
   get title() { return this.getAttribute('title') || ''; }
