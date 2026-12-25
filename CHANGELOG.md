@@ -4,6 +4,42 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.10.4]
+
+Domains: the list in its groups, exports, and backups by hand.
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`.
+Nothing changes in dnsdist, unbound or sniproxy, in `domains.txt` or its group
+markers, and there are no new config keys.
+**Going back to 1.10.3** works. Backups made by hand stay in the list there, without
+their notes.
+
+### The domain list
+- **In groups**, each with its count, folded until you open it; all of them open or
+  close with one press. A group that is in several places of the file is shown once,
+  and the names without a group stand first, in a section of their own. The flat list
+  is one press away, and the browser remembers which one you use.
+- **One search** over names, groups and comments. It opens only the groups where
+  something fits, and marks it.
+- `call-of-duty` is shown as "call of duty". The file keeps its own spelling.
+- The separate Groups card is gone: switching a whole group off or on is in the group
+  itself, with the same preview and confirmation. "Only switched off" shows what is
+  switched off, each with its way back.
+- **Adding a name** asks for its group: an existing one, a new one, or none. The
+  preview shows where the line goes. If the name was switched off somewhere in the
+  list, the new line takes the place of that one.
+
+### Export (admins)
+- `domains.txt` exactly as it is, or only the active names, one on a line: of the
+  whole list or of one group. The server's name and the date are in the file's name.
+
+### Backups (admins)
+- **Back up now**, in Domains and in Backups, with an optional note. It is marked as
+  manual, and never replaces another backup.
+- Every backup can be downloaded.
+
+Exports, downloads and backups by hand are in the audit log, refused tries included.
+
 ## [1.10.3]
 
 What to do with a problem: what happened before it, what was written about it, and

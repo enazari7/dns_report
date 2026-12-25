@@ -53,9 +53,9 @@ explanation sits behind the **?** beside its title.
 | **Overview** | | The first screen: what is failing now, the state of every component, network quality and speed, traffic, the latest connections and the busiest clients. |
 | **Traffic** | Live | Merged tail of `https_access.log` and `http_access.log`, streamed over SSE. Rows flagged when the origin is `NONE` or the SNI is empty. |
 | | By client | Bandwidth and connection counts over time, top clients and top destinations. Inline SVG, no chart library. |
-| **Domains** | Domain list | Every active suffix, plus duplicates, unparsable lines, and entries already covered by a broader suffix. Adding, disabling, removing duplicates and commenting out covered entries go through the guarded flow. |
+| **Domains** | Domain list | Every active suffix in its group (or as a flat list), with one search over names, groups and comments, plus duplicates, unparsable lines, and entries already covered by a broader suffix. Adding, disabling, removing duplicates and commenting out covered entries go through the guarded flow. Admins can export the file as it is, or only the active names. |
 | | Compare servers | Normalized active list from both boxes, showing what exists on only one; through the paired API, SSH or paste. When paired, it can also make the other server's file identical to this one (or this one to the other's), comments and groups included. The list can also be compared with that of a reference server, which only reads. |
-| | Backups | Everything in `/root/smartdns-backups/`, the last made first, diffed against current. Restoring one is a change like any other: preview, the backup's name typed, a backup of the current list first. |
+| | Backups | Everything in `/root/smartdns-backups/`, the last made first, diffed against current. Admins can make one at any time, with a note, and download each. Restoring one is a change like any other: preview, the backup's name typed, a backup of the current list first. |
 | **Investigate** | A client, live | Pick a client IP. One side: what sniproxy actually routed. Other side: what that client asked for that went upstream, i.e. **not** proxied. The candidate list when a game breaks. |
 | | A name | Does this hostname match an active suffix, which one, and what does `dig` return from this server right now. |
 | **History** | Problems | Conditions currently true, with durations, plus history. A check that finds several things wrong is one event with a list. A service down for an hour is one event, not one row per poll. A service that was restarted 3 times within an hour is reported too. |
@@ -90,7 +90,8 @@ older.
 **Domains → Domain list** also carries groups and the probe. A group is a
 `# @group name` comment inside `domains.txt`, so the file stays the single
 source of truth; switching one off comments out every member in one guarded
-change — the fast way back out when a whole game got worse. The probe answers
+change — the fast way back out when a whole game got worse. A new name can be put
+into a group, an existing or a new one, when it is added. The probe answers
 "can sniproxy actually route this?" from the server before you add anything.
 
 The language and theme switches are at the foot of the sidebar (the menu, on a
@@ -1037,6 +1038,8 @@ smartdns-dashboard/
 │   │                           and where it may not go
 │   ├── test_problems.py        planned work, notes, the hour before a problem,
 │   │                           and what is said before something ends
+│   ├── test_domain_groups.py   the list in its groups, a name put into one,
+│   │                           exports, and backups by hand
 │   ├── test_health.py          the health checks, their schedule and alert rules
 │   ├── test_state_poll.py      the status poll when a part of it fails, after a
 │   │                           restart, and with a wrong clock
