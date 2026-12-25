@@ -336,6 +336,23 @@ def test_a_viewer_sees_the_clients_and_that_something_is_withheld(
         assert "192.0.2.46" in {r["listener_ip"] for r in feed}
 
 
+def test_a_note_on_a_backup_names_no_address_of_an_admin(setup, deployment):
+    from fastapi.testclient import TestClient
+
+    from smartdns_dash.app import create_app
+    with TestClient(create_app(setup)) as c:
+        _signed_in(c, "admin", deployment.password)
+        note = "for 203.0.113.99, before the change"
+        assert c.post("/api/backups/make", headers=c.h,
+                      json={"note": note}).json()["ok"]
+        [b] = c.get("/api/backups").json()["backups"]
+        assert b["note"] == note
+        c.cookies.clear()
+        _signed_in(c, "viewer", deployment.viewer_password)
+        [seen] = c.get("/api/backups").json()["backups"]
+        assert seen == {**b, "note": "for •••, before the change"}
+
+
 def test_a_viewer_does_not_hear_of_an_offer_to_pair(setup, deployment):
     from fastapi.testclient import TestClient
 
@@ -637,10 +654,10 @@ def _asks(c, dig, value: str) -> dict[str, str]:
 
 
 @pytest.fixture
-def asking(setup, deployment, stub_dig, monkeypatch):
+def asking(no_alerts, setup, deployment, stub_dig, monkeypatch):
     """The read-only account, on a server where a probe finds something on the
     addresses of the two servers and nobody else answers. `reached`: where a
-    connection was made to."""
+    connection was made to. Two answers, one after the other, are compared."""
     from fastapi.testclient import TestClient
 
     from smartdns_dash import probe

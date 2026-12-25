@@ -277,8 +277,18 @@ the bilingual `permitted_hint`. A name's `first_seen` is of anybody who asked fo
 
 ### `GET /api/domains` — session
 
-`entries` with `lineno`, `suffix` and `comment`, plus `duplicates`, `invalid`
-and `redundant`. The groups are in `/api/groups`.
+`entries` with `lineno`, `suffix`, `comment` and, since 1.10.4, `group` (`""` for
+none), plus `duplicates`, `invalid` and `redundant`. `disabled` (since 1.10.4): the
+names that the dashboard has switched off, with the same fields. The groups with
+their states are also in `/api/groups`.
+
+### `POST /api/domains/export` — operator, CSRF (since 1.10.4)
+
+`{"what": "file"}` is `domains.txt` as it is, to the byte. `{"what": "names"}` is the
+active names only, one on a line, in the order of the file; with `"group": "codm"`
+those of one group (404 if it has none). The answer is a file with the server's name
+and the date in its name. Nothing is changed; it is a POST so that it needs the
+CSRF token and a refused try is in the audit log (`domains:export`).
 
 ### `GET /api/groups` — session
 
@@ -304,6 +314,11 @@ Builds a plan. Nothing is written.
 
 `action` ∈ `add` | `disable` | `enable` | `tag` | `group-disable` |
 `group-enable` | `dedupe` | `redundant`. For the group actions, `domain` is the group name.
+For `add`, `group` (since 1.10.4) is where the name goes: into the last block of that
+group, beside its lines if each is tagged by itself, or into a new block at the end of
+the file. A space in it becomes a hyphen. A line in which the dashboard
+had switched the same name off is replaced by the new one. If other names would change their group by
+it, the plan is refused.
 `dedupe` takes no `domain`; its `target`, and so the word to confirm with, is
 `remove-duplicates`. `redundant` takes `names`, a list of entries that a broader
 suffix covers (`redundant` in `GET /api/domains`), and is confirmed with
@@ -777,7 +792,9 @@ tab-separated text). 404 for a day that is not archived. Audited as
 
 | Method | Path | Role | Notes |
 |---|---|---|---|
-| GET | `/api/backups` | session | `{dir, backups: [{name, path, mtime, size, at, at_from}]}`, the last made first. `at` is when it was made, from its name (`at_from: "name"`) or, if the name does not say, the file's own time; `mtime` is the list's own date in it (since 1.9.6) |
+| GET | `/api/backups` | session | `{dir, backups: [{name, path, mtime, size, at, at_from, manual, note}]}`, the last made first. `at` is when it was made, from its name (`at_from: "name"`) or, if the name does not say, the file's own time; `mtime` is the list's own date in it (since 1.9.6). `manual` and `note`: somebody asked for it, and why (since 1.10.4) |
+| POST | `/api/backups/make` | operator, CSRF | `{"note": "..."}`, since 1.10.4: a backup now. The note is optional and cut at 200 characters. Never replaces or removes another one. 409 while the list is being changed. Audited as `backup:make` |
+| POST | `/api/backups/download` | operator, CSRF | `{"name": "..."}`, since 1.10.4: that backup, to the byte. Only names from the list above, else 404. Audited as `backup:download` |
 | GET | `/api/backups/diff?name=` | session | Unified diff vs current. Only names from the list above, else 404 |
 | POST | `/api/backups/restore/preview` | operator, CSRF | `{"name": "..."}`, since 1.9.2: like a Domains preview, the diff from the list now to that backup and a single-use `token` for 5 minutes. Refused, and audited, when the backup would empty the list or is the list as it is; a large shrink is a warning. `peer_reminder` (since 1.9.5): on a pair, that the other server is not changed |
 | POST | `/api/backups/restore` | operator, CSRF | `{"token": "...", "confirm": "<the backup's name>"}`. As an apply: the file must be as it was at the preview (hash and mtime), the current list is backed up first, then the update script and the restart. A wrong name keeps the token. Up to 1.9.1 it took `{"name", "confirm": "RESTORE"}` |

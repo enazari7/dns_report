@@ -1424,14 +1424,7 @@
   async function exportCsv(req) {
     if (!req) return;
     try {
-      const r = await api('/api/activity/export', { method: 'POST', body: req, raw: true });
-      const blob = await r.blob();
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = (r.headers.get('Content-Disposition') || '').split('filename="')[1]?.replace('"', '') || 'logs.csv';
-      document.body.appendChild(a);
-      a.click();
-      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+      await saveFile(await api('/api/activity/export', { method: 'POST', body: req, raw: true }), 'logs.csv');
     } catch (e) {
       alert(e.message);
     }

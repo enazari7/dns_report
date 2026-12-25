@@ -102,6 +102,8 @@ src/smartdns_dash/
 ├── timeline.py      what happened in the hour before a problem
 ├── problems_api.py  the routes of these and of the notes on a problem
 ├── quiet_cli.py     `quiet begin|end|show`
+├── lists_api.py     the domain list and its backups as files, and a backup
+│                    now: for admins, and none of it writes to the list
 ├── health.py        the first screen's verdicts, from the alert rules
 ├── checks.py        the health checks; each reads and returns a result
 ├── healthcenter.py  their schedule, lock and memory, and what becomes a finding
@@ -186,6 +188,8 @@ src/smartdns_dash/
     ├── common.js         shared by both pages, first: t(), and the one way
     │                     numbers, sizes, times and states are shown
     ├── app.js            the panels, their strings, the live stream
+    ├── domains.js        the domain list in its groups or flat, its export,
+    │                     and "Back up now"
     ├── overview.js       the first screen, the strip and the sidebar
     ├── chart.js          the charts, plain SVG
     ├── motion.js         drawing a panel again in place, and what may move

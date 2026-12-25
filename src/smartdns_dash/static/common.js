@@ -288,6 +288,18 @@ async function api(path, opts) {
   try { return text ? JSON.parse(text) : null; } catch (e) { return text; }
 }
 
+/** Save an answer (`raw`) as the file it says it is. Returns its name. */
+async function saveFile(r, otherwise = 'file') {
+  const blob = await r.blob();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = (/filename="([^"]+)"/.exec(r.headers.get('Content-Disposition') || '') || [])[1] || otherwise;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  return a.download;
+}
+
 /* ================= the keyboard over a redraw ================= */
 /** Run `draw`, which writes the HTML of `el` anew: the keyboard stays on the
  *  control it was on. In a table whose rows move, it goes with its row

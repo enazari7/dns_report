@@ -125,7 +125,6 @@ const STR = {
   'probe.alreadyListed': ['This name is already covered by %s.',
                           'این نام از قبل توسط %s پوشش داده شده است.'],
 
-  'groups.title':    ['Groups', 'گروه‌ها'],
   'groups.help': [
     'A group is a comment marker inside domains.txt, so the file stays the ' +
     'single source of truth. Switching a group off comments out every line in ' +
@@ -135,18 +134,49 @@ const STR = {
     'باقی می‌ماند. خاموش‌کردن یک گروه همه‌ی خطوط آن را از همان مسیر محافظت‌شده‌ی ' +
     'یک دامنه‌ی تنها کامنت می‌کند — راه سریع برگشت وقتی یک بازی کامل بعد از یک ' +
     'تغییر بدتر شده است.'],
-  'groups.disabledTitle': ['Disabled entries', 'ورودی‌های غیرفعال'],
-  'groups.on':       ['on', 'روشن'],
   'groups.off':      ['off', 'خاموش'],
-  'groups.mixed':    ['mixed', 'مختلط'],
-  'groups.counts':  ['%a on / %d off', '%a روشن / %d خاموش'],
-  'groups.entries': ['%n entries', '%n ورودی'],
-  'groups.turnOff':  ['Turn off', 'خاموش کن'],
-  'groups.turnOn':   ['Turn on', 'روشن کن'],
   'groups.none':     ['No groups defined yet.', 'هنوز گروهی تعریف نشده است.'],
-  'groups.ungrouped':['%n ungrouped entries', '%n ورودی بدون گروه'],
   'groups.enableOne':['Enable', 'فعال کن'],
-  'groups.noneDisabled': ['Nothing is disabled.', 'چیزی غیرفعال نیست.'],
+
+  /* 1.10.4: the list in its groups, files, a backup now */
+  'dl.view':      ['How the list is shown', 'شکل نمایش لیست'],
+  'dl.byGroup':   ['Groups', 'گروه‌ها'],
+  'dl.flat':      ['Flat list', 'لیست ساده'],
+  'dl.group':     ['group', 'گروه'],
+  'dl.findPh':    ['Find name, group or comment', 'جستجوی نام، گروه یا توضیح'],
+  'dl.none':      ['No group', 'بدون گروه'],
+  'dl.noneHint':  ['These names are in no group yet.', 'این نام‌ها هنوز در گروهی نیستند.'],
+  'dl.says':      ['Groups: %g', 'گروه‌ها: %g'],
+  'dl.saysNone':  ['without a group: %n', 'بدون گروه: %n'],
+  'dl.found':     ['%n of %a names', '%n از %a نام'],
+  'dl.offOnly':   ['Only switched off (%n)', 'فقط خاموش‌ها (%n)'],
+  'dl.someOff':   ['%n off', '%n خاموش'],
+  'dl.openAll':   ['Open all', 'باز کردن همه'],
+  'dl.closeAll':  ['Close all', 'بستن همه'],
+  'dl.line':      ['line %n of the file', 'خط %n فایل'],
+  'dl.turnOff':   ['Turn the group off…', 'خاموش کردن گروه…'],
+  'dl.turnOn':    ['Turn the group on…', 'روشن کردن گروه…'],
+  'dl.stored':    ['in the file: %n', 'در فایل: %n'],
+  'dl.addGroup':  ['The group it goes into', 'گروهی که در آن قرار می‌گیرد'],
+  'dl.addNone':   ['Without a group', 'بدون گروه'],
+  'dl.addNew':    ['New group…', 'گروه تازه…'],
+  'dl.addNewPh':  ['name of the new group', 'نام گروه تازه'],
+  'dl.addNewHint': ['Letters, digits, dot, dash or underscore; a space becomes a dash', 'حرف انگلیسی، رقم، نقطه، خط تیره یا زیرخط؛ فاصله به خط تیره تبدیل می‌شود'],
+  'dl.copies':    ['Export and backup', 'خروجی و پشتیبان'],
+  'dl.exportFile': ['domains.txt as it is', 'خود فایل domains.txt'],
+  'dl.exportNames': ['Active names only', 'فقط نام‌های فعال'],
+  'dl.exportGroup': ['Export its active names', 'خروجی نام‌های فعالش'],
+  'dl.saved':     ['Saved as %n', 'ذخیره شد: %n'],
+  'dl.backupNow': ['Back up now', 'پشتیبان بگیر'],
+  'dl.backupPh':  ['note for the backup (optional)', 'یادداشت پشتیبان (اختیاری)'],
+  'dl.backedUp':  ['Backup made:', 'پشتیبان گرفته شد:'],
+  'bk.manual':    ['manual', 'دستی'],
+  'bk.get':       ['Download', 'دانلود'],
+  'au.export':    ['Export the domain list', 'خروجی از لیست دامنه‌ها'],
+  'au.bkMake':    ['Make a backup', 'گرفتن پشتیبان'],
+  'au.bkGet':     ['Download a backup', 'دانلود پشتیبان'],
+  'as.wholeFile': ['the whole file, %s', 'کل فایل، %s'],
+  'as.names':     ['active names: %n', 'نام‌های فعال: %n'],
 
   'traffic.window':  ['Window', 'بازه'],
   'traffic.client':  ['Client IP', 'آی‌پی کلاینت'],
@@ -314,7 +344,7 @@ const STR = {
     'اصلاً پروکسی‌شدنی نیستند.'],
   'allow.notePh':   ['why (goes in the comment)', 'دلیل (در توضیح خط ذخیره می‌شود)'],
   'allow.preview':  ['Preview change', 'پیش‌نمایش تغییر'],
-  'allow.listTitle':['Active suffixes', 'پسوندهای فعال'],
+  'allow.listTitle':['Domain list', 'لیست دامنه‌ها'],
   'allow.filterPh': ['filter…', 'فیلتر…'],
   'allow.history':  ['Change history (this process)', 'تاریخچه تغییرات (این پروسه)'],
   'allow.disableBtn':['Disable…', 'غیرفعال…'],
@@ -971,7 +1001,7 @@ const STR = {
   'au.o.notFound': ['Not found', 'پیدا نشد'],
   'au.o.superseded': ['Replaced', 'جایگزین شد'],
   'allow.none':      ['The list is empty: nothing goes through this server.', 'لیست خالی است: چیزی از این سرور نمی‌گذرد.'],
-  'allow.noneMatch': ['No suffix on the list contains this.', 'هیچ پسوندی در لیست این را ندارد.'],
+  'allow.noneMatch': ['Nothing on the list has this.', 'چیزی در لیست این را ندارد.'],
   'audit.none':      ['Nothing recorded with these filters.', 'با این فیلترها چیزی ثبت نشده است.'],
   'reg.none':        ['No name seen yet. Names appear here once a client asks for them.', 'هنوز نامی دیده نشده. نام‌ها وقتی کلاینتی آن‌ها را بپرسد اینجا می‌آیند.'],
   /* 1.9.2: what the read-only account is not shown */
@@ -992,7 +1022,6 @@ const STR = {
   /* 1.9.6: fields without words beside them, and texts without a restart */
   'lb.addName':   ['The name to add', 'نامی که اضافه می‌شود'],
   'lb.addNote':   ['Why: a comment for the list', 'چرا: توضیحی برای لیست'],
-  'lb.filterList': ['Filter the suffixes', 'فیلتر پسوندها'],
   'lb.filterSeen': ['Filter the names', 'فیلتر نام‌ها'],
   'lb.whichLog':  ['Which log', 'کدام لاگ'],
   'lb.paste':     ['The list of the other server', 'لیست سرور دیگر'],
@@ -1590,7 +1619,7 @@ function diffHtml(text) {
 /* The address carries the tab (#traffic), so Back, reload and a shared link
    all land where you would expect. */
 const TAB_LOADERS = {
-  allow: () => { loadAllow(); loadChanges(); loadGroups(); },
+  allow: () => { loadAllow(); loadChanges(); },
   backups: () => loadBackups(),
   ports: () => pollPortwatch(),
   peer: () => peerProbe(),
@@ -2221,7 +2250,7 @@ async function loadClients() {
 }
 
 /* ================= allow-list ================= */
-let ALLOW = null;           // GET /api/domains
+let ALLOW = null;           // GET /api/domains; drawn in domains.js
 let ALLOW_ERROR = null;     // why the last reading of it failed
 
 async function loadAllow() {
@@ -2241,7 +2270,7 @@ async function loadAllow() {
   if (!current()) return;
   ALLOW = d;
   READ.allow = { ts: Date.now() / 1000, key: '', error: '' };
-  keepFocus($('tab-allow'), () => { renderAllowIssues(d); renderAllow(); });
+  keepFocus($('tab-allow'), () => { renderAllowIssues(d); renderAllow(); drawGroupChoice(); });
   drawRead('allow');
 }
 
@@ -2249,7 +2278,7 @@ function renderAllowIssues(d) {
   if (!d) return;
   $('allowCount').textContent = d.error ? '' : `(${num(d.entries.length)})`;
   const issues = [];
-  /* Without any list the reason stands in the table (renderAllow). */
+  /* Without any list the reason stands in the list (renderAllow). */
   if (ALLOW_ERROR) issues.push(`<div class="alert error">${esc(ALLOW_ERROR)}</div>`);
   if (d.duplicates.length) {
     issues.push(`<div class="alert warn">${t('allow.dupes', { n: d.duplicates.length })}
@@ -2315,30 +2344,6 @@ $('allowIssues').addEventListener('change', (e) => {
   if ($('redAll')) $('redAll').checked = boxes.length > 0 && boxes.every((b) => b.checked);
   redundantState();
 });
-
-function renderAllow() {
-  const f = $('allowFilter').value.trim().toLowerCase();
-  /* Not read yet, or not readable, is not an empty list. */
-  const why = ALLOW ? ALLOW.error : ALLOW_ERROR;
-  if (!ALLOW || why) {
-    $('allowBody').innerHTML = emptyRow(4, why, why ? 'error' : 'loading');
-    return;
-  }
-  const rows = ALLOW.entries.filter((e) => !f || e.suffix.includes(f));
-  $('allowBody').innerHTML = rows.length ? rows.map((e) => `<tr>
-    <td>${e.lineno}</td>
-    <td class="name">${esc(e.suffix)}</td>
-    <td class="name">${esc(e.comment)}</td>
-    <td><button class="ghost" ${WRITES} data-dis="${esc(e.suffix)}">${t('allow.disableBtn')}</button></td>
-  </tr>`).join('') : (f ? emptyNext(4, t('allow.noneMatch'), t('next.clear'), 'allowFilter', true)
-    : READONLY ? emptyRow(4, t('allow.none')) : emptyNext(4, t('allow.none'), t('next.add'), 'addDomain'));
-  $('allowBody').querySelectorAll('button[data-dis]').forEach((b) => {
-    b.addEventListener('click', () =>
-      preview('disable', b.dataset.dis, t('allow.disableNote')));
-  });
-}
-$('allowFilter').addEventListener('input', renderAllow);
-$('allowReload').addEventListener('click', loadAllow);
 
 let LAST_PLAN = null;
 
@@ -2483,7 +2488,7 @@ async function applyPlan(p, both) {
     if (!both) offerSync('applyOut', r);
     if ($('openSync')) $('openSync').addEventListener('click', () => openSync('push'));
     LAST_PLAN = null;
-    loadAllow(); loadChanges(); loadGroups();
+    loadAllow(); loadChanges();
   } catch (e) {
     p.busy = false;
     $('applyOut').innerHTML = `<div class="alert error">${esc(e.message)}</div>`;
@@ -2494,12 +2499,6 @@ async function applyPlan(p, both) {
     if ($('applyBoth')) peerReady(p);
   }
 }
-
-$('addPreview').addEventListener('click', () =>
-  preview('add', $('addDomain').value.trim(), $('addNote').value));
-$('addDomain').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') $('addPreview').click();
-});
 
 let CHANGES = [];
 async function loadChanges() {
@@ -2872,9 +2871,10 @@ function renderBackups() {
   $('bkMeta').textContent = d.backups.length === 1 ? t('bk.countOne', { d: ltr(d.dir) })
     : t('bk.count', { n: d.backups.length, d: ltr(d.dir) });
   $('bkBody').innerHTML = d.backups.length ? d.backups.map((b) => `<tr>
-    <td class="name">${esc(b.name)}</td>${madeCell(b)}
+    <td class="name"><bdi>${esc(b.name)}</bdi>${b.manual ? `<div class="bk-note"><span class="tag ok">${t('bk.manual')}</span> <bdi>${esc(b.note)}</bdi></div>` : ''}</td>${madeCell(b)}
     <td class="num">${bytes(b.size)}</td>
-    <td><button class="ghost" data-bk="${esc(b.name)}">${t('bk.diffBtn')}</button></td>
+    <td class="acts"><button class="ghost" data-bk="${esc(b.name)}">${t('bk.diffBtn')}</button>${
+  READONLY ? '' : ` <button class="ghost" data-bkget="${esc(b.name)}">${t('bk.get')}</button>`}</td>
   </tr>`).join('') : emptyRow(4, t('bk.none'));
   $('bkBody').querySelectorAll('button[data-bk]').forEach((b) => {
     b.addEventListener('click', () => showBackup(b.dataset.bk));
@@ -3387,7 +3387,9 @@ const ACTIONS = {
   add: () => t('au.add'), disable: () => t('au.disable'), enable: () => t('au.enable'),
   dedupe: () => t('au.dedupe'), redundant: () => t('au.redundant'),
   'group-disable': () => t('au.groupOff'), 'group-enable': () => t('au.groupOn'),
-  sync: () => t('au.sync'), restore: () => t('au.restore'), login: () => t('au.login'),
+  sync: () => t('au.sync'), restore: () => t('au.restore'),
+  'domains:export': () => t('au.export'), 'backup:make': () => t('au.bkMake'), 'backup:download': () => t('au.bkGet'),
+  login: () => t('au.login'),
   logout: () => t('au.logout'), 'health-check': () => t('au.check'), 'ack-event': () => t('au.ack'),
   probe: () => t('au.probe'), 'portwatch:start': () => t('au.pwStart'), 'portwatch:stop': () => t('au.pwStop'),
   'logs:search': () => t('au.logsSearch'), 'logs:export': () => t('au.logsExport'),
@@ -3478,6 +3480,9 @@ const AUDIT_SAYS = [
   [/^unknown user name$/, () => t('as.noUser')],
   [/^(?:search |CSV export )(.*)$/, (m) => querySaid(m[1])],
   [/^archived day (\S+) downloaded \((\d+) bytes\)$/, (m) => t('as.download', { d: ltr(m[1]), s: bytes(+m[2]) })],
+  [/^the whole file, (\d+) bytes, sha256 \w+$/, (m) => t('as.wholeFile', { s: bytes(+m[1]) })],
+  [/^active names: (\d+)$/, (m) => t('as.names', { n: num(m[1]) })],
+  [/^(\d+) bytes$/, (m) => bytes(+m[1])],
   [/^no archived file for this day$/, () => t('as.noDay')],
   [/^the notice that days recorded before /, () => t('as.notice')],
   [/^from (\d\S*)$/, (m) => t('as.from', { v: ltr(m[1]) })],
@@ -3614,78 +3619,6 @@ $('regFilter').addEventListener('input', () => { clearTimeout(regTimer);
   regTimer = setTimeout(() => loadRegistry(), 300); });
 $('regUpstream').addEventListener('change', () => loadRegistry());
 
-/* ================= groups ================= */
-let GROUPS = null;
-
-async function loadGroups() {
-  const current = asking('groups');
-  if (!GROUPS) groupsState();
-  let d;
-  try { d = await api('/api/groups'); }
-  catch (e) { if (current()) groupsState(e.message); return; }
-  if (!current()) return;
-  GROUPS = d;
-  renderGroups();
-}
-/** Both lists are being read, or cannot be. */
-function groupsState(error) {
-  $('groupCount').textContent = '';
-  for (const id of ['groupsBox', 'disabledBox']) $(id).innerHTML = stateHtml(error ? 'error' : 'loading', error);
-}
-
-function renderGroups() {
-  if (!GROUPS) return;
-  if (GROUPS.error) { groupsState(GROUPS.error); return; }
-  const g = GROUPS.groups || [];
-  const open = new Set([...$('groupsBox').querySelectorAll('details[open]')].map((d) => d.dataset.group));
-  $('groupCount').textContent = `(${num(g.length)})`;
-  $('groupsBox').innerHTML = g.length ? `<div class="group-list">` + g.map((x) => {
-    const cls = x.state === 'on' ? 'ok' : x.state === 'off' ? 'warn' : '';
-    // Explicit map rather than a built key, so the translation-completeness
-    // check in CI can see every string that is actually reachable.
-    const label = x.state === 'on' ? t('groups.on')
-      : x.state === 'off' ? t('groups.off') : t('groups.mixed');
-    const act = x.state === 'off' ? 'group-enable' : 'group-disable';
-    const actLabel = x.state === 'off' ? t('groups.turnOn') : t('groups.turnOff');
-    return `<div class="group-row">
-      <span class="pill ${cls}">${esc(label)}</span>
-      <strong class="mono">${esc(x.name)}</strong>
-      <span class="meta">${esc(t('groups.counts', { a: x.active_count, d: x.disabled_count }))}</span>
-      <button class="ghost" ${WRITES} data-grp="${esc(x.name)}"
-              data-act="${act}">${esc(actLabel)}</button>
-      <details data-group="${esc(x.name)}" ${open.has(x.name) ? 'open' : ''}><summary class="meta">${esc(t('groups.entries', { n: x.active.concat(x.disabled).length }))}</summary>
-        <pre class="diff">${esc(x.active.map((s) => '+ ' + s)
-          .concat(x.disabled.map((s) => '- ' + s)).join('\n'))}</pre></details>
-    </div>`;
-  }).join('') + '</div>'
-    : stateHtml('empty', t('groups.none'));
-
-  if (GROUPS.ungrouped) {
-    $('groupsBox').insertAdjacentHTML('beforeend',
-      `<p class="meta">${esc(t('groups.ungrouped', { n: GROUPS.ungrouped }))}</p>`);
-  }
-  $('groupsBox').querySelectorAll('button[data-grp]').forEach((b) => {
-    b.addEventListener('click', () => {
-      showTab('allow');
-      preview(b.dataset.act, b.dataset.grp, t('allow.disableNote'));
-      $('planBox').scrollIntoView({ block: 'nearest' });
-    });
-  });
-
-  const dis = GROUPS.disabled || [];
-  $('disabledBox').innerHTML = dis.length ? `<div class="scroll short">
-    <table class="t"><tbody>${dis.map((e) => `<tr>
-      <td class="name">${esc(e.suffix)}</td>
-      <td class="dim">${esc(e.group || '')}</td>
-      <td><button class="ghost" ${WRITES} data-en="${esc(e.suffix)}">${t('groups.enableOne')}</button></td>
-    </tr>`).join('')}</tbody></table></div>`
-    : stateHtml('empty', t('groups.noneDisabled'));
-  $('disabledBox').querySelectorAll('button[data-en]').forEach((b) => {
-    b.addEventListener('click', () => preview('enable', b.dataset.en, ''));
-  });
-  applyRole();
-}
-
 /* ================= probe ================= */
 let PROBE = null;
 
@@ -3746,7 +3679,6 @@ function redrawAll() {
   renderClientRows(LAST_CLIENT_ROWS);
   renderUnproxied(LAST_GREPQ);
   renderAllowIssues(ALLOW);
-  renderAllow();
   renderChanges();
   renderPlan(LAST_PLAN, true);
   renderLookup(LAST_LOOKUP);
@@ -3757,7 +3689,6 @@ function redrawAll() {
   drawBackup();
   if (!PW_FAILED) renderPortwatch(LAST_PW);
   renderStatus(LAST_STATUS);
-  renderGroups();
   renderTraffic();
   renderEvents();
   renderAudit();

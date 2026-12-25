@@ -588,6 +588,33 @@ DEDUPE_ONE_SERVER = M(
     "خودش، حذفشان کن.")
 
 
+def add_to_group(target: str, group: str, has: int) -> Msg:
+    if has:
+        return M(f"{target} goes into the group {group!r}, which has {has} "
+                 f"name{'' if has == 1 else 's'} now.",
+                 f"{ltr(target)} به گروه {ltr(group)} می‌رود که الان "
+                 f"{fa(has)} نام دارد.")
+    return M(f"{target} starts a new group: {group!r}.",
+             f"{ltr(target)} گروه تازهٔ {ltr(group)} را شروع می‌کند.")
+
+
+def add_replaces(target: str, group: str) -> Msg:
+    if group:
+        return M(f"{target} was switched off in the group {group!r}. The new "
+                 "line replaces that one.",
+                 f"{ltr(target)} در گروه {ltr(group)} خاموش بود. خط تازه جای "
+                 "آن خط را می‌گیرد.")
+    return M(f"{target} was switched off. The new line replaces that one.",
+             f"{ltr(target)} خاموش بود. خط تازه جای آن خط را می‌گیرد.")
+
+
+ADD_WOULD_MOVE = M(
+    "The name could not be put there without moving others to another group. "
+    "Look at the group markers in domains.txt.",
+    "نام را نمی‌شد آنجا گذاشت بدون آنکه نام‌های دیگر به گروه دیگری بروند. "
+    "نشانه‌های گروه را در domains.txt ببین.")
+
+
 def tag_note(target: str, group: str) -> Msg:
     if group:
         return M(
@@ -830,6 +857,21 @@ PREVIEW_ACTIONS = M(
     "action باید یکی از add، disable، enable، tag، group-disable، "
     "group-enable، dedupe یا redundant باشد")
 BACKUP_NOT_FOUND = M("backup not found", "این پشتیبان پیدا نشد")
+
+
+def backup_failed_now(why: object) -> Msg:
+    return failed_with("No backup was made", "پشتیبان گرفته نشد", why)
+
+
+def note_not_kept(why: object) -> Msg:
+    return failed_with("The backup was made, but not its note",
+                       "پشتیبان گرفته شد، ولی یادداشتش نه", why)
+
+
+EXPORT_WHAT = M("The export is `file` or `names`.",
+                "خروجی یا file است یا names.")
+GROUP_HAS_NONE = M("This group has no active name.",
+                   "این گروه نام فعالی ندارد.")
 PW_ACTIONS = M("action must be 'start' or 'stop'",
                "action باید 'start' یا 'stop' باشد")
 PW_OFF = M(

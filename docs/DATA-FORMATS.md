@@ -368,6 +368,7 @@ Python then leaves `getpeercert()` empty. `_cert_covers()` returns `None` for
 |---|---|---|
 | `domains.txt` | as above | atomic write: temp file, mode/owner copied, `os.replace` |
 | `/root/smartdns-backups/domains.txt.<stamp>` | verbatim copy | `shutil.copy2`, before every write and before a restore |
+| `/root/smartdns-backups/domains.txt.<stamp>.manual` | verbatim copy | since 1.10.4: **Back up now**. Its note, if it has one, is beside it in `.domains.txt.<stamp>.manual.note` (UTF-8, one line, mode 600) |
 | the other server's `domains.txt`, and its backup `<backup_dir>/domains.txt.<stamp>.peer` | as above | only on **Apply to both** without a pairing, over SSH (`peer.py` → `REMOTE_APPLY`). A paired server writes its own file and its own backup |
 | `config.ini` | INI, comments kept | `settings.py`: from the Settings panel and `reconfigure`; temp file, mode 600, `os.replace` |
 | `config.ini.<stamp>.bak` | verbatim copy | before every change of `config.ini`; the last 20 are kept |

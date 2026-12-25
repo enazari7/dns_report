@@ -200,6 +200,44 @@ def deployment(tmp_path):
     return d
 
 
+def made_up_list() -> str:
+    """A long list as a grown server has it, of names that nobody has: 55
+    groups from 1 to 340 names, in blocks and marked on the line, one of them
+    in three places; names in no group; names switched off by the dashboard
+    and by hand; and notes that look a little like names."""
+    first = ("amber", "brass", "cobalt", "dusty", "ember", "frozen", "golden",
+             "hollow", "iron", "jade", "silent")
+    second = ("arena", "harbor", "legion", "raiders", "valley")
+    groups = [f"{a}-{b}" for b in second for a in first]
+    out = ["# The list of a made-up server. One name per line.", ""]
+    for i, group in enumerate(groups):
+        size = 340 if group == "golden-harbor" else 1 + i * 7 % 27
+        rows = [f"{'cdn' if n % 3 else 'api'}{n}.{group}.example"
+                for n in range(1, size + 1)]
+        rows[0] += "   # sign-in"
+        if i % 11 == 4:                     # marked line by line
+            out += [f"{r}{'' if '#' in r else '  #'} @group {group}"
+                    for r in rows]
+        elif group == "silent-legion":      # in three places
+            for n in range(3):
+                out += [f"# @group {group}", *rows[n::3], "# @endgroup", ""]
+        else:
+            out += [f"# @group {group}", *rows, "# @endgroup"]
+        if i % 9 == 0:
+            out[-1:-1] = ["# DISABLED via dashboard 2026-01-12 21:04:10 - "
+                          f"voice breaks | voice.{group}.example"]
+        out.append("")
+    out += ["# not now: old.golden-harbor.example", "# ask about this one",
+            "#spare.example"]
+    return "\n".join(out + [f"loose{n}.example" for n in range(1, 13)]) + "\n"
+
+
+@pytest.fixture
+def long_list(deployment):
+    deployment.domains.write_text(made_up_list())
+    return deployment.domains
+
+
 @pytest.fixture
 def cfg(deployment):
     from smartdns_dash.config import load

@@ -56,6 +56,7 @@ from .. import i18n
 GROUP_OPEN_RE = re.compile(r"^\s*#\s*@group\s+([A-Za-z0-9._\-]{1,40})\s*$")
 GROUP_CLOSE_RE = re.compile(r"^\s*#\s*@endgroup\s*$")
 GROUP_INLINE_RE = re.compile(r"@group\s+([A-Za-z0-9._\-]{1,40})")
+GROUP_NAME_RE = re.compile(r"[a-z0-9._\-]{1,40}")
 
 # What the dashboard writes when it comments a line out:
 #
@@ -511,20 +512,96 @@ class PlanStore:
             self._plans.pop(k, None)
 
 
+def group_key(name: str) -> str:
+    """A group's name as it is stored, from what somebody typed: the page
+    shows "call-of-duty" as "call of duty", so both mean that one."""
+    return re.sub(r"\s+", "-", (name or "").strip()).lower()
+
+
+def _without_group(comment: str) -> tuple[str, str]:
+    """(the comment without its group marker, the group it named)."""
+    m = GROUP_INLINE_RE.search(comment)
+    group = m.group(1).lower() if m else ""
+    while GROUP_INLINE_RE.search(comment):
+        comment = GROUP_INLINE_RE.sub("", comment)
+    return " ".join(comment.split()), group
+
+
+def _into_group(pf: ParsedFile, line: str,
+                group: str) -> tuple[int, list[str]]:
+    """Where `line` goes to be in `group`, and the lines to put there: in its
+    last block, after the last name there; beside its other lines where it
+    has none and each is tagged by itself; else in a new block at the end.
+    "" is no group."""
+    lines = pf.lines
+    block = spelled = ""
+    after = tagged = 0
+    for i, raw in enumerate(map(_readable, lines), start=1):
+        if m := GROUP_OPEN_RE.match(raw):
+            block = m.group(1).lower()
+            if block == group:
+                after = i
+            continue
+        if GROUP_CLOSE_RE.match(raw):
+            block = ""
+            continue
+        inner = _undisable(raw)
+        code, _, note = (raw if inner is None else inner).partition("#")
+        if not valid_hostname(normalize(code.strip())):
+            continue
+        if block and block == group:
+            after = i
+        if (m := GROUP_INLINE_RE.search(note)) and m.group(1).lower() == group:
+            tagged, spelled = i, m.group(1)
+    if group and after:
+        return after, [line]
+    if group and tagged:
+        return tagged, [f"{line} @group {spelled}"]
+    if group:
+        gap = [""] if lines and lines[-1].strip() else []
+        return len(lines), [*gap, f"# @group {group}", line, "# @endgroup"]
+    # A last block that nobody closed would take the name in.
+    return len(lines), [*(["# @endgroup"] if block else []), line]
+
+
+def _off_lines(pf: ParsedFile, name: str) -> list[int]:
+    """The indices of the lines in which the dashboard has switched `name`
+    off. What a hand has commented out is none."""
+    out = []
+    for i, raw in enumerate(map(_readable, pf.lines)):
+        inner = _undisable(raw)
+        if inner is not None and normalize(
+                inner.partition("#")[0].strip()) == name:
+            out.append(i)
+    return out
+
+
+def _grouped(pf: ParsedFile) -> tuple[list, list]:
+    return ([(e.suffix, e.group) for e in pf.entries],
+            [(e.suffix, e.group) for e in pf.disabled])
+
+
 def build_add_plan(path: str, candidate: str,
                    observed_names: Sequence[str] = (),
-                   comment: str = "") -> Plan:
+                   comment: str = "", group: str = "") -> Plan:
     """Assemble everything a human needs to decide, and refuse outright when
-    the write would be pointless or clearly wrong."""
+    the write would be pointless or clearly wrong. `group`: where the name
+    goes, one that the file has or a new one."""
     target = normalize(candidate)
     plan = Plan(token=secrets.token_urlsafe(18), action="add", target=target,
                 ok=False)
+    # A marker typed into the note names a group as well.
+    comment, noted = _without_group(_one_line(comment).replace("#", ""))
+    group = group_key(group) or noted
 
     if not target:
         plan.blockers.append(i18n.empty_domain())
         return plan
     if not valid_hostname(target):
         plan.blockers.append(i18n.invalid_hostname(target))
+        return plan
+    if group and not GROUP_NAME_RE.fullmatch(group):
+        plan.blockers.append(i18n.bad_group_name(group))
         return plan
 
     pf = parse(path)
@@ -567,29 +644,50 @@ def build_add_plan(path: str, candidate: str,
     plan.notes.append(i18n.OBSERVE_FIRST)
     plan.notes.append(i18n.MIRROR_PEER)
 
-    new_lines = list(pf.lines)
-    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
-    suffix_comment = f"  # added via dashboard {stamp}"
-    if comment.strip():
-        clean = _one_line(comment).strip().replace("#", "")
-        suffix_comment += f" - {clean[:120]}"
-    new_lines.append(target + suffix_comment)
+    if group:
+        active, off = pf.group_entries(group)
+        plan.notes.insert(0, i18n.add_to_group(
+            target, group, sum(e.suffix != target for e in (*active, *off))))
+    # Left behind, a switched-off line of this name would be the one that
+    # counts as soon as the new one is switched off: in its group, not here.
+    gone = _off_lines(pf, target)
+    if gone:
+        was = next((e.group for e in pf.disabled if e.suffix == target), "")
+        plan.notes.insert(1 if group else 0, i18n.add_replaces(target, was))
 
-    _render(plan, pf, new_lines)
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    line = f"{target}  # added via dashboard {stamp}"
+    if comment:
+        line += f" - {comment[:120]}"
+    at, new = _into_group(pf, line, group)
+    # A new line ends like the one above it; the others keep their own end.
+    rows = [(i, x) for i, x in enumerate(zip(pf.lines, pf.ends, strict=True))]
+    end = pf.ends[at - 1] if at else "\n"
+    rows[at:at] = [(-1, (x, end)) for x in new]
+    kept = [x for i, x in rows if i not in gone]
+    _render(plan, pf, [x for x, _ in kept], [e for _, e in kept])
+    # The name is in the group it was asked for, and nothing else has moved.
+    got = parse_bytes(to_bytes(plan.rendered))
+    (before, off_before), (after, off_after) = _grouped(pf), _grouped(got)
+    if (sorted(after) != sorted([*before, (target, group)])
+            or off_after != [x for x in off_before if x[0] != target]):
+        plan.diff = plan.rendered = ""
+        plan.blockers.append(i18n.ADD_WOULD_MOVE)
+        return plan
     plan.ok = True
     return plan
 
 
-def _render(plan: Plan, pf: ParsedFile, new_lines: list[str]) -> None:
-    """The diff to confirm, and the file that will be written."""
+def _render(plan: Plan, pf: ParsedFile, new_lines: list[str],
+            ends: list[str] | None = None) -> None:
+    """The diff to confirm, and the file that will be written. `ends`: how
+    the lines end, when some have come or gone."""
     plan.diff = _readable("".join(difflib.unified_diff(
         [line + "\n" for line in pf.lines],
         [line + "\n" for line in new_lines],
         fromfile=f"a{pf.path}", tofile=f"b{pf.path}", n=3)))
-    # A new line ends like the one above it.
-    ends = pf.ends + (pf.ends[-1:] or ["\n"]) * (len(new_lines) - len(pf.ends))
-    plan.rendered = "".join(
-        line + end for line, end in zip(new_lines, ends, strict=True))
+    plan.rendered = "".join(line + end for line, end in zip(
+        new_lines, pf.ends if ends is None else ends, strict=True))
 
 
 def to_bytes(rendered: str) -> bytes:
@@ -859,7 +957,7 @@ def build_tag_plan(path: str, target: str, group: str) -> Plan:
     group = (group or "").strip().lower()
     plan = Plan(token=secrets.token_urlsafe(18), action="tag",
                 target=target, ok=False)
-    if group and not re.fullmatch(r"[a-z0-9._\-]{1,40}", group):
+    if group and not GROUP_NAME_RE.fullmatch(group):
         plan.blockers.append(i18n.bad_group_name(group))
         return plan
 
@@ -923,6 +1021,67 @@ def backup(path: str, backup_dir: str, suffix: str = "") -> str:
         _drop(tmp)
         raise
     return dest
+
+
+# A backup that somebody asked for says so in its name; its note is beside it,
+# because the backup itself is the list to the byte.
+MANUAL = ".manual"
+MOST_NOTE = 200
+
+
+def _note_file(backup_path: str) -> str:
+    """Hidden: its name does not begin like a backup's."""
+    folder, name = os.path.split(backup_path)
+    return os.path.join(folder, f".{name}.note")
+
+
+def _note_of(backup_path: str) -> str:
+    try:
+        with open(_note_file(backup_path), "rb") as fh:
+            return _one_line(fh.read(4 * MOST_NOTE + 1).decode(
+                "utf-8", "replace")).strip()[:MOST_NOTE]
+    except OSError:
+        return ""
+
+
+def backup_by_hand(path: str, backup_dir: str, note: str = "") -> dict:
+    """A backup that somebody asked for. Not while the list is written, by
+    anybody: then it would be a copy of neither. Nothing is changed, and no
+    other backup is touched."""
+    note = _one_line(note).strip()[:MOST_NOTE]
+    out: dict = {"ok": False, "name": "", "path": "", "note": note,
+                 "error": None, "warning": None}
+    with writing(path) as mine:
+        if not mine:
+            out["error"] = i18n.LIST_BEING_WRITTEN
+            return out
+        try:
+            made = backup(path, backup_dir, MANUAL)
+        except OSError as exc:
+            out["error"] = i18n.backup_failed_now(exc)
+            return out
+    out.update(ok=True, path=made, name=os.path.basename(made))
+    if note:
+        try:
+            _keep_note(_note_file(made), note)
+        except OSError as exc:
+            _drop(_note_file(made))         # half of it would say another thing
+            out["note"] = ""
+            out["warning"] = i18n.note_not_kept(exc)
+    return out
+
+
+def _keep_note(path: str, note: str) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with open(fd, "wb") as fh:
+        fh.write(note.encode("utf-8", "replace"))
+
+
+def active_names(path: str, group: str = "") -> tuple[ParsedFile, list[str]]:
+    """The names that are proxied, in the order of the file: all, or those
+    of one group."""
+    pf = parse(path)
+    return pf, [e.suffix for e in pf.entries if not group or e.group == group]
 
 
 def _half_backup(path: str, backup_dir: str) -> str:
@@ -1004,7 +1163,9 @@ def list_backups(backup_dir: str, base: str = "domains.txt") -> list[dict]:
         out.append((made or (st.st_mtime, 0), n, {
             "name": n, "path": full, "mtime": st.st_mtime,
             "at": made[0] if made else st.st_mtime,
-            "at_from": "name" if made else "file", "size": st.st_size}))
+            "at_from": "name" if made else "file", "size": st.st_size,
+            "manual": n.endswith(MANUAL),
+            "note": _note_of(full) if n.endswith(MANUAL) else ""}))
     return [b for *_, b in sorted(out, key=lambda x: x[:2], reverse=True)]
 
 

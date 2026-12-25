@@ -56,6 +56,10 @@ class Refused(HTTPException):
         super().__init__(status, M(en, fa))
 
 
+class Failed(HTTPException):
+    """Not refused: it was tried, and did not work."""
+
+
 @dataclass
 class Entry:
     """What the audit log will say."""
@@ -102,7 +106,8 @@ def recorder(state: AppState, guards: Guards):
             guards.csrf(request, sess)
             yield entry
         except HTTPException as exc:
-            await note("refused", i18n.pick(exc.detail))
+            await note("failed" if isinstance(exc, Failed) else "refused",
+                       i18n.pick(exc.detail))
             raise
         except (settings.SettingsError, expose.ExposeError) as exc:
             await note("refused", i18n.pick(exc.msg))
