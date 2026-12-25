@@ -148,6 +148,7 @@ export class El extends Node {
     }
     if (this.isConnected) this.doc.dispatchEvent(e);
   }
+  click() { this.fire('click'); }
   focus() { this.doc.activeElement = this; }
   scrollIntoView() {}
   getBoundingClientRect() { return { left: 0, top: 0, width: 800, height: 20, right: 800, bottom: 20 }; }

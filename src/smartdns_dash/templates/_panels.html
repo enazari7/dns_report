@@ -111,6 +111,8 @@
       <p class="hint help-text hidden" id="helpAdd" data-i18n="allow.addHelp"></p>
       <div class="stack">
         <input id="addDomain" type="text" placeholder="sg.msdkfaas.com" dir="ltr" data-i18n-title="lb.addName">
+        <select id="addGroup" data-writes data-i18n-title="dl.addGroup"></select>
+        <input id="addGroupNew" class="hidden" type="text" maxlength="40" dir="ltr" data-i18n-ph="dl.addNewPh" data-i18n-title="dl.addNewHint">
         <input id="addNote" type="text" data-i18n-ph="allow.notePh" data-i18n-title="lb.addNote">
         <div class="btn-line">
           <button id="addPreview" data-writes class="primary" data-i18n="allow.preview">Preview change</button>
@@ -121,16 +123,18 @@
       <div id="planBox"></div>
     </div>
 
-    <div class="card">
-      <h2><span data-i18n="groups.title">Groups</span>
-          <span id="groupCount" class="meta"></span> {{ help('helpGroups') }}</h2>
-      <p class="hint help-text hidden" id="helpGroups" data-i18n="groups.help"></p>
-      <div id="groupsBox"></div>
-      <details>
-        <summary data-i18n="groups.disabledTitle">Disabled entries</summary>
-        <div id="disabledBox"></div>
-      </details>
-    </div>
+    {% if role != 'viewer' %}<div class="card" id="dlCopies">
+      <h2 data-i18n="dl.copies">Export and backup</h2>
+      <div class="btn-line">
+        <button class="ghost" data-export="file" data-i18n="dl.exportFile"></button>
+        <button class="ghost" data-export="names" data-i18n="dl.exportNames"></button>
+      </div>
+      <div class="note-line">
+        <input id="dlBackupNote" type="text" maxlength="200" data-i18n-ph="dl.backupPh" data-i18n-title="dl.backupPh">
+        <button id="dlBackup" data-i18n="dl.backupNow"></button>
+      </div>
+      <div id="dlCopiesOut" role="status"></div>
+    </div>{% endif %}
 
     <div id="changeCard" class="card hidden">
       <h2 data-i18n="allow.history">Change history (this process)</h2>
@@ -151,23 +155,22 @@
     <div class="card">
       <div class="toolbar">
         <h2><span data-i18n="allow.listTitle">Active suffixes</span>
-            <span id="allowCount" class="meta"></span></h2>
-        <input id="allowFilter" type="text" data-i18n-ph="allow.filterPh" data-i18n-title="lb.filterList" size="22" dir="ltr">
+            <span id="allowCount" class="meta"></span> {{ help('helpGroups') }}</h2>
         <span id="allowAt" class="meta end read-at"></span>
       <button id="allowReload" class="ghost" data-i18n="btn.reload">Reload</button>
       </div>
+      <p class="hint help-text hidden" id="helpGroups" data-i18n="groups.help"></p>
       <div id="allowIssues"></div>
-      <div class="scroll tall">
-        <table class="t">
-          <thead><tr>
-            <th>#</th>
-            <th class="wide" data-i18n="col.suffix">suffix</th>
-            <th class="wide" data-i18n="col.comment">comment</th>
-            <th></th>
-          </tr></thead>
-          <tbody id="allowBody"></tbody>
-        </table>
+      <div id="dlBar" class="dl-bar hidden">
+        <input id="allowFilter" type="search" dir="auto" data-i18n-ph="dl.findPh" data-i18n-title="dl.findPh">
+        <span class="seg" id="dlViews" role="group" data-i18n-title="dl.view">
+          <button data-view="groups" data-i18n="dl.byGroup"></button><button data-view="flat" data-i18n="dl.flat"></button>
+        </span>
+        <span id="dlSays" class="meta" role="status"></span>
+        <span class="dl-links"><button id="dlOff" class="link hidden"></button>
+          <button id="dlAll" class="link hidden"></button></span>
       </div>
+      <div class="scroll tall" id="allowBody"></div>
     </div>
   </div>
   </div>
@@ -264,6 +267,11 @@
         <span id="bkAt" class="meta end read-at"></span>
       <button id="bkReload" class="ghost" data-i18n="btn.reload">Reload</button>
       </div>
+      {% if role != 'viewer' %}<div class="note-line">
+        <input id="bkNowNote" type="text" maxlength="200" data-i18n-ph="dl.backupPh" data-i18n-title="dl.backupPh">
+        <button id="bkNow" class="primary" data-i18n="dl.backupNow"></button>
+      </div>
+      <div id="bkNowOut" role="status"></div>{% endif %}
       <div class="scroll tall">
         <table class="t">
           <thead><tr>

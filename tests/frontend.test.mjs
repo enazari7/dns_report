@@ -83,7 +83,8 @@ function openPage(opts = {}) {
   Object.assign(document.body.dataset, { csrf: 'x', history: '1', alerts: '1', utcOffset: '12600' }, opts.body);
 
   const context = vm.createContext(Object.assign({ window: new Target() }, {
-    document, console, URL, URLSearchParams,
+    document, console, URLSearchParams,
+    URL: class extends URL { static createObjectURL(b) { return `blob:${b}`; } static revokeObjectURL() {} },
     CustomEvent: class {
       constructor(type, o) { this.type = type; this.detail = o && o.detail; }
     },
@@ -96,14 +97,14 @@ function openPage(opts = {}) {
       requests.push({
         path, method: (opts && opts.method) || 'GET', body: opts && opts.body,
         /* A string is sent as it is: a log, a diff. */
-        async reply(body, status = 200) {
+        async reply(body, status = 200, headers = {}) {
           const text = typeof body === 'string' ? body : JSON.stringify(body);
-          resolve({ status, ok: status < 400, text: async () => text });
+          resolve({ status, ok: status < 400, text: async () => text, blob: async () => text, headers: { get: (k) => headers[k] || null } });
           await settle();
         },
       });
     }),
-    localStorage: { getItem: () => null, setItem() {} },
+    localStorage: { getItem: (k) => (opts.kept && opts.kept[k]) || null, setItem(k, v) { if (opts.kept) opts.kept[k] = v; } },
     history: { replaceState(a, b, to) { context.location.hash = to; } },
     location: { hash: '', assign: (to) => visited.push(to) },
     navigator: {},
@@ -112,7 +113,7 @@ function openPage(opts = {}) {
     clearTimeout() {}, clearInterval() {}, Date: Clock,
     requestAnimationFrame: () => 0, scrollTo() {},
   }));
-  for (const name of ['common.js', 'motion.js', 'app.js', 'chart.js', 'overview.js', 'health.js', 'settings.js', 'ping.js', 'systems.js', 'problems.js']) {
+  for (const name of ['common.js', 'motion.js', 'app.js', 'domains.js', 'chart.js', 'overview.js', 'health.js', 'settings.js', 'ping.js', 'systems.js', 'problems.js']) {
     vm.runInContext(readFileSync(new URL(name, STATIC), 'utf8'), context, { filename: name });
   }
 
@@ -1976,7 +1977,7 @@ function openAs(role) {
 const DRAWN = [
   `SET = ${JSON.stringify({ ...SETTINGS, peer: { ...SETTINGS.peer, enabled: true, host: '192.0.2.2' } })}; drawSettings()`,
   "UPD = { latest: '9.9.9', current: '1.0.0', newer: true, run: null }; drawSettings()",
-  "GROUPS = { groups: [{ name: 'games', active: ['b.example.com'], disabled: ['a.example.com'], total: 2 }], disabled: [{ suffix: 'a.example.com' }] }; renderGroups()",
+  "ALLOW = { entries: [{ lineno: 1, suffix: 'b.example.com', comment: '', group: 'games' }], disabled: [{ lineno: 2, suffix: 'a.example.com', comment: '', group: 'games' }], error: '', duplicates: [], invalid: [], redundant: [] }; toggleGroup('games')",
   'renderPortwatch({ running: false, available: true, config_enabled: true, rows: [] })',
   'redrawAll()',
 ];
@@ -2001,7 +2002,9 @@ test('the read-only account: every control that changes something is off, and sa
       if (!code.startsWith('renderPortwatch')) assert.equal(drawn.disabled, true, `drawn by ${code.slice(0, 40)}`);
     }
     /* What is drawn into a list is off from the start. */
-    assert.match(p.$('disabledBox').innerHTML, /<button class="ghost" data-writes disabled data-en="a\.example\.com"/);
+    assert.match(p.$('allowBody').innerHTML, /<button class="ghost" data-writes disabled data-en="a\.example\.com"/);
+    assert.match(p.$('allowBody').innerHTML, /<button class="ghost" data-writes disabled data-grp="games"/);
+    assert.doesNotMatch(p.$('allowBody').innerHTML, /data-export/);
   }
 });
 
@@ -2026,7 +2029,9 @@ test('the operator: nothing is off for the role, and no chip', () => {
     assert.deepEqual([drawn.disabled, drawn.title], [false, ''], code.slice(0, 40));
   }
   for (const id of ['addPreview', 'pwStart', 'setAllow', 'setPeerHost', 'setPeerTest', 'setPairGo', 'updCheck']) on(id, 'after all is drawn');
-  assert.match(p.$('disabledBox').innerHTML, /<button class="ghost" data-writes data-en="a\.example\.com"/);
+  assert.match(p.$('allowBody').innerHTML, /<button class="ghost" data-writes data-en="a\.example\.com"/);
+  assert.match(p.$('allowBody').innerHTML, /<button class="ghost" data-writes data-grp="games" data-act="group-disable"/);
+  assert.match(p.$('allowBody').innerHTML, /data-export="names" data-of="games"/);
 });
 
 /* ================= 1.9.5: when the dashboard was off, and old ping data ================= */
@@ -2477,28 +2482,23 @@ test('the domain list says it is empty only when the server says so', async () =
   assert.doesNotMatch(p.$('allowIssues').innerHTML, /gone/);
 });
 
-test("the domain list's state is seen on a phone too, where its first column is hidden", () => {
-  const css = readFileSync(new URL('style.css', STATIC), 'utf8');
-  const hides = css.indexOf('#tab-allow .cols > :last-child table.t :is(th, td):nth-child(1) { display: none; }');
-  const shows = css.indexOf('#tab-allow .cols > :last-child table.t td.state-cell { display: table-cell; }');
-  assert.ok(hides > 0 && shows > hides, 'as strong, and later');
-});
-
 test('the groups are loading, then unreadable, before they are none', async () => {
-  const p = openPage();
+  const p = openPage({ dom: true });
   p.run("LANG = 'en'");
-  const both = (re) => ['groupsBox', 'disabledBox'].forEach((id) => assert.match(p.$(id).innerHTML, re, id));
-  const [a] = await p.asked('loadGroups()');
-  both(/state-loading/);
+  const body = (re) => assert.match(p.$('allowBody').innerHTML, re);
+  const [a] = await p.asked('loadAllow()');
+  body(/state-loading/);
   await a.reply({ detail: 'no' }, 500);
-  both(/state-error/);
-  const [b] = await p.asked('loadGroups()');
-  await b.reply({ groups: [], disabled: [], ungrouped: 0, error: 'permission denied' });
-  both(/state-error[^]*permission denied/);
-  const [c] = await p.asked('loadGroups()');
-  await c.reply({ groups: [], disabled: [], ungrouped: 0, error: '' });
-  assert.match(p.$('groupsBox').innerHTML, /No groups defined yet/);
-  assert.match(p.$('disabledBox').innerHTML, /Nothing is disabled/);
+  body(/state-error/);
+  const [b] = await p.asked('loadAllow()');
+  await b.reply(DOMAINS({ error: 'permission denied' }));
+  body(/state-error[^]*permission denied/);
+  assert.equal(p.$('dlBar').classList.contains('hidden'), true);
+  const [c] = await p.asked('loadAllow()');
+  await c.reply(DOMAINS({ entries: [{ lineno: 1, suffix: 'a.example', comment: '', group: '' }] }));
+  assert.equal(p.$('dlSays').textContent, 'No groups defined yet.');
+  assert.equal(p.$('dlOff').classList.contains('hidden'), true, 'nothing is switched off');
+  assert.doesNotMatch(p.$('allowBody').innerHTML, /dl-g/, 'a list without groups is a flat one');
 });
 
 test('the feed says "nothing yet" only after it was read, and names a filter that hides all', async () => {
@@ -4164,7 +4164,7 @@ test('the menu of an address: closed by Escape or by going on, and the keyboard 
 test('giving the keyboard back after a refresh never scrolls the page', () => {
   /* Only where the operator pressed something is a field shown and entered. */
   const pressed = { 'app.js': 8, 'logs.js': 1, 'settings.js': 1, 'systems.js': 1 };
-  for (const f of ['app', 'common', 'health', 'logs', 'motion', 'ping', 'overview', 'settings', 'systems']) {
+  for (const f of ['app', 'common', 'domains', 'health', 'logs', 'motion', 'ping', 'overview', 'settings', 'systems']) {
     const text = readFileSync(new URL(`../src/smartdns_dash/static/${f}.js`, import.meta.url), 'utf8');
     const plain = (text.match(/\.focus\(\)/g) || []).length;
     assert.equal(plain, pressed[f + '.js'] || 0, `${f}.js: a focus() without preventScroll`);
@@ -4714,4 +4714,290 @@ test('nothing is asked for that a later script draws before all of them are ther
   const events = (list) => list.filter((r) => r.path.startsWith('/api/events')).length;
   assert.equal(events(p.opening), 0, 'the events wait for the last script');
   assert.equal(events(await p.asked("window.fire('DOMContentLoaded')")), 1);
+});
+
+/* ================= 1.10.4: the domain list in its groups, files, a backup now ================= */
+
+const entry = (lineno, suffix, group = '', comment = '') => ({ lineno, suffix, group, comment });
+const GROUPED = DOMAINS({
+  entries: [entry(2, 'b.example', 'sky-raiders'), entry(3, 'a.example', 'sky-raiders', 'Sign-in <x>'), entry(6, 'loose.example'),
+    entry(8, 'c.example', 'two', 'for ALPHA players'), entry(11, 'raiders.example', 'sky-raiders', 'chat @group sky-raiders')],
+  disabled: [entry(9, 'voice.example', 'two', 'breaks'), entry(13, 'gone.example', 'old-one')],
+});
+/** Domains, open, with the list in it. */
+async function domainsPage(lang = 'en', opts = {}) {
+  const p = openPage({ dom: true, tags: { addDomain: 'input', addGroup: 'select', addGroupNew: 'input', addNote: 'input',
+    allowFilter: 'input', dlBackupNote: 'input', bkNowNote: 'input', bkBody: 'tbody' }, ...opts });
+  p.$('dlViews').innerHTML = '<button data-view="groups"></button><button data-view="flat"></button>';
+  p.$('dlCopies').innerHTML = '<button data-export="file"></button><button data-export="names"></button>';
+  p.run(`LANG = '${lang}'; TAB = 'allow'`);
+  const [r] = await p.asked('loadAllow()');
+  await r.reply(opts.list || GROUPED);
+  const box = p.$('allowBody');
+  return { ...p, box,
+    heads: () => box.querySelectorAll('.dl-h').map((h) => plain(h.innerHTML)),
+    names: () => box.querySelectorAll('.dl-names li bdi').map((x) => x.textContent),
+    open: () => box.querySelectorAll('.dl-g').filter((g) => g.classList.contains('open')).map((g) => g.dataset.group),
+    marks: () => box.querySelectorAll('mark').map((m) => m.textContent),
+    head: (name) => box.querySelector(`[data-fold="${name}"]`),
+    find(text) { p.$('allowFilter').value = text; p.$('allowFilter').fire('input'); } };
+}
+
+test('the list stands in its groups: folded, each once, with its count, and first what is in none', async () => {
+  for (const [lang, heads, says] of [
+    ['en', ['No group 1', 'old one off 1', 'sky raiders 3', 'two 1 off 1'], 'Groups: 3, without a group: 1'],
+    ['fa', ['بدون گروه ۱', 'old one خاموش ۱', 'sky raiders ۳', 'two ۱ خاموش ۱'], 'گروه‌ها: ۳، بدون گروه: ۱']]) {
+    const p = await domainsPage(lang);
+    assert.deepEqual(p.heads(), heads);
+    assert.equal(p.$('dlSays').textContent, says);
+    assert.deepEqual([p.open(), p.names()], [[], []], 'folded, and nothing drawn for it');
+    assert.ok(p.box.querySelector('.dl-g').classList.contains('none'));
+    /* One opens: its names from both places, in order, with their notes. */
+    p.head('sky-raiders').click();
+    assert.deepEqual([p.open(), p.names()], [['sky-raiders'], ['a.example', 'b.example', 'raiders.example']]);
+    assert.equal(p.head('sky-raiders').getAttribute('aria-expanded'), 'true');
+    assert.deepEqual(p.box.querySelectorAll('.dl-note').map((n) => n.textContent), ['Sign-in <x>', 'chat'], 'without the marker');
+    /* The name is shown with spaces; what is stored is said, and sent. */
+    assert.match(plain(p.box.querySelector('.dl-tools').innerHTML), /sky-raiders/);
+    p.head('sky-raiders').click();
+    assert.deepEqual(p.open(), []);
+  }
+});
+
+test('the other language draws the groups and the choice of a group again, as they are open', async () => {
+  const p = await domainsPage('en');
+  p.head('two').click();
+  p.$('addGroup').value = 'two';
+  p.run("LANG = 'fa'; applyLang()");
+  assert.deepEqual([p.heads()[0], p.open(), p.$('addGroup').value], ['بدون گروه ۱', ['two'], 'two']);
+  assert.match(p.$('addGroup').textContent, /بدون گروه/);
+});
+
+test('all groups open and close at once', async () => {
+  const p = await domainsPage();
+  assert.equal(p.$('dlAll').textContent, 'Open all');
+  p.$('dlAll').click();
+  assert.equal(p.open().length, 4);
+  assert.equal(p.names().length, 7);
+  assert.equal(p.$('dlAll').textContent, 'Close all');
+  p.$('dlAll').click();
+  assert.deepEqual(p.open(), []);
+  p.head('two').click();
+  assert.equal(p.$('dlAll').textContent, 'Open all', 'one of them is not all');
+});
+
+test('one search over names, groups and comments opens only what fits, and marks it', async () => {
+  const p = await domainsPage();
+  p.head('two').click();
+  p.find('RAIDERS');                      // a group's name, and a name in it
+  assert.deepEqual([p.open(), p.names().length], [['sky-raiders'], 3], 'a group that fits is shown whole');
+  assert.deepEqual(p.marks(), ['raiders', 'raiders']);
+  p.find('sky raid');                     // as it is shown
+  assert.deepEqual([p.open(), p.marks()], [['sky-raiders'], ['sky raid']]);
+  p.find('sky-raid');                     // as it is stored
+  assert.deepEqual([p.open(), p.marks()], [['sky-raiders'], ['sky raid']]);
+  p.find('alpha');                        // a comment
+  assert.deepEqual([p.heads(), p.names(), p.marks()], [['two 1 off 1'], ['c.example'], ['ALPHA']]);
+  p.find('example');
+  assert.deepEqual(p.open(), ['', 'old-one', 'sky-raiders', 'two']);
+  assert.equal(p.$('dlSays').textContent, '7 of 7 names');
+  p.head('two').click();                  // one that is not wanted closes
+  assert.deepEqual(p.open(), ['', 'old-one', 'sky-raiders']);
+  p.find('exampl');
+  assert.equal(p.open().length, 4, 'another search opens what fits it');
+  p.find('<X>');
+  assert.match(p.box.innerHTML, /Sign-in <mark>&lt;x&gt;<\/mark>/);
+  p.find('<b>');
+  assert.match(plain(p.box.innerHTML), /^Nothing on the list has this/);
+  p.find('');
+  assert.deepEqual([p.open(), p.marks()], [['two'], []], 'as it was before the search');
+});
+
+test('a Persian comment is found whichever keyboard wrote it', async () => {
+  const p = await domainsPage('fa', { list: DOMAINS({ entries: [entry(1, 'a.example', 'one', 'برای كاربران ايراني'), entry(2, 'b.example', 'two')] }) });
+  p.find('کاربران ایرانی');
+  assert.deepEqual([p.names(), p.marks()], [['a.example'], ['كاربران ايراني']]);
+});
+
+test('the flat list is one press away, and the browser remembers it', async () => {
+  const kept = {};
+  const p = await domainsPage('en', { kept });
+  const [groups, flat] = p.$('dlViews').children;
+  assert.deepEqual([groups.getAttribute('aria-pressed'), flat.getAttribute('aria-pressed')], ['true', 'false']);
+  flat.click();
+  assert.equal(kept.sd_domains_view, 'flat');
+  assert.deepEqual([groups.getAttribute('aria-pressed'), flat.getAttribute('aria-pressed')], ['false', 'true']);
+  const rows = (q) => q.box.querySelectorAll('tbody tr').map((tr) => plain(tr.innerHTML.replace(/<button[^]*$/, '')));
+  /* In the order of the file, and only what is active. */
+  assert.deepEqual(rows(p), ['2 b.example sky raiders', '3 a.example sky raiders Sign-in &lt;x&gt;', '6 loose.example',
+    '8 c.example two for ALPHA players', '11 raiders.example sky raiders chat']);
+  const again = await domainsPage('en', { kept });
+  assert.equal(rows(again).length, 5);
+  again.$('dlViews').children[0].click();
+  assert.equal(kept.sd_domains_view, 'groups');
+  assert.equal(again.heads().length, 4);
+});
+
+test('only what is switched off, with its way back', async () => {
+  const p = await domainsPage();
+  assert.equal(p.$('dlOff').textContent, 'Only switched off (2)');
+  p.$('dlOff').click();
+  assert.equal(p.$('dlOff').getAttribute('aria-pressed'), 'true');
+  assert.deepEqual(p.heads(), ['old one off 1', 'two 1 off 1']);
+  p.$('dlAll').click();
+  assert.deepEqual(p.names(), ['gone.example', 'voice.example']);
+  const [r] = await p.asked(() => p.box.querySelector('[data-en="voice.example"]').click());
+  assert.deepEqual([r.path, JSON.parse(r.body)], ['/api/domains/preview', { action: 'enable', domain: 'voice.example', comment: '' }]);
+});
+
+test('a whole group is switched through the guarded preview, by its stored name', async () => {
+  const p = await domainsPage();
+  p.$('dlAll').click();
+  const press = async (sel) => { const [r] = await p.asked(() => p.box.querySelector(sel).click()); await r.reply({ detail: 'x' }, 400); return [r.path, JSON.parse(r.body)]; };
+  assert.deepEqual(await press('[data-grp="sky-raiders"]'), ['/api/domains/preview',
+    { action: 'group-disable', domain: 'sky-raiders', comment: 'disabled from dashboard' }]);
+  assert.deepEqual((await press('[data-grp="old-one"]'))[1].action, 'group-enable');
+  assert.deepEqual((await press('[data-dis="b.example"]'))[1], { action: 'disable', domain: 'b.example', comment: 'disabled from dashboard' });
+  assert.ok(!p.box.querySelector('[data-grp=""]'), 'what is in no group is switched one by one');
+});
+
+test('a new name is given a group: none, one of the list, or a new one', async () => {
+  const p = await domainsPage();
+  const options = p.$('addGroup').children.map((o) => o.getAttribute('value'));
+  assert.deepEqual(options, ['', '+', 'old-one', 'sky-raiders', 'two']);
+  assert.match(p.$('addGroup').textContent, /sky raiders/);
+  p.$('addDomain').value = ' new.example ';
+  p.$('addNote').value = 'why';
+  const press = async () => (await p.asked(() => p.$('addPreview').click())).map((r) => { void r.reply({ detail: 'x' }, 400); return JSON.parse(r.body); });
+  assert.deepEqual(await press(), [{ action: 'add', domain: 'new.example', comment: 'why', group: '' }]);
+  p.$('addGroup').value = 'sky-raiders';
+  assert.equal((await press())[0].group, 'sky-raiders');
+  p.$('addGroup').value = '+';
+  p.$('addGroup').fire('change');
+  assert.equal(p.$('addGroupNew').classList.contains('hidden'), false);
+  assert.deepEqual(await press(), [], 'a new group has a name');
+  p.$('addGroupNew').value = ' Night Shift ';
+  assert.equal((await press())[0].group, 'Night Shift');
+  /* A list that is read again takes the choice away only with the group. */
+  p.$('addGroup').value = 'two';
+  p.run('drawGroupChoice()');
+  assert.equal(p.$('addGroup').value, 'two');
+  const [r] = await p.asked('loadAllow()');
+  await r.reply(DOMAINS({ entries: [entry(1, 'a.example', 'one')] }));
+  assert.equal(p.$('addGroup').value, '');
+});
+
+test('an answer of a group\'s export is said in that group, though the list was drawn again', async () => {
+  const p = await domainsPage();
+  p.head('two').click();
+  const [r] = await p.asked(() => p.box.querySelector('[data-of="two"]').click());
+  p.head('sky-raiders').click();
+  await r.reply({ detail: 'cannot be read' }, 500);
+  const said = () => p.box.querySelectorAll('.dl-g').filter((g) => /cannot be read/.test(g.innerHTML)).map((g) => g.dataset.group);
+  assert.deepEqual(said(), ['two']);
+  p.head('sky-raiders').click();
+  assert.deepEqual(said(), ['two'], 'and stays there');
+});
+
+test('a chosen group outlives a list that could not be read once', async () => {
+  const p = await domainsPage();
+  p.$('addGroup').value = 'two';
+  for (const answer of [DOMAINS({ error: 'perm' }), GROUPED]) {
+    const [r] = await p.asked('loadAllow()');
+    await r.reply(answer);
+    assert.equal(p.$('addGroup').value, 'two');
+  }
+});
+
+test('a group of hyphens has a name too', async () => {
+  const p = await domainsPage('en', { list: DOMAINS({ entries: [entry(1, 'a.example', '--')] }) });
+  assert.deepEqual(p.heads(), ['-- 1']);
+});
+
+test('Enter in the fields asks for the preview, but not for the read-only account', async () => {
+  for (const [role, asks] of [['operator', 1], ['viewer', 0]]) {
+    const p = await domainsPage('en', { body: { role } });
+    p.$('addPreview').disabled = role === 'viewer';          // applyRole: it has data-writes
+    p.$('addDomain').value = 'new.example';
+    for (const id of ['addDomain', 'addNote']) {
+      const asked = await p.asked(() => p.$(id).fire('keydown', { key: 'Enter' }));
+      assert.equal(asked.length, asks, `${role} ${id}`);
+      for (const r of asked) await r.reply({ detail: 'x' }, 400);
+    }
+  }
+});
+
+test('the list, a group and a backup are saved under the name the server gave', async () => {
+  const p = await domainsPage();
+  p.head('two').click();
+  const saved = [];
+  p.document.addEventListener('click', (e) => { if (e.target.download) saved.push([e.target.download, e.target.href]); });
+  const press = async (el, name) => {
+    const [r] = await p.asked(() => el.click());
+    assert.equal(el.disabled, true);
+    await r.reply('text', 200, { 'Content-Disposition': `attachment; filename="${name}"` });
+    assert.equal(el.disabled, false);
+    return [r.method, r.path, JSON.parse(r.body)];
+  };
+  const [file, names] = p.$('dlCopies').children;
+  assert.deepEqual(await press(file, 'domains-x-2026-12-26.txt'), ['POST', '/api/domains/export', { what: 'file', group: '' }]);
+  assert.match(plain(p.$('dlCopiesOut').innerHTML), /^Saved as domains-x-2026-12-26\.txt$/);
+  assert.deepEqual((await press(names, 'a.txt'))[2], { what: 'names', group: '' });
+  assert.deepEqual((await press(p.box.querySelector('[data-export]'), 'b.txt'))[2], { what: 'names', group: 'two' });
+  assert.match(plain(p.box.querySelector('.dl-said').innerHTML), /b\.txt/, 'said where it was pressed');
+  p.run("BACKUPS = { dir: '/b', backups: [{ name: 'domains.txt.1.manual', at: 1, at_from: 'name', mtime: 1, size: 1, manual: true, note: '<i>why</i>' }, { name: 'domains.txt.0', at: 0, at_from: 'name', mtime: 1, size: 1, manual: false, note: '' }] }; renderBackups()");
+  const rows = p.$('bkBody').children.map((tr) => tr.innerHTML);
+  assert.match(plain(rows[0]), /^domains\.txt\.1\.manual ?manual &lt;i&gt;why&lt;\/i&gt; /);
+  assert.doesNotMatch(rows[1], /class="tag|bk-note/);
+  assert.deepEqual(await press(p.$('bkBody').querySelector('[data-bkget="domains.txt.0"]'), 'domains.txt.0'),
+    ['POST', '/api/backups/download', { name: 'domains.txt.0' }]);
+  assert.deepEqual(saved.map((x) => x[0]), ['domains-x-2026-12-26.txt', 'a.txt', 'b.txt', 'domains.txt.0']);
+  assert.equal(saved[0][1], 'blob:text');
+  /* A refusal is said, and nothing is saved. */
+  const [no] = await p.asked(() => file.click());
+  await no.reply({ detail: { en: 'cannot <read>', fa: 'x' } }, 500);
+  assert.match(p.$('dlCopiesOut').innerHTML, /alert error">cannot &lt;read&gt;/);
+  assert.deepEqual([saved.length, file.disabled], [4, false]);
+});
+
+test('"Back up now" stands in Domains and in Backups, and says what came of it', async () => {
+  const p = await domainsPage();
+  for (const [go, note, out, tab] of [['dlBackup', 'dlBackupNote', 'dlCopiesOut', 'allow'], ['bkNow', 'bkNowNote', 'bkNowOut', 'backups']]) {
+    p.run(`TAB = '${tab}'`);
+    p.$(note).value = 'before it';
+    const [r] = await p.asked(() => p.$(go).click());
+    assert.deepEqual([r.method, r.path, JSON.parse(r.body)], ['POST', '/api/backups/make', { note: 'before it' }]);
+    assert.deepEqual(await p.asked(() => p.$(go).click()), [], 'one press is one backup');
+    const read = await p.asked(() => r.reply({ ok: true, name: 'domains.txt.7.manual', note: 'before it', warning: null }));
+    assert.deepEqual(read.map((x) => x.path), tab === 'backups' ? ['/api/backups'] : []);
+    assert.match(plain(p.$(out).innerHTML), /Backup made: domains\.txt\.7\.manual/);
+    assert.deepEqual([p.$(note).value, p.$(go).disabled], ['', false]);
+    p.$(note).value = 'again';
+    const [no] = await p.asked(() => p.$(go).click());
+    await no.reply({ detail: 'busy' }, 409);
+    assert.match(p.$(out).innerHTML, /alert error">busy/);
+    assert.equal(p.$(note).value, 'again', 'a note is not lost with a refusal');
+  }
+});
+
+test('the read-only account sees the groups, and no way to take anything out', async () => {
+  const p = await domainsPage('en', { body: { role: 'viewer' } });
+  p.$('dlAll').click();
+  assert.equal(p.names().length, 7);
+  assert.ok(!p.box.querySelector('[data-export]'));
+  for (const b of p.box.querySelectorAll('.dl-in button')) assert.ok(b.hasAttribute('disabled'), b.outerHTML);
+  p.run("BACKUPS = { dir: '/b', backups: [{ name: 'domains.txt.1.manual', at: 1, at_from: 'name', mtime: 1, size: 1, manual: true, note: 'why' }] }; renderBackups()");
+  assert.match(plain(p.$('bkBody').innerHTML), /manual/);
+  assert.ok(!p.$('bkBody').querySelector('[data-bkget]'));
+});
+
+test('the audit log says the exports and the backups in words', () => {
+  const p = openPage();
+  for (const [lang, ...said] of [['en', 'the whole file, 2 KB', 'active names: 12'], ['fa', /^کل فایل، ۲/, 'نام‌های فعال: ۱۲']]) {
+    p.run(`LANG = '${lang}'`);
+    const say = (x) => p.run(`auditSaid(${JSON.stringify(x)}, {})`).replace(/[\u2066\u2069\u00a0]/g, (c) => (c === '\u00a0' ? ' ' : ''));
+    const whole = say(`the whole file, 2048 bytes, sha256 ${'ab'.repeat(32)}`);
+    if (typeof said[0] === 'string') assert.equal(whole, said[0]); else assert.match(whole, said[0]);
+    assert.equal(say('active names: 12'), said[1]);
+  }
 });

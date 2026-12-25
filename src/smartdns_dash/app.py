@@ -37,6 +37,7 @@ from . import (
     checks,
     healthcenter,
     i18n,
+    lists_api,
     peer_routes,
     peerapi,
     ping,
@@ -1078,8 +1079,9 @@ def create_app(cfg: Config) -> FastAPI:
 
         if action == "add":
             observed = _observed_names(state)
-            plan = await asyncio.to_thread(dom.build_add_plan, cfg.domains,
-                                           target, observed, note)
+            plan = await asyncio.to_thread(
+                dom.build_add_plan, cfg.domains, target, observed, note,
+                body.get("group") or "")
         elif action == "disable":
             plan = await asyncio.to_thread(dom.build_disable_plan,
                                            cfg.domains, target, note)
@@ -1551,7 +1553,12 @@ def create_app(cfg: Config) -> FastAPI:
 
     @app.get("/api/backups")
     def api_backups(sess: dict = Depends(require_session)):
-        return reads.backups()
+        got = reads.backups()
+        if is_viewer(sess):         # a note is text, and may name anybody
+            notes = seen.view("error", [b["note"] for b in got["backups"]])
+            for b, note in zip(got["backups"], notes, strict=True):
+                b["note"] = note
+        return got
 
     @app.get("/api/backups/diff", response_class=PlainTextResponse)
     def api_backup_diff(name: str, sess: dict = Depends(require_session)):
@@ -1693,6 +1700,7 @@ def create_app(cfg: Config) -> FastAPI:
     tokens = app.state.tokens = systems.Tokens(cfg)
     systems_api.register(app, cfg, state, guards, tokens)
     problems_api.register(app, cfg, state, guards)
+    lists_api.register(app, cfg, state, guards)
     ask_api = apiv1.register(app, cfg, state, tokens, client_addr, over_https)
     peer_routes.register(app, cfg, state, client_addr)
     activity_routes.register(app, cfg, state, session_of, actor, require_csrf)

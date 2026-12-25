@@ -79,7 +79,11 @@ class Reads:
             "error": pf.error,
             "mtime": pf.mtime,
             "entries": [{"lineno": e.lineno, "suffix": e.suffix,
-                         "comment": e.comment} for e in pf.entries],
+                         "comment": e.comment, "group": e.group}
+                        for e in pf.entries],
+            "disabled": [{"lineno": e.lineno, "suffix": e.suffix,
+                          "comment": e.comment, "group": e.group}
+                         for e in pf.disabled],
             "duplicates": pf.duplicates,
             "invalid": pf.invalid,
             "redundant": pf.redundant(),

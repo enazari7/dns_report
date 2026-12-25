@@ -326,6 +326,9 @@ READS_FIELDS = {
     "/api/domains/preview": {"action": TEXT, "domain": TEXT, "comment": TEXT,
                              "group": TEXT, "names": LIST},
     "/api/domains/apply": {"token": TEXT, "confirm": TEXT},
+    "/api/domains/export": {"what": TEXT, "group": TEXT},
+    "/api/backups/make": {"note": TEXT},
+    "/api/backups/download": {"name": TEXT},
     "/api/domains/apply-both": {"token": TEXT, "confirm": TEXT},
     "/api/peer/sync/preview": {"direction": TEXT},
     "/api/peer/sync/apply": {"token": TEXT, "confirm": TEXT, "shrink": TEXT},
@@ -384,7 +387,7 @@ NEVER = ("\ud800", ["\ud800"], {"\ud800": 1}, float("nan"), float("inf"),
          [{"slot": 1, "host": "192.0.2.9", "ok_ms": float("nan")}])
 
 
-@pytest.mark.parametrize("part", range(4))
+@pytest.mark.parametrize("part", range(5))
 def test_a_field_of_the_wrong_type_is_an_answer_and_never_an_error(
         sign_in, monkeypatch, part):
     """Whatever stands in a field: an answer below 500. What is of another
@@ -422,7 +425,7 @@ def test_a_field_of_the_wrong_type_is_an_answer_and_never_an_error(
                 return f"{r.status_code}, {len(now) - len(before)} rows"
             return None
 
-        for path in sorted(READS_FIELDS)[part::4]:
+        for path in sorted(READS_FIELDS)[part::5]:
             fields = READS_FIELDS[path]
             tries = [({**BODIES.get(path, {}), f: v}, v in NEVER or
                       not isinstance(v, kinds)
