@@ -207,6 +207,15 @@ def cfg(deployment):
 
 
 @pytest.fixture
+def no_alerts(monkeypatch):
+    """Nothing is opened or closed behind the test's back. For a test with a
+    `client`, ask for this first: its dashboard looks as soon as it starts."""
+    from smartdns_dash.state import AppState
+    for look in ("_alerts_once", "_close_only"):
+        monkeypatch.setattr(AppState, look, lambda _self, _status: None)
+
+
+@pytest.fixture
 def client(cfg):
     """A TestClient wrapping the real app, already logged in.
 

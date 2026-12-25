@@ -30,6 +30,12 @@ ROUTES = [
 
 
 @pytest.fixture
+def client(no_alerts, client):
+    """Two answers, one after the other, are compared here."""
+    return client
+
+
+@pytest.fixture
 def reads(client):
     from smartdns_dash import reads, shortcache
     dash = client.app.state.dash

@@ -620,10 +620,8 @@ def an_event(client, name="x"):
 
 
 @pytest.fixture
-def still(client):
+def still(no_alerts, client):
     """Nothing is opened or closed behind the test's back."""
-    client.app.state.dash._alerts_once = lambda _status: None
-    client.app.state.dash._close_only = lambda _status: None
     return client
 
 
