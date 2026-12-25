@@ -378,6 +378,11 @@ def _audit(f: Filter, d: dict) -> dict:
     return {**d, "entries": rows}
 
 
+def _before(f: Filter, d: dict) -> dict:
+    """Some of its rows are of the audit log."""
+    return {**d, "changes": _audit(f, {"entries": d["changes"]})["entries"]}
+
+
 def _asked(f: Filter, d: Any) -> Any:
     """What dnsdist knows of one client: the names are the client's."""
     if not isinstance(d, dict):
@@ -465,6 +470,7 @@ def _healthz(f: Filter, d: dict) -> dict:
 SHAPES = {
     "settings": _settings,
     "audit": _audit,
+    "before": _before,
     "client": _client,
     "lookup": _lookup,
     "probe": _probed,

@@ -13,6 +13,7 @@
     smartdns-dashboard demo           # try it locally with simulated data
     smartdns-dashboard user list      # who may sign in
     smartdns-dashboard api token list # the tokens of other systems
+    smartdns-dashboard quiet begin 30 --reason TEXT  # planned work
     smartdns-dashboard activity on    # the per-address activity log
     smartdns-dashboard logs-account set  # the account that may search it
     smartdns-dashboard collect        # (started by the service itself)
@@ -43,6 +44,7 @@ from . import (
     peer_cli,
     peerapi,
     pingset,
+    quiet_cli,
     settings,
     systems,
     update,
@@ -178,6 +180,7 @@ def main(argv: list[str] | None = None) -> int:
     activity_cli.add_parsers(sub)
     user_cli.add_parser(sub)
     api_cli.add_parser(sub)
+    quiet_cli.add_parser(sub)
     pingset.add_parser(sub)
     sub.add_parser("collect", help="the activity log's collector; the "
                                    "dashboard's service starts it itself")
@@ -357,6 +360,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if cmd == "api":
         return api_cli.run(cfg, args, _cli_audit, _cli_firewall)
+
+    if cmd == "quiet":
+        return quiet_cli.run(cfg, args, _cli_audit)
 
     if cmd == "ping":
         return pingset.run(cfg, args, _cli_audit)

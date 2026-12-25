@@ -266,6 +266,33 @@ def test_one_more_part_of_a_problem_is_told(hook, receiver):
     assert parts("b", t=T0 + 40) == ["alert.opened", "alert.escalated"]
 
 
+def test_worse_and_better_again_while_nobody_was_told_is_no_news(
+        hook, receiver):
+    """During planned work nothing is noted (1.10.3)."""
+    def found(now, *keys):
+        hook.store.open_event(
+            "health:exit", "health", "warning", "exit", {"en": "x", "fa": "x"},
+            now=now, parts=[{"key": k, "severity": "warning", "detail": {}}
+                            for k in keys])
+    T = 1000.0
+    found(T, "a")
+    note(hook, T)
+    hook.step(T)
+    found(T + 10, "a", "b")
+    found(T + 20, "a")
+    note(hook, T + 30)
+    hook.step(T + 30)
+    assert receiver.told == [("alert.opened", "health:exit")]
+    found(T + 40, "a", "c")
+    held = hook.store.open_events()
+    hook.note(held, hook.store.event_of, T + 41, hold=lambda _ev: True)
+    hook.step(T + 41)
+    assert len(receiver.told) == 1
+    note(hook, T + 50)
+    hook.step(T + 50)
+    assert receiver.told[1:] == [("alert.escalated", "health:exit")]
+
+
 def test_notes_that_cannot_be_read_at_the_start_are_not_lost(
         cfg, hook, receiver, monkeypatch):
     down(hook, "x", T0)

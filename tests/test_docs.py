@@ -54,7 +54,7 @@ def _unknown_options(capsys, text: str) -> list[str]:
         words = [command]
         # Their options are those of a subcommand.
         if command in ("peer", "logs-account", "activity", "ping",
-                       "user"):
+                       "user", "quiet"):
             words += re.findall(r"^\s*([a-z]+)", rest)[:1]
         if command == "api":
             words += re.findall(r"^\s*([a-z]+)\s+([a-z]+)", rest)[0]

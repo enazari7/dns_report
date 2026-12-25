@@ -22,6 +22,8 @@
     'lg.notRecording': ['Not recording', 'ثبت نمی‌شود'],
     'lg.stopped': ['Stopped at the limit', 'در حد متوقف شد'],
     'lg.starting': ['Starting', 'در حال شروع'],
+    'lg.planned': ['Planned work until %t: %r. Problems are recorded, but no message is sent.',
+      'کار برنامه‌ریزی‌شده تا %t: %r. مشکل‌ها ثبت می‌شوند، ولی پیامی فرستاده نمی‌شود.'],
     'lg.on': ['on %i', 'روی %i'],
     'lg.foundSockets': ['found from the addresses dnsdist answers on: %a', 'از آدرس‌هایی که dnsdist روی آن‌ها جواب می‌دهد پیدا شد: %a'],
     'lg.foundEnv': ['found from SMARTDNS_BIND_IPS: %a', 'از SMARTDNS_BIND_IPS پیدا شد: %a'],
@@ -477,6 +479,11 @@
   let LAST_BEAT = 0;
   function drawHeader() {
     if (!H) return;
+    if (STANDALONE) {
+      const w = H.planned, box = $('plannedBanner');
+      box.className = w ? 'banner note' : 'banner hidden';
+      patch(box, w ? t('lg.planned', { t: esc(shortTime(fullTime(w.until, false))), r: `<bdi>${esc(w.reason)}</bdi>` }) : '');
+    }
     const now = H.now;
     const lv = { recording: 'ok', capped: 'bad', failed: 'bad', off: 'off', stopped: 'off', starting: 'warn' }[H.state] || 'off';
     const isOp = H.role === 'operator';

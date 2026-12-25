@@ -86,12 +86,20 @@ SCHEMAS: Schema = {
         "generated_at": T, "server": ref("Server"),
         "health": obj({
             "verdict": ref("Level"), "failing": many(S),
+            "problems": many(ref("Problem")),
             "checks": {"type": "object", "additionalProperties": obj({
                 "level": ref("Level"), "summary": S, "ran_at": maybe(T)})}}),
         "services": many(ref("Service")), "ping": many(ref("PingTarget")),
         "resources": maybe(ref("Resources")), "peer": ref("Peer"),
         "activity_log": obj({"recording": B, "days_kept": I}),
+        "domains": maybe(ref("DomainList")),
+        "planned_work": maybe(ref("PlannedWork")),
         "open_alerts": I}),
+    "Problem": obj({
+        "id": S, "severity": S, "subject": S, "count": I,
+        "text": obj({"en": S, "fa": S})}),
+    "DomainList": obj({"names": I, "sha256": S, "names_sha256": S}),
+    "PlannedWork": obj({"since": T, "until": T, "reason": S}),
     "Health": obj({
         "verdict": ref("Level"),
         "checks": many(obj({
@@ -168,6 +176,8 @@ SCHEMAS: Schema = {
                                 "alert.resolved", "heartbeat", "test"]},
         "server": obj({"name": S, "public_ip": S, "version": S}),
         "sent_at": says("When it was first due. UTC, ISO-8601", T),
+        "planned_work_until": maybe(says(
+            "Somebody works on the server: no problem is told before", T)),
         "alert": maybe(ref("Alert"))}),
 }
 

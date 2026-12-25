@@ -27,6 +27,7 @@ from typing import Any
 from . import (
     __version__,
     addresses,
+    certs,
     comparisons,
     firewall,
     health,
@@ -36,6 +37,7 @@ from . import (
     peerapi,
     ping,
     pingset,
+    planned,
     references,
     resources,
     settings,
@@ -359,7 +361,11 @@ class AppState:
                       if cfg.history_enabled else NullStore())
         self.notifiers = (alertmod.build_notifiers(cfg)
                           if cfg.alerts_enabled else [])
-        self.webhook = webhooks.Webhook(cfg, self.store)
+        self.planned = planned.Planned(self.store)
+        self._work_seen = 0.0       # the end of the last planned work
+        self._showing = asyncio.Lock()
+        self.webhook = webhooks.Webhook(cfg, self.store, self.planned.now)
+        self.certificate = certs.Served(cfg)
         self.references = references.References(cfg, self.store)
         self.restarts = RestartLog(self.store, read_only)
         # A command looks once, so it says at once what it could not find out.
@@ -863,12 +869,26 @@ class AppState:
 
     async def _new_status(self) -> None:
         data = await self._bg(self._status_or_why, True)
-        self.status_cache = data
         if data.get("error"):
+            self.status_cache = data
             self._blind += 1
             raise RuntimeError(data["error"])
         self._blind = 0
-        await self.broadcaster.publish("status", data)
+        await self._show_status(data)
+
+    async def _show_status(self, data: dict | None = None) -> None:
+        """`data`, or the last one, with the planned work as it is now: it
+        may have begun while the rest was being looked at."""
+        async with self._showing:
+            work = await self._bg(self.planned.now)
+            data = {**(data or self.status_cache), "planned": work}
+            if data.get("ts") and not data.get("error"):
+                self.status_cache = data
+                await self.broadcaster.publish("status", data)
+
+    async def planned_changed(self) -> None:
+        """Every open page says so now, not at the next status."""
+        await self._show_status()
 
     async def _new_alerts(self) -> None:
         """From the status. That there is none is told only after some polls;
@@ -1027,6 +1047,7 @@ class AppState:
             "history": self.store.stats(),
             # The activity log (1.8.0). "logs" is the log files it reads.
             "activity": self._logs_summary(),
+            "planned": self.planned.now(),
             "alerts": {
                 "enabled": cfg.alerts_enabled,
                 "summary": self.alert_summary,
@@ -1197,12 +1218,14 @@ class AppState:
         findings = alertmod.evaluate(
             status, rate, self.last_peer_diff,
             problem_threshold=self.cfg.alerts_problem_threshold,
-            restarts_per_hour=self.cfg.alerts_restarts)
+            restarts_per_hour=self.cfg.alerts_restarts,
+            planned=self.planned.over())
         findings += self._peer_carried()
         findings += self._not_compared()
         findings += self._activity_findings()
         findings += alertmod.rule_webhook(self.webhook.failing())
         findings += alertmod.rule_tokens(self._tokens.ending(), time.time())
+        findings += alertmod.rule_certificate(self.certificate.ending())
         if status.get("error"):
             # Nothing of what the status tells is known now, so what was
             # found before stands.
@@ -1234,7 +1257,9 @@ class AppState:
             out.add("dnsdist:dns")
         young = time.monotonic() - self._started_mono < (
             health.WINDOW_MINUTES * 60)
-        if young and (rate.get("conns") or 0) < alertmod.MIN_CONNS:
+        # Planned work is only just over, and its own time does not count.
+        short = rate.get("minutes", math.inf) < health.WINDOW_MINUTES
+        if (young or short) and (rate.get("conns") or 0) < alertmod.MIN_CONNS:
             out.add("traffic:problem_rate")
         return frozenset(out)
 
@@ -1295,18 +1320,50 @@ class AppState:
         event that never clears teaches people to ignore the badge.
         """
         try:
-            rate = self.store.problem_rate(minutes=15)
+            quiet = self.planned.now() is not None
+            hold, minutes = self._after_work(quiet)
+            rate = {**self.store.problem_rate(minutes=minutes),
+                    "minutes": minutes}
             findings = self._findings(status, rate)
             self.alert_summary = alertmod.reconcile(
                 self.store, findings, role=self.cfg.health_role)
-            self.webhook.note(self.store.open_events(), self.store.event_of)
+            # What the webhook is not asked to note, it tells at the next
+            # look for which it is, if it is still true then.
+            if not quiet:
+                self.webhook.note(self.store.open_events(),
+                                  self.store.event_of, hold=hold)
             if self.notifiers:
                 self.alert_summary.update(alertmod.dispatch(
                     self.store, self.notifiers,
                     lang=self.cfg.language,
-                    min_severity=self.cfg.alerts_min_severity))
+                    min_severity=self.cfg.alerts_min_severity, quiet=quiet,
+                    ends_since=self.planned.held_since(
+                        alertmod.ENDS_KEPT_S), hold=hold))
         except Exception as exc:  # noqa: BLE001 - alerting must never kill the poller
             self.alert_summary = {"error": str(exc)}
+
+    def _after_work(self, quiet: bool) -> tuple[
+            Callable[[dict], bool], float]:
+        """What must not be told yet, because it may only be left over from
+        planned work, and how many minutes back the failed connections count.
+        Most rules look at now. A health check stands until its next run, so
+        those that found something run again at once; the share of failed
+        connections looks back."""
+        over = None if quiet else self.planned.over()
+        ago = time.time() - over["ended"] if over else math.inf
+        if ago >= 1200:                 # over() knows none that is still to end
+            return lambda _ev: False, 15
+        if self._work_seen != over["ended"]:
+            self._work_seen = over["ended"]
+            self.health.again()
+
+        def hold(ev: dict) -> bool:
+            kind, _, check = ev["fingerprint"].partition(":")
+            if kind == "health":
+                return self.health.decided_at(
+                    check.partition(":")[0]) < over["ended"]
+            return ev["fingerprint"] == "traffic:problem_rate" and ago < 600
+        return hold, max(5.0, ago / 60 - 5)
 
     def _close_only(self, status: dict) -> None:
         """Alerts are off: nothing new is opened, but what was opened before
@@ -1316,7 +1373,9 @@ class AppState:
                 alertmod.reconcile(self.store, self._findings(
                     status, self.store.problem_rate(minutes=15)),
                     open_new=False, role=self.cfg.health_role)
-            self.webhook.note(self.store.open_events(), self.store.event_of)
+            if not self.planned.now():
+                self.webhook.note(self.store.open_events(),
+                                  self.store.event_of)
         except Exception as exc:  # noqa: BLE001 - must never kill the poller
             print(f"events: {exc}", flush=True)
 

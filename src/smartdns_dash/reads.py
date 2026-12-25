@@ -127,10 +127,17 @@ class Reads:
     def events(self, limit: int = 100, open_only: bool = False) -> dict:
         limit = max(1, min(int(limit), 500))
         state = self.state
+        now = state.store.open_events()
+        recent = [] if open_only else state.store.recent_events(limit)
+        shown = {e["fingerprint"] for e in now + recent}
         return {
             "enabled": self.cfg.alerts_enabled,
-            "open": state.store.open_events(),
-            "recent": [] if open_only else state.store.recent_events(limit),
+            "open": now,
+            "recent": recent,
+            # By fingerprint: also those of earlier times.
+            "notes": {k: v for k, v in state.store.notes().items()
+                      if k in shown},
+            "planned": state.planned.now(),
             "summary": state.alert_summary,
             "notifiers": [n.name for n in state.notifiers if n.enabled()],
             "min_severity": self.cfg.alerts_min_severity,

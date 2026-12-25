@@ -111,6 +111,7 @@ class HealthCenter:
         # A scheduled round that found the run taken: (check, when it was
         # due), run at the next look.
         self._owed: dict[str, tuple[Check, float]] = {}
+        self._again = 0.0                       # see again()
         self.ping_errors: Callable[[], dict] = dict
         self.ping_live: Callable[[], dict] = dict
         self.references = References(cfg, store)
@@ -171,6 +172,15 @@ class HealthCenter:
         """The role has changed, and with it what is expected."""
         self._next = dict.fromkeys(self._next, 0.0)
 
+    def again(self) -> None:
+        """Those that found something before now run at the next look."""
+        self._again = time.time()
+
+    def decided_at(self, check: str) -> float:
+        """When this one was last able to tell."""
+        r = self.results.get(check)
+        return (_decided_at(r) if r else None) or 0.0
+
     def poll(self) -> bool:
         """Run what is due, and what has changed since it last looked (its
         config, say: a fix should not wait an hour). True if something ran."""
@@ -179,6 +189,11 @@ class HealthCenter:
         # Owed from a round that found the run taken, unless it has run since.
         due += [c for c, at in self._owed.values() if c not in due
                 and (self.results.get(c.id) or {}).get("ran_at", 0) < at]
+        if self._again > now:                   # the clock was put back
+            self._again = 0.0
+        due += [c for c in self.checks() if c not in due
+                and _standing(self.results.get(c.id) or {})
+                and self.results[c.id].get("ran_at", 0) < self._again]
         due += [c for c in self.checks() if c not in due and c.changed
                 and self._changed(c)]
         if not due:

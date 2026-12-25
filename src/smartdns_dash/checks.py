@@ -427,6 +427,8 @@ def server(look: Look) -> Result:
     cfg = look.cfg
     problems: list[Problem] = []
     details: list[str | Msg] = []
+    data: dict = {}
+
     def of(used: float, whole: float) -> Msg:
         """(3.2 / 7.8 GB): sizes as everywhere in the page."""
         u, w = i18n.size(used), i18n.size(whole)
@@ -473,8 +475,16 @@ def server(look: Look) -> Result:
         judge(f"disk:{d['path']}", f"Disk {d['path']}",
               f"دیسک {_ltr(d['path'])}",
               d["percent"], cfg.health_disk_percent,
-              of(d['used'], d['size']), 1,
-              "du -xh --max-depth=2 /var/log | sort -h | tail")
+              of(d['used'], d['size']), 1, WHAT_IS_BIG)
+        # The days it is judged by must all be after the log had its size.
+        # Not known yet, after an update: as if it had grown until now.
+        key, grows = f"log_grew:{d['path']}", _log_grows_yet(look, d)
+        if grows is not None:
+            data[key] = look.now if grows else look.previous.get(key, look.now)
+        settled = grows is None or (
+            look.now - data[key] >= (resources.GREW_DAYS + 1) * 86400)
+        if settled and (d["percent"] or 0) < cfg.health_disk_percent:
+            problems += _fills_up(look, d)
     ct = resources.conntrack()
     if ct:
         judge("conntrack", "Connection table", "جدول اتصال‌ها (conntrack)",
@@ -484,7 +494,62 @@ def server(look: Look) -> Result:
               "sysctl net.netfilter.nf_conntrack_max")
     return _judged(problems, M(
         "Memory, disk and the connection table have room.",
-        "حافظه، دیسک و جدول اتصال‌ها جا دارند."), details)
+        "حافظه، دیسک و جدول اتصال‌ها جا دارند."), details, data)
+
+
+WHAT_IS_BIG = "du -xh --max-depth=2 /var/log | sort -h | tail"
+# Said so many days before a disk is full; and once said, until it is so many
+# more, so that it does not come and go.
+FULL_SOON, FULL_LATER = 14, 17
+
+
+def _fills_up(look: Look, d: dict) -> list[Problem]:
+    """Not over its limit yet, but it will be full soon."""
+    got = resources.full_in(look.sampler.store, "disk_root" if d["path"] == "/"
+                            else "disk_log", look.now)
+    key = f"fills:{d['path']}"
+    said = any(p["key"] == key for p in look.standing)
+    if not got or got[0] > (FULL_LATER if said else FULL_SOON):
+        return []
+    days, rate = max(1, round(got[0])), f"{got[1]:.1f}"
+    s = "" if days == 1 else "s"
+    path = _ltr(d["path"])
+    return [Problem(
+        key, "warning", f"Disk {d['path']}",
+        M(f"Disk {d['path']} will be full in about {days} day{s} if it goes "
+          f"on growing as in the last {resources.GREW_DAYS} days ({rate}% a "
+          "day or more).",
+          f"اگر دیسک {path} مثل {i18n.fa(resources.GREW_DAYS)} روز گذشته رشد "
+          f"کند (روزی {i18n.fa(rate)}٪ یا بیشتر)، حدود {i18n.fa(days)} روز "
+          "دیگر پر می‌شود."),
+        M(f"Disk {d['path']} full in about {days} day{s}",
+          f"دیسک {path} حدود {i18n.fa(days)} روز دیگر پر می‌شود"),
+        fix=WHAT_IS_BIG)]
+
+
+def _log_grows_yet(look: Look, d: dict) -> bool | None:
+    """The activity log grows until it has the days it is meant to keep, and
+    then no more. While it does, on this disk, and there is room for all of
+    it, its growth says nothing of the end. None: it is not on this disk, or
+    does not fit on it, and then its growth is what counts."""
+    cfg = look.cfg
+    if not cfg.activity_enabled:
+        return None
+    from .activity import overview
+    try:
+        if os.stat(cfg.activity_dir).st_dev != d["device"]:
+            return None
+        h = overview.header(cfg, look.now)
+    except OSError:
+        return None
+    settled = h["plan"]["steady_bytes"]
+    if settled is None:                 # before its first whole day
+        return True
+    more = settled - h["disk"]["used"]
+    # `settled` counts today as a whole day, and each day begins empty.
+    if more <= max(0.05 * settled, 1.1 * h["rate"]["hot"]):
+        return False
+    return True if d["used"] + more < 0.95 * d["size"] else None
 
 
 SELF_CPU, SELF_MEM = 30, 70             # percent of what systemd allows it

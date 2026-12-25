@@ -750,7 +750,7 @@ def live_of(prober: Prober | None) -> dict[str, list[Minute]]:
     return {k: list(v) for k, v in list(prober.minutes.items())}
 
 
-def _rows(t: Target, store, live: dict, since: float,
+def rows_of(t: Target, store, live: dict, since: float,
           now: float) -> list[tuple[int, bytes]]:
     """What is kept of a target since then, with the prober's minutes: the
     one that is not over yet, and all of them without a history. Nothing
@@ -785,7 +785,7 @@ def series(cfg, store, prober: Prober | None, hours: int,
     live = live_of(prober)
     lines = {}
     for t in cfg.ping_targets:
-        rows = _rows(t, store, live, first, now)
+        rows = rows_of(t, store, live, first, now)
         lines[t.slot] = {
             "stats": numbers(array("H", b"".join(b for _, b in rows))),
             "series": buckets(rows, first, int(now) + 60, step)}
@@ -840,7 +840,7 @@ def levels(cfg, store, now: float, live: dict | None = None,
     for t in cfg.ping_targets:
         if not t.enabled:
             continue
-        rows = _rows(t, store, live or {}, now - KEEP_MINUTES * 60, now)
+        rows = rows_of(t, store, live or {}, now - KEEP_MINUTES * 60, now)
         hour = array("H", b"".join(b for ts, b in rows if ts > now - 3600))
         out.append((t, state_of(t, rows, now, (errors or {}).get(t.key)),
                     numbers(hour)))

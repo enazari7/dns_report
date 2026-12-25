@@ -527,7 +527,8 @@ yet. Nothing else is.
 
 ### `GET /api/events?limit=&open_only=` — session
 
-`{enabled, open, recent, summary, notifiers, min_severity}`. Each event has
+`{enabled, open, recent, summary, notifiers, min_severity, notes, planned}`. Each
+event has
 `fingerprint`, `kind`, `severity`, `subject`, `detail_en`, `detail_fa`,
 `started_at`, `last_seen`, `resolved_at`, `occurrences`, `acked_at`, and `parts`
 as in `/api/overview`.
@@ -546,6 +547,40 @@ failed connections) stays at 1; its duration is `last_seen - started_at`.
 ### `POST /api/events/ack` — operator, CSRF
 
 `{"id": 12}`. Marks an event seen; it stays open.
+
+### `GET /api/events/before?id=` — session (since 1.10.3)
+
+The hour before a problem: `{id, from, until, changes, starts, off, problems,
+ping, changes_known, more}`. `changes` are rows of the audit log that changed
+something, `starts` are service starts, `off` is when the dashboard itself was not
+running, `ping` is `{slot, label, from, until, lost, sent}` for each time in which
+a target lost packets. `changes_known` is false for a problem that is older
+than what is kept of changes, starts and pings (14 days). `more`: there was more than the 100 of each kind that are given.
+
+### `POST /api/events/note` — operator, CSRF (since 1.10.3)
+
+`{"id": 12, "text": "The cable."}`, at most 1000 characters. The answer has the
+`id` of the note. `/api/events` gives `notes` by the `fingerprint` of the problem,
+the newest first, so those of an earlier time are there when it comes back. At
+most 50 for one kind of problem are kept, for a year. The audit log says that a
+note was written, not what it says.
+
+### `POST /api/events/note/remove` — operator, CSRF (since 1.10.3)
+
+`{"id": 3}`: the id of the note.
+
+### `POST /api/planned` — operator, CSRF (since 1.10.3)
+
+`{"minutes": 30, "reason": "new kernel"}`: from now on, for 1 to 240 minutes,
+problems are recorded and nobody is told. While one is going on, this gives it
+another end and reason, never later than 4 hours after its beginning; with 0
+minutes its end stays as it is. The answer,
+`/api/status` and `/api/events` have it as
+`planned: {started, until, reason, by}`, or `null`.
+
+### `POST /api/planned/end` — operator, CSRF (since 1.10.3)
+
+Ends it now. What is still wrong is told.
 
 ### `GET /api/audit?limit=&action=&who=` — session
 

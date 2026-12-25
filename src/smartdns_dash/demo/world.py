@@ -448,6 +448,7 @@ def seed_history(path: str, allowed: list[str], clients: int, rate: float,
             store.open_event(f.fingerprint, f.kind, f.severity, f.subject,
                              f.detail, now=start)
             store.close_event(f.fingerprint, now=end)
+    _seed_before(store, incident[0])
     _seed_audit(store, now)
     _seed_samples(store, now, min(days, 7), rng)
     _seed_runs(store, now, days)
@@ -461,6 +462,24 @@ def seed_history(path: str, allowed: list[str], clients: int, rate: float,
             "data": {"public": "198.51.100.77", "google": "198.51.100.41",
                      "answered": ["public", "google"], "changed": {}}}))
     store.close()
+
+
+def _seed_before(store, incident: float) -> None:
+    """What stands under the past incidents: a note, and an hour before."""
+    for ev in store.recent_events():
+        if ev["kind"] == "service":
+            store.add_note(ev, "admin", "It did not start after the upgrade: "
+                           "a typing error in its configuration.\n"
+                           "dnsdist --check-config shows the line.",
+                           now=ev["started_at"] + 900)
+        else:
+            store.add_note(ev, "admin", "The provider of the tunnel had "
+                           "packet loss. It went away by itself.",
+                           now=ev["started_at"] + 3600)
+    store.audit("admin", "add", "applied", "cdn.newgame.example",
+                actor_ip="127.0.0.1", now=incident - 2400)
+    store.note_start("sniproxy", "demo-1", incident - 86400, True)
+    store.note_start("sniproxy", "demo-2", incident - 2395, True)
 
 
 def _seed_audit(store, now: float) -> None:

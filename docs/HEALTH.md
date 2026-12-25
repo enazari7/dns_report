@@ -40,6 +40,18 @@ it. If another one joins, the event is reported again.
 The panel shows a failure from its first run on. Events go through the same
 delivery as all others ([alerts] in the config).
 
+The dashboard's own HTTPS certificate is watched outside the checks (since 1.10.3):
+a warning 14 days before it ends, for a short one in the last quarter of its life,
+and once more when it has ended. It is the one that is being served: a newer file
+helps only after a restart of the dashboard, and the warning says so.
+
+During **planned work** (since 1.10.3; **History → Problems**, or
+`smartdns-dashboard quiet begin MINUTES --reason TEXT`) all of this goes on and is
+recorded, but no message is sent. It ends by itself after 4 hours at the latest.
+What is still wrong then is told. Restarts of the time of the work do not count any
+more, the checks that found something run again first, and the share of failed
+connections is judged from 10 minutes after it on, without those of the work.
+
 ---
 
 ## The checks
@@ -82,7 +94,11 @@ read once; the first run only notes where the file ends.
 
 **Server resources.** CPU, memory, the disks of `/` and `/var/log`, and the
 kernel's connection table, all from `/proc` and `statvfs`. Memory, disk and the
-connection table are critical from 97% on.
+connection table are critical from 97% on. Since 1.10.3 a disk below its limit is a
+warning too when it grew on each of the last three days and would be full in 14
+days at the slowest of these three. Under four days of measurements nothing is
+said. The activity log is left out while it is still filling the days it keeps and
+there is room for them, and for four days after that.
 
 **This dashboard.** A warning if it used more than 30% of its CPU quota or held
 more than 70% of its memory limit for 10 minutes. Copies of files that the

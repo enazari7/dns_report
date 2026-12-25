@@ -40,6 +40,7 @@ from . import (
     peer_routes,
     peerapi,
     ping,
+    problems_api,
     resources,
     settings_api,
     shortcache,
@@ -1691,6 +1692,7 @@ def create_app(cfg: Config) -> FastAPI:
     users_api.register(app, cfg, state, guards, people)
     tokens = app.state.tokens = systems.Tokens(cfg)
     systems_api.register(app, cfg, state, guards, tokens)
+    problems_api.register(app, cfg, state, guards)
     ask_api = apiv1.register(app, cfg, state, tokens, client_addr, over_https)
     peer_routes.register(app, cfg, state, client_addr)
     activity_routes.register(app, cfg, state, session_of, actor, require_csrf)

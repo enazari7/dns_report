@@ -394,9 +394,11 @@
     <div class="toolbar">
       <h2><span data-i18n="tab.events"></span> {{ help('helpEvents') }}</h2>
       <span id="evMeta" class="meta"></span>
+      {% if role != 'viewer' %}<button id="plannedOpen" class="ghost" data-planned="open" aria-controls="plannedForm" aria-expanded="false" data-i18n="pw.open"></button>{% endif %}
       <span id="evAt" class="meta end read-at"></span>
       <button id="evReload" class="ghost" data-i18n="btn.reload">Reload</button>
     </div>
+    {% if role != 'viewer' %}<form id="plannedForm"></form>{% endif %}
     <p class="hint help-text hidden" id="helpEvents" data-i18n="events.help"></p>
   </div>
   <div class="card">

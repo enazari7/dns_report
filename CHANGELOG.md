@@ -4,6 +4,49 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.10.3]
+
+What to do with a problem: what happened before it, what was written about it, and
+quiet while somebody works on the server.
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`.
+Nothing changes in dnsdist, unbound or sniproxy, and there are no new config keys.
+**Going back to 1.10.2** works; the history file gets one table and one column that
+it ignores.
+End planned work first: 1.10.2 does not know it and sends its messages at once.
+
+### Problems
+- **"What happened before?"** under each problem shows the hour before it in one
+  list: what was changed on this dashboard, services that were started, other
+  problems, lost pings, and when the dashboard itself was off. It costs nothing until
+  somebody opens it.
+- **Notes** on a problem: who looks at it, what it was, what helped. They are shown
+  again when the same problem comes back. Admins write and remove them, viewers read
+  them.
+- **Planned work:** for 30 minutes to 4 hours problems are recorded and shown, but no
+  message is sent (the journal still says what begins). It needs a reason, ends by
+  itself, stands on every page and is in the audit log. What is still wrong when it
+  ends is told then, and so is the end of a problem that was told before. What the
+  work itself left behind, such as three restarts, is not. Also as
+  `smartdns-dashboard quiet begin 30 --reason "new kernel"`, `quiet end`, `quiet show`.
+
+### Warnings before something ends
+- The dashboard's own HTTPS certificate: 14 days before it ends (a short one: in the
+  last quarter of its life), and once more when it has. It also says when a newer one
+  is in the file already and only a restart is missing.
+- A disk that has grown every day for three days and will be full in about 14 days.
+  The activity log is left out while it is still filling the days it keeps.
+
+### API
+- `/status` says more, so that one question a minute is enough for a page about many
+  servers: the problems in words (English and Persian), a fingerprint of the domain
+  list and of its names, and planned work.
+- Every webhook message has `planned_work_until`.
+
+### Messages
+- A problem that gets worse and is over before that could be told still has its end
+  told, if its beginning was. One that is as before again is not told a second time.
+
 ## [1.10.2]
 
 The API, the webhook and the reference servers, before other systems depend on

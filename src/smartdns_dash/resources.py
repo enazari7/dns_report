@@ -336,6 +336,31 @@ class Sampler:
                     "cores": os.cpu_count()}}
 
 
+# A disk is said to fill up when it grew in each of so many days.
+GREW_DAYS = 3
+
+
+def full_in(store, field: str, now: float) -> tuple[float, float] | None:
+    """(days until the disk is full, percent a day), if it goes on like this;
+    None if it does not grow, or that is not known.
+
+    A whole day is compared with the whole day before it, so what grows and
+    is rotated away each night is no growth; and the slowest of the last
+    GREW_DAYS counts, so one big copy is none either."""
+    days: list[list[float]] = [[] for _ in range(GREW_DAYS + 1)]
+    for r in store.samples(now - len(days) * 86400, 3600, (field,)):
+        ago = int((now - r["ts"]) // 86400)
+        if r[field] is not None and 0 <= ago < len(days):
+            days[ago].append(r[field])
+    if any(len(d) < 18 for d in days):          # hours of each day
+        return None
+    mean = [sum(d) / len(d) for d in days]
+    grew = min(a - b for a, b in zip(mean, mean[1:], strict=False))
+    if grew <= 0:
+        return None
+    return max(0.0, 100 - days[0][-1]) / grew, grew
+
+
 def averaged(rows: list[dict], step: int,
              fields: tuple[str, ...] = FIELDS) -> list[dict]:
     groups: dict[int, list[dict]] = {}

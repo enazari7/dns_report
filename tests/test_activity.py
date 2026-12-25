@@ -583,6 +583,20 @@ def test_the_logs_account_sees_the_log_and_nothing_else(seeded):
         assert exp - time.time() < 2 * 3600 + 5
 
 
+def test_planned_work_is_on_the_logs_accounts_page_too(seeded):
+    with _app(seeded) as c:
+        _login(c, *LOGS)
+        assert 'id="plannedBanner"' in c.get("/").text
+        assert c.get("/api/activity/header").json()["planned"] is None
+        c.app.state.dash.planned.begin(30, "a new kernel", "ann")
+        got = c.get("/api/activity/header").json()["planned"]
+        assert got.pop("until") > time.time() and got == {
+            "reason": "a new kernel"}
+        for path in ("/api/planned", "/api/planned/end",
+                     "/api/events/note"):
+            assert c.post(path, headers=c.h, json={}).status_code == 403
+
+
 def test_the_operator_has_the_whole_place(seeded):
     with _app(seeded) as c:
         _login(c, *ADMIN)
