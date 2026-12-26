@@ -402,7 +402,9 @@ def _serve(cfg, undone: dict | None = None) -> int:
         again = False
 
         def handle_exit(self, sig, frame):
-            app.state.dash.broadcaster.close()
+            # Not from here: the signal may come while a stream is about to
+            # wait on its queue, and what is put there then wakes nobody.
+            app.state.dash.in_loop(app.state.dash.broadcaster.close)
             super().handle_exit(sig, frame)
 
         def start_again(self):

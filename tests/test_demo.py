@@ -299,7 +299,26 @@ def test_stopping_removes_every_file_and_the_pretend_proxy():
     assert not os.path.exists(d.root)
 
 
-def test_one_signal_stops_the_server_while_a_page_is_open(wait_for):
+# The demo, with the signal in the moment between the stream's look at its empty
+# queue and its waiting on it. What the signal's handler puts there itself wakes
+# nobody, and the stream looks again only after 15 seconds.
+BETWEEN = """
+import runpy, signal, sys
+from smartdns_dash import state
+real = state._Stream._get_loop
+def looked(self):
+    state._Stream._get_loop = real
+    signal.raise_signal(signal.SIGTERM)
+    return real(self)
+state._Stream._get_loop = looked
+sys.argv[0] = "smartdns_dash"
+runpy.run_module("smartdns_dash", run_name="__main__")
+"""
+
+
+@pytest.mark.parametrize("start", [["-m", "smartdns_dash"], ["-c", BETWEEN]],
+                         ids=["any-time", "about-to-wait"])
+def test_one_signal_stops_the_server_while_a_page_is_open(wait_for, start):
     """The live stream never ends by itself, so a browser tab left open used
     to keep the process alive until systemd killed it."""
     with socket.socket() as s:
@@ -307,7 +326,7 @@ def test_one_signal_stops_the_server_while_a_page_is_open(wait_for):
         port = s.getsockname()[1]
     base = f"http://127.0.0.1:{port}"
     proc = subprocess.Popen(
-        [sys.executable, "-m", "smartdns_dash", "demo", "--port", str(port)],
+        [sys.executable, *start, "demo", "--port", str(port)],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         def answers():
@@ -327,7 +346,8 @@ def test_one_signal_stops_the_server_while_a_page_is_open(wait_for):
         hello = json.loads(stream.readline().decode().split("data: ", 1)[1])
         assert hello["version"] == __version__
 
-        proc.send_signal(signal.SIGTERM)
+        if start[0] == "-m":            # the other one sends it itself
+            proc.send_signal(signal.SIGTERM)
         assert proc.wait(timeout=8) == 0
     finally:
         proc.kill()
