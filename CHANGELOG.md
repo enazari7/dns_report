@@ -4,6 +4,21 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.11.2]
+
+One fix: stopping the dashboard while a page is open.
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`.
+Nothing changes in dnsdist, unbound or sniproxy, in the format of `domains.txt`, and
+there are no new config keys.
+**Going back to 1.11.1** works.
+
+### Fixed
+- Stopping or restarting the dashboard rarely took up to 15 seconds longer when a page
+  was open: a signal that came just as the page's live connection began to wait was
+  noticed only at its next look. Nothing was lost by it, and DNS and the proxy never
+  waited for it.
+
 ## [1.11.1]
 
 Fixes only: a failed restart, the disk warning, and what other systems read.
