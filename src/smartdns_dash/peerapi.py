@@ -62,6 +62,17 @@ MIN_VERSION = "1.6.0"
 # empty, a big cut only when confirmed) and its event call: 1.7.0. Older
 # versions would take the file with fewer checks.
 SYNC_MIN_VERSION = "1.7.0"
+
+# From here on a list with the same active names is only written there. One
+# before it restarts its services with every write.
+SAME_NAMES_VERSION = "1.11.0"
+
+
+def restarts_always(test: dict) -> bool:
+    """`test`: of the other server, as test() below or peer.test gives it.
+    Over SSH the script comes from here."""
+    return test.get("method") != "ssh" and version_tuple(
+        str(test.get("version") or "")) < version_tuple(SAME_NAMES_VERSION)
 # Requests from one address in RATE_PER_S seconds.
 RATE = 120
 RATE_PER_S = 60
@@ -706,6 +717,7 @@ def apply(link: Link, content: str, old_sha256: str, action: str,
     out["differs"] = bool(got.get("differs"))
     out["state"] = got.get("state") or "unknown"
     out["rolled_back"] = bool(got.get("rolled_back"))
+    out["names_same"] = bool(got.get("names_same"))
     err = got.get("error")
     out["error"] = (err if isinstance(err, dict) and "en" in err
                     else str(err) if err else None)

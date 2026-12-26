@@ -602,7 +602,13 @@ def register(app: FastAPI, cfg: Config, state: AppState, tokens: Tokens,
             "planned_work": work(),
             "activity_log": {"recording": bool(log.get("recording")),
                              "days_kept": log.get("days_kept") or 0},
-            "open_alerts": len(state.store.open_events())}
+            "open_alerts": open_alerts()}
+
+    def open_alerts() -> int | None:
+        try:
+            return len(state.store.open_events(strict=True))
+        except store.Unreadable:
+            return None
 
     @app.get(PREFIX + "server")
     async def v1_server(request: Request):
@@ -687,15 +693,29 @@ def register(app: FastAPI, cfg: Config, state: AppState, tokens: Tokens,
             raise ApiError(422, "query", "since is the `next` of an answer.")
         at = float(m[2]) if m[2] else int(m[1]) / 1000
         told = int(m[3]) if m[3] else None
+        whole = int(m[1] or 0)
+        if at > time.time() + 300:
+            # Of when this server's clock was wrong: from now on, or nothing
+            # would have changed until that time comes.
+            at = time.time()
+            whole, told, since = int(at * 1000), None, "now"
 
         def make() -> dict:
-            rows = state.store.events_changed(at, limit, told)
+            try:
+                rows = state.store.events_changed(at, limit, told)
+                still = state.store.open_events(strict=True)
+            except store.Unreadable:
+                raise ApiError(503, "history", (
+                    "The history of this server cannot be read now: what is "
+                    "wrong is not known." if cfg.history_enabled else
+                    "The history of this server is switched off: no problem "
+                    "is written down."), 60) from None
             last = changed_at(rows[-1]) if rows else at if m[2] else 0
             # From a little before the last one: two changes at the same
             # moment are not told in the order they are written.
             after = f"{last!r}-{rows[-1]['id']}" if len(rows) == limit \
-                else str(max(int(m[1] or 0), int((last - 5) * 1000)))
-            return {"open": [alert(e) for e in state.store.open_events()],
+                else str(max(whole, int((last - 5) * 1000)))
+            return {"open": [alert(e) for e in still],
                     "changed": [alert(e) for e in rows], "next": after}
         return await quick(request, ("alerts", since, limit), make)
 

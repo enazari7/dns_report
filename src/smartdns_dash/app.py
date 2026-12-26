@@ -282,7 +282,7 @@ def create_app(cfg: Config) -> FastAPI:
         and passes plain HTTP on. What carries no X-Forwarded-For came straight
         to our port, also from the proxy's address: a browser would drop a
         Secure cookie there, and nobody could log in."""
-        if serving_https or request.url.scheme == "https":
+        if serving_https or request.scope["scheme"] == "https":
             return True
         return (cfg.behind_proxy and "x-forwarded-for" in request.headers
                 and request.headers.get("x-forwarded-proto", "https")
@@ -666,8 +666,9 @@ def create_app(cfg: Config) -> FastAPI:
 
     # -- groups --------------------------------------------------------
     @app.get("/api/groups")
-    def api_groups(sess: dict = Depends(require_session)):
-        return reads.groups()
+    async def api_groups(sess: dict = Depends(require_session)):
+        return await shown(sess, "domains",
+                           await asyncio.to_thread(reads.groups))
 
     # -- history, charts, events ---------------------------------------
     @app.get("/api/history")
@@ -963,8 +964,9 @@ def create_app(cfg: Config) -> FastAPI:
             asked, reads.client, client_ip, limit))
 
     @app.get("/api/domains")
-    def api_domains(sess: dict = Depends(require_session)):
-        return reads.domains()
+    async def api_domains(sess: dict = Depends(require_session)):
+        return await shown(sess, "domains",
+                           await asyncio.to_thread(reads.domains))
 
     @app.get("/api/lookup")
     async def api_lookup(name: str, sess: dict = Depends(require_session),
@@ -1065,6 +1067,14 @@ def create_app(cfg: Config) -> FastAPI:
             raise HTTPException(400, await shown(
                 sess, "error", i18n.peer_failed(exc))) from None
 
+    def as_shown(plan: dom.Plan) -> dict:
+        """A plan for this server. One that restarts nothing says so if the
+        services still wait for an earlier change."""
+        old = (state.status_cache or {}).get("staleness") or {}
+        if plan.ok and plan.names_same and old.get("stale"):
+            plan.warnings.append(i18n.STILL_UNREAD)
+        return plan.to_dict()
+
     # -- guarded write path --------------------------------------------
     @app.post("/api/domains/preview")
     async def api_preview(request: Request,
@@ -1096,6 +1106,11 @@ def create_app(cfg: Config) -> FastAPI:
             plan = await asyncio.to_thread(
                 dom.build_tag_plan, cfg.domains, target,
                 (body.get("group") or "").strip())
+        elif action == "move":
+            plan = await asyncio.to_thread(
+                dom.build_move_plan, cfg.domains, body.get("names") or [],
+                body.get("group"))
+            target = plan.target
         elif action == "dedupe":
             plan = await asyncio.to_thread(dom.build_dedupe_plan, cfg.domains)
             target = plan.target
@@ -1120,7 +1135,7 @@ def create_app(cfg: Config) -> FastAPI:
                 state.store.audit, who, f"preview:{action}", "refused",
                 target, actor_ip=ip,
                 detail=" | ".join(i18n.pick(b) for b in plan.blockers)[:2000])
-        payload = plan.to_dict()
+        payload = as_shown(plan)
         payload["restart_units"] = cfg.restart
         payload["update_script"] = cfg.update_script
         payload["backup_dir"] = cfg.backup_dir
@@ -1132,6 +1147,11 @@ def create_app(cfg: Config) -> FastAPI:
         if cfg.peer_enabled and action == "dedupe":
             payload["peer_reminder"] = i18n.DEDUPE_ONE_SERVER
         return payload
+
+    def what_came(result: dict) -> str:
+        """For the audit log: what went wrong, or that nothing restarted."""
+        return i18n.pick(result.get("error") or (
+            i18n.NAMES_SAME if result.get("names_same") else ""))
 
     def written_here(result: dict) -> None:
         """After a write to this server's list alone (or one that began):
@@ -1184,13 +1204,13 @@ def create_app(cfg: Config) -> FastAPI:
             "action": plan.action, "target": plan.target,
             "ok": result["ok"], "backup": result.get("backup"),
             "error": result.get("error"), "by": who,
-        })
+        }, result)
         await asyncio.to_thread(
             state.store.audit,
             who, plan.action, "applied" if result["ok"] else "failed",
             plan.target, actor_ip=ip,
-            detail=i18n.pick(result.get("error")) if result.get("error") else "",
-            diff=plan.diff, backup=result.get("backup") or "")
+            detail=what_came(result), diff=plan.diff,
+            backup=result.get("backup") or "")
         written_here(result)
         result["plan"] = plan.to_dict()
         # Applying to both servers is /api/domains/apply-both, not a flag here.
@@ -1344,10 +1364,11 @@ def create_app(cfg: Config) -> FastAPI:
                 "action": f"{plan.action} (both)", "target": plan.target,
                 "ok": out["ok"], "error": out.get("error"), "by": who,
                 "backup": (out.get("local") or {}).get("backup"),
-            })
+            }, out.get("local"))
         detail = (i18n.pick(out["peer"].get("error"))
                   if outcome == "peer-failed"
-                  else i18n.pick(out["error"]) if out["error"] else "")
+                  else i18n.pick(out["error"]) if out["error"]
+                  else what_came(out["local"] or {}))
         await asyncio.to_thread(
             state.store.audit, who, action, outcome, plan.target, actor_ip=ip,
             detail=detail[:2000], diff=plan.diff,
@@ -1408,6 +1429,7 @@ def create_app(cfg: Config) -> FastAPI:
                         file_sha256=hashlib.sha256(here).hexdigest(),
                         peer_sha256=there_sha, shrink=info["shrink"],
                         rendered=source.decode("utf-8", "surrogateescape"),
+                        names_same=dom.same_names(target, source),
                         diff=info["diff"][:200000])
         if info["same"]:
             plan.blockers.append(i18n.SYNC_SAME)
@@ -1417,6 +1439,8 @@ def create_app(cfg: Config) -> FastAPI:
             plan.ok = True
             if info["shrink"]:
                 plan.warnings.append(i18n.sync_shrink(info))
+            if info["cut"]:
+                plan.warnings.append(i18n.diff_cut(info["cut"]))
         who, ip = actor(sess, request)
         if plan.ok:
             state.plans.put(plan)
@@ -1425,7 +1449,13 @@ def create_app(cfg: Config) -> FastAPI:
                 state.store.audit, who, "preview:sync", "refused", name,
                 actor_ip=ip, detail=" | ".join(
                     i18n.pick(b) for b in plan.blockers)[:2000])
-        return {**plan.to_dict(), "direction": direction,
+        asked = (await asyncio.to_thread(state.check_peer)
+                 if plan.ok and plan.names_same and direction == "push"
+                 else {})
+        return {**(as_shown(plan) if direction == "pull"
+                   else plan.to_dict()), "direction": direction,
+                "restarts_always": bool(asked.get("restarts_always")),
+                "their_version": asked.get("version"),
                 "here": cfg.display_name, "there": cfg.peer_name,
                 "start": info["start"], "stop": info["stop"],
                 "other": info["other"], "lines": info["lines"],
@@ -1451,7 +1481,7 @@ def create_app(cfg: Config) -> FastAPI:
                 * max(1, len(cfg.restart)), shrink=plan.shrink)
             out.update({k: got.get(k) for k in (
                 "ok", "state", "steps", "backup", "error", "rolled_back",
-                "differs")})
+                "differs", "names_same")})
             if got.get("differs"):
                 out["error"] = i18n.PEER_LIST_CHANGED
             return out
@@ -1531,10 +1561,9 @@ def create_app(cfg: Config) -> FastAPI:
             state.record_change({
                 "action": action, "target": plan.target, "ok": out["ok"],
                 "backup": out.get("backup") if plan.direction == "pull"
-                else None, "error": out.get("error"), "by": who})
-        detail = (i18n.pick(out["error"]) if isinstance(out.get("error"),
-                                                        dict)
-                  else str(out.get("error") or ""))
+                else None, "error": out.get("error"), "by": who},
+                out if plan.direction == "pull" else None)
+        detail = what_came(out)
         if out.get("told") is False:
             detail += (" | the other server could not be told: "
                        + out.get("told_error", ""))
@@ -1563,7 +1592,8 @@ def create_app(cfg: Config) -> FastAPI:
     @app.get("/api/backups/diff", response_class=PlainTextResponse)
     def api_backup_diff(name: str, sess: dict = Depends(require_session)):
         path = _backup_path(cfg, name)
-        return dom.diff_backup(path, cfg.domains) or "(identical)"
+        diff = dom.diff_backup(path, cfg.domains) or "(identical)"
+        return seen.view("diff", diff) if is_viewer(sess) else diff
 
     @app.post("/api/backups/restore/preview")
     async def api_restore_preview(request: Request,
@@ -1588,7 +1618,7 @@ def create_app(cfg: Config) -> FastAPI:
                 state.store.audit, who, "preview:restore", "refused", name,
                 actor_ip=ip, detail=" | ".join(
                     i18n.pick(b) for b in plan.blockers)[:2000])
-        return {**plan.to_dict(), "restart_units": cfg.restart,
+        return {**as_shown(plan), "restart_units": cfg.restart,
                 "update_script": cfg.update_script,
                 "backup_dir": cfg.backup_dir,
                 "peer_reminder": (i18n.restore_one_server(
@@ -1632,11 +1662,10 @@ def create_app(cfg: Config) -> FastAPI:
             state.record_change({"action": "restore", "target": plan.target,
                                  "ok": result["ok"],
                                  "error": result.get("error"), "by": who,
-                                 "backup": result.get("backup")})
+                                 "backup": result.get("backup")}, result)
         await asyncio.to_thread(
             state.store.audit, who, "restore", outcome, plan.target,
-            actor_ip=ip, detail=(i18n.pick(result["error"])
-                                 if result.get("error") else "")[:2000],
+            actor_ip=ip, detail=what_came(result)[:2000],
             diff=plan.diff, backup=result.get("backup") or "")
         written_here(result)
         result["plan"] = plan.to_dict()
@@ -1703,7 +1732,8 @@ def create_app(cfg: Config) -> FastAPI:
     lists_api.register(app, cfg, state, guards)
     ask_api = apiv1.register(app, cfg, state, tokens, client_addr, over_https)
     peer_routes.register(app, cfg, state, client_addr)
-    activity_routes.register(app, cfg, state, session_of, actor, require_csrf)
+    activity_routes.register(app, cfg, state, session_of, actor, require_csrf,
+                             seen.text)
 
     # -- SSE -----------------------------------------------------------
     @app.get("/events")

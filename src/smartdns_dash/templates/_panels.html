@@ -168,8 +168,17 @@
         </span>
         <span id="dlSays" class="meta" role="status"></span>
         <span class="dl-links"><button id="dlOff" class="link hidden"></button>
-          <button id="dlAll" class="link hidden"></button></span>
+          <button id="dlAll" class="link hidden"></button>{% if role != 'viewer' %}
+          <button id="dlPick" class="link"></button>{% endif %}</span>
       </div>
+      {% if role != 'viewer' %}<div id="dlMove" class="dl-move hidden">
+        <span id="dlPicked" class="dl-picked" role="status"></span>
+        <button id="dlPickNone" class="link hidden" data-i18n="dl.pickNone"></button>
+        <span class="dl-to"><label for="dlTo" data-i18n="dl.moveTo"></label>
+          <select id="dlTo"></select>
+          <input id="dlToNew" class="hidden" type="text" maxlength="40" dir="ltr" data-i18n-ph="dl.addNewPh" data-i18n-title="dl.addNewHint">
+          <button id="dlMoveGo" class="primary" disabled data-i18n="dl.moveGo"></button></span>
+      </div>{% endif %}
       <div class="scroll tall" id="allowBody"></div>
     </div>
   </div>

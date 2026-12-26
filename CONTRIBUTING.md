@@ -89,7 +89,8 @@ development came from speculative additions. So:
 
 - Guards may be added. Guards may not be removed or made bypassable.
 - Any new write path needs a backup, a diff preview, a typed confirmation, and
-  a mandatory restart, in that order.
+  a mandatory restart, in that order. The one exception is in one place,
+  `domains._put_in_place`: exactly the same active names need no restart.
 - sniproxy reads its config only at startup. A code path that regenerates
   without restarting will look like it worked and will not have.
 

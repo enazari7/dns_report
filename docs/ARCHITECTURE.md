@@ -358,6 +358,32 @@ made for.
 `apply_plan` writes that verbatim — so what was confirmed in the diff is
 byte-for-byte what lands on disk.
 
+**When nothing is restarted** (since 1.11.0). A restart of dnsdist gives users wrong
+answers for up to a minute, so a change of comments, groups or empty lines must not
+cause one. `_put_in_place`, where every write ends, compares the file as it is with
+what it is about to write (`same_names`): each line up to its `#`, without the spaces
+and tabs around it, in order, a repeated one once. If the two are the same, it backs up
+and writes, and stops there. Anything else, a line that the dashboard cannot read or
+another spelling included, takes the whole way. So do line ends of Windows and a last
+line without an end, which another program may read as other names. The kind of action and what the
+preview said play no part. The other server decides the same from its own two files,
+over SSH in the script `peer.REMOTE_APPLY`.
+
+Such a write keeps the file's time. "Is the running config stale?" compares that time
+with the start of the services, so the time has to stand for the last change of the
+names: after sorting there is no false alarm, and a change that never reached the
+services is still told after any number of sortings.
+
+The time alone does not tell when a restart failed after the write. For that there is a
+mark, the hidden file `.<name of the list>.dash.unread` beside the list. It is made just
+before the restarts and removed when all of them succeeded, or a rollback did. As long
+as it is there, each unit that started before it has not read the list, and the status
+says so. A write with the same names does not restart it either; its preview warns
+(`i18n.STILL_UNREAD`).
+
+Only a write that restarted something here counts as the reason of a dnsdist start in the
+health check (`AppState.restarted_at`), not every change (`last_change`).
+
 ### Guards, and what each one is for
 
 | Guard | Why |
@@ -371,14 +397,14 @@ byte-for-byte what lands on disk.
 | file changed since preview | refused; re-run the preview |
 | single-use 5-minute plan token | a stale browser tab cannot replay a write |
 | write lock | one change at a time |
-| mandatory restart | the update script and `systemctl restart` run as one unit |
+| mandatory restart | the update script and `systemctl restart` run as one unit, unless exactly the same names stay active |
 
 Adding a guard is welcome. **Removing one, or adding a code path that bypasses
 them, is the one change this project should refuse.**
 
 ### Actions
 
-`add`, `disable`, `enable`, `tag`, `group-disable`, `group-enable`, `dedupe`,
+`add`, `disable`, `enable`, `tag`, `move`, `group-disable`, `group-enable`, `dedupe`,
 `redundant`. All of them produce a `Plan` and go through the same apply path. `dedupe` is the
 only one that cannot be applied to both servers: each file has its own
 duplicates.

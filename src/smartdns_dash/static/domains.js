@@ -1,5 +1,6 @@
-/* Domains > Domain list: the list in its groups, or flat; taking it out as a
- * file; and "Back up now", which is in Backups too.
+/* Domains > Domain list: the list in its groups, or flat; choosing names and
+ * moving them to a group; taking the list out as a file; and "Back up now",
+ * which is in Backups too.
  *
  * What is read (ALLOW) and what is changed (preview(), applyPlan()) is in
  * app.js. Nothing here writes to the list by itself: the buttons ask for a
@@ -11,7 +12,8 @@
    browser's; what is open is not kept: the list begins folded. */
 const DL = { view: prefs.get('sd_domains_view') === 'flat' ? 'flat' : 'groups',
   open: new Set(), find: '', shut: new Set(), offOnly: false,
-  said: { group: null, html: '' } };       // what came of the last export of one group
+  said: { group: null, html: '' },         // what came of the last export of one group
+  pick: false, picked: new Set() };        // choosing names to move, and those chosen
 
 /* ---------- what is found ---------- */
 /** For comparing: small letters, and the two Arabic letters that a Persian
@@ -73,15 +75,23 @@ const chevron = '<svg class="i dl-chev" aria-hidden="true" viewBox="0 0 24 24"><
 function dlRow(r) {
   const act = r.off ? `<button class="ghost" ${WRITES} data-en="${esc(r.suffix)}">${t('groups.enableOne')}</button>`
     : `<button class="ghost" ${WRITES} data-dis="${esc(r.suffix)}">${t('allow.disableBtn')}</button>`;
-  return `<li class="${r.off ? 'off' : ''}"><div class="dl-what"><bdi class="mono" title="${esc(t('dl.line', { n: r.lineno }))}">${found(r.suffix, DL.find)}</bdi>${
+  const what = `<bdi class="mono" title="${esc(t('dl.line', { n: r.lineno }))}">${found(r.suffix, DL.find)}</bdi>${
     r.off ? ` <span class="tag warn">${t('groups.off')}</span>` : ''}${
-    r.comment ? ` <span class="dl-note" dir="auto">${found(r.comment, DL.find)}</span>` : ''}</div>${act}</li>`;
+    r.comment ? ` <span class="dl-note" dir="auto">${found(r.comment, DL.find)}</span>` : ''}`;
+  if (DL.pick) return `<li class="${r.off ? 'off' : ''}"><label class="dl-pick">${pickBox(r)}<span class="dl-what">${what}</span></label></li>`;
+  return `<li class="${r.off ? 'off' : ''}"><div class="dl-what">${what}</div>${act}</li>`;
 }
+/** While names are chosen a row has a box instead of its button. */
+const pickBox = (r) => `<input type="checkbox" data-pick="${esc(r.suffix)}"${DL.picked.has(r.suffix) ? ' checked' : ''}>`;
+const pickAll = (rows) => `<label class="dl-pick"><input type="checkbox" data-pickall="1"${
+  rows.every((r) => DL.picked.has(r.suffix)) ? ' checked' : ''}><span>${t('dl.pickAll', { n: rows.length })}</span></label>`;
 function dlInside(g) {
   const tools = [];
-  if (g.name) {
+  if (DL.pick) tools.push(pickAll(g.rows));
+  else if (g.name) {
     const act = !g.on ? 'group-enable' : 'group-disable';
     tools.push(`<button class="ghost" ${WRITES} data-grp="${esc(g.name)}" data-act="${act}">${g.on ? t('dl.turnOff') : t('dl.turnOn')}</button>`);
+    if (!READONLY) tools.push(`<button class="ghost" data-here="${esc(g.name)}">${t('dl.addHere')}</button>`);
     if (!READONLY && g.on) tools.push(`<button class="ghost" data-export="names" data-of="${esc(g.name)}">${t('dl.exportGroup')}</button>`);
     if (groupWords(g.name) !== g.name) tools.push(`<span class="meta">${t('dl.stored', { n: `<bdi class="mono" dir="ltr">${esc(g.name)}</bdi>` })}</span>`);
   } else tools.push(`<span class="meta">${t('dl.noneHint')}</span>`);
@@ -99,12 +109,12 @@ function dlGroup(g, i) {
     <div class="dl-in" id="dlIn${i}">${open ? dlInside(g) : ''}</div></section>`;
 }
 function dlFlat(rows) {
-  return `<table class="t"><thead><tr><th>#</th><th class="wide">${t('col.suffix')}</th><th>${t('dl.group')}</th>
+  return `${DL.pick ? `<div class="dl-tools">${pickAll(rows)}</div>` : ''}<table class="t"><thead><tr><th>#</th><th class="wide">${t('col.suffix')}</th><th>${t('dl.group')}</th>
     <th class="wide">${t('col.comment')}</th><th></th></tr></thead><tbody>${rows.map((r) => `<tr class="${r.off ? 'off' : ''}">
-    <td>${r.lineno}</td><td class="name">${found(r.suffix, DL.find)}</td>
+    <td>${r.lineno}</td><td class="name">${DL.pick ? `<label class="dl-pick">${pickBox(r)}<span>${found(r.suffix, DL.find)}</span></label>` : found(r.suffix, DL.find)}</td>
     <td class="dl-of"><bdi>${found(groupWords(r.group || ''), DL.find.replace(/-/g, ' '))}</bdi></td>
     <td class="name">${found(r.comment, DL.find)}</td>
-    <td>${r.off ? `<button class="ghost" ${WRITES} data-en="${esc(r.suffix)}">${t('groups.enableOne')}</button>`
+    <td>${DL.pick ? (r.off ? `<span class="tag warn">${t('groups.off')}</span>` : '') : r.off ? `<button class="ghost" ${WRITES} data-en="${esc(r.suffix)}">${t('groups.enableOne')}</button>`
     : `<button class="ghost" ${WRITES} data-dis="${esc(r.suffix)}">${t('allow.disableBtn')}</button>`}</td></tr>`).join('')}</tbody></table>`;
 }
 
@@ -146,6 +156,9 @@ function renderAllow() {
   $('dlAll').classList.toggle('hidden', flat || !shown.length);
   $('dlAll').textContent = all ? t('dl.closeAll') : t('dl.openAll');
   $('dlAll').dataset.open = all ? '' : '1';
+  const have = new Set(DL_GROUPS.flatMap((g) => g.rows.map((r) => r.suffix)));
+  DL.picked.forEach((n) => { if (!have.has(n)) DL.picked.delete(n); });
+  drawPicked();
 
   if (!shown.length) {
     box.innerHTML = find ? quietHtml('idle', t('allow.noneMatch'), `<button class="link" data-next="allowFilter" data-clear="1">${t('next.clear')}</button>`)
@@ -187,6 +200,7 @@ $('allowBody').addEventListener('click', async (e) => {
   if (!b || b.disabled) return;
   const d = b.dataset;
   if (d.fold !== undefined) toggleGroup(d.fold);
+  else if (d.here) addHere(d.here);
   else if (d.export) exportList(d.export, d.of, (html) => {
     /* The list may have been drawn again since. */
     DL.said = { group: d.of, html };
@@ -209,6 +223,14 @@ function drawGroupChoice() {
     + CHOICE.map((g) => `<option value="${esc(g)}">${esc(ltr(groupWords(g)))}</option>`).join('');
   box.value = was === NEW_GROUP || CHOICE.includes(was) ? was : '';
   $('addGroupNew').classList.toggle('hidden', box.value !== NEW_GROUP);
+  drawMoveChoice();
+}
+/** The form for a new name, with this group chosen in it. */
+function addHere(group) {
+  $('addGroup').value = group;
+  $('addGroupNew').classList.add('hidden');
+  $('addDomain').scrollIntoView({ block: 'center' });
+  $('addDomain').focus({ preventScroll: true });
 }
 $('addGroup').addEventListener('change', () => {
   const fresh = $('addGroup').value === NEW_GROUP;
@@ -232,6 +254,62 @@ $('addPreview').addEventListener('click', previewAdd);
 ['addDomain', 'addGroupNew', 'addNote'].forEach((id) => {
   $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') previewAdd(); });
 });
+
+/* ---------- moving names to another group (admins) ---------- */
+const OUT_OF = '!';             // nor that
+function drawPicked() {
+  if (READONLY) return;
+  const n = DL.picked.size;
+  $('dlPick').textContent = DL.pick ? t('dl.pickEnd') : t('dl.pick');
+  $('dlPick').setAttribute('aria-pressed', String(DL.pick));
+  $('dlMove').classList.toggle('hidden', !DL.pick);
+  $('dlPicked').textContent = n ? t('dl.picked', { n }) : t('dl.pickHint');
+  $('dlPickNone').classList.toggle('hidden', !n);
+  $('dlMoveGo').disabled = !n || !$('dlTo').value;
+}
+function drawMoveChoice() {
+  if (READONLY) return;
+  const box = $('dlTo'), was = box.value;
+  box.innerHTML = `<option value="">${t('dl.moveWhere')}</option><option value="${NEW_GROUP}">${t('dl.addNew')}</option><option value="${OUT_OF}">${t('dl.moveOut')}</option>`
+    + CHOICE.map((g) => `<option value="${esc(g)}">${esc(ltr(groupWords(g)))}</option>`).join('');
+  box.value = [NEW_GROUP, OUT_OF, ...CHOICE].includes(was) ? was : '';
+  $('dlToNew').classList.toggle('hidden', box.value !== NEW_GROUP);
+  drawPicked();
+}
+function pickNone() { DL.picked.clear(); drawAllow(); }
+async function previewMove() {
+  if ($('dlMoveGo').disabled) return;
+  const to = $('dlTo').value, name = $('dlToNew').value.trim();
+  if (to === NEW_GROUP && !name) { $('dlToNew').focus({ preventScroll: true }); shake($('dlToNew')); return; }
+  await preview('move', '', '', { names: [...DL.picked], group: to === OUT_OF ? '' : to === NEW_GROUP ? name : to });
+  $('planBox').scrollIntoView({ block: 'nearest' });
+}
+if (!READONLY) {
+  $('dlPick').addEventListener('click', () => {
+    DL.pick = !DL.pick;
+    if (!DL.pick) DL.picked.clear();
+    drawAllow();
+  });
+  $('dlPickNone').addEventListener('click', pickNone);
+  $('allowBody').addEventListener('change', (e) => {
+    const box = e.target;
+    if (!box.dataset || !(box.dataset.pick || box.dataset.pickall)) return;
+    const of = box.closest('.dl-g') || $('allowBody');
+    const boxes = [...of.querySelectorAll('[data-pick]')];
+    if (box.dataset.pickall) boxes.forEach((b) => { b.checked = box.checked; });
+    boxes.forEach((b) => (b.checked ? DL.picked.add(b.dataset.pick) : DL.picked.delete(b.dataset.pick)));
+    of.querySelector('[data-pickall]').checked = boxes.every((b) => b.checked);
+    drawPicked();
+  });
+  $('dlTo').addEventListener('change', () => {
+    const fresh = $('dlTo').value === NEW_GROUP;
+    $('dlToNew').classList.toggle('hidden', !fresh);
+    if (fresh) $('dlToNew').focus({ preventScroll: true });
+    drawPicked();
+  });
+  $('dlMoveGo').addEventListener('click', previewMove);
+  $('dlToNew').addEventListener('keydown', (e) => { if (e.key === 'Enter') previewMove(); });
+}
 
 /* ---------- files, and a backup now (admins) ---------- */
 /** The button is off while it works, and has the keyboard again after. */

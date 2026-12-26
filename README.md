@@ -91,7 +91,8 @@ older.
 `# @group name` comment inside `domains.txt`, so the file stays the single
 source of truth; switching one off comments out every member in one guarded
 change — the fast way back out when a whole game got worse. A new name can be put
-into a group, an existing or a new one, when it is added. The probe answers
+into a group, an existing or a new one, when it is added, and any number of names can
+be moved to another group, or out of theirs, in one step; that restarts nothing. The probe answers
 "can sniproxy actually route this?" from the server before you add anything.
 
 The language and theme switches are at the foot of the sidebar (the menu, on a
@@ -831,7 +832,10 @@ Nothing is written without all of these:
 - **Single-use, 5-minute plan token** → a stale browser tab cannot replay a
   write, and a token works only for the kind of change it was made for. One change at a time, enforced by a lock.
 - **Restart is mandatory** → the update script and `systemctl restart` run as
-  one unit. There is no path that regenerates without restarting.
+  one unit. There is no path that regenerates without restarting. Only a change that
+  leaves exactly the same names active, in the same order (a comment, a name moved to
+  another group), is written without either; the server decides that from the two
+  files, and the preview says so.
 
 Restoring a backup goes through the same steps, with the backup's name typed.
 
@@ -1038,6 +1042,8 @@ smartdns-dashboard/
 │   │                           and where it may not go
 │   ├── test_problems.py        planned work, notes, the hour before a problem,
 │   │                           and what is said before something ends
+│   ├── test_move_names.py     names moved between groups, and writes that
+│   │                          restart nothing
 │   ├── test_domain_groups.py   the list in its groups, a name put into one,
 │   │                           exports, and backups by hand
 │   ├── test_health.py          the health checks, their schedule and alert rules

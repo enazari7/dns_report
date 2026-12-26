@@ -447,6 +447,42 @@ def test_a_heartbeat_every_five_minutes(hook, receiver):
     assert beats() == 7 and hook.view()["waiting"] == 0
 
 
+@pytest.mark.parametrize("back", [600, 1800, 3000, 3500])
+def test_a_clock_put_back_by_less_than_an_hour_delays_nothing(
+        hook, receiver, back):
+    def beats():
+        return sum(json.loads(b)["event"] == "heartbeat"
+                   for _h, b in receiver.got)
+    hook.step(T0)
+    assert beats() == 1
+    hook.step(T0 + 290)
+    assert beats() == 1
+    # The clock is put back; the next one is not later than ever.
+    assert hook.due(T0 - back)
+    hook.step(T0 - back)
+    assert beats() == 2
+    hook.step(T0 - back + 290)
+    assert beats() == 2
+    hook.step(T0 - back + 300)
+    assert beats() == 3
+    # The same for a message that waits for its second try. (Refused, but
+    # somebody is there: it does not go just because they are back.)
+    now = T0 + 5000
+    hook.step(now)
+    assert beats() == 4
+    receiver.answer = 400
+    down(hook, "x", now)
+    note(hook, now)
+    hook.step(now)
+    assert hook.view()["waiting"] == 1
+    tried = len(receiver.got)
+    hook.step(now + 5)                  # it waits, as always
+    receiver.answer = 200
+    assert len(receiver.got) == tried
+    hook.step(now - back)
+    assert hook.view()["waiting"] == 0
+
+
 def test_so_many_wait_and_no_more(hook, receiver):
     receiver.answer = 503
     for i in range(webhooks.MOST + 20):

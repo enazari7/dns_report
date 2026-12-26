@@ -401,6 +401,7 @@ def test_every_live_event_for_a_viewer_is_filtered(
     from smartdns_dash import app as appmod
     from smartdns_dash import viewer
     from smartdns_dash.app import create_app
+    from smartdns_dash.state import Broadcaster
     app = create_app(setup)
     with TestClient(app):
         _seed(app, deployment, log_line, wait_for)
@@ -408,7 +409,10 @@ def test_every_live_event_for_a_viewer_is_filtered(
         feed = list(dash.feed)
 
         async def run():
-            b = dash.broadcaster
+            # Not the running app's own: that says something meanwhile, too.
+            b = Broadcaster()
+            b.for_viewer = dash.broadcaster.for_viewer
+            assert b.for_viewer is not None
             mine = await b.subscribe("v", viewer=True)
             theirs = await b.subscribe("o")
             await b.publish("status", dash.status_cache)
@@ -1024,3 +1028,56 @@ def test_what_a_client_asked_for_is_shown_as_it_is(setup):
     assert f.view("overview", {"failing": [
         {"sni": "peerhost8.example.net"}]}, refresh=False) == {
             "failing": [{"sni": "peerhost8.example.net"}]}
+
+
+# --------------------------------------------------------------------------
+# 1.11.0
+# --------------------------------------------------------------------------
+
+def test_the_name_of_a_token_is_not_in_the_audit_log(asking):
+    asking.app.state.dash.store.audit(
+        "api:billing-of-acme", "token:use", "refused", "billing-of-acme",
+        actor_ip="192.0.2.9", detail="expired")
+    got = asking.get("/api/audit")
+    assert "billing" not in got.text
+    row, = [e for e in got.json()["entries"] if e["action"] == "token:use"]
+    assert (row["actor"], row["withheld"]) == ("api:?", True)
+    # And asked for by name it is as good as an invented one.
+    for name in ("api:billing-of-acme", "api:nobody"):
+        assert asking.get("/api/audit", params={
+            "who": name}).json()["entries"] == [], name
+
+
+def test_who_may_come_in_is_not_told_by_a_comment_in_the_list(
+        asking, deployment):
+    text = ("# @group two\nin.example.com  # for 203.0.113.99\n# @endgroup\n"
+            "# DISABLED via dashboard 2026-01-12 21:04:10 - x | "
+            "off.example.com  # of 198.51.100.0/25\n203.0.113.99 no name\n")
+    deployment.domains.write_text(text)
+    deployment.backups.mkdir(exist_ok=True)
+    (deployment.backups / "domains.txt.1").write_text("old.example.com\n")
+    for path in ("/api/domains", "/api/groups",
+                 "/api/backups/diff?name=domains.txt.1"):
+        r = asking.get(path)
+        assert r.status_code == 200 and "example.com" in r.text, path
+        assert "203.0.113.99" not in r.text, path
+        assert "198.51.100.0/25" not in r.text, path
+    e, = asking.get("/api/domains").json()["entries"]
+    assert (e["suffix"], e["comment"], e["group"]) == (
+        "in.example.com", "for •••", "two")
+    # An admin reads what is there.
+    asking.cookies.clear()
+    asking.post("/login", data={"username": "admin",
+                                "password": deployment.password})
+    assert "203.0.113.99" in asking.get("/api/domains").text
+
+
+def test_nor_by_the_reason_of_planned_work_to_the_logs_user(asking):
+    app = asking.app
+    app.state.dash.planned.begin(30, "work from 203.0.113.99", "admin")
+    app.state.users.add("nora", "a-long-enough-password", "logs")
+    asking.cookies.clear()
+    asking.post("/login", data={"username": "nora",
+                                "password": "a-long-enough-password"})
+    got = asking.get("/api/activity/header").json()
+    assert got["planned"]["reason"] == "work from •••"

@@ -43,7 +43,9 @@ LIMITS = {**dict.fromkeys(("hot_days", "keep_days", "max_gb", "max_share"),
 def register(app: FastAPI, cfg: Config, state: AppState,
              session_of: Callable[[Request], dict | None],
              actor: Callable[[dict, Request], tuple],
-             require_csrf: Callable[[Request, dict], None]) -> None:
+             require_csrf: Callable[[Request, dict], None],
+             without_access: Callable[[str], str]) -> None:
+    """`without_access`: a text without who may open the dashboard."""
     jobs = search.Jobs(cfg.activity_dir)
     base = cfg.activity_dir
 
@@ -103,7 +105,8 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         if role != "operator":
             # Said on every page; the operator's has it from its status.
             w = await asyncio.to_thread(state.planned.now)
-            h["planned"] = w and {"until": w["until"], "reason": w["reason"]}
+            h["planned"] = w and {"until": w["until"],
+                                  "reason": without_access(w["reason"])}
             # What the recorder lost is the operator's to act on.
             h.pop("losses", None)
             h["problems"] = [p for p in h["problems"]

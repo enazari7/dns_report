@@ -76,7 +76,8 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
                         name, [s for s in body.get("scopes") or []
                                if isinstance(s, str)],
                         body.get("sources") or "",
-                        body.get("days") or systems.DAYS, entry.actor)
+                        systems.DAYS if body.get("days") is None
+                        else body["days"], entry.actor)
                 entry.detail = systems.said(row)
                 state.firewall_sync(cfg, entry.actor)
                 return token

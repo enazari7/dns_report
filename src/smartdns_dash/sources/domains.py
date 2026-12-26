@@ -136,6 +136,7 @@ class ParsedFile:
     path: str
     lines: list[str] = field(default_factory=list)   # raw, no trailing newline
     ends: list[str] = field(default_factory=list)    # ...which is in here
+    closed: bool = True                 # the last line has its end too
     entries: list[Entry] = field(default_factory=list)
     duplicates: list[tuple[int, str]] = field(default_factory=list)
     invalid: list[tuple[int, str]] = field(default_factory=list)
@@ -281,7 +282,8 @@ def _parse_into(pf: ParsedFile, content: bytes) -> ParsedFile:
 
     # Nothing is lost here, so that a change of one line changes one line.
     pf.lines = content.decode("utf-8", "surrogateescape").split("\n")
-    if pf.lines and pf.lines[-1] == "":
+    pf.closed = pf.lines[-1] == ""
+    if pf.closed:
         pf.lines.pop()
     pf.ends = ["\r\n" if line.endswith("\r") else "\n" for line in pf.lines]
     pf.lines = [line.removesuffix("\r") for line in pf.lines]
@@ -381,6 +383,23 @@ def _filled(content: bytes) -> list[bytes]:
     return [ln for ln in content.split(b"\n") if ln.strip()]
 
 
+def _said(content: bytes) -> list[bytes]:
+    """What a list says without its comments: each line that has something
+    before the "#", as it is written, once and in order. Whatever the update
+    script may read otherwise than the dashboard stays in: lines that are no
+    name, the end of a Windows line, and a last line that does not end (the
+    "|" here; a shell loop leaves that one out)."""
+    said = (line.partition(b"#")[0].strip(b" \t")
+            for line in (content + b"|").split(b"\n"))
+    return list(dict.fromkeys(x for x in said if x not in (b"", b"|")))
+
+
+def same_names(a: bytes, b: bytes) -> bool:
+    """Are exactly the same names active in both, in the same order? Then
+    going from one to the other changes nothing for any service."""
+    return _said(a) == _said(b)
+
+
 def sync_guard(source: bytes, target: bytes) -> dict:
     """Would writing `source` over `target` empty it, or cut it down a lot?
 
@@ -438,10 +457,12 @@ def sync_changes(source: bytes, target: bytes) -> dict:
             else:
                 kind = "text"
                 other += 1
-        lines.append({"sign": sign, "text": text[:400], "kind": kind})
+        lines.append({"sign": sign, "kind": kind, "text":
+                      text if len(text) <= 400 else text[:400] + " ..."})
     diff = "\n".join(f"{x['sign']}{x['text']}" for x in lines)
     return {"start": start, "stop": stop, "other": other,
-            "lines": lines[:5000], "diff": diff,
+            "lines": lines[:5000], "cut": max(0, len(lines) - 5000),
+            "diff": diff,
             "same": source == target, **sync_guard(source, target)}
 
 
@@ -477,6 +498,9 @@ class Plan:
     direction: str = ""
     peer_sha256: str = ""
     shrink: bool = False
+    # The same names stay active, in the same order: then it is only written
+    # (same_names). For the preview: a write looks at the two files again.
+    names_same: bool = False
 
     def to_dict(self) -> dict:
         return {
@@ -486,6 +510,7 @@ class Plan:
             "observed_subdomains": self.observed_subdomains,
             "covered_by": self.covered_by,
             "would_capture": self.would_capture,
+            "names_same": self.names_same,
             "created": self.created,
         }
 
@@ -688,6 +713,10 @@ def _render(plan: Plan, pf: ParsedFile, new_lines: list[str],
         fromfile=f"a{pf.path}", tofile=f"b{pf.path}", n=3)))
     plan.rendered = "".join(line + end for line, end in zip(
         new_lines, pf.ends if ends is None else ends, strict=True))
+    was = "".join(x + end for x, end in zip(pf.lines, pf.ends, strict=True))
+    plan.names_same = same_names(
+        to_bytes(was if pf.closed else was.removesuffix("\n")),
+        to_bytes(plan.rendered))
 
 
 def to_bytes(rendered: str) -> bytes:
@@ -947,12 +976,136 @@ def build_redundant_plan(path: str, names: Sequence[str]) -> Plan:
     return plan
 
 
-def build_tag_plan(path: str, target: str, group: str) -> Plan:
-    """Move an existing entry into a group by adding an inline marker.
+# What the operator types to take names out of their groups. With a space: no
+# group can be called that.
+NO_GROUP_TARGET = "no group"
+_TAG_RE = re.compile(r"\s*@group\s+[A-Za-z0-9._\-]+")
 
-    Editing the comment rather than reordering lines keeps the diff to one
-    line and the file's history readable.
-    """
+
+def _tagged(raw: str, group: str) -> str:
+    """The line with its own marker naming `group`, or with none for "". The
+    name, what the dashboard wrote before it and the rest of the comment stay
+    as they are."""
+    inner = _undisable(raw)
+    line = raw if inner is None else inner
+    before = raw[:len(raw) - len(line)]
+    code, sep, note = line.partition("#")
+    was = note
+    while _TAG_RE.search(note):
+        note = _TAG_RE.sub("", note)
+    if note == was and not group:
+        return raw
+    note = note.rstrip()
+    if group:
+        note += f" @group {group}"
+    elif not note.strip():
+        return before + code.rstrip()
+    return before + (code if sep else code.rstrip() + "  ") + "#" + note
+
+
+def _move(plan: Plan, pf: ParsedFile, names: set[str], group: str) -> bool:
+    """Render the list with `names` in `group`, "" for none. Every line stays
+    where it is: one that goes into a group gets its own marker, and around
+    one that leaves its block the block is closed and opened again. All lines
+    of a name go with it, switched-off ones and copies too: any of them may be
+    the one that counts later. False if it cannot be done like that."""
+    lines = [_readable(x) for x in pf.lines]
+    new = list(pf.lines)
+    before: dict[int, str] = {}         # a marker that comes before that line
+    after: dict[int, str] = {}
+    block, opened, last = "", "", -1    # `last`: one that has just left it
+    for i, raw in enumerate(lines):
+        if m := GROUP_OPEN_RE.match(raw):
+            block, opened, last = m.group(1).lower(), pf.lines[i], -1
+            continue
+        if GROUP_CLOSE_RE.match(raw):
+            block, last = "", -1
+            continue
+        inner = _undisable(raw)
+        name = normalize(
+            (raw if inner is None else inner).partition("#")[0].strip())
+        if not valid_hostname(name):
+            continue
+        if name not in names:
+            if last >= 0:
+                after[last], last = opened, -1
+            continue
+        new[i] = _tagged(pf.lines[i], "" if block == group else group)
+        if block and not group:
+            if last < 0:
+                before[i] = "# @endgroup"
+            last = i
+    rows: list[tuple[str, str]] = []
+    for i, (line, end) in enumerate(zip(new, pf.ends, strict=True)):
+        rows += [(x, end) for x in (before.get(i), line, after.get(i))
+                 if x is not None]
+    _render(plan, pf, [x for x, _ in rows], [e for _, e in rows])
+
+    got = parse_bytes(to_bytes(plan.rendered))
+    was, off = _grouped(pf)
+    if (_grouped(got) == (
+            [(n, group if n in names else g) for n, g in was],
+            [(n, group if n in names else g) for n, g in off])
+            and all([x for _, x in a] == [x for _, x in b] for a, b in (
+                (got.duplicates, pf.duplicates),
+                (got.invalid, pf.invalid)))):
+        return True
+    plan.diff = plan.rendered = ""
+    plan.blockers.append(i18n.ADD_WOULD_MOVE)
+    return False
+
+
+def build_move_plan(path: str, names: Sequence[str],
+                    group: str | None) -> Plan:
+    """Put the chosen names, switched-off ones too, into a group that is
+    there or a new one; or, with "", take them out of theirs. One preview,
+    one write. No line changes its place and no other name its group."""
+    key = group_key(group or "")
+    plan = Plan(token=secrets.token_urlsafe(18), action="move",
+                target=key or NO_GROUP_TARGET, ok=False)
+    chosen = {normalize(n) for n in names if isinstance(n, str)} - {""}
+    if group is None or not chosen:
+        plan.blockers.append(i18n.NO_GROUP_CHOSEN if chosen
+                             else i18n.NOTHING_CHOSEN)
+        return plan
+    if key and not GROUP_NAME_RE.fullmatch(key):
+        plan.blockers.append(i18n.bad_group_name(key))
+        return plan
+    pf = parse(path)
+    if pf.error:
+        plan.blockers.append(i18n.failed_with(
+            "The domain list cannot be read", "لیست دامنه‌ها خوانده نمی‌شود",
+            pf.error))
+        return plan
+    plan.file_mtime = pf.mtime
+    plan.file_sha256 = pf.sha256
+
+    where = {e.suffix: e.group for e in (*pf.entries, *pf.disabled)}
+    if gone := sorted(chosen - where.keys()):
+        plan.blockers.append(i18n.not_in_the_list(gone))
+        return plan
+    moving = {n for n in chosen if where[n] != key}
+    if not moving:
+        plan.blockers.append(i18n.already_there(key))
+        return plan
+    if not _move(plan, pf, moving, key):
+        return plan
+    plan.would_capture = sorted(moving)
+    plan.notes.append(i18n.move_note(
+        len(moving), key, sum(g == key for g in where.values())))
+    came: dict[str, int] = {}
+    for n in moving:
+        came[where[n]] = came.get(where[n], 0) + 1
+    plan.notes.append(i18n.move_from(sorted(came.items())))
+    if stay := len(chosen) - len(moving):
+        plan.notes.append(i18n.move_stay(stay))
+    plan.ok = True
+    return plan
+
+
+def build_tag_plan(path: str, target: str, group: str) -> Plan:
+    """One name that is proxied, into a group or out of it: build_move_plan
+    for programs that name the entry itself."""
     target = normalize(target)
     group = (group or "").strip().lower()
     plan = Plan(token=secrets.token_urlsafe(18), action="tag",
@@ -975,21 +1128,12 @@ def build_tag_plan(path: str, target: str, group: str) -> Plan:
         plan.blockers.append(i18n.not_active_entry(
             target, match_suffix(target, pf)))
         return plan
-
-    new_lines = list(pf.lines)
-    for n in _copies(pf, {target}):
-        line = new_lines[n - 1]
-        code, sep, comment = line.partition("#")
-        comment = GROUP_INLINE_RE.sub("", comment).strip() if sep else ""
-        if group:
-            comment = (comment + " " if comment else "") + f"@group {group}"
-        new_lines[n - 1] = (
-            f"{code.rstrip()}  # {comment}".rstrip() if comment
-            else code.rstrip())
-
-    _render(plan, pf, new_lines)
-    plan.notes.append(i18n.tag_note(target, group))
-    plan.ok = True
+    if hits[0].group == group:
+        plan.blockers.append(i18n.already_there(group))
+        return plan
+    if _move(plan, pf, {target}, group):
+        plan.notes.append(i18n.tag_note(target, group))
+        plan.ok = True
     return plan
 
 
@@ -1169,12 +1313,21 @@ def list_backups(backup_dir: str, base: str = "domains.txt") -> list[dict]:
     return [b for *_, b in sorted(out, key=lambda x: x[:2], reverse=True)]
 
 
+def _for_diff(text: str) -> list[str]:
+    """The lines, each with an end: a last one without would run into the
+    next line of the diff. As diff and git say it."""
+    lines = text.splitlines(True)
+    if lines and not lines[-1].endswith(("\n", "\r")):
+        lines[-1] += "\n\\ No newline at end of file\n"
+    return lines
+
+
 def diff_backup(backup_path: str, current_path: str) -> str:
     try:
         with open(backup_path, encoding="utf-8", errors="replace") as fh:
-            old = fh.readlines()
+            old = _for_diff(fh.read())
         with open(current_path, encoding="utf-8", errors="replace") as fh:
-            new = fh.readlines()
+            new = _for_diff(fh.read())
     except OSError as exc:
         return f"error: {exc}"
     return "".join(difflib.unified_diff(
@@ -1183,8 +1336,8 @@ def diff_backup(backup_path: str, current_path: str) -> str:
 
 
 # What a plan written by apply_plan may be. A sync has a route of its own.
-LOCAL_ACTIONS = ("add", "disable", "enable", "tag", "group-disable",
-                 "group-enable", "dedupe", "redundant")
+LOCAL_ACTIONS = ("add", "disable", "enable", "tag", "move",
+                 "group-disable", "group-enable", "dedupe", "redundant")
 
 
 def not_applicable(plan: Plan, path: str) -> dict | None:
@@ -1216,7 +1369,8 @@ def not_applicable(plan: Plan, path: str) -> dict | None:
 def apply_plan(plan: Plan, path: str, backup_dir: str,
                update_script: str, restart_units: Sequence[str],
                timeout: int = 120) -> dict:
-    """Write, regenerate, restart. Never regenerate without restarting.
+    """Write, regenerate, restart. Never regenerate without restarting; and
+    neither if the active names stay the same (_put_in_place).
 
     sniproxy reads its config only at startup. Regenerating without a restart
     leaves the stale routing table live in memory while the file on disk looks
@@ -1262,22 +1416,38 @@ def _apply_locked(plan: Plan, path: str, backup_dir: str,
         step("write", False, str(exc))
         return result
     return _put_in_place(to_bytes(new_content), path, bak,
-                         update_script, restart_units, timeout, result)
+                         update_script, restart_units, timeout, result,
+                         plan.file_sha256)
 
 
 def _put_in_place(content: bytes, path: str, bak: str, update_script: str,
                   restart_units: Sequence[str], timeout: int,
-                  result: dict) -> dict:
-    """Write, regenerate, restart; `bak` goes back if that does not work."""
+                  result: dict, expected: str) -> dict:
+    """Write, regenerate, restart; `bak` goes back if that does not work.
+
+    With exactly the same active names in the file as before, whatever the
+    change was called, it is only written: a restart of dnsdist costs its
+    users a minute of wrong answers. The file then keeps its time, which
+    stands for when the names in it last changed: the services have read them
+    if they are younger than that, and have not if they are older
+    (sysinfo.staleness), as before this write."""
     def step(name, ok, detail=""):
         result["steps"].append({"name": name, "ok": bool(ok),
                                 "detail": detail[-4000:]})
 
     try:
+        with open(path, "rb") as fh:
+            before, like = fh.read(), os.fstat(fh.fileno())
+        if expected and hashlib.sha256(before).hexdigest() != expected:
+            # By hand, while the backup was made.
+            result["error"] = i18n.file_changed()
+            step("write", False, "the file changed just now")
+            return result
+        same = same_names(before, content)
         _drop(_old_list(path))
         with suppress(OSError):         # not on every kind of disk
             os.link(os.path.realpath(path), _old_list(path))
-        _atomic_write(path, content)
+        _atomic_write(path, content, like if same else None)
         step("write", True, f"{len(content.splitlines())} lines")
     except OSError as exc:
         # The live list was not touched, so there is nothing to put back.
@@ -1285,6 +1455,11 @@ def _put_in_place(content: bytes, path: str, bak: str, update_script: str,
             "Writing failed; the list is unchanged",
             "نوشتن شکست خورد؛ لیست تغییر نکرد", exc)
         step("write", False, str(exc))
+        return result
+    result["names_same"] = same
+    if same:
+        step("same-names", True, "nothing regenerated, nothing restarted")
+        result["ok"] = True
         return result
 
     # Regenerate.
@@ -1296,7 +1471,9 @@ def _put_in_place(content: bytes, path: str, bak: str, update_script: str,
             _run([update_script], timeout)
         return result
 
-    # Restart - mandatory, not optional.
+    # Restart - mandatory, not optional. Until all of them have it, the list
+    # is one that somebody has yet to read.
+    _unread(path, bool(restart_units))
     for unit in restart_units:
         rc, out = _run(["systemctl", "restart", unit], RESTART_TIMEOUT_S)
         step(f"restart {unit}", rc == 0, out)
@@ -1304,8 +1481,31 @@ def _put_in_place(content: bytes, path: str, bak: str, update_script: str,
             result["error"] = i18n.restart_failed(unit)
             return result
 
+    _unread(path, False)
     result["ok"] = True
     return result
+
+
+def reached_services(result: dict) -> bool:
+    """Has this write run the update script, which may restart services
+    itself, or restarted one?"""
+    return any(s["name"].startswith(("update-script", "restart "))
+               for s in result.get("steps") or [])
+
+
+def unread_path(path: str) -> str:
+    """Beside the list while a restart with it is due. Its time is when that
+    began: a unit that has run since before that has not read the list
+    (state.py asks sysinfo.staleness). The list's own time cannot say it: a
+    unit that was restarted has read it, and the next one may not have."""
+    return lock_path(path).removesuffix("lock") + "unread"
+
+
+def _unread(path: str, due: bool) -> None:
+    _drop(unread_path(path))
+    if due:
+        with suppress(OSError), open(unread_path(path), "wb"):
+            pass
 
 
 def apply_from_peer(content: bytes, expected_sha256: str, path: str,
@@ -1369,9 +1569,12 @@ def apply_from_peer(content: bytes, expected_sha256: str, path: str,
                                     "detail": str(exc)})
             return result
         _put_in_place(content, path, bak, update_script, restart_units,
-                      timeout, result)
+                      timeout, result, expected_sha256)
         if result["ok"]:
             result["state"] = "changed"
+            return result
+        if result["error"] == i18n.file_changed():
+            result.update(differs=True, error=i18n.PEER_LIST_CHANGED)
             return result
         names = [s["name"] for s in result["steps"]]
         if "restore-backup" in names:
@@ -1402,13 +1605,16 @@ def _roll_back(bak: str, path: str, update_script: str,
     rc, out = _run([update_script], timeout)
     step("rollback update-script", rc == 0, out)
     again = rc == 0
+    _unread(path, bool(restart_units))      # now for the old list
     for unit in restart_units:
         rc, out = _run(["systemctl", "restart", unit], RESTART_TIMEOUT_S)
         step(f"rollback restart {unit}", rc == 0, out)
         again = again and rc == 0
     result["state"] = "unchanged"
     result["rolled_back"] = True
-    if not again:
+    if again:
+        _unread(path, False)
+    else:
         result["error"] = i18n.PEER_ROLLBACK_INCOMPLETE
 
 
@@ -1462,6 +1668,8 @@ def writing(path: str) -> Iterator[bool]:
             yield True
         finally:
             _drop(_old_list(path))      # the change is over
+            # Not only closed: see oplock.let_go.
+            fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
         os.close(fd)
 
@@ -1532,6 +1740,7 @@ def _restore(bak: str, path: str, result: dict) -> bool:
 
 
 RESTORE_ACTION = "restore"
+DIFF_ROWS = 5000        # of a preview; how many more there are is said
 
 
 def build_restore_plan(backup_path: str, path: str, name: str) -> Plan:
@@ -1554,10 +1763,12 @@ def build_restore_plan(backup_path: str, path: str, name: str) -> Plan:
     plan.file_mtime = mtime
     plan.file_sha256 = hashlib.sha256(current).hexdigest()
     plan.rendered = content.decode("utf-8", "surrogateescape")
-    plan.diff = "".join(difflib.unified_diff(
-        _readable(current.decode("utf-8", "surrogateescape")).splitlines(True),
-        _readable(plan.rendered).splitlines(True),
-        fromfile="the list now", tofile=name, n=2))[:200000]
+    plan.names_same = same_names(current, content)
+    rows = list(difflib.unified_diff(
+        _for_diff(_readable(current.decode("utf-8", "surrogateescape"))),
+        _for_diff(_readable(plan.rendered)),
+        fromfile="the list now", tofile=name, n=2))
+    plan.diff = "".join(rows[:DIFF_ROWS])
     guard = sync_guard(content, current)
     if content == current:
         plan.blockers.append(i18n.RESTORE_SAME)
@@ -1567,6 +1778,8 @@ def build_restore_plan(backup_path: str, path: str, name: str) -> Plan:
         plan.ok = True
         if guard["shrink"]:
             plan.warnings.append(i18n.restore_shrink(guard))
+        if len(rows) > DIFF_ROWS:
+            plan.warnings.append(i18n.diff_cut(len(rows) - DIFF_ROWS))
     return plan
 
 
@@ -1612,7 +1825,8 @@ def apply_restore_plan(plan: Plan, path: str, backup_dir: str,
                                     "detail": str(exc)})
             return result
         return _put_in_place(content, path, pre, update_script,
-                             restart_units, timeout, result)
+                             restart_units, timeout, result,
+                             plan.file_sha256)
 
 
 def _run(cmd: Sequence[str], timeout: int) -> tuple[int, str]:

@@ -198,7 +198,7 @@ def genuine(secret: str, headers, body: bytes) -> bool:
 | 422 | `query`, `time`, `range`, `too_long` | Correct the question |
 | 429 | `rate`, `busy`, `server_busy` | Wait `Retry-After` seconds |
 | 500 | `failed` | Something went wrong on the server; its journal says what |
-| 503 | `history` | The server's history is off or cannot be read: the traffic is not known |
+| 503 | `history` | The server's history is off or cannot be read: the traffic, or what is wrong (`/alerts`), is not known. That is not "nothing". `open_alerts` in `/status` is `null` then |
 
 Programs should use `code`; `message` may change.
 

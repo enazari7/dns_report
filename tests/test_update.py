@@ -27,10 +27,17 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from smartdns_dash import __version__, oplock, settings, update, updater
+from smartdns_dash import (
+    __version__,
+    healthcenter,
+    oplock,
+    settings,
+    update,
+    updater,
+)
 from smartdns_dash.__main__ import main
 from smartdns_dash.config import load
-from smartdns_dash.store import Store
+from smartdns_dash.store import NullStore, Store
 
 CHANGELOG = f"""# Changelog
 
@@ -577,6 +584,49 @@ def test_the_next_update_does_not_hide_how_the_last_one_ended(client, cfg,
 # ----------------------------------------------------------------------
 # one at a time: update, install.py, reconfigure
 # ----------------------------------------------------------------------
+
+@contextlib.contextmanager
+def _being_started():
+    """A process that another thread starts just now: until its program runs
+    it has a copy of all that is open here."""
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(w)
+        os.read(r, 1)                   # to the end of the test
+        os._exit(0)
+    try:
+        yield
+    finally:
+        os.close(w)
+        os.close(r)
+        os.waitpid(pid, 0)
+
+
+def test_a_lock_that_was_let_go_is_free(cfg, deployment):
+    """Or an update, or a change of the list, that comes right after another
+    one is refused: "is running already"."""
+    from smartdns_dash.sources import domains as dom
+    path = str(deployment.domains)
+    with contextlib.ExitStack() as started:
+        with oplock.held("update"):
+            started.enter_context(_being_started())
+        with oplock.held("update"):
+            pass
+        for hold in (dom.writing, oplock.list_held):
+            with hold(path):
+                started.enter_context(_being_started())
+            with dom.writing(path) as mine:
+                assert mine is True, hold
+        cfg.health_lock = os.path.join(os.path.dirname(path), "health.lock")
+        center = healthcenter.HealthCenter(cfg, NullStore(), None)
+
+        def look(_check):
+            started.enter_context(_being_started())
+        center._one = look
+        for _ in range(2):
+            assert center.run([None]) is True
+
 
 @pytest.fixture
 def updating():

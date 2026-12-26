@@ -312,7 +312,7 @@ Builds a plan. Nothing is written.
 { "action": "add", "domain": "dl.newgame.net", "comment": "why", "group": "" }
 ```
 
-`action` ∈ `add` | `disable` | `enable` | `tag` | `group-disable` |
+`action` ∈ `add` | `disable` | `enable` | `tag` | `move` | `group-disable` |
 `group-enable` | `dedupe` | `redundant`. For the group actions, `domain` is the group name.
 For `add`, `group` (since 1.10.4) is where the name goes: into the last block of that
 group, beside its lines if each is tagged by itself, or into a new block at the end of
@@ -323,6 +323,14 @@ it, the plan is refused.
 `remove-duplicates`. `redundant` takes `names`, a list of entries that a broader
 suffix covers (`redundant` in `GET /api/domains`), and is confirmed with
 `disable-redundant`; one name that nothing covers refuses the whole plan.
+`move` (since 1.11.0) takes `names`, active or switched off by the dashboard, and
+`group`: the group they go into, there already or new, or `""` to take them out of
+theirs (left out is refused). It is confirmed with the group's name, or with
+`no group`. No line changes its place: a name gets its group on its own line, and
+where one leaves a block the block is closed before it and opened again after it.
+Refused if a name is not in the list, or if anything but the group of these names
+would change. `tag` does the same for one active name, `domain`, and is confirmed
+with that name.
 
 ```jsonc
 // response
@@ -330,9 +338,10 @@ suffix covers (`redundant` in `GET /api/domains`), and is confirmed with
   "token": "single-use, 5 minutes",
   "action": "add", "target": "dl.newgame.net", "ok": true,
   "blockers": [ {"en": "...", "fa": "..."} ],   // ok is false when non-empty
-  "warnings": [ ... ], "notes": [ ... ],
+  "warnings": [ ... ], "notes": [ ... ],        // a diff over 5000 rows is cut: a warning says by how many
   "diff": "--- a/...\n+++ b/...\n+dl.newgame.net  # ...",
   "observed_subdomains": ["..."], "covered_by": null, "would_capture": [],
+  "names_same": false,  // since 1.11.0: true = nothing will be restarted
   "restart_units": ["sniproxy", "dnsdist"],
   "update_script": "/usr/local/bin/update-smartdns.sh",
   "backup_dir": "/root/smartdns-backups",
@@ -350,8 +359,14 @@ A refused preview is audited.
 ```
 
 Backs up, writes, runs the update script, restarts the units — in that order,
-as one unit. Returns `{ok, steps: [{name, ok, detail}], backup, error, plan,
-can_sync}`; `can_sync` (since 1.9.6, also of a restore) says that this server is
+as one unit. Since 1.11.0 it stops after the write if exactly the same names are
+active before and after, in the same order (`names_same` in the answer, and the step
+`same-names`). That is decided from the two files at the moment of the write, not
+from the action or the preview, and holds for a restore, for "apply to both" and for
+a sync too, each server for itself; the file then keeps its time. If a unit has not read
+an earlier change yet (its restart failed), the preview of such a write warns that it
+still will not have after it. Returns `{ok,
+steps: [{name, ok, detail}], backup, error, names_same, plan, can_sync}`; `can_sync` (since 1.9.6, also of a restore) says that this server is
 paired, so that the other one can be made the same (`/api/peer/sync/preview`).
 
 - A wrong `confirm` returns 400 and **puts the plan back**, so a typo does not
@@ -385,7 +400,10 @@ the name of the server that would change) plus `start` and `stop` (names that
 start or stop being proxied there), `other` (changed lines that change no
 name: comments, groups, disabled lines, order), `lines` (the whole diff,
 each line `{sign, text, kind}` with `kind` `start`, `stop`, `text` or empty)
-and `counts`. An empty source is refused outright. A source with less than
+and `counts`. `names_same` (since 1.11.0) says that the active names there stay the
+same, so that nothing is restarted, and `restarts_always` that the other server is
+older (`their_version`) and restarts all the same; `/api/peer/ready` says the second
+too. An empty source is refused outright. A source with less than
 half the target's lines or proxied names sets `shrink`, which needs a second
 confirmation.
 
@@ -511,7 +529,7 @@ the request's nonce, the status code and the SHA-256 of the body.
 | POST | `/api/peer/v1/hello` | signature | Pairing. Signed with the secret of an open offer, which it uses up. Body: the caller's `{name, port, https, hostname, public_ip, version, role}`. Answers the same about this server |
 | GET | `/api/peer/v1/version` | signature | `{version, name, hostname, public_ip, role}` |
 | GET | `/api/peer/v1/domains` | signature | `{content, sha256, lines}`: `domains.txt` as it is on disk, base64 |
-| POST | `/api/peer/v1/apply` | signature | "Apply to both", this server's half, or a whole-file sync (`action: sync`): `{content, sha256, expected_sha256, action, target, by, shrink}`. Written only if its file still has `expected_sha256`, with a backup, then regenerated and restarted; a failed restart puts the old list back. Never empties the file; a sync that cuts it below half needs `shrink: true`. Answers `{ok, state, differs, steps, backup, rolled_back, error}`. Refused while another change runs here. In the audit log as `mirror:<action>` by `peer:<name>` |
+| POST | `/api/peer/v1/apply` | signature | "Apply to both", this server's half, or a whole-file sync (`action: sync`): `{content, sha256, expected_sha256, action, target, by, shrink}`. Written only if its file still has `expected_sha256`, with a backup, then regenerated and restarted unless the active names stay the same (since 1.11.0, `names_same`); a failed restart puts the old list back. Never empties the file; a sync that cuts it below half needs `shrink: true`. Answers `{ok, state, differs, names_same, steps, backup, rolled_back, error}`. Refused while another change runs here. In the audit log as `mirror:<action>` by `peer:<name>` |
 | POST | `/api/peer/v1/event` | signature | `{kind, ...}`: something the other server did that concerns this one, for the audit log. The only kind is `synced-from-me` (it made its list identical to this one's), logged as `peer:synced-from-me` |
 | POST | `/api/peer/v1/moved` | signature | `{port, scheme}`: the other dashboard now answers there. Stored as `[peer] api_port` and `api_scheme`; the pairing is kept. Never a DNS-stack port. In the audit log as `peer:moved`. The other side retries once a minute until this is heard (`peer:tell-moved`) |
 
@@ -797,7 +815,7 @@ tab-separated text). 404 for a day that is not archived. Audited as
 | POST | `/api/backups/download` | operator, CSRF | `{"name": "..."}`, since 1.10.4: that backup, to the byte. Only names from the list above, else 404. Audited as `backup:download` |
 | GET | `/api/backups/diff?name=` | session | Unified diff vs current. Only names from the list above, else 404 |
 | POST | `/api/backups/restore/preview` | operator, CSRF | `{"name": "..."}`, since 1.9.2: like a Domains preview, the diff from the list now to that backup and a single-use `token` for 5 minutes. Refused, and audited, when the backup would empty the list or is the list as it is; a large shrink is a warning. `peer_reminder` (since 1.9.5): on a pair, that the other server is not changed |
-| POST | `/api/backups/restore` | operator, CSRF | `{"token": "...", "confirm": "<the backup's name>"}`. As an apply: the file must be as it was at the preview (hash and mtime), the current list is backed up first, then the update script and the restart. A wrong name keeps the token. Up to 1.9.1 it took `{"name", "confirm": "RESTORE"}` |
+| POST | `/api/backups/restore` | operator, CSRF | `{"token": "...", "confirm": "<the backup's name>"}`. As an apply: the file must be as it was at the preview (hash and mtime), the current list is backed up first, then the update script and the restart (neither when the active names stay the same: `names_same`, in the preview too, since 1.11.0). A wrong name keeps the token. Up to 1.9.1 it took `{"name", "confirm": "RESTORE"}` |
 
 ---
 

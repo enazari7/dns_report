@@ -74,6 +74,67 @@ def test_the_other_server_gets_the_whole_list(other, content):
         "update", "restart sniproxy", "restart dnsdist"]
 
 
+SORTED = LIST.replace("a.example.com\n", "a.example.com  # @group codm\n")
+
+
+@pytest.mark.parametrize("new,same", [
+    (SORTED, True),
+    ("# only a note\n  codmwest.com\t# x\r\n\na.example.com\n# |", True),
+    (LIST.removesuffix("\n"), False),
+    (LIST.replace("\n", "\r\n"), False),
+    (LIST.replace("a.example.com\n", "A.example.com\n"), False),
+    ("a.example.com\ncodmwest.com\n", False),
+    (LIST + "*.b.example.com\n", False),
+    ("# a.example.com\ncodmwest.com\n", False),
+])
+def test_the_other_server_restarts_only_for_other_names(other, new, same):
+    """It looks at its own two files, and answers as this one would."""
+    os.utime(other.domains, (1000, 1000))
+    r = _send(other, new)
+    assert r["ok"] is True and r["state"] == "changed", r
+    assert r["names_same"] is same is dom.same_names(
+        LIST.encode(), new.encode())
+    assert other.domains.read_bytes() == new.encode()
+    assert pathlib.Path(r["backup"]).read_text() == LIST
+    assert other.log.exists() is not same
+    # Its own check for a stale config goes by this time.
+    assert (os.stat(other.domains).st_mtime == 1000) is same
+
+
+def test_two_backups_of_one_second_are_two(other):
+    _script(other.bin / "date", "echo 20260112-101112")
+    made = []
+    for i, now in enumerate((SORTED, LIST, SORTED)):
+        r = _send(other, now, LIST if i % 2 == 0 else SORTED)
+        assert r["ok"] is True, r
+        made.append(pathlib.Path(r["backup"]))
+    assert len(set(made)) == 3
+    assert [b.read_text() for b in made] == [LIST, SORTED, LIST]
+    assert [dom.backup_made(b.name)[1] for b in made] == [0, 1, 2]
+
+
+def test_an_edit_over_there_during_the_backup_is_not_lost(other):
+    real = shutil.which("chown")
+    _script(other.bin / "chown",
+            f'echo by-hand.example >> {other.domains}; exec {real} "$@"')
+    r = _send(other, LIST + "b.example.com\n")
+    assert (r["differs"], r["state"]) == (True, "unchanged"), r
+    assert other.domains.read_text() == LIST + "by-hand.example\n"
+    assert not other.log.exists()
+
+
+def test_a_restart_that_is_due_over_there_leaves_its_mark(other):
+    mark = pathlib.Path(dom.unread_path(str(other.domains)))
+    assert _send(other, LIST + "b.example.com\n")["ok"] and not mark.exists()
+    _script(other.bin / "systemctl", '[ "$2" != dnsdist ]')
+    assert not _send(other, LIST, LIST + "b.example.com\n")["ok"]
+    assert mark.exists()
+    assert _send(other, SORTED)["ok"] and mark.exists()     # nothing restarted
+    _script(other.bin / "systemctl", "exit 0")
+    assert _send(other, LIST + "c.example.com\n", SORTED)["ok"]
+    assert not mark.exists()
+
+
 def test_a_list_that_arrives_incomplete_is_not_used(other):
     other.ssh = 'head -c 1000 | sh -c "$1"'
     r = _send(other, LONG)
