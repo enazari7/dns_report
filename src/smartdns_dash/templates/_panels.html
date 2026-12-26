@@ -136,6 +136,11 @@
       <div id="dlCopiesOut" role="status"></div>
     </div>{% endif %}
 
+    {% if role != 'viewer' %}<div id="lastCard" class="card hidden">
+      <h2 data-i18n="un.title">Last change</h2>
+      <div id="lastBody"></div>
+    </div>{% endif %}
+
     <div id="changeCard" class="card hidden">
       <h2 data-i18n="allow.history">Change history (this process)</h2>
       <div class="scroll short"><table class="t">

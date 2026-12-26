@@ -104,6 +104,8 @@ src/smartdns_dash/
 ├── quiet_cli.py     `quiet begin|end|show`
 ├── lists_api.py     the domain list and its backups as files, and a backup
 │                    now: for admins, and none of it writes to the list
+├── lastchange.py    the last change of the list, kept in a file beside the
+│                    history, and taking it back
 ├── health.py        the first screen's verdicts, from the alert rules
 ├── checks.py        the health checks; each reads and returns a result
 ├── healthcenter.py  their schedule, lock and memory, and what becomes a finding
@@ -175,6 +177,8 @@ src/smartdns_dash/
 │   ├── sysinfo.py        service state, config-staleness check
 │   ├── quiet.py          runs a command at the lowest priority, with a time limit
 │   ├── peer.py           two-server diff and mirrored write over SSH
+│   ├── activation.py     which list each service runs, and "Activate again"
+│   ├── suggest.py        groups for names without one, from the list alone
 │   └── portwatch.py      tcpdump SYN watcher
 ├── demo/            simulated deployment for `demo`. Replaces the app's
 │   │                inputs only; nothing in the app imports or checks for it
@@ -379,7 +383,8 @@ mark, the hidden file `.<name of the list>.dash.unread` beside the list. It is m
 before the restarts and removed when all of them succeeded, or a rollback did. As long
 as it is there, each unit that started before it has not read the list, and the status
 says so. A write with the same names does not restart it either; its preview warns
-(`i18n.STILL_UNREAD`).
+(`i18n.STILL_UNREAD`). Since 1.12.0 the mark may name units, one on a line: then only
+these have yet to read the list. An empty one means all, as before.
 
 **When a restart fails** (since 1.11.1 one rule for all). `_put_in_place` calls
 `_roll_back`: the old list back, the update script, every unit restarted, once. A change
@@ -389,6 +394,17 @@ fails with the old list, only the unit that did not start is tried again: what i
 is not to be trusted, and what runs goes on. `i18n.rolled_back` makes the message for
 all of them from the same facts, and `tests/test_failed_restart.py` runs each case all
 four ways.
+
+**"Activate again"** (since 1.12.0, `sources/activation.py`) is for what is left then: a
+unit that did not start after a change, or one that runs an older list. `look()` finds
+out from the start of each unit, the time of the list and the mark; a unit that is down
+without a mark that names it only crashed, and is not offered. `run()` makes a backup,
+runs the update script and restarts what still needs it, each once. If one does not
+start, the others that run are not touched. The update script writes its table anew
+every time; if the names in it are the same it gets its old time back
+(`domains.keep_time`), or a service that has read it would be called out of date. When
+every unit has started since the mark, also by hand, the regular look at the status
+removes it.
 
 Only a write that restarted something here counts as the reason of a dnsdist start in the
 health check (`AppState.restarted_at`), not every change (`last_change`).
@@ -413,10 +429,20 @@ them, is the one change this project should refuse.**
 
 ### Actions
 
-`add`, `disable`, `enable`, `tag`, `move`, `group-disable`, `group-enable`, `dedupe`,
-`redundant`. All of them produce a `Plan` and go through the same apply path. `dedupe` is the
+`add`, `disable`, `enable`, `tag`, `move`, `group-disable`, `group-enable`,
+`group-rename`, `dedupe`, `redundant`, `undo`. All of them produce a `Plan` and go through the same apply path. `dedupe` is the
 only one that cannot be applied to both servers: each file has its own
 duplicates.
+
+`undo` (since 1.12.0, `lastchange.py`) writes the backup from before the last change. The
+file `last-change.json` has the SHA-256 of the list before and after it; both must still
+fit, so a later edit is never overwritten. What only this server got is undone here only.
+
+`activate` has a plan too, but writes nothing to the list (above).
+
+Suggested groups (since 1.12.0, `sources/suggest.py`) are no action: they come from the
+list alone, each with its reason, and go through `move` when somebody has ticked them. A
+name on a host that many services share gets none.
 
 Two more have plans of their own, with the same guards: restoring a backup
 (`build_restore_plan`, since 1.9.2; confirmed with the backup's name) and

@@ -19,6 +19,7 @@ import pytest
 
 from smartdns_dash.sources import domains as dom
 from smartdns_dash.sources import peer
+from smartdns_dash.sources.sysinfo import STALE_TOLERANCE_S
 
 UNITS = ["sniproxy", "dnsdist"]
 OLD = "# ours\na.example\nb.example  # note\n"
@@ -72,6 +73,7 @@ exit 0
         r = {"local": local, "restore": restore, "api": api, "ssh": ssh}[way]()
         return SimpleNamespace(
             r=r, ran=log.read_text().split("\n")[:-1],
+            last=os.stat(log).st_mtime,
             due=os.path.exists(dom.unread_path(d)))
     run.domains = pathlib.Path(d)
     return run
@@ -143,6 +145,9 @@ def test_an_update_script_that_fails_with_the_old_list(
     _back(world, got)
     assert got.ran[-2:] == ["update", f"restart {failed}"]
     assert got.due is True
+    # Also the one that was tried has yet to read a list that can be named.
+    mark = os.stat(dom.unread_path(str(world.domains))).st_mtime
+    assert mark > got.last + STALE_TOLERANCE_S
     for words in ("On the disk: the old list.", runs,
                   f"not known with which list: {failed}.",
                   "update.sh failed with the old list too",

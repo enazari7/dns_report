@@ -135,6 +135,39 @@ const STR = {
     'یک دامنه‌ی تنها کامنت می‌کند — راه سریع برگشت وقتی یک بازی کامل بعد از یک ' +
     'تغییر بدتر شده است.'],
   'groups.off':      ['off', 'خاموش'],
+  /* 1.12.0: activate again, rename or merge, undo, suggestions */
+  'act.title':    ['The list is not in effect everywhere.', 'لیست همه‌جا در حال کار نیست.'],
+  'act.open':     ['Activate again…', 'فعال‌سازی دوباره…'],
+  'act.go':       ['Activate again', 'فعال‌سازی دوباره'],
+  'act.does':     ['The list itself is not changed. A backup of it is still made in <code>%b</code>.', 'خود لیست تغییر نمی‌کند. با این حال یک پشتیبان از آن در <code>%b</code> گرفته می‌شود.'],
+  'act.running':  ['The script runs, then the services are restarted. This can take a few minutes…', 'اسکریپت اجرا می‌شود و بعد سرویس‌ها ری‌استارت می‌شوند. ممکن است چند دقیقه طول بکشد…'],
+  'act.done':     ['Activated.', 'فعال شد.'],
+  'act.failed':   ['Not activated everywhere.', 'همه‌جا فعال نشد.'],
+  'dl.rename':    ['Rename or merge…', 'تغییر نام یا ادغام…'],
+  'dl.renameTo':  ['New name', 'نام تازه'],
+  'dl.renameGo':  ['Preview', 'پیش‌نمایش'],
+  'dl.renameEnd': ['Cancel', 'انصراف'],
+  'dl.renameHint': ['Type a new name, or that of another group to make one group of the two.', 'یک نام تازه بنویس، یا نام گروه دیگری را تا دو گروه یکی شوند.'],
+  'dl.renameSame': ['That is its name already.', 'نامش همین حالا همین است.'],
+  'dl.renameMerge': ['%g is there already: this makes one group of the two, %a + %b names.', '%g از قبل هست: این کار دو گروه را یکی می‌کند، %a + %b نام.'],
+  'dl.suggest':   ['Suggest groups', 'پیشنهاد گروه'],
+  'dl.suggestEnd': ['Close the suggestions', 'بستن پیشنهادها'],
+  'dl.suggestWait': ['Looking through the list…', 'در حال نگاه کردن به لیست…'],
+  'dl.suggestHow': ['From this list alone; nothing is asked from anywhere. Nothing moves until you tick names and confirm the preview.', 'فقط از روی همین لیست؛ از هیچ‌جا چیزی پرسیده نمی‌شود. تا نام‌ها را علامت نزنی و پیش‌نمایش را تأیید نکنی، چیزی جابه‌جا نمی‌شود.'],
+  'dl.suggestNone': ['Nothing in the list says clearly enough where these names belong.', 'چیزی در لیست به‌اندازهٔ کافی روشن نمی‌گوید این نام‌ها کجا جا دارند.'],
+  'dl.suggestRest': ['Without a clear hint: %n.', 'بدون نشانهٔ روشن: %n.'],
+  'dl.suggestShared': ['On hosts that many services share, so never suggested: %n.', 'روی میزبان‌های مشترک بین سرویس‌ها، پس هرگز پیشنهاد نمی‌شود: %n.'],
+  'dl.suggestTo': ['Into %g', 'به گروه %g'],
+  'dl.suggestGo': ['Preview moving %n…', 'پیش‌نمایش جابه‌جایی %n…'],
+  'dl.suggestGo0': ['Tick names to move them', 'نام‌ها را برای جابه‌جایی علامت بزن'],
+  'un.title':     ['Last change', 'آخرین تغییر'],
+  'un.by':        ['by %u', 'توسط %u'],
+  'un.both':      ['on both servers', 'روی هر دو سرور'],
+  'un.of':        ['%a: %w', '%a: %w'],
+  'un.diff':      ['What it changed', 'چه چیزی را تغییر داد'],
+  'un.go':        ['Undo…', 'برگرداندن…'],
+  'un.no':        ['It cannot be undone:', 'نمی‌شود آن را برگرداند:'],
+  'un.backups':   ['Open Backups', 'باز کردن پشتیبان‌ها'],
   'groups.none':     ['No groups defined yet.', 'هنوز گروهی تعریف نشده است.'],
   'groups.enableOne':['Enable', 'فعال کن'],
 
@@ -980,6 +1013,12 @@ const STR = {
   'au.redundant': ['Comment out covered entries', 'توضیح کردن ورودی‌های پوشش‌داده‌شده'],
   'au.groupOff':  ['Turn a group off', 'خاموش کردن یک گروه'],
   'au.groupOn':   ['Turn a group on', 'روشن کردن یک گروه'],
+  'au.rename':    ['Rename or merge a group', 'تغییر نام یا ادغام گروه'],
+  'au.undo':      ['Undo the last change', 'برگرداندن آخرین تغییر'],
+  'au.activate':  ['Activate the list again', 'فعال‌سازی دوبارهٔ لیست'],
+  'as.renamed':   ['%a renamed to %b', '%a شد %b'],
+  'as.merged':    ['%a merged into %b', '%a در %b ادغام شد'],
+  'as.undone':    ['undone: %a, by %u', 'برگردانده شد: %a، توسط %u'],
   'au.move':      ['Move names to a group', 'جابه‌جایی نام‌ها بین گروه‌ها'],
   'au.sync':      ['Make the two lists identical', 'یکسان کردن دو لیست'],
   'au.restore':   ['Restore a backup', 'بازگردانی پشتیبان'],
@@ -1644,7 +1683,7 @@ function diffHtml(text) {
 /* The address carries the tab (#traffic), so Back, reload and a shared link
    all land where you would expect. */
 const TAB_LOADERS = {
-  allow: () => { loadAllow(); loadChanges(); },
+  allow: () => { loadAllow(); loadChanges(); loadLast(); },
   backups: () => loadBackups(),
   ports: () => pollPortwatch(),
   peer: () => peerProbe(),
@@ -1767,8 +1806,14 @@ function renderStatus(s) {
   }
 
   const banner = $('staleBanner');
-  const st = s.staleness || {};
-  if (st.stale) {
+  const st = s.staleness || {}, act = s.activate || {};
+  if (act.needed) {
+    /* The button lives through the next drawings: one may be about to press it. */
+    banner.className = 'banner';
+    patch(banner, `<strong>${t('act.title')}</strong> <span>${esc(msg(act.message))}</span>${
+      READONLY ? '' : ` <button id="actOpen" class="ghost">${t('act.open')}</button>`}`);
+    if ($('actOpen')) $('actOpen').onclick = openActivate;
+  } else if (st.stale) {
     banner.className = 'banner';
     banner.innerHTML = `<strong>${t('sv.stale')}</strong> ${esc(msg(st.message))} — ${t('sv.staleExtra')}`;
   } else if (d.error) {
@@ -2397,6 +2442,8 @@ async function preview(action, domain, note, more) {
  *  then it only writes. With no service to restart ([services] restart is
  *  empty), without the sentence about restarting. */
 function applyWarn(p) {
+  /* What it runs and restarts is said by the server, over this. */
+  if (p.action === 'activate') return `<div class="alert info">${t('act.does', { b: esc(p.backup_dir) })}</div>`;
   if (p.names_same) return `<div class="alert info">${t('allow.applyWarnSame', { b: esc(p.backup_dir) })}</div>`;
   const units = (p.restart_units || []).join(' ');
   return `<div class="alert warn">${t(units ? 'allow.applyWarn' : 'allow.applyWarnNo', {
@@ -2434,7 +2481,7 @@ function renderPlan(p, again) {
     parts.push(`<div class="confirm-row">
       <label for="applyConfirm" class="lbl">${t('allow.typeToConfirm', { t: esc(p.target) })}</label>
       <input id="applyConfirm" size="28" autocomplete="off" dir="ltr">
-      <button id="applyGo" class="danger" ${p.busy ? 'disabled' : ''}>${(p.restart_units || []).length && !p.names_same ? t('allow.applyBtn') : t('allow.applyBtnNo')}</button>
+      <button id="applyGo" class="danger" ${p.busy ? 'disabled' : ''}>${p.action === 'activate' ? t('act.go') : (p.restart_units || []).length && !p.names_same ? t('allow.applyBtn') : t('allow.applyBtnNo')}</button>
       ${p.both ? `<button id="applyBoth" class="danger" disabled
           title="${esc(t('mirror.hint'))}">${t('mirror.both')}</button>` : ''}
     </div>
@@ -2472,7 +2519,7 @@ function outcomeHtml(ok, html, kind = 'error') {
   return ok ? doneHtml(html) : `<div class="alert ${kind}">${html}</div>`;
 }
 
-const appliedWord = (r) => (!r.ok ? t('allow.failed') : r.names_same ? t('allow.appliedSame') : t('allow.applied'));
+const appliedWord = (r) => (r.plan && r.plan.action === 'activate' ? t(r.ok ? 'act.done' : 'act.failed') : !r.ok ? t('allow.failed') : r.names_same ? t('allow.appliedSame') : t('allow.applied'));
 
 function stepList(steps) {
   return (steps || []).map((s) =>
@@ -2487,7 +2534,7 @@ async function applyPlan(p, both) {
   if ($('applyGo')) $('applyGo').disabled = true;
   if ($('applyBoth')) $('applyBoth').disabled = true;
   $('applyOut').innerHTML =
-    `<div class="alert info">${both ? t('mirror.running') : t('allow.applying')}</div>`;
+    `<div class="alert info">${both ? t('mirror.running') : p.action === 'activate' ? t('act.running') : t('allow.applying')}</div>`;
   try {
     const r = await api(both ? '/api/domains/apply-both' : '/api/domains/apply', {
       method: 'POST',
@@ -2512,7 +2559,7 @@ async function applyPlan(p, both) {
       if (r.error) out.push(`<div class="alert warn">${esc(msg(r.error))}</div>`);
     } else {
       out.push(outcomeHtml(r.ok, `<strong>${appliedWord(r)}</strong>
-        ${r.error ? esc(msg(r.error)) : ''}
+        ${[r.error, ...(r.said || [])].filter(Boolean).map((m) => esc(msg(m))).join(' ')}
         <ul>${stepList(r.steps)}</ul>`));
     }
     $('applyOut').innerHTML = out.join('');
@@ -2520,7 +2567,8 @@ async function applyPlan(p, both) {
     if ($('openSync')) $('openSync').addEventListener('click', () => openSync('push'));
     LAST_PLAN = null;
     if (r.ok && p.action === 'move') pickNone();
-    loadAllow(); loadChanges();
+    if (r.ok) listChanged(p);
+    loadAllow(); loadChanges(); loadLast(); loadStatus();
   } catch (e) {
     p.busy = false;
     $('applyOut').innerHTML = `<div class="alert error">${esc(e.message)}</div>`;
@@ -2530,6 +2578,17 @@ async function applyPlan(p, both) {
     if ($('applyGo')) $('applyGo').disabled = false;
     if ($('applyBoth')) peerReady(p);
   }
+}
+
+/** After a change: what the message at the top says may be over, or have begun. */
+const loadStatus = () => api('/api/status').then(renderStatus).catch(() => {});
+
+/** "Activate again" is asked for from any place; its preview is where every
+ *  change of the list has it. */
+async function openActivate() {
+  showTab('allow');
+  await preview('activate', '', '');
+  $('planBox').scrollIntoView({ block: 'nearest' });
 }
 
 let CHANGES = [];
@@ -2548,6 +2607,38 @@ function renderChanges() {
                : '<span class="tag bad">' + esc(msg(c.error) || '!') + '</span>'}</td>
     <td class="name">${esc(c.backup || '')}</td></tr>`).join('');
 }
+
+/* The last change that was written here, and taking it back (admins). */
+let LAST_CHANGE = null;
+async function loadLast() {
+  if (READONLY) return;
+  const current = asking('last');
+  const got = await api('/api/domains/last-change').catch(() => null);
+  if (!current()) return;
+  LAST_CHANGE = got;
+  renderLast();
+}
+function renderLast() {
+  if (READONLY) return;
+  const d = LAST_CHANGE, c = d && d.change;
+  $('lastCard').classList.toggle('hidden', !c);
+  if (!c) return;
+  const what = c.action === 'undo' && c.of ? t('un.of', { a: t('au.undo'), w: actionWord(c.of) }) : actionWord(c.action);
+  const open = !!$('lastBody').querySelector('details[open]');
+  keepFocus($('lastBody'), () => {
+    $('lastBody').innerHTML = `<p class="un-what"><strong>${esc(what)}</strong> <bdi class="mono" dir="ltr">${esc(c.target)}</bdi></p>
+      <p class="meta">${timeSpan(fullTime(c.ts))} · ${esc(t('un.by', { u: ltr(c.by || '?') }))}${c.both ? ` · ${t('un.both')}` : ''}</p>
+      ${d.diff ? `<details${open ? ' open' : ''}><summary>${t('un.diff')}</summary><pre class="diff">${diffHtml(d.diff)}</pre></details>` : ''}
+      ${d.can ? `<div class="btn-line"><button id="undoGo" class="ghost">${t('un.go')}</button></div>`
+    : `<div class="alert info">${t('un.no')} ${esc(msg(d.why))} <button id="undoBackups" class="link">${t('un.backups')}</button></div>`}`;
+  });
+  if ($('undoGo')) $('undoGo').onclick = async () => {
+    await preview('undo', '', '');
+    $('planBox').scrollIntoView({ block: 'nearest' });
+  };
+  if ($('undoBackups')) $('undoBackups').onclick = () => showTab('backups');
+}
+document.addEventListener('sd:redraw', renderLast);
 
 /* ================= lookup ================= */
 let LAST_LOOKUP = null;
@@ -3016,7 +3107,7 @@ function renderRestore(again) {
       });
       mine.busy = false;
       if (BK === mine) out();
-      loadBackups(); loadChanges();
+      loadBackups(); loadChanges(); loadStatus();
     } catch (e) {
       /* A typo keeps the preview: the server holds the plan a while. */
       mine.busy = false;
@@ -3420,6 +3511,7 @@ async function loadAudit(asked) {
 const ACTIONS = {
   add: () => t('au.add'), disable: () => t('au.disable'), enable: () => t('au.enable'),
   move: () => t('au.move'), tag: () => t('au.move'), dedupe: () => t('au.dedupe'), redundant: () => t('au.redundant'),
+  'group-rename': () => t('au.rename'), undo: () => t('au.undo'), activate: () => t('au.activate'),
   'group-disable': () => t('au.groupOff'), 'group-enable': () => t('au.groupOn'),
   sync: () => t('au.sync'), restore: () => t('au.restore'),
   'domains:export': () => t('au.export'), 'backup:make': () => t('au.bkMake'), 'backup:download': () => t('au.bkGet'),
@@ -3515,6 +3607,10 @@ const AUDIT_SAYS = [
   [/^(?:search |CSV export )(.*)$/, (m) => querySaid(m[1])],
   [/^archived day (\S+) downloaded \((\d+) bytes\)$/, (m) => t('as.download', { d: ltr(m[1]), s: bytes(+m[2]) })],
   [/^the whole file, (\d+) bytes, sha256 \w+$/, (m) => t('as.wholeFile', { s: bytes(+m[1]) })],
+  /* What nobody had to be told of, and what restarted nothing, is one sentence more. */
+  [/^group (\S+) renamed to (\S+?)(?: \| The active names did not change: nothing was restarted\.)?$/, (m) => t('as.renamed', { a: ltr(m[1]), b: ltr(m[2]) })],
+  [/^group (\S+) merged into (\S+?)(?: \| The active names did not change: nothing was restarted\.)?$/, (m) => t('as.merged', { a: ltr(m[1]), b: ltr(m[2]) })],
+  [/^undone: (\S+) by ([^|]+?)(?: \| The active names did not change: nothing was restarted\.)?$/, (m) => t('as.undone', { a: actionWord(m[1]), u: ltr(m[2]) })],
   [/^active names: (\d+)$/, (m) => t('as.names', { n: num(m[1]) })],
   [/^(\d+) bytes$/, (m) => bytes(+m[1])],
   [/^no archived file for this day$/, () => t('as.noDay')],

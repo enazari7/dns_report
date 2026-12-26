@@ -366,7 +366,8 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                 dom.apply_from_peer, content, expected, cfg.domains,
                 cfg.backup_dir, cfg.update_script, cfg.restart,
                 suffix=".sync" if sync else ".peer",
-                allow_shrink=not sync or req.get("shrink") is True)
+                allow_shrink=not sync or req.get("shrink") is True,
+                table=cfg.generated_proxy)
             if sync and result["ok"]:
                 # The other server's own list, as it is.
                 await asyncio.to_thread(state.other_has, hashlib.sha256(
@@ -383,11 +384,11 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             content.decode("utf-8", "replace").splitlines(True),
             "domains.txt", "domains.txt (from the other server)", n=1))
         if outcome != "refused":
-            state.record_change({
+            await asyncio.to_thread(state.record_change, {
                 "action": f"{action} (from {caller.name})", "target": target,
                 "ok": result["ok"], "backup": result.get("backup"),
                 "error": result.get("error"), "by": f"{by}@{caller.name}"},
-                result)
+                result, action, both=not sync)
         await asyncio.to_thread(
             audit, who, act, outcome, target, ip=ip,
             detail=(f"by {by or '?'} on {caller.name}"

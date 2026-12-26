@@ -37,6 +37,7 @@ from . import (
     checks,
     healthcenter,
     i18n,
+    lastchange,
     lists_api,
     peer_routes,
     peerapi,
@@ -56,10 +57,10 @@ from . import probe as probemod
 from .config import Config
 from .reads import BadArgument, Reads, in_persian
 from .reads import plausible_ip as _plausible_ip
+from .sources import activation, suggest, sysinfo
 from .sources import domains as dom
 from .sources import peer as peermod
 from .sources import portwatch as pwmod
-from .sources import sysinfo
 from .state import AppState, sse_frame
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1071,8 +1072,10 @@ def create_app(cfg: Config) -> FastAPI:
     def as_shown(plan: dom.Plan) -> dict:
         """A plan for this server. One that restarts nothing says so if the
         services still wait for an earlier change."""
-        old = (state.status_cache or {}).get("staleness") or {}
-        if plan.ok and plan.names_same and old.get("stale"):
+        now = state.status_cache or {}
+        if plan.ok and plan.names_same and (
+                (now.get("staleness") or {}).get("stale")
+                or (now.get("activate") or {}).get("needed")):
             plan.warnings.append(i18n.STILL_UNREAD)
         return plan.to_dict()
 
@@ -1088,7 +1091,13 @@ def create_app(cfg: Config) -> FastAPI:
         target = (body.get("domain") or "").strip()
         note = (body.get("comment") or "").strip()
 
-        if action == "add":
+        if action == activation.ACTION:
+            plan = await asyncio.to_thread(
+                lambda: activation.build_plan(
+                    cfg.domains, cfg.restart, cfg.update_script,
+                    state.which_lists()))
+            target = plan.target
+        elif action == "add":
             observed = _observed_names(state)
             plan = await asyncio.to_thread(
                 dom.build_add_plan, cfg.domains, target, observed, note,
@@ -1103,6 +1112,16 @@ def create_app(cfg: Config) -> FastAPI:
             plan = await asyncio.to_thread(
                 dom.build_group_plan, cfg.domains, target,
                 action.split("-", 1)[1], note)
+        elif action == "group-rename":
+            plan = await asyncio.to_thread(
+                dom.build_rename_plan, cfg.domains, target,
+                body.get("group") or "")
+            target = f"{target} > {plan.target}"
+        elif action == lastchange.ACTION:
+            plan = await asyncio.to_thread(
+                state.last_written.plan, cfg.domains, cfg.backup_dir,
+                cfg.peer_name if cfg.peer_enabled else "")
+            target = plan.target
         elif action == "tag":
             plan = await asyncio.to_thread(
                 dom.build_tag_plan, cfg.domains, target,
@@ -1137,22 +1156,30 @@ def create_app(cfg: Config) -> FastAPI:
                 target, actor_ip=ip,
                 detail=" | ".join(i18n.pick(b) for b in plan.blockers)[:2000])
         payload = as_shown(plan)
-        payload["restart_units"] = cfg.restart
+        payload["restart_units"] = (
+            plan.units if action == activation.ACTION else cfg.restart)
         payload["update_script"] = cfg.update_script
         payload["backup_dir"] = cfg.backup_dir
         payload["peer_reminder"] = (i18n.peer_reminder(cfg.peer_name)
                                     if cfg.peer_enabled else None)
         # A change made to one list is made to both. Tidying up is not one:
-        # the names stay the same, and the peer's lines are its own.
-        payload["both"] = cfg.peer_enabled and action != "dedupe"
+        # the names stay the same, and the peer's lines are its own. Nor is
+        # activating: the other server's services are its own too.
+        payload["both"] = (cfg.peer_enabled and not plan.only_here
+                           and action not in ("dedupe", activation.ACTION))
+        if action in (activation.ACTION, lastchange.ACTION):
+            payload["peer_reminder"] = None     # an undo says it itself
         if cfg.peer_enabled and action == "dedupe":
             payload["peer_reminder"] = i18n.DEDUPE_ONE_SERVER
         return payload
 
     def what_came(result: dict) -> str:
-        """For the audit log: what went wrong, or that nothing restarted."""
-        return i18n.pick(result.get("error") or (
-            i18n.NAMES_SAME if result.get("names_same") else ""))
+        """For the audit log: what went wrong, or that nothing restarted;
+        and after "Activate again" which list runs where."""
+        first = result.get("error") or (
+            i18n.NAMES_SAME if result.get("names_same") else "")
+        return " ".join(i18n.pick(m) for m in (
+            first, *result.get("said", ())) if m)
 
     def written_here(result: dict) -> None:
         """After a write to this server's list alone (or one that began):
@@ -1177,7 +1204,8 @@ def create_app(cfg: Config) -> FastAPI:
         if plan is None:
             raise await refused(request, sess, "domains/apply", "", 400,
                                 i18n.PLAN_EXPIRED)
-        if plan.action not in dom.LOCAL_ACTIONS:
+        activates = plan.action == activation.ACTION
+        if plan.action not in dom.LOCAL_ACTIONS and not activates:
             # Made for another route (a sync): it stays for that one.
             state.plans.put(plan)
             raise await refused(request, sess, "domains/apply", plan.target,
@@ -1195,24 +1223,29 @@ def create_app(cfg: Config) -> FastAPI:
                                 busy)
         try:
             result = await asyncio.to_thread(
+                activation.run, plan, cfg.domains, cfg.backup_dir,
+                cfg.update_script, cfg.restart, cfg.generated_proxy,
+                state.which_lists) if activates else await asyncio.to_thread(
                 dom.apply_plan, plan, cfg.domains, cfg.backup_dir,
-                cfg.update_script, cfg.restart)
+                cfg.update_script, cfg.restart, table=cfg.generated_proxy)
         finally:
             state.write_lock.release()
 
         who, ip = actor(sess, request)
-        state.record_change({
+        await asyncio.to_thread(state.record_change, {
             "action": plan.action, "target": plan.target,
             "ok": result["ok"], "backup": result.get("backup"),
             "error": result.get("error"), "by": who,
-        }, result)
+        }, result, plan.action, of=plan.undoes)
         await asyncio.to_thread(
             state.store.audit,
             who, plan.action, "applied" if result["ok"] else "failed",
             plan.target, actor_ip=ip,
-            detail=what_came(result), diff=plan.diff,
+            detail=" | ".join(x for x in (plan.about, what_came(result)) if x),
+            diff=plan.diff,
             backup=result.get("backup") or "")
-        written_here(result)
+        if not activates:                   # else the list is as it was
+            written_here(result)
         result["plan"] = plan.to_dict()
         # Applying to both servers is /api/domains/apply-both, not a flag here.
         state.status_cache = await asyncio.to_thread(state._status_or_why)
@@ -1287,7 +1320,8 @@ def create_app(cfg: Config) -> FastAPI:
                 return out, "peer-failed"
 
             out["local"] = dom.apply_plan(plan, cfg.domains, cfg.backup_dir,
-                                          cfg.update_script, cfg.restart)
+                                          cfg.update_script, cfg.restart,
+                                          table=cfg.generated_proxy)
             out["ok"] = bool(out["local"]["ok"])
             if not out["ok"]:
                 # Not put back: then the new list is on both.
@@ -1335,6 +1369,10 @@ def create_app(cfg: Config) -> FastAPI:
             state.plans.put(plan)
             raise await refused(request, sess, action, plan.target, 400,
                                 i18n.DEDUPE_ONE_SERVER)
+        if plan.only_here:
+            state.plans.put(plan)
+            raise await refused(request, sess, action, plan.target, 400,
+                                i18n.UNDO_ONLY_HERE)
 
         peer_check = await asyncio.to_thread(state.check_peer)
         if not peer_check["ok"]:
@@ -1361,11 +1399,11 @@ def create_app(cfg: Config) -> FastAPI:
 
         who, ip = actor(sess, request)
         if outcome != "refused":
-            state.record_change({
+            await asyncio.to_thread(state.record_change, {
                 "action": f"{plan.action} (both)", "target": plan.target,
                 "ok": out["ok"], "error": out.get("error"), "by": who,
                 "backup": (out.get("local") or {}).get("backup"),
-            }, out.get("local"))
+            }, out.get("local"), plan.action, both=True, of=plan.undoes)
         detail = (i18n.pick(out["peer"].get("error"))
                   if outcome == "peer-failed"
                   else i18n.pick(out["error"]) if out["error"]
@@ -1373,6 +1411,7 @@ def create_app(cfg: Config) -> FastAPI:
         here = (out.get("local") or {}).get("error")
         if here and here != out["error"]:       # which list runs here now
             detail += " | " + i18n.pick(here)
+        detail = " | ".join(x for x in (plan.about, detail) if x)
         await asyncio.to_thread(
             state.store.audit, who, action, outcome, plan.target, actor_ip=ip,
             detail=detail[:2000], diff=plan.diff,
@@ -1496,7 +1535,7 @@ def create_app(cfg: Config) -> FastAPI:
         got = dom.apply_from_peer(
             there, plan.file_sha256, cfg.domains, cfg.backup_dir,
             cfg.update_script, cfg.restart, suffix=".sync",
-            allow_shrink=plan.shrink)
+            allow_shrink=plan.shrink, table=cfg.generated_proxy)
         out.update(got)
         if got["differs"]:
             out["error"] = i18n.file_changed()
@@ -1562,11 +1601,11 @@ def create_app(cfg: Config) -> FastAPI:
                                for st in out.get("steps") or [])
                    else "failed")
         if outcome != "refused":
-            state.record_change({
+            await asyncio.to_thread(state.record_change, {
                 "action": action, "target": plan.target, "ok": out["ok"],
                 "backup": out.get("backup") if plan.direction == "pull"
                 else None, "error": out.get("error"), "by": who},
-                out if plan.direction == "pull" else None)
+                out if plan.direction == "pull" else None, "sync")
         detail = what_came(out)
         if out.get("told") is False:
             detail += (" | the other server could not be told: "
@@ -1656,17 +1695,17 @@ def create_app(cfg: Config) -> FastAPI:
         try:
             result = await asyncio.to_thread(
                 dom.apply_restore_plan, plan, cfg.domains, cfg.backup_dir,
-                cfg.update_script, cfg.restart)
+                cfg.update_script, cfg.restart, table=cfg.generated_proxy)
         finally:
             state.write_lock.release()
         who, ip = actor(sess, request)
         outcome = ("applied" if result["ok"]
                    else "failed" if result["steps"] else "refused")
         if outcome != "refused":
-            state.record_change({"action": "restore", "target": plan.target,
-                                 "ok": result["ok"],
-                                 "error": result.get("error"), "by": who,
-                                 "backup": result.get("backup")}, result)
+            await asyncio.to_thread(state.record_change, {
+                "action": "restore", "target": plan.target,
+                "ok": result["ok"], "error": result.get("error"),
+                "by": who, "backup": result.get("backup")}, result)
         await asyncio.to_thread(
             state.store.audit, who, "restore", outcome, plan.target,
             actor_ip=ip, detail=what_came(result)[:2000],
@@ -1675,6 +1714,19 @@ def create_app(cfg: Config) -> FastAPI:
         result["plan"] = plan.to_dict()
         state.status_cache = await asyncio.to_thread(state._status_or_why)
         return result
+
+    @app.get("/api/domains/last-change")
+    async def api_last_change(sess: dict = Depends(require_operator)):
+        """The last change made here, with its diff, and whether it can be
+        taken back (`undo` in /api/domains/preview)."""
+        return await asyncio.to_thread(
+            state.last_written.shown, cfg.domains, cfg.backup_dir)
+
+    @app.get("/api/domains/suggestions")
+    async def api_suggestions(sess: dict = Depends(require_operator)):
+        """Groups for names without one, from the list alone. Nothing is
+        changed: `move` in /api/domains/preview does that."""
+        return await asyncio.to_thread(suggest.look, cfg.domains)
 
     @app.get("/api/changes")
     async def api_changes(sess: dict = Depends(require_session)):

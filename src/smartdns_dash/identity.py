@@ -156,11 +156,13 @@ def forget(cfg: Config) -> list[str]:
     the clone warning says what is to be done."""
     files = history_files(cfg)
     # Beside it: the last test of the original's other server, how the two
-    # compared, and who had signed out of the original.
+    # compared, what was last changed there, on that one too, and who had
+    # signed out of the original.
     beside = os.path.dirname(cfg.history_path) or "."
     files += [p for p in (os.path.join(beside, n) for n in
                           ("peer-test.json", "peer-compared.json",
-                           "peer-told.json", "signed-out.json",
+                           "peer-told.json", "last-change.json",
+                           "signed-out.json",
                            os.path.join("update", "state.json")))
               if os.path.isfile(p)]
     # How the original's updates went: they would be told as this server's.

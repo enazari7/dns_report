@@ -347,7 +347,11 @@ for unit in $RESTART; do
         say "ROLLBACK_RESTART_$u=ok"
       else say "ROLLBACK_RESTART_$u=failed"; LEFT=1; fi
     done
-    if [ -z "$LEFT" ]; then rm -f "$UNREAD"; fi
+    if [ -z "$LEFT" ]; then rm -f "$UNREAD"
+    elif [ "$AGAIN" = "$unit" ]; then
+      # Nor has this one read a list that could be named (_roll_back).
+      touch -d "@$(($(date +%s) + 2))" "$UNREAD" 2>/dev/null || :
+    fi
     exit 4
   fi
 done
