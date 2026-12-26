@@ -127,11 +127,13 @@ def test_a_restart_that_is_due_over_there_leaves_its_mark(other):
     mark = pathlib.Path(dom.unread_path(str(other.domains)))
     assert _send(other, LIST + "b.example.com\n")["ok"] and not mark.exists()
     _script(other.bin / "systemctl", '[ "$2" != dnsdist ]')
-    assert not _send(other, LIST, LIST + "b.example.com\n")["ok"]
+    was = LIST + "b.example.com\n"
+    assert not _send(other, LIST, was)["ok"]            # and `was` is back
     assert mark.exists()
-    assert _send(other, SORTED)["ok"] and mark.exists()     # nothing restarted
+    now = SORTED + "b.example.com\n"
+    assert _send(other, now, was)["ok"] and mark.exists()   # nothing restarted
     _script(other.bin / "systemctl", "exit 0")
-    assert _send(other, LIST + "c.example.com\n", SORTED)["ok"]
+    assert _send(other, LIST + "c.example.com\n", now)["ok"]
     assert not mark.exists()
 
 
@@ -162,11 +164,13 @@ def test_a_failed_update_script_puts_the_old_list_back(other):
     assert other.domains.read_text() == LIST
 
 
-def test_a_failed_restart_is_reported_as_changed(other):
+def test_a_failed_restart_puts_the_old_list_back_too(other):
+    """As the signed API does; see test_failed_restart.py."""
     _script(other.bin / "systemctl", "exit 1")
     r = _send(other, LIST + "b.example.com\n")
-    assert r["ok"] is False and r["state"] == "changed"
-    assert "b.example.com" in other.domains.read_text()
+    assert r["ok"] is False and r["state"] == "unchanged"
+    assert r["rolled_back"] is True
+    assert other.domains.read_text() == LIST
 
 
 def test_a_lost_connection_is_reported_as_unknown_but_still_finishes(other):
@@ -442,6 +446,34 @@ def test_a_change_that_failed_here_after_the_peer_opens_the_alert(
     assert _open_alert(both.state) is not None
     [row] = both.state.store.audit_log(action="mirror:add")
     assert row["outcome"] == "failed"
+
+
+def test_a_failed_restart_here_after_the_peer_opens_the_alert(
+        both, deployment, monkeypatch):
+    """The old list is back here, and the other server has the new one."""
+    before = deployment.domains.read_bytes()
+    both.state.cfg.restart = ["sniproxy"]
+    real = dom._run
+    monkeypatch.setattr(dom, "_run", lambda cmd, timeout: (
+        (1, "no") if cmd[0] == "systemctl" else real(cmd, timeout)))
+    r = both.apply(both.preview())
+    assert r["error"] == i18n.MIRROR_LOCAL_FAILED
+    assert r["local"]["rolled_back"] is True
+    assert deployment.domains.read_bytes() == before
+    assert both.state.last_peer_diff["only_theirs"] == ["dl.newgame.net"]
+    assert _open_alert(both.state) is not None
+    [row] = both.state.store.audit_log(action="mirror:add")
+    assert "now DIFFER" in row["detail"]
+    assert "On the disk: the old list" in row["detail"]
+
+
+def test_a_failed_restart_over_ssh_leaves_both_with_the_old_list(both):
+    both.answer = {"ok": False, "differs": False, "steps": [],
+                   "state": "unchanged", "rolled_back": True,
+                   "error": i18n.restart_failed("sniproxy")}
+    r = both.apply(both.preview())
+    assert r["error"] == i18n.MIRROR_PEER_ROLLED_BACK and r["local"] is None
+    assert _open_alert(both.state) is None
 
 
 def test_nothing_is_said_when_the_peer_kept_the_old_list(both):

@@ -12,6 +12,7 @@ switching language in the UI is instant and needs no refetch.
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 
 Msg = dict[str, str]
 LANGS = ("en", "fa")
@@ -387,13 +388,83 @@ def not_restored(first: Msg | None, why: object, backup: str) -> Msg:
 
 
 def restart_failed(unit: str) -> Msg:
+    return M(f"systemctl restart {unit} failed with the new list.",
+             f"دستور {ltr(f'systemctl restart {unit}')} با لیست جدید شکست "
+             "خورد.")
+
+
+def _running(units: Sequence[str], failed: str, made: bool,
+             again: dict[str, bool]) -> Msg:
+    """Which list each service runs with, after the restart of `failed` did
+    not work: those before it had been restarted with the new list already.
+    `again`: how the restarts with the old list went; `made`: whether the
+    update script had worked with it."""
+    new, old, unsure, down = [], [], [], []
+    for i, unit in enumerate(units):
+        if unit in again:
+            (down if not again[unit] else old if made else unsure).append(unit)
+        elif unit == failed:
+            down.append(unit)
+        else:
+            (new if i < list(units).index(failed) else old).append(unit)
+    said = [M(f"{en}: {', '.join(which)}.",
+              f"{fa}: {'، '.join(map(ltr, which))}.")
+            for which, en, fa in (
+                (old, "Running with the old list", "با لیست قبلی کار می‌کند"),
+                (new, "Running with the new list", "با لیست جدید کار می‌کند"),
+                (unsure, "Running, not known with which list",
+                 "کار می‌کند، معلوم نیست با کدام لیست"),
+                (down, "Did not start, so probably not running",
+                 "شروع نشد، پس احتمالاً کار نمی‌کند")) if which]
+    return M(" ".join(m["en"] for m in said), " ".join(m["fa"] for m in said))
+
+
+def and_running(first: Msg, units: Sequence[str], failed: str) -> Msg:
+    """`first` says that the new list is still on the disk."""
+    now = _running(units, failed, False, {})
+    return M(f"{first['en']} {now['en']}", f"{first['fa']} {now['fa']}")
+
+
+def rolled_back(units: Sequence[str], failed: str, script: str, made: bool,
+                again: dict[str, bool]) -> Msg:
+    """A restart failed, and the old list is on the disk again. How that
+    went, for a change made here, on the other server or over SSH."""
+    first, bad = restart_failed(failed), [u for u in units
+                                          if again.get(u) is False]
+    if made and not bad:
+        return M(
+            f"{first['en']} So the old list was put back and the services "
+            "were restarted with it: the list on the disk and the one that "
+            "runs are those from before this change. Why it failed: "
+            f"journalctl -u {failed} -n 50",
+            f"{first['fa']} پس لیست قبلی برگردانده شد و سرویس‌ها با آن دوباره "
+            "راه افتادند: لیست روی دیسک و لیست در حال کار، همان‌های پیش از این "
+            f"تغییر هستند. علت شکست: {ltr(f'journalctl -u {failed} -n 50')}")
+    now = _running(units, failed, made, again)
+    if made:
+        why = f"journalctl -u {bad[0]} -n 50"
+        do = f"systemctl restart {' '.join(bad)}"
+        todo = M(f"the same with both lists, so look for another reason: "
+                 f"{why}; correct it, then run: {do}",
+                 "با هر دو لیست همین شد، پس دنبال علت دیگری بگرد: "
+                 f"{ltr(why)}؛ آن را درست کن و بعد اجرا کن: {ltr(do)}")
+        if failed not in bad:
+            todo = M(f"see why: {why}; correct it, then run: {do}",
+                     f"علت را ببین: {ltr(why)}؛ آن را درست کن و بعد اجرا کن: "
+                     f"{ltr(do)}")
+    else:
+        do = f"systemctl restart {' '.join(units)}"
+        todo = M(f"{script} failed with the old list too. Run it by hand and "
+                 f"correct what it says, then run: {do}",
+                 f"{ltr(script)} با لیست قبلی هم شکست خورد. آن را دستی اجرا کن "
+                 f"و چیزی را که می‌گوید درست کن، بعد اجرا کن: {ltr(do)}")
     return M(
-        f"systemctl restart {unit} failed. The config on disk is new but "
-        f"{unit} may still be running the old one - fix this before trusting "
-        "the dashboard.",
-        f"دستور systemctl restart {unit} شکست خورد. کانفیگ روی دیسک جدید است "
-        f"اما ممکن است {unit} هنوز نسخه‌ی قدیمی را اجرا کند — قبل از اعتماد به "
-        "داشبورد این را درست کن.")
+        f"{first['en']} The old list was put back, but the services are not "
+        f"all right with it either. On the disk: the old list. {now['en']} "
+        f"Nothing more is tried by itself. What to do: {todo['en']}",
+        f"{first['fa']} لیست قبلی برگردانده شد، ولی وضع سرویس‌ها با آن هم درست "
+        f"نشد. روی دیسک: لیست قبلی. {now['fa']} دیگر چیزی خودبه‌خود امتحان "
+        f"نمی‌شود. چه کار کنی: {todo['fa']}")
 
 
 def peer_reminder(peer_name: str) -> Msg:
@@ -852,14 +923,6 @@ PEER_LIST_CHANGED = M(
     "لیست دامنه‌های سرور دیگر بعد از خوانده شدن برای این تغییر عوض شد؛ پس نه "
     "آن‌جا چیزی نوشته شد و نه این‌جا. دو سرور را دوباره مقایسه کن (مقایسهٔ "
     "سرورها) و بعد دوباره امتحان کن.")
-
-PEER_ROLLBACK_INCOMPLETE = M(
-    "Restarting a service with the new list failed, so the old list was put "
-    "back; but generating or restarting with the old list failed too. The "
-    "file is the old list; check the services there now.",
-    "راه‌اندازی دوبارهٔ یک سرویس با لیست جدید شکست خورد، پس لیست قبلی "
-    "برگردانده شد؛ ولی ساختن یا راه‌اندازی دوباره با لیست قبلی هم شکست خورد. "
-    "فایل همان لیست قبلی است؛ همین حالا سرویس‌های آن‌جا را بررسی کن.")
 
 MIRROR_PEER_ROLLED_BACK = M(
     "Restarting the services on the other server failed with the new list, "

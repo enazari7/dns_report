@@ -4,6 +4,41 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.11.1]
+
+Fixes only: a failed restart, the disk warning, and what other systems read.
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`.
+Nothing changes in dnsdist, unbound or sniproxy, in the format of `domains.txt` or
+its group markers, and there are no new config keys.
+**Going back to 1.11.0** works.
+
+### Changed: after a failed restart
+- When a service does not start with a new list, the old list comes back and the
+  services are restarted with it. Until now only a change received through the signed
+  API did that; a change made here, a restored backup and a change over SSH left the
+  new list on the disk.
+- It is tried once. If that does not work either, the message says which list is on
+  the disk, which service runs with which list, and what to do.
+- If the update script fails with the old list too, no service that runs is restarted
+  with what it left; only the one that did not start is tried again.
+- With "apply to both", a restart that fails here now leaves the old list here and the
+  new one on the other server, as a failing update script already did. The page and the
+  alert say so.
+
+### Fixed
+- A disk with logs that are rotated once a week was said to be full soon, every week
+  again. The warning now waits when the disk fell a week ago and last week by about
+  what a week brings, and the next rotation comes before it is full. A disk that fills
+  faster than that, a rotation that did not come and any other growth are told as
+  before.
+- A name taken out of its group left a lone `#` at the end of a line with a comment of
+  its own. The line is now what it was before the marker. A `#` that an earlier version
+  left stays: nothing tells it from one that you wrote.
+- Hardening of what API tokens can read. In texts that people write, what is private
+  reads `•••`; [the guide](docs/API-v1.md) says what that means for the domain list.
+  A comparison with a reference server does not take it for a difference.
+
 ## [1.11.0]
 
 Domains: names move between groups, and sorting them restarts nothing.

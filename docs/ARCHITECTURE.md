@@ -381,6 +381,15 @@ as it is there, each unit that started before it has not read the list, and the 
 says so. A write with the same names does not restart it either; its preview warns
 (`i18n.STILL_UNREAD`).
 
+**When a restart fails** (since 1.11.1 one rule for all). `_put_in_place` calls
+`_roll_back`: the old list back, the update script, every unit restarted, once. A change
+made here, a restore and one received through the signed API all end there; over SSH
+`peer.REMOTE_APPLY` does the same in the other server's shell. If the update script
+fails with the old list, only the unit that did not start is tried again: what it left
+is not to be trusted, and what runs goes on. `i18n.rolled_back` makes the message for
+all of them from the same facts, and `tests/test_failed_restart.py` runs each case all
+four ways.
+
 Only a write that restarted something here counts as the reason of a dnsdist start in the
 health check (`AppState.restarted_at`), not every change (`last_change`).
 
@@ -391,7 +400,7 @@ health check (`AppState.restarted_at`), not every change (`last_change`).
 | already covered by a suffix | the line would change nothing; names the covering suffix |
 | bare root | lists the subdomains already observed under it, or says plainly that none have been, so you can see what you are about to capture |
 | subsumes existing entries | tells you which become redundant |
-| timestamped backup first | if the write or the generator fails, it is restored automatically |
+| timestamped backup first | if the write, the generator or a restart fails, it is restored automatically |
 | diff preview | the exact unified diff |
 | typed confirmation | the domain itself, not an OK button |
 | file changed since preview | refused; re-run the preview |
@@ -475,6 +484,9 @@ root on the box. Everything below follows from that.
   (`viewer.py`) for every route and the live stream: who may open the dashboard,
   the users, tokens and webhook, and where the reference servers are. It keeps
   the addresses of clients and servers, because it is used to help clients.
+- **An API token** gets its texts through the same filter; in what people write
+  (comments of the list, the reason of planned work) without the names of users and
+  tokens too (`Filter.free`).
 - **Login throttle**: per source address, per account from that source (so one
   account's sign-in does not clear another's failures), and per account from
   anywhere. Behind a proxy, `X-Forwarded-For` is

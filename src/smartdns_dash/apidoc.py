@@ -168,8 +168,10 @@ SCHEMAS: Schema = {
         "totals": obj({"dns": I, "conns": I, "failed": I}),
         "rows": many(ref("LogRow")), "rows_total": I, "notes": many(S)}),
     "Domains": obj({
-        "sha256": says("Of the file"), "names": I,
-        "text": says("The file as it is, comments included")}),
+        "sha256": says("Of `text`: the file's own if nothing is withheld"),
+        "names": I,
+        "text": says("The file, comments included. What is private in a "
+                     "comment reads \u2022\u2022\u2022")}),
     "Delivery": obj({
         "id": says("The same on every try: drop what you have had"),
         "event": {**S, "enum": ["alert.opened", "alert.escalated",

@@ -25,6 +25,7 @@ from .settings import SettingsError
 from .sources import domains as dom
 from .sources import peer as peermod
 from .store import Store
+from .viewer import MARK
 
 KEY = "references"              # in the history's meta table
 MOST = 20
@@ -90,6 +91,24 @@ def fetch(ref: dict) -> str:
     raise SettingsError(en, fa)
 
 
+def _same_line(here: str, there: str) -> bool:
+    """`there` may have MARK where that server withholds something of a
+    comment (viewer.py): what stands there is not known, and no difference."""
+    first, *parts = there.split(MARK)
+    if not parts:
+        return here == there
+    *middle, last = parts
+    if not here.startswith(first):
+        return False
+    at = len(first)
+    for part in middle:
+        found = here.find(part, at)
+        if found < 0:
+            return False
+        at = found + len(part)
+    return len(here) - len(last) >= at and here.endswith(last)
+
+
 def compare(cfg: Config, text: str, their_name: str) -> dict:
     """As Compare servers does, and also the names that both have, on a line
     with something else on it."""
@@ -100,11 +119,18 @@ def compare(cfg: Config, text: str, their_name: str) -> dict:
     other = [{"name": n, "here": here[n][0], "there": there[n][0],
               "group_here": here[n][1], "group_there": there[n][1]}
              for n in sorted(here.keys() & there.keys())
-             if here[n] != there[n]]
+             if here[n][1] != there[n][1]
+             or not _same_line(here[n][0], there[n][0])]
     a, b = len(out["only_mine"]), len(out["only_theirs"])
     if out["same_file"]:
         out["message"] = M("The two lists are the same file.",
                            "دو لیست یک فایل یکسان هستند.")
+    elif not a and not b and not other and MARK in text:
+        out["message"] = M(
+            "The same names. The reference withholds something in a comment, "
+            "so whether the two files are the same is not known.",
+            "نام‌ها یکسان‌اند. مرجع چیزی را در یک توضیح نشان نمی‌دهد، پس معلوم "
+            "نیست دو فایل کاملاً یکی هستند یا نه.")
     elif not a and not b:
         out["message"] = M(
             "The same names. Only comments, groups or the order of the lines "

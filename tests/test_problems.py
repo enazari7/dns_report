@@ -977,6 +977,79 @@ def test_what_is_no_growth(shape):
     assert resources.full_in(grows(shape), "disk_root", NOW) is None
 
 
+def warned(level, first, last, kept=14):
+    """The hours of those days in which the disk is said to be full soon, as
+    checks._fills_up says it; `level(day)` in percent."""
+    out, said = [], False
+    for hour in range(first * 24, last * 24):
+        now = hour * HOUR + 1800
+
+        def samples(since, step, fields, now=now):
+            t = max(int(since), now - kept * DAY) // step * step
+            return [{"ts": t, fields[0]: level(t / DAY)}
+                    for t in range(t, now, step)
+                    if level(t / DAY) is not None]
+        store = types.SimpleNamespace(samples=samples)
+        got = resources.full_in(store, "disk_log", now)
+        said = bool(got and got[0] <= (17 if said else 14)
+                    and not resources.rotated_weekly(
+                        store, "disk_log", now, got[0], said))
+        if said:
+            out.append(hour / 24)
+    return out
+
+
+@pytest.mark.parametrize("level", [
+    lambda t: 40 + 4 * (t % 7),
+    lambda t: 48 + 6 * (t % 7),                         # up to 90%
+    # Not to the hour, as a timer with a random delay has it.
+    lambda t: 40 + 4 * ((t - (0.1 if t // 7 % 2 else 0)) % 7),
+    lambda t: 40 + 4 * (t % 7) + (1 if t % 1 > 0.5 else 0),     # the evenings
+])
+def test_logs_that_are_rotated_weekly_are_no_full_disk(level):
+    assert warned(level, 100, 121) == []
+
+
+def test_a_disk_that_really_fills_up_is_said():
+    """With logs that are rotated weekly on it, or were until now."""
+    def broken(t):                      # no rotation on day 119
+        return 40 + 4 * (t % 7) if t < 119 else 68 + 4 * (t - 119)
+    assert warned(broken, 117, 121)[0] < 119.6          # at 70%
+    assert len(warned(broken, 120, 126)) == 6 * 24
+
+    def faster(t):                      # full before the next one
+        return 40 + 4 * (t % 7) if t < 119 else 40 + 10 * (t - 119)
+    assert warned(faster, 117, 125)[0] < 123            # at 79%
+
+    def something_else(t):              # 2% a day more, that stays
+        return 5 + 4 * (t % 7) + 2 * (t - 91)
+    assert warned(something_else, 112, 116)
+
+
+def test_one_clean_up_by_hand_is_no_weekly_rotation():
+    """It took away as much as a week brings."""
+    def level(t):
+        return 20 + 4 * (t - 100) - (28 if t >= 113 else 0)
+    # From when three whole days of growth are known again, without a break.
+    got = warned(level, 113, 122)
+    assert got[0] < 117.1 and len(got) == round((122 - got[0]) * 24)
+
+
+def test_a_short_history_hides_nothing():
+    assert warned(lambda t: 40 + 4 * (t % 7), 103, 105, kept=7)
+
+
+def test_the_check_asks_whether_it_ends_by_itself(look, monkeypatch):
+    asked = []
+    monkeypatch.setattr(resources, "rotated_weekly",
+                        lambda *a: asked.append(a[1:]) or True)
+    assert not checks.server(look).problems
+    assert asked == [("disk_root", NOW, 10.0, False)]
+    look.days = 50.0                    # not soon: the long look is not taken
+    checks.server(look)
+    assert len(asked) == 1
+
+
 def test_after_two_days_nobody_knows_yet():
     young = grows(lambda h: 70 - h if h < 50 else None)
     assert resources.full_in(young, "disk_root", NOW) is None
@@ -993,7 +1066,7 @@ def look(cfg, monkeypatch):
     out = types.SimpleNamespace(
         cfg=cfg, standing=[], now=NOW, disk=disk, days=10.0,
         previous={},
-        sampler=types.SimpleNamespace(store=None,
+        sampler=types.SimpleNamespace(store=grows(lambda _h: None),
                                       average=lambda *_a: None))
     monkeypatch.setattr(resources, "full_in",
                         lambda *_a: (out.days, 3.0))

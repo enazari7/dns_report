@@ -361,6 +361,50 @@ def full_in(store, field: str, now: float) -> tuple[float, float] | None:
     return max(0.0, 100 - days[0][-1]) / grew, grew
 
 
+WEEK_S = 7 * 86400
+LATE_S = 43200          # so late a weekly rotation may be
+
+
+def rotated_weekly(store, field: str, now: float, days: float,
+                   said: bool = False) -> bool:
+    """Does what full_in found end by itself before those `days` are over,
+    because the logs of this disk are rotated once a week?
+
+    That takes evidence: the disk fell within the last week, by as much as
+    the week before that had brought, so it is again where it was at the
+    beginning of that week; and it fell then too. And the next fall, a week
+    after the last, has to come before the disk is full. A disk that fills
+    faster than that, one whose rotation did not come, one that was cleaned up
+    once by hand and one whose history is too short to tell are not such a
+    disk. Just before the next fall the history (14 days) does not reach the
+    one before the last any more: then that one is taken for granted, but not
+    against a warning that stands (`said`)."""
+    rows = [(r["ts"], r[field]) for r in store.samples(
+        now - 2 * WEEK_S - 86400, 3600, (field,)) if r[field] is not None]
+    recent = [(a[1] - b[1], b[0]) for a, b in zip(rows, rows[2:], strict=False)
+              if b[0] > now - WEEK_S - LATE_S]
+    if not recent:
+        return False
+    fell, at = max(recent)
+
+    def of(t0: float, t1: float) -> list[float]:
+        return [v for t, v in rows if t0 <= t < t1]
+    top, low = of(at - 86400, at), of(at, at + 86400)
+    before = of(at - WEEK_S, at - WEEK_S + 86400)
+    if fell <= 0 or not top or len(before) < 6:
+        return False
+    size = max(top) - min(low)
+    # Rotations are not to the hour: a few after it may be before it.
+    first = of(at - WEEK_S - 86400, at - WEEK_S + 21600)
+    if rows[0][0] > at - WEEK_S - 43200:
+        if said:
+            return False
+    elif max(first, default=0) - min(before) < size / 2:
+        return False
+    return (abs(min(low) - min(before)) <= size / 4
+            and now + days * 86400 > at + WEEK_S + LATE_S)
+
+
 def averaged(rows: list[dict], step: int,
              fields: tuple[str, ...] = FIELDS) -> list[dict]:
     groups: dict[int, list[dict]] = {}

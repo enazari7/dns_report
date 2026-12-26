@@ -92,6 +92,29 @@ def test_what_each_has_and_the_other_has_not(refs, other):
     assert "same file" in d["message"]["en"]
 
 
+def test_what_the_reference_withholds_is_no_difference(refs, other, cfg):
+    """An address of its allow-list in a comment reads ••• here."""
+    other.app.state.cfg.allow_ips = ["198.51.100.77"]
+    text = ("game.example.com  # of 198.51.100.77, or 198.51.100.77 # x\n"
+            "b.example.com  # @group one\n")
+    for path in (pathlib.Path(cfg.domains), other.domains):
+        path.write_text(text)
+    d = refs.add("DNS-A", URL, other.token())
+    assert (d["in_sync"], d["same_file"], d["other_count"]) == (True, False, 0)
+    assert "withholds" in d["message"]["en"]
+    assert refs.said()[0][1]["en"] == "the same names"
+    # What is not the same is still said.
+    for here in ("game.example.com  # of nobody\nb.example.com  # @group one\n",
+                 text.replace("# x", "# y"), text.replace("one", "two"),
+                 text.replace(" or ", " and "), "game.example.com  # of \n"
+                 "b.example.com  # @group one\n"):
+        pathlib.Path(cfg.domains).write_text(here)
+        d = refs.diff("DNS-A")
+        assert d["other_count"] == 1, here
+        assert "Only comments" in d["message"]["en"]
+    assert "198.51.100.77" not in json.dumps(refs.diff("DNS-A")["other_lines"])
+
+
 def test_nothing_is_written_on_either_side(refs, other, cfg):
     ours = pathlib.Path(cfg.domains)
     before = other.domains.read_bytes(), ours.read_bytes()

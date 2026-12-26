@@ -177,7 +177,8 @@ def create_app(cfg: Config) -> FastAPI:
         os.path.dirname(cfg.history_path) or ".", "signed-out.json"))
     # What a viewer is shown: one place decides it, for every answer and
     # every event of the live stream.
-    seen = viewer.Filter(cfg, names=lambda: people.names("viewer"))
+    seen = viewer.Filter(cfg, names=lambda: people.names("viewer"),
+                         private=lambda: (*people.all(), *tokens.private()))
     state.broadcaster.for_viewer = lambda event, data: (
         status_frame(data, seen) if event == "status"
         else _sse(event, seen.view(event, data, refresh=False)))
@@ -1369,6 +1370,9 @@ def create_app(cfg: Config) -> FastAPI:
                   if outcome == "peer-failed"
                   else i18n.pick(out["error"]) if out["error"]
                   else what_came(out["local"] or {}))
+        here = (out.get("local") or {}).get("error")
+        if here and here != out["error"]:       # which list runs here now
+            detail += " | " + i18n.pick(here)
         await asyncio.to_thread(
             state.store.audit, who, action, outcome, plan.target, actor_ip=ip,
             detail=detail[:2000], diff=plan.diff,
@@ -1730,7 +1734,8 @@ def create_app(cfg: Config) -> FastAPI:
     systems_api.register(app, cfg, state, guards, tokens)
     problems_api.register(app, cfg, state, guards)
     lists_api.register(app, cfg, state, guards)
-    ask_api = apiv1.register(app, cfg, state, tokens, client_addr, over_https)
+    ask_api = apiv1.register(app, cfg, state, tokens, client_addr,
+                              over_https, seen)
     peer_routes.register(app, cfg, state, client_addr)
     activity_routes.register(app, cfg, state, session_of, actor, require_csrf,
                              seen.text)

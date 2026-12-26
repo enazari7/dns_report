@@ -339,6 +339,9 @@ def test_the_sender_hears_that_the_old_list_is_not_back(
     assert not r.get("rolled_back")
     assert "could NOT be put back" in r["error"]["en"]
     assert ".." not in r["error"]["en"].replace("...", "")
+    if what == "restart":
+        assert "Did not start, so probably not running: sniproxy" in r[
+            "error"]["en"]
     assert deployment.domains.read_text() == OLD + NEW + "\n"
 
 
@@ -412,6 +415,20 @@ def test_over_ssh_the_old_list_comes_back_whole(there):
     assert f.read_text() == OLD and f.stat().st_mode & 0o7777 == 0o640
     assert sorted(os.listdir(there.etc)) == [
         ".domains.txt.dash.lock", "backups", "domains.txt", "update.sh"]
+
+
+def test_over_ssh_the_list_is_said_that_stays_after_a_failed_restart(there):
+    """The new one on the disk, and it could not be taken back."""
+    (there.etc / "update.sh").write_text("#!/bin/sh\nexit 0\n")
+    (there.bin / "systemctl").write_text("#!/bin/sh\nexit 1\n")
+    r = there(2)
+    assert (there.etc / "domains.txt").read_text() == OLD + NEW + "\n"
+    assert r["ok"] is False and r["state"] == "changed"
+    assert not r.get("rolled_back")
+    for words in ("restart sniproxy failed", "could NOT be put back",
+                  "The new list is still in place", "not running: sniproxy",
+                  os.path.basename(r["backup"])):
+        assert words in r["error"]["en"], words
 
 
 def test_over_ssh_a_full_disk_does_not_keep_the_old_list_away(there):

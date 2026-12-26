@@ -12,6 +12,10 @@ pair. The addresses of the tokens open this prefix and nothing else
 (app.ip_allowlist). Over plain HTTP one is taken from a private address only:
 from anywhere else somebody on the way could read it.
 
+What a token gets, a viewer may see: every text of the dashboard's own goes
+through viewer.Filter. The clients of the traffic and of the activity log are
+what those scopes are for, and stay.
+
 The fields are in apidoc.py, which makes the OpenAPI document; the guide for
 developers is docs/API-v1.md. Within v1 a field is never removed or given
 another meaning.
@@ -39,7 +43,17 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
-from . import __version__, apidoc, auth, health, i18n, outbound, ping, store
+from . import (
+    __version__,
+    apidoc,
+    auth,
+    health,
+    i18n,
+    outbound,
+    ping,
+    store,
+    viewer,
+)
 from .activity import reads as logs
 from .activity import search, views
 from .config import Config
@@ -324,7 +338,8 @@ def uncursor(text: str) -> dict:
 
 def register(app: FastAPI, cfg: Config, state: AppState, tokens: Tokens,
              client_addr: Callable[[Request], str],
-             over_https: Callable[[Request], bool]) -> Callable:
+             over_https: Callable[[Request], bool],
+             seen: viewer.Filter) -> Callable:
     """The routes. Returns what a request for PREFIX goes through first:
     `gate(app, scope, receive, send)`."""
     started = time.time()
@@ -513,6 +528,25 @@ def register(app: FastAPI, cfg: Config, state: AppState, tokens: Tokens,
                       .run_in_executor(two_at_a_time, kept.get, key, make),
                       max_age)
 
+    def shown(data: Any) -> Any:
+        """Without who may open the dashboard."""
+        seen.refresh()
+        return seen.scrub(data)
+
+    def the_list() -> tuple[str, str, dom.ParsedFile]:
+        """The domain list for other systems, its SHA-256 and what is in it.
+        Of what they are given: with that of the file, whoever has the rest
+        could try out which address was taken from a comment."""
+        with open(cfg.domains, "rb") as fh:
+            raw = fh.read()
+        text = raw.decode("utf-8", "replace")
+        seen.refresh()
+        free = seen.free()
+        if free(text) != text:
+            text = dom.change_notes(text, free)
+            raw = text.encode()
+        return text, hashlib.sha256(raw).hexdigest(), dom.parse_bytes(raw)
+
     # -- monitor -------------------------------------------------------
     def server() -> dict:
         exits = state.health.exits()
@@ -554,13 +588,11 @@ def register(app: FastAPI, cfg: Config, state: AppState, tokens: Tokens,
         """Enough to see that two servers have the same list, or the same
         names in another order, without the list."""
         try:
-            with open(cfg.domains, "rb") as fh:
-                raw = fh.read()
+            _text, sha256, pf = the_list()
         except OSError:
             return None
-        names = sorted(set(dom.parse_bytes(raw).active))
-        return {"names": len(names),
-                "sha256": hashlib.sha256(raw).hexdigest(),
+        names = sorted(set(pf.active))
+        return {"names": len(names), "sha256": sha256,
                 "names_sha256": hashlib.sha256(
                     "\n".join(names).encode("utf-8", "surrogateescape")
                 ).hexdigest()}
@@ -568,15 +600,16 @@ def register(app: FastAPI, cfg: Config, state: AppState, tokens: Tokens,
     def work() -> dict | None:
         w = state.planned.now()
         return {"since": iso(w["started"]), "until": iso(w["until"]),
-                "reason": w["reason"]} if w else None
+                "reason": seen.free()(w["reason"])} if w else None
 
     def status() -> dict:
         overview = state.overview()
         v = health.verdict(overview)
         now = state.status_cache
         log = now.get("activity") or {}
-        return {
-            "generated_at": iso(time.time()), "server": server(),
+        return shown({
+            "generated_at": iso(time.time()),
+            "server": viewer.Sent(server()),
             "health": {"verdict": level(v["level"]), "failing": v["problems"],
                        "problems": [
                            problem(f) for part in ("server", "proxy")
@@ -602,7 +635,7 @@ def register(app: FastAPI, cfg: Config, state: AppState, tokens: Tokens,
             "planned_work": work(),
             "activity_log": {"recording": bool(log.get("recording")),
                              "days_kept": log.get("days_kept") or 0},
-            "open_alerts": open_alerts()}
+            "open_alerts": open_alerts()})
 
     def open_alerts() -> int | None:
         try:
@@ -628,7 +661,7 @@ def register(app: FastAPI, cfg: Config, state: AppState, tokens: Tokens,
         params(request)
 
         def make() -> dict:
-            return {
+            return shown({
                 "verdict": level(health.verdict(state.overview())["level"]),
                 "checks": [{
                     "id": c["id"], "level": level(c["level"]),
@@ -638,7 +671,7 @@ def register(app: FastAPI, cfg: Config, state: AppState, tokens: Tokens,
                                   "detail": i18n.pick(p["detail"])}
                                  for p in c["problems"]],
                     "ran_at": iso(c["ran_at"]), "every_s": int(c["every_s"])}
-                    for c in state.health.view()["checks"]]}
+                    for c in state.health.view()["checks"]]})
         return await quick(request, "health", make)
 
     @app.get(PREFIX + "ping")
@@ -647,7 +680,7 @@ def register(app: FastAPI, cfg: Config, state: AppState, tokens: Tokens,
         hours = one_of(params(request, "hours"), "hours", (1, 6, 24, 168), 1)
 
         def make() -> dict:
-            now = {t["slot"]: pinged(t) for t in ping.brief(
+            now = {t["slot"]: shown(pinged(t)) for t in ping.brief(
                 cfg, state.store, time.time(),
                 ping.live_of(state.pinger))["targets"]}
             got = state.ping_view(hours)
@@ -715,8 +748,9 @@ def register(app: FastAPI, cfg: Config, state: AppState, tokens: Tokens,
             # moment are not told in the order they are written.
             after = f"{last!r}-{rows[-1]['id']}" if len(rows) == limit \
                 else str(max(whole, int((last - 5) * 1000)))
-            return {"open": [alert(e) for e in still],
-                    "changed": [alert(e) for e in rows], "next": after}
+            return {"open": [shown(alert(e)) for e in still],
+                    "changed": [shown(alert(e)) for e in rows],
+                    "next": after}
         return await quick(request, ("alerts", since, limit), make)
 
     # -- traffic -------------------------------------------------------
@@ -938,12 +972,9 @@ def register(app: FastAPI, cfg: Config, state: AppState, tokens: Tokens,
         params(request)
 
         def make() -> dict:
-            with open(cfg.domains, "rb") as fh:
-                raw = fh.read()
-            pf = dom.parse(cfg.domains)
-            return {"sha256": hashlib.sha256(raw).hexdigest(),
-                    "names": len(set(pf.active)),
-                    "text": raw.decode("utf-8", "replace")}
+            text, sha256, pf = the_list()
+            return {"sha256": sha256, "names": len(set(pf.active)),
+                    "text": text}
         try:
             return await quick(request, "domains", make)
         except OSError:
