@@ -1042,6 +1042,8 @@ smartdns-dashboard/
 │   │                           and where it may not go
 │   ├── test_problems.py        planned work, notes, the hour before a problem,
 │   │                           and what is said before something ends
+│   ├── test_failed_restart.py  a restart that fails with a new list: the
+│   │                           same end, however the change came
 │   ├── test_move_names.py     names moved between groups, and writes that
 │   │                          restart nothing
 │   ├── test_domain_groups.py   the list in its groups, a name put into one,

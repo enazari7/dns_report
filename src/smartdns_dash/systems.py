@@ -21,6 +21,7 @@ import re
 import secrets
 import threading
 import time
+import urllib.parse
 from collections.abc import Callable
 
 from . import expose, users
@@ -181,6 +182,13 @@ class Tokens:
     def sources(self) -> list[str]:
         """Every address that a working token may come from."""
         return sorted({a for t in self.live() for a in t["from"]})
+
+    def private(self) -> set[str]:
+        """Who the other systems are and where: no other one is told."""
+        d = self.file.get()
+        return {w for t in d["tokens"] for w in (t["name"], *t["from"])} | {
+            host for r in (*d["references"], d["webhook"]) if r
+            and (host := urllib.parse.urlsplit(r["url"]).hostname)}
 
     # -- changing ------------------------------------------------------
     def add(self, name: str, scopes: list[str], sources: str,

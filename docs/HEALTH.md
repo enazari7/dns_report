@@ -97,7 +97,12 @@ kernel's connection table, all from `/proc` and `statvfs`. Memory, disk and the
 connection table are critical from 97% on. Since 1.10.3 a disk below its limit is a
 warning too when it grew on each of the last three days and would be full in 14
 days at the slowest of these three. Under four days of measurements nothing is
-said. The activity log is left out while it is still filling the days it keeps and
+said. Since 1.11.1 logs that are rotated once a week are no such growth: nothing is
+said if the disk fell within the last week by about what the week before had brought,
+as it did a week earlier, and the next fall comes before the disk is full. It takes
+two weeks of measurements to know that; until then the warning may come without need.
+If the rotation does not come, the warning does, half a day later.
+The activity log is left out while it is still filling the days it keeps and
 there is room for them, and for four days after that.
 
 **This dashboard.** A warning if it used more than 30% of its CPU quota or held

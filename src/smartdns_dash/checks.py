@@ -505,11 +505,14 @@ FULL_SOON, FULL_LATER = 14, 17
 
 def _fills_up(look: Look, d: dict) -> list[Problem]:
     """Not over its limit yet, but it will be full soon."""
-    got = resources.full_in(look.sampler.store, "disk_root" if d["path"] == "/"
-                            else "disk_log", look.now)
+    store, field = look.sampler.store, ("disk_root" if d["path"] == "/"
+                                        else "disk_log")
+    got = resources.full_in(store, field, look.now)
     key = f"fills:{d['path']}"
     said = any(p["key"] == key for p in look.standing)
-    if not got or got[0] > (FULL_LATER if said else FULL_SOON):
+    if (not got or got[0] > (FULL_LATER if said else FULL_SOON)
+            or resources.rotated_weekly(store, field, look.now, got[0],
+                                        said)):
         return []
     days, rate = max(1, round(got[0])), f"{got[1]:.1f}"
     s = "" if days == 1 else "s"

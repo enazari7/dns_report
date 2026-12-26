@@ -282,6 +282,13 @@ if command -v flock >/dev/null 2>&1; then
 fi
 HALF="$BACKUP_DIR/.$NAME.backup.tmp"
 trap 'rm -f "$TMP" "$KEPT" "$HALF"' EXIT
+# The old list again. Never written over the live one: a full disk would cut
+# it short.
+put_back() {
+  { [ -e "$KEPT" ] && mv -f "$KEPT" "$DOMAINS"; } || {
+      cp -p "$BAK" "$TMP" && [ "$(sum "$TMP")" = "$OLD" ] \
+      && { sync "$TMP" 2>/dev/null || true; } && mv -f "$TMP" "$DOMAINS"; }
+}
 
 cat > "$TMP"
 if [ "$(sum "$TMP")" != "$NEW" ]; then say "RECEIVED=incomplete"; exit 5; fi
@@ -313,11 +320,7 @@ say "WROTE=ok"
 if [ -n "$SAME" ]; then say "SAME_NAMES=ok"; say "DONE=1"; exit 0; fi
 if ! OUT=$("$UPDATE" 2>&1 </dev/null 9>&-); then
   say "UPDATE=failed"
-  # Never written over the live list: a full disk would cut it short.
-  if { [ -e "$KEPT" ] && mv -f "$KEPT" "$DOMAINS"; } || {
-      cp -p "$BAK" "$TMP" && [ "$(sum "$TMP")" = "$OLD" ] \
-      && { sync "$TMP" 2>/dev/null || true; } && mv -f "$TMP" "$DOMAINS"; }
-  then
+  if put_back; then
     "$UPDATE" >/dev/null 2>&1 </dev/null 9>&- || true
     say "ROLLED_BACK=1"
   else say "ROLLBACK=failed"; fi
@@ -329,7 +332,24 @@ if [ -n "$RESTART" ]; then : > "$UNREAD" || :; fi
 for unit in $RESTART; do
   if systemctl restart "$unit" >/dev/null 2>&1 9>&-; then
     say "RESTART_$unit=ok";
-  else say "RESTART_$unit=failed"; exit 4; fi
+  else
+    # Once more with the old list, as over here (domains._roll_back).
+    say "RESTART_$unit=failed"
+    if ! put_back; then say "ROLLBACK=failed"; exit 4; fi
+    say "ROLLED_BACK=1"
+    LEFT=; AGAIN="$RESTART"
+    if "$UPDATE" >/dev/null 2>&1 </dev/null 9>&-; then
+      say "ROLLBACK_UPDATE=ok"
+    else say "ROLLBACK_UPDATE=failed"; LEFT=1; AGAIN="$unit"; fi
+    rm -f "$UNREAD"; : > "$UNREAD" || :
+    for u in $AGAIN; do
+      if systemctl restart "$u" >/dev/null 2>&1 9>&-; then
+        say "ROLLBACK_RESTART_$u=ok"
+      else say "ROLLBACK_RESTART_$u=failed"; LEFT=1; fi
+    done
+    if [ -z "$LEFT" ]; then rm -f "$UNREAD"; fi
+    exit 4
+  fi
 done
 rm -f "$UNREAD"
 say "DONE=1"
@@ -343,7 +363,8 @@ def apply_remote(host: str, user: str, port: int, key: str, timeout: int,
     """Write `content` to the peer's allow-list, regenerate and restart there.
 
     One shell script in a single round trip, and the remote side does its own
-    backup and its own rollback if the generator fails. Splitting it into
+    backup and its own rollback if the generator or a restart fails, by the
+    rules of a change made here (domains._put_in_place). Splitting it into
     several SSH calls would leave windows where the peer is half-changed.
 
     The script is the ssh command and only the list is on stdin. Both on stdin
@@ -374,7 +395,8 @@ def apply_remote(host: str, user: str, port: int, key: str, timeout: int,
     try:
         proc = subprocess.run(cmd, input=data, capture_output=True,
                               timeout=max(timeout, 20) + 120
-                              + dom.RESTART_TIMEOUT_S * len(restart_units))
+                              + dom.RESTART_TIMEOUT_S * 2
+                              * len(restart_units))
     except subprocess.TimeoutExpired:
         result["error"] = f"ssh to {host} timed out during apply"
         result["state"] = "unknown"
@@ -423,6 +445,21 @@ def apply_remote(host: str, user: str, port: int, key: str, timeout: int,
         result["error"] = "the list did not arrive completely"
     elif result["differs"]:
         result["error"] = "the peer's file is not the one expected"
+    elif failed := next((u for u in restart_units
+                         if proc.returncode == 4
+                         and said.get(f"RESTART_{u}") == "failed"), None):
+        if "ROLLED_BACK" in said:
+            result["rolled_back"] = True
+            result["error"] = i18n.rolled_back(
+                restart_units, failed, update_script,
+                said.get("ROLLBACK_UPDATE") == "ok",
+                {u: said[f"ROLLBACK_RESTART_{u}"] == "ok"
+                 for u in restart_units if f"ROLLBACK_RESTART_{u}" in said})
+        else:
+            result["error"] = i18n.and_running(i18n.not_restored(
+                i18n.restart_failed(failed), "the disk there refused it",
+                os.path.basename(result["backup"] or "")), restart_units,
+                failed)
     else:
         result["error"] = ((err[-1] if err
                             else f"ssh exited {proc.returncode}") + hint)

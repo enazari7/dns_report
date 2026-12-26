@@ -20,6 +20,7 @@ import pytest
 from smartdns_dash import alerts as alertmod
 from smartdns_dash import apidoc, apiv1, shortcache, systems
 from smartdns_dash.activity import store as logstore
+from smartdns_dash.sources import domains as dom
 from smartdns_dash.store import READ_BACK, THROWN_AWAY, NullStore
 
 FAR = "203.0.113.50"                # another system, over HTTPS
@@ -1459,6 +1460,116 @@ def test_status_says_the_problems_in_words_and_not_the_details(
          "count": 1, "text": {"en": "not running", "fa": "خاموش"}},
         {"id": "health:server", "severity": "warning", "subject": "server",
          "count": 2, "text": {"en": "93% full", "fa": "پر"}}]
+
+
+HOME, OFFICE = "198.51.100.77", "203.0.113.128/25"    # on the allow-list
+
+
+@pytest.fixture
+def private(api, server):
+    """Free texts with what is nobody else's business in them."""
+    server.allow_ips = [HOME, OFFICE, "Office.example.org"]
+    api.token(["traffic"], sources="192.0.2.66", name="shop-system")
+    api.app.state.dash.webhook.set("https://hooks.example.net/x?key=1", "",
+                                   "admin")
+    return (HOME, "::ffff:" + HOME, OFFICE, "office.example.org",
+            "shop-system", "Shop-System", "192.0.2.66", "hooks.example.net",
+            "admin")
+
+
+def test_free_text_names_nobody(api, server, private):
+    path = pathlib.Path(server.domains)
+    lines = ["# office.example.org and " + HOME, "# @group shop-system",
+             "a.example.com  # for {}", "# @endgroup",
+             "office.example.org", f"no name {HOME}",
+             "b.example.com\t#x {} # @group shop-system # {}\r",
+             "# DISABLED via dashboard 2026-01-12 21:04:10 - {} | "
+             "c.example.com  # {}", "192.0.2.10 # the other server"]
+    c = api.at(FAR, token=api.token())
+    for word in private:
+        text = "\n".join(lines).replace("{}", word)
+        path.write_bytes(text.encode())
+        api.app.state.api["kept"].clear()
+        got = c.get("/api/v1/domains").json()
+        assert HOME not in got["text"]
+        rows = got["text"].split("\n")
+        assert rows[2] == "a.example.com  # for •••"
+        assert rows[6] == ("b.example.com\t#x ••• # @group shop-system "
+                           "# •••\r")
+        assert rows[7].endswith("21:04:10 - ••• | c.example.com  # •••")
+        # The names, the groups and the lines are the list's, all of them.
+        real, seen = (dom.parse_bytes(x.encode()) for x in (text, got["text"]))
+        for of in ("entries", "disabled"):
+            assert [(e.suffix, e.group, e.lineno) for e in getattr(
+                real, of)] == [(e.suffix, e.group, e.lineno)
+                               for e in getattr(seen, of)] != []
+        assert "office.example.org" in seen.active
+        assert len(real.lines) == len(seen.lines)
+        # Not the file's checksum: with it the address could be tried out.
+        mine = hashlib.sha256(got["text"].encode()).hexdigest()
+        there = c.get("/api/v1/status").json()["domains"]
+        assert got["sha256"] == there["sha256"] == mine
+        assert mine != hashlib.sha256(text.encode()).hexdigest()
+        assert there["names_sha256"] == hashlib.sha256("\n".join(
+            sorted(set(real.active))).encode()).hexdigest()
+        dash = api.app.state.dash
+        dash.planned.begin(30, f"asked by {word}", "ann")
+        api.app.state.api["kept"].clear()
+        assert c.get("/api/v1/status").json()["planned_work"][
+            "reason"] == "asked by •••"
+
+
+def test_a_list_with_nothing_private_is_the_file(api, server, private):
+    raw = pathlib.Path(server.domains).read_bytes()
+    got = api.at(FAR, token=api.token()).get("/api/v1/domains").json()
+    assert got["text"].encode() == raw
+    assert got["sha256"] == hashlib.sha256(raw).hexdigest()
+
+
+def test_the_dashboards_own_texts_name_no_address_of_the_allow_list(
+        api, monkeypatch, private):
+    dash = api.app.state.dash
+    text = {"en": f"seen from {HOME}", "fa": f"از {HOME}"}
+    dash.store.open_event("service:y:down", "service", "critical", HOME, text)
+    part = {"severity": "warning", "key": "a", "grade": 0, "short": text,
+            "detail": text}
+    real = dash.overview()
+    monkeypatch.setattr(dash, "overview", lambda: {
+        **real, "server": {**real["server"], "findings": [
+            {**part, "id": "x", "kind": "x", "subject": HOME, "parts": []}]}})
+    check = {"id": "server", "level": "ok", "summary": text, "ran_at": 1.0,
+             "every_s": 60, "details": [text], "problems": [part]}
+    monkeypatch.setattr(dash.health, "view", lambda: {"checks": [check]})
+    monkeypatch.setattr(dash.health, "brief", lambda: {"server": check})
+    monkeypatch.setattr(apiv1, "pinged", lambda t: t)
+    monkeypatch.setattr(apiv1.ping, "brief", lambda *a: {
+        "targets": [{"slot": "a", "label": HOME, "host": HOME}]})
+    monkeypatch.setattr(dash, "ping_view", lambda hours: {
+        "step": 60, "targets": [{"slot": "a", "series": []}]})
+    c = api.at(FAR, token=api.token())
+    for path in ("status", "health", "ping", "alerts"):
+        api.app.state.api["kept"].clear()
+        got = c.get("/api/v1/" + path)
+        assert got.status_code == 200 and HOME not in got.text, path
+        assert "•••" in got.text, path
+
+
+def test_the_clients_and_what_the_server_is_stay(api, server, monkeypatch):
+    """An address may be a client's and on the allow-list. The scopes for
+    traffic and logs are for the clients; and that this very one is on the
+    list, no answer says."""
+    server.allow_ips = [CLIENT, server.spoof_ip, OTHER]
+    monkeypatch.setattr(api.app.state.dash.health, "exits", lambda: {
+        "public": OTHER, "google": OTHER})
+    c = api.at(FAR, token=api.token())
+    ips = [x["ip"] for x in c.get("/api/v1/traffic/clients").json()["clients"]]
+    assert CLIENT in ips
+    rows = c.get(f"/api/v1/logs/search?ip={CLIENT}").json()["rows"]
+    assert rows and {r["ip"] for r in rows} == {CLIENT}
+    for path in ("server", "status"):
+        got = c.get("/api/v1/" + path).json()
+        got = got.get("server", got)
+        assert (got["public_ip"], got["exit_ip"]) == (server.spoof_ip, OTHER)
 
 
 def test_status_says_planned_work(api):

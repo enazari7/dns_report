@@ -1,0 +1,163 @@
+"""A restart that fails with a new list: one rule, however the change came.
+
+Made here, a backup put back, received through the signed API, or over SSH in
+the script peer.REMOTE_APPLY. The old list comes back and the services are
+restarted with it, once; if that fails too, the answer says which list is on
+the disk, which one runs, and what to do. Every case runs all four ways and
+has to end the same, to the word.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import pathlib
+import re
+from types import SimpleNamespace
+
+import pytest
+
+from smartdns_dash.sources import domains as dom
+from smartdns_dash.sources import peer
+
+UNITS = ["sniproxy", "dnsdist"]
+OLD = "# ours\na.example\nb.example  # note\n"
+NEW = "new.example.net"
+
+
+@pytest.fixture
+def world(deployment, tmp_path, monkeypatch):
+    """`fails`: which calls do not work, as "update 2" or "restart dnsdist 1"
+    (that one's first)."""
+    bin_, log, fails = tmp_path / "fr-bin", tmp_path / "fr.log", tmp_path / "f"
+    bin_.mkdir()
+    log.write_text("")
+    for path, word in ((bin_ / "systemctl", "$*"),
+                       (deployment.update_script, "update")):
+        path.write_text(f"""#!/bin/sh
+echo "{word}" >> {log}
+grep -qx "{word} $(grep -cx "{word}" {log})" {fails} && exit 1
+exit 0
+""")
+        path.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(peer.shutil, "which", lambda n: "/usr/bin/" + n)
+    monkeypatch.setattr(peer, "ssh_command", lambda *a: ["sh", "-c", a[-1]])
+    deployment.domains.write_text(OLD)
+    os.utime(deployment.domains, (1000, 1000))
+    d = str(deployment.domains)
+    rest = (str(deployment.backups), str(deployment.update_script), UNITS)
+
+    def local():
+        return dom.apply_plan(dom.build_add_plan(d, NEW, []), d, *rest)
+
+    def restore():
+        b = deployment.backups / "domains.txt.20260101-000000"
+        b.write_text(OLD + NEW + "\n")
+        return dom.apply_restore_plan(
+            dom.build_restore_plan(str(b), d, b.name), d, *rest)
+
+    def api():
+        return dom.apply_from_peer(
+            (OLD + NEW + "\n").encode(),
+            hashlib.sha256(OLD.encode()).hexdigest(), d, *rest)
+
+    def ssh():
+        return peer.apply_remote(
+            "192.0.2.2", "root", 22, "", 8, d, *rest, OLD + NEW + "\n",
+            hashlib.sha256(OLD.encode()).hexdigest())
+
+    def run(way, *what):
+        fails.write_text("".join(x + "\n" for x in what))
+        r = {"local": local, "restore": restore, "api": api, "ssh": ssh}[way]()
+        return SimpleNamespace(
+            r=r, ran=log.read_text().split("\n")[:-1],
+            due=os.path.exists(dom.unread_path(d)))
+    run.domains = pathlib.Path(d)
+    return run
+
+
+ways = pytest.mark.parametrize("way", ["local", "restore", "api", "ssh"])
+
+
+def _back(world, got):
+    """The old list, with its old time, and said to be that."""
+    assert got.r["ok"] is False and got.r["rolled_back"] is True, got.r
+    assert got.r.get("state", "unchanged") == "unchanged"
+    assert world.domains.read_text() == OLD
+    assert os.stat(world.domains).st_mtime == 1000
+    assert not re.search("[a-zA-Z]{4,}", re.sub(
+        "\u2066.*?\u2069", "", got.r["error"]["fa"])), got.r["error"]["fa"]
+
+
+@ways
+@pytest.mark.parametrize("failed", UNITS)
+def test_the_old_list_and_the_services_with_it(world, way, failed):
+    got = world(way, f"restart {failed} 1")
+    _back(world, got)
+    first = UNITS[:UNITS.index(failed) + 1]
+    assert got.ran == ["update", *(f"restart {u}" for u in first),
+                       "update", *(f"restart {u}" for u in UNITS)]
+    assert got.due is False
+    text = got.r["error"]["en"]
+    assert f"systemctl restart {failed} failed with the new list" in text
+    assert "restarted with it" in text and f"journalctl -u {failed}" in text
+
+
+@ways
+def test_a_service_that_starts_with_neither(world, way):
+    got = world(way, "restart dnsdist 1", "restart dnsdist 2")
+    _back(world, got)
+    # Once, and never again by itself.
+    assert got.ran == ["update", "restart sniproxy", "restart dnsdist"] * 2
+    assert got.due is True
+    for words in ("On the disk: the old list.",
+                  "Running with the old list: sniproxy.",
+                  "probably not running: dnsdist.", "with both lists",
+                  "then run: systemctl restart dnsdist"):
+        assert words in got.r["error"]["en"], words
+    assert "new list: " not in got.r["error"]["en"]
+
+
+@ways
+def test_another_service_that_does_not_come_back(world, way):
+    got = world(way, "restart dnsdist 1", "restart sniproxy 2")
+    _back(world, got)
+    assert got.due is True
+    for words in ("Running with the old list: dnsdist.",
+                  "probably not running: sniproxy.",
+                  "journalctl -u sniproxy", "systemctl restart sniproxy"):
+        assert words in got.r["error"]["en"], words
+    assert "with both lists" not in got.r["error"]["en"]
+
+
+@ways
+@pytest.mark.parametrize("failed,runs", [
+    ("dnsdist", "Running with the new list: sniproxy."),
+    ("sniproxy", "Running with the old list: dnsdist.")])
+def test_an_update_script_that_fails_with_the_old_list(
+        world, way, failed, runs):
+    """What it left is not to be trusted: what runs is not restarted with it,
+    and only the one that may be down is tried."""
+    got = world(way, f"restart {failed} 1", "update 2")
+    _back(world, got)
+    assert got.ran[-2:] == ["update", f"restart {failed}"]
+    assert got.due is True
+    for words in ("On the disk: the old list.", runs,
+                  f"not known with which list: {failed}.",
+                  "update.sh failed with the old list too",
+                  "systemctl restart sniproxy dnsdist"):
+        assert words in got.r["error"]["en"], words
+
+
+@pytest.mark.parametrize("what", [
+    ["restart sniproxy 1"], ["restart dnsdist 1", "restart dnsdist 2"],
+    ["restart dnsdist 1", "update 2"]])
+def test_every_way_says_the_same(world, what):
+    said = []
+    for way in ("local", "restore", "api", "ssh"):
+        world.domains.write_text(OLD)
+        os.utime(world.domains, (1000, 1000))
+        world.domains.parent.parent.joinpath("fr.log").write_text("")
+        said.append(world(way, *what).r["error"])
+    assert said[1:] == said[:1] * 3

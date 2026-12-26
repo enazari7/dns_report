@@ -26,6 +26,11 @@ given back as it came, by its field and never by its value: if it changed with
 the value, the answer would say which values are withheld. The names of the
 domain list, which every user sees, are the same in every answer.
 
+What other systems read with an API token (apiv1.py) goes through the same
+filter. In free text, the comments of the domain list and the reason of
+planned work, they are not given the names of tokens and users either, nor
+where the webhook and the reference servers are (Filter.free).
+
 One thing the DNS says is not given back: an address that is not one of the
 internet reads MARK. A viewer chooses the name, and with it could ask this
 server's resolver for a map of the network it stands in.
@@ -177,11 +182,13 @@ class Filter:
     """One per app. `values()` are the words never shown to a viewer; the
     machine's addresses, which are no part of them, are looked up at most
     every `refresh_s` (it starts a process), and only where blocking is
-    fine. `names()` gives who the viewers are."""
+    fine. `names()` gives who the viewers are, `private()` the words that
+    free() takes out as well."""
 
     def __init__(self, cfg, refresh_s: float = 60,
-                 names: Callable[[], Iterable[str]] | None = None):
-        self.cfg = cfg
+                 names: Callable[[], Iterable[str]] | None = None,
+                 private: Callable[[], Iterable[str]] = lambda: ()):
+        self.cfg, self.private = cfg, private
         self.refresh_s = refresh_s
         self.names = names or (lambda: (cfg.viewer_username,))
         self._mine: list[str] = []
@@ -222,8 +229,14 @@ class Filter:
         return self._now()[0]
 
     def _compute(self) -> tuple[str, ...]:
-        """The allow-list and the trusted proxy, without what is no secret:
-        the addresses and the names of the two servers, loopback and "any"."""
+        """The allow-list and the trusted proxy."""
+        return self._secret((
+            *self.cfg.allow_ips,
+            *configmod._split_list(self.cfg.forwarded_allow_ips)))
+
+    def _secret(self, words: Iterable[str]) -> tuple[str, ...]:
+        """`words` without what is no secret: the addresses and the names of
+        the two servers, loopback and "any"."""
         cfg = self.cfg
         shown, names = set(), set()
         for w in (*self._mine, *cfg.bind_ips(), *cfg.bind, cfg.local_ip,
@@ -234,8 +247,7 @@ class Filter:
             shown.add(_address(w))
             names.add(w.lower())
         keep = set()
-        for v in (*cfg.allow_ips,
-                  *configmod._split_list(cfg.forwarded_allow_ips)):
+        for v in words:
             v = str(v or "").strip()
             net = _network(v.strip("[]"))
             if net is not None and net.num_addresses == 1:
@@ -269,6 +281,12 @@ class Filter:
     # -- applied -----------------------------------------------------------
     def text(self, s: str) -> str:
         return self._now()[1].text(s) if s else s
+
+    def free(self) -> Callable[[str], str]:
+        """What makes of a text that somebody wrote the one for other
+        systems: see above."""
+        more = _Hider(self._secret(self.private()))
+        return lambda s: more.text(self.text(s)) if s else s
 
     def scrub(self, obj: Any) -> Any:
         """A copy of `obj` with every withheld value in its strings replaced

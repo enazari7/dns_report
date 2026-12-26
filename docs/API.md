@@ -363,7 +363,12 @@ as one unit. Since 1.11.0 it stops after the write if exactly the same names are
 active before and after, in the same order (`names_same` in the answer, and the step
 `same-names`). That is decided from the two files at the moment of the write, not
 from the action or the preview, and holds for a restore, for "apply to both" and for
-a sync too, each server for itself; the file then keeps its time. If a unit has not read
+a sync too, each server for itself; the file then keeps its time. If a restart fails
+(since 1.11.1 for every way a change can come), the old list is put back, the update
+script runs again and the units are restarted with it, once: `ok` is false,
+`rolled_back` true, the steps are `restore-backup`, `rollback update-script` and
+`rollback restart <unit>`, and `error` says which list is on the disk and which one
+each unit runs with. `not_restored`: the old list could not be put back. If a unit has not read
 an earlier change yet (its restart failed), the preview of such a write warns that it
 still will not have after it. Returns `{ok,
 steps: [{name, ok, detail}], backup, error, names_same, plan, can_sync}`; `can_sync` (since 1.9.6, also of a restore) says that this server is
@@ -384,8 +389,8 @@ or the two files differ in any byte. Returns `{ok, peer: {...}, local: {...},
 error}`. `peer.state` is the list the peer has afterwards: `changed`,
 `unchanged`, or `unknown` when the connection ended before it answered.
 `peer.method` is `api` when the two are paired (since 1.6.0) and `ssh` when
-not. Through the API the peer puts its old list back if a restart fails
-there (`peer.rolled_back`), so the two stay the same. `refused` is true when
+not. The peer puts its old list back if a restart fails there
+(`peer.rolled_back`; over SSH since 1.11.1), so the two stay the same. `refused` is true when
 nothing was written on either server; `can_sync` then says that the two
 files differ and that they can be made identical (below).
 
@@ -492,7 +497,7 @@ An error is `{"code", "message"}`.
 | GET | `/api/v1/logs/complaint` | API token | `logs`; in the audit log |
 | GET | `/api/v1/jobs/{job_id}` | API token | the token that asked |
 | DELETE | `/api/v1/jobs/{job_id}` | API token | the token that asked |
-| GET | `/api/v1/domains` | API token | `domains:read` |
+| GET | `/api/v1/domains` | API token | `domains:read`; since 1.11.1 what is private in a comment reads `•••` |
 | GET | `/api/v1/openapi.json` | API token | any |
 
 ---

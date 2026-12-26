@@ -2099,7 +2099,11 @@ def test_an_export_holds_its_limit_not_the_day(tmp_path):
     assert big < small * 1.5 + 100_000, peaks
 
 
-def test_an_export_is_a_job_that_stops_when_its_reader_goes_away(tmp_path):
+def test_an_export_is_a_job_that_stops_when_its_reader_goes_away(
+        tmp_path, monkeypatch):
+    # In small pieces, so that an export which nobody reads waits: 4000 rows
+    # in large ones are handed over ahead, and it ends by itself.
+    monkeypatch.setattr(search, "EXPORT_CHUNK", 100)
     base = str(tmp_path)
     q = _big_day(base, 240)
     jobs = search.Jobs(base)
@@ -2109,9 +2113,15 @@ def test_an_export_is_a_job_that_stops_when_its_reader_goes_away(tmp_path):
         text.append(chunk)
     assert exp.count == {"rows": 10, "capped": True}
     assert "# stopped at 10 rows" in "".join(text)
-    # Gone after the first chunk: the job is cancelled and ends.
+    # Gone after the first chunk, while the job waits to hand over the next
+    # one: it is cancelled and ends.
     exp = search.Export(jobs, "me", base, q, limit=4000)
     assert exp.next().startswith("# An address is not a person")
+    for _ in range(200):
+        if exp.box.full():
+            break
+        time.sleep(0.05)
+    assert exp.box.full() and not exp.job.done
     exp.stop()
     for _ in range(100):
         if exp.job.done:

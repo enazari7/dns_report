@@ -99,6 +99,46 @@ def test_a_move_changes_only_the_lines_of_its_names(
     assert p.would_capture == sorted(names)
 
 
+@pytest.mark.parametrize("line", [
+    "x.example      # some note", "x.example  # some note", "x.example",
+    "x.example\t#note", "x.example  # a # b", OFF + "x.example  # some note"])
+@pytest.mark.parametrize("tag", ["  # @group two", " @group two",
+                                 "  # @group two  # @group one", " #@group two"])
+def test_out_of_a_group_the_line_is_what_it_was(listed, line, tag):
+    if "#" not in line.removeprefix(OFF) and "#" not in tag:
+        tag = "  #" + tag
+    listed.domains.write_text(f"first.example\n{line}{tag}\nlast.example\n")
+    p = move(listed, ["x.example"], "")
+    assert p.ok, p.blockers
+    assert p.rendered == f"first.example\n{line}\nlast.example\n"
+
+
+@pytest.mark.parametrize("line,out", [
+    ("x.example  # @group two  # a note", "x.example  # a note"),
+    ("x.example  # a  # @group two  # b", "x.example  # a  # b"),
+    # The "#" before it is the one of the words after it, too.
+    ("x.example  # a  # @group two b", "x.example  # a  # b"),
+    ("x.example  # @group two b", "x.example  # b"),
+])
+def test_a_note_after_the_marker_stays(listed, line, out):
+    listed.domains.write_text(line + "\n")
+    p = move(listed, ["x.example"], "")
+    assert p.ok and p.rendered == out + "\n"
+
+
+def test_there_and_back_leaves_nothing(listed):
+    """The user's own line; into another group and out of that one."""
+    line = "itopsdk.com      # some note"
+    listed.domains.write_text(line + "\n")
+    for group in ("codm", "sky", ""):
+        assert put(listed, move(listed, ["itopsdk.com"], group))["ok"]
+    assert listed.domains.read_text() == line + "\n"
+    # From one group to another only the marker's word changes.
+    listed.domains.write_text(line + "  # @group codm\n")
+    assert put(listed, move(listed, ["itopsdk.com"], "sky"))["ok"]
+    assert listed.domains.read_text() == line + "  # @group sky\n"
+
+
 @pytest.mark.parametrize("names,lines", [
     (["b.example"], ["A.example", "# @endgroup", "b.example # note",
                      "# @group sky", OFF + "off.example", "c.example"]),

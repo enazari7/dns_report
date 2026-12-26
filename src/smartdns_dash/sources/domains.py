@@ -35,7 +35,7 @@ import secrets
 import shutil
 import subprocess
 import time
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -552,6 +552,32 @@ def _without_group(comment: str) -> tuple[str, str]:
     return " ".join(comment.split()), group
 
 
+def change_notes(text: str, change: Callable[[str], str]) -> str:
+    """The list with every free text in it as `change` has it: the comments,
+    the reasons of switched-off lines, and what is no name. The names, their
+    groups, the lines and what is switched off stay as they are."""
+    out = []
+    for line in text.split("\n"):
+        if GROUP_OPEN_RE.match(line) or GROUP_CLOSE_RE.match(line):
+            out.append(line)
+            continue
+        inner = _undisable(line)
+        body = line if inner is None else inner
+        head = line[:len(line) - len(body)]
+        if head:
+            keep = head.index(DISABLED_PREFIX.lstrip("# ")) + len(
+                DISABLED_PREFIX.lstrip("# "))
+            head = head[:keep] + change(head[keep:])
+        code, sep, note = body.partition("#")
+        if not valid_hostname(normalize(code.strip())):
+            code = change(code)
+        parts = re.split(f"({GROUP_INLINE_RE.pattern.replace('(', '(?:')})",
+                         note)
+        out.append(head + code + sep + "".join(
+            p if i % 2 else change(p) for i, p in enumerate(parts)))
+    return "\n".join(out)
+
+
 def _into_group(pf: ParsedFile, line: str,
                 group: str) -> tuple[int, list[str]]:
     """Where `line` goes to be in `group`, and the lines to put there: in its
@@ -980,6 +1006,10 @@ def build_redundant_plan(path: str, names: Sequence[str]) -> Plan:
 # group can be called that.
 NO_GROUP_TARGET = "no group"
 _TAG_RE = re.compile(r"\s*@group\s+[A-Za-z0-9._\-]+")
+# With the "#" of its own, if it has one that nothing else stands behind:
+# "name  # a note  # @group codm".
+_OWN_TAG_RE = re.compile(
+    r"\s*#\s*@group\s+[A-Za-z0-9._\-]+(?=\s*(?:#|$))|" + _TAG_RE.pattern)
 
 
 def _tagged(raw: str, group: str) -> str:
@@ -990,9 +1020,12 @@ def _tagged(raw: str, group: str) -> str:
     line = raw if inner is None else inner
     before = raw[:len(raw) - len(line)]
     code, sep, note = line.partition("#")
-    was = note
-    while _TAG_RE.search(note):
-        note = _TAG_RE.sub("", note)
+    was, tag = note, _TAG_RE if group else _OWN_TAG_RE
+    while tag.search(note):
+        note = tag.sub("", note)
+    if not group and was.lstrip().startswith("@group") \
+            and note.lstrip().startswith("#"):
+        note = note.lstrip()[1:]        # "name  # @group codm  # a note"
     if note == was and not group:
         return raw
     note = note.rstrip()
@@ -1423,7 +1456,9 @@ def _apply_locked(plan: Plan, path: str, backup_dir: str,
 def _put_in_place(content: bytes, path: str, bak: str, update_script: str,
                   restart_units: Sequence[str], timeout: int,
                   result: dict, expected: str) -> dict:
-    """Write, regenerate, restart; `bak` goes back if that does not work.
+    """Write, regenerate, restart; `bak` goes back if that does not work, and
+    the services with it (_roll_back). So wherever the change came from: made
+    here, or on the other server; over SSH peer.REMOTE_APPLY does the same.
 
     With exactly the same active names in the file as before, whatever the
     change was called, it is only written: a restart of dnsdist costs its
@@ -1478,7 +1513,8 @@ def _put_in_place(content: bytes, path: str, bak: str, update_script: str,
         rc, out = _run(["systemctl", "restart", unit], RESTART_TIMEOUT_S)
         step(f"restart {unit}", rc == 0, out)
         if rc != 0:
-            result["error"] = i18n.restart_failed(unit)
+            _roll_back(bak, path, update_script, restart_units, unit,
+                       timeout, result)
             return result
 
     _unread(path, False)
@@ -1516,11 +1552,9 @@ def apply_from_peer(content: bytes, expected_sha256: str, path: str,
     """The other server's half of "apply to both", received through the
     peer API. The same path as a change made here: the list's write lock,
     a backup, the file checked against the hash the other server read,
-    write, regenerate, restart.
-
-    Unlike a change made here, a failed restart puts the old list back (and
-    regenerates and restarts again): the other server writes its own list
-    only if this one took the change, so the two stay the same.
+    write, regenerate, restart, and the old list back if a restart fails.
+    The other server writes its own list only if this one took the change, so
+    the two stay the same.
 
     `state` is the list this server has afterwards: changed or unchanged.
     `differs`: refused because the file is not the one the other server
@@ -1576,46 +1610,45 @@ def apply_from_peer(content: bytes, expected_sha256: str, path: str,
         if result["error"] == i18n.file_changed():
             result.update(differs=True, error=i18n.PEER_LIST_CHANGED)
             return result
-        names = [s["name"] for s in result["steps"]]
-        if "restore-backup" in names:
-            # The generator failed: the old list is back already, or could
-            # not be put back.
-            if result.get("not_restored"):
-                result["state"] = "changed"
-            return result
-        if "write" in names and any(n.startswith("restart ")
-                                    for n in names):
-            _roll_back(bak, path, update_script, restart_units, timeout,
-                       result)
+        if result.get("not_restored"):
+            result["state"] = "changed"
     return result
 
 
 def _roll_back(bak: str, path: str, update_script: str,
-               restart_units: Sequence[str], timeout: int,
+               restart_units: Sequence[str], failed: str, timeout: int,
                result: dict) -> None:
-    """A restart failed after the new list was written: the old one goes
-    back, is generated again and every unit restarted with it."""
+    """The restart of `failed` did not work after the new list was written:
+    the old one goes back, is generated again and every unit restarted with
+    it. Once: what does not work now is said, with which list is where, and
+    left to a person.
+
+    If the update script fails too, what it made is not to be trusted: then
+    only `failed` is tried again, which may be down, and nothing that runs is
+    stopped."""
     def step(name, ok, detail=""):
         result["steps"].append({"name": name, "ok": bool(ok),
                                 "detail": detail[-4000:]})
 
+    result["error"] = i18n.restart_failed(failed)
     if not _restore(bak, path, result):
-        result["state"] = "changed"
+        result["error"] = i18n.and_running(result["error"], restart_units,
+                                           failed)
         return
+    result["rolled_back"] = True
     rc, out = _run([update_script], timeout)
-    step("rollback update-script", rc == 0, out)
-    again = rc == 0
-    _unread(path, bool(restart_units))      # now for the old list
-    for unit in restart_units:
+    made = rc == 0
+    step("rollback update-script", made, out)
+    _unread(path, True)                     # now for the old list
+    again = {}
+    for unit in restart_units if made else [failed]:
         rc, out = _run(["systemctl", "restart", unit], RESTART_TIMEOUT_S)
         step(f"rollback restart {unit}", rc == 0, out)
-        again = again and rc == 0
-    result["state"] = "unchanged"
-    result["rolled_back"] = True
-    if again:
+        again[unit] = rc == 0
+    if made and all(again.values()):
         _unread(path, False)
-    else:
-        result["error"] = i18n.PEER_ROLLBACK_INCOMPLETE
+    result["error"] = i18n.rolled_back(restart_units, failed, update_script,
+                                       made, again)
 
 
 def _rebuild(plan: Plan, path: str) -> str:

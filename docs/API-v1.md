@@ -85,10 +85,22 @@ Since 1.10.3 one `/status` a minute is enough for it:
 
 - `health.problems`: each problem with its `severity`, `subject`, `count` (how many
   things were found) and a few words in `text.en` and `text.fa`.
-- `domains`: `sha256` of the domain list as it is, `names`, and `names_sha256` of
+- `domains`: `sha256` of the domain list as `/domains` gives it, `names`, and `names_sha256` of
   the names alone (sorted, one on a line). Two servers with the same
   `names_sha256` serve the same names, whatever the order and the comments.
 - `planned_work`: `since`, `until` and `reason`, or `null`.
+
+## `•••` in a text
+
+Since 1.11.1 a text does not say who may open the dashboard, nor who its users and
+the other systems are: that part reads `•••`. It can be in the `reason` of planned
+work, in a comment of the domain list, and in the texts of `/health`, `/alerts` and
+`/ping`. The addresses in `/traffic` and `/logs` are not touched, and neither are the
+names and groups of the domain list.
+
+`sha256` of the domain list is of the text as you get it. Without a `•••` that is
+the file itself. With one, two servers with the same file can differ in it: compare
+`names_sha256`, or the names.
 
 ## Traffic is counted by address, not by user
 
