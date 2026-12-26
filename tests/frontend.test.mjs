@@ -5128,3 +5128,205 @@ test('a restored backup with the same names says that nothing was restarted', as
     if (!same) assert.doesNotMatch(p.$('bkOut').innerHTML, /nothing was restarted/);
   }
 });
+
+/* ================= 1.12.0: activate again, rename or merge, undo, suggestions ================= */
+
+const NEEDS = { needed: true, units: ['dnsdist'], services: [{ unit: 'sniproxy', runs: 'this' }, { unit: 'dnsdist', runs: 'down' }],
+  message: { en: 'Not running: dnsdist.', fa: 'کار نمی‌کند: dnsdist.' } };
+const statusWith = (activate, more) => `renderStatus(${JSON.stringify({ server: {}, services: [], domains: {}, staleness: {}, activate, ...more })})`;
+
+test('"Activate again" is there only when it is needed, on every page, and keeps the keyboard', async () => {
+  const p = openPage({ dom: true, tags: { applyConfirm: 'input' } });
+  p.run("LANG = 'en'; TAB = 'overview'");
+  for (const no of [undefined, { needed: false, units: [], services: [], message: null }]) {
+    p.run(statusWith(no));
+    assert.ok(p.$('staleBanner').classList.contains('hidden'));
+    assert.ok(!p.$('staleBanner').querySelector('#actOpen'));
+  }
+  p.run(statusWith(NEEDS));
+  assert.ok(!p.$('staleBanner').classList.contains('hidden'));
+  const b = p.$('staleBanner').querySelector('#actOpen');
+  assert.match(plain(p.$('staleBanner').innerHTML), /not in effect everywhere\. Not running: dnsdist\. Activate again…/);
+  b.focus();
+  p.run(statusWith(NEEDS));
+  assert.ok(p.$('staleBanner').querySelector('#actOpen') === b && p.document.activeElement === b, 'the next status does not take it away');
+  p.$('planBox').scrollIntoView = () => {};
+  const sent = await p.asked(() => { b.onclick(); });
+  const r = sent.find((x) => x.path === '/api/domains/preview');
+  assert.deepEqual(JSON.parse(r.body), { action: 'activate', domain: '', comment: '' });
+  assert.equal(p.run('TAB'), 'allow');
+  p.run(statusWith({ ...NEEDS, needed: false }));
+  assert.ok(p.$('staleBanner').classList.contains('hidden'));
+});
+
+test('the read-only account is told, without a button', () => {
+  const p = openPage({ dom: true, body: { role: 'viewer' } });
+  p.run("LANG = 'en'");
+  p.run(statusWith(NEEDS));
+  assert.match(plain(p.$('staleBanner').innerHTML), /Not running: dnsdist\.$/);
+  assert.ok(!p.$('staleBanner').querySelector('button'));
+});
+
+test('the preview of activating does not speak of writing, and the answer says who runs what', async () => {
+  for (const [lang, go, done, bad] of [['en', 'Activate again', /^Activated\. On the disk\. Runs\./, /^Not activated everywhere\. It broke\. On the disk/],
+    ['fa', 'فعال‌سازی دوباره', /^فعال شد\./, /^همه‌جا فعال نشد\./]]) {
+    const p = real({ applyConfirm: 'input' });
+    p.run(`LANG = '${lang}'`);
+    const plan = { ...PLAN_MOVE(), action: 'activate', target: 'activate-again', names_same: false, restart_units: ['dnsdist'] };
+    const said = [{ en: 'On the disk.', fa: 'روی دیسک.' }, { en: 'Runs.', fa: 'کار می‌کند.' }];
+    for (const [answer, want] of [[{ ok: true, error: null }, done], [{ ok: false, error: { en: 'It broke.', fa: 'خراب شد.' } }, bad]]) {
+      p.run(`LAST_PLAN = ${JSON.stringify(plan)}; renderPlan(LAST_PLAN)`);
+      assert.equal(p.$('applyGo').textContent, go);
+      assert.doesNotMatch(p.$('planBox').innerHTML, /write the file|فایل را می‌نویسد/);
+      p.$('applyConfirm').value = 'activate-again';
+      const [r] = await p.asked('applyPlan(LAST_PLAN)');
+      assert.equal(r.path, '/api/domains/apply');
+      p.run(statusWith(NEEDS));
+      const [asks] = (await p.asked(() => r.reply({ ...answer, steps: [], said, plan }))).filter((x) => x.path === '/api/status');
+      assert.match(plain(p.$('applyOut').innerHTML), want);
+      /* The message at the top does not wait for the next status by itself. */
+      await asks.reply({ server: {}, services: [], domains: {}, staleness: {}, activate: { ...NEEDS, needed: !answer.ok } });
+      assert.equal(p.$('staleBanner').classList.contains('hidden'), answer.ok);
+    }
+  }
+});
+
+test('a group is renamed from the group itself, and a name that is there is called a merge', async () => {
+  const p = await domainsPage('en', { more: PICK });
+  p.head('two').click();
+  const inside = (sel) => p.box.querySelector(sel);
+  inside('[data-rename="two"]').click();
+  const field = () => inside('#dlRename'), says = () => p.$('dlRenameSays').textContent;
+  assert.ok(p.document.activeElement === field());
+  const type = (v) => { field().value = v; field().fire('input'); };
+  assert.deepEqual(await p.asked(() => inside('[data-renamego]').click()), [], 'nothing typed');
+  type('TWO');
+  assert.match(says(), /its name already/);
+  assert.deepEqual(await p.asked(() => inside('[data-renamego]').click()), []);
+  type('Sky Raiders');
+  assert.match(says().replace(/[\u2066\u2069]/g, ''), /^sky raiders is there already: this makes one group of the two, 2 \+ 3 names\.$/);
+  type('fresh');
+  assert.match(says(), /Type a new name/);
+  /* A list read again in the meantime does not take what is typed. */
+  p.run('drawAllow()');
+  assert.equal(field().value, 'fresh');
+  p.$('planBox').scrollIntoView = () => {};
+  const [r] = await p.asked(() => inside('[data-renamego]').click());
+  assert.deepEqual(JSON.parse(r.body), { action: 'group-rename', domain: 'two', comment: '', group: 'fresh' });
+  /* Once it is done the form is gone and the group stays open under its new name. */
+  p.run("listChanged({ action: 'group-rename', target: 'fresh', renames: 'two' })");
+  assert.equal(p.run('DL.rename'), null);
+  assert.deepEqual(p.run('[...DL.open]').join(), 'fresh');
+  inside('[data-rename="two"]') || p.head('two').click();
+});
+
+const LAST = { can: true, why: null, diff: '+x.example\n', names_same: false, change: { ts: 1785781800, by: 'ann', action: 'add', target: 'x.example', of: '', both: true, backup: 'b' } };
+
+test('the last change stands with who, when and what, and "Undo" asks for a preview', async () => {
+  const p = openPage({ dom: true });
+  p.run("LANG = 'en'; TAB = 'allow'");
+  const show = (d) => { p.run(`LAST_CHANGE = ${JSON.stringify(d)}; renderLast()`); return plain(p.$('lastBody').innerHTML); };
+  assert.match(show(LAST), /^Add x\.example .* by \u2066?ann\u2069? · on both servers/);
+  assert.ok(!p.$('lastCard').classList.contains('hidden'));
+  p.$('planBox').scrollIntoView = () => {};
+  const [r] = await p.asked(() => { p.$('lastBody').querySelector('#undoGo').onclick(); });
+  assert.deepEqual(JSON.parse(r.body), { action: 'undo', domain: '', comment: '' });
+  /* One that cannot be: why, and where to go. */
+  const no = show({ ...LAST, can: false, diff: '', why: { en: 'Edited since.', fa: '-' }, change: { ...LAST.change, action: 'undo', of: 'group-rename', both: false } });
+  assert.match(no, /^Undo the last change: Rename or merge a group x\.example/);
+  assert.match(no, /It cannot be undone: Edited since\. Open Backups$/);
+  assert.ok(!p.$('lastBody').querySelector('#undoGo'));
+  p.$('lastBody').querySelector('#undoBackups').onclick();
+  assert.equal(p.run('TAB'), 'backups');
+  show({ change: null, can: false, why: null, diff: '' });
+  assert.ok(p.$('lastCard').classList.contains('hidden'));
+});
+
+test('what is typed by somebody else is text in the last change', () => {
+  const p = openPage({ dom: true });
+  p.run(`LAST_CHANGE = ${JSON.stringify({ ...LAST, can: false, why: { en: '<b>w</b>', fa: '<b>w</b>' }, diff: '+<i>d</i>', change: { ...LAST.change, by: '<img a>', target: '<img b>', action: '<img c>' } })}; renderLast()`);
+  assert.doesNotMatch(p.$('lastBody').innerHTML, /<img|<b>w|<i>/);
+});
+
+const HINTS = { error: null, without: 6, shared: 2, groups: [
+  { group: 'sky-raiders', names: [{ suffix: 'n1.example', off: false, why: [{ en: 'near a', fa: 'نزدیک a' }] }, { suffix: 'n2.example', off: true, why: [{ en: 'near b', fa: '-' }, { en: 'and c', fa: '-' }] }] },
+  { group: 'two', names: [{ suffix: 'n3.example', off: false, why: [{ en: 'near d', fa: '-' }] }] }] };
+
+test('suggested groups: reasons, nothing ticked, and only the ticked go to the move step', async () => {
+  const p = await domainsPage('en', { more: PICK });
+  p.head('').click();
+  const at = (sel) => p.box.querySelector(sel);
+  const [r] = await p.asked(() => at('[data-suggest]').click());
+  assert.equal(r.path, '/api/domains/suggestions');
+  await r.reply(HINTS);
+  const boxes = () => p.box.querySelectorAll('[data-hint]');
+  assert.deepEqual(boxes().map((b) => [b.dataset.hint, b.checked, b.hasAttribute('checked')]),
+    [['n1.example', false, false], ['n2.example', false, false], ['n3.example', false, false]]);
+  assert.deepEqual(p.box.querySelectorAll('.dl-why').map((x) => x.textContent), ['near a', 'near b, and c', 'near d']);
+  assert.match(plain(at('.dl-sub').innerHTML), /Without a clear hint: 1\. On hosts that many services share, so never suggested: 2\.$/);
+  assert.ok(p.box.querySelectorAll('[data-hintgo]').every((b) => b.hasAttribute('disabled')));
+  const tick = (n, on = true) => { const b = at(`[data-hint="${n}"]`); b.checked = on; b.fire('change'); };
+  tick('n3.example'); tick('n3.example', false);
+  assert.equal(at('[data-hintgo="two"]').disabled, true, 'none ticked any more');
+  tick('n2.example'); tick('n3.example');
+  assert.deepEqual(p.box.querySelectorAll('[data-hintgo]').map((b) => [b.disabled, b.textContent]), [[false, 'Preview moving 1…'], [false, 'Preview moving 1…']]);
+  p.$('planBox').scrollIntoView = () => {};
+  const [m] = await p.asked(() => at('[data-hintgo="sky-raiders"]').click());
+  assert.deepEqual(JSON.parse(m.body), { action: 'move', domain: '', comment: '', names: ['n2.example'], group: 'sky-raiders' });
+  /* The list was read again, for whatever reason: what is gone is no longer
+     ticked, the rest is. */
+  const [list] = await p.asked('loadAllow()');
+  const [again] = (await p.asked(() => list.reply(p.run('ALLOW')))).filter((x) => x.path === '/api/domains/suggestions');
+  await again.reply({ ...HINTS, groups: [HINTS.groups[1]] });
+  assert.deepEqual(p.run('[...DL.hints.ticked].join()'), 'n3.example');
+  at('[data-suggest]').click();
+  assert.equal(p.box.querySelectorAll('[data-hint]').length, 0);
+});
+
+test('no suggestion, and a list that cannot be read, are said', async () => {
+  const p = await domainsPage('en');
+  p.head('').click();
+  const [r] = await p.asked(() => p.box.querySelector('[data-suggest]').click());
+  await r.reply({ error: null, without: 3, shared: 0, groups: [] });
+  assert.match(plain(p.box.querySelector('.dl-sub').innerHTML), /^Nothing in the list says clearly enough/);
+  p.box.querySelector('[data-suggest]').click();
+  const [b] = await p.asked(() => p.box.querySelector('[data-suggest]').click());
+  await b.reply({ detail: 'no way' }, 500);
+  assert.match(plain(p.box.querySelector('.dl-sub').innerHTML), /no way/);
+});
+
+test('the read-only account has none of the four', async () => {
+  const p = await domainsPage('en', { body: { role: 'viewer' } });
+  p.$('dlAll').click();
+  assert.ok(!p.box.querySelector('[data-rename], [data-suggest]'));
+  assert.deepEqual(await p.asked('loadLast()'), []);
+});
+
+test('the history says the new actions in words, in both languages', () => {
+  const p = openPage();
+  const same = ' | The active names did not change: nothing was restarted.';
+  for (const [lang, ...want] of [['en', 'Rename or merge a group', 'a renamed to b', 'a merged into b', 'undone: Add, by ann@DNS-B'],
+    ['fa', 'تغییر نام یا ادغام گروه', 'a شد b', 'a در b ادغام شد', 'برگردانده شد: افزودن، توسط ann@DNS-B']]) {
+    p.run(`LANG = '${lang}'`);
+    const say = (x) => p.run(`auditSaid(${JSON.stringify(x)}, {})`).replace(/[\u2066\u2069]/g, '');
+    assert.deepEqual([p.run("actionWord('mirror:group-rename')").includes(want[0]), say('group a renamed to b' + same), say('group a merged into b'), say('undone: add by ann@DNS-B')],
+      [true, ...want.slice(1)]);
+    assert.equal(say('undone: add by ann | systemctl failed'), '', 'what went wrong is shown as it is');
+    for (const a of ['undo', 'activate']) assert.notEqual(p.run(`actionWord('${a}')`), a);
+  }
+});
+
+test('a rename that is done leaves the form of another group as it is', async () => {
+  const p = await domainsPage('en');
+  p.head('two').click();
+  p.box.querySelector('[data-rename="two"]').click();
+  p.box.querySelector('#dlRename').value = 'fresh';
+  p.box.querySelector('#dlRename').fire('input');
+  p.$('planBox').scrollIntoView = () => {};
+  const [r] = await p.asked(() => p.box.querySelector('[data-renamego]').click());
+  await r.reply({ ...PLAN_MOVE(), action: 'group-rename', target: 'fresh' });
+  assert.equal(p.run('LAST_PLAN.renames'), 'two');
+  p.run("DL.open.add('sky-raiders'); DL.rename = { group: 'sky-raiders', to: 'half typ' }; listChanged(LAST_PLAN)");
+  assert.equal(p.run('DL.rename.to'), 'half typ');
+  assert.equal(p.run('[...DL.open].sort().join()'), 'fresh,sky-raiders');
+});

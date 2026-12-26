@@ -1559,6 +1559,20 @@ html[dir="rtl"] .dl-chev { transform: scaleX(-1); }
 .dl-in { padding: 10px 12px 12px; border-top: 1px solid var(--line-soft); }
 .dl-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 8px; }
 .dl-said > * { margin: 0 0 8px; }
+/* Another name for a group, and suggested groups (1.12.0). */
+.dl-sub { margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: var(--r-m); background: var(--surface-2); }
+.dl-sub > p { margin: 0 0 6px; }
+.dl-sub > p:last-child { margin: 6px 0 0; }
+.dl-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.dl-line input { flex: 0 1 240px; min-width: 0; }
+.dl-hint { min-width: 0; margin: 10px 0; padding: 8px 12px 12px; border: 1px solid var(--line); border-radius: var(--r-m); background: var(--surface); }
+.dl-hint legend { padding: 0 6px; font-weight: 550; }
+.dl-hint ul { list-style: none; margin: 0 0 8px; padding: 0; }
+.dl-hint li + li { border-top: 1px solid var(--line-soft); }
+.dl-hint .dl-pick { padding: 4px 0; }
+.dl-why { display: block; color: var(--fg-mid); font-size: 12px; }
+.un-what { margin: 0 0 4px; overflow-wrap: anywhere; }
+.banner > button { margin-inline-start: 6px; }
 .dl-names {
   list-style: none; margin: 0; padding: 0;
   display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 330px), 1fr)); gap: 0 24px;

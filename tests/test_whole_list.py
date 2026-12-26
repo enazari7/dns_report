@@ -212,7 +212,9 @@ def test_the_old_list_comes_back_as_it_was(deployment, tmp_path, links,
     st = os.stat(real)
     assert real.read_text() == OLD
     assert st.st_mode & 0o7777 == 0o640 and st.st_mtime == 1_700_000_000
-    assert sorted(os.listdir(real.parent)) == [".list.dash.lock", "list"]
+    # Nothing half made, only the mark for a service that the script took down.
+    assert sorted(os.listdir(real.parent)) == [
+        ".list.dash.lock", ".list.dash.unread", "list"]
 
 
 def test_the_owner_of_the_list_is_kept(deployment, monkeypatch, no_links):
@@ -414,7 +416,8 @@ def test_over_ssh_the_old_list_comes_back_whole(there):
     f = there.etc / "domains.txt"
     assert f.read_text() == OLD and f.stat().st_mode & 0o7777 == 0o640
     assert sorted(os.listdir(there.etc)) == [
-        ".domains.txt.dash.lock", "backups", "domains.txt", "update.sh"]
+        ".domains.txt.dash.lock", ".domains.txt.dash.unread", "backups",
+        "domains.txt", "update.sh"]
 
 
 def test_over_ssh_the_list_is_said_that_stays_after_a_failed_restart(there):

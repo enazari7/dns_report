@@ -136,6 +136,11 @@ Every component's state. Also pushed over SSE every `status_ms`.
   "history": { /* store.stats() */ },
   "alerts": { "enabled": true, "open": 2, "notifiers": ["log"], "summary": {} },
   "staleness": { "stale": false, "lag_s": 0, "message": {"en": "...", "fa": "..."} },
+  // Since 1.12.0: which list each service runs: `this` one on the disk, an `older`
+  // one, `down`, or `unknown`. `units` need "Activate again": older, or down since
+  // a change of the list. `message` is null when nothing is needed.
+  "activate": { "needed": false, "units": [], "message": null,
+                "services": [ { "unit": "dnsdist", "runs": "this" } ] },
   "services": [ { "unit": "dnsdist", "state": "up", "healthy": true, "answering": true,
                   "active_state": "active", "sub_state": "running",
                   "pid": 1234, "uptime_s": 3600.0, "last_start": 1785781800.0,
@@ -313,7 +318,7 @@ Builds a plan. Nothing is written.
 ```
 
 `action` ∈ `add` | `disable` | `enable` | `tag` | `move` | `group-disable` |
-`group-enable` | `dedupe` | `redundant`. For the group actions, `domain` is the group name.
+`group-enable` | `group-rename` | `dedupe` | `redundant` | `undo` | `activate`. For the group actions, `domain` is the group name.
 For `add`, `group` (since 1.10.4) is where the name goes: into the last block of that
 group, beside its lines if each is tagged by itself, or into a new block at the end of
 the file. A space in it becomes a hyphen. A line in which the dashboard
@@ -331,6 +336,18 @@ where one leaves a block the block is closed before it and opened again after it
 Refused if a name is not in the list, or if anything but the group of these names
 would change. `tag` does the same for one active name, `domain`, and is confirmed
 with that name.
+`group-rename` (since 1.12.0) gives the group `domain` the name `group`, in every
+marker of it: blocks, tags on a line, and switched-off lines. If a group has that name,
+the two become one, and a warning says so with both counts. It is confirmed with the
+new name; the active names stay the same, so nothing restarts.
+`undo` (since 1.12.0) takes no `domain`: it takes back the change of
+`/api/domains/last-change` and is confirmed with that one's target. Refused if the list
+is not to the byte what that change wrote, or if the backup from before it is gone.
+`both` is true only if the change went to both servers.
+`activate` (since 1.12.0) changes nothing in the list: it runs the update script and
+restarts, once, the services that `activate` of `/api/status` names; here they are
+`restart_units`. Refused if no service needs it. It is confirmed with `activate-again`
+and is for one server.
 
 ```jsonc
 // response
@@ -346,7 +363,7 @@ with that name.
   "update_script": "/usr/local/bin/update-smartdns.sh",
   "backup_dir": "/root/smartdns-backups",
   "peer_reminder": {"en": "...", "fa": "..."},
-  "both": true          // apply-both is possible: a peer, and not `dedupe`
+  "both": true          // apply-both is possible: a peer, and not `dedupe`, `activate` or the undo of a change made here only
 }
 ```
 
@@ -374,6 +391,10 @@ still will not have after it. Returns `{ok,
 steps: [{name, ok, detail}], backup, error, names_same, plan, can_sync}`; `can_sync` (since 1.9.6, also of a restore) says that this server is
 paired, so that the other one can be made the same (`/api/peer/sync/preview`).
 
+The answer to `activate` also has `services` (which list each one runs now, as in
+`/api/status`) and `said`, the same in words with the list on the disk. If a service
+does not start, the others that run are left alone, and it is not tried again.
+
 - A wrong `confirm` returns 400 and **puts the plan back**, so a typo does not
   force a re-preview.
 - A changed file since the preview is refused.
@@ -393,6 +414,21 @@ not. The peer puts its old list back if a restart fails there
 (`peer.rolled_back`; over SSH since 1.11.1), so the two stay the same. `refused` is true when
 nothing was written on either server; `can_sync` then says that the two
 files differ and that they can be made identical (below).
+
+### `GET /api/domains/last-change` — operator (since 1.12.0)
+
+`{change, can, why, diff, names_same}`: the last change that was written to this
+server's list by the dashboard, also one received from the paired server. `change` is
+`{ts, by, action, target, of, both, backup}` or `null`; `of` is the action that an
+`undo` took back, `both` whether the other server got the same change. `can`: it can
+be taken back; if not, `why` says the reason in both languages.
+
+### `GET /api/domains/suggestions` — operator (since 1.12.0)
+
+Groups for the names that have none, from the list alone:
+`{groups: [{group, names: [{suffix, off, why: [...]}]}], without, shared, error}`.
+`without` a group are so many names; `shared` of them are on hosts that many services
+use and get no suggestion. It changes nothing: send the names to `move`.
 
 ### `POST /api/peer/sync/preview` — operator, CSRF
 

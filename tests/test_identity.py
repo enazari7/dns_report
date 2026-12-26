@@ -904,16 +904,17 @@ def test_nothing_of_the_original_stays_beside_its_history(tmp_path):
     Store(str(tmp_path / "history.db"), 14).close()
     (tmp_path / "update").mkdir()
     for n in ("peer-test.json", "peer-compared.json", "signed-out.json",
-              "peer-told.json", "update/state.json", "update/ended-7.json",
-              "update/previous.service", "config-note.txt"):
+              "peer-told.json", "last-change.json", "update/state.json",
+              "update/ended-7.json", "update/previous.service", "config-note.txt"):
         (tmp_path / n).write_text("x")
     cfg = SimpleNamespace(activity_dir=str(tmp_path / "activity"),
                           history_path=str(tmp_path / "history.db"))
     days, left = identity.forget_activity(cfg)
     assert days == 2 and [os.path.basename(p) for p in left] == ["mine.txt"]
     assert sorted(os.path.basename(p) for p in identity.forget(cfg)) == [
-        "ended-7.json", "history.db", "peer-compared.json",
-        "peer-test.json", "peer-told.json", "signed-out.json", "state.json"]
+        "ended-7.json", "history.db", "last-change.json",
+        "peer-compared.json", "peer-test.json", "peer-told.json",
+        "signed-out.json", "state.json"]
     assert sorted(os.listdir(tmp_path)) == ["activity", "config-note.txt",
                                             "update"]
     # The way back to the version before is not about who this server is.

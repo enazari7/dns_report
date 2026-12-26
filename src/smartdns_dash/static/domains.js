@@ -1,5 +1,6 @@
 /* Domains > Domain list: the list in its groups, or flat; choosing names and
- * moving them to a group; taking the list out as a file; and "Back up now",
+ * moving them to a group; another name for a group; groups suggested for names
+ * without one; taking the list out as a file; and "Back up now",
  * which is in Backups too.
  *
  * What is read (ALLOW) and what is changed (preview(), applyPlan()) is in
@@ -13,7 +14,9 @@
 const DL = { view: prefs.get('sd_domains_view') === 'flat' ? 'flat' : 'groups',
   open: new Set(), find: '', shut: new Set(), offOnly: false,
   said: { group: null, html: '' },         // what came of the last export of one group
-  pick: false, picked: new Set() };        // choosing names to move, and those chosen
+  pick: false, picked: new Set(),          // choosing names to move, and those chosen
+  rename: null,                            // { group, to }: the form that is open, and what is typed
+  hints: null };                           // { data, error, ticked }: suggested groups, when open
 
 /* ---------- what is found ---------- */
 /** For comparing: small letters, and the two Arabic letters that a Persian
@@ -93,9 +96,14 @@ function dlInside(g) {
     tools.push(`<button class="ghost" ${WRITES} data-grp="${esc(g.name)}" data-act="${act}">${g.on ? t('dl.turnOff') : t('dl.turnOn')}</button>`);
     if (!READONLY) tools.push(`<button class="ghost" data-here="${esc(g.name)}">${t('dl.addHere')}</button>`);
     if (!READONLY && g.on) tools.push(`<button class="ghost" data-export="names" data-of="${esc(g.name)}">${t('dl.exportGroup')}</button>`);
+    if (!READONLY) tools.push(`<button class="ghost" data-rename="${esc(g.name)}">${t('dl.rename')}</button>`);
     if (groupWords(g.name) !== g.name) tools.push(`<span class="meta">${t('dl.stored', { n: `<bdi class="mono" dir="ltr">${esc(g.name)}</bdi>` })}</span>`);
-  } else tools.push(`<span class="meta">${t('dl.noneHint')}</span>`);
-  return `<div class="dl-tools">${tools.join('')}</div><div class="dl-said" role="status">${DL.said.group === g.name ? DL.said.html : ''}</div><ul class="dl-names">${g.rows.map(dlRow).join('')}</ul>`;
+  } else {
+    tools.push(`<span class="meta">${t('dl.noneHint')}</span>`);
+    if (!READONLY) tools.push(`<button class="ghost" data-suggest="1" aria-expanded="${!!DL.hints}">${DL.hints ? t('dl.suggestEnd') : t('dl.suggest')}</button>`);
+  }
+  const more = DL.pick ? '' : !g.name ? hintsHtml() : DL.rename && DL.rename.group === g.name ? renameHtml(g) : '';
+  return `<div class="dl-tools">${tools.join('')}</div>${more}<div class="dl-said" role="status">${DL.said.group === g.name ? DL.said.html : ''}</div><ul class="dl-names">${g.rows.map(dlRow).join('')}</ul>`;
 }
 function dlGroup(g, i) {
   const open = isOpen(g.name), said = [];
@@ -116,6 +124,78 @@ function dlFlat(rows) {
     <td class="name">${found(r.comment, DL.find)}</td>
     <td>${DL.pick ? (r.off ? `<span class="tag warn">${t('groups.off')}</span>` : '') : r.off ? `<button class="ghost" ${WRITES} data-en="${esc(r.suffix)}">${t('groups.enableOne')}</button>`
     : `<button class="ghost" ${WRITES} data-dis="${esc(r.suffix)}">${t('allow.disableBtn')}</button>`}</td></tr>`).join('')}</tbody></table>`;
+}
+
+/* ---------- another name for a group (admins) ---------- */
+const sizeOf = (g) => g.on + g.off;
+/** As the server stores it (domains.group_key). */
+const groupKey = (s) => String(s || '').trim().replace(/\s+/g, '-').toLowerCase();
+function renameSays() {
+  const { group, to } = DL.rename, key = groupKey(to);
+  if (!key) return t('dl.renameHint');
+  if (key === group) return t('dl.renameSame');
+  const there = DL_GROUPS.find((g) => g.name === key), mine = DL_GROUPS.find((g) => g.name === group);
+  return there && mine ? t('dl.renameMerge', { g: ltr(groupWords(key)), a: num(sizeOf(mine)), b: num(sizeOf(there)) }) : t('dl.renameHint');
+}
+function renameHtml(g) {
+  return `<div class="dl-sub"><div class="dl-line"><label for="dlRename">${t('dl.renameTo')}</label>
+    <input id="dlRename" type="text" maxlength="40" dir="ltr" autocomplete="off" list="dlNames" value="${esc(DL.rename.to)}" title="${esc(t('dl.addNewHint'))}">
+    <datalist id="dlNames">${DL_GROUPS.filter((x) => x.name && x.name !== g.name).map((x) => `<option value="${esc(x.name)}"></option>`).join('')}</datalist>
+    <button class="primary" data-renamego="1">${t('dl.renameGo')}</button><button class="link" data-renameend="1">${t('dl.renameEnd')}</button></div>
+    <p class="meta" id="dlRenameSays" role="status">${esc(renameSays())}</p></div>`;
+}
+async function previewRename() {
+  const { group, to } = DL.rename;
+  if (!groupKey(to) || groupKey(to) === group) { $('dlRename').focus({ preventScroll: true }); shake($('dlRename')); return; }
+  await preview('group-rename', group, '', { group: to });
+  if (LAST_PLAN && LAST_PLAN.target === groupKey(to)) LAST_PLAN.renames = group;
+  $('planBox').scrollIntoView({ block: 'nearest' });
+}
+
+/* ---------- groups suggested for names without one (admins) ---------- */
+const hintGo = (n) => (n ? t('dl.suggestGo', { n: num(n) }) : t('dl.suggestGo0'));
+function hintsHtml() {
+  const h = DL.hints;
+  if (!h) return '';
+  if (!h.data) return `<div class="dl-sub">${stateHtml(h.error ? 'error' : 'loading', h.error || t('dl.suggestWait'))}</div>`;
+  const d = h.data, given = d.groups.reduce((n, g) => n + g.names.length, 0), rest = d.without - d.shared - given;
+  const said = [given && rest ? t('dl.suggestRest', { n: num(rest) }) : '', d.shared ? t('dl.suggestShared', { n: num(d.shared) }) : ''].filter(Boolean);
+  return `<div class="dl-sub"><p class="meta">${t(given ? 'dl.suggestHow' : 'dl.suggestNone')}</p>${d.groups.map((g) => {
+    const n = g.names.filter((x) => h.ticked.has(x.suffix)).length;
+    return `<fieldset class="dl-hint" data-into="${esc(g.group)}"><legend>${t('dl.suggestTo', { g: `<bdi>${esc(groupWords(g.group))}</bdi>` })}</legend>
+      <ul>${g.names.map((x) => `<li><label class="dl-pick"><input type="checkbox" data-hint="${esc(x.suffix)}"${h.ticked.has(x.suffix) ? ' checked' : ''}>
+        <span class="dl-what"><bdi class="mono">${esc(x.suffix)}</bdi>${x.off ? ` <span class="tag warn">${t('groups.off')}</span>` : ''}
+        <span class="dl-why">${x.why.map((w) => esc(msg(w))).join(LIST_COMMA())}</span></span></label></li>`).join('')}</ul>
+      <button data-hintgo="${esc(g.group)}"${n ? '' : ' disabled'}>${hintGo(n)}</button></fieldset>`;
+  }).join('')}${said.length ? `<p class="meta">${said.join(' ')}</p>` : ''}</div>`;
+}
+async function loadHints() {
+  const current = asking('hints'), was = DL.hints;
+  if (!was) return;
+  let data = null, error = '';
+  try {
+    data = await api('/api/domains/suggestions');
+    error = data.error || '';
+  } catch (e) { error = e.message; }
+  if (!current() || !DL.hints) return;
+  /* What was ticked and is still suggested stays so. */
+  const there = new Set(error ? [] : data.groups.flatMap((g) => g.names.map((x) => x.suffix)));
+  DL.hints = { data: error ? null : data, error, ticked: new Set([...was.ticked].filter((x) => there.has(x))) };
+  drawAllow();
+}
+async function previewHints(group) {
+  const g = DL.hints.data.groups.find((x) => x.group === group);
+  const names = g.names.map((x) => x.suffix).filter((x) => DL.hints.ticked.has(x));
+  if (!names.length) return;
+  await preview('move', '', '', { names, group });
+  $('planBox').scrollIntoView({ block: 'nearest' });
+}
+/** After a change that worked, before the list is read again. */
+function listChanged(p) {
+  if (p.action !== 'group-rename') return;
+  if (DL.open.delete(p.renames)) DL.open.add(p.target);
+  /* Not the form of another group, that was opened meanwhile. */
+  if (DL.rename && DL.rename.group === p.renames) DL.rename = null;
 }
 
 let DL_GROUPS = [];             // of the list that was read last
@@ -201,6 +281,17 @@ $('allowBody').addEventListener('click', async (e) => {
   const d = b.dataset;
   if (d.fold !== undefined) toggleGroup(d.fold);
   else if (d.here) addHere(d.here);
+  else if (d.rename) {
+    DL.rename = DL.rename && DL.rename.group === d.rename ? null : { group: d.rename, to: '' };
+    renderAllow();
+    if (DL.rename) $('dlRename').focus({ preventScroll: true });
+  } else if (d.renamego) previewRename();
+  else if (d.renameend) { DL.rename = null; renderAllow(); }
+  else if (d.suggest) {
+    DL.hints = DL.hints ? null : { data: null, error: '', ticked: new Set() };
+    drawAllow();
+    loadHints();
+  } else if (d.hintgo) previewHints(d.hintgo);
   else if (d.export) exportList(d.export, d.of, (html) => {
     /* The list may have been drawn again since. */
     DL.said = { group: d.of, html };
@@ -285,6 +376,23 @@ async function previewMove() {
   $('planBox').scrollIntoView({ block: 'nearest' });
 }
 if (!READONLY) {
+  $('allowBody').addEventListener('input', (e) => {
+    if (e.target.id !== 'dlRename' || !DL.rename) return;
+    DL.rename.to = e.target.value;
+    $('dlRenameSays').textContent = renameSays();
+  });
+  $('allowBody').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && e.target.id === 'dlRename') previewRename();
+  });
+  $('allowBody').addEventListener('change', (e) => {
+    const d = e.target.dataset || {};
+    if (!d.hint || !DL.hints) return;
+    if (e.target.checked) DL.hints.ticked.add(d.hint); else DL.hints.ticked.delete(d.hint);
+    const box = e.target.closest('.dl-hint'), n = [...box.querySelectorAll('[data-hint]')].filter((b) => b.checked).length;
+    const go = box.querySelector('[data-hintgo]');
+    go.disabled = !n;
+    go.textContent = hintGo(n);
+  });
   $('dlPick').addEventListener('click', () => {
     DL.pick = !DL.pick;
     if (!DL.pick) DL.picked.clear();

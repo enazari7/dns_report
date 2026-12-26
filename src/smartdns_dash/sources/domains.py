@@ -501,6 +501,14 @@ class Plan:
     # The same names stay active, in the same order: then it is only written
     # (same_names). For the preview: a write looks at the two files again.
     names_same: bool = False
+    # "Activate again": the services it restarts (sources/activation.py).
+    units: list[str] = field(default_factory=list)
+    # In a few words for the history, where the target does not say it.
+    about: str = ""
+    # An undo: the action it takes back.
+    undoes: str = ""
+    # Not to be applied to both servers.
+    only_here: bool = False
 
     def to_dict(self) -> dict:
         return {
@@ -913,6 +921,93 @@ def build_group_plan(path: str, group: str, action: str,
     if not plan.ok:
         plan.blockers.append(i18n.M("Nothing to change.",
                                     "چیزی برای تغییر نیست."))
+    return plan
+
+
+def _renamed(text: str, old: str, new: str) -> str:
+    """`text` with each marker of the group `old` naming `new`."""
+    def put(m: re.Match[str]) -> str:
+        # Read as parse() does: 40 characters of a name count.
+        mine = m.group(2)[:40].lower() == old
+        return m.group(1) + (new if mine else m.group(2))
+    # The first one counts, as for parse(); what follows is a note.
+    return _MARKER_RE.sub(put, text, count=1)
+
+
+_MARKER_RE = re.compile(r"(@group\s+)([A-Za-z0-9._\-]+)")
+
+
+def build_rename_plan(path: str, group: str, name: str) -> Plan:
+    """Give a group another name, in every marker of it: its blocks, the tags
+    on single lines, and the lines that are switched off. A name that another
+    group has makes one group of the two, which is said with both counts. No
+    line changes its place and no name changes its group otherwise."""
+    old, new = group_key(group), group_key(name)
+    plan = Plan(token=secrets.token_urlsafe(18), action="group-rename",
+                target=new, ok=False)
+    if not old:
+        plan.blockers.append(i18n.no_group_named())
+        return plan
+    if not GROUP_NAME_RE.fullmatch(new):
+        plan.blockers.append(i18n.bad_group_name(new) if new
+                             else i18n.RENAME_NO_NAME)
+        return plan
+    if old == new:
+        plan.blockers.append(i18n.rename_same(new))
+        return plan
+    pf = parse(path)
+    if pf.error:
+        plan.blockers.append(i18n.failed_with(
+            "The domain list cannot be read", "لیست دامنه‌ها خوانده نمی‌شود",
+            pf.error))
+        return plan
+    plan.file_mtime = pf.mtime
+    plan.file_sha256 = pf.sha256
+    on, off = pf.group_entries(old)
+    if not on and not off:
+        plan.blockers.append(i18n.group_not_found(
+            old, [g["name"] for g in pf.groups()]))
+        return plan
+    there_on, there_off = pf.group_entries(new)
+
+    lines, notes = [], 0
+    for line in pf.lines:
+        inner = _undisable(line)
+        body = line if inner is None else inner
+        head = line[:len(line) - len(body)]
+        code, sep, note = body.partition("#")
+        # A note of somebody's own is no marker, whatever it mentions.
+        if (code.strip() or GROUP_OPEN_RE.match(line)) and sep:
+            line = head + code + sep + _renamed(note, old, new)
+        elif inner is None and _renamed(note, old, new) != note:
+            notes += 1
+        lines.append(line)
+    # Also a last line without an end stays one: else it would be news.
+    _render(plan, pf, lines, pf.ends if pf.closed else [
+        *pf.ends[:-1], pf.ends[-1].removesuffix("\n")])
+
+    def moved(rows: list) -> list:
+        return [(n, new if g == old else g) for n, g in rows]
+    got = parse_bytes(to_bytes(plan.rendered))
+    was = _grouped(pf)
+    if (_grouped(got) != (moved(was[0]), moved(was[1]))
+            or got.duplicates != pf.duplicates
+            or [n for n, _ in got.invalid] != [n for n, _ in pf.invalid]
+            or not plan.names_same):
+        plan.diff = plan.rendered = ""
+        plan.blockers.append(i18n.ADD_WOULD_MOVE)
+        return plan
+    plan.would_capture = sorted(e.suffix for e in (*on, *off))
+    if there_on or there_off:
+        plan.warnings.append(i18n.rename_merges(
+            old, len(on), len(off), new, len(there_on), len(there_off)))
+        plan.about = f"group {old} merged into {new}"
+    else:
+        plan.notes.append(i18n.rename_note(old, len(on), len(off), new))
+        plan.about = f"group {old} renamed to {new}"
+    if notes:
+        plan.notes.append(i18n.rename_left(notes, old))
+    plan.ok = True
     return plan
 
 
@@ -1370,7 +1465,8 @@ def diff_backup(backup_path: str, current_path: str) -> str:
 
 # What a plan written by apply_plan may be. A sync has a route of its own.
 LOCAL_ACTIONS = ("add", "disable", "enable", "tag", "move",
-                 "group-disable", "group-enable", "dedupe", "redundant")
+                 "group-disable", "group-enable", "group-rename", "dedupe",
+                 "redundant", "undo")
 
 
 def not_applicable(plan: Plan, path: str) -> dict | None:
@@ -1380,6 +1476,12 @@ def not_applicable(plan: Plan, path: str) -> dict | None:
         return i18n.apply_blocked()
     if plan.action not in LOCAL_ACTIONS:
         return i18n.PLAN_OTHER_ROUTE
+    return changed_since(plan, path)
+
+
+def changed_since(plan: Plan, path: str) -> dict | None:
+    """The file is not the one the preview was made from any more: why, or
+    None."""
     try:
         current_mtime = os.path.getmtime(path)
     except OSError as exc:
@@ -1401,13 +1503,15 @@ def not_applicable(plan: Plan, path: str) -> dict | None:
 
 def apply_plan(plan: Plan, path: str, backup_dir: str,
                update_script: str, restart_units: Sequence[str],
-               timeout: int = 120) -> dict:
+               timeout: int = 120, table: str = "") -> dict:
     """Write, regenerate, restart. Never regenerate without restarting; and
     neither if the active names stay the same (_put_in_place).
 
     sniproxy reads its config only at startup. Regenerating without a restart
     leaves the stale routing table live in memory while the file on disk looks
     correct - a failure mode that cost an entire debugging session.
+
+    `table`: the file the update script makes, for its time (keep_time).
     """
     result = {"ok": False, "steps": [], "backup": None, "error": None}
     with writing(path) as mine:
@@ -1415,12 +1519,12 @@ def apply_plan(plan: Plan, path: str, backup_dir: str,
             result["error"] = i18n.LIST_BEING_WRITTEN
             return result
         return _apply_locked(plan, path, backup_dir, update_script,
-                             restart_units, timeout, result)
+                             restart_units, timeout, result, table)
 
 
 def _apply_locked(plan: Plan, path: str, backup_dir: str,
                   update_script: str, restart_units: Sequence[str],
-                  timeout: int, result: dict) -> dict:
+                  timeout: int, result: dict, table: str) -> dict:
     def step(name, ok, detail=""):
         result["steps"].append({"name": name, "ok": bool(ok),
                                 "detail": detail[-4000:]})
@@ -1450,12 +1554,31 @@ def _apply_locked(plan: Plan, path: str, backup_dir: str,
         return result
     return _put_in_place(to_bytes(new_content), path, bak,
                          update_script, restart_units, timeout, result,
-                         plan.file_sha256)
+                         plan.file_sha256, table)
+
+
+def made_table(path: str) -> tuple[list[bytes], os.stat_result] | None:
+    """What the update script has made: the names in it, and its times."""
+    try:
+        with open(path, "rb") as fh:
+            return _said(fh.read()), os.fstat(fh.fileno())
+    except OSError:
+        return None
+
+
+def keep_time(path: str, was: tuple | None) -> None:
+    """The update script has written it once more: if it says the same as
+    before (`was`, from made_table), it keeps its time. Who has read it has
+    missed nothing, and would be called out of date (sysinfo.staleness)."""
+    now = made_table(path) if was else None
+    if now and was and now[0] == was[0]:
+        with suppress(OSError):
+            os.utime(path, ns=(was[1].st_atime_ns, was[1].st_mtime_ns))
 
 
 def _put_in_place(content: bytes, path: str, bak: str, update_script: str,
                   restart_units: Sequence[str], timeout: int,
-                  result: dict, expected: str) -> dict:
+                  result: dict, expected: str, table: str = "") -> dict:
     """Write, regenerate, restart; `bak` goes back if that does not work, and
     the services with it (_roll_back). So wherever the change came from: made
     here, or on the other server; over SSH peer.REMOTE_APPLY does the same.
@@ -1484,6 +1607,9 @@ def _put_in_place(content: bytes, path: str, bak: str, update_script: str,
             os.link(os.path.realpath(path), _old_list(path))
         _atomic_write(path, content, like if same else None)
         step("write", True, f"{len(content.splitlines())} lines")
+        # As long as this stands on the disk: see lastchange.py.
+        result["wrote"] = {"before": hashlib.sha256(before).hexdigest(),
+                           "after": hashlib.sha256(content).hexdigest()}
     except OSError as exc:
         # The live list was not touched, so there is nothing to put back.
         result["error"] = i18n.failed_with(
@@ -1498,12 +1624,18 @@ def _put_in_place(content: bytes, path: str, bak: str, update_script: str,
         return result
 
     # Regenerate.
+    made = made_table(table) if table else None
     rc, out = _run([update_script], timeout)
     step("update-script", rc == 0, out)
     if rc != 0:
         result["error"] = i18n.script_failed(update_script, rc)
-        if _restore(bak, path, result):
-            _run([update_script], timeout)
+        if (_restore(bak, path, result)
+                and _run([update_script], timeout)[0] == 0):
+            keep_time(table, made)
+        if not unread(path):
+            # The script may restart services itself. One that is down now is
+            # down since this; those that run have read what they had to.
+            _unread(path, True, ahead=-time.time())
         return result
 
     # Restart - mandatory, not optional. Until all of them have it, the list
@@ -1537,18 +1669,56 @@ def unread_path(path: str) -> str:
     return lock_path(path).removesuffix("lock") + "unread"
 
 
-def _unread(path: str, due: bool) -> None:
-    _drop(unread_path(path))
+def _unread(path: str, due: bool, units: Sequence[str] = (),
+            ahead: float = 0, unmade: bool = False) -> None:
+    """`units`: only these have yet to read it; none named, all of them.
+    `ahead`: seconds from now, so that also who has just started counts as
+    not having read it. `unmade`: the update script has yet to work with
+    this list."""
+    mark = unread_path(path)
+    _drop(mark)
     if due:
-        with suppress(OSError), open(unread_path(path), "wb"):
-            pass
+        with suppress(OSError):
+            with open(mark, "w", encoding="utf-8") as fh:
+                fh.writelines(f"{u}\n" for u in (*units,
+                                                 *([_UNMADE] * unmade)))
+            if ahead:
+                os.utime(mark, (time.time() + ahead,) * 2)
+
+
+# In the mark, as no unit is called.
+_UNMADE = "!update-script"
+
+
+@dataclass
+class Unread:
+    """The mark that a restart is due: since when, and of which units
+    (none named: of all). `unmade`: the update script failed then, so a
+    restart alone is not enough."""
+    at: float
+    units: frozenset[str]
+    unmade: bool = False
+
+    def covers(self, unit: str) -> bool:
+        return not self.units or unit in self.units
+
+
+def unread(path: str) -> Unread | None:
+    try:
+        with open(unread_path(path), encoding="utf-8",
+                  errors="replace") as fh:
+            said = frozenset(fh.read().split())
+            return Unread(os.fstat(fh.fileno()).st_mtime,
+                          said - {_UNMADE}, _UNMADE in said)
+    except OSError:
+        return None
 
 
 def apply_from_peer(content: bytes, expected_sha256: str, path: str,
                     backup_dir: str, update_script: str,
                     restart_units: Sequence[str],
                     timeout: int = 120, suffix: str = ".peer",
-                    allow_shrink: bool = True) -> dict:
+                    allow_shrink: bool = True, table: str = "") -> dict:
     """The other server's half of "apply to both", received through the
     peer API. The same path as a change made here: the list's write lock,
     a backup, the file checked against the hash the other server read,
@@ -1603,7 +1773,7 @@ def apply_from_peer(content: bytes, expected_sha256: str, path: str,
                                     "detail": str(exc)})
             return result
         _put_in_place(content, path, bak, update_script, restart_units,
-                      timeout, result, expected_sha256)
+                      timeout, result, expected_sha256, table)
         if result["ok"]:
             result["state"] = "changed"
             return result
@@ -1647,6 +1817,9 @@ def _roll_back(bak: str, path: str, update_script: str,
         again[unit] = rc == 0
     if made and all(again.values()):
         _unread(path, False)
+    elif not made:
+        # Nor has `failed` read a list that could be named.
+        _unread(path, True, ahead=1)
     result["error"] = i18n.rolled_back(restart_units, failed, update_script,
                                        made, again)
 
@@ -1769,6 +1942,7 @@ def _restore(bak: str, path: str, result: dict) -> bool:
         return False
     result["steps"].append({"name": "restore-backup", "ok": True,
                             "detail": bak})
+    result.pop("wrote", None)
     return True
 
 
@@ -1818,7 +1992,7 @@ def build_restore_plan(backup_path: str, path: str, name: str) -> Plan:
 
 def apply_restore_plan(plan: Plan, path: str, backup_dir: str,
                        update_script: str, restart_units: Sequence[str],
-                       timeout: int = 120) -> dict:
+                       timeout: int = 120, table: str = "") -> dict:
     """Write what the preview showed, under the list's write lock, only if
     the list is still the one the preview was made from: a backup of it
     first, then regenerate and restart, as for every other change."""
@@ -1859,7 +2033,7 @@ def apply_restore_plan(plan: Plan, path: str, backup_dir: str,
             return result
         return _put_in_place(content, path, pre, update_script,
                              restart_units, timeout, result,
-                             plan.file_sha256)
+                             plan.file_sha256, table)
 
 
 def _run(cmd: Sequence[str], timeout: int) -> tuple[int, str]:

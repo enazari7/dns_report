@@ -426,11 +426,11 @@ def and_running(first: Msg, units: Sequence[str], failed: str) -> Msg:
 
 
 def rolled_back(units: Sequence[str], failed: str, script: str, made: bool,
-                again: dict[str, bool]) -> Msg:
+                tried: dict[str, bool]) -> Msg:
     """A restart failed, and the old list is on the disk again. How that
     went, for a change made here, on the other server or over SSH."""
     first, bad = restart_failed(failed), [u for u in units
-                                          if again.get(u) is False]
+                                          if tried.get(u) is False]
     if made and not bad:
         return M(
             f"{first['en']} So the old list was put back and the services "
@@ -440,24 +440,29 @@ def rolled_back(units: Sequence[str], failed: str, script: str, made: bool,
             f"{first['fa']} پس لیست قبلی برگردانده شد و سرویس‌ها با آن دوباره "
             "راه افتادند: لیست روی دیسک و لیست در حال کار، همان‌های پیش از این "
             f"تغییر هستند. علت شکست: {ltr(f'journalctl -u {failed} -n 50')}")
-    now = _running(units, failed, made, again)
+    now = _running(units, failed, made, tried)
+    again = M("(or press \"Activate again\" on that server's page)",
+              "(یا «فعال‌سازی دوباره» را در صفحهٔ همان سرور بزن)")
     if made:
         why = f"journalctl -u {bad[0]} -n 50"
         do = f"systemctl restart {' '.join(bad)}"
         todo = M(f"the same with both lists, so look for another reason: "
-                 f"{why}; correct it, then run: {do}",
+                 f"{why}; correct it, then run: {do} {again['en']}",
                  "با هر دو لیست همین شد، پس دنبال علت دیگری بگرد: "
-                 f"{ltr(why)}؛ آن را درست کن و بعد اجرا کن: {ltr(do)}")
+                 f"{ltr(why)}؛ آن را درست کن و بعد اجرا کن: {ltr(do)} "
+                 f"{again['fa']}")
         if failed not in bad:
-            todo = M(f"see why: {why}; correct it, then run: {do}",
+            todo = M(f"see why: {why}; correct it, then run: {do} "
+                     f"{again['en']}",
                      f"علت را ببین: {ltr(why)}؛ آن را درست کن و بعد اجرا کن: "
-                     f"{ltr(do)}")
+                     f"{ltr(do)} {again['fa']}")
     else:
         do = f"systemctl restart {' '.join(units)}"
         todo = M(f"{script} failed with the old list too. Run it by hand and "
-                 f"correct what it says, then run: {do}",
+                 f"correct what it says, then run: {do} {again['en']}",
                  f"{ltr(script)} با لیست قبلی هم شکست خورد. آن را دستی اجرا کن "
-                 f"و چیزی را که می‌گوید درست کن، بعد اجرا کن: {ltr(do)}")
+                 f"و چیزی را که می‌گوید درست کن، بعد اجرا کن: {ltr(do)} "
+                 f"{again['fa']}")
     return M(
         f"{first['en']} The old list was put back, but the services are not "
         f"all right with it either. On the disk: the old list. {now['en']} "
@@ -690,10 +695,117 @@ ADD_WOULD_MOVE = M(
 STILL_UNREAD = M(
     "An earlier change has not reached the services yet (see the message about "
     "the old config). This one restarts nothing, so it does not change that: "
-    "run the update script and restart the service.",
+    "\"Activate again\" does, at the top of the page.",
     "یک تغییر قبلی هنوز به سرویس‌ها نرسیده (پیام کانفیگ قدیمی را ببین). این کار "
-    "چیزی را ری‌استارت نمی‌کند، پس آن را درست نمی‌کند: اسکریپت به‌روزرسانی را اجرا "
-    "کن و سرویس را ری‌استارت کن.")
+    "چیزی را ری‌استارت نمی‌کند، پس آن را درست نمی‌کند: «فعال‌سازی دوباره» در بالای "
+    "صفحه این کار را می‌کند.")
+
+
+# -- activate again (sources/activation.py) --------------------------------
+
+ACTIVATE_NOTHING = M(
+    "No service is behind: each one that runs has started since the list was "
+    "last changed. There is nothing to activate.",
+    "هیچ سرویسی عقب نیست: هر سرویسی که کار می‌کند بعد از آخرین تغییر لیست شروع "
+    "شده. چیزی برای فعال‌سازی نیست.")
+ACTIVATE_OTHER = M(
+    "The services are not as they were in the preview: another one needs it "
+    "now, or one no longer does. Nothing was changed; open the preview again.",
+    "وضع سرویس‌ها دیگر مثل پیش‌نمایش نیست: یکی دیگر هم لازمش دارد یا یکی دیگر "
+    "لازمش ندارد. چیزی تغییر نکرد؛ پیش‌نمایش را دوباره باز کن.")
+ACTIVATE_EMPTY = M(
+    "The list on the disk has no active name. Restore a backup first "
+    "(Backups).",
+    "لیست روی دیسک هیچ نام فعالی ندارد. اول یک پشتیبان را برگردان "
+    "(پشتیبان‌ها).")
+
+
+def activate_not_known(why: str) -> Msg:
+    return failed_with("The state of the services could not be read",
+                       "وضعیت سرویس‌ها خوانده نشد", why)
+
+
+def on_disk(names: int, mtime: float) -> Msg:
+    when = at(mtime, "%Y-%m-%d %H:%M")
+    return M(f"On the disk: {_names(names)}, last changed {when['en']}.",
+             f"روی دیسک: {fa(names)} نام، آخرین تغییر {when['fa']}.")
+
+
+def runs_now(services: list[dict]) -> Msg:
+    """Which list each service runs with (activation.look)."""
+    said = [M(f"{en}: {', '.join(which)}.",
+              f"{fa_}: {'، '.join(map(ltr, which))}.")
+            for runs, en, fa_ in (
+                ("this", "Running with this list", "با همین لیست کار می‌کند"),
+                ("older", "Running with an older list",
+                 "با لیست قدیمی‌تری کار می‌کند"),
+                ("down", "Not running", "کار نمی‌کند"),
+                ("unknown", "Not known with which list",
+                 "معلوم نیست با کدام لیست"))
+            if (which := [s["unit"] for s in services if s["runs"] == runs])]
+    return M(" ".join(m["en"] for m in said), " ".join(m["fa"] for m in said))
+
+
+def activate_does(script: str, units: list[str]) -> Msg:
+    if not units:
+        return M(f"{script} will run. No service is restarted after it; what "
+                 "the script itself restarts is up to it. Users notice a "
+                 "restart of dnsdist.",
+                 f"{ltr(script)} اجرا می‌شود. بعد از آن سرویسی ری‌استارت نمی‌شود؛ "
+                 "این‌که خود اسکریپت چه چیزی را ری‌استارت کند با خودش است. "
+                 "کاربرها ری‌استارت dnsdist را حس می‌کنند.")
+    en = (f"{script} will run. After that, this is restarted, once: "
+          f"{', '.join(units)}.")
+    fa_ = (f"{ltr(script)} اجرا می‌شود و بعد یک بار ری‌استارت می‌شود: "
+           f"{'، '.join(map(ltr, units))}.")
+    if any(u.startswith("dnsdist") for u in units):
+        en += (" Users notice a restart of dnsdist: names can get a wrong "
+               "answer, or none, for up to a minute.")
+        fa_ += (" کاربرها ری‌استارت dnsdist را حس می‌کنند: تا یک دقیقه ممکن است "
+                "نام‌ها جواب اشتباه بگیرند یا جواب نگیرند.")
+    if any(u.startswith("sniproxy") for u in units):
+        en += " Connections that go through sniproxy now are cut."
+        fa_ += " اتصال‌هایی که الان از sniproxy می‌گذرند قطع می‌شوند."
+    en += (" The script may restart services itself, on some servers dnsdist "
+           "too, which users notice.")
+    fa_ += (" خود اسکریپت هم ممکن است سرویسی را ری‌استارت کند، روی بعضی سرورها "
+            "dnsdist را هم، که کاربرها حس می‌کنند.")
+    return M(en, fa_)
+
+
+def activate_not_ours(units: list[str]) -> Msg:
+    do = f"systemctl restart {' '.join(units)}"
+    return M(f"Also behind, but not among the services that this dashboard "
+             f"restarts: {', '.join(units)}. If the script does not do it, "
+             f"run: {do}",
+             f"این هم عقب است ولی جزو سرویس‌هایی نیست که داشبورد ری‌استارت می‌کند: "
+             f"{'، '.join(map(ltr, units))}. اگر اسکریپت این کار را نکرد، اجرا "
+             f"کن: {ltr(do)}")
+
+
+def activate_script_failed(script: str, rc: int) -> Msg:
+    return M(f"{script} failed (exit {rc}), so nothing was restarted: what "
+             "runs goes on as it was. Run it by hand, correct what it says, "
+             "then activate again.",
+             f"{ltr(script)} شکست خورد (کد {fa(rc)})، پس چیزی ری‌استارت نشد: هر "
+             "چه کار می‌کرد همان‌طور ادامه می‌دهد. آن را دستی اجرا کن، چیزی را که "
+             "می‌گوید درست کن و بعد دوباره فعال‌سازی را بزن.")
+
+
+def activate_failed(units: list[str]) -> Msg:
+    why = f"journalctl -u {units[0]} -n 50"
+    return M(f"Did not start: {', '.join(units)}. Nothing more is tried by "
+             f"itself. See why: {why}; correct it, then activate again.",
+             f"شروع نشد: {'، '.join(map(ltr, units))}. دیگر چیزی خودبه‌خود امتحان "
+             f"نمی‌شود. علت را ببین: {ltr(why)}؛ آن را درست کن و بعد دوباره "
+             "فعال‌سازی را بزن.")
+
+
+def activate_still(units: list[str]) -> Msg:
+    return M("The script ran, but this still does not run with the list on "
+             f"the disk: {', '.join(units)}.",
+             "اسکریپت اجرا شد، ولی این هنوز با لیست روی "
+             f"دیسک کار نمی‌کند: {'، '.join(map(ltr, units))}.")
 
 
 def diff_cut(more: int) -> Msg:
@@ -756,6 +868,156 @@ def move_stay(n: int) -> Msg:
     return M(f"{_names(n)} you chose {'is' if n == 1 else 'are'} there "
              "already.",
              f"{fa(n)} نام از انتخاب‌شده‌ها از قبل همان‌جاست.")
+
+
+# -- another name for a group ----------------------------------------------
+
+RENAME_NO_NAME = M("Give the new name of the group.",
+                   "نام تازهٔ گروه را بنویس.")
+
+
+def rename_same(name: str) -> Msg:
+    return M(f"The group is called {name!r} already: nothing to change.",
+             f"نام گروه همین حالا {ltr(name)} است: چیزی برای تغییر نیست.")
+
+
+def _on_off(on: int, off: int) -> Msg:
+    return M(f"{_names(on)} on" + (f" and {off} switched off" if off else ""),
+             f"{fa(on)} نام روشن" + (f" و {fa(off)} خاموش" if off else ""))
+
+
+def rename_note(old: str, on: int, off: int, new: str) -> Msg:
+    has = _on_off(on, off)
+    return M(f"The group {old!r} ({has['en']}) will be called {new!r}. Only "
+             "its markers change; every name stays as it is.",
+             f"نام گروه {ltr(old)} ({has['fa']}) می‌شود {ltr(new)}. فقط "
+             "نشانه‌های گروه عوض می‌شوند؛ همهٔ نام‌ها همان‌طور می‌مانند.")
+
+
+def rename_merges(old: str, on: int, off: int, new: str, there_on: int,
+                  there_off: int) -> Msg:
+    a, b = _on_off(on, off), _on_off(there_on, there_off)
+    both = on + off + there_on + there_off
+    return M(f"This makes ONE group of two: {new!r} is there already. "
+             f"{old!r} has {a['en']}; {new!r} has {b['en']}. Afterwards all "
+             f"{both} are in {new!r}, and {old!r} is gone. Which name came "
+             "from which is then only in the backup and in the history.",
+             f"این کار دو گروه را یکی می‌کند: {ltr(new)} از قبل هست. "
+             f"{ltr(old)}: {a['fa']}؛ {ltr(new)}: {b['fa']}. بعد از آن هر "
+             f"{fa(both)} نام در {ltr(new)} هستند و {ltr(old)} دیگر نیست. این‌که "
+             "کدام نام از کدام گروه آمده فقط در پشتیبان و تاریخچه می‌ماند.")
+
+
+def rename_left(lines: int, old: str) -> Msg:
+    return M(f"{lines} comment line{'' if lines == 1 else 's'} of your own "
+             f"mention{'s' if lines == 1 else ''} {old!r} too and stay"
+             f"{'s' if lines == 1 else ''} as "
+             f"{'it is' if lines == 1 else 'they are'}.",
+             f"{fa(lines)} خط توضیح خودت هم از {ltr(old)} نام می‌برد و همان‌طور "
+             "می‌ماند.")
+
+
+# -- taking the last change back (lastchange.py) ---------------------------
+
+UNDO_NONE = M(
+    "No change made in this dashboard is remembered, so there is nothing to "
+    "undo. Older versions of the list are in Backups.",
+    "هیچ تغییری که در این داشبورد انجام شده باشد به خاطر سپرده نشده، پس چیزی "
+    "برای برگرداندن نیست. نسخه‌های قبلی لیست در «پشتیبان‌ها» هستند.")
+UNDO_CHANGED_SINCE = M(
+    "The list was edited after this change, outside of this dashboard. "
+    "Undoing would overwrite that edit, so it is not offered. To go back "
+    "further, compare and restore a backup (Backups).",
+    "لیست بعد از این تغییر، بیرون از این داشبورد، ویرایش شده. برگرداندن تغییر "
+    "آن ویرایش را پاک می‌کرد، پس پیشنهاد نمی‌شود. برای برگشت به قبل، یک پشتیبان "
+    "را مقایسه کن و برگردان (پشتیبان‌ها).")
+UNDO_EMPTY = M(
+    "The list was empty before this change, and a list is never emptied this "
+    "way. Switch the names off instead.",
+    "لیست پیش از این تغییر خالی بود و هیچ لیستی از این راه خالی نمی‌شود. به "
+    "جایش نام‌ها را غیرفعال کن.")
+UNDO_ONLY_HERE = M(
+    "This change was made on this server only, so it is undone here only.",
+    "این تغییر فقط روی این سرور انجام شده، پس فقط همین‌جا برگردانده می‌شود.")
+
+
+def undo_no_backup(name: str) -> Msg:
+    return M(f"The backup from before this change ({name}) is gone or is not "
+             "the same any more, so it cannot be undone. Look for another one "
+             "in Backups.",
+             f"پشتیبانِ پیش از این تغییر ({ltr(name)}) دیگر نیست یا عوض شده، پس "
+             "نمی‌شود آن را برگرداند. در «پشتیبان‌ها» دنبال یکی دیگر بگرد.")
+
+
+# As the page calls them (app.js, `au.*`).
+_ACTION_WORDS = {
+    "add": ("Add", "افزودن"),
+    "disable": ("Disable", "غیرفعال کردن"),
+    "enable": ("Enable", "فعال کردن"),
+    "tag": ("Move names to a group", "جابه‌جایی نام‌ها بین گروه‌ها"),
+    "move": ("Move names to a group", "جابه‌جایی نام‌ها بین گروه‌ها"),
+    "group-disable": ("Turn a group off", "خاموش کردن یک گروه"),
+    "group-enable": ("Turn a group on", "روشن کردن یک گروه"),
+    "group-rename": ("Rename or merge a group", "تغییر نام یا ادغام گروه"),
+    "dedupe": ("Remove duplicates", "حذف تکراری‌ها"),
+    "redundant": ("Comment out covered entries",
+                  "توضیح کردن ورودی‌های پوشش‌داده‌شده"),
+    "undo": ("Undo the last change", "برگرداندن آخرین تغییر"),
+    "sync": ("Make the two lists identical", "یکسان کردن دو لیست"),
+    "restore": ("Restore a backup", "بازگردانی پشتیبان"),
+}
+
+
+def undo_what(action: str, target: str, by: str, ts: float) -> Msg:
+    when = at(ts, "%Y-%m-%d %H:%M")
+    en, fa_ = _ACTION_WORDS.get(action, (action, ltr(action)))
+    return M(f"Takes back: {en}, {target}, by {by}, {when['en']}. The list "
+             "becomes, to the byte, what it was before that.",
+             f"این را برمی‌گرداند: {fa_}، {ltr(target)}، توسط {ltr(by)}، "
+             f"{when['fa']}. لیست دقیقاً همانی می‌شود که پیش از آن بود.")
+
+
+def undo_shrink(guard: dict) -> Msg:
+    return M(f"The list was much smaller before this change: "
+             f"{guard['source_names']} names instead of "
+             f"{guard['target_names']}. Look at the changes below.",
+             f"لیست پیش از این تغییر خیلی کوچک‌تر بود: "
+             f"{fa(guard['source_names'])} نام به جای "
+             f"{fa(guard['target_names'])}. تغییرهای پایین را ببین.")
+
+
+def undo_both(peer: str) -> Msg:
+    return M(f"This change was sent to {peer} too. If {peer} still has it, "
+             "undo it on both servers: undone only here, the two lists are "
+             f"different. If {peer} does not have it any more, undo it only "
+             "here.",
+             f"این تغییر به {ltr(peer)} هم فرستاده شده. اگر هنوز آن‌جا هست، روی هر "
+             "دو سرور برگردان: اگر فقط این‌جا برگردد، دو لیست با هم فرق خواهند "
+             f"داشت. اگر {ltr(peer)} دیگر آن را ندارد، فقط همین‌جا برگردان.")
+
+
+def undo_only_here(peer: str) -> Msg:
+    return M(f"This change was made on this server only, so it is undone here "
+             f"only. If {peer} has the same list now, the two are different "
+             "afterwards; the comparison will say so.",
+             "این تغییر فقط روی این سرور انجام شده، پس فقط همین‌جا برمی‌گردد. اگر "
+             f"{ltr(peer)} الان همین لیست را دارد، بعد از آن دو لیست فرق خواهند "
+             "داشت؛ مقایسه این را نشان می‌دهد.")
+
+
+# -- suggested groups (sources/suggest.py) ---------------------------------
+
+def suggest_domain(domain: str, names: int) -> Msg:
+    if names == 1:
+        return M(f"the only name with a group under {domain} is in this one",
+                 f"تنها نام گروه‌دار زیر {ltr(domain)} در همین گروه است")
+    return M(f"all {names} names with a group under {domain} are in this one",
+             f"هر {fa(names)} نام گروه‌دار زیر {ltr(domain)} در همین گروه است")
+
+
+def suggest_between(above: str, below: str) -> Msg:
+    return M(f"stands between {above} and {below}, both in this group",
+             f"بین {ltr(above)} و {ltr(below)} است که هر دو در همین گروه‌اند")
 
 
 def tag_note(target: str, group: str) -> Msg:
@@ -988,9 +1250,9 @@ PASTE_TOO_LARGE = M("pasted list is implausibly large",
                     "لیست چسبانده‌شده بیش از اندازه بزرگ است")
 PREVIEW_ACTIONS = M(
     "action must be add, disable, enable, tag, move, group-disable, "
-    "group-enable, dedupe or redundant",
+    "group-enable, group-rename, dedupe, redundant, undo or activate",
     "action باید یکی از add، disable، enable، tag، move، group-disable، "
-    "group-enable، dedupe یا redundant باشد")
+    "group-enable، group-rename، dedupe، redundant، undo یا activate باشد")
 BACKUP_NOT_FOUND = M("backup not found", "این پشتیبان پیدا نشد")
 
 

@@ -4,6 +4,53 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.12.0]
+
+Domains: activate again after a failed restart, rename or merge groups, undo the last
+change, and suggested groups.
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`.
+Nothing changes in the configuration of dnsdist, unbound or sniproxy, in the format of
+`domains.txt` or its group markers, and there are no new config keys.
+**Going back to 1.11.2** works.
+
+All four are for admins, are in the history, and go through the usual steps: preview,
+typed word, backup, one change at a time.
+
+### Added
+- **Activate again.** When a service did not start after a change, or runs an older list
+  than the one on the disk, a message at the top of every page says which, with a
+  button. It runs the update script, and then restarts only what still needs it, once.
+  The preview says what will restart, that the script may restart services itself, and
+  that users notice a restart of dnsdist; the result says
+  which list is on the disk and which one each service runs. A service that stopped for
+  another reason does not bring the button up.
+- **Rename or merge a group**, from the group itself: one step for its blocks, the tags
+  on single lines and the names that are switched off. A name that another group has
+  makes one group of the two; that is said before, with both counts. Nothing restarts.
+- **Undo the last change.** The Domain list shows the last change with who, when and
+  what it changed, and takes it back as long as the file is exactly what that change
+  wrote. After a later edit it refuses and points to Backups. An undo is a change
+  itself, so it can be undone. If the change went to both servers, it can be undone on
+  both, and the page says what happens if you undo it only here.
+- **Suggested groups** for names that have none, under "No group". They come from the
+  list alone: names under the same domain, or neighbours of one group. Each says why.
+  Names on hosts that many services share get none. Nothing is ticked beforehand, and
+  the names you tick go through the usual move.
+
+### Fixed
+- After an update script that failed with a new list and worked with the old one, the
+  proxy was said to run an old config, although it ran the right one. (Not yet for a
+  change that comes over SSH.)
+- A list that was edited by hand was said to be in effect when sniproxy had started since
+  and dnsdist had not. The first screen and the alerts look at each service now.
+- After a failed restart whose update script failed with the old list too, the service
+  that was tried again was taken for one that runs the list on the disk. It counts as
+  not up to date now.
+- The mark that a restart is due stayed when somebody restarted the services by hand.
+- After a change, the message at the top of the page about a list that is not in effect
+  waited for the next look at the status. It follows at once now.
+
 ## [1.11.2]
 
 One fix: stopping the dashboard while a page is open.

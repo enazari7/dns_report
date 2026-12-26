@@ -90,7 +90,7 @@ def test_a_store_opened_read_only_still_reads(tmp_path):
 BLOCKING = {"dom.parse", "dom.list_backups", "dom.diff_backup",
             "dom.active_names", "dom.backup_by_hand", "read_file",
             "read_backup",
-            "peermod.compare", "_backup_path"}
+            "peermod.compare", "_backup_path", "state.record_change"}
 
 
 def _name(node: ast.AST) -> str:
@@ -99,7 +99,7 @@ def _name(node: ast.AST) -> str:
     return node.id if isinstance(node, ast.Name) else "?"
 
 
-@pytest.mark.parametrize("file", ["app.py", "lists_api.py"])
+@pytest.mark.parametrize("file", ["app.py", "lists_api.py", "peer_routes.py"])
 def test_async_routes_do_no_blocking_work_on_the_event_loop(file):
     tree = ast.parse((ROOT / "src/smartdns_dash" / file).read_text("utf-8"))
     found = []

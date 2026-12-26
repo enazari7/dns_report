@@ -49,12 +49,13 @@ from . import alerts as alertmod
 from .config import Config, copied_values
 from .config import page_warnings as cfgwarnings
 from .i18n import Msg
+from .lastchange import LastChange
+from .sources import activation, sysinfo
 from .sources import dnsdist as dd
 from .sources import domains as dom
 from .sources import peer as peermod
 from .sources import portwatch as pw
 from .sources import sniproxy_log as slog
-from .sources import sysinfo
 from .store import NullStore, Store
 
 
@@ -350,6 +351,9 @@ class AppState:
         self.plans = dom.PlanStore(ttl_s=300)
         self.write_lock = threading.Lock()
         self.last_change: dict | None = None
+        # The last one that is on the disk, over a restart too.
+        self.last_written = LastChange(os.path.join(
+            os.path.dirname(cfg.history_path) or ".", "last-change.json"))
         # When a change last made this server's services start again.
         self.restarted_at = 0.0
         # Called after each: what was remembered of the list before is old.
@@ -915,6 +919,16 @@ class AppState:
             return {"ts": time.time(),
                     "error": str(exc) or type(exc).__name__}
 
+    def which_lists(self) -> dict:
+        """activation.look() of this moment. With all of the status: a
+        service that answers although systemd says it does not run is not
+        one to start."""
+        try:
+            return self._status_once(own=True)["activate"]
+        except Exception as exc:  # noqa: BLE001 - as in _status_or_why
+            return {"needed": False, "units": [], "services": [],
+                    "message": None, "error": str(exc) or type(exc).__name__}
+
     async def _poll_resources(self) -> None:
         while True:
             try:
@@ -1006,9 +1020,10 @@ class AppState:
             return {"enabled": self.cfg.activity_enabled, "recording": False,
                     "state": "unknown", "error": type(exc).__name__}
 
-    def _status_once(self, poll: bool = False) -> dict:
+    def _status_once(self, poll: bool = False, own: bool = False) -> dict:
         """`poll`: this is the regular one, whose misses count. A page or an
-        applied change may ask in between, any number of times."""
+        applied change may ask in between, any number of times. `own`: the
+        change that runs now asks, not somebody who looks on."""
         counts = poll or self.read_only
         cfg = self.cfg
         watch = [cfg.domains]
@@ -1027,11 +1042,31 @@ class AppState:
             cfg.staleness_unit, watch,
             next(s for s in services if s["unit"] == cfg.staleness_unit))
         # A change of the dashboard's own that not every unit has read.
-        unread = dom.unread_path(cfg.domains)
-        for sv in services if os.path.exists(unread) else ():
-            if not stale["stale"]:
-                mine = sysinfo.staleness(sv["unit"], [unread], sv)
+        unread = dom.unread(cfg.domains)
+        for sv in services if unread else ():
+            if not stale["stale"] and unread.covers(sv["unit"]):
+                mine = sysinfo.staleness(
+                    sv["unit"], [dom.unread_path(cfg.domains)], sv)
                 stale = mine if mine["stale"] else stale
+        activate = activation.look(cfg.domains, cfg.restart,
+                                   cfg.staleness_unit, cfg.generated_proxy,
+                                   services)
+        # While a change of the dashboard's own runs, all of that is on its
+        # way: nobody is asked to do anything. `own`: that change asks.
+        changing = self.write_lock.locked()
+        for sv, row in zip(services, activate["services"], strict=True):
+            if not (stale["stale"] or changing) and row["runs"] == "older":
+                mine = sysinfo.staleness(sv["unit"], [cfg.domains], sv)
+                stale = mine if mine["stale"] else stale
+        if poll and not self.read_only and activation.settled(
+                unread, activate):
+            with dom.writing(cfg.domains) as mine:
+                # Not one that somebody has made meanwhile.
+                if mine and dom.unread(cfg.domains) == unread:
+                    dom._unread(cfg.domains, False)
+        if changing and not own:
+            activate = {**activate, "needed": False, "units": [],
+                        "message": None}
 
         return {
             "ts": time.time(),
@@ -1063,6 +1098,9 @@ class AppState:
                 "notifiers": [n.name for n in self.notifiers if n.enabled()],
             },
             "staleness": stale,
+            # Which list each service runs with, and whether "Activate
+            # again" is of use (since 1.12.0).
+            "activate": activate,
             "services": services,
             "domains": {
                 "path": cfg.domains,
@@ -2142,10 +2180,20 @@ class AppState:
         return self.firewall_report
 
     # -- change log ----------------------------------------------------
-    def record_change(self, entry: dict, here: dict | None = None) -> None:
+    def record_change(self, entry: dict, here: dict | None = None,
+                      action: str = "", both: bool = False,
+                      of: str = "") -> None:
         """`here`: what the write of this server's own list came to, if there
-        was one."""
+        was one. For taking it back: the plain name of the `action`, whether
+        the other server got the same change, and `of`, what an undo took
+        back."""
         entry["ts"] = time.time()
+        if here:
+            self.last_written.keep({
+                "action": action or entry["action"], "both": both, "of": of,
+                "target": entry["target"], "by": entry["by"]}, here,
+                self.cfg.domains)
+            here.pop("wrote", None)
         if here and dom.reached_services(here):
             self.restarted_at = entry["ts"]
         self.change_log.appendleft(entry)

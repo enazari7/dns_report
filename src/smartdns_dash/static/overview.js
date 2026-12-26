@@ -158,9 +158,9 @@ function ovComponents(s) {
     mute || (dns.problem && !dns.dns_answers) ? t('ov.noAnswer') : t('ov.answering'),
     why || (mute ? t('ov.noDns', { a: (dns.dns_asked || []).join(', ') }) : dns.console));
   (s.services || []).forEach((sv) => rows.push(ovService(sv)));
-  const d = s.domains || {}, st = s.staleness || {};
-  add(d.error ? 'bad' : st.stale ? 'warn' : 'ok', t('ov.list'),
-    d.error ? t('ov.unreadable') : st.stale ? t('ov.outdated') : t('ov.inEffect'),
+  const d = s.domains || {}, old = (s.staleness || {}).stale || (s.activate || {}).needed;
+  add(d.error ? 'bad' : old ? 'warn' : 'ok', t('ov.list'),
+    d.error ? t('ov.unreadable') : old ? t('ov.outdated') : t('ov.inEffect'),
     d.error || t('sv.suffixes', { n: d.count || 0 }));
   (s.logs || []).forEach((l) => add(l.error ? 'warn' : 'ok', t('ov.logFile', { n: l.label }),
     l.error ? t('ov.unreadable') : t('ov.reading'), l.error || ''));
