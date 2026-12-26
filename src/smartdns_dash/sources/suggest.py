@@ -68,6 +68,8 @@ sentry.io bugsnag.com newrelic.com nr-data.net datadoghq.com
 segment.io segment.com mixpanel.com amplitude.com onesignal.com
 zendesk.com zdassets.com intercom.io intercomcdn.com
 stripe.com paypal.com
+duckdns.org ngrok.io ngrok.app ngrok-free.app supabase.co sharepoint.com
+linodeobjects.com pages.dev workers.dev r2.dev trycloudflare.com
 """.split())  # noqa: SIM905 - a list to read
 # In the name somebody has registered: exmplcdn.net, some-cloud.com.
 _SHARED_LABEL = re.compile("cdn|cloud|akamai|analytics|telemetry")

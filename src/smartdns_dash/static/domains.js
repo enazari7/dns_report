@@ -148,6 +148,7 @@ async function previewRename() {
   const { group, to } = DL.rename;
   if (!groupKey(to) || groupKey(to) === group) { $('dlRename').focus({ preventScroll: true }); shake($('dlRename')); return; }
   await preview('group-rename', group, '', { group: to });
+  if (LAST_PLAN && LAST_PLAN.target === groupKey(to)) LAST_PLAN.renames = group;
   $('planBox').scrollIntoView({ block: 'nearest' });
 }
 
@@ -191,11 +192,10 @@ async function previewHints(group) {
 }
 /** After a change that worked, before the list is read again. */
 function listChanged(p) {
-  if (p.action === 'group-rename' && DL.rename) {
-    if (DL.open.delete(DL.rename.group)) DL.open.add(p.target);
-    DL.rename = null;
-  }
-  if (DL.hints) loadHints();
+  if (p.action !== 'group-rename') return;
+  if (DL.open.delete(p.renames)) DL.open.add(p.target);
+  /* Not the form of another group, that was opened meanwhile. */
+  if (DL.rename && DL.rename.group === p.renames) DL.rename = null;
 }
 
 let DL_GROUPS = [];             // of the list that was read last

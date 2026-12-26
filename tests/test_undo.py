@@ -248,6 +248,14 @@ def test_what_went_to_both_is_undone_on_both(pair):
     assert (c["action"], c["both"], c["of"]) == ("undo", True, "add")
 
 
+def test_the_other_one_may_not_have_it_any_more(pair):
+    """Its own half can have failed after this server took it."""
+    pair.apply(pair.preview("add", domain=NEW), both=True)
+    said = pair.preview("undo")["warnings"][0]
+    assert "If DNS-B does not have it any more, undo it only here" \
+        in said["en"]
+
+
 def test_undone_here_only_it_is_said_before_and_after(pair):
     assert pair.apply(pair.preview("add", domain=NEW), both=True)["ok"]
     p = pair.preview("undo")

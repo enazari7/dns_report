@@ -324,6 +324,10 @@ if ! OUT=$("$UPDATE" 2>&1 </dev/null 9>&-); then
     "$UPDATE" >/dev/null 2>&1 </dev/null 9>&- || true
     say "ROLLED_BACK=1"
   else say "ROLLBACK=failed"; fi
+  # Who is down now is down since this (domains._put_in_place).
+  if [ ! -e "$UNREAD" ]; then
+    (: > "$UNREAD" && touch -d @0 "$UNREAD") 2>/dev/null || :
+  fi
   (echo "$OUT" | tail -n 5 >&2) || :; exit 3
 fi
 say "UPDATE=ok"

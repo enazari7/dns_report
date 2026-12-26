@@ -363,7 +363,7 @@ and is for one server.
   "update_script": "/usr/local/bin/update-smartdns.sh",
   "backup_dir": "/root/smartdns-backups",
   "peer_reminder": {"en": "...", "fa": "..."},
-  "both": true          // apply-both is possible: a peer, and not `dedupe` or `activate`
+  "both": true          // apply-both is possible: a peer, and not `dedupe`, `activate` or the undo of a change made here only
 }
 ```
 

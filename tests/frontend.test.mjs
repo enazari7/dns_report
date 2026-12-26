@@ -5214,7 +5214,7 @@ test('a group is renamed from the group itself, and a name that is there is call
   const [r] = await p.asked(() => inside('[data-renamego]').click());
   assert.deepEqual(JSON.parse(r.body), { action: 'group-rename', domain: 'two', comment: '', group: 'fresh' });
   /* Once it is done the form is gone and the group stays open under its new name. */
-  p.run("listChanged({ action: 'group-rename', target: 'fresh' })");
+  p.run("listChanged({ action: 'group-rename', target: 'fresh', renames: 'two' })");
   assert.equal(p.run('DL.rename'), null);
   assert.deepEqual(p.run('[...DL.open]').join(), 'fresh');
   inside('[data-rename="two"]') || p.head('two').click();
@@ -5273,8 +5273,10 @@ test('suggested groups: reasons, nothing ticked, and only the ticked go to the m
   p.$('planBox').scrollIntoView = () => {};
   const [m] = await p.asked(() => at('[data-hintgo="sky-raiders"]').click());
   assert.deepEqual(JSON.parse(m.body), { action: 'move', domain: '', comment: '', names: ['n2.example'], group: 'sky-raiders' });
-  /* After it: read again; what is gone is no longer ticked, the rest is. */
-  const [again] = await p.asked("listChanged({ action: 'move' })");
+  /* The list was read again, for whatever reason: what is gone is no longer
+     ticked, the rest is. */
+  const [list] = await p.asked('loadAllow()');
+  const [again] = (await p.asked(() => list.reply(p.run('ALLOW')))).filter((x) => x.path === '/api/domains/suggestions');
   await again.reply({ ...HINTS, groups: [HINTS.groups[1]] });
   assert.deepEqual(p.run('[...DL.hints.ticked].join()'), 'n3.example');
   at('[data-suggest]').click();
@@ -5312,4 +5314,19 @@ test('the history says the new actions in words, in both languages', () => {
     assert.equal(say('undone: add by ann | systemctl failed'), '', 'what went wrong is shown as it is');
     for (const a of ['undo', 'activate']) assert.notEqual(p.run(`actionWord('${a}')`), a);
   }
+});
+
+test('a rename that is done leaves the form of another group as it is', async () => {
+  const p = await domainsPage('en');
+  p.head('two').click();
+  p.box.querySelector('[data-rename="two"]').click();
+  p.box.querySelector('#dlRename').value = 'fresh';
+  p.box.querySelector('#dlRename').fire('input');
+  p.$('planBox').scrollIntoView = () => {};
+  const [r] = await p.asked(() => p.box.querySelector('[data-renamego]').click());
+  await r.reply({ ...PLAN_MOVE(), action: 'group-rename', target: 'fresh' });
+  assert.equal(p.run('LAST_PLAN.renames'), 'two');
+  p.run("DL.open.add('sky-raiders'); DL.rename = { group: 'sky-raiders', to: 'half typ' }; listChanged(LAST_PLAN)");
+  assert.equal(p.run('DL.rename.to'), 'half typ');
+  assert.equal(p.run('[...DL.open].sort().join()'), 'fresh,sky-raiders');
 });

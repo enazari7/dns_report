@@ -42,6 +42,14 @@ def test_names_under_the_same_domain():
         False, False, True]
 
 
+def test_the_reason_is_true_for_two_beside_one():
+    text = "a.play.example.com # @group game\n\n" \
+        "b.play.example.com\nc.play.example.com\n"
+    assert set(map(tuple, why(text).values())) == {(
+        "the only name with a group under play.example.com is in this one",)}
+    assert len(why(text)) == 2
+
+
 def test_the_closest_domain_decides():
     """A publisher has several games: what is near counts, not the whole."""
     text = GAME + ("one.other.example.com # @group second\n\n"
@@ -95,7 +103,7 @@ def test_no_suggestion_is_better_than_a_weak_one(text):
 @pytest.mark.parametrize("name", [
     "fonts.googleapis.com", "x.cloudfront.net", "s3.eu-west-1.amazonaws.com",
     "e1.akamaiedge.net", "me.github.io", "x.examplecdn.net",
-    "x.some-cloud.com", "googleapis.com", "x.mycdn.co.uk"])
+    "x.some-cloud.com", "me.duckdns.org", "x.supabase.co", "googleapis.com", "x.mycdn.co.uk"])
 def test_a_host_of_many_gets_none_whatever_stands_beside_it(name):
     parent = name.partition(".")[2]
     text = (f"a.{name} # @group game\nb.{name} # @group game\n"

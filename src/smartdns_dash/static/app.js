@@ -2339,6 +2339,7 @@ async function loadAllow() {
   }
   if (!current()) return;
   ALLOW = d;
+  loadHints();                  // the suggestions are about this list, too
   READ.allow = { ts: Date.now() / 1000, key: '', error: '' };
   keepFocus($('tab-allow'), () => { renderAllowIssues(d); renderAllow(); drawGroupChoice(); });
   drawRead('allow');

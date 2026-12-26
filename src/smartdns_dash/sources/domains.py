@@ -930,7 +930,8 @@ def _renamed(text: str, old: str, new: str) -> str:
         # Read as parse() does: 40 characters of a name count.
         mine = m.group(2)[:40].lower() == old
         return m.group(1) + (new if mine else m.group(2))
-    return _MARKER_RE.sub(put, text)
+    # The first one counts, as for parse(); what follows is a note.
+    return _MARKER_RE.sub(put, text, count=1)
 
 
 _MARKER_RE = re.compile(r"(@group\s+)([A-Za-z0-9._\-]+)")
@@ -1631,6 +1632,10 @@ def _put_in_place(content: bytes, path: str, bak: str, update_script: str,
         if (_restore(bak, path, result)
                 and _run([update_script], timeout)[0] == 0):
             keep_time(table, made)
+        if not unread(path):
+            # The script may restart services itself. One that is down now is
+            # down since this; those that run have read what they had to.
+            _unread(path, True, ahead=-time.time())
         return result
 
     # Restart - mandatory, not optional. Until all of them have it, the list
@@ -1665,26 +1670,34 @@ def unread_path(path: str) -> str:
 
 
 def _unread(path: str, due: bool, units: Sequence[str] = (),
-            ahead: float = 0) -> None:
+            ahead: float = 0, unmade: bool = False) -> None:
     """`units`: only these have yet to read it; none named, all of them.
     `ahead`: seconds from now, so that also who has just started counts as
-    not having read it."""
+    not having read it. `unmade`: the update script has yet to work with
+    this list."""
     mark = unread_path(path)
     _drop(mark)
     if due:
         with suppress(OSError):
             with open(mark, "w", encoding="utf-8") as fh:
-                fh.writelines(f"{u}\n" for u in units)
+                fh.writelines(f"{u}\n" for u in (*units,
+                                                 *([_UNMADE] * unmade)))
             if ahead:
                 os.utime(mark, (time.time() + ahead,) * 2)
+
+
+# In the mark, as no unit is called.
+_UNMADE = "!update-script"
 
 
 @dataclass
 class Unread:
     """The mark that a restart is due: since when, and of which units
-    (none named: of all)."""
+    (none named: of all). `unmade`: the update script failed then, so a
+    restart alone is not enough."""
     at: float
     units: frozenset[str]
+    unmade: bool = False
 
     def covers(self, unit: str) -> bool:
         return not self.units or unit in self.units
@@ -1694,8 +1707,9 @@ def unread(path: str) -> Unread | None:
     try:
         with open(unread_path(path), encoding="utf-8",
                   errors="replace") as fh:
+            said = frozenset(fh.read().split())
             return Unread(os.fstat(fh.fileno()).st_mtime,
-                          frozenset(fh.read().split()))
+                          said - {_UNMADE}, _UNMADE in said)
     except OSError:
         return None
 

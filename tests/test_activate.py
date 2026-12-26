@@ -388,3 +388,128 @@ def test_the_status_says_it_to_the_viewer_without_the_button(
     r = viewer_client.post("/api/domains/preview", headers=viewer_client.h,
                            json={"action": "activate"})
     assert r.status_code == 403
+
+
+@pytest.mark.parametrize("again", [0, 1])
+def test_a_service_that_the_script_took_down(box, again):
+    """The script restarts dnsdist itself, which does not start, and says so:
+    also then it is down since the change. What runs has missed nothing."""
+    box.rc = 1
+    run = dom._run
+
+    def script(cmd, timeout):
+        got = run(cmd, timeout)
+        box.started["dnsdist"], box.rc = None, again
+        return got
+    dom._run = script
+    try:
+        assert box.add()["ok"] is False
+    finally:
+        dom._run = run
+    now = box.now()
+    assert now["units"] == ["dnsdist"] and runs(now)["sniproxy"] == "this"
+    assert box.state._status_once()["staleness"]["stale"] is False
+    box.rc = 0
+    del box.ran[:]
+    assert box.go()["ok"] is True
+    assert box.ran == ["update", "dnsdist"]
+
+
+def test_a_failed_script_leaves_no_mark_when_all_run(box):
+    box.rc = 1
+    box.add()
+    assert box.now()["needed"] is False
+    box.now(poll=True)
+    assert not os.path.exists(dom.unread_path(box.cfg.domains))
+
+
+def test_a_restart_by_hand_is_not_enough_after_a_failed_script(box):
+    """The table does not have the list yet, whoever has started since."""
+    os.utime(box.list, (6000, 6000))
+    box.rc = 3
+    assert box.go()["ok"] is False
+    box.started.update(sniproxy=time.time() + 1, dnsdist=time.time() + 1)
+    box.now(poll=True)
+    assert box.now()["units"] == ["sniproxy", "dnsdist"]
+    # The script has worked since, by hand, and then they were restarted.
+    later = time.time() + 5
+    box.script()
+    os.utime(box.table, (later, later))
+    box.started.update(sniproxy=later + 1, dnsdist=later + 1)
+    box.now(poll=True)
+    assert box.now()["needed"] is False
+    assert not os.path.exists(dom.unread_path(box.cfg.domains))
+
+
+def test_activating_works_after_a_failed_script(box):
+    os.utime(box.list, (6000, 6000))
+    box.rc = 3
+    box.go()
+    box.rc = 0
+    r = box.go()
+    assert r["ok"] is True, r["error"]
+    assert not os.path.exists(dom.unread_path(box.cfg.domains))
+
+
+def test_the_preview_says_that_the_script_may_restart_more(box):
+    os.utime(box.list, (6000, 6000))
+    box.started["dnsdist"] = 7000.0
+    p = box.preview()
+    assert p["restart_units"] == ["sniproxy"]
+    assert "The script may restart services itself, on some servers " \
+        "dnsdist too" in p["warnings"][0]["en"]
+
+
+def test_the_first_screen_and_the_alert_say_it_too(box):
+    """Not only of sniproxy."""
+    from smartdns_dash import alerts
+    os.utime(box.list, (6000, 6000))
+    box.started["sniproxy"] = 7000.0
+    st = box.state._status_once()
+    assert st["activate"]["units"] == ["dnsdist"]
+    assert st["staleness"]["stale"] and st["staleness"]["unit"] == "dnsdist"
+    assert [f.subject for f in alerts.rule_config_stale(st)] == ["dnsdist"]
+
+
+def test_nobody_is_asked_while_a_change_is_on_its_way(box):
+    os.utime(box.list, (6000, 6000))
+    box.started["sniproxy"] = 7000.0
+    with box.state.write_lock:
+        now = box.now(poll=True)
+        assert (now["needed"], now["units"], now["message"]) == (
+            False, [], None)
+        assert box.state._status_once()["staleness"]["stale"] is False
+        assert box.state.which_lists()["units"] == ["dnsdist"]
+    assert box.now()["units"] == ["dnsdist"]
+
+
+@pytest.mark.parametrize("at", [1, 2, 3])
+def test_a_status_that_cannot_be_read_is_told_and_logged(
+        box, monkeypatch, at):
+    """1: before anything, 2: after the script, 3: at the end."""
+    os.utime(box.list, (6000, 6000))
+    p, real, calls = box.preview(), box.state._status_once, []
+
+    def once(poll=False, own=False):
+        calls.append(own)
+        if own and calls.count(True) == at:
+            raise RuntimeError("no such thing")
+        return real(poll, own)
+    monkeypatch.setattr(box.state, "_status_once", once)
+    r = box.post("/api/domains/apply", token=p["token"], confirm=WORD).json()
+    row = box.state.store.audit_log()[0]
+    assert row["action"] == "activate"
+    if at == 2:         # each once, as it was said, and then all is known
+        assert r["ok"] is True and box.ran == ["update", *box.cfg.restart]
+        return
+    assert r["ok"] is False and "no such thing" in r["error"]["en"]
+    assert "could not be read" in row["detail"]
+    assert box.ran == (["update", *box.cfg.restart] if at == 3 else [])
+
+
+def test_no_preview_without_the_state_of_the_services(box, monkeypatch):
+    def broken(poll=False, own=False):
+        raise RuntimeError("no such thing")
+    monkeypatch.setattr(box.state, "_status_once", broken)
+    p = box.preview()
+    assert p["ok"] is False and "no such thing" in p["blockers"][0]["en"]

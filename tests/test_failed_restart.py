@@ -166,3 +166,14 @@ def test_every_way_says_the_same(world, what):
         world.domains.parent.parent.joinpath("fr.log").write_text("")
         said.append(world(way, *what).r["error"])
     assert said[1:] == said[:1] * 3
+
+
+@ways
+@pytest.mark.parametrize("again", [[], ["update 2"]])
+def test_a_failed_script_leaves_a_mark_for_who_is_down(world, way, again):
+    """It may have stopped a service. The mark is older than any start, so
+    who runs is not called behind."""
+    got = world(way, "update 1", *again)
+    assert got.r["ok"] is False and got.ran == ["update", "update"]
+    assert got.due is True
+    assert os.stat(dom.unread_path(str(world.domains))).st_mtime < 1

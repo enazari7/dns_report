@@ -384,7 +384,10 @@ before the restarts and removed when all of them succeeded, or a rollback did. A
 as it is there, each unit that started before it has not read the list, and the status
 says so. A write with the same names does not restart it either; its preview warns
 (`i18n.STILL_UNREAD`). Since 1.12.0 the mark may name units, one on a line: then only
-these have yet to read the list. An empty one means all, as before.
+these have yet to read the list. An empty one means all, as before. The line
+`!update-script` says that the script failed at that time, so a restart alone does not
+bring the list into effect. After an update script that failed, the mark has the time 0:
+who runs is not behind, but who is down is down since that change.
 
 **When a restart fails** (since 1.11.1 one rule for all). `_put_in_place` calls
 `_roll_back`: the old list back, the update script, every unit restarted, once. A change
@@ -430,9 +433,9 @@ them, is the one change this project should refuse.**
 ### Actions
 
 `add`, `disable`, `enable`, `tag`, `move`, `group-disable`, `group-enable`,
-`group-rename`, `dedupe`, `redundant`, `undo`. All of them produce a `Plan` and go through the same apply path. `dedupe` is the
-only one that cannot be applied to both servers: each file has its own
-duplicates.
+`group-rename`, `dedupe`, `redundant`, `undo`. All of them produce a `Plan` and go through the same apply path. Two cannot be
+applied to both servers: `dedupe`, because each file has its own duplicates, and an
+`undo` of a change that only this server got.
 
 `undo` (since 1.12.0, `lastchange.py`) writes the backup from before the last change. The
 file `last-change.json` has the SHA-256 of the list before and after it; both must still

@@ -44,6 +44,8 @@ def look(domains: str, restart: Sequence[str], staleness_unit: str,
     the update script makes for `staleness_unit`."""
     mark = dom.unread(domains)
     listed, made = _time(domains), _time(table)
+    # The update script failed, and has not worked since.
+    unmade = bool(mark and mark.unmade and made and made <= mark.at)
     rows, need = [], []
     for sv in services:
         unit, started = sv["unit"], sv.get("started_at")
@@ -51,8 +53,9 @@ def look(domains: str, restart: Sequence[str], staleness_unit: str,
         if started:
             newer = (listed, mark.at if mark and marked else None,
                      made if unit == staleness_unit else None)
-            runs = "older" if any(t and t > started + STALE_TOLERANCE_S
-                                  for t in newer) else "this"
+            runs = "older" if (unmade and marked) or any(
+                t and t > started + STALE_TOLERANCE_S
+                for t in newer) else "this"
         else:
             runs = "down" if sv.get("state") == "down" else "unknown"
         rows.append({"unit": unit, "runs": runs})
@@ -81,6 +84,8 @@ def build_plan(domains: str, restart: Sequence[str], script: str,
         plan.blockers.append(i18n.failed_with(
             "The domain list cannot be read", "لیست دامنه‌ها خوانده نمی‌شود",
             pf.error))
+    elif now.get("error"):
+        plan.blockers.append(i18n.activate_not_known(now["error"]))
     elif not now["needed"]:
         plan.blockers.append(i18n.ACTIVATE_NOTHING)
     elif not pf.entries:
@@ -111,7 +116,8 @@ def run(plan: dom.Plan, domains: str, backup_dir: str, script: str,
             return result
         now = looked()
         result["error"] = (
-            i18n.PLAN_OTHER_ROUTE if plan.action != ACTION
+            i18n.activate_not_known(now["error"]) if now.get("error")
+            else i18n.PLAN_OTHER_ROUTE if plan.action != ACTION
             else i18n.apply_blocked() if not plan.ok
             else dom.changed_since(plan, domains)
             or (None if now["needed"] else i18n.ACTIVATE_NOTHING)
@@ -136,12 +142,15 @@ def _run_locked(plan: dom.Plan, domains: str, backup_dir: str, script: str,
     def ended(error: i18n.Msg | None) -> None:
         """What is on the disk and what each service runs with, now."""
         now = looked()
-        if settled(dom.unread(domains), now):
+        if now.get("error"):
+            error = error or i18n.activate_not_known(now["error"])
+        elif settled(dom.unread(domains), now):
             dom._unread(domains, False)
         if not error and now["needed"]:
             error = i18n.activate_still(now["units"])
         result.update(ok=not error, error=error, services=now["services"],
-                      said=[plan.notes[0], i18n.runs_now(now["services"])])
+                      said=[plan.notes[0], *([i18n.runs_now(now["services"])]
+                              if now["services"] else [])])
 
     try:
         result["backup"] = dom.backup(domains, backup_dir)
@@ -158,7 +167,7 @@ def _run_locked(plan: dom.Plan, domains: str, backup_dir: str, script: str,
     was = dom.made_table(table) if table else None
     rc, out = dom._run([script], timeout)
     if not step("update-script", rc == 0, out):
-        dom._unread(domains, True, due)
+        dom._unread(domains, True, due, unmade=True)
         ended(i18n.activate_script_failed(script, rc))
         return
     # The same names in it as before: who has read them missed nothing.

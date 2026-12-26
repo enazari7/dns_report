@@ -20,8 +20,9 @@ typed word, backup, one change at a time.
 ### Added
 - **Activate again.** When a service did not start after a change, or runs an older list
   than the one on the disk, a message at the top of every page says which, with a
-  button. It runs the update script and restarts only what needs it, once. The preview
-  says what will restart, and that users notice a restart of dnsdist; the result says
+  button. It runs the update script, and then restarts only what still needs it, once.
+  The preview says what will restart, that the script may restart services itself, and
+  that users notice a restart of dnsdist; the result says
   which list is on the disk and which one each service runs. A service that stopped for
   another reason does not bring the button up.
 - **Rename or merge a group**, from the group itself: one step for its blocks, the tags
@@ -39,11 +40,16 @@ typed word, backup, one change at a time.
 
 ### Fixed
 - After an update script that failed with a new list and worked with the old one, the
-  proxy was said to run an old config, although it ran the right one.
+  proxy was said to run an old config, although it ran the right one. (Not yet for a
+  change that comes over SSH.)
+- A list that was edited by hand was said to be in effect when sniproxy had started since
+  and dnsdist had not. The first screen and the alerts look at each service now.
 - After a failed restart whose update script failed with the old list too, the service
   that was tried again was taken for one that runs the list on the disk. It counts as
   not up to date now.
 - The mark that a restart is due stayed when somebody restarted the services by hand.
+- After a change, the message at the top of the page about a list that is not in effect
+  waited for the next look at the status. It follows at once now.
 
 ## [1.11.2]
 

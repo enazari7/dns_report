@@ -704,10 +704,10 @@ STILL_UNREAD = M(
 # -- activate again (sources/activation.py) --------------------------------
 
 ACTIVATE_NOTHING = M(
-    "Every service runs with the list that is on the disk, as far as is "
-    "known: there is nothing to activate.",
-    "تا جایی که معلوم است همهٔ سرویس‌ها با لیست روی دیسک کار می‌کنند: چیزی برای "
-    "فعال‌سازی نیست.")
+    "No service is behind: each one that runs has started since the list was "
+    "last changed. There is nothing to activate.",
+    "هیچ سرویسی عقب نیست: هر سرویسی که کار می‌کند بعد از آخرین تغییر لیست شروع "
+    "شده. چیزی برای فعال‌سازی نیست.")
 ACTIVATE_OTHER = M(
     "The services are not as they were in the preview: another one needs it "
     "now, or one no longer does. Nothing was changed; open the preview again.",
@@ -718,6 +718,11 @@ ACTIVATE_EMPTY = M(
     "(Backups).",
     "لیست روی دیسک هیچ نام فعالی ندارد. اول یک پشتیبان را برگردان "
     "(پشتیبان‌ها).")
+
+
+def activate_not_known(why: str) -> Msg:
+    return failed_with("The state of the services could not be read",
+                       "وضعیت سرویس‌ها خوانده نشد", why)
 
 
 def on_disk(names: int, mtime: float) -> Msg:
@@ -744,9 +749,11 @@ def runs_now(services: list[dict]) -> Msg:
 def activate_does(script: str, units: list[str]) -> Msg:
     if not units:
         return M(f"{script} will run. No service is restarted after it; what "
-                 "the script itself restarts is up to it.",
+                 "the script itself restarts is up to it. Users notice a "
+                 "restart of dnsdist.",
                  f"{ltr(script)} اجرا می‌شود. بعد از آن سرویسی ری‌استارت نمی‌شود؛ "
-                 "این‌که خود اسکریپت چه چیزی را ری‌استارت کند با خودش است.")
+                 "این‌که خود اسکریپت چه چیزی را ری‌استارت کند با خودش است. "
+                 "کاربرها ری‌استارت dnsdist را حس می‌کنند.")
     en = (f"{script} will run. After that, this is restarted, once: "
           f"{', '.join(units)}.")
     fa_ = (f"{ltr(script)} اجرا می‌شود و بعد یک بار ری‌استارت می‌شود: "
@@ -759,6 +766,10 @@ def activate_does(script: str, units: list[str]) -> Msg:
     if any(u.startswith("sniproxy") for u in units):
         en += " Connections that go through sniproxy now are cut."
         fa_ += " اتصال‌هایی که الان از sniproxy می‌گذرند قطع می‌شوند."
+    en += (" The script may restart services itself, on some servers dnsdist "
+           "too, which users notice.")
+    fa_ += (" خود اسکریپت هم ممکن است سرویسی را ری‌استارت کند، روی بعضی سرورها "
+            "dnsdist را هم، که کاربرها حس می‌کنند.")
     return M(en, fa_)
 
 
@@ -791,9 +802,9 @@ def activate_failed(units: list[str]) -> Msg:
 
 
 def activate_still(units: list[str]) -> Msg:
-    return M("The script ran and the restarts worked, but this still does not "
-             f"run with the list on the disk: {', '.join(units)}.",
-             "اسکریپت اجرا شد و ری‌استارت‌ها انجام شد، ولی این هنوز با لیست روی "
+    return M("The script ran, but this still does not run with the list on "
+             f"the disk: {', '.join(units)}.",
+             "اسکریپت اجرا شد، ولی این هنوز با لیست روی "
              f"دیسک کار نمی‌کند: {'، '.join(map(ltr, units))}.")
 
 
@@ -976,10 +987,13 @@ def undo_shrink(guard: dict) -> Msg:
 
 
 def undo_both(peer: str) -> Msg:
-    return M(f"This change went to {peer} too. Undo it on both servers; "
-             "undone only here, the two lists are different.",
-             f"این تغییر به {ltr(peer)} هم رفته. آن را روی هر دو سرور برگردان؛ "
-             "اگر فقط این‌جا برگردد، دو لیست با هم فرق خواهند داشت.")
+    return M(f"This change was sent to {peer} too. If {peer} still has it, "
+             "undo it on both servers: undone only here, the two lists are "
+             f"different. If {peer} does not have it any more, undo it only "
+             "here.",
+             f"این تغییر به {ltr(peer)} هم فرستاده شده. اگر هنوز آن‌جا هست، روی هر "
+             "دو سرور برگردان: اگر فقط این‌جا برگردد، دو لیست با هم فرق خواهند "
+             f"داشت. اگر {ltr(peer)} دیگر آن را ندارد، فقط همین‌جا برگردان.")
 
 
 def undo_only_here(peer: str) -> Msg:
@@ -995,8 +1009,8 @@ def undo_only_here(peer: str) -> Msg:
 
 def suggest_domain(domain: str, names: int) -> Msg:
     if names == 1:
-        return M(f"the other name under {domain} is in this group",
-                 f"نام دیگر زیر {ltr(domain)} در همین گروه است")
+        return M(f"the only name with a group under {domain} is in this one",
+                 f"تنها نام گروه‌دار زیر {ltr(domain)} در همین گروه است")
     return M(f"all {names} names with a group under {domain} are in this one",
              f"هر {fa(names)} نام گروه‌دار زیر {ltr(domain)} در همین گروه است")
 

@@ -67,6 +67,12 @@ def test_every_marker_of_the_group_and_nothing_else(deployment):
     assert p.warnings == [] and p.about == "group sky renamed to blue-sky"
 
 
+def test_a_note_after_the_marker_stays(deployment):
+    text = "a.example # @group codm - was @group sky before\nb.example # @group sky\n"
+    p = plan(deployment, "sky", "new", text)
+    assert p.ok and p.rendered == text.replace("b.example # @group sky", "b.example # @group new")
+
+
 def test_a_name_that_is_there_makes_one_group_and_says_so(deployment):
     p = plan(deployment, "sky", "two")
     assert p.ok, p.blockers
