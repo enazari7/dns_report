@@ -71,9 +71,17 @@ def _of(event: dict) -> str:
     return f"{event['started_at']:.3f} {event['fingerprint']}"
 
 
-def _is(at: float, now: float) -> bool:
-    """Has it come? Also when the clock was put back since."""
-    return now >= at or at - now > WAITS[-1]
+def _is(at: float, now: float, wait: float) -> bool:
+    """Has it come? It was at most `wait` away when it was set: if it is
+    further now, the clock was put back since."""
+    return now >= at or at - now > wait
+
+
+def _due(d: dict, now: float) -> bool:
+    """The next try of a message."""
+    tried = d["tries"]
+    return _is(d["next"], now,
+               WAITS[min(tried, len(WAITS)) - 1] if tried else 0)
 
 
 def _worse(a: str, than: str) -> bool:
@@ -350,8 +358,11 @@ class Webhook:
         with self._lock:
             st = self._state
             return st is None or st["for"] != self.current()["id"] or (
-                _is(self._hold, now) and (_is(self._beat, now) or any(
-                    _is(d["next"], now) for d in st["out"])))
+                self._may(now) and (_is(self._beat, now, HEARTBEAT_S) or any(
+                    _due(d, now) for d in st["out"])))
+
+    def _may(self, now: float) -> bool:
+        return _is(self._hold, now, WAITS[0])
 
     def step(self, now: float | None = None) -> None:
         """Send what is due, one after the other."""
@@ -368,8 +379,8 @@ class Webhook:
                     one = self._next(st, at)
                 except NotYet:          # it is alive all the same
                     st = one = None
-                beat = (one is None and _is(self._beat, at)
-                        and _is(self._hold, at))
+                beat = (one is None and _is(self._beat, at, HEARTBEAT_S)
+                        and self._may(at))
             if one is None and not beat:
                 return
             if beat:
@@ -396,11 +407,11 @@ class Webhook:
     def _next(self, st: dict, now: float) -> dict | None:
         """The first that is due and has nothing of the same event before
         it."""
-        if not _is(self._hold, now):
+        if not self._may(now):
             return None
         before = set()
         for d in st["out"]:
-            if d["of"] not in before and _is(d["next"], now):
+            if d["of"] not in before and _due(d, now):
                 return d
             before.add(d["of"])
         return None

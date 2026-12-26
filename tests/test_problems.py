@@ -766,7 +766,8 @@ def test_what_was_changed_is_there_and_what_was_only_looked_at_is_not(
     store.audit("ann", "add", "applied", "afterwards", now=now + 5)
     store.audit("ann", "add", "refused", "com", now=now - 400)
     for quiet in ("login", "logs:search", "preview:add", "probe", "note:add",
-                  "logs", "ack-event", "portwatch:start"):
+                  "logs", "ack-event", "portwatch:start", "domains:export",
+                  "backup:make", "backup:download"):
         store.audit("ann", quiet, "ok", now=now - 300)
     got = before()
     assert [(c["action"], c["target"]) for c in got["changes"]] == [

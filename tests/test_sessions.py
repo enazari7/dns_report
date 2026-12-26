@@ -9,6 +9,8 @@ import pathlib
 import re
 import time
 
+import pytest
+
 from smartdns_dash import auth, peerapi, settings
 
 # --------------------------------------------------------------------------
@@ -418,3 +420,10 @@ def test_healthz_tells_the_operator_only(deployment, client_from):
                 got = c.get("/healthz").json()
                 assert ("port" in got) is told, (addr, user, got)
                 assert got["status"] == "ok"
+
+
+@pytest.mark.parametrize("host", ["[", "[::zz]", "a:b:c", ""])
+def test_an_odd_host_header_is_no_error_of_the_server(client, host):
+    for path in ("/login", "/", "/api/status"):
+        r = client.get(path, headers={"Host": host}, follow_redirects=False)
+        assert r.status_code < 500, (path, host)

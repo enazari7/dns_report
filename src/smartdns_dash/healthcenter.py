@@ -249,6 +249,8 @@ class HealthCenter:
         finally:
             self.running = False
             if lock is not None:
+                if fcntl is not None:       # not only closed: oplock.let_go
+                    fcntl.flock(lock, fcntl.LOCK_UN)
                 lock.close()
             self._taken.release()
 

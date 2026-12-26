@@ -491,8 +491,12 @@ class Store:
             self._fails(_what(sql), exc)
             return None
 
-    def _query(self, sql: str, params: tuple = ()) -> list[dict]:
+    def _query(self, sql: str, params: tuple = (),
+               strict: bool = False) -> list[dict]:
+        """`strict`: Unreadable, where else nothing is what was found."""
         if not self.enabled or self._conn is None:
+            if strict:
+                raise Unreadable
             return []
         try:
             with self._lock:
@@ -501,6 +505,8 @@ class Store:
             return [dict(r) for r in rows]
         except (sqlite3.Error, ValueError) as exc:
             self._fails(_what(sql), exc)
+            if strict:
+                raise Unreadable from None
             return []
 
     def _read(self, sql: str, params: tuple = ()) -> list[dict]:
@@ -599,10 +605,11 @@ class Store:
             if time.monotonic() < until:
                 self._change(i)
 
-    def _event_rows(self, where: str, params: tuple, which) -> list[dict]:
+    def _event_rows(self, where: str, params: tuple, which,
+                    strict: bool = False) -> list[dict]:
         """The events for which `where` is true in the file, or `which` of
         what could not be written there."""
-        rows = self._query(f"SELECT * FROM events {where}", params)
+        rows = self._query(f"SELECT * FROM events {where}", params, strict)
         kept = dict(self._unwritten)
         return [r for r in rows if r["id"] not in kept] + [
             dict(e) for e in kept.values() if which(e)]
@@ -699,11 +706,12 @@ class Store:
             and abs(e["started_at"] - started_at) < 0.002))
         return rows[0] if rows else None
 
-    def open_events(self) -> list[dict]:
+    def open_events(self, strict: bool = False) -> list[dict]:
+        """`strict`: Unreadable if that is not known."""
         rank = {"critical": 0, "warning": 1}
         return _events(sorted(
             self._event_rows("WHERE resolved_at IS NULL", (),
-                             lambda e: not e["resolved_at"]),
+                             lambda e: not e["resolved_at"], strict),
             key=lambda e: (rank.get(e["severity"], 2), -e["started_at"])))
 
     def recent_events(self, limit: int = 200,
@@ -1507,14 +1515,15 @@ class Store:
                        told: int | None = None) -> list[dict]:
         """Events that began, got worse, ended or were acknowledged at
         `since` or later, the earliest change first. `told`: of those at
-        `since`, only the ones with a higher id."""
+        `since`, only the ones with a higher id. Unreadable if they cannot
+        be read."""
         first = -1 if told is None else told
         at = ("MAX(started_at, COALESCE(resolved_at, 0), "
               "COALESCE(acked_at, 0), COALESCE(worse_at, 0))")
         return _events(sorted(self._event_rows(
             f"WHERE {at} > ? OR ({at} = ? AND id > ?) "
             f"ORDER BY {at}, id LIMIT ?", (since, since, first, int(limit)),
-            lambda e: (changed_at(e), e["id"]) > (since, first)),
+            lambda e: (changed_at(e), e["id"]) > (since, first), True),
             key=lambda e: (changed_at(e), e["id"]))[:int(limit)])
 
     def top_snis(self, hours: float = 6, limit: int = 15) -> list[dict]:

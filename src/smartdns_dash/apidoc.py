@@ -94,7 +94,7 @@ SCHEMAS: Schema = {
         "activity_log": obj({"recording": B, "days_kept": I}),
         "domains": maybe(ref("DomainList")),
         "planned_work": maybe(ref("PlannedWork")),
-        "open_alerts": I}),
+        "open_alerts": maybe(I, description="null: not known")}),
     "Problem": obj({
         "id": S, "severity": S, "subject": S, "count": I,
         "text": obj({"en": S, "fa": S})}),

@@ -4,6 +4,61 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.11.0]
+
+Domains: names move between groups, and sorting them restarts nothing.
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`.
+Nothing changes in dnsdist, unbound or sniproxy, in the format of `domains.txt` or
+its group markers, and there are no new config keys.
+**Going back to 1.10.4** works. There, every change restarts the services again.
+
+### The domain list (admins)
+- **Move names**: tick one name or many, in any group or in none, also switched-off
+  ones, and move them into a group that is there, into a new one, or out of theirs.
+  One preview, one confirmation, one backup, one write. No line changes its place and
+  no other name its group; otherwise it is refused.
+- **Add here** in each group opens the form for a new name with that group chosen.
+
+### No restart when nothing changes for the services
+- When exactly the same names are active before and after a change, in the same order,
+  the file is backed up and written, and **the update script does not run and nothing
+  is restarted**: a name moved to another group, a changed comment. The server
+  decides that from the two files; any other difference restarts as before.
+- The preview says which of the two will happen.
+- The same for a restored backup, for "apply to both" and for making the two files
+  identical, on each server for itself. A paired server before 1.11.0 still restarts
+  with every change; the preview says that too.
+- "The running config is older than the list" is not told after such a write, and
+  still is when an earlier change has not reached the services.
+
+### Fixed: the domain list
+- "The running config is older than the list" looked at one service only. A failed restart
+  of another one, or a rollback that did not reach all of them, is told now too, until
+  every service has read the list.
+- An edit of the file by hand in the moment of the backup was overwritten. The change is
+  refused then, here and on the other server.
+- Two changes on the other server over SSH within one second shared one backup.
+- The preview joined the last two lines of a list that does not end with a line break,
+  and cut a very long difference without a word.
+- A name with an unusual space beside it could not be moved or grouped.
+
+### Fixed: health, webhook, API
+- For two minutes after any change, a dnsdist that restarted by itself was reported as
+  the dashboard's own doing, also after a change on the other server only. Now only after
+  a change that did restart it.
+- `GET /api/v1/alerts` answered "nothing is open" when the history could not be read or
+  is off. It is `503 history` now, and `open_alerts` in `/status` is `null`. A `since`
+  from when the server's clock was ahead no longer hides what changes until that day.
+- Heartbeats and second tries of the webhook paused for up to an hour when the clock was
+  put back by less than an hour.
+- A token for 0 days became one for a year. It is refused.
+- An update, a check or a change of the list that came right after another one could be
+  refused as "running already", when the dashboard happened to start a program then.
+- "What happened before?" showed exports and downloads of backups as changes.
+- A malformed request header gave an error page of the server.
+- Hardening of what accounts without admin rights can read.
+
 ## [1.10.4]
 
 Domains: the list in its groups, exports, and backups by hand.

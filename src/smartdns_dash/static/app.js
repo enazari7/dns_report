@@ -162,6 +162,17 @@ const STR = {
   'dl.addNew':    ['New group…', 'گروه تازه…'],
   'dl.addNewPh':  ['name of the new group', 'نام گروه تازه'],
   'dl.addNewHint': ['Letters, digits, dot, dash or underscore; a space becomes a dash', 'حرف انگلیسی، رقم، نقطه، خط تیره یا زیرخط؛ فاصله به خط تیره تبدیل می‌شود'],
+  'dl.addHere':   ['Add here…', 'افزودن به این گروه…'],
+  'dl.pick':      ['Move names…', 'جابه‌جایی نام‌ها…'],
+  'dl.pickEnd':   ['Stop choosing', 'پایان انتخاب'],
+  'dl.pickHint':  ['Tick the names, here or in any group, then choose where they go.', 'نام‌ها را در هر گروهی علامت بزن، بعد مقصد را انتخاب کن.'],
+  'dl.picked':    ['%n chosen', '%n انتخاب شده'],
+  'dl.pickNone':  ['Clear the choice', 'پاک کردن انتخاب'],
+  'dl.pickAll':   ['Choose all (%n)', 'انتخاب همه (%n)'],
+  'dl.moveTo':    ['Move to', 'انتقال به'],
+  'dl.moveWhere': ['choose a group…', 'انتخاب گروه…'],
+  'dl.moveOut':   ['No group (take them out)', 'بدون گروه (بیرون آوردن)'],
+  'dl.moveGo':    ['Preview the move', 'پیش‌نمایش انتقال'],
   'dl.copies':    ['Export and backup', 'خروجی و پشتیبان'],
   'dl.exportFile': ['domains.txt as it is', 'خود فایل domains.txt'],
   'dl.exportNames': ['Active names only', 'فقط نام‌های فعال'],
@@ -371,6 +382,15 @@ const STR = {
     'ری‌استارت اختیاری نیست — sniproxy کانفیگش را فقط در زمان شروع می‌خواند.'],
   'allow.typeToConfirm': ['Type <code>%t</code> to confirm:',
                           'برای تأیید <code>%t</code> را تایپ کن:'],
+  'allow.applyWarnSame': [
+    'The active names stay exactly the same, in the same order. This will only write the file (after a timestamped ' +
+    'backup to <code>%b</code>). <strong>The update script does not run and nothing is restarted.</strong>',
+    'نام‌های فعال دقیقاً همان‌ها و به همان ترتیب می‌مانند. این کار فقط فایل را می‌نویسد (پس از یک پشتیبان زمان‌دار در ' +
+    '<code>%b</code>). <strong>اسکریپت به‌روزرسانی اجرا نمی‌شود و چیزی ری‌استارت نمی‌شود.</strong>'],
+  'allow.appliedSame': ['Applied. The active names did not change, so nothing was restarted.', 'اعمال شد. نام‌های فعال عوض نشدند، پس چیزی ری‌استارت نشد.'],
+  'mirror.restartsThere': [
+    'The other server runs version %v. Before 1.11.0 it restarts its services with every change, also with this one.',
+    'سرور دیگر نسخهٔ %v را اجرا می‌کند. نسخه‌های پیش از 1.11.0 با هر تغییری سرویس‌ها را ری‌استارت می‌کنند، با این یکی هم.'],
   'allow.applyBtn': ['Apply &amp; restart', 'اعمال و ری‌استارت'],
   'allow.applying': ['applying…', 'در حال اعمال…'],
   'allow.applied':  ['Applied.', 'اعمال شد.'],
@@ -421,6 +441,9 @@ const STR = {
   'sync.confirm':['Type %s to confirm', 'برای تأیید %s را تایپ کن'],
   'sync.shrinkConfirm': ['and type %w as well', 'و %w را هم تایپ کن'],
   'sync.go':     ["Make %s's file identical", 'فایل %s را یکسان کن'],
+  'sync.willRestart': ['The active names of %s change: it regenerates and restarts its services.', 'نام‌های فعال %s عوض می‌شوند: بازتولید می‌کند و سرویس‌ها را ری‌استارت می‌کند.'],
+  'sync.willNot': ['The active names of %s stay exactly the same, in the same order: only its file is written, and nothing is restarted.', 'نام‌های فعال %s دقیقاً همان‌ها و به همان ترتیب می‌مانند: فقط فایلش نوشته می‌شود و چیزی ری‌استارت نمی‌شود.'],
+  'sync.writing': ['Writing…', 'در حال نوشتن…'],
   'sync.running':['Writing… the target server regenerates and restarts.',
                   'در حال نوشتن… سرور مقصد فایل‌ها را دوباره می‌سازد و راه‌اندازی می‌کند.'],
   'sync.done':   ["%s's file is now identical.", 'فایل %s اکنون یکسان است.'],
@@ -957,6 +980,7 @@ const STR = {
   'au.redundant': ['Comment out covered entries', 'توضیح کردن ورودی‌های پوشش‌داده‌شده'],
   'au.groupOff':  ['Turn a group off', 'خاموش کردن یک گروه'],
   'au.groupOn':   ['Turn a group on', 'روشن کردن یک گروه'],
+  'au.move':      ['Move names to a group', 'جابه‌جایی نام‌ها بین گروه‌ها'],
   'au.sync':      ['Make the two lists identical', 'یکسان کردن دو لیست'],
   'au.restore':   ['Restore a backup', 'بازگردانی پشتیبان'],
   'au.login':     ['Sign in', 'ورود'],
@@ -1033,6 +1057,7 @@ const STR = {
     'هیچ سرویسی ری‌استارت نمی‌شود، چون در فایل تنظیمات چیزی تعیین نشده (<code>[services] restart</code>). ' +
     'sniproxy کانفیگش را فقط در زمان شروع می‌خواند.'],
   'allow.applyBtnNo': ['Apply', 'اعمال'],
+  'bk.restoredSame': ['Restored. The active names did not change, so nothing was restarted.', 'بازگردانی شد. نام‌های فعال عوض نشدند، پس چیزی ری‌استارت نشد.'],
   'bk.restoredNo': ['Restored and regenerated. No service was restarted.', 'بازگردانی و بازتولید شد. هیچ سرویسی ری‌استارت نشد.'],
   /* 1.9.6: the rows of Changes in words */
   'au.preview':   ['Preview: %a', 'پیش‌نمایش: %a'],
@@ -2368,9 +2393,11 @@ async function preview(action, domain, note, more) {
   renderPlan(p);
 }
 
-/** What applying does; with no service to restart ([services] restart is
+/** What applying does. The server says whether the active names stay the same:
+ *  then it only writes. With no service to restart ([services] restart is
  *  empty), without the sentence about restarting. */
 function applyWarn(p) {
+  if (p.names_same) return `<div class="alert info">${t('allow.applyWarnSame', { b: esc(p.backup_dir) })}</div>`;
   const units = (p.restart_units || []).join(' ');
   return `<div class="alert warn">${t(units ? 'allow.applyWarn' : 'allow.applyWarnNo', {
     b: esc(p.backup_dir), s: esc(p.update_script), u: esc(units) })}</div>`;
@@ -2407,7 +2434,7 @@ function renderPlan(p, again) {
     parts.push(`<div class="confirm-row">
       <label for="applyConfirm" class="lbl">${t('allow.typeToConfirm', { t: esc(p.target) })}</label>
       <input id="applyConfirm" size="28" autocomplete="off" dir="ltr">
-      <button id="applyGo" class="danger" ${p.busy ? 'disabled' : ''}>${(p.restart_units || []).length ? t('allow.applyBtn') : t('allow.applyBtnNo')}</button>
+      <button id="applyGo" class="danger" ${p.busy ? 'disabled' : ''}>${(p.restart_units || []).length && !p.names_same ? t('allow.applyBtn') : t('allow.applyBtnNo')}</button>
       ${p.both ? `<button id="applyBoth" class="danger" disabled
           title="${esc(t('mirror.hint'))}">${t('mirror.both')}</button>` : ''}
     </div>
@@ -2434,14 +2461,18 @@ async function peerReady(p) {
   const r = await api('/api/peer/ready').catch((e) => ({ ok: false, reason: e.message }));
   if (LAST_PLAN !== p || !$('bothWhy')) return;
   $('applyBoth').disabled = !r.ok || !!p.busy;
-  $('bothWhy').className = r.ok ? 'hidden' : 'alert warn';
-  $('bothWhy').textContent = r.ok ? '' : t('mirror.notNow', { w: msg(r.reason) });
+  const old = r.ok && p.names_same && r.restarts_always;
+  $('bothWhy').className = r.ok && !old ? 'hidden' : 'alert warn';
+  $('bothWhy').textContent = old ? t('mirror.restartsThere', { v: r.version || '?' })
+    : r.ok ? '' : t('mirror.notNow', { w: msg(r.reason) });
 }
 
 /** What came of a guarded change; if it worked, with the tick. */
 function outcomeHtml(ok, html, kind = 'error') {
   return ok ? doneHtml(html) : `<div class="alert ${kind}">${html}</div>`;
 }
+
+const appliedWord = (r) => (!r.ok ? t('allow.failed') : r.names_same ? t('allow.appliedSame') : t('allow.applied'));
 
 function stepList(steps) {
   return (steps || []).map((s) =>
@@ -2474,13 +2505,13 @@ async function applyPlan(p, both) {
         <ul>${stepList(peer.steps)}</ul>`));
       const loc = r.local;
       if (loc) {
-        out.push(outcomeHtml(loc.ok, `<strong>${loc.ok ? t('allow.applied') : t('allow.failed')}</strong>
+        out.push(outcomeHtml(loc.ok, `<strong>${appliedWord(loc)}</strong>
           ${loc.error ? esc(msg(loc.error)) : ''}
           <ul>${stepList(loc.steps)}</ul>`));
       }
       if (r.error) out.push(`<div class="alert warn">${esc(msg(r.error))}</div>`);
     } else {
-      out.push(outcomeHtml(r.ok, `<strong>${r.ok ? t('allow.applied') : t('allow.failed')}</strong>
+      out.push(outcomeHtml(r.ok, `<strong>${appliedWord(r)}</strong>
         ${r.error ? esc(msg(r.error)) : ''}
         <ul>${stepList(r.steps)}</ul>`));
     }
@@ -2488,6 +2519,7 @@ async function applyPlan(p, both) {
     if (!both) offerSync('applyOut', r);
     if ($('openSync')) $('openSync').addEventListener('click', () => openSync('push'));
     LAST_PLAN = null;
+    if (r.ok && p.action === 'move') pickNone();
     loadAllow(); loadChanges();
   } catch (e) {
     p.busy = false;
@@ -2725,6 +2757,8 @@ function renderSync(p) {
     c: c.source_lines, d: c.source_names })}</p>`);
   for (const w of p.warnings || []) parts.push(`<div class="alert warn">${esc(msg(w))}</div>`);
   parts.push(`<pre class="diff" dir="ltr">${p.lines.map(syncLine).join('\n')}</pre>`);
+  parts.push(`<div class="alert ${p.names_same ? 'info' : 'warn'}">${t(p.names_same ? 'sync.willNot' : 'sync.willRestart', { s: n })}</div>`);
+  if (p.restarts_always) parts.push(`<div class="alert warn">${t('mirror.restartsThere', { v: esc(p.their_version || '?') })}</div>`);
   parts.push(`<div class="toolbar"><div class="field">
       <label for="syncConfirm">${t('sync.confirm', { s: n })}</label>
       <input id="syncConfirm" type="text" size="18" dir="ltr" autocomplete="off" data-writes></div>` +
@@ -2766,7 +2800,7 @@ async function applySync() {
   $('syncGo').disabled = true;
   /* The other way would take this preview, and with it the result, away. */
   $('syncDir').disabled = $('syncPreview').disabled = true;
-  $('syncResult').innerHTML = `<div class="alert info">${t('sync.running')}</div>`;
+  $('syncResult').innerHTML = `<div class="alert info">${p.names_same ? t('sync.writing') : t('sync.running')}</div>`;
   try {
     const r = await api('/api/peer/sync/apply', { method: 'POST', body: {
       token: p.token, confirm: $('syncConfirm').value.trim(),
@@ -2967,7 +3001,7 @@ function renderRestore(again) {
     $('bkGo').disabled = READONLY || !!(mine.busy || r);
     if (r) {
       $('bkOut').innerHTML = outcomeHtml(r.ok, `<strong>${!r.ok ? t('allow.failed')
-        : (p.restart_units || []).length ? t('bk.restored') : t('bk.restoredNo')}</strong>
+        : r.names_same ? t('bk.restoredSame') : (p.restart_units || []).length ? t('bk.restored') : t('bk.restoredNo')}</strong>
         ${r.error ? esc(msg(r.error)) : ''}<ul>${stepList(r.steps)}</ul>`);
       offerSync('bkOut', r);
     }
@@ -3385,7 +3419,7 @@ async function loadAudit(asked) {
  *  page does not know (a newer server) are shown as they are. */
 const ACTIONS = {
   add: () => t('au.add'), disable: () => t('au.disable'), enable: () => t('au.enable'),
-  dedupe: () => t('au.dedupe'), redundant: () => t('au.redundant'),
+  move: () => t('au.move'), tag: () => t('au.move'), dedupe: () => t('au.dedupe'), redundant: () => t('au.redundant'),
   'group-disable': () => t('au.groupOff'), 'group-enable': () => t('au.groupOn'),
   sync: () => t('au.sync'), restore: () => t('au.restore'),
   'domains:export': () => t('au.export'), 'backup:make': () => t('au.bkMake'), 'backup:download': () => t('au.bkGet'),

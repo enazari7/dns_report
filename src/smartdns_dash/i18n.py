@@ -609,10 +609,82 @@ def add_replaces(target: str, group: str) -> Msg:
 
 
 ADD_WOULD_MOVE = M(
-    "The name could not be put there without moving others to another group. "
+    "That could not be done without moving other names to another group. "
     "Look at the group markers in domains.txt.",
-    "نام را نمی‌شد آنجا گذاشت بدون آنکه نام‌های دیگر به گروه دیگری بروند. "
+    "این کار بدون آنکه نام‌های دیگر به گروه دیگری بروند شدنی نبود. "
     "نشانه‌های گروه را در domains.txt ببین.")
+
+
+# In the preview of a change that restarts nothing.
+STILL_UNREAD = M(
+    "An earlier change has not reached the services yet (see the message about "
+    "the old config). This one restarts nothing, so it does not change that: "
+    "run the update script and restart the service.",
+    "یک تغییر قبلی هنوز به سرویس‌ها نرسیده (پیام کانفیگ قدیمی را ببین). این کار "
+    "چیزی را ری‌استارت نمی‌کند، پس آن را درست نمی‌کند: اسکریپت به‌روزرسانی را اجرا "
+    "کن و سرویس را ری‌استارت کن.")
+
+
+def diff_cut(more: int) -> Msg:
+    return M(f"The preview is cut: {more:,} more lines of it are not shown.",
+             f"پیش‌نمایش کوتاه شده: {fa(more)} خط دیگر آن نشان داده نمی‌شود.")
+
+
+NO_GROUP_CHOSEN = M("No group was chosen.", "هیچ گروهی انتخاب نشده.")
+
+# For the audit log: what came of a write that no service had to hear of.
+NAMES_SAME = M("The active names did not change: nothing was restarted.",
+               "نام‌های فعال عوض نشدند: چیزی ری‌استارت نشد.")
+
+
+def not_in_the_list(names: list[str]) -> Msg:
+    shown = ", ".join(names[:20]) + (" ..." if len(names) > 20 else "")
+    return M(f"Not in the list: {shown}. Nothing was changed; load the list "
+             "again.",
+             f"در لیست نیست: {ltr(shown)}. چیزی تغییر نکرد؛ لیست را دوباره "
+             "بارگذاری کن.")
+
+
+def already_there(group: str) -> Msg:
+    if group:
+        return M(f"Already in the group {group!r}: nothing to change.",
+                 f"از قبل در گروه {ltr(group)} است: چیزی برای تغییر نیست.")
+    return M("In no group already: nothing to change.",
+             "از قبل در گروهی نیست: چیزی برای تغییر نیست.")
+
+
+def _names(n: int) -> str:
+    return f"{n} name{'' if n == 1 else 's'}"
+
+
+def move_note(n: int, group: str, has: int) -> Msg:
+    if not group:
+        return M(f"{_names(n)} will be in no group.",
+                 f"{fa(n)} نام دیگر در هیچ گروهی نخواهد بود.")
+    if has:
+        return M(f"{_names(n)} will move to the group {group!r}, which has "
+                 f"{_names(has)} now.",
+                 f"{fa(n)} نام به گروه {ltr(group)} می‌رود که الان {fa(has)} "
+                 "نام دارد.")
+    return M(f"{_names(n)} will start a new group: {group!r}.",
+             f"{fa(n)} نام گروه تازهٔ {ltr(group)} را شروع می‌کند.")
+
+
+def move_from(came: list[tuple[str, int]]) -> Msg:
+    more = len(came) - 12
+    return M("From: " + ", ".join(
+                 f"{g or 'no group'} ({n})" for g, n in came[:12])
+             + (f" and {more} more groups" if more > 0 else "") + ".",
+             "از: " + "، ".join(
+                 f"{ltr(g) if g else 'بدون گروه'} ({fa(n)})"
+                 for g, n in came[:12])
+             + (f" و {fa(more)} گروه دیگر" if more > 0 else "") + ".")
+
+
+def move_stay(n: int) -> Msg:
+    return M(f"{_names(n)} you chose {'is' if n == 1 else 'are'} there "
+             "already.",
+             f"{fa(n)} نام از انتخاب‌شده‌ها از قبل همان‌جاست.")
 
 
 def tag_note(target: str, group: str) -> Msg:
@@ -852,9 +924,9 @@ PEER_PASTE = M("Peer not configured - use paste mode.",
 PASTE_TOO_LARGE = M("pasted list is implausibly large",
                     "لیست چسبانده‌شده بیش از اندازه بزرگ است")
 PREVIEW_ACTIONS = M(
-    "action must be add, disable, enable, tag, group-disable, group-enable "
-    "dedupe or redundant",
-    "action باید یکی از add، disable، enable، tag، group-disable، "
+    "action must be add, disable, enable, tag, move, group-disable, "
+    "group-enable, dedupe or redundant",
+    "action باید یکی از add، disable، enable، tag، move، group-disable، "
     "group-enable، dedupe یا redundant باشد")
 BACKUP_NOT_FOUND = M("backup not found", "این پشتیبان پیدا نشد")
 

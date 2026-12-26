@@ -372,6 +372,8 @@ def _audit(f: Filter, d: dict) -> dict:
             e.update(target=MARK if e.get("target") else "",
                      detail=MARK if e.get("detail") else "", diff="",
                      withheld=True)
+            if actor.startswith("api:"):        # with the token's name
+                e["actor"] = "api:?"
         elif e.get("diff"):
             e["diff"] = _ACCESS_LINE.sub("", e["diff"])
         rows.append(e)
@@ -436,6 +438,16 @@ def _probed(f: Filter, d: dict) -> dict:
                         else d.get("verdict"))}
 
 
+def _domains(f: Filter, d: dict) -> dict:
+    """The list, or its groups: a comment, or a line that is no name, may
+    name anybody."""
+    def names(rows: Any) -> Any:
+        return [{**r, "suffix": Sent(r["suffix"])} for r in rows or []]
+    d = {**d, **{k: names(d[k]) for k in ("entries", "disabled") if k in d}}
+    return {**d, **{k: Sent(d[k]) for k in ("duplicates", "redundant",
+                                            "groups") if k in d}}
+
+
 def _lists(f: Filter, d: dict) -> dict:
     """The two lists compared: the names of this server's are seen by every
     account (/api/domains)."""
@@ -472,6 +484,7 @@ SHAPES = {
     "audit": _audit,
     "before": _before,
     "client": _client,
+    "domains": _domains,
     "lookup": _lookup,
     "probe": _probed,
     "peer_diff": _lists,

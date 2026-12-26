@@ -386,18 +386,22 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             state.record_change({
                 "action": f"{action} (from {caller.name})", "target": target,
                 "ok": result["ok"], "backup": result.get("backup"),
-                "error": result.get("error"), "by": f"{by}@{caller.name}"})
+                "error": result.get("error"), "by": f"{by}@{caller.name}"},
+                result)
         await asyncio.to_thread(
             audit, who, act, outcome, target, ip=ip,
             detail=(f"by {by or '?'} on {caller.name}"
                     + (f": {i18n.pick(result['error'])}"
-                       if result.get("error") else "")),
+                       if result.get("error") else
+                       f": {i18n.NAMES_SAME['en']}"
+                       if result.get("names_same") else "")),
             diff=diff[:20000] if outcome != "refused" else "",
             backup=result.get("backup") or "")
         state.status_cache = await asyncio.to_thread(state._status_or_why)
         return answer(caller, nonce, 200, {
             "ok": result["ok"], "state": result["state"],
             "differs": result["differs"], "steps": result["steps"],
+            "names_same": bool(result.get("names_same")),
             "backup": result.get("backup"),
             "rolled_back": bool(result.get("rolled_back")),
             "error": result.get("error"), "version": __version__})

@@ -10,6 +10,7 @@ import socket
 import struct
 import time
 from array import array
+from types import SimpleNamespace
 
 import pytest
 
@@ -363,7 +364,7 @@ def test_only_the_operator_changes_or_tests_targets(cfg, viewer_client,
 
 def test_test_now_changes_nothing_and_is_noted(client, cfg, quiet,
                                                monkeypatch):
-    monkeypatch.setattr(ping.asyncio, "sleep", _no_wait)
+    _waits_for_nothing(monkeypatch)
     before = text_of(cfg)
     r = client.post("/api/settings/ping/test", json=PLACE, headers=client.h)
     got = r.json()
@@ -378,8 +379,13 @@ def test_test_now_changes_nothing_and_is_noted(client, cfg, quiet,
     assert bad.status_code == 400
 
 
-async def _no_wait(_seconds):
-    return None
+def _waits_for_nothing(monkeypatch):
+    """In ping.py only, and it lets others go on: a poller of the running
+    app that came round just then, and never gave way, would hang it."""
+    async def no_wait(_seconds):
+        await asyncio.sleep(0)
+    monkeypatch.setattr(ping, "asyncio", SimpleNamespace(
+        **{**vars(asyncio), "sleep": no_wait}))
 
 
 def test_a_viewer_sees_whom_this_server_pings(cfg, viewer_client,
@@ -641,7 +647,7 @@ def test_a_target_that_cannot_be_asked_is_not_waiting():
 
 def test_test_now_of_a_switched_off_target(client, cfg, quiet, monkeypatch):
     """Whether to switch it on is what the button is for."""
-    monkeypatch.setattr(ping.asyncio, "sleep", _no_wait)
+    _waits_for_nothing(monkeypatch)
     r = client.post("/api/settings/ping/test", headers=client.h,
                     json={**PLACE, "enabled": False})
     assert r.status_code == 200, r.text

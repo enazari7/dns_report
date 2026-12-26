@@ -262,7 +262,15 @@ DOMAINS=$(readlink -f "$DOMAINS")
 TMP="$DOMAINS.dash.tmp"
 # The old list's second name while this runs: taking it back needs no space.
 KEPT="$DOMAINS.dash.old"
+# While a restart with the new list is due (domains.unread_path).
+UNREAD="$(dirname "$DOMAINS")/.$(basename "$DOMAINS").dash.unread"
 sum() { sha256sum < "$1" | cut -d' ' -f1; }
+# The list without its comments, as domains._said has it: the names that are
+# active, in their order. "|": a last line that does not end is not the same.
+names() {
+  { cat "$1" && echo "|"; } | LC_ALL=C sed -e 's/#.*$//' \
+    -e 's/^[[:blank:]]*//' -e 's/[[:blank:]]*$//' -e '/^$/d' -e '/^|$/d'
+}
 # In a subshell, so that a lost connection cannot stop the rest half-way.
 say() { (echo "$1") 2>/dev/null || :; }
 # The lock the dashboard over here takes for its own changes of the list
@@ -280,7 +288,10 @@ if [ "$(sum "$TMP")" != "$NEW" ]; then say "RECEIVED=incomplete"; exit 5; fi
 if [ "$(sum "$DOMAINS")" != "$OLD" ]; then say "SAME_FILE=no"; exit 6; fi
 STAMP=$(date +%Y%m%d-%H%M%S)
 mkdir -p "$BACKUP_DIR"; chmod 700 "$BACKUP_DIR" 2>/dev/null || true
-BAK="$BACKUP_DIR/$NAME.$STAMP.peer"
+BAK="$BACKUP_DIR/$NAME.$STAMP.peer"; N=0
+while [ -e "$BAK" ]; do     # another one in this second
+  N=$((N + 1)); BAK="$BACKUP_DIR/$NAME.$STAMP.$N.peer"
+done
 # Under its name only when it is whole, like the list itself.
 cp -p "$DOMAINS" "$HALF"
 sync "$HALF" 2>/dev/null || true
@@ -288,10 +299,18 @@ mv -f "$HALF" "$BAK"
 say "BACKUP=$BAK"
 chown --reference="$DOMAINS" "$TMP" 2>/dev/null || true
 chmod --reference="$DOMAINS" "$TMP" 2>/dev/null || true
+# The same names in the same order: only written, with the time of the old
+# file, as over here (domains._put_in_place).
+SAME=
+if WAS=$(names "$DOMAINS") && NOW=$(names "$TMP") && [ -n "$NOW" ] \
+    && [ "$WAS" = "$NOW" ] && touch -r "$DOMAINS" "$TMP"; then SAME=1; fi
 sync "$TMP" 2>/dev/null || true
+# Changed by hand while the backup was made?
+if [ "$(sum "$DOMAINS")" != "$OLD" ]; then say "SAME_FILE=no"; exit 6; fi
 ln -f "$DOMAINS" "$KEPT" 2>/dev/null || rm -f "$KEPT"
 mv -f "$TMP" "$DOMAINS"
 say "WROTE=ok"
+if [ -n "$SAME" ]; then say "SAME_NAMES=ok"; say "DONE=1"; exit 0; fi
 if ! OUT=$("$UPDATE" 2>&1 </dev/null 9>&-); then
   say "UPDATE=failed"
   # Never written over the live list: a full disk would cut it short.
@@ -305,11 +324,14 @@ if ! OUT=$("$UPDATE" 2>&1 </dev/null 9>&-); then
   (echo "$OUT" | tail -n 5 >&2) || :; exit 3
 fi
 say "UPDATE=ok"
+rm -f "$UNREAD"
+if [ -n "$RESTART" ]; then : > "$UNREAD" || :; fi
 for unit in $RESTART; do
   if systemctl restart "$unit" >/dev/null 2>&1 9>&-; then
     say "RESTART_$unit=ok";
   else say "RESTART_$unit=failed"; exit 4; fi
 done
+rm -f "$UNREAD"
 say "DONE=1"
 """
 
@@ -375,6 +397,7 @@ def apply_remote(host: str, user: str, port: int, key: str, timeout: int,
                                     "detail": v})
     if proc.returncode == 0 and "DONE" in said:
         result["ok"], result["state"] = True, "changed"
+        result["names_same"] = "SAME_NAMES" in said
         return result
 
     result["differs"] = "SAME_FILE" in said

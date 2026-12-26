@@ -25,7 +25,8 @@ NO_CHANGE = (
     "login", "logout", "logs", "probe", "health-check", "ack-event", "watch",
     "peer-paste", "peer-test", "peer-diff", "peer-probe", "portwatch",
     "update-check", "settings:ping-test", "webhook:test", "logs:", "preview:",
-    "note:", "portwatch:", "activity:gap-notice")
+    "note:", "portwatch:", "activity:gap-notice", "domains:export",
+    "backup:make", "backup:download")
 
 
 def before(cfg: Config, store: Store, event: dict,

@@ -1567,6 +1567,18 @@ html[dir="rtl"] .dl-chev { transform: scaleX(-1); }
 .dl-what { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; font-size: 12.5px; }
 .dl-note { color: var(--fg-dim); font-size: 12px; margin-inline-start: 6px; }
 .dl-names button { flex: none; min-height: 0; padding: 1px 9px; font-size: 12px; }
+/* Choosing names to move (1.11.0). The list under the bar scrolls by itself. */
+.dl-pick { display: flex; align-items: center; gap: 10px; flex: 1 1 auto; min-width: 0; min-height: 26px; cursor: pointer; }
+.dl-tools .dl-pick { flex: none; }
+#allowBody > .dl-tools { margin: 10px var(--pad); }
+.dl-pick input { flex: none; margin: 0; }
+.dl-move {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px;
+  margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--accent); border-radius: var(--r-m); background: var(--surface-2);
+}
+.dl-picked { font-weight: 550; }
+.dl-to { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-inline-start: auto; min-width: 0; }
+.dl-to :is(select, input) { min-width: 0; max-width: 220px; }
 :is(.dl-names li, #allowBody tr).off bdi.mono, #allowBody tr.off td.name { color: var(--fg-dim); }
 .bk-note { white-space: normal; color: var(--fg-mid); font: 12px/1.6 var(--font); overflow-wrap: anywhere; direction: inherit; }
 .bk-note .tag { margin: 0; margin-inline-end: 4px; }

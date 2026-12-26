@@ -3663,14 +3663,15 @@ def test_a_stop_gives_the_archiving_up_and_loses_nothing(act_cfg,
         if n > 1:                       # never on: the stop came before
             time.sleep(0.2)
     _archiving(monkeypatch, step)
-    seen = [0]
+    seen, told = [0], []
 
     def until():
         seen[0] = c.cap.packets
-        return reading.is_set() and c.cap.packets > 50
-    began = time.monotonic()
+        if reading.is_set() and c.cap.packets > 50:
+            told.append(time.monotonic())       # the stop
+        return bool(told)
     c.run(until=until)
-    assert time.monotonic() - began < 5 and len(batches) < 20
+    assert time.monotonic() - told[0] < 5 and len(batches) < 20
     assert store.days(base)[day]["kind"] == "hot"
     assert os.listdir(os.path.join(base, "archive")) == []
     assert seen[0] == sum(_answers(base, d) for d in store.days(base)

@@ -10,6 +10,7 @@ import json
 import os
 import pathlib
 import re
+import sqlite3
 import threading
 import time
 import types
@@ -19,7 +20,7 @@ import pytest
 from smartdns_dash import alerts as alertmod
 from smartdns_dash import apidoc, apiv1, shortcache, systems
 from smartdns_dash.activity import store as logstore
-from smartdns_dash.store import READ_BACK, THROWN_AWAY
+from smartdns_dash.store import READ_BACK, THROWN_AWAY, NullStore
 
 FAR = "203.0.113.50"                # another system, over HTTPS
 LAN = "192.168.7.8"                 # one in a private network
@@ -307,6 +308,16 @@ def test_a_token_that_makes_no_sense_is_refused(api, change, word):
     assert len(api.app.state.tokens.live()) == 1
 
 
+def test_a_token_for_no_days_is_not_one_for_a_year(client):
+    ask = {"name": "x", "scopes": ["monitor"], "sources": FAR}
+    r = client.post("/api/settings/tokens/add", headers=client.h,
+                    json={**ask, "days": 0})
+    assert r.status_code == 400, r.text
+    assert client.app.state.tokens.live() == []
+    r = client.post("/api/settings/tokens/add", headers=client.h, json=ask)
+    assert r.status_code == 200 and len(client.app.state.tokens.live()) == 1
+
+
 def test_when_a_token_was_last_used_outlives_a_restart(api):
     t = api.token()
     tokens = api.app.state.tokens
@@ -556,6 +567,47 @@ def test_what_changed_since_a_cursor(api):
     # The number of an event that is in memory only, on a full disk.
     assert c.get("/api/v1/alerts", params={
         "since": f"1.5-{api.store.NOT_IN_FILE + 7}"}).status_code == 200
+
+
+def test_what_is_wrong_is_not_nothing_when_it_cannot_be_read(
+        api, monkeypatch):
+    """"open": [] would be the news that all is well again."""
+    c = api.at(FAR, token=api.token())
+    assert c.get("/api/v1/alerts").json()["open"]
+    assert c.get("/api/v1/status").json()["open_alerts"] == 1
+    api.app.state.api["kept"].clear()
+
+    class Broken:
+        def execute(self, *_a):
+            raise sqlite3.OperationalError("disk I/O error")
+    with monkeypatch.context() as m:
+        m.setattr(api.store, "_conn", Broken())
+        r = c.get("/api/v1/alerts")
+        assert codes(r) == (503, "history") and "Retry-After" in r.headers
+        assert "not known" in r.json()["message"]
+        assert c.get("/api/v1/status").json()["open_alerts"] is None
+    api.app.state.api["kept"].clear()
+    assert c.get("/api/v1/alerts").json()["open"]
+    # Switched off is not "nothing" either.
+    monkeypatch.setattr(api.app.state.dash, "store", NullStore())
+    api.app.state.api["kept"].clear()
+    assert codes(c.get("/api/v1/alerts")) == (503, "history")
+
+
+def test_a_cursor_of_when_the_clock_was_wrong_misses_nothing(api):
+    """With one of next month nothing would have changed until then."""
+    c = api.at(FAR, token=api.token())
+    ahead = time.time() + 40 * 86400
+    for since in (str(int(ahead * 1000)), f"{ahead!r}-7"):
+        api.app.state.api["kept"].clear()
+        r = c.get("/api/v1/alerts", params={"since": since}).json()
+        assert r["next"].isdigit()
+        assert int(r["next"]) <= time.time() * 1000 + 1
+        api.store.open_event(f"disk:{since}", "disk", "warning", "/", {},
+                             now=time.time() + 1)
+        api.app.state.api["kept"].clear()
+        r = c.get("/api/v1/alerts", params={"since": r["next"]}).json()
+        assert f"disk:{since}" in [a["fingerprint"] for a in r["changed"]]
 
 
 def test_what_got_worse_has_changed_too(api):

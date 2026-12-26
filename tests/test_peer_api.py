@@ -23,7 +23,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from smartdns_dash import firewall, identity, peerapi, settings
+from smartdns_dash import firewall, i18n, identity, peerapi, settings
 from smartdns_dash.config import load
 from smartdns_dash.sources import domains
 from smartdns_dash.sources import peer as peermod
@@ -580,6 +580,76 @@ def test_apply_to_both_writes_the_other_server_first_through_the_api(
     assert b_entry["actor"] == "admin" and b_entry["outcome"] == "applied"
 
 
+def _regenerated(two, log: pathlib.Path):
+    """Whose update script runs from now on, in order."""
+    for which in "ab":
+        script = pathlib.Path(getattr(two, which).cfg.update_script)
+        script.write_text(f"#!/bin/sh\necho {which} >> {log}\n")
+    return lambda: log.read_text().split() if log.exists() else []
+
+
+def test_sorting_on_both_servers_restarts_neither(paired, tmp_path):
+    ran = _regenerated(paired, tmp_path / "ran.log")
+    c, h = paired.b.client, paired.b.h
+    p = c.post("/api/domains/preview", headers=h, json={
+        "action": "move", "names": ["codmwest.com"], "group": "west"}).json()
+    assert p["ok"] and p["both"] and p["names_same"] is True, p
+    r = c.post("/api/domains/apply-both", headers=h, json={
+        "token": p["token"], "confirm": "west"}).json()
+    assert r["ok"] is True, r
+    assert r["local"]["names_same"] is r["peer"]["names_same"] is True
+    assert paired.a.domains.read_bytes() == paired.b.domains.read_bytes()
+    assert ran() == []
+    for side in (paired.a, paired.b):
+        [row] = [e for e in _audit(side) if e["action"] == "mirror:move"]
+        assert i18n.NAMES_SAME["en"] in row["detail"] and row["backup"]
+    # Other names: both, as ever.
+    assert _apply_both(paired)["ok"] is True
+    assert ran() == ["a", "b"]
+
+
+@pytest.mark.parametrize("direction,writes", [("push", "a"), ("pull", "b")])
+def test_a_sync_restarts_only_for_other_names(paired, tmp_path,
+                                              direction, writes):
+    ran = _regenerated(paired, tmp_path / "ran.log")
+    source = paired.b if writes == "a" else paired.a
+    _differ_in_comments_and_disabled_lines(source)
+    p, r = _sync(paired.b, direction)
+    assert p["names_same"] is True and p["restarts_always"] is False
+    assert r.json()["ok"] is r.json()["names_same"] is True, r.text
+    assert paired.a.domains.read_bytes() == paired.b.domains.read_bytes()
+    assert ran() == []
+    source.domains.write_text(source.domains.read_text() + "z.example.org\n")
+    p, r = _sync(paired.b, direction)
+    assert p["names_same"] is False and r.json()["names_same"] is False
+    assert r.json()["ok"] is True and ran() == [writes]
+
+
+@pytest.mark.parametrize("test,always", [
+    ({"method": "api", "version": "1.10.4"}, True),
+    ({"method": "api", "version": "1.11.0"}, False),
+    ({"method": "api", "version": "2.0.0"}, False),
+    ({"method": "api", "version": None}, True),
+    ({"method": "ssh", "version": "1.3.3"}, False),
+])
+def test_an_older_server_is_known_to_restart_with_every_write(test, always):
+    assert peerapi.restarts_always(test) is always
+
+
+def test_the_page_hears_that_the_other_server_is_an_older_one(
+        paired, monkeypatch):
+    c = paired.b.client
+    assert c.get("/api/peer/ready").json()["restarts_always"] is False
+    monkeypatch.setattr(peerapi, "test", lambda link: {
+        "ok": True, "ssh": False, "method": "api", "version": "1.10.4",
+        "reason": None, "identity": None})
+    paired.b.state.peer_test = None
+    _differ_in_comments_and_disabled_lines(paired.b)
+    assert c.get("/api/peer/ready").json()["restarts_always"] is True
+    p, _ = _sync(paired.b, "push", confirm="?")
+    assert (p["restarts_always"], p["their_version"]) == (True, "1.10.4")
+
+
 def test_covered_entries_are_taken_out_on_both_servers(paired):
     """Reviewed on one, and the same lines switched off on the other."""
     names = ["west-tdm.codmwest.com"]
@@ -827,6 +897,8 @@ def test_push_makes_the_other_file_identical_lines_and_all(paired):
     b.domains.write_text(b.domains.read_text().replace(
         "\nexample.com\n", "\n") + "start.example.org\n")
     p, r = _sync(b, "push")
+    # It restarted what is over there, and nothing here.
+    assert b.state.health.applied_at() == 0 < a.state.health.applied_at()
     assert p["target"] == "ALPHA" and p["direction"] == "push"
     assert p["start"] == ["start.example.org"]
     assert p["stop"] == ["example.com"]
@@ -846,6 +918,17 @@ def test_push_makes_the_other_file_identical_lines_and_all(paired):
     assert "old.example.net" in here["diff"]
     # The files are the same now: "apply to both" works again.
     assert _apply_both(paired)["ok"] is True
+
+
+def test_a_preview_of_the_whole_file_that_is_cut_says_so(paired):
+    paired.a.domains.write_text("".join(
+        f"n{i}.example\n" for i in range(5100)))
+    p = paired.b.client.post("/api/peer/sync/preview", headers=paired.b.h,
+                             json={"direction": "pull"}).json()
+    rows = len(p["lines"])
+    assert rows <= 5001 and any(
+        w == i18n.diff_cut(n) for w in p["warnings"]
+        for n in range(1, 200)), p["warnings"]
 
 
 def test_pull_makes_this_file_identical_and_tells_the_other_server(paired):
@@ -997,11 +1080,14 @@ def test_a_failed_restart_here_puts_the_old_list_back_after_a_pull(
     monkeypatch.setenv("PATH", f"{bin_}{os.pathsep}{os.environ['PATH']}")
     paired.b.cfg.restart = ["dnsdist"]
     _differ_in_comments_and_disabled_lines(paired.a)
+    paired.a.domains.write_text(                # a name too, or no restart
+        paired.a.domains.read_text() + "start.example.org\n")
     before = paired.b.domains.read_bytes()
     _, r = _sync(paired.b, "pull")
     out = r.json()
     assert out["ok"] is False and out["rolled_back"] is True, out
     assert out["outcome"] == "failed" and out["told"] is None
+    assert paired.b.state.health.applied_at() > 0       # restarted all the same
     assert paired.b.domains.read_bytes() == before
     assert not any(e["action"] == "peer:synced-from-me"
                    for e in _audit(paired.a))

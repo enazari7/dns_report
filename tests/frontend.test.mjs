@@ -4727,7 +4727,7 @@ const GROUPED = DOMAINS({
 /** Domains, open, with the list in it. */
 async function domainsPage(lang = 'en', opts = {}) {
   const p = openPage({ dom: true, tags: { addDomain: 'input', addGroup: 'select', addGroupNew: 'input', addNote: 'input',
-    allowFilter: 'input', dlBackupNote: 'input', bkNowNote: 'input', bkBody: 'tbody' }, ...opts });
+    allowFilter: 'input', dlBackupNote: 'input', bkNowNote: 'input', bkBody: 'tbody', ...opts.more }, ...opts });
   p.$('dlViews').innerHTML = '<button data-view="groups"></button><button data-view="flat"></button>';
   p.$('dlCopies').innerHTML = '<button data-export="file"></button><button data-export="names"></button>';
   p.run(`LANG = '${lang}'; TAB = 'allow'`);
@@ -4999,5 +4999,132 @@ test('the audit log says the exports and the backups in words', () => {
     const whole = say(`the whole file, 2048 bytes, sha256 ${'ab'.repeat(32)}`);
     if (typeof said[0] === 'string') assert.equal(whole, said[0]); else assert.match(whole, said[0]);
     assert.equal(say('active names: 12'), said[1]);
+  }
+});
+
+/* ================= 1.11.0: moving names, and a write without a restart ================= */
+
+const PICK = { dlPick: 'button', dlTo: 'select', dlToNew: 'input', dlMoveGo: 'button' };
+const PLAN_MOVE = (more) => ({ token: 't', action: 'move', target: 'two', ok: true, blockers: [], warnings: [], notes: [], diff: '', created: 1,
+  names_same: true, restart_units: ['sniproxy'], update_script: '/u.sh', backup_dir: '/b', ...more });
+
+test('names are ticked in any group, and go to the server as one move', async () => {
+  const p = await domainsPage('en', { more: PICK });
+  assert.deepEqual([p.$('dlPick').textContent, p.box.querySelectorAll('[data-pick]').length], ['Move names…', 0]);
+  p.$('dlPick').click();
+  assert.equal(p.$('dlPick').textContent, 'Stop choosing');
+  const tick = (box, on = true) => { box.checked = on; box.fire('change'); };
+  const box = (n) => p.box.querySelector(`[data-pick="${n}"]`);
+  p.head('two').click();
+  assert.ok(!p.box.querySelector('.dl-in button'), 'no other button in a group meanwhile');
+  tick(box('voice.example'));                        // switched off: goes too
+  p.head('sky-raiders').click();
+  const all = p.box.querySelectorAll('.dl-g').find((g) => g.dataset.group === 'sky-raiders').querySelector('[data-pickall]');
+  tick(all);
+  tick(box('a.example'), false);
+  assert.equal(all.checked, false, 'no longer all of them');
+  assert.equal(p.$('dlPicked').textContent, '3 chosen');
+  assert.equal(p.$('dlMoveGo').disabled, true, 'not without a place to go');
+  /* A search, a closed group and the other view keep what is chosen. */
+  p.find('raiders'); p.find('');
+  p.$('dlViews').children[1].click();
+  assert.deepEqual(p.box.querySelectorAll('[data-pick]').filter((b) => b.checked || b.hasAttribute('checked')).map((b) => b.dataset.pick),
+    ['b.example', 'raiders.example']);
+  p.$('dlTo').value = 'two'; p.$('dlTo').fire('change');
+  const [r] = await p.asked(() => p.$('dlMoveGo').click());
+  const sent = JSON.parse(r.body);
+  assert.deepEqual([r.path, sent.action, sent.group, sent.names.sort()],
+    ['/api/domains/preview', 'move', 'two', ['b.example', 'raiders.example', 'voice.example']]);
+});
+
+test('a new group needs its name, and out of a group is said as such', async () => {
+  const p = await domainsPage('fa', { more: PICK });
+  p.$('dlPick').click(); p.head('two').click();
+  const b = p.box.querySelector('[data-pick="c.example"]'); b.checked = true; b.fire('change');
+  const go = async () => { const got = await p.asked(() => p.$('dlMoveGo').click()); return got.map((r) => JSON.parse(r.body).group); };
+  p.$('dlTo').value = '+'; p.$('dlTo').fire('change');
+  assert.equal(p.$('dlToNew').classList.contains('hidden'), false);
+  assert.deepEqual(await go(), [], 'nothing typed');
+  p.$('dlToNew').value = 'fresh';
+  assert.deepEqual(await go(), ['fresh']);
+  p.$('dlTo').value = '!'; p.$('dlTo').fire('change');
+  assert.deepEqual([await go(), p.$('dlToNew').classList.contains('hidden')], [[''], true]);
+});
+
+test('a name that left the list is no longer chosen, and a move that worked clears the choice', async () => {
+  const p = await domainsPage('en', { more: PICK });
+  p.$('dlPick').click();
+  p.run("DL.picked.add('gone.for.good'); DL.picked.add('c.example'); drawAllow()");
+  assert.equal(p.$('dlPicked').textContent, '1 chosen');
+  p.run(`LAST_PLAN = ${JSON.stringify(PLAN_MOVE())}; renderPlan(LAST_PLAN)`);
+  p.$('applyConfirm').value = 'two';
+  const [r] = await p.asked('applyPlan(LAST_PLAN)');
+  await r.reply({ ok: true, names_same: true, steps: [], backup: '/b/x', error: null });
+  assert.equal(p.run('DL.picked.size'), 0);
+  assert.match(plain(p.$('applyOut').innerHTML), /^Applied\. The active names did not change, so nothing was restarted\./);
+  p.$('dlPick').click();
+  assert.ok(p.$('dlMove').classList.contains('hidden'));
+});
+
+test('"Add here" opens the form for a new name with that group chosen', async () => {
+  const p = await domainsPage();
+  p.head('two').click();
+  p.$('addDomain').scrollIntoView = () => {};
+  p.box.querySelector('[data-here="two"]').click();
+  assert.equal(p.$('addGroup').value, 'two');
+  p.$('addDomain').value = 'new.example';
+  const [r] = await p.asked('previewAdd()');
+  assert.deepEqual(JSON.parse(r.body), { action: 'add', domain: 'new.example', comment: '', group: 'two' });
+  p.head('').click();
+  assert.ok(!p.box.querySelector('[data-here=""]'));
+});
+
+test('the preview says whether anything restarts, as the server has worked it out', () => {
+  for (const [lang, none, does, btnNo, btn] of [
+    ['en', /does not run and nothing is restarted/, /then restart sniproxy/, 'Apply', 'Apply &amp; restart'],
+    ['fa', /اجرا نمی‌شود و چیزی ری‌استارت نمی‌شود/, /ری‌استارت می‌کند/, 'اعمال', null]]) {
+    const p = openPage();
+    p.run(`LANG = '${lang}'`);
+    const shown = (more) => { p.run(`renderPlan(${JSON.stringify(PLAN_MOVE(more))})`); return plain(p.$('planBox').innerHTML); };
+    const button = () => plain(/id="applyGo"[^>]*>([^<]*)</.exec(p.$('planBox').innerHTML)[1]);
+    assert.match(shown(), none); assert.equal(button(), btnNo);
+    /* A move that would change the names after all is told as what it is. */
+    const text = shown({ names_same: false });
+    assert.match(text, does); assert.doesNotMatch(text, none);
+    if (btn) assert.equal(button(), btn); else assert.notEqual(button(), btnNo);
+    /* The whole list, to the other server. */
+    const sync = (more) => { p.run(`renderSync(${JSON.stringify({ target: 'BRAVO', start: [], stop: [], other: 1, lines: [], counts: {}, token: 't', ...more })})`); return plain(p.$('syncOut').innerHTML); };
+    const same = sync({ names_same: true }), other = sync({ names_same: false }), old = sync({ names_same: true, restarts_always: true, their_version: '1.10.4' });
+    assert.match(same, lang === 'en' ? /nothing is restarted/ : /چیزی ری‌استارت نمی‌شود/);
+    assert.match(other, lang === 'en' ? /restarts its services/ : /سرویس‌ها را ری‌استارت می‌کند/);
+    assert.match(old, /1\.10\.4/); assert.doesNotMatch(same, /1\.11\.0/);
+  }
+});
+
+test('for both servers, an older other one is said to restart all the same', async () => {
+  const p = real({ applyConfirm: 'input' });
+  p.run("LANG = 'en'");
+  const said = async (more, ready) => {
+    const [r] = await p.asked(`LAST_PLAN = ${JSON.stringify(PLAN_MOVE({ both: true, ...more }))}; renderPlan(LAST_PLAN)`);
+    await r.reply({ ok: true, version: '1.10.4', ...ready });
+    assert.equal(p.$('applyBoth').disabled, false);
+    return p.$('bothWhy').classList.contains('hidden') ? '' : p.$('bothWhy').textContent;
+  };
+  assert.match(await said({}, { restarts_always: true }), /runs version 1\.10\.4\. .*restarts its services with every change/);
+  assert.equal(await said({}, { restarts_always: false }), '');
+  assert.equal(await said({ names_same: false }, { restarts_always: true }), '', 'both restart, as the preview says');
+});
+
+test('a restored backup with the same names says that nothing was restarted', async () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  for (const [same, says] of [[true, /did not change, so nothing was restarted/], [false, /restarted/]]) {
+    const [r] = await p.asked("planRestore('domains.txt.1.bak')");
+    await r.reply(restorePlan({ names_same: same }));
+    p.$('bkConfirm').value = 'domains.txt.1.bak';
+    const [apply] = await p.asked(() => p.$('bkGo').dispatchEvent({ type: 'click' }));
+    await apply.reply({ ok: true, names_same: same, steps: [], error: null });
+    assert.match(p.$('bkOut').innerHTML, says);
+    if (!same) assert.doesNotMatch(p.$('bkOut').innerHTML, /nothing was restarted/);
   }
 });

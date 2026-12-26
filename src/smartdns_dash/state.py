@@ -350,6 +350,8 @@ class AppState:
         self.plans = dom.PlanStore(ttl_s=300)
         self.write_lock = threading.Lock()
         self.last_change: dict | None = None
+        # When a change last made this server's services start again.
+        self.restarted_at = 0.0
         # Called after each: what was remembered of the list before is old.
         self.after_change: Callable[[], None] | None = None
         self.change_log: deque[dict] = deque(maxlen=200)
@@ -425,7 +427,7 @@ class AppState:
         self.health = healthcenter.HealthCenter(
             cfg, self.store, self.sampler,
             frozenset([*cfg.restart, cfg.staleness_unit]),
-            lambda: (self.last_change or {}).get("ts", 0.0))
+            lambda: self.restarted_at)
 
         # Ping. None while nothing is to be probed.
         self.pinger: ping.Prober | None = None
@@ -1024,6 +1026,12 @@ class AppState:
         stale = sysinfo.staleness(
             cfg.staleness_unit, watch,
             next(s for s in services if s["unit"] == cfg.staleness_unit))
+        # A change of the dashboard's own that not every unit has read.
+        unread = dom.unread_path(cfg.domains)
+        for sv in services if os.path.exists(unread) else ():
+            if not stale["stale"]:
+                mine = sysinfo.staleness(sv["unit"], [unread], sv)
+                stale = mine if mine["stale"] else stale
 
         return {
             "ts": time.time(),
@@ -1997,6 +2005,7 @@ class AppState:
     def _shown_test(test: dict) -> dict:
         """With its age: the browser's clock may be another."""
         return {**{k: v for k, v in test.items() if k != "args"},
+                "restarts_always": peerapi.restarts_always(test),
                 "age_s": max(0.0, time.time() - test["ts"])}
 
     def last_peer_test(self) -> dict | None:
@@ -2133,8 +2142,12 @@ class AppState:
         return self.firewall_report
 
     # -- change log ----------------------------------------------------
-    def record_change(self, entry: dict) -> None:
+    def record_change(self, entry: dict, here: dict | None = None) -> None:
+        """`here`: what the write of this server's own list came to, if there
+        was one."""
         entry["ts"] = time.time()
+        if here and dom.reached_services(here):
+            self.restarted_at = entry["ts"]
         self.change_log.appendleft(entry)
         self.last_change = entry
         if self.after_change:

@@ -125,6 +125,15 @@ def _inherited() -> bool:
         return False
 
 
+def let_go(fd: int) -> None:
+    """Closing is not enough: a process that another thread starts just now
+    has a copy of `fd` until its program runs, and would hold on to it."""
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        pass
+
+
 @contextlib.contextmanager
 def held(op: str, detail: str = ""):
     """Hold the lock for `op` (a key of NAMES), or raise Busy at once."""
@@ -156,6 +165,7 @@ def held(op: str, detail: str = ""):
             yield
         finally:
             os.ftruncate(fd, 0)
+            let_go(fd)
     finally:
         os.close(fd)
 
@@ -198,6 +208,9 @@ def list_held(domains: str, wait: float | None = None,
                     waiting()
                     waiting = None
                 time.sleep(0.5)
-        yield
+        try:
+            yield
+        finally:
+            let_go(fd)
     finally:
         os.close(fd)
