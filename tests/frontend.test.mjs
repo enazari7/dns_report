@@ -5722,6 +5722,17 @@ test('Settings: the token is sent and never shown, and switching off asks first 
   assert.match(p.$('nmAsk').textContent, /Delete the stored names too/);
 });
 
+test('every step that a test of the user names can say has a name of its own', () => {
+  const server = readFileSync(new URL('../src/smartdns_dash/ipnames/adapter.py', import.meta.url), 'utf8');
+  const kinds = new Set([...server.matchAll(/(?:Trouble|say)\(\s*"(\w+)"/g)].map((m) => m[1]));
+  for (const k of ['health', 'clock', 'token', 'shape', 'answer', 'down', 'cursor']) assert.ok(kinds.has(k), k);
+  const p = openPage({ dom: true });
+  for (const k of [...kinds, 'changes', 'current']) {
+    const said = p.run(`nameSteps([{ what: '${k}', ok: true, said: { en: 'x', fa: 'x' } }])`);
+    assert.doesNotMatch(said, /nm\.s|undefined/, k);
+  }
+});
+
 test("the menu of an address leads to its user's rows, once that is certain", async () => {
   const p = namesPage(`who('192.0.2.9', NOW)`);
   const [r] = await p.ask();

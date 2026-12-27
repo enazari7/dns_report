@@ -449,20 +449,25 @@ function drawNames() {
     + (n.skipped && n.on ? alertBox('info', t('nm.skipped', { n: n.skipped.n })) : '')
     + (!n.on && n.stored ? alertBox('info', `${t('nm.stored', { s: bytes(n.bytes) })}
       <button type="button" class="danger" data-nm="forget">${t('nm.forget')}</button>`) : '');
-  const box2 = (key, on) => `<label class="check"><input type="checkbox" data-nm-box="${key}" ${on ? 'checked' : ''}><span>${t(key === 'on' ? 'nm.onoff' : 'nm.viewers')}</span></label>`;
+  const box2 = (key, on, label) => `<label class="check"><input type="checkbox" data-nm-box="${key}" ${on ? 'checked' : ''}><span>${label}</span></label>`;
   patch(box, !n.set ? `<p class="hint">${t('nm.none')}</p>${notes}` : `<dl class="kv">
       <dt>${t('nm.url')}</dt><dd>${mono(n.url)}</dd>
       ${n.pin ? `<dt>${t('sy.pin')}</dt><dd>${mono(n.pin)}</dd>` : ''}
       <dt>${t('nm.fetched')}</dt><dd>${n.ok ? when(n.ok) : t('wh.notYet')}${n.behind ? ` · ${t('nm.behind')}` : ''}</dd>
       <dt>${t('nm.ips')}</dt><dd>${num(n.ips)}</dd>
       <dt>${t('nm.size')}</dt><dd>${esc(bytes(n.bytes))}</dd></dl>
-    ${box2('on', n.on)}${box2('viewers', n.viewers)}${notes}
+    ${box2('on', n.on, t('nm.onoff'))}${box2('viewers', n.viewers, t('nm.viewers'))}${notes}
     <div class="btn-line"><button type="button" data-nm="test">${t('nm.test')}</button>
       <button type="button" data-nm="remove" class="danger">${t('us.remove')}</button></div>`);
 }
+/** What each step of a test is called; the last five are what stopped it. */
+const NAME_STEPS = {
+  health: () => t('nm.s.health'), clock: () => t('nm.s.clock'), changes: () => t('nm.s.changes'), current: () => t('nm.s.current'),
+  token: () => t('nm.s.token'), shape: () => t('nm.s.shape'), answer: () => t('nm.s.answer'), down: () => t('nm.s.down'), cursor: () => t('nm.s.cursor'),
+};
 /** Each step of a test, in the order it was taken. */
 const nameSteps = (steps) => alertBox(steps.every((s) => s.ok) ? 'ok' : 'warn', `<div class="nm-steps">${steps.map((s) =>
-  `<div><strong>${s.ok ? '✓' : '✕'} ${t('nm.s.' + s.what)}:</strong> ${esc(msg(s.said))}</div>`).join('')}</div>`);
+  `<div><strong>${s.ok ? '✓' : '✕'} ${NAME_STEPS[s.what]()}:</strong> ${esc(msg(s.said))}</div>`).join('')}</div>`);
 async function namesDo(what, body) {
   const { steps, ...now } = await post(`/api/settings/names/${what}`, body);
   SY.names = now;
