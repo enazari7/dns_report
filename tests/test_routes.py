@@ -41,10 +41,14 @@ NO_CSRF = {
 # a watch is of the session itself.
 VIEWER_MAY = {("POST", "/api/health/run"), ("POST", "/api/probe"),
               ("POST", "/api/peer/paste"), ("POST", "/api/watch"),
+              # Who had an address: it reads, and answers for each role.
+              ("POST", "/api/names/at"), ("POST", "/api/names/find"),
+              ("POST", "/api/names/traffic"),
               ("POST", "/logout")}
 # The logs account searches; how the log is kept is the operator's.
 LOGS_MAY = {("POST", "/api/activity/search"), ("POST", "/api/activity/export"),
             ("POST", "/api/activity/jobs/{job_id}/cancel"),
+            ("POST", "/api/names/at"), ("POST", "/api/names/find"),
             ("POST", "/logout")}
 
 # What would change something, if the token were right. Others get {}.
@@ -244,6 +248,7 @@ def declared(app) -> dict[tuple[str, str], str]:
                 out[m, r.path] = (
                     "operator" if {"require_operator", "operator"} & needs
                     else "reader" if "reader" in needs
+                    else "account" if "anybody" in needs
                     else "session" if "require_session" in needs else "—")
     return out
 
@@ -257,7 +262,7 @@ def test_every_changing_route_refuses_the_accounts_it_is_not_for(
         routes = [k for k in changing(c.app) if k not in NO_CSRF]
         assert set(routes) >= may
         says = declared(c.app)
-        assert {k for k in routes if says[k] == role} | {
+        assert {k for k in routes if says[k] in (role, "account")} | {
             ("POST", "/logout")} == may
         before = what_is(c, deployment.root)
         for method, path in routes:
@@ -363,6 +368,15 @@ READS_FIELDS = {
     "/api/settings/webhook/set": {"url": TEXT, "pin": TEXT},
     **{f"/api/settings/webhook/{what}": {}
        for what in ("secret", "test", "remove")},
+    "/api/names/at": {"asks": LIST},
+    "/api/names/find": {"user": TEXT, "days": NUMBER},
+    "/api/names/traffic": {"user": TEXT, "hours": NUMBER},
+    **{f"/api/settings/names/{what}": {"url": TEXT, "token": TEXT,
+                                       "pin": TEXT}
+       for what in ("test", "set")},
+    "/api/settings/names/switch": {"on": YES, "viewers": YES},
+    "/api/settings/names/remove": {"forget": YES},
+    "/api/settings/names/forget": {},
     "/api/settings/references/add": {"name": TEXT, "url": TEXT, "token": TEXT,
                                      "pin": TEXT},
     "/api/settings/references/remove": {"id": TEXT},

@@ -92,6 +92,7 @@ def test_the_api_reference_lists_every_route_with_the_right_role(cfg):
             needs = {d.call.__name__ for d in r.dependant.dependencies}
             role = ("operator" if {"require_operator", "operator"} & needs
                     else "reader" if "reader" in needs
+                    else "account" if "anybody" in needs
                     else "session" if "require_session" in needs else "—")
             for method in r.methods:
                 real[method, r.path] = role

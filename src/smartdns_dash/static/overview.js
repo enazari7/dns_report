@@ -410,7 +410,7 @@ function drawOvTraffic() {
   drawTraffic($('ovChart'), OV_TRAFFIC, OV_CHART_H);
   const rows = OV_TRAFFIC.top_clients.slice(0, 8);
   const html = rows.length ? rows.map((r) => `<tr data-row-id="${esc(r.client_ip)}">
-      <td><button class="link mono" data-ip="${esc(r.client_ip)}" title="${esc(t('ov.debugClient'))}">${esc(r.client_ip)}</button></td>
+      <td><button class="link mono" data-ip="${esc(r.client_ip)}" title="${esc(t('ov.debugClient'))}">${esc(r.client_ip)}</button>${who(r.client_ip, -3600 * OV_TRAFFIC.hours, NOW)}</td>
       <td class="num">${num(r.conns)}</td><td class="num">${num(r.problems)}</td>
       <td class="num">${bytes(r.from_origin + r.to_origin)}</td></tr>`).join('')
     : emptyRow(4, t('traffic.empty'));
@@ -419,7 +419,7 @@ function drawOvTraffic() {
 }
 
 const ovFeedRow = (r) => `<tr data-row-id="${r.seq}" class="${r.problem ? 'problem' : ''}">
-      ${rowTimeCell(r)}<td>${ipCell(r.client_ip)}</td><td class="name">${sniCell(r)}</td>
+      ${rowTimeCell(r)}<td>${ipCell(r.client_ip, beganAt(r))}</td><td class="name">${sniCell(r)}</td>
       <td>${originCell(r, false)}</td><td class="num">${bytes(r.from_origin)}</td></tr>`;
 
 function drawOvFeed() {

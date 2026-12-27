@@ -158,6 +158,12 @@ again, because it got worse; the way back is not. A restart of the dashboard doe
 not end an event: until enough has been measured, the target keeps the problem it
 had.
 
+**User names.** Only where they are set up. How many addresses have a user now, and
+when they were last fetched. 30 minutes without a good answer is a warning, with the
+reason: until then a name may be the user of before. So is a clock of the other system
+that is more than 60 seconds from this one's: around a change of hands the wrong user
+could be shown. It asks nothing itself, and names no user.
+
 ### Every 10 minutes (`relay_minutes`)
 
 **Relay and direct rules.** Runs `setup-udp-relay.sh --check`, never without

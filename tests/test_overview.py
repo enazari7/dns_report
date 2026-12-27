@@ -234,15 +234,16 @@ def test_every_id_the_logs_account_page_asks_for_exists():
     page = (PACKAGE / "templates" / "activity.html").read_text(
         encoding="utf-8")
     part = (PACKAGE / "templates" / "_logs.html").read_text(encoding="utf-8")
-    script = (PACKAGE / "static" / "logs.js").read_text(encoding="utf-8")
+    script = "".join((PACKAGE / "static" / name).read_text(encoding="utf-8")
+                     for name in ("logs.js", "names.js"))
     have = set(re.findall(r'\bid="([\w-]+)"', page + part + script))
     wanted = set(re.findall(r"\$\('([\w-]+)'\)", script))
     assert len(wanted) > 30
     assert wanted - have == set()
-    # The shared formatter and what moves first, then the Logs place: nothing
-    # of the dashboard's own.
+    # The shared formatter, the users' names and what moves first, then the
+    # Logs place: nothing of the dashboard's own.
     assert re.findall(r'src="[^"]*/static/(\w+)\.js', page) == [
-        "common", "motion", "logs"]
+        "common", "names", "motion", "logs"]
     assert '{% include "_head.html" %}' in page
     assert '{% include "_logs.html" %}' in page
     index = (PACKAGE / "templates" / "index.html").read_text(
@@ -256,7 +257,8 @@ def test_every_link_into_logs_is_a_route_the_place_follows():
     js = {p.name: p.read_text(encoding="utf-8")
           for p in (PACKAGE / "static").glob("*.js")}
     follows = set(re.findall(r"what === '(\w+)'", js["logs.js"]))
-    assert follows == {"settings", "complaint", "ip", "domain", "q"}
+    assert follows == {"settings", "complaint", "ip", "domain", "user",
+                       "q"}
     made = set()
     for name, text in js.items():
         if name == "logs.js":
@@ -265,7 +267,8 @@ def test_every_link_into_logs_is_a_route_the_place_follows():
         made |= set(re.findall(r"logs(?:Href|Link)\('(\w+)'", text))
     assert made and made <= follows, made - follows
     # Every place the brief names links in.
-    assert "ipCell(r.client_ip)" in js["app.js"]          # traffic, ports
+    assert "ipCell(r.client_ip, beganAt(r))" in js["app.js"]   # Traffic
+    assert "ipCell(r.client_ip, NOW)" in js["app.js"]     # blocked ports
     assert "logsLink('domain'" in js["app.js"]            # Investigate
     assert "auditAgain(a)" in js["app.js"]                # History
     assert "goto: 'logs'" in js["overview.js"]        # Overview
@@ -329,7 +332,7 @@ def test_the_home_screen_app_opens_the_dashboard(client):
 def test_no_shipped_script_or_style_names_an_external_origin():
     files = [p for p in (PACKAGE / "static").iterdir()
              if p.suffix in (".js", ".css", ".webmanifest")]
-    assert len(files) == 16             # domains.js too, since 1.10.4
+    assert len(files) == 17             # names.js too, since 1.13.0
     for p in files:
         body = p.read_text(encoding="utf-8").replace(
             "https://api.telegram.org", "")     # a configured notifier target

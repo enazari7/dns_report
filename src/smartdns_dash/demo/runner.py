@@ -181,6 +181,7 @@ class Demo:
         self.bin = self.path("bin")
         self.clients, self.rate = clients, rate
         self.trouble, self.days = trouble, days
+        self.panel = None               # people.Panel, once it is asked
         self._proxy: subprocess.Popen | None = None
         self._halt = threading.Event()
         self._supervisor = threading.Thread(
@@ -297,6 +298,10 @@ class Demo:
         """Stands in for outbound.ask: the systems that this server asks are
         in the demo's own network, and that is not there."""
         from .. import outbound
+        from .people import PANEL, Panel
+        if url.startswith(PANEL + "/"):
+            self.panel = self.panel or Panel()
+            return outbound.Answer(*self.panel.answer(url))
         if url.startswith(REFERENCE):
             text = DOMAINS_TXT.replace("   # api\n", "\n").replace(
                 "eu.battle.net\n", "eu.battle.net\nus.battle.net\n"
@@ -311,11 +316,13 @@ class Demo:
         return outbound.Answer(204, {}, b"")
 
     def _seed_systems(self) -> None:
-        """Somebody of every role, a token of two systems, a webhook and a
-        reference server. What is made up here opens nothing: the demo listens
+        """Somebody of every role, a token of two systems, a webhook, a
+        reference server and a system that knows the users. What is made up here opens nothing: the demo listens
         on loopback, and those addresses are not there."""
         from .. import outbound, references, systems, users, webhooks
+        from ..ipnames.source import Names
         from ..store import Store
+        from .people import PANEL
         cfg = load(self.config)
         people = users.Users(cfg)
         for name, role in (("sara", "viewer"), ("night-shift", "viewer"),
@@ -339,6 +346,9 @@ class Demo:
                 "DEMO-DNS-A", REFERENCE,
                 "sd1_" + secrets.token_hex(4) + "_"
                 + secrets.token_urlsafe(32), by=USER)
+            names = Names(cfg)
+            names.set(names.wanted(PANEL, secrets.token_urlsafe(32)), USER)
+            names.step()        # so that the first page has them
         finally:
             store.close()
             outbound.ask = real

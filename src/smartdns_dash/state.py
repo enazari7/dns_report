@@ -49,6 +49,7 @@ from . import alerts as alertmod
 from .config import Config, copied_values
 from .config import page_warnings as cfgwarnings
 from .i18n import Msg
+from .ipnames.source import Names
 from .lastchange import LastChange
 from .sources import activation, listchanges, sysinfo
 from .sources import dnsdist as dd
@@ -376,6 +377,12 @@ class AppState:
         self.webhook = webhooks.Webhook(cfg, self.store, self.planned.now)
         self.certificate = certs.Served(cfg)
         self.references = references.References(cfg, self.store)
+        self.names = Names(cfg)
+        from .activity.search import low_priority
+        # A thread of its own, at the lowest priority: whoever waits for
+        # another system or for the disk keeps nobody else waiting.
+        self._names_pool = ThreadPoolExecutor(
+            1, "user-names", initializer=low_priority)
         self.restarts = RestartLog(self.store, read_only)
         # A command looks once, so it says at once what it could not find out.
         self.units = sysinfo.UnitWatch(1 if read_only
@@ -450,6 +457,7 @@ class AppState:
         self._ping_seen_lock = threading.Lock()
         self.health.ping_errors = self._ping_errors
         self.health.references = self.references
+        self.health.names = self.names
         self.health.ping_live = lambda: ping.live_of(self.pinger)
 
         # Port watcher
@@ -624,6 +632,7 @@ class AppState:
             asyncio.create_task(self._poll_peer_moved()),
             asyncio.create_task(self._poll_webhook()),
             asyncio.create_task(self._poll_references()),
+            asyncio.create_task(self._poll_names()),
         ]
         if self.cfg.health_enabled:
             self._tasks += [asyncio.create_task(self._poll_resources()),
@@ -642,6 +651,7 @@ class AppState:
     async def stop(self) -> None:
         self.trial.stop()
         self.webhook.stopping = True
+        self.names.stopping = True
         self.health.stop()
         self.store.end_run()
         await self._stop_collector()
@@ -656,6 +666,7 @@ class AppState:
                 pass
         self._tasks = []
         self._pool.shutdown(wait=False)
+        self._names_pool.shutdown(wait=False)
         self.portwatcher.stop()
         self.sampler.flush()
         self.store.close()
@@ -959,6 +970,19 @@ class AppState:
                 raise
             except Exception as exc:  # noqa: BLE001 - the next one may work
                 print(f"reference servers: {exc}", flush=True)
+
+    async def _poll_names(self) -> None:
+        while True:
+            try:
+                if self.names.due():
+                    await asyncio.get_running_loop().run_in_executor(
+                        self._names_pool, self.names.step)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - the next one may work
+                print(f"user names: {type(exc).__name__}: {exc}", flush=True)
+                await asyncio.sleep(60)
+            await asyncio.sleep(2)
 
     def look_at_tokens(self) -> None:
         """A token that has expired since the last look: its addresses have

@@ -18,6 +18,7 @@
       <span id="dbgMeta" class="meta"></span>
     </div>
     <p class="hint help-text hidden" id="helpDebug" data-i18n-html="dbg.help"></p>
+    <div id="dbgWho"></div>
   </div>
 
   <div class="split wide-first">
@@ -372,6 +373,7 @@
     </div>
     <p class="hint" data-i18n="traffic.notAccounting"></p>
     <p class="hint help-text hidden" id="helpTraffic" data-i18n="traffic.help"></p>
+    <div id="trWho"></div>
   </div>
   <div class="card">
     <h2 data-i18n="traffic.chartTitle">Bytes over time</h2>
@@ -732,6 +734,26 @@
       <div id="rfOut"></div>
     </div>
     {% if role != 'viewer' %}
+    <div class="card" id="nmCard">
+      <h2><span data-i18n="nm.title">User names</span> {{ help('helpNames') }}</h2>
+      <p class="hint help-text hidden" id="helpNames" data-i18n-html="nm.help"></p>
+      <div id="nmNow"></div>
+      <div id="nmAsk"></div>
+      <details class="pair" id="nmNew">
+        <summary id="nmNewWord" data-i18n="nm.add">Set it up</summary>
+        <form class="toolbar" id="nmForm" autocomplete="off">
+          <div class="field"><label for="nmUrl" data-i18n="nm.url">Base address</label>
+            <input id="nmUrl" type="text" size="30" dir="ltr" inputmode="url" autocomplete="off" placeholder="http(s)://panel.example.com" required></div>
+          <div class="field"><label for="nmToken" data-i18n="nm.token">Token made there</label>
+            <input id="nmToken" type="password" size="26" dir="ltr" autocomplete="off" spellcheck="false"></div>
+          <div class="field"><label for="nmPin" data-i18n="sy.pin">Certificate fingerprint</label>
+            <input id="nmPin" type="text" size="34" dir="ltr" autocomplete="off" spellcheck="false" data-i18n-ph="sy.pinPh"></div>
+          <button type="button" id="nmTest" data-i18n="nm.test">Test</button>
+          <button class="primary" id="nmSet" data-i18n="nm.set">Test and save</button>
+        </form>
+      </details>
+      <div id="nmOut"></div>
+    </div>
     <div class="card">
       <h2><span data-i18n="wh.title">Webhook for alerts</span> {{ help('helpHook') }}</h2>
       <p class="hint help-text hidden" id="helpHook" data-i18n="wh.help"></p>

@@ -26,6 +26,7 @@ from . import settings
 from .auth import MAX_PASSWORD
 from .config import Config
 from .i18n import M, Msg
+from .ipnames import table as ipnames
 
 UNIT = "smartdns-dashboard"
 MIN_PASSWORD = 8
@@ -163,6 +164,10 @@ def forget(cfg: Config) -> list[str]:
                           ("peer-test.json", "peer-compared.json",
                            "peer-told.json", "last-change.json",
                            "signed-out.json",
+                           # who used which address, and when
+                           *(ipnames.FILE + s for s in ipnames.SIDES),
+                           *(ipnames.FILE + ".damaged" + s
+                             for s in ipnames.SIDES),
                            os.path.join("update", "state.json")))
               if os.path.isfile(p)]
     # How the original's updates went: they would be told as this server's.

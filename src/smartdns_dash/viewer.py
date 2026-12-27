@@ -61,7 +61,7 @@ CLIENT_KEYS = frozenset({"client_ip", "client", "clients", "watched_clients",
 # not what.
 QUIET_ACTIONS = ("settings:access", "firewall", "reconfigure", "user:",
                  "logs-account", "token:", "webhook:", "reference:",
-                 "peer-api")
+                 "names:", "peer-api")
 # In the diff of any other row: a pairing puts the other server on the list.
 _ACCESS_LINE = re.compile(
     r"^[-+](?:\[\w+\]\s*)?(?:allow_ips|forwarded_allow_ips|added_allow)\b.*$\n?",

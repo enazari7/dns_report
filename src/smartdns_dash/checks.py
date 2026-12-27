@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from . import i18n, resources
 from .config import Config
 from .i18n import M, Msg
+from .ipnames import source
 from .sources import dnsdist as dd
 from .sources import domains as dom
 from .sources import suggest, sysinfo
@@ -111,6 +112,8 @@ class Look:
     ping_live: dict = field(default_factory=dict)
     # (name, how the last comparison went) of each reference server
     references: list[tuple[str, Msg]] = field(default_factory=list)
+    # how the user names come in (ipnames/source.py health())
+    names: dict | None = None
     # the problems that its last run that could tell has found, as stored
     standing: list[dict] = field(default_factory=list)
 
@@ -1901,6 +1904,73 @@ def references(look: Look) -> Result:
                   details=lines if len(lines) > 1 else [], level="ok")
 
 
+def user_names(look: Look) -> Result:
+    """Do the names of the users come in? The numbers and our own words: no
+    name, and nothing of what the other system says."""
+    n = look.names
+    if not n:
+        return skipped("User names are not set up.",
+                       "نام کاربرها تنظیم نشده است.")
+    ok, why = n.get("ok"), source.WHY.get(n.get("why") or "")
+    because = (f": {why['en']}", f": {why['fa']}") if why else ("", "")
+    problems, details = [], []
+    age = look.now - (ok or n["since"])
+    mins = max(0, round(age / 60))
+    if age > source.LATE_S:
+        problems.append(Problem(
+            "late", "warning", "user names",
+            M(f"The names of the users have not come for {mins} minutes"
+              f"{because[0]}. What is shown may be the user of before.",
+              f"{i18n.fa(mins)} دقیقه است که نام کاربرها نیامده{because[1]}. "
+              "شاید چیزی که نشان داده می‌شود کاربر قبلی باشد."),
+            M(f"no user names for {mins} min",
+              f"{i18n.fa(mins)} دقیقه بدون نام کاربر"),
+            fix="smartdns-dashboard api names test"))
+    apart = n.get("apart")
+    if apart is not None and abs(apart) > source.MOST_APART_S:
+        s = round(abs(apart))
+        problems.append(Problem(
+            "clock", "warning", "user names",
+            M(f"The clock of the system that the user names come from and "
+              f"this server's are {s} seconds apart. Around the time that "
+              "an address changes hands, the wrong user may be shown.",
+              f"ساعت سیستمی که نام کاربرها از آن می‌آید با ساعت این سرور "
+              f"{i18n.fa(s)} ثانیه فرق دارد. نزدیک لحظه‌ای که یک آدرس دست به "
+              "دست می‌شود شاید کاربر اشتباهی نشان داده شود."),
+            M(f"clocks {s} s apart", f"{i18n.fa(s)} ثانیه اختلاف ساعت"),
+            fix="timedatectl"))
+    if ok is None:
+        fine = M("The user names have not come yet" + because[0] + ".",
+                 "نام کاربرها هنوز نیامده" + because[1] + ".")
+    else:
+        when = i18n.at(ok)
+        fine = M(f"{n['ips']} addresses have a user now; last fetched at "
+                 f"{when['en']}, {mins} minutes ago"
+                 + ("; older ones are still coming in" if n.get("behind")
+                    else "") + ".",
+                 f"الان {i18n.fa(n['ips'])} آدرس کاربر دارد؛ آخرین دریافت ساعت "
+                 f"{when['fa']}، {i18n.fa(mins)} دقیقه پیش"
+                 + ("؛ قدیمی‌ترها هنوز در راه‌اند" if n.get("behind") else "")
+                 + ".")
+        if problems:
+            details.append(fine)
+    if note := source.LIST_NOTES.get(n.get("list") or ""):
+        details.append(note)
+    if skipped_ := (n.get("skipped") or {}).get("n"):
+        details.append(M(
+            f"{skipped_} rows did not have the shape that was agreed and "
+            "were left out.",
+            f"{i18n.fa(skipped_)} ردیف به شکلی که قرار بود نبود و کنار گذاشته "
+            "شد."))
+    if cut := (n.get("trimmed") or {}).get("n"):
+        details.append(M(
+            f"The file of the names had reached its limit: the {cut} oldest "
+            "rows were deleted.",
+            f"فایل نام‌ها به حد خودش رسیده بود: {i18n.fa(cut)} ردیف قدیمی پاک "
+            "شد."))
+    return _judged(problems, fine, details)
+
+
 # ----------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -1932,4 +2002,5 @@ CHECKS = (
     Check("ping", ping, "fast"),
     Check("warnings", warnings, "slow"),
     Check("references", references, "slow"),
+    Check("names", user_names, "fast"),     # only when they are set up
 )

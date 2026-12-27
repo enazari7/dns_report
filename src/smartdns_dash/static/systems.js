@@ -1,5 +1,6 @@
 /* Settings > Users and API, and Settings > Other systems: who may sign in,
- * the tokens of other systems, the webhook and the reference servers; and
+ * the tokens of other systems, the webhook, the reference servers and where
+ * the user names come from; and
  * "Compare with a reference server" in Compare servers.
  *
  * Every rule here is the server's. A list is drawn again when it changes, a
@@ -9,13 +10,13 @@
  */
 'use strict';
 
-const SY = { users: null, tokens: null, hook: null, refs: null };
+const SY = { users: null, tokens: null, hook: null, refs: null, names: null };
 /* What each card says of the last thing done in it: () => html, so that it is
    in the right language after a change of that. */
-const SY_SAID = { us: null, tk: null, wh: null, rf: null };
+const SY_SAID = { us: null, tk: null, wh: null, rf: null, nm: null };
 /* A token or a secret stays while something else is done in its card:
    key => html, for each card. */
-const SY_ONCE = { us: new Map(), tk: new Map(), wh: new Map(), rf: new Map() };
+const SY_ONCE = { us: new Map(), tk: new Map(), wh: new Map(), rf: new Map(), nm: new Map() };
 /* The question that waits for its answer: { card, html(), go(), yes, back } */
 let SY_ASK = null;
 
@@ -40,7 +41,7 @@ function onceHtml(words, secret, key) {
     <button type="button" class="ghost" data-once="${esc(key)}">${t('sy.close')}</button></div></div>`;
 }
 /* Where each card is. */
-const SY_HOME = { us: 'users', tk: 'users', wh: 'systems', rf: 'systems' };
+const SY_HOME = { us: 'users', tk: 'users', wh: 'systems', rf: 'systems', nm: 'systems' };
 /** `left`: what is said instead if the place was left before the answer came: a
  *  secret does not wait there for whoever comes next. */
 function sayOnce(card, key, words, secret, left) {
@@ -75,7 +76,7 @@ function backFrom(a) {
   to.focus({ preventScroll: true });
 }
 function drawAsk() {
-  ['us', 'tk', 'wh', 'rf'].forEach((card) => {
+  ['us', 'tk', 'wh', 'rf', 'nm'].forEach((card) => {
     const box = $(`${card}Ask`);
     if (!box) return;
     const a = SY_ASK && SY_ASK.card === card ? SY_ASK : null;
@@ -435,6 +436,91 @@ if ($('rfForm')) {
   });
 }
 
+/* ================= user names ================= */
+function drawNames() {
+  const box = $('nmNow'), n = SY.names;
+  if (!box || !n) return;
+  $('nmNewWord').textContent = t(n.set ? 'nm.other' : 'nm.add');
+  $('nmToken').placeholder = n.set ? t('nm.keepToken') : '';
+  const f = n.failed, l = n.list;
+  const notes = (n.trouble ? alertBox('error', esc(n.trouble)) : '')
+    + (f && n.on ? alertBox('warn', t('nm.failing', { t: when(f.since), w: esc(msg(f.why)) })) : '')
+    + (l && l.note && n.on ? alertBox('info', t('nm.list', { t: when(l.ts), w: esc(l.why ? msg(l.why) : msg(l.words)) })) : '')
+    + (n.skipped && n.on ? alertBox('info', t('nm.skipped', { n: n.skipped.n })) : '')
+    + (!n.on && n.stored ? alertBox('info', `${t('nm.stored', { s: bytes(n.bytes) })}
+      <button type="button" class="danger" data-nm="forget">${t('nm.forget')}</button>`) : '');
+  const box2 = (key, on) => `<label class="check"><input type="checkbox" data-nm-box="${key}" ${on ? 'checked' : ''}><span>${t(key === 'on' ? 'nm.onoff' : 'nm.viewers')}</span></label>`;
+  patch(box, !n.set ? `<p class="hint">${t('nm.none')}</p>${notes}` : `<dl class="kv">
+      <dt>${t('nm.url')}</dt><dd>${mono(n.url)}</dd>
+      ${n.pin ? `<dt>${t('sy.pin')}</dt><dd>${mono(n.pin)}</dd>` : ''}
+      <dt>${t('nm.fetched')}</dt><dd>${n.ok ? when(n.ok) : t('wh.notYet')}${n.behind ? ` · ${t('nm.behind')}` : ''}</dd>
+      <dt>${t('nm.ips')}</dt><dd>${num(n.ips)}</dd>
+      <dt>${t('nm.size')}</dt><dd>${esc(bytes(n.bytes))}</dd></dl>
+    ${box2('on', n.on)}${box2('viewers', n.viewers)}${notes}
+    <div class="btn-line"><button type="button" data-nm="test">${t('nm.test')}</button>
+      <button type="button" data-nm="remove" class="danger">${t('us.remove')}</button></div>`);
+}
+/** Each step of a test, in the order it was taken. */
+const nameSteps = (steps) => alertBox(steps.every((s) => s.ok) ? 'ok' : 'warn', `<div class="nm-steps">${steps.map((s) =>
+  `<div><strong>${s.ok ? '✓' : '✕'} ${t('nm.s.' + s.what)}:</strong> ${esc(msg(s.said))}</div>`).join('')}</div>`);
+async function namesDo(what, body) {
+  const { steps, ...now } = await post(`/api/settings/names/${what}`, body);
+  SY.names = now;
+  drawNames();
+  if (what !== 'test') loadStatus();        // the page begins, or stops, to show them
+  return steps;
+}
+if ($('nmNow')) {
+  const typed = () => ({ url: $('nmUrl').value.trim(), token: $('nmToken').value.trim(), pin: $('nmPin').value.trim() });
+  const asked = async (what, body, buttons, then) => {
+    buttons.forEach((b) => { b.disabled = true; });
+    sayIn('nm', () => stateHtml('loading', t('nm.asking')));
+    try {
+      const steps = await namesDo(what, body);
+      sayIn('nm', () => (what === 'set' ? savedBox(t('nm.saved')) : '') + nameSteps(steps));
+      if (then) then();
+    } catch (err) { wrongIn('nm', err); }
+    buttons.forEach((b) => { b.disabled = false; });
+  };
+  const forget = () => askFirst('nm', () => t('nm.askForget'), async () => {
+    await namesDo('forget');
+    sayIn('nm', () => savedBox(t('nm.forgotten')));
+  }, () => t('nm.forget'));
+  $('nmNow').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-nm]');
+    if (!b) return;
+    if (b.dataset.nm === 'test') asked('test', {}, [b]);
+    if (b.dataset.nm === 'forget') forget();
+    if (b.dataset.nm === 'remove') {
+      askFirst('nm', () => t('nm.askRemove', { u: mono(SY.names.url) }), async () => {
+        await namesDo('remove', {});
+        sayIn('nm', () => savedBox(t('nm.removed')));
+        if (SY.names.stored) setTimeout(forget);
+      }, () => t('us.remove'));
+    }
+  });
+  $('nmNow').addEventListener('change', async (e) => {
+    const box = e.target.closest('input[data-nm-box]');
+    if (!box) return;
+    const key = box.dataset.nmBox, on = box.checked;
+    const go = async () => {
+      await namesDo('switch', { [key]: on });
+      sayIn('nm', () => savedBox(t('set.saved')));
+      if (key === 'on' && !on && SY.names.stored) setTimeout(forget);
+    };
+    if (key === 'on' && !on) { box.checked = true; askFirst('nm', () => t('nm.askOff'), go, () => t('nm.off')); return; }
+    try { await go(); } catch (err) { box.checked = !on; wrongIn('nm', err); }
+  });
+  $('nmTest').addEventListener('click', () => { if ($('nmForm').reportValidity()) asked('test', typed(), [$('nmTest'), $('nmSet')]); });
+  $('nmForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    asked('set', typed(), [$('nmTest'), $('nmSet')], () => {
+      ['nmUrl', 'nmToken', 'nmPin'].forEach((id) => { $(id).value = ''; });
+      $('nmNew').open = false;
+    });
+  });
+}
+
 /* ================= reading them ================= */
 async function readInto(what, path, box, draw, pickOut = (d) => d) {
   const current = asking('sy-' + what);
@@ -451,10 +537,11 @@ async function readInto(what, path, box, draw, pickOut = (d) => d) {
 const loadUsers = () => readInto('users', '/api/settings/users', 'usList', drawUsers);
 const loadTokens = () => readInto('tokens', '/api/settings/tokens', 'tkList', drawTokens);
 const loadHook = () => readInto('hook', '/api/settings/webhook', 'whNow', drawHook);
+const loadNames = () => readInto('names', '/api/settings/names', 'nmNow', drawNames);
 const loadRefs = () => readInto('refs', '/api/references', 'rfList', drawRefs, (d) => d.references);
 
 function drawSystems() {
-  drawUsers(); drawTokens(); drawHook(); drawRefs(); drawAsk();
+  drawUsers(); drawTokens(); drawHook(); drawRefs(); drawNames(); drawAsk();
   Object.keys(SY_SAID).forEach(drawSaid);
   if (LAST_REF) $('refOut').innerHTML = compareHtml(LAST_REF);
 }
@@ -467,7 +554,7 @@ function openedSystems(tab) {
   SY_ASK = null;
   drawAsk();
   if (tab === 'users') { loadUsers(); loadTokens(); }
-  if (tab === 'systems') { loadRefs(); if (!READONLY) loadHook(); }
+  if (tab === 'systems') { loadRefs(); if (!READONLY) { loadHook(); loadNames(); } }
   if (tab === 'peer') loadRefs();
 }
 document.addEventListener('sd:tab', (e) => openedSystems(e.detail));

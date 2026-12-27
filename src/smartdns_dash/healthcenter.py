@@ -38,6 +38,7 @@ from .checks import (
 )
 from .config import Config
 from .i18n import M, Msg
+from .ipnames.source import Names
 from .references import References
 from .sources import dnsdist
 from .sources.dnsdist import DnsdistConsole
@@ -117,6 +118,7 @@ class HealthCenter:
         self.ping_errors: Callable[[], dict] = dict
         self.ping_live: Callable[[], dict] = dict
         self.references = References(cfg, store)
+        self.names = Names(cfg)
 
     def rename_ping_keys(self) -> None:
         """What a version before 1.9.5 left: an event that is open is not
@@ -137,8 +139,9 @@ class HealthCenter:
 
     # -- which, and when -----------------------------------------------
     def checks(self) -> list[Check]:
-        """Those that fit this server's role."""
-        return [c for c in CHECKS if c.role in ("", self.cfg.health_role)]
+        """Those that fit this server's role, and what is set up here."""
+        return [c for c in CHECKS if c.role in ("", self.cfg.health_role)
+                and (c.id != "names" or self.names.on())]
 
     def interval(self, every: str) -> float:
         return 60.0 * getattr(self.cfg, f"health_{every}_minutes")
@@ -279,7 +282,9 @@ class HealthCenter:
                     self.watched, self.applied_at(), self.explained,
                     ping_errors=self.ping_errors(),
                     ping_live=self.ping_live(), standing=_standing(old),
-                    references=self.references.said())
+                    references=self.references.said(),
+                    names=self.names.health() if check.id == "names"
+                    else None)
         try:
             result = check.look(look)
         except Stopped:

@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -1175,6 +1176,9 @@ def test_nothing_but_reading_commands_is_ever_started(
         machine.say(CHECK, "WRONG", rc=1)
         machine.timers = {"provider-downloads": "enabled"}
     center.cfg.health_role = "dns-psn-direct"
+    center.names = SimpleNamespace(on=lambda: True, health=lambda: {
+        "since": time.time(), "ok": None if broken else time.time(),
+        "ips": 3, "apart": 0.0})
     checks_run = center.checks()
     assert len(checks_run) == len(checks.CHECKS)
     center.run()
