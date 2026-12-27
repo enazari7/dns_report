@@ -91,9 +91,11 @@ def _standing(r: dict) -> list[dict]:
 class HealthCenter:
     def __init__(self, cfg: Config, store, sampler: resources.Sampler,
                  watched: frozenset = frozenset(),
-                 applied_at: Callable[[], float] = lambda: 0.0):
+                 applied_at: Callable[[], float] = lambda: 0.0,
+                 explained: Callable[[float], bool] = lambda t: False):
         self.cfg, self.store, self.sampler = cfg, store, sampler
         self.watched, self.applied_at = watched, applied_at
+        self.explained = explained
         self.commands = Quiet()
         self.console = DnsdistConsole(cfg.console, cfg.dnsdist_key, timeout=5,
                                       run=self.commands.run)
@@ -274,7 +276,7 @@ class HealthCenter:
         began = time.monotonic()
         look = Look(self.cfg, self.commands.run, self.console, self.sampler,
                     self.errors, self._ask, old.get("data") or {},
-                    self.watched, self.applied_at(),
+                    self.watched, self.applied_at(), self.explained,
                     ping_errors=self.ping_errors(),
                     ping_live=self.ping_live(), standing=_standing(old),
                     references=self.references.said())
@@ -393,7 +395,8 @@ class HealthCenter:
                         for lang in i18n.LANGS)),
                     parts=[{"key": p["key"], "severity": p["severity"],
                             "grade": p.get("grade", 0),
-                            "detail": p["detail"], "short": _short(p)}
+                            "detail": p["detail"], "short": _short(p),
+                            **({"peak": p["peak"]} if p.get("peak") else {})}
                            for p in found],
                     seen=str(_decided_at(r) or "")))
         return out

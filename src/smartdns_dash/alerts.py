@@ -157,10 +157,14 @@ def rule_dns_unanswered(status: dict) -> list[Finding]:
 
 
 def rule_restarts(status: dict, per_hour: int = 3,
-                  planned: dict | None = None) -> list[Finding]:
+                  planned: dict | None = None,
+                  explained: Callable[[float], bool] = lambda t: False,
+                  by_list: frozenset[str] = frozenset()) -> list[Finding]:
     """A service that somebody or something keeps restarting. systemd calls
     each restart a success, so nothing else would mention it. `planned`: the
-    last planned work, if it is over."""
+    last planned work, if it is over. `explained`: does a change of the list
+    explain a restart at that time, of the units that such a change restarts,
+    `by_list`?"""
     out = []
     for sv in status.get("services") or []:
         unit, times = sv.get("unit", "?"), sv.get("restart_times") or []
@@ -168,6 +172,8 @@ def rule_restarts(status: dict, per_hour: int = 3,
             # Somebody did that on purpose, and it is over.
             times = [t for t in times
                      if not planned["started"] <= t <= planned["ended"]]
+        if unit in by_list:
+            times = [t for t in times if not explained(t)]
         n = len(times)
         if per_hour <= 0 or n < per_hour:
             continue
@@ -193,8 +199,9 @@ def rule_restarts(status: dict, per_hour: int = 3,
 
 
 def rule_config_stale(status: dict) -> list[Finding]:
+    """`settling`: a change that somebody is just making (state.py)."""
     st = status.get("staleness") or {}
-    if not st.get("stale"):
+    if not st.get("stale") or st.get("settling"):
         return []
     unit = st.get("unit", "?")
     lag = int(st.get("lag_s") or 0)
@@ -576,12 +583,15 @@ def evaluate(status: dict, rate_info: dict,
              peer_diff: dict | None = None,
              problem_threshold: float = 0.25,
              restarts_per_hour: int = 3,
-             planned: dict | None = None) -> list[Finding]:
+             planned: dict | None = None,
+             explained: Callable[[float], bool] = lambda t: False,
+             by_list: frozenset[str] = frozenset()) -> list[Finding]:
     """Run every rule. Returns all currently-true conditions."""
     findings: list[Finding] = []
     findings += rule_services_down(status)
     findings += rule_dns_unanswered(status)
-    findings += rule_restarts(status, restarts_per_hour, planned)
+    findings += rule_restarts(status, restarts_per_hour, planned, explained,
+                              by_list)
     findings += rule_config_stale(status)
     findings += rule_console_unreachable(status)
     findings += rule_allowlist_issues(status)

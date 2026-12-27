@@ -31,7 +31,7 @@ from .config import Config
 from .i18n import M, Msg
 from .sources import dnsdist as dd
 from .sources import domains as dom
-from .sources import sysinfo
+from .sources import suggest, sysinfo
 from .sources.sniproxy_log import Tailer
 
 UNITS = ("dnsdist", "unbound", "sniproxy", "sniproxy-extra")
@@ -73,6 +73,9 @@ class Problem:
     # Of one severity there can be worse and better reasons: a higher one is
     # told again (see Store.open_event). 0: all the same.
     grade: int = 0
+    # How bad it is now: {of: what is measured, value, said: Msg}. The worst
+    # of an event is kept in it (Store.open_event). None: no such number.
+    peak: dict | None = None
 
 
 @dataclass
@@ -98,6 +101,8 @@ class Look:
     # units whose state is watched, and reported, every few seconds anyway
     watched: frozenset = frozenset()
     applied_at: float = 0.0             # last change made in the dashboard
+    # does a change of the list, from anywhere, explain a start at that time?
+    explained: Callable[[float], bool] = lambda t: False
     now: float = field(default_factory=time.time)
     pause: Callable = time.sleep
     # why a ping target cannot be asked at all, by its key
@@ -155,6 +160,11 @@ def _ask(look: Look, cmd: list[str], timeout: float = 20,
 def _n(x: float) -> str:
     """A number in a Persian sentence."""
     return i18n.fa(f"{x:g}")
+
+
+def _n_str(text: str) -> str:
+    """The same, of one that is written already."""
+    return i18n.fa(text.replace(".", "٫"))
 
 
 def _ltr(text: str) -> str:
@@ -240,12 +250,18 @@ def services(look: Look) -> Result:
         n, at = len(recent), i18n.at(recent[-1])
         # A change of the allow-list from here restarts it on purpose.
         own = all(abs(t - look.applied_at) < 120 for t in recent)
+        # Or from a shell, on the list or on what is made of it.
+        work = not own and all(
+            abs(t - look.applied_at) < 120 or look.explained(t)
+            for t in recent)
         problems.append(Problem(
-            "dnsdist_restart", "info" if own else "warning", "dnsdist",
+            "dnsdist_restart", "info" if own or work else "warning",
+            "dnsdist",
             M(f"dnsdist was restarted {n} time(s) in the last 10 minutes, "
               f"last at {at['en']}. "
               + ("A change made in this dashboard does that." if own
-                 else "For about a minute after each start, while its "
+                 else "The domain list or the config made of it was changed "
+                 "just before: somebody is working on it." if work else "For about a minute after each start, while its "
                  "ExecStartPost scripts run, dnsdist already answers but its "
                  "runtime rules are not in place yet: clients can get wrong "
                  "answers then, such as this server's own address for a name "
@@ -253,7 +269,9 @@ def services(look: Look) -> Result:
               f"dnsdist در ۱۰ دقیقهٔ گذشته {i18n.fa(n)} بار ری‌استارت شده، آخرین "
               f"بار ساعت {at['fa']}. "
               + ("تغییری که از همین داشبورد اعمال شود همین کار را می‌کند."
-                 if own else "تا حدود یک دقیقه بعد از هر بار راه‌افتادن، "
+                 if own else "لیست دامنه‌ها یا کانفیگی که از آن ساخته می‌شود "
+                 "درست قبل از آن عوض شده: کسی دارد رویش کار می‌کند."
+                 if work else "تا حدود یک دقیقه بعد از هر بار راه‌افتادن، "
                  "وقتی اسکریپت‌های ExecStartPost اجرا می‌شوند، dnsdist جواب "
                  "می‌دهد ولی هنوز قاعده‌های زمان اجرایش اعمال نشده‌اند: در این "
                  "مدت ممکن است کلاینت‌ها جواب غلط بگیرند، مثلاً آدرس خود همین "
@@ -618,9 +636,20 @@ ERROR_WORDS = {
 }
 
 
+# At the start of a line of sniproxy's own log.
+_STAMP = re.compile(r"^\S*\d[\d:. TZ+-]*(?:\S+\[\d+\]:)?\s*")
+KINDS_KEPT = 50
+
+
 def error_kind(line: str, source: str = "") -> dict:
-    return {"kind": next((kind for kind, rx in ERROR_KINDS
-                          if rx.search(line)), "other")}
+    kind = next((kind for kind, rx in ERROR_KINDS if rx.search(line)), "other")
+    if kind != "other":
+        return {"kind": kind}
+    # What is quoted came from a client, like the addresses.
+    what = re.sub(r"\"[^\"]*\"|'[^']*'|\[?[0-9a-f]*:[0-9a-f:.]*:[0-9a-f:.]*\]?",
+                  "*", _STAMP.sub("", line.strip(), count=1), flags=re.I)
+    return {"kind": kind,
+            "what": re.sub(r"\*(?:[*:]*\*)", "*", alike(what))[:120]}
 
 
 def error_log_path(conf: str) -> str | None:
@@ -645,13 +674,16 @@ class ErrorCounter:
         self._tails: dict[str, Tailer] = {}
         self._until: dict[str, float] = {}
         self._parts: dict[str, list[tuple[float, float, Counter]]] = {}
+        # What is behind "something else", of the same parts.
+        self._others: dict[str, list[tuple[float, Counter]]] = {}
 
     def count(self, path: str, now: float) -> tuple[Counter, float] | None:
         """What was logged in about the last five minutes, and in how many
         seconds exactly. None the first time: counting starts there."""
         tail = self._tails.setdefault(path, Tailer(path, parse=error_kind))
         since = self._until.get(path)
-        found = Counter(r["kind"] for r in tail.read_new())
+        new = tail.read_new()
+        found = Counter(r["kind"] for r in new)
         if tail.error:
             raise OSError(tail.error)
         self._until[path] = now
@@ -661,7 +693,17 @@ class ErrorCounter:
         parts = [p for p in self._parts.get(path, ())
                  if p[1] > now - self.WINDOW_S] + [(since, now, found)]
         self._parts[path] = parts
+        others = Counter(r["what"] for r in new if r.get("what"))
+        self._others[path] = [
+            o for o in self._others.get(path, ()) if o[0] >= parts[0][1]
+        ] + [(now, Counter(dict(others.most_common(KINDS_KEPT))))]
         return (sum((c for _, _, c in parts), Counter()), now - parts[0][0])
+
+    def others(self, path: str, most: int = 3) -> list[tuple[str, int]]:
+        """The most frequent kinds behind "something else" in what count()
+        has just told, without any address or name."""
+        return sum((c for _, c in self._others.get(path, ())),
+                   Counter()).most_common(most)
 
 
 def sniproxy_errors(look: Look) -> Result:
@@ -702,6 +744,8 @@ def sniproxy_errors(look: Look) -> Result:
                     f"{unit}: {kinds[kind]} in {mins} min: {word['en']}",
                     f"{unit}: {i18n.fa(kinds[kind])} در {i18n.fa(mins)} دقیقه: "
                     f"{word['fa']}"))
+        details += [f"{unit}: {n}x {what}"
+                    for what, n in look.errors.others(path)]
         if kinds["origin"] * 300 / secs >= cfg.health_sniproxy_errors:
             problems.append(Problem(
                 f"origin:{unit}", "warning", unit,
@@ -1133,46 +1177,187 @@ def unbound_stamp(watch: dict) -> list:
     return out
 
 
+# The counters are compared over about so long, whatever the interval is: on a
+# quiet server a few minutes are a handful of queries.
+COMPARED_S = 600
+
+
+def _counters(text: str, now: float) -> dict | None:
+    """What of `stats_noreset` is compared. `up`: since when unbound runs."""
+    total = dict(re.findall(r"^(?:total\.)?([\w.]+)=([\d.]+)$", text, re.M))
+    if "num.cachemiss" not in total:
+        return None
+
+    def count(key: str) -> int:
+        return int(float(total.get(key, 0)))
+    return {"at": now, "up": float(total.get("time.up", 0)),
+            "queries": count("num.queries"),
+            "exceeded": count("requestlist.exceeded"),
+            # unbound 1.23 and later count these on their own.
+            "own": {k: count(k) for k in ("num.queries_discard_timeout",
+                                          "num.queries_wait_limit")
+                    if k in total},
+            "cachemiss": count("num.cachemiss"),
+            "users": count("requestlist.current.user"),
+            "all": count("requestlist.current.all"),
+            "wait": float(total.get("recursion.time.avg", 0))}
+
+
+def _same_run(old: dict, new: dict) -> bool:
+    """Has unbound been running since, with the same counters? They start
+    again with it, and with its config read again."""
+    try:
+        return (new["at"] > old["at"]
+                and new["queries"] >= old["queries"]
+                and new["exceeded"] >= old["exceeded"]
+                and (not new["up"]
+                     or new["up"] + 5 >= new["at"] - old["at"]))
+    except (KeyError, TypeError):           # of another version
+        return False
+
+
+def _share(old: dict, new: dict) -> float:
+    """Of the queries between two looks, how many percent of the answers
+    were late or dropped."""
+    queries = new["queries"] - old["queries"]
+    return min(100.0, 100 * (new["exceeded"] - old["exceeded"]) / queries
+               ) if queries else 0.0
+
+
+def _capacity(look: Look) -> int | None:
+    """How many queries of clients may wait in unbound at once, over all its
+    threads. None: it did not say."""
+    got = []
+    for option in ("num-queries-per-thread", "num-threads"):
+        text, why = _ask(look, ["unbound-control", "get_option", option])
+        if why or not re.fullmatch(r"\d+", text.strip()):
+            return None
+        got.append(max(1, int(text)))
+    return got[0] * got[1]
+
+
 def unbound_stats(look: Look) -> Result:
-    """`stats_noreset`, never `stats`: that one sets the counters to zero."""
+    """`stats_noreset`, never `stats`: that one sets the counters to zero.
+
+    Two different things: answers that came too late or not at all, from what
+    was counted in the last ten minutes, and how full the queue is now. What
+    counts for the limit of the queue is requestlist.current.user; .all also
+    has unbound's own questions, which take no place in it."""
     if shutil.which("unbound-control") is None:
         return skipped("unbound is not installed here.",
                        "unbound اینجا نصب نیست.")
+    cfg = look.cfg
     text, why = _ask(look, ["unbound-control", "stats_noreset"])
     if why:
+        why.data = look.previous
         return why
-    total = dict(re.findall(r"^total\.([\w.]+)=([\d.]+)$", text, re.M))
-    if "num.cachemiss" not in total:
-        return _failed("unbound-control", text)
-    dropped = int(float(total.get("requestlist.exceeded", 0)))
-    wait = float(total.get("recursion.time.avg", 0))
-    before = look.previous.get("exceeded")
-    # The counters start again with unbound.
-    new = (0 if before is None else dropped - before if dropped >= before
-           else dropped)
-    problems = []
-    if new:
-        problems.append(Problem(
-            "exceeded", "warning", "unbound",
-            M(f"unbound dropped {new} queries since the last look, because "
-              "too many were waiting for an answer.",
-              f"unbound از بررسی قبلی {i18n.fa(new)} پرس‌وجو را رها کرده، چون "
-              "تعداد زیادی منتظر جواب بودند."),
-            M(f"{new} queries dropped", f"{i18n.fa(new)} پرس‌وجو رها شده"),
-            needs=2,
-            fix="unbound-control stats_noreset "
-                "| grep -E 'requestlist|recursion'"))
-    ms = f"{wait * 1000:.0f}"
+    now = _counters(text, look.now)
+    if now is None:
+        return _failed("unbound-control", text, data=look.previous)
+    looks = [x for x in look.previous.get("looks") or ()
+             if _same_run(x, now)]
+    # The newest that is old enough. After a break it may be very old: then
+    # nothing is known of these ten minutes.
+    old_enough = [x for x in looks
+                  if COMPARED_S * 0.9 <= now["at"] - x["at"]
+                  <= max(2 * COMPARED_S, 150 * cfg.health_fast_minutes)]
+    base = old_enough[-1] if old_enough else None
+    # Two looks five minutes apart share five of their ten minutes: a short
+    # burst in those would be found by both. So it has to go on, too.
+    lately = next((x for x in reversed(looks)
+                   if now["at"] - x["at"] >= COMPARED_S / 4), base)
+    kept = [x for x in looks if base is None or x["at"] >= base["at"]]
+    data = {"looks": [*kept[-60:], now]}
+
+    problems: list[Problem] = []
+    if base:
+        queries = now["queries"] - base["queries"]
+        late = now["exceeded"] - base["exceeded"]
+        mins = max(1, round((now["at"] - base["at"]) / 60))
+        percent = _share(base, now)
+        share = f"{percent:.2f}".rstrip("0").rstrip(".")
+        said = M(f"{share}% of the answers late or dropped",
+                 f"{_n_str(share)}٪ جواب‌ها دیر یا رها شده")
+        counted = [M(
+            f"requestlist.exceeded: {late} more in {mins} minutes, of "
+            f"{queries} queries",
+            f"{i18n.ltr('requestlist.exceeded')}: {i18n.fa(late)} تا بیشتر در "
+            f"{i18n.fa(mins)} دقیقه، از {i18n.fa(queries)} پرس‌وجو")]
+        counted += [M(
+            f"{k}: {n - base['own'].get(k, n)} more in {mins} minutes",
+            f"{i18n.ltr(k)}: {i18n.fa(n - base['own'].get(k, n))} تا بیشتر در "
+            f"{i18n.fa(mins)} دقیقه") for k, n in now["own"].items()]
+        if (percent > cfg.health_unbound_late_percent
+                and late >= cfg.health_unbound_late_min
+                and _share(lately, now) > cfg.health_unbound_late_percent):
+            problems.append(Problem(
+                "late", "warning", "unbound",
+                M(f"unbound counted {late} late or dropped answers in the "
+                  f"last {mins} minutes, {share}% of {queries} queries. "
+                  + ("Those that came too late are counted on their own "
+                     "here, see the details of this check."
+                     if now["own"] else
+                     "Depending on its version, unbound also counts answers "
+                     "here that came later than discard-timeout: the queue "
+                     "need not have been full."),
+                  f"unbound در {i18n.fa(mins)} دقیقهٔ گذشته {i18n.fa(late)} جواب "
+                  f"دیر یا رهاشده شمرده، {_n_str(share)}٪ از "
+                  f"{i18n.fa(queries)} پرس‌وجو. "
+                  + ("آن‌هایی که دیر رسیده‌اند اینجا جدا شمرده می‌شوند؛ جزئیات "
+                     "همین بررسی را ببین." if now["own"] else
+                     "بسته به نسخه، unbound جواب‌هایی را هم که دیرتر از "
+                     "discard-timeout رسیده‌اند همین‌جا می‌شمارد: لازم نیست صف پر "
+                     "بوده باشد.")),
+                M(f"{share}% late or dropped",
+                  f"{_n_str(share)}٪ دیر یا رهاشده"),
+                needs=2,
+                fix="unbound-control stats_noreset | grep -E "
+                    "'requestlist|recursion|discard|wait_limit'"))
+    else:
+        said = M("the share of late answers is known after two looks 10 "
+                 "minutes apart", "سهم جواب‌های دیر بعد از دو بررسی با فاصلهٔ ۱۰ "
+                 "دقیقه معلوم می‌شود")
+        counted = [M(f"requestlist.exceeded = {now['exceeded']} since unbound "
+                     "started",
+                     f"{i18n.ltr('requestlist.exceeded')} = "
+                     f"{i18n.fa(now['exceeded'])} از شروع unbound")]
+
+    capacity, users = _capacity(look), now["users"]
+    if capacity is None:
+        queue = M(f"{users} queries wait", f"{i18n.fa(users)} پرس‌وجو منتظر است")
+        counted.append(M("capacity of the queue: not known, unbound-control "
+                         "get_option did not say",
+                         "ظرفیت صف: معلوم نیست، unbound-control get_option "
+                         "نگفت"))
+    else:
+        queue = M(f"{users} of {capacity} places in the queue are taken",
+                  f"{i18n.fa(users)} جا از {i18n.fa(capacity)} جای صف پر است")
+        full = 100 * users / capacity
+        if full > cfg.health_unbound_queue_percent:
+            problems.append(Problem(
+                "queue", "warning", "unbound",
+                M(f"The queue of unbound is filling up: {users} of "
+                  f"{capacity} places are taken ({full:.0f}%). When it is "
+                  "full, unbound refuses new names.",
+                  f"صف unbound دارد پر می‌شود: {i18n.fa(users)} جا از "
+                  f"{i18n.fa(capacity)} جا پر است ({i18n.fa(f'{full:.0f}')}٪). "
+                  "وقتی پر شود، unbound اسم‌های تازه را قبول نمی‌کند."),
+                M(f"queue {full:.0f}% full",
+                  f"صف {i18n.fa(f'{full:.0f}')}٪ پر"),
+                fix="unbound-control stats_noreset | grep requestlist"))
+    ms = f"{now['wait'] * 1000:.0f}"
     return _judged(problems, M(
-        f"A new name takes {ms} ms on average, and no query was dropped.",
-        f"یک اسم تازه به‌طور میانگین {i18n.fa(ms)} میلی‌ثانیه طول می‌کشد و "
-        "پرس‌وجویی رها نشده."),
-        [M(f"cachemiss = {total['num.cachemiss']} of "
-           f"{total.get('num.queries', '?')} queries",
-           f"cachemiss = {i18n.fa(total['num.cachemiss'])} از "
-           f"{i18n.fa(total.get('num.queries', '?'))} پرس‌وجو"),
-         f"requestlist.exceeded = {dropped}",
-         f"recursion.time.avg = {wait:.3f} s"], {"exceeded": dropped})
+        f"{said['en'][0].upper()}{said['en'][1:]}; {queue['en']}; a new name "
+        f"takes {ms} ms on average.",
+        f"{said['fa']}؛ {queue['fa']}؛ یک اسم تازه به‌طور میانگین {i18n.fa(ms)} "
+        "میلی‌ثانیه طول می‌کشد."),
+        [*counted,
+         M(f"in the queue now: {now['all']}, with unbound's own questions",
+           f"الان در صف: {i18n.fa(now['all'])}، با پرسش‌های خود unbound"),
+         M(f"cachemiss = {now['cachemiss']} of {now['queries']} queries",
+           f"cachemiss = {i18n.fa(now['cachemiss'])} از "
+           f"{i18n.fa(now['queries'])} پرس‌وجو"),
+         f"recursion.time.avg = {now['wait']:.3f} s"], data)
 
 
 def _address(look: Look, urls: tuple[str, ...]) -> str | Result | None:
@@ -1521,8 +1706,16 @@ def ping(look: Look) -> Result:
             short = M(f"{en}: {ms(v)} ms", f"{fa}: {i18n.fa(ms(v))} میلی‌ثانیه")
         key = ping_key(look.cfg.secret_key, t)
         if severity:
-            problems.append(Problem(key, severity, en, text, short,
-                                    grade=j["grade"]))
+            peak = None
+            if v and j["why"] == "slow":
+                peak = M(f"{en}: {ms(v)} ms",
+                         f"{fa}: {i18n.fa(ms(v))} میلی‌ثانیه")
+            elif v and j["why"] == "loss":
+                peak = M(f"{en}: {v:g}% lost",
+                         f"{fa}: {i18n.fa(f'{v:g}')}٪ گم شد")
+            problems.append(Problem(
+                key, severity, en, text, short, grade=j["grade"],
+                peak=peak and {"of": j["why"], "value": v, "said": peak}))
         elif key in standing and (j["level"] == "unknown" or j["few"]):
             was = standing[key]
             problems.append(Problem(key, was["severity"], en, was["detail"],
@@ -1567,45 +1760,132 @@ def ping(look: Look) -> Result:
 
 
 # Single failures of these lookups mean nothing.
-SCATTERED = re.compile(r"SERVFAIL.*\b(TYPE65|HTTPS|PTR)\b"
-                       r"|\b(TYPE65|HTTPS|PTR)\b.*SERVFAIL", re.I)
+SCATTERED = ("TYPE65", "HTTPS", "PTR")
+# As unbound logs one that it could not resolve: SERVFAIL <name type class>
+SERVFAIL = re.compile(r"SERVFAIL\W*<(\S+)\s+(\S+)\s+\S+>", re.I)
+# journalctl -o short-unix: when, host, program, what
+_LOGGED = re.compile(r"(\d+(?:\.\d+)?) \S+ [^:]+: (.*)")
+JOURNAL_LINES = 20000
+
+
+def alike(line: str) -> str:
+    """With another address, name or number it is still the same thing."""
+    return re.sub(r"<[^>]*>|\b[\w-]+(\.[\w-]+)+\.?|[0-9a-f:]*\d[0-9a-f:]*",
+                  "*", line)
+
+
+def failing_domain(name: str) -> str:
+    """What somebody registered: a.x.example and _ldap._tcp.x.example are one
+    dead domain. All the names of one word are one, too."""
+    name = name.strip(".").lower()
+    return suggest.registered(name) or ("-" if "." not in name else name)
+
+
+def _most_at_once(failed: list[tuple[float, str]], window: float,
+                  since: float) -> tuple[int, float, float]:
+    """The most different domains within any `window` seconds that reaches
+    into the time after `since`, and from when to when. `failed`: in the
+    order of the time."""
+    best, first, here = (0, 0.0, 0.0), 0, Counter()
+    for ts, domain in failed:
+        here[domain] += 1
+        while failed[first][0] < ts - window:
+            gone = failed[first][1]
+            here[gone] -= 1
+            if not here[gone]:
+                del here[gone]
+            first += 1
+        if ts >= since and len(here) > best[0]:
+            best = (len(here), failed[first][0], ts)
+    return best
 
 
 def warnings(look: Look) -> Result:
-    """Does dnsdist or unbound keep saying the same thing?"""
+    """Does dnsdist or unbound keep saying the same thing? And could the
+    names of many different domains not be resolved at the same time?
+
+    Once an hour, and any ten minutes of that hour count: that costs one
+    reading of the journal, and not twelve that each start a program."""
+    cfg = look.cfg
+    window = 60 * cfg.health_servfail_minutes
+    hour = look.now - 3600
+    # What was logged since the last look, if that is longer ago.
+    since = look.now - max(3600, 60 * cfg.health_slow_minutes)
     text, why = _ask(look, [
-        "journalctl", "-q", "--no-pager", "-o", "cat", "-p", "warning",
-        "--since", f"@{int(look.now - 3600)}", "-n", "20000",
+        "journalctl", "-q", "--no-pager", "-o", "short-unix", "-p", "warning",
+        "--since", f"@{int(since - window)}", "-n", str(JOURNAL_LINES),
         "-u", "dnsdist", "-u", "unbound"], timeout=60)
     if why:
         return why
     kinds: Counter = Counter()
     sample: dict[str, str] = {}
-    for line in text.splitlines():
-        if not line.strip() or SCATTERED.search(line):
+    failed: list[tuple[float, str]] = []
+    rows = text.splitlines()
+    for row in rows:
+        got = _LOGGED.match(row)
+        if not got:
             continue
-        # With another address, name or number it is still the same thing.
-        kind = re.sub(r"<[^>]*>|\b[\w-]+(\.[\w-]+)+\.?|[0-9a-f:]*\d[0-9a-f:]*",
-                      "*", line)
-        kinds[kind] += 1
-        sample[kind] = line.strip()[:300]
+        ts, line = float(got[1]), got[2].strip()
+        name = SERVFAIL.search(line)
+        if name:
+            if name[2].upper() not in SCATTERED:
+                failed.append((ts, failing_domain(name[1])))
+        elif line and ts >= hour:
+            kind = alike(line)
+            kinds[kind] += 1
+            sample[kind] = line[:300]
     often = [(n, sample[k]) for k, n in kinds.most_common(5)
-             if n >= look.cfg.health_repeated_warnings]
+             if n >= cfg.health_repeated_warnings]
     problems = []
+    n, start, end = _most_at_once(sorted(failed), window, since)
+    if n >= cfg.health_servfail_domains:
+        a, b, mins = i18n.at(start), i18n.at(end), cfg.health_servfail_minutes
+        problems.append(Problem(
+            "servfail", "warning", "unbound",
+            M(f"The names of {n} different domains could not be resolved "
+              f"(SERVFAIL) within {mins} minutes, from {a['en']} to "
+              f"{b['en']}. So many at once point at the DNS servers that "
+              "unbound asks, or at the tunnel to them, and not at one "
+              "client.",
+              f"نام‌های {i18n.fa(n)} دامنهٔ مختلف در {i18n.fa(mins)} دقیقه پیدا "
+              f"نشد (SERVFAIL)، از ساعت {a['fa']} تا {b['fa']}. این تعداد "
+              "هم‌زمان نشانهٔ مشکل سرورهای DNSی است که unbound از آن‌ها می‌پرسد، "
+              "یا تونل رسیدن به آن‌ها، نه مشکل یک کلاینت."),
+            M(f"{n} domains not resolved", f"{i18n.fa(n)} دامنه پیدا نشد"),
+            fix="journalctl -u unbound --since '2 hours ago' --no-pager "
+                "| grep SERVFAIL | tail -50"))
     if often:
-        n, text = often[0]
+        n, said = often[0]
         problems.append(Problem(
             "repeated", "warning", "dnsdist, unbound",
-            M(f"The same warning came {n} times in an hour: {text}",
-              f"یک هشدار در یک ساعت {i18n.fa(n)} بار تکرار شده: {text}"),
+            M(f"The same warning came {n} times in an hour: {said}",
+              f"یک هشدار در یک ساعت {i18n.fa(n)} بار تکرار شده: {said}"),
             M(f"the same one {n} times", f"یکی {i18n.fa(n)} بار"),
             fix="journalctl -u dnsdist -u unbound --since '1 hour ago' "
                 "--no-pager -p warning | tail -50"))
-    n = sum(kinds.values())
+    domains = Counter(domain for ts, domain in failed if ts >= since)
+    details: list[str | Msg] = [f"{n}x {line}" for n, line in often]
+    if domains:
+        n, d = sum(domains.values()), len(domains)
+        details.append(M(
+            f"SERVFAIL (a name that could not be resolved): {n} times, of "
+            f"{d} different domains. A few of them are no problem of this "
+            "server.",
+            f"SERVFAIL (نامی که پیدا نشد): {i18n.fa(n)} بار، از {i18n.fa(d)} "
+            "دامنهٔ مختلف. چند تا از این‌ها مشکل این سرور نیست."))
+        details += [M(f"{n}x names of one word", f"{i18n.fa(n)} بار نام‌های "
+                      "تک‌کلمه‌ای") if domain == "-"
+                    else f"{n}x {domain[:100]}"
+                    for domain, n in domains.most_common(5)]
+    if len(rows) >= JOURNAL_LINES:
+        details.append(M(f"Only the newest {JOURNAL_LINES} lines were read.",
+                         f"فقط {i18n.fa(JOURNAL_LINES)} خط آخر خوانده شد."))
+    n, m = sum(kinds.values()), sum(domains.values())
     return _judged(problems, M(
-        f"{n} warnings in the last hour, none of them often.",
-        f"{i18n.fa(n)} هشدار در یک ساعت گذشته، هیچ‌کدام پرتکرار نیست."),
-        [f"{n}x {text}" for n, text in often])
+        f"{n} warnings in the last hour, none of them often"
+        + (f", and {m} names not resolved." if m else "."),
+        f"{i18n.fa(n)} هشدار در یک ساعت گذشته، هیچ‌کدام پرتکرار نیست"
+        + (f"؛ {i18n.fa(m)} نام هم پیدا نشد." if m else ".")), details)
 
 
 def references(look: Look) -> Result:
@@ -1641,7 +1921,7 @@ CHECKS = (
     Check("relay", relay, "relay"),
     Check("timers", timers, "slow"),
     Check("unbound", unbound_config, "slow", changed=unbound_changed),
-    Check("unbound_stats", unbound_stats, "slow"),
+    Check("unbound_stats", unbound_stats, "fast"),
     Check("exit", exit_ips, "slow"),
     Check("sniproxy", sniproxy_errors, "fast"),
     Check("server", server, "fast"),

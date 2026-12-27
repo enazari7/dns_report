@@ -1046,6 +1046,8 @@ smartdns-dashboard/
 │   │                           same end, however the change came
 │   ├── test_activate.py       "Activate again": offered only when a service
 │   │                          needs it, and only that one restarted, once
+│   ├── test_old_config.py     since when a service runs an old config, and which
+│   │                          restarts are somebody's work on the list
 │   ├── test_rename_group.py   another name for a group, and two made one
 │   ├── test_undo.py           the last change taken back, on one server or both
 │   ├── test_suggest.py        suggested groups, and what gets none

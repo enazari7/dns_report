@@ -5330,3 +5330,55 @@ test('a rename that is done leaves the form of another group as it is', async ()
   assert.equal(p.run('DL.rename.to'), 'half typ');
   assert.equal(p.run('[...DL.open].sort().join()'), 'fresh,sky-raiders');
 });
+
+/* ================= 1.13.0: fewer false warnings ================= */
+
+const FINDING = (severity, id = 'health:server') => ({ id, severity, subject: 'x', short: { en: 'full', fa: 'پر' }, detail: { en: 'd', fa: 'd' }, parts: [] });
+
+test('only what is failing is called failing', async () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  const title = (...findings) => {
+    p.run(`OV = ${JSON.stringify({ failing: [], window_minutes: 15, server: { level: 'warn', findings }, proxy: { level: 'ok', findings: [], conns: 9, problems: 0 } })}; OV_ERROR = ''; drawProblems()`);
+    assert.equal(p.run('ovAnswers()[2].label'), p.$('ovNowTitle').textContent);
+    return p.$('ovNowTitle').textContent;
+  };
+  assert.equal(title(FINDING('warning')), 'Needs attention');
+  assert.equal(title(FINDING('warning'), FINDING('critical', 'service:dnsdist:down')), 'Failing now');
+  assert.equal(title(), 'Failing now');
+  p.run("LANG = 'fa'");
+  assert.equal(title(FINDING('warning')), 'نیاز به بررسی');
+});
+
+test('a change that somebody is just making shows on the Domain list only', async () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  const draw = (tab, settling, act) => {
+    p.run(`TAB = '${tab}'; renderStatus(${JSON.stringify({ ts: 1, server: {}, domains: {}, staleness: { stale: true, settling, message: { en: 'old one', fa: 'x' } },
+      activate: { needed: act, message: { en: 'who runs what', fa: 'x' } } })})`);
+    return p.$('staleBanner').className;
+  };
+  for (const act of [true, false]) {
+    assert.equal(draw('overview', true, act), 'banner hidden');
+    assert.equal(draw('allow', true, act), 'banner');
+    assert.equal(draw('overview', false, act), 'banner');
+  }
+  const list = () => p.run('ovComponents(LAST_STATUS)').find((r) => r.name === p.run("t('ov.list')")).level;
+  draw('overview', true, true);
+  assert.equal(list(), 'ok');
+  draw('overview', false, true);
+  assert.equal(list(), 'warn');
+});
+
+test('an event says how bad it was, when that is not what it says now', () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  const worst = [{ key: 'a', of: 'loss', value: 26.7, said: { en: 'Target <1>: 26.7% lost', fa: 'x' }, at: 1790000000 }];
+  const html = (more) => p.run(`worstHtml(${JSON.stringify({ worst, parts: [], ...more })})`);
+  const now = (value) => [{ key: 'a', peak: { of: 'loss', value } }];
+  assert.match(html({ parts: now(1.1) }), /At its worst: <bdi>Target &lt;1&gt;: 26\.7% lost<\/bdi>/);
+  assert.equal(html({ parts: now(26.7) }), '');
+  assert.match(html({ parts: now(26.7), resolved_at: 1790000900 }), /26\.7%/);
+  assert.equal(html({ worst: [] }), '');
+  assert.equal(p.run('worstHtml({})'), '');           // from a program before 1.13.0
+});

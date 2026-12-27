@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from smartdns_dash import i18n
-from smartdns_dash.sources import activation
+from smartdns_dash.sources import activation, sysinfo
 from smartdns_dash.sources import domains as dom
 
 NEW = "new.example.net"
@@ -465,6 +465,8 @@ def test_the_first_screen_and_the_alert_say_it_too(box):
     from smartdns_dash import alerts
     os.utime(box.list, (6000, 6000))
     box.started["sniproxy"] = 7000.0
+    # Nothing was seen before that says it was fine a moment ago.
+    box.state._stale_clock = sysinfo.StaleClock()
     st = box.state._status_once()
     assert st["activate"]["units"] == ["dnsdist"]
     assert st["staleness"]["stale"] and st["staleness"]["unit"] == "dnsdist"

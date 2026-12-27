@@ -63,13 +63,35 @@ sniproxy-extra; a unit that does not exist is skipped. A unit that is not
 running is looked at again after 3 seconds. The starts in the last 24 hours come
 from the journal, found by systemd's message id, so restarts by a script count
 too. An admin can see the last journal lines from before a stop. A restart of
-dnsdist that came from a change made in this dashboard is shown, but is no
-warning. If systemctl itself does not answer, as on a very busy machine, that is
+dnsdist that came from a change made in this dashboard, or within five minutes after
+`domains.txt` or the config made of it was changed by somebody else, is shown, but is
+no warning. A file that is written again with the same content is no change. If systemctl itself does not answer, as on a very busy machine, that is
 not "not running": after four looks in a row it is a warning that the service
 could not be checked. A service that is really down is critical at once anyway:
 the kernel says that none of its processes is left, or it does not answer. A unit
 that is masked is off on purpose: it is mentioned in the details and is no problem,
 unless it is one the dashboard restarts or watches ([services] in config.ini).
+
+**unbound: load.** `unbound-control stats_noreset`, which leaves the counters
+alone, and `get_option` for `num-queries-per-thread` and `num-threads`. Two
+separate problems:
+
+- *Late or dropped answers*: how much `total.requestlist.exceeded` grew in about
+  ten minutes, as a share of `total.num.queries`. A warning above
+  `unbound_late_percent`, from `unbound_late_min` on, in two looks in a row, if it
+  also went on since the last look. After a restart of unbound nothing is judged
+  before there are two looks at least ten minutes apart.
+- *The queue is filling up*: `total.requestlist.current.user`, the queries of
+  clients that wait now, above `unbound_queue_percent` of `num-queries-per-thread`
+  x `num-threads`. If unbound does not say how large that is, nothing is judged.
+  (`requestlist.current.all` also has unbound's own questions, which do not count
+  for its limit. It is in the details.)
+
+What `requestlist.exceeded` counts depends on the version. Up to 1.19 it is queries
+that found no room. From 1.20 to 1.22, and in older packages of distributions with
+the same security fix, also answers that came later than `discard-timeout` and
+queries over `wait-limit`. unbound 1.23 counts those two on their own
+(`num.queries_discard_timeout`, `num.queries_wait_limit`), and the details show them.
 
 **DNS.** Five queries for random names under `example.com`, to the address
 dnsdist listens on ([dnsdist] `dns_check`). No cache can know them, so they take
@@ -160,9 +182,6 @@ none may use Google. `serve-expired-client-timeout` must be
 `35-provider-downloads.conf` must not. If unbound does not answer, everything is
 read from the files. It also runs again when one of the files changed.
 
-**unbound: load.** `unbound-control stats_noreset`, which leaves the counters
-alone. A warning if queries were dropped because too many were waiting.
-
 **Exit addresses.** Asks `api.ipify.org`, or else `icanhazip.com`, and
 `ifconfig.me`, which is at Google, from which address this server comes. Each
 gets 8 seconds. They see the address of the server and nothing else. No answer
@@ -175,8 +194,16 @@ the last 24 hours.
 **Log files.** `du /var/log`, and how much it has grown since the last run.
 
 **dnsdist and unbound warnings.** The journal of the last hour. The same warning
-`repeated_warnings` times or more is reported. Single SERVFAILs for TYPE65, HTTPS
-or PTR queries are ignored.
+`repeated_warnings` times or more is reported. SERVFAIL, which unbound logs with
+`log-servfail: yes`, is counted differently: by the domain that somebody registered,
+so `a.x.example` and `_ldap._tcp.x.example` are one. A few dead domains are
+information in the details. `servfail_domains` different ones within
+`servfail_minutes` are a warning: that points at the DNS servers that unbound asks,
+or at the tunnel to them. Any such stretch of the hour counts. This costs one reading
+of the journal an hour; reading it every five minutes would start twelve programs for
+the same lines. So this warning can come up to an hour late; the DNS check, every five
+minutes, sees names that are not answered at once. SERVFAILs for TYPE65, HTTPS or PTR
+queries are ignored.
 
 ---
 

@@ -178,6 +178,7 @@ src/smartdns_dash/
 │   ├── quiet.py          runs a command at the lowest priority, with a time limit
 │   ├── peer.py           two-server diff and mirrored write over SSH
 │   ├── activation.py     which list each service runs, and "Activate again"
+│   ├── listchanges.py    when the list was changed, by whomever
 │   ├── suggest.py        groups for names without one, from the list alone
 │   └── portwatch.py      tcpdump SYN watcher
 ├── demo/            simulated deployment for `demo`. Replaces the app's

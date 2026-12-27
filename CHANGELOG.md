@@ -4,6 +4,49 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.12.1]
+
+Fewer false warnings.
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`.
+Nothing changes in the configuration of dnsdist, unbound or sniproxy. There are five new
+limits in `[health]`; a config without them works with the defaults. Open warnings of the
+old kind close by themselves. **Going back to 1.12.0** works.
+
+### Changed
+- **unbound load.** A few dropped queries are no warning any more. There are two separate
+  ones now: more than 0.5% of the answers late or dropped (and at least 100, in two looks
+  in a row), and the queue more than half full. It is looked at every 5 minutes and
+  compared over 10. The text no longer claims that the queue was full: depending on its
+  version, unbound also counts answers that came too late. The card shows the share, the
+  queue and its size, and the average time for a new name.
+- **Names that could not be resolved (SERVFAIL).** One client that keeps asking for its
+  own dead domain is information. A warning comes when 10 different domains fail within
+  10 minutes, which points at the DNS servers that unbound asks, or at the tunnel. Domains
+  are counted, not names.
+- The limits are in `[health]` of the config: `unbound_late_percent`, `unbound_late_min`,
+  `unbound_queue_percent`, `servfail_domains` and `servfail_minutes`.
+- A change of the list that is made outside the dashboard is a warning only when the
+  services still run the old one after 5 minutes. The Domain list shows it at once.
+- A restart of dnsdist within five minutes after the list or the config made of it was
+  changed is information, also when it was done outside the dashboard. Such restarts do
+  not count for "restarted 3 times in an hour" either.
+- When nothing is critical, the list on the first screen is called "Needs attention" and
+  not "Failing now".
+- A problem in History that was measured, such as a packet loss, says how bad it was at
+  its worst, and not only how it ended.
+- The sniproxy check shows the most frequent errors behind "something else", without
+  addresses or names of clients.
+- `doctor --ready` waits a moment for the activity log to start, and says that this is
+  normal right after an update.
+
+### Fixed
+- "Serving an old config for 1563 minutes" was the time from the start of the service to
+  the change of the file. It is the time since the change now. The metric
+  `smartdns_config_stale_seconds` had the same number and **changes with it**: an alert
+  on it may need another limit.
+- unbound load forgot what it had counted when unbound did not answer once.
+
 ## [1.12.0]
 
 Domains: activate again after a failed restart, rename or merge groups, undo the last

@@ -568,6 +568,8 @@ const STR = {
   'ov.server': ['Server', 'سرور'],
   'ov.proxy':  ['Proxy', 'پروکسی'],
   'ov.now':    ['Failing now', 'خرابی همین حالا'],
+  'ov.look':   ['Needs attention', 'نیاز به بررسی'],
+  'events.worst': ['At its worst: %w (%t)', 'بدترین حالت: %w (%t)'],
   'ov.loading': ['Checking…', 'در حال بررسی…'],
   'ov.lastKnown': ['last known: %w', 'آخرین وضعیت: %w'],
   'ov.unreachable': ['Cannot reach the dashboard. What you see may be old.',
@@ -915,7 +917,8 @@ const STR = {
   'hc.unbound?':  ['Asks unbound what it uses now (forwarders, client timeout), and looks for the Quad9 file and the provider file in its config. Runs again as soon as a config file changes.',
                    'از خود unbound می‌پرسد الان چه چیزی به کار می‌برد (سرورهای بالادستی، مهلت پاسخ به کلاینت) و در تنظیماتش دنبال فایل Quad9 و فایل ارائه‌دهنده می‌گردد. با تغییر هر فایل تنظیمات دوباره اجرا می‌شود.'],
   'hc.unboundStats': ['unbound load', 'فشار روی unbound'],
-  'hc.unboundStats?': ['Reads its counters without resetting them.', 'شمارنده‌هایش را می‌خواند و صفرشان نمی‌کند.'],
+  'hc.unboundStats?': ['How many answers were late or dropped in the last ten minutes, and how full the queue is. Reads the counters without resetting them.',
+    'چند جواب در ده دقیقهٔ گذشته دیر رسیده یا رها شده، و صف چقدر پر است. شمارنده‌ها را می‌خواند و صفرشان نمی‌کند.'],
   'hc.exit':      ['Exit addresses', 'آدرس‌های خروجی'],
   'hc.exit?':     ['Asks two public sites, and one at Google, from which address this server reaches them.',
                    'از دو سایت عمومی و یکی در گوگل می‌پرسد این سرور با چه آدرسی به آن‌ها می‌رسد.'],
@@ -937,7 +940,8 @@ const STR = {
     'این‌که لاگ فعالیت ثبت می‌کند، چقدر دیسک گرفته و تا کی کافی است. جزئیات در لاگ‌ها.'],
   'hc.logs?':     ['The size of /var/log, and how fast it grows.', 'حجم \u2066/var/log\u2069 و سرعت بزرگ‌شدنش.'],
   'hc.warnings':  ['dnsdist and unbound warnings', 'هشدارهای dnsdist و unbound'],
-  'hc.warnings?': ['Looks for a warning that keeps coming back in the journal.', 'در ژورنال دنبال هشداری می‌گردد که مدام تکرار شود.'],
+  'hc.warnings?': ['Looks in the journal for a warning that keeps coming back, and for many different domains that could not be resolved at the same time.',
+    'در ژورنال دنبال هشداری می‌گردد که مدام تکرار شود، و دنبال دامنه‌های مختلف زیادی که هم‌زمان پیدا نشده‌اند.'],
 
   /* resource charts */
   'res.span':     ['The time that the charts show', 'بازهٔ زمانی نمودارها'],
@@ -1747,6 +1751,7 @@ function showTab(name) {
   }
   if (TAB_LOADERS[name]) TAB_LOADERS[name]();
   announce('tab', route.split(/[/?]/)[0] === name ? route : name);
+  if (((LAST_STATUS || {}).staleness || {}).settling) renderStatus(LAST_STATUS);
   placeInk();
   once($('tab-' + name), 'enter', 500);
 }
@@ -1807,13 +1812,15 @@ function renderStatus(s) {
 
   const banner = $('staleBanner');
   const st = s.staleness || {}, act = s.activate || {};
-  if (act.needed) {
+  /* A change that somebody is just making is for the Domain list only. */
+  const later = st.settling && TAB !== 'allow';
+  if (act.needed && !later) {
     /* The button lives through the next drawings: one may be about to press it. */
     banner.className = 'banner';
     patch(banner, `<strong>${t('act.title')}</strong> <span>${esc(msg(act.message))}</span>${
       READONLY ? '' : ` <button id="actOpen" class="ghost">${t('act.open')}</button>`}`);
     if ($('actOpen')) $('actOpen').onclick = openActivate;
-  } else if (st.stale) {
+  } else if (st.stale && !later) {
     banner.className = 'banner';
     banner.innerHTML = `<strong>${t('sv.stale')}</strong> ${esc(msg(st.message))} — ${t('sv.staleExtra')}`;
   } else if (d.error) {
@@ -3332,6 +3339,13 @@ function partsHtml(parts, detail) {
   return `<ul>${parts.map((p) => `<li>${esc(msg(p.detail))}</li>`).join('')}</ul>`;
 }
 
+/** The worst that was measured while it lasted, once it is better again. */
+function worstHtml(e) {
+  const now = new Map((e.resolved_at ? [] : e.parts || []).filter((p) => p.peak).map((p) => [`${p.key} ${p.peak.of}`, p.peak.value]));
+  const rows = (e.worst || []).filter((w) => !(now.get(`${w.key} ${w.of}`) >= w.value));
+  return !rows.length ? '' : `<p class="meta">${rows.map((w) => t('events.worst', { w: `<bdi>${esc(msg(w.said))}</bdi>`, t: esc(ltr(clock(w.at))) })).join('<br>')}</p>`;
+}
+
 function severityWord(sev) {
   return sev === 'critical' ? t('sev.critical') : sev === 'warning' ? t('sev.warning') : t('sev.info');
 }
@@ -3400,7 +3414,7 @@ function renderEvents() {
   const end = (e) => (e.acked_at ? `<span class="tag ok">${t('events.acked')}</span>`
     : READONLY ? '' : `<button class="ghost ev-ack" data-id="${e.id}">${t('events.ack')}</button>`);
   const no = (e) => (ACK_NO && ACK_NO.id === e.id ? `<p class="bad-text" role="alert">${esc(ACK_NO.why)}</p>` : '');
-  patch($('evOpen'), open.length ? open.map((e) => problemRow(e, t('events.since', { d: dur(e.started_at) }), end(e), no(e) + underProblem(e, true))).join('')
+  patch($('evOpen'), open.length ? open.map((e) => problemRow(e, t('events.since', { d: dur(e.started_at) }), end(e), worstHtml(e) + no(e) + underProblem(e, true))).join('')
     : nothingWrong());
   $('evOpen').querySelectorAll('.ev-ack').forEach((b) => { b.onclick = () => acknowledge(b); });
 
@@ -3412,7 +3426,7 @@ function renderEvents() {
     <td>${esc(dur(e.started_at, e.resolved_at))}${e.resolved_at
       ? ` <span class="meta">${esc(t('events.until')).replace('%t', () => timeSpan(fullTime(e.resolved_at)))}</span>` : ' …'}</td>
     <td class="name">${esc(subjectOf(e.fingerprint, e.subject || e.kind))}${e.kind === 'activity' && !READONLY ? ` <a class="link lg-xlink" href="#logs">${t('ov.open')}</a>` : ''}</td>
-    <td class="wrap">${esc(LANG === 'fa' ? (e.detail_fa || e.detail_en) : e.detail_en)}${e.resolved_at ? underProblem(e, false) : ''}</td>
+    <td class="wrap">${esc(LANG === 'fa' ? (e.detail_fa || e.detail_en) : e.detail_en)}${worstHtml(e)}${e.resolved_at ? underProblem(e, false) : ''}</td>
   </tr>`).join('') : emptyRow(5, t('events.none')));
 
   putDrafts();

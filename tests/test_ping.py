@@ -947,6 +947,10 @@ def test_the_newest_answer_the_badge_and_the_health_tile_agree(
             "slow": f"Target 1: {state['value']:.0f} ms",
             "loss": f"Target 1: {state['value']:g}% lost",
             "down": "Target 1: no answer"}[state["why"]]
+        # What the event keeps the worst of.
+        assert problem.peak == (None if state["why"] == "down" else {
+            "of": state["why"], "value": state["value"],
+            "said": problem.short})
     b, = ping.brief(cfg, store, now, ping.live_of(p))["targets"]
     assert (b["level"], b["why"]) == (state["level"], state["why"])
 

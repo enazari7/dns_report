@@ -135,7 +135,8 @@ Every component's state. Also pushed over SSE every `status_ms`.
   "config_warnings": ["...", {"en": "...", "fa": "..."}],
   "history": { /* store.stats() */ },
   "alerts": { "enabled": true, "open": 2, "notifiers": ["log"], "summary": {} },
-  "staleness": { "stale": false, "lag_s": 0, "message": {"en": "...", "fa": "..."} },
+  "staleness": { "stale": false, "lag_s": 0, "since": null, "settling": false,
+                 "message": {"en": "...", "fa": "..."} },
   // Since 1.12.0: which list each service runs: `this` one on the disk, an `older`
   // one, `down`, or `unknown`. `units` need "Activate again": older, or down since
   // a change of the list. `message` is null when nothing is needed.
@@ -608,7 +609,9 @@ event has
 as in `/api/overview`.
 
 A condition that stays true is **one** event with a duration, not one row per
-poll, and events close themselves when the condition clears.
+poll, and events close themselves when the condition clears. `worst` (since 1.13.0) has
+the highest number that was measured while an event was open, such as a packet loss:
+`[{key, of, value, said: {en, fa}, at}]`; often it is empty.
 
 `occurrences` counts how often the source found it again, not how often the
 status poll looked: one run of a health check (a run that could not tell is

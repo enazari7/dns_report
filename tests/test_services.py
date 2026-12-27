@@ -375,6 +375,18 @@ def test_repeated_restarts_open_a_warning_and_close_again(cfg):
     store.close()
 
 
+def test_restarts_that_the_list_explains_are_not_counted():
+    """Of the services that a change of the list restarts, and only those
+    restarts."""
+    sv = {"unit": "dnsdist", "restart_times": [NOW - 900, NOW - 600, NOW - 60]}
+
+    def rule(explained, by_list=("dnsdist",)):
+        return alerts.rule_restarts({"services": [sv]}, 3, None, explained,
+                                    frozenset(by_list))
+    assert rule(lambda t: False) and rule(lambda t: True, ())
+    assert rule(lambda t: True) == [] == rule(lambda t: t == NOW - 60)
+
+
 def test_zero_switches_the_restart_warning_off():
     sv = {"unit": "dnsdist", "restarts_1h": 50, "restart_times": [NOW] * 50}
     assert alerts.rule_restarts({"services": [sv]}, 0) == []
@@ -739,6 +751,10 @@ def test_an_outdated_config_stays_known(state, systemd, told, deployment):
     with it: that is no reason to call it settled."""
     later = time.time() + 1000
     os.utime(state.cfg.domains, (later, later))
+    state.poll()
+    assert ("warning", "stale:sniproxy") not in told        # just now
+    first = state._stale_clock._first
+    first["sniproxy"] = (first["sniproxy"][0], time.time() - 301)
     state.poll()
     assert ("warning", "stale:sniproxy") in told
     state.units = sysinfo.UnitWatch()

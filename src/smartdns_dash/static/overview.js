@@ -76,6 +76,9 @@ function ovSince(id) {
   return ev ? t('events.since', { d: dur(ev.started_at) }) : '';
 }
 
+/** Something is there, and nothing of it is failing. */
+const ovWarnsOnly = (list) => list.length > 0 && !list.some((f) => f.severity === 'critical');
+
 /** The three answers: {level, icon, label, word, sub}. */
 function ovAnswers() {
   const blank = (label) => (OV_ERROR ? { level: 'unknown', label, word: t('ov.unknown'), sub: OV_ERROR }
@@ -103,7 +106,7 @@ function ovAnswers() {
 
   const list = ovProblems();
   const now = {
-    label: t('ov.now'),
+    label: t(ovWarnsOnly(list) ? 'ov.look' : 'ov.now'),
     level: list.length === 0 ? 'ok' : list.some((f) => f.severity === 'critical') ? 'bad' : 'warn',
     word: list.length === 0 ? t('ov.nothing')
       : list.length === 1 ? t('ov.problem1') : t('ov.problemsN', { n: list.length }),
@@ -158,7 +161,7 @@ function ovComponents(s) {
     mute || (dns.problem && !dns.dns_answers) ? t('ov.noAnswer') : t('ov.answering'),
     why || (mute ? t('ov.noDns', { a: (dns.dns_asked || []).join(', ') }) : dns.console));
   (s.services || []).forEach((sv) => rows.push(ovService(sv)));
-  const d = s.domains || {}, old = (s.staleness || {}).stale || (s.activate || {}).needed;
+  const d = s.domains || {}, st = s.staleness || {}, old = !st.settling && (st.stale || (s.activate || {}).needed);
   add(d.error ? 'bad' : old ? 'warn' : 'ok', t('ov.list'),
     d.error ? t('ov.unreadable') : old ? t('ov.outdated') : t('ov.inEffect'),
     d.error || t('sv.suffixes', { n: d.count || 0 }));
@@ -250,7 +253,9 @@ function drawStrip() {
 }
 
 function drawProblems() {
-  const list = ovProblems();
+  const list = ovProblems(), title = OV && ovWarnsOnly(list) ? 'ov.look' : 'ov.now';
+  $('ovNowTitle').dataset.i18n = title;       // for a change of the language
+  $('ovNowTitle').textContent = t(title);
   patch($('ovProblems'), !OV ? stateHtml(OV_ERROR ? 'error' : 'loading', OV_ERROR || t('ov.loading'), 2)
     : ovLost() ? `<div class="problem-row lv-unknown">${icon('unknown')}<div><strong>${t('ov.unreachable')}</strong></div></div>`
     : list.length ? list.map((f) => problemRow(f, ovSince(f.id))).join('')

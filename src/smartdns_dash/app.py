@@ -1907,7 +1907,7 @@ def _render_metrics(cfg, state) -> str:
            [({"server": server, "unit": stale.get("unit", "?")},
              1 if stale.get("stale") else 0)] if compared else [])
     metric("smartdns_config_stale_seconds", "gauge",
-           "How far behind the running config is.",
+           "For how long a service has been running an old config.",
            [({"server": server}, int(stale.get("lag_s") or 0))]
            if compared else [])
 
