@@ -104,9 +104,9 @@ function ovAnswers() {
     ? t('ov.rateSub', { p: p.problems, c: p.conns, m: OV.window_minutes })
     : t('ov.idleSub', { m: OV.window_minutes });
 
-  const list = ovProblems();
+  const list = ovProblems(), warns = ovWarnsOnly(list);
   const now = {
-    label: t(ovWarnsOnly(list) ? 'ov.look' : 'ov.now'),
+    label: t(warns ? 'ov.look' : 'ov.now'),
     level: list.length === 0 ? 'ok' : list.some((f) => f.severity === 'critical') ? 'bad' : 'warn',
     word: list.length === 0 ? t('ov.nothing')
       : list.length === 1 ? t('ov.problem1') : t('ov.problemsN', { n: list.length }),
