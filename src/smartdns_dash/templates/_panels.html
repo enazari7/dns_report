@@ -3,9 +3,9 @@
 <section class="panel" id="tab-debug">
   <div class="card">
     <div class="toolbar">
-      <h2><span data-i18n="tab.debug"></span> {{ help('helpDebug') }}</h2>
+      <h2><span data-i18n="tab.debug" data-i18n-user="tab.debugUser"></span> {{ help('helpDebug') }}</h2>
       <div class="field">
-        <label for="dbgClient" data-i18n="dbg.clientIp">Client IP</label>
+        <label for="dbgClient" data-i18n="dbg.clientIp" data-i18n-user="who.field">Client IP</label>
         <input id="dbgClient" type="text" placeholder="198.51.100.20" size="18" dir="ltr">
       </div>
       <button id="dbgGo" class="primary" data-i18n="dbg.watch">Watch</button>
@@ -67,7 +67,7 @@
     <div class="toolbar">
       <h2><span data-i18n="tab.feed"></span> {{ help('helpFeed') }}</h2>
       <div class="field">
-        <label for="fClient" data-i18n="feed.client">Client IP</label>
+        <label for="fClient" data-i18n="feed.client" data-i18n-user="who.field">Client IP</label>
         <input id="fClient" type="text" size="16" dir="ltr">
       </div>
       <div class="field">
@@ -89,7 +89,7 @@
         <thead><tr>
           <th data-i18n="col.time">time</th>
           <th data-i18n="col.log">log</th>
-          <th data-i18n="col.client">client</th>
+          <th data-i18n="col.client" data-i18n-user="col.user">client</th>
           <th class="wide" data-i18n="col.sni">SNI</th>
           <th data-i18n="col.origin">origin</th>
           <th class="num" data-i18n="col.fromOrigin">from origin</th>
@@ -352,7 +352,7 @@
 <section class="panel" id="tab-traffic">
   <div class="card">
     <div class="toolbar">
-      <h2><span data-i18n="tab.traffic"></span> {{ help('helpTraffic') }}</h2>
+      <h2><span data-i18n="tab.traffic" data-i18n-user="tab.trafficUser"></span> {{ help('helpTraffic') }}</h2>
       <div class="field">
         <label for="trHours" data-i18n="traffic.window">Window</label>
         <select id="trHours">
@@ -364,15 +364,15 @@
         </select>
       </div>
       <div class="field">
-        <label for="trClient" data-i18n="traffic.client">Client IP</label>
+        <label for="trClient" data-i18n="traffic.client" data-i18n-user="who.field">Client IP</label>
         <input id="trClient" type="text" size="16" dir="ltr">
       </div>
       <span id="trMeta" class="meta"></span>
       <span id="trAt" class="meta end read-at"></span>
       <button id="trReload" class="ghost" data-i18n="btn.reload">Reload</button>
     </div>
-    <p class="hint" data-i18n="traffic.notAccounting"></p>
-    <p class="hint help-text hidden" id="helpTraffic" data-i18n="traffic.help"></p>
+    <p class="hint" data-i18n="traffic.notAccounting" data-i18n-user="traffic.notAccountingUser"></p>
+    <p class="hint help-text hidden" id="helpTraffic" data-i18n="traffic.help" data-i18n-user="traffic.helpUser"></p>
     <div id="trWho"></div>
   </div>
   <div class="card">
@@ -381,11 +381,11 @@
   </div>
   <div class="grid2">
     <div class="card">
-      <h2 data-i18n="traffic.topClients">Top clients</h2>
+      <h2 data-i18n="traffic.topClients" data-i18n-user="traffic.topUsers">Top clients</h2>
       <div class="scroll">
         <table class="t">
           <thead><tr>
-            <th data-i18n="col.client">client</th>
+            <th data-i18n="col.client" data-i18n-user="col.user">client</th>
             <th class="num" data-i18n="col.conns">conns</th>
             <th class="num" data-i18n="col.problems">problems</th>
             <th class="num" data-i18n="col.bytes">bytes</th>

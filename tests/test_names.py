@@ -384,7 +384,8 @@ def test_all_pages_are_read_with_a_limit_for_each_round(
         "2&since=0", "3&since=2", "3&since=5"]
     # Of what is still to come an end may be the next thing: nothing is said.
     how = names.brief(T0)
-    assert how == {"ok": T0, "now": T0, "old": False, "loading": True}
+    assert how == {"ok": T0, "now": T0, "old": False, "loading": True,
+                   "since": T0 - 100, "first": False}
     assert names.who([("198.51.100.1", T0, T0)], "operator") == [([], False)]
     names.go(T0 + 60)
     assert names.brief(T0 + 60)["loading"] is False

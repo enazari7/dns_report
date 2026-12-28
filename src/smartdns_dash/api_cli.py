@@ -96,6 +96,9 @@ def add_parser(sub) -> None:
         n.add_parser(name, help=text)
     nv = n.add_parser("viewers", help="may the read-only accounts see names?")
     nv.add_argument("onoff", choices=("on", "off"))
+    nf = n.add_parser("users-first",
+                      help="show users instead of addresses")
+    nf.add_argument("onoff", choices=("on", "off"))
     nr = n.add_parser("remove", help="delete the address and the token")
     nr.add_argument("--forget", action="store_true",
                     help="the stored names, too")
@@ -279,7 +282,9 @@ def _names_show(names: Names) -> int:
           f"      last fetched: {ok}; addresses with a user now: {v['ips']}; "
           f"stored: {v['bytes'] / 2 ** 20:.1f} MB\n"
           f"      the read-only accounts see names: "
-          f"{'yes' if v['viewers'] else 'no'}")
+          f"{'yes' if v['viewers'] else 'no'}\n"
+          f"      users are shown instead of addresses: "
+          f"{'yes' if v['first'] else 'no'}")
     if v["failed"]:
         print(f"      failing: {i18n.pick(v['failed']['why'])}")
     return 1 if v["on"] and v["failed"] else 0
@@ -318,8 +323,9 @@ def _names(cfg, args, audit: Callable) -> int:
                         "می‌آیند.")
                 detail = f"{names.forget()} files"
         else:
-            key = "viewers" if what == "viewers" else "on"
-            on = (args.onoff if what == "viewers" else what) == "on"
+            key = {"viewers": "viewers", "users-first": "first"}.get(
+                what, "on")
+            on = (what if key == "on" else args.onoff) == "on"
             action, detail = "names:switch", f"{key}: {'yes' if on else 'no'}"
             target = outbound.host_of(names.change(held, **{key: on})["url"])
     except (settings.SettingsError, oplock.Busy) as exc:

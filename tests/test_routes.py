@@ -43,7 +43,7 @@ VIEWER_MAY = {("POST", "/api/health/run"), ("POST", "/api/probe"),
               ("POST", "/api/peer/paste"), ("POST", "/api/watch"),
               # Who had an address: it reads, and answers for each role.
               ("POST", "/api/names/at"), ("POST", "/api/names/find"),
-              ("POST", "/api/names/traffic"),
+              ("POST", "/api/names/traffic"), ("POST", "/api/names/clients"),
               ("POST", "/logout")}
 # The logs account searches; how the log is kept is the operator's.
 LOGS_MAY = {("POST", "/api/activity/search"), ("POST", "/api/activity/export"),
@@ -313,7 +313,7 @@ TEXT, NUMBER, WHOLE, YES, LIST, OBJECT = (
 LIMITS = {**dict.fromkeys(("hot_days", "keep_days", "max_gb", "max_share"),
                           NUMBER), "at_limit": TEXT}
 ASKED = {**dict.fromkeys(("view", "ip", "domain", "at", "range", "from",
-                          "to"), TEXT), "window": WHOLE, "filters": OBJECT}
+                          "to", "user"), TEXT), "window": WHOLE, "filters": OBJECT}
 READS_FIELDS = {
     "/api/health/run": {}, "/api/settings/identity/accept": {},
     "/api/settings/peer/offer": {}, "/api/settings/peer/offer/cancel": {},
@@ -371,10 +371,11 @@ READS_FIELDS = {
     "/api/names/at": {"asks": LIST},
     "/api/names/find": {"user": TEXT, "days": NUMBER},
     "/api/names/traffic": {"user": TEXT, "hours": NUMBER},
+    "/api/names/clients": {"client_ip": TEXT, "hours": NUMBER},
     **{f"/api/settings/names/{what}": {"url": TEXT, "token": TEXT,
                                        "pin": TEXT}
        for what in ("test", "set")},
-    "/api/settings/names/switch": {"on": YES, "viewers": YES},
+    "/api/settings/names/switch": {"on": YES, "viewers": YES, "first": YES},
     "/api/settings/names/remove": {"forget": YES},
     "/api/settings/names/forget": {},
     "/api/settings/references/add": {"name": TEXT, "url": TEXT, "token": TEXT,

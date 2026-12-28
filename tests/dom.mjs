@@ -135,18 +135,24 @@ export class El extends Node {
   }
   querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
 
-  addEventListener(type, f, o) { (this.handlers[type] ||= []).push({ f, once: !!(o && o.once) }); }
+  addEventListener(type, f, o) { 
+    /* At the element itself, those that catch an event come first. */
+    const h = { f, once: !!(o && o.once), first: o === true || !!(o && o.capture) }, all = (this.handlers[type] ||= []);
+    all.splice(h.first ? all.filter((x) => x.first).length : all.length, 0, h);
+  }
   /** Sent to this element, and up from there. */
   fire(type, more) {
-    const e = { type, target: this, preventDefault() {}, stopPropagation() {}, ...more };
+    let over = false;
+    const e = { type, target: this, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() { over = true; }, ...more };
     for (let n = this; n; n = n.parentNode) {
       if (n['on' + type]) n['on' + type](e);
       (n.handlers[type] || []).slice().forEach((h) => {
+        if (over) return;
         if (h.once) n.handlers[type].splice(n.handlers[type].indexOf(h), 1);
         h.f(e);
       });
     }
-    if (this.isConnected) this.doc.dispatchEvent(e);
+    if (this.isConnected && !over) this.doc.dispatchEvent(e);
   }
   click() { this.fire('click'); }
   focus() { this.doc.activeElement = this; }

@@ -104,7 +104,11 @@ def day_rows(base: str, day: str, kind: str, q: Query,
              ) -> Iterator[dict]:
     """The rows of the query that one day's file holds."""
     if q.parts is not None:
+        noon, near = store._utc_midnight(day) + 43200, 2 * 86400 + store.LONG_S
         for part in q.parts:
+            # A user may have had a hundred addresses: most are of other days.
+            if not part.t0 - near < noon < part.t1 + near:
+                continue
             if not cancelled() and (day, kind) in files_of(base, part, {
                     day: {"kind": kind}}):
                 yield from day_rows(base, day, kind, part, cancelled)
@@ -454,12 +458,13 @@ def csv_lines(base: str, q: Query, limit: int = EXPORT_MAX,
               cancelled: Callable[[], bool] = lambda: False,
               keep: Callable[[dict], bool] | None = None,
               said: Callable[[], list[str]] = list,
-              users: Callable[[list[tuple]], list[str]] | None = None
-              ) -> tuple[Iterator[str], dict]:
+              users: Callable[[list[tuple]], list[str]] | None = None,
+              user_first: bool = False) -> tuple[Iterator[str], dict]:
     """The rows as CSV, a day at a time in time order. The dict counts the
     rows as they go out. `said`: what is to be known of the range (what the
     log does not have of it), a line each at the top. `users`: for rows as
-    (time, address, kind, ...), the text of the column USER of each.
+    (time, address, kind, ...), the text of the column USER of each;
+    `user_first`: that column stands before the address, not at the end.
 
     Each day's file is read once. A connection that began before midnight
     and ended after it is in the next file, so a day goes out when that one
@@ -474,6 +479,11 @@ def csv_lines(base: str, q: Query, limit: int = EXPORT_MAX,
     gone out; one beside the range is said in a line at the end."""
     count = {"rows": 0, "capped": False}
 
+    def placed(line: list) -> list:
+        if user_first and users:            # after "when" and "time"
+            line.insert(2, line.pop())
+        return line
+
     def gen() -> Iterator[str]:
         buf = io.StringIO()
         w = csv.writer(buf)
@@ -484,8 +494,8 @@ def csv_lines(base: str, q: Query, limit: int = EXPORT_MAX,
                   "(start)\n")
         for line in said():
             buf.write(f"# {line}\n")
-        w.writerow(["when", *store.COLUMNS, CONN_TIME,
-                    *([USER] if users else [])])
+        head = ["when", *store.COLUMNS, CONN_TIME, *([USER] if users else [])]
+        w.writerow(placed(head))
         yield buf.getvalue()
 
         def out(lines: list[tuple]) -> Iterator[str]:
@@ -503,8 +513,8 @@ def csv_lines(base: str, q: Query, limit: int = EXPORT_MAX,
                 for (t, ip, kind_, name, *rest), who in zip(
                         chunk, last, strict=True):
                     count["rows"] += 1
-                    w.writerow([_local(t, True), t, ip, kind_, cell(name),
-                                *rest, *who])
+                    w.writerow(placed([_local(t, True), t, ip, kind_,
+                                       cell(name), *rest, *who]))
                 yield buf.getvalue()
             if count["capped"]:
                 yield f"# stopped at {limit} rows\n"
@@ -665,7 +675,8 @@ class Export:
                  keep: Callable[[dict], bool] | None = None,
                  limit: int = EXPORT_MAX,
                  said: Callable[[], list[str]] = list,
-                 users: Callable[[list[tuple]], list[str]] | None = None):
+                 users: Callable[[list[tuple]], list[str]] | None = None,
+                 user_first: bool = False):
         self.box: queue.Queue = queue.Queue(self.AHEAD)
         self.count = {"rows": 0, "capped": False}
         # Why it ended before its end, once `next` has said it is over.
@@ -674,7 +685,7 @@ class Export:
 
         def work(cancelled: Callable[[], bool], _progress) -> dict:
             lines, self.count = csv_lines(base, q, limit, cancelled, keep,
-                                          said, users)
+                                          said, users, user_first)
             try:
                 for chunk in lines:
                     if not self._put(chunk, cancelled):

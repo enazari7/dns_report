@@ -3243,6 +3243,8 @@ def test_searches_kept_are_bounded_in_number_and_age(tmp_path, monkeypatch):
     for i in range(80):
         jobs.run(f"s{i}", q, lambda c, p: {"rows": []})
     assert len(jobs._jobs) <= search.Jobs.MAX_JOBS + 1
+    while not all(j.done for j in list(jobs._jobs.values())):
+        time.sleep(0.01)
     # Finished long ago: gone. Running for too long: told to stop.
     hang = jobs.run("slow", q, lambda c, p: (
         [time.sleep(0.01) for _ in iter(lambda: c(), True)], {})[1])

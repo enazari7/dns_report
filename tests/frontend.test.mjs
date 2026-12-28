@@ -48,6 +48,7 @@ class Element extends Target {
   deleteRow(i) { this.rows.splice(i, 1); }
   focus() {}
   scrollIntoView() {}
+  remove() {}
   append() {}
   closest() { return null; }
   /* A class is there if the HTML has it; anything else always is. */
@@ -3310,7 +3311,9 @@ test('the forms the server writes its rows in are those this page reads', () => 
   /* A form that changes there without changing here would fall back to English
      machine text without anybody noticing. */
   for (const [file, piece, example] of [
-    ['activity/reads.py', 'f"complaint ip={q.ip} at={search._local(at)} "', 'complaint ip=192.0.2.1 at=2026-12-17 14:20 +-10 min'],
+    ['activity/reads.py', 'f"ip={q.ip}"', 'complaint ip=192.0.2.1 at=2026-12-17 14:20 +-10 min'],
+    ['activity/reads.py', 'f"one user\'s addresses={', "complaint one user's addresses=192.0.2.1,192.0.2.2 and 3 more at=2026-12-17 14:20 +-10 min"],
+    ['activity/reads.py', 'f"complaint {of} at={search._local(at)} "', 'complaint ip=192.0.2.1 at=2026-12-17 14:20 +-10 min'],
     ['activity/reads.py', 'f"from={search._local(q.t0)} to={search._local(q.t1)} "', 'slice ip=* domain=* from=2026-12-17 14:20 to=2026-12-17 14:50 kind=all side=all, rows from 500'],
     ['activity/views.py', 'f"kind={self.kind} side={self.side}"', 'ip=* domain=a.example from=2026-12-17 14:20 to=2026-12-17 14:50 kind=conn side=ours failed-only'],
     ['activity_routes.py', '"today\'s busiest addresses and names, and the "', "today's busiest addresses and names, and the newest rows"],
@@ -4163,7 +4166,7 @@ test('the menu of an address: closed by Escape or by going on, and the keyboard 
 
 test('giving the keyboard back after a refresh never scrolls the page', () => {
   /* Only where the operator pressed something is a field shown and entered. */
-  const pressed = { 'app.js': 8, 'logs.js': 1, 'settings.js': 1, 'systems.js': 1 };
+  const pressed = { 'app.js': 5, 'names.js': 3, 'logs.js': 1, 'settings.js': 1, 'systems.js': 1 };
   for (const f of ['app', 'common', 'domains', 'health', 'logs', 'motion', 'names', 'ping', 'overview', 'settings', 'systems']) {
     const text = readFileSync(new URL(`../src/smartdns_dash/static/${f}.js`, import.meta.url), 'utf8');
     const plain = (text.match(/\.focus\(\)/g) || []).length;
@@ -5757,4 +5760,516 @@ test("the menu of an address leads to its user's rows, once that is certain", as
   two.cell.innerHTML = '<button data-ipm="192.0.2.9">192.0.2.9</button>';
   two.run("ipMenuOpen(document.querySelector('[data-ipm]'))");
   assert.ok(two.document.body.querySelector('[data-ipgo="user"]').classList.contains('hidden'));
+});
+
+/* ================= users in place of addresses ================= */
+
+const FIRST = { ...HOW, first: true };
+const ONE = (user, start = AT - 90000, end = null) => ({ sure: true, more: false, had: [had(user, start, end)] });
+const NOBODY = { sure: false, more: false, had: [] };
+const PLAIN = (s) => String(s).replace(/[\u2066-\u2069]/g, '').replace(/\s+/g, ' ').trim();
+const SPENT = (more) => ({ hours: 6, ts: AT, bucket_seconds: 300, series: [], down: [], top_snis: [], problem_rate: { conns: 9, problems: 1, rate: 0.1 }, ...more });
+const USED = (conns, more) => ({ conns, problems: 0, from_origin: conns * 100, to_origin: 0, ...more });
+
+test('users first: the name of that time is the text, and its address is in the menu and on hover', async () => {
+  const p = namesPage(`whoCell('192.0.2.9', ${AT - 4061}) + whoCell('192.0.2.9', ${AT - 4060}) + whoCell('192.0.2.7', ${AT})`, FIRST);
+  const [r] = await p.ask();
+  /* Until it is known, and where nobody is: the address, as an address. */
+  assert.deepEqual(p.cell.children.map((c) => PLAIN(c.textContent)), ['192.0.2.9', '192.0.2.9', '192.0.2.7']);
+  await r.reply({ names: FIRST, called: { sara: 'Blue house' }, who: [ONE('ali', AT - 9999, AT - 4060), ONE('sara', AT - 4060), NOBODY] });
+  assert.deepEqual(p.cell.children.map((c) => PLAIN(c.textContent)), ['ali', 'sara Blue house', '192.0.2.7']);
+  const [ali, , none] = p.cell.children.map((c) => c.querySelector('[data-ipm]'));
+  assert.deepEqual([ali.dataset.ipm, ali.dataset.ipmUser], ['192.0.2.9', 'ali']);
+  assert.match(PLAIN(ali.title), /^192\.0\.2\.9 ali/);
+  assert.ok(ali.className.includes('who-u') && !ali.className.includes('mono'));
+  assert.ok(none.className.includes('mono') && !none.className.includes('who-u') && none.dataset.ipmUser === undefined);
+});
+
+test('users first: what is not certain stays an address with "?", and both names are in the detail', async () => {
+  const p = namesPage(`whoCell('192.0.2.9', ${AT - 60}, ${AT - 1})`, FIRST);
+  const [r] = await p.ask();
+  await r.reply({ names: FIRST, who: [{ sure: false, more: false, had: [had('ali', AT - 90000, AT - 30), had('sara', AT - 30)] }] });
+  assert.equal(PLAIN(p.cell.textContent), '192.0.2.9 ?');
+  assert.match(p.cell.children[0].children[0].title, /ali[\s\S]*sara/);
+  p.run("ipMenuOpen(document.querySelector('[data-ipm]'))");
+  const menu = PLAIN(p.document.body.querySelector('#ipMenu').textContent);
+  assert.ok(menu.includes('192.0.2.9') && menu.includes('ali') && menu.includes('sara'), menu);
+  assert.ok(p.document.body.querySelector('[data-ipgo="user"]').classList.contains('hidden'));
+});
+
+test('users first: a name is text there too, and so is what else one is called', async () => {
+  const evil = '<img src=x onerror=alert(1)>"\'&';
+  const p = namesPage(`whoCell('192.0.2.9', ${AT}) + whoTitle('sara')`, FIRST);
+  await (await p.ask())[0].reply({ names: FIRST, called: { [evil]: evil, sara: evil }, who: [ONE(evil)] });
+  assert.equal(p.cell.querySelectorAll('img').length, 0);
+  assert.equal(p.cell.textContent.split(evil).length - 1, 3, 'the name, and both second names, also in a title drawn before');
+  p.run("ipMenuOpen(document.querySelector('[data-ipm]'))");
+  assert.equal(p.document.body.querySelector('#ipMenu').querySelectorAll('img').length, 0);
+});
+
+test('users first: old names carry their age, and names that are deleted leave the addresses', async () => {
+  const how = { ...FIRST, ok: AT - 1500, old: true };
+  const p = namesPage(`whoCell('192.0.2.9', NOW)`, how);
+  await (await p.ask())[0].reply({ names: how, who: [ONE('ali')] });
+  assert.equal(PLAIN(p.cell.textContent), 'ali 25 min old');
+  const [again] = await p.asked(() => { p.run("LAST_ASKED.tr = { hours: '6', ip: '' }; TRAFFIC = null; setNames(null)"); });
+  assert.equal(PLAIN(p.cell.textContent), '192.0.2.9');
+  assert.equal(p.cell.querySelector('[data-ipm]').dataset.ipmUser, undefined);
+  assert.match(again.path, /^\/api\/traffic\?hours=6/, 'and the list is one of addresses again');
+});
+
+test('users first: the menu is of the user, with the address of that row', async () => {
+  const p = namesPage(`whoCell('192.0.2.9', ${AT})`, FIRST);
+  await (await p.ask())[0].reply({ names: FIRST, who: [ONE('sara')] });
+  const open = () => { p.run("ipMenuOpen(document.querySelector('[data-ipm]'))"); return p.document.body.querySelector('#ipMenu'); };
+  const keys = () => open().querySelectorAll('[data-ipgo]').map((b) => b.dataset.ipgo);
+  assert.deepEqual(keys(), ['user', 'complaint', 'watch', 'profile', 'copy']);
+  assert.match(PLAIN(open().textContent), /^sara 192\.0\.2\.9 since/);
+  const go = (k) => { open().querySelector(`[data-ipgo="${k}"]`).click(); return p.run('location.hash'); };
+  assert.equal(go('user'), '#logs/user/sara?r=7d');
+  assert.equal(go('complaint'), 'logs/complaint/user%3Asara');
+  assert.equal(go('profile'), 'logs/ip/192.0.2.9?r=7d');
+  let watch = '';
+  p.document.addEventListener('sd:logs-go', (e) => { watch = e.detail.watch; });
+  go('watch');
+  assert.equal(watch, 'sara');
+  /* A viewer has no Logs: whose it is, and the address to copy. */
+  p.document.body.dataset.role = 'viewer';
+  assert.deepEqual(keys(), ['copy']);
+});
+
+test('users first: lists count users, and their rows come to what the addresses do', async () => {
+  const p = openPage({ dom: true });
+  p.run(`LANG = 'en'; setNames(${JSON.stringify(FIRST)})`);
+  p.$('trHours').value = '6';
+  p.$('trClient').value = '';
+  const [r] = await p.asked('loadTraffic()');
+  assert.deepEqual([r.path, r.method, JSON.parse(r.body)], ['/api/names/clients', 'POST', { hours: 6, client_ip: '' }]);
+  await r.reply({ names: FIRST, traffic: SPENT({
+    top_users: [
+      USED(50, { user: 'sara', shown: 'Blue house', ips: 2, of: [USED(40, { client_ip: '192.0.2.9', spans: [[AT - 9000, AT - 60]] }), USED(10, { client_ip: '192.0.2.8', spans: [[AT - 60, null]] })] }),
+      USED(20, { user: 'ali', ips: 1, of: [USED(20, { client_ip: '192.0.2.9', spans: [[AT - 60, null]] })] }),
+      USED(9, { client_ip: '192.0.2.7' })],
+    unsure: USED(3, { ips: 1, of: [USED(3, { client_ip: '192.0.2.9' })], unsure: true }), rest: USED(2, { rows: 4 }) }) });
+  const box = p.$('trClients'), rows = () => box.querySelectorAll('tr');
+  const shown = () => rows().filter((x) => !x.classList.contains('hidden')).map((x) => PLAIN(x.children[0].textContent));
+  assert.deepEqual(shown(), ['sara Blue house 2 IP', 'ali', '192.0.2.7', 'Not certain ? 1 IP', '4 others']);
+  const main = rows().filter((x) => !x.classList.contains('who-sub')).map((x) => Number(x.children[1].textContent));
+  assert.deepEqual(main, [50, 20, 9, 3, 2]);
+  /* Opened: each address with its time and its share; and it stays open. */
+  box.querySelector('[data-who-open]').click();
+  assert.deepEqual(shown().slice(0, 3).map((x) => x.replace(/ (?:since )?\d\d.*$/, '')), ['sara Blue house 2 IP', '192.0.2.9', '192.0.2.8']);
+  assert.match(shown()[1], /80% of it .*– /);
+  assert.equal(box.querySelector('[data-who-open]').getAttribute('aria-expanded'), 'true');
+  p.run('renderTraffic()');
+  assert.equal(shown().length, 7);
+  /* One address for all of it: nothing to open, and it is in the menu. */
+  const ali = box.querySelectorAll('[data-ipm-user]').find((b) => b.dataset.ipmUser === 'ali');
+  p.run('ipMenuOpen').call(null, ali);
+  assert.match(PLAIN(p.document.body.querySelector('#ipMenu').textContent), /^ali 192\.0\.2\.9 since/);
+});
+
+test('off, the same lists are asked for and drawn as before', async () => {
+  for (const names of [HOW, null]) {
+    const p = openPage({ dom: true });
+    p.run(`LANG = 'en'; setNames(${JSON.stringify(names)})`);
+    p.$('trHours').value = '6';
+    const [r] = await p.asked('loadTraffic()');
+    assert.deepEqual([r.path, r.method], ['/api/traffic?hours=6', 'GET']);
+    await r.reply(SPENT({ top_clients: [USED(9, { client_ip: '192.0.2.7' })] }));
+    const html = p.$('trClients').innerHTML;
+    assert.ok(html.includes('data-ipm="192.0.2.7"') && !/who-cell|who-one|who-fold|data-ipm-user|data-called/.test(html), html);
+    const [ov] = await p.asked('loadOverviewTraffic()');
+    assert.match(ov.path, /^\/api\/traffic\?hours=\d+$/);
+    p.run('applyLang()');
+    assert.equal(p.run("t('tab.traffic')"), 'By client');
+    /* Typing in a field for an address asks nobody. */
+    p.$('dbgClient').value = 'sar';
+    p.$('dbgClient').focus();
+    p.$('dbgClient').fire('input');
+    assert.deepEqual(await p.asked(() => { p.timers.splice(0).filter((x) => x.ms === 250).forEach((x) => x.f()); }), []);
+  }
+});
+
+test('users first: switched while a list is on its way, the list is of the other kind', async () => {
+  const p = openPage({ dom: true });
+  p.run("LANG = 'en'");
+  p.$('trHours').value = '6';
+  const [first] = await p.asked('loadTraffic()');
+  assert.match(first.path, /^\/api\/traffic/);
+  const list = (await p.asked(`setNames(${JSON.stringify(FIRST)})`)).find((x) => x.path === '/api/names/clients');
+  await first.reply(SPENT({ top_clients: [USED(9, { client_ip: '192.0.2.7' })] }));
+  await list.reply({ names: FIRST, traffic: SPENT({ top_users: [USED(9, { user: 'sara', ips: 1, of: [USED(9, { client_ip: '192.0.2.7', spans: [[AT - 60, null]] })] })], unsure: null, rest: USED(0, { rows: 0 }) }) });
+  assert.match(PLAIN(p.$('trClients').textContent), /^sara/);
+  /* And off meanwhile, on the server: what it says counts, and the addresses come. */
+  const [ask] = await p.asked('loadTraffic()');
+  const back = (await p.asked(() => { ask.reply({ names: HOW, traffic: null }); })).filter((x) => x.path.startsWith('/api/traffic'));
+  assert.ok(back.length >= 1);
+  assert.equal(p.run('whoFirst()'), false);
+});
+
+test('users first: titles and labels follow the switch, and the page title with them', async () => {
+  const p = openPage({ dom: true });
+  p.run("LANG = 'en'");
+  p.$('cell').innerHTML = '<h2 data-i18n="traffic.topClients" data-i18n-user="traffic.topUsers"></h2>';
+  const title = () => { p.run('applyLang()'); return p.$('cell').textContent; };
+  assert.equal(title(), 'Top clients');
+  p.run(`setNames(${JSON.stringify(FIRST)})`);
+  assert.equal(title(), 'Top users');
+  p.run('setNames(null)');
+  assert.equal(p.$('cell').textContent, 'Top clients');
+});
+
+test('users first: the live list is filtered by user, over a change of the address, to the second', async () => {
+  const p = openPage({ dom: true });
+  p.run(`LANG = 'en'; setNames(${JSON.stringify(FIRST)})`);
+  p.$('fClient').value = 'sara';
+  const [r] = (await p.asked('feedUser()')).filter((x) => x.path === '/api/names/find');
+  const row = (ip, ts, duration = 0) => p.run(`feedMatches(${JSON.stringify({ client_ip: ip, ts, duration, sni: 'a.example.com' })})`);
+  assert.equal(row('192.0.2.9', AT), false, 'nothing of anybody before it is known whose');
+  await r.reply({ users: ['sara'], more: false, user: 'sara', spans_more: false, spans: [{ ip: '192.0.2.8', start: AT - 60, end: null }, { ip: '192.0.2.9', start: AT - 9000, end: AT - 60 }] });
+  assert.deepEqual([row('192.0.2.9', AT - 61), row('192.0.2.9', AT - 60), row('192.0.2.8', AT - 61), row('192.0.2.8', AT - 60), row('192.0.2.8', AT, 61)],
+    [true, false, false, true, false]);
+  p.$('fClient').value = '192.0.2.9';
+  assert.equal(row('192.0.2.9', AT), true, 'an address still works');
+});
+
+test('users first: a followed user is followed to the next address, also after a time without one', async () => {
+  const p = openPage({ dom: true });
+  const kept = {};
+  p.run(`LANG = 'en'; setNames(${JSON.stringify(FIRST)})`);
+  p.run('(box) => { globalThis.sessionStorage = { getItem: (k) => box[k] || null, setItem(k, v) { box[k] = v; }, removeItem(k) { delete box[k]; } }; }')(kept);
+  const find = async (code) => (await p.asked(code)).find((x) => x.path === '/api/names/find');
+  const say = (r, spans) => p.asked(() => { r.reply({ users: ['sara'], more: false, user: 'sara', spans_more: false, spans }); });
+  const at = (n) => `setNames(${JSON.stringify({ ...FIRST, ok: AT + n, now: AT + n })})`;
+  const a = { ip: '192.0.2.9', start: AT - 9000, end: null }, gone = { ...a, end: AT - 30 };
+  const [watch] = await say(await find("dbgAsk('sara')"), [a]);
+  const [rows] = await p.asked(() => { watch.reply({}); });
+  await rows.reply({ proxy_rows: [AT - 40, AT - 20].map((ts) => ({ ts, time: '', duration: 0, client_ip: '192.0.2.9', sni: `s${AT - ts}.example.com` })), grepq: {}, permitted_hint: { en: '', fa: '' } });
+  assert.deepEqual([p.$('dbgClient').value, kept.sd_watched], ['sara', 'sara'], 'the field keeps the user, not the address');
+  const shown = () => p.run('(LAST_CLIENT_ROWS || []).map((r) => r.sni).join()');
+  assert.equal(shown(), 's20.example.com,s40.example.com');
+  /* It went to somebody else 30 seconds ago: that one's row goes, at once. */
+  const [off] = await say((await say(await find(at(60)), [gone])).find((x) => x.path === '/api/names/find'), [gone]);
+  assert.deepEqual(JSON.parse(off.body), { client_ip: '' });
+  assert.equal(shown(), 's40.example.com');
+  await off.reply({});
+  /* Still none after the next fetch; then a new one. */
+  assert.deepEqual(await say(await find(at(120)), [gone]), []);
+  const b = { ip: '192.0.2.8', start: AT + 130, end: null };
+  const next = (await say((await say(await find(at(180)), [b, gone])).find((x) => x.path === '/api/names/find'), [b, gone])).find((x) => x.path === '/api/watch');
+  assert.deepEqual(JSON.parse(next.body), { client_ip: '192.0.2.8' });
+  const [more] = await p.asked(() => { next.reply({}); });
+  await more.reply({ proxy_rows: [{ ts: AT + 129, time: '', duration: 0, client_ip: '192.0.2.8', sni: 'other.example.com' }, { ts: AT + 131, time: '', duration: 0, client_ip: '192.0.2.8', sni: 'new.example.com' }], grepq: {}, permitted_hint: { en: '', fa: '' } });
+  assert.equal(shown(), 'new.example.com,s40.example.com', 'both addresses, and nobody else');
+  /* Stopped: neither now nor after a reload. */
+  await p.asked(() => { p.$('dbgStop').click(); });
+  assert.equal(kept.sd_watched, undefined);
+  assert.deepEqual((await p.asked(at(240))).filter((x) => x.path === '/api/names/find'), []);
+});
+
+test('users first: part of a name is enough, chosen by mouse or keyboard, and a late answer opens nothing', async () => {
+  const p = openPage({ dom: true });
+  p.run(`LANG = 'en'; setNames(${JSON.stringify(FIRST)}); window.innerWidth = 1000; window.scrollY = 0`);
+  const f = p.$('trClient');
+  const chosen = [];
+  p.run('suggest')(f, (u) => chosen.push(u));
+  const type = async (text) => {
+    f.value = text;
+    f.focus();
+    f.fire('input');
+    return (await p.asked(() => { p.timers.splice(0).filter((x) => x.ms === 250).slice(-1).forEach((x) => x.f()); })).filter((x) => x.path === '/api/names/find');
+  };
+  const list = () => p.document.body.querySelector('.who-pick');
+  assert.deepEqual(await type('s'), [], 'one letter is everybody');
+  assert.deepEqual(await type('192.0.2'), [], 'the beginning of an address');
+  const [old] = await type('sa');
+  const [r] = await type('۰۹');
+  assert.equal(JSON.parse(r.body).user, '۰۹');
+  await old.reply({ users: ['nobody-1', 'nobody-2'], shown: {}, more: false });
+  assert.equal(list(), null);
+  await r.reply({ users: ['sara-09', 'omid-09'], shown: { 'omid-09': 'Blue house' }, more: true });
+  assert.deepEqual(list().querySelectorAll('[role="option"]').map((o) => PLAIN(o.textContent)), ['sara-09', 'omid-09 Blue house']);
+  const key = (k) => f.fire('keydown', { key: k });
+  key('ArrowDown'); key('ArrowDown');
+  assert.equal(list().querySelector('[aria-selected="true"]').dataset.user, 'omid-09');
+  key('Enter');
+  assert.deepEqual([chosen.at(-1), f.value, list()], ['omid-09', 'omid-09', null]);
+  const [again] = await type('sar');
+  await again.reply({ users: ['sara-09', 'sara-10'], shown: {}, more: false });
+  key('Escape');
+  assert.equal(list(), null);
+  const [third] = await type('sara');
+  await third.reply({ users: ['sara-09', 'sara-10'], shown: {}, more: false });
+  list().querySelectorAll('[role="option"]')[1].click();
+  assert.equal(chosen.at(-1), 'sara-10');
+});
+
+test('Settings: users first can be ticked once names have come, and is sent by itself', async () => {
+  const p = openPage({ dom: true });
+  p.run("LANG = 'en'; TAB = 'systems'");
+  const view = { set: true, stored: true, kind: 'ip-assignments-v1', url: 'https://panel.example.com', pin: '', on: true, viewers: true, first: false, came: false,
+    by: 'admin', created: AT, ok: 0, behind: false, failed: null, list: null, apart: 0, skipped: null, trimmed: null, trouble: null, ips: 0, bytes: 0 };
+  const box = (more) => { p.run(`SY.names = ${JSON.stringify({ ...view, ...more })}; drawNames()`); return p.$('nmNow').querySelector('[data-nm-box="first"]'); };
+  assert.ok(box().hasAttribute('disabled'));
+  assert.match(p.$('nmNow').textContent, /once/i);
+  const b = box({ came: true, ok: AT });
+  assert.ok(!b.hasAttribute('disabled') && !b.checked);
+  b.checked = true;
+  const [r] = await p.asked(() => { b.fire('change'); });
+  assert.deepEqual([r.path, JSON.parse(r.body)], ['/api/settings/names/switch', { first: true }]);
+  /* On, it can be switched off whatever has come. */
+  assert.ok(!box({ first: true }).hasAttribute('disabled'));
+});
+
+/* ---- Logs ---- */
+
+test('users first: the search box takes a user of any words, with a day, a time or a name beside it', async () => {
+  const kind = async (text, names = FIRST) => {
+    const b = await boxAsks(text, { names });
+    return b && [b.view, b.user || b.ip || b.domain, b.at || (b.view === 'user' && b.domain) || ''];
+  };
+  assert.deepEqual(await kind('sara'), ['user', 'sara', '']);
+  assert.deepEqual(await kind('Blue house'), ['user', 'Blue house', '']);
+  assert.deepEqual(await kind('مغازهٔ سر کوچه'), ['user', 'مغازهٔ سر کوچه', '']);
+  assert.deepEqual(await kind('user: 2'), ['user', '2', '']);
+  assert.deepEqual(await kind('sara cdn.example.net'), ['user', 'sara', 'cdn.example.net']);
+  assert.deepEqual(await kind('sara 2026-12-17 14:20'), ['complaint', 'sara', '2026-12-17T14:20']);
+  /* What was understood before still is. */
+  assert.deepEqual(await kind('192.0.2.9'), ['ip', '192.0.2.9', '']);
+  assert.deepEqual(await kind('example.com'), ['domain', 'example.com', '']);
+  assert.deepEqual(await kind('192.0.2.9 2026-12-17 14:20'), ['complaint', '192.0.2.9', '2026-12-17T14:20']);
+  /* Off: two words that are no address and no name are refused, as before. */
+  assert.equal(await kind('Blue house', HOW), undefined);
+});
+
+const USER_VIEW = (more) => ({ view: 'user', user: 'sara', spans_more: false, t0: AT - 90000, t1: AT + 60,
+  spans: [{ ip: '192.0.2.8', start: AT - 60, end: null }, { ip: '192.0.2.9', start: AT - 9000, end: AT - 60 }],
+  rows: [{ ...LOG_ROW('192.0.2.9', 'cdn.example.net'), t: AT - 120 }], total: 300, offset: 0, prev: null, next: { after: 7, offset: 100 },
+  from: '2026-12-17 14:30', to: '2026-12-18 15:31', notes: [], profile: { ...PROFILE('x'), totals: { ...PROFILE('x').totals, dns: 7, conn: 5, ours: 6, down: 0, up: 0, names: 1, failed: 1, conn_failed: 1, no_sni: 0 } }, ...more });
+
+test('users first: the page of a user is the profile over all addresses, and keeps it over the pages', async () => {
+  const L = openLogs();
+  await L.open('logs/user/sara?r=7d', { names: FIRST });
+  const r = L.pending('/api/activity/search');
+  assert.deepEqual([r.body.view, r.body.user, L.$('lgQ').value], ['user', 'sara', 'sara']);
+  assert.ok(!r.path.includes('sara'), 'the name is in the body');
+  await r.reply({ id: 'J', done: true, progress: [1, 1], result: USER_VIEW() });
+  const html = () => L.$('lgOut').innerHTML;
+  for (const piece of ['data-called="sara"', 'data-ipm="192.0.2.8"', 'data-ipm="192.0.2.9"', 'lg-names', 'data-lg-complain="user:sara"', 'data-lg-watch="sara"', 'data-who-cell="own"']) {
+    assert.ok(html().includes(piece), piece);
+  }
+  await L.press({ lgPage: 'next' }, '#lgOut');
+  const next = L.pending('/api/activity/search');
+  assert.deepEqual([next.body.user, next.body.after], ['sara', 7]);
+  await next.reply({ id: 'K', done: true, progress: [1, 1], result: USER_VIEW({ profile: null, offset: 100, next: null }) });
+  assert.ok(html().includes('lg-names'), 'the profile came with the first page');
+  /* One of the names: the rows of the user, not of an address, from the first on. */
+  await L.press({ lgPick: 'cdn.example.net' }, '#lgOut');
+  const pick = L.pending('/api/activity/search');
+  assert.deepEqual([pick.body.view, pick.body.user, pick.body.domain, pick.body.ip, pick.body.after, pick.body.offset], ['user', 'sara', 'cdn.example.net', undefined, undefined, undefined]);
+});
+
+test('users first: a complaint is about a user, by the form, by a link and by the button', async () => {
+  const L = openLogs();
+  await L.open('logs/complaint/user%3Asara/2026-12-17T14%3A20', { names: FIRST });
+  await L.settle();
+  const r = L.pending('/api/activity/search');
+  assert.deepEqual([r.body.view, r.body.user, r.body.ip, r.body.at, L.$('lgCIp').value], ['complaint', 'sara', undefined, '2026-12-17T14:20', 'sara']);
+  await r.reply({ id: 'J', done: true, progress: [1, 1], result: { ...COMPLAINT(''), user: 'sara', ips: ['192.0.2.9', '192.0.2.8'], t0: AT - 9000, t1: AT } });
+  const html = L.$('lgCOut').innerHTML;
+  for (const piece of ['data-called="sara"', 'data-ipm="192.0.2.8"', 'data-lg-user="sara"', 'data-lg-watch="sara"']) assert.ok(html.includes(piece), piece);
+  assert.equal(L.run('location.hash'), '#logs/complaint/user%3Asara/2026-12-17T14%3A20');
+  L.$('lgCIp').value = 'omid';
+  L.$('lgCForm').listeners.submit[0]({ preventDefault() {} });
+  await L.settle();
+  assert.equal(L.pending('/api/activity/search').body.user, 'omid');
+  /* Off, the same text is an address that is none: the server says so. */
+  const M = openLogs();
+  await M.open('logs', { names: HOW });
+  M.$('lgCIp').value = 'omid';
+  M.$('lgCForm').listeners.submit[0]({ preventDefault() {} });
+  await M.settle();
+  const body = M.requests.filter((x) => x.path === '/api/activity/search').at(-1).body;
+  assert.deepEqual([body.ip, body.user], ['omid', undefined]);
+});
+
+test('users first: the lists of the Logs count users, too', async () => {
+  const L = openLogs();
+  await L.open('logs', { names: FIRST });
+  const sara = { user: 'sara', n: 7, ips: 2, of: [{ ip: '192.0.2.9', n: 4 }, { ip: '192.0.2.8', n: 3 }] };
+  const more = { unsure: { unsure: true, n: 2, ips: 1, of: [{ ip: '192.0.2.5', n: 2 }] }, rest: { rows: 3, n: 5 } };
+  await L.pending('/api/activity/now').reply({ ips: [{ ip: '192.0.2.9', n: 4 }], names: [], rows: [{ ...LOG_ROW('192.0.2.9', 'cdn.example.net'), t: AT - 60 }], top_users: [sara, { ip: '192.0.2.7', n: 1 }], ...more });
+  const html = L.$('lgOut').innerHTML;
+  for (const piece of ['data-ipm-user="sara"', 'data-who-of="now u sara"', 'who-rest', 'data-ipm="192.0.2.5"', `data-who="192.0.2.9 ${AT - 60} ${AT - 1}" data-who-cell="user"`]) assert.ok(html.includes(piece), piece);
+  assert.ok(!html.includes('data-lg-ip='), 'and every address has its menu');
+  L.$('lgQ').value = 'cdn.example.net';
+  L.$('lgForm').listeners.submit[0]({ preventDefault() {} });
+  await L.settle();
+  const e = { first: AT - 60, last: AT, first_when: 'x', last_when: 'y', hours: 1, ours: 1, upstream: 0, failed: 0 };
+  await L.pending('/api/activity/search').reply({ id: 'J', done: true, progress: [1, 1], result: { view: 'domain', domain: 'cdn.example.net', totals: { dns: 1, conn: 0, ours: 1, upstream: 0 }, timeline: [], names: [], names_total: 0,
+    ips: [], ips_total: 3, users_total: 9, top_users: [{ ...sara, ...e }], unsure: { ...more.unsure, ...e }, rest: more.rest, t0: AT - 9000, t1: AT, notes: [] } });
+  const dom = L.$('lgOut').innerHTML;
+  for (const piece of ['data-ipm-user="sara"', 'data-who-of="dom u sara"', 'who-rest', '<span class="meta">9</span>']) assert.ok(dom.includes(piece), piece);
+});
+
+test('users first: a copied row says who it was, and who is unclear', async () => {
+  const L = openLogs();
+  await L.open('logs/user/sara?r=7d', { names: FIRST });
+  await L.pending('/api/activity/search').reply({ id: 'J', done: true, progress: [1, 1], result: USER_VIEW({ rows: [{ ...LOG_ROW('192.0.2.9', 'cdn.example.net'), t: AT - 120 }] }) });
+  const copied = [];
+  L.run('(f) => { copyText = f; }')((text) => { copied.push(text); return Promise.resolve(true); });
+  const key = `192.0.2.9 ${AT - 120} ${AT - 61}`;
+  L.run('(k, g) => whoStore(WHO, k, g)')(key, { ...ONE('sara'), ok: AT, t0: AT - 120, t1: AT - 61 });
+  await L.press({ lgCopy: '0' }, '#lgOut');
+  L.run('(k, g) => whoStore(WHO, k, g)')(key, { sure: false, more: false, had: [had('sara', 1, AT - 90), had('omid', AT - 90)], ok: AT, t0: AT - 120, t1: AT - 61 });
+  await L.press({ lgCopy: '0' }, '#lgOut');
+  assert.deepEqual(copied.map((c) => c.split(/\t| {2,}/)[1]), ['sara', 'sara | omid ?']);
+});
+
+/* ---- found by a review before the release ---- */
+
+test('users first: a row that is nobody\'s for certain leads to nobody\'s page, whoever has the address now', async () => {
+  const p = namesPage(`who('192.0.2.9', NOW) + whoCell('192.0.2.9', ${AT - 9000}) + whoCell('192.0.2.9', ${AT - 60}, ${AT - 1})`, FIRST);
+  const [r] = await p.ask();
+  const both = { sure: false, more: false, had: [had('ali', AT - 90000, AT - 30), had('omid', AT - 30, AT - 20)] };
+  await r.reply({ names: FIRST, who: [ONE('sara', AT - 20), NOBODY, both] });
+  for (const b of p.cell.querySelectorAll('[data-who-cell] [data-ipm]')) {
+    p.run('ipMenuOpen').call(null, b);
+    assert.ok(p.document.body.querySelector('[data-ipgo="user"]').classList.contains('hidden'), PLAIN(p.document.body.querySelector('#ipMenu').textContent));
+  }
+});
+
+test('users first: names that are gone are not asked for by the page itself, and do not come back late', async () => {
+  const p = namesPage(`whoCell('192.0.2.9', ${AT})`, FIRST);
+  const [late] = await p.ask();
+  p.$('trClient').value = 'sara';
+  const asked = (await p.asked("LAST_ASKED.tr = { hours: '6', ip: 'sara' }; TRAFFIC = null; setNames(null)")).filter((x) => /traffic|names/.test(x.path));
+  assert.deepEqual(asked.map((x) => x.path), ['/api/traffic?hours=6']);
+  assert.equal(p.$('trClient').value, '');
+  await late.reply({ names: FIRST, called: { sara: 'Blue house' }, who: [ONE('sara')] });
+  assert.equal(p.run('NAMES'), null);
+  assert.equal(PLAIN(p.cell.textContent), '192.0.2.9');
+  /* The same for what an older answer says of the switch. */
+  p.run(`setNames(${JSON.stringify({ ...FIRST, first: false, now: AT + 5 })})`);
+  p.run(`setNames(${JSON.stringify(FIRST)})`);
+  assert.equal(p.run('whoFirst()'), false);
+});
+
+test('users first: a second name that was taken away goes from the page with the next answer', async () => {
+  const p = namesPage(`whoCell('192.0.2.9', ${AT}) + whoTitle('sara')`, FIRST);
+  await (await p.ask())[0].reply({ names: FIRST, called: { sara: 'Blue house' }, who: [ONE('sara')] });
+  assert.equal(PLAIN(p.cell.textContent).split('Blue house').length, 3);
+  const [r] = await p.asked("findUser('sar', 7)");
+  await r.reply({ users: ['sara', 'sarina'], shown: { sarina: 'Office' }, more: false });
+  assert.ok(!p.cell.textContent.includes('Blue house'), p.cell.textContent);
+});
+
+test('users first: following goes on over a time in which the names are still coming in', async () => {
+  const p = openPage({ dom: true });
+  p.run(`LANG = 'en'; setNames(${JSON.stringify(FIRST)})`);
+  const [r] = (await p.asked("dbgAsk('sara')")).filter((x) => x.path === '/api/names/find');
+  const [watch] = await p.asked(() => { r.reply({ users: ['sara'], more: false, user: 'sara', spans_more: false, spans: [{ ip: '192.0.2.9', start: AT - 9000, end: null }] }); });
+  await watch.reply({});
+  const asked = await p.asked(`setNames(${JSON.stringify({ ...HOW, loading: true, ok: AT + 60, now: AT + 60 })})`);
+  assert.deepEqual(asked.filter((x) => /names\/find|watch/.test(x.path)), []);
+  assert.equal(p.run('WATCHED'), '192.0.2.9');
+  /* What goes into the note of a new line in the list is the address, however the user is shown. */
+  p.run("renderUnproxied({ unproxied: [{ name: 'new.example.com', count: 1, client_seen: 9e9, qtypes: [] }], proxied: [] })");
+  p.$('dbgUnproxied').querySelector('[data-add]').onclick();
+  assert.match(p.$('addNote').value, /192\.0\.2\.9$/);
+});
+
+test('users first: a user of the recent ones is followed, and "user:" may stand before one of digits', async () => {
+  const p = openPage({ dom: true });
+  p.run(`LANG = 'en'; setNames(${JSON.stringify(FIRST)})`);
+  p.run('(k, g) => whoStore(WHO, k, g)')('192.0.2.9 now now', { ...ONE('sara'), ok: AT, t0: AT, t1: AT });
+  const sel = p.$('dbgKnown');
+  sel.value = '192.0.2.9';
+  const [r] = await p.asked(() => { sel.fire('change'); });
+  assert.deepEqual([r.path, JSON.parse(r.body).user], ['/api/names/find', 'sara']);
+  const [ten] = await p.asked("dbgAsk('user:10.5')");
+  assert.deepEqual([ten.path, JSON.parse(ten.body).user], ['/api/names/find', '10.5']);
+});
+
+test('users first: typing in the filter of the live list asks once, when it stops', async () => {
+  const p = openPage({ dom: true });
+  p.run(`LANG = 'en'; setNames(${JSON.stringify(FIRST)})`);
+  const f = p.$('fClient');
+  const asked = await p.asked(() => {
+    for (const text of ['s', 'sa', 'sar', 'sara']) { f.value = text; f.fire('input'); }
+    p.timers.splice(0).filter((x) => x.ms === 250).forEach((x) => x.f());
+  });
+  assert.deepEqual(asked.filter((x) => x.path === '/api/names/find' && JSON.parse(x.body).days === 14).length, 1);
+});
+
+test('users first: the time of a row leads to the complaint of its user, not of the address', async () => {
+  const p = openPage({ dom: true });
+  p.run(`LANG = 'en'; setNames(${JSON.stringify(FIRST)})`);
+  const cell = p.$('cell');
+  const row = (who) => `<table><tr><td><a class="to-logs" href="#logs/complaint/192.0.2.9/2026-12-17T14%3A20">14:20</a></td><td><span data-who-cell="user"><button data-ipm="192.0.2.9"${who}>x</button></span></td></tr></table>`;
+  const go = (html) => {
+    cell.innerHTML = html;
+    p.run("location.hash = ''");
+    cell.querySelector('a').click();
+    return p.run('location.hash');
+  };
+  assert.equal(go(row(' data-ipm-user="sara"')), '#logs/complaint/user%3Asara/2026-12-17T14%3A20');
+  assert.equal(go(row('')), '', 'an address is the link itself');
+});
+
+test('users first: a name with a dot is offered though it reads as a domain', async () => {
+  const L = openLogs();
+  await L.open('logs', { names: FIRST });
+  const box = L.$('lgQ');
+  L.run('(b) => { document.activeElement = b; }')(box);
+  const offered = async (text) => {
+    box.value = text;
+    let made = 0;
+    L.run('(f) => { document.createElement = f; }')(() => { made++; throw new Error('opened'); });
+    L.timers.splice(0);
+    box.listeners.input.forEach((f) => f({}));
+    L.timers.splice(0).filter((x) => x.ms === 250).forEach((x) => x.f().catch(() => {}));
+    await L.settle();
+    const r = L.pending('/api/names/find');
+    if (!r) return null;
+    await r.reply({ users: [text], shown: {}, more: false });
+    return made;
+  };
+  assert.equal(await offered('ali.reza'), 1);
+  assert.equal(await offered('sara'), 0, 'typed in full, and Enter searches it');
+});
+
+test('users first: three plain words with a time are a user of three words', async () => {
+  const at = async (text, names = FIRST) => { const b = await boxAsks(text, { names }); return b && [b.view, b.user || '']; };
+  assert.deepEqual(await at('Blue corner house 2026-12-17 14:20'), ['complaint', 'Blue corner house']);
+  /* The page's own hover texts are still times. */
+  assert.deepEqual(await at('2026-12-21 22:36:29 · 2.9 h ago · What the log has around'), ['slice', '']);
+  assert.deepEqual(await at('Dashboard was off 2026-12-17 14:20', HOW), ['slice', '']);
+});
+
+test('users first: in the Logs a user goes with the names, and a switch elsewhere searches nothing', async () => {
+  const L = openLogs();
+  await L.open('logs/user/sara?r=7d', { names: FIRST });
+  await L.pending('/api/activity/search').reply({ id: 'J', done: true, progress: [1, 1], result: USER_VIEW() });
+  assert.ok(L.$('lgOut').innerHTML.includes('sara'));
+  L.run('setNames')(null);
+  await L.settle();
+  assert.ok(!L.$('lgOut').innerHTML.includes('sara') && L.$('lgQ').value === '');
+  const C = openLogs();
+  await C.open('logs/complaint/user%3Asara/2026-12-17T14%3A20', { names: FIRST });
+  await C.settle();
+  await C.pending('/api/activity/search').reply({ id: 'J', done: true, progress: [1, 1], result: { ...COMPLAINT(''), user: 'sara', ips: ['192.0.2.9'], t0: AT - 9000, t1: AT } });
+  C.run('setNames')(null);
+  await C.settle();
+  assert.ok(!C.$('lgCOut').innerHTML.includes('sara') && C.$('lgCIp').value === '');
+  /* Another panel is open: nothing is searched, and the address stays that of the other. */
+  const M = openLogs();
+  await M.open('logs/domain/example.com?r=30d', { names: FIRST });
+  await M.pending('/api/activity/search').reply({ id: 'J', done: true, progress: [1, 1], result: USER_VIEW({ view: 'user' }) });
+  const n = M.requests.length;
+  M.run("location.hash = '#systems'");
+  M.run('setNames')({ ...FIRST, first: false });
+  await M.settle();
+  assert.deepEqual([M.requests.slice(n).filter((x) => x.path === '/api/activity/search').length, M.run('location.hash')], [0, '#systems']);
 });

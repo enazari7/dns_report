@@ -16,8 +16,12 @@ from typing import Any
 
 
 class Recent:
-    def __init__(self, seconds: float = 5, most: int = 256):
+    def __init__(self, seconds: float = 5, most: int = 256,
+                 slow: float = 0):
+        """`slow`: what took long is kept so many times as long, for a
+        minute at most."""
         self.seconds = seconds
+        self.slow = slow
         self.most = most
         self._got: dict[Hashable, tuple[float, Any]] = {}
         self._turns: dict[Hashable, threading.Lock] = {}
@@ -47,6 +51,7 @@ class Recent:
                         return value
                     self.calls += 1
                     cleared = self._cleared
+                began = time.monotonic()
                 value = fn()
                 with self._lock:
                     if cleared != self._cleared:
@@ -56,7 +61,8 @@ class Recent:
                     # many: an answer can be large.
                     self._got = {k: v for k, v in self._got.items()
                                  if v[0] > now}
-                    self._got[key] = (now + self.seconds, value)
+                    self._got[key] = (now + max(self.seconds, min(
+                        60, self.slow * (now - began))), value)
                     while len(self._got) > self.most:
                         del self._got[min(self._got,
                                           key=lambda k: self._got[k][0])]

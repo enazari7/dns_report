@@ -153,7 +153,8 @@ Since 1.10.0. All of it is off until an admin sets it up.
   is copied, and a difference is information, not a problem.
 - **User names** (since 1.13.0): a system that manages the users can say which one had
   which address, and when. The name then stands beside the address, as it was at the
-  time of the row. See [User names](docs/DEPLOYMENT.md#user-names-beside-addresses-1130).
+  time of the row. A switch (since 1.14.0) shows users instead of addresses: lists count
+  users, and Logs and live watching follow a user over all addresses. See [User names](docs/DEPLOYMENT.md#user-names-beside-addresses-1130).
 
 ```sh
 smartdns-dashboard api token add central --scopes monitor,alerts --from 192.0.2.50
@@ -1046,6 +1047,8 @@ smartdns-dashboard/
 │   │                           and where it may not go
 │   ├── test_names.py           user names beside addresses: the right one at each
 │   │                           second, the fetching, and who may see them
+│   ├── test_users_first.py     users instead of addresses: lists that count them,
+│   │                           the log by user, and the same sums as by address
 │   ├── test_problems.py        planned work, notes, the hour before a problem,
 │   │                           and what is said before something ends
 │   ├── test_failed_restart.py  a restart that fails with a new list: the

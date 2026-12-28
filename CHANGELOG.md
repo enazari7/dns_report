@@ -4,6 +4,36 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.14.0]
+
+Users in place of addresses, by a switch. With everything of 1.13.0 and 1.12.1 below, which
+were not released by themselves: user names beside the addresses, and fewer false warnings.
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`.
+Nothing changes in the configuration of dnsdist, unbound or sniproxy, there are no new config
+keys but the five limits of 1.12.1, which have defaults. User names are off until an admin sets
+them up, and without the switch they stand beside the addresses. **Going back to 1.12.0** works,
+also with the switch on; what to delete before is under 1.13.0.
+
+### Added
+- **Show users instead of addresses** (Settings → User names, or `smartdns-dashboard api names
+  users-first on`): off until an admin switches it on, on each server by itself, and only once
+  names have come. It changes what is shown, never what is stored, and shows a name to nobody
+  who may not see names.
+- With it the user **at the time of the row** stands where the address stood, with the display
+  name small beside it; the address is on hover and in the menu, which copies it. Where nobody
+  is known the address stays, in its own letters, and where it is not certain it has a `?` and
+  both names in the menu.
+- **Lists count users.** "Busiest users" adds up all addresses one had in the window, each only
+  for its own time, and a row opens to them. An address that changed hands is split. What cannot
+  be given to one user for certain is a row of its own, so the rows always come to the same sum
+  as by address.
+- **Logs by user:** part of a name or of a display name is enough, with suggestions. The page of
+  a user has what an address's profile has, over all addresses of that one, with their times;
+  "check a complaint" takes a user, too. The CSV has the user before the address.
+- **Watching live follows the user** to the next address, and leaves out what the old one does
+  from the second in which it belongs to somebody else.
+
 ## [1.13.0]
 
 User names beside the addresses, from the system that manages the users. With everything

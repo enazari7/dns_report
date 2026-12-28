@@ -28,7 +28,7 @@ from .. import i18n
 from ..config import Config
 from ..i18n import M
 from ..sources import sniproxy_log as slog
-from . import collector, interfaces, search, store
+from . import collector, interfaces, search, store, views
 from .capture import CARDS_MAX, TOO_MANY
 
 GB = store.GB
@@ -456,22 +456,24 @@ class Now:
     def __init__(self, cfg: Config):
         self.cfg = cfg
         self._lock = threading.Lock()
-        self._got: dict = {}
-        self._until = 0.0
+        self._got: dict[bool, dict] = {}
+        self._until: dict[bool, float] = {}
 
     MAX_S = 60
 
-    def view(self) -> dict:
+    def view(self, whom: views.Whom | None = None) -> dict:
+        """With `whom`, the busiest users, too."""
         with self._lock:
-            if time.monotonic() >= self._until:
+            which = whom is not None
+            if time.monotonic() >= self._until.get(which, 0.0):
                 began = time.monotonic()
-                self._got = self._read()
+                self._got[which] = self._read(whom) if whom else self._read()
                 took = time.monotonic() - began
-                self._until = time.monotonic() + min(
+                self._until[which] = time.monotonic() + min(
                     self.MAX_S, max(self.KEEP_S, 100 * took))
-            return self._got
+            return self._got[which]
 
-    def _read(self) -> dict:
+    def _read(self, whom: views.Whom | None = None) -> dict:
         now = time.time()
         out = {"ts": now, "ips": [], "names": [], "rows": [], "warnings": []}
         base, today = self.cfg.activity_dir, store.day_of(now)
@@ -490,6 +492,21 @@ class Now:
         try:
             out["ips"], out["names"] = day.busiest(self.TOP)
             out["rows"] = [search.shown(r) for r in day.newest(self.ROWS)]
+            if whom:
+                by_who, first = views.Shares("n"), store._utc_midnight(today)
+                with whom(first - 2 * 86400, int(now)) as key:
+                    open_ = []
+                    for ip, n, a, b in day.of_each():
+                        if (who := key(ip, a, b)) == views.UNSURE:
+                            open_.append((n, ip))
+                        else:
+                            by_who.add(who, ip, n)
+                    for i, (n, ip) in enumerate(sorted(open_, reverse=True)):
+                        for who, e in ((views.split(
+                                day, today, ip, n, key) if i < views.SPLIT
+                                else {}) or {views.UNSURE: {"n": n}}).items():
+                            by_who.add(who, ip, e["n"])
+                out.update(by_who.result(self.TOP))
         except store.ERRORS:
             out["warnings"] = [broken]
         finally:
