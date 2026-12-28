@@ -3,8 +3,9 @@
 All of it is GET, below `/api/ip-assignments/`, with `Authorization: Bearer`,
 and all times are UTC:
 
-    health     asked for the clock difference
-    changes    ?since=<cursor>&limit=, what began or ended since
+    health     its clock, and how far back it knows
+    changes    ?since=<cursor>&limit=, what began or ended since; from 0 on
+               it is everything that is still kept there
     current    ?page=&per_page=, every assignment that is open now
 
 Only this module knows that. Another system would get another class with the
@@ -39,14 +40,16 @@ MOST_ROWS = 5000                    # that may be asked for at once
 MOST_NAME = 200                     # letters of a user name
 FEW_ROWS = 3                        # that are wrong, and no other shape
 FIELDS = ("ip", "username", "start", "end")
-EXTRA = ("display_name", "user_id")     # may be there, and are not used
+# May be there. The number of the subscription tells two assignments apart
+# that are the same otherwise; the others are not used.
+EXTRA = ("subscription_id", "display_name", "user_id")
 _TIME = re.compile(r"(\d{4}-\d\d-\d\d)T(\d\d:\d\d:\d\d)(?:\.\d{1,9})?"
                    r"(Z|[+-]\d\d:\d\d)")
 _YEARS = (946684800, 4102444800)        # 2000 to 2100
 
 
 class Trouble(SettingsError):
-    """`kind`: token, cursor, shape, answer or down."""
+    """`kind`: token, denied, cursor, shape, answer or down."""
 
     def __init__(self, kind: str, en: str, fa: str):
         super().__init__(en, fa)
@@ -59,6 +62,15 @@ class Row:
     user: str
     start: int
     end: int | None
+    ref: int = 0        # which assignment, where the other system numbers them
+
+
+@dataclass
+class Health:
+    fields: list[str]                   # the names of all it has
+    ahead: float | None = None          # its clock, in seconds
+    days: int | None = None             # it keeps
+    oldest: int | None = None           # that it knows
 
 
 @dataclass
@@ -118,6 +130,11 @@ def _row(item: object, page: Page) -> None:
     ip, user = _ip(item.get("ip")), item.get("username")
     start, end = _seconds(item.get("start")), item.get("end")
     until = None if end is None else _seconds(end)
+    if start is not None and until == start - 1:
+        # It ends in the second before the next one, and was over in its own
+        # first second.
+        until = start
+    ref = item.get("subscription_id") or 0
     if not ip:
         wrong.append("ip")
     if not (isinstance(user, str) and 0 < len(user.strip()) <= MOST_NAME):
@@ -127,11 +144,15 @@ def _row(item: object, page: Page) -> None:
     if end is not None and (until is None
                             or start is not None and until < start):
         wrong.append("end")
+    if not isinstance(ref, int) or isinstance(ref, bool) or not (
+            0 <= ref < 2 ** 63):
+        wrong.append("subscription_id")
     if wrong:
         page.missing.update(set(wrong))
         page.skipped += 1
         return
-    page.rows.append(Row(ip, visible(user.strip()), start, until))
+    page.rows.append(Row(ip, visible(user.strip()), start, until,
+                         ref))
 
 
 def _word(text: object) -> str:
@@ -197,7 +218,17 @@ class IpAssignmentsV1:
         said = self._own_words(got.body)
         en = f' It says: "{said}"' if said else ""
         fa = f" می‌گوید: «{i18n.ltr(said)}»" if said else ""
-        if got.status in (401, 403):
+        if got.status == 403:
+            return Trouble(
+                "denied", f"The other system does not let this server in "
+                f"({got.status}).{en} The address with which this server goes "
+                "out has to be on its list of allowed ones (Health → Exit "
+                "addresses shows it), and its API has to be switched on.",
+                f"آن سیستم این سرور را راه نمی‌دهد ({i18n.fa(got.status)})."
+                f"{fa} آدرسی که این سرور با آن بیرون می‌رود باید در فهرست "
+                "مجازهای آن باشد (سلامت ← آدرس‌های خروجی نشانش می‌دهد) و API آن "
+                "باید روشن باشد.")
+        if got.status == 401:
             return Trouble(
                 "token", f"The other system does not take this token "
                 f"({got.status}).{en} If it says that no token is set up, "
@@ -265,12 +296,11 @@ class IpAssignmentsV1:
     def changes(self, cursor: str = "", since: float | None = None,
                 limit: int = 1000) -> Page:
         """What began or ended after `cursor`, or, without one, `since` a
-        time; without either as much as the other system tells."""
-        params: dict[str, object] = {"limit": limit}
-        if cursor or since is not None:
-            params["since"] = cursor or time.strftime(
-                "%Y-%m-%dT%H:%M:%SZ", time.gmtime(since))
-        said, _ = self._get("changes", **params)
+        time; without either all that the other system still has. (Without
+        `since` it would tell the last 30 days only.)"""
+        said, _ = self._get("changes", limit=limit, since=cursor or (
+            "0" if since is None else time.strftime(
+                "%Y-%m-%dT%H:%M:%SZ", time.gmtime(since))))
         page = self._page(said, "changes", {
             "items": list, "next_cursor": (str, int, type(None)),
             "has_more": bool}, going=bool(cursor))
@@ -294,25 +324,39 @@ class IpAssignmentsV1:
         got.total = said["total"]
         return got
 
-    def clock(self) -> tuple[float | None, list[str]]:
-        """(So many seconds the other clock is ahead of this one, or None;
-        the names of the fields of `health`). What those are called was not
-        agreed, so the time is the one that HTTP itself has in an answer."""
+    def health(self) -> Health:
+        """Only its own time matters. Without one it is the time that HTTP
+        has in an answer, which may be that of something in between."""
         began = time.time()
         said, got = self._get("health")
         ended = time.time()
-        fields = ([_word(k) for k in said][:20]
-                  if isinstance(said, dict) else [])
+        if not isinstance(said, dict):
+            return Health([], self._ahead(self._date(got), began, ended))
+        there = _seconds(said.get("server_time_utc"))
+        days = said.get("retention_days")
+        return Health(
+            [_word(k) for k in said][:20],
+            self._ahead(self._date(got) if there is None else there,
+                        began, ended),
+            days if type(days) is int and 0 < days < 36500 else None,
+            _seconds(said.get("oldest_record_utc")))
+
+    @staticmethod
+    def _ahead(there: float | None, began: float, ended: float
+               ) -> float | None:
+        """Its seconds are cut off: half of one on average."""
+        return None if there is None else there + 0.5 - (began + ended) / 2
+
+    @staticmethod
+    def _date(got: outbound.Answer) -> float | None:
         try:
             date = email.utils.parsedate_to_datetime(
                 got.headers.get("date", ""))
             # In HTTP it is always UTC, also where it does not say so.
-            there = (date if date.tzinfo else
-                     date.replace(tzinfo=timezone.utc)).timestamp()
+            return (date if date.tzinfo else
+                    date.replace(tzinfo=timezone.utc)).timestamp()
         except (ValueError, TypeError, IndexError, OverflowError):
-            return None, fields
-        # Its seconds are cut off: half of one on average.
-        return there + 0.5 - (began + ended) / 2, fields
+            return None
 
     def test(self) -> list[dict]:
         """One step after the other: {what, ok, said}. The first that fails
@@ -322,17 +366,26 @@ class IpAssignmentsV1:
         def say(what: str, ok: bool, said: i18n.Msg) -> None:
             steps.append({"what": what, "ok": ok, "said": said})
         try:
-            ahead, fields = self.clock()
-            there = ", ".join(fields) or "-"
-            say("health", True, M(
-                f"It answers. Its fields: {there}.",
-                f"جواب می‌دهد. فیلدهایش: {i18n.ltr(there)}."))
-            if ahead is None:
+            h = self.health()
+            en, fa = "It answers.", "جواب می‌دهد."
+            if h.days:
+                en += f" It keeps {h.days} days."
+                fa += f" {i18n.fa(h.days)} روز را نگه می‌دارد."
+            if h.oldest:
+                when = i18n.at(h.oldest, "%Y-%m-%d %H:%M")
+                en += f" Its oldest row is of {when['en']}."
+                fa += f" قدیمی‌ترین ردیفش از {when['fa']} است."
+            if not (h.days or h.oldest):
+                there = ", ".join(h.fields) or "-"
+                en += f" Its fields: {there}."
+                fa += f" فیلدهایش: {i18n.ltr(there)}."
+            say("health", True, M(en, fa))
+            if h.ahead is None:
                 say("clock", True, M(
-                    "Its clock is not known: the answer has no Date.",
-                    "ساعتش معلوم نیست: جواب Date ندارد."))
+                    "Its clock is not known: the answer has no time.",
+                    "ساعتش معلوم نیست: جواب زمان ندارد."))
             else:
-                n = round(abs(ahead))
+                n = round(abs(h.ahead))
                 say("clock", n <= MOST_APART_S, M(
                     f"The two clocks are {n} seconds apart.",
                     f"دو ساعت {i18n.fa(n)} ثانیه با هم فرق دارند."))

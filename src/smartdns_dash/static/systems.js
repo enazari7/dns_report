@@ -460,10 +460,10 @@ function drawNames() {
     <div class="btn-line"><button type="button" data-nm="test">${t('nm.test')}</button>
       <button type="button" data-nm="remove" class="danger">${t('us.remove')}</button></div>`);
 }
-/** What each step of a test is called; the last five are what stopped it. */
+/** What each step of a test is called; from the token on they are what stopped it. */
 const NAME_STEPS = {
   health: () => t('nm.s.health'), clock: () => t('nm.s.clock'), changes: () => t('nm.s.changes'), current: () => t('nm.s.current'),
-  token: () => t('nm.s.token'), shape: () => t('nm.s.shape'), answer: () => t('nm.s.answer'), down: () => t('nm.s.down'), cursor: () => t('nm.s.cursor'),
+  token: () => t('nm.s.token'), denied: () => t('nm.s.denied'), shape: () => t('nm.s.shape'), answer: () => t('nm.s.answer'), down: () => t('nm.s.down'), cursor: () => t('nm.s.cursor'),
 };
 /** Each step of a test, in the order it was taken. */
 const nameSteps = (steps) => alertBox(steps.every((s) => s.ok) ? 'ok' : 'warn', `<div class="nm-steps">${steps.map((s) =>

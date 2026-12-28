@@ -1332,7 +1332,7 @@ const STR = {
   'nm.add':       ['Set it up', 'تنظیم'],
   'nm.s.health':  ['Reached', 'در دسترس'], 'nm.s.clock': ['Clock', 'ساعت'],
   'nm.s.changes': ['Changes', 'تغییرات'], 'nm.s.current': ['Open now', 'بازهای الان'],
-  'nm.s.token':   ['Token', 'توکن'], 'nm.s.shape': ['Shape of the answer', 'شکل جواب'],
+  'nm.s.token':   ['Token', 'توکن'], 'nm.s.denied': ['Not let in', 'راه داده نشد'], 'nm.s.shape': ['Shape of the answer', 'شکل جواب'],
   'nm.s.answer':  ['Answer', 'جواب'], 'nm.s.down': ['Not reached', 'در دسترس نیست'], 'nm.s.cursor': ['Cursor', 'نشانگر'],
   'wh.title':     ['Webhook for alerts', 'وب‌هوک هشدارها'],
   'wh.help':      ['One other system is told when a problem begins, gets worse or is over, signed with a secret. Every 5 minutes it also gets a heartbeat: when those stop, this server or its network is down. What is not received is tried again for 24 hours.',

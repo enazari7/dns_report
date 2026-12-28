@@ -36,7 +36,10 @@ class Panel:
 
         def give(ip: str, start: float, end: float | None) -> str:
             user = next(names)
-            self.rows.append({"ip": ip, "username": user, "start": int(start),
+            n = 101 + len(self.rows)
+            self.rows.append({"ip": ip, "username": user, "display_name": None,
+                              "user_id": n, "subscription_id": 400 + n,
+                              "start": int(start),
                               "end": None if end is None else int(end)})
             return user
         for i, ip in enumerate(CLIENTS):
@@ -69,9 +72,14 @@ class Panel:
         ask = dict(urllib.parse.parse_qsl(at.query))
         what = at.path.rsplit("/", 1)[-1]
         if what == "health":
-            body: dict = {"time": _iso(time.time()),
-                          "last_cursor": str(len(self.rows)),
-                          "history_days": 180}
+            body: dict = {
+                "status": "ok", "server_time_utc": _iso(time.time()),
+                "active_assignments": sum(r["end"] is None
+                                          for r in self.rows),
+                "total_records": len(self.rows),
+                "latest_cursor": str(len(self.rows)),
+                "oldest_record_utc": _iso(min(r["start"] for r in self.rows)),
+                "retention_days": 180}
         elif what == "changes":
             since, limit = ask.get("since", ""), int(ask.get("limit", 1000))
             # A cursor is a number; a time, as after a lost one: from the
@@ -86,7 +94,9 @@ class Panel:
             page, per = int(ask.get("page", 1)), int(ask.get("per_page", 5000))
             body = {"items": [_said(r) for r in now[(page - 1) * per:
                                                     page * per]],
-                    "total": len(now), "page": page, "per_page": per}
+                    "total": len(now), "page": page, "per_page": per,
+                    "total_pages": -(-len(now) // per),
+                    "has_more": page * per < len(now)}
         return 200, {"date": formatdate(usegmt=True)}, json.dumps(
             body).encode()
 

@@ -296,7 +296,7 @@ class Names:
                 self._still(it)
                 was = state.get("failed") or {}
                 n = was.get("n", 0) + 1
-                if exc.kind == "token":
+                if exc.kind in ("token", "denied"):
                     n = max(n, 4)           # not every minute
                 state["failed"] = {
                     "kind": exc.kind, "n": n, "ts": now,
@@ -355,7 +355,7 @@ class Names:
         closed = 0
         state["list_at"] = now
         try:
-            ahead, _fields = source.clock()
+            ahead = source.health().ahead
             state["apart"] = None if ahead is None else round(ahead, 1)
             w.begin_list()
             # One that ends while the pages are read moves the rest up by
@@ -421,6 +421,8 @@ class _Gone(Exception):
 WHY: dict[str, Msg] = {
     "token": M("it does not take the token",
                "توکن را نمی‌پذیرد"),
+    "denied": M("it does not let this server in",
+                "این سرور را راه نمی‌دهد"),
     "shape": M("its answer is not of the shape that was agreed",
                "جوابش به شکلی که قرار بود نیست"),
     "answer": M("it answers with an error", "با خطا جواب می‌دهد"),

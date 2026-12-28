@@ -66,7 +66,8 @@ class Panel:
             return self.listed
         last = {}
         for r in self.log:
-            last[r["ip"], r["username"], r["start"]] = r
+            last[r["ip"], r.get("subscription_id") or r["username"],
+                 r["start"]] = r
         return [r for r in last.values() if r["end"] is None]
 
     def ask(self, method, url, headers, body=None, pin="", timeout=0, most=0):
@@ -87,19 +88,25 @@ class Panel:
         if what in self.answers:
             return self.say(self.answers[what])
         if what == "health":
-            return self.say({"time": iso(time.time()), "cursor": len(self.log),
-                             "keeps_days": 180})
+            return self.say({
+                "status": "ok", "active_assignments": len(self.open_ones()),
+                "server_time_utc": iso(time.time() + self.ahead),
+                "latest_cursor": str(len(self.log)), "retention_days": 180,
+                "oldest_record_utc": self.log[0]["start"] if self.log
+                else None})
         if what == "current":
             n, page = min(int(q["per_page"]), self.per_page), int(q["page"])
             rows = self.open_ones()
             return self.say({"items": rows[(page - 1) * n:page * n],
-                             "total": len(rows), "page": page})
+                             "total": len(rows), "page": page, "per_page": n,
+                             "total_pages": -(-len(rows) // n),
+                             "has_more": page * n < len(rows)})
         assert what == "changes"
-        since, n = q.get("since", "0"), int(q["limit"])
+        since, n = q["since"], int(q["limit"])      # else only 30 days
         if "T" in since:
             at = next((i for i, r in enumerate(self.log)
                        if (r["end"] or r["start"]) >= since), len(self.log))
-        elif int(since) < self.first:
+        elif 0 < int(since) < self.first:
             return self.say({"error": "cursor too old"}, 410)
         else:
             at = int(since)
@@ -108,8 +115,9 @@ class Panel:
                          "has_more": at + n < len(self.log)})
 
     def say(self, what, status=200):
+        # The Date is that of a proxy in front, which keeps the right time.
         return outbound.Answer(status, {"date": email.utils.formatdate(
-            time.time() + self.ahead)}, json.dumps(what).encode())
+            time.time())}, json.dumps(what).encode())
 
 
 @pytest.fixture
@@ -284,6 +292,55 @@ def test_one_user_over_two_assignments_is_one(names, panel):
         ("ali", T0 - 7200, None)]
 
 
+def test_one_user_with_two_subscriptions_on_one_address(names, panel):
+    """From the same second on, as all that were open when the other system
+    began to write it down. One ends, and it is still the user's."""
+    panel.give(A, "ali", T0 - 7200, subscription_id=7)
+    panel.give(A, "ali", T0 - 7200, subscription_id=8)
+    panel.give(B, "sara", T0 - 7200, subscription_id=9)
+    names.go()
+    assert names.view()["list"]["note"] == ""       # as many as its total
+    panel.give(A, "ali", T0 - 7200, T0 - 60, subscription_id=7)
+    names.go(T0 + 60)
+    assert at(names, T0) == (["ali"], True)
+    panel.give(A, "ali", T0 - 7200, subscription_id=10)
+    names.go(T0 + 120)
+    # Ends that were missed: the list closes those, one by one.
+    panel.listed = [panel.log[1], panel.log[2]]
+    names.go(T0 + 1800)
+    assert [s[2] is None for s in spans(names)].count(True) == 1
+    assert at(names, T0 + 1800) == (["ali"], True)
+    panel.listed, panel.log[-1:] = None, []
+    panel.give(A, "ali", T0 - 7200, T0 + 70, subscription_id=8)
+    panel.listed, gone = [panel.log[2]], panel.log.pop()
+    names.go(T0 + 3600)
+    assert gone and at(names, T0 + 3600) == ([], False)
+    assert at(names, T0 + 3600, B) == (["sara"], True)
+
+
+def test_a_renamed_user_is_still_the_same_one(names, panel):
+    """And not two who had the address at once."""
+    panel.give(A, "ali", T0 - 7200, subscription_id=7)
+    names.go()
+    panel.give(A, "ali-2", T0 - 7200, subscription_id=7)
+    names.go(T0 + 60)
+    assert at(names, T0 - 60) == (["ali-2"], True)
+
+
+def test_one_that_was_over_in_its_first_second(names, panel):
+    """It ends a second before the next one begins: before itself."""
+    panel.give(A, "ali", T0 - 60, T0 - 61, subscription_id=7)
+    panel.give(A, "sara", T0 - 60, subscription_id=8)
+    names.go()
+    assert names.view()["skipped"] is None
+    assert at(names, T0 - 60) == (["sara"], True)
+    # Two of that kind: both are named, not neither.
+    for n, user in enumerate(("omid", "reza")):
+        panel.give(B, user, T0 - 60, T0 - 60, subscription_id=20 + n)
+    names.go(T0 + 60)
+    assert at(names, T0 - 60, B) == (["omid", "reza"], False)
+
+
 def test_an_address_is_the_same_in_every_spelling(names, panel):
     panel.give("::ffff:" + A, "ali", T0 - 60)
     panel.give("2001:0DB8:0::7", "sara", T0 - 60)
@@ -308,7 +365,7 @@ def test_the_same_row_again_with_an_end_is_the_same_row(names, panel):
 def test_the_cursor_goes_on_where_it_was(names, panel):
     panel.give(A, "ali", T0 - 60)
     names.go()
-    assert panel.asked[0] == "changes?limit=1000"
+    assert panel.asked[0] == "changes?limit=1000&since=0"
     panel.asked.clear()
     names.go(T0 + 60)
     assert panel.asked == ["changes?limit=1000&since=1"]
@@ -323,7 +380,7 @@ def test_all_pages_are_read_with_a_limit_for_each_round(
         panel.give(f"198.51.100.{n}", f"u{n}", T0 - 100 + n)
     names.go()
     assert [a.split("=", 1)[1] for a in panel.asked] == [
-        "2", "3&since=2", "3&since=5"]
+        "2&since=0", "3&since=2", "3&since=5"]
     # Of what is still to come an end may be the next thing: nothing is said.
     how = names.brief(T0)
     assert how == {"ok": T0, "now": T0, "old": False, "loading": True}
@@ -373,7 +430,11 @@ def test_the_same_cursor_with_more_is_no_endless_loop(names, panel):
 @pytest.mark.parametrize("error, kind, words", [
     (({"error": "API token is not configured."}, 401), "token",
      'It says: "API token is not configured."'),
-    (({"error": "x" * 500}, 403), "token", '"' + "x" * 200 + '"'),
+    (({"error": "Invalid API token."}, 401), "token", "type in the right"),
+    (({"error": "Client IP is not allowed."}, 403), "denied",
+     "has to be on its list of allowed ones"),
+    (({"error": "x" * 500}, 403), "denied", '"' + "x" * 200 + '"'),
+    (({"error": "Rate limit exceeded."}, 429), "answer", "Rate limit"),
     (({"message": "boom"}, 500), "answer", "with an error (500)"),
     (([], 302), "answer", "sends us to another address"),
     (outbound.Failed("panel.example.com does not answer in time"), "down",
@@ -383,7 +444,8 @@ def test_what_goes_wrong_is_said_and_names_stay(names, panel, error, kind,
     panel.give(A, "ali", T0 - 60)
     names.go()
     panel.error = error
-    assert names.go(T0 + 60) == (4 if kind == "token" else 1)
+    assert names.go(T0 + 60) == (
+        4 if kind in ("token", "denied") else 1)
     failed = names.view()["failed"]
     assert failed["kind"] == kind and words in failed["why"]["en"]
     assert at(names, T0) == (["ali"], True)
@@ -400,7 +462,7 @@ def test_it_is_asked_less_often_while_it_fails(names, panel, monkeypatch):
         names.step()
         waits.append(names._next - t[0])
     assert waits == [120, 240, 480, 900, 900, 900]
-    panel.error = ({}, 401)                 # not every minute
+    panel.error = ({}, 403)                 # not every minute
     names.table.path += "x"
     names.step()
     assert names._next - t[0] == 900
@@ -604,7 +666,9 @@ def test_another_shape_is_not_taken_and_its_fields_are_named(
     ({"start": "2026-09-01 10:00:00"}, "start"),
     ({"start": "2026-09-01T10:00:00"}, "start"),    # of which zone?
     ({"start": T0}, "start"), ({"start": "9999-01-01T00:00:00Z"}, "start"),
-    ({"end": ""}, "end"), ({"end": iso(T0 - 61)}, "end")])
+    ({"end": ""}, "end"), ({"end": iso(T0 - 62)}, "end"),
+    ({"subscription_id": "7"}, "subscription_id"),
+    ({"subscription_id": True}, "subscription_id")])
 def test_a_row_that_does_not_fit_is_left_out_and_counted(names, panel, bad,
                                                          field):
     panel.log += [good(ip=B), good(**bad)]
@@ -686,13 +750,21 @@ def test_the_test_says_each_step(names, panel):
     steps = {s["what"]: s for s in names.test()}
     assert list(steps) == ["health", "clock", "changes", "current"]
     assert all(s["ok"] for s in steps.values())
-    assert "time, cursor, keeps_days" in steps["health"]["said"]["en"]
+    said = steps["health"]["said"]["en"]
+    assert "It keeps 180 days. Its oldest row is of 2026-" in said
     assert steps["changes"]["said"]["en"] == (
         "1 rows as agreed. Fields that are not used: plan.")
     assert "Ali R" not in str(steps) and "gold" not in str(steps)
     panel.ahead = 300
     steps = {s["what"]: s for s in names.test()}
     assert steps["clock"]["ok"] is False
+    # Another version, whose health is not known: the names of its fields,
+    # and the clock by the answer's Date.
+    panel.answers["health"] = {"now": iso(T0), "secret": "x-1"}
+    steps = {s["what"]: s for s in names.test()}
+    assert steps["health"]["said"]["en"] == (
+        "It answers. Its fields: now, secret.")
+    assert steps["clock"]["ok"] is True
     assert not any(a.startswith("lookup") for a in panel.asked)
 
 
@@ -1283,8 +1355,7 @@ def test_the_clock_is_compared_in_utc_wherever_the_server_is(
         it = adapter.IpAssignmentsV1(URL, TOKEN, ask=lambda *a, **k:
                                      outbound.Answer(200, {"date": date},
                                                      b"{}"))
-        ahead, _ = it.clock()
-        assert abs(ahead) < 5
+        assert abs(it.health().ahead) < 5
     finally:
         monkeypatch.undo()
         time.tzset()

@@ -518,19 +518,21 @@ smartdns-dashboard api names off && smartdns-dashboard api names forget
 The token is typed without being shown, or comes on standard input. It is kept in
 `systems.json`, for root only, and is not shown again anywhere.
 
-**What the other system has to answer.** https (or http to a private address), GET
+**What the other system has to answer.** Let it know the address with which this server
+goes out (Health → Exit addresses), if it keeps a list of allowed ones. https (or http to a private address), GET
 only, with `Authorization: Bearer <token>`, below the base address. Every time is UTC
 as ISO 8601 with its zone (`2026-12-27T10:15:00Z`).
 
 | Path | When | Answer |
 |---|---|---|
-| `/api/ip-assignments/health` | every 30 minutes, and for the test | any JSON object. The clock is compared by the `Date` header of the answer |
-| `/api/ip-assignments/changes?since=<cursor>&limit=1000` | every minute | `{"items": [...], "next_cursor": "...", "has_more": false}`. Without `since` the last 30 days; instead of a cursor it may be a time |
+| `/api/ip-assignments/health` | every 30 minutes, and for the test | `{"server_time_utc": "...", "retention_days": 180, "oldest_record_utc": "..."}`. Without a time of its own the clock is compared by the `Date` header of the answer |
+| `/api/ip-assignments/changes?since=<cursor>&limit=1000` | every minute | `{"items": [...], "next_cursor": "...", "has_more": false}`. The first time it is `since=0`, for all that is kept there; instead of a cursor it may be a time |
 | `/api/ip-assignments/current?page=1&per_page=5000` | every 30 minutes | `{"items": [...], "total": 1234}`: everything that is open now |
 
 An item is `{"ip": "198.51.100.7", "username": "sara", "start": "...", "end": null}`,
-and comes again with its `end`. `display_name` and `user_id` may be there and are not
-used. What does not fit is left out, and nothing is guessed: the test then names the
+and comes again with its `end`. A `subscription_id` (a number) tells two of them apart
+when one user has the same address twice; `display_name` and `user_id` may be there and
+are not used. What does not fit is left out, and nothing is guessed: the test then names the
 fields that are missing and those that came instead, without their values.
 
 **What is shown.** The name at the time of the row, not today's: a connection belongs

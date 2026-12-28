@@ -1,8 +1,10 @@
 """Who had an address, and when: ip-names.db, beside the history.
 
 One row for each time that a user had an address. The same one comes again
-when it ends, and is then the same row with an end. A user's name is written
-once, so a row is small. Root only, like everything beside it. `ours` is set
+when it ends, and is then the same row with an end. `ref` is the number that
+the other system has for it, or 0: one user can have the same address from the
+same second on for two subscriptions. A user's name is written once, so a row
+is small. Root only, like everything beside it. `ours` is set
 where the end is not the other system's word but ours (close_absent).
 
 Reading opens the file for each question and never waits for the fetching
@@ -27,8 +29,9 @@ _TABLES = """
 CREATE TABLE IF NOT EXISTS users(
     id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
 CREATE TABLE IF NOT EXISTS spans(
-    ip BLOB NOT NULL, start INTEGER NOT NULL, user INTEGER NOT NULL,
-    end INTEGER, ours INTEGER, PRIMARY KEY(ip, start, user)) WITHOUT ROWID;
+    ip BLOB NOT NULL, start INTEGER NOT NULL, ref INTEGER NOT NULL,
+    user INTEGER NOT NULL, end INTEGER, ours INTEGER,
+    PRIMARY KEY(ip, start, ref, user)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS of_user ON spans(user, start);
 CREATE INDEX IF NOT EXISTS open_now ON spans(start) WHERE end IS NULL;
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
@@ -90,11 +93,17 @@ def judge(rows: list[tuple[int, int | None, str]], t0: int, t1: int
     the address; and is it certain: one user, for all of that time.
 
     An end may be the second in which the next one begins, or the one before
-    it. In a second that both name, it is the new one's."""
+    it. In a second that both name, it is the new one's; and of two that
+    begin in it, the one's that goes on."""
     all_ = _merge(rows)
-    begins = {r[0] for r in all_}
+
+    def over(r: tuple) -> bool:
+        """It ends in the first second asked for, and that is another's."""
+        return r[1] == t0 and any(
+            x[0] == t0 and x is not r and (
+                r[0] < t0 or x[1] is None or x[1] > t0) for x in all_)
     here = [r for r in all_ if r[0] <= t1 and (r[1] is None or r[1] >= t0)
-            and not (r[1] == t0 and r[1] in begins and r[0] < r[1])]
+            and not over(r)]
     out, latest = [], -1                # the latest end before this one
     for i, (start, end, user) in enumerate(here):
         until = FOR_EVER if end is None else end
@@ -308,11 +317,16 @@ class Writer:
                 ip = ipaddress.ip_address(r.ip).packed
                 self.db.execute("INSERT OR IGNORE INTO users(name) VALUES(?)",
                                 (r.user,))
-                key = (ip, r.start, self.db.execute(
+                key = (ip, r.start, r.ref, self.db.execute(
                     "SELECT id FROM users WHERE name = ?",
                     (r.user,)).fetchone()[0])
+                if r.ref:           # the same assignment: a user was renamed
+                    self.db.execute(
+                        "UPDATE OR IGNORE spans SET user = ?4 WHERE ip = ?1 "
+                        "AND start = ?2 AND ref = ?3 AND user <> ?4", key)
                 self.db.execute(
-                    "INSERT INTO spans(ip, start, user, end) VALUES(?,?,?,?) "
+                    "INSERT INTO spans(ip, start, ref, user, end) "
+                    "VALUES(?,?,?,?,?) "
                     "ON CONFLICT DO UPDATE SET end = excluded.end, "
                     "ours = NULL WHERE " + (
                         "ours = 1" if reading else
@@ -320,15 +334,15 @@ class Writer:
                     (*key, r.end))
                 if reading and r.end is None:
                     self.db.execute("INSERT OR IGNORE INTO temp.listed "
-                                    "VALUES(?,?,?,?)", (*key, reading))
+                                    "VALUES(?,?,?,?,?)", (*key, reading))
             if state is not None:
                 self._note(state)
 
     # -- the list of the open ones, against what is open here ------------
     def begin_list(self) -> None:
         self.db.execute("DROP TABLE IF EXISTS temp.listed")
-        self.db.execute("CREATE TEMP TABLE listed(ip, start, user, reading, "
-                        "PRIMARY KEY(ip, start, user, reading)) "
+        self.db.execute("CREATE TEMP TABLE listed(ip, start, ref, user, "
+                        "reading, PRIMARY KEY(ip, start, ref, user, reading)) "
                         "WITHOUT ROWID")
 
     def listed(self, reading: int) -> int:
@@ -337,7 +351,7 @@ class Writer:
 
     _ABSENT = ("end IS NULL AND start < ? AND NOT EXISTS (SELECT 1 FROM "
                "temp.listed l WHERE l.ip = spans.ip AND l.start = spans.start "
-               "AND l.user = spans.user)")
+               "AND l.ref = spans.ref AND l.user = spans.user)")
 
     def open_ones(self, before: float) -> int:
         """That had begun before then."""
