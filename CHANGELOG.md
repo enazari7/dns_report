@@ -6,13 +6,14 @@ All notable changes to this project. Format loosely follows
 
 ## [1.14.0]
 
-Users in place of addresses, by a switch. With everything of 1.13.0 below, if that was not
-installed by itself.
+Users in place of addresses, by a switch. With everything of 1.13.0 and 1.12.1 below, which
+were not released by themselves: user names beside the addresses, and fewer false warnings.
 
 **Upgrading:** from the Settings panel, or with `smartdns-dashboard update`.
 Nothing changes in the configuration of dnsdist, unbound or sniproxy, there are no new config
-keys, and without the switch every page is as in 1.13.0. **Going back** to 1.13.0 works, also
-with the switch on: that version leaves it alone and shows addresses with names beside them.
+keys but the five limits of 1.12.1, which have defaults. User names are off until an admin sets
+them up, and without the switch they stand beside the addresses. **Going back to 1.12.0** works,
+also with the switch on; what to delete before is under 1.13.0.
 
 ### Added
 - **Show users instead of addresses** (Settings → User names, or `smartdns-dashboard api names
@@ -58,7 +59,8 @@ them in Settings, or `systems.json` and `ip-names.db` keep the token and the nam
   address in By client and Investigate. Each address is searched only for the time in
   which it was that user's.
 - The CSV of Logs has the user as its last column.
-- Viewers see names too, unless an admin switches that off. No name is in alerts, messages,
+- Viewers do not see names until an admin switches that on: names are often mobile
+  numbers. No name is in alerts, messages,
   the webhook, the metrics, the public page, the API for the other server, `/api/v1` or
   the log files.
 - Health has a line for it: a warning when no names have come for 30 minutes, or when the

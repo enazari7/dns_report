@@ -225,13 +225,14 @@ class IpAssignmentsV1:
         if got.status == 403:
             return Trouble(
                 "denied", f"The other system does not let this server in "
-                f"({got.status}).{en} The address with which this server goes "
-                "out has to be on its list of allowed ones (Health → Exit "
-                "addresses shows it), and its API has to be switched on.",
+                f"({got.status}).{en} The address with which this server "
+                "reaches it has to be on its list of allowed ones. That can "
+                "be a private address; the other system's own log shows "
+                "which one it is. And its API has to be switched on.",
                 f"آن سیستم این سرور را راه نمی‌دهد ({i18n.fa(got.status)})."
-                f"{fa} آدرسی که این سرور با آن بیرون می‌رود باید در فهرست "
-                "مجازهای آن باشد (سلامت ← آدرس‌های خروجی نشانش می‌دهد) و API آن "
-                "باید روشن باشد.")
+                f"{fa} آدرسی که این سرور با آن به آنجا می‌رسد باید در فهرست "
+                "مجازهای آن باشد. این آدرس می‌تواند خصوصی باشد؛ لاگ خود آن "
+                "سیستم نشانش می‌دهد. API آن هم باید روشن باشد.")
         if got.status == 401:
             return Trouble(
                 "token", f"The other system does not take this token "
