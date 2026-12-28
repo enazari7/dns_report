@@ -60,7 +60,9 @@ def api(server, from_address, monkeypatch):
     dash._alerts_once = dash._close_only = lambda _status: None
     with TestClient(app) as own:
         store = app.state.dash.store
-        now = time.time()
+        # Before this second: a range that ends now does not have it, and in
+        # the first one of a step of 5 minutes not that step either.
+        now = time.time() - 1
         store.add_traffic([
             {"ts": now - 400 * i, "client_ip": ip, "sni": "game.example.com",
              "bytes_tx": 1000, "bytes_rx": 50, "problem": i == 1}
