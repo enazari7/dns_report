@@ -1043,6 +1043,7 @@ table.t td:has(> .who) { unicode-bidi: isolate; }
 table.t tr.who-sub td { background: var(--surface-2); color: var(--fg-mid); }
 table.t tr.who-sub td:first-child { padding-inline-start: 22px; white-space: normal; }
 .who-sub .who-at { margin-inline-start: 7px; font-family: var(--font); }
+.who-day { white-space: nowrap; }
 .who-when { display: block; margin: 0; white-space: normal; }
 .who-rest td { color: var(--fg-dim); }
 .ipmenu-head .who-all { margin-top: 4px; }

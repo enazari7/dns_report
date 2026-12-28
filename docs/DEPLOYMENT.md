@@ -564,8 +564,8 @@ seeing addresses.
 - An address without a known user stays an address. One that is not certain has a `?`, and in
   lists it goes to the row "Not certain", never to somebody by a guess. The history counts in
   steps of five minutes and a connection when it ends, so what an address did in the hour after
-  it changed hands is in that row; so is, in the lists of the log by name and by day, what it did
-  in the hours around it. While the other system is not heard for more than 10 minutes, rows keep
+  it changed hands is in that row. The log knows the second: there an address that changed hands
+  is split by its rows, of the hundred biggest of them in a day. While the other system is not heard for more than 10 minutes, rows keep
   their names with the age of these, and what came in since then is "Not certain", too.
 - A user who gets another address is followed there after the next fetch, so within about a minute.
 - Users are known in full since the first end of an assignment that the other system has kept:

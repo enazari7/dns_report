@@ -108,7 +108,6 @@ NOTICE = ("An address is not a person: addresses change hands. This says "
 
 # seen.hours: bits 0-23 are the hours of the day; since 1.8.0 these say how
 # the name was answered for the address that day. A file of 1.7 has none.
-ALL_HOURS = (1 << 24) - 1    # the hours in which something began
 SEEN_OURS = 1 << 24          # answered with our address
 SEEN_UPSTREAM = 1 << 25      # answered with the real one
 SEEN_FAILED = 1 << 26        # a failed answer or connection
@@ -1532,7 +1531,7 @@ class HotDay:
         # Those are of the ends of connections, and these of the beginnings.
         began = {i: h.bit_length() - 1 for i, h in self.db.execute(
             "SELECT ip, min(hours & ?1 & -(hours & ?1)) FROM seen WHERE "
-            "hours & ?1 GROUP BY ip", (ALL_HOURS,))}
+            "hours & ?1 GROUP BY ip", (HOURS,))}
         back = dict(self.db.execute(
             "SELECT ip, max(back) FROM seen_before GROUP BY ip")
             ) if self.before else {}

@@ -495,8 +495,17 @@ class Now:
             if whom:
                 by_who, first = views.Shares("n"), store._utc_midnight(today)
                 with whom(first - 2 * 86400, int(now)) as key:
+                    open_ = []
                     for ip, n, a, b in day.of_each():
-                        by_who.add(key(ip, a, b), ip, n)
+                        if (who := key(ip, a, b)) == views.UNSURE:
+                            open_.append((n, ip))
+                        else:
+                            by_who.add(who, ip, n)
+                    for i, (n, ip) in enumerate(sorted(open_, reverse=True)):
+                        for who, e in ((views.split(
+                                day, today, ip, n, key) if i < views.SPLIT
+                                else {}) or {views.UNSURE: {"n": n}}).items():
+                            by_who.add(who, ip, e["n"])
                 out.update(by_who.result(self.TOP))
         except store.ERRORS:
             out["warnings"] = [broken]

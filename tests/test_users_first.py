@@ -13,7 +13,8 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
-from smartdns_dash import settings, users
+from smartdns_dash import names_api, settings, users
+from smartdns_dash.activity import overview, views
 from smartdns_dash.activity import store as log
 from smartdns_dash.app import create_app
 from smartdns_dash.config import load
@@ -505,16 +506,58 @@ def test_lists_of_the_log_count_users(as_role, moved):
     assert got["unsure"]["dns"] == 1 and got["users_total"] == 3
     assert sum(r["conn"] + r["dns"] for r in (*rows.values(), got["unsure"])
                ) == sum(r["dns"] + r["conn"] for r in got["top_ips"])
-    # A name's page knows the hours: A and B changed hands in that one.
+    # A name's counts know the hours: A and B changed hands in that one, so
+    # their rows are read.
     got = c.look(view="domain", domain="ali.example.com", range="7d")
-    assert got["unsure"]["n"] + sum(r["n"] for r in got["top_users"]) == 6
-    assert sum(e["n"] for e in got["ips"]) == 6
+    ali, = got["top_users"]
+    assert (ali["user"], ali["n"], ali["ips"], got["unsure"]) == (
+        "ali", 6, 2, None)
+    assert (ali["ours"], ali["hours"]) == (True, len(
+        {(moved.change + i) // HOUR for i in range(-3, 3)}))
+    got = c.look(view="domain", domain="example.com", range="7d")
+    assert {r["user"]: r["n"] for r in got["top_users"]} == {
+        "ali": 7, "sara": 4, "omid": 3}
+    assert got["unsure"]["n"] == 1
+    assert got["totals"]["n"] == sum(e["n"] for e in got["ips"]) == 15
     # Without the right, or with the switch off, nothing of it.
     moved.names.change(first=False)
     got = c.look(view="slice", **around)
     assert "top_users" not in got
     assert "top_users" not in c.look(view="domain", domain="ali.example.com",
                                      range="7d")
+
+
+def test_an_address_that_changed_hands_today_is_split(as_role, site,
+                                                       monkeypatch):
+    now = site.now
+    site.had(A, "ali", now - 3 * DAY, now - 40)
+    site.had(A, "sara", now - 40)
+    site.log(*[(now - 45 - i, A, "x.example.com") for i in range(3)],
+             (now - 30, A, "y.example.com"),
+             (now - 41, A, ""))         # no name: in no count
+    c = as_role("operator")
+    got = c.get("/api/activity/now").json()
+    assert [(r["user"], r["n"]) for r in got["top_users"]] == [
+        ("ali", 3), ("sara", 1)]
+    assert got["unsure"] is None
+    # What is not read stays open, and nothing is lost.
+    monkeypatch.setattr(views, "SPLIT", 0)
+    out = overview.Now(site.cfg).view(names_api.whom(
+        c.app.state.dash.names, "operator"))
+    assert out["top_users"] == [] and out["unsure"]["n"] == 4
+
+
+def test_the_rest_of_a_list_of_the_log_is_said_as_a_sum():
+    got = views.Shares("dns", "conn")
+    for i in range(9):
+        got.add(("user", f"user-{i}"), A, 10 + i, 1)
+        got.add(("user", f"user-{i}"), B, 0, 1)
+    got.add(views.UNSURE, C, 5, 5)
+    out = got.result(6, by=2)
+    assert [r["user"] for r in out["top_users"]] == [
+        f"user-{i}" for i in (8, 7, 6, 5, 4, 3)]
+    assert out["rest"] == {"rows": 3, "dns": 33, "conn": 6}
+    assert (out["users_total"], out["unsure"]["dns"]) == (9, 5)
 
 
 def test_todays_busiest_are_users(as_role, site):

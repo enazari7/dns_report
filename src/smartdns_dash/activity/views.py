@@ -167,6 +167,33 @@ class Shares:
                     for i, p in enumerate(self.parts)}}}
 
 
+SPLIT = 100         # addresses of a day whose rows are read for it
+
+
+def split(hd: store.HotDay, day: str, ip: str, n: int, key: Key,
+          domain: str = "") -> dict[tuple[str, str], dict]:
+    """The `n` rows that a day's counts have of an address, by whose each of
+    them is: for one that changed hands that day the count alone does not
+    say it. What the rows leave open stays UNSURE. (What came in after the
+    counts were read is in the rows already: then all of it.)"""
+    first = store._utc_midnight(day)
+    out: dict[tuple[str, str], dict[str, dict]] = {}
+    left = n
+    for r in hd.rows(Query(first - 2 * 86400, first + 86400, ip, domain)):
+        if not r["name"]:
+            continue                    # the counts are of names
+        c, dns = r.get("count", 1), r["kind"] == "dns"
+        left -= c
+        _merge_ip(out.setdefault(key(ip, *row_times(r)), {}), ip, {
+            "first": r["t"], "last": r["t"], "n": c,
+            "ours": not dns or bool(r["proxied"]),
+            "upstream": dns and not r["proxied"], "failed": failed(r),
+            "known": True})
+    if left:
+        return {}
+    return {k: e[ip] for k, e in out.items()}
+
+
 def row_times(r: dict) -> tuple[int, int]:
     """What a row is about: the second in which a connection began, or the
     minute of an answer."""
@@ -376,10 +403,12 @@ def _domain_profile(base: str, q: Query, f: Filters, cancelled: Cancel,
                 hd = store.HotDay(store.hot_path(base, day), day)
                 try:
                     got = hd.who(q)
+                    parts = _parted(hd, day, got["ips"], key, q.domain
+                                    ) if key else {}
                 finally:
                     hd.close()
             else:
-                got = from_rows(day, kind)
+                got, parts = from_rows(day, kind), {}
         except store.ERRORS:
             if day in asked:
                 raise
@@ -393,11 +422,16 @@ def _domain_profile(base: str, q: Query, f: Filters, cancelled: Cancel,
             of = e.pop("of")
             _merge_ip(ips, ip, e)
             if key:
-                its, hours = whose.setdefault(key(ip, *of), ({}, {}))
-                _merge_ip(its, ip, e)
-                for d, masks in got["hours"].items():
-                    if ip in masks:
-                        hours[d] = hours.get(d, 0) | masks[ip]
+                for who, x in (parts.get(ip) or {key(ip, *of): e}).items():
+                    its, hours = whose.setdefault(who, ({}, {}))
+                    _merge_ip(its, ip, x)
+                    for d, masks in got["hours"].items():
+                        # Of a part the hours from its first row to its last.
+                        m = masks.get(ip, 0) & (
+                            _between(d, x["first"], x["last"])
+                            if ip in parts else store.HOURS)
+                        if m:
+                            hours[d] = hours.get(d, 0) | m
         own = got["hours"].pop(day, {})
         for before, masks in got["hours"].items():
             into = waiting.setdefault(before, {})
@@ -438,6 +472,24 @@ def _domain_profile(base: str, q: Query, f: Filters, cancelled: Cancel,
         "archive_read": archive,
         "cancelled": cancelled(),
     }
+
+
+def _parted(hd: store.HotDay, day: str, ips: dict[str, dict], key: Key,
+            domain: str) -> dict[str, dict]:
+    """split() of the addresses of a day that the counts leave open, the
+    biggest first."""
+    open_ = sorted((ip for ip, e in ips.items()
+                    if key(ip, *e["of"]) == UNSURE),
+                   key=lambda ip: -ips[ip]["n"])[:SPLIT]
+    got = {ip: split(hd, day, ip, ips[ip]["n"], key, domain) for ip in open_}
+    return {ip: parts for ip, parts in got.items() if parts}
+
+
+def _between(day: str, a: int, b: int) -> int:
+    """The hours of a day from one second to another, as a mask."""
+    first = store._utc_midnight(day)
+    lo, hi = max(0, (a - first) // 3600), min(23, (b - first) // 3600)
+    return (1 << hi + 1) - (1 << lo) if lo <= hi else 0
 
 
 def _users_of(whose: dict, ips: set[str]) -> dict:

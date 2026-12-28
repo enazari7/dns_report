@@ -707,7 +707,7 @@ added up on the server:
   *and* piece in one query (`store.traffic_in`), so nothing can be lost or counted twice, and
   the rows come to what the addresses come to.
 - The log's lists do the same with what they have: a row by its second or minute, the lists of
-  a name and of today by the hours (`views.Shares`).
+  a name and of today by the hours, and where these leave it open by the rows (`views.split`).
 - A search by user is one query of parts (address, from, to): `store.Query.of_parts`.
 - Lists by user are in answers of their own, or only in the answer to an account that may see
   names (`names_api.whom`): the caches that everybody shares have none.

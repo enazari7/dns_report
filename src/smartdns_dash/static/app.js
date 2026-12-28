@@ -1465,6 +1465,7 @@ const STR = {
 /* The language, the numbers and the times are common.js's. */
 const t = translator(STR);
 
+const recentWord = () => (whoFirst() ? t('dbg.recentUsers') : t('dbg.recentPh'));
 function applyLang() {
   document.documentElement.lang = LANG;
   document.documentElement.dir = LANG === 'fa' ? 'rtl' : 'ltr';
@@ -1494,7 +1495,7 @@ function applyLang() {
     o.textContent = t('logs.journal', { u: o.dataset.unit });
   });
   const known = $('dbgKnown');
-  if (known && known.options.length) known.options[0].textContent = t(whoFirst() ? 'dbg.recentUsers' : 'dbg.recentPh');
+  if (known && known.options.length) known.options[0].textContent = recentWord();
   $('peerPasteHint').textContent = t('peer.pasteHint');
   $('peerProbe').textContent = t('peer.probe') + ' ' + PEER_NAME;
   redrawAll();
@@ -2287,7 +2288,8 @@ function renderClientRows(rows) {
     : rows ? emptyRow(6, t('dbg.noProxied'))
       : CLIENT_BUSY ? emptyRow(6, t('dbg.loading'), 'loading')
         : CLIENT_ERROR ? emptyRow(6, CLIENT_ERROR, 'error')
-          : emptyNext(6, t(whoFirst() ? 'dbg.pickUser' : 'dbg.pick'), t(whoFirst() ? 'next.typeUser' : 'next.type'), 'dbgClient');
+          : whoFirst() ? emptyNext(6, t('dbg.pickUser'), t('next.typeUser'), 'dbgClient')
+            : emptyNext(6, t('dbg.pick'), t('next.type'), 'dbgClient');
 }
 
 /** Who had the address while these rows came in, or, of a user, which
@@ -2449,7 +2451,7 @@ async function loadClients() {
     const d = await api('/api/clients');
     const sel = $('dbgKnown');
     const cur = sel.value;
-    sel.innerHTML = `<option value="">${esc(t(whoFirst() ? 'dbg.recentUsers' : 'dbg.recentPh'))}</option>` +
+    sel.innerHTML = `<option value="">${esc(recentWord())}</option>` +
       d.clients.map((c) =>
         whoOption(c.client_ip, `${c.client_ip} — ${num(c.count)}` + (c.problems ? ' / ' + num(c.problems) + '!' : ''))
       ).join('');

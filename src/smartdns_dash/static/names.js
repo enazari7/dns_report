@@ -366,7 +366,7 @@ function userRows(id, list, { unsure, rest, cells, size, tint = () => '' }) {
     return `<tr data-row-id="${esc(key)}" class="${tint(r)}"><td class="who-td"><div>${name}${fold}</div></td>${cells(r)}</tr>` + of.map((p) =>
       `<tr class="who-sub${open ? '' : ' hidden'}" data-who-of="${esc(key)}" data-row-id="${esc(`${key} ${ipOf(p)}`)}"><td>${whoIp(ipOf(p))}
         <span class="who-at">${size(r) ? esc(whoWord('share', { p: percent(100 * size(p) / size(r)) })) : ''}</span>${
-        p.spans ? ` <span class="who-at who-when">${esc(times(p))}</span>` : ''}</td>${cells(p, true)}</tr>`).join('')
+        p.spans ? ` <span class="who-at who-when">${esc(times(p)).replace(/\d{4}-\d\d-\d\d/g, '<span class="who-day">$&</span>')}</span>` : ''}</td>${cells(p, true)}</tr>`).join('')
       + (r.ips > of.length && of.length ? `<tr class="who-sub${open ? '' : ' hidden'}" data-who-of="${esc(key)}" data-row-id="${esc(`${key} +`)}"><td colspan="9">${
         esc(whoWord('more', { n: r.ips - of.length }))}</td></tr>` : '');
   };
