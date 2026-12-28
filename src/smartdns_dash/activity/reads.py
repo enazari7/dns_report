@@ -256,12 +256,13 @@ class Whose:
         if not self.whole or self.since is None or t0 >= self.since:
             return []
         at = i18n.at(self.since, "%Y-%m-%d %H:%M")
-        return [M(f"Which user had an address is known from {at['en']} on. "
-                  "What happened before then has no user, and is not here: "
-                  "search for it by the address.",
+        return [M(f"Which user had which address is known from {at['en']} "
+                  "on. Of the time before then only addresses are here that "
+                  "this user still had at that time: search for the rest by "
+                  "the address.",
                   f"این‌که هر آدرس مال کدام کاربر بوده از {at['fa']} به بعد معلوم "
-                  "است. آن‌چه پیش از آن بوده کاربر ندارد و اینجا نیست: با آدرس "
-                  "دنبالش بگرد.")]
+                  "است. از پیش از آن فقط آدرس‌هایی اینجاست که این کاربر در آن زمان "
+                  "هنوز داشته: بقیه را با آدرس دنبال کن.")]
 
     def say(self, t0: int = 0, t1: int = 1 << 40) -> str:
         """For the audit log: the addresses, not the name."""
@@ -327,10 +328,12 @@ def user_rows(cfg: Config, q: store.Query, whose: Whose,
     if unsure:
         notes.append(M(
             f"{unsure} rows are of a minute in which the address changed "
-            "hands, or of a time for which another user is noted, too: they "
-            "are in the list, with a ?, and not in the numbers.",
+            "hands, of a time for which another user is noted, too, or of one "
+            "after the names were last fetched: they are in the list, with a "
+            "?, and not in the numbers.",
             f"{i18n.fa(unsure)} ردیف مال دقیقه‌ای است که آدرس دست به دست شده، یا "
-            "زمانی که کاربر دیگری هم برایش ثبت شده: در فهرست با ? هستند و در "
+            "زمانی که کاربر دیگری هم برایش ثبت شده، یا بعد از آخرین دریافت "
+            "نام‌ها: در فهرست با ? هستند و در "
             "عددها نیستند."))
     return {**got, "notes": [*notes, *(got.get("notes") or [])],
             **({"profile": p.result(q)} if p else {}),

@@ -108,6 +108,7 @@ NOTICE = ("An address is not a person: addresses change hands. This says "
 
 # seen.hours: bits 0-23 are the hours of the day; since 1.8.0 these say how
 # the name was answered for the address that day. A file of 1.7 has none.
+ALL_HOURS = (1 << 24) - 1    # the hours in which something began
 SEEN_OURS = 1 << 24          # answered with our address
 SEEN_UPSTREAM = 1 << 25      # answered with the real one
 SEEN_FAILED = 1 << 26        # a failed answer or connection
@@ -1528,13 +1529,18 @@ class HotDay:
         to the half hour."""
         first = self.base_hour * 3600
         slots = dict(self.db.execute("SELECT ip, slots FROM active"))
+        # Those are of the ends of connections, and these of the beginnings.
+        began = {i: h.bit_length() - 1 for i, h in self.db.execute(
+            "SELECT ip, min(hours & ?1 & -(hours & ?1)) FROM seen WHERE "
+            "hours & ?1 GROUP BY ip", (ALL_HOURS,))}
         back = dict(self.db.execute(
             "SELECT ip, max(back) FROM seen_before GROUP BY ip")
             ) if self.before else {}
         out = []
         for i, n in self.db.execute("SELECT ip, sum(n) FROM seen GROUP BY ip"):
             m = slots.get(i) or (1 << SLOTS) - 1
-            a = first + ((m & -m).bit_length() - 1) * SLOT_S
+            a = first + min(((m & -m).bit_length() - 1) * SLOT_S,
+                            began.get(i, 24) * 3600)
             if i in back:           # some of it began on a day before
                 a = first - 86400 * back[i]
             out.append((self._ip(i), n, a,

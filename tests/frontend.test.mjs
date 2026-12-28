@@ -6126,3 +6126,150 @@ test('users first: a copied row says who it was, and who is unclear', async () =
   await L.press({ lgCopy: '0' }, '#lgOut');
   assert.deepEqual(copied.map((c) => c.split(/\t| {2,}/)[1]), ['sara', 'sara | omid ?']);
 });
+
+/* ---- found by a review before the release ---- */
+
+test('users first: a row that is nobody\'s for certain leads to nobody\'s page, whoever has the address now', async () => {
+  const p = namesPage(`who('192.0.2.9', NOW) + whoCell('192.0.2.9', ${AT - 9000}) + whoCell('192.0.2.9', ${AT - 60}, ${AT - 1})`, FIRST);
+  const [r] = await p.ask();
+  const both = { sure: false, more: false, had: [had('ali', AT - 90000, AT - 30), had('omid', AT - 30, AT - 20)] };
+  await r.reply({ names: FIRST, who: [ONE('sara', AT - 20), NOBODY, both] });
+  for (const b of p.cell.querySelectorAll('[data-who-cell] [data-ipm]')) {
+    p.run('ipMenuOpen').call(null, b);
+    assert.ok(p.document.body.querySelector('[data-ipgo="user"]').classList.contains('hidden'), PLAIN(p.document.body.querySelector('#ipMenu').textContent));
+  }
+});
+
+test('users first: names that are gone are not asked for by the page itself, and do not come back late', async () => {
+  const p = namesPage(`whoCell('192.0.2.9', ${AT})`, FIRST);
+  const [late] = await p.ask();
+  p.$('trClient').value = 'sara';
+  const asked = (await p.asked("LAST_ASKED.tr = { hours: '6', ip: 'sara' }; TRAFFIC = null; setNames(null)")).filter((x) => /traffic|names/.test(x.path));
+  assert.deepEqual(asked.map((x) => x.path), ['/api/traffic?hours=6']);
+  assert.equal(p.$('trClient').value, '');
+  await late.reply({ names: FIRST, called: { sara: 'Blue house' }, who: [ONE('sara')] });
+  assert.equal(p.run('NAMES'), null);
+  assert.equal(PLAIN(p.cell.textContent), '192.0.2.9');
+  /* The same for what an older answer says of the switch. */
+  p.run(`setNames(${JSON.stringify({ ...FIRST, first: false, now: AT + 5 })})`);
+  p.run(`setNames(${JSON.stringify(FIRST)})`);
+  assert.equal(p.run('whoFirst()'), false);
+});
+
+test('users first: a second name that was taken away goes from the page with the next answer', async () => {
+  const p = namesPage(`whoCell('192.0.2.9', ${AT}) + whoTitle('sara')`, FIRST);
+  await (await p.ask())[0].reply({ names: FIRST, called: { sara: 'Blue house' }, who: [ONE('sara')] });
+  assert.equal(PLAIN(p.cell.textContent).split('Blue house').length, 3);
+  const [r] = await p.asked("findUser('sar', 7)");
+  await r.reply({ users: ['sara', 'sarina'], shown: { sarina: 'Office' }, more: false });
+  assert.ok(!p.cell.textContent.includes('Blue house'), p.cell.textContent);
+});
+
+test('users first: following goes on over a time in which the names are still coming in', async () => {
+  const p = openPage({ dom: true });
+  p.run(`LANG = 'en'; setNames(${JSON.stringify(FIRST)})`);
+  const [r] = (await p.asked("dbgAsk('sara')")).filter((x) => x.path === '/api/names/find');
+  const [watch] = await p.asked(() => { r.reply({ users: ['sara'], more: false, user: 'sara', spans_more: false, spans: [{ ip: '192.0.2.9', start: AT - 9000, end: null }] }); });
+  await watch.reply({});
+  const asked = await p.asked(`setNames(${JSON.stringify({ ...HOW, loading: true, ok: AT + 60, now: AT + 60 })})`);
+  assert.deepEqual(asked.filter((x) => /names\/find|watch/.test(x.path)), []);
+  assert.equal(p.run('WATCHED'), '192.0.2.9');
+  /* What goes into the note of a new line in the list is the address, however the user is shown. */
+  p.run("renderUnproxied({ unproxied: [{ name: 'new.example.com', count: 1, client_seen: 9e9, qtypes: [] }], proxied: [] })");
+  p.$('dbgUnproxied').querySelector('[data-add]').onclick();
+  assert.match(p.$('addNote').value, /192\.0\.2\.9$/);
+});
+
+test('users first: a user of the recent ones is followed, and "user:" may stand before one of digits', async () => {
+  const p = openPage({ dom: true });
+  p.run(`LANG = 'en'; setNames(${JSON.stringify(FIRST)})`);
+  p.run('(k, g) => whoStore(WHO, k, g)')('192.0.2.9 now now', { ...ONE('sara'), ok: AT, t0: AT, t1: AT });
+  const sel = p.$('dbgKnown');
+  sel.value = '192.0.2.9';
+  const [r] = await p.asked(() => { sel.fire('change'); });
+  assert.deepEqual([r.path, JSON.parse(r.body).user], ['/api/names/find', 'sara']);
+  const [ten] = await p.asked("dbgAsk('user:10.5')");
+  assert.deepEqual([ten.path, JSON.parse(ten.body).user], ['/api/names/find', '10.5']);
+});
+
+test('users first: typing in the filter of the live list asks once, when it stops', async () => {
+  const p = openPage({ dom: true });
+  p.run(`LANG = 'en'; setNames(${JSON.stringify(FIRST)})`);
+  const f = p.$('fClient');
+  const asked = await p.asked(() => {
+    for (const text of ['s', 'sa', 'sar', 'sara']) { f.value = text; f.fire('input'); }
+    p.timers.splice(0).filter((x) => x.ms === 250).forEach((x) => x.f());
+  });
+  assert.deepEqual(asked.filter((x) => x.path === '/api/names/find' && JSON.parse(x.body).days === 14).length, 1);
+});
+
+test('users first: the time of a row leads to the complaint of its user, not of the address', async () => {
+  const p = openPage({ dom: true });
+  p.run(`LANG = 'en'; setNames(${JSON.stringify(FIRST)})`);
+  const cell = p.$('cell');
+  const row = (who) => `<table><tr><td><a class="to-logs" href="#logs/complaint/192.0.2.9/2026-12-17T14%3A20">14:20</a></td><td><span data-who-cell="user"><button data-ipm="192.0.2.9"${who}>x</button></span></td></tr></table>`;
+  const go = (html) => {
+    cell.innerHTML = html;
+    p.run("location.hash = ''");
+    cell.querySelector('a').click();
+    return p.run('location.hash');
+  };
+  assert.equal(go(row(' data-ipm-user="sara"')), '#logs/complaint/user%3Asara/2026-12-17T14%3A20');
+  assert.equal(go(row('')), '', 'an address is the link itself');
+});
+
+test('users first: a name with a dot is offered though it reads as a domain', async () => {
+  const L = openLogs();
+  await L.open('logs', { names: FIRST });
+  const box = L.$('lgQ');
+  L.run('(b) => { document.activeElement = b; }')(box);
+  const offered = async (text) => {
+    box.value = text;
+    let made = 0;
+    L.run('(f) => { document.createElement = f; }')(() => { made++; throw new Error('opened'); });
+    L.timers.splice(0);
+    box.listeners.input.forEach((f) => f({}));
+    L.timers.splice(0).filter((x) => x.ms === 250).forEach((x) => x.f().catch(() => {}));
+    await L.settle();
+    const r = L.pending('/api/names/find');
+    if (!r) return null;
+    await r.reply({ users: [text], shown: {}, more: false });
+    return made;
+  };
+  assert.equal(await offered('ali.reza'), 1);
+  assert.equal(await offered('sara'), 0, 'typed in full, and Enter searches it');
+});
+
+test('users first: three plain words with a time are a user of three words', async () => {
+  const at = async (text, names = FIRST) => { const b = await boxAsks(text, { names }); return b && [b.view, b.user || '']; };
+  assert.deepEqual(await at('Blue corner house 2026-12-17 14:20'), ['complaint', 'Blue corner house']);
+  /* The page's own hover texts are still times. */
+  assert.deepEqual(await at('2026-12-21 22:36:29 · 2.9 h ago · What the log has around'), ['slice', '']);
+  assert.deepEqual(await at('Dashboard was off 2026-12-17 14:20', HOW), ['slice', '']);
+});
+
+test('users first: in the Logs a user goes with the names, and a switch elsewhere searches nothing', async () => {
+  const L = openLogs();
+  await L.open('logs/user/sara?r=7d', { names: FIRST });
+  await L.pending('/api/activity/search').reply({ id: 'J', done: true, progress: [1, 1], result: USER_VIEW() });
+  assert.ok(L.$('lgOut').innerHTML.includes('sara'));
+  L.run('setNames')(null);
+  await L.settle();
+  assert.ok(!L.$('lgOut').innerHTML.includes('sara') && L.$('lgQ').value === '');
+  const C = openLogs();
+  await C.open('logs/complaint/user%3Asara/2026-12-17T14%3A20', { names: FIRST });
+  await C.settle();
+  await C.pending('/api/activity/search').reply({ id: 'J', done: true, progress: [1, 1], result: { ...COMPLAINT(''), user: 'sara', ips: ['192.0.2.9'], t0: AT - 9000, t1: AT } });
+  C.run('setNames')(null);
+  await C.settle();
+  assert.ok(!C.$('lgCOut').innerHTML.includes('sara') && C.$('lgCIp').value === '');
+  /* Another panel is open: nothing is searched, and the address stays that of the other. */
+  const M = openLogs();
+  await M.open('logs/domain/example.com?r=30d', { names: FIRST });
+  await M.pending('/api/activity/search').reply({ id: 'J', done: true, progress: [1, 1], result: USER_VIEW({ view: 'user' }) });
+  const n = M.requests.length;
+  M.run("location.hash = '#systems'");
+  M.run('setNames')({ ...FIRST, first: false });
+  await M.settle();
+  assert.deepEqual([M.requests.slice(n).filter((x) => x.path === '/api/activity/search').length, M.run('location.hash')], [0, '#systems']);
+});

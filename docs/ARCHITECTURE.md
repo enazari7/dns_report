@@ -144,6 +144,7 @@ src/smartdns_dash/
 │   │                     answers look like; strict, and rows come out
 │   ├── table.py          ip-names.db: the rows, and who had an address at a
 │   │                     time, or that this is not certain
+│   ├── shares.py         whose each five minutes of the history are
 │   └── source.py         the settings, the fetching, and which role sees names
 ├── names_api.py     the names for the pages, the CSV and a search by user,
 │                    and their Settings
@@ -693,6 +694,23 @@ of the row it stands beside. The rule is that a wrong name is worse than none:
 
 The fetching has a thread of its own at the lowest priority. No request of a page waits
 for it, or for the other system.
+
+**Users in place of addresses (since 1.14.0)** is only a way to show the same rows.
+`Names.brief()["first"]` says to the page whether it is on, and `static/names.js` has the one
+cell (`whoCell`) and the one list (`userRows`) that every page uses. Lists that count users are
+added up on the server:
+
+- Nothing is counted for a user after the other system was last heard, once that is more than
+  10 minutes ago: rows keep the name with its age, sums have *not certain*.
+- `ipnames/shares.py` cuts the time of each address into pieces, each one user's, nobody's or
+  *not certain*, without a gap and without an overlap. The history is then summed by address
+  *and* piece in one query (`store.traffic_in`), so nothing can be lost or counted twice, and
+  the rows come to what the addresses come to.
+- The log's lists do the same with what they have: a row by its second or minute, the lists of
+  a name and of today by the hours (`views.Shares`).
+- A search by user is one query of parts (address, from, to): `store.Query.of_parts`.
+- Lists by user are in answers of their own, or only in the answer to an account that may see
+  names (`names_api.whom`): the caches that everybody shares have none.
 
 ### Network quality (since 1.9.0)
 

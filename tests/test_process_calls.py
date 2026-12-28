@@ -30,6 +30,30 @@ def test_an_answer_is_shared_for_a_few_seconds(monkeypatch):
     assert len(calls) == 2
 
 
+def test_an_answer_that_took_long_is_kept_longer(monkeypatch):
+    from smartdns_dash import shortcache
+    clock = [100.0]
+    monkeypatch.setattr(shortcache.time, "monotonic", lambda: clock[0])
+    r = shortcache.Recent(20, slow=100)
+    calls = []
+
+    def takes(seconds):
+        def work():
+            clock[0] += seconds
+            calls.append(1)
+        return work
+    for key, seconds, kept in (("quick", 0.01, 20), ("slow", 0.4, 40),
+                               ("very", 9, 60)):
+        calls.clear()
+        r.get(key, takes(seconds))
+        clock[0] += kept - 0.1
+        r.get(key, takes(seconds))
+        assert len(calls) == 1, key
+        clock[0] += 0.2
+        r.get(key, takes(seconds))
+        assert len(calls) == 2, key
+
+
 def test_callers_at_the_same_time_wait_for_one_answer():
     from smartdns_dash import shortcache
     r = shortcache.Recent(5)

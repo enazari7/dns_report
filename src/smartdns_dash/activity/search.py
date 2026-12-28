@@ -104,7 +104,11 @@ def day_rows(base: str, day: str, kind: str, q: Query,
              ) -> Iterator[dict]:
     """The rows of the query that one day's file holds."""
     if q.parts is not None:
+        noon, near = store._utc_midnight(day) + 43200, 2 * 86400 + store.LONG_S
         for part in q.parts:
+            # A user may have had a hundred addresses: most are of other days.
+            if not part.t0 - near < noon < part.t1 + near:
+                continue
             if not cancelled() and (day, kind) in files_of(base, part, {
                     day: {"kind": kind}}):
                 yield from day_rows(base, day, kind, part, cancelled)

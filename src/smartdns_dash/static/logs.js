@@ -358,6 +358,9 @@
       }).join(' ');
     }
     const r = scan(s);
+    /* Where users are looked for, several words may be one: only what has the
+       signs of such a text between its words is one. */
+    if (whoFirst() && !/[·,،(]/.test(plain)) return r;
     if (r.times.length && r.bad.length >= 3 && r.bad.every((w) => /^(\p{L}[\p{L}\u200c’']*|\d+)$/u.test(w))) r.bad = [];
     return r;
   }
@@ -1617,7 +1620,7 @@
   suggest($('lgQ'), (user) => { $('lgQ').value = asked(user); drawSays(); run(); }, (text) => {
     const q = parse(text, H && H.local_now);
     return q.view === 'user' ? q.user : q.view === 'domain' && !text.trim().includes(' ') ? text.trim() : '';
-  });
+  }, (text) => parse($('lgQ').value, H && H.local_now).user === text);
   suggest($('lgCIp'), (user) => { $('lgCIp').value = inForm(user); });
   /* The box was emptied with its own ✕: back to what is there before a search. */
   $('lgQ').addEventListener('search', () => {
@@ -1675,8 +1678,19 @@
   document.addEventListener('sd:redraw', applyStrings);
   /* Users in place of addresses, or addresses again. */
   document.addEventListener('sd:first', () => {
+    /* What was found is drawn in the other way; nothing is searched again. A
+       user's own results go with the names. */
+    if (!NAMES) {
+      if (SEARCH.req && SEARCH.req.user) { drop(PICKED); PICKED = null; $('lgQ').value = ''; }
+      if (COMPLAINT.req && COMPLAINT.req.user) $('lgCIp').value = '';
+      [SEARCH, COMPLAINT].filter((v) => v.req && v.req.user).forEach((v) => {
+        drop(v);
+        Object.assign(v, newView(v.out, v.draw), { text: '' });
+      });
+    }
     applyStrings();
-    if (NOW_ON) loadNow(); else if (SEARCH.res) rerun();
+    if (!shown()) return;
+    if (NOW_ON) loadNow(); else if (MODE === 'search') nowIfIdle();
   });
 
   if (STANDALONE) {

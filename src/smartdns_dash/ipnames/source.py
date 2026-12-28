@@ -195,6 +195,14 @@ class Names:
                 "first": bool((self.setup() or {}).get("first")
                               and not loading and self.table.any())}
 
+    def certain_to(self, now: float | None = None) -> int:
+        """Until when is what is known all there is? While the other system is
+        not heard an address may have another user by now: who had it stays
+        beside a row, with the age of the names, and nothing is counted for
+        that one."""
+        how = self.brief(now)
+        return int(how["ok"]) if how["old"] else table.FOR_EVER
+
     def health(self) -> dict | None:
         """For the check in Health: numbers, and no word of the other
         system's. None: not in use."""
@@ -335,8 +343,6 @@ class Names:
                     0 <= now - state.get("list_at", 0) < LIST_EVERY_S):
                 self._list(source, it, w, state, now)
             self._still(it)
-            if state.get("since") is None:
-                state["since"] = w.first()
             if not 0 <= now - state.get("tidied", 0) < 86400:
                 days = min(KEEP_MOST_DAYS, max(
                     self.cfg.activity_keep_days,
@@ -345,8 +351,7 @@ class Names:
                 state["tidied"] = now
             if n := w.tidy(0, MOST_BYTES):
                 state["trimmed"] = {"ts": now, "n": n}
-            if w.cut and state["since"] is not None:
-                state["since"] = max(state["since"], w.cut)
+            state["since"] = w.first()
             w.note(state)
         return 0
 
@@ -371,9 +376,6 @@ class Names:
             cursor, since, limit = page.cursor or cursor, None, MORE_ROWS
             skipped += page.skipped
             state.update(cursor=cursor, behind=page.more)
-            if page.rows and state.get("since") is not None:
-                state["since"] = min(state["since"], min(
-                    r.start for r in page.rows))
             w.put(page.rows, state)
             if not page.more:
                 break

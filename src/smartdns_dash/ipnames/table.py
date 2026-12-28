@@ -412,7 +412,6 @@ def _size(db: sqlite3.Connection) -> int:
 class Writer:
     def __init__(self, db: sqlite3.Connection):
         self.db = db
-        self.cut = 0            # tidy(): the latest end that was deleted
 
     @contextlib.contextmanager
     def _at_once(self) -> Iterator[None]:
@@ -428,8 +427,13 @@ class Writer:
         return _state(self.db)
 
     def first(self) -> int | None:
-        """The first second that a user is known for."""
-        return self.db.execute("SELECT min(start) FROM spans").fetchone()[0]
+        """Since when it is known who had which address: since the first end
+        that is known. Of the time before it there is only what still went
+        on then, however long that had been so."""
+        return self.db.execute(
+            "SELECT coalesce((SELECT min(end) FROM spans WHERE end IS NOT "
+            "NULL), (SELECT min(start) FROM spans WHERE end IS NULL))"
+            ).fetchone()[0]
 
     def _note(self, state: dict) -> None:
         self.db.execute("INSERT OR REPLACE INTO meta VALUES('state', ?)",
@@ -538,7 +542,6 @@ class Writer:
             n = self.db.execute(f"DELETE FROM spans WHERE {where}", args
                                 ).rowcount
             if n:
-                self.cut = max(self.cut, args[0])
                 self.db.execute("DELETE FROM users WHERE NOT EXISTS (SELECT 1 "
                                 "FROM spans WHERE user = users.id)")
         if n:

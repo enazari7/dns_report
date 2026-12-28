@@ -39,6 +39,7 @@ const STR = {
 
   'tab.overview': ['Overview', 'نمای کلی'],
   'tab.debug':   ['A client, live', 'یک کلاینت، زنده'],
+  'tab.debugUser': ['A user, live', 'یک کاربر، زنده'],
   'tab.feed':    ['Live', 'زنده'],
   'tab.allow':   ['Domain list', 'لیست دامنه‌ها'],
   'tab.lookup':  ['A name', 'یک نام'],
@@ -316,6 +317,7 @@ const STR = {
   'dbg.stop':          ['Stop watching', 'توقف رصد'],
   'dbg.recent':        ['Recent clients', 'کلاینت‌های اخیر'],
   'dbg.recentPh':      ['recent clients…', 'کلاینت‌های اخیر…'],
+  'dbg.recentUsers': ['recent users…', 'کاربران اخیر…'],
   'dbg.proxiedTag':    ['proxied', 'پروکسی‌شده'],
   'dbg.unproxiedTag':  ['not proxied', 'پروکسی‌نشده'],
   'dbg.proxiedTitle':  ['sniproxy access log', 'لاگ دسترسی sniproxy'],
@@ -1213,6 +1215,9 @@ const STR = {
   'next.clear':   ['Show all of them', 'نمایش همه'],
   'next.add':     ['Add the first one', 'افزودن اولین دامنه'],
   'next.type':    ['Type an address', 'نوشتن یک آدرس'],
+  'dbg.pickUser': ['Type a user and press Watch: their connections through the proxy appear here, also after they get another address.',
+                   'کاربری را بنویس و رصد کن: اتصال‌هایش از طریق پروکسی اینجا می‌آیند، حتی وقتی آدرس دیگری بگیرد.'],
+  'next.typeUser': ['Type a user', 'نوشتن یک کاربر'],
   'col.firstByAny': ['first seen (by anyone)', 'اولین مشاهده (از هر کسی)'],
   'cmp.same':     ['Both servers have the same list', 'هر دو سرور یک لیست دارند'],
   'cmp.names':    ['The names are the same, but the two files differ in other lines (comments, groups)',
@@ -1489,7 +1494,7 @@ function applyLang() {
     o.textContent = t('logs.journal', { u: o.dataset.unit });
   });
   const known = $('dbgKnown');
-  if (known && known.options.length) known.options[0].textContent = t('dbg.recentPh');
+  if (known && known.options.length) known.options[0].textContent = t(whoFirst() ? 'dbg.recentUsers' : 'dbg.recentPh');
   $('peerPasteHint').textContent = t('peer.pasteHint');
   $('peerProbe').textContent = t('peer.probe') + ' ' + PEER_NAME;
   redrawAll();
@@ -1624,6 +1629,13 @@ async function loadLogDays(a) {
 /* The list is hidden once Logs opens: the keyboard goes on from its top. */
 document.addEventListener('click', (e) => {
   if (e.ctrlKey || e.metaKey || e.shiftKey || !(e.target.closest && e.target.closest('.to-logs'))) return;
+  /* From the row of a user it is that one's complaint: the address may have
+     been somebody else's a minute before. */
+  const a = e.target.closest('.to-logs'), row = whoFirst() && a.closest('tr'), of = row && row.querySelector('[data-who-cell] [data-ipm-user]');
+  if (of && /^#logs\/complaint\//.test(a.getAttribute('href'))) {
+    e.preventDefault();
+    location.hash = a.getAttribute('href').replace(/^(#logs\/complaint\/)[^/]+/, (all, to) => to + encodeURIComponent(`user:${of.dataset.ipmUser}`));
+  }
   window.addEventListener('hashchange', () => {
     window.scrollTo(0, 0);
     $('tab-logs').focus({ preventScroll: true });
@@ -2186,7 +2198,11 @@ function redrawFeed() {
 }
 
 ['fClient', 'fSni'].forEach((id) => $(id).addEventListener('input', redrawFeed));
-$('fClient').addEventListener('input', () => { FEED_USER = null; setTimeout(feedUser, whoFirst() ? 250 : 0); });
+$('fClient').addEventListener('input', () => {
+  FEED_USER = null;
+  const text = $('fClient').value;
+  setTimeout(() => { if ($('fClient').value === text && !FEED_USER) feedUser(); }, whoFirst() ? 250 : 0);
+});
 suggest($('fClient'), () => { redrawFeed(); feedUser(); });
 document.addEventListener('sd:names', feedUser);
 $('fProblems').addEventListener('change', redrawFeed);
@@ -2252,7 +2268,8 @@ function renderUnproxied(d) {
         showTab('allow');
         $('addDomain').value = b.dataset.add;
         /* It is written to a file: the address, also while users are shown. */
-        $('addNote').value = t('dbg.noteFor') + ' ' + ((whoFirst() && WATCHED) || $('dbgClient').value || '');
+        const typed = $('dbgClient').value.trim();
+        $('addNote').value = t('dbg.noteFor') + ' ' + (looksLikeIp(typed) ? typed : WATCHED);
         $('addDomain').focus();
       };
     });
@@ -2270,7 +2287,7 @@ function renderClientRows(rows) {
     : rows ? emptyRow(6, t('dbg.noProxied'))
       : CLIENT_BUSY ? emptyRow(6, t('dbg.loading'), 'loading')
         : CLIENT_ERROR ? emptyRow(6, CLIENT_ERROR, 'error')
-          : emptyNext(6, t('dbg.pick'), t('next.type'), 'dbgClient');
+          : emptyNext(6, t(whoFirst() ? 'dbg.pickUser' : 'dbg.pick'), t(whoFirst() ? 'next.typeUser' : 'next.type'), 'dbgClient');
 }
 
 /** Who had the address while these rows came in, or, of a user, which
@@ -2300,11 +2317,11 @@ function watchedUser(user) {
 }
 /** Typed: an address, or, where names are set up, a user. */
 async function dbgAsk(text) {
-  text = userOf(text) || text;
-  if (!isUser(text)) { DBG_USER = null; await dbgLoad(text); return; }
+  const user = userOf(text);
+  if (!user) { DBG_USER = null; await dbgLoad(text); return; }
   const current = asking('client');
   try {
-    const got = await findUser(text, 14);
+    const got = await findUser(user, 14);
     if (!current()) return;
     /* The same one, at another address than before: what that one did at the
        last one stays, up to the second in which it was somebody else's. */
@@ -2322,6 +2339,7 @@ async function dbgAsk(text) {
 /* The address of a watched user may go to somebody else: what comes in then is
    not that user's. Looked at after every fetch of the names. */
 document.addEventListener('sd:names', async () => {
+  if (NAMES && NAMES.loading) return;           // nothing is said until they are all there
   const u = DBG_USER, has = (got) => got.spans.some((s) => s.end === null);
   /* One who is followed and has no address may have the next one by now. */
   const waits = whoFirst() && u && u.user && !WATCHED && !has(u);
@@ -2421,8 +2439,9 @@ async function unwatch(kept = []) {
 }
 $('dbgKnown').addEventListener('change', (e) => {
   if (!e.target.value) return;
-  $('dbgClient').value = e.target.value;
-  dbgLoad(e.target.value);
+  const g = whoFirst() && whoKnown(`${e.target.value} ${NOW} ${NOW}`), user = g && g.sure ? g.had[0].user : '';
+  $('dbgClient').value = user || e.target.value;
+  if (user) dbgAsk(user); else dbgLoad(e.target.value);
 });
 
 async function loadClients() {
@@ -2430,7 +2449,7 @@ async function loadClients() {
     const d = await api('/api/clients');
     const sel = $('dbgKnown');
     const cur = sel.value;
-    sel.innerHTML = `<option value="">${esc(t('dbg.recentPh'))}</option>` +
+    sel.innerHTML = `<option value="">${esc(t(whoFirst() ? 'dbg.recentUsers' : 'dbg.recentPh'))}</option>` +
       d.clients.map((c) =>
         whoOption(c.client_ip, `${c.client_ip} — ${num(c.count)}` + (c.problems ? ' / ' + num(c.problems) + '!' : ''))
       ).join('');
@@ -3625,7 +3644,11 @@ suggest($('trClient'), () => loadTraffic());
 document.addEventListener('sd:first', () => {
   FEED_USER = null;
   applyLang();
-  if (LAST_ASKED.tr) loadTraffic(LAST_ASKED.tr);
+  const tr = LAST_ASKED.tr;
+  /* No names any more: a user is nothing to ask for, and a name goes into no
+     address of a request. */
+  if (tr && tr.ip && !NAMES && !looksLikeIp(tr.ip)) { tr.ip = ''; $('trClient').value = ''; }
+  if (tr) loadTraffic(tr);
   feedUser();
 });
 $('trReload').addEventListener('click', () => loadTraffic());

@@ -36,8 +36,8 @@ const WHO_STR = {
   none: ['No such user is known here.', 'چنین کاربری اینجا شناخته نیست.'],
   loading: ['The names are still coming in. Try again in a minute.', 'نام‌ها هنوز در راه‌اند. یک دقیقهٔ دیگر امتحان کن.'],
   unsure: ['Not certain', 'قطعی نیست'],
-  unsureWhy: ['From addresses that changed hands about then, or that more than one user is noted for: it may be of either, so it is not counted for one.',
-    'از آدرس‌هایی که حوالی همان وقت دست به دست شده‌اند یا برای بیش از یک کاربر ثبت شده‌اند: ممکن است مال هر کدام باشد، پس به حساب یکی گذاشته نشده.'],
+  unsureWhy: ['From addresses that changed hands about then, or that more than one user is noted for, or after the names were last fetched: it may be somebody else\'s, so it is not counted for one.',
+    'از آدرس‌هایی که حوالی همان وقت دست به دست شده‌اند یا برای بیش از یک کاربر ثبت شده‌اند، یا بعد از آخرین دریافت نام‌ها: ممکن است مال کس دیگری باشد، پس به حساب یکی گذاشته نشده.'],
   others: ['%n others', '%n تای دیگر'],
   ips: ['%n IP', '%n آی‌پی'],
   ipsOf: ['The addresses of %u, each in its own time', 'آدرس‌های %u، هر کدام در زمان خودش'],
@@ -69,7 +69,12 @@ const whoAt = (v) => (v === NOW ? Math.floor(whoNow()) : +v < 0 ? Math.floor(who
 
 /** What came with the status or with an answer. A new fetch, and names that
  *  appear or go, are seen on the page at once. */
+let WHO_SEEN = 0;               // when the server said what is known of its names
 function setNames(n) {
+  /* An answer that was on its way while a newer one came. (A clock that was
+     set back by more is no reason to hear nothing any more.) */
+  if (n && n.now < WHO_SEEN && n.now > WHO_SEEN - 60) return;
+  if (n && n.now) WHO_SEEN = n.now;
   const was = NAMES;
   NAMES = n || null;
   if (NAMES && NAMES.now) WHO_OFF = NAMES.now - Date.now() / 1000;
@@ -83,10 +88,12 @@ function setNames(n) {
 }
 
 function whoClear() { WHO = new Map(); WHO_LAST = new Map(); CALLED = new Map(); }
-/** The second names that came with an answer. */
-function whoCall(called) {
-  const news = Object.entries(called || {}).filter(([u, name]) => CALLED.get(u) !== name);
-  if (!news.length) return;
+/** The second names that came with an answer; those of `users` that have none
+ *  in it have none any more. */
+function whoCall(called, users = []) {
+  if (!called) return;
+  const news = Object.entries(called).filter(([u, name]) => CALLED.get(u) !== name), gone = users.filter((u) => !called[u] && CALLED.delete(u));
+  if (!news.length && !gone.length) return;
   news.forEach(([u, name]) => whoStore(CALLED, u, name));
   document.querySelectorAll('[data-called]').forEach((el) => {
     const name = CALLED.get(el.dataset.called) || '';
@@ -273,8 +280,9 @@ async function whoAsk(keys) {
     return [ip, Math.max(0, Math.min(t0, t1)), Math.max(0, t1)];
   });
   const got = await api('/api/names/at', { method: 'POST', body: { asks } });
+  if (!NAMES) return false;             // taken away while this was on its way
   if (!got.names) { setNames(null); return false; }
-  whoCall(got.called);
+  whoCall(got.called, got.who.flatMap((one) => one.had.map((h) => h.user)));
   got.who.forEach((one, i) => {
     const g = { ...one, ok: got.names.ok, t0: asks[i][1], t1: asks[i][2] }, ip = asks[i][0];
     whoStore(WHO, keys[i], g);
@@ -307,7 +315,7 @@ const userOf = (text) => {
 };
 async function findUser(user, days) {
   const got = await api('/api/names/find', { method: 'POST', body: { user, days } });
-  whoCall(got.shown);
+  whoCall(got.shown, got.users);
   return got;
 }
 /** Had that user the address in this second? In the last one of a time it may
@@ -329,10 +337,11 @@ async function askTraffic(hours, ip = '') {
   if (whoFirst()) {
     const got = await api('/api/names/clients', { method: 'POST', body: { hours: Number(hours), client_ip: ip } });
     if (got.traffic) {
-      got.traffic.top_users.forEach((r) => { if (r.shown) whoCall({ [r.user]: r.shown }); });
+      const users = got.traffic.top_users.filter((r) => r.user);
+      whoCall(Object.fromEntries(users.filter((r) => r.shown).map((r) => [r.user, r.shown])), users.map((r) => r.user));
       return got.traffic;
     }
-    setNames(got.names);        // switched off meanwhile
+    if (NAMES) setNames(got.names);     // switched off meanwhile
   }
   return api(`/api/traffic?hours=${encodeURIComponent(hours)}` + (ip ? `&client_ip=${encodeURIComponent(ip)}` : ''));
 }
@@ -395,7 +404,7 @@ function ipMenuBack(btn) {
 
 /** The way to the user's own rows, once it is known who has the address now. */
 function ipMenuUser() {
-  const m = document.getElementById('ipMenu'), b = NAMES && m && !m.dataset.user && m.querySelector('[data-ipgo="user"]');
+  const m = document.getElementById('ipMenu'), b = NAMES && m && !m.dataset.user && !m.dataset.row && m.querySelector('[data-ipgo="user"]');
   if (!b) return;
   const g = whoKnown(`${m.dataset.ip} ${NOW} ${NOW}`);
   b.classList.toggle('hidden', !(g && g.sure));
@@ -415,6 +424,7 @@ function ipMenuOpen(btn) {
   m.className = 'ipmenu';
   m.dataset.ip = ip;
   m.dataset.user = user;
+  if (at) m.dataset.row = '1';          // of that row's time: nobody for certain, so nobody's rows
   m.setAttribute('role', 'menu');
   const item = (k, label) => `<button role="menuitem" data-ipgo="${k}">${esc(label)}</button>`;
   const address = `<span class="mono" dir="ltr">${esc(ip)}</span>`;
@@ -467,7 +477,7 @@ window.addEventListener('hashchange', ipMenuClose);
  *  is typed. `pick(user)` is told which one was chosen; `of(text)`: the part of
  *  the text that means a user. Not a <datalist>: that one would leave out what
  *  was typed with Persian digits. */
-function suggest(input, pick, of = userOf) {
+function suggest(input, pick, of = userOf, whole = () => true) {
   let turn = 0, box = null, at = -1;
   const close = () => {
     turn++;
@@ -516,7 +526,7 @@ function suggest(input, pick, of = userOf) {
       if (mine !== turn) return;
       const got = await findUser(text, 366).catch(() => null);
       if (mine !== turn || !got || !got.users.length || document.activeElement !== input) return;
-      if (got.users.length > 1 || got.users[0] !== text) open(got);
+      if (got.users.length > 1 || got.users[0] !== text || !whole(text)) open(got);
     }, 250);
   });
   input.addEventListener('keydown', (e) => {

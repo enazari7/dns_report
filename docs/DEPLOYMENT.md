@@ -531,8 +531,8 @@ as ISO 8601 with its zone (`2026-12-27T10:15:00Z`).
 
 An item is `{"ip": "198.51.100.7", "username": "sara", "start": "...", "end": null}`,
 and comes again with its `end`. A `subscription_id` (a number) tells two of them apart
-when one user has the same address twice; `display_name` and `user_id` may be there and
-are not used. What does not fit is left out, and nothing is guessed: the test then names the
+when one user has the same address twice. `display_name` may be there and is shown beside the
+user while users are shown instead of addresses; `user_id` is not used. What does not fit is left out, and nothing is guessed: the test then names the
 fields that are missing and those that came instead, without their values.
 
 **What is shown.** The name at the time of the row, not today's: a connection belongs
@@ -552,6 +552,24 @@ so there the first hour after another user is left out; Logs is exact.
 not in alerts, messages, the webhook, `/metrics`, the page for the public, the API for
 the other server or `/api/v1`, and never in the log files. The CSV of Logs has them in
 its last column.
+
+**Users instead of addresses** (since 1.14.0). The switch *Show users instead of addresses* in
+the same place, or `smartdns-dashboard api names users-first on`, is off until an admin sets it,
+and can be set once names have come. The user of that time then stands where the address stood,
+the lists count users, and Logs, live watching, the complaint and the CSV are about a user.
+Nothing else changes: not what is stored, and not who may see names. Whoever may not goes on
+seeing addresses.
+
+- One click on a user shows the address of that row and copies it.
+- An address without a known user stays an address. One that is not certain has a `?`, and in
+  lists it goes to the row "Not certain", never to somebody by a guess. The history counts in
+  steps of five minutes and a connection when it ends, so what an address did in the hour after
+  it changed hands is in that row; so is, in the lists of the log by name and by day, what it did
+  in the hours around it. While the other system is not heard for more than 10 minutes, rows keep
+  their names with the age of these, and what came in since then is "Not certain", too.
+- A user who gets another address is followed there after the next fetch, so within about a minute.
+- Users are known in full since the first end of an assignment that the other system has kept:
+  older rows mostly show addresses, and a search that goes back further says so.
 
 **What it costs.** With 10,000 users whose address changes once a week, 6 months are
 13 MB on the disk; once a day, 84 MB. A minute costs about 4 ms of processor time, the

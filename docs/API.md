@@ -699,7 +699,8 @@ alone. A `domain` matches itself and every name under it.
 
 Before any search (since 1.9.0): `{ts, ips: [{ip, n}], names: [{name, n, ips,
 failed}], rows}`: the eight busiest addresses and names of today's log day, and
-the newest 20 rows. Read at most every 20 seconds. In the audit log as
+the newest 20 rows. Read at most every 20 seconds. Since 1.14.0, while users are shown
+instead of addresses, also lists by user (see below). In the audit log as
 `logs:now`, once a day for each sign-in.
 
 ### `GET /api/activity/header` — reader
@@ -764,11 +765,14 @@ search when it starts a new one.
   `complaint` (below); since 1.13.0 also `user`: the rows of the user `user`, of each
   address only while it was theirs, with `user`, `spans` and `spans_more` in the
   result. 400 unless it is exactly one user (`/api/names/find` says which there are).
+  Since 1.14.0 also with `domain`, and while users are shown instead of addresses the first
+  page has `profile`: what `ip` says of an address, over all of the user's.
 - `range`: `1h`, `today`, `yesterday`, `7d`, `30d` or `custom` with `from`
   and `to`.
 - `filters`: `{kind: all|dns|conn, side: all|ours|upstream, failed: bool,
   no_name: bool}`; `no_name` (since 1.9.6): only what came without a name.
-- `complaint`: `{ip, at, window, site}`: what one address did `window`
+- `complaint`: `{ip, at, window, site}` (since 1.14.0 `user` in place of `ip`: the addresses
+  of that user, `ips` in the result, each for its own time): what one address did `window`
   seconds (300, 600 or 1800; default 600) on each side of `at`, with findings
   (`upstream`, `conn_failed`, `no_sni`, `dns_failed`, `site_not_asked`,
   `site_ok`, `clean`, `silent`) and, when it was silent, when it was last
@@ -814,7 +818,15 @@ the size of a day; a cut-off export ends with a `# stopped` line. In the audit
 log as `logs:export` when it starts (`started`) and with the number of rows
 once the download has ended. Since 1.13.0, where user names are set up, the last column
 is `user`: whoever had the address at the time of the row, or all of them and
-`(not certain)`. The audit log has the addresses that were searched, not the user.
+`(not certain)`; since 1.14.0, while users are shown instead of addresses, it stands before
+`ip`. The audit log has the addresses that were searched, not the user.
+
+**Lists by user** (since 1.14.0, only while users are shown instead of addresses, and only for
+who may see names): `now`, `slice` and `domain` have, beside their lists of addresses,
+`top_users`, `users_total`, `unsure` and `rest`. A row has `user`, or `ip` where nobody is
+known, the figures of the list, `ips` (how many addresses) and `of` (each of them with its own
+figures, at most 40). `unsure` is what cannot be given to one user for certain, `rest` the sum
+of the rows that are not listed (`rows` of them): all together are what the addresses come to.
 
 ### `GET /api/activity/settings` — operator
 
@@ -975,10 +987,10 @@ restart first, so that nothing comes in unseen.
 | POST | `/api/settings/references/add` | operator, CSRF | `{"name", "url", "token", "pin"}`: another dashboard, and its token with the scope `domains:read`. It is asked before it is kept. Returns `{references, diff}` (since 1.10.0) |
 | POST | `/api/settings/references/remove` | operator, CSRF | `{"id"}` |
 | POST | `/api/settings/references/auto` | operator, CSRF | `{"id", "on"}`: compare by itself, once a night |
-| GET | `/api/settings/names` | operator | Where the user names come from: `{set, stored, kind, url, pin, on, viewers, by, created, ok, behind, failed: {kind, n, ts, since, why}, list: {ts, n, note, closed, whole, words}, apart, skipped, trimmed, trouble, ips, bytes}`; never the token. `ok` is the last good fetch, `behind`: older ones are still coming in, `apart`: seconds between the clocks (since 1.13.0) |
+| GET | `/api/settings/names` | operator | Where the user names come from: `{set, stored, kind, url, pin, on, viewers, first, came, by, created, ok, behind, failed: {kind, n, ts, since, why}, list: {ts, n, note, closed, whole, words}, apart, skipped, trimmed, trouble, ips, bytes}`; never the token. `ok` is the last good fetch, `behind`: older ones are still coming in, `apart`: seconds between the clocks (since 1.13.0) |
 | POST | `/api/settings/names/test` | operator, CSRF | Asks the other system now and changes nothing: the same as the `GET`, and `steps: [{what, ok, said}]`. `{"url", "token", "pin"}`, or `{}` for the one that is set up |
 | POST | `/api/settings/names/set` | operator, CSRF | `{"url", "token", "pin"}`: tested, kept and switched on. Without a token the one that is there, for the same address only. 400 with the reason, and nothing is changed |
-| POST | `/api/settings/names/switch` | operator, CSRF | `{"on": true}`, `{"viewers": false}` or both |
+| POST | `/api/settings/names/switch` | operator, CSRF | `{"on": true}`, `{"viewers": false}`, or both. Since 1.14.0 also `{"first": true}`: users instead of addresses; 400 until names have come (`came`) |
 | POST | `/api/settings/names/remove` | operator, CSRF | The address and the token go; with `{"forget": true}` the stored names, too |
 | POST | `/api/settings/names/forget` | operator, CSRF | Deletes the stored names. 409 while it is on |
 | GET | `/api/references` | session | The reference servers: `{references: [{id, name, auto, last: {ts, in_sync, same_file, only_here, only_there, other_lines, failed}}]}`; for an admin also `url`, `pin`, `by` and `created` |
@@ -993,9 +1005,14 @@ shared}]}]}` in the same order. `sure`: one user had it for all of that time. `s
 somebody else is said to have had it at the same time. At most 20 users each, else
 `more`.
 
-`names` is `{ok, now, old, loading}`, or `null` for a role that sees none, or where none
+While users are shown instead of addresses (since 1.14.0) there is also `called`: what else the
+users in the answer are called, `{user: display name}`.
+
+`names` is `{ok, now, old, loading, since, first}`, or `null` for a role that sees none, or where none
 are set up: `ok` is the last good fetch, `old` that it is more than 10 minutes ago,
-`loading` that the first ones are still coming in; until then nothing is said. It is
+`loading` that the first ones are still coming in; until then nothing is said. Since 1.14.0:
+`since`, from when on names are known in full, and `first`, whether users are shown instead of
+addresses. It is
 also in `/api/status` and `/api/activity/header`. A viewer is told of the last 14 days
 only.
 
@@ -1003,7 +1020,18 @@ only.
 
 `{"user": "sar", "days": 7}`: `{users, more, user, spans: [{ip, start, end}],
 spans_more}`. `users` are the names that have the text in them, at most 20. If it is
-exactly one of them, or there is only one, that is `user`, with the addresses it had.
+exactly one of them, or there is only one, that is `user`, with the addresses it had. While
+users are shown instead of addresses (since 1.14.0) the text is looked for in the display names,
+too, and `shown` has those of `users`.
+
+### `POST /api/names/clients` — session, CSRF
+
+Since 1.14.0: `{"hours": 6, "client_ip": ""}` gives `{names, traffic}`. `traffic` is what
+`/api/traffic` says, with `top_users`, `unsure` and `rest` (as "Lists by user" of the log, with
+`client_ip` for `ip`, and each address with `spans`, when it was that user's) in place of
+`top_clients`; `null` while addresses are shown, or for who may not see names. In steps of five
+minutes, by the rule of `/api/names/traffic`; what that one leaves out is in `unsure` here. Read
+at most every 20 seconds.
 
 ### `POST /api/names/traffic` — session, CSRF
 

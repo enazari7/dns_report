@@ -30,14 +30,14 @@ STEP, HOUR = 300, 3600
 # whose a step of the history is
 # --------------------------------------------------------------------------
 
-def slowly(rows, bucket, now):
+def slowly(rows, bucket, now, known=table.FOR_EVER):
     """The rule as it is said, a second at a time where it matters."""
     last = min(bucket + STEP - 1, max(now, bucket))
     had, sure = table.judge(rows, bucket, last)
     before, _ = table.judge(rows, bucket - HOUR, bucket)
     users = {h.user for h in (*had, *before)}
     return "" if not users else had[0].user if sure and len(users) == 1 \
-        else None
+        and bucket + STEP <= known else None
 
 
 def of(pieces, bucket):
@@ -61,11 +61,12 @@ def test_each_step_is_one_users_or_said_to_be_unsure():
                             max(a, rng.choice(near) - 1)])
             rows.append((a, b, rng.choice(("ali", "sara", "omid"))))
         times = table.Times(rows)
-        got = shares.pieces(times, since, T0, STEP)
+        known = rng.choice((table.FOR_EVER, table.FOR_EVER, *near))
+        got = shares.pieces(times, since, T0, STEP, known)
         assert [p[0] for p in got] == [since, *[p[1] for p in got[:-1]]]
         assert got[-1][1] == table.FOR_EVER
         for bucket in range(since, T0 + STEP, STEP):
-            want = slowly(rows, bucket, T0)
+            want = slowly(rows, bucket, T0, known)
             assert of(got, bucket) == want, (rows, bucket)
             seen.add(want)
         # And the quick answer is the careful one.
@@ -273,6 +274,83 @@ def test_the_busiest_users_add_up_to_what_the_addresses_did(as_role, site):
     assert got["top_snis"] == old["top_snis"]
 
 
+def test_what_a_viewer_is_not_told_still_makes_it_uncertain(as_role, site):
+    """Who had an address just before the days that a viewer sees may be the
+    one of whom a connection in them is."""
+    step = site.now // STEP * STEP
+    edge = step - 14 * DAY
+    site.had(A, "omid", edge - 5 * DAY, edge - 120)
+    site.had(A, "ali", edge - 120)
+    site.had(B, "sara", edge - 9 * DAY, edge - 3 * DAY)
+    site.had(B, "ali", edge - 3 * DAY)
+
+    def size(rows, who):
+        return sum(r["from_origin"] for r in rows if r.get("user") == who)
+    for role in ("operator", "viewer"):
+        c = as_role(role)
+        if role == "operator":
+            traffic(c, edge + 3 * STEP, A, 1000)
+            traffic(c, edge + 5 * HOUR, A, 70)
+            traffic(c, edge - DAY, B, 500)
+        got = c.ask("/api/names/traffic", user="ali", hours=336)
+        assert sum(r["from_origin"] for r in got["series"]) == 70, role
+        got = c.ask("/api/names/clients", hours=336)["traffic"]
+        assert size(got["top_users"], "ali") == 70, role
+        assert got["unsure"]["from_origin"] == 1000, role
+        # Further back a viewer has the addresses, as without the switch.
+        got = c.ask("/api/names/clients", hours=720)["traffic"]
+        assert size(got["top_users"], "ali") == (
+            570 if role == "operator" else 70)
+        plain = [r["from_origin"] for r in got["top_users"]
+                 if r.get("client_ip") == B]
+        assert plain == ([] if role == "operator" else [500])
+
+
+def test_nothing_is_counted_for_one_after_the_names_were_last_fetched(
+        as_role, site):
+    """The other system is down for two hours: the address may have another
+    user by now. What was before then stays that one's."""
+    now = site.now
+    site.had(A, "ali", now - 9 * DAY)
+    ok = now - 2 * HOUR
+    with site.names.table.writing() as w:
+        w.note({"id": "one", "ok": ok, "since": w.first()})
+    site.log((ok - 600, A, "before.example.com"),
+             (now - 60, A, "after.example.com"))
+    c = as_role("operator")
+    for bucket, n in ((ok // STEP * STEP - STEP, 5),
+                      (now // STEP * STEP - STEP, 7)):
+        traffic(c, bucket, A, n)
+    got = c.ask("/api/names/clients", hours=6)["traffic"]
+    assert [(r["user"], r["from_origin"]) for r in got["top_users"]] == [
+        ("ali", 5)]
+    assert got["unsure"]["from_origin"] == 7
+    got = c.ask("/api/names/traffic", user="ali", hours=6)
+    assert [r["from_origin"] for r in got["series"]] == [5]
+    # The log knows the second. Both rows are there, and one is counted.
+    got = c.look(view="user", user="ali", range="7d")
+    assert len(got["rows"]) == 2 and got["profile"]["totals"]["conn"] == 1
+    got = c.look(view="slice", **{"range": "custom", "from": local(ok - 900),
+                                  "to": local(now + 60)})
+    assert [(r["user"], r["conn"]) for r in got["top_users"]] == [("ali", 1)]
+    assert got["unsure"]["conn"] == 1
+    # Heard again: all of it is.
+    with site.names.table.writing() as w:
+        w.note({"id": "one", "ok": now, "since": w.first()})
+    got = c.ask("/api/names/clients", hours=6)["traffic"]
+    assert got["unsure"] is None and got["top_users"][0]["from_origin"] == 12
+
+
+def test_without_a_history_the_list_is_empty_as_the_other_one(as_role, site):
+    site.had(A, "ali", site.now - DAY)
+    c = as_role("operator")
+    c.store.enabled = False
+    assert c.get("/api/traffic?hours=6").json()["top_clients"] == []
+    got = c.ask("/api/names/clients", hours=6)["traffic"]
+    assert (got["top_users"], got["unsure"], got["rest"]["rows"]) == (
+        [], None, 0)
+
+
 def test_only_the_top_ones_and_the_rest_as_a_sum(as_role, site):
     c, bucket = as_role("operator"), site.now // STEP * STEP - 4 * STEP
     for i in range(1, 41):
@@ -371,7 +449,7 @@ def test_a_user_has_the_rows_of_both_addresses_in_one_list(as_role, moved):
     # the list and not in the numbers.
     p = got["profile"]
     assert (p["totals"]["conn"], p["totals"]["dns"]) == (6, 1)
-    assert "1 rows are of a minute" in got["notes"][0]["en"]
+    assert any("1 rows are of a minute" in n["en"] for n in got["notes"])
     assert {n["name"]: n["conn"] for n in p["names"]} == {
         "ali.example.com": 6, "dns-ali.example.com": 0}
     # The rows of one name only, and then no profile of it.
@@ -387,6 +465,13 @@ def test_the_search_says_how_far_back_users_are_known(as_role, moved):
     got = c.look(view="user", user="ali", range="30d")
     assert "nobodys.example.com" not in {r["name"] for r in got["rows"]}
     assert any("is known from" in n["en"] for n in got["notes"])
+    # Since the first end that is known: one who has the same address for
+    # years says nothing of who had the others.
+    site = moved
+    site.had("192.0.2.77", "omid", site.now - 700 * DAY)
+    assert site.names.brief()["since"] == site.change
+    site.had("192.0.2.78", "omid", site.now - 9 * DAY, site.now - 8 * DAY)
+    assert site.names.brief()["since"] == site.now - 8 * DAY
     got = c.look(view="user", user="ali", range="7d")
     assert not any("is known from" in n["en"] for n in got["notes"])
 
@@ -447,6 +532,32 @@ def test_todays_busiest_are_users(as_role, site):
     assert got["unsure"] is None and got["users_total"] == 2
     site.names.change(first=False)
     assert "top_users" not in c.get("/api/activity/now").json()
+
+
+def test_todays_list_knows_when_a_long_connection_began(site):
+    """What is kept by the half hour is when they ended."""
+    first = T0 // DAY * DAY
+    w = log.Writer(site.cfg.activity_dir)
+    w.add_conn(first + 13 * HOUR, A, "x.example.com", 1, 1, 7200.0, 0)
+    w.flush()
+    w.close()
+    day = log.day_of(first)
+    hd = log.HotDay(log.hot_path(site.cfg.activity_dir, day), day)
+    try:
+        (ip, n, a, b), = hd.of_each()
+    finally:
+        hd.close()
+    assert (ip, n) == (A, 1)
+    assert a == first + 13 * HOUR and b >= first + 15 * HOUR
+
+
+def test_a_names_list_by_row_counts_the_minute_of_an_answer(as_role, moved):
+    """With a filter a day is read row by row; an answer's row is of a
+    whole minute, in which the address changed hands."""
+    c = as_role("operator")
+    got = c.look(view="domain", domain="dns-both.example.com", range="7d",
+                 filters={"kind": "dns"})
+    assert got["top_users"] == [] and got["unsure"]["n"] == 1
 
 
 def test_a_complaint_about_a_user_is_about_the_address_of_the_time(

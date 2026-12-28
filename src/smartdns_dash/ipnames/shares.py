@@ -11,67 +11,64 @@ from them is what the history has, to the byte.
 
 from __future__ import annotations
 
+from collections import Counter
+
 from .table import FOR_EVER, Times
 
 CARRY_S = 3600              # a connection of the user before may end so late
 UNSURE, NOBODY = None, ""
 
 
-def _own(times: Times, i: int, now: int, step: int) -> list[tuple[int, int]]:
-    """The steps, as (first, one after the last), that are certainly those
-    of row `i`."""
-    start, end, user = times.rows[i]
-    a = -(-start // step) * step
-    b = FOR_EVER if end is None or end >= now else (end + 1) // step * step
-    if a >= b:
-        return []
-    parts = [(a, b)]
-    # All that is near enough to spoil a step of it.
-    for j in times.within(a - CARRY_S, FOR_EVER if b == FOR_EVER else b - 1):
-        if times.rows[j][2] == user:
-            continue
-        # From the step in which that one begins to an hour after its last
-        # second.
-        no = times.rows[j][0] // step * step
-        yes = (times.last[j] + CARRY_S) // step * step + step
-        parts = [p for x, y in parts for p in (
-            (x, min(y, no)), (max(x, yes), y)) if p[0] < p[1]]
-        if not parts:
-            break
-    return parts
-
-
-def pieces(times: Times, since: int, now: int, step: int
-           ) -> list[tuple[int, int, str | None]]:
+def pieces(times: Times, since: int, now: int, step: int,
+           known: int = FOR_EVER) -> list[tuple[int, int, str | None]]:
     """From `since`, the beginning of a step, on: (first step, one after the
-    last, user | UNSURE | NOBODY), without a gap."""
-    near = times.within(since - CARRY_S, FOR_EVER)
-    sure = sorted((max(a, since), b, times.rows[i][2]) for i in near
-                  for a, b in _own(times, i, now, step) if b > since)
-    # Somebody's: from the step in which one begins to an hour after the end.
-    some: list[list[int]] = []
-    for i in near:
-        a = max(since, times.rows[i][0] // step * step)
-        b = min(FOR_EVER, (times.last[i] + CARRY_S) // step * step + step)
-        if some and a <= some[-1][1]:
-            some[-1][1] = max(some[-1][1], b)
-        elif b > a:
-            some.append([a, b])
+    last, user | UNSURE | NOBODY), without a gap. `known`: up to when the
+    other system was heard; nothing is certain after that."""
+    # Where somebody's begins, and where the hour after it is over.
+    turns: list[tuple[int, int, str]] = []
+    # Of each user the steps that lie wholly in the own time.
+    own: dict[str, list[tuple[int, int]]] = {}
+    for i in times.within(since - CARRY_S, FOR_EVER):
+        start, end, user = times.rows[i]
+        turns.append((start // step * step, 1, user))
+        turns.append((min(FOR_EVER, (times.last[i] + CARRY_S) // step * step
+                          + step), -1, user))
+        a = max(since, -(-start // step) * step)
+        b = min(FOR_EVER if end is None or end >= now else
+                (end + 1) // step * step,
+                FOR_EVER if known == FOR_EVER else known // step * step)
+        if a < b:
+            own.setdefault(user, []).append((a, b))
+    turns.sort()
     out: list[tuple[int, int, str | None]] = []
-    at, k = since, 0
-    for a, b in some:
-        if a > at:
-            out.append((at, a, NOBODY))
-        at = a
-        while k < len(sure) and sure[k][0] < b:
-            x, y, user = sure[k]
-            if x > at:
-                out.append((at, x, UNSURE))
-            out.append((x, y, user))
-            at, k = y, k + 1
-        if b > at:
-            out.append((at, b, UNSURE))
-            at = b
-    if at < FOR_EVER:
-        out.append((at, FOR_EVER, NOBODY))
+
+    def add(a: int, b: int, who: str | None) -> None:
+        if a < b:
+            out.append((a, b, who))
+    here: Counter = Counter()       # whose rows may be in the step
+    at = since
+    for t, more, user in [*turns, (FOR_EVER, 0, "")]:
+        if t > at:
+            if not here:
+                add(at, t, NOBODY)
+            elif len(here) > 1:
+                add(at, t, UNSURE)
+            else:
+                mine = own.get(next(iter(here)), [])
+                while mine and mine[0][0] < t:
+                    a, b = mine[0]
+                    if b > at:
+                        add(at, a, UNSURE)
+                        at = max(at, a)
+                        add(at, min(b, t), next(iter(here)))
+                        at = min(b, t)
+                    if b > t:
+                        break
+                    mine.pop(0)
+                add(at, t, UNSURE)
+            at = t
+        if more:
+            here[user] += more
+            if not here[user]:
+                del here[user]
     return out

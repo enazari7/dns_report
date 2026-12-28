@@ -36,7 +36,7 @@ from .ipnames.source import VIEWER_DAYS, Names
 from .reads import Reads, plausible_ip
 from .settings_api import Guards, recorder
 from .state import AppState
-from .store import BUCKET_SECONDS
+from .store import BUCKET_SECONDS, Unreadable
 
 MOST_ASKED = 500            # addresses with a time, in one question
 MOST_SHOWN = 20             # users of one of them
@@ -68,10 +68,12 @@ def whose(names: Names, role: str, user: str, t0: int, t1: int
     known = {ip: table.Times(rows) for ip, rows in names.table.rows_of(
         {s["ip"] for s in got["spans"]}, t0 - 60, t1 + 60).items()}
     nobody, how = table.Times([]), names.brief()
+    certain = names.certain_to()
 
     def judge(row: dict) -> tuple[bool, bool]:
-        users, sure = known.get(row["ip"], nobody).whose(*row_times(row))
-        return got["user"] in users, sure
+        a, b = row_times(row)
+        users, sure = known.get(row["ip"], nobody).whose(a, b)
+        return got["user"] in users, sure and a <= certain
     return reads.Whose(got["user"], got["spans"], judge, got["spans_more"],
                        how["since"], how["first"])
 
@@ -84,11 +86,12 @@ def whom(names: Names, role: str) -> Whom | None:
 
     @contextlib.contextmanager
     def asking(t0: int, t1: int) -> Iterator[Key]:
-        now = int(time.time())
+        now, certain = int(time.time()), names.certain_to()
         with names.table.asking(t0, t1) as of:
             def key(ip: str, a: int, b: int) -> tuple[str, str]:
-                users, sure = of(ip).whose(a, max(a, min(b, now)))
-                return UNSURE if users and not sure else (
+                b = max(a, min(b, now))
+                users, sure = of(ip).whose(a, b)
+                return UNSURE if users and not (sure and b <= certain) else (
                     ("user", users[0]) if users else ("ip", ip))
             yield key
     return asking
@@ -108,10 +111,10 @@ def column(names: Names, role: str
         return None
 
     def users(rows: list[tuple]) -> list[str]:
-        how = names.brief()
+        certain = names.certain_to()
         got = names.who([(ip, *row_times({"t": t, "kind": kind}))
                          for t, ip, kind, *_ in rows], role)
-        return [said(had, sure and not (how["old"] and row[0] > how["ok"]))
+        return [said(had, sure and row[0] <= certain)
                 for row, (had, sure) in zip(rows, got, strict=True)]
     return users
 
@@ -131,23 +134,32 @@ def busiest(state: AppState, role: str, hours: float, limit: int = TOP
     for. The rest is `unsure` and, of those that are not in the list, `rest`:
     together what the history has."""
     names, now = state.names, int(time.time())
-    first = names.since(role)
+    certain = names.certain_to()
     known: dict[str, table.Times] = {}
     keys: list[tuple[str, str | None]] = []
 
     def pieces(ips: list[str], since: int, step: int
                ) -> list[tuple[str, int, int]]:
-        known.update(names.table.between(
-            max(first, since - shares.CARRY_S), now))
+        # Whoever is not told of the time before `first` sees the addresses
+        # there. Who had one just before it counts all the same: a connection
+        # after it may be that one's.
+        first = max(since, -(-names.since(role) // step) * step)
+        known.update(names.table.between(first - shares.CARRY_S, now))
         out = []
         for ip in ips:
-            for a, b, user in shares.pieces(known[ip], since, now, step) \
-                    if ip in known else ((since, table.FOR_EVER, ""),):
+            of = [(first, table.FOR_EVER, "")] if ip not in known else \
+                shares.pieces(known[ip], first, now, step, certain)
+            for a, b, user in ([(since, first, "")] if since < first else []
+                               ) + of:
                 keys.append((ip, user))
                 out.append((ip, a, b))
         return out
     rows: dict[tuple[str, str], dict] = {}
-    for got in state.store.traffic_in(hours, pieces):
+    try:
+        read = state.store.traffic_in(hours, pieces)
+    except Unreadable:          # nothing, as the other lists have then
+        read = []
+    for got in read:
         ip, user = keys[got["n"]]
         what = (("unsure", "") if user is shares.UNSURE else
                 ("user", user) if user else ("client_ip", ip))
@@ -159,7 +171,7 @@ def busiest(state: AppState, role: str, hours: float, limit: int = TOP
 
     def size(row: dict) -> int:
         return row["from_origin"] + row["to_origin"]
-    t0 = now - hours * 3600
+    t0 = max(now - hours * 3600, names.since(role))
 
     def shown(what: tuple[str, str], row: dict) -> dict:
         kind, value = what
@@ -196,14 +208,14 @@ def traffic(state: AppState, user: str, hours: float, role: str) -> dict:
     found["spans_more"] = found["spans_more"] or len(ips) > MOST_SPANS
     ips = ips[:MOST_SPANS]
     known = state.names.table.rows_of(
-        ips, max(state.names.since(role), t0 - shares.CARRY_S),
-        int(now) + step)
+        ips, t0 - shares.CARRY_S, int(now) + step)
+    certain = state.names.certain_to()
     steps: dict[int, dict] = {}
     clients = []
     for ip in ips:
         mine = dict.fromkeys(PARTS, 0)
         whose = shares.pieces(table.Times(known.get(ip, [])), t0, int(now),
-                              step)
+                              step, certain)
         starts = [a for a, _b, _user in whose]
         for r in state.store.traffic_series(hours, ip):
             i = bisect.bisect_right(starts, r["bucket"]) - 1
@@ -258,7 +270,7 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
              session_of: Callable[[Request], dict | None],
              lists: Reads) -> None:
     operator, names = guards.operator, state.names
-    recent = shortcache.Recent(20)
+    recent = shortcache.Recent(20, slow=100)
     recorded = recorder(state, guards)
     changing = systems_api.changing(state)
 
@@ -331,7 +343,7 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
         in place of the busiest addresses. Null while addresses are shown."""
         body = await asked(request, sess, hours=NUMBER, client_ip=str)
         role = role_of(sess)
-        hours = _number(body.get("hours"), 6, 0.25, 24 * 30)
+        hours = round(_number(body.get("hours"), 6, 0.25, 24 * 30), 2)
         ip = body.get("client_ip") or ""
         if ip and not plausible_ip(ip):
             raise HTTPException(400, i18n.NOT_AN_IP)

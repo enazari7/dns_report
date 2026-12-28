@@ -341,7 +341,10 @@ def _domain_profile(base: str, q: Query, f: Filters, cancelled: Cancel,
             pairs.add((r["name"], ip))
             x = per.setdefault(ip, {
                 "first": t, "last": t, "n": 0, "ours": False,
-                "upstream": False, "failed": False, "known": True})
+                "upstream": False, "failed": False, "known": True,
+                "of": row_times(r)})
+            a, b = row_times(r)
+            x["of"] = min(x["of"][0], a), max(x["of"][1], b)
             x["first"], x["last"] = min(x["first"], t), max(x["last"], t)
             x["n"] += n
             if r["kind"] == "dns":
@@ -387,7 +390,7 @@ def _domain_profile(base: str, q: Query, f: Filters, cancelled: Cancel,
             name_ips[name] += k
         for ip, e in got["ips"].items():
             # Of which seconds the number is, asked for or not.
-            of = e.pop("of", (e["first"], e["last"]))
+            of = e.pop("of")
             _merge_ip(ips, ip, e)
             if key:
                 its, hours = whose.setdefault(key(ip, *of), ({}, {}))
