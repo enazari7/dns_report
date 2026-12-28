@@ -571,8 +571,14 @@ seeing addresses.
 - Users are known in full since the first end of an assignment that the other system has kept:
   older rows mostly show addresses, and a search that goes back further says so.
 
-**What it costs.** With 10,000 users whose address changes once a week, 6 months are
-13 MB on the disk; once a day, 84 MB. A minute costs about 4 ms of processor time, the
+**What the lists of users cost.** Measured with 10,000 addresses that all change hands once a
+day, in processor time: the list of an open Overview 0.8 s a minute (0.3 s by address), "Top
+users" over 7 days 7.8 s (5.6 s) and 220 MB of memory, the first page of Logs 1.3 s at most
+once a minute. A user with a new address every day is searched over 30 days in 1 s and over 6
+months in 18 s (one address: 0.2 s and 8 s), with progress, and it stops when the page is left.
+
+**What the names cost.** With 10,000 users whose address changes once a week, 6 months are
+13 MB on the disk; once a day, about 130 MB. A minute costs about 4 ms of processor time, the
 full list of 10,000 every 30 minutes about 0.8 s, all at the lowest priority. Nothing on
 a page waits for the other system: every answer comes from the copy on this server.
 
