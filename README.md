@@ -151,12 +151,16 @@ Since 1.10.0. All of it is off until an admin sets it up.
 - **Reference servers**: other servers with this dashboard that are not the pair.
   The domain list is compared with theirs, on demand and once a night. Nothing
   is copied, and a difference is information, not a problem.
+- **User names** (since 1.13.0): a system that manages the users can say which one had
+  which address, and when. The name then stands beside the address, as it was at the
+  time of the row. See [User names](docs/DEPLOYMENT.md#user-names-beside-addresses-1130).
 
 ```sh
 smartdns-dashboard api token add central --scopes monitor,alerts --from 192.0.2.50
 smartdns-dashboard api token extend central --days 365
 smartdns-dashboard api webhook set https://central.example.com/hook
 smartdns-dashboard api reference add DNS-A https://192.0.2.10:9443
+smartdns-dashboard api names set https://panel.example.com
 ```
 
 The dashboard answers other systems slowly rather than disturb the DNS service:
@@ -1040,12 +1044,16 @@ smartdns-dashboard/
 │   ├── test_references.py      comparing with a server that is not the pair
 │   ├── test_webhooks.py        the signed webhook: order, retries, heartbeat,
 │   │                           and where it may not go
+│   ├── test_names.py           user names beside addresses: the right one at each
+│   │                           second, the fetching, and who may see them
 │   ├── test_problems.py        planned work, notes, the hour before a problem,
 │   │                           and what is said before something ends
 │   ├── test_failed_restart.py  a restart that fails with a new list: the
 │   │                           same end, however the change came
 │   ├── test_activate.py       "Activate again": offered only when a service
 │   │                          needs it, and only that one restarted, once
+│   ├── test_old_config.py     since when a service runs an old config, and which
+│   │                          restarts are somebody's work on the list
 │   ├── test_rename_group.py   another name for a group, and two made one
 │   ├── test_undo.py           the last change taken back, on one server or both
 │   ├── test_suggest.py        suggested groups, and what gets none

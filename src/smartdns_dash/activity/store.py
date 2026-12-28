@@ -59,7 +59,7 @@ import time
 import zlib
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from .. import __version__
 from ..resources import JUMP_S, TRUST_S
@@ -1258,6 +1258,17 @@ class Query:
     # are starts or ends. Filled as the rows are read; whoever shows the
     # rows shows this too (search.warnings).
     unread: dict[str, str] = field(default_factory=dict, compare=False)
+    # Several addresses, each in its own times: a query for each (of_parts).
+    # t0 and t1 are then those of all of them.
+    parts: tuple[Query, ...] | None = None
+
+    @classmethod
+    def of_parts(cls, t0: int, t1: int, parts: list[tuple[str, int, int]]
+                 ) -> Query:
+        """(address, from, to) for each, `to` not included."""
+        q = cls(t0, t1)
+        return replace(q, parts=tuple(
+            cls(a, b, ip, unread=q.unread) for ip, a, b in parts))
 
     def conn_start(self, stored: int, dur: int, starts: bool) -> int | None:
         """When a connection began that a day keeps at `stored` and that

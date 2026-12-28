@@ -4,6 +4,87 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.13.0]
+
+User names beside the addresses, from the system that manages the users. With everything
+of 1.12.1 below, which was not released by itself.
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`.
+Nothing changes in the configuration of dnsdist, unbound or sniproxy, and there are no new
+config keys. User names are off until an admin sets them up, on each server by itself.
+**Going back to 1.12.0** works. It does not know the names: before going back for good, delete
+them in Settings, or `systems.json` and `ip-names.db` keep the token and the names.
+
+### Added
+- **User names** (Settings → Other systems, or `smartdns-dashboard api names`): the base
+  address and the token of a system that knows which user had which address, and when. It
+  is tested first, step by step; when its answers have another shape, the test names the
+  fields that are missing and those that came instead.
+- **The name at the time of the row**, not today's, wherever a client's address is shown:
+  Overview, Traffic, By client, Investigate, the menu of an address, Logs with its
+  profiles and complaints. If the address changed hands, a row from before shows the old
+  user and one from after it the new one, to the second. Where that is not certain there
+  is a `?` and everybody it can be; where nobody is known there is nothing.
+- **Search by user**: `user:name`, or the name alone, in Logs; the name in the field for the
+  address in By client and Investigate. Each address is searched only for the time in
+  which it was that user's.
+- The CSV of Logs has the user as its last column.
+- Viewers do not see names until an admin switches that on: names are often mobile
+  numbers. No name is in alerts, messages,
+  the webhook, the metrics, the public page, the API for the other server, `/api/v1` or
+  the log files.
+- Health has a line for it: a warning when no names have come for 30 minutes, or when the
+  clocks are more than 60 seconds apart.
+- A cloned server that is given an identity of its own forgets the address, the token and
+  the names.
+
+Pages never wait for the other system: names are fetched once a minute at the lowest
+priority into a file of this server, and are read from there. 10,000 users over 6 months
+are 13 to 84 MB, depending on how often addresses change hands.
+
+## [1.12.1]
+
+Fewer false warnings.
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`.
+Nothing changes in the configuration of dnsdist, unbound or sniproxy. There are five new
+limits in `[health]`; a config without them works with the defaults. Open warnings of the
+old kind close by themselves. **Going back to 1.12.0** works.
+
+### Changed
+- **unbound load.** A few dropped queries are no warning any more. There are two separate
+  ones now: more than 0.5% of the answers late or dropped (and at least 100, in two looks
+  in a row), and the queue more than half full. It is looked at every 5 minutes and
+  compared over 10. The text no longer claims that the queue was full: depending on its
+  version, unbound also counts answers that came too late. The card shows the share, the
+  queue and its size, and the average time for a new name.
+- **Names that could not be resolved (SERVFAIL).** One client that keeps asking for its
+  own dead domain is information. A warning comes when 10 different domains fail within
+  10 minutes, which points at the DNS servers that unbound asks, or at the tunnel. Domains
+  are counted, not names.
+- The limits are in `[health]` of the config: `unbound_late_percent`, `unbound_late_min`,
+  `unbound_queue_percent`, `servfail_domains` and `servfail_minutes`.
+- A change of the list that is made outside the dashboard is a warning only when the
+  services still run the old one after 5 minutes. The Domain list shows it at once.
+- A restart of dnsdist within five minutes after the list or the config made of it was
+  changed is information, also when it was done outside the dashboard. Such restarts do
+  not count for "restarted 3 times in an hour" either.
+- When nothing is critical, the list on the first screen is called "Needs attention" and
+  not "Failing now".
+- A problem in History that was measured, such as a packet loss, says how bad it was at
+  its worst, and not only how it ended.
+- The sniproxy check shows the most frequent errors behind "something else", without
+  addresses or names of clients.
+- `doctor --ready` waits a moment for the activity log to start, and says that this is
+  normal right after an update.
+
+### Fixed
+- "Serving an old config for 1563 minutes" was the time from the start of the service to
+  the change of the file. It is the time since the change now. The metric
+  `smartdns_config_stale_seconds` had the same number and **changes with it**: an alert
+  on it may need another limit.
+- unbound load forgot what it had counted when unbound did not answer once.
+
 ## [1.12.0]
 
 Domains: activate again after a failed restart, rename or merge groups, undo the last

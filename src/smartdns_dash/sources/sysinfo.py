@@ -446,7 +446,10 @@ def before_last_stop(unit: str, lines: int = 10) -> dict:
 def staleness(unit: str, watch_paths: Sequence[str],
               st: dict | None = None) -> dict:
     """Compare a unit's start time against the mtime of the files that feed
-    its config. Newer file than process = the running config is stale."""
+    its config. Newer file than process = the running config is stale.
+
+    `since`: from when on, as far as the files say. One that was written
+    again since says less than it did: see StaleClock."""
     st = st or service_status(unit)
     started = st.get("started_at")
     files: list[dict] = []
@@ -464,19 +467,50 @@ def staleness(unit: str, watch_paths: Sequence[str],
             newest = m
 
     is_stale = any(f["stale"] for f in files)
-    lag = (newest - started) if is_stale and started and newest else 0.0
+    since = min((f["mtime"] for f in files if f["stale"]), default=None)
     return {
         "unit": unit,
         "service": st,
         "files": files,
         "stale": is_stale,
-        "lag_s": lag,
+        "since": since,
+        "lag_s": max(0.0, time.time() - since) if since else 0.0,
         "message": (
             i18n.stale_message(unit, _ago(started), _ago(newest)) if is_stale
             else (i18n.fresh_message(unit) if started
                   else i18n.unknown_start(unit))
         ),
     }
+
+
+class StaleClock:
+    """Since when a unit has been running an old config.
+
+    The files only tell when they were written last. So the first time is
+    remembered for as long as the unit is not started again. And a file can
+    come with a time of its own (cp -p, rsync): it has not been older for
+    longer than since the last look that found all in order."""
+
+    def __init__(self) -> None:
+        self._first: dict[str, tuple[float, float]] = {}    # started, since
+        self._fine = 0.0
+
+    def note(self, stale: dict, now: float | None = None) -> dict:
+        now = time.time() if now is None else now
+        if not stale["stale"]:
+            self._first.clear()
+            self._fine = now
+            return stale
+        unit = stale["unit"]
+        started = stale["service"].get("started_at") or 0.0
+        kept = self._first.get(unit)
+        if kept and abs(kept[0] - started) < 2:
+            since = min(kept[1], stale["since"])
+        else:
+            since = max(stale["since"], self._fine)
+        since = min(since, now)
+        self._first[unit] = (started, since)
+        return {**stale, "since": since, "lag_s": now - since}
 
 
 def _ago(ts: float | None) -> i18n.Msg:

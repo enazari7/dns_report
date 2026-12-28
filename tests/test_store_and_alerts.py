@@ -23,6 +23,42 @@ def store(tmp_path):
 
 
 # --------------------------------------------------------------------------
+# the worst of an event
+# --------------------------------------------------------------------------
+
+def _measured(store, value, of="loss", now=None, key="a"):
+    said = {"en": f"{value}", "fa": f"{value}"}
+    store.open_event("health:ping", "health", "warning", "Target 1", said,
+                     now=now, parts=[{
+                         "key": key, "severity": "warning", "grade": 1,
+                         "detail": said, "short": said, "peak": value and {
+                             "of": of, "value": value, "said": said}}])
+
+
+def test_an_event_keeps_the_worst_that_was_measured(store):
+    for now, value in ((100, 4.4), (200, 26.7), (300, 13.3), (400, 1.1)):
+        _measured(store, value, now=now)
+    ev, = store.open_events()
+    assert ev["detail_en"] == "1.1"
+    assert ev["worst"] == [{"key": "a", "of": "loss", "value": 26.7,
+                            "said": {"en": "26.7", "fa": "26.7"}, "at": 200}]
+    store.close_event("health:ping", now=500)
+    assert store.recent_events(since=1)[0]["worst"] == ev["worst"]
+    _measured(store, 2.5, now=600)              # the next one is another
+    assert store.open_events()[0]["worst"][0]["value"] == 2.5
+
+
+def test_a_loss_is_not_compared_with_a_time(store):
+    _measured(store, 300, "slow")
+    _measured(store, 12, "loss")
+    _measured(store, 12, "loss", key="b")
+    _measured(store, None)
+    assert [(w["key"], w["of"], w["value"]) for w in
+            store.open_events()[0]["worst"]] == [
+        ("a", "slow", 300), ("a", "loss", 12), ("b", "loss", 12)]
+
+
+# --------------------------------------------------------------------------
 # what this database is and is not
 # --------------------------------------------------------------------------
 

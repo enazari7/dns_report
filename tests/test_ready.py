@@ -397,6 +397,31 @@ def test_the_activity_log_row(machine, monkeypatch):
     assert row() == "not"
 
 
+@pytest.mark.parametrize("looks, since, state", [
+    (3, 5.0, "ready"),          # it only took a moment
+    (99, 5.0, "ready"),         # still starting, after an orderly stop
+    (99, None, "look")])        # nobody knows of a recorder at all
+def test_a_recorder_that_is_just_starting_is_normal(
+        machine, monkeypatch, looks, since, state):
+    from smartdns_dash.activity import interfaces, overview
+    monkeypatch.setattr(ready, "STARTS_S", 0.6)
+    asked = []
+
+    def summary(cfg):
+        asked.append(1)
+        return {"state": "recording" if len(asked) >= looks else "starting",
+                "since": since, "problem": "", "problems": [],
+                "interface": "eth0"}
+    monkeypatch.setattr(overview, "summary", summary)
+    monkeypatch.setattr(interfaces, "find", lambda cfg: SimpleNamespace(
+        interfaces=["eth0"], error=""))
+    row = machine.check(activity_enabled=True)["activity"]
+    assert row["state"] == state
+    assert ("recording on eth0" in row["text"]) is (looks == 3)
+    if looks == 99 and since:
+        assert "normal" in row["text"]
+
+
 def test_known_problems_of_the_dashboard(cfg):
     """The real one, from the state of a server whose checks never ran."""
     row = ready.known_problems(cfg)

@@ -501,6 +501,68 @@ A config from 1.7 that says `max_gb = 0` keeps no GB limit, but the new
 `max_share = 0` too for no size limit at all. Removing the users with the role
 logs or switching off keeps the files until they expire.
 
+### User names beside addresses (1.13.0)
+
+If another system manages the users and knows which one has which address, the
+dashboard can show the name beside the address. It is off until an admin sets it up,
+on each server by itself: Settings → Other systems → **User names**, or
+
+```sh
+smartdns-dashboard api names set https://panel.example.com   # asks for the token
+smartdns-dashboard api names show
+smartdns-dashboard api names test       # asks it now, step by step
+smartdns-dashboard api names viewers on    # read-only accounts see them, too
+smartdns-dashboard api names off && smartdns-dashboard api names forget
+```
+
+The token is typed without being shown, or comes on standard input. It is kept in
+`systems.json`, for root only, and is not shown again anywhere.
+
+**What the other system has to answer.** If it keeps a list of allowed addresses, the one
+with which this server reaches it has to be on it. That can be a private address, when both
+are in one network; the other system's own log shows it. https (or http to a private
+address), GET only, with `Authorization: Bearer <token>`, below the base address. Every
+time is UTC as ISO 8601 with its zone (`2026-12-27T10:15:00Z`).
+
+| Path | When | Answer |
+|---|---|---|
+| `/api/ip-assignments/health` | every 30 minutes, and for the test | `{"server_time_utc": "...", "retention_days": 180, "oldest_record_utc": "..."}`. Without a time of its own the clock is compared by the `Date` header of the answer |
+| `/api/ip-assignments/changes?since=<cursor>&limit=1000` | every minute | `{"items": [...], "next_cursor": "...", "has_more": false}`. The first time it is `since=0`, for all that is kept there; instead of a cursor it may be a time |
+| `/api/ip-assignments/current?page=1&per_page=5000` | every 30 minutes | `{"items": [...], "total": 1234}`: everything that is open now |
+
+An item is `{"ip": "198.51.100.7", "username": "sara", "start": "...", "end": null}`,
+and comes again with its `end`. A `subscription_id` (a number) tells two of them apart
+when one user has the same address twice; `display_name` and `user_id` may be there and
+are not used. What does not fit is left out, and nothing is guessed: the test then names the
+fields that are missing and those that came instead, without their values.
+
+**What is shown.** The name at the time of the row, not today's: a connection belongs
+to whoever had the address when it began. DNS answers are recorded by the minute, so in
+the minute in which an address changes hands both users are named, with a `?`. So are
+two users who had it at once. A span of time names all of them with their times, and
+where nobody is known nothing is shown. When the last good answer is older than 10
+minutes, new rows say how old the names are. A change of hands is known here about a
+minute after the other system knows it.
+
+**Searching.** In Logs type `user:sara`, or the name alone; in Traffic → By client and
+in Investigate the name goes into the field for the address. Each address is searched
+only for the time in which it was that user's. By client counts a connection when it ends,
+so there the first hour after another user is left out; Logs is exact.
+
+**Who sees them.** Admins and the role logs. Viewers do not, until an admin switches that
+on: names are often mobile numbers. Names are
+not in alerts, messages, the webhook, `/metrics`, the page for the public, the API for
+the other server or `/api/v1`, and never in the log files. The CSV of Logs has them in
+its last column.
+
+**What it costs.** With 10,000 users whose address changes once a week, 6 months are
+13 MB on the disk; once a day, 84 MB. A minute costs about 4 ms of processor time, the
+full list of 10,000 every 30 minutes about 0.8 s, all at the lowest priority. Nothing on
+a page waits for the other system: every answer comes from the copy on this server.
+
+**After `--new-identity`** (a cloned server) the address, the token and the names are
+gone; set it up again there, best with a token of its own.
+
 ---
 
 ## Step 9 — Know the daily workflow

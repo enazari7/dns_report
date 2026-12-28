@@ -185,8 +185,15 @@ def journalctl(root: str, args: list[str]) -> int:
         return 0
     if _option(args, "-p") == "warning":
         for i in range(60 if trouble else 3):
-            print(f"Timeout while waiting for the health check response from "
-                  f"backend 192.0.2.{53 + i % 2}:53")
+            print(f"{now - 60 * i:.6f} demo dnsdist[900]: Timeout while "
+                  "waiting for the health check response from backend "
+                  f"192.0.2.{53 + i % 2}:53")
+        # One client that keeps asking for its dead domain.
+        for i in range(26):
+            print(f"{now - 120 * i:.6f} demo unbound[901]: [901:0] error: "
+                  f"SERVFAIL <{'wpad' if i % 3 else '_ldap._tcp.dc._msdcs'}"
+                  ".office.example. A IN>: all the configured stub or forward "
+                  "servers failed, at zone .")
         return 0
     unit = _option(args, "-u") or "demo"
     print(f"{stamp} demo systemd[1]: {unit}.service is simulated.")
@@ -259,11 +266,19 @@ def curl(root: str, args: list[str]) -> int:
 
 
 def unbound_control(root: str, args: list[str]) -> int:
+    options = {"num-queries-per-thread": 2048, "num-threads": 4}
+    if args[:1] == ["get_option"] and args[1:] and args[1] in options:
+        print(options[args[1]])
+        return 0
     if args != ["stats_noreset"]:
         print(f"demo unbound-control: refusing {args}", file=sys.stderr)
         return 1
-    print("total.num.queries=81234\ntotal.num.cachemiss=20517\n"
-          "total.requestlist.exceeded=0\ntotal.recursion.time.avg=0.061200")
+    up = int(time.time()) % 10 ** 6         # as if it ran since then
+    print(f"total.num.queries={up * 90}\ntotal.num.cachemiss={up * 23}\n"
+          f"total.requestlist.exceeded={up // 60}\n"
+          "total.requestlist.current.all=61\n"
+          "total.requestlist.current.user=48\n"
+          f"total.recursion.time.avg=0.061200\ntime.up={up}.000000")
     return 0
 
 

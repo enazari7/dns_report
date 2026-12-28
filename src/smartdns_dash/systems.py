@@ -1,8 +1,9 @@
 """API tokens: who may ask this server over /api/v1, and with what.
 
 systems.json, beside config.ini and root's alone, keeps the API tokens (only
-their SHA-256), the signed webhook (webhooks.py) and the reference servers
-(references.py). A dashboard before 1.10.0 does not read it.
+their SHA-256), the signed webhook (webhooks.py), the reference servers
+(references.py) and the system that the user names come from (ipnames/). A
+dashboard before 1.10.0 does not read it.
 
 A token is `sd1_<id>_<secret>`: shown once, when it is made. It opens what
 its scopes say, from the addresses it was made for, until it expires or is
@@ -33,6 +34,7 @@ SCOPES = ("monitor", "alerts", "traffic", "logs", "domains:read")
 DAYS, MAX_DAYS = 365, 3650
 MOST = 50                       # tokens, or anything else a list here holds
 NAME = users.NAME
+NAME_KINDS = ("ip-assignments-v1",)     # ipnames/adapter.py has them
 _TOKEN = re.compile(r"sd1_([0-9a-f]{8})_([A-Za-z0-9_-]{43})")
 # How often the time a token was last used is written down.
 USED_EVERY_S = 300
@@ -78,11 +80,21 @@ def _check(data: dict) -> None:
     if hook and not all(isinstance(hook[k], str)
                         for k in ("id", "url", "pin", "secret")):
         raise ValueError("the webhook is damaged")
+    names = data["names"]
+    if names is not None and not (
+            all(isinstance(names[k], str)
+                for k in ("id", "url", "pin", "token"))
+            and names["kind"] in NAME_KINDS
+            and isinstance(names["on"], bool)
+            and isinstance(names["viewers"], bool)
+            and isinstance(names["created"], int)):
+        raise ValueError("the system of the user names is damaged")
 
 
 def kept(config_path: str) -> KeptFile:
     return KeptFile(path_of(config_path), lambda: {
-        "tokens": [], "webhook": None, "references": []}, _check)
+        "tokens": [], "webhook": None, "references": [], "names": None},
+        _check)
 
 
 def forget(config_path: str) -> bool:
@@ -187,7 +199,7 @@ class Tokens:
         """Who the other systems are and where: no other one is told."""
         d = self.file.get()
         return {w for t in d["tokens"] for w in (t["name"], *t["from"])} | {
-            host for r in (*d["references"], d["webhook"]) if r
+            host for r in (*d["references"], d["webhook"], d["names"]) if r
             and (host := urllib.parse.urlsplit(r["url"]).hostname)}
 
     # -- changing ------------------------------------------------------

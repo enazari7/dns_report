@@ -462,12 +462,25 @@ def pairing(cfg) -> Row:
 # the machine
 # ----------------------------------------------------------------------
 
+STARTS_S = 2.0          # so long a recorder that starts is waited for
+
+
 def activity_log(cfg) -> Row:
     from .activity import interfaces, overview
     if not cfg.activity_enabled:
         return Row(READY, "off")
     s = overview.summary(cfg)
+    until = time.monotonic() + STARTS_S
+    while s["state"] == "starting" and time.monotonic() < until:
+        time.sleep(0.25)
+        s = overview.summary(cfg)
     do = "smartdns-dashboard activity status"
+    if (s["state"] == "starting" and s["since"] is not None
+            and s["problem"] != "bad"):
+        # The last one was stopped in order, moments ago: overview says
+        # "stopped" when that is too long ago.
+        return Row(READY, "starting, which is normal for a minute after an "
+                   "update or a restart")
     if s["state"] in ("failed", "stopped") or s["problem"] == "bad":
         return Row(NOT, f"on, and {s['state']}" + (
             f" ({', '.join(s['problems'])})" if s["problems"] else ""), do)

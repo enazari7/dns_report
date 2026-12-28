@@ -1,8 +1,9 @@
-"""`smartdns-dashboard api token ...`, `api webhook ...` and
-`api reference ...`.
+"""`smartdns-dashboard api token ...`, `api webhook ...`,
+`api reference ...` and `api names ...`.
 
 The same as Settings -> Other systems, by the same code (systems.py,
-webhooks.py, references.py). A running dashboard knows of a change at once.
+webhooks.py, references.py, ipnames/). A running dashboard knows of a change
+at once.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from . import (
     systems,
     webhooks,
 )
+from .ipnames.source import Names
 
 
 def add_parser(sub) -> None:
@@ -77,6 +79,26 @@ def add_parser(sub) -> None:
     au = r.add_parser("auto", help="compare by itself, once a night")
     au.add_argument("name")
     au.add_argument("onoff", choices=("on", "off"))
+    nm = what.add_parser("names", help="the system that knows which user has "
+                                       "which address")
+    n = nm.add_subparsers(dest="names_cmd", required=True)
+    ns = n.add_parser("set", help="its base address; asks for its token, "
+                                  "tests it and switches it on")
+    ns.add_argument("url", help="as https://panel.example.com")
+    ns.add_argument("--fingerprint", default="", metavar="SHA256",
+                    help="of its certificate, if it is a self-signed one")
+    for name, text in (("show", "the address, and how the fetching goes"),
+                       ("test", "ask it now; nothing is changed"),
+                       ("on", "fetch and show names"),
+                       ("off", "neither; what is stored stays"),
+                       ("forget", "delete the stored names; only while it "
+                                  "is off")):
+        n.add_parser(name, help=text)
+    nv = n.add_parser("viewers", help="may the read-only accounts see names?")
+    nv.add_argument("onoff", choices=("on", "off"))
+    nr = n.add_parser("remove", help="delete the address and the token")
+    nr.add_argument("--forget", action="store_true",
+                    help="the stored names, too")
 
 
 def run(cfg, args, audit: Callable, firewall: Callable) -> int:
@@ -84,6 +106,8 @@ def run(cfg, args, audit: Callable, firewall: Callable) -> int:
         return _webhook(cfg, args, audit)
     if args.api_cmd == "reference":
         return _reference(cfg, args, audit)
+    if args.api_cmd == "names":
+        return _names(cfg, args, audit)
     tokens = systems.Tokens(cfg)
     if args.token_cmd == "list":
         return _list(cfg, tokens, args.json)
@@ -241,6 +265,81 @@ def _reference(cfg, args, audit: Callable) -> int:
         _print_diff(diff)
     print(f"  {name}: {'added' if what == 'add' else 'done'}")
     return 0
+
+
+def _names_show(names: Names) -> int:
+    v = names.view()
+    if not v["set"]:
+        print("  not set up" + ("; names are still stored here, see: api "
+                                "names forget" if v["stored"] else ""))
+        return 0
+    ok = (time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(v["ok"]))
+          if v["ok"] else "nothing yet")
+    print(f"  {v['url']}  {'on' if v['on'] else 'OFF'}\n"
+          f"      last fetched: {ok}; addresses with a user now: {v['ips']}; "
+          f"stored: {v['bytes'] / 2 ** 20:.1f} MB\n"
+          f"      the read-only accounts see names: "
+          f"{'yes' if v['viewers'] else 'no'}")
+    if v["failed"]:
+        print(f"      failing: {i18n.pick(v['failed']['why'])}")
+    return 1 if v["on"] and v["failed"] else 0
+
+
+def _names(cfg, args, audit: Callable) -> int:
+    names, what = Names(cfg), args.names_cmd
+    if what == "show":
+        return _names_show(names)
+
+    def held():
+        return oplock.held("api")
+    action, target, detail, steps = f"names:{what}", "", "", []
+    try:
+        if what == "set":
+            target = outbound.host_of(outbound.check_url(args.url))
+            # Not an option: those are seen by everybody on the machine.
+            token = (getpass.getpass("Its token: ") if sys.stdin.isatty()
+                     else sys.stdin.readline())
+            steps = names.set(names.wanted(args.url, token,
+                                           args.fingerprint), "cli", held)
+        elif what == "test":
+            steps = names.test()
+        elif what == "remove":
+            target = outbound.host_of(names.remove(held)["url"])
+            if args.forget:
+                names.forget()
+                detail = "with the stored names"
+        elif what == "forget":
+            with held():
+                if names.on():
+                    raise settings.SettingsError(
+                        "Switch it off first (api names off): else the names "
+                        "come again.",
+                        "اول خاموشش کن (api names off): وگرنه نام‌ها دوباره "
+                        "می‌آیند.")
+                detail = f"{names.forget()} files"
+        else:
+            key = "viewers" if what == "viewers" else "on"
+            on = (args.onoff if what == "viewers" else what) == "on"
+            action, detail = "names:switch", f"{key}: {'yes' if on else 'no'}"
+            target = outbound.host_of(names.change(held, **{key: on})["url"])
+    except (settings.SettingsError, oplock.Busy) as exc:
+        print(f"refused, nothing was changed: {i18n.pick(exc.msg)}",
+              file=sys.stderr)
+        audit(cfg, "refused", target, action=action,
+              detail=i18n.pick(exc.msg)[:2000])
+        return 2
+    for s in steps:
+        print(f"  {'ok  ' if s['ok'] else 'NOT '} {s['what']}: "
+              f"{i18n.pick(s['said'])}")
+    fine = all(s["ok"] for s in steps)
+    audit(cfg, "applied" if fine or what == "set" else "failed", target,
+          action=action, detail=detail)
+    if what != "test":
+        print(f"  {'set up, and on' if what == 'set' else 'done'}")
+    if what in ("off", "remove") and names.view()["stored"]:
+        print("  The names are still stored here. To delete them: "
+              "smartdns-dashboard api names forget")
+    return 0 if fine or what == "set" else 1
 
 
 def _list(cfg, tokens: systems.Tokens, as_json: bool) -> int:

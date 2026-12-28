@@ -23,7 +23,7 @@ from collections.abc import Callable
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 
-from . import bodylimit, i18n, settings
+from . import bodylimit, i18n, names_api, settings
 from .activity import collector, control, overview, reads, search, store
 from .config import Config
 from .i18n import M
@@ -35,7 +35,7 @@ OPERATOR_ONLY = M("Only an admin can change how the log is kept.",
                   "فقط مدیر می‌تواند نحوهٔ نگه‌داری لاگ را عوض کند.")
 # What a search or an export, and the settings, have in their bodies.
 ASKED = {"view": str, "ip": str, "domain": str, "at": str, "window": int,
-         "range": str, "from": str, "to": str, "filters": dict}
+         "range": str, "from": str, "to": str, "filters": dict, "user": str}
 LIMITS = {**dict.fromkeys(("hot_days", "keep_days", "max_gb", "max_share"),
                           bodylimit.NUMBER), "at_limit": str}
 
@@ -102,6 +102,8 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         h = await asyncio.to_thread(lambda: reads.header(
             cfg, updates() if role == "operator" else None))
         h["role"] = role
+        h["names"] = await asyncio.to_thread(names_api.brief, state.names,
+                                             role)
         if role != "operator":
             # Said on every page; the operator's has it from its status.
             w = await asyncio.to_thread(state.planned.now)
@@ -154,13 +156,22 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         return await asyncio.to_thread(now_view.view)
 
     # -- searching -----------------------------------------------------
+    def of_user(sess: dict, body: dict) -> reads.Whose | None:
+        """The addresses of the user that a search is for; blocking."""
+        if body.get("view") != "user":
+            return None
+        return names_api.whose(state.names, sess.get("r") or "operator",
+                               body.get("user") or "",
+                               *reads.time_range(body, time.time()))
+
     @app.post("/api/activity/search")
     async def logs_search(request: Request, sess: dict = Depends(reader)):
         require_csrf(request, sess)
         body = await body_of(sess, request, "logs:search", **ASKED, site=str,
                              archive=bool, offset=int, after=str, back=list)
         try:
-            p = reads.plan(cfg, body)
+            p = reads.plan(cfg, body, whose=await asyncio.to_thread(
+                of_user, sess, body))
         except search.BadQuery as exc:
             raise HTTPException(400, exc.msg) from None
         job = jobs.run(sess.get("jti", ""), p.query, p.work)
@@ -193,8 +204,10 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         """CSV of exactly what the search shows, with its filters."""
         require_csrf(request, sess)
         body = await body_of(sess, request, "logs:export", **ASKED)
+        role = sess.get("r") or "operator"
         try:
-            p = reads.plan_export(cfg, body)
+            p = reads.plan_export(cfg, body, whose=await asyncio.to_thread(
+                of_user, sess, body))
         except search.BadQuery as exc:
             raise HTTPException(400, exc.msg) from None
         what = p.what
@@ -204,7 +217,8 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                     f"CSV export {what}: started", "started")
         # A job like a search: counted among the session's, at the lowest
         # priority, and stopped when the client goes away.
-        exp = reads.export(cfg, jobs, sess.get("jti", ""), p)
+        exp = reads.export(cfg, jobs, sess.get("jti", ""), p,
+                           names_api.column(state.names, role))
 
         async def stream():
             ended = False

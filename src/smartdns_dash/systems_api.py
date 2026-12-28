@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -23,20 +23,26 @@ from .settings_api import Guards, recorder
 from .state import AppState
 
 
+def changing(state: AppState) -> Callable:
+    """`with changing(state)():` around writing systems.json."""
+    @contextlib.contextmanager
+    def held() -> Iterator[None]:
+        if busy := state.updating():
+            raise HTTPException(409, busy)
+        with oplock.held("api"):
+            yield
+    return held
+
+
 def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
              tokens: systems.Tokens) -> None:
     session, operator = guards.session, guards.operator
     recorded = recorder(state, guards)
+    one_at_a_time = changing(state)
 
     def not_while_updating() -> None:
         if busy := state.updating():
             raise HTTPException(409, busy)
-
-    @contextlib.contextmanager
-    def changing() -> Iterator[None]:
-        not_while_updating()
-        with oplock.held("api"):
-            yield
 
     # -- the tokens ----------------------------------------------------
     def fingerprint() -> str:
@@ -228,7 +234,7 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
                 entry.detail = outbound.host_of(url)
                 return refs.add(name, url, body.get("token") or "",
                                 body.get("pin") or "", entry.actor,
-                                held=changing)
+                                held=one_at_a_time)
             diff = await asyncio.to_thread(work)
             return {"references": await asyncio.to_thread(refs.view, True),
                     "diff": diff}

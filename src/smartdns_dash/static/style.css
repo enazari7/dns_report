@@ -1010,6 +1010,33 @@ html[dir="rtl"] .lg-sbar { transform: scaleX(-1); }
 .ipmenu button { display: block; width: 100%; text-align: start; background: none; border: 0; border-radius: 0; padding: 7px 12px; color: var(--fg); font-size: 13px; }
 .ipmenu button:hover, .ipmenu button:focus-visible { background: var(--surface-2); outline: none; }
 
+/* ---------- user names beside addresses (static/names.js) ---------- */
+/* The cell reads as the page does, address first, whatever letters the name
+   has. */
+table.t td:has(> .who) { unicode-bidi: isolate; }
+.who { unicode-bidi: isolate; margin: 0 7px; font-family: var(--font); font-size: 12px; color: var(--fg-mid); }
+.who:empty, .who-all:empty { display: none; }
+.who-name { display: inline-block; max-width: 18ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; unicode-bidi: isolate; }
+.who-at { color: var(--fg-dim); font-size: 11.5px; white-space: nowrap; }
+.who-q, .who-old { color: var(--warn); }
+.who-old { margin-inline-start: 5px; font-size: 11px; white-space: nowrap; }
+.who-all { display: flex; flex-wrap: wrap; gap: 3px 16px; align-items: baseline; margin-top: 8px; font-size: 12.5px; }
+.lg-title .who-all { flex-basis: 100%; margin: 0; }
+.who-line { display: inline-flex; gap: 6px; align-items: baseline; }
+.who-all .who-name { max-width: 32ch; font-weight: 600; }
+.ipmenu-head .who { display: block; margin: 3px 0 0; color: var(--fg); }
+.ipmenu-head .who:empty { display: none; }
+/* A card of its own width: a long name is cut, and not the figures. */
+.p-clients td:first-child { width: 46%; max-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nm-steps { display: grid; gap: 4px; }
+#nmNow .check { display: flex; margin: 6px 0; }
+#nmNow .kv dd { overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  /* Below the address, where a row is a card or a cell is narrow. */
+  td .who { display: block; margin: 1px 0 0; }
+  td .who:empty { display: none; }
+}
+
 /* ---------- ping (static/ping.js) ---------- */
 /* A state is a colour and a place: each lies between the lines it means.
    The colours are the --q-* tokens of the themes, at the top. */

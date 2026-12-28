@@ -254,7 +254,25 @@ def _text(value: Any) -> Any:
 def _events(rows: list[dict]) -> list[dict]:
     """`status` may open a file from before there were parts."""
     return [{**{k: v for k, v in r.items() if k != "told_as"},
-             "parts": json.loads(r.get("parts") or "[]")} for r in rows]
+             "parts": json.loads(r.get("parts") or "[]"),
+             "worst": json.loads(r.get("worst") or "[]")} for r in rows]
+
+
+WORST_KEPT = 12         # of one event
+
+
+def worst_of(kept: list[dict], parts: list[dict], now: float) -> list[dict]:
+    """The worst that was measured in an event: for each part and kind of
+    number the highest {key, of, value, said, at}."""
+    out = {(w["key"], w["of"]): w for w in kept}
+    for p in parts:
+        peak = p.get("peak")
+        if not peak:
+            continue
+        which = (p["key"], peak["of"])
+        if which not in out or peak["value"] > out[which]["value"]:
+            out[which] = {"key": p["key"], **peak, "at": now}
+    return list(out.values())[-WORST_KEPT:]
 
 
 _RANK = ("info", "warning", "critical").index
@@ -415,6 +433,9 @@ class Store:
             # since and that is not told yet.
             if "told_as" not in have:
                 conn.execute("ALTER TABLE events ADD COLUMN told_as TEXT")
+            # New in 1.13.0: the worst that was measured while it lasted.
+            if "worst" not in have:
+                conn.execute("ALTER TABLE events ADD COLUMN worst TEXT")
             # New in 1.5.2. What ended before it was there is not news.
             if "resolved_notified_at" not in have:
                 conn.execute("ALTER TABLE events ADD COLUMN "
@@ -633,6 +654,9 @@ class Store:
         by itself: in severity, or at the same severity in its reason. If it
         is better again before anybody was told, there is nothing to tell.
 
+        The `peak` of a part, a number that was measured, is kept at its
+        worst for as long as the event is open.
+
         `seen` names what the source looked at (see alerts.Finding.seen). It
         is another occurrence only if that is another one: the poll that
         sees the result of the same hourly check again is not.
@@ -646,6 +670,8 @@ class Store:
                 "last_seen": now, "observed": seen}
         rows = self._open_rows(fingerprint)
         old = _events(rows)
+        worst = worst_of(old[0]["worst"] if old else [], parts, now)
+        told["worst"] = json.dumps(worst, ensure_ascii=False) if worst else None
         if not old:
             self._change(next(self._new_ids), {
                 **told, "fingerprint": fingerprint, "kind": kind,

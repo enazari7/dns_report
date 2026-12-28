@@ -150,6 +150,11 @@ class Config:
     health_sniproxy_errors: int = 100
     health_log_growth_mb: int = 500
     health_repeated_warnings: int = 20
+    health_unbound_late_percent: float = 0.5
+    health_unbound_late_min: int = 100
+    health_unbound_queue_percent: float = 50
+    health_servfail_domains: int = 10
+    health_servfail_minutes: int = 10
 
     # [paths]
     domains: str = "/etc/smartdns/domains.txt"
@@ -595,6 +600,16 @@ def load(path: str | None = None) -> Config:
     for key in ("cpu", "memory", "disk", "conntrack"):
         name = f"health_{key}_percent"
         setattr(c, name, gf("health", f"{key}_percent", getattr(c, name)))
+    for key, get, low, high in (
+            ("unbound_late_percent", gf, 0.01, 100),
+            ("unbound_late_min", gi, 1, 1_000_000),
+            ("unbound_queue_percent", gf, 1, 100),
+            ("servfail_domains", gi, 2, 1000),
+            ("servfail_minutes", gi, 1, 60)):
+        value = get("health", key, getattr(c, f"health_{key}"))
+        if not low <= value <= high:
+            raise bad("health", key, f"from {low:,} to {high:,}")
+        setattr(c, f"health_{key}", value)
 
     for key in ("domains", "generated_proxy", "dnsdist_conf", "sniproxy_conf",
                 "env_file", "update_script", "backup_dir", "https_log",

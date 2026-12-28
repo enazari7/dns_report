@@ -133,12 +133,20 @@ src/smartdns_dash/
 │
 ├── systems.py       other systems that may read this server: their tokens,
 │                    kept in systems.json beside the config
-├── api_cli.py       `api token|webhook|reference ...`
+├── api_cli.py       `api token|webhook|reference|names ...`
 ├── systems_api.py   the routes of tokens, webhook and references
 ├── webhooks.py      telling one of them what goes wrong: signed, in order,
 │                    tried again for a day; the heartbeat
 ├── references.py    comparing the domain list with another server's, now or
 │                    once a night; reading only
+├── ipnames/         which user had which address, and when (§8)
+│   ├── adapter.py        the one place that knows what the other system's
+│   │                     answers look like; strict, and rows come out
+│   ├── table.py          ip-names.db: the rows, and who had an address at a
+│   │                     time, or that this is not certain
+│   └── source.py         the settings, the fetching, and which role sees names
+├── names_api.py     the names for the pages, the CSV and a search by user,
+│                    and their Settings
 ├── outbound.py      a request to an address that an admin typed in: what it
 │                    may be pointed at, and one time limit for all of it
 ├── apiv1.py         /api/v1: who gets in, how often, and every answer
@@ -178,12 +186,14 @@ src/smartdns_dash/
 │   ├── quiet.py          runs a command at the lowest priority, with a time limit
 │   ├── peer.py           two-server diff and mirrored write over SSH
 │   ├── activation.py     which list each service runs, and "Activate again"
+│   ├── listchanges.py    when the list was changed, by whomever
 │   ├── suggest.py        groups for names without one, from the list alone
 │   └── portwatch.py      tcpdump SYN watcher
 ├── demo/            simulated deployment for `demo`. Replaces the app's
 │   │                inputs only; nothing in the app imports or checks for it
 │   ├── runner.py         builds a throwaway deployment, runs the normal app
 │   ├── world.py          the simulated traffic
+│   ├── people.py         a made-up system that knows made-up users
 │   └── stubs.py          stand-ins for the programs the dashboard runs
 ├── templates/       index.html (with _head, _icons, _panels), activity.html
 │                    (the page of the role logs), login.html, triage.html
@@ -191,6 +201,7 @@ src/smartdns_dash/
     ├── theme.js          the theme, before anything is painted
     ├── common.js         shared by both pages, first: t(), and the one way
     │                     numbers, sizes, times and states are shown
+    ├── names.js          the user beside an address, for both pages
     ├── app.js            the panels, their strings, the live stream
     ├── domains.js        the domain list in its groups or flat, its export,
     │                     and "Back up now"
@@ -200,7 +211,7 @@ src/smartdns_dash/
     ├── ping.js           the ping lanes, and their Settings card
     ├── health.js         the Health panel
     ├── settings.js       Settings: this server, and its pair
-    ├── systems.js        Settings: users, tokens, webhook, references
+    ├── systems.js        Settings: users, tokens, webhook, references, names
     ├── problems.js       under a problem: the hour before it, its notes; and
     │                     planned work
     ├── logs.js           the Logs place, in the panel and on its own page
@@ -497,8 +508,8 @@ root on the box. Everything below follows from that.
 - **Users** (`users.py`, since 1.10.0): up to three stay in `[auth]` of
   config.ini, where 1.9.x reads them, and the others are in `users.json`
   beside it. So going back to an older version keeps those three working.
-- **Other systems** (since 1.10.0): tokens, the webhook and the reference
-  servers are in `systems.json` beside the config. `/api/v1` takes a token and
+- **Other systems** (since 1.10.0): tokens, the webhook, the reference
+  servers and where the user names come from are in `systems.json` beside the config. `/api/v1` takes a token and
   nothing else, and no other route takes one. What this server asks or tells
   other machines goes through `outbound.py`, which decides where it may go.
 - **DNS first**: the service is in the kernel's idle class (`CPUWeight=idle`):
@@ -657,6 +668,31 @@ The time between two runs is what the charts mark as "dashboard restarted" or
 counted afterwards.
 
 ---
+
+### User names beside addresses (since 1.13.0)
+
+An address is still not a person. Another system may know whose it was, and when; that
+is what is fetched and kept, as spans of time, and every name is looked up for the time
+of the row it stands beside. The rule is that a wrong name is worse than none:
+
+- `table.judge` is the only place that decides. A user is *certain* only if that one
+  alone had the address for all of the time asked for. A connection is asked about at
+  the second it began, a DNS answer for its whole minute.
+- The names are never put into the lists, the live stream or the logs. Those also feed
+  the viewer's filter, `/api/v1`, the alerts and the public page. The page asks for them
+  separately (`names_api.py`, `static/names.js`), so what must not have a name cannot
+  get one by mistake.
+- `adapter.py` takes only what has the agreed shape and names the fields that do not
+  fit. A second kind of system would be a second class in `KINDS`; nothing else knows
+  what an answer looks like.
+- Rows and cursor are written together, so a restart goes on where it was. The list of
+  open ones closes an absent one only after it came whole twice, or once with nothing
+  missing, and never when it is empty or less than half of what is known.
+- Until the first fetch has caught up, nothing is said: an end that is still to come
+  could be the next row.
+
+The fetching has a thread of its own at the lowest priority. No request of a page waits
+for it, or for the other system.
 
 ### Network quality (since 1.9.0)
 

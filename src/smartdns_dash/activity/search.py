@@ -76,9 +76,10 @@ def make_query(ip: str, domain: str, t0: int, t1: int) -> Query:
     return Query(t0, t1, ip, domain)
 
 
-def days_of(base: str, q: Query) -> list[tuple[str, str]]:
+def days_of(base: str, q: Query, have: dict | None = None
+            ) -> list[tuple[str, str]]:
     """(day, hot|archive|missing) for every day the range touches."""
-    have = store.days(base)
+    have = store.days(base) if have is None else have
     out = []
     day = store._utc_midnight(store.day_of(q.t0))
     while day < q.t1:
@@ -88,19 +89,26 @@ def days_of(base: str, q: Query) -> list[tuple[str, str]]:
     return out
 
 
-def files_of(base: str, q: Query) -> list[tuple[str, str]]:
+def files_of(base: str, q: Query, have: dict | None = None
+             ) -> list[tuple[str, str]]:
     """(day, hot|archive) for every kept day that can hold rows of the
     query, oldest first: those the range touches, and those where its
     connections are kept that ended after it (store.LONG_S) or, for a
     complaint on a day that keeps starts, began before it."""
     wide = Query(q.t0 - (store.LONG_S if q.on else 0), q.t1 + store.LONG_S)
-    return [(d, k) for d, k in days_of(base, wide) if k != "missing"]
+    return [(d, k) for d, k in days_of(base, wide, have) if k != "missing"]
 
 
 def day_rows(base: str, day: str, kind: str, q: Query,
              cancelled: Callable[[], bool] = lambda: False
              ) -> Iterator[dict]:
     """The rows of the query that one day's file holds."""
+    if q.parts is not None:
+        for part in q.parts:
+            if not cancelled() and (day, kind) in files_of(base, part, {
+                    day: {"kind": kind}}):
+                yield from day_rows(base, day, kind, part, cancelled)
+        return
     kind = store.kind_now(base, day, kind)
     if not kind:
         q.unread[day] = "day"       # deleted since it was listed
@@ -437,16 +445,21 @@ def _line(r: dict) -> tuple:
 # The CSV's last column, kept for whoever reads it: "start" for every
 # connection. Until 1.9.4 it was "end" on days recorded before 1.9.2.
 CONN_TIME = "conn_time"
+# After it, only in the panel's own export and only while names are set up:
+# who had the address at the row's time.
+USER = "user"
 
 
 def csv_lines(base: str, q: Query, limit: int = EXPORT_MAX,
               cancelled: Callable[[], bool] = lambda: False,
               keep: Callable[[dict], bool] | None = None,
-              said: Callable[[], list[str]] = list
+              said: Callable[[], list[str]] = list,
+              users: Callable[[list[tuple]], list[str]] | None = None
               ) -> tuple[Iterator[str], dict]:
     """The rows as CSV, a day at a time in time order. The dict counts the
     rows as they go out. `said`: what is to be known of the range (what the
-    log does not have of it), a line each at the top.
+    log does not have of it), a line each at the top. `users`: for rows as
+    (time, address, kind, ...), the text of the column USER of each.
 
     Each day's file is read once. A connection that began before midnight
     and ended after it is in the next file, so a day goes out when that one
@@ -471,7 +484,8 @@ def csv_lines(base: str, q: Query, limit: int = EXPORT_MAX,
                   "(start)\n")
         for line in said():
             buf.write(f"# {line}\n")
-        w.writerow(["when", *store.COLUMNS, CONN_TIME])
+        w.writerow(["when", *store.COLUMNS, CONN_TIME,
+                    *([USER] if users else [])])
         yield buf.getvalue()
 
         def out(lines: list[tuple]) -> Iterator[str]:
@@ -483,10 +497,14 @@ def csv_lines(base: str, q: Query, limit: int = EXPORT_MAX,
             for i in range(0, len(lines), EXPORT_CHUNK):
                 buf = io.StringIO()
                 w = csv.writer(buf)
-                for t, ip, kind_, name, *rest in lines[i:i + EXPORT_CHUNK]:
+                chunk = lines[i:i + EXPORT_CHUNK]
+                last = ([(cell(u),) for u in users(chunk)] if users
+                        else [()] * len(chunk))
+                for (t, ip, kind_, name, *rest), who in zip(
+                        chunk, last, strict=True):
                     count["rows"] += 1
                     w.writerow([_local(t, True), t, ip, kind_, cell(name),
-                                *rest])
+                                *rest, *who])
                 yield buf.getvalue()
             if count["capped"]:
                 yield f"# stopped at {limit} rows\n"
@@ -646,7 +664,8 @@ class Export:
     def __init__(self, jobs: Jobs, owner: str, base: str, q: Query,
                  keep: Callable[[dict], bool] | None = None,
                  limit: int = EXPORT_MAX,
-                 said: Callable[[], list[str]] = list):
+                 said: Callable[[], list[str]] = list,
+                 users: Callable[[list[tuple]], list[str]] | None = None):
         self.box: queue.Queue = queue.Queue(self.AHEAD)
         self.count = {"rows": 0, "capped": False}
         # Why it ended before its end, once `next` has said it is over.
@@ -655,7 +674,7 @@ class Export:
 
         def work(cancelled: Callable[[], bool], _progress) -> dict:
             lines, self.count = csv_lines(base, q, limit, cancelled, keep,
-                                          said)
+                                          said, users)
             try:
                 for chunk in lines:
                     if not self._put(chunk, cancelled):

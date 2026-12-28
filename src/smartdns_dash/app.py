@@ -39,6 +39,7 @@ from . import (
     i18n,
     lastchange,
     lists_api,
+    names_api,
     peer_routes,
     peerapi,
     ping,
@@ -915,7 +916,10 @@ def create_app(cfg: Config) -> FastAPI:
                 if is_viewer(sess) else state.status_cache)
         # A Settings change waiting to be kept or undone: every panel shows
         # it, and the page need not load the whole Settings to find out.
-        return {**data, "trial": await asyncio.to_thread(state.trial.state)}
+        return {**data, "trial": await asyncio.to_thread(state.trial.state),
+                "names": await asyncio.to_thread(
+                    names_api.brief, state.names, sess.get("r")
+                    or "operator")}
 
     @app.get("/api/feed")
     async def api_feed(sess: dict = Depends(require_session),
@@ -1784,6 +1788,7 @@ def create_app(cfg: Config) -> FastAPI:
     users_api.register(app, cfg, state, guards, people)
     tokens = app.state.tokens = systems.Tokens(cfg)
     systems_api.register(app, cfg, state, guards, tokens)
+    names_api.register(app, cfg, state, guards, session_of)
     problems_api.register(app, cfg, state, guards)
     lists_api.register(app, cfg, state, guards)
     ask_api = apiv1.register(app, cfg, state, tokens, client_addr,
@@ -1907,7 +1912,7 @@ def _render_metrics(cfg, state) -> str:
            [({"server": server, "unit": stale.get("unit", "?")},
              1 if stale.get("stale") else 0)] if compared else [])
     metric("smartdns_config_stale_seconds", "gauge",
-           "How far behind the running config is.",
+           "For how long a service has been running an old config.",
            [({"server": server}, int(stale.get("lag_s") or 0))]
            if compared else [])
 

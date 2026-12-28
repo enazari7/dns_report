@@ -49,14 +49,18 @@ from . import alerts as alertmod
 from .config import Config, copied_values
 from .config import page_warnings as cfgwarnings
 from .i18n import Msg
+from .ipnames.source import Names
 from .lastchange import LastChange
-from .sources import activation, sysinfo
+from .sources import activation, listchanges, sysinfo
 from .sources import dnsdist as dd
 from .sources import domains as dom
 from .sources import peer as peermod
 from .sources import portwatch as pw
 from .sources import sniproxy_log as slog
 from .store import NullStore, Store
+
+# A list that is newer than what runs is a problem after so long.
+STALE_WARN_S = 300
 
 
 def sse_frame(event: str, data: Any) -> str:
@@ -373,6 +377,12 @@ class AppState:
         self.webhook = webhooks.Webhook(cfg, self.store, self.planned.now)
         self.certificate = certs.Served(cfg)
         self.references = references.References(cfg, self.store)
+        self.names = Names(cfg)
+        from .activity.search import low_priority
+        # A thread of its own, at the lowest priority: whoever waits for
+        # another system or for the disk keeps nobody else waiting.
+        self._names_pool = ThreadPoolExecutor(
+            1, "user-names", initializer=low_priority)
         self.restarts = RestartLog(self.store, read_only)
         # A command looks once, so it says at once what it could not find out.
         self.units = sysinfo.UnitWatch(1 if read_only
@@ -426,12 +436,17 @@ class AppState:
         self._noting = threading.Lock()
         self.alert_summary: dict = {"open": 0, "closed": 0}
 
+        # When the list was changed, by whomever, and since when a service
+        # has been running with an older one.
+        self.list_changes = listchanges.ListChanges()
+        self._stale_clock = sysinfo.StaleClock()
+
         # Health checks, and what this server uses
         self.sampler = resources.Sampler(self.store)
         self.health = healthcenter.HealthCenter(
             cfg, self.store, self.sampler,
             frozenset([*cfg.restart, cfg.staleness_unit]),
-            lambda: self.restarted_at)
+            lambda: self.restarted_at, self.list_changes.explain)
 
         # Ping. None while nothing is to be probed.
         self.pinger: ping.Prober | None = None
@@ -442,6 +457,7 @@ class AppState:
         self._ping_seen_lock = threading.Lock()
         self.health.ping_errors = self._ping_errors
         self.health.references = self.references
+        self.health.names = self.names
         self.health.ping_live = lambda: ping.live_of(self.pinger)
 
         # Port watcher
@@ -616,6 +632,7 @@ class AppState:
             asyncio.create_task(self._poll_peer_moved()),
             asyncio.create_task(self._poll_webhook()),
             asyncio.create_task(self._poll_references()),
+            asyncio.create_task(self._poll_names()),
         ]
         if self.cfg.health_enabled:
             self._tasks += [asyncio.create_task(self._poll_resources()),
@@ -634,6 +651,7 @@ class AppState:
     async def stop(self) -> None:
         self.trial.stop()
         self.webhook.stopping = True
+        self.names.stopping = True
         self.health.stop()
         self.store.end_run()
         await self._stop_collector()
@@ -648,6 +666,7 @@ class AppState:
                 pass
         self._tasks = []
         self._pool.shutdown(wait=False)
+        self._names_pool.shutdown(wait=False)
         self.portwatcher.stop()
         self.sampler.flush()
         self.store.close()
@@ -952,6 +971,19 @@ class AppState:
             except Exception as exc:  # noqa: BLE001 - the next one may work
                 print(f"reference servers: {exc}", flush=True)
 
+    async def _poll_names(self) -> None:
+        while True:
+            try:
+                if self.names.due():
+                    await asyncio.get_running_loop().run_in_executor(
+                        self._names_pool, self.names.step)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - the next one may work
+                print(f"user names: {type(exc).__name__}: {exc}", flush=True)
+                await asyncio.sleep(60)
+            await asyncio.sleep(2)
+
     def look_at_tokens(self) -> None:
         """A token that has expired since the last look: its addresses have
         no more business at the port. If ufw does not take their rules away,
@@ -1030,6 +1062,7 @@ class AppState:
         if cfg.generated_proxy:
             watch.append(cfg.generated_proxy)
         pf = dom.parse(cfg.domains)
+        self.list_changes.look(watch)
         units = dict.fromkeys([*cfg.restart, cfg.staleness_unit])
         services = self.units.look(units, between=not counts)
         dns, console_problem = self._ask_services(
@@ -1058,6 +1091,15 @@ class AppState:
             if not (stale["stale"] or changing) and row["runs"] == "older":
                 mine = sysinfo.staleness(sv["unit"], [cfg.domains], sv)
                 stale = mine if mine["stale"] else stale
+        # Between writing the list and restarting there is always a moment,
+        # also outside the dashboard: no problem yet, and the Domain list
+        # shows it all the same. What a change from here left behind is one.
+        stale = self._stale_clock.note(stale)
+        stale["settling"] = bool(
+            stale["stale"] and stale["lag_s"] < STALE_WARN_S
+            and not unread
+            and not any(row["runs"] == "down" for row in activate["services"]
+                        if row["unit"] in activate["units"]))
         if poll and not self.read_only and activation.settled(
                 unread, activate):
             with dom.writing(cfg.domains) as mine:
@@ -1265,7 +1307,9 @@ class AppState:
             status, rate, self.last_peer_diff,
             problem_threshold=self.cfg.alerts_problem_threshold,
             restarts_per_hour=self.cfg.alerts_restarts,
-            planned=self.planned.over())
+            planned=self.planned.over(),
+            explained=self.list_changes.explain,
+            by_list=frozenset(self.cfg.restart))
         findings += self._peer_carried()
         findings += self._not_compared()
         findings += self._activity_findings()

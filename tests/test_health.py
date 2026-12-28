@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -606,25 +607,164 @@ def test_the_short_words_say_what_is_wrong(look):
                       "timeout": "client timeout"}
 
 
-STATS = ("thread0.num.queries=9\ntotal.num.queries=100\n"
+STATS = ("thread0.num.queries=9\ntotal.num.queries={q}\n"
          "total.num.cachemiss=40\ntotal.requestlist.exceeded={n}\n"
-         "total.recursion.time.avg=0.085000\n")
+         "total.requestlist.current.all={all}\n"
+         "total.requestlist.current.user={user}\n"
+         "total.recursion.time.avg=0.085000\ntime.up={up}.500000\n{more}")
 
 
-def test_unbound_counters_are_read_and_never_reset(look, machine):
-    machine.say("unbound-control stats_noreset", STATS.format(n=3))
+@pytest.fixture
+def unbound(look, machine):
+    """An unbound that has counted `q` queries and `n` as exceeded when it is
+    looked at, five minutes after the last look."""
+    machine.say("unbound-control get_option num-queries-per-thread", "512\n")
+    machine.say("unbound-control get_option num-threads", "2\n")
+    up = [100_000]
+
+    def at(q, n, after=300, user=3, started=None, more=""):
+        look.now += after
+        up[0] = up[0] + after if started is None else started
+        machine.say("unbound-control stats_noreset", STATS.format(
+            q=q, n=n, all=user + 4, user=user, up=up[0], more=more))
+        got = checks.unbound_stats(look)
+        look.previous = got.data
+        return got
+    return at
+
+
+def test_unbound_counters_are_read_and_never_reset(unbound, machine):
+    unbound(100_000, 20)
+    unbound(150_000, 25)
+    got = unbound(200_000, 40)
+    assert {tuple(c) for c in machine.calls} == {
+        ("unbound-control", "stats_noreset"),
+        ("unbound-control", "get_option", "num-queries-per-thread"),
+        ("unbound-control", "get_option", "num-threads")}
+    assert got.problems == []
+    # The share, the queue and its size, and the time for a new name.
+    assert got.summary["en"] == (
+        "0.02% of the answers late or dropped; 3 of 1024 places in the queue "
+        "are taken; a new name takes 85 ms on average.")
+    assert "۰٫۰۲٪" in got.summary["fa"] and "۱۰۲۴" in got.summary["fa"]
+
+
+@pytest.mark.parametrize("queries, late, warns", [
+    (20_000, 100, False),       # 0.5%: not above
+    (19_999, 100, True),
+    (10_000, 99, False),        # 0.99%, but too few
+    (10_000, 100, True),
+    (1_000_000, 4_999, False)])
+def test_late_answers_need_a_share_and_a_number(unbound, queries, late, warns):
+    unbound(0, 0)
+    unbound(queries * 2 // 3, late // 2)
+    got = unbound(queries, late)
+    assert set(keys(got)) == ({"late"} if warns else set())
+    if warns:
+        problem, = got.problems
+        assert problem.needs == 2
+        assert "too many were waiting" not in problem.detail["en"]
+        assert "discard-timeout" in problem.detail["en"]
+
+
+def test_unbound_is_looked_at_every_five_minutes():
+    """A queue that fills up is over before the hour is."""
+    assert {c.id: c.every for c in checks.CHECKS}["unbound_stats"] == "fast"
+
+
+def test_the_counters_are_compared_over_ten_minutes(unbound):
+    """Not over the five since the last look: 60 of 5,000 there."""
+    assert "10 minutes apart" in unbound(0, 0).summary["en"]
+    assert "10 minutes apart" in unbound(5_000, 60).summary["en"]
+    got = unbound(10_000, 120)
+    assert keys(got) == {"late": ("warning", 2)}
+    assert "120 late or dropped answers in the last 10 minutes, 1.2% of " \
+        "10000 queries" in got.problems[0].detail["en"]
+    # "Check now" a moment later judges the same ten minutes, not one.
+    assert "in the last 11 minutes" in unbound(
+        11_000, 130, after=60).problems[0].detail["en"]
+
+
+def test_a_restart_of_unbound_judges_nothing(unbound):
+    unbound(0, 0)
+    unbound(10_000, 200)
+    # Fewer than before: it started again.
+    assert unbound(900, 150, started=200).problems == []
+    assert "10 minutes apart" in unbound(5_000, 300).summary["en"]
+    assert set(keys(unbound(9_000, 600))) == {"late"}
+    # And one that has counted more already than the old one had.
+    assert unbound(900_000, 90_000, started=250).problems == []
+
+
+def test_counters_that_were_set_back_are_not_compared(unbound):
+    """Without a restart: somebody else asked for `stats`. A share below
+    zero would be shown."""
+    unbound(1_000, 500)
+    got = unbound(9_000, 20, after=600)
+    assert "10 minutes apart" in got.summary["en"]
+
+
+def test_a_break_of_the_dashboard_is_not_ten_minutes(unbound):
+    unbound(0, 0)
+    assert unbound(100_000, 9_000, after=8 * 3600).problems == []
+
+
+def test_what_1_12_0_has_kept_is_no_first_look(look, unbound):
+    look.previous = {"exceeded": 3}
+    assert unbound(10_000, 5_000).problems == []
+    assert unbound(20_000, 5_300).problems == []
+
+
+@pytest.mark.parametrize("user, full", [(512, False), (513, True)])
+def test_the_queue_is_filling_up(unbound, user, full):
+    """At once, and only this one says so."""
+    got = unbound(10, 0, user=user)
+    assert keys(got) == ({"queue": ("warning", 1)} if full else {})
+    if full:
+        assert "513 of 1024" in got.problems[0].detail["en"]
+
+
+def test_the_own_questions_of_unbound_take_no_place(unbound, look, machine):
+    """requestlist.current.all has them, and they do not count for the
+    limit."""
+    machine.say("unbound-control stats_noreset", STATS.format(
+        q=9, n=0, all=900, user=20, up=9, more=""))
     got = checks.unbound_stats(look)
-    assert machine.calls == [["unbound-control", "stats_noreset"]]
-    assert got.problems == [] and got.data == {"exceeded": 3}
-    assert "85 ms" in got.summary["en"]
+    assert got.problems == [] and "900" in got.details[1]["en"]
 
 
-@pytest.mark.parametrize("before,now,new", [
-    (3, 3, False), (3, 5, True), (9, 0, False), (9, 2, True)])
-def test_only_newly_dropped_queries_count(look, machine, before, now, new):
-    look.previous = {"exceeded": before}
-    machine.say("unbound-control stats_noreset", STATS.format(n=now))
-    assert bool(checks.unbound_stats(look).problems) is new
+@pytest.mark.parametrize("answer", [
+    ("", 1), ("error unknown option num-threads", 0), ("", 0)])
+def test_without_the_capacity_nothing_is_guessed(unbound, machine, answer):
+    out, rc = answer
+    machine.say("unbound-control get_option num-threads", out, rc=rc)
+    got = unbound(10, 0, user=5000)
+    assert got.problems == []
+    assert any("capacity of the queue: not known" in d["en"]
+               for d in got.details if isinstance(d, dict))
+
+
+def test_the_counters_of_its_own_are_shown(unbound):
+    """unbound 1.23 counts the late ones apart."""
+    more = "total.num.queries_discard_timeout={}\n" \
+        "total.num.queries_wait_limit=0\n"
+    unbound(0, 0, more=more.format(10))
+    unbound(5_000, 0, more=more.format(20))
+    got = unbound(10_000, 200, more=more.format(52))
+    assert "num.queries_discard_timeout: 42 more in 10 minutes" in [
+        d["en"] for d in got.details if isinstance(d, dict)]
+    assert "on their own here" in got.problems[0].detail["en"]
+
+
+def test_unbound_that_does_not_answer_keeps_what_was_counted(
+        look, machine, unbound):
+    unbound(0, 0)
+    before = look.previous
+    machine.say("unbound-control stats_noreset", "", rc=1, err="refused")
+    got = checks.unbound_stats(look)
+    assert got.level == "unknown" and got.data == before
+    machine.say("unbound-control stats_noreset", "nonsense")
+    assert checks.unbound_stats(look).data == before
 
 
 # --------------------------------------------------------------------------
@@ -712,8 +852,35 @@ def test_errors_are_counted_by_kind_and_old_lines_never(look, error_log):
     error_log(origin=2, late=1, client=400, no_name=5, harmless=50, other=1)
     got = checks.sniproxy_errors(look)
     assert got.problems == []
-    assert [d["en"].split(":")[1].strip() for d in got.details] == [
+    assert [d["en"].split(":")[1].strip() for d in got.details[:4]] == [
         "3 in 5 min", "400 in 5 min", "5 in 5 min", "1 in 5 min"]
+
+
+def test_what_is_behind_something_else(look, error_log, deployment):
+    """The most frequent ones, without an address or a name of a client."""
+    checks.sniproxy_errors(look)
+    path = deployment.logs / "other-name.log"
+    with open(path, "a", encoding="utf-8") as fh:
+        for i in range(9):
+            fh.write(f"2026-01-01 00:00:0{i} 192.0.2.{i}:40{i} Unable to "
+                     f"parse request \"GET /{i}\"\n")
+        for i in range(4):
+            fh.write("2026-01-01 00:00:00 Failed to resolve "
+                     f"p{i}.player.example for [2001:db8::{i}]:443\n")
+        fh.write("2026-01-01 00:00:00 accept failed for fe80::abcd\n" * 2
+                 + "2026-01-01 00:00:00 once\n")
+    look.now += 300
+    got = checks.sniproxy_errors(look)
+    assert "16 in 5 min" in got.details[0]["en"]
+    assert got.details[1:] == [
+        "sniproxy: 9x Unable to parse request *",
+        "sniproxy: 4x Failed to resolve * for *",
+        "sniproxy: 2x accept failed for *"]
+    # They leave with the five minutes that they are of.
+    look.now += 300
+    checks.sniproxy_errors(look)
+    look.now += 300
+    assert checks.sniproxy_errors(look).details == []
 
 
 def test_many_destination_errors_warn_the_second_time(look, error_log):
@@ -795,21 +962,139 @@ def test_a_look_a_minute_later_does_not_invent_growth(look, machine):
     assert got.problems == [] and got.data == look.previous
 
 
-def test_only_a_warning_that_keeps_coming_is_reported(look, machine):
-    journal = "journalctl -q --no-pager -o cat"
-    machine.say(journal, "".join(
-        f"Marking downstream 192.0.2.{n} as 'down'\n" for n in range(19)))
-    assert checks.warnings(look).problems == []
-    machine.say(journal, "".join(
-        f"Marking downstream 192.0.2.{n} as 'down'\n" for n in range(20)))
-    assert keys(checks.warnings(look)) == {"repeated": ("warning", 1)}
+@pytest.fixture
+def journal(look, machine):
+    """What dnsdist and unbound have logged: (minutes ago, line)."""
+    def say(*lines):
+        machine.say("journalctl -q --no-pager -o short-unix", "".join(
+            f"{look.now - 60 * ago:.6f} host unbound[7]: {line}\n"
+            for ago, line in sorted(lines, reverse=True)))
+        return checks.warnings(look)
+    return say
 
 
-def test_scattered_servfails_for_type65_and_ptr_are_ignored(look, machine):
-    machine.say("journalctl -q --no-pager -o cat",
-                "SERVFAIL <a.example. TYPE65 IN>\n" * 50
-                + "SERVFAIL <1.2.0.192.in-addr.arpa. PTR IN>\n" * 50)
-    assert "0 warnings" in checks.warnings(look).summary["en"]
+def servfail(name, kind="A"):
+    return (f"[7:0] error: SERVFAIL <{name}. {kind} IN>: all the configured "
+            "stub or forward servers failed, at zone .")
+
+
+def test_only_a_warning_that_keeps_coming_is_reported(journal):
+    def down(times):
+        return journal(*[(n, f"Marking downstream 192.0.2.{n} as 'down'")
+                         for n in range(times)])
+    assert down(19).problems == []
+    assert keys(down(20)) == {"repeated": ("warning", 1)}
+
+
+def test_a_warning_from_before_this_hour_does_not_count(journal):
+    """The journal is read a little further back, for the SERVFAILs."""
+    assert journal(*[(50 + n, "down") for n in range(20)]).problems == []
+
+
+def test_ten_minutes_that_began_before_the_hour_are_read(
+        journal, look, machine):
+    """A failure over the turn of two hours is in one of the two readings."""
+    journal()
+    call, = machine.calls
+    since = call[call.index("--since") + 1]
+    assert since == f"@{int(look.now - 3600 - 600)}"
+
+
+def test_scattered_servfails_for_type65_and_ptr_are_ignored(journal):
+    got = journal(*[(n % 9, servfail(name, kind)) for n in range(50)
+                    for name, kind in ((f"a{n}.example", "TYPE65"),
+                                       (f"b{n}.example", "HTTPS"),
+                                       (f"{n}.2.0.192.in-addr.arpa", "PTR"))])
+    assert got.problems == [] and got.details == []
+    assert "0 warnings" in got.summary["en"]
+
+
+def test_one_dead_domain_is_information(journal):
+    """One client that asks for thirty names of it, all the time."""
+    got = journal(*[(n / 10, servfail(f"_ldap._tcp.dc{n}.corp.example"))
+                    for n in range(30)] + [(3, servfail("wpad"))] * 4)
+    assert got.problems == [] and got.details[0]["en"].startswith(
+        "SERVFAIL (a name that could not be resolved): 34 times, of 2 ")
+    assert got.details[1] == "30x corp.example"
+    assert got.details[2]["en"] == "4x names of one word"
+
+
+@pytest.mark.parametrize("domains, every, warns", [
+    (10, 1.0, True),            # within nine minutes
+    (9, 1.0, False),
+    (10, 6.0, False)])          # over an hour
+def test_many_domains_at_once_are_a_warning(journal, domains, every, warns):
+    got = journal(*[(2 + n * every, servfail(f"www.a{n}.example"))
+                    for n in range(domains)])
+    assert keys(got) == ({"servfail": ("warning", 1)} if warns else {})
+    if warns:
+        assert "10 different domains" in got.problems[0].detail["en"]
+        assert "tunnel" in got.problems[0].detail["en"]
+        assert "a3.example" not in got.problems[0].detail["en"]
+
+
+@pytest.mark.parametrize("ago, warns", [(0, True), (45, True), (56, True),
+                                        (61, False)])
+def test_any_ten_minutes_since_the_last_look_count(journal, ago, warns):
+    """Also those that began before it. Not those that it has seen whole."""
+    got = journal(*[(ago + n, servfail(f"a{n}.example")) for n in range(10)])
+    assert bool(got.problems) is warns
+
+
+@pytest.mark.parametrize("names", [
+    [f"a{n}.shop.co.uk" for n in range(12)],
+    [f"h{n}.corp.com.tr" for n in range(12)],
+    [f"HOST{n}.Corp.Example" for n in range(12)],
+    [f"printer{n}" for n in range(12)]])
+def test_names_of_one_domain_are_one(journal, names):
+    assert journal(*[(1, servfail(n)) for n in names]).problems == []
+
+
+def test_different_domains_under_one_ending_are_different(journal):
+    assert set(keys(journal(*[(1, servfail(f"www.shop{n}.co.uk"))
+                              for n in range(10)]))) == {"servfail"}
+
+
+def test_the_limits_come_from_the_config(look, journal, unbound):
+    cfg = look.cfg
+    cfg.health_servfail_domains, cfg.health_servfail_minutes = 3, 2
+    assert journal((1, servfail("a.example")), (2, servfail("b.example")),
+                   (3, servfail("c.example"))).problems
+    assert not journal((1, servfail("a.example")), (2, servfail("b.example")),
+                       (3.1, servfail("c.example"))).problems
+    cfg.health_unbound_late_percent, cfg.health_unbound_late_min = 5, 10
+    cfg.health_unbound_queue_percent = 1
+    look.previous = {}
+    unbound(0, 0)
+    unbound(100, 6)
+    assert set(keys(unbound(200, 12, user=11))) == {"late", "queue"}
+
+
+@pytest.mark.parametrize("line, good", [
+    ("unbound_late_percent = 0", False), ("unbound_late_percent = 100", True),
+    ("unbound_late_percent = 101", False), ("unbound_late_min = 0", False),
+    ("unbound_late_min = 1", True), ("unbound_queue_percent = 0", False),
+    ("unbound_queue_percent = 101", False),
+    ("unbound_queue_percent = 75.5", True), ("servfail_domains = 1", False),
+    ("servfail_domains = 2", True), ("servfail_minutes = 61", False),
+    ("servfail_minutes = 60", True), ("servfail_minutes = ten", False)])
+def test_the_new_limits_have_bounds(deployment, line, good):
+    with open(deployment.config, encoding="utf-8") as fh:
+        text = fh.read()
+    assert "[health]\n" in text
+    with open(deployment.config, "w", encoding="utf-8") as fh:
+        fh.write(text.replace("[health]\n", f"[health]\n{line}\n"))
+    if good:
+        load(deployment.config)
+        return
+    with pytest.raises(ConfigError, match=line.split()[0]):
+        load(deployment.config)
+
+
+def test_without_them_the_config_works_as_before(hcfg):
+    assert (hcfg.health_unbound_late_percent, hcfg.health_unbound_late_min,
+            hcfg.health_unbound_queue_percent, hcfg.health_servfail_domains,
+            hcfg.health_servfail_minutes) == (0.5, 100, 50, 10, 10)
 
 
 # --------------------------------------------------------------------------
@@ -827,7 +1112,10 @@ def center(hcfg, machine, dns_says, monkeypatch, deployment):
     exits(machine)
     machine.say(CHECK, "OK\n")
     machine.say("du", "1\t/var/log\n")
-    machine.say("unbound-control stats_noreset", STATS.format(n=0))
+    machine.say("unbound-control stats_noreset", STATS.format(
+        q=100, n=0, all=1, user=1, up=1000, more=""))
+    machine.say("unbound-control get_option num-queries-per-thread", "512\n")
+    machine.say("unbound-control get_option num-threads", "2\n")
     store = Store(str(deployment.root / "health.db"))
     c = HealthCenter(hcfg, store, resources.Sampler(store))
     monkeypatch.setattr(c.commands, "run", machine.run)
@@ -888,6 +1176,9 @@ def test_nothing_but_reading_commands_is_ever_started(
         machine.say(CHECK, "WRONG", rc=1)
         machine.timers = {"provider-downloads": "enabled"}
     center.cfg.health_role = "dns-psn-direct"
+    center.names = SimpleNamespace(on=lambda: True, health=lambda: {
+        "since": time.time(), "ok": None if broken else time.time(),
+        "ips": 3, "apart": 0.0})
     checks_run = center.checks()
     assert len(checks_run) == len(checks.CHECKS)
     center.run()
@@ -1662,9 +1953,11 @@ def test_our_own_words_in_the_details_are_persian_too(look, machine, dns_says):
     machine.say("journalctl", late())
     cut_off, = checks.kernel(look).details
     assert "60 seconds" in cut_off["en"] and "۶۰ ثانیه" in cut_off["fa"]
-    machine.say("unbound-control stats_noreset", STATS.format(n=0))
-    first = checks.unbound_stats(look).details[0]
-    assert "queries" in first["en"] and "queries" not in first["fa"]
+    machine.say("unbound-control stats_noreset", STATS.format(
+        q=100, n=0, all=1, user=1, up=1000, more=""))
+    said = [d for d in checks.unbound_stats(look).details
+            if isinstance(d, dict) and "queries" in d["en"]]
+    assert said and all("queries" not in d["fa"] for d in said)
 
 
 def test_the_reason_of_a_console_is_said_in_both_languages(
@@ -1683,3 +1976,82 @@ def test_the_reason_of_a_console_is_said_in_both_languages(
     finding, = alerts.rule_console_unreachable(
         {"dnsdist": {"problem": {"en": "refused", "fa": "refused"}}})
     assert "refused" in finding.detail["fa"]
+
+
+# --------------------------------------------------------------------------
+# after an update from 1.12.0
+# --------------------------------------------------------------------------
+
+def test_the_open_events_of_1_12_0_close_by_themselves(center, machine):
+    """Dropped queries, and one SERVFAIL that came 26 times."""
+    store, now = center.store, time.time()
+    for check, key, data in (("unbound_stats", "exceeded", {"exceeded": 3}),
+                             ("warnings", "repeated", {})):
+        words = {"en": "old", "fa": "old"}
+        part = {"key": key, "severity": "warning", "subject": "unbound",
+                "detail": words, "short": words, "needs": 1, "fix": "",
+                "grade": 0, "seen": 9}
+        store.save_check(check, now - 60, json.dumps({
+            "id": check, "by": "1.12.0", "ran_at": now - 60, "took_ms": 1,
+            "level": "warn", "summary": words, "details": [],
+            "problems": [part], "decided_at": now - 60, "data": data}))
+        store.open_event(f"health:{check}", "health", "warning", "unbound",
+                         words, parts=[{k: part[k] for k in (
+                             "key", "severity", "detail", "short", "grade")}])
+    machine.say("journalctl -q --no-pager -o short-unix", "".join(
+        f"{now - n:.6f} host unbound[7]: {servfail('wpad.corp.example')}\n"
+        for n in range(26)))
+    machine.say("unbound-control stats_noreset", STATS.format(
+        q=100, n=30, all=1, user=1, up=1000, more=""))
+    again = HealthCenter(center.cfg, store, center.sampler)
+    again.commands.run = machine.run
+    assert {f.fingerprint for f in again.findings()} == {
+        "health:unbound_stats", "health:warnings"}
+    assert again.due(now) == []
+    assert {c.id for c in again.due(now + 31)} >= {"unbound_stats", "warnings"}
+    again.run()
+    alerts.reconcile(store, again.findings())
+    assert store.open_events() == []
+
+
+def test_two_looks_in_a_row_open_an_event_and_one_does_not(center, machine):
+    def look_at(q, n):
+        machine.say("unbound-control stats_noreset", STATS.format(
+            q=q, n=n, all=1, user=1, up=10 ** 6, more=""))
+        for x in center.results.get("unbound_stats", {}).get(
+                "data", {}).get("looks", []):
+            x["at"] -= 300
+        center.run([c for c in center.checks() if c.id == "unbound_stats"])
+        return ids(center)
+    assert look_at(0, 0) == look_at(5_000, 0) == set()
+    assert look_at(10_000, 200) == set()                # the first
+    assert center.results["unbound_stats"]["level"] == "warn"
+    # The same burst once more: it is within these ten minutes, too.
+    assert look_at(15_000, 201) == set()
+    assert center.results["unbound_stats"]["level"] == "ok"
+    assert look_at(20_000, 400) == set()                # the first again
+    assert look_at(25_000, 600) == {"health:unbound_stats"}
+    assert look_at(30_000, 601) == set()
+
+
+# --------------------------------------------------------------------------
+# somebody's work on the list
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("explained, severity", [
+    (True, "info"), (False, "warning")])
+def test_a_restart_after_a_change_of_the_list_is_no_warning(
+        look, machine, explained, severity):
+    machine.starts("dnsdist", 200)
+    look.explained = lambda t: explained
+    got = checks.services(look)
+    assert keys(got)["dnsdist_restart"][0] == severity
+    assert ("somebody is working on it" in got.problems[0].detail["en"]
+            ) is explained
+
+
+def test_one_restart_that_no_change_explains_is_enough(look, machine):
+    machine.starts("dnsdist", 500, 200)
+    changed = look.now - 520
+    look.explained = lambda t: changed <= t <= changed + 60
+    assert keys(checks.services(look))["dnsdist_restart"][0] == "warning"

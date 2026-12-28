@@ -980,7 +980,9 @@ def test_a_search_is_the_same_from_the_route_and_the_function(panel, cfg,
     p = reads.plan(cfg, body)
     got = json.loads(json.dumps(p.work(lambda: False, lambda d, t: None)))
     for res in (got, job["result"]):
-        res.pop("t1", None)                     # "until now", asked twice
+        until = res.pop("t1", 0)                # "until now", asked twice
+        if body["view"] == "slice":
+            res["t0"] -= until                  # and an hour before that
     assert got == job["result"]
     # Each says what the log does not have of its range.
     said = ([f["text"]["en"] for f in got["findings"] if f["code"] == "gap"]
@@ -1011,6 +1013,7 @@ def test_the_top_and_the_settings_are_the_functions(panel, cfg):
                              "today")}
     got = panel.get("/api/activity/header").json()
     assert got.pop("role") == "operator"
+    assert got.pop("names") is None             # not set up
     mine = reads.header(cfg, [])
     assert still(got) == still(mine) and {"gap", "losses"} <= mine.keys()
     assert "gap" not in reads.header(cfg)

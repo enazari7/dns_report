@@ -38,6 +38,7 @@ from .checks import (
 )
 from .config import Config
 from .i18n import M, Msg
+from .ipnames.source import Names
 from .references import References
 from .sources import dnsdist
 from .sources.dnsdist import DnsdistConsole
@@ -91,9 +92,11 @@ def _standing(r: dict) -> list[dict]:
 class HealthCenter:
     def __init__(self, cfg: Config, store, sampler: resources.Sampler,
                  watched: frozenset = frozenset(),
-                 applied_at: Callable[[], float] = lambda: 0.0):
+                 applied_at: Callable[[], float] = lambda: 0.0,
+                 explained: Callable[[float], bool] = lambda t: False):
         self.cfg, self.store, self.sampler = cfg, store, sampler
         self.watched, self.applied_at = watched, applied_at
+        self.explained = explained
         self.commands = Quiet()
         self.console = DnsdistConsole(cfg.console, cfg.dnsdist_key, timeout=5,
                                       run=self.commands.run)
@@ -115,6 +118,7 @@ class HealthCenter:
         self.ping_errors: Callable[[], dict] = dict
         self.ping_live: Callable[[], dict] = dict
         self.references = References(cfg, store)
+        self.names = Names(cfg)
 
     def rename_ping_keys(self) -> None:
         """What a version before 1.9.5 left: an event that is open is not
@@ -135,8 +139,9 @@ class HealthCenter:
 
     # -- which, and when -----------------------------------------------
     def checks(self) -> list[Check]:
-        """Those that fit this server's role."""
-        return [c for c in CHECKS if c.role in ("", self.cfg.health_role)]
+        """Those that fit this server's role, and what is set up here."""
+        return [c for c in CHECKS if c.role in ("", self.cfg.health_role)
+                and (c.id != "names" or self.names.on())]
 
     def interval(self, every: str) -> float:
         return 60.0 * getattr(self.cfg, f"health_{every}_minutes")
@@ -274,10 +279,12 @@ class HealthCenter:
         began = time.monotonic()
         look = Look(self.cfg, self.commands.run, self.console, self.sampler,
                     self.errors, self._ask, old.get("data") or {},
-                    self.watched, self.applied_at(),
+                    self.watched, self.applied_at(), self.explained,
                     ping_errors=self.ping_errors(),
                     ping_live=self.ping_live(), standing=_standing(old),
-                    references=self.references.said())
+                    references=self.references.said(),
+                    names=self.names.health() if check.id == "names"
+                    else None)
         try:
             result = check.look(look)
         except Stopped:
@@ -393,7 +400,8 @@ class HealthCenter:
                         for lang in i18n.LANGS)),
                     parts=[{"key": p["key"], "severity": p["severity"],
                             "grade": p.get("grade", 0),
-                            "detail": p["detail"], "short": _short(p)}
+                            "detail": p["detail"], "short": _short(p),
+                            **({"peak": p["peak"]} if p.get("peak") else {})}
                            for p in found],
                     seen=str(_decided_at(r) or "")))
         return out
