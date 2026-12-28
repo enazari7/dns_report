@@ -11,6 +11,7 @@ switching language in the UI is instant and needs no refetch.
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Sequence
 
@@ -24,9 +25,30 @@ def M(en: str, fa: str) -> Msg:
     return {"en": en, "fa": fa}
 
 
+_FRACTION = re.compile(r"[+-]?\d+\.\d+")
+
+
 def fa(n: object) -> str:
-    """A count in Persian digits, for the Persian half of a message."""
-    return str(n).translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
+    """A count in Persian digits, for the Persian half of a message. A number
+    with a fraction has the Persian sign, as on the page; what has more in it
+    (an address, a version, a time) keeps its points."""
+    text = str(n)
+    if _FRACTION.fullmatch(text):
+        text = text.replace(".", "٫")
+    return text.translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
+
+
+def lasted(secs: float) -> Msg:
+    """How long, in the largest unit that says it, as the page writes it
+    (static/common.js span()): 45 minutes, 2.5 hours, 5.6 days."""
+    if secs < 5400:
+        n, en, persian = max(1, int(secs // 60)), "minute", "دقیقه"
+    elif secs < 172800:
+        n, en, persian = secs / 3600, "hour", "ساعت"
+    else:
+        n, en, persian = secs / 86400, "day", "روز"
+    text = f"{round(n, 1) if n < 9.95 else round(n):g}"
+    return M(f"{text} {en}{'' if text == '1' else 's'}", f"{fa(text)} {persian}")
 
 
 def at(ts: float, fmt: str = "%H:%M") -> Msg:
@@ -194,21 +216,21 @@ def bare_root_warning(target: str, subs: list[str]) -> Msg:
           "subdomain under it, now and in future - including any UDP or "
           "non-SNI service you have not seen yet. This is exactly how CODM "
           "voice chat and the CODM downloader were broken.")
-    fa = (f"{target} یک ریشه‌ی خالی است، نه یک FQDN. تمام زیردامنه‌های زیر آن "
+    persian = (f"{target} یک ریشه‌ی خالی است، نه یک FQDN. تمام زیردامنه‌های زیر آن "
           "را می‌گیرد، هم اکنون و هم در آینده — از جمله هر سرویس UDP یا بدون "
           "SNI که هنوز ندیده‌ای. دقیقاً همین کار چت صوتی CODM و دانلودر CODM "
           "را از کار انداخت.")
     if subs:
         shown = ", ".join(subs[:20]) + (" ..." if len(subs) > 20 else "")
         en += f" Subdomains already observed under it ({len(subs)}): {shown}"
-        fa += (f" زیردامنه‌هایی که تا حالا زیر آن دیده شده ({len(subs)}): "
+        persian += (f" زیردامنه‌هایی که تا حالا زیر آن دیده شده ({fa(len(subs))}): "
                f"{shown}")
     else:
         en += (" No subdomains have been observed under it yet, which means "
                "you cannot see what you are about to capture.")
-        fa += (" هنوز هیچ زیردامنه‌ای زیر آن دیده نشده، یعنی نمی‌توانی ببینی "
+        persian += (" هنوز هیچ زیردامنه‌ای زیر آن دیده نشده، یعنی نمی‌توانی ببینی "
                "دقیقاً چه چیزی را داری می‌گیری.")
-    return M(en, fa)
+    return M(en, persian)
 
 
 def safer_alternative(target: str) -> Msg:
@@ -271,7 +293,7 @@ def subsumes(target: str, captured: list[str]) -> Msg:
     return M(
         f"{target} is shorter than {len(captured)} existing entries and will "
         f"subsume them: {shown}. They become redundant but stay harmless.",
-        f"{target} کوتاه‌تر از {len(captured)} ورودی موجود است و آن‌ها را در "
+        f"{target} کوتاه‌تر از {fa(len(captured))} ورودی موجود است و آن‌ها را در "
         f"خود می‌گیرد: {shown}. آن‌ها زائد می‌شوند ولی بی‌خطر باقی می‌مانند.")
 
 
@@ -536,7 +558,7 @@ def peer_diverged(n_mine: int, n_theirs: int, mine: str, theirs: str) -> Msg:
         f"{n_mine} entries only on {mine}, {n_theirs} only on {theirs}. "
         "Clients alternate between the two nameservers, so this produces "
         "intermittent behaviour.",
-        f"{n_mine} ورودی فقط روی {mine}، و {n_theirs} ورودی فقط روی {theirs}. "
+        f"{fa(n_mine)} ورودی فقط روی {mine}، و {fa(n_theirs)} ورودی فقط روی {theirs}. "
         "کلاینت‌ها بین دو نیم‌سرور جابه‌جا می‌شوند، پس این باعث رفتار متناوب "
         "می‌شود.")
 
@@ -588,7 +610,7 @@ def group_disable_warning(group: str, count: int) -> Msg:
         "names will stop being proxied and will resolve normally again. That is "
         "the right move when a whole game got worse after a change, and the "
         "wrong one if only a single host is at fault.",
-        f"این کار هر {count} ورودی گروه «{group}» را یکجا خاموش می‌کند. آن نام‌ها "
+        f"این کار هر {fa(count)} ورودی گروه «{group}» را یکجا خاموش می‌کند. آن نام‌ها "
         "دیگر پروکسی نمی‌شوند و به‌شکل عادی resolve خواهند شد. اگر یک بازی کامل "
         "بعد از یک تغییر بدتر شده این حرکت درستی است، و اگر فقط یک میزبان "
         "مشکل دارد حرکت اشتباهی است.")
@@ -599,7 +621,7 @@ def group_enable_warning(group: str, count: int) -> Msg:
         f"This switches ON all {count} disabled entries in {group!r}. Each one "
         "means routing that name through the proxy again - including any that "
         "were disabled because they broke something.",
-        f"این کار هر {count} ورودی غیرفعال گروه «{group}» را روشن می‌کند. هر کدام "
+        f"این کار هر {fa(count)} ورودی غیرفعال گروه «{group}» را روشن می‌کند. هر کدام "
         "یعنی عبور دادن آن نام از پروکسی — از جمله آن‌هایی که چون چیزی را خراب "
         "کردند غیرفعال شده بودند.")
 
@@ -1114,7 +1136,7 @@ def triage_saw_connections(total: int, failed: int) -> Msg:
     return M(
         f"{total} recent connection(s) from your address reached the proxy, "
         f"{failed} of them failed.",
-        f"{total} اتصال اخیر از آدرس تو به پروکسی رسیده، که {failed} مورد آن "
+        f"{fa(total)} اتصال اخیر از آدرس تو به پروکسی رسیده، که {fa(failed)} مورد آن "
         f"شکست خورده است.")
 
 
@@ -1329,8 +1351,8 @@ def sync_shrink(guard: dict) -> Msg:
         f"instead of {guard['target_lines']} and {guard['target_names']}). "
         f"Type {SHRINK_CONFIRM!r} as well to confirm that this is intended.",
         f"فایل تازه خیلی کوچک‌تر از فایلی است که جایش را می‌گیرد "
-        f"({guard['source_lines']} خط و {guard['source_names']} نام به جای "
-        f"{guard['target_lines']} و {guard['target_names']}). برای تأیید این "
+        f"({fa(guard['source_lines'])} خط و {fa(guard['source_names'])} نام به جای "
+        f"{fa(guard['target_lines'])} و {fa(guard['target_names'])}). برای تأیید این "
         f"که همین منظور است، {ltr(SHRINK_CONFIRM)} را هم تایپ کن.")
 
 

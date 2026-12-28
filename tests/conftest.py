@@ -44,7 +44,7 @@ REFERENCE_LINE = (
 )
 NO_SNI_LINE = (
     "2026-08-02 15:17:20 198.51.100.20:39461 -> 192.0.2.46:443 -> NONE "
-    "[] 0/0 bytes tx 0/0 bytes rx 0.002 seconds"
+    "[] 0/0 bytes tx 0/517 bytes rx 0.002 seconds"
 )
 
 DOMAINS = textwrap.dedent("""\

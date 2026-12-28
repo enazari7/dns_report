@@ -246,6 +246,10 @@ const STR = {
   'win.d14': ['14d', '۱۴ روز'],
   'traffic.summary': ['%c connections, %p problems (%r)',
                       '%c اتصال، %p مشکل (%r)'],
+  'traffic.unused': [' · besides them %n that were opened and never used',
+                     ' · جدا از این‌ها %n اتصال که باز شد و استفاده نشد'],
+  'traffic.unusedSince': [' (before %d they count as problems)',
+                          ' (پیش از %d جزو مشکل‌ها شمرده شده‌اند)'],
   'traffic.empty':   ['No traffic recorded in this window yet.',
                       'در این بازه هنوز ترافیکی ثبت نشده است.'],
   'traffic.historyOff': [
@@ -317,6 +321,8 @@ const STR = {
   'dbg.stop':          ['Stop watching', 'توقف رصد'],
   'dbg.recent':        ['Recent clients', 'کلاینت‌های اخیر'],
   'dbg.recentPh':      ['recent clients…', 'کلاینت‌های اخیر…'],
+  'dbg.recentN':       ['%n connections', '%n اتصال'],
+  'dbg.recentBad':     ['%n connections, %p failed', '%n اتصال، %p ناموفق'],
   'dbg.recentUsers': ['recent users…', 'کاربران اخیر…'],
   'dbg.proxiedTag':    ['proxied', 'پروکسی‌شده'],
   'dbg.unproxiedTag':  ['not proxied', 'پروکسی‌نشده'],
@@ -385,6 +391,9 @@ const STR = {
   'feed.empty':    ['nothing yet — traffic will appear here as it happens',
                     'هنوز چیزی نیست — ترافیک به‌محض وقوع اینجا ظاهر می‌شود'],
   'feed.noSni':    ['no SNI', 'بدون SNI'],
+  'feed.unused':   ['opened, never used', 'باز شد، استفاده نشد'],
+  'feed.unusedWhy': ['Browsers open connections in advance, and some they never use. No name and no data came on this one: nothing failed.',
+    'مرورگرها از پیش اتصال باز می‌کنند و بعضی را هرگز استفاده نمی‌کنند. روی این یکی نه نامی آمد و نه داده‌ای: چیزی خراب نشده.'],
 
   'allow.addTitle': ['Add a domain', 'افزودن دامنه'],
   'allow.addWarn': ['Add a name only after seeing it fail: what works directly gets worse through the proxy.',
@@ -1070,6 +1079,11 @@ const STR = {
   'au.activity':  ['Activity log settings', 'تنظیمات لاگ فعالیت'],
   'au.gapSeen':   ['Notice read', 'اطلاعیه دیده شد'],
   'au.logsAccount': ['Logs account', 'حساب لاگ‌ها'],
+  'au.namesSet':  ['Set up the user names', 'تنظیم نام کاربرها'],
+  'au.namesTest': ['Test the user names', 'آزمایش نام کاربرها'],
+  'au.namesSwitch': ['Change how user names are shown', 'تغییر نمایش نام کاربرها'],
+  'au.namesRemove': ['Remove the source of the user names', 'حذف منبع نام کاربرها'],
+  'au.namesForget': ['Delete the stored user names', 'پاک کردن نام‌های ذخیره‌شدهٔ کاربرها'],
   'au.o.ok':      ['Done', 'انجام شد'],
   'au.o.failed':  ['Failed', 'شکست خورد'],
   'au.o.refused': ['Refused', 'رد شد'],
@@ -1188,6 +1202,17 @@ const STR = {
   'as.csvLimit':  ['stopped at the limit', 'در حد مجاز متوقف شد'],
   'as.csvCancelled': ['cancelled', 'لغو شد'],
   'as.csvNote':   ['something was missing, see the text of this row', 'چیزی کم بود، متن همین ردیف را ببین'],
+  'as.nm.on':     ['fetching the names: %v', 'گرفتن نام‌ها: %v'],
+  'as.nm.viewers': ['viewers see the names: %v', 'کاربران فقط مشاهده نام‌ها را می‌بینند: %v'],
+  'as.nm.first':  ['users instead of addresses: %v', 'کاربر به جای آدرس: %v'],
+  'as.nm.forgot': ['with the stored names', 'همراه با نام‌های ذخیره‌شده'],
+  'as.newUser':   ['a new user, %r', 'کاربر تازه، %r'],
+  'as.roleNow':   ['was %a, is now %b', 'قبلاً %a، حالا %b'],
+  'as.userGone':  ['removed (was %r)', 'حذف شد (%r بود)'],
+  'as.newPass':   ['a new password', 'رمز تازه'],
+  'as.sessions':  ['the user has to sign in again', 'باید دوباره وارد شود'],
+  'as.keep':      ['How the log is kept: %w', 'نحوهٔ نگه‌داری لاگ: %w'],
+  'as.updating':  ['The dashboard was just being updated', 'داشبورد همان وقت در حال به‌روزرسانی بود'],
   'as.type':      ['The word typed to confirm was not %w', 'کلمهٔ تأیید %w نبود'],
   'as.csvError':  ['stopped by an error', 'به‌خاطر خطا متوقف شد'],
   'as.peer':      ['the other server (%n)', 'سرور دیگر (%n)'],
@@ -2092,9 +2117,11 @@ function feedMatches(r) {
 }
 
 function sniCell(r) {
+  if (r.unused) return `<span class="phrase meta" title="${esc(t('feed.unusedWhy'))}">${esc(t('feed.unused'))}</span>`;
   return r.sni ? esc(r.sni) : `<span class="tag bad">${t('feed.noSni')}</span>`;
 }
 function originCell(r, withPort) {
+  if (r.unused) return '-';
   if (r.origin_failed) return '<span class="tag bad">NONE</span>';
   return esc(withPort ? r.origin_ip + ':' + (r.origin_port || '') : r.origin_ip);
 }
@@ -2453,7 +2480,7 @@ async function loadClients() {
     const cur = sel.value;
     sel.innerHTML = `<option value="">${esc(recentWord())}</option>` +
       d.clients.map((c) =>
-        whoOption(c.client_ip, `${c.client_ip} — ${num(c.count)}` + (c.problems ? ' / ' + num(c.problems) + '!' : ''))
+        whoOption(c.client_ip, `${c.client_ip} — ${t(c.problems ? 'dbg.recentBad' : 'dbg.recentN', { n: num(c.count), p: num(c.problems) })}`)
       ).join('');
     sel.value = cur;
     whoLook();
@@ -2833,7 +2860,7 @@ function renderLookup(d) {
     const ans = (r.answers || []).length ? esc(r.answers.join('\n')).replace(/\n/g, '<br>') : t('lk.noAnswer');
     const note = (qt !== 'A' && d.is_proxied && (r.answers || []).length)
       ? ` <span class="tag bad">${t('lk.shouldSuppress')}</span>` : '';
-    parts.push(`<dt>dig ${qt}</dt><dd>${r.error ? esc(msg(r.error)) + '<br>' : ''}${ans}${note}</dd>`);
+    parts.push(`<dt>dig ${qt}</dt><dd${r.error ? ' class="phrase"' : ''}>${r.error ? esc(msg(r.error)) + '<br>' : ''}${ans}${note}</dd>`);
   });
   parts.push('</dl>');
 
@@ -3323,7 +3350,7 @@ function renderPortwatch(d) {
         <td>${ipCell(r.client_ip, NOW)}</td><td>${esc(r.dst_ip)}</td>
         <td class="num">${r.dport}</td><td class="num">${num(r.unanswered)}</td>
         <td class="num">${num(r.answered)}</td>
-        <td class="wrap">${esc(msg(r.verdict))}</td></tr>`).join('') +
+        <td class="wrap phrase">${esc(msg(r.verdict))}</td></tr>`).join('') +
       '</tbody></table></div>');
   } else if (d.running) {
     parts.push(stateHtml('empty', t('pw.noneYet')));
@@ -3560,7 +3587,7 @@ function renderEvents() {
     <td>${esc(dur(e.started_at, e.resolved_at))}${e.resolved_at
       ? ` <span class="meta">${esc(t('events.until')).replace('%t', () => timeSpan(fullTime(e.resolved_at)))}</span>` : ' …'}</td>
     <td class="name">${esc(subjectOf(e.fingerprint, e.subject || e.kind))}${e.kind === 'activity' && !READONLY ? ` <a class="link lg-xlink" href="#logs">${t('ov.open')}</a>` : ''}</td>
-    <td class="wrap">${esc(LANG === 'fa' ? (e.detail_fa || e.detail_en) : e.detail_en)}${worstHtml(e)}${e.resolved_at ? underProblem(e, false) : ''}</td>
+    <td class="wrap phrase">${esc(LANG === 'fa' ? (e.detail_fa || e.detail_en) : e.detail_en)}${worstHtml(e)}${e.resolved_at ? underProblem(e, false) : ''}</td>
   </tr>`).join('') : emptyRow(5, t('events.none')));
 
   putDrafts();
@@ -3608,7 +3635,8 @@ function renderTraffic() {
   const pr = d.problem_rate || {};
   $('trMeta').textContent = t('traffic.summary', {
     c: pr.conns || 0, p: pr.problems || 0, r: pct(pr.rate || 0),
-  });
+  }) + (pr.unused ? t('traffic.unused', { n: pr.unused }) : '')
+    + (d.unused_since > d.ts - 3600 * d.hours ? t('traffic.unusedSince', { d: shortTime(fullTime(d.unused_since, false)) }) : '');
 
   const cells = (r, sub) => `<td class="num">${num(r.conns)}</td>
         <td class="num">${num(r.problems)}</td>
@@ -3713,6 +3741,8 @@ const ACTIONS = {
   'webhook:secret': () => t('au.hookSecret'), 'webhook:test': () => t('au.hookTest'),
   'reference:add': () => t('au.refAdd'), 'reference:remove': () => t('au.refRemove'), 'reference:auto': () => t('au.refAuto'),
   'planned:begin': () => t('au.plannedOn'), 'planned:end': () => t('au.plannedOff'),
+  'names:set': () => t('au.namesSet'), 'names:test': () => t('au.namesTest'), 'names:switch': () => t('au.namesSwitch'),
+  'names:remove': () => t('au.namesRemove'), 'names:forget': () => t('au.namesForget'),
   'note:add': () => t('au.noteAdd'), 'note:remove': () => t('au.noteRemove'),
 };
 const OUTCOMES = {
@@ -3764,6 +3794,9 @@ function querySaid(text) {
     row && t('aq.from', { n: num(row) })].filter(Boolean).join(LIST_COMMA());
 }
 
+const AUDIT_NAMES = { on: (v) => t('as.nm.on', v), viewers: (v) => t('as.nm.viewers', v), first: (v) => t('as.nm.first', v) };
+const A_ROLE = '(admin|viewer|logs)', AGAIN = "; the user's sessions have ended$";
+const roleWord = (w) => t({ admin: 'us.admin', viewer: 'us.viewer', logs: 'us.logs' }[w]);
 const ROLE_WORDS = { operator: () => t('as.operator'), viewer: () => t('as.viewer'), logs: () => t('as.logs') };
 /** [the server's form, what it says]; the first that fits counts. */
 const AUDIT_SAYS = [
@@ -3777,6 +3810,18 @@ const AUDIT_SAYS = [
   [/^too many failed attempts( for this account| for this name)?/, (m) => (m[1] === ' for this account' ? t('as.lockAccount')
     : m[1] ? t('as.lockName') : t('as.lock'))],
   [/^type '(.+)' exactly to confirm$/, (m) => t('as.type', { w: ltr(m[1]) })],
+  [/^(?:on|viewers|first): (?:yes|no)(?:, (?:on|viewers|first): (?:yes|no))*$/, (m) => m[0].split(', ').map((x) => {
+    const [what, v] = x.split(': ');
+    return AUDIT_NAMES[what]({ v: v === 'yes' ? t('word.yes') : t('word.no') });
+  }).join(LIST_COMMA())],
+  [/^with the stored names$/, () => t('as.nm.forgot')],
+  [new RegExp(`^new user, role ${A_ROLE}$`), (m) => t('as.newUser', { r: roleWord(m[1]) })],
+  [new RegExp(`^role ${A_ROLE} -> ${A_ROLE}(, a new password)?${AGAIN}`), (m) => [t('as.roleNow', { a: roleWord(m[1]), b: roleWord(m[2]) }),
+    m[3] && t('as.newPass'), t('as.sessions')].filter(Boolean).join(LIST_COMMA())],
+  [new RegExp(`^removed \\(role ${A_ROLE}\\)${AGAIN}`), (m) => t('as.userGone', { r: roleWord(m[1]) })],
+  [new RegExp(`^a new password${AGAIN}`), () => t('as.newPass') + LIST_COMMA() + t('as.sessions')],
+  [/^how the activity log is kept: (.+)$/, (m) => t('as.keep', { w: ltr(m[1]) })],
+  [/^The dashboard is being updated\. Try again in a minute\.$/, () => t('as.updating')],
   [/^unknown user name$/, () => t('as.noUser')],
   [/^(?:search |CSV export )(.*)$/, (m) => querySaid(m[1])],
   [/^archived day (\S+) downloaded \((\d+) bytes\)$/, (m) => t('as.download', { d: ltr(m[1]), s: bytes(+m[2]) })],

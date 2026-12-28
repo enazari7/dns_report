@@ -23,7 +23,7 @@ import time
 import urllib.parse
 from dataclasses import dataclass
 
-from . import __version__, addresses
+from . import __version__, addresses, i18n
 from .settings import SettingsError
 
 PRIVATE = tuple(ipaddress.ip_network(n) for n in (
@@ -250,7 +250,7 @@ def ask(method: str, url: str, headers: dict[str, str] | None = None,
     except (OSError, http.client.HTTPException, ValueError) as exc:
         if late.is_set() or isinstance(exc, TimeoutError):
             raise Failed(f"{host} did not answer within {timeout:g} seconds.",
-                         f"{host} در {timeout:g} ثانیه جواب نداد.") from None
+                         f"{host} در {i18n.fa(f'{timeout:g}')} ثانیه جواب نداد.") from None
         said = str(exc) or type(exc).__name__
         raise Failed(f"The connection to {host} failed: {said}",
                      f"ارتباط با {host} قطع شد: {said}") from None

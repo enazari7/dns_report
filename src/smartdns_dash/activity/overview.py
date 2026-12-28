@@ -288,6 +288,7 @@ def today_counts(base: str, have: dict[str, dict], now: float) -> dict:
             (first, tuple(parts)), parts) if parts else (0, 0)
         unread = unread or (LOCAL_DAY.unread if parts else "")
         since = first * slot
+        sums["conns"] -= sums["unused"]
         return {**sums, "ips": ips, "names": names, "whole": True,
                 "basis": "local", "since_ts": since, "midnight_ts": midnight,
                 "early": since < midnight, "unread": unread,
@@ -298,6 +299,8 @@ def today_counts(base: str, have: dict[str, dict], now: float) -> dict:
     counts = {}
     if have.get(today, {}).get("kind") == "hot":
         counts = store.day_counts(store.hot_path(base, today))
+        if counts:
+            counts["conns"] -= counts["unused"]
     since = store._utc_midnight(today)
     return {**counts, "basis": "log", "why": why, "since_ts": since,
             "midnight_ts": midnight, "early": False, "unread": unread,

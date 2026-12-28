@@ -706,6 +706,10 @@ added up on the server:
   *not certain*, without a gap and without an overlap. The history is then summed by address
   *and* piece in one query (`store.traffic_in`), so nothing can be lost or counted twice, and
   the rows come to what the addresses come to.
+- In a piece only one user may be known, in the step and in the 8,100 seconds before it
+  (`CARRY_S`: keepalive ends a dead connection after 7,875). With `[names] only_assigned` the
+  user's assignment need not fill the step (`Times.infer`); `Times.whose` then says `INFERRED`
+  for a gap between two times of one user, which the page marks.
 - The log's lists do the same with what they have: a row by its second or minute, the lists of
   a name and of today by the hours, and where these leave it open by the rows (`views.split`).
 - A search by user is one query of parts (address, from, to): `store.Query.of_parts`.

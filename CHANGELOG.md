@@ -4,6 +4,47 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.14.1]
+
+Fixes only: what a real server with many users showed.
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`. Nothing changes in
+the configuration of dnsdist, unbound or sniproxy. Three new config keys have defaults:
+`problem_clients` (3) and `problem_names` (2) in `[alerts]`, `only_assigned` (true) in `[names]`.
+**If anybody may use the server, not only addresses that are assigned to a user, set
+`only_assigned = false`.** Going back to 1.14.0 works with the same files; there the connections
+that were never used are failures again, and those written down by this version have the result "3".
+
+### Fixed
+- **False warnings of failed connections, mostly at night.** A connection without a name and
+  without a byte is one that a browser opened in advance and never used; the proxy writes it down
+  two hours later, when it ends. It is counted apart now ("opened, never used") and is in no
+  failure rate, no chart of failures, no "problems" of a client and no red row. Without a name
+  but with bytes it stays a failure. What is stored from before cannot be told apart and stays as
+  it is, until it is too old to be kept; the Traffic page says from when on it is.
+- The warning needs failures of at least 3 clients and 2 names, and its text says how many clients
+  it is and which destinations are the worst, in place of a guess.
+- **"Not certain" where only one user was ever known.** A five-minute step of the history is that
+  user's also when the assignment covers a part of it, and so is a gap of up to an hour between two
+  assignments of the same user. In a row such a name has a small ≈. With two users around it stays
+  "Not certain".
+- **A connection could be counted for the next user of an address.** One whose user is gone ends up
+  to 7,875 seconds later, and only one hour was left for that: now it is two hours and a quarter.
+- A viewer who may not see user names does not see one either that an admin typed into a note, the
+  reason of planned work or a comment of the domain list: it reads •••. Other systems with an API
+  token get the same.
+- Persian: sentences that begin with a Latin word were laid out from left to right in History, port
+  capture and Lookup; numbers are «هزار» and «میلیون» in full; the server's texts have Persian
+  digits and the Persian decimal sign everywhere.
+- The change log says in words what was done with user names and accounts.
+- Lengths of time and sizes in warnings are readable (5.6 days, not 8059 minutes).
+- "Check a complaint" lists what is bad first, folds long lists of names, and does not offer to
+  probe a name that is none.
+- The failures on a client's or user's page add up; in the list of recent clients there are words in
+  place of "25!".
+- On a phone the latest connections fit the page and the users of an address are not cut; on a wide
+  screen names have more room, and what is cut is in the hover text.
+
 ## [1.14.0]
 
 Users in place of addresses, by a switch. With everything of 1.13.0 and 1.12.1 below, which

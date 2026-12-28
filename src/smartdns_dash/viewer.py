@@ -31,6 +31,11 @@ filter. In free text, the comments of the domain list and the reason of
 planned work, they are not given the names of tokens and users either, nor
 where the webhook and the reference servers are (Filter.free).
 
+Who has an address (ipnames) is asked for elsewhere, and a viewer gets no
+answer unless an admin wants that. But an admin may have typed a user's name:
+into a note, the reason of planned work, a comment of the domain list. There it
+reads MARK, for as long as viewers do not see the names (Filter.typed).
+
 One thing the DNS says is not given back: an address that is not one of the
 internet reads MARK. A viewer chooses the name, and with it could ask this
 server's resolver for a map of the network it stands in.
@@ -66,6 +71,8 @@ QUIET_ACTIONS = ("settings:access", "firewall", "reconfigure", "user:",
 _ACCESS_LINE = re.compile(
     r"^[-+](?:\[\w+\]\s*)?(?:allow_ips|forwarded_allow_ips|added_allow)\b.*$\n?",
     re.MULTILINE)
+
+_COMMENT = re.compile(r"#.*$", re.MULTILINE)
 
 # What a viewer can do themself, by the name it is written down
 # under. What it was refused elsewhere has no target and says no more than
@@ -170,6 +177,18 @@ class _Hider:
         return s
 
 
+def _without(text: str, words: Iterable[str]) -> str:
+    """`text` with each of the users' names in it as MARK. A name inside of a
+    longer word, or of a domain name, is another one."""
+    low = text.casefold()
+    here = sorted({w for w in words if len(w) > 1 and w.casefold() in low},
+                  key=len, reverse=True)
+    if not here:
+        return text
+    return re.sub(r"(?<![\w.-])(?:" + "|".join(map(re.escape, here))
+                  + r")(?![\w-])(?!\.\w)", MARK, text, flags=re.IGNORECASE)
+
+
 class Sent:
     """Somebody else's text in an answer: left as it is (see above)."""
     __slots__ = ("value",)
@@ -183,12 +202,14 @@ class Filter:
     machine's addresses, which are no part of them, are looked up at most
     every `refresh_s` (it starts a process), and only where blocking is
     fine. `names()` gives who the viewers are, `private()` the words that
-    free() takes out as well."""
+    free() takes out as well, `users()` the names of the users that have the
+    addresses, unless viewers may see them."""
 
     def __init__(self, cfg, refresh_s: float = 60,
                  names: Callable[[], Iterable[str]] | None = None,
-                 private: Callable[[], Iterable[str]] = lambda: ()):
-        self.cfg, self.private = cfg, private
+                 private: Callable[[], Iterable[str]] = lambda: (),
+                 users: Callable[[], Iterable[str]] = lambda: ()):
+        self.cfg, self.private, self.users = cfg, private, users
         self.refresh_s = refresh_s
         self.names = names or (lambda: (cfg.viewer_username,))
         self._mine: list[str] = []
@@ -286,7 +307,28 @@ class Filter:
         """What makes of a text that somebody wrote the one for other
         systems: see above."""
         more = _Hider(self._secret(self.private()))
-        return lambda s: more.text(self.text(s)) if s else s
+        return lambda s: self.typed(more.text(self.text(s))) if s else s
+
+    def typed(self, s: Any) -> Any:
+        """What an admin typed, without the names of users."""
+        return _without(s, self.users()) if s and isinstance(s, str) else s
+
+    def _typed_in(self, x: Any) -> Any:
+        """`x` with typed() where it has something that an admin typed."""
+        if isinstance(x, list | tuple):
+            return [self._typed_in(v) for v in x]
+        if not isinstance(x, dict):
+            return x
+        out = {k: self._typed_in(v) for k, v in x.items()}
+        for k in ("comment", "reason", *(("text",) if "author" in x else ())):
+            if k in out:
+                out[k] = self.typed(out[k])
+        if isinstance(out.get("diff"), str):
+            out["diff"] = _COMMENT.sub(lambda m: self.typed(m[0]),
+                                       out["diff"])
+        if str(x.get("action") or "").startswith("planned:"):
+            out["detail"] = self.typed(out.get("detail"))
+        return out
 
     def scrub(self, obj: Any) -> Any:
         """A copy of `obj` with every withheld value in its strings replaced
@@ -319,7 +361,7 @@ class Filter:
         shape = SHAPES.get(kind)
         if shape is not None:
             data = shape(self, data)
-        return self.scrub(data)
+        return self.scrub(self._typed_in(data))
 
 
 # --------------------------------------------------------------------------

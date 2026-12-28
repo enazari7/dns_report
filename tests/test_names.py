@@ -221,6 +221,10 @@ def test_after_the_last_one_ended_it_is_not_certain(names, panel):
     panel.give(A, "ali", T0 - 7200, T0 - 3600)
     names.go()
     assert at(names, T0 - 3700, t1=T0 - 3600) == (["ali"], True)
+    # The second after it: who else, where only a user gets through?
+    assert at(names, T0 - 3700, t1=T0 - 3599) == (["ali"], table.INFERRED)
+    assert at(names, T0 - 3700, t1=T0 - 3200) == (["ali"], False)
+    names.table.infer = False
     assert at(names, T0 - 3700, t1=T0 - 3599) == (["ali"], False)
 
 
@@ -1361,11 +1365,12 @@ def test_a_usual_minute_does_not_read_the_whole_table(names, panel):
 def test_the_traffic_of_a_user_is_of_whole_steps_in_their_own_time(
         as_role, site, panel):
     """The history knows five minutes at a time, and counts a connection when
-    it ends: a step in which the address changed hands is nobody's, and nor is
-    the hour after it, in which one of the user before may still end."""
+    it ends: a step in which the address changed hands is nobody's, and nor are
+    the two hours and a quarter after it, in which one of the user before may
+    still end. (The kernel finds out that late that nobody is there.)"""
     step = names_api.BUCKET_SECONDS
     now = int(time.time())
-    b = now // step * step - 20 * step
+    b = now // step * step - 36 * step
     ip = "198.51.100.77"
     for user, start, end in (("omid", b - 9999, b + step + 7),
                              ("neda", b + step + 7, None)):
@@ -1374,7 +1379,7 @@ def test_the_traffic_of_a_user_is_of_whole_steps_in_their_own_time(
     site.names.step()
     c = as_role("operator")
     db = c.app.state.dash.store
-    for n, k in enumerate((0, 1, 2, 13, 14, 15)):
+    for n, k in enumerate((0, 1, 2, 28, 29, 30)):
         for to in (ip, "198.51.100.78"):
             db._exec("INSERT INTO traffic(bucket, client_ip, conns, problems, "
                      "from_origin, to_origin) VALUES(?,?,?,?,?,?)",
@@ -1393,7 +1398,11 @@ def test_the_traffic_of_a_user_is_of_whole_steps_in_their_own_time(
         "from_origin": 110000, "to_origin": 0}]
     assert d["problem_rate"]["conns"] == 110000
     assert [s["conns"] for s in of("mina")["series"]] == [
+        1, 10, 100, 1000, 10 ** 4, 10 ** 5]
+    c.app.state.dash.names.table.infer = False      # where anybody gets in
+    assert [s["conns"] for s in of("mina")["series"]] == [
         10, 100, 1000, 10 ** 4, 10 ** 5]
+    c.app.state.dash.names.table.infer = True
     assert of("nobody-like-this")["user"] == ""
     site.names.change(viewers=False)
     assert of("neda", "viewer")["series"] == []

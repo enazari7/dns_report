@@ -69,7 +69,11 @@ from .capture import QTYPES, RCODES
 DNS_ROW = struct.Struct("<IBHBH")       # name id, minute, qtype, flags, count
 CONN_ROW = struct.Struct("<HIIIIB")     # second, sni id, down, up, dur*10, result
 PROXIED = 0x80
-RESULTS = {0: "ok", 1: "no-origin", 2: "no-sni"}
+# "unused", since 1.14.1: opened and never used, no name and not a byte. In
+# the rows before that it is "no-sni": they have only what went on each way,
+# and a client that sent something without a name looks the same there.
+RESULTS = {0: "ok", 1: "no-origin", 2: "no-sni", 3: "unused"}
+COUNTED_AS = {1: "conn_failed", 3: "unused"}        # and any other: no_sni
 DAY_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\.(db|tsv\.gz)$")
 # A day file set aside because it is damaged, with its -wal and -shm.
 ASIDE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\.db\.damaged-\d+x*(-wal|-shm)?$")
@@ -114,9 +118,11 @@ SEEN_FAILED = 1 << 26        # a failed answer or connection
 HOURS = (1 << 24) - 1
 DNS_FAILED = {2, 5}          # SERVFAIL, REFUSED
 # What a day file counts as it is written (meta 'counts'), so that the Logs
-# header never has to unpack a day to say how much is in it.
+# header never has to unpack a day to say how much is in it. `conns` are all
+# rows, the unused ones (since 1.14.1) with them: how far the proxy's logs are
+# in a day is told by it.
 COUNTS = ("answers", "ours", "upstream", "dns_failed", "conns",
-          "conn_failed", "no_sni", "down", "up")
+          "conn_failed", "no_sni", "down", "up", "unused")
 # Since 1.9.1 the same per half hour of the day (meta 'slot_counts':
 # {count: [48]}, meta 'slot_minutes' = 30), and the half hours in which each
 # address and each name was active (tables `active`, `active_name`): the
@@ -621,7 +627,7 @@ class _Recount(threading.Thread):
                     got["down"] += down
                     got["up"] += up
                     if result:
-                        got["conn_failed" if result == 1 else "no_sni"] += 1
+                        got[COUNTED_AS.get(result, "no_sni")] += 1
                 if self.stop:
                     return
                 time.sleep(0)
@@ -1091,8 +1097,7 @@ class Writer:
                     counts["down"] += down
                     counts["up"] += up
                     if result:
-                        counts["conn_failed" if result == 1 else "no_sni"] \
-                            += 1
+                        counts[COUNTED_AS.get(result, "no_sni")] += 1
                     if nid:
                         # The hour in which it began, of this day or of
                         # one before.

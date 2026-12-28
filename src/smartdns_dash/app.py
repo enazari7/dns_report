@@ -180,7 +180,8 @@ def create_app(cfg: Config) -> FastAPI:
     # What a viewer is shown: one place decides it, for every answer and
     # every event of the live stream.
     seen = viewer.Filter(cfg, names=lambda: people.names("viewer"),
-                         private=lambda: (*people.all(), *tokens.private()))
+                         private=lambda: (*people.all(), *tokens.private()),
+                         users=state.names.not_for_viewers)
     state.broadcaster.for_viewer = lambda event, data: (
         status_frame(data, seen) if event == "status"
         else _sse(event, seen.view(event, data, refresh=False)))
@@ -1936,7 +1937,8 @@ def _render_metrics(cfg, state) -> str:
 
     rate = state.store.problem_rate(minutes=15)
     metric("smartdns_proxy_connections_recent", "gauge",
-           "Proxied connections seen in the last 15 minutes.",
+           "Proxied connections seen in the last 15 minutes, without those "
+           "that were opened and never used.",
            [({"server": server}, rate.get("conns") or 0)])
     metric("smartdns_proxy_failures_recent", "gauge",
            "Of those, ones with no origin or no SNI.",
@@ -1971,7 +1973,8 @@ def _triage_for(state, cfg, ip: str) -> dict:
     arrives, that is *evidence pointing at* the Permited list, not proof. The
     wording reflects that.
     """
-    proxied = state.recent(limit=50, client_ip=ip)
+    proxied = [r for r in state.recent(limit=100, client_ip=ip)
+               if not r["unused"]][-50:]
     grep = (state.grepq_cache.get(ip)
             if ip in state.watches.clients() else None)
     dns_seen = bool(grep and (grep.get("unproxied") or grep.get("proxied")))

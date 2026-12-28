@@ -218,6 +218,7 @@ class Whose:
     more: bool = False          # there are more of them than these
     since: int | None = None    # before then nobody is known
     whole: bool = False         # all that is shown of an address, of a user
+    gap: int = 0                # so long after a time its rows may be, too
 
     def keep(self, row: dict) -> bool:
         return self.judge(row)[0]
@@ -229,7 +230,7 @@ class Whose:
         of: dict[str, list[list[int]]] = {}
         for s in sorted(self.spans, key=lambda s: s["start"]):
             a = max(t0, s["start"] // 60 * 60)
-            b = t1 if s["end"] is None else min(t1, s["end"] + 1)
+            b = t1 if s["end"] is None else min(t1, s["end"] + 1 + self.gap)
             if a >= b:
                 continue
             had = of.setdefault(s["ip"], [])
@@ -241,9 +242,15 @@ class Whose:
             (ip, a, b) for ip, had in of.items() for a, b in had], domain)
 
     def ips(self, t0: int, t1: int) -> list[str]:
-        """The user's addresses at any moment from `t0` until `t1`."""
-        return list(dict.fromkeys(s["ip"] for s in self.spans if s["start"] <
-                                  t1 and (s["end"] is None or s["end"] >= t0)))
+        """The user's addresses at any moment from `t0` until `t1`; also
+        between two times of one that are not further apart than `gap`."""
+        def lasts(s: dict) -> bool:
+            return s["end"] is None or s["end"] >= t0 or any(
+                n["ip"] == s["ip"] and s["end"] < n["start"]
+                <= s["end"] + 1 + self.gap and n["start"] > t0
+                for n in self.spans if self.gap)
+        return list(dict.fromkeys(s["ip"] for s in self.spans
+                                  if s["start"] < t1 and lasts(s)))
 
     def on(self, t0: int, t1: int) -> store.Query:
         """What was on in that time: also what began before it, on an address

@@ -21,7 +21,7 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
-from ..i18n import M
+from ..i18n import M, fa
 from ..sources import domains as dom
 from . import store
 from .store import Query
@@ -71,7 +71,7 @@ def make_query(ip: str, domain: str, t0: int, t1: int) -> Query:
         raise BadQuery(
             f"Without an address or a domain, the range can be at most "
             f"{MAX_ALL_HOURS} hours.",
-            f"بدون آدرس یا دامنه، بازه حداکثر {MAX_ALL_HOURS} ساعت می‌تواند "
+            f"بدون آدرس یا دامنه، بازه حداکثر {fa(MAX_ALL_HOURS)} ساعت می‌تواند "
             "باشد.")
     return Query(t0, t1, ip, domain)
 

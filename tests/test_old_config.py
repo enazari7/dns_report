@@ -82,10 +82,10 @@ def test_after_five_minutes_it_is_a_warning_with_the_right_number(state):
     assert warned(state) == []
     later(state, 11)
     said, = warned(state)
-    assert "for 5 minute(s)" in said
+    assert "for 5 minutes" in said
     later(state, 600)
     said, = warned(state)
-    assert "for 15 minute(s)" in said
+    assert "for 15 minutes" in said
 
 
 def test_restarted_within_a_minute_nothing_is_said(state):
@@ -119,7 +119,7 @@ def test_after_a_restart_of_the_dashboard_the_files_have_to_do(state):
     state.change(ago=900)
     state._stale_clock = sysinfo.StaleClock()
     assert 895 < stale(state)["lag_s"] < 910
-    assert "for 15 minute(s)" in warned(state)[0]
+    assert "for 15 minutes" in warned(state)[0]
 
 
 def test_a_failed_change_from_here_is_said_at_once(state):

@@ -5,6 +5,7 @@ older list than the one on the disk. Only then, only what needs it, and once.
 from __future__ import annotations
 
 import os
+import threading
 import time
 from types import SimpleNamespace
 
@@ -465,8 +466,15 @@ def test_the_first_screen_and_the_alert_say_it_too(box):
     from smartdns_dash import alerts
     os.utime(box.list, (6000, 6000))
     box.started["sniproxy"] = 7000.0
-    # Nothing was seen before that says it was fine a moment ago.
-    box.state._stale_clock = sysinfo.StaleClock()
+    # Nothing was seen before that says it was fine a moment ago; nor does a
+    # poll that began before the two lines above, and ends after this one.
+    me = threading.get_ident()
+
+    class Clock(sysinfo.StaleClock):
+        def note(self, stale, now=None):
+            return super().note(stale, now) \
+                if threading.get_ident() == me else stale
+    box.state._stale_clock = Clock()
     st = box.state._status_once()
     assert st["activate"]["units"] == ["dnsdist"]
     assert st["staleness"]["stale"] and st["staleness"]["unit"] == "dnsdist"

@@ -1503,7 +1503,7 @@ def logs(look: Look) -> Result:
     size = re.match(r"\d+", text)
     if not size:
         return why or _failed("du")
-    mb = int(size[0]) / 1024
+    mb, now = int(size[0]) / 1024, _size(int(size[0]) * 1024)
     data = {"mb": round(mb, 1), "at": look.now}
     grown = None
     if "mb" in look.previous:
@@ -1519,15 +1519,15 @@ def logs(look: Look) -> Result:
     if grown is not None and grown >= look.cfg.health_log_growth_mb:
         problems.append(Problem(
             "growth", "warning", "/var/log",
-            M(f"/var/log grows by {grown} MB an hour and is now {mb:.0f} MB.",
+            M(f"/var/log grows by {grown} MB an hour and is now {now['en']}.",
               f"{_ltr('/var/log')} ساعتی {i18n.fa(grown)} مگابایت بزرگ می‌شود و حالا "
-              f"{i18n.fa(f'{mb:.0f}')} مگابایت است."),
+              f"{now['fa']} است."),
             M(f"{grown} MB an hour", f"ساعتی {i18n.fa(grown)} مگابایت"),
             fix="du -xh --max-depth=2 /var/log | sort -h | tail"))
     return _judged(problems, M(
-        f"/var/log holds {mb:.0f} MB"
+        f"/var/log holds {now['en']}"
         + ("." if grown is None else f" ({grown:+d} MB an hour)."),
-        f"{_ltr('/var/log')} {i18n.fa(f'{mb:.0f}')} مگابایت است"
+        f"{_ltr('/var/log')} {now['fa']} است"
         + ("." if grown is None
            else f" (ساعتی {_ltr(i18n.fa(f'{grown:+d}'))} مگابایت).")),
         data=data)
@@ -1915,16 +1915,16 @@ def user_names(look: Look) -> Result:
     because = (f": {why['en']}", f": {why['fa']}") if why else ("", "")
     problems, details = [], []
     age = look.now - (ok or n["since"])
-    mins = max(0, round(age / 60))
+    long = i18n.lasted(age)
     if age > source.LATE_S:
         problems.append(Problem(
             "late", "warning", "user names",
-            M(f"The names of the users have not come for {mins} minutes"
+            M(f"The names of the users have not come for {long['en']}"
               f"{because[0]}. What is shown may be the user of before.",
-              f"{i18n.fa(mins)} دقیقه است که نام کاربرها نیامده{because[1]}. "
+              f"{long['fa']} است که نام کاربرها نیامده{because[1]}. "
               "شاید چیزی که نشان داده می‌شود کاربر قبلی باشد."),
-            M(f"no user names for {mins} min",
-              f"{i18n.fa(mins)} دقیقه بدون نام کاربر"),
+            M(f"no user names for {long['en']}",
+              f"{long['fa']} بدون نام کاربر"),
             fix="smartdns-dashboard api names test"))
     apart = n.get("apart")
     if apart is not None and abs(apart) > source.MOST_APART_S:
@@ -1944,12 +1944,14 @@ def user_names(look: Look) -> Result:
                  "نام کاربرها هنوز نیامده" + because[1] + ".")
     else:
         when = i18n.at(ok)
+        ago = long if age >= 60 else M("less than a minute",
+                                       "کمتر از یک دقیقه")
         fine = M(f"{n['ips']} addresses have a user now; last fetched at "
-                 f"{when['en']}, {mins} minutes ago"
+                 f"{when['en']}, {ago['en']} ago"
                  + ("; older ones are still coming in" if n.get("behind")
                     else "") + ".",
                  f"الان {i18n.fa(n['ips'])} آدرس کاربر دارد؛ آخرین دریافت ساعت "
-                 f"{when['fa']}، {i18n.fa(mins)} دقیقه پیش"
+                 f"{when['fa']}، {ago['fa']} پیش"
                  + ("؛ قدیمی‌ترها هنوز در راه‌اند" if n.get("behind") else "")
                  + ".")
         if problems:

@@ -146,7 +146,7 @@ def problem(t: Target) -> Msg | None:
     if not 1 <= t.ok_ms < t.warn_ms <= LIMIT_MS:
         return M("The limits must be 1 <= normal < warning <= "
                  f"{LIMIT_MS} ms.",
-                 f"حدها باید این‌طور باشند: ۱ ≤ عادی < هشدار ≤ {LIMIT_MS} "
+                 f"حدها باید این‌طور باشند: ۱ ≤ عادی < هشدار ≤ {i18n.fa(LIMIT_MS)} "
                  "میلی‌ثانیه.")
     if not 0.1 <= t.loss_warn <= t.loss_bad <= 100:
         return M("Loss must be 0.1 <= warning <= critical <= 100%.",

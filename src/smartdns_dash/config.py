@@ -105,10 +105,15 @@ class Config:
     history_path: str = "/var/lib/smartdns-dashboard/history.db"
     history_retention_days: int = 14
 
+    # [names]
+    names_only_assigned: bool = True
+
     # [alerts]
     alerts_enabled: bool = True
     alerts_log: bool = True
     alerts_problem_threshold: float = 0.25
+    alerts_problem_clients: int = 3
+    alerts_problem_names: int = 2
     alerts_min_severity: str = "warning"
     alerts_restarts: int = 3
     alerts_webhook_url: str = ""
@@ -562,10 +567,17 @@ def load(path: str | None = None) -> Config:
     c.history_retention_days = gi("history", "retention_days",
                                   c.history_retention_days)
 
+    c.names_only_assigned = gb("names", "only_assigned",
+                               c.names_only_assigned)
+
     c.alerts_enabled = gb("alerts", "enabled", c.alerts_enabled)
     c.alerts_log = gb("alerts", "log", c.alerts_log)
     c.alerts_problem_threshold = gf("alerts", "problem_threshold",
                                     c.alerts_problem_threshold)
+    c.alerts_problem_clients = gi("alerts", "problem_clients",
+                                  c.alerts_problem_clients)
+    c.alerts_problem_names = gi("alerts", "problem_names",
+                                c.alerts_problem_names)
     c.alerts_min_severity = g("alerts", "min_severity", c.alerts_min_severity)
     c.alerts_restarts = gi("alerts", "restarts_per_hour", c.alerts_restarts)
     c.alerts_webhook_url = g("alerts", "webhook_url", "")
@@ -770,6 +782,9 @@ def _validate(c: Config) -> None:
         problems.append(
             "[alerts] problem_threshold must be a share above 0 and at most "
             "1 (0.25 is a quarter of the connections).")
+    if c.alerts_problem_clients < 1 or c.alerts_problem_names < 0:
+        problems.append("[alerts] problem_clients must be 1 or more, and "
+                        "problem_names 0 or more.")
     if not FEED_RING_MIN <= c.feed_ring <= FEED_RING_MAX:
         problems.append(f"[poll] feed_ring must be {FEED_RING_MIN} to "
                         f"{FEED_RING_MAX} rows.")

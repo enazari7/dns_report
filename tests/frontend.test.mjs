@@ -1641,7 +1641,7 @@ test('in Persian, counts, sizes, durations and percentages have Persian digits; 
   assert.equal(run('bytes(1468006)'), '\u2066۱٫۴ MB\u2069');
   assert.equal(run('bytes(5 * 2 ** 30)'), '\u2066۵ GB\u2069');
   assert.deepEqual(run('[span(9000), span(45), percent(16.66), ms(87.4)]'), ['۲٫۵ ساعت', '۴۵ ثانیه', '۱۷٪', '\u2066۸۷ ms\u2069']);
-  assert.deepEqual(run('[num(12345), compact(45210)]'), ['۱۲٬۳۴۵', '۴۵ ه']);
+  assert.deepEqual(run('[num(12345), compact(45210), compact(2340000)]'), ['۱۲٬۳۴۵', '۴۵ هزار', '۲٫۳ میلیون']);
   assert.equal(run("dayWords('2026-12-21')"), '۲۱ دسامبر ۲۰۲۶');
   /* A time in a table stays Latin; on an axis, it is given Persian digits. */
   const ts = Date.UTC(2026, 11, 21, 8, 30) / 1000;
@@ -3320,6 +3320,13 @@ test('the forms the server writes its rows in are those this page reads', () => 
     ['settings_api.py', '"on trial until it is confirmed"', 'on trial until it is confirmed'],
     ['state.py', '"not confirmed in time"', 'not confirmed in time'],
     ['app.py', '"unknown user name"', 'unknown user name'],
+    ['names_api.py', 'f"{k}: {\'yes\' if v else \'no\'}"', 'viewers: yes, first: no'],
+    ['users.py', 'f"new user, role {SAID', 'new user, role viewer'],
+    ['users.py', 'f"removed (role {SAID', "removed (role admin); the user's sessions have ended"],
+    ['users.py', 'f"a new password; {over}"', "a new password; the user's sessions have ended"],
+    ['users.py', 'f"role {SAID', "role viewer -> admin, a new password; the user's sessions have ended"],
+    ['activity/control.py', '"how the activity log is kept: "', 'how the activity log is kept: archive_days = 30'],
+    ['state.py', '"The dashboard is being updated. Try again in a "', 'The dashboard is being updated. Try again in a minute.'],
     ['pingset.py', 'f"every {interval} s: "', 'every 10 s: Tunnel exit, Upstream DNS (off)'],
   ]) {
     assert.ok(src(file).includes(piece), `${file}: ${piece}`);
@@ -6272,4 +6279,50 @@ test('users first: in the Logs a user goes with the names, and a switch elsewher
   M.run('setNames')({ ...FIRST, first: false });
   await M.settle();
   assert.deepEqual([M.requests.slice(n).filter((x) => x.path === '/api/activity/search').length, M.run('location.hash')], [0, '#systems']);
+});
+
+/* ================= 1.14.1: what a real server showed ================= */
+
+test('a Persian sentence that begins with a Latin word is laid out right to left', () => {
+  const p = openPage(), css = readFileSync(new URL('style.css', STATIC), 'utf8');
+  p.run(`LANG = 'fa'; EVENTS = { enabled: true, open: [], notifiers: [], recent: [{ id: 1, severity: 'warning', kind: 'x', started_at: 1,
+    resolved_at: 60, fingerprint: 'x', subject: 'x', detail_en: 'unbound has', detail_fa: 'unbound از بررسی قبلی' }] }; renderEvents()`);
+  assert.match(p.$('evHistory').innerHTML, /<td class="wrap phrase">unbound از بررسی/);
+  assert.match(css, /table\.t td\.phrase, \.kv dd\.phrase \{ unicode-bidi: isolate; \}/);
+  /* No cell of our own words is left to its first letter. */
+  for (const f of ['app.js', 'logs.js', 'overview.js', 'health.js', 'settings.js', 'systems.js', 'problems.js', 'ping.js']) {
+    const bad = [...readFileSync(new URL(f, STATIC), 'utf8').matchAll(/<(?:td|dd)(?: class="([^"]*)")?>\$\{esc\(msg\(/g)].filter((m) => !/\bphrase\b/.test(m[1] || ''));
+    assert.deepEqual(bad.map((m) => m[0]), [], f);
+  }
+});
+
+test('a connection that was opened and never used is no failure in the rows', () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  const row = (r) => p.run(`feedRowHtml(${JSON.stringify({ ts: AT, source: 'https', client_ip: '192.0.2.9', sni: '', no_sni: true, origin_ip: '', origin_port: null,
+    origin_failed: true, from_origin: 0, to_origin: 0, duration: 7931, ...r })})`);
+  const unused = row({ unused: true, problem: false }), failed = row({ unused: false, problem: true });
+  assert.doesNotMatch(unused, /tag bad|class="problem"/);
+  assert.match(unused, />opened, never used</);
+  assert.match(failed, /class="problem"/);
+  assert.match(failed, /tag bad/);
+});
+
+test('an inferred name has its own small sign, and is not carried on to the next rows', async () => {
+  const p = namesPage(`who('192.0.2.9', ${AT - 40}) + whoCell('192.0.2.9', ${AT - 40})`, { ...HOW, first: true });
+  const [r] = await p.ask();
+  await r.reply({ names: { ...HOW, first: true }, called: {}, who: r && p.asksOf(r).map(() => (
+    { sure: true, inferred: true, more: false, had: [had('ali', AT - 9000, AT - 50), had('ali', AT - 20)] })) });
+  for (const c of p.cell.children) {
+    assert.match(c.textContent, /ali.*≈/);
+    assert.doesNotMatch(c.textContent, /\?/);
+  }
+  assert.equal(p.run("WHO_LAST.has('192.0.2.9')"), false);
+});
+
+test('a finding with many names shows the first few, and no name can not be probed', () => {
+  const src = readFileSync(new URL('logs.js', STATIC), 'utf8');
+  assert.match(src, /STANDALONE \|\| n\.name === NO_SNI \? ''/);
+  assert.match(src, /<details class="lg-fmore">/);
+  assert.match(readFileSync(new URL('style.css', STATIC), 'utf8'), /\.lg-finding > div \{ flex: 1 1 0; min-width: 0;/);
 });

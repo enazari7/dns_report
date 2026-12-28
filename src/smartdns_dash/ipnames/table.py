@@ -19,6 +19,7 @@ import ipaddress
 import json
 import os
 import sqlite3
+import time
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 
@@ -72,6 +73,11 @@ class Had:
 
 
 FOR_EVER = 1 << 40
+WORDS_S = 30
+# "Certain", but not written down: who it was follows from what is around it.
+INFERRED = "inferred"
+GAP_S = 3600                # so long an address may be between two times of one
+EDGE_S = 300                # so much of a time asked for may be without a user
 
 
 def _merge(rows: list[tuple[int, int | None, str]]) -> list[tuple]:
@@ -96,9 +102,15 @@ class Times:
     An end may be the second in which the next one begins, or the one before
     it. In a second that both name, it is the new one's; and of two that
     begin in it, the one's that goes on. `last` has the last second that is
-    each one's own."""
+    each one's own.
 
-    def __init__(self, rows: Iterable[tuple[int, int | None, str]]):
+    `infer`: nobody without an assignment gets through to this server. Then a
+    short time without one belongs to the user before and after it, if that is
+    the same one."""
+
+    def __init__(self, rows: Iterable[tuple[int, int | None, str]],
+                 infer: bool = False):
+        self.infer = infer
         self.rows = _merge(list(rows))
         self.starts = [r[0] for r in self.rows]
         begins: dict[int, list[tuple]] = {}
@@ -120,17 +132,74 @@ class Times:
             i -= 1
         return out[::-1]
 
-    def whose(self, t0: int, t1: int) -> tuple[list[str], bool]:
-        """The users that had it from `t0` to `t1`, both included; and is it
-        certain: one user, for all of that time."""
-        here = [self.rows[i] for i in self.within(t0, t1)]
-        return list(dict.fromkeys(r[2] for r in here)), (
-            len(here) == 1 and here[0][0] <= t0
-            and (here[0][1] is None or here[0][1] >= t1))
+    def _before(self, j: int, t: int) -> int | None:
+        """Of the first `j` rows the one that ended last before `t`."""
+        best = None
+        for i in range(j - 1, -1, -1):
+            if best is not None and self.last[best] >= self.latest[i]:
+                break
+            if self.starts[i] <= self.last[i] < t and (
+                    best is None or self.last[i] > self.last[best]):
+                best = i
+        return best
 
-    def at(self, t0: int, t1: int) -> tuple[list[Had], bool]:
+    def _around(self, t0: int, t1: int) -> list[int]:
+        """Of a time that is not one user's as a whole: the rows that say
+        whose it is all the same, or none. Every part of it without a user
+        has to lie between two times of that one, not more than GAP_S from
+        each other; or, at its beginning or end, be short, with nobody else
+        within GAP_S beyond it."""
+        here = self.within(t0, t1)
+        mine = {self.rows[i][2] for i in here}
+        if len(mine) > 1:
+            return []
+        out, at = set(here), t0
+        for i in [*here, None]:
+            # The part before this row, or after the last one.
+            until = t1 if i is None else self.starts[i] - 1
+            if at <= until:
+                j = bisect.bisect_right(self.starts, until)
+                near, times = [], []
+                k = self._before(j, at)
+                if k is not None:
+                    times.append((self.last[k], at - self.last[k]))
+                if j < len(self.rows):
+                    times.append((self.starts[j], self.starts[j] - until))
+                for t, far in times:
+                    rows = self.within(t, t)
+                    near.append(({self.rows[r][2] for r in rows}, far, rows))
+                if (len(near) == 2 and near[0][0] == near[1][0]
+                        and len(near[0][0]) == 1
+                        and times[1][0] - times[0][0] - 1 <= GAP_S):
+                    mine |= near[0][0]
+                    out.update(near[0][2], near[1][2])
+                elif not here or until - at >= EDGE_S or any(
+                        users != mine and far <= GAP_S
+                        for users, far, _rows in near):
+                    return []
+            if i is not None:
+                at = max(at, self.last[i] + 1)
+        return sorted(out) if len(mine) == 1 else []
+
+    def _which(self, t0: int, t1: int) -> tuple[list[int], bool | str]:
+        here = self.within(t0, t1)
+        if len(here) == 1:
+            start, end, _user = self.rows[here[0]]
+            if start <= t0 and (end is None or end >= t1):
+                return here, True
+        around = self._around(t0, t1) if self.infer else []
+        return (around, INFERRED) if around else (here, False)
+
+    def whose(self, t0: int, t1: int) -> tuple[list[str], bool | str]:
+        """The users that had it from `t0` to `t1`, both included; and is it
+        certain: one user, for all of that time, or INFERRED."""
+        here, sure = self._which(t0, t1)
+        return list(dict.fromkeys(self.rows[i][2] for i in here)), sure
+
+    def at(self, t0: int, t1: int) -> tuple[list[Had], bool | str]:
         """The same with the times of each."""
-        here = [self.rows[i] for i in self.within(t0, t1)]
+        which, sure = self._which(t0, t1)
+        here = [self.rows[i] for i in which]
         out, latest = [], -1            # the latest end before this one
         for i, (start, end, user) in enumerate(here):
             until = FOR_EVER if end is None else end
@@ -138,11 +207,11 @@ class Times:
                 x[0] < until for x in here[i + 1:i + 2])
             latest = max(latest, until)
             out.append(Had(user, start, end, shared))
-        return out, self.whose(t0, t1)[1]
+        return out, sure
 
 
 def judge(rows: list[tuple[int, int | None, str]], t0: int, t1: int
-          ) -> tuple[list[Had], bool]:
+          ) -> tuple[list[Had], bool | str]:
     """Times.at(), for one question."""
     return Times(rows).at(t0, t1)
 
@@ -165,8 +234,13 @@ def _shown(db: sqlite3.Connection) -> str:
 
 
 class Table:
-    def __init__(self, path: str):
-        self.path = path
+    def __init__(self, path: str, infer: bool = False):
+        self.path, self.infer = path, infer     # see Times
+        self._words: tuple[float, list[str]] | None = None
+
+    def times(self, rows: Iterable[tuple[int, int | None, str]] = ()
+              ) -> Times:
+        return Times(rows, self.infer)
 
     # -- reading -------------------------------------------------------
     @contextlib.contextmanager
@@ -184,13 +258,13 @@ class Table:
                 db.close()
 
     def who(self, asks: list[tuple[str, int, int]]
-            ) -> list[tuple[list[Had], bool]]:
+            ) -> list[tuple[list[Had], bool | str]]:
         """For each (address, from, to) as judge(). All that is asked of one
         address is one reading."""
         by_ip: dict[str, list[int]] = {}
         for i, (ip, _t0, _t1) in enumerate(asks):
             by_ip.setdefault(ip, []).append(i)
-        out: list[tuple[list[Had], bool]] = [([], False)] * len(asks)
+        out: list[tuple[list[Had], bool | str]] = [([], False)] * len(asks)
         with self._reading() as db:
             if db is None:
                 return out
@@ -201,7 +275,7 @@ class Table:
                 except (sqlite3.Error, ValueError):
                     continue
                 if rows:
-                    times = Times(rows)
+                    times = self.times(rows)
                     for i in of:
                         out[i] = times.at(asks[i][1], asks[i][2])
         return out
@@ -235,7 +309,7 @@ class Table:
                             (start, end, users[user]))
             except sqlite3.Error:
                 return {}
-        return {str(ipaddress.ip_address(ip)): Times(r)
+        return {str(ipaddress.ip_address(ip)): self.times(r)
                 for ip, r in rows.items()}
 
     @contextlib.contextmanager
@@ -250,12 +324,14 @@ class Table:
                     if db:
                         with contextlib.suppress(sqlite3.Error, ValueError):
                             rows = self._known(db, ip, t0, t1)
-                    got[ip] = Times(rows)
+                    got[ip] = self.times(rows)
                 return got[ip]
             yield of
 
-    @staticmethod
-    def _known(db: sqlite3.Connection, ip: str, t0: int, t1: int) -> list:
+    def _known(self, db: sqlite3.Connection, ip: str, t0: int, t1: int
+               ) -> list:
+        more = GAP_S if self.infer else 0
+        t0, t1 = t0 - more, t1 + more
         return db.execute(
             "SELECT start, end, name FROM spans JOIN users ON users.id = "
             "spans.user WHERE ip = ? AND start <= ? AND (end IS NULL OR "
@@ -314,6 +390,19 @@ class Table:
                 if row and row[0] and row[0] != user:
                     out[user] = row[0]
         return out
+
+    def all_words(self) -> list[str]:
+        """Every name, and what else those users are called. Read again
+        after half a minute."""
+        now = time.monotonic()
+        if self._words is None or now - self._words[0] > WORDS_S:
+            got: set[str] = set()
+            with self._reading() as db, contextlib.suppress(sqlite3.Error):
+                for row in db.execute(f"SELECT name, {_shown(db)} FROM users"
+                                      ) if db else ():
+                    got.update(w for w in row if w)
+            self._words = (now, sorted(got))
+        return self._words[1]
 
     def any(self) -> bool:
         with self._reading() as db, contextlib.suppress(sqlite3.Error):

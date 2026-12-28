@@ -565,10 +565,17 @@ seeing addresses.
 - One click on a user shows the address of that row and copies it.
 - An address without a known user stays an address. One that is not certain has a `?`, and in
   lists it goes to the row "Not certain", never to somebody by a guess. The history counts in
-  steps of five minutes and a connection when it ends, so what an address did in the hour after
-  it changed hands is in that row. The log knows the second: there an address that changed hands
+  steps of five minutes and a connection when it ends, so what an address did in the two hours
+  and a quarter after it changed hands is in that row: so late the kernel gives up a connection
+  whose user is gone (since 1.14.1; one hour before, which gave some to the wrong user). The log knows the second: there an address that changed hands
   is split by its rows, of the hundred biggest of them in a day. While the other system is not heard for more than 10 minutes, rows keep
   their names with the age of these, and what came in since then is "Not certain", too.
+- Since 1.14.1 a time without an assignment is that of the user before and after it, if that is
+  the same one, nobody else is known in between and it is not longer than an hour; so are up to
+  five minutes at the edge of what is asked. Such a name has a small `≈`, in the CSV
+  `(inferred)`. This holds where the firewall lets an address in only while it is assigned to a
+  user. Where anybody may use the server, set `only_assigned = false` in `[names]` and restart
+  the dashboard: such times are "Not certain" again.
 - A user who gets another address is followed there after the next fetch, so within about a minute.
 - Users are known in full since the first end of an assignment that the other system has kept:
   older rows mostly show addresses, and a search that goes back further says so.

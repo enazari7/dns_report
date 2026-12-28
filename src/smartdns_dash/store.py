@@ -156,6 +156,8 @@ CREATE TABLE IF NOT EXISTS traffic (
     problems    INTEGER NOT NULL DEFAULT 0,
     from_origin INTEGER NOT NULL DEFAULT 0,
     to_origin   INTEGER NOT NULL DEFAULT 0,
+    -- Opened and never used, and in none of the other numbers. Since 1.14.1.
+    unused      INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (bucket, client_ip)
 );
 CREATE INDEX IF NOT EXISTS traffic_bucket ON traffic(bucket DESC);
@@ -226,6 +228,9 @@ LOG_POSITION = "log_position"
 READ_BACK = "traffic_read_back"
 # Of the traffic before this time some was thrown away, for its age.
 THROWN_AWAY = "traffic_thrown_away"
+# From this time on connections that were opened and never used are counted
+# apart. Not there: since the first row.
+UNUSED_SINCE = "traffic_unused_since"
 
 # What fails now and then (a locked file, a full disk that was cleared) is said
 # in the journal; the history is called unreadable once the same thing has
@@ -422,6 +427,17 @@ class Store:
                     if f not in cols:
                         conn.execute(
                             f"ALTER TABLE {table} ADD COLUMN {f} REAL")
+            # New in 1.14.1. Of the rows before it nobody can tell which of
+            # the failed connections were only never used: they stay as they
+            # are, and the page says from when on it is known.
+            if "unused" not in {r["name"] for r in conn.execute(
+                    "PRAGMA table_info(traffic)")}:
+                conn.execute("ALTER TABLE traffic ADD COLUMN "
+                             "unused INTEGER NOT NULL DEFAULT 0")
+                if conn.execute("SELECT 1 FROM traffic LIMIT 1").fetchone():
+                    conn.execute(
+                        "INSERT OR REPLACE INTO meta(key, value) "
+                        "VALUES (?, ?)", (UNUSED_SINCE, str(time.time())))
             # New in 1.5.3: what the source looked at when it last found it.
             if "observed" not in have:
                 conn.execute("ALTER TABLE events ADD COLUMN "
@@ -1398,7 +1414,10 @@ class Store:
             to = int(r.get("to_origin") or 0)
 
             k = (bucket, r.get("client_ip") or "?")
-            acc = by_client.setdefault(k, [0, 0, 0, 0])
+            acc = by_client.setdefault(k, [0, 0, 0, 0, 0])
+            if r.get("unused"):
+                acc[4] += 1             # and it has no name to count it by
+                continue
             acc[0] += 1
             acc[1] += problem
             acc[2] += fo
@@ -1420,12 +1439,14 @@ class Store:
             with self._lock, self._conn:        # one transaction
                 self._conn.executemany(
                     "INSERT INTO traffic(bucket, client_ip, conns, problems, "
-                    "from_origin, to_origin) VALUES (?, ?, ?, ?, ?, ?) "
+                    "from_origin, to_origin, unused) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?) "
                     "ON CONFLICT(bucket, client_ip) DO UPDATE SET "
                     "  conns = conns + excluded.conns, "
                     "  problems = problems + excluded.problems, "
                     "  from_origin = from_origin + excluded.from_origin, "
-                    "  to_origin = to_origin + excluded.to_origin",
+                    "  to_origin = to_origin + excluded.to_origin, "
+                    "  unused = unused + excluded.unused",
                     [(b, c, *v) for (b, c), v in by_client.items()])
                 self._conn.executemany(
                     "INSERT INTO sni_traffic(bucket, sni, conns, problems, "
@@ -1483,13 +1504,15 @@ class Store:
                     * BUCKET_SECONDS)
         if client_ip:
             rows = self._read(
-                "SELECT bucket, conns, problems, from_origin, to_origin "
+                "SELECT bucket, conns, problems, from_origin, to_origin, "
+                "unused "
                 "FROM traffic WHERE bucket >= ? AND client_ip = ? "
                 "ORDER BY bucket", (since, client_ip))
         else:
             rows = self._read(
                 "SELECT bucket, SUM(conns) AS conns, SUM(problems) AS problems,"
-                " SUM(from_origin) AS from_origin, SUM(to_origin) AS to_origin "
+                " SUM(from_origin) AS from_origin, SUM(to_origin) AS to_origin,"
+                " SUM(unused) AS unused "
                 "FROM traffic WHERE bucket >= ? GROUP BY bucket "
                 "ORDER BY bucket", (since,))
         return rows
@@ -1502,6 +1525,7 @@ class Store:
             "SUM(from_origin) AS from_origin, SUM(to_origin) AS to_origin, "
             "MAX(bucket) AS last_bucket "
             "FROM traffic WHERE bucket >= ? GROUP BY client_ip "
+            "HAVING SUM(conns) > 0 "
             "ORDER BY (SUM(from_origin) + SUM(to_origin)) DESC LIMIT ?",
             (since, int(limit)))
 
@@ -1538,7 +1562,7 @@ class Store:
                 "problems, SUM(t.from_origin) AS from_origin, "
                 "SUM(t.to_origin) AS to_origin FROM temp.piece p CROSS JOIN "
                 "traffic t ON t.client_ip = p.ip AND t.bucket >= p.a AND "
-                "t.bucket < p.b GROUP BY p.n")
+                "t.bucket < p.b GROUP BY p.n HAVING SUM(t.conns) > 0")
 
     # The same between two times, for /api/v1. The first bucket is the one
     # that `t0` is in, the last the one before `t1`.
@@ -1569,7 +1593,7 @@ class Store:
             "SUM(from_origin) AS from_origin, SUM(to_origin) AS to_origin, "
             "MAX(bucket) AS last_bucket "
             "FROM traffic WHERE bucket >= ? AND bucket < ? GROUP BY client_ip "
-            f"ORDER BY {self.CLIENTS_BY[by]} DESC, client_ip LIMIT ?",
+            f"HAVING SUM(conns) > 0 ORDER BY {self.CLIENTS_BY[by]} DESC, client_ip LIMIT ?",
             (since, t1, int(limit)))
 
     def events_changed(self, since: float, limit: int,
@@ -1599,18 +1623,41 @@ class Store:
 
     def problem_rate(self, minutes: float = 15) -> dict:
         """Share of connections flagged as a problem in the recent window.
-        Used by the alert rules."""
+        Used by the alert rules. `unused`: beside `conns`, not of them."""
         since = int((time.time() - minutes * 60) // BUCKET_SECONDS
                     * BUCKET_SECONDS)
         rows = self._read(
-            "SELECT SUM(conns) AS conns, SUM(problems) AS problems "
-            "FROM traffic WHERE bucket >= ?", (since,))
-        if not rows or not rows[0].get("conns"):
-            return {"conns": 0, "problems": 0, "rate": 0.0}
-        conns = rows[0]["conns"] or 0
-        problems = rows[0]["problems"] or 0
+            "SELECT SUM(conns) AS conns, SUM(problems) AS problems, "
+            "SUM(unused) AS unused FROM traffic WHERE bucket >= ?", (since,))
+        got = rows[0] if rows else {}
+        conns, problems = got.get("conns") or 0, got.get("problems") or 0
         return {"conns": conns, "problems": problems,
-                "rate": (problems / conns) if conns else 0.0}
+                "rate": (problems / conns) if conns else 0.0,
+                "unused": got.get("unused") or 0}
+
+    def failing(self, minutes: float = 15) -> dict:
+        """Is it the server, or one device? Of how many clients connections
+        failed in the recent window, how many names could not be reached, and
+        the worst of these."""
+        since = int((time.time() - minutes * 60) // BUCKET_SECONDS
+                    * BUCKET_SECONDS)
+        clients = self._read(
+            "SELECT COUNT(DISTINCT client_ip) AS n FROM traffic "
+            "WHERE bucket >= ? AND problems > 0", (since,))
+        names = self._read(
+            "SELECT COUNT(DISTINCT sni) AS n FROM sni_traffic "
+            "WHERE bucket >= ? AND problems > 0 AND sni != '(none)'",
+            (since,))
+        return {"clients": clients[0]["n"] if clients else 0,
+                "names": names[0]["n"] if names else 0,
+                "worst": self.failing_snis(minutes, 3)}
+
+    def unused_since(self) -> float | None:
+        """See UNUSED_SINCE; None: it holds for all that is there."""
+        try:
+            return float(self.get_meta(UNUSED_SINCE) or 0) or None
+        except ValueError:
+            return None
 
     def failing_snis(self, minutes: float = 15, limit: int = 8) -> list[dict]:
         """Destinations with failed connections in the recent window, most

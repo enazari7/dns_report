@@ -7,6 +7,8 @@ and a couple of tests below pin that intent so it cannot quietly drift into one.
 from __future__ import annotations
 
 import json
+import re
+import sqlite3
 import time
 
 import pytest
@@ -195,7 +197,7 @@ def test_states_the_poll_sees_again_are_one_occurrence(store):
         "identity": {"mismatch": i18n.M("not ours", "مال ما نیست")},
         "domains": {"error": "cannot read", "mtime": None},
     }
-    got = _occurrences(store, status, rate={"conns": 100, "rate": 0.5})
+    got = _occurrences(store, status, rate={**MANY, "conns": 100, "rate": 0.5})
     assert got == {"dnsdist:dns": 1, "log:sniproxy": 1,
                    "identity:public_ip": 1, "domains:unreadable": 1,
                    "traffic:problem_rate": 1}
@@ -450,18 +452,105 @@ def test_not_stale_produces_nothing():
     assert alerts.rule_config_stale({"staleness": {"stale": False}}) == []
 
 
+MANY = {"clients": 3, "names": 2, "worst": [
+    {"sni": "a.example", "problems": 31}, {"sni": "(none)", "problems": 5},
+    {"sni": "b<b>.example", "problems": 4}]}
+
+
+@pytest.mark.parametrize("clients, names, said", [
+    (3, 2, True), (2, 9, False), (90, 1, False), (0, 0, False)])
+def test_one_broken_client_is_not_a_broken_server(clients, names, said):
+    got = {**MANY, "conns": 35, "rate": 0.8, "clients": clients,
+           "names": names}
+    assert bool(alerts.rule_problem_rate(got)) == said
+    assert alerts.rule_problem_rate({**got, "clients": 1, "names": 0},
+                                    min_clients=1, min_names=0)
+
+
+def test_the_warning_says_which_names_and_of_how_many_clients():
+    """And a name that no site has is not quoted."""
+    f, = alerts.rule_problem_rate({**MANY, "conns": 100, "rate": 0.4})
+    assert f.detail["en"] == (
+        "40% of the last 100 proxied connections failed, of 3 different "
+        "clients. Most of them: a.example (31), without a name (5).")
+    for part in ("۴۰٪", "۳ کلاینت", "\u2066a.example\u2069 (۳۱)",
+                 "بدون نام (۵)"):
+        assert part in f.detail["fa"]
+
+
+def never_used(n, ip="198.51.100.1", now=None):
+    return [{"ts": now or time.time(), "client_ip": ip, "sni": "",
+             "from_origin": 0, "to_origin": 0, "problem": False,
+             "unused": True}] * n
+
+
+def test_connections_that_were_never_used_are_counted_apart(store):
+    """The night of a real server: 825 of 864 "failed" ones."""
+    now = time.time()
+    rows = never_used(825, now=now)
+    for i in range(136):
+        rows.append({"ts": now, "client_ip": f"198.51.100.{i % 9 + 1}",
+                     "sni": f"s{i % 5}.example", "from_origin": 9,
+                     "to_origin": 1, "problem": i < 4})
+    store.add_traffic(rows + never_used(3, "198.51.100.200", now))
+    rate = store.problem_rate(minutes=60)
+    assert (rate["conns"], rate["problems"], rate["unused"]) == (136, 4, 828)
+    assert store.traffic_series(1)[0]["conns"] == 136
+    assert store.traffic_series(1)[0]["unused"] == 828
+    assert sum(r["conns"] for r in store.top_snis(1)) == 136
+    assert "(none)" not in {r["sni"] for r in store.failing_snis(60)}
+    got = {r["client_ip"]: r["conns"] for r in store.top_talkers(1)}
+    assert sum(got.values()) == 136 and "198.51.100.200" not in got
+    got = store.failing(60)
+    assert (got["clients"], got["names"]) == (4, 4)
+    assert [w["problems"] for w in got["worst"]] == [1, 1, 1]
+
+
+def test_a_history_of_before_stays_as_it_is(tmp_path):
+    """Nobody can tell there which of the failed were only never used. Since
+    when it is known stands beside it; and 1.14.0 goes on writing."""
+    path = str(tmp_path / "h.db")
+    s = Store(path)
+    assert s.unused_since() is None             # a new one: all of it
+    s.close()
+    db = sqlite3.connect(path)
+    with db:
+        db.execute("ALTER TABLE traffic DROP COLUMN unused")
+        b = int(time.time() // BUCKET_SECONDS * BUCKET_SECONDS)
+        older = ("INSERT INTO traffic(bucket, client_ip, conns, problems, "
+                 "from_origin, to_origin) VALUES (?, ?, 9, 7, 0, 0)")
+        db.execute(older, (b, "198.51.100.1"))
+    db.close()
+    s = Store(path)
+    at = s.unused_since()
+    assert abs(at - time.time()) < 60
+    assert s.problem_rate(15)["problems"] == 7
+    s.add_traffic(never_used(5))
+    assert s.problem_rate(15) == {"conns": 9, "problems": 7, "rate": 7 / 9,
+                                  "unused": 5}
+    s.close()
+    db = sqlite3.connect(path)
+    with db:
+        db.execute(older, (b, "198.51.100.2"))
+    db.close()
+    s = Store(path)
+    assert s.unused_since() == at
+    assert s.problem_rate(15)["conns"] == 18
+    s.close()
+
+
 def test_problem_rate_needs_a_minimum_sample():
     """Two failures out of three at 4am is noise, not an incident."""
-    assert alerts.rule_problem_rate({"conns": 3, "rate": 0.66}) == []
-    hit = alerts.rule_problem_rate({"conns": 100, "rate": 0.4})
+    assert alerts.rule_problem_rate({**MANY, "conns": 3, "rate": 0.66}) == []
+    hit = alerts.rule_problem_rate({**MANY, "conns": 100, "rate": 0.4})
     assert len(hit) == 1
     assert "40%" in hit[0].detail["en"]
 
 
 def test_problem_rate_respects_the_threshold():
-    assert alerts.rule_problem_rate({"conns": 100, "rate": 0.1},
+    assert alerts.rule_problem_rate({**MANY, "conns": 100, "rate": 0.1},
                                     threshold=0.25) == []
-    assert alerts.rule_problem_rate({"conns": 100, "rate": 0.1},
+    assert alerts.rule_problem_rate({**MANY, "conns": 100, "rate": 0.1},
                                     threshold=0.05)
 
 
@@ -961,3 +1050,64 @@ def test_the_samples_follow_the_same_guard(clocked, store, monkeypatch):
         clock[1] += 60
         s.sample()
     assert asked == [True, False, False]
+
+
+def test_numbers_and_lengths_of_time_in_persian_texts():
+    from smartdns_dash import i18n
+    assert [i18n.fa(x) for x in (12, 1.5, "2.3", "-0.5")] == [
+        "۱۲", "۱٫۵", "۲٫۳", "-۰٫۵"]
+    # What is no number keeps its points.
+    assert [i18n.fa(x) for x in ("192.0.2.9", "1.14.1", "12:30")] == [
+        "۱۹۲.۰.۲.۹", "۱.۱۴.۱", "۱۲:۳۰"]
+    assert [i18n.lasted(s)["en"] for s in (
+        5, 60, 300, 7200, 9000, 8059 * 60, 86400 * 30)] == [
+        "1 minute", "1 minute", "5 minutes", "2 hours", "2.5 hours",
+        "5.6 days", "30 days"]
+    assert i18n.lasted(8059 * 60)["fa"] == "۵٫۶ روز"
+
+
+def test_no_persian_text_has_a_bare_number():
+    """What is counted goes through i18n.fa(): its name says so here."""
+    import ast
+    import pathlib
+
+    import smartdns_dash
+    root = pathlib.Path(smartdns_dash.__file__).parent
+    bare = []
+    for path in root.rglob("*.py"):
+        if "demo" in path.parts:
+            continue
+        for n in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(n, ast.JoinedStr) and any(
+                    isinstance(v, ast.Constant) and "\u0600" <= max(
+                        str(v.value), default="") <= "\u06ff"
+                    for v in n.values):
+                bare += [(path.name, n.lineno, ast.unparse(v.value))
+                         for v in n.values if isinstance(v, ast.FormattedValue)
+                         and re.fullmatch(
+                             r"len\(.*\)|n|n_\w+|\w*count|mins|hours|total|"
+                             r"failed|(?!.*\bfa\().*percent.*", ast.unparse(v.value))]
+    assert bare == []
+
+
+def test_the_new_limits_are_read_and_checked(deployment):
+    import pathlib
+
+    from smartdns_dash import settings
+    from smartdns_dash.config import ConfigError, load
+    p = pathlib.Path(deployment.config)
+    cfg = load(str(p))
+    assert (cfg.alerts_problem_clients, cfg.alerts_problem_names,
+            cfg.names_only_assigned) == (3, 2, True)
+    text = p.read_text()
+    for section, key, value in (("alerts", "problem_clients", "5"),
+                                ("alerts", "problem_names", "0"),
+                                ("names", "only_assigned", "false")):
+        text = settings.set_ini(text, section, key, value)
+    p.write_text(text)
+    cfg = load(str(p))
+    assert (cfg.alerts_problem_clients, cfg.alerts_problem_names,
+            cfg.names_only_assigned) == (5, 0, False)
+    p.write_text(settings.set_ini(text, "alerts", "problem_clients", "0"))
+    with pytest.raises(ConfigError):
+        load(str(p))

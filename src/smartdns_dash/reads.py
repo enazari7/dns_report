@@ -129,6 +129,7 @@ class Reads:
                {"top_clients": store.top_talkers(hours)}),
             "top_snis": store.top_snis(hours),
             "problem_rate": store.problem_rate(minutes=hours * 60),
+            "unused_since": store.unused_since(),
             "disclaimer": i18n.NOT_ACCOUNTING,
         }
 

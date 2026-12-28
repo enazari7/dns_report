@@ -132,7 +132,13 @@ def parse_line(line: str, source: str = "") -> dict | None:
     else:
         rec["from_origin"] = rx_a
         rec["to_origin"] = tx_a
-    rec["problem"] = origin_failed or rec["no_sni"]
+    # Browsers open connections in advance, and some they never use: no name
+    # came and not a byte. The line has two numbers each way, what went on and
+    # what came in; a client that sent something without a name has only the
+    # second. Such a line comes when the connection ends, which is hours later
+    # where the device is gone and the kernel finds that out.
+    rec["unused"] = rec["no_sni"] and not (tx_a or tx_b or rx_a or rx_b)
+    rec["problem"] = (origin_failed or rec["no_sni"]) and not rec["unused"]
     return rec
 
 
@@ -1286,7 +1292,7 @@ def selftest(paths: Iterable[str]) -> int:
         extra = ""
         if r:
             extra = (f"origin={r['origin_ip']} sni={r['sni']!r} "
-                     f"problem={r['problem']}")
+                     f"problem={r['problem']} unused={r['unused']}")
         print(f"  {label:12} {status:5} {extra}")
 
     rc = 0

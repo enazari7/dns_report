@@ -50,7 +50,8 @@ class Names:
     def __init__(self, cfg: Config, ask: Callable | None = None):
         self.cfg, self._ask = cfg, ask
         self.file = systems.kept(cfg.path)
-        self.table = table.Table(table.path_of(cfg.history_path))
+        self.table = table.Table(table.path_of(cfg.history_path),
+                                 cfg.names_only_assigned)
         self.stopping = False
         self._busy = threading.Lock()       # one round, or the deleting
         self._next = 0.0                    # monotonic
@@ -71,6 +72,11 @@ class Names:
         it = self.on()
         return bool(it) and (role in ("operator", "logs")
                              or role == "viewer" and it["viewers"])
+
+    def not_for_viewers(self) -> list[str]:
+        """The names, while viewers may not see them: also of a system that
+        is off or was taken away, for as long as they are stored."""
+        return [] if self.seen_by("viewer") else self.table.all_words()
 
     def _source(self, it: dict) -> adapter.IpAssignmentsV1:
         return adapter.KINDS[it["kind"]](it["url"], it["token"], it["pin"],
@@ -228,10 +234,10 @@ class Names:
                 else 0)
 
     def who(self, asks: list[tuple[str, int, int]], role: str
-            ) -> list[tuple[list[table.Had], bool]]:
+            ) -> list[tuple[list[table.Had], bool | str]]:
         """table.who() for a role that may see them. While a part of the
         past is still coming in, an end may be missing: nothing is said."""
-        none: tuple[list[table.Had], bool] = ([], False)
+        none: tuple[list[table.Had], bool | str] = ([], False)
         if not self.seen_by(role) or self.brief()["loading"]:
             return [none] * len(asks)
         first = self.since(role)

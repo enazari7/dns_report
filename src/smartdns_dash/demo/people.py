@@ -77,6 +77,12 @@ class Panel:
             elif i == COMPLAINT_IP:             # in the middle of the trouble
                 give(ip, t, now - 1980)
                 give(ip, now - 1920, None)
+            elif i % 3 == 1:                    # registers again and again
+                who = give(ip, t, now - 20 * 3600)
+                for h, gap in ((20, 23), (13, 6), (7, 190), (3, 41)):
+                    after = {20: 13, 13: 7, 7: 3}.get(h)
+                    give(ip, now - h * 3600 + gap,
+                         after and now - after * 3600, who)
             else:
                 give(ip, t, None)
         for i in range(len(CLIENTS), len(CLIENTS) + 40):

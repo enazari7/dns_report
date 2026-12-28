@@ -57,7 +57,8 @@ def whose(names: Names, role: str, user: str, t0: int, t1: int
     if not names.seen_by(role):
         raise BadQuery("User names are not set up here.",
                        "نام کاربرها اینجا تنظیم نشده است.")
-    got = names.find(user, t0, t1, role, MOST_SEARCHED)
+    gap = table.GAP_S if names.table.infer else 0
+    got = names.find(user, t0 - gap, t1, role, MOST_SEARCHED)
     if not got["user"]:
         raise BadQuery(
             "More than one user has this in the name: choose one."
@@ -65,17 +66,17 @@ def whose(names: Names, role: str, user: str, t0: int, t1: int
             "نام بیش از یک کاربر این را دارد: یکی را انتخاب کن."
             if got["users"] else "چنین کاربری اینجا شناخته نیست.")
     # What is known of each address, read once and not for each row.
-    known = {ip: table.Times(rows) for ip, rows in names.table.rows_of(
+    known = {ip: names.table.times(rows) for ip, rows in names.table.rows_of(
         {s["ip"] for s in got["spans"]}, t0 - 60, t1 + 60).items()}
-    nobody, how = table.Times([]), names.brief()
+    nobody, how = names.table.times(), names.brief()
     certain = names.certain_to()
 
     def judge(row: dict) -> tuple[bool, bool]:
         a, b = row_times(row)
         users, sure = known.get(row["ip"], nobody).whose(a, b)
-        return got["user"] in users, sure and a <= certain
+        return got["user"] in users, bool(sure) and a <= certain
     return reads.Whose(got["user"], got["spans"], judge, got["spans_more"],
-                       how["since"], how["first"])
+                       how["since"], how["first"], gap)
 
 
 def whom(names: Names, role: str) -> Whom | None:
@@ -97,10 +98,11 @@ def whom(names: Names, role: str) -> Whom | None:
     return asking
 
 
-def said(had: list[table.Had], sure: bool) -> str:
+def said(had: list[table.Had], sure: bool | str) -> str:
     """As text, for the CSV."""
     users = list(dict.fromkeys(h.user for h in had))
-    return users[0] if sure else (
+    return users[0] + (" (inferred)" if sure == table.INFERRED else ""
+                       ) if sure else (
         f"{' | '.join(users)} (not certain)" if users else "")
 
 
@@ -114,7 +116,7 @@ def column(names: Names, role: str
         certain = names.certain_to()
         got = names.who([(ip, *row_times({"t": t, "kind": kind}))
                          for t, ip, kind, *_ in rows], role)
-        return [said(had, sure and row[0] <= certain)
+        return [said(had, row[0] <= certain and sure)
                 for row, (had, sure) in zip(rows, got, strict=True)]
     return users
 
@@ -211,16 +213,18 @@ def traffic(state: AppState, user: str, hours: float, role: str) -> dict:
         ips, t0 - shares.CARRY_S, int(now) + step)
     certain = state.names.certain_to()
     steps: dict[int, dict] = {}
-    clients = []
+    clients, unused = [], 0
     for ip in ips:
         mine = dict.fromkeys(PARTS, 0)
-        whose = shares.pieces(table.Times(known.get(ip, [])), t0, int(now),
+        whose = shares.pieces(state.names.table.times(known.get(ip, [])),
+                              t0, int(now),
                               step, certain)
         starts = [a for a, _b, _user in whose]
         for r in state.store.traffic_series(hours, ip):
             i = bisect.bisect_right(starts, r["bucket"]) - 1
             if i < 0 or whose[i][2] != found["user"]:
                 continue
+            unused += r["unused"] or 0
             at = steps.setdefault(r["bucket"], {
                 "bucket": r["bucket"], **dict.fromkeys(PARTS, 0)})
             for k in PARTS:
@@ -236,7 +240,9 @@ def traffic(state: AppState, user: str, hours: float, role: str) -> dict:
         "down": state.store.traffic_pauses(now - hours * 3600, now),
         "top_clients": clients, "top_snis": [],
         "problem_rate": {"conns": conns, "problems": bad,
-                         "rate": bad / conns if conns else 0.0}}
+                         "rate": bad / conns if conns else 0.0,
+                         "unused": unused},
+        "unused_since": state.store.unused_since()}
 
 
 def _asked(items: object) -> list[tuple[str, int, int]]:
@@ -319,7 +325,8 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
             return {"names": how, **({"called": names.table.called(
                 h.user for had, _ in who for h in had)}
                 if how["first"] else {}), "who": [
-                {"sure": sure, "more": len(had) > MOST_SHOWN,
+                {"sure": bool(sure), "inferred": sure == table.INFERRED,
+                 "more": len(had) > MOST_SHOWN,
                  "had": [{"user": h.user, "start": h.start, "end": h.end,
                           "shared": h.shared} for h in had[:MOST_SHOWN]]}
                 for had, sure in who]}

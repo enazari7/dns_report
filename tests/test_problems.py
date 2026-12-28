@@ -410,6 +410,8 @@ def test_few_connections_after_the_work_do_not_end_a_problem(
     monkeypatch.setattr(dash.store, "problem_rate", lambda minutes: {
         "conns": int(minutes * 1.6), "problems": int(minutes * 0.6),
         "rate": 0.35})
+    monkeypatch.setattr(dash.store, "failing", lambda minutes: {
+        "clients": 5, "names": 4, "worst": []})
     dash._alerts_once({})
     assert phone.got == [("proxy failures", "warning")]
     for ago in (30, 660, 1300):

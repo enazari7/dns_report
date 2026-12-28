@@ -21,7 +21,7 @@ import time
 from dataclasses import dataclass, field
 
 from ..config import Config
-from ..i18n import M, Msg
+from ..i18n import M, Msg, fa
 from . import collector, overview, store
 from .capture import CaptureError
 
@@ -88,7 +88,7 @@ def _number(values: dict, key: str, kind: type, lo: float, hi: float):
                       f"{key} باید عدد صحیح باشد.")
     if not lo <= v <= hi:
         raise Refusal(f"{key} must be {lo:g} to {hi:g}.",
-                      f"{key} باید از {lo:g} تا {hi:g} باشد.")
+                      f"{key} باید از {fa(f'{lo:g}')} تا {fa(f'{hi:g}')} باشد.")
     return kind(v)
 
 

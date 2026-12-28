@@ -608,8 +608,9 @@ class AppState:
             e = seen.setdefault(rec["client_ip"], {
                 "client_ip": rec["client_ip"], "count": 0,
                 "last_ts": rec["ts"], "problems": 0, "bytes": 0,
+                "unused": 0,
             })
-            e["count"] += 1
+            e["unused" if rec["unused"] else "count"] += 1
             e["last_ts"] = max(e["last_ts"], rec["ts"])
             e["bytes"] += rec["bytes_tx"] + rec["bytes_rx"]
             if rec["problem"]:
@@ -1274,7 +1275,7 @@ class AppState:
         if not status.get("ts"):
             status = self._status_or_why()
         if self.store.enabled:
-            rate = self.store.problem_rate(minutes=minutes)
+            rate = self._rate(minutes)
             failing = self.store.failing_snis(minutes=minutes)
         else:
             rate, failing = self._recent_failures(minutes)
@@ -1301,11 +1302,22 @@ class AppState:
             **health.assess(findings, rate, self.cfg.staleness_unit),
         }
 
+    def _rate(self, minutes: float) -> dict:
+        """For the rule about failed connections. Whose they were is asked
+        only where there are enough of them."""
+        rate = self.store.problem_rate(minutes=minutes)
+        if (rate["conns"] >= alertmod.MIN_CONNS
+                and rate["rate"] >= self.cfg.alerts_problem_threshold):
+            rate = {**rate, **self.store.failing(minutes=minutes)}
+        return rate
+
     def _findings(self, status: dict, rate: dict) -> list[alertmod.Finding]:
         """Everything that is wrong now, each thing once."""
         findings = alertmod.evaluate(
             status, rate, self.last_peer_diff,
             problem_threshold=self.cfg.alerts_problem_threshold,
+            min_clients=self.cfg.alerts_problem_clients,
+            min_names=self.cfg.alerts_problem_names,
             restarts_per_hour=self.cfg.alerts_restarts,
             planned=self.planned.over(),
             explained=self.list_changes.explain,
@@ -1388,9 +1400,15 @@ class AppState:
         """The same two answers from memory, for when history is disabled."""
         since = time.time() - minutes * 60
         by_sni: dict[str, dict] = {}
+        clients, unused = set(), 0
         for rec in list(self.feed):
             if rec["ts"] < since:
                 continue
+            if rec["unused"]:
+                unused += 1
+                continue
+            if rec["problem"]:
+                clients.add(rec["client_ip"])
             e = by_sni.setdefault(rec["sni"] or "(none)",
                                   {"conns": 0, "problems": 0})
             e["conns"] += 1
@@ -1401,7 +1419,10 @@ class AppState:
             ({"sni": sni, **e} for sni, e in by_sni.items() if e["problems"]),
             key=lambda e: (-e["problems"], e["conns"]))
         return ({"conns": conns, "problems": problems,
-                 "rate": problems / conns if conns else 0.0}, failing[:8])
+                 "rate": problems / conns if conns else 0.0,
+                 "unused": unused, "clients": len(clients),
+                 "names": sum(e["sni"] != "(none)" for e in failing),
+                 "worst": failing[:3]}, failing[:8])
 
     def _alerts_once(self, status: dict) -> None:
         """Evaluate the rules, then reconcile and dispatch.
@@ -1412,8 +1433,7 @@ class AppState:
         try:
             quiet = self.planned.now() is not None
             hold, minutes = self._after_work(quiet)
-            rate = {**self.store.problem_rate(minutes=minutes),
-                    "minutes": minutes}
+            rate = {**self._rate(minutes), "minutes": minutes}
             findings = self._findings(status, rate)
             self.alert_summary = alertmod.reconcile(
                 self.store, findings, role=self.cfg.health_role)
@@ -1461,7 +1481,7 @@ class AppState:
         try:
             if self.store.open_events():
                 alertmod.reconcile(self.store, self._findings(
-                    status, self.store.problem_rate(minutes=15)),
+                    status, self._rate(15)),
                     open_new=False, role=self.cfg.health_role)
             if not self.planned.now():
                 self.webhook.note(self.store.open_events(),
@@ -1817,8 +1837,8 @@ class AppState:
                        f"{d.get('max_percent')}%). Nothing was deleted to make "
                        "room. Free some space, or raise max_disk_percent in "
                        "[activity].",
-                       f"گزارش فعالیت دیگر ثبت نمی‌کند: دیسک {d.get('percent')}٪ "
-                       f"پر است (حد آن {d.get('max_percent')}٪). برای جا باز "
+                       f"گزارش فعالیت دیگر ثبت نمی‌کند: دیسک {i18n.fa(d.get('percent'))}٪ "
+                       f"پر است (حد آن {i18n.fa(d.get('max_percent'))}٪). برای جا باز "
                        "کردن چیزی پاک نشد. کمی جا آزاد کن، یا max_disk_percent "
                        "را در [activity] بالا ببر."))]
         near = d.get("near")
@@ -1845,8 +1865,8 @@ class AppState:
                 "activity:disk", "activity", "warning", subject,
                 i18n.M(f"The disk is {d.get('percent')}% full; the activity "
                        f"log stops recording at {d.get('max_percent')}%.",
-                       f"دیسک {d.get('percent')}٪ پر است؛ گزارش فعالیت در "
-                       f"{d.get('max_percent')}٪ ثبت را متوقف می‌کند."))]
+                       f"دیسک {i18n.fa(d.get('percent'))}٪ پر است؛ گزارش فعالیت در "
+                       f"{i18n.fa(d.get('max_percent'))}٪ ثبت را متوقف می‌کند."))]
         return []
 
     PEER_MOVED_S = 60

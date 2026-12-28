@@ -106,6 +106,8 @@ RING_FILE_BYTES = 4_000_000
 LOG_ROTATE_BYTES = 20_000_000
 NORMAL_FAILURES = 0.05
 TROUBLE_FAILURES = 0.45
+# Beside them, connections that a browser opened and never used.
+NEVER_USED = 0.04
 
 
 # The addresses of the servers in the pretend network are nobody's client:
@@ -171,11 +173,15 @@ class World(threading.Thread):
         roll = rng.random()
         if roll < self.failures / 2:
             # No SNI: sniproxy has nothing to route on.
-            return (f"{head}NONE [] 0/0 bytes tx 0/0 bytes rx "
+            return (f"{head}NONE [] 0/0 bytes tx 0/517 bytes rx "
                     f"0.00{rng.randint(1, 9)} seconds")
         if roll < self.failures:
             return (f"{head}NONE [{host}] 0/0 bytes tx 517/517 bytes rx "
                     f"{rng.uniform(0.5, 5):.3f} seconds")
+        if roll > 1 - NEVER_USED:
+            # Until the kernel notices that nobody is there any more.
+            return (f"{head}NONE [] 0/0 bytes tx 0/0 bytes rx "
+                    f"{rng.uniform(7_880, 8_000):.3f} seconds")
         tx = max(200, int(rng.lognormvariate(math.log(size), 0.7)))
         rx = max(300, int(tx * 0.01) + rng.randint(200, 2500))
         dur = min(600.0, 0.1 + tx / 2_500_000 + rng.expovariate(1.2))
@@ -421,7 +427,8 @@ def seed_history(path: str, allowed: list[str], clients: int, rate: float,
                 got = int(all_bytes * part / shares)
                 by_client.append((bucket, ip, conns,
                                   min(conns, int(conns * fail + rng.random())),
-                                  got, got // 60))
+                                  got, got // 60,
+                                  int(conns * NEVER_USED + rng.random())))
 
     store = Store(path, retention_days=days)       # creates the schema
     db = sqlite3.connect(path, timeout=30)
@@ -431,7 +438,8 @@ def seed_history(path: str, allowed: list[str], clients: int, rate: float,
             "from_origin, to_origin) VALUES (?, ?, ?, ?, ?, ?)", by_sni)
         db.executemany(
             "INSERT INTO traffic(bucket, client_ip, conns, problems, "
-            "from_origin, to_origin) VALUES (?, ?, ?, ?, ?, ?)", by_client)
+            "from_origin, to_origin, unused) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            by_client)
     db.close()
 
     for names, upstream in ((hosts, False), (UNLISTED, True)):
@@ -441,7 +449,10 @@ def seed_history(path: str, allowed: list[str], clients: int, rate: float,
     # Past incidents, worded by the app's own rules.
     down = alerts.rule_services_down({"services": [
         {"unit": "dnsdist", "active_state": "failed", "sub_state": "failed"}]})
-    rate = alerts.rule_problem_rate({"conns": 412, "rate": TROUBLE_FAILURES})
+    rate = alerts.rule_problem_rate({
+        "conns": 412, "rate": TROUBLE_FAILURES, "clients": 9, "names": 6,
+        "worst": [{"sni": h, "problems": n} for (h, _, _), n in zip(
+            hosts, (41, 23, 12), strict=False)]})
     outage = (now - 9.2 * 86400, now - 9.2 * 86400 + 340)
     for findings, (start, end) in ((down, outage), (rate, incident)):
         for f in findings:
@@ -684,6 +695,9 @@ def seed_activity(base: str, allowed: list[str], clients: int,
                     n += 1
                 elif r < 0.63:
                     w.add_conn(t, ip, "", 0, 517, 0.1, 2)
+                    n += 1
+                elif r < 0.65:
+                    w.add_conn(t, ip, "", 0, 0, 7_900 + rng.random() * 90, 3)
                     n += 1
                 else:
                     w.add_dns(t, ip, rng.choice(DIRECT),

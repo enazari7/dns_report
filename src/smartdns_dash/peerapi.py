@@ -206,7 +206,7 @@ def clocks_differ(skew: int) -> Msg:
     return M(f"The clocks of the two servers differ by {skew} seconds (at "
              f"most {WINDOW_S} are allowed). Set both to the right time "
              "(timedatectl set-ntp true) and try again.",
-             f"ساعت دو سرور {skew} ثانیه با هم فرق دارد (حداکثر {WINDOW_S} "
+             f"ساعت دو سرور {fa(skew)} ثانیه با هم فرق دارد (حداکثر {fa(WINDOW_S)} "
              "ثانیه مجاز است). ساعت هر دو را درست کن (timedatectl set-ntp "
              "true) و دوباره امتحان کن.")
 
