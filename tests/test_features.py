@@ -190,7 +190,7 @@ def test_traffic_rollups_from_live_log_lines(client, deployment, log_line, wait_
     with open(deployment.https_log, "a", encoding="utf-8") as fh:
         fh.write(log_line(30, "sg.msdkfaas.com", 4363, 1628))
         fh.write(log_line(20, "live.test.com", 500, 200))
-        fh.write(log_line(10, "", 0, 0))
+        fh.write(log_line(10, "", 0, 517))
         fh.write(log_line(5, "live.test.com", 900, 300, "10.0.0.9"))
 
     def all_four_bucketed():

@@ -23,7 +23,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Protocol
 
-from ..i18n import M
+from ..i18n import M, fa
 from . import search, store
 from .store import Query
 
@@ -91,7 +91,7 @@ class Filters:
 def failed(r: dict) -> bool:
     if r["kind"] == "dns":
         return r["rcode"] in ("SERVFAIL", "REFUSED")
-    return r["result"] != "ok"
+    return r["result"] not in ("ok", "unused")
 
 
 def site_of(name: str) -> str:
@@ -235,6 +235,9 @@ class Profile:
         t = r["t"]
         self.first = t if self.first is None else min(self.first, t)
         self.last = t if self.last is None else max(self.last, t)
+        if r["kind"] == "conn" and r["result"] == "unused":
+            tot["unused"] += 1          # in no other number
+            return
         cell = self.heat.setdefault((_local_day(t), _hour(t)), [0, 0, 0])
         name = r["name"] or "(no SNI)"
         e = names.get(name)
@@ -256,6 +259,7 @@ class Profile:
             if bad:
                 e["failed"] += c
                 tot["failed"] += c
+                tot["dns_failed"] += c
                 cell[2] += c
         else:
             e["conn"] += 1
@@ -284,7 +288,7 @@ class Profile:
         return {
             "totals": {**{k: tot.get(k, 0) for k in (
                 "dns", "conn", "ours", "upstream", "failed", "down", "up",
-                "conn_failed", "no_sni")}, "names": len(rows),
+                "conn_failed", "no_sni", "unused", "dns_failed")}, "names": len(rows),
                 "first_when": search._local(self.first) if self.first else "",
                 "last_when": search._local(self.last) if self.last else ""},
             "heat": {"days": days, "cells": [
@@ -549,6 +553,10 @@ def time_slice(base: str, q: Query, f: Filters = Filters(),
         for r in it:
             if not f.keep(r):
                 continue
+            if r["kind"] == "conn" and r["result"] == "unused":
+                tot["rows"] += 1        # a row, and in no other number
+                yield r
+                continue
             n = r.get("count", 1)
             bad = failed(r)
             a = by_ip.setdefault(r["ip"], [0, 0, 0])
@@ -728,7 +736,7 @@ def complaint(base: str, ip: str, at: int, window: int = COMPLAINT_WINDOW_S,
             "level": "warn", "code": "no_sni", "n": no_sni,
             "text": M(f"{no_sni} connection(s) came without a name (no SNI): "
                       "the proxy cannot tell where they should go.",
-                      f"{no_sni} اتصال بدون نام (بدون SNI) آمد: پروکسی نمی‌داند "
+                      f"{fa(no_sni)} اتصال بدون نام (بدون SNI) آمد: پروکسی نمی‌داند "
                       "باید به کجا برود."),
             "fix": M("Usually an app that connects by address, or an old "
                      "client. Not fixable by the list.",
@@ -791,6 +799,10 @@ def complaint(base: str, ip: str, at: int, window: int = COMPLAINT_WINDOW_S,
                      "the site.",
                      "بپرس کدام سایت و دقیقاً کی؛ بعد با نام سایت دوباره نگاه "
                      "کن.")})
+    # First what the answer is without, then the worst.
+    findings.sort(key=lambda f: 0 if f["code"] in ("gap", "unread") else
+                  1 + ("bad", "warn", "ok").index(f["level"]))
+    unused = sum(1 for r in conns if r["result"] == "unused")
     shown = [search.shown(r) for r in rows[:COMPLAINT_ROWS]]
     return {
         "view": "complaint", "ip": ip, "at": at,
@@ -800,12 +812,12 @@ def complaint(base: str, ip: str, at: int, window: int = COMPLAINT_WINDOW_S,
         "site": want_site, "findings": findings,
         "totals": {"dns": sum(r["count"] for r in dns),
                    "ours": sum(r["count"] for r in dns if r["proxied"]),
-                   "conn": len(conns),
+                   "conn": len(conns) - unused, "unused": unused,
                    "failed": sum(1 for r in rows if failed(r))},
         "rows": shown, "rows_total": len(rows),
         "dots": [[max(w.t0, min(r["t"], w.t1 - 1)) - at, r["kind"],
                   bool(r.get("proxied")) if r["kind"] == "dns"
-                  else r["result"] == "ok", failed(r)]
+                  else not failed(r), failed(r)]
                  for r in rows[:COMPLAINT_ROWS]],
         # On in the window, and begun before it.
         "conn_before": sum(1 for r in conns if r["t"] < w.t0),

@@ -88,6 +88,14 @@ const FMT = {
 };
 const fmtWord = (key, n) => FMT[key][LANG === 'fa' ? 1 : 0].replace('%n', n);
 
+/* What a cell has no room for is in its hover text. */
+document.addEventListener('mouseover', (e) => {
+  const el = e.target && e.target.closest && e.target.closest('td, td button, .who-name');
+  if (el && el.scrollWidth > el.clientWidth + 1 && !el.closest('[title]') && getComputedStyle(el).textOverflow === 'ellipsis') {
+    el.title = el.textContent.trim().replace(/\s+/g, ' ');
+  }
+});
+
 /* ================= numbers ================= */
 /** A count, as the language writes it: 12,345 or ۱۲٬۳۴۵. */
 function num(n, more) {
@@ -160,10 +168,11 @@ function span(secs) {
   return fmtWord(n === 1 ? 'day' : 'days', num(n));
 }
 
-/** A count where there is little room: 12.3 M, 45 k. */
+/** A count where there is little room: 12.3 M, 45 k. In Persian the whole
+ *  word: a letter alone says nothing there. */
 function compact(n) {
-  if (n >= 1e6) return num(Math.round(n / 1e5) / 10) + (LANG === 'fa' ? ' م' : ' M');
-  if (n >= 1e4) return num(Math.round(n / 1e3)) + (LANG === 'fa' ? ' ه' : ' k');
+  if (n >= 1e6) return num(Math.round(n / 1e5) / 10) + (LANG === 'fa' ? ' میلیون' : ' M');
+  if (n >= 1e4) return num(Math.round(n / 1e3)) + (LANG === 'fa' ? ' هزار' : ' k');
   return num(n);
 }
 

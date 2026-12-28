@@ -27,7 +27,7 @@ class Refusal(Exception):
     def __init__(self, msg: Msg, slot: int = 0):
         super().__init__(msg["en"])
         self.msg: Msg = (M(f"Target {slot}: {msg['en']}",
-                           f"مقصد {slot}: {msg['fa']}") if slot else msg)
+                           f"مقصد {i18n.fa(slot)}: {msg['fa']}") if slot else msg)
 
 
 def own_addresses(cfg: Config) -> set[str]:
@@ -114,7 +114,7 @@ def interval_from(raw) -> int:
         raise Refusal(M(
             f"The interval must be {ping.INTERVAL_MIN} to "
             f"{ping.INTERVAL_MAX} seconds.",
-            f"فاصله باید از {ping.INTERVAL_MIN} تا {ping.INTERVAL_MAX} "
+            f"فاصله باید از {i18n.fa(ping.INTERVAL_MIN)} تا {i18n.fa(ping.INTERVAL_MAX)} "
             "ثانیه باشد."))
     return int(v)
 

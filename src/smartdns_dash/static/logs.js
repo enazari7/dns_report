@@ -259,6 +259,13 @@
     'lg.noSni': ['%n without a site name', '%n بدون نام سایت'],
     'lg.noSniName': ['(no site name)', '(بدون نام سایت)'],
     'lg.res.noSni': ['no site name (SNI)', 'بدون نام سایت (SNI)'],
+    'lg.res.unused': ['opened, never used', 'باز شد، استفاده نشد'],
+    'lg.res.unusedWhy': ['Browsers open connections in advance, and some they never use. No name and no data came on this one: nothing failed.',
+      'مرورگرها از پیش اتصال باز می‌کنند و بعضی را هرگز استفاده نمی‌کنند. روی این یکی نه نامی آمد و نه داده‌ای: چیزی خراب نشده.'],
+    'lg.unusedN': ['and %n opened, never used', 'و %n که باز شد و استفاده نشد'],
+    'lg.connFailed': ['%n connections', '%n اتصال'],
+    'lg.dnsFailed': ['%n DNS answers', '%n جواب DNS'],
+    'lg.c.moreNames': ['%n more', '%n نام دیگر'],
     'lg.res.noOrigin': ['could not reach the site', 'به سایت نرسید'],
     'lg.copied': ['Copied', 'کپی شد'],
     /* 1.9.6: fields without words beside them */
@@ -999,10 +1006,11 @@
     const T = p.totals;
     return tiles([
       [t('lg.t.dns'), compact(T.dns), t('lg.t.ours', { n: compact(T.ours) })],
-      [t('lg.t.conn'), compact(T.conn), ''],
+      [t('lg.t.conn'), compact(T.conn), T.unused ? t('lg.unusedN', { n: num(T.unused) }) : ''],
       [t('lg.t.data'), esc(bytes(T.down + T.up)), `↓ ${esc(bytes(T.down))} · ↑ ${esc(bytes(T.up))}`],
       [t('lg.t.names'), num(T.names), ''],
-      [t('lg.t.failed'), num(T.failed), T.failed ? `${num(T.conn_failed)} ${t('lg.b.conn')} · ${t('lg.noSni', { n: num(T.no_sni) })}` : '', T.failed ? 'bad' : ''],
+      [t('lg.t.failed'), num(T.failed), [T.conn_failed && t('lg.connFailed', { n: num(T.conn_failed) }), T.no_sni && t('lg.noSni', { n: num(T.no_sni) }),
+        T.dns_failed && t('lg.dnsFailed', { n: num(T.dns_failed) })].filter(Boolean).join(' · '), T.failed ? 'bad' : ''],
     ]) + hint + `<div class="split lg-ipsplit">
         <div class="card"><h2>${t('lg.heat')} ${helpButton('lgHeatWhy')}</h2>
           ${helpText('lgHeatWhy', t('lg.heatHint'))}
@@ -1171,13 +1179,14 @@
       return `${esc(t('k.dns', { t: r.type }))} · ${bad ? `<span class="tag bad">${esc(r.rcode)}</span>` : esc(r.rcode)} · ` +
         `<span class="tag ${r.proxied ? 'lg-ours' : 'lg-up'}">${t(r.proxied ? 'lg.b.ours' : 'lg.b.upstream')}</span>`;
     }
+    if (r.result === 'unused') return `${t('k.conn')} · <span class="meta" title="${esc(t('lg.res.unusedWhy'))}">${esc(resultWord(r.result))}</span>`;
     return `${t('k.conn')} · ` + (r.result === 'ok'
       ? esc(t('k.bytes', { d: bytes(r.down), u: bytes(r.up), s: r.seconds }))
       : `<span class="tag bad" title="${esc(r.result)}">${esc(t('k.failed', { r: resultWord(r.result) }))}</span>`);
   }
 
   /** Why a connection failed, in words; the log's own word on hover. */
-  const resultWord = (r) => (r === 'no-sni' ? t('lg.res.noSni') : r === 'no-origin' ? t('lg.res.noOrigin') : r);
+  const resultWord = (r) => (r === 'unused' ? t('lg.res.unused') : r === 'no-sni' ? t('lg.res.noSni') : r === 'no-origin' ? t('lg.res.noOrigin') : r);
   /* `own`: rows of one user, whose name is above them: which address it was. */
   const rowsHead = (more, own) => `<thead><tr><th>${t('col.when')}</th><th>${t(whoFirst() && !own ? 'col.user' : 'col.ip')}</th><th>${t('col.name')}</th>
     <th>${t('col.what')}</th><th class="num">${t('col.n')}</th>${more ? '<th></th>' : ''}</tr></thead>`;
@@ -1203,7 +1212,7 @@
         ${rowCells(r, null, res.user)}
         <td><button class="icon-btn lg-copy" data-lg-copy="${i}" title="${esc(t('lg.copy'))}">⧉</button></td></tr>`).join('')}</tbody></table></div></div>`;
   }
-  const failedRow = (r) => (r.kind === 'dns' ? (r.rcode === 'SERVFAIL' || r.rcode === 'REFUSED') : r.result !== 'ok');
+  const failedRow = (r) => (r.kind === 'dns' ? (r.rcode === 'SERVFAIL' || r.rcode === 'REFUSED') : r.result !== 'ok' && r.result !== 'unused');
 
   /* ================= a complaint ================= */
   function fillComplaint(req) {
@@ -1256,6 +1265,18 @@
       <span><i class="lg-k sq lg-d-ok"></i>${t('lg.c.legend.ok')}</span><span><i class="lg-k lg-d-bad"></i>${t('lg.c.legend.bad')}</span></div>`;
   }
 
+  /** The names of a finding, the first few of many. */
+  const FEW_NAMES = 6;
+  function foundNames(names) {
+    const one = (n) => `<span class="lg-fname"><span class="mono" dir="${n.name === NO_SNI ? 'auto' : 'ltr'}">${esc(nameOf(n.name))}</span>
+          <span class="meta">×${num(n.n)}</span>${STANDALONE || n.name === NO_SNI ? '' : `
+          <button class="link" data-lg-probe="${esc(n.name)}">${t('lg.probe')}</button>
+          ${H && H.role === 'operator' && !n.listed ? `<button class="link" data-lg-add="${esc(n.name)}">${t('lg.addList')}</button>` : ''}`}</span>`;
+    const some = names.length > FEW_NAMES + 1 ? names.slice(0, FEW_NAMES) : names, rest = names.slice(some.length);
+    return `<div class="lg-fnames">${some.map(one).join('')}</div>${rest.length ? `<details class="lg-fmore"><summary>${
+      t('lg.c.moreNames', { n: num(rest.length) })}</summary><div class="lg-fnames">${rest.map(one).join('')}</div></details>` : ''}`;
+  }
+
   function complaintHtml(res) {
     const o = [notes(res)], range = mono(rangeText(res.from_when, res.to_when));
     if (res.conn_before) o.push(`<div class="card"><p class="hint">${t('lg.c.before', { n: num(res.conn_before), h: num(res.long_s / 3600) })}</p></div>`);
@@ -1277,15 +1298,12 @@
           ${res.around.after ? t('lg.c.firstAfter', { t: `<button class="link mono" dir="ltr" data-lg-recheck="${esc(res.around.after)}">${esc(res.around.after)}</button>` }) : ''}
           ${warnings(res.around)}
           ${!res.around.before && !res.around.after && !(res.around.warnings || []).length ? `<span class="meta">${t('lg.c.notToday')}</span>` : ''}</div>` : ''}
-        ${f.names ? `<div class="lg-fnames">${f.names.map((n) => `<span class="lg-fname"><span class="mono" dir="ltr">${esc(n.name)}</span>
-          <span class="meta">×${num(n.n)}</span>${STANDALONE ? '' : `
-          <button class="link" data-lg-probe="${esc(n.name)}">${t('lg.probe')}</button>
-          ${H && H.role === 'operator' && !n.listed ? `<button class="link" data-lg-add="${esc(n.name)}">${t('lg.addList')}</button>` : ''}`}</span>`).join('')}</div>` : ''}
+        ${f.names ? foundNames(f.names) : ''}
         </div></div>`).join('')}</div>`);
     if (res.dots.length) {
       o.push(tiles([
         [t('lg.t.dns'), num(res.totals.dns), t('lg.t.ours', { n: num(res.totals.ours) })],
-        [t('lg.t.conn'), num(res.totals.conn), ''],
+        [t('lg.t.conn'), num(res.totals.conn), res.totals.unused ? t('lg.unusedN', { n: num(res.totals.unused) }) : ''],
         [t('lg.t.failed'), num(res.totals.failed), '', res.totals.failed ? 'bad' : ''],
       ]));
       o.push(`<div class="card"><h2>${t('lg.c.strip', { r: range })}</h2><div class="scroll-x lg-stripwrap">${strip(res)}</div></div>`);

@@ -66,11 +66,27 @@ def test_origin_none_is_a_problem():
 
 def test_empty_sni_is_a_problem():
     line = ("2026-08-02 15:17:14 1.2.3.4:1 -> 192.0.2.46:443 -> NONE []"
-            " 0/0 bytes tx 0/0 bytes rx 0.001 seconds")
+            " 0/0 bytes tx 0/517 bytes rx 0.001 seconds")
     r = slog.parse_line(line)
     assert r["sni"] == ""
     assert r["no_sni"] is True
-    assert r["problem"] is True
+    assert r["problem"] is True and r["unused"] is False
+
+
+@pytest.mark.parametrize("sni, tx, rx, unused", [
+    ("", "0/0", "0/0", True),
+    ("", "0", "0", True),
+    ("", "0/0", "0/1", False),          # it sent something, that has no name
+    ("", "0/0", "1/1", False),
+    ("", "0/7", "0/0", False),
+    ("a.example", "0/0", "0/0", False),         # it said where it wants to
+])
+def test_a_connection_that_was_never_used_has_not_failed(sni, tx, rx, unused):
+    """No name and not a byte, in any of the four numbers."""
+    r = slog.parse_line(
+        f"2026-08-02 15:17:14 198.51.100.4:1 -> 192.0.2.46:80 -> NONE [{sni}]"
+        f" {tx} bytes tx {rx} bytes rx 7931.204 seconds")
+    assert (r["unused"], r["problem"]) == (unused, not unused)
 
 
 def test_http_log_line():

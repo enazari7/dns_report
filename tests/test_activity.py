@@ -1603,14 +1603,15 @@ def test_a_complaint_names_what_went_wrong_and_links_to_the_fix(tmp_path):
     r = views.complaint(base, CLIENT, at, 600,
                         listed=lambda n: n.endswith("play.example.com"))
     codes = [f["code"] for f in r["findings"]]
-    assert codes == ["upstream", "conn_failed", "no_sni", "dns_failed"]
+    assert codes == ["conn_failed", "dns_failed", "upstream", "no_sni"]
     by = {f["code"]: f for f in r["findings"]}
     assert by["upstream"]["names"] == [{"name": "cdn.example.com", "n": 1,
                                         "listed": False}]
     assert by["conn_failed"]["names"][0]["name"] == "play.example.com"
     assert by["dns_failed"]["names"][0]["name"] == "telemetry.example.net"
     assert r["rows_total"] == 5                    # not the one at -15 min
-    assert r["totals"] == {"dns": 3, "ours": 1, "conn": 2, "failed": 3}
+    assert r["totals"] == {"dns": 3, "ours": 1, "conn": 2, "failed": 3,
+                           "unused": 0}
     assert [d[0] for d in r["dots"]] == [-300, -240, -200, -100, -60]
     # A site it never asked for in the window.
     r = views.complaint(base, CLIENT, at, 600, site="www.example.org")
@@ -1621,6 +1622,52 @@ def test_a_complaint_names_what_went_wrong_and_links_to_the_fix(tmp_path):
     assert r["around"]["before"] and r["around"]["after"]
     r = views.complaint(base, OTHER, at, 600)
     assert r["around"] == {"before": "", "after": ""}
+
+
+def test_a_connection_that_was_never_used_is_no_finding(tmp_path):
+    """825 of a night's 864 failures were of that kind: the profile, the
+    complaint, the hour and the header count them apart, and the row says
+    what it was."""
+    from smartdns_dash.activity import overview, views
+    base, at = str(tmp_path), T0
+    rec = slog_rec("0/0 bytes tx 0/0 bytes rx 7931.204 seconds")
+    sent = slog_rec("0/0 bytes tx 0/517 bytes rx 0.001 seconds")
+    assert (coll._result(rec), coll._result(sent)) == (3, 1)
+    w = store.Writer(base)
+    w.add_dns(at - 30, CLIENT, "play.example.com", 1, 0, True)
+    w.add_conn(at - 20, CLIENT, "play.example.com", 9000, 300, 4.0, 0)
+    for i in range(3):
+        w.add_conn(at + i, CLIENT, "", 0, 0, 5.0, coll._result(rec))
+    w.flush()
+    w.close()
+    r = views.complaint(base, CLIENT, at, 600)
+    assert [f["code"] for f in r["findings"]] == ["clean"]
+    assert (r["totals"]["conn"], r["totals"]["unused"],
+            r["totals"]["failed"]) == (1, 3, 0)
+    assert [x["result"] for x in r["rows"] if x["kind"] == "conn"] == [
+        "ok", "unused", "unused", "unused"]
+    assert not any(d[3] for d in r["dots"])
+    q = store.Query(at - 600, at + 600, CLIENT)
+    p = views.ip_profile(base, q)
+    assert (p["totals"]["conn"], p["totals"]["unused"],
+            p["totals"]["failed"], p["names_total"]) == (1, 3, 0, 1)
+    s = views.time_slice(base, store.Query(at - 600, at + 600))
+    assert (s["totals"]["conn"], s["totals"]["failed"], s["total"]) == (
+        1, 0, 5)
+    assert not views.failed({"kind": "conn", "result": "unused"})
+    # All rows, for how far the logs are read; the header says it apart.
+    path = store.hot_path(base, store.day_of(at))
+    counts = store.day_counts(path)
+    assert (counts["conns"], counts["unused"], counts["no_sni"]) == (4, 3, 0)
+    td = overview.today_counts(base, {store.day_of(at): {"kind": "hot"}},
+                               at + 60)
+    assert (td["conns"], td["unused"], td["conn_failed"]) == (1, 3, 0)
+
+
+def slog_rec(end):
+    from smartdns_dash.sources import sniproxy_log
+    return sniproxy_log.parse_line(
+        f"2026-08-02 15:17:14 {CLIENT}:1 -> 192.0.2.46:80 -> NONE [] {end}")
 
 
 def test_a_complaint_whose_site_worked_says_so(tmp_path):
@@ -1853,7 +1900,7 @@ def test_every_number_of_the_header_is_of_the_same_day(tmp_path):
     assert got == {
         "answers": sum(r["count"] for r in dns), "ours": 2, "upstream": 2,
         "dns_failed": 1, "conns": len(conn), "conn_failed": 0, "no_sni": 1,
-        "down": 1000, "up": 50, "ips": len({r["ip"] for r in rows}),
+        "unused": 0, "down": 1000, "up": 50, "ips": len({r["ip"] for r in rows}),
         "names": len({r["name"] for r in rows if r["name"]})}
     # Counted once, not at every start.
     w = store.Writer(base)

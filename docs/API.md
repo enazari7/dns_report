@@ -594,12 +594,18 @@ yet. Nothing else is.
 {
   "hours": 6, "bucket_seconds": 300,
   "series": [ { "bucket": 1785785400, "conns": 4, "problems": 1,
-                "from_origin": 5763, "to_origin": 2128 } ],
+                "from_origin": 5763, "to_origin": 2128, "unused": 2 } ],
   "top_clients": [ ... ], "top_snis": [ ... ],
-  "problem_rate": { "conns": 4, "problems": 1, "rate": 0.25 },
+  "problem_rate": { "conns": 4, "problems": 1, "rate": 0.25, "unused": 2 },
+  "unused_since": null,
   "disclaimer": { "en": "...not an accounting source...", "fa": "..." }
 }
 ```
+
+`unused` (since 1.14.1): connections without a name and without a byte in either direction.
+Browsers open such in advance and never use them. They are beside `conns`, not in it, and no
+problem. `unused_since`: from when on they are told apart, where the history is older; before
+that they are in `conns` and `problems`. `/api/feed` has `unused` in each row.
 
 ### `GET /api/events?limit=&open_only=` — session
 
@@ -818,7 +824,8 @@ the size of a day; a cut-off export ends with a `# stopped` line. In the audit
 log as `logs:export` when it starts (`started`) and with the number of rows
 once the download has ended. Since 1.13.0, where user names are set up, the last column
 is `user`: whoever had the address at the time of the row, or all of them and
-`(not certain)`; since 1.14.0, while users are shown instead of addresses, it stands before
+`(not certain)`, and since 1.14.1 `(inferred)` after a name that follows from the times around
+the row; since 1.14.0, while users are shown instead of addresses, it stands before
 `ip`. The audit log has the addresses that were searched, not the user.
 
 **Lists by user** (since 1.14.0, only while users are shown instead of addresses, and only for
@@ -1003,7 +1010,8 @@ is in a URL. `{"asks": [["198.51.100.7", from, to], ...]}`, at most 500, times i
 seconds and both included. `{names, who: [{sure, more, had: [{user, start, end,
 shared}]}]}` in the same order. `sure`: one user had it for all of that time. `shared`:
 somebody else is said to have had it at the same time. At most 20 users each, else
-`more`.
+`more`. Since 1.14.1 `inferred`: `sure`, but for a part of that time nothing is written down,
+and it lies between two times of the same user (`[names] only_assigned`).
 
 While users are shown instead of addresses (since 1.14.0) there is also `called`: what else the
 users in the answer are called, `{user: display name}`.

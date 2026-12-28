@@ -599,6 +599,8 @@ def test_a_service_that_came_back_while_the_dashboard_was_off_is_told_once(
 def test_failures_are_not_over_because_nothing_is_counted_yet(
         world, monkeypatch):
     rate = {"conns": 100, "problems": 60, "rate": 0.6}
+    monkeypatch.setattr(Store, "failing", lambda s, minutes=15: {
+        "clients": 9, "names": 5, "worst": []})
     none = {"conns": 3, "problems": 0, "rate": 0.0}
     said = [rate]
     monkeypatch.setattr(Store, "problem_rate", lambda s, minutes=15: said[0])

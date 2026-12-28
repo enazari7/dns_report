@@ -25,7 +25,8 @@ def finding(fingerprint, severity):
 
 def connection(sni, problem, ts=None):
     return {"ts": ts or time.time(), "client_ip": "192.0.2.9", "sni": sni,
-            "from_origin": 1, "to_origin": 1, "problem": problem}
+            "from_origin": 1, "to_origin": 1, "problem": problem,
+            "unused": False}
 
 
 # --------------------------------------------------------------------------
@@ -123,7 +124,8 @@ def test_without_history_the_failures_come_from_memory(cfg):
     state.feed.extend([connection("a.example.com", True),
                        connection("a.example.com", False),
                        connection("b.example.com", False),
-                       connection("a.example.com", True, ts=time.time() - 7200)])
+                       connection("a.example.com", True, ts=time.time() - 7200),
+                       {**connection("", False), "unused": True}])
     d = state.overview()
     assert d["failing"] == [{"sni": "a.example.com", "conns": 2, "problems": 1}]
     assert (d["proxy"]["conns"], d["proxy"]["problems"]) == (3, 1)

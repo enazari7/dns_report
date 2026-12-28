@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import time
 import urllib.error
 import urllib.request
@@ -24,7 +25,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from . import i18n
-from .i18n import M
+from .i18n import M, Msg
 
 log = logging.getLogger("smartdns_dash.alerts")
 
@@ -205,14 +206,14 @@ def rule_config_stale(status: dict) -> list[Finding]:
         return []
     unit = st.get("unit", "?")
     lag = int(st.get("lag_s") or 0)
-    mins = max(1, lag // 60)
+    long = i18n.lasted(lag)
     return [Finding(
         fingerprint=f"stale:{unit}",
         kind="config", severity="warning", subject=unit,
         detail=M(f"{unit} has been serving a config older than the files on "
-                 f"disk for {mins} minute(s). Regenerate and restart, or the "
+                 f"disk for {long['en']}. Regenerate and restart, or the "
                  "allow-list you are looking at is not the one in effect.",
-                 f"سرویس {unit} به مدت {i18n.fa(mins)} دقیقه کانفیگی قدیمی‌تر از فایل‌های "
+                 f"سرویس {unit} به مدت {long['fa']} کانفیگی قدیمی‌تر از فایل‌های "
                  "روی دیسک را سرو می‌کند. بازتولید و ری‌استارت کن، وگرنه لیستی "
                  "که می‌بینی همان چیزی نیست که اجرا می‌شود."),
         short=M("old config", "کانفیگ قدیمی"),
@@ -318,28 +319,52 @@ def rule_console_unreachable(status: dict) -> list[Finding]:
 MIN_CONNS = 20
 
 
+# A name in a sentence: what a client sent as one can be anything.
+_PLAIN_NAME = re.compile(r"[a-z0-9_*-]+(?:\.[a-z0-9_-]+)*")
+
+
+def _failed_most(worst: list[dict]) -> Msg:
+    """The names that failed most, with how often."""
+    en, fa = [], []
+    for w in worst:
+        name, n = w["sni"], w["problems"]
+        if name == "(none)":
+            en.append(f"without a name ({n})")
+            fa.append(f"بدون نام ({i18n.fa(n)})")
+        elif len(name) <= 80 and _PLAIN_NAME.fullmatch(name):
+            en.append(f"{name} ({n})")
+            fa.append(f"{i18n.ltr(name)} ({i18n.fa(n)})")
+    return M(", ".join(en), "، ".join(fa))
+
+
 def rule_problem_rate(rate_info: dict, threshold: float = 0.25,
-                      min_conns: int = MIN_CONNS) -> list[Finding]:
-    """Origin NONE or empty SNI as a share of recent connections.
+                      min_conns: int = MIN_CONNS, min_clients: int = 3,
+                      min_names: int = 2) -> list[Finding]:
+    """Connections that the proxy could not take anywhere, or that came
+    without a name, as a share of the recent ones. `rate_info`: what
+    Store.problem_rate() says, with Store.failing().
 
     Needs a minimum sample: two failures out of three connections at 4am is
-    noise, not an incident.
+    noise, not an incident. And more than one device and one site: a broken
+    client is not a broken server.
     """
     conns = rate_info.get("conns") or 0
     rate = rate_info.get("rate") or 0.0
-    if conns < min_conns or rate < threshold:
+    clients = rate_info.get("clients") or 0
+    if (conns < min_conns or rate < threshold or clients < min_clients
+            or (rate_info.get("names") or 0) < min_names):
         return []
     pct = int(rate * 100)
+    most = _failed_most(rate_info.get("worst") or [])
     return [Finding(
         fingerprint="traffic:problem_rate",
         kind="traffic", severity="warning", subject="proxy failures",
-        detail=M(f"{pct}% of the last {conns} proxied connections failed - "
-                 "origin NONE or no SNI. Either an upstream is unreachable "
-                 "from the tunnel, or something was added to the allow-list "
-                 "that cannot be proxied.",
-                 f"{i18n.fa(pct)} درصد از {i18n.fa(conns)} اتصال پروکسی‌شده‌ی اخیر شکست خورده — "
-                 "مقصد NONE یا بدون SNI. یا یک مقصد بالادست از تونل در دسترس "
-                 "نیست، یا چیزی به لیست اضافه شده که پروکسی‌شدنی نیست."),
+        detail=M(f"{pct}% of the last {conns} proxied connections failed, "
+                 f"of {clients} different clients."
+                 + (f" Most of them: {most['en']}." if most["en"] else ""),
+                 f"{i18n.fa(pct)}٪ از {i18n.fa(conns)} اتصال اخیر پروکسی "
+                 f"ناموفق بود، از {i18n.fa(clients)} کلاینت مختلف."
+                 + (f" بیشترشان: {most['fa']}." if most["fa"] else "")),
         short=M(f"{pct}%", f"{i18n.fa(pct)}٪"))]
 
 
@@ -585,7 +610,8 @@ def evaluate(status: dict, rate_info: dict,
              restarts_per_hour: int = 3,
              planned: dict | None = None,
              explained: Callable[[float], bool] = lambda t: False,
-             by_list: frozenset[str] = frozenset()) -> list[Finding]:
+             by_list: frozenset[str] = frozenset(),
+             min_clients: int = 3, min_names: int = 2) -> list[Finding]:
     """Run every rule. Returns all currently-true conditions."""
     findings: list[Finding] = []
     findings += rule_services_down(status)
@@ -597,7 +623,9 @@ def evaluate(status: dict, rate_info: dict,
     findings += rule_allowlist_issues(status)
     findings += rule_log_unreadable(status)
     findings += rule_identity(status)
-    findings += rule_problem_rate(rate_info, threshold=problem_threshold)
+    findings += rule_problem_rate(rate_info, threshold=problem_threshold,
+                                  min_clients=min_clients,
+                                  min_names=min_names)
     findings += rule_peer_diverged(peer_diff)
     return findings
 

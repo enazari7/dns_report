@@ -32,14 +32,14 @@ STEP, HOUR = 300, 3600
 # whose a step of the history is
 # --------------------------------------------------------------------------
 
-def slowly(rows, bucket, now, known=table.FOR_EVER):
+def slowly(rows, bucket, now, known=table.FOR_EVER, infer=False):
     """The rule as it is said, a second at a time where it matters."""
     last = min(bucket + STEP - 1, max(now, bucket))
     had, sure = table.judge(rows, bucket, last)
-    before, _ = table.judge(rows, bucket - HOUR, bucket)
+    before, _ = table.judge(rows, bucket - shares.CARRY_S, bucket)
     users = {h.user for h in (*had, *before)}
-    return "" if not users else had[0].user if sure and len(users) == 1 \
-        and bucket + STEP <= known else None
+    return "" if not users else (*had, *before)[0].user if (
+        sure or infer) and len(users) == 1 and bucket + STEP <= known else None
 
 
 def of(pieces, bucket):
@@ -62,22 +62,136 @@ def test_each_step_is_one_users_or_said_to_be_unsure():
                             max(a, rng.choice(near)),
                             max(a, rng.choice(near) - 1)])
             rows.append((a, b, rng.choice(("ali", "sara", "omid"))))
-        times = table.Times(rows)
+        infer = rng.random() < .5
+        times = table.Times(rows, infer)
         known = rng.choice((table.FOR_EVER, table.FOR_EVER, *near))
         got = shares.pieces(times, since, T0, STEP, known)
         assert [p[0] for p in got] == [since, *[p[1] for p in got[:-1]]]
         assert got[-1][1] == table.FOR_EVER
         for bucket in range(since, T0 + STEP, STEP):
-            want = slowly(rows, bucket, T0, known)
+            want = slowly(rows, bucket, T0, known, infer)
             assert of(got, bucket) == want, (rows, bucket)
             seen.add(want)
         # And the quick answer is the careful one.
         t = rng.choice(near)
         for t1 in (t, t + 59):
-            had, sure = table.judge(rows, t, t1)
+            had, sure = times.at(t, t1)
             assert times.whose(t, t1) == (
                 list(dict.fromkeys(h.user for h in had)), sure)
     assert seen == {"", None, "ali", "sara", "omid"}
+
+
+def test_what_lies_between_two_times_of_a_user_is_that_ones(monkeypatch):
+    """Second by second, with small limits, against the rule as it is said:
+    a part without a user is inferred between two times of the same one, or
+    where it is short, at the edge, and nobody else is near."""
+    gap, edge = 9, 4
+    monkeypatch.setattr(table, "GAP_S", gap)
+    monkeypatch.setattr(table, "EDGE_S", edge)
+    rng, seen = random.Random(141), {}
+    for _ in range(6000):
+        rows = []
+        for _ in range(rng.randrange(1, 6)):
+            a = rng.randrange(60)
+            rows.append((a, rng.choice([None, a, a + 1, a + rng.randrange(20)]
+                                       ), rng.choice(("ali", "ali", "sara"))))
+        plain, times = table.Times(rows), table.Times(rows, True)
+        t0 = rng.randrange(70)
+        t1 = t0 + rng.choice((0, 0, 3, 12, 25))
+        by = [set(plain.whose(s, s)[0]) for s in range(130)]
+        inside = set(plain.whose(t0, t1)[0])
+        got, s = set(inside), t0
+        while s <= t1 and got is not None:
+            if by[s]:
+                s += 1
+                continue
+            end = next((x for x in range(s, t1 + 1) if by[x]), t1 + 1)
+            left = next((x for x in range(s, -1, -1) if by[x]), None)
+            right = next((x for x in range(end - 1, 130) if by[x]), None)
+            sides = [(by[x], abs(x - y)) for x, y in (
+                (left, s), (right, end - 1)) if x is not None]
+            if (len(sides) == 2 and sides[0][0] == sides[1][0]
+                    and right - left - 1 <= gap):
+                got |= sides[0][0]
+            elif not inside or end - s > edge or any(
+                    u != inside and far <= gap for u, far in sides):
+                got = None
+            s = end
+        users, sure = times.whose(t0, t1)
+        was = plain.whose(t0, t1)
+        if was[1]:
+            assert (users, sure) == was
+        elif got and len(got) == 1:
+            assert (users, sure) == (list(got), table.INFERRED), (rows, t0, t1)
+        else:
+            assert (users, sure) == was, (rows, t0, t1)
+        had, how = times.at(t0, t1)
+        assert (list(dict.fromkeys(h.user for h in had)), how) == (users, sure)
+        seen[sure] = seen.get(sure, 0) + 1
+    assert min(seen.values()) > 200 and set(seen) == {
+        True, False, table.INFERRED}
+
+
+def test_a_user_who_registers_again_keeps_the_time_between(site):
+    """The real case: again on the same address, 23 seconds later. And the
+    limits: an hour, somebody else, and a network that lets everybody in."""
+    t = T0
+    site.had(A, "ali", t - 7000, t)
+    site.had(A, "ali", t + 23, t + 5000)
+    site.had(B, "ali", t - 7000, t)
+    site.had(B, "sara", t + 23, t + 5000)
+    site.had(C, "ali", t - 7000, t)
+    site.had(C, "ali", t + 3702, t + 5000)
+
+    def ask(names, *asks):
+        return [([h.user for h in had], sure)
+                for had, sure in names.who(list(asks), "operator")]
+    asks = [(ip, t + 9, t + 9) for ip in (A, B, C)]
+    assert ask(site.names, *asks) == [
+        (["ali", "ali"], table.INFERRED), ([], False), ([], False)]
+    # The minute in which it changed hands, of a DNS answer.
+    assert ask(site.names, (A, t - 20, t + 39), (B, t - 20, t + 39)) == [
+        (["ali", "ali"], table.INFERRED), (["ali", "sara"], False)]
+    site.cfg.names_only_assigned = False
+    strict = source.Names(site.cfg)
+    assert ask(strict, *asks) == [([], False)] * 3
+
+
+def test_a_dead_connection_is_not_counted_for_the_next_user(as_role, site):
+    """The user before is gone without a word, and the kernel ends the
+    connection 7,875 seconds later: under somebody else by then."""
+    now = site.now // STEP * STEP
+    left = now - 4 * HOUR
+    site.had(A, "ali", left - DAY, left)
+    site.had(A, "sara", left + 60)
+    c = as_role("operator")
+    ended = (left + 7875) // STEP * STEP
+    traffic(c, ended, A, 1000)
+    traffic(c, ended + 2 * STEP, A, 7)
+    got = c.ask("/api/names/clients", hours=6)["traffic"]
+    assert got["unsure"]["from_origin"] == 1000
+    assert [(r["user"], r["from_origin"]) for r in got["top_users"]] == [
+        ("sara", 7)]
+
+
+def test_rows_of_a_gap_are_the_users_in_logs_and_say_so(as_role, site):
+    t = site.now - 2 * HOUR
+    site.had(A, "ali", t - 7000, t)
+    site.had(A, "ali", t + 40)
+    site.log((t - 60, A, "before.example.com"), (t + 20, A, "gap.example.com"),
+             (t + 90, A, "after.example.com"))
+    c = as_role("operator")
+    got = c.look(view="user", user="ali", range="7d")
+    assert [r["name"] for r in got["rows"]] == [
+        "before.example.com", "gap.example.com", "after.example.com"]
+    assert got["profile"]["totals"]["conn"] == 3
+    whose = names_api.whose(site.names, "operator", "ali", t - DAY, site.now)
+    assert whose.ips(t + 10, t + 30) == [A]         # a complaint of just then
+    assert whose.ips(t - 7200, t - 7100) == []
+    one, = c.ask("/api/names/at", asks=[[A, t + 20, t + 20]])["who"]
+    assert (one["sure"], one["inferred"]) == (True, True)
+    had, sure = site.names.who([(A, t + 20, t + 20)], "operator")[0]
+    assert names_api.said(had, sure) == "ali (inferred)"
 
 
 # --------------------------------------------------------------------------
@@ -245,7 +359,7 @@ def test_the_busiest_users_add_up_to_what_the_addresses_did(as_role, site):
         for ip in (A, B, C, *others):
             n = rng.randrange(1, 10 ** 9)
             traffic(c, bucket, ip, n, n // 7)
-            who = slowly(rows.get(ip, []), bucket, now)
+            who = slowly(rows.get(ip, []), bucket, now, infer=True)
             key = "?" if who is None else who or ip
             want[key] = want.get(key, 0) + n + n // 7
             whole += n + n // 7
@@ -783,3 +897,123 @@ def test_the_command_switches_it(site, capsys):
     with TestClient(create_app(site.cfg)) as c:
         said = c.app.state.dash.store.audit_log(limit=5)[0]
     assert (said["action"], said["detail"]) == ("names:switch", "first: yes")
+
+
+# --------------------------------------------------------------------------
+# a viewer who is not to see the names
+# --------------------------------------------------------------------------
+
+NAME, CALLED = "zaq-7781", "Zaquelle Wintermute"
+READS = [
+    "/", "/triage", "/api/status", "/api/overview", "/api/feed", "/api/clients",
+    "/api/traffic?hours=6", "/api/traffic?hours=6&client_ip={ip}",
+    "/api/client/{ip}", "/api/watch", "/api/domains",
+    "/api/domains/last-change", "/api/groups", "/api/events",
+    "/api/events/before?id={event}", "/api/audit", "/api/audit?action=logs",
+    "/api/changes", "/api/health", "/api/history", "/api/resources",
+    "/api/ping", "/api/portwatch", "/api/backups", "/api/triage",
+    "/api/settings", "/api/settings/names", "/api/settings/users",
+    "/api/settings/tokens", "/api/references", "/api/update", "/api/doctor",
+    "/api/registry", "/api/lookup?name=example.com", "/api/logs/sniproxy",
+    "/api/logs/dnsdist", "/api/activity/header", "/api/activity/now",
+    "/api/activity/settings"]
+
+
+def shape(x):
+    """What an answer has, without the numbers that differ by the second."""
+    if isinstance(x, dict):
+        return {k: shape(v) for k, v in x.items() if k not in ("load", "disk")}
+    if isinstance(x, list):
+        return [shape(v) for v in x]
+    return x if isinstance(x, str) and re.fullmatch(
+        r"(?:\d+\.){3}\d+", x) else type(x).__name__
+
+
+@pytest.mark.parametrize("gone", ["not for viewers", "switched off",
+                                  "taken away"])
+def test_a_viewer_never_gets_a_name(as_role, site, gone, deployment, log_line):
+    """With "viewers see the names, too" off, users are shown to admins
+    instead of addresses, and a viewer has the pages of before: by address,
+    the same with that switch on as off, and nowhere a name; not in what an
+    admin typed either."""
+    c = as_role("operator")
+    site.had(A, NAME, site.now - DAY, shown=CALLED)
+    site.names.change(viewers=False, first=True)
+    traffic(c, site.now // STEP * STEP - STEP, A, 1000)
+    with open(deployment.https_log, "a", encoding="utf-8") as f:
+        f.write(log_line(5, "play.example.com", 500, 200, A))
+    site.log((site.now - 60, A, "play.example.com"))
+    event = 77
+    c.store._exec("INSERT INTO events(id, fingerprint, kind, severity, "
+                  "subject, detail_en, started_at, last_seen, resolved_at) "
+                  "VALUES(?, 'x:9', 'x', 'warning', 'x', 'x', ?, ?, ?)",
+                  (event, site.now - 60, site.now, site.now))
+    c.ask("/api/events/note", id=event, text=f"asked by {NAME}, {CALLED}.")
+    c.ask("/api/planned", minutes=10, reason=f"for {CALLED} ({NAME.upper()})")
+    c.look(view="user", user=NAME, range="today")
+    c.ask("/api/names/find", user=NAME)
+    path = pathlib.Path(deployment.domains)
+    path.write_text(path.read_text() + f"\nwanted.example.com # {CALLED}\n")
+
+    def answers(role):
+        c, out = as_role(role), {}
+        for p in READS:
+            p = p.format(ip=A, event=event)
+            r = c.get(p)
+            out[p] = r.status_code, r.text, json.dumps(dict(r.headers))
+        return out
+
+    def named(text):
+        low = text.lower()
+        if text[:1] in "{[":
+            low = json.dumps(json.loads(text), ensure_ascii=False).lower()
+        return [w for w in (NAME, CALLED.lower(), "zaquelle") if w in low]
+    # The names are there to be found: an admin is given them.
+    admin = answers("operator")
+    assert {"/api/events", "/api/status", "/api/domains", "/api/audit"} <= {
+        p for p, (_s, text, _h) in admin.items() if named(text)}
+    if gone == "switched off":
+        site.names.change(on=False)
+    elif gone == "taken away":
+        site.names.remove()
+    first = answers("viewer")
+    for p, (_status, text, headers) in first.items():
+        assert not named(text), p
+        assert not named(headers), p
+    seen = json.loads(first["/api/events"][1])
+    assert "asked by •••, •••." in json.dumps(seen, ensure_ascii=False)
+    assert json.loads(first["/api/status"][1])["planned"]["reason"] == (
+        "for ••• (•••)")
+    assert A in first["/api/traffic?hours=6"][1]
+    assert json.loads(first["/api/status"][1]).get("names") is None
+    # What the pages ask besides: no name, no suggestion, no list of users.
+    c = as_role("viewer")
+    t = site.now
+    for path_, body, want in (
+            ("at", {"asks": [[A, t - 60, t]]}, {"names": None, "who": []}),
+            ("clients", {"hours": 6}, {"names": None, "traffic": None})):
+        assert c.ask(f"/api/names/{path_}", **body) == want
+    for text in (NAME, NAME[:3], CALLED, ""):
+        got = c.ask("/api/names/find", user=text)
+        assert (got["users"], got["spans"], got["user"]) == ([], [], "")
+        assert c.ask("/api/names/traffic", user=text, hours=6)["series"] == []
+    # The activity log and its CSV are not for a viewer, with a name or none.
+    for path_ in ("search", "export"):
+        r = c.post(f"/api/activity/{path_}", headers=c.h,
+                   json={"view": "user", "user": NAME, "range": "today"})
+        assert r.status_code == 403 and CALLED not in r.text
+    # Nor is it in what is sent to an open page.
+    dash = c.app.state.dash
+    sent = dash.broadcaster.for_viewer("status", {
+        **dash.status_cache, "planned": dash.planned.now()})
+    data = sent.split("data: ", 1)[1].strip()
+    assert json.loads(data)["planned"]["reason"] == "for ••• (•••)"
+    assert not named(data)
+    if gone != "not for viewers":
+        return
+    # The same pages with users in place of addresses as without that.
+    site.names.change(first=False)
+    for p, (status, text, _h) in answers("viewer").items():
+        assert status == first[p][0], p
+        if text[:1] in "{[" and p.startswith("/api") and "audit" not in p:
+            assert shape(json.loads(text)) == shape(json.loads(first[p][1])), p

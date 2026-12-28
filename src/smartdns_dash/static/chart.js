@@ -211,7 +211,7 @@ function renderBars(el, data, height, withTable, width) {
   ticks.forEach((v) => {
     const y = base - (v / yMax) * plotH;
     out.push(`<line class="${v ? 'grid' : 'axis'}" x1="${left}" x2="${width - right}" y1="${y}" y2="${y}"/>`);
-    out.push(`<text x="${left - 8}" y="${y + 4}" text-anchor="end">${v ? bytes(v).replace('.0', '') : '0'}</text>`);
+    out.push(`<text x="${left - 8}" y="${y + 4}" text-anchor="end">${v ? bytes(v).replace('.0', '') : num(0)}</text>`);
   });
   out.push(`<line class="axis" x1="${left}" x2="${width - right}" y1="${sBase}" y2="${sBase}"/>`);
   out.push(`<text x="${left - 8}" y="${sBase - strip + 9}" text-anchor="end">${percent(Math.round(shareMax * 100))}</text>`);

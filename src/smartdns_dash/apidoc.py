@@ -150,8 +150,8 @@ SCHEMAS: Schema = {
         "type": says("dns: A, AAAA, HTTPS..."), "rcode": says("dns"),
         "count": says("dns: so often in that minute", I),
         "bytes_down": says("conn", I), "bytes_up": says("conn", I),
-        "seconds": says("conn", N), "result": says("conn: ok, or what "
-                                                   "went wrong")},
+        "seconds": says("conn", N), "result": says(
+            "conn: ok, what went wrong, or unused: opened and never used")},
         ("type", "rcode", "count", "bytes_down", "bytes_up", "seconds",
          "result")),
     "LogPage": obj({

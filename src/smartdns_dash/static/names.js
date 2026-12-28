@@ -23,6 +23,8 @@ const WHO_STR = {
   from: ['%a – %b', '%a تا %b'],
   maybe: ['Not certain: the address changed hands in this time, or more than one user is said to have had it.',
     'قطعی نیست: در این زمان آدرس دست به دست شده، یا بیش از یک کاربر برایش ثبت شده است.'],
+  inferred: ['Inferred: this moment lies in a short time without a note, and nobody else is known for the address around it.',
+    'استنباطی: این لحظه در زمان کوتاهی است که برایش چیزی ثبت نشده، و حوالی آن هیچ‌کس دیگری برای این آدرس شناخته نیست.'],
   part: ['Known for a part of this time only.', 'فقط برای بخشی از این زمان معلوم است.'],
   old: ['The names are %n old: they were last fetched at %t. The address may have another user by now.',
     'نام‌ها مال %n پیش است: آخرین دریافت در %t. شاید آدرس الان کاربر دیگری دارد.'],
@@ -125,7 +127,7 @@ function whoStill(key) {
   return t0 >= g.t0 ? { ...g, t0, t1: whoAt(b) } : null;
 }
 function whoKeep(ip, g) {
-  const last = WHO_LAST.get(ip), alone = !g.had.length || (g.sure && g.had[0].end === null);
+  const last = WHO_LAST.get(ip), alone = !g.had.length || (g.sure && !g.inferred && g.had[0].end === null);
   if (alone && g.t1 >= g.ok && (!last || g.ok > last.ok || (g.ok === last.ok && g.t0 < last.t0))) whoStore(WHO_LAST, ip, g);
 }
 const whoKnown = (key) => whoGood(key) || WHO.get(key);
@@ -171,12 +173,14 @@ const whoUser = (u, ip, title, at) => `<span class="who-one"><button type="butto
 function whoCellHtml(ip, g, own) {
   if (!g || !g.had.length) return whoIp(ip);
   const all = g.had.map((h) => whoWord('sure', { u: ltrName(h.user), t: whoAlways(h) })).join('\n');
-  if (g.sure && own) return whoIp(ip) + whoOld(g);
-  if (g.sure) return whoUser(g.had[0].user, ip, `${ltrName(ip)}\n${all}`) + whoOld(g);
+  if (g.sure && own) return whoIp(ip) + whoGuess(g) + whoOld(g);
+  if (g.sure) return whoUser(g.had[0].user, ip, `${ltrName(ip)}\n${all}`) + whoGuess(g) + whoOld(g);
   const why = whoWord(g.t1 - g.t0 < 60 || new Set(g.had.map((h) => h.user)).size > 1 ? 'maybe' : 'part');
   return `<span title="${esc(`${why}\n${all}`)}">${whoIp(ip)} <b class="who-q">?</b></span>${whoOld(g)}`;
 }
 
+/** The mark on a name that follows from what is around it. */
+const whoGuess = (g) => (g.inferred ? ` <span class="who-guess" title="${esc(whoWord('inferred'))}">≈</span>` : '');
 const whoName = (u) => `<bdi class="who-name">${esc(u)}</bdi>`;
 const whoTime = (ts) => shortTime(fullTime(ts, false));
 /** Since when, and until when, as far as the asked time does not say it. */
@@ -198,7 +202,7 @@ function whoOld(g) {
 function whoHtml(g) {
   if (!g || !g.had.length) return '';
   const all = g.had.map((h) => whoWord('sure', { u: ltrName(h.user), t: whoAlways(h) })).join('\n');
-  if (g.sure) return `<span title="${esc(all)}">${whoName(g.had[0].user)}</span>${whoOld(g)}`;
+  if (g.sure) return `<span title="${esc(all)}">${whoName(g.had[0].user)}</span>${whoGuess(g)}${whoOld(g)}`;
   const point = g.t1 - g.t0 < 60, turns = new Set(g.had.map((h) => h.user)).size > 1;
   const said = g.had.slice(0, 2).map((h) => {
     const at = point ? '' : whoTimes(h, g);

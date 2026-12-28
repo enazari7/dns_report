@@ -261,7 +261,8 @@ def spoof_addresses(cfg: Config) -> list[str]:
 
 
 def _result(rec: dict) -> int:
-    return 1 if rec["origin_failed"] else 2 if rec["no_sni"] else 0
+    return (3 if rec["unused"] else 1 if rec["origin_failed"]
+            else 2 if rec["no_sni"] else 0)
 
 
 def write_file(cfg: Config, st: dict) -> None:
