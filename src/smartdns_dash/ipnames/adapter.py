@@ -41,7 +41,8 @@ MOST_NAME = 200                     # letters of a user name
 FEW_ROWS = 3                        # that are wrong, and no other shape
 FIELDS = ("ip", "username", "start", "end")
 # May be there. The number of the subscription tells two assignments apart
-# that are the same otherwise; the others are not used.
+# that are the same otherwise, the display name is what else the user is
+# called, and `user_id` is not used.
 EXTRA = ("subscription_id", "display_name", "user_id")
 _TIME = re.compile(r"(\d{4}-\d\d-\d\d)T(\d\d:\d\d:\d\d)(?:\.\d{1,9})?"
                    r"(Z|[+-]\d\d:\d\d)")
@@ -63,6 +64,7 @@ class Row:
     start: int
     end: int | None
     ref: int = 0        # which assignment, where the other system numbers them
+    shown: str = ""     # what else the user is called, if anything
 
 
 @dataclass
@@ -147,12 +149,14 @@ def _row(item: object, page: Page) -> None:
     if not isinstance(ref, int) or isinstance(ref, bool) or not (
             0 <= ref < 2 ** 63):
         wrong.append("subscription_id")
+    also = item.get("display_name")
+    also = visible(also.strip())[:MOST_NAME] if isinstance(also, str) else ""
     if wrong:
         page.missing.update(set(wrong))
         page.skipped += 1
         return
     page.rows.append(Row(ip, visible(user.strip()), start, until,
-                         ref))
+                         ref, also))
 
 
 def _word(text: object) -> str:

@@ -3,8 +3,8 @@
 One row for each time that a user had an address. The same one comes again
 when it ends, and is then the same row with an end. `ref` is the number that
 the other system has for it, or 0: one user can have the same address from the
-same second on for two subscriptions. A user's name is written once, so a row
-is small. Root only, like everything beside it. `ours` is set
+same second on for two subscriptions. A user's name is written once, with
+what else the user is called (`shown`), so a row is small. Root only, like everything beside it. `ours` is set
 where the end is not the other system's word but ours (close_absent).
 
 Reading opens the file for each question and never waits for the fetching
@@ -13,12 +13,13 @@ Reading opens the file for each question and never waits for the fetching
 
 from __future__ import annotations
 
+import bisect
 import contextlib
 import ipaddress
 import json
 import os
 import sqlite3
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 
 from .adapter import Row
@@ -27,13 +28,14 @@ FILE = "ip-names.db"
 SIDES = ("", "-wal", "-shm", "-journal")
 _TABLES = """
 CREATE TABLE IF NOT EXISTS users(
-    id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
+    id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, shown TEXT);
 CREATE TABLE IF NOT EXISTS spans(
     ip BLOB NOT NULL, start INTEGER NOT NULL, ref INTEGER NOT NULL,
     user INTEGER NOT NULL, end INTEGER, ours INTEGER,
     PRIMARY KEY(ip, start, ref, user)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS of_user ON spans(user, start);
 CREATE INDEX IF NOT EXISTS open_now ON spans(start) WHERE end IS NULL;
+CREATE INDEX IF NOT EXISTS ended ON spans(end) WHERE end IS NOT NULL;
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 """
 
@@ -87,33 +89,79 @@ def _merge(rows: list[tuple[int, int | None, str]]) -> list[tuple]:
     return [tuple(r) for r in out]
 
 
-def judge(rows: list[tuple[int, int | None, str]], t0: int, t1: int
-          ) -> tuple[list[Had], bool]:
-    """Who had it from `t0` to `t1`, both included, of all that is known of
-    the address; and is it certain: one user, for all of that time.
+class Times:
+    """All that is known of one address (start, end, user), made ready to be
+    asked often.
 
     An end may be the second in which the next one begins, or the one before
     it. In a second that both name, it is the new one's; and of two that
-    begin in it, the one's that goes on."""
-    all_ = _merge(rows)
+    begin in it, the one's that goes on. `last` has the last second that is
+    each one's own."""
 
-    def over(r: tuple) -> bool:
-        """It ends in the first second asked for, and that is another's."""
-        return r[1] == t0 and any(
-            x[0] == t0 and x is not r and (
-                r[0] < t0 or x[1] is None or x[1] > t0) for x in all_)
-    here = [r for r in all_ if r[0] <= t1 and (r[1] is None or r[1] >= t0)
-            and not over(r)]
-    out, latest = [], -1                # the latest end before this one
-    for i, (start, end, user) in enumerate(here):
-        until = FOR_EVER if end is None else end
-        shared = latest > start or any(
-            x[0] < until for x in here[i + 1:i + 2])
-        latest = max(latest, until)
-        out.append(Had(user, start, end, shared))
-    sure = (len(out) == 1 and out[0].start <= t0
-            and (out[0].end is None or out[0].end >= t1))
-    return out, sure
+    def __init__(self, rows: Iterable[tuple[int, int | None, str]]):
+        self.rows = _merge(list(rows))
+        self.starts = [r[0] for r in self.rows]
+        begins: dict[int, list[tuple]] = {}
+        for r in self.rows:
+            begins.setdefault(r[0], []).append(r)
+        self.last = [FOR_EVER if r[1] is None else r[1] - any(
+            x is not r and (r[0] < r[1] or x[1] is None or x[1] > r[1])
+            for x in begins.get(r[1], ())) for r in self.rows]
+        self.latest: list[int] = []     # of this one and all before it
+        for t in self.last:
+            self.latest.append(max(t, self.latest[-1] if self.latest else t))
+
+    def within(self, t0: int, t1: int) -> list[int]:
+        """Which of `rows` have a second of it, in the order of time."""
+        out, i = [], bisect.bisect_right(self.starts, t1) - 1
+        while i >= 0 and self.latest[i] >= t0:
+            if self.last[i] >= t0:
+                out.append(i)
+            i -= 1
+        return out[::-1]
+
+    def whose(self, t0: int, t1: int) -> tuple[list[str], bool]:
+        """The users that had it from `t0` to `t1`, both included; and is it
+        certain: one user, for all of that time."""
+        here = [self.rows[i] for i in self.within(t0, t1)]
+        return list(dict.fromkeys(r[2] for r in here)), (
+            len(here) == 1 and here[0][0] <= t0
+            and (here[0][1] is None or here[0][1] >= t1))
+
+    def at(self, t0: int, t1: int) -> tuple[list[Had], bool]:
+        """The same with the times of each."""
+        here = [self.rows[i] for i in self.within(t0, t1)]
+        out, latest = [], -1            # the latest end before this one
+        for i, (start, end, user) in enumerate(here):
+            until = FOR_EVER if end is None else end
+            shared = latest > start or any(
+                x[0] < until for x in here[i + 1:i + 2])
+            latest = max(latest, until)
+            out.append(Had(user, start, end, shared))
+        return out, self.whose(t0, t1)[1]
+
+
+def judge(rows: list[tuple[int, int | None, str]], t0: int, t1: int
+          ) -> tuple[list[Had], bool]:
+    """Times.at(), for one question."""
+    return Times(rows).at(t0, t1)
+
+
+_SAME = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩يىك",
+                      "01234567890123456789ییک", "\u200c\u200d")
+
+
+def plain(text: str | None) -> str:
+    """As a name is compared: Persian digits are digits, and the letters that
+    an Arabic keyboard writes otherwise are the same ones."""
+    return " ".join((text or "").translate(_SAME).casefold().split())
+
+
+def _shown(db: sqlite3.Connection) -> str:
+    """The column, or NULL in a file that 1.13.0 began and nothing has been
+    written to since."""
+    return "shown" if any(c[1] == "shown" for c in db.execute(
+        "PRAGMA table_info(users)")) else "NULL"
 
 
 class Table:
@@ -153,8 +201,9 @@ class Table:
                 except (sqlite3.Error, ValueError):
                     continue
                 if rows:
+                    times = Times(rows)
                     for i in of:
-                        out[i] = judge(rows, asks[i][1], asks[i][2])
+                        out[i] = times.at(asks[i][1], asks[i][2])
         return out
 
     def rows_of(self, ips: Iterable[str], t0: int, t1: int
@@ -166,6 +215,44 @@ class Table:
                 with contextlib.suppress(sqlite3.Error, ValueError):
                     out[ip] = self._known(db, ip, t0, t1)
         return out
+
+    def between(self, t0: int, t1: int) -> dict[str, Times]:
+        """Of every address with a user in that time, what is known of it."""
+        rows: dict[bytes, list] = {}
+        with self._reading() as db:
+            if db is None:
+                return {}
+            try:
+                # As a user's number, and each text once: there may be many.
+                users = dict(db.execute("SELECT id, name FROM users"))
+                for ip, start, end, user in db.execute(
+                        "SELECT ip, start, end, user FROM spans WHERE end >= "
+                        "?1 AND start <= ?2 UNION ALL SELECT ip, start, end, "
+                        "user FROM spans WHERE end IS NULL AND start <= ?2",
+                        (t0, t1)):
+                    if user in users:
+                        rows.setdefault(ip, []).append(
+                            (start, end, users[user]))
+            except sqlite3.Error:
+                return {}
+        return {str(ipaddress.ip_address(ip)): Times(r)
+                for ip, r in rows.items()}
+
+    @contextlib.contextmanager
+    def asking(self, t0: int, t1: int) -> Iterator[Callable[[str], Times]]:
+        """For one long piece of work: what is known of an address in that
+        time, each read once and when it is first asked for."""
+        got: dict[str, Times] = {}
+        with self._reading() as db:
+            def of(ip: str) -> Times:
+                if ip not in got:
+                    rows: list = []
+                    if db:
+                        with contextlib.suppress(sqlite3.Error, ValueError):
+                            rows = self._known(db, ip, t0, t1)
+                    got[ip] = Times(rows)
+                return got[ip]
+            yield of
 
     @staticmethod
     def _known(db: sqlite3.Connection, ip: str, t0: int, t1: int) -> list:
@@ -194,6 +281,45 @@ class Table:
             except sqlite3.Error:
                 return [], False
         return got[:most], len(got) > most
+
+    def users_called(self, text: str, since: int = 0, most: int = 20
+                     ) -> tuple[list[str], bool]:
+        """The same, in what else they are called, too, and however digits
+        and letters are typed."""
+        text = plain(text)
+        with self._reading() as db:
+            if db is None or not text:
+                return [], False
+            db.create_function("plain", 1, plain, deterministic=True)
+            try:
+                got = [r[0] for r in db.execute(
+                    "SELECT name FROM (SELECT id, name, plain(name) AS a, "
+                    f"plain({_shown(db)}) AS b FROM users) AS u WHERE "
+                    "(instr(a, ?1) OR instr(b, ?1)) AND EXISTS (SELECT 1 FROM "
+                    "spans WHERE user = u.id AND (end IS NULL OR end >= ?2)) "
+                    "ORDER BY a = ?1 DESC, b = ?1 DESC, instr(a, ?1) = 1 "
+                    "DESC, instr(b, ?1) = 1 DESC, name LIMIT ?3",
+                    (text, since, most + 1))]
+            except sqlite3.Error:
+                return [], False
+        return got[:most], len(got) > most
+
+    def called(self, users: Iterable[str]) -> dict[str, str]:
+        """What else each of them is called, of those that are."""
+        out: dict[str, str] = {}
+        with self._reading() as db, contextlib.suppress(sqlite3.Error):
+            for user in dict.fromkeys(users) if db else ():
+                row = db.execute(f"SELECT {_shown(db)} FROM users WHERE "
+                                 "name = ?", (user,)).fetchone()
+                if row and row[0] and row[0] != user:
+                    out[user] = row[0]
+        return out
+
+    def any(self) -> bool:
+        with self._reading() as db, contextlib.suppress(sqlite3.Error):
+            return bool(db) and db.execute(
+                "SELECT 1 FROM users LIMIT 1").fetchone() is not None
+        return False
 
     def of_user(self, user: str, t0: int, t1: int, most: int = 500
                 ) -> tuple[list[tuple[str, int, int | None]], bool]:
@@ -251,6 +377,8 @@ class Table:
                 db.execute("PRAGMA synchronous=NORMAL")
                 db.execute("PRAGMA cache_size=-2000")       # 2 MB
                 db.executescript(_TABLES)
+                if _shown(db) == "NULL":        # begun by 1.13.0
+                    db.execute("ALTER TABLE users ADD COLUMN shown TEXT")
                 return db
             except sqlite3.DatabaseError as exc:
                 db.close()
@@ -284,6 +412,7 @@ def _size(db: sqlite3.Connection) -> int:
 class Writer:
     def __init__(self, db: sqlite3.Connection):
         self.db = db
+        self.cut = 0            # tidy(): the latest end that was deleted
 
     @contextlib.contextmanager
     def _at_once(self) -> Iterator[None]:
@@ -297,6 +426,10 @@ class Writer:
 
     def state(self) -> dict:
         return _state(self.db)
+
+    def first(self) -> int | None:
+        """The first second that a user is known for."""
+        return self.db.execute("SELECT min(start) FROM spans").fetchone()[0]
 
     def _note(self, state: dict) -> None:
         self.db.execute("INSERT OR REPLACE INTO meta VALUES('state', ?)",
@@ -315,8 +448,10 @@ class Writer:
         with self._at_once():
             for r in rows:
                 ip = ipaddress.ip_address(r.ip).packed
-                self.db.execute("INSERT OR IGNORE INTO users(name) VALUES(?)",
-                                (r.user,))
+                self.db.execute(
+                    "INSERT INTO users(name, shown) VALUES(?, ?) ON CONFLICT "
+                    "DO UPDATE SET shown = excluded.shown WHERE shown IS NOT "
+                    "excluded.shown", (r.user, r.shown or None))
                 key = (ip, r.start, r.ref, self.db.execute(
                     "SELECT id FROM users WHERE name = ?",
                     (r.user,)).fetchone()[0])
@@ -403,6 +538,7 @@ class Writer:
             n = self.db.execute(f"DELETE FROM spans WHERE {where}", args
                                 ).rowcount
             if n:
+                self.cut = max(self.cut, args[0])
                 self.db.execute("DELETE FROM users WHERE NOT EXISTS (SELECT 1 "
                                 "FROM spans WHERE user = users.id)")
         if n:

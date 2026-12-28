@@ -449,14 +449,15 @@ function drawNames() {
     + (n.skipped && n.on ? alertBox('info', t('nm.skipped', { n: n.skipped.n })) : '')
     + (!n.on && n.stored ? alertBox('info', `${t('nm.stored', { s: bytes(n.bytes) })}
       <button type="button" class="danger" data-nm="forget">${t('nm.forget')}</button>`) : '');
-  const box2 = (key, on, label) => `<label class="check"><input type="checkbox" data-nm-box="${key}" ${on ? 'checked' : ''}><span>${label}</span></label>`;
+  const box2 = (key, on, label, no) => `<label class="check"><input type="checkbox" data-nm-box="${key}" ${on ? 'checked' : ''}${no ? ' disabled' : ''}><span>${label}</span></label>`;
   patch(box, !n.set ? `<p class="hint">${t('nm.none')}</p>${notes}` : `<dl class="kv">
       <dt>${t('nm.url')}</dt><dd>${mono(n.url)}</dd>
       ${n.pin ? `<dt>${t('sy.pin')}</dt><dd>${mono(n.pin)}</dd>` : ''}
       <dt>${t('nm.fetched')}</dt><dd>${n.ok ? when(n.ok) : t('wh.notYet')}${n.behind ? ` · ${t('nm.behind')}` : ''}</dd>
       <dt>${t('nm.ips')}</dt><dd>${num(n.ips)}</dd>
       <dt>${t('nm.size')}</dt><dd>${esc(bytes(n.bytes))}</dd></dl>
-    ${box2('on', n.on, t('nm.onoff'))}${box2('viewers', n.viewers, t('nm.viewers'))}${notes}
+    ${box2('on', n.on, t('nm.onoff'))}${box2('viewers', n.viewers, t('nm.viewers'))}${box2('first', n.first, t('nm.first'), !n.first && !n.came)}
+    <p class="hint">${t(n.first || n.came ? 'nm.firstHint' : 'nm.firstWait')}</p>${notes}
     <div class="btn-line"><button type="button" data-nm="test">${t('nm.test')}</button>
       <button type="button" data-nm="remove" class="danger">${t('us.remove')}</button></div>`);
 }

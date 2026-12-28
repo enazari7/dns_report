@@ -53,6 +53,7 @@ const STR = {
   'tab.systems': ['Other systems', 'سیستم‌های دیگر'],
   'grp.settings': ['Settings', 'تنظیمات'],
   'tab.traffic': ['By client', 'به تفکیک کلاینت'],
+  'tab.trafficUser': ['By user', 'به تفکیک کاربر'],
   'tab.events':  ['Problems', 'مشکلات'],
   'tab.audit':   ['Changes', 'تغییرات'],
   'grp.traffic': ['Traffic', 'ترافیک'],
@@ -68,6 +69,7 @@ const STR = {
   'col.time':        ['time', 'زمان'],
   'col.log':         ['log', 'لاگ'],
   'col.client':      ['client', 'کلاینت'],
+  'col.user':        ['user', 'کاربر'],
   'col.sni':         ['SNI', 'SNI'],
   'col.origin':      ['origin', 'مقصد'],
   'col.fromOrigin':  ['from origin', 'از مقصد'],
@@ -224,6 +226,7 @@ const STR = {
 
   'traffic.window':  ['Window', 'بازه'],
   'traffic.client':  ['Client IP', 'آی‌پی کلاینت'],
+  'traffic.topUsers': ['Top users', 'پرمصرف‌ترین کاربران'],
   'traffic.chartTitle': ['Data volume over time', 'حجم داده در طول زمان'],
   'traffic.topClients': ['Top clients', 'پرمصرف‌ترین کلاینت‌ها'],
   'traffic.topSnis': ['Top destinations', 'پرمصرف‌ترین مقاصد'],
@@ -231,6 +234,9 @@ const STR = {
     'برای عیب‌یابی است، نه اکانتینگ یا صورت‌حساب: هر مجموع مال یک آدرس است، نه یک شخص.'],
   'traffic.help': ['These totals are keyed by IP address, and addresses change hands: a figure here describes an address over a window of time.',
     'این مجموع‌ها بر اساس آدرس آی‌پی هستند و آدرس‌ها دست‌به‌دست می‌شوند: عددی که اینجا می‌بینی یک آدرس را در یک بازهٔ زمانی توصیف می‌کند.'],
+  'traffic.notAccountingUser': ['For diagnosis, not for accounting or billing.', 'برای عیب‌یابی است، نه اکانتینگ یا صورت‌حساب.'],
+  'traffic.helpUser': ['A user\'s row adds up all the addresses that one had in this window, each only for the time it was theirs. What cannot be given to one user for certain is in a row of its own, and an address without a known user keeps its own row, so that the sum is always the same as by address.',
+    'ردیف هر کاربر جمع همهٔ آدرس‌هایی است که در این بازه داشته، هر کدام فقط برای زمانی که مال او بوده است. چیزی که نتوان با قطعیت به یک کاربر داد یک ردیف جدا دارد و آدرسِ بدون کاربرِ شناخته‌شده ردیف خودش را نگه می‌دارد؛ پس جمع کل همیشه با حالت آی‌پی برابر است.'],
   'win.h3': ['3h', '۳ ساعت'],
   'win.h1': ['1h', '۱ ساعت'],
   'win.h6': ['6h', '۶ ساعت'],
@@ -350,6 +356,8 @@ const STR = {
   'dbg.noteFor': ['observed unproxied for', 'پروکسی‌نشده مشاهده شد برای'],
 
   'feed.client':   ['Client IP', 'آی‌پی کلاینت'],
+  'who.field':     ['User or IP', 'کاربر یا آی‌پی'],
+  'feed.noUser':   ['No user of exactly this name. Choose one from the list under the field.', 'کاربری با دقیقاً این نام نیست. از فهرست زیر کادر یکی را انتخاب کن.'],
   'feed.sni':      ['SNI contains', 'SNI شامل'],
   'feed.problems': ['Problems only', 'فقط مشکل‌دارها'],
   'feed.pause':    ['Pause', 'توقف'],
@@ -635,11 +643,6 @@ const STR = {
   'dbg.inLogs':  ['In the log', 'در لاگ'],
   'lk.whoAsked': ['Who asked for it →', 'چه کسی پرسیده ←'],
   'audit.again': ['Search again →', 'دوباره بگرد ←'],
-  'ipm.profile': ['Its activity in Logs', 'فعالیتش در لاگ‌ها'],
-  'ipm.complaint': ['Check a complaint, around now', 'بررسی شکایت، حوالی الان'],
-  'ipm.watch': ['Watch it live', 'تماشای زنده'],
-  'ipm.copy': ['Copy the address', 'کپی آدرس'],
-  'ipm.user': ['This user in Logs', 'این کاربر در لاگ‌ها'],
   'dbg.userHad': ['%u in the last 14 days:', '%u در ۱۴ روز گذشته:'],
   'dbg.userNone': ['had no address', 'آدرسی نداشته'],
   'dbg.userOff': ['This user has no address now, so there is nothing to watch.', 'این کاربر الان آدرسی ندارد، پس چیزی برای تماشا نیست.'],
@@ -748,6 +751,7 @@ const STR = {
   'ov.seeAll': ['See all', 'همه'],
   'ov.seeInFeed': ['Show in live feed', 'نمایش در فید زنده'],
   'ov.clientsTitle': ['Busiest clients', 'پرترافیک‌ترین کلاینت‌ها'],
+  'ov.usersTitle': ['Busiest users', 'پرترافیک‌ترین کاربران'],
   'ov.debugClient': ['Debug this client', 'عیب‌یابی این کلاینت'],
 
   'sv.stale': ['Stale config.', 'کانفیگ قدیمی.'],
@@ -1317,6 +1321,10 @@ const STR = {
   'nm.size':      ['Stored', 'ذخیره‌شده'],
   'nm.onoff':     ['Fetch and show names', 'گرفتن و نشان دادن نام‌ها'],
   'nm.viewers':   ['Viewers see the names, too', 'کاربران فقط مشاهده هم نام‌ها را می‌بینند'],
+  'nm.first':     ['Show users instead of addresses', 'نمایش کاربر به‌جای IP'],
+  'nm.firstHint': ['In the lists, the Logs and their CSV the user of that time stands in place of the address, and lists count users. The address is one click away, and stays where no user is known. Only what is shown changes, for everybody who may see the names.',
+    'در فهرست‌ها، لاگ‌ها و CSV آن‌ها، کاربرِ همان زمان به‌جای آدرس می‌آید و فهرست‌ها کاربر می‌شمارند. آدرس با یک کلیک دیده می‌شود، و جایی که کاربری معلوم نیست همان می‌ماند. فقط نمایش عوض می‌شود، برای هر کسی که اجازهٔ دیدن نام‌ها را دارد.'],
+  'nm.firstWait': ['Possible once the names have come whole one time.', 'وقتی ممکن است که نام‌ها یک بار کامل آمده باشند.'],
   'nm.failing':   ['Nothing has come since %t: %w', 'از %t چیزی نیامده: %w'],
   'nm.list':      ['The list of all open ones, at %t: %w', 'فهرست همهٔ بازها، در %t: %w'],
   'nm.skipped':   ['%n rows did not have the agreed shape and were left out.', '%n ردیف شکل قرارشده را نداشت و کنار گذاشته شد.'],
@@ -1457,7 +1465,8 @@ function applyLang() {
   document.documentElement.dir = LANG === 'fa' ? 'rtl' : 'ltr';
   B.dataset.lang = LANG;
   document.querySelectorAll('[data-i18n]').forEach((el) => {
-    el.textContent = t(el.dataset.i18n);
+    /* Another word while users are shown instead of addresses. */
+    el.textContent = t(whoFirst() && el.dataset.i18nUser || el.dataset.i18n);
   });
   document.querySelectorAll('[data-i18n-html]').forEach((el) => {
     el.innerHTML = t(el.dataset.i18nHtml);
@@ -1642,8 +1651,8 @@ function drawRead(name) {
  *  failing leaves what is shown, and says so; after another one, the old
  *  answer would stand under the wrong filters, so the error takes its place,
  *  and "loading" if it does not come at once.
- *  `ask`: for a question that is not a GET. `state(kind, text)` draws loading and error, `show(answer)` the list. */
-async function readList(name, { path, ask, key = '', state, show }) {
+ *  `ask`: for a question that is not a GET; `read`: for more than one. `state(kind, text)` draws loading and error, `show(answer)` the list. */
+async function readList(name, { path, ask, read, key = '', state, show }) {
   const current = asking(name);
   if (!READ[name]) state('loading', '');
   else if (READ[name].key !== key) {
@@ -1656,7 +1665,7 @@ async function readList(name, { path, ask, key = '', state, show }) {
   }
   let got;
   try {
-    got = await api(path, ask);
+    got = await (read ? read() : api(path, ask));
   } catch (e) {
     if (!current()) return;
     const was = READ[name];
@@ -2041,13 +2050,29 @@ function feedNone(cols, lines) {
     const why = FEED_ERROR || (LINK_LOST ? t('ov.unreachable') : '');
     return emptyRow(cols, why, why ? 'error' : 'loading', lines);
   }
+  if (cols === 8 && FEED_USER && !FEED_USER.got.user) return emptyRow(cols, t('feed.noUser'));
   return emptyRow(cols, feedRows.length ? t('feed.noneMatch') : t('feed.empty'));
+}
+
+/** Whose rows the filter wants: that one's addresses, each in its own time.
+ *  Read anew after every fetch of the names: the user may have another one. */
+let FEED_USER = null;       // { text, got }, what is typed and what was found
+async function feedUser() {
+  const text = whoFirst() ? userOf($('fClient').value) : '';
+  const current = asking('feed-user');
+  if (!text) { FEED_USER = null; return; }
+  const got = await findUser(text, 14).catch(() => null);
+  if (!got || !current()) return;
+  FEED_USER = { text, got };
+  redrawFeed();
 }
 
 function feedMatches(r) {
   const c = $('fClient').value.trim();
-  const s = $('fSni').value.trim().toLowerCase();
-  if (c && r.client_ip !== c) return false;
+  const s = $('fSni').value.trim().toLowerCase(), user = whoFirst() ? userOf(c) : '';
+  if (user) {
+    if (!FEED_USER || FEED_USER.text !== user || !hadIt(FEED_USER.got, r.client_ip, beganAt(r))) return false;
+  } else if (c && r.client_ip !== c) return false;
   if (s && !(r.sni || '').includes(s)) return false;
   if ($('fProblems').checked && !r.problem) return false;
   return true;
@@ -2064,8 +2089,10 @@ function originCell(r, withPort) {
 /* ================= an address, wherever it appears ================= */
 /** A client address the operator can follow: its Logs profile, a complaint
     check around now, the live watch. The read-only account gets the text.
-    With the user it had from `from` to `to` (names.js). */
+    With the user it had from `from` to `to`, or that one in its place
+    (names.js). */
 function ipCell(ip, from, to) {
+  if (whoFirst() && from !== undefined) return whoCell(ip, from, to);
   const user = from === undefined ? '' : who(ip, from, to);
   if (READONLY || !ip) return (user ? `<bdi dir="ltr">${esc(ip)}</bdi>` : esc(ip)) + user;
   return `<button class="link mono ipm" data-ipm="${esc(ip)}" aria-haspopup="menu">${esc(ip)}</button>${user}`;
@@ -2074,78 +2101,6 @@ function ipCell(ip, from, to) {
  *  when it began. */
 const beganAt = (r) => Math.floor(r.ts - (r.duration || 0));
 
-function ipMenuClose() {
-  const m = $('ipMenu');
-  if (m) m.remove();
-}
-
-/** Back to the address the menu was opened from: its table may have been drawn
- *  again meanwhile, and then the same address in it. */
-function ipMenuBack(btn) {
-  const to = btn.isConnected ? btn
-    : [...document.querySelectorAll('.panel.active [data-ipm]')].find((b) => b.dataset.ipm === btn.dataset.ipm);
-  if (to) to.focus({ preventScroll: true });
-}
-
-/** The way to the user's own rows, once it is known who has the address now. */
-function ipMenuUser() {
-  const m = $('ipMenu'), b = NAMES && m && m.querySelector('[data-ipgo="user"]');
-  if (!b) return;
-  const ip = m.dataset.ip, g = NAMES && whoKnown(`${ip} ${NOW} ${NOW}`);
-  b.classList.toggle('hidden', !(g && g.sure));
-  if (g && g.sure) b.dataset.user = g.had[0].user;
-}
-document.addEventListener('sd:who', ipMenuUser);
-function ipMenuOpen(btn) {
-  ipMenuClose();
-  const ip = btn.dataset.ipm;
-  const m = document.createElement('div');
-  m.id = 'ipMenu';
-  m.className = 'ipmenu';
-  m.dataset.ip = ip;
-  m.setAttribute('role', 'menu');
-  const item = (k, label) => `<button role="menuitem" data-ipgo="${k}">${label}</button>`;
-  m.innerHTML = `<div class="ipmenu-head"><span class="mono" dir="ltr">${esc(ip)}</span>${who(ip, NOW)}</div>`
-    + `<button role="menuitem" class="hidden" data-ipgo="user">${t('ipm.user')}</button>`
-    + item('profile', t('ipm.profile')) + item('complaint', t('ipm.complaint'))
-    + item('watch', t('ipm.watch')) + item('copy', t('ipm.copy'));
-  document.body.appendChild(m);
-  ipMenuUser();
-  const r = btn.getBoundingClientRect();
-  const w = m.offsetWidth;
-  const x = Math.max(8, Math.min(window.innerWidth - w - 8, LANG === 'fa' ? r.right - w : r.left));
-  m.style.left = x + 'px';
-  m.style.top = (r.bottom + window.scrollY + 4) + 'px';
-  const items = () => [...m.querySelectorAll('[data-ipgo]')].filter((b) => !b.classList.contains('hidden'));
-  (items()[0] || m).focus();
-  m.addEventListener('click', (e) => {
-    const go = e.target.closest('[data-ipgo]');
-    if (!go) return;
-    ipMenuClose();
-    if (go.dataset.ipgo === 'user') location.hash = logsHref('user', go.dataset.user);
-    if (go.dataset.ipgo === 'profile') location.hash = 'logs/ip/' + encodeURIComponent(ip) + '?r=7d';
-    /* The address alone: the Logs fill in the server's own time, not this browser's. */
-    if (go.dataset.ipgo === 'complaint') location.hash = 'logs/complaint/' + encodeURIComponent(ip);
-    if (go.dataset.ipgo === 'watch') { showTab('debug'); $('dbgClient').value = ip; dbgLoad(ip); }
-    if (go.dataset.ipgo === 'copy') copyText(ip).then((done) => { if (!done) btn.title = copyNo(); });
-  });
-  /* Tab goes on from the button, and the menu does not stay behind. */
-  m.addEventListener('focusout', (e) => { if (e.relatedTarget && !m.contains(e.relatedTarget)) ipMenuClose(); });
-  m.addEventListener('keydown', (e) => {
-    const all = items(), i = all.indexOf(document.activeElement);
-    if (e.key === 'Escape') { e.stopPropagation(); ipMenuClose(); ipMenuBack(btn); }
-    if (e.key === 'ArrowDown') { e.preventDefault(); all[(i + 1) % all.length].focus(); }
-    if (e.key === 'ArrowUp') { e.preventDefault(); all[(i - 1 + all.length) % all.length].focus(); }
-  });
-}
-
-document.addEventListener('click', (e) => {
-  const b = e.target.closest('[data-ipm]');
-  if (b) { e.preventDefault(); ipMenuOpen(b); return; }
-  if (!e.target.closest('#ipMenu')) ipMenuClose();
-});
-window.addEventListener('hashchange', ipMenuClose);
-
 /** Where in Logs a thing is: an address's or a name's profile, or what the
     search box understands. The read-only account has no Logs. */
 function logsHref(kind, value) {
@@ -2153,19 +2108,19 @@ function logsHref(kind, value) {
 }
 function logsLink(kind, value, label) {
   if (READONLY || !value) return '';
-  return ` <a class="link lg-xlink" href="${esc(logsHref(kind, value))}">${esc(label || t('ipm.profile'))}</a>`;
+  return ` <a class="link lg-xlink" href="${esc(logsHref(kind, value))}">${esc(label || whoWord('ipProfile'))}</a>`;
 }
 if ($('dbgLogs')) {
   $('dbgLogs').addEventListener('click', () => {
-    const ip = ($('dbgClient').value || '').trim();
-    if (ip) location.hash = logsHref('ip', ip).slice(1);
+    const ip = ($('dbgClient').value || '').trim(), user = whoFirst() && userOf(ip);
+    if (ip) location.hash = logsHref(user ? 'user' : 'ip', user || ip).slice(1);
   });
 }
 
 /* What the Logs place asks of the other places: the normal, guarded flows. */
 document.addEventListener('sd:logs-go', (e) => {
   const d = e.detail || {};
-  if (d.watch) { showTab('debug'); $('dbgClient').value = d.watch; dbgLoad(d.watch); }
+  if (d.watch) { showTab('debug'); $('dbgClient').value = d.watch; dbgAsk(d.watch); }
   if (d.probe) { showTab('allow'); $('addDomain').value = d.probe; $('probeBtn').click(); }
   if (d.lookup) { showTab('lookup'); $('lkName').value = d.lookup; $('lkGo').click(); }
   if (d.add) { showTab('allow'); $('addDomain').value = d.add; $('addDomain').focus(); }
@@ -2231,6 +2186,9 @@ function redrawFeed() {
 }
 
 ['fClient', 'fSni'].forEach((id) => $(id).addEventListener('input', redrawFeed));
+$('fClient').addEventListener('input', () => { FEED_USER = null; setTimeout(feedUser, whoFirst() ? 250 : 0); });
+suggest($('fClient'), () => { redrawFeed(); feedUser(); });
+document.addEventListener('sd:names', feedUser);
 $('fProblems').addEventListener('change', redrawFeed);
 /* What came in while it was paused. */
 $('fPause').addEventListener('change', () => { if (!$('fPause').checked) redrawFeed(); });
@@ -2293,7 +2251,8 @@ function renderUnproxied(d) {
       b.onclick = () => {
         showTab('allow');
         $('addDomain').value = b.dataset.add;
-        $('addNote').value = t('dbg.noteFor') + ' ' + ($('dbgClient').value || '');
+        /* It is written to a file: the address, also while users are shown. */
+        $('addNote').value = t('dbg.noteFor') + ' ' + ((whoFirst() && WATCHED) || $('dbgClient').value || '');
         $('addDomain').focus();
       };
     });
@@ -2327,29 +2286,49 @@ function drawDbgWho() {
     ? `<button type="button" class="link mono" data-dbg-ip="${esc(s.ip)}">${esc(s.ip)}</button>` : ipCell(s.ip)} <span class="who-at">${esc(whoAlways(s))}</span>${s.end === null ? whoDoubt(s.ip) : ''}</span>`;
   box.innerHTML = `<div class="who-all"><span class="meta">${t('dbg.userHad', { u: whoName(u.user) })}</span>${u.spans.slice(0, 20).map(line).join('')
     }${spansMore(u)}${u.spans.length ? '' : `<span class="meta">${t('dbg.userNone')}</span>`}${READONLY ? ''
-    : ` <a class="link" href="${esc(logsHref('user', u.user))}">${t('ipm.user')}</a>`}</div>`
+    : ` <a class="link" href="${esc(logsHref('user', u.user))}">${whoWord('ipUser')}</a>`}</div>`
     + (u.spans.length && !u.spans.some((s) => s.end === null) ? alertBox('info', t('dbg.userOff')) : '');
+}
+/** The server keeps the watch over a reload of the page, but knows only the
+ *  address: for this tab, whose it was, to go on following that one. */
+function watchedUser(user) {
+  try {
+    if (user === undefined) return sessionStorage.getItem('sd_watched') || '';
+    if (user) sessionStorage.setItem('sd_watched', user); else sessionStorage.removeItem('sd_watched');
+  } catch (e) { /* the address is watched all the same */ }
+  return '';
 }
 /** Typed: an address, or, where names are set up, a user. */
 async function dbgAsk(text) {
+  text = userOf(text) || text;
   if (!isUser(text)) { DBG_USER = null; await dbgLoad(text); return; }
   const current = asking('client');
   try {
     const got = await findUser(text, 14);
     if (!current()) return;
+    /* The same one, at another address than before: what that one did at the
+       last one stays, up to the second in which it was somebody else's. */
+    const kept = whoFirst() && DBG_USER && DBG_USER.user && DBG_USER.user === got.user
+      ? (LAST_CLIENT_ROWS || []).filter((r) => hadIt(got, r.client_ip, beganAt(r))) : [];
     DBG_USER = got;
     const now = got.spans.find((s) => s.end === null);
-    if (now) { $('dbgClient').value = now.ip; await dbgLoad(now.ip, now.start); } else await unwatch();
+    if (whoFirst() && got.user) { $('dbgClient').value = got.user; watchedUser(got.user); }
+    if (now) {
+      if (!whoFirst()) $('dbgClient').value = now.ip;
+      await dbgLoad(now.ip, now.start, kept);
+    } else await unwatch(kept);
   } catch (e) { if (current()) $('dbgWho').innerHTML = alertBox('error', esc(e.message)); }
 }
 /* The address of a watched user may go to somebody else: what comes in then is
    not that user's. Looked at after every fetch of the names. */
 document.addEventListener('sd:names', async () => {
-  const u = DBG_USER;
-  if (!NAMES || !u || !u.user || !WATCHED) { drawDbgWho(); return; }
+  const u = DBG_USER, has = (got) => got.spans.some((s) => s.end === null);
+  /* One who is followed and has no address may have the next one by now. */
+  const waits = whoFirst() && u && u.user && !WATCHED && !has(u);
+  if (!NAMES || !u || !u.user || !(WATCHED || waits)) { drawDbgWho(); return; }
   const got = await findUser(u.user, 14).catch(() => null);
   if (!got || DBG_USER !== u) return;
-  if (!got.spans.some((s) => s.ip === WATCHED && s.start === WATCH_FROM && s.end === null)) { dbgAsk(u.user); return; }
+  if (waits ? has(got) : !got.spans.some((s) => s.ip === WATCHED && s.start === WATCH_FROM && s.end === null)) { dbgAsk(u.user); return; }
   DBG_USER = got;
   drawDbgWho();
 });
@@ -2359,15 +2338,16 @@ $('dbgWho').addEventListener('click', (e) => {
   if (u) { $('dbgClient').value = u.dataset.dbgUser; dbgAsk(u.dataset.dbgUser); }
   if (ip && DBG_USER) {
     const s = DBG_USER.spans.find((x) => x.ip === ip.dataset.dbgIp && x.end === null);
-    $('dbgClient').value = s.ip;
+    if (!whoFirst()) $('dbgClient').value = s.ip;
     dbgLoad(s.ip, s.start);
   }
 });
 
-/** `from`: not what the address did before then. */
-async function dbgLoad(ip, from = 0) {
+/** `from`: not what the address did before then. `kept`: rows of the same user
+ *  at an address of before. */
+async function dbgLoad(ip, from = 0, kept = []) {
   if (!ip) return;
-  if (!from) DBG_USER = null;
+  if (!from) { DBG_USER = null; watchedUser(''); }
   WATCH_FROM = from;
   const current = asking('client');
   /* Until the server watches this one, no rows of the last one come in. */
@@ -2385,7 +2365,8 @@ async function dbgLoad(ip, from = 0) {
     const d = await api('/api/client/' + encodeURIComponent(ip));
     if (!current()) return;
     CLIENT_BUSY = false;
-    renderClientRows((d.proxy_rows || []).filter(isTheirs).reverse());
+    renderClientRows((d.proxy_rows || []).filter(isTheirs).reverse()
+      .concat(kept.filter((r) => r.client_ip !== ip)).slice(0, DBG_MAX));
     LAST_GREPQ = d.grepq;
     renderUnproxied(d.grepq);
 
@@ -2411,14 +2392,16 @@ $('dbgGo').addEventListener('click', () => dbgAsk($('dbgClient').value.trim()));
 $('dbgClient').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') dbgAsk($('dbgClient').value.trim());
 });
+suggest($('dbgClient'), dbgAsk);
 $('dbgStop').addEventListener('click', () => {
   $('dbgClient').value = '';
   DBG_USER = null;
+  watchedUser('');
   unwatch();
 });
 /** No address is watched any more. After the rows of a user's address: those
  *  go, too, since what is said above them is of now. */
-async function unwatch() {
+async function unwatch(kept = []) {
   asking('client');
   const ofUser = WATCH_FROM;
   WATCHED = '';
@@ -2426,7 +2409,7 @@ async function unwatch() {
   drawDbgWho();
   if (CLIENT_BUSY || ofUser || DBG_USER) {      // nobody waits for those rows now
     CLIENT_BUSY = false;
-    renderClientRows(null);
+    renderClientRows(kept.length ? kept : null);
     $('dbgUnproxied').innerHTML = '';
   }
   try {
@@ -3580,10 +3563,9 @@ async function loadTraffic(asked) {
     return;
   }
   const { hours, ip } = LAST_ASKED.tr = asked || { hours: $('trHours').value, ip: $('trClient').value.trim() };
-  const user = isUser(ip) ? ip : '';
+  const user = userOf(ip);
   await readList('tr', { key: `${hours} ${ip}`,
-    path: user ? '/api/names/traffic' : `/api/traffic?hours=${encodeURIComponent(hours)}` + (ip ? `&client_ip=${encodeURIComponent(ip)}` : ''),
-    ask: user ? { method: 'POST', body: { user, hours: Number(hours) } } : undefined,
+    read: () => (user ? api('/api/names/traffic', { method: 'POST', body: { user, hours: Number(hours) } }) : askTraffic(hours, ip)),
     state: (kind, text) => {
       TRAFFIC = null;             // of another range: not under this one
       $('trChart').innerHTML = stateHtml(kind, text);
@@ -3607,20 +3589,21 @@ function renderTraffic() {
     c: pr.conns || 0, p: pr.problems || 0, r: pct(pr.rate || 0),
   });
 
-  $('trClients').innerHTML = (d.top_clients || []).length
-    ? d.top_clients.map((r) => `<tr class="${unusual(r) ? 'problem' : ''}">
-        <td>${ipCell(r.client_ip, -3600 * d.hours, NOW)}</td>
-        <td class="num">${num(r.conns)}</td>
+  const cells = (r, sub) => `<td class="num">${num(r.conns)}</td>
         <td class="num">${num(r.problems)}</td>
         <td class="num">${bytes((r.from_origin || 0) + (r.to_origin || 0))}</td>
-        <td><button class="ghost" data-dbg="${esc(r.client_ip)}">${t('dbg.watch')}</button></td>
-      </tr>`).join('')
-    : emptyRow(5, t('traffic.empty'));
+        <td>${r.user || (r.client_ip && !sub) ? `<button class="ghost" data-dbg="${esc(r.user || r.client_ip)}">${t('dbg.watch')}</button>` : ''}</td>`;
+  $('trClients').innerHTML = d.top_users && (d.top_users.length || d.unsure)
+    ? userRows('tr', d.top_users, { ...d, cells, size: trafficOf, tint: (r) => (unusual(r) ? 'problem' : '') })
+    : (d.top_clients || []).length
+      ? d.top_clients.map((r) => `<tr class="${unusual(r) ? 'problem' : ''}">
+        <td>${ofUser && whoFirst() ? ipCell(r.client_ip) : ipCell(r.client_ip, -3600 * d.hours, NOW)}</td>${cells(r)}</tr>`).join('')
+      : emptyRow(5, t('traffic.empty'));
   $('trClients').querySelectorAll('button[data-dbg]').forEach((b) => {
     b.addEventListener('click', () => {
       showTab('debug');
       $('dbgClient').value = b.dataset.dbg;
-      dbgLoad(b.dataset.dbg);
+      dbgAsk(b.dataset.dbg);
     });
   });
 
@@ -3637,10 +3620,19 @@ $('trWho').addEventListener('click', (e) => {
   const u = e.target.closest('[data-tr-user]');
   if (u) { $('trClient').value = u.dataset.trUser; loadTraffic(); }
 });
+suggest($('trClient'), () => loadTraffic());
+/* Users in place of addresses, or addresses again: every word, and the lists. */
+document.addEventListener('sd:first', () => {
+  FEED_USER = null;
+  applyLang();
+  if (LAST_ASKED.tr) loadTraffic(LAST_ASKED.tr);
+  feedUser();
+});
 $('trReload').addEventListener('click', () => loadTraffic());
 $('trHours').addEventListener('change', () => loadTraffic());
 $('trClient').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadTraffic(); });
 
+const trafficOf = (r) => (r.from_origin || 0) + (r.to_origin || 0);
 /** A few failures are normal, so only a share that would alert is tinted. */
 function unusual(r) {
   return r.conns > 0 && r.problems / r.conns >= (OV ? OV.threshold : 0.25);
@@ -3723,12 +3715,14 @@ const outcomeWord = (o) => (OUTCOMES[o] ? OUTCOMES[o]() : o);
  * are; here those forms are read and said as a sentence, with the row's own
  * text on hover. What is not one of them is shown as it was written. */
 const AT = '(\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d)';
-const LOG_QUERY = new RegExp(`^(?:(ip|domain|rows|slice) )?ip=(\\S+) domain=(\\S+) from=${AT} to=${AT}`
+const LOG_QUERY = new RegExp(`^(?:(ip|domain|rows|slice|user) )?ip=(\\S+) domain=(\\S+) from=${AT} to=${AT}`
   + ' kind=(\\w+) side=(\\w+)( failed-only)?( without a name)?( with archive)?(?:, rows from (\\d+))?$');
 const LOG_COMPLAINT = new RegExp(`^complaint ip=(\\S+) at=${AT} \\+-(\\d+) min(?: site=(\\S+))?$`);
 
 /** A search of the activity log, or '' if it is none. */
 function querySaid(text) {
+  /* Of one user: it has the addresses, and not the name. */
+  text = text.replace(/one user's addresses=(\S+)(?: and \d+ more)?(?: ip=\*)?/, 'ip=$1');
   let m = LOG_COMPLAINT.exec(text);
   if (m) {
     return t('aq.complaint', { i: ltr(m[1]), t: ltr(m[2]), m: num(m[3]) }) + (m[4] ? LIST_COMMA() + ltr(m[4]) : '');
@@ -3998,8 +3992,12 @@ applyLang();
 watchDay();
 connectSSE();
 /* The watch belongs to the session, so it outlives a reload of the page. */
-api('/api/watch').then((d) => {
+api('/api/watch').then(async (d) => {
   if (!d.client_ip || $('dbgClient').value) return;
+  if (watchedUser()) {
+    await STATUS_AT_OPEN;
+    if (whoFirst() && !$('dbgClient').value) { dbgAsk(watchedUser()); return; }
+  }
   $('dbgClient').value = d.client_ip;
   dbgLoad(d.client_ip);
 }).catch(() => {});

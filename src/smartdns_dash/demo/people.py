@@ -15,6 +15,8 @@ from email.utils import formatdate
 PANEL = "https://panel.example.com"
 _FIRST = ("falcon", "nova", "pixel", "saffron", "comet", "mango", "tiger",
           "echo", "ستاره", "طوفان", "لاله", "orbit", "maple", "zigzag")
+_CALLED = ("Corner shop", "مغازهٔ سر کوچه", None, "Blue house", "کافه پلاک ۷",
+           "Office 2", None, "طبقهٔ دوم", "Book club", None)
 DAY = 86400
 
 
@@ -33,15 +35,26 @@ class Panel:
         now = int(now or time.time())
         rng, names = random.Random(11), _names()
         self.rows: list[dict] = []
+        people: list[str] = []
 
-        def give(ip: str, start: float, end: float | None) -> str:
-            user = next(names)
-            n = 101 + len(self.rows)
-            self.rows.append({"ip": ip, "username": user, "display_name": None,
-                              "user_id": n, "subscription_id": 400 + n,
+        def give(ip: str, start: float, end: float | None,
+                 user: str = "") -> str:
+            """To that one, to one who has had an address before, or to
+            somebody new."""
+            if not user and people and rng.random() < 0.35:
+                user = rng.choice(people)
+            if not user:
+                user = next(names)
+            if user not in people:
+                people.append(user)
+            who, n = people.index(user), 101 + len(self.rows)
+            self.rows.append({"ip": ip, "username": user,
+                              "display_name": _CALLED[who % len(_CALLED)],
+                              "user_id": 100 + who, "subscription_id": 400 + n,
                               "start": int(start),
                               "end": None if end is None else int(end)})
             return user
+        moved = ""
         for i, ip in enumerate(CLIENTS):
             if i == 5:
                 continue                        # nobody's, as far as is known
@@ -53,8 +66,11 @@ class Panel:
                 give(ip, t, until)
                 t = until + rng.choice((0, 0, 600, 7200))
             if i == 1:                          # another user, 25 minutes ago
-                give(ip, t, now - 1500)
+                moved = give(ip, t, now - 1500)
                 give(ip, now - 1500, None)
+            elif i == 6:                        # and that one is here now
+                give(ip, t, now - 1560)
+                give(ip, now - 1500, None, moved)
             elif i == 3:                        # two at once
                 give(ip, t, None)
                 give(ip, now - 5 * 3600, None)

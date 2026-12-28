@@ -24,7 +24,15 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 
 from . import bodylimit, i18n, names_api, settings
-from .activity import collector, control, overview, reads, search, store
+from .activity import (
+    collector,
+    control,
+    overview,
+    reads,
+    search,
+    store,
+    views,
+)
 from .config import Config
 from .i18n import M
 from .state import AppState
@@ -153,16 +161,25 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             await audit(sess, request, "logs:now", "today",
                         "today's busiest addresses and names, and the "
                         "newest rows")
-        return await asyncio.to_thread(now_view.view)
+        return await asyncio.to_thread(lambda: now_view.view(whom(sess)))
 
     # -- searching -----------------------------------------------------
     def of_user(sess: dict, body: dict) -> reads.Whose | None:
         """The addresses of the user that a search is for; blocking."""
-        if body.get("view") != "user":
+        view, user = body.get("view"), body.get("user") or ""
+        if view == "complaint" and user:
+            at, _ = reads._asked_complaint(body)
+            # With the hours around it, and what was on since the day before.
+            t0, t1 = at - 43200 - store.LONG_S, at + 43200
+        elif view == "user":
+            t0, t1 = reads.time_range(body, time.time())
+        else:
             return None
         return names_api.whose(state.names, sess.get("r") or "operator",
-                               body.get("user") or "",
-                               *reads.time_range(body, time.time()))
+                               user, t0, t1)
+
+    def whom(sess: dict) -> views.Whom | None:
+        return names_api.whom(state.names, sess.get("r") or "operator")
 
     @app.post("/api/activity/search")
     async def logs_search(request: Request, sess: dict = Depends(reader)):
@@ -170,8 +187,9 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         body = await body_of(sess, request, "logs:search", **ASKED, site=str,
                              archive=bool, offset=int, after=str, back=list)
         try:
-            p = reads.plan(cfg, body, whose=await asyncio.to_thread(
-                of_user, sess, body))
+            p = reads.plan(
+                cfg, body, whose=await asyncio.to_thread(of_user, sess, body),
+                whom=await asyncio.to_thread(whom, sess))
         except search.BadQuery as exc:
             raise HTTPException(400, exc.msg) from None
         job = jobs.run(sess.get("jti", ""), p.query, p.work)
@@ -218,7 +236,10 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         # A job like a search: counted among the session's, at the lowest
         # priority, and stopped when the client goes away.
         exp = reads.export(cfg, jobs, sess.get("jti", ""), p,
-                           names_api.column(state.names, role))
+                           names_api.column(state.names, role),
+                           bool((await asyncio.to_thread(
+                               names_api.brief, state.names, role) or {}
+                               ).get("first")))
 
         async def stream():
             ended = False

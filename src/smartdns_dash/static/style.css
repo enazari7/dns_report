@@ -1026,6 +1026,32 @@ table.t td:has(> .who) { unicode-bidi: isolate; }
 .who-all .who-name { max-width: 32ch; font-weight: 600; }
 .ipmenu-head .who { display: block; margin: 3px 0 0; color: var(--fg); }
 .ipmenu-head .who:empty { display: none; }
+/* Users in place of addresses: a name is in the page's letters and heavier,
+   an address in those of a machine, so that no name looks like one. */
+.who-cell { unicode-bidi: isolate; }
+.who-u, table.t td .ipm.who-u { font-family: var(--font); font-weight: 600; font-size: 13px; }
+.who-one { display: inline-flex; align-items: baseline; gap: 7px; max-width: 100%; vertical-align: bottom; }
+.who-one > :first-child { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.who-shown { flex: 0 99 auto; min-width: 0; max-width: 20ch; font: 400 12px var(--font); color: var(--fg-mid); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.who-shown:empty { display: none; }
+.who-td > div { display: flex; align-items: baseline; gap: 7px; min-width: 0; }
+.who-td .who-one { flex: 0 1 auto; min-width: 0; }
+.who-none { color: var(--fg-mid); }
+.who-fold { flex: none; padding: 0 7px; font-size: 11.5px; line-height: 18px; color: var(--fg-mid); background: var(--surface-2); border: 1px solid var(--line); white-space: nowrap; }
+.who-fold::after { content: ' ▾'; }
+.who-fold[aria-expanded="true"]::after { content: ' ▴'; }
+table.t tr.who-sub td { background: var(--surface-2); color: var(--fg-mid); }
+table.t tr.who-sub td:first-child { padding-inline-start: 22px; white-space: normal; }
+.who-sub .who-at { margin-inline-start: 7px; font-family: var(--font); }
+.who-when { display: block; margin: 0; white-space: normal; }
+.who-rest td { color: var(--fg-dim); }
+.ipmenu-head .who-all { margin-top: 4px; }
+.ipmenu-head b { color: var(--fg); font-size: 13px; }
+.who-pick { position: absolute; z-index: 60; max-width: min(420px, calc(100vw - 16px)); max-height: 300px; overflow: auto; background: var(--surface); border: 1px solid var(--line-strong, var(--line)); box-shadow: 0 6px 24px rgb(0 0 0 / .25); padding: 4px 0; }
+.who-pick [role="option"] { padding: 7px 12px; font-size: 13px; cursor: pointer; }
+.who-pick [role="option"]:is(:hover, [aria-selected="true"]) { background: var(--accent-bg); color: var(--accent); }
+.who-pick .meta { margin: 4px 12px; }
+.lg-title .who-name { max-width: 40ch; }
 /* A card of its own width: a long name is cut, and not the figures. */
 .p-clients td:first-child { width: 46%; max-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nm-steps { display: grid; gap: 4px; }
@@ -1034,6 +1060,9 @@ table.t td:has(> .who) { unicode-bidi: isolate; }
 @media (max-width: 760px) {
   /* Below the address, where a row is a card or a cell is narrow. */
   td .who { display: block; margin: 1px 0 0; }
+  td .who-one { flex-wrap: wrap; row-gap: 0; }
+  .who-td > div { flex-wrap: wrap; row-gap: 2px; }
+  .who-fold { min-height: 32px; }
   td .who:empty { display: none; }
 }
 

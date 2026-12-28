@@ -76,7 +76,7 @@
 
   <div class="subtabs hidden" data-group="traffic">
     <button class="tab subtab" data-tab="feed"><span data-i18n="tab.feed"></span></button>
-    <button class="tab subtab" data-tab="traffic"><span data-i18n="tab.traffic"></span></button>
+    <button class="tab subtab" data-tab="traffic"><span data-i18n="tab.traffic" data-i18n-user="tab.trafficUser"></span></button>
   </div>
   <div class="subtabs hidden" data-group="domains">
     <button class="tab subtab" data-tab="allow"><span data-i18n="tab.allow"></span></button>
@@ -144,15 +144,15 @@
           <h2><span data-i18n="ov.latest"></span>
             <button class="link" data-go="feed" data-i18n="ov.seeAll"></button></h2>
           <div class="scroll-x"><table class="t"><thead><tr>
-            <th data-i18n="col.time"></th><th data-i18n="col.client"></th><th data-i18n="col.sni"></th>
+            <th data-i18n="col.time"></th><th data-i18n="col.client" data-i18n-user="col.user"></th><th data-i18n="col.sni"></th>
             <th data-i18n="col.origin"></th><th class="num" data-i18n="col.fromOrigin"></th>
           </tr></thead><tbody id="ovFeed"></tbody></table></div>
         </div>
         <div class="pane p-clients">
-          <h2><span data-i18n="ov.clientsTitle"></span>
+          <h2><span data-i18n="ov.clientsTitle" data-i18n-user="ov.usersTitle"></span>
             <button class="link" data-go="traffic" data-i18n="ov.seeAll"></button></h2>
           <div class="scroll-x"><table class="t"><thead><tr>
-            <th data-i18n="col.client"></th><th class="num" data-i18n="col.conns"></th>
+            <th data-i18n="col.client" data-i18n-user="col.user"></th><th class="num" data-i18n="col.conns"></th>
             <th class="num" data-i18n="col.problems"></th><th class="num" data-i18n="col.bytes"></th>
           </tr></thead><tbody id="ovClients"></tbody></table></div>
         </div>

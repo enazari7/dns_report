@@ -1263,12 +1263,13 @@ class Query:
     parts: tuple[Query, ...] | None = None
 
     @classmethod
-    def of_parts(cls, t0: int, t1: int, parts: list[tuple[str, int, int]]
-                 ) -> Query:
+    def of_parts(cls, t0: int, t1: int, parts: list[tuple[str, int, int]],
+                 domain: str = "", on: bool = False) -> Query:
         """(address, from, to) for each, `to` not included."""
-        q = cls(t0, t1)
+        q = cls(t0, t1, on=on)
         return replace(q, parts=tuple(
-            cls(a, b, ip, unread=q.unread) for ip, a, b in parts))
+            cls(a, b, ip, domain, on, unread=q.unread)
+            for ip, a, b in parts))
 
     def conn_start(self, stored: int, dur: int, starts: bool) -> int | None:
         """When a connection began that a day keeps at `stored` and that
@@ -1522,6 +1523,24 @@ class HotDay:
                      (SEEN_FAILED, n))]
         return ips, names
 
+    def of_each(self) -> list[tuple[str, int, int, int]]:
+        """(address, its rows of the day, from when, to when) of all of them,
+        to the half hour."""
+        first = self.base_hour * 3600
+        slots = dict(self.db.execute("SELECT ip, slots FROM active"))
+        back = dict(self.db.execute(
+            "SELECT ip, max(back) FROM seen_before GROUP BY ip")
+            ) if self.before else {}
+        out = []
+        for i, n in self.db.execute("SELECT ip, sum(n) FROM seen GROUP BY ip"):
+            m = slots.get(i) or (1 << SLOTS) - 1
+            a = first + ((m & -m).bit_length() - 1) * SLOT_S
+            if i in back:           # some of it began on a day before
+                a = first - 86400 * back[i]
+            out.append((self._ip(i), n, a,
+                        first + m.bit_length() * SLOT_S - 1))
+        return out
+
     def newest(self, n: int) -> list[dict]:
         """The last `n` rows by the time they show: a DNS row its minute, a
         connection its start. Holds `n` rows and one blob, also when a part
@@ -1606,6 +1625,7 @@ class HotDay:
 
         ips     per address its first and last hour, how often, and how it
                 was answered; `n` is of the whole log day
+                asked for or not: `of` has from when to when that is
         hours   {day: {address: the hours, as bits}}, this day and others
         counts  how many addresses in each hour of this day
         names   per name how often, and how many addresses"""
@@ -1615,6 +1635,14 @@ class HotDay:
             return out
         mask = self._mask(q)
         ips: dict[str, list[int]] = {}      # first, last, flags, n
+        of: dict[str, list[int]] = {}       # the first and last hour of n
+
+        def counted(ip: str, hours: int, base: int) -> None:
+            if m := hours & HOURS:
+                a = base + (m & -m).bit_length() - 1
+                b = base + m.bit_length() - 1
+                was = of.setdefault(ip, [a, b])
+                was[0], was[1] = min(was[0], a), max(was[1], b)
         # What began on a day before: counted there, not here.
         crossed: Counter = Counter()
         if self.before:
@@ -1627,6 +1655,7 @@ class HotDay:
                 if not got:
                     continue
                 base = self.base_hour - 24 * back
+                counted(ip, hours, base)
                 day = out["hours"].setdefault(day_of(base * 3600), {})
                 day[ip] = day.get(ip, 0) | got
                 first = base + (got & -got).bit_length() - 1
@@ -1649,6 +1678,7 @@ class HotDay:
                     continue
                 if crossed:
                     n -= crossed.get((ip, nid), 0)
+                counted(ip, hours, self.base_hour)
                 e = mine.get(ip)
                 if e is None:
                     own[ip] = hours & mask
@@ -1684,6 +1714,7 @@ class HotDay:
         for ip, (first, last, flags, n) in ips.items():
             out["ips"][ip] = {
                 "first": first * 3600, "last": last * 3600 + 3599, "n": n,
+                "of": (of[ip][0] * 3600, of[ip][1] * 3600 + 3599),
                 # Connections alone: they came through us.
                 "ours": bool(flags & SEEN_OURS) or (
                     self.answered and not flags & SEEN_UPSTREAM),
@@ -1924,6 +1955,7 @@ def archived_rows(base: str, day: str, q: Query,
     # The day after the range, or before it, for its connections alone.
     only_conn = not (first < q.t1 and q.t0 - 59 < first + 86400)
     want = _ip_key(q.ip) if q.ip else None
+    its = f"\t{q.ip}\t" if q.ip else ""
     holding = (_members_with(base, day, q.domain)
                if q.domain and members is not None else None)
     with open(path, "rb") as fh:
@@ -1941,7 +1973,8 @@ def archived_rows(base: str, day: str, q: Query,
             fh.seek(at)
             text = gzip.decompress(fh.read(ln)).decode("utf-8", "replace")
             for line in text.splitlines():
-                if only_conn and "\tconn\t" not in line:
+                if only_conn and "\tconn\t" not in line or \
+                        its not in line:        # without taking it apart
                     continue
                 r = _from_tsv(line)
                 if r is None or (q.ip and r["ip"] != q.ip):

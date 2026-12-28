@@ -78,6 +78,15 @@
     'lg.userIps': ['Addresses this user had', 'آدرس‌هایی که این کاربر داشته'],
     'lg.userMore': ['There are more of them: only the newest are searched. Choose a shorter time.', 'بیشتر از این‌هاست: فقط تازه‌ترین‌ها جست‌وجو شده. بازهٔ کوتاه‌تری انتخاب کن.'],
     'lg.userNoIp': ['This user had no address in this time.', 'این کاربر در این زمان آدرسی نداشته.'],
+    'lg.qFirst': ['A user, an address or a name. Add a time to check a moment.', 'یک کاربر، یک آدرس یا یک نام. با یک زمان، یک لحظه را بررسی کن.'],
+    'lg.says.rowsOf': ['What %v did with %w', 'کارهای %v با %w'],
+    'lg.usersOf': ['Users', 'کاربران'],
+    'lg.nowUsers': ['Today\'s busiest users', 'پرکارترین کاربران امروز'],
+    'lg.topUsers': ['Busiest users', 'پرکارترین کاربران'],
+    'lg.c.introUser': ['Give the user, or an address, and roughly when it went wrong.', 'کاربر، یا یک آدرس، و زمان تقریبی مشکل را بده.'],
+    'lg.c.user': ['User or IP', 'کاربر یا آی‌پی'],
+    'lg.profileUser': ['Profile of the user', 'پروفایل کاربر'],
+    'col.user': ['user', 'کاربر'],
     'lg.qUser': ['An address, a name, or a user (user:name). Add a time to check a moment.', 'یک آدرس، یک نام، یا یک کاربر (کاربر:نام). با یک زمان، یک لحظه را بررسی کن.'],
     'col.until': ['Until', 'تا'],
     'col.since': ['Since', 'از'],
@@ -355,7 +364,7 @@
 
   /** Read the box. `now` is the server's local time, "YYYY-MM-DDTHH:MM". */
   function parse(text, now) {
-    const named = NAMES && unmarked(text).match(/^(?:user|کاربر)\s*[:=]\s*(\S.*)$/i);
+    const named = NAMES && unmarked(text).match(NAMED);
     if (named) return { view: 'user', user: named[1].trim() };
     const plain = plainText(text, now);
     let out = scan(plain);
@@ -378,7 +387,14 @@
     if (NAMES && out.bad.length === 1 && unmarked(text) === out.bad[0]) {
       return { view: 'user', user: out.bad[0] };
     }
-    if (out.bad.length || (!out.ip && !out.domain && !out.times.length)) {
+    /* While users are shown, what is nothing else together: a user, also one
+       of several words, and with a time, a day or a name beside it. */
+    const user = whoFirst() && !out.ip && out.bad.length ? out.bad.join(' ') : '';
+    if (user && out.times.length === 1) {
+      q = { view: 'complaint', user, site: out.domain, at: at(out.times[0]) };
+    } else if (user && !out.times.length) {
+      q = { view: 'user', user: out.domain || out.day || out.yesterday ? user : unmarked(text), ...(out.domain ? { domain: out.domain } : {}) };
+    } else if ((out.bad.length && !user) || (!user && !out.ip && !out.domain && !out.times.length)) {
       q = { view: null, bad: out.bad };
     } else if (out.ip && out.times.length) {
       q = { view: 'complaint', ip: out.ip, site: out.domain, at: at(out.times[0]) };
@@ -387,7 +403,7 @@
       let to = at(out.times[1]);
       /* 23:50-00:10 goes over midnight, unless both days are named. */
       if (to < from && out.times[1].day === out.times[0].day) to = dayAfter(to.slice(0, 10), 1) + to.slice(10);
-      q = { view: 'slice', domain: out.domain, range: 'custom', from, to };
+      q = { view: user ? 'user' : 'slice', domain: out.domain, range: 'custom', from, to, ...(user ? { user } : {}) };
     } else if (out.times.length === 1) {
       // A moment, every address: a quarter of an hour on each side.
       const c = new Date(at(out.times[0]) + ':00Z');
@@ -421,11 +437,12 @@
     const when = q.range === 'custom' ? ltr(`${q.from.replace('T', ' ')} – ${q.to.replace('T', ' ')}`) : rangeWord(q.range || RANGE);
     switch (q.view) {
       case 'ip': return t('lg.says.ip', { v: v(q.ip) }) + ` · ${esc(when)}`;
-      case 'user': return t('lg.says.user', { v: `<b>${whoName(q.user)}</b>` }) + ` · ${esc(when)}`;
+      case 'user': return (q.domain ? t('lg.says.rowsOf', { v: `<b>${whoName(q.user)}</b>`, w: v(q.domain) })
+        : t('lg.says.user', { v: `<b>${whoName(q.user)}</b>` })) + ` · ${esc(when)}`;
       case 'domain': return t('lg.says.domain', { v: v(q.domain) }) + ` · ${esc(when)}`;
       case 'rows': return t('lg.says.rows', { v: v(q.ip), w: v(q.domain) }) + ` · ${esc(when)}`;
       case 'slice': return t('lg.says.slice', { a: mono(q.from.replace('T', ' ')), b: mono(q.to.replace('T', ' ')) });
-      case 'complaint': return t('lg.says.complaint', { v: v(q.ip), a: mono(q.at.replace('T', ' ')) }) +
+      case 'complaint': return t('lg.says.complaint', { v: q.user ? `<b>${whoName(q.user)}</b>` : v(q.ip), a: mono(q.at.replace('T', ' ')) }) +
         (q.site ? ` · ${mono(q.site)}` : '');
       default: return '';
     }
@@ -442,12 +459,14 @@
     prefs.set(RECENT_KEY, JSON.stringify(r.slice(0, 8)));
   }
 
+  const qHint = () => (whoFirst() ? t('lg.qFirst') : t(NAMES ? 'lg.qUser' : 'lg.q'));
+
   /* ================= the header ================= */
   async function loadHeader() {
     try {
       H = await api('/api/activity/header');
       setNames(H.names);
-      $('lgQ').placeholder = t(NAMES ? 'lg.qUser' : 'lg.q');
+      $('lgQ').placeholder = qHint();
     } catch (e) {
       if (!H) patch($('lgHead'), stateHtml('error', e.message));
       else patch($('lgProblems'), stateHtml('error', e.message));     // what it said last stays
@@ -630,15 +649,18 @@
       setMode('complaint');
       /* How far around: a bar of a chart says so itself. */
       if (['300', '600', '1800'].includes(params.get('w'))) segOn('lgWin', params.get('w'));
-      if (a) $('lgCIp').value = a;
+      const put = () => { $('lgCIp').value = whoFirst() && userOf(a) ? inForm(userOf(a)) : a; };
+      if (a) put();
       if (b) $('lgCAt').value = b;
       if (a) $('lgCSite').value = params.get('site') || '';
-      if (a && b) runComplaint();
+      /* Whether a word may be a user is known with the header. */
+      if (a && b) { if (NAMES || !NAMED.test(a)) runComplaint(); else loadHeader().then(() => { put(); runComplaint(); }); }
       /* "Around now" with the address alone: now is the server's time,
          read fresh (the page may have been left open for hours). */
       else if (a) {
         loadHeader().then(() => {
           if (!H) return;
+          put();
           $('lgCAt').value = H.local_now;
           runComplaint();
         });
@@ -658,7 +680,7 @@
         $('lgTo').value = MOMENT.test(params.get('to')) ? params.get('to') : '';
       }
       setFilters({ kind: one('kind', ['all', 'dns', 'conn']), side: one('side', ['all', 'ours', 'upstream']), failed: params.get('failed') === '1' });
-      $('lgQ').value = what === 'user' ? `user:${a}` : a;
+      $('lgQ').value = what === 'user' ? asked(a) : a;
       /* Whether there are names is known with the header. */
       const go = () => { drawSays(); run(); };
       if (what === 'user' && !NAMES) loadHeader().then(go); else go();
@@ -676,6 +698,14 @@
     $('lgCustom').classList.toggle('hidden', r !== 'custom');
   }
 
+  /** A user as the box takes one: with the word before it where the name alone
+      would mean something else. */
+  function asked(user) {
+    const q = whoFirst() ? parse(user, H && H.local_now) : {};
+    return q.view === 'user' && q.user === user ? user : `user:${user}`;
+  }
+  /** The same for the form of a complaint, which has a field for it alone. */
+  const inForm = (user) => (userOf(user) === user ? user : `user:${user}`);
   function request() {
     const q = parse($('lgQ').value, H && H.local_now);
     if (!q.view) return null;
@@ -716,13 +746,18 @@
       <th>${t(name)}</th><th class="num">${t('col.n')}</th></tr></thead><tbody>${rows}</tbody></table></div>`;
     const none = (NOW_VIEW.warnings || []).length ? '' : `<div class="card">${stateHtml('empty', t('lg.nowNone'))}</div>`;
     patch($('lgOut'), warnings(NOW_VIEW) + (!NOW_VIEW.rows.length ? none
-      : `<div class="split">${table(t('lg.nowIps'), 'col.ip', NOW_VIEW.ips.map((e) => `<tr data-row-id="${esc(e.ip)}"><td>${pick('ip', e.ip)}${who(e.ip, dayBegan(), NOW)}</td>
+      : `<div class="split">${whoFirst() && NOW_VIEW.top_users ? table(t('lg.nowUsers'), 'col.user', userRows('now', NOW_VIEW.top_users,
+        { ...NOW_VIEW, size: (r) => r.n, cells: (r) => `<td class="num">${num(r.n)}</td>` })) : table(t('lg.nowIps'), 'col.ip', NOW_VIEW.ips.map((e) => `<tr data-row-id="${esc(e.ip)}"><td>${ipOf(e.ip, dayBegan(), NOW, pick('ip', e.ip))}</td>
           <td class="num">${num(e.n)}</td></tr>`).join(''))}
         ${table(t('lg.nowNames'), 'col.name', NOW_VIEW.names.map((e) => `<tr data-row-id="${esc(e.name)}"><td class="name">${pick('domain', e.name)}</td>
           <td class="num">${num(e.n)}</td></tr>`).join(''))}</div>
       <div class="card"><h2>${t('lg.nowRows')}</h2><div class="scroll-x"><table class="t lg-rows">${rowsHead(false)}
         <tbody>${NOW_VIEW.rows.map((r) => `<tr data-row-id="${esc([r.when, r.ip, r.kind, r.name, r.type].join(' '))}" class="${failedRow(r) ? 'lg-failrow' : ''}">${rowCells(r, pick)}</tr>`).join('')}</tbody></table></div></div>`));
   }
+
+  /** An address with its user, or the user in its place; `link`: how it is
+      written here otherwise. */
+  const ipOf = (ip, from, to, link, own) => (whoFirst() && looksLikeIp(ip) ? whoCell(ip, from, to, own) : link + who(ip, from, to));
 
   function drawSays() {
     const q = parse($('lgQ').value, H && H.local_now);
@@ -759,7 +794,7 @@
     if (f.failed) p.set('failed', '1');
     SEARCH.route = (req.view === 'ip' ? 'ip/' + encodeURIComponent(req.ip)
       : req.view === 'domain' ? 'domain/' + encodeURIComponent(req.domain)
-        : req.view === 'user' ? 'user/' + encodeURIComponent(req.user) : 'q/' + encodeURIComponent(SEARCH.text))
+        : req.view === 'user' && !req.domain ? 'user/' + encodeURIComponent(req.user) : 'q/' + encodeURIComponent(SEARCH.text))
       + (String(p) ? '?' + p : '');
     route(SEARCH.route);
     await search(SEARCH, Object.assign(req, { offset: 0 }));
@@ -802,7 +837,7 @@
 
   /** Search for `req` in the view `v`, in place of what it shows or waits
       for. The other view, and what it waits for, stay as they are. */
-  async function search(v, req) {
+  async function search(v, req, kept) {
     drop(v);
     if (v === SEARCH) {
       NOW_ON = false;
@@ -828,12 +863,13 @@
       }
       if (me.dropped) return;
       if (j.error) throw Object.assign(new Error(msg(j.error)), { said: j.error });
-      v.res = j.result;
+      /* A user's next page: the profile came with the first one. */
+      v.res = kept && !j.result.profile ? { ...j.result, profile: kept } : j.result;
     } catch (e) {
       if (me.dropped) return;
       v.error = e;
       /* No user of just that name: which are there? */
-      if (req.view === 'user' && e.status === 400) {
+      if (req.user && e.status === 400) {
         v.picks = await findUser(req.user, 366).catch(() => null);
         if (me.dropped) return;
         if (v.picks && v.picks.user) v.picks = null;
@@ -955,43 +991,54 @@
   /** What is to be known of these rows: the server's words. */
   const hints = (res) => (res.notes || []).map((n) => `<div class="card"><p class="hint">${esc(msg(n))}</p></div>`).join('');
 
+  /** What an address, or a user, did, but for the title: `p`, its numbers. */
+  function profileCards(p, hint) {
+    const T = p.totals;
+    return tiles([
+      [t('lg.t.dns'), compact(T.dns), t('lg.t.ours', { n: compact(T.ours) })],
+      [t('lg.t.conn'), compact(T.conn), ''],
+      [t('lg.t.data'), esc(bytes(T.down + T.up)), `↓ ${esc(bytes(T.down))} · ↑ ${esc(bytes(T.up))}`],
+      [t('lg.t.names'), num(T.names), ''],
+      [t('lg.t.failed'), num(T.failed), T.failed ? `${num(T.conn_failed)} ${t('lg.b.conn')} · ${t('lg.noSni', { n: num(T.no_sni) })}` : '', T.failed ? 'bad' : ''],
+    ]) + hint + `<div class="split lg-ipsplit">
+        <div class="card"><h2>${t('lg.heat')} ${helpButton('lgHeatWhy')}</h2>
+          ${helpText('lgHeatWhy', t('lg.heatHint'))}
+          ${heatmap(p.heat)}</div>
+        <div class="card"><h2>${t('lg.sites')}</h2>${sites(p.names)}</div></div>
+        <div class="card"><h2>${t('lg.namesOf')} <span class="meta">${num(p.names_total)}</span></h2>
+          <div class="scroll"><table class="t lg-names"><thead><tr>
+          <th>${t('col.name')}</th><th class="num">${t('col.answers')}</th><th class="num">${t('col.conns')}</th>
+          <th class="num">${t('col.data')}</th><th>${t('col.first')}</th><th>${t('col.last')}</th><th>${t('col.how')}</th><th class="num">${t('col.failed')}</th>
+          </tr></thead><tbody>${nameRows(p)}</tbody></table></div></div>
+        <div id="lgPicked">${PICKED ? viewHtml(PICKED) : ''}</div>`;
+  }
+  /** From the first to the last row. */
+  const seen = (T) => (T.first_when ? mono(`${T.first_when} → ${T.last_when}`) : '');
+
   function resultHtml(res) {
     const o = [notes(res)];
     if (res.view === 'user') {
-      const had = res.spans;
-      o.push(`<div class="card"><h2>${whoName(res.user)} <span class="meta">${t('lg.userIps')}</span></h2>
+      const had = res.spans, p = res.profile;
+      if (whoFirst()) {
+        o.push(`<div class="card lg-title"><h2>${whoTitle(res.user)} <span class="meta">${p ? seen(p.totals) : ''}</span></h2>
+          <div class="btn-line end">
+          ${STANDALONE ? '' : `<button class="ghost" data-lg-watch="${esc(res.user)}">${t('lg.watch')}</button>`}
+          <button class="ghost" data-lg-complain="${esc(`user:${res.user}`)}">${t('lg.checkThis')}</button></div></div>`);
+      }
+      o.push(`<div class="card"><h2>${whoFirst() ? t('lg.userIps') : `${whoName(res.user)} <span class="meta">${t('lg.userIps')}</span>`}</h2>
         ${!had.length ? `<p class="hint">${t('lg.userNoIp')}</p>` : `<div class="scroll short"><table class="t"><thead><tr>
           <th>${t('col.ip')}</th><th>${t('col.since')}</th><th>${t('col.until')}</th></tr></thead><tbody>${had.map((s) => `<tr>
-          <td><button class="link mono" dir="ltr" data-lg-ip="${esc(s.ip)}">${esc(s.ip)}</button></td>
+          <td>${whoFirst() ? whoIp(s.ip) : `<button class="link mono" dir="ltr" data-lg-ip="${esc(s.ip)}">${esc(s.ip)}</button>`}</td>
           <td>${timeSpan(fullTime(s.start))}</td><td>${s.end === null ? t('lg.stillOn') : timeSpan(fullTime(s.end))}</td></tr>`).join('')}</tbody></table></div>`}
         ${res.spans_more ? `<div class="alert warn">${t('lg.userMore')}</div>` : ''}</div>`);
-      o.push(hints(res), rowsCard(res, true));
+      o.push(p ? profileCards(p, hints(res)) : hints(res), rowsCard(res, true));
     } else if (res.view === 'ip') {
-      const T = res.totals;
-      o.push(`<div class="card lg-title"><h2>${mono(res.ip)} <span class="meta">${T.first_when ? mono(`${T.first_when} → ${T.last_when}`) : ''}</span></h2>
+      o.push(`<div class="card lg-title"><h2>${mono(res.ip)} <span class="meta">${seen(res.totals)}</span></h2>
         <div class="btn-line end">
           ${STANDALONE ? '' : `<button class="ghost" data-lg-watch="${esc(res.ip)}">${t('lg.watch')}</button>`}
           <button class="ghost" data-lg-complain="${esc(res.ip)}">${t('lg.checkThis')}</button>
           <button class="ghost" data-lg-csv>${t('lg.csv')}</button></div>${whoList(res.ip, res.t0, upTo(res))}</div>`);
-      o.push(tiles([
-        [t('lg.t.dns'), compact(T.dns), t('lg.t.ours', { n: compact(T.ours) })],
-        [t('lg.t.conn'), compact(T.conn), ''],
-        [t('lg.t.data'), esc(bytes(T.down + T.up)), `↓ ${esc(bytes(T.down))} · ↑ ${esc(bytes(T.up))}`],
-        [t('lg.t.names'), num(T.names), ''],
-        [t('lg.t.failed'), num(T.failed), T.failed ? `${num(T.conn_failed)} ${t('lg.b.conn')} · ${t('lg.noSni', { n: num(T.no_sni) })}` : '', T.failed ? 'bad' : ''],
-      ]));
-      o.push(hints(res));
-      o.push(`<div class="split lg-ipsplit">
-        <div class="card"><h2>${t('lg.heat')} ${helpButton('lgHeatWhy')}</h2>
-          ${helpText('lgHeatWhy', t('lg.heatHint'))}
-          ${heatmap(res.heat)}</div>
-        <div class="card"><h2>${t('lg.sites')}</h2>${sites(res.names)}</div></div>
-        <div class="card"><h2>${t('lg.namesOf')} <span class="meta">${num(res.names_total)}</span></h2>
-          <div class="scroll"><table class="t lg-names"><thead><tr>
-          <th>${t('col.name')}</th><th class="num">${t('col.answers')}</th><th class="num">${t('col.conns')}</th>
-          <th class="num">${t('col.data')}</th><th>${t('col.first')}</th><th>${t('col.last')}</th><th>${t('col.how')}</th><th class="num">${t('col.failed')}</th>
-          </tr></thead><tbody>${nameRows(res)}</tbody></table></div></div>
-        <div id="lgPicked">${PICKED ? viewHtml(PICKED) : ''}</div>`);
+      o.push(profileCards(res, hints(res)));
     } else if (res.view === 'domain') {
       const T = res.totals;
       o.push(`<div class="card lg-title"><h2>${mono(res.domain)} <span class="meta">${t('lg.subnames')}: ${num(T.names)}</span></h2>
@@ -1010,15 +1057,17 @@
       o.push(hints(res));
       if (res.counts_all) o.push(`<div class="card"><p class="hint">${t('lg.countsAll')}</p></div>`);
       o.push(`<div class="card"><h2>${timelineTitle(res)}</h2>${timeline(res)}</div>`);
+      const users = whoFirst() && res.top_users;
+      const about = (e) => `<td class="num">${num(e.n)}</td><td class="num">${num(e.hours)}</td>${whenCells(e)}<td>${badge(e)}</td><td class="num">${e.failed ? '<span class="tag bad">✕</span>' : ''}</td>`;
       o.push(`<div class="split lg-domsplit">
-        <div class="card"><h2>${t('lg.ipsOf')} <span class="meta">${num(res.ips_total)}</span></h2>
-          <div class="scroll"><table class="t"><thead><tr><th>${t('col.ip')}</th><th class="num">${t('col.n')}</th>
+        <div class="card"><h2>${users ? t('lg.usersOf') : t('lg.ipsOf')} <span class="meta">${num(users ? res.users_total : res.ips_total)}</span></h2>
+          <div class="scroll"><table class="t"><thead><tr><th>${users ? t('col.user') : t('col.ip')}</th><th class="num">${t('col.n')}</th>
           <th class="num">${t('col.hours')}</th><th>${t('col.first')}</th><th>${t('col.last')}</th><th>${t('col.how')}</th><th class="num">${t('col.failed')}</th></tr></thead>
-          <tbody>${res.ips.map((e) => `<tr class="${e.failed ? 'lg-failrow' : ''}">
-            <td><button class="link mono" dir="ltr" data-lg-ip="${esc(e.ip)}">${esc(e.ip)}</button>${who(e.ip, e.first, Math.min(e.last + 59, Math.max(e.last, Math.floor(whoNow()))))}</td>
-            <td class="num">${num(e.n)}</td><td class="num">${num(e.hours)}</td>
-            ${whenCells(e)}
-            <td>${badge(e)}</td><td class="num">${e.failed ? '<span class="tag bad">✕</span>' : ''}</td></tr>`).join('')}</tbody></table></div></div>
+          <tbody>${users ? userRows('dom', users, { unsure: res.unsure, cells: about, size: (r) => r.n, tint: failRow })
+            + (res.rest.rows ? `<tr class="who-rest"><td>${esc(whoWord('others', { n: res.rest.rows }))}</td><td class="num">${num(res.rest.n)}</td><td colspan="5"></td></tr>` : '')
+            : res.ips.map((e) => `<tr class="${failRow(e)}">
+            <td>${ipOf(e.ip, e.first, Math.min(e.last + 59, Math.max(e.last, Math.floor(whoNow()))),
+              `<button class="link mono" dir="ltr" data-lg-ip="${esc(e.ip)}">${esc(e.ip)}</button>`)}</td>${about(e)}</tr>`).join('')}</tbody></table></div></div>
         <div class="card"><h2>${t('lg.subnames')}</h2><div class="scroll"><table class="t"><tbody>
           ${res.names.map((e) => `<tr><td class="name mono" dir="ltr">${esc(e.name)}</td><td class="num">${num(e.n)}</td><td class="num meta">${num(e.ips)} ${t('lg.ips')}</td></tr>`).join('')}
           </tbody></table></div></div></div>`);
@@ -1029,11 +1078,13 @@
         [t('lg.t.conn'), compact(T.conn), ''], [t('lg.t.names'), num(T.names), ''],
         [t('lg.t.failed'), num(T.failed), '', T.failed ? 'bad' : ''],
       ]));
-      const top = (rows, key, link) => rows.map((e) => `<tr class="${e.failed ? 'lg-failrow' : ''}">
-        <td>${link ? `<button class="link mono" dir="ltr" data-lg-${key}="${esc(e[key])}">${esc(e[key])}</button>${who(e.ip, res.t0, upTo(res))}` : mono(e[key])}</td>
-        <td class="num">${num(e.dns)}</td><td class="num">${num(e.conn)}</td><td class="num">${e.failed ? `<span class="tag bad">${num(e.failed)}</span>` : ''}</td></tr>`).join('');
+      const counts = (e) => `<td class="num">${num(e.dns)}</td><td class="num">${num(e.conn)}</td><td class="num">${e.failed ? `<span class="tag bad">${num(e.failed)}</span>` : ''}</td>`;
+      const top = (rows, key, link) => rows.map((e) => `<tr class="${failRow(e)}">
+        <td>${link ? ipOf(e.ip, res.t0, upTo(res), `<button class="link mono" dir="ltr" data-lg-${key}="${esc(e[key])}">${esc(e[key])}</button>`) : mono(e[key])}</td>${counts(e)}</tr>`).join('');
+      const users = whoFirst() && res.top_users;
       const head = (k) => `<thead><tr><th>${t(k)}</th><th class="num">${t('col.answers')}</th><th class="num">${t('col.conns')}</th><th class="num">${t('col.failed')}</th></tr></thead>`;
-      o.push(`<div class="split"><div class="card"><h2>${t('lg.topIps')}</h2><div class="scroll short"><table class="t">${head('col.ip')}<tbody>${top(res.top_ips, 'ip', true)}</tbody></table></div></div>
+      o.push(`<div class="split"><div class="card"><h2>${users ? t('lg.topUsers') : t('lg.topIps')}</h2><div class="scroll short"><table class="t">${head(users ? 'col.user' : 'col.ip')}<tbody>${users
+        ? userRows('slice', users, { ...res, cells: counts, size: (r) => r.dns + r.conn, tint: failRow }) : top(res.top_ips, 'ip', true)}</tbody></table></div></div>
         <div class="card"><h2>${t('lg.topNames')}</h2><div class="scroll short"><table class="t">${head('col.name')}<tbody>${top(res.top_names, 'name', false)}</tbody></table></div></div></div>`);
       o.push(hints(res), rowsCard(res, true));
     } else {
@@ -1042,6 +1093,7 @@
     return o.join('');
   }
 
+  const failRow = (e) => (e.failed ? 'lg-failrow' : '');
   /** The last second that a result is about: not after now. */
   const upTo = (res) => Math.min(res.t1 - 1, Math.floor(whoNow()));
   /** When the log's day began, which the lists of today are of: in UTC. */
@@ -1123,15 +1175,16 @@
 
   /** Why a connection failed, in words; the log's own word on hover. */
   const resultWord = (r) => (r === 'no-sni' ? t('lg.res.noSni') : r === 'no-origin' ? t('lg.res.noOrigin') : r);
-  const rowsHead = (more) => `<thead><tr><th>${t('col.when')}</th><th>${t('col.ip')}</th><th>${t('col.name')}</th>
+  /* `own`: rows of one user, whose name is above them: which address it was. */
+  const rowsHead = (more, own) => `<thead><tr><th>${t('col.when')}</th><th>${t(whoFirst() && !own ? 'col.user' : 'col.ip')}</th><th>${t('col.name')}</th>
     <th>${t('col.what')}</th><th class="num">${t('col.n')}</th>${more ? '<th></th>' : ''}</tr></thead>`;
   /** Rows found are evidence: their time is in full. The newest ones, which
       lead on to profiles (`link(kind, value)`), have it as every list has.
       A DNS answer's has no seconds; the stylesheet keeps their place. */
   const rowWhen = (r, link) => `<span${r.kind === 'dns' ? ' class="lg-min"' : ''}${link
     ? timeAttrs(r.when, r.kind === 'dns' && t('lg.byMinute')) + `>${esc(shortTime(r.when))}` : `>${esc(r.when)}`}</span>`;
-  const rowCells = (r, link) => `<td dir="ltr" class="mono">${rowWhen(r, link)}</td>
-    <td><span dir="ltr" class="mono">${link ? link('ip', r.ip) : esc(r.ip)}</span>${who(r.ip, r.t, r.kind === 'dns' ? r.t + 59 : r.t)}</td>
+  const rowCells = (r, link, own) => `<td dir="ltr" class="mono">${rowWhen(r, link)}</td>
+    <td>${ipOf(r.ip, r.t, r.kind === 'dns' ? r.t + 59 : r.t, `<span dir="ltr" class="mono">${link ? link('ip', r.ip) : esc(r.ip)}</span>`, own)}</td>
     <td dir="ltr" class="name mono">${link && r.name ? link('domain', r.name) : esc(r.name || '-')}</td><td>${what(r)}</td>
     <td class="num">${r.kind === 'dns' ? num(r.count) : ''}</td>`;
   function rowsCard(res, paged) {
@@ -1143,27 +1196,30 @@
       ${paged ? `<button class="ghost" data-lg-page="prev" ${res.prev ? '' : 'disabled'}>${t('lg.prev')}</button>
       <button class="ghost" data-lg-page="next" ${res.next ? '' : 'disabled'}>${t('lg.next')}</button>` : ''}
       <button class="ghost" data-lg-csv>${t('lg.csv')}</button></div></div>
-      <div class="scroll tall"><table class="t lg-rows">${rowsHead(true)}<tbody>${res.rows.map((r, i) => `<tr class="${failedRow(r) ? 'lg-failrow' : ''}">
-        ${rowCells(r)}
+      <div class="scroll tall"><table class="t lg-rows">${rowsHead(true, res.user)}<tbody>${res.rows.map((r, i) => `<tr class="${failedRow(r) ? 'lg-failrow' : ''}">
+        ${rowCells(r, null, res.user)}
         <td><button class="icon-btn lg-copy" data-lg-copy="${i}" title="${esc(t('lg.copy'))}">⧉</button></td></tr>`).join('')}</tbody></table></div></div>`;
   }
   const failedRow = (r) => (r.kind === 'dns' ? (r.rcode === 'SERVFAIL' || r.rcode === 'REFUSED') : r.result !== 'ok');
 
   /* ================= a complaint ================= */
   function fillComplaint(req) {
-    $('lgCIp').value = req.ip;
+    $('lgCIp').value = req.user ? inForm(req.user) : req.ip;
     $('lgCAt').value = req.at;
     $('lgCSite').value = req.site || '';
     if (req.window) segOn('lgWin', req.window);
   }
   /** `req`: one to check again; without it, what the form says. */
   async function runComplaint(req) {
-    req = req || { view: 'complaint', ip: $('lgCIp').value.trim(), at: $('lgCAt').value,
-      window: +document.querySelector('[data-lg-win].active').dataset.lgWin, site: $('lgCSite').value.trim() };
+    if (!req) {
+      const of = $('lgCIp').value.trim(), user = whoFirst() ? userOf(of) : '';
+      req = { view: 'complaint', ...(user ? { user } : { ip: of }), at: $('lgCAt').value,
+        window: +document.querySelector('[data-lg-win].active').dataset.lgWin, site: $('lgCSite').value.trim() };
+    }
     const p = new URLSearchParams();
     if (req.site) p.set('site', req.site);
     if (req.window) p.set('w', req.window);
-    COMPLAINT.route = 'complaint/' + encodeURIComponent(req.ip) + '/' + encodeURIComponent(req.at) + (String(p) ? '?' + p : '');
+    COMPLAINT.route = 'complaint/' + encodeURIComponent(req.user ? `user:${req.user}` : req.ip) + '/' + encodeURIComponent(req.at) + (String(p) ? '?' + p : '');
     route(COMPLAINT.route);
     await search(COMPLAINT, req);
   }
@@ -1201,10 +1257,16 @@
     const o = [notes(res)], range = mono(rangeText(res.from_when, res.to_when));
     if (res.conn_before) o.push(`<div class="card"><p class="hint">${t('lg.c.before', { n: num(res.conn_before), h: num(res.long_s / 3600) })}</p></div>`);
     const icon = { bad: '✕', warn: '!', ok: '✓' };
-    o.push(`<div class="card"><h2>${t('lg.c.found')} <span class="meta">${mono(res.ip)} · ${range}</span>
-      <span class="btn-line end">${STANDALONE ? '' : `<button class="ghost" data-lg-watch="${esc(res.ip)}">${t('lg.watch')}</button>`}
-      <button class="ghost" data-lg-ip="${esc(res.ip)}">${t('lg.profile')}</button>
-      <button class="ghost" data-lg-csv>${t('lg.csv')}</button></span></h2>${whoList(res.ip, res.t0, upTo(res))}
+    /* About an address: whose it was then stands in its place, if that is one
+       user's for certain; the list under it says it in any case. */
+    const of = res.user || res.ip, about = res.user ? whoTitle(res.user)
+      : whoFirst() ? whoCell(res.ip, res.t0, upTo(res)) : mono(res.ip);
+    const was = !res.user ? whoList(res.ip, res.t0, upTo(res)) : res.ips.length ? `<div class="who-all"><span class="meta">${t('lg.userIps')}</span>${
+      res.ips.map((ip) => `<span class="who-line">${whoIp(ip)}</span>`).join('')}</div>` : '';
+    o.push(`<div class="card"><h2>${t('lg.c.found')} <span class="meta">${about} · ${range}</span>
+      <span class="btn-line end">${STANDALONE ? '' : `<button class="ghost" data-lg-watch="${esc(of)}">${t('lg.watch')}</button>`}
+      ${res.user ? `<button class="ghost" data-lg-user="${esc(res.user)}">${t('lg.profileUser')}</button>` : `<button class="ghost" data-lg-ip="${esc(res.ip)}">${t('lg.profile')}</button>`}
+      <button class="ghost" data-lg-csv>${t('lg.csv')}</button></span></h2>${was}
       ${res.findings.map((f) => `<div class="lg-finding lv-${f.level}">
         <span class="lg-ficon">${icon[f.level] || '·'}</span>
         <div><b>${esc(msg(f.text))}</b><div class="meta">${t('lg.fix')} ${esc(msg(f.fix))}</div>
@@ -1224,7 +1286,7 @@
         [t('lg.t.failed'), num(res.totals.failed), '', res.totals.failed ? 'bad' : ''],
       ]));
       o.push(`<div class="card"><h2>${t('lg.c.strip', { r: range })}</h2><div class="scroll-x lg-stripwrap">${strip(res)}</div></div>`);
-      o.push(rowsCard({ rows: res.rows, rows_total: res.rows_total, offset: 0 }, false));
+      o.push(rowsCard({ rows: res.rows, rows_total: res.rows_total, offset: 0, user: res.user }, false));
     }
     return o.join('');
   }
@@ -1442,7 +1504,9 @@
   async function pick(name) {
     drop(PICKED);
     const me = PICKED = Object.assign(newView('lgPicked', pickedHtml), { name: name || NO_SNI });
-    const req = Object.assign({}, shownReq(SEARCH), { view: 'rows', domain: name });
+    const req = Object.assign({}, shownReq(SEARCH), { view: SEARCH.req.user ? 'user' : 'rows', domain: name });
+    /* From the first of them on, whatever page the user's rows are at. */
+    ['offset', 'after', 'back'].forEach((k) => { delete req[k]; });
     /* Without a name to search for: the rows that have none, not all. */
     if (!name) req.filters = Object.assign({}, req.filters, { no_name: true });
     await search(me, req);
@@ -1454,7 +1518,9 @@
   async function copyRow(res, i, btn) {
     const r = res && (res.rows || [])[i];
     if (!r) return;
-    const text = [r.when, r.ip, r.kind, r.name, r.type || '', r.rcode || '', r.kind === 'dns' ? (r.proxied ? 'ours' : 'upstream') : r.result,
+    const g = whoFirst() && whoKnown(`${r.ip} ${r.t} ${r.kind === 'dns' ? r.t + 59 : r.t}`);
+    const users = g ? [...new Set(g.had.map((h) => h.user))].join(' | ') + (g.had.length && !g.sure ? ' ?' : '') : '';
+    const text = [r.when, ...(whoFirst() ? [users] : []), r.ip, r.kind, r.name, r.type || '', r.rcode || '', r.kind === 'dns' ? (r.proxied ? 'ours' : 'upstream') : r.result,
       r.count || '', r.down || '', r.up || '', r.seconds || ''].join('\t');
     const done = await copyText(text);
     btn.textContent = done ? '✓' : '✕';
@@ -1491,7 +1557,12 @@
     if (d.lgKind) { FILTERS.kind = d.lgKind; segOn('lgKind', d.lgKind); rerun(); return; }
     if (d.lgSide) { FILTERS.side = d.lgSide; segOn('lgSide', d.lgSide); rerun(); return; }
     if (d.lgWin) { segOn('lgWin', d.lgWin); return; }
-    if (d.lgUser) { $('lgQ').value = `user:${d.lgUser}`; drawSays(); run(); return; }
+    if (d.lgUser && viewOf(el) === COMPLAINT && COMPLAINT.picks) {      // one of several names
+      fillComplaint(Object.assign({}, COMPLAINT.req, { user: d.lgUser }));
+      runComplaint();
+      return;
+    }
+    if (d.lgUser) { setMode('search'); $('lgQ').value = asked(d.lgUser); drawSays(); run(); return; }
     if (d.lgRecent) { $('lgQ').value = d.lgRecent; drawSays(); run(); return; }
     if (d.lgDomain) { e.preventDefault(); setMode('search'); $('lgQ').value = d.lgDomain; drawSays(); run(); return; }
     if (d.lgIp) { e.preventDefault(); setMode('search'); $('lgQ').value = d.lgIp; drawSays(); run(); return; }
@@ -1502,7 +1573,7 @@
     if (d.lgPage || d.lgArch || d.lgCopy !== undefined || 'lgCsv' in d) {
       const v = viewOf(el);
       if (!v.res) return;
-      if (d.lgPage && v.res[d.lgPage]) search(v, Object.assign({}, shownReq(v), v.res[d.lgPage]));
+      if (d.lgPage && v.res[d.lgPage]) search(v, Object.assign({}, shownReq(v), v.res[d.lgPage]), v.res.profile);
       if (d.lgArch) search(v, Object.assign({}, shownReq(v), { archive: true }));
       if (d.lgCopy !== undefined) copyRow(v.res, +d.lgCopy, el);
       if ('lgCsv' in d) exportCsv(shownReq(v));
@@ -1511,7 +1582,7 @@
     if (d.lgGap) { gapSeen(); return; }
     if (d.lgComplain) {
       setMode('complaint', true);
-      fillComplaint({ ip: d.lgComplain, at: H ? H.local_now : $('lgCAt').value });
+      fillComplaint({ ip: d.lgComplain, user: whoFirst() ? userOf(d.lgComplain) : '', at: H ? H.local_now : $('lgCAt').value });
       return;
     }
     if (d.lgWatch || d.lgProbe || d.lgLookup || d.lgAdd) {
@@ -1542,6 +1613,12 @@
 
   $('lgForm').addEventListener('submit', (e) => { e.preventDefault(); run(); });
   $('lgQ').addEventListener('input', drawSays);
+  /* Only the text that says nothing else, or a user by the word before it. */
+  suggest($('lgQ'), (user) => { $('lgQ').value = asked(user); drawSays(); run(); }, (text) => {
+    const q = parse(text, H && H.local_now);
+    return q.view === 'user' ? q.user : q.view === 'domain' && !text.trim().includes(' ') ? text.trim() : '';
+  });
+  suggest($('lgCIp'), (user) => { $('lgCIp').value = inForm(user); });
   /* The box was emptied with its own ✕: back to what is there before a search. */
   $('lgQ').addEventListener('search', () => {
     if ($('lgQ').value) return;
@@ -1556,10 +1633,10 @@
   $('lgCForm').addEventListener('submit', (e) => { e.preventDefault(); runComplaint(); });
 
   function applyStrings() {
-    ROOT.querySelectorAll('[data-lg]').forEach((el) => { el.textContent = t(el.dataset.lg); });
+    ROOT.querySelectorAll('[data-lg]').forEach((el) => { el.textContent = t(whoFirst() && el.dataset.lgUser || el.dataset.lg); });
     ROOT.querySelectorAll('[data-lg-ph]').forEach((el) => { el.placeholder = t(el.dataset.lgPh); });
     ROOT.querySelectorAll('[data-lg-label]').forEach((el) => { el.setAttribute('aria-label', t(el.dataset.lgLabel)); });
-    if (NAMES) $('lgQ').placeholder = t('lg.qUser');
+    if (NAMES) $('lgQ').placeholder = qHint();
     $('lgQ').title = t('lg.go');
     $('lgFrom').title = t('lg.from');
     $('lgTo').title = t('lg.to');
@@ -1596,6 +1673,11 @@
     if (String(e.detail).split('/')[0] === 'logs') opened(location.hash.slice(1));
   });
   document.addEventListener('sd:redraw', applyStrings);
+  /* Users in place of addresses, or addresses again. */
+  document.addEventListener('sd:first', () => {
+    applyStrings();
+    if (NOW_ON) loadNow(); else if (SEARCH.res) rerun();
+  });
 
   if (STANDALONE) {
     /* The logs account's page has no app.js: its own language and theme. */

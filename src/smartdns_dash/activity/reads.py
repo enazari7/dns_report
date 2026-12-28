@@ -11,7 +11,8 @@ search.BadQuery, a ValueError whose `msg` says it in both languages.
     plan          a search, from what the page (or a caller) asks:
                   {view, ip, domain, range | from, to | at, window, site,
                   filters, offset, after, back, archive}; with `whose`
-                  the rows of one user, wherever that one was
+                  the rows of one user, wherever that one was, and with
+                  `whom` lists that count users (views.Whom)
     plan_export   the same as rows of a CSV; `export` starts it as a job
 
 `plan(...).work(cancelled, progress)` is the search itself, and may take
@@ -29,7 +30,7 @@ from __future__ import annotations
 import os
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from .. import i18n
 from ..config import Config
@@ -161,12 +162,14 @@ def _with_gaps(cfg: Config, q: store.Query, read: Callable[[], dict]) -> dict:
 
 def complaint(cfg: Config, ip: str, at: int,
               window: int = views.COMPLAINT_WINDOW_S, site: str = "",
-              cancelled: Cancel = _never, progress: Progress = _quiet
-              ) -> dict:
-    """views.complaint, with the domain list as it is now."""
+              cancelled: Cancel = _never, progress: Progress = _quiet,
+              whose: Whose | None = None) -> dict:
+    """views.complaint, with the domain list as it is now. `whose`: about a
+    user, and not about `ip`."""
     q = views.complaint_window(at, window, ip)
     return views.complaint(cfg.activity_dir, ip, at, window, site,
-                           listed(cfg), cancelled, progress, _gaps(cfg, q))
+                           listed(cfg), cancelled, progress, _gaps(cfg, q),
+                           whose)
 
 
 def ip_profile(cfg: Config, q: store.Query, f: Filters = Filters(),
@@ -178,18 +181,20 @@ def ip_profile(cfg: Config, q: store.Query, f: Filters = Filters(),
 
 def domain_profile(cfg: Config, q: store.Query, f: Filters = Filters(),
                    cancelled: Cancel = _never, progress: Progress = _quiet,
-                   archive: bool = False) -> dict:
+                   archive: bool = False, whom: views.Whom | None = None
+                   ) -> dict:
     """With the range asked for: the timeline is drawn over all of it."""
     return _with_gaps(cfg, q, lambda: {**views.domain_profile(
-        cfg.activity_dir, q, f, cancelled, progress, archive),
+        cfg.activity_dir, q, f, cancelled, progress, archive, whom),
         "t0": q.t0, "t1": q.t1})
 
 
 def time_slice(cfg: Config, q: store.Query, f: Filters = Filters(),
                cancelled: Cancel = _never, progress: Progress = _quiet,
-               paging: search.Paging | int = 0) -> dict:
+               paging: search.Paging | int = 0,
+               whom: views.Whom | None = None) -> dict:
     return _with_gaps(cfg, q, lambda: views.time_slice(
-        cfg.activity_dir, q, f, cancelled, progress, paging))
+        cfg.activity_dir, q, f, cancelled, progress, paging, whom))
 
 
 def rows(cfg: Config, q: store.Query, f: Filters = Filters(),
@@ -209,24 +214,58 @@ class Whose:
     was is the caller's to know (ipnames/): nothing of it is written here."""
     user: str
     spans: list[dict]           # {ip, start, end}, the newest first
-    keep: Callable[[dict], bool]        # is a row that user's?
+    judge: Callable[[dict], tuple[bool, bool]]  # a row: that user's? surely?
     more: bool = False          # there are more of them than these
+    since: int | None = None    # before then nobody is known
+    whole: bool = False         # all that is shown of an address, of a user
 
-    def query(self, t0: int, t1: int) -> store.Query:
-        """Of each address all of its times at once; `keep` has the rest. A
-        DNS row's time is the minute it is in."""
-        of: dict[str, tuple[int, int]] = {}
-        for s in self.spans:
+    def keep(self, row: dict) -> bool:
+        return self.judge(row)[0]
+
+    def query(self, t0: int, t1: int, domain: str = "") -> store.Query:
+        """Each address in the times in which it was that user's; `keep` has
+        the last word. A DNS row's time is the minute it is in: two times of
+        an address in one minute are read as one."""
+        of: dict[str, list[list[int]]] = {}
+        for s in sorted(self.spans, key=lambda s: s["start"]):
             a = max(t0, s["start"] // 60 * 60)
             b = t1 if s["end"] is None else min(t1, s["end"] + 1)
-            was = of.get(s["ip"], (a, b))
-            of[s["ip"]] = min(a, was[0]), max(b, was[1])
+            if a >= b:
+                continue
+            had = of.setdefault(s["ip"], [])
+            if had and a < had[-1][1]:
+                had[-1][1] = max(had[-1][1], b)
+            else:
+                had.append([a, b])
         return store.Query.of_parts(t0, t1, [
-            (ip, a, b) for ip, (a, b) in of.items() if a < b])
+            (ip, a, b) for ip, had in of.items() for a, b in had], domain)
 
-    def say(self) -> str:
+    def ips(self, t0: int, t1: int) -> list[str]:
+        """The user's addresses at any moment from `t0` until `t1`."""
+        return list(dict.fromkeys(s["ip"] for s in self.spans if s["start"] <
+                                  t1 and (s["end"] is None or s["end"] >= t0)))
+
+    def on(self, t0: int, t1: int) -> store.Query:
+        """What was on in that time: also what began before it, on an address
+        of before."""
+        return store.Query.of_parts(t0, t1, [
+            (ip, t0, t1) for ip in self.ips(t0 - store.LONG_S, t1)], on=True)
+
+    def unknown(self, t0: int) -> list[dict]:
+        """How far back users are known, when the range begins before that."""
+        if not self.whole or self.since is None or t0 >= self.since:
+            return []
+        at = i18n.at(self.since, "%Y-%m-%d %H:%M")
+        return [M(f"Which user had an address is known from {at['en']} on. "
+                  "What happened before then has no user, and is not here: "
+                  "search for it by the address.",
+                  f"این‌که هر آدرس مال کدام کاربر بوده از {at['fa']} به بعد معلوم "
+                  "است. آن‌چه پیش از آن بوده کاربر ندارد و اینجا نیست: با آدرس "
+                  "دنبالش بگرد.")]
+
+    def say(self, t0: int = 0, t1: int = 1 << 40) -> str:
         """For the audit log: the addresses, not the name."""
-        ips = list(dict.fromkeys(s["ip"] for s in self.spans))
+        ips = self.ips(t0, t1)
         return (f"one user's addresses={','.join(ips[:20]) or '-'}"
                 + (f" and {len(ips) - 20} more" if len(ips) > 20 else ""))
 
@@ -247,9 +286,11 @@ def _asked_complaint(body: dict) -> tuple[int, int]:
         if window in views.COMPLAINT_WINDOWS else views.COMPLAINT_WINDOW_S
 
 
-def say_complaint(q: store.Query, at: int, window: int) -> str:
+def say_complaint(q: store.Query, at: int, window: int,
+                  whose: Whose | None = None) -> str:
     """What was asked, for the audit log. The same for a search is `say`."""
-    return (f"complaint ip={q.ip} at={search._local(at)} "
+    of = whose.say(q.t0, q.t1) if whose else f"ip={q.ip}"
+    return (f"complaint {of} at={search._local(at)} "
             f"+-{window // 60} min" + (f" site={q.domain}" if q.domain
                                        else ""))
 
@@ -264,45 +305,75 @@ def user_rows(cfg: Config, q: store.Query, whose: Whose,
               f: Filters = Filters(), cancelled: Cancel = _never,
               progress: Progress = _quiet, paging: search.Paging | int = 0
               ) -> dict:
-    return {**rows(cfg, q, f, cancelled, progress, paging, whose.keep),
+    """The rows and, with the first of them, what an address's profile has:
+    both of one reading."""
+    first = not (paging.after or paging.offset if isinstance(
+        paging, search.Paging) else paging)
+    p = views.Profile() if whose.whole and first and not any(
+        part.domain for part in q.parts or ()) else None
+    unsure = 0
+
+    def mine(r: dict) -> bool:
+        nonlocal unsure
+        its, sure = whose.judge(r)
+        if its and p:
+            if sure:
+                p.add(r)
+            else:
+                unsure += 1
+        return its
+    got = rows(cfg, q, f, cancelled, progress, paging, mine)
+    notes = whose.unknown(q.t0)
+    if unsure:
+        notes.append(M(
+            f"{unsure} rows are of a minute in which the address changed "
+            "hands, or of a time for which another user is noted, too: they "
+            "are in the list, with a ?, and not in the numbers.",
+            f"{i18n.fa(unsure)} ردیف مال دقیقه‌ای است که آدرس دست به دست شده، یا "
+            "زمانی که کاربر دیگری هم برایش ثبت شده: در فهرست با ? هستند و در "
+            "عددها نیستند."))
+    return {**got, "notes": [*notes, *(got.get("notes") or [])],
+            **({"profile": p.result(q)} if p else {}),
             "view": "user", "user": whose.user, "spans": whose.spans,
             "spans_more": whose.more}
 
 
 def plan(cfg: Config, body: dict, now: float | None = None,
-         whose: Whose | None = None) -> Plan:
+         whose: Whose | None = None, whom: views.Whom | None = None) -> Plan:
     """What `body` asks for (see above), checked; BadQuery says why not."""
     now = time.time() if now is None else now
     view = body.get("view")
     if view not in VIEWS:
         raise search.BadQuery("Unknown view.", "نمای ناشناخته.")
-    p = _plan(cfg, body, now, whose, str(view))
+    p = _plan(cfg, body, now, whose, str(view), whom)
     # Of which time it is: the page asks who had an address then.
     return replace(p, work=lambda c, on: {
         "t0": p.query.t0, "t1": p.query.t1, **p.work(c, on)})
 
 
-def _plan(cfg: Config, body: dict, now: float, whose: Whose | None, view: str
-          ) -> Plan:
+def _plan(cfg: Config, body: dict, now: float, whose: Whose | None, view: str,
+          whom: views.Whom | None) -> Plan:
     f = Filters.of(body.get("filters"))
     paging = search.Paging.of(body)
     ip, domain = str(body.get("ip") or ""), str(body.get("domain") or "")
     if view == "complaint":
         at, window = _asked_complaint(body)
         site = str(body.get("site") or "")[:253]
-        q = search.make_query(ip, site, at - window, at + window + 1)
-        if not q.ip:
+        q = search.make_query("" if whose else ip, site, at - window,
+                              at + window + 1)
+        if not q.ip and not whose:
             raise search.BadQuery("A complaint needs the address.",
                                   "برای شکایت آدرس لازم است.")
         return Plan(view, q, lambda c, p: complaint(
-            cfg, q.ip, at, window, q.domain, c, p),
-            say_complaint(q, at, window))
+            cfg, q.ip, at, window, q.domain, c, p, whose),
+            say_complaint(q, at, window, whose))
     if view == "user":
         if whose is None:
             raise search.BadQuery("Unknown view.", "نمای ناشناخته.")
         t0, t1 = time_range(body, now)
-        search.make_query("", "example.com", t0, t1)    # is the range one?
-        q = whose.query(t0, t1)
+        # Is the range one, and the name of which only the rows are wanted?
+        q = search.make_query("", domain or "example.com", t0, t1)
+        q = whose.query(t0, t1, q.domain if domain else "")
         what = f"{whose.say()} {say(q, f)}"
         return Plan(view, q, lambda c, p: user_rows(
             cfg, q, whose, f, c, p, paging), what + (
@@ -320,10 +391,11 @@ def _plan(cfg: Config, body: dict, now: float, whose: Whose | None, view: str
     if view == "domain":
         arch = body.get("archive") is True
         return Plan(view, q, lambda c, p: domain_profile(
-            cfg, q, f, c, p, arch), what + (" with archive" if arch else ""))
+            cfg, q, f, c, p, arch, whom), what + (
+                " with archive" if arch else ""))
     if view == "slice":
-        return Plan(view, q, lambda c, p: time_slice(cfg, q, f, c, p, paging),
-                    what)
+        return Plan(view, q, lambda c, p: time_slice(cfg, q, f, c, p, paging,
+                                                     whom), what)
     return Plan(view, q, lambda c, p: rows(cfg, q, f, c, p, paging),
                 what + (f", rows from {paging.offset}" if paging.offset
                         else ""))
@@ -336,6 +408,7 @@ class ExportPlan:
     query: store.Query
     keep: Callable[[dict], bool]
     what: str                   # for the audit log
+    notes: list[dict] = field(default_factory=list)
 
 
 def _both(one: Callable[[dict], bool], other: Callable[[dict], bool]
@@ -350,12 +423,17 @@ def plan_export(cfg: Config, body: dict, now: float | None = None,
     ip, f = str(body.get("ip") or ""), Filters.of(body.get("filters"))
     if body.get("view") == "complaint":
         at, window = _asked_complaint(body)
-        q = search.make_query(ip, "", at - window, at + window + 1)
         # The page's rows, all of them: no filters there.
+        if whose:
+            q = whose.on(at - window, at + window + 1)
+            return ExportPlan(q, whose.keep, say_complaint(q, at, window,
+                                                           whose))
+        q = search.make_query(ip, "", at - window, at + window + 1)
         q, f = views.complaint_window(at, window, q.ip), Filters()
     elif body.get("view") == "user":
         p = plan(cfg, {**body, "offset": 0}, now, whose)
-        return ExportPlan(p.query, _both(f.keep, whose.keep), p.what)
+        return ExportPlan(p.query, _both(f.keep, whose.keep), p.what,
+                          whose.unknown(p.query.t0))
     else:
         q = search.make_query(ip, str(body.get("domain") or ""),
                               *time_range(body, now))
@@ -363,11 +441,13 @@ def plan_export(cfg: Config, body: dict, now: float | None = None,
 
 
 def export(cfg: Config, jobs: search.Jobs, owner: str, p: ExportPlan,
-           users: Callable[[list[tuple]], list[str]] | None = None
-           ) -> search.Export:
+           users: Callable[[list[tuple]], list[str]] | None = None,
+           user_first: bool = False) -> search.Export:
     """Started: `next()` until it is None is the whole file, from the lines
     that say what the log does not have of the range to one that says why it
     ended before its end."""
     return search.Export(jobs, owner, cfg.activity_dir, p.query, p.keep,
-                         said=lambda: [g.text["en"] for g in
-                                       _gaps(cfg, p.query)], users=users)
+                         said=lambda: [*(n["en"] for n in p.notes),
+                                       *(g.text["en"] for g in
+                                         _gaps(cfg, p.query))],
+                         users=users, user_first=user_first)

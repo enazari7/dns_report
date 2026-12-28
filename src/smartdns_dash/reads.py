@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import os
 import time
+from collections.abc import Callable
 
 from . import i18n, shortcache
 from .config import Config
@@ -107,8 +108,10 @@ class Reads:
                 "backups": dom.list_backups(self.cfg.backup_dir, base)}
 
     # -- history -------------------------------------------------------
-    def traffic(self, hours: float = 6, client_ip: str = "") -> dict:
-        """BadArgument if `client_ip` is given and is no address."""
+    def traffic(self, hours: float = 6, client_ip: str = "",
+                clients: Callable[[float], dict] | None = None) -> dict:
+        """BadArgument if `client_ip` is given and is no address. `clients`:
+        asked instead of the busiest addresses, for what is to be there."""
         hours = max(0.25, min(float(hours), 24 * 30))
         if client_ip and not plausible_ip(client_ip):
             raise BadArgument(i18n.NOT_AN_IP)
@@ -122,7 +125,8 @@ class Reads:
             # Not a pause of which the proxy's logs told afterwards.
             "down": store.traffic_pauses(time.time() - hours * 3600,
                                          time.time()),
-            "top_clients": store.top_talkers(hours),
+            **(clients(hours) if clients else
+               {"top_clients": store.top_talkers(hours)}),
             "top_snis": store.top_snis(hours),
             "problem_rate": store.problem_rate(minutes=hours * 60),
             "disclaimer": i18n.NOT_ACCOUNTING,

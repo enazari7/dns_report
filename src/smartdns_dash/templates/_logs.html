@@ -49,10 +49,10 @@
 
   <div id="lgComplaintView" class="hidden" role="tabpanel" data-lg-label="lg.mode.complaint">
     <div class="card">
-      <p class="hint"><span data-lg="lg.c.intro"></span> {{ help('lgCHelp') }}</p>
+      <p class="hint"><span data-lg="lg.c.intro" data-lg-user="lg.c.introUser"></span> {{ help('lgCHelp') }}</p>
       <p class="hint help-text hidden" id="lgCHelp" data-lg="lg.c.help"></p>
       <form id="lgCForm" class="lg-cform" autocomplete="off">
-        <div class="field-col"><label for="lgCIp" data-lg="lg.c.ip"></label>
+        <div class="field-col"><label for="lgCIp" data-lg="lg.c.ip" data-lg-user="lg.c.user"></label>
           <input id="lgCIp" dir="ltr" size="18" spellcheck="false" required placeholder="192.0.2.10"></div>
         <div class="field-col"><label for="lgCAt" data-lg="lg.c.when"></label>
           <div class="lg-at"><input id="lgCAt" type="datetime-local" dir="ltr" required>

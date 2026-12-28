@@ -36,7 +36,7 @@ async function loadOverviewTraffic() {
   if (!HISTORY_ENABLED) return;
   const current = asking('overview-traffic');
   try {
-    const d = await api('/api/traffic?hours=' + OV_HOURS);
+    const d = await askTraffic(OV_HOURS);
     if (!current()) return;
     OV_TRAFFIC = d;
     OV_TRAFFIC_ERROR = '';
@@ -408,8 +408,12 @@ function drawOvTraffic() {
     return;
   }
   drawTraffic($('ovChart'), OV_TRAFFIC, OV_CHART_H);
-  const rows = OV_TRAFFIC.top_clients.slice(0, 8);
-  const html = rows.length ? rows.map((r) => `<tr data-row-id="${esc(r.client_ip)}">
+  const users = OV_TRAFFIC.top_users, keys = ['conns', 'problems', 'from_origin', 'to_origin'];
+  const rows = (OV_TRAFFIC.top_clients || []).slice(0, 8);
+  const html = users && (users.length || OV_TRAFFIC.unsure) ? userRows('ov', users.slice(0, 8), {
+    unsure: OV_TRAFFIC.unsure, rest: restOf(users, 8, OV_TRAFFIC.rest, keys), size: trafficOf,
+    cells: (r) => `<td class="num">${num(r.conns)}</td><td class="num">${num(r.problems)}</td><td class="num">${bytes(trafficOf(r))}</td>` })
+    : rows.length ? rows.map((r) => `<tr data-row-id="${esc(r.client_ip)}">
       <td><button class="link mono" data-ip="${esc(r.client_ip)}" title="${esc(t('ov.debugClient'))}">${esc(r.client_ip)}</button>${who(r.client_ip, -3600 * OV_TRAFFIC.hours, NOW)}</td>
       <td class="num">${num(r.conns)}</td><td class="num">${num(r.problems)}</td>
       <td class="num">${bytes(r.from_origin + r.to_origin)}</td></tr>`).join('')
@@ -445,6 +449,7 @@ document.addEventListener('sd:overview', () => { drawStrip(); drawProblems(); dr
 document.addEventListener('sd:status', drawComponents);
 document.addEventListener('sd:events', drawProblems);
 document.addEventListener('sd:traffic', drawOvTraffic);
+document.addEventListener('sd:first', () => { if (OV_TRAFFIC || TAB === 'overview') loadOverviewTraffic(); });
 document.addEventListener('sd:feed', drawOvFeed);
 document.addEventListener('sd:link', drawStrip);
 document.addEventListener('sd:redraw', drawAll);

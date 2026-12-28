@@ -87,6 +87,7 @@ def _check(data: dict) -> None:
             and names["kind"] in NAME_KINDS
             and isinstance(names["on"], bool)
             and isinstance(names["viewers"], bool)
+            and isinstance(names.get("first", False), bool)     # since 1.14.0
             and isinstance(names["created"], int)):
         raise ValueError("the system of the user names is damaged")
 

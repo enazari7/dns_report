@@ -1788,7 +1788,7 @@ def create_app(cfg: Config) -> FastAPI:
     users_api.register(app, cfg, state, guards, people)
     tokens = app.state.tokens = systems.Tokens(cfg)
     systems_api.register(app, cfg, state, guards, tokens)
-    names_api.register(app, cfg, state, guards, session_of)
+    names_api.register(app, cfg, state, guards, session_of, reads)
     problems_api.register(app, cfg, state, guards)
     lists_api.register(app, cfg, state, guards)
     ask_api = apiv1.register(app, cfg, state, tokens, client_addr,

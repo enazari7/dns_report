@@ -1505,6 +1505,41 @@ class Store:
             "ORDER BY (SUM(from_origin) + SUM(to_origin)) DESC LIMIT ?",
             (since, int(limit)))
 
+    def traffic_in(self, hours: float,
+                   pieces: Callable[[list[str], int, int],
+                                    list[tuple[str, int, int]]]
+                   ) -> list[dict]:
+        """What each piece of the window comes to: conns, problems,
+        from_origin, to_origin and `n`, its place in the list that
+        `pieces(addresses, since, step)` gives, each (address, first step,
+        one after the last). Empty ones are left out. As one question: the
+        steps of a piece are read where they are, and the rest is not."""
+        since = int((time.time() - hours * 3600) // BUCKET_SECONDS
+                    * BUCKET_SECONDS)
+        with self.reading() as read:
+            # Every address of the history, one step of the index for each.
+            ips = [r["ip"] for r in read(
+                "WITH RECURSIVE one(ip) AS (SELECT min(client_ip) FROM "
+                "traffic UNION ALL SELECT (SELECT min(client_ip) FROM traffic "
+                "WHERE client_ip > ip) FROM one WHERE ip IS NOT NULL) "
+                "SELECT ip FROM one WHERE ip IS NOT NULL")]
+            read("PRAGMA temp_store=MEMORY")
+            read("CREATE TEMP TABLE piece(n INTEGER PRIMARY KEY, ip TEXT, "
+                 "a INTEGER, b INTEGER)")
+            got = pieces(ips, since, BUCKET_SECONDS)
+            for i in range(0, len(got), 200):
+                part = got[i:i + 200]
+                read("INSERT INTO temp.piece VALUES "
+                     + ",".join(["(?,?,?,?)"] * len(part)),
+                     tuple(x for n, (ip, a, b) in enumerate(part, i)
+                           for x in (n, ip, a, b)))
+            return read(
+                "SELECT p.n AS n, SUM(t.conns) AS conns, SUM(t.problems) AS "
+                "problems, SUM(t.from_origin) AS from_origin, "
+                "SUM(t.to_origin) AS to_origin FROM temp.piece p CROSS JOIN "
+                "traffic t ON t.client_ip = p.ip AND t.bucket >= p.a AND "
+                "t.bucket < p.b GROUP BY p.n")
+
     # The same between two times, for /api/v1. The first bucket is the one
     # that `t0` is in, the last the one before `t1`.
     def traffic_between(self, t0: float, t1: float, client_ip: str = "",

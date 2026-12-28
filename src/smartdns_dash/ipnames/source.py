@@ -119,18 +119,32 @@ class Names:
             d["names"] = {
                 **it, "id": old["id"] if same else secrets.token_hex(4),
                 "on": True, "viewers": old.get("viewers", True), "by": by,
+                # Of another system nothing has come yet.
+                "first": same and old.get("first", False),
                 "created": int(time.time())}
         return steps
 
     def change(self, held: Callable = contextlib.nullcontext, **what: bool
                ) -> dict:
-        """`on` or `viewers`."""
+        """`on`, `viewers`, or `first`: users are shown instead of
+        addresses. That one only once there is something to show."""
+        if what.get("first") and not self._came():
+            raise SettingsError(
+                "The names have to come whole once before users can be shown "
+                "instead of addresses.",
+                "پیش از نمایش کاربر به‌جای آدرس، نام‌ها باید یک بار کامل "
+                "آمده باشند.")
         with held(), self.file.changing() as d:
             if not d.get("names"):
                 raise SettingsError("No system is set up.",
                                     "سیستمی تنظیم نشده است.")
             d["names"].update(what)
             return dict(d["names"])
+
+    def _came(self) -> bool:
+        it, state = self.on(), self.table.state()
+        return bool(it) and state.get("id") == it["id"] and (
+            state.get("ok") is not None and not state.get("behind"))
 
     def remove(self, held: Callable = contextlib.nullcontext) -> dict:
         """The address and the token. What was fetched stays: forget()."""
@@ -157,6 +171,7 @@ class Names:
             "stored": bool(table.files(self.table.path)),
             **({k: it[k] for k in ("kind", "url", "pin", "on", "viewers",
                                    "by", "created")} if it else {}),
+            "first": bool(it and it.get("first")), "came": self._came(),
             "ok": state.get("ok"), "behind": bool(state.get("behind")),
             "failed": state.get("failed"),
             "list": (lambda one: one and {
@@ -167,13 +182,18 @@ class Names:
             "trouble": self.file.trouble, **self.table.numbers()}
 
     def brief(self, now: float | None = None) -> dict:
-        """For every page: how good the names are."""
+        """For every page: how good the names are. `first`: users are shown
+        instead of addresses, which needs some to show. `since`: before then
+        nobody is known."""
         now = time.time() if now is None else now
         state = self.table.state()
         ok = state.get("ok")
+        loading = ok is None or bool(state.get("behind"))
         return {"ok": ok, "now": now,
                 "old": ok is not None and now - ok > OLD_S,
-                "loading": ok is None or bool(state.get("behind"))}
+                "loading": loading, "since": state.get("since"),
+                "first": bool((self.setup() or {}).get("first")
+                              and not loading and self.table.any())}
 
     def health(self) -> dict | None:
         """For the check in Health: numbers, and no word of the other
@@ -211,7 +231,8 @@ class Names:
         return [none if ask[2] < first else g
                 for ask, g in zip(asks, got, strict=True)]
 
-    def find(self, text: str, t0: float, t1: float, role: str) -> dict:
+    def find(self, text: str, t0: float, t1: float, role: str,
+             most: int = 500) -> dict:
         """The users that a text can mean; and, when it is one, or exactly
         the name of one, that one's addresses with their times."""
         out: dict = {"users": [], "more": False, "user": "", "spans": [],
@@ -221,13 +242,19 @@ class Names:
             return out
         first = self.since(role)
         t0 = max(t0, first)
-        out["users"], out["more"] = self.table.users(text, first)
+        same = str.lower
+        if self.brief()["first"]:
+            same = table.plain
+            out["users"], out["more"] = self.table.users_called(text, first)
+            out["shown"] = self.table.called(out["users"])
+        else:
+            out["users"], out["more"] = self.table.users(text, first)
         exact = [u for u in out["users"] if u == text] or [
-            u for u in out["users"] if u.lower() == text.lower()]
+            u for u in out["users"] if same(u) == same(text)]
         if len(exact) == 1 or len(out["users"]) == 1:
             out["user"] = (exact or out["users"])[0]
             spans, out["spans_more"] = self.table.of_user(
-                out["user"], int(t0), int(t1))
+                out["user"], int(t0), int(t1), most)
             out["spans"] = [{"ip": ip, "start": a, "end": b}
                             for ip, a, b in spans]
         return out
@@ -308,6 +335,8 @@ class Names:
                     0 <= now - state.get("list_at", 0) < LIST_EVERY_S):
                 self._list(source, it, w, state, now)
             self._still(it)
+            if state.get("since") is None:
+                state["since"] = w.first()
             if not 0 <= now - state.get("tidied", 0) < 86400:
                 days = min(KEEP_MOST_DAYS, max(
                     self.cfg.activity_keep_days,
@@ -316,6 +345,8 @@ class Names:
                 state["tidied"] = now
             if n := w.tidy(0, MOST_BYTES):
                 state["trimmed"] = {"ts": now, "n": n}
+            if w.cut and state["since"] is not None:
+                state["since"] = max(state["since"], w.cut)
             w.note(state)
         return 0
 
@@ -340,6 +371,9 @@ class Names:
             cursor, since, limit = page.cursor or cursor, None, MORE_ROWS
             skipped += page.skipped
             state.update(cursor=cursor, behind=page.more)
+            if page.rows and state.get("since") is not None:
+                state["since"] = min(state["since"], min(
+                    r.start for r in page.rows))
             w.put(page.rows, state)
             if not page.more:
                 break
