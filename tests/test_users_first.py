@@ -3,6 +3,7 @@ and a search of the log by user. What is added up is what the history has."""
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import json
 import pathlib
@@ -545,6 +546,29 @@ def test_an_address_that_changed_hands_today_is_split(as_role, site,
     out = overview.Now(site.cfg).view(names_api.whom(
         c.app.state.dash.names, "operator"))
     assert out["top_users"] == [] and out["unsure"]["n"] == 4
+
+
+def test_a_split_day_has_the_hours_and_the_number_of_each_part(site):
+    first, base = T0 // DAY * DAY, site.cfg.activity_dir
+    site.log(*[(first + h * HOUR, A, "x.example.com") for h in (2, 3, 9)])
+    change, day = first + 5 * HOUR, log.day_of(first)
+
+    @contextlib.contextmanager
+    def whom(_t0, _t1):
+        yield lambda _ip, a, b: ("user", "ali") if b < change else (
+            "user", "sara") if a >= change else views.UNSURE
+    got = views.domain_profile(base, log.Query(
+        first, first + DAY, domain="x.example.com"), whom=whom)
+    assert [(r["user"], r["n"], r["hours"]) for r in got["top_users"]] == [
+        ("ali", 2, 2), ("sara", 1, 1)]
+    # The rows are not what was counted: no part of them is taken.
+    hd = log.HotDay(log.hot_path(base, day), day)
+    try:
+        with whom(0, 0) as key:
+            assert len(views.split(hd, day, A, 3, key)) == 2
+            assert views.split(hd, day, A, 2, key) == {}
+    finally:
+        hd.close()
 
 
 def test_the_rest_of_a_list_of_the_log_is_said_as_a_sum():
