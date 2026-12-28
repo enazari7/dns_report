@@ -231,6 +231,7 @@ def test_nothing_is_said_without_the_right_or_while_the_past_comes_in(
     panel.give(B, "ali", now - 60)
     names.go(now)
     asks, days = [(B, now, now)], (now - 86400 * 60, now)
+    names.change(viewers=True)
     assert names.who(asks, "operator")[0][1]
     assert names.who(asks, "somebody") == [([], False)]
     # The read-only account does not learn of older addresses.
@@ -432,7 +433,7 @@ def test_the_same_cursor_with_more_is_no_endless_loop(names, panel):
      'It says: "API token is not configured."'),
     (({"error": "Invalid API token."}, 401), "token", "type in the right"),
     (({"error": "Client IP is not allowed."}, 403), "denied",
-     "has to be on its list of allowed ones"),
+     "be a private address; the other system's own log shows which"),
     (({"error": "x" * 500}, 403), "denied", '"' + "x" * 200 + '"'),
     (({"error": "Rate limit exceeded."}, 429), "answer", "Rate limit"),
     (({"message": "boom"}, 500), "answer", "with an error (500)"),
@@ -711,6 +712,98 @@ def test_a_name_that_would_turn_the_text_around_is_written_out(names, panel):
 # setting it up
 # --------------------------------------------------------------------------
 
+# --------------------------------------------------------------------------
+# another system, of another shape
+# --------------------------------------------------------------------------
+
+class OpenOnly:
+    """A made-up one that knows only who has which address now: no cursor,
+    no ends, other fields, and times in seconds. What `adapter` asks of a
+    class for another system is what is here."""
+    says: list[dict] = []
+    error: Exception | None = None
+
+    def __init__(self, url, token, pin="", ask=None):
+        self.url, self.token = url, token
+
+    def _all(self):
+        if self.error:
+            raise self.error
+        return [Row(r["address"], r["login"], r["since"], None)
+                for r in self.says]
+
+    def health(self):
+        return adapter.Health(["leases"])
+
+    def changes(self, cursor="", since=None, limit=1000):
+        assert cursor == ""             # it never gave one
+        return adapter.Page(self._all())
+
+    def current(self, page, per_page=5000):
+        rows = self._all()
+        return adapter.Page(rows[(page - 1) * per_page:page * per_page],
+                            total=len(rows))
+
+    def test(self):
+        self._all()
+        return [{"what": "leases", "ok": True,
+                 "said": {"en": "It answers.", "fa": "It answers."}}]
+
+
+@pytest.fixture
+def other(cfg, monkeypatch):
+    """names.go(now), with the list that such a system gives."""
+    class Leases(OpenOnly):
+        says: list[dict] = []
+    monkeypatch.setitem(adapter.KINDS, "open-only", Leases)
+    monkeypatch.setattr(systems, "NAME_KINDS",
+                        (*systems.NAME_KINDS, "open-only"))
+    n = source.Names(cfg)
+    n.set({**n.wanted(URL, TOKEN), "kind": "open-only"}, "admin")
+
+    def go(now, *leases):
+        Leases.says = [{"address": ip, "login": user, "since": t}
+                       for ip, user, t in leases]
+        return n._round(n.on(), now)
+    n.go, n.system = go, Leases
+    return n
+
+
+def test_a_system_that_only_knows_who_is_there_now(other):
+    """Nothing beside the adapter knows of a cursor, or of an end that is
+    told. What it cannot tell is not guessed: no wrong name."""
+    ali, omid = (A, "ali", T0 - 7200), (B, "omid", T0 - 7200)
+    assert other.go(T0, ali, omid) == 0
+    assert not other.brief(T0)["loading"]
+    assert at(other, T0 - 7200) == (["ali"], True)
+    assert at(other, T0) == (["ali"], True)
+    assert at(other, T0 - 7201) == ([], False)
+    # A changes hands, and the list is not due: both can be meant.
+    sara = (A, "sara", T0 + 600)
+    assert other.go(T0 + 660, sara, omid) == 0
+    assert at(other, T0) == (["ali"], True)
+    assert at(other, T0 + 660) == (["ali", "sara"], False)
+    # The list closes the one who is gone, at the last time ali was there.
+    assert other.go(T0 + 1860, sara, omid) == 0
+    assert spans(other) == [("ali", T0 - 7200, T0), ("sara", T0 + 600, None)]
+    assert at(other, T0) == (["ali"], True)
+    assert at(other, T0 + 300) == ([], False)
+    assert at(other, T0 + 1860) == (["sara"], True)
+    assert at(other, T0 + 1860, B) == (["omid"], True)
+
+
+def test_such_a_system_that_fails_or_is_empty_wipes_nothing(other):
+    many = [(f"198.51.100.{n}", f"user-{n}", T0 - 60) for n in range(20)]
+    other.go(T0, *many)
+    other.system.error = adapter.Trouble("down", "Not there.", "Not there.")
+    assert other.go(T0 + 60) == 1
+    assert other.view()["failed"]["kind"] == "down"
+    other.system.error = None
+    assert other.go(T0 + 1860) == 0
+    assert other.view()["list"]["note"] == "short"
+    assert at(other, T0 + 1860, "198.51.100.3") == (["user-3"], True)
+
+
 def test_the_token_goes_into_the_header_and_nowhere_else(names, panel, cfg):
     panel.error = ({"error": f"bad token {TOKEN}"}, 401)
     names.go()
@@ -729,6 +822,21 @@ def test_what_does_not_work_is_not_kept(cfg, panel):
     with pytest.raises(settings.SettingsError, match="Nothing was changed"):
         n.set(n.wanted(URL, TOKEN))
     assert n.setup() is None and n.view()["set"] is False
+
+
+def test_viewers_see_names_only_once_an_admin_wants_that(names):
+    """Often they are mobile numbers."""
+    def seen():
+        return [names.seen_by(r) for r in ("operator", "logs", "viewer")]
+    assert names.view()["viewers"] is False and seen() == [True, True, False]
+    names.change(viewers=True)
+    assert seen() == [True, True, True]
+    # It stays with another token, and goes with the system.
+    names.set(names.wanted(URL, TOKEN))
+    assert names.view()["viewers"] is True
+    names.remove()
+    names.set(names.wanted(URL, TOKEN))
+    assert names.view()["viewers"] is False
 
 
 def test_the_kept_token_is_for_its_own_address_only(names):
@@ -902,6 +1010,7 @@ def site(deployment, tmp_path, panel, monkeypatch):
     monkeypatch.setattr(outbound, "ask", panel.ask)
     n = source.Names(cfg, panel.ask)
     n.set(n.wanted(URL, TOKEN), "admin")
+    n.change(viewers=True)
     now = int(time.time())
     change = (now - now % 60) - 60 if now % 86400 > 200 else now - now % 86400
     panel.give(A, "=ali<b>", change - 86400 * 20, change)
@@ -1148,6 +1257,7 @@ def test_setting_up_is_written_down_without_the_token(as_role, site, panel):
     assert post("forget").status_code == 409            # it is on
     r = post("set", url=URL, token=TOKEN)
     assert r.status_code == 200 and r.json()["on"]
+    assert r.json()["viewers"] is True          # as it was
     assert TOKEN not in r.text
     assert [s["what"] for s in r.json()["steps"]][-1] == "current"
     panel.token = "changed there"
@@ -1155,7 +1265,8 @@ def test_setting_up_is_written_down_without_the_token(as_role, site, panel):
     assert r.status_code == 200 and not r.json()["steps"][-1]["ok"]
     assert post("set", url=URL, token="wrong").status_code == 400
     assert post("switch", on=False).json()["on"] is False
-    assert post("switch", viewers=False).json()["viewers"] is False
+    for yes in (False, True):
+        assert post("switch", viewers=yes).json()["viewers"] is yes
     assert post("switch").status_code == 400
     assert post("forget").json()["stored"] is False
     gone = post("remove").json()
@@ -1212,7 +1323,9 @@ def test_the_command_does_the_same(cfg, panel, monkeypatch, capsys):
     names._round(names.on(), time.time())
     rc, said = run("show")
     assert rc == 0 and "addresses with a user now: 1" in said
+    assert "the read-only accounts see names: no" in said
     assert run("test")[0] == 0
+    assert run("viewers", "on")[0] == 0 and names.on()["viewers"]
     assert run("viewers", "off")[0] == 0 and not names.on()["viewers"]
     assert run("forget")[0] == 2
     rc, said = run("off")

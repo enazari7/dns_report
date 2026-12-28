@@ -511,17 +511,18 @@ on each server by itself: Settings → Other systems → **User names**, or
 smartdns-dashboard api names set https://panel.example.com   # asks for the token
 smartdns-dashboard api names show
 smartdns-dashboard api names test       # asks it now, step by step
-smartdns-dashboard api names viewers off
+smartdns-dashboard api names viewers on    # read-only accounts see them, too
 smartdns-dashboard api names off && smartdns-dashboard api names forget
 ```
 
 The token is typed without being shown, or comes on standard input. It is kept in
 `systems.json`, for root only, and is not shown again anywhere.
 
-**What the other system has to answer.** Let it know the address with which this server
-goes out (Health → Exit addresses), if it keeps a list of allowed ones. https (or http to a private address), GET
-only, with `Authorization: Bearer <token>`, below the base address. Every time is UTC
-as ISO 8601 with its zone (`2026-12-27T10:15:00Z`).
+**What the other system has to answer.** If it keeps a list of allowed addresses, the one
+with which this server reaches it has to be on it. That can be a private address, when both
+are in one network; the other system's own log shows it. https (or http to a private
+address), GET only, with `Authorization: Bearer <token>`, below the base address. Every
+time is UTC as ISO 8601 with its zone (`2026-12-27T10:15:00Z`).
 
 | Path | When | Answer |
 |---|---|---|
@@ -548,7 +549,8 @@ in Investigate the name goes into the field for the address. Each address is sea
 only for the time in which it was that user's. By client counts a connection when it ends,
 so there the first hour after another user is left out; Logs is exact.
 
-**Who sees them.** Admins and the role logs; viewers too, unless switched off. Names are
+**Who sees them.** Admins and the role logs. Viewers do not, until an admin switches that
+on: names are often mobile numbers. Names are
 not in alerts, messages, the webhook, `/metrics`, the page for the public, the API for
 the other server or `/api/v1`, and never in the log files. The CSV of Logs has them in
 its last column.

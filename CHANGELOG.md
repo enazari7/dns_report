@@ -29,7 +29,8 @@ them in Settings, or `systems.json` and `ip-names.db` keep the token and the nam
   address in By client and Investigate. Each address is searched only for the time in
   which it was that user's.
 - The CSV of Logs has the user as its last column.
-- Viewers see names too, unless an admin switches that off. No name is in alerts, messages,
+- Viewers do not see names until an admin switches that on: names are often mobile
+  numbers. No name is in alerts, messages,
   the webhook, the metrics, the public page, the API for the other server, `/api/v1` or
   the log files.
 - Health has a line for it: a warning when no names have come for 30 minutes, or when the

@@ -105,7 +105,9 @@ class Names:
 
     def set(self, it: dict, by: str = "",
             held: Callable = contextlib.nullcontext) -> list[dict]:
-        """Asked before it is kept: a mistake shows now."""
+        """Asked before it is kept: a mistake shows now. The read-only
+        accounts see no names until an admin wants that: often they are
+        mobile numbers."""
         steps = self.test(it)
         if not all(s["ok"] for s in steps if s["what"] != "clock"):
             bad = next(s["said"] for s in steps
@@ -118,7 +120,7 @@ class Names:
             same = old.get("url") == it["url"]
             d["names"] = {
                 **it, "id": old["id"] if same else secrets.token_hex(4),
-                "on": True, "viewers": old.get("viewers", True), "by": by,
+                "on": True, "viewers": old.get("viewers", False), "by": by,
                 "created": int(time.time())}
         return steps
 

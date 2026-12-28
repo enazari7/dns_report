@@ -978,7 +978,7 @@ restart first, so that nothing comes in unseen.
 | GET | `/api/settings/names` | operator | Where the user names come from: `{set, stored, kind, url, pin, on, viewers, by, created, ok, behind, failed: {kind, n, ts, since, why}, list: {ts, n, note, closed, whole, words}, apart, skipped, trimmed, trouble, ips, bytes}`; never the token. `ok` is the last good fetch, `behind`: older ones are still coming in, `apart`: seconds between the clocks (since 1.13.0) |
 | POST | `/api/settings/names/test` | operator, CSRF | Asks the other system now and changes nothing: the same as the `GET`, and `steps: [{what, ok, said}]`. `{"url", "token", "pin"}`, or `{}` for the one that is set up |
 | POST | `/api/settings/names/set` | operator, CSRF | `{"url", "token", "pin"}`: tested, kept and switched on. Without a token the one that is there, for the same address only. 400 with the reason, and nothing is changed |
-| POST | `/api/settings/names/switch` | operator, CSRF | `{"on": true}`, `{"viewers": false}` or both |
+| POST | `/api/settings/names/switch` | operator, CSRF | `{"on": true}`, `{"viewers": true}` or both. `viewers` is false until an admin switches it on |
 | POST | `/api/settings/names/remove` | operator, CSRF | The address and the token go; with `{"forget": true}` the stored names, too |
 | POST | `/api/settings/names/forget` | operator, CSRF | Deletes the stored names. 409 while it is on |
 | GET | `/api/references` | session | The reference servers: `{references: [{id, name, auto, last: {ts, in_sync, same_file, only_here, only_there, other_lines, failed}}]}`; for an admin also `url`, `pin`, `by` and `created` |
