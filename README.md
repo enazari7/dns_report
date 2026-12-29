@@ -81,8 +81,9 @@ the connections of 15 minutes and how many failed, DNS queries a minute, the
 network's speed now) and under them **three states**: is this server healthy, is the
 proxy working, and what is failing right now. The states come from the same rules that
 raise alerts, so they cannot disagree with **History → Problems**. If the browser loses
-the server, all three become "unknown" instead of staying green. On a phone both stand
-at the top of the page.
+the server, all three become "unknown" instead of staying green. The small controls
+(language, theme, motion, sign out) are the last row. On a phone the numbers and the
+states stand at the top of the page, and the controls in the menu.
 
 A **search box** is at the top of every panel: type a user, an address or a domain
 (`/` puts the cursor there) and Enter opens it.

@@ -350,6 +350,14 @@ html[dir="rtl"] .side-head .mono { text-align: right; }
 .side-tools .dot { margin-inline: auto 4px; }
 
 .now-side { flex: none; display: grid; gap: 6px; }
+/* On a wide screen the small controls are the last thing in the column, under
+   the numbers and the states. On a phone they stay in the drawer. */
+@media (min-width: 821px) {
+  .side { display: contents; }
+  .side nav { flex: 1 0 auto; }
+  .now-side { order: 1; }
+  .side-foot { order: 2; padding: 10px 6px 0; }
+}
 .nums { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .num-card {
   display: block; min-width: 0; min-height: 0; padding: 6px 8px; text-align: start; line-height: 1.35;
@@ -1487,7 +1495,7 @@ table.t tr.problem.fresh td { animation-name: settle; }
   .side-head { padding: 10px 6px 6px; }
   .side nav { padding: 2px 0; }
   .side nav > :is(.tab, .navgrp) { padding: 5px 10px; margin-bottom: 0; }
-  .side-foot { padding: 4px 6px 8px; }
+  .side-foot { padding: 6px 6px 0; }
 }
 @media (min-width: 821px) and (max-height: 720px) {
   .side nav > :is(.tab, .navgrp) { padding-block: 3px; }

@@ -18,7 +18,8 @@ cannot sign in, and can again after the next update. Hidden destinations count a
 - **Four numbers at the end of the menu, on every page**: who is active now, the connections of 15
   minutes and how many failed, DNS queries a minute, the network's speed now with its peak of 7 days. Each
   leads to the page that explains it. The three states (server, proxy, open problems) stand
-  under them, and the bar at the top is gone.
+  under them, and the bar at the top is gone. The small controls (language, theme, motion, sign
+  out) are the last row of the menu.
 - **State of the games.** Every group of the domain list with traffic in the last 15 minutes has a tile: its connections, the
   share that failed, how many users. Red is only what fails for more than one user. A click
   opens the names that fail, the users that it hits, and the last hours. The latest connections and
