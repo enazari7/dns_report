@@ -24,6 +24,7 @@
     'lg.starting': ['Starting', 'در حال شروع'],
     'lg.planned': ['Planned work until %t: %r. Problems are recorded, but no message is sent.',
       'کار برنامه‌ریزی‌شده تا %t: %r. مشکل‌ها ثبت می‌شوند، ولی پیامی فرستاده نمی‌شود.'],
+    'lg.noName': ['no name', 'بدون نام'],
     'lg.on': ['on %i', 'روی %i'],
     'lg.foundSockets': ['found from the addresses dnsdist answers on: %a', 'از آدرس‌هایی که dnsdist روی آن‌ها جواب می‌دهد پیدا شد: %a'],
     'lg.foundEnv': ['found from SMARTDNS_BIND_IPS: %a', 'از SMARTDNS_BIND_IPS پیدا شد: %a'],
@@ -1240,7 +1241,7 @@
     ? timeAttrs(r.when, r.kind === 'dns' && t('lg.byMinute')) + `>${esc(shortTime(r.when))}` : `>${esc(r.when)}`}</span>`;
   const rowCells = (r, link, own) => `<td dir="ltr" class="mono">${rowWhen(r, link)}</td>
     <td>${ipOf(r.ip, r.t, r.kind === 'dns' ? r.t + 59 : r.t, `<span dir="ltr" class="mono">${link ? link('ip', r.ip) : esc(r.ip)}</span>`, own)}</td>
-    <td dir="ltr" class="name mono">${inGroup(link && r.name ? link('domain', r.name) : esc(r.name || '-'), r.group)}</td><td>${what(r)}</td>
+    <td dir="ltr" class="name mono">${inGroup(isNoName(r.name) ? `<span class="meta" title="${esc(r.name || '')}">${t('lg.noName')}</span>` : link ? link('domain', r.name) : esc(r.name), r.group)}</td><td>${what(r)}</td>
     <td class="num">${r.kind === 'dns' ? num(r.count) : ''}</td>`;
   function rowsCard(res, paged) {
     if (!res.rows || !res.rows.length) return `<div class="card">${stateHtml('empty', t('lg.nothing'))}</div>`;
@@ -1742,6 +1743,10 @@
     if (String(e.detail).split('/')[0] === 'logs') opened(location.hash.slice(1));
   });
   document.addEventListener('sd:redraw', applyStrings);
+  if (STANDALONE) {
+    document.addEventListener('sd:said', applyStrings);
+    loadSaid();
+  }
   /* Users in place of addresses, or addresses again. */
   document.addEventListener('sd:first', () => {
     /* What was found is drawn in the other way; nothing is searched again. A

@@ -22,6 +22,18 @@ TESTS = [       # label, name, port, kind, group; milliseconds of each step
      "tls", "playstation", (2, 1, 87)),
 ]
 
+GROUPS = [      # kind, important, platforms, a name for people
+    ("fortnite", "game", True, ["playstation", "xbox", "pc"], "Fortnite",
+     "فورتنایت"),
+    ("codm", "game", False, ["mobile"], "Call of Duty: Mobile",
+     "کالاف دیوتی موبایل"),
+    ("clash", "game", False, ["mobile"], "Clash of Clans", "کلش آو کلنز"),
+    ("roblox", "game", True, ["pc", "mobile"], "Roblox", "روبلاکس"),
+    ("steam", "game", False, ["pc"], "Steam", "استیم"),
+    ("playstation", "download", False, ["playstation"], "PlayStation Network",
+     "شبکهٔ پلی‌استیشن"),
+]
+
 
 def seed_queries(w, hosts: list[str], people: int, now: int,
                  days: int = 3, seed: int = 16) -> int:
@@ -92,9 +104,12 @@ def write_unusual(base: str, started: float) -> None:
 def seed_choices(cfg, store, by: str, trouble: bool) -> None:
     from ..choices import Choices
     choices = Choices(cfg.path)
-    for group, kind in (*((g, "game") for g in ("fortnite", "codm", "clash")),
-                        ("steam", "download"), ("playstation", "download")):
-        choices.set_kind(group, kind)
+    about = choices.about
+    about.keep_kind("chat", "Chat and social", "گپ و شبکه‌های اجتماعی", 4, by)
+    for group, kind, pin, platforms, en, fa in GROUPS:
+        about.say([group], by, kind=kind, pin=pin, platforms=platforms,
+                  en=en, fa=fa)
+    about.put_name("sg.msdkfaas.com", "play", by, lambda name: "codm")
     choices.know(client_ip(KNOWN), by)
     rng, now = random.Random(7), int(time.time())
     for label, name, port, kind, group, ms in TESTS:
@@ -129,7 +144,7 @@ def seed_missing(cfg, names) -> None:
     from .. import missing, names_api
     from ..sources import domains as dom
     got = missing.look(cfg.activity_dir, time.time(), dom.parse(cfg.domains),
-                       names_api.whom_known(names))
+                       names_api.whom_or_none(names))
     for i, r in enumerate(got["names"]):
         r["address"] = i % 5 != 4
     missing.keep(cfg.activity_dir, got)

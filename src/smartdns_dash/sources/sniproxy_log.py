@@ -42,12 +42,14 @@ TX_IS_FROM_ORIGIN = True
 # address that only this machine can use, and that nothing else does. Their
 # lines are nobody's traffic and are dropped as they are read.
 TEST_CLIENT = "127.71.84.1"
+# A proxy that listens on [::] writes it in the IPv6 form.
+TEST_CLIENTS = frozenset((TEST_CLIENT, "::ffff:" + TEST_CLIENT))
 # {port it came from: did the proxy connect to the destination?}
 tested: collections.OrderedDict[int, bool] = collections.OrderedDict()
 
 
 def _of_a_test(rec: dict) -> bool:
-    if rec.get("client_ip") != TEST_CLIENT:
+    if rec.get("client_ip") not in TEST_CLIENTS:
         return False
     tested[rec["client_port"]] = not rec["origin_failed"]
     while len(tested) > 50:
@@ -822,7 +824,7 @@ class Tailer:
             if len(out) >= n:
                 break
             rec = parse_line(line, source=self.label)
-            if rec and rec["client_ip"] != TEST_CLIENT:
+            if rec and rec["client_ip"] not in TEST_CLIENTS:
                 out.append(rec)
         out.reverse()
         return out
@@ -840,7 +842,7 @@ class Tailer:
                 for line in fh:
                     rec = parse_line(line.decode("utf-8", errors="replace"),
                                      source=self.label)
-                    if rec and rec["client_ip"] != TEST_CLIENT:
+                    if rec and rec["client_ip"] not in TEST_CLIENTS:
                         yield {**rec, "cut": True} if cut else rec
                         cut = False
         except OSError:

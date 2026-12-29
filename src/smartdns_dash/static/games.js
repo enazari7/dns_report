@@ -15,16 +15,27 @@ let GM_ERROR = '';
 
 const gmUsers = (n, users) => (n === 1 ? t(users ? 'gm.user1' : 'gm.address1') : t(users ? 'gm.usersN' : 'gm.addressesN', { n }));
 
-const GM_KIND = { download: () => t('gu.download1'), other: () => t('gu.other1') };
-/** Games first, and what an admin called something else after them, unless it
- *  is in trouble: each part the worst first, as the server has put them. A
- *  tested group without a connection has a tile, too. */
+let GM_PLAT = prefs.get('sd_gm_plat') || '';       // only the groups of this platform
+
+const gmDown = (g) => new Set((g.tests || []).filter((x) => x.state === 'down').map((x) => x.group));
+/** First what is important to an admin, then what is in trouble, then the
+ *  games, and what somebody called something else after them: each part the
+ *  worst first, as the server has put them. An important group and a tested
+ *  one have a tile without a connection, too. */
 function gmOrder(g) {
-  const tests = g.tests || [], down = new Set(tests.filter((x) => x.state === 'down').map((x) => x.group));
-  const quiet = [...new Set(tests.map((x) => x.group))].filter((x) => x && !g.tiles.some((y) => y.group === x))
-    .map((group) => ({ group, conns: 0, problems: 0, users: 0, level: 'few', kind: '' }));
-  const place = (x) => (down.has(x.group) || x.level === 'bad' ? 0 : GM_KIND[x.kind] ? 2 : 1);
-  return g.tiles.concat(quiet).map((x, i) => [place(x), i, x]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((x) => x[2]);
+  const down = gmDown(g), pins = Object.keys(SAID.groups).filter((x) => SAID.groups[x].pin).sort();
+  const quiet = [...new Set(pins.concat((g.tests || []).map((x) => x.group)))].filter((x) => x && !g.tiles.some((y) => y.group === x))
+    .map((group) => ({ group, conns: 0, problems: 0, users: 0, level: 'few', kind: saidOf(group).kind }));
+  const bad = (x) => down.has(x.group) || x.level === 'bad';
+  const place = (x) => (saidOf(x.group).pin ? (bad(x) ? 0 : 1) : bad(x) ? 2 : x.kind && x.kind !== 'game' ? 4 : 3);
+  return g.tiles.concat(quiet).map((x, i) => [place(x), i, x]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((x) => ({ ...x[2], first: x[0] < 3 }));
+}
+/** Under a tile: what its test says, or that only one is hit, or what kind of
+ *  thing it is; and its platforms. */
+function gmUnder(x, users) {
+  const line = gtTile(x.group) || (x.level === 'one' ? `<span class="gt-line">${esc(t(users ? 'gm.oneUser' : 'gm.oneAddress'))}</span>`
+    : x.kind && x.kind !== 'game' ? `<span class="gt-line">${esc(guKindWord(x.kind))}</span>` : '');
+  return line + (saidOf(x.group).platforms.length ? `<span class="gt-line">${platTags(x.group)}</span>` : '');
 }
 
 function drawGames() {
@@ -32,17 +43,25 @@ function drawGames() {
   if (!g) { patch(el, stateHtml(OV_ERROR ? 'error' : 'loading', OV_ERROR, 3)); return; }
   const short = g.since && Date.now() / 1000 - g.since < OV.window_minutes * 60;
   $('gmSub').textContent = t('gm.sub', { m: OV.window_minutes }) + (short ? ' · ' + t('gm.since', { t: clock(g.since) }) : '');
-  $('gmSub').title = t('gm.help', { n: g.least });
+  $('gmHelp').textContent = t('gm.help', { n: g.least, c: g.clients });
   $('gmAll').textContent = g.groups ? t('gm.all', { n: g.groups }) : t('gm.list');
-  const shown = gmOrder(g);
-  if (!shown.length) {
+  const all = gmOrder(g);
+  GM_PLAT = platChoice($('gmPlat'), GM_PLAT);
+  const shown = GM_PLAT ? all.filter((x) => saidOf(x.group).platforms.includes(GM_PLAT)) : all;
+  /* What is broken does not go unseen because of a filter. */
+  const down = gmDown(g), unseen = all.filter((x) => !shown.includes(x) && (x.level === 'bad' || down.has(x.group))).length;
+  const note = unseen ? `<p class="hint gm-unseen">${esc(unseen === 1 ? t('gm.unseen1') : t('gm.unseen', { n: unseen }))}</p>` : '';
+  if (!shown.length && GM_PLAT) {
+    patch(el, quietHtml('idle', t('gm.noPlat', { m: OV.window_minutes, p: platWord(GM_PLAT) })) + note);
+  } else if (!shown.length) {
     patch(el, quietHtml('idle', g.groups ? t('gm.none', { m: OV.window_minutes }) : t('gm.noGroups')));
   } else {
-    const few = GM_ALL || shown.length <= GM_FEW + 1 ? shown : shown.slice(0, GM_FEW), rest = shown.length - few.length;
-    patch(el, `<div class="games">${few.map((x) => gameTile(x, x.conns ? gmUsers(x.users, g.by_user) : '',
+    const most = Math.max(GM_FEW, shown.filter((x) => x.first).length);
+    const few = GM_ALL || shown.length <= most + 1 ? shown : shown.slice(0, most), rest = shown.length - few.length;
+    patch(el, `${note}<div class="games">${few.map((x) => gameTile(x, x.conns ? gmUsers(x.users, g.by_user) : '',
       `data-game="${esc(x.group)}" aria-expanded="${GM_OPEN === x.group}" aria-controls="ovGame"`,
-      x.problems ? t('gm.hit', { u: gmUsers(x.failed_users, g.by_user) }) : '', gtTile(x.group) || (GM_KIND[x.kind] ? `<span class="gt-line">${esc(GM_KIND[x.kind]())}</span>` : ''))).join('')}</div>${
-      rest || GM_ALL ? `<button class="link gm-more" data-gm-all>${rest ? t('gm.more', { n: rest }) : t('gm.fewer')}</button>` : ''}`);
+      x.problems ? t('gm.hit', { u: gmUsers(x.failed_users, g.by_user) }) : '', gmUnder(x, g.by_user))).join('')}</div>${
+      rest || (GM_ALL && shown.length > most + 1) ? `<button class="link gm-more" data-gm-all>${rest ? t('gm.more', { n: rest }) : t('gm.fewer')}</button>` : ''}`);
   }
   drawGame();
 }
@@ -89,7 +108,7 @@ function drawGameChart(el, data, width) {
   });
   const pauses = pauseBoxes(data.down, at, left, width - right);
   chartFrame(el, { width, height, top, h: base - top, cursor: slot, inside: out.join('') + pauseMarks(pauses, top, base - top),
-    label: chartLabel(`${data.group || t('gm.noGroup')}, ${t('gm.chart', { h: data.hours })}`, pauses),
+    label: chartLabel(`${groupText(data.group)}, ${t('gm.chart', { h: data.hours })}`, pauses),
     under: `<div class="legend"><span><i class="sw sw-from"></i>${esc(t('gm.worked'))}</span><span><i class="sw sw-bad"></i>${esc(t('gm.failed'))}</span>${pauses.length ? pauseKey() : ''}</div>` });
   chartHover(el, { count: bars.length, width, pauses, down: data.down, span: (i) => [bars[i].ts, bars[i].end],
     pick: (x) => (x < left ? -1 : Math.floor((x - left) / slot)), at: (i) => left + (i + 0.5) * slot, cursor: (i) => left + i * slot,
@@ -120,6 +139,7 @@ $('ovGames').addEventListener('click', (e) => {
   if (b) openGame(GM_OPEN === b.dataset.game ? null : b.dataset.game);
   if (e.target.closest('[data-gm-all]')) { GM_ALL = !GM_ALL; drawGames(); }
 });
+$('gmPlat').addEventListener('change', () => { GM_PLAT = $('gmPlat').value; prefs.set('sd_gm_plat', GM_PLAT); drawGames(); });
 $('ovGame').addEventListener('click', (e) => {
   const name = e.target.closest('[data-game-name]');
   if (name) ovOpenFeed(name.dataset.gameName, true);
@@ -131,4 +151,5 @@ $('ovGame').addEventListener('click', (e) => {
 });
 document.addEventListener('sd:overview', drawGames);
 document.addEventListener('sd:redraw', drawGames);
+document.addEventListener('sd:said', drawGames);
 drawGames();

@@ -37,7 +37,9 @@ class Groups:
         self._listed: dom.ParsedFile | None = None
         self._known: dict[str, str] = {}        # name -> group
         self.regrouped: Callable[[], None] = lambda: None
-        self.renamed: Callable[[str, str], None] = lambda was, to: None
+        # [(was, to, was `to` not there before)] of one change of the list.
+        self.moved: Callable[[list[tuple[str, str, bool]]], None] = (
+            lambda moves: None)
 
     def take(self, listed: dom.ParsedFile) -> None:
         if listed.error or (self._listed is not None
@@ -46,8 +48,8 @@ class Groups:
         of: dict[str, str] = {}
         for e in listed.entries:
             of.setdefault(e.suffix, e.group or "")
-        for old, new in _moved(self._listed, listed) if self._listed else ():
-            self.renamed(old, new)
+        if self._listed and (moves := _moved(self._listed, listed)):
+            self.moved(moves)
         with self._lock:
             first, was = self._listed is None, self._known
             self._listed, self._of, self._known = listed, of, {}
@@ -88,18 +90,26 @@ class Groups:
 
 
 def _moved(was: dom.ParsedFile, now: dom.ParsedFile
-           ) -> list[tuple[str, str]]:
+           ) -> list[tuple[str, str, bool]]:
     """The groups that are gone and whose names are all in one other group
-    now: renamed, or put into that one. Seen in the list itself, whoever
-    wrote it: this dashboard, the other server's, or an editor."""
+    now: renamed, or put into that one. (was, to, is `to` a new one?) Seen in
+    the list itself, whoever wrote it: this dashboard, the other server's, or
+    an editor. A name of a group that went is gone, too, if all that it has
+    now was another group's: two renames came at once."""
     of = {e.suffix: e.group for e in (*now.entries, *now.disabled)}
+    old = {e.suffix: e.group for e in (*was.entries, *was.disabled)}
     to: dict[str, set[str | None]] = {}
-    for e in (*was.entries, *was.disabled):
-        if e.group:
-            to.setdefault(e.group, set()).add(of.get(e.suffix))
-    left = set(of.values())
-    return [(g, new) for g, went in to.items() if g not in left
-            for new in went if new and len(went) == 1]
+    for name, g in old.items():
+        if g:
+            to.setdefault(g, set()).add(of.get(name))
+    has: dict[str | None, set[str | None]] = {}
+    for name, g in of.items():
+        has.setdefault(g, set()).add(old.get(name))
+    went = {g: next(iter(into)) for g, into in to.items()
+            if len(into) == 1 and into != {g}
+            and not has.get(g, set()) & {None, g}}
+    return [(g, new, new not in to or new in went)
+            for g, new in went.items() if new]
 
 
 def _failures(window: Window, hidden: Iterable[str],
@@ -117,29 +127,34 @@ def _failures(window: Window, hidden: Iterable[str],
     return out
 
 
-def level(conns: int, problems: int, worst: int, least: int, limit: float
-          ) -> str:
+def level(conns: int, problems: int, worst: int, least: int, limit: float,
+          many: bool = True) -> str:
     """"few": under `least` connections nothing is said. `worst`: how many
     of the failures are the one client's that has the most. It is "bad" only
-    if it would be without them, too."""
+    if it would be without them, too. `many`: did enough clients have one?
+    What only one has is that one's trouble, and not the game's: "one"."""
     if conns < least:
         return "few"
     others = conns - worst
-    if others and (problems - worst) / others >= limit:
+    if many and others and (problems - worst) / others >= limit:
         return "bad"
-    return "warn" if problems / conns >= AMBER else "ok"
+    if problems / conns >= AMBER:
+        return "warn" if many else "one"
+    return "ok"
 
 
-_ORDER = ("bad", "warn", "ok", "few")
+_ORDER = ("bad", "warn", "one", "ok", "few")
 
 
 def tiles(names: Iterable[dict], groups: Groups, window: Window,
           hidden: Iterable[str], who: Callable[[str], str], least: int,
           limit: float, now: float | None = None,
-          kinds: Mapping[str, str] = NO_KINDS) -> list[dict]:
+          kinds: Mapping[str, str] = NO_KINDS, clients: int = 2
+          ) -> list[dict]:
     """One for each group with traffic, the worst first. `names`: {sni,
     conns, problems} of the window, from the history. `kinds`: what an admin
-    has said that a group is (choices.py)."""
+    has said that a group is (choices.py). `clients`: amber and red need
+    failures of so many."""
     of: dict[str, list[int]] = {}
     for r in names:
         if r["sni"] == NO_NAME or r["sni"] in hidden:
@@ -157,10 +172,14 @@ def tiles(names: Iterable[dict], groups: Groups, window: Window,
     for group, (conns, problems) in of.items():
         by = failed.get(group, {})
         worst = min(problems, max(by.values(), default=0))
+        # Failures that nobody knows the client of (a start a moment ago, or
+        # more of them than are counted) may be of many.
+        many = len(by) >= clients or sum(by.values()) < problems
         out.append({"group": group, "conns": conns, "problems": problems,
                     "users": users.get(group, 0), "failed_users": len(by),
                     "kind": kinds.get(group, ""),
-                    "level": level(conns, problems, worst, least, limit)})
+                    "level": level(conns, problems, worst, least, limit,
+                                   many)})
     return sorted(out, key=lambda t: (
         _ORDER.index(t["level"]), -t["problems"] / t["conns"], -t["conns"],
         t["group"]))

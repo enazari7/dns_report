@@ -39,6 +39,7 @@ from . import (
     expose,
     firewall,
     gametests_cli,
+    groups_cli,
     i18n,
     identity,
     oplock,
@@ -184,6 +185,7 @@ def main(argv: list[str] | None = None) -> int:
     quiet_cli.add_parser(sub)
     pingset.add_parser(sub)
     gametests_cli.add_parser(sub)
+    groups_cli.add_parser(sub)
     sub.add_parser("collect", help="the activity log's collector; the "
                                    "dashboard's service starts it itself")
 
@@ -368,6 +370,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if cmd == "gametest":
         return gametests_cli.run(cfg, args, _cli_audit)
+
+    if cmd == "groups":
+        return groups_cli.run(cfg, args, _cli_audit)
 
     if cmd == "ping":
         return pingset.run(cfg, args, _cli_audit)

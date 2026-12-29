@@ -115,7 +115,7 @@ function openPage(opts = {}) {
     clearTimeout() {}, clearInterval() {}, Date: Clock,
     requestAnimationFrame: () => 0, scrollTo() {},
   }));
-  for (const name of ['common.js', 'names.js', 'asked.js', 'search.js', 'motion.js', 'app.js', 'domains.js', 'missing.js', 'chart.js', 'overview.js', 'usage.js', 'groups.js', 'gametests.js', 'games.js', 'health.js', 'settings.js', 'ping.js', 'systems.js', 'problems.js']) {
+  for (const name of ['common.js', 'names.js', 'asked.js', 'search.js', 'motion.js', 'app.js', 'domains.js', 'missing.js', 'chart.js', 'overview.js', 'usage.js', 'groups.js', 'gametests.js', 'games.js', 'health.js', 'settings.js', 'ping.js', 'systems.js', 'groupset.js', 'problems.js']) {
     vm.runInContext(readFileSync(new URL(name, STATIC), 'utf8'), context, { filename: name });
   }
 
@@ -3402,6 +3402,7 @@ test('the chosen range, filter and language are said to a screen reader, and no 
   assert.equal([...html.matchAll(/data-lg-(?:range|kind|side|win)="/g)].length, [...html.matchAll(/aria-pressed="/g)].length);
   const logs = readFileSync(new URL('logs.js', STATIC), 'utf8');
   for (const [tag, id] of html.matchAll(/<(?:input|select|textarea)\b[^>]*\bid="(\w+)"[^>]*>/g)) {
+    if (tag.includes('type="file"') && tag.includes('class="hidden"')) continue;      // a button opens it
     const named = html.includes(`for="${id}"`) || /aria-label|data-i18n-title/.test(tag) || logs.includes(`$('${id}').title = t(`)
       || new RegExp(`<label class="check"><input id="${id}"`).test(html);
     assert.ok(named, id);
@@ -6689,7 +6690,8 @@ test('what is no problem of this server is not named under its state', () => {
 
 const groupUse = (groups, more) => ({
   hours: 24, bucket_seconds: 1800, ts: T0, down: [], users: true, kinds: { shooter: 'game', shop: 'download' },
-  groups: groups.map(([group, n]) => ({ group, from_origin: n, to_origin: 0, conns: 5 })),
+  groups: groups.map(([group, n, play = 0, download = 0]) => ({ group, from_origin: n, to_origin: 0, conns: 5, play, download })),
+  limits: { download_mb: 1, play_mb: 0.25 }, downloads: [], downloads_more: 0,
   total: { from_origin: groups.reduce((a, g) => a + g[1], 0), to_origin: 0, conns: 5 * groups.length },
   series: Object.fromEntries(groups.slice(0, 5).map(([g, n]) => [g, [[T0 - 7200, n]]])),
   rest: groups.length > 5 ? [[T0 - 7200, groups.slice(5).reduce((a, g) => a + g[1], 0)]] : [], ...more,
@@ -6700,11 +6702,11 @@ test('by group: the shares of games and downloads, users after it, and a colour 
   p.run("TAB = 'groups'; LANG = 'en'");
   const [r] = await p.asked('loadGroups()');
   assert.equal(r.path, '/api/groups/use?hours=24');
-  const [users] = await p.asked(() => r.reply(groupUse([['shooter', 600], ['shop', 300], ['a', 40], ['', 30], ['b', 20], ['c', 10]])));
-  assert.match(inWords(p.$('guKinds').innerHTML), /60% games .*30% downloads and updates .*7% not said yet .*3% without a group/);
+  const [users] = await p.asked(() => r.reply(groupUse([['shooter', 600, 150, 420], ['shop', 300], ['a', 40], ['', 30], ['b', 20], ['c', 10]])));
+  assert.match(inWords(p.$('guKinds').innerHTML), /≈ 15% playing 150 B ≈ 42% game downloads 420 B ≈ 3% games, unclear which 30 B 30% downloads and updates .*7% not said yet .*3% without a group/);
   assert.equal(users.path, '/api/groups/users?hours=24');
   await users.reply({ groups: { shooter: 71 }, all: 90, unsure: 0, hours: 24, by_user: true });
-  assert.match(inWords(p.$('guBody').innerHTML), /shooter 60% 600 B 0 B 5 71/);
+  assert.match(inWords(p.$('guBody').innerHTML), /shooter 60% 25% play · 70% download 600 B 0 B 5 71/);
   assert.match(p.$('guChart').innerHTML, /the others/);
   assert.match(p.$('guChart').innerHTML, /<path class="gu-c0"/, 'and they are drawn');
   const colours = () => JSON.parse(p.run('JSON.stringify([...GU_COLOUR])'));
@@ -6738,7 +6740,7 @@ test('the first page has the games first, what is something else after them, and
   assert.deepEqual([...html.matchAll(/data-game="(\w+)"/g)].map((m) => m[1]), ['os', 'silent', 'racer', 'puzzle', 'shop'],
     'in trouble first, whatever it is; a tested group without a connection is there');
   assert.match(inWords(html), /test OK, 180 ms/, 'the slowest of its tests');
-  assert.match(inWords(html), /silent – 0 connections test fails since 10:05/);
+  assert.match(inWords(html), /silent – no traffic test fails since 10:05/);
   assert.match(inWords(html), /shop 50% 40 connections · 7 users downloads/);
 });
 
@@ -6799,5 +6801,245 @@ test('a name that may be missing goes into the ordinary form with its preview, a
     const v = openPage({ body: { role } });
     v.run(`LANG = 'en'; MM = ${JSON.stringify(missing())}; drawMissing()`);
     assert.doesNotMatch(v.$('mmBody').innerHTML + v.$('mmNot').innerHTML, /<button/, role);
+  }
+});
+
+/* ================= 1.17.0: groups that say more ================= */
+const SAID_OF = (groups, more) => ({ v: 'v1', all: Object.keys(groups), platforms: ['playstation', 'xbox', 'pc', 'mobile', 'nintendo'], most: 12, kinds: [],
+  offered: [{ id: 'ai', en: 'AI tools', fa: 'ابزار هوش مصنوعی', colour: 2 }],
+  groups: Object.fromEntries(Object.entries(groups).map(([g, it]) => [g, { kind: '', pin: false, platforms: [], en: '', fa: '', ...it }])), ...more });
+const say = (p, groups, more) => p.run(`takeSaid(${JSON.stringify(SAID_OF(groups, more))})`);
+const tilesOf = (p) => [...p.$('ovGames').innerHTML.matchAll(/data-game="([^"]*)"/g)].map((m) => m[1]);
+
+test('an important group is first on the Overview and there without traffic, too; "show more" hides neither it nor what is in trouble', () => {
+  const p = firstOf({ games: { tiles: [tile('os', 'bad', { kind: 'other' }), ...'abcdefghijklmnop'.split('').map((g) => tile(g, 'ok', { kind: 'game' }))],
+    least: 20, clients: 2, groups: 30, by_user: true, since: null } });
+  say(p, { silent: { pin: true, kind: 'game', en: 'Silent Hills', fa: 'تپه‌ها' }, n: { pin: true } });
+  const html = p.$('ovGames').innerHTML;
+  assert.deepEqual(tilesOf(p).slice(0, 4), ['n', 'silent', 'os', 'a'], 'pinned, then what is in trouble, then the games');
+  assert.match(inWords(html), /Silent Hills silent .*no traffic/);
+  assert.equal([...html.matchAll(/href="#i-pin"/g)].length, 2);
+  /* All of them are pinned: none is behind "show more". */
+  say(p, Object.fromEntries('abcdefghijklmnop'.split('').concat('silent').map((g) => [g, { pin: true }])));
+  assert.equal(tilesOf(p).filter((g) => g !== 'os').length, 17);
+});
+
+test('the tiles by platform: what is in trouble elsewhere is said', () => {
+  const p = firstOf({ games: { tiles: [tile('os', 'bad'), tile('racer', 'ok'), tile('puzzle', 'ok')], least: 20, clients: 2, groups: 3, by_user: true, since: null } });
+  const box = p.$('gmPlat'), hidden = [];
+  box.classList.toggle = (c, on) => hidden.push(on);
+  p.run('drawGames()');
+  say(p, { racer: { platforms: ['pc', 'xbox'] }, puzzle: { platforms: ['mobile'] }, os: {} });
+  assert.deepEqual([hidden[0], hidden.at(-1)], [true, false], 'only there if a group has a platform');
+  assert.deepEqual([...p.$('gmPlat').innerHTML.matchAll(/value="(\w*)"/g)].map((m) => m[1]), ['', 'xbox', 'pc', 'mobile']);
+  p.$('gmPlat').value = 'pc';
+  p.$('gmPlat').listeners.change[0]();
+  assert.deepEqual(tilesOf(p), ['racer']);
+  assert.match(inWords(p.$('ovGames').innerHTML), /One group in trouble is not of this platform.*PC/);
+});
+
+test('one user who fails turns no tile amber, and the tile says that it is only one', () => {
+  const p = firstOf({ games: { tiles: [tile('racer', 'one', { failed_users: 1 })], least: 20, clients: 2, groups: 1, by_user: true, since: null } });
+  const html = p.$('ovGames').innerHTML;
+  assert.match(html, /lv-one/);
+  assert.doesNotMatch(html, /lv-warn|i-warn/);
+  assert.match(inWords(html), /only one user has failures/);
+});
+
+test('destinations where only one client failed are counted in one line, and an empty list says why', () => {
+  const row = { sni: 'a.example', conns: 90, problems: 20, clients: 4 };
+  const p = firstOf({ failing: [row], failing_alone: 6, failing_clients: 2 });
+  assert.equal(p.$('ovAlone').textContent, 'Left out: 6 where only one client failed.');
+  assert.match(inWords(p.$('ovFailing').innerHTML), /20 of 90 failed · 4 clients/);
+  const none = firstOf({ failing: [], failing_alone: 1, failing_clients: 2 });
+  assert.match(inWords(none.$('ovFailing').innerHTML), /No destination failed for 2 clients or more/);
+  assert.equal(firstOf({ failing: [row], failing_alone: 0, failing_clients: 2 }).$('ovAlone').textContent, '');
+  const early = firstOf({ failing: [{ ...row, clients: 1 }], failing_alone: 0, failing_clients: 2 });
+  assert.match(inWords(early.$('ovFailing').innerHTML), /20 of 90 failed · of whom is not known/, 'from before the start: not "1 client"');
+});
+
+test('"(null)" is no name of a site', () => {
+  const p = firstOf({ failing: [{ sni: '(null)', conns: 90, problems: 90, clients: 4 }], failing_alone: 0, failing_clients: 2 });
+  const html = p.$('ovFailing').innerHTML;
+  assert.match(inWords(html), /client sent no name/);
+  assert.doesNotMatch(html, /data-hide=/);
+  assert.equal(p.run("[ '', '(none)', '(null)', 'null.example' ].map(isNoName).join()"), 'true,true,true,false');
+});
+
+test('a group has its name for people in both languages, beside the one of the list', () => {
+  const p = openPage();
+  say(p, { racer: { en: 'Racer <X>', fa: 'مسابقه' }, puzzle: { en: 'Puzzle' }, plain: {} });
+  p.run("LANG = 'fa'");
+  assert.match(p.run("groupName('racer')"), /مسابقه<\/bdi> <small class="grp-id"><bdi>racer/);
+  assert.match(p.run("groupName('puzzle')"), /Puzzle/, 'the other language rather than none');
+  p.run("LANG = 'en'");
+  assert.match(p.run("groupName('racer')"), /Racer &lt;X&gt;/);
+  assert.equal(p.run("groupName('plain')"), '<bdi>plain</bdi>');
+  assert.match(p.run("groupName('constructor')"), /^<bdi>constructor<\/bdi>$/);
+});
+
+test('what the admins say is read again when the overview tells of another version', async () => {
+  const p = firstOf({ server: { level: 'ok', services: [], findings: [] }, proxy: { level: 'ok', conns: 1, problems: 0, rate: 0, findings: [] } });
+  say(p, { racer: {} });
+  p.run("OV.games.said = 'v1'");
+  assert.equal((await p.asked("document.dispatchEvent(new CustomEvent('sd:overview'))")).filter((r) => r.path === '/api/groups/said').length, 0);
+  p.run("OV.games.said = 'v2'");
+  const [r] = (await p.asked("document.dispatchEvent(new CustomEvent('sd:overview'))")).filter((x) => x.path === '/api/groups/said');
+  await r.reply(SAID_OF({ racer: { en: 'Racer X' } }, { v: 'v2' }));
+  assert.equal(p.run("groupCalled('racer') || saidOf('racer').en"), 'Racer X');
+});
+
+test('by group: an own kind has its own share, and only games are told apart', () => {
+  const p = openPage({ body: { role: 'operator' } });
+  p.run("TAB = 'groups'; LANG = 'en'");
+  say(p, { shooter: { kind: 'game' }, films: { kind: 'own-1' } }, { kinds: [{ id: 'own-1', en: 'Streaming', fa: 'پخش', colour: 4 }] });
+  p.run(`GU.got = ${JSON.stringify(groupUse([['films', 600, 0, 600], ['shooter', 400, 200, 200]], { kinds: { shooter: 'game', films: 'own-1' } }))}; guColours(); drawGroups()`);
+  assert.match(inWords(p.$('guKinds').innerHTML), /≈ 20% playing 200 B ≈ 20% game downloads 200 B 60% Streaming 600 B/);
+  assert.match(inWords(p.$('guBody').innerHTML), /films 60% – /);
+  assert.match(inWords(p.$('guBody').innerHTML), /shooter 40% 50% play · 50% download/);
+  /* The kind is gone: "not said yet", and not a word of its id. */
+  say(p, { shooter: { kind: 'game' }, films: {} });
+  assert.match(inWords(p.$('guKinds').innerHTML), /60% not said yet/);
+  assert.doesNotMatch(p.$('guBody').innerHTML, /own-1/);
+});
+
+const oneGroup = (hours, more) => ({ group: 'shooter', hours, users: [], user_hours: hours, users_more: 0, by_user: false, unsure: null, names_more: 0,
+  names: [{ sni: 'dl.shooter.example', conns: 9, problems: 0, from_origin: 900, to_origin: 0, part: 'download', by_name: false, said: null },
+    { sni: 'cdn.shooter.example', conns: 9, problems: 0, from_origin: 90, to_origin: 0, part: 'download', by_name: true, said: null },
+    { sni: 'eu.shooter.example', conns: 9, problems: 0, from_origin: 9, to_origin: 0, part: 'play', by_name: false, said: { part: 'play', by: 'ada', at: T0 } }], ...more });
+
+test('an opened group: an admin overrules a name, others see how it was sorted, and old numbers do not stand under a new window', async () => {
+  const p = openPage({ body: { role: 'operator' } });
+  p.run(`TAB = 'groups'; LANG = 'en'; GU.got = ${JSON.stringify(groupUse([['shooter', 600]]))}; guColours()`);
+  const [first] = await p.asked("openGroup('shooter')");
+  await first.reply(oneGroup(24));
+  const html = p.$('guOne').innerHTML;
+  assert.match(inWords(html), /cdn\.shooter\.example estimated: download .*from the name/);
+  assert.match(inWords(html), /eu\.shooter\.example .*by ada/);
+  const box = { dataset: { guPart: 'dl.shooter.example' }, value: 'play' };
+  const [put] = await p.asked(() => { p.$('guOne').listeners.change[0]({ target: box }); });
+  assert.deepEqual([put.path, JSON.parse(put.body)], ['/api/groups/part', { name: 'dl.shooter.example', part: 'play' }]);
+  /* Another window while the group is read: that answer is of the one before. */
+  const late = (await p.asked("openGroup('shooter')")).find((r) => r.path.startsWith('/api/groups/open'));
+  p.$('guHours').value = '6';
+  await p.asked(() => { p.$('guHours').listeners.change[0](); });
+  await late.reply(oneGroup(24));
+  assert.equal(p.run('GU.one'), null, 'not kept for the new window');
+  p.timers.forEach((x) => x.ms === 300 && x.f());
+  assert.doesNotMatch(p.$('guOne').innerHTML, /dl\.shooter\.example/);
+  const viewer = openPage({ body: { role: 'viewer' } });
+  viewer.run(`TAB = 'groups'; LANG = 'en'; GU.got = ${JSON.stringify(groupUse([['shooter', 600]]))}; guColours(); GU.open = 'shooter'; GU.one = ${JSON.stringify(oneGroup(24))}; drawGroups()`);
+  assert.doesNotMatch(viewer.$('guOne').innerHTML, /<select/);
+  assert.match(inWords(viewer.$('guOne').innerHTML), /dl\.shooter\.example download/);
+});
+
+test('the biggest downloads: names, their groups, data and users, and nothing that acts on them', () => {
+  const p = openPage({ body: { role: 'operator' } });
+  p.run("TAB = 'groups'; LANG = 'en'");
+  const down = (sni, group) => ({ sni, group, conns: 5, problems: 0, from_origin: 300, to_origin: 0 });
+  p.run(`GU.got = ${JSON.stringify(groupUse([['shooter', 600]], { downloads: [down('dl.shooter.example', 'shooter'), down('big.example', '')], downloads_more: 4 }))}; GU.users = { hours: 24, by_user: true, groups: {}, names: { 'dl.shooter.example': 12 }, unsure: 0, all: 20 }; guColours(); drawGroups()`);
+  const html = p.$('guDowns').innerHTML;
+  assert.match(inWords(html), /dl\.shooter\.example shooter 300 B 50% 5 12 big\.example without a group 300 B 50% 5 0 .*4 more/);
+  assert.deepEqual([...html.matchAll(/<button[^>]*data-([\w-]+)/g)].map((m) => m[1]), ['gu-open']);
+});
+
+const setPage = async (role, groups, more) => {
+  const p = openPage({ body: { role } });
+  p.run("LANG = 'en'; TAB = 'groupset'");
+  const [said, names] = await p.asked('loadGroupSet()');
+  assert.deepEqual([said.path, names.path], ['/api/groups/said', '/api/groups/names']);
+  await names.reply({ names: [{ sni: 'dl.shooter.example', group: 'shooter', part: 'download', by: role === 'operator' ? 'ada' : '', at: T0 }], most: 500 });
+  await said.reply(SAID_OF(groups, more));
+  return { ...p, press: (d) => p.asked(() => { p.$('tab-groupset').listeners.click[0]({ target: { closest: () => ({ dataset: d }) } }); }),
+    choose: (target) => p.asked(() => { p.$('tab-groupset').listeners.change[0]({ target }); }) };
+};
+const sent = (r) => [r.path, JSON.parse(r.body)];
+
+test('Settings, Groups: one row for each group, and each change is one request of its own', async () => {
+  const p = await setPage('operator', { shooter: { kind: 'game', platforms: ['pc'], en: 'Shooter Two' }, films: {} });
+  assert.match(inWords(p.$('gsBody').innerHTML), /shooter .*Shooter Two/);
+  const answer = async ([r]) => { await r.reply({ ok: true }); return sent(r); };
+  assert.deepEqual(await answer(await p.choose({ dataset: { gsKind: 'films' }, value: 'other' })), ['/api/groups/say', { groups: ['films'], kind: 'other' }]);
+  assert.deepEqual(await answer(await p.press({ gsPlat: 'pc', of: 'shooter' })), ['/api/groups/say', { groups: ['shooter'], drop: ['pc'] }]);
+  assert.deepEqual(await answer(await p.press({ gsPlat: 'xbox', of: 'shooter' })), ['/api/groups/say', { groups: ['shooter'], add: ['xbox'] }]);
+  assert.deepEqual(await answer(await p.press({ gsPin: 'films' })), ['/api/groups/say', { groups: ['films'], pin: true }]);
+  assert.deepEqual(await answer(await p.press({ gsUnname: 'dl.shooter.example' })), ['/api/groups/part', { name: 'dl.shooter.example', part: '' }]);
+});
+
+test('Settings, Groups: several at once, those that are chosen', async () => {
+  const p = await setPage('operator', { shooter: {}, films: {}, shop: {} });
+  assert.equal(p.$('gsMany').innerHTML, '');
+  await p.choose({ dataset: { gsPick: 'shooter' }, checked: true });
+  await p.choose({ dataset: { gsPick: 'shop' }, checked: true });
+  assert.match(inWords(p.$('gsMany').innerHTML), /2 chosen/);
+  const [r] = await p.choose({ dataset: {}, id: 'gsManyPlat', value: 'add xbox' });
+  assert.deepEqual(sent(r), ['/api/groups/say', { groups: ['shooter', 'shop'], add: ['xbox'] }]);
+  await r.reply({ detail: 'no such group' }, 404);
+  assert.match(p.$('gsSaid').innerHTML, /no such group/);
+});
+
+test('Settings, Groups: a kind is removed after a question that says how many groups it has', async () => {
+  const p = await setPage('operator', { films: { kind: 'own-1' }, series: { kind: 'own-1' } }, { kinds: [{ id: 'own-1', en: 'Streaming', fa: 'پخش', colour: 4 }] });
+  assert.deepEqual(await p.press({ gsKindgone: 'own-1' }), [], 'it only asks');
+  assert.match(inWords(p.$('gsKinds').innerHTML), /2 groups of this kind will be “not said yet” again/);
+  const [r] = await p.press({ gsGone: 'own-1' });
+  assert.deepEqual(sent(r), ['/api/groups/kinds/remove', { id: 'own-1' }]);
+  const full = await setPage('operator', {}, { most: 1, kinds: [{ id: 'own-1', en: 'Streaming', fa: 'پخش', colour: 4 }] });
+  assert.doesNotMatch(full.$('gsKinds').innerHTML, /data-gs-newkind/);
+});
+
+test('Settings, Groups: on real elements, "Remove" asks and stays asking, and "Cancel" takes the question back', async () => {
+  const p = openPage({ dom: true, tags: { gsBody: 'tbody', gsFind: 'input', gsAll: 'input', gsImport: 'input' }, body: { role: 'operator' } });
+  p.run("LANG = 'en'; TAB = 'groupset'");
+  const [said, names] = await p.asked('loadGroupSet()');
+  await names.reply({ names: [], most: 500 });
+  await said.reply(SAID_OF({ films: { kind: 'own-1' } }, { kinds: [{ id: 'own-1', en: 'Streaming', fa: 'پخش', colour: 4 }] }));
+  const box = p.$('gsKinds');
+  p.$('tab-groupset').append(box);
+  const press = (sel) => p.asked(() => { box.querySelector(sel).click(); });
+  assert.deepEqual(await press('[data-gs-kindgone="own-1"]'), []);
+  assert.ok(box.querySelector('[data-gs-gone="own-1"]'), 'the question stands');
+  await press('[data-gs-keep]');
+  assert.ok(!box.querySelector('[data-gs-gone]'));
+  assert.deepEqual(await press('[data-gs-kindedit="own-1"]'), []);
+  assert.ok(box.querySelector('.gs-kind-form'), 'and so does the form');
+});
+
+test('Settings, Groups: an import shows what would change and what is left out, and keeps exactly that', async () => {
+  const p = await setPage('operator', { shooter: {} });
+  const it = { kind: '', pin: false, platforms: [], en: '', fa: '' };
+  const [look] = await p.asked("gsReadFile({ size: 30, text: async () => 'the file' })");
+  assert.deepEqual(sent(look), ['/api/groups/import/preview', { text: 'the file' }]);
+  await look.reply({ stamp: 's1', kinds: [{ id: 'own-1', was: null, now: { en: 'Films <1>', fa: 'فیلم', colour: 3 } }],
+    groups: [{ id: 'shooter', was: it, now: { ...it, kind: 'own-1', pin: true, platforms: ['pc'] } }], names: [{ id: 'dl.shooter.example', was: '', now: 'play' }],
+    left_out: { groups: ['elsewhere'], names: ['x.elsewhere.example'] } });
+  const html = p.$('gsFile').innerHTML, text = inWords(html);
+  assert.match(text, /Would change: 3\. Nothing is kept yet/);
+  assert.match(html, /Films &lt;1&gt;/);
+  assert.match(text, /shooter : what it is not said yet → Films &lt;1&gt; · Mark as important · platforms – → PC/i);
+  assert.match(text, /dl\.shooter\.example : as estimated → always play/);
+  assert.match(text, /\(2\): elsewhere , x\.elsewhere\.example/);
+  const [r] = await p.press({ gsTake: '' });
+  assert.deepEqual(sent(r), ['/api/groups/import', { text: 'the file', stamp: 's1' }]);
+  await r.reply({ detail: 'Something was changed meanwhile.' }, 409);
+  assert.match(p.$('gsSaid').innerHTML, /changed meanwhile/);
+});
+
+test('Settings, Groups: viewer and support see all of it, and nothing that changes it', async () => {
+  for (const role of ['viewer', 'support']) {
+    const p = await setPage(role, { shooter: { kind: 'game', platforms: ['pc'], pin: true, en: 'Shooter Two' } }, { kinds: [{ id: 'own-1', en: 'Streaming', fa: 'پخش', colour: 4 }] });
+    const html = ['gsBody', 'gsKinds', 'gsNames'].map((id) => p.$(id).innerHTML).join('');
+    assert.match(inWords(html), /shooter Shooter Two games PC important/);
+    assert.match(inWords(html), /Streaming .*dl\.shooter\.example always download/);
+    assert.doesNotMatch(html, /<(?:button|select|input|form)/, role);
+    assert.doesNotMatch(html, /by ada/);
+  }
+});
+
+test('a group fits a search by each of its three names', () => {
+  const p = openPage();
+  say(p, { 'sky-raiders': { en: 'Raiders of the Sky', fa: 'یورش کهکشانی' } });
+  for (const [text, yes] of [['sky raid', 1], ['SKY-R', 1], ['of the sky', 1], ['كهكشاني', 1], ['other', 0]]) {
+    assert.equal(p.run(`groupFits('sky-raiders', ${JSON.stringify(text)})`), !!yes, text);
   }
 });

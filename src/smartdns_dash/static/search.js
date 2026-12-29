@@ -13,6 +13,9 @@
 const FIND_STR = {
   ph: ['Search: user, address or domain', 'جست‌وجو: کاربر، آدرس یا دامنه'],
   phNoUser: ['Search: address or domain', 'جست‌وجو: آدرس یا دامنه'],
+  phGroup: ['Search: user, address, domain or group', 'جست‌وجو: کاربر، آدرس، دامنه یا گروه'],
+  phNoUserGroup: ['Search: address, domain or group', 'جست‌وجو: آدرس، دامنه یا گروه'],
+  group: ['Group', 'گروه'],
   label: ['Search on this server', 'جست‌وجو در این سرور'],
   ip: ['Address, in Logs', 'آدرس، در لاگ‌ها'],
   ipLive: ['Address, live', 'آدرس، زنده'],
@@ -41,10 +44,11 @@ function findKind(text) {
   const input = document.getElementById('findQ'), box = document.getElementById('findList');
   if (!input) return;
   const say = translator(FIND_STR), role = document.body.dataset.role, logs = role !== 'viewer';
+  const groups = !!role;                      // the Logs account's page has no place for one
   let turn = 0, at = -1, moved = false, items = [], users = null;      // users: { of, got }: the last answer
 
   const words = () => {
-    input.placeholder = say(NAMES ? 'ph' : 'phNoUser');
+    input.placeholder = say(groups ? (NAMES ? 'phGroup' : 'phNoUserGroup') : NAMES ? 'ph' : 'phNoUser');
     input.setAttribute('aria-label', say('label'));
   };
   const close = () => {
@@ -62,7 +66,8 @@ function findKind(text) {
     close();
     input.value = '';
     input.blur();
-    if (it.user) location.hash = '#logs/user/' + encodeURIComponent(it.user) + '?r=7d';
+    if (it.group) document.dispatchEvent(new CustomEvent('sd:group', { detail: it.group }));
+    else if (it.user) location.hash = '#logs/user/' + encodeURIComponent(it.user) + '?r=7d';
     else if (logs) location.hash = it.ip ? '#logs/ip/' + encodeURIComponent(it.ip) + '?r=7d' : '#logs/domain/' + encodeURIComponent(it.domain) + '?r=7d';
     else document.dispatchEvent(new CustomEvent('sd:logs-go', { detail: it.ip ? { watch: it.ip } : { lookup: it.domain } }));
     scrollTo(0, 0);
@@ -75,9 +80,10 @@ function findKind(text) {
   const draw = (note = '') => {
     const text = input.value.trim(), kind = findKind(text);
     const found = users && users.of === text ? users.got : null;
-    items = [...(found ? found.users.slice(0, 8).map((user) => ({ user })) : []), ...(kind.ip || kind.domain ? [kind] : [])];
+    const fits = groups && !kind.ip && !kind.domain ? (SAID.all || []).filter((g) => groupFits(g, text)).slice(0, 5) : [];
+    items = [...(found ? found.users.slice(0, 8).map((user) => ({ user })) : []), ...fits.map((group) => ({ group })), ...(kind.ip || kind.domain ? [kind] : [])];
     if (!items.length && !note) { close(); return; }
-    const row = (it) => (it.user ? `<span class="find-what">${whoTitle(it.user)}</span><span class="meta">${esc(say('user'))}</span>`
+    const row = (it) => (it.group ? `<span class="find-what">${groupName(it.group)}</span><span class="meta">${esc(say('group'))}</span>` : it.user ? `<span class="find-what">${whoTitle(it.user)}</span><span class="meta">${esc(say('user'))}</span>`
       : `<span class="find-what mono" dir="ltr">${esc(it.ip || it.domain)}</span><span class="meta">${esc(say(it.ip ? (logs ? 'ip' : 'ipLive') : logs ? 'domain' : 'domainLook'))}</span>`);
     box.innerHTML = items.map((it, i) => `<div role="option" id="find${i}" data-i="${i}" aria-selected="false">${row(it)}</div>`).join('')
       + (found && (found.more || found.users.length > 8) ? `<p class="meta">${esc(say('more'))}</p>` : '') + (note ? `<p class="meta" role="status">${esc(note)}</p>` : '');
@@ -85,7 +91,8 @@ function findKind(text) {
     input.setAttribute('aria-expanded', 'true');
     /* What Enter takes: a user called just so, else what the text is, else the
        only user there is. Of several, none: a guess would be another person. */
-    const exact = items.findIndex((it) => it.user === text), other = items.findIndex((it) => !it.user);
+    const exact = items.findIndex((it) => it.user === text || (it.group && [it.group, saidOf(it.group).en, saidOf(it.group).fa].some((n) => n && groupFold(n) === groupFold(text))));
+    const other = items.findIndex((it) => it.ip || it.domain);
     mark(exact >= 0 ? exact : other >= 0 ? other : items.length === 1 ? 0 : -1);
   };
   /** The users of that name; not asked for what can only be an address. */

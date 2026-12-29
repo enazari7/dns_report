@@ -69,7 +69,7 @@ function ovProblems() {
  *  so "100%" would say nothing: its share is of all connections instead. */
 function ovFailing() {
   return OV.failing.map((r) => Object.assign({}, r, {
-    of: r.sni === '(none)' ? Math.max(r.conns, OV.proxy.conns) : r.conns,
+    of: isNoName(r.sni) ? Math.max(r.conns, OV.proxy.conns) : r.conns,
   })).map((r) => Object.assign(r, { share: r.problems / r.of }));
 }
 
@@ -247,7 +247,7 @@ function ovLogs(logs, a) {
 
 /** A destination's name as people should read it. */
 function ovName(sni) {
-  return sni === '(none)' ? t('ov.noName') : sni;
+  return isNoName(sni) ? t('ov.noName') : sni;
 }
 
 function ovOpenFeed(sni, problems) {
@@ -364,14 +364,15 @@ function drawFailing() {
     OV_FAIL_ALL ? t('ov.failFewer', { n: OV_FAIL_FEW }) : t('ov.failAll', { n: all.length })}</button></td></tr>` : '';
   const body = $('ovFailing');
   const html = rows.length ? rows.map((r, i) => `<tr data-row-id="${esc(r.sni)}">
-      <td class="name ${r.sni === '(none)' ? 'phrase' : ''}"><button class="link ${r.sni === '(none)' ? '' : 'mono'}"
-        data-row="${i}" title="${esc(r.sni === '(none)' ? t('ov.noNameHelp') : `${r.sni}\n${t('ov.seeInFeed')}`)}">${esc(ovName(r.sni))}</button>
-        <small class="meta">${esc(t('ov.failedOf', { p: r.problems, c: r.of }))}${r.clients ? ` · ${esc(r.clients === 1 ? t('ov.client1') : t('ov.clientsN', { n: r.clients }))}` : ''}</small></td>
+      <td class="name ${isNoName(r.sni) ? 'phrase' : ''}"><button class="link ${isNoName(r.sni) ? '' : 'mono'}"
+        data-row="${i}" title="${esc(isNoName(r.sni) ? t('ov.noNameHelp') : `${r.sni}\n${t('ov.seeInFeed')}`)}">${esc(ovName(r.sni))}</button>
+        <small class="meta">${esc(t('ov.failedOf', { p: r.problems, c: r.of }))}${r.clients < OV.failing_clients ? ` · ${esc(t('ov.clientsUnknown'))}` : r.clients ? ` · ${esc(r.clients === 1 ? t('ov.client1') : t('ov.clientsN', { n: r.clients }))}` : ''}</small></td>
       <td class="num">${pct(r.share)}<meter min="0" max="1" value="${r.share}" aria-hidden="true"></meter></td>
-      <td class="acts">${READONLY || r.sni === '(none)' ? '' : `<button class="link quiet" data-hide="${esc(r.sni)}" title="${esc(t('ov.hideHelp'))}">${t('ov.hide')}</button>`}</td></tr>`).join('') + more
-    : emptyRow(4, OV.proxy.problems ? t('ov.failingFew', { m: OV.window_minutes, n: OV.failing_least }) : t('ov.failingNone', { m: OV.window_minutes }));
+      <td class="acts">${READONLY || isNoName(r.sni) ? '' : `<button class="link quiet" data-hide="${esc(r.sni)}" title="${esc(t('ov.hideHelp'))}">${t('ov.hide')}</button>`}</td></tr>`).join('') + more
+    : emptyRow(4, OV.failing_alone ? t('ov.failingAlone', { m: OV.window_minutes, n: OV.failing_clients }) : OV.proxy.problems ? t('ov.failingFew', { m: OV.window_minutes, n: OV.failing_least }) : t('ov.failingNone', { m: OV.window_minutes }));
   /* The buttons of what stands there already ask for the rows of then. */
   patch(body, html);
+  $('ovAlone').textContent = !OV.failing_alone ? '' : t(OV.failing_clients === 2 ? 'ov.alone' : 'ov.aloneFew', { n: OV.failing_alone, c: OV.failing_clients });
   body.querySelectorAll('[data-row]').forEach((b) => { b.onclick = () => ovOpenFeed(rows[b.dataset.row].sni, true); });
   body.querySelectorAll('[data-hide]').forEach((b) => { b.onclick = () => { b.disabled = true; ovHide(b.dataset.hide, true); }; });
   body.querySelectorAll('[data-more]').forEach((b) => { b.onclick = () => {

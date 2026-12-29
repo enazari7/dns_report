@@ -38,6 +38,7 @@ from . import (
     checks,
     games,
     gametests_api,
+    groupinfo_api,
     groupuse_api,
     health,
     healthcenter,
@@ -674,6 +675,8 @@ def create_app(cfg: Config) -> FastAPI:
             "base": cfg.root_path,
             "single_server": not cfg.peer_enabled,
             "role": sess.get("r") or "operator",
+            "may_export": sess.get("r") != "viewer" and (
+                sess.get("r") != "support" or state.choices.support_export()),
             "probe_enabled": cfg.probe_enabled,
             "history_enabled": state.store.enabled,
             "alerts_enabled": cfg.alerts_enabled,
@@ -1846,6 +1849,7 @@ def create_app(cfg: Config) -> FastAPI:
     quiet = usage_api.register(app, cfg, state, guards, session_of, reader)
     unusual_api.register(app, cfg, state, guards, quiet)
     groupuse_api.register(app, cfg, state, guards, quiet)
+    groupinfo_api.register(app, state, guards, session_of)
     gametests_api.register(app, cfg, state, guards, quiet)
     missing_api.register(app, cfg, state, guards, quiet)
 

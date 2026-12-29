@@ -65,7 +65,9 @@ class Window:
                 if step is None:
                     self._tidy(oldest)
                     step = self._steps[at] = _Step()
-                if r["ts"] > self._last.get(client, 0):
+                last = self._last.get(client, 0)
+                # Or that was in the future: the clock was set back since.
+                if r["ts"] > last or last > now + 60:
                     self._last[client] = r["ts"]
                 name = r["sni"]
                 if name:
@@ -116,7 +118,9 @@ class Window:
     def _tidy(self, oldest: float) -> None:
         for at in [k for k in self._steps if k * BUCKET_SECONDS < oldest]:
             del self._steps[at]
-        for c in [c for c, t in self._last.items() if t < oldest]:
+        ahead = oldest + (STEPS + 1) * BUCKET_SECONDS
+        for c in [c for c, t in self._last.items()
+                  if not oldest <= t <= ahead]:
             del self._last[c]
 
     def regrouped(self) -> None:
@@ -142,9 +146,10 @@ class Window:
 
     def active(self, now: float | None = None) -> set[str]:
         """The addresses with a connection in the last five minutes."""
-        since = (time.time() if now is None else now) - ACTIVE_S
+        now = time.time() if now is None else now
         with self._lock:
-            return {c for c, t in self._last.items() if t >= since}
+            return {c for c, t in self._last.items()
+                    if now - ACTIVE_S <= t <= now + 60}
 
     def users(self, who: Callable[[str], str] = str,
               now: float | None = None) -> dict[str, int]:

@@ -61,6 +61,8 @@ export class El extends Node {
       get: (_, k) => (this.attrs.has(key(k)) ? this.attrs.get(key(k)) : undefined),
       set: (_, k, v) => { this.setAttribute(key(k), v); return true; },
       has: (_, k) => this.attrs.has(key(k)),
+      ownKeys: () => [...this.attrs.keys()].filter((a) => a.startsWith('data-')).map((a) => a.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())),
+      getOwnPropertyDescriptor: (_, k) => (this.attrs.has(key(k)) ? { value: this.attrs.get(key(k)), enumerable: true, configurable: true, writable: true } : undefined),
     });
   }
   get classList() {

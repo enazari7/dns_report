@@ -73,9 +73,12 @@ class FirstPage:
                     state.names_in(WINDOW_MINUTES), state.groups,
                     state.window, hidden, by, cfg.overview_games_least,
                     cfg.alerts_problem_threshold, now,
-                    state.choices.kinds()),
+                    state.choices.kinds(), cfg.overview_games_clients),
                 "least": cfg.overview_games_least,
+                "clients": cfg.overview_games_clients,
                 "groups": state.groups.count(), "by_user": users,
+                # Another one: what the admins say of the groups has changed.
+                "said": state.said_version(),
                 # After a start: who was here before is not known.
                 "since": state.window.groups_since,
                 "tests": [{k: t[k] for k in (
@@ -96,7 +99,7 @@ class FirstPage:
         before = [(abs(now - HOUR_S - at), v) for at, k, v in self._said
                   if k == what]
         last = max((at for at, k, _ in self._said if k == what), default=0)
-        if now - last >= 60:
+        if abs(now - last) >= 60:
             self._said.append((now, what, n))
         near = min(before, default=(NEAR_S, 0))
         return n - near[1] if near[0] < NEAR_S else None

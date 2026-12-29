@@ -3,6 +3,7 @@ suggested, why, and that nothing is added by it."""
 
 from __future__ import annotations
 
+import contextlib
 import os
 import time
 
@@ -10,6 +11,7 @@ import pytest
 
 from smartdns_dash import missing, probe
 from smartdns_dash.activity import store as log
+from smartdns_dash.activity.views import UNSURE
 from smartdns_dash.sources import domains as dom
 
 LIST = """# @group racer
@@ -99,6 +101,43 @@ def test_one_entry_for_several(asked, as_role):
     assert missing.broader(rows, listed) == []
 
 
+def test_no_entry_that_brings_back_what_was_refused(asked, as_role):
+    """One above a name that an admin said no to, or has switched off."""
+    c = as_role("operator")
+    c.dash.cfg.activity_enabled = True
+    name = "track.racer.example.com"
+    assert c.ask("/api/missing/look")["broader"]
+    c.dash.choices.not_this(name, "admin")
+    assert c.get("/api/missing").json()["broader"] == []
+    c.dash.choices.maybe_this(name)
+    assert c.get("/api/missing").json()["broader"]
+    with open(asked.path) as fh:
+        text = fh.read()
+    with open(asked.path, "w") as fh:
+        fh.write(text.replace("old | racer-old.example.net",
+                              "ads | ads.racer.example.com"))
+    assert c.get("/api/missing").json()["broader"] == []
+
+
+def test_users_are_counted_only_where_they_are_known(asked, as_role):
+    """Else a week of changing addresses would be called users."""
+    c = as_role("operator")
+    c.dash.cfg.activity_enabled = True
+    assert c.ask("/api/missing/look")["by_user"] is True
+    c.dash.names.forget()
+    got = c.ask("/api/missing/look")
+    assert (got["by_user"], got["names"][0]["users"]) == (False, 4)
+
+
+def test_an_hour_of_nobody_knows_who_is_no_user(asked):
+    @contextlib.contextmanager
+    def whom(t0, t1):
+        yield lambda ip, a, b: UNSURE if ip.endswith(".4") else ("user", ip)
+    got = missing.look(asked.cfg.activity_dir, asked.now,
+                       dom.parse(asked.path), whom)
+    assert (got["names"][0]["name"], got["names"][0]["users"]) == (LOGIN, 3)
+
+
 def test_added_or_said_no_to_it_leaves_the_list(asked, as_role):
     c = as_role("operator")
     c.dash.cfg.activity_enabled = True
@@ -119,9 +158,11 @@ def test_added_or_said_no_to_it_leaves_the_list(asked, as_role):
     with open(asked.path, "w") as fh:
         fh.write(plan.rendered)
     assert STATS not in names() and LOGIN in names()
+    c.ask("/api/missing/not-this", name=MIXED)
     for role in ("support", "viewer"):
         c = as_role(role)
-        assert c.get("/api/missing").status_code == 200
+        not_this, = c.get("/api/missing").json()["not_this"]
+        assert (not_this["name"], not_this["by"]) == (MIXED, "")
         for path in ("look", "not-this", "maybe-this"):
             c.ask(f"/api/missing/{path}", 403, name=LOGIN)
 

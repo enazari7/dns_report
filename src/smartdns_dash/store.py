@@ -1697,26 +1697,32 @@ class Store:
         """Share of connections flagged as a problem in the recent window.
         Used by the alert rules. `unused`: beside `conns`, not of them.
         `without`: these names count in neither. `ago`: as it was so many
-        seconds before now."""
+        seconds before now. Of its last step there is only the whole, and of
+        now's what has gone by: so the same share of it counts."""
         now = time.time() - ago
         since = int((now - minutes * 60) // BUCKET_SECONDS * BUCKET_SECONDS)
-        span: tuple[int, ...] = (since,)
-        when = "bucket >= ?"
+        span: tuple[float, ...] = (since,)
+        when, share = "bucket >= ?", ""
         if ago:
-            span, when = (since, int(now)), "bucket >= ? AND bucket <= ?"
+            last = int(now // BUCKET_SECONDS * BUCKET_SECONDS)
+            # Numbers of our own, so they may stand in the text.
+            share = (f" * CASE bucket WHEN {last} THEN "
+                     f"{(now - last) / BUCKET_SECONDS:.4f} ELSE 1 END")
+            span, when = (since, last), "bucket >= ? AND bucket <= ?"
         rows = self._read(
-            "SELECT SUM(conns) AS conns, SUM(problems) AS problems, "
-            f"SUM(unused) AS unused FROM traffic WHERE {when}", span)
-        got = rows[0] if rows else {}
+            f"SELECT SUM(conns{share}) AS conns, SUM(problems{share}) AS "
+            f"problems, SUM(unused{share}) AS unused FROM traffic "
+            f"WHERE {when}", span)
+        got = {k: round(v or 0) for k, v in rows[0].items()} if rows else {}
         conns, problems = got.get("conns") or 0, got.get("problems") or 0
         if names := tuple(without):
             less = self._read(
-                "SELECT SUM(conns) AS conns, SUM(problems) AS problems FROM "
-                f"sni_traffic WHERE {when} AND sni IN "
+                f"SELECT SUM(conns{share}) AS conns, SUM(problems{share}) AS "
+                f"problems FROM sni_traffic WHERE {when} AND sni IN "
                 f"({','.join('?' * len(names))})", (*span, *names))
             for r in less:
-                conns = max(0, conns - (r["conns"] or 0))
-                problems = max(0, problems - (r["problems"] or 0))
+                conns = max(0, conns - round(r["conns"] or 0))
+                problems = max(0, problems - round(r["problems"] or 0))
         return {"conns": conns, "problems": problems,
                 "rate": (problems / conns) if conns else 0.0,
                 "unused": got.get("unused") or 0}

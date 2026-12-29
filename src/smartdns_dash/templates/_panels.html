@@ -431,7 +431,7 @@
       </div>
       <span id="uqCount" class="meta"></span>
       <span id="uqAt" class="meta end read-at"></span>
-      {% if role != 'viewer' %}<button id="uqCsv" class="ghost" data-i18n="uq.csv"></button>{% endif %}
+      {% if may_export %}<button id="uqCsv" class="ghost" data-i18n="uq.csv"></button>{% endif %}
       <button id="uqReload" class="ghost" data-i18n="btn.reload">Reload</button>
     </div>
     <p class="hint help-text hidden" id="helpUsage" data-i18n="uq.help"></p>
@@ -487,11 +487,17 @@
   </div>
   <div class="card hidden" id="guOne"></div>
   <div class="card">
+    <div class="toolbar gu-bar"><h2 data-i18n="tab.groups"></h2><select id="guPlat" class="hidden" data-i18n-title="gu.platform"></select></div>
     <div id="guNote" role="status"></div>
     <div class="scroll"><table class="t gu-t"><thead><tr>
-      <th data-i18n="gu.group"></th><th class="num" data-i18n="gu.share"></th><th class="num" data-i18n="traffic.fromOrigin"></th><th class="num" data-i18n="traffic.toOrigin"></th>
+      <th data-i18n="gu.group"></th><th class="num" data-i18n="gu.share"></th><th data-i18n="gu.two"></th><th class="num" data-i18n="traffic.fromOrigin"></th><th class="num" data-i18n="traffic.toOrigin"></th>
       <th class="num" data-i18n="col.conns"></th><th class="num" id="guUsersHead"></th><th data-i18n="gu.kind"></th>
     </tr></thead><tbody id="guBody"></tbody></table></div>
+  </div>
+  <div class="card">
+    <h2 data-i18n="gu.downs"></h2>
+    <p class="hint" data-i18n="gu.downsHint"></p>
+    <div id="guDowns"></div>
   </div>
 </section>
 
@@ -816,6 +822,53 @@
   </div>
 </section>
 {% endif %}
+
+{# Settings > Groups: what the admins say of the groups of the domain list.
+   Everybody sees it, and only an admin has what changes it. #}
+<section class="panel" id="tab-groupset">
+  <div class="card">
+    <div class="toolbar">
+      <h2><span data-i18n="gs.title"></span> {{ help('helpGroupSet') }}</h2>
+      <div class="field">
+        <label for="gsFind" data-i18n="gs.find"></label>
+        <input id="gsFind" type="search" size="18" autocomplete="off" spellcheck="false">
+      </div>
+      <span id="gsCount" class="meta"></span>
+      <span id="gsAt" class="meta end read-at"></span>
+      <button id="gsReload" class="ghost" data-i18n="btn.reload">Reload</button>
+    </div>
+    <p class="hint help-text hidden" id="helpGroupSet" data-i18n="gs.help"></p>
+    <div id="gsSaid" role="status"></div>
+    {% if role == 'operator' %}<div id="gsMany" class="gs-many hidden"></div>{% endif %}
+    <div class="scroll"><table class="t cards gs-t"><thead><tr>
+      {% if role == 'operator' %}<th><input id="gsAll" type="checkbox" data-i18n-title="gs.pickAll"></th>{% endif %}
+      <th data-i18n="gs.group"></th><th data-i18n="gs.names"></th><th data-i18n="gu.kind"></th><th data-i18n="gs.platforms"></th><th data-i18n="gs.important"></th>
+    </tr></thead><tbody id="gsBody"></tbody></table></div>
+  </div>
+  <div class="cols">
+    <div class="card">
+      <h2 data-i18n="gs.kinds"></h2>
+      <p class="hint" data-i18n="gs.kindsHint"></p>
+      <div id="gsKinds"></div>
+    </div>
+    <div>
+      <div class="card">
+        <h2 data-i18n="gs.namesTitle"></h2>
+        <p class="hint" data-i18n="gs.namesHint"></p>
+        <div id="gsNames"></div>
+      </div>
+      {% if role == 'operator' %}<div class="card">
+        <h2><span data-i18n="gs.fileTitle"></span> {{ help('helpGroupFile') }}</h2>
+        <p class="hint help-text hidden" id="helpGroupFile" data-i18n="gs.fileHint"></p>
+        <div class="btn-line">
+          <button id="gsExport" type="button" data-i18n="gs.export"></button>
+          <button id="gsPick" type="button" data-i18n="gs.import"></button><input id="gsImport" class="hidden" type="file" accept=".json,application/json">
+        </div>
+        <div id="gsFile"></div>
+      </div>{% endif %}
+    </div>
+  </div>
+</section>
 
 {# Settings > Other systems: the pair, the reference servers, the webhook #}
 <section class="panel" id="tab-systems">

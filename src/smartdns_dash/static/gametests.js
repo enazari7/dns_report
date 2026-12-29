@@ -99,12 +99,12 @@ function drawTests() {
   if (!GT) { patch($('gtList'), stateHtml(GT_ERROR ? 'error' : 'loading', GT_ERROR, 2)); return; }
   $('gtEvery').textContent = t('gt.every', { m: GT.minutes, n: GT.tests.length, k: GT.most });
   patch($('gtList'), GT.tests.map((x) => `<div class="gt-row" data-row-id="${esc(x.id)}"><div><b><bdi>${esc(x.label)}</bdi></b> <bdi class="mono" dir="ltr">${esc(x.sni)}:${x.port}</bdi>
-      <span class="meta">${x.kind === 'tcp' ? t('gt.tcp') : t('gt.tls')}</span> ${x.group ? `<span class="tag grp"><bdi>${esc(x.group)}</bdi></span>` : ''}${x.listed ? '' : ` <span class="warn-text">${esc(t('gt.notListed'))}</span>`}</div>
+      <span class="meta">${x.kind === 'tcp' ? t('gt.tcp') : t('gt.tls')}</span> ${x.group ? `${groupTag(x.group)}` : ''}${x.listed ? '' : ` <span class="warn-text">${esc(t('gt.notListed'))}</span>`}</div>
       <div>${gtState(x)}</div>${READONLY ? '' : GT_ASK === x.id ? `<div class="btn-line end"><button class="ghost" data-gt-yes="${esc(x.id)}">${t('gt.removeYes')}</button><button class="ghost" data-gt-no>${t('gt.keep')}</button></div>`
         : `<button class="ghost" data-gt-gone="${esc(x.id)}">${t('gt.remove')}</button>`}</div>`).join('') || quietHtml('idle', t('gt.none')));
   if (READONLY) return;
   const box = $('gtGroup'), was = box.value, groups = ((OV && OV.games && OV.games.tiles) || []).map((x) => x.group).concat(CHOICE);
-  box.innerHTML = `<option value="">${t('gt.pickGroup')}</option>` + [...new Set(groups.filter(Boolean))].sort().map((g) => `<option value="${esc(g)}">${esc(ltr(g))}</option>`).join('');
+  box.innerHTML = `<option value="">${t('gt.pickGroup')}</option>` + [...new Set(groups.filter(Boolean))].sort().map((g) => `<option value="${esc(g)}">${esc(groupText(g))}</option>`).join('');
   box.value = was;
   drawTestNames();
   $('gtAdd').disabled = GT.tests.length >= GT.most;
@@ -185,3 +185,4 @@ if ($('gtForm')) {
 document.addEventListener('sd:tab', (e) => { if (e.detail === 'settings') loadTests(); });
 document.addEventListener('sd:redraw', () => { if (GT) drawTests(); drawTry(); });
 poll(30000, ['settings'], loadTests);
+document.addEventListener('sd:said', () => { if (GT) drawTests(); });

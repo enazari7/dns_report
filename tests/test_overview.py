@@ -151,7 +151,7 @@ def test_every_panel_has_exactly_one_way_in(client):
     panels = re.findall(r'<section class="panel[^>]*id="tab-([\w-]+)"', page)
     tabs = re.findall(r'data-tab="([\w-]+)"', page)
     assert sorted(panels) == sorted(tabs)
-    assert len(set(tabs)) == len(tabs) == 21
+    assert len(set(tabs)) == len(tabs) == 22
 
 
 def test_the_menu_has_nine_places_and_old_links_still_open_a_panel(client):
@@ -169,7 +169,7 @@ def test_the_menu_has_nine_places_and_old_links_still_open_a_panel(client):
             "domains": ["allow", "missing", "peer", "backups"],
             "investigate": ["debug", "lookup"],
             "history": ["events", "audit"], "tools": ["ports", "service-logs"],
-            "settings": ["settings", "users", "systems"]}
+            "settings": ["settings", "users", "groupset", "systems"]}
     # A place opens its first panel; the panels keep their #names.
     for group, first in re.findall(
             r'data-group="(\w+)" data-first="(\w+)"', nav):
@@ -336,7 +336,7 @@ def test_the_home_screen_app_opens_the_dashboard(client):
 def test_no_shipped_script_or_style_names_an_external_origin():
     files = [p for p in (PACKAGE / "static").iterdir()
              if p.suffix in (".js", ".css", ".webmanifest")]
-    assert len(files) == 24             # five of them of 1.16.0
+    assert len(files) == 25             # one of them of 1.17.0
     for p in files:
         body = p.read_text(encoding="utf-8").replace(
             "https://api.telegram.org", "")     # a configured notifier target

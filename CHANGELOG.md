@@ -4,6 +4,46 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.17.0]
+
+Groups that say more, and repairs after a review of 1.15.0 and 1.16.0.
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`. Nothing changes in the
+configuration of dnsdist, unbound or sniproxy, or in the domain list. New config keys have defaults: `failing_clients` and
+`games_clients` (2) in `[overview]`, `download_mb` (1) and `play_mb` (0.25) in `[groups]`. Going back to
+1.16.0 works with the same files: it leaves what was said here as it is, and it is there again after the next update.
+
+### Added
+- **Play and download, told apart** in Traffic → By group: the top says how much is playing and how much is game downloads, as an
+  estimate, made for each name from its data per connection. An opened group lists its names with the part each
+  was put in, and an admin can overrule it.
+- **Biggest downloads through this server**: names, data and users. It only informs.
+- **Settings → Groups**: for each group its kind, platforms, a name for people in Persian and in English, and whether it is
+  important; for several at once, too. Up to 12 kinds of your own, with a colour. Important groups come first on the
+  Overview, also without traffic. The tiles and "By group" can be filtered by platform, and the search box finds a group by each of its names.
+- **Export and import** of all of that as one file, to set up one server and copy it to the others. An import shows what would
+  change first. Also as `smartdns-dashboard groups`.
+
+### Changed
+- A tile is amber, like red, only if at least two clients had failures. With one it stays neutral and says so.
+- "Destinations that fail" lists what failed for at least two clients, and says how many others were left out.
+- The words of the tiles and of the connections' number say that playing and downloading are counted together there.
+
+### Fixed
+- The list of open assignments was called "not whole" when one row came twice on the same page. When it is not
+  whole, the reason is said with its numbers.
+- An address that appeared while a table of 14 days was being read could end it with an error.
+- The failure rate of an hour ago was taken from a time that was up to five minutes longer.
+- After a failed write of the activity log, some rows were counted twice in unusual use and queries.
+- A clock that was set back could leave numbers of "now" standing.
+- "Maybe missing" could suggest a wider entry over a name that was switched off or dismissed, and counted
+  users that were not certain.
+- Who hid or marked something is shown to admins only, and the CSV button only to who may use it.
+- The tests of the games are left out of the counts on a server with IPv6 addresses, too.
+- An opened group could keep the numbers of the window before. The peaks in Health were cut on a phone. A connection
+  for which the proxy writes "(null)" is shown as one without a name.
+- Hardening of a route that counts.
+
 ## [1.16.0]
 
 What the server is used for, whether the games work, and what may be missing from the list. Everything here

@@ -23,7 +23,7 @@ from .config import Config
 from .gametests import own_addresses
 from .i18n import M
 from .settings import SettingsError
-from .settings_api import Guards, recorder
+from .settings_api import Guards, recorder, who_said
 from .sources import domains as dom
 from .state import AppState
 from .usage_api import Quiet
@@ -44,7 +44,7 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
                 return cancelled() or stop()
             got = missing.look(cfg.activity_dir, time.time(),
                                dom.parse(cfg.domains),
-                               names_api.whom_known(state.names), end)
+                               names_api.whom_or_none(state.names), end)
             if end():
                 return {"done": False}
             missing.resolve(got, cfg.probe_resolver, own_addresses(cfg), end)
@@ -67,20 +67,20 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
                       f"{exc}", flush=True)
     state.daily.append(daily)
 
-    def view() -> dict:
+    def view(sess: dict) -> dict:
         said = state.choices.not_missing()
         got = missing.kept(cfg.activity_dir) if cfg.activity_enabled else None
         return {
             "ts": time.time(), "recording": cfg.activity_enabled,
             **(missing.view(got, dom.parse(cfg.domains), set(said)) if got
                else {"at": None, "names": [], "broader": []}),
-            "not_this": [{"name": n, **it} for n, it in sorted(
+            "not_this": [{"name": n, **(who_said(sess, it) or {})} for n, it in sorted(
                 said.items(), key=lambda x: -x[1]["at"])]}
 
     @app.get("/api/missing")
     async def api_missing(sess: dict = Depends(session)):
         return await asyncio.to_thread(
-            lambda: guards.shown(sess, "domains", view()))
+            lambda: guards.shown(sess, "domains", view(sess)))
 
     @app.post("/api/missing/look")
     async def api_missing_look(request: Request,
@@ -90,7 +90,7 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
             if not cfg.activity_enabled:
                 raise HTTPException(409, NO_LOG)
             await look()
-        return await asyncio.to_thread(view)
+        return await asyncio.to_thread(view, sess)
 
     async def say(request: Request, sess: dict, action: str,
                   do: Callable) -> dict:
@@ -101,7 +101,7 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
                 await asyncio.to_thread(do, name, entry.actor)
             except SettingsError as exc:
                 raise HTTPException(400, exc.msg) from None
-        return await asyncio.to_thread(view)
+        return await asyncio.to_thread(view, sess)
 
     @app.post("/api/missing/not-this")
     async def api_not_this(request: Request, sess: dict = Depends(operator)):
