@@ -14,7 +14,10 @@ const B = document.body;
 const LOCAL_IP = B.dataset.localIp || '127.0.0.1';
 let PEER_NAME = B.dataset.peerName || 'peer';      // Settings may give it another
 const ROLE = B.dataset.role || 'operator';
-const READONLY = ROLE === 'viewer';
+/* Two accounts change nothing: the viewer, and support, that also sees user
+   names and Logs. */
+const READONLY = ROLE !== 'operator';
+const SEES_LOGS = ROLE !== 'viewer';
 /* On every button that changes something. A courtesy to the read-only account:
    the server refuses regardless. */
 const WRITES = 'data-writes' + (READONLY ? ' disabled' : '');
@@ -113,6 +116,9 @@ const STR = {
   'col.listed':      ['listed', 'در لیست'],
 
   'role.viewer':     ['viewer', 'فقط مشاهده'],
+  'role.support':    ['support', 'پشتیبانی'],
+  'role.supportHint': ['This account sees every place, the user names and Logs too, and changes nothing.',
+                       'این حساب همه‌جا را می‌بیند، نام کاربرها و لاگ‌ها را هم، و نمی‌تواند چیزی را عوض کند.'],
   'role.viewerHint': ['This account sees every place except Logs, and changes nothing.',
                       'این حساب همه‌جا را جز لاگ‌ها می‌بیند و نمی‌تواند چیزی را عوض کند.'],
 
@@ -219,6 +225,9 @@ const STR = {
   'dl.backedUp':  ['Backup made:', 'پشتیبان گرفته شد:'],
   'bk.manual':    ['manual', 'دستی'],
   'bk.get':       ['Download', 'دانلود'],
+  'au.supportExport': ['CSV for support', 'خروجی CSV برای پشتیبانی'],
+  'au.destHide':  ['Hide a known destination', 'پنهان کردن مقصد همیشه‌خراب'],
+  'au.destShow':  ['Show a hidden destination again', 'نمایش دوبارهٔ مقصد پنهان'],
   'au.export':    ['Export the domain list', 'خروجی از لیست دامنه‌ها'],
   'au.bkMake':    ['Make a backup', 'گرفتن پشتیبان'],
   'au.bkGet':     ['Download a backup', 'دانلود پشتیبان'],
@@ -613,7 +622,7 @@ const STR = {
                     'خطاها در حد کم و معمول است'],
   'ov.failRate': ['failed', 'ناموفق'],
   'ov.failingTitle': ['Destinations with failures', 'مقصدهای دارای خطا'],
-  'ov.failingSub': ['last %m minutes', '%m دقیقه‌ی اخیر'],
+  'ov.failingSub': ['last %m minutes, from %n connections on', '%m دقیقهٔ اخیر، حداقل %n اتصال'],
   'ov.failingNone': ['No failed connection in the last %m minutes.',
                      'در %m دقیقه‌ی اخیر هیچ اتصالی ناموفق نبوده است.'],
   'ov.noName': ['(client sent no name)', '(کلاینت نامی نفرستاده)'],
@@ -624,6 +633,89 @@ const STR = {
     'مسیریابی نداشته است. اضافه‌کردن دامنه این را درست نمی‌کند.'],
   'ov.failedOf': ['%p of %c failed', '%p از %c ناموفق'],
   'ov.components': ['Components', 'اجزا'],
+  'ov.clientsN': ['%n clients', '%n کلاینت'],
+  'ov.client1': ['1 client', '۱ کلاینت'],
+  'ov.failingFew': ['No destination with %n connections or more has a failure in the last %m minutes.',
+                    'در %m دقیقهٔ اخیر هیچ مقصدی با %n اتصال یا بیشتر خطا ندارد.'],
+  'ov.hide':   ['Known, hide', 'می‌دانم، پنهان کن'],
+  'ov.hideHelp': ['This destination always fails and cannot be repaired here: leave it out of this list, of the failure rate and of the failure warning. It can be undone. The domain list is not changed.',
+                  'این مقصد همیشه خراب است و از اینجا درست نمی‌شود: از این فهرست، از درصد خطا و از هشدار خطا کنار گذاشته شود. قابل برگشت است و لیست دامنه‌ها عوض نمی‌شود.'],
+  'ov.unhide': ['Show it again', 'دوباره نشان بده'],
+  'ov.hidden1': ['1 known destination hidden', '۱ مقصد همیشه‌خراب پنهان است'],
+  'ov.hiddenN': ['%n known destinations hidden', '%n مقصد همیشه‌خراب پنهان است'],
+  'ov.hiddenShow': ['show', 'نمایش'],
+  'ov.hiddenClose': ['close', 'بستن'],
+  'ov.hiddenWorks': ['%n of them work again', '%n تای آن‌ها دوباره کار می‌کند'],
+  'ov.hiddenBy': ['hidden by', 'پنهان‌شده توسط'],
+  'ov.worksAgain': ['works again', 'دوباره کار می‌کند'],
+  'ov.noConns': ['no connection now', 'الان اتصالی ندارد'],
+  'ov.logs': ['Logs', 'لاگ‌ها'],
+  'ov.logsAll': ['Logs and activity log', 'لاگ‌ها و ثبت فعالیت'],
+  'ov.actIsOff': ['the activity log is off', 'ثبت فعالیت خاموش است'],
+  'ov.act.waiting': ['waiting for the first', 'منتظر اولین دریافت'],
+  'ov.names': ['User names', 'نام کاربرها'],
+  'ov.namesNote': ['When the user names were last fetched.', 'زمان آخرین دریافت نام کاربرها.'],
+  'ov.namesOld': ['The other system does not answer: the names may be out of date.', 'سیستم دیگر جواب نمی‌دهد: شاید نام‌ها قدیمی باشند.'],
+
+  'nm.users':  ['Active users now', 'کاربر فعال الان'],
+  'nm.addresses': ['Active IPs now', 'آدرس فعال الان'],
+  'nm.ofUsers': ['of %n users', 'از %n کاربر'],
+  'nm.ofAddresses': ['of %n IPs', 'از %n آدرس'],
+  'nm.usersHelp': ['Users with a connection or a DNS answer in the last 5 minutes. An address that nobody is known for counts as one.',
+                   'کاربرانی که در ۵ دقیقهٔ اخیر یک اتصال یا یک جواب DNS داشته‌اند. آدرسی که صاحبش معلوم نیست، یکی شمرده می‌شود.'],
+  'nm.addressesHelp': ['Client addresses with a connection or a DNS answer in the last 5 minutes.',
+                       'آدرس‌هایی که در ۵ دقیقهٔ اخیر یک اتصال یا یک جواب DNS داشته‌اند.'],
+  'nm.noDns': ['Only connections are counted now: the activity log is not recording, or has just begun.',
+               'الان فقط اتصال‌ها شمرده می‌شوند: لاگ فعالیت ثبت نمی‌کند، یا تازه شروع شده است.'],
+  'nm.ofHelp': ['Below it: how many have an address at this moment.', 'زیر آن: چند تا همین حالا آدرس دارند.'],
+  'nm.conns':  ['Conns · 15 min', 'اتصال · ۱۵ دقیقه'],
+  'nm.failed': ['%p failed', '%p ناموفق'],
+  'nm.connsHelp': ['Through the proxy in the last 15 minutes, and the share that failed. Known destinations that are hidden are left out.',
+                   'از پروکسی در ۱۵ دقیقهٔ اخیر، و سهم ناموفق آن. مقصدهای همیشه‌خرابی که پنهان شده‌اند شمرده نمی‌شوند.'],
+  'nm.dns':    ['DNS / minute', 'کوئری در دقیقه'],
+  'nm.dnsAnswers': ['DNS answers that the activity log recorded in its last minute.', 'جواب‌های DNS که لاگ فعالیت در آخرین دقیقه ثبت کرده است.'],
+  'nm.dnsUnbound': ['Questions that reached unbound, on average between its last two checks: what dnsdist answers from its own cache is not in it.',
+                     'پرسش‌هایی که به unbound رسیده، میانگین بین دو بررسی آخر: آنچه dnsdist از کش خودش جواب می‌دهد در آن نیست.'],
+  'nm.dnsNone': ['Not known: the activity log is not recording, and unbound has not been checked twice yet.',
+                 'معلوم نیست: لاگ فعالیت ثبت نمی‌کند و unbound هنوز دو بار بررسی نشده است.'],
+  'nm.cached': ['%p from cache', '%p از کش'],
+  'nm.cachedHelp': ['From cache: the share that unbound had in its own cache, between its last two checks.',
+                    'از کش: سهمی که unbound در کش خودش داشت، بین دو بررسی آخر.'],
+  'nm.net':    ['Network now', 'مصرف شبکه'],
+  'nm.unit':   ['Mb/s', 'مگابیت'],
+  'nm.peak':   ['7d peak: %v', 'اوج ۷ روز: %v'],
+  'nm.netHelp': ['The larger of received and sent, over all network cards of this server. The use of the tunnel alone is not measured.',
+                 'بیشترینِ دریافت و ارسال، روی همهٔ کارت‌های شبکهٔ این سرور. مصرف خود تونل جدا اندازه‌گیری نمی‌شود.'],
+  'nm.change': ['Against an hour ago: %n', 'نسبت به یک ساعت پیش: %n'],
+
+  'gm.title':  ['State of the games', 'وضعیت بازی‌ها'],
+  'gm.sub':    ['connections of the last %m minutes, by group of the domain list', 'اتصال‌های %m دقیقهٔ اخیر، به تفکیک گروه لیست'],
+  'gm.help':   ['Coloured from %n connections on. Red only if more than one client is hit.', 'رنگ از %n اتصال به بالا. قرمز فقط وقتی بیش از یک کلاینت گرفتار باشد.'],
+  'gm.since':  ['users counted since %t', 'شمارش کاربرها از %t'],
+  'gm.all':    ['All %n groups', 'همهٔ %n گروه'],
+  'gm.list':   ['Domain list', 'لیست دامنه‌ها'],
+  'gm.none':   ['No connection in the last %m minutes.', 'در %m دقیقهٔ اخیر اتصالی نبود.'],
+  'gm.noGroups': ['The domain list has no groups yet: they are made under Domains.', 'لیست دامنه‌ها هنوز گروهی ندارد: گروه‌ها در بخش دامنه‌ها ساخته می‌شوند.'],
+  'gm.noGroup': ['without a group', 'بدون گروه'],
+  'gm.usersN': ['%n users', '%n کاربر'],
+  'gm.user1':  ['1 user', '۱ کاربر'],
+  'gm.addressesN': ['%n IPs', '%n آدرس'],
+  'gm.address1': ['1 IP', '۱ آدرس'],
+  'gm.hit':    ['failures of %u', 'خطا برای %u'],
+  'gm.more':   ['Show %n more', 'نمایش %n گروه دیگر'],
+  'gm.fewer':  ['Show the worst only', 'فقط بدترین‌ها'],
+  'gm.close':  ['Close', 'بستن'],
+  'gm.asOf':   ['at %t', 'در %t'],
+  'gm.names':  ['Names that fail', 'نام‌هایی که خطا دارند'],
+  'gm.usersHit': ['Users affected', 'کاربران گرفتار'],
+  'gm.addressesHit': ['Addresses affected', 'آدرس‌های گرفتار'],
+  'gm.chart':  ['Connections, last %h hours', 'اتصال‌ها، %h ساعت اخیر'],
+  'gm.noFail': ['Nothing failed in the last %m minutes.', 'در %m دقیقهٔ اخیر خطایی نبود.'],
+  'gm.nobody': ['Nobody.', 'هیچ‌کس.'],
+  'gm.andMore': ['and %n more', 'و %n تای دیگر'],
+  'gm.failedN': ['%n failed', '%n ناموفق'],
+  'gm.worked': ['worked', 'موفق'],
+  'gm.failed': ['failed', 'ناموفق'],
   'ov.running': ['running', 'در حال اجرا'],
   'ov.down': ['down', 'خاموش'],
   'ov.answering': ['answering', 'پاسخ می‌دهد'],
@@ -642,13 +734,10 @@ const STR = {
   'ov.inEffect': ['in effect', 'اعمال شده'],
   'ov.outdated': ['not in effect yet', 'هنوز اعمال نشده'],
   'ov.unreadable': ['unreadable', 'خوانده نمی‌شود'],
-  'ov.logFile': ['Log: %n', 'لاگ %n'],
   'ov.reading': ['being read', 'در حال خواندن'],
   'ov.history': ['History', 'تاریخچه'],
-  'ov.activity': ['Activity log', 'لاگ فعالیت'],
   'ov.act.recording': ['recording', 'در حال ثبت'],
   'ov.act.stopped': ['not recording', 'ثبت نمی‌شود'],
-  'ov.act.off': ['off', 'خاموش'],
   'ov.actNote': ['%b, about %d days kept', '%b، حدود %d روز نگه داشته می‌شود'],
   'ov.open': ['Open', 'باز کن'],
   'dbg.inLogs':  ['In the log', 'در لاگ'],
@@ -677,7 +766,7 @@ const STR = {
   'net.unit':  ['Mb/s', 'مگابیت بر ثانیه'],
   'net.now':   ['Now', 'الان'],
   'net.peak':  ['7-day peak', 'اوج ۷ روز'],
-  'ov.hours':  ['The time that this row and Traffic show', 'بازهٔ زمانی این ردیف و ترافیک'],
+  'ov.hours':  ['The time that the charts of this page show', 'بازهٔ زمانی نمودارهای این صفحه'],
   'ov.volume': ['data volume', 'حجم داده'],
   'pg.sub':    ['ping from this server', 'پینگ از همین سرور'],
   'pg.now3':   ['Now · 3 min', 'الان · ۳ دقیقه'],
@@ -1165,6 +1254,10 @@ const STR = {
   'aq.from':      ['from row %n on', 'از ردیف %n به بعد'],
   'as.operator':  ['as an admin', 'به عنوان مدیر'],
   'as.viewer':    ['a viewer', 'کاربر فقط مشاهده'],
+  'as.support':   ['support', 'پشتیبانی'],
+  'as.mayExport': ['Support may export a CSV', 'پشتیبانی اجازهٔ خروجی CSV دارد'],
+  'as.noExport':  ['Support may not export a CSV', 'پشتیبانی اجازهٔ خروجی CSV ندارد'],
+  'as.exportOff': ['The CSV is switched off for support', 'خروجی CSV برای پشتیبانی خاموش است'],
   'as.logs':      ['a user of the logs only', 'کاربر فقط لاگ‌ها'],
   'as.today':     ['today', 'امروز'],
   'as.now':       ['Today\'s busiest addresses and names, and the newest rows', 'پرکارترین آدرس‌ها و نام‌های امروز، و تازه‌ترین ردیف‌ها'],
@@ -1269,6 +1362,10 @@ const STR = {
   'us.state':     ['State', 'وضعیت'],
   'us.last':      ['Last sign-in', 'آخرین ورود'],
   'us.admin':     ['admin', 'مدیر'],
+  'us.support':   ['support', 'پشتیبانی'],
+  'us.supportHint': ['Support sees all that a viewer sees, and the user names, Logs and one user live too; it changes nothing.', 'پشتیبانی همهٔ آنچه نقش فقط مشاهده می‌بیند را می‌بیند، به‌اضافهٔ نام کاربرها، لاگ‌ها و تماشای زندهٔ یک کاربر؛ و نمی‌تواند چیزی را عوض کند.'],
+  'us.supportTitle': ['Support', 'پشتیبانی'],
+  'us.supportExport': ['Support may export what it finds in Logs as a CSV', 'پشتیبانی می‌تواند یافته‌های لاگ‌ها را به صورت CSV بگیرد'],
   'us.viewer':    ['viewer', 'فقط مشاهده'],
   'us.logs':      ['logs', 'لاگ‌ها'],
   'us.adminHint': ['An admin may do everything here, also manage users.', 'مدیر همهٔ کارهای اینجا را می‌تواند انجام دهد، از جمله مدیریت کاربران.'],
@@ -1578,7 +1675,7 @@ function hasLogDay(ts) {
 /** The address in Logs of a time written in full, or '' if there is none. */
 function logsAt(full, { ip, to } = {}) {
   const m = /^(\d{4}-\d\d-\d\d) (\d\d:\d\d)(:\d\d)?$/.exec(full || '');
-  if (READONLY || !LOG_DAYS || !m) return '';
+  if (!SEES_LOGS || !LOG_DAYS || !m) return '';
   const ts = Date.parse(`${m[1]}T${m[2]}${m[3] || ':00'}Z`) / 1000 - SERVER_TZ;
   if (!hasLogDay(ts) && !(to && hasLogDay(to - 1))) return '';
   if (ip) {
@@ -1625,7 +1722,7 @@ function barTimeCell(ts, end) {
 /** Which days the log has: asked for when the page opens, and again only when
  *  the status says that a day came or went. */
 async function loadLogDays(a) {
-  if (READONLY || !a) return;
+  if (!SEES_LOGS || !a) return;
   const now = Date.now() / 1000;
   const key = `${a.days_kept} ${a.recording} ${new Date(now * 1000).toISOString().slice(0, 10)}`;
   if (key === LOG_DAYS_FOR) return;
@@ -2134,7 +2231,7 @@ function originCell(r, withPort) {
 function ipCell(ip, from, to) {
   if (whoFirst() && from !== undefined) return whoCell(ip, from, to);
   const user = from === undefined ? '' : who(ip, from, to);
-  if (READONLY || !ip) return (user ? `<bdi dir="ltr">${esc(ip)}</bdi>` : esc(ip)) + user;
+  if (!SEES_LOGS || !ip) return (user ? `<bdi dir="ltr">${esc(ip)}</bdi>` : esc(ip)) + user;
   return `<button class="link mono ipm" data-ipm="${esc(ip)}" aria-haspopup="menu">${esc(ip)}</button>${user}`;
 }
 /** A connection is in the log when it ends; whose it was is a question of
@@ -2147,7 +2244,7 @@ function logsHref(kind, value) {
   return '#logs/' + kind + '/' + encodeURIComponent(value) + (kind === 'q' ? '' : '?r=7d');
 }
 function logsLink(kind, value, label) {
-  if (READONLY || !value) return '';
+  if (!SEES_LOGS || !value) return '';
   return ` <a class="link lg-xlink" href="${esc(logsHref(kind, value))}">${esc(label || whoWord('ipProfile'))}</a>`;
 }
 if ($('dbgLogs')) {
@@ -2178,7 +2275,7 @@ function news(body, n) {
 function feedRowHtml(r) {
   return `<tr class="${r.problem ? 'problem' : ''}">
     ${rowTimeCell(r)}<td>${esc(r.source)}</td>
-    <td>${ipCell(r.client_ip, beganAt(r))}</td><td class="name">${sniCell(r)}</td>
+    <td>${ipCell(r.client_ip, beganAt(r))}</td><td class="name">${inGroup(sniCell(r), r.group)}</td>
     <td>${originCell(r, true)}</td>
     <td class="num">${bytes(r.from_origin)}</td>
     <td class="num">${bytes(r.to_origin)}</td>
@@ -2331,7 +2428,7 @@ function drawDbgWho() {
   const line = (s) => `<span class="who-line">${s.end === null
     ? `<button type="button" class="link mono" data-dbg-ip="${esc(s.ip)}">${esc(s.ip)}</button>` : ipCell(s.ip)} <span class="who-at">${esc(whoAlways(s))}</span>${s.end === null ? whoDoubt(s.ip) : ''}</span>`;
   box.innerHTML = `<div class="who-all"><span class="meta">${t('dbg.userHad', { u: whoName(u.user) })}</span>${u.spans.slice(0, 20).map(line).join('')
-    }${spansMore(u)}${u.spans.length ? '' : `<span class="meta">${t('dbg.userNone')}</span>`}${READONLY ? ''
+    }${spansMore(u)}${u.spans.length ? '' : `<span class="meta">${t('dbg.userNone')}</span>`}${!SEES_LOGS ? ''
     : ` <a class="link" href="${esc(logsHref('user', u.user))}">${whoWord('ipUser')}</a>`}</div>`
     + (u.spans.length && !u.spans.some((s) => s.end === null) ? alertBox('info', t('dbg.userOff')) : '');
 }
@@ -3436,12 +3533,13 @@ async function showLastStop(unit) {
 function applyRole() {
   const chip = $('roleChip');
   if (READONLY) {
-    chip.textContent = t('role.viewer');
+    const hint = t(SEES_LOGS ? 'role.supportHint' : 'role.viewerHint');
+    chip.textContent = t(SEES_LOGS ? 'role.support' : 'role.viewer');
     chip.className = 'chip warn';
-    chip.title = t('role.viewerHint');
+    chip.title = hint;
     document.querySelectorAll('[data-writes]').forEach((el) => {
       el.disabled = true;
-      el.title = t('role.viewerHint');
+      el.title = hint;
     });
   } else {
     chip.className = 'chip hidden';
@@ -3586,7 +3684,7 @@ function renderEvents() {
     ${timeCell(e.started_at, {})}
     <td>${esc(dur(e.started_at, e.resolved_at))}${e.resolved_at
       ? ` <span class="meta">${esc(t('events.until')).replace('%t', () => timeSpan(fullTime(e.resolved_at)))}</span>` : ' …'}</td>
-    <td class="name">${esc(subjectOf(e.fingerprint, e.subject || e.kind))}${e.kind === 'activity' && !READONLY ? ` <a class="link lg-xlink" href="#logs">${t('ov.open')}</a>` : ''}</td>
+    <td class="name">${esc(subjectOf(e.fingerprint, e.subject || e.kind))}${e.kind === 'activity' && SEES_LOGS ? ` <a class="link lg-xlink" href="#logs">${t('ov.open')}</a>` : ''}</td>
     <td class="wrap phrase">${esc(LANG === 'fa' ? (e.detail_fa || e.detail_en) : e.detail_en)}${worstHtml(e)}${e.resolved_at ? underProblem(e, false) : ''}</td>
   </tr>`).join('') : emptyRow(5, t('events.none')));
 
@@ -3735,6 +3833,7 @@ const ACTIONS = {
   'peer:synced-from-me': () => t('au.syncedFromMe'), 'domains/apply': () => t('au.apply'), 'domains/apply-both': () => t('au.applyBoth'),
   portwatch: () => t('au.portwatch'),
   'user:add': () => t('au.userAdd'), 'user:remove': () => t('au.userRemove'), 'user:disable': () => t('au.userOff'),
+  'user:support-export': () => t('au.supportExport'), 'destination:hide': () => t('au.destHide'), 'destination:show': () => t('au.destShow'),
   'user:enable': () => t('au.userOn'), 'user:password': () => t('au.userPass'), 'user:role': () => t('au.userRole'),
   'token:add': () => t('au.tokenAdd'), 'token:revoke': () => t('au.tokenRevoke'), 'token:extend': () => t('au.tokenExtend'), 'token:use': () => t('au.tokenUse'),
   'webhook:set': () => t('au.hookSet'), 'webhook:remove': () => t('au.hookRemove'),
@@ -3795,14 +3894,17 @@ function querySaid(text) {
 }
 
 const AUDIT_NAMES = { on: (v) => t('as.nm.on', v), viewers: (v) => t('as.nm.viewers', v), first: (v) => t('as.nm.first', v) };
-const A_ROLE = '(admin|viewer|logs)', AGAIN = "; the user's sessions have ended$";
-const roleWord = (w) => t({ admin: 'us.admin', viewer: 'us.viewer', logs: 'us.logs' }[w]);
-const ROLE_WORDS = { operator: () => t('as.operator'), viewer: () => t('as.viewer'), logs: () => t('as.logs') };
+const A_ROLE = '(admin|viewer|support|logs)', AGAIN = "; the user's sessions have ended$";
+const roleWord = (w) => t({ admin: 'us.admin', support: 'us.support', viewer: 'us.viewer', logs: 'us.logs' }[w]);
+const ROLE_WORDS = { operator: () => t('as.operator'), support: () => t('as.support'), viewer: () => t('as.viewer'), logs: () => t('as.logs') };
 /** [the server's form, what it says]; the first that fits counts. */
 const AUDIT_SAYS = [
-  [/^(operator|viewer|logs)$/, (m) => ROLE_WORDS[m[1]]()],
+  [/^(operator|viewer|support|logs)$/, (m) => ROLE_WORDS[m[1]]()],
   [/^read-only account$/, () => t('as.viewer')],
   [/^logs account$/, () => t('as.logs')],
+  [/^support account$/, () => t('as.support')],
+  [/^support may (not )?export$/, (m) => (m[1] ? t('as.noExport') : t('as.mayExport'))],
+  [/^the CSV is switched off for support$/, () => t('as.exportOff')],
   [/^today$/, () => t('as.today')],
   [/^today's busiest addresses and names, and the newest rows$/, () => t('as.now')],
   [/^viewer account: the read-only account does not see the activity log$/, () => t('as.noLogs')],
@@ -3898,7 +4000,7 @@ function actorWord(who) {
 /** A search in the audit log, asked again just as it was: the same time, the
  *  same filters, the same window. */
 function auditAgain(a) {
-  if (READONLY || !/^logs:(search|export)$/.test(a.action || '')) return '';
+  if (!SEES_LOGS || !/^logs:(search|export)$/.test(a.action || '')) return '';
   const again = (href) => ` <a class="link lg-xlink" href="${esc(href)}">${t('audit.again')}</a>`;
   const c = LOG_COMPLAINT.exec(a.target || '');
   if (c) return again(complaintHref(c[1], c[2], { ...(c[4] ? { site: c[4] } : {}), w: c[3] * 60 }));

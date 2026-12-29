@@ -4,6 +4,43 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.15.0]
+
+A new first page, and help for whoever answers the users.
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`. Nothing changes in
+the configuration of dnsdist, unbound or sniproxy. Three new config keys have defaults:
+`problem_ends` in `[alerts]`, `failing_least` (5) and `games_least` (20) in `[overview]`. Users keep
+their roles. Going back to 1.14.1 works with the same files; there a user with the role support
+cannot sign in, and can again after the next update. Hidden destinations count again there.
+
+### Added
+- **Four numbers at the end of the menu, on every page**: who is active now, the connections of 15
+  minutes and how many failed, DNS queries a minute, the network's speed now with its peak of 7 days. Each
+  leads to the page that explains it. The three states (server, proxy, open problems) stand
+  under them, and the bar at the top is gone. The small controls (language, theme, motion, sign
+  out) are the last row of the menu.
+- **State of the games.** Every group of the domain list with traffic in the last 15 minutes has a tile: its connections, the
+  share that failed, how many users. Red is only what fails for more than one user. A click
+  opens the names that fail, the users that it hits, and the last hours. The latest connections and
+  Logs show the group beside the name.
+- **Only this user, or everybody?** A complaint, and the page of a user or an address, say in
+  one line how many of this one's connections failed and how many of everybody else's. A complaint
+  also shows the games of this user alone.
+- **The role support**, for whoever answers customers: it sees what a viewer sees, the names of the users
+  and Logs, and it changes nothing. An admin can switch the CSV off for it.
+- **A search box on every page** for a user, an address or a domain; `/` puts the cursor there.
+- **"Known, hide"** for a destination that always fails: it leaves the list, the failure rate and the warning
+  until an admin shows it again. The domain list is not touched.
+
+### Changed
+- "Destinations that fail" lists a name from 5 connections on, those that hit the most clients first.
+- The warning of failed connections ends only when the share is well below the limit
+  (`problem_ends`), so it does not come and go.
+- **One time window for the Overview**, beside the search box, sets network quality, traffic and
+  network speed together, where two controls did before. The browser remembers it now.
+- In the components of the Overview the two lines about logs are one, and "User names" stands there where names are set up.
+
 ## [1.14.1]
 
 Fixes only: what a real server with many users showed.

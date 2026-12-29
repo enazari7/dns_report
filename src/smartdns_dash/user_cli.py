@@ -15,6 +15,8 @@ from collections.abc import Callable
 
 from . import i18n, oplock, settings, users
 
+CHOICES = [users.SAID[role]["en"] for role in users.ROLES]
+
 
 def add_parser(sub) -> None:
     us = sub.add_parser(
@@ -25,22 +27,23 @@ def add_parser(sub) -> None:
     ls.add_argument("--json", action="store_true")
     ad = u.add_parser("add", help="a new user; asks for the password")
     ad.add_argument("name")
-    ad.add_argument("--role", required=True, choices=["admin", "viewer",
-                                                      "logs"],
-                    help="admin: everything. viewer: sees, changes nothing. "
+    ad.add_argument("--role", required=True, choices=CHOICES,
+                    help="admin: everything. support: sees what a viewer "
+                         "sees, the user names and the activity log, and "
+                         "changes nothing. viewer: sees, changes nothing. "
                          "logs: the activity log and nothing else")
     pw = u.add_parser("password", help="a new password; the user's sessions "
                                        "end")
     pw.add_argument("name")
     ro = u.add_parser("role", help="another role; the user's sessions end. "
-                                   "For the role logs it asks for a new "
-                                   "password")
+                                   "For the roles support and logs it asks "
+                                   "for a new password")
     for p in (ad, pw, ro):
         p.add_argument("--password-file", metavar="F",
                        help="read the password from the first line of F "
                             "('-': stdin) instead of asking")
     ro.add_argument("name")
-    ro.add_argument("role", choices=["admin", "viewer", "logs"])
+    ro.add_argument("role", choices=CHOICES)
     for name, text in (
             ("remove", "remove a user; their sessions end"),
             ("disable", "keep a user, but let them in no more; their "
@@ -68,7 +71,7 @@ def run(cfg, args, audit: Callable) -> int:
     action, pw = f"user:{args.user_cmd}", ""
     name = args.name.strip()
     if args.user_cmd in ("add", "password") or (
-            args.user_cmd == "role" and args.role == "logs"):
+            args.user_cmd == "role" and args.role in users.READS_THE_LOG):
         # Before the lock: nothing has to wait until somebody has typed it.
         try:
             pw = read_password(args.password_file, name)
@@ -102,7 +105,7 @@ def _list(people: users.Users, as_json: bool) -> int:
     for u in rows:
         since = (time.strftime("since %Y-%m-%d", time.localtime(u["created"]))
                  if u["created"] else "")
-        print(f"  {u['name']:<{wide}}  {u['role']:<6}  "
+        print(f"  {u['name']:<{wide}}  {u['role']:<7}  "
               f"{'disabled' if u['disabled'] else 'active  '}  {since}"
               .rstrip())
     if people.file.trouble:

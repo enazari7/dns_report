@@ -250,7 +250,7 @@ def site(deployment, tmp_path, monkeypatch):
 def as_role(site):
     """as_role("viewer"): that one, signed in. `c.ask(path, **body)`."""
     people = users.Users(site.cfg)
-    for role in ("viewer", "logs"):
+    for role in ("viewer", "logs", "support"):
         people.add(f"one-{role}", LOGS_PASSWORD, role)
     with TestClient(create_app(site.cfg)) as c:
         def sign_in(role):
@@ -309,7 +309,7 @@ def test_the_switch_waits_for_names_and_is_an_admins(as_role, site):
     assert c.get("/api/status").json()["names"]["first"] is True
     entry = c.store.audit_log(limit=5)[0]
     assert (entry["action"], entry["detail"]) == ("names:switch", "first: yes")
-    for role in ("viewer", "logs"):
+    for role in ("viewer", "logs", "support"):
         as_role(role)
         assert switch(False).status_code == 403
     # Nothing to show any more: addresses, as before.

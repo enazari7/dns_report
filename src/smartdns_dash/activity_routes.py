@@ -4,6 +4,8 @@ Who sees what, checked here and not in the page:
 
     operator   everything: the header, every search, the export, the
                settings, recording on and off, an archived day's file
+    support    the header and every search; the export unless an admin has
+               switched that off (choices.py)
     logs       the header, every search and the export: the log and
                nothing else of the dashboard (app.require_session)
     viewer     nothing; refused, and the refusal is in the audit log
@@ -23,9 +25,10 @@ from collections.abc import Callable
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 
-from . import bodylimit, i18n, names_api, settings
+from . import bodylimit, i18n, names_api, settings, users
 from .activity import (
     collector,
+    compare,
     control,
     overview,
     reads,
@@ -41,6 +44,8 @@ NOT_YOURS = M("A viewer cannot see the activity log.",
               "کاربر فقط مشاهده نمی‌تواند گزارش فعالیت را ببیند.")
 OPERATOR_ONLY = M("Only an admin can change how the log is kept.",
                   "فقط مدیر می‌تواند نحوهٔ نگه‌داری لاگ را عوض کند.")
+NO_EXPORT = M("An admin has switched the CSV off for support.",
+              "مدیر خروجی CSV را برای پشتیبانی خاموش کرده است.")
 # What a search or an export, and the settings, have in their bodies.
 ASKED = {"view": str, "ip": str, "domain": str, "at": str, "window": int,
          "range": str, "from": str, "to": str, "filters": dict, "user": str}
@@ -78,7 +83,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
 
     async def operator(request: Request) -> dict:
         sess = await reader(request)
-        if sess.get("r") == "logs":
+        if sess.get("r") in users.READS_THE_LOG:
             await refuse(sess, request, "only the operator changes how the "
                          "log is kept", OPERATOR_ONLY)
         return sess
@@ -110,6 +115,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         h = await asyncio.to_thread(lambda: reads.header(
             cfg, updates() if role == "operator" else None))
         h["role"] = role
+        h["export"] = role != "support" or state.choices.support_export()
         h["names"] = await asyncio.to_thread(names_api.brief, state.names,
                                              role)
         if role != "operator":
@@ -181,6 +187,9 @@ def register(app: FastAPI, cfg: Config, state: AppState,
     def whom(sess: dict) -> views.Whom | None:
         return names_api.whom(state.names, sess.get("r") or "operator")
 
+    others = compare.everybody_else(
+        state.store, cfg.history_retention_days, time.time)
+
     @app.post("/api/activity/search")
     async def logs_search(request: Request, sess: dict = Depends(reader)):
         require_csrf(request, sess)
@@ -189,7 +198,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         try:
             p = reads.plan(
                 cfg, body, whose=await asyncio.to_thread(of_user, sess, body),
-                whom=await asyncio.to_thread(whom, sess))
+                whom=await asyncio.to_thread(whom, sess), others=others)
         except search.BadQuery as exc:
             raise HTTPException(400, exc.msg) from None
         job = jobs.run(sess.get("jti", ""), p.query, p.work)
@@ -223,6 +232,10 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         require_csrf(request, sess)
         body = await body_of(sess, request, "logs:export", **ASKED)
         role = sess.get("r") or "operator"
+        if role == "support" and not await asyncio.to_thread(
+                state.choices.support_export):
+            await refuse(sess, request, "the CSV is switched off for support",
+                         NO_EXPORT)
         try:
             p = reads.plan_export(cfg, body, whose=await asyncio.to_thread(
                 of_user, sess, body))

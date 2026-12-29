@@ -108,10 +108,16 @@ class Config:
     # [names]
     names_only_assigned: bool = True
 
+    # [overview]
+    overview_failing_least: int = 5
+    overview_games_least: int = 20
+
     # [alerts]
     alerts_enabled: bool = True
     alerts_log: bool = True
     alerts_problem_threshold: float = 0.25
+    # Where the warning ends again. 0: at four fifths of the threshold.
+    alerts_problem_ends: float = 0.0
     alerts_problem_clients: int = 3
     alerts_problem_names: int = 2
     alerts_min_severity: str = "warning"
@@ -574,6 +580,12 @@ def load(path: str | None = None) -> Config:
     c.alerts_log = gb("alerts", "log", c.alerts_log)
     c.alerts_problem_threshold = gf("alerts", "problem_threshold",
                                     c.alerts_problem_threshold)
+    c.alerts_problem_ends = gf("alerts", "problem_ends",
+                               c.alerts_problem_ends)
+    c.overview_failing_least = gi("overview", "failing_least",
+                                  c.overview_failing_least)
+    c.overview_games_least = gi("overview", "games_least",
+                                c.overview_games_least)
     c.alerts_problem_clients = gi("alerts", "problem_clients",
                                   c.alerts_problem_clients)
     c.alerts_problem_names = gi("alerts", "problem_names",
@@ -782,6 +794,12 @@ def _validate(c: Config) -> None:
         problems.append(
             "[alerts] problem_threshold must be a share above 0 and at most "
             "1 (0.25 is a quarter of the connections).")
+    if not 0 <= c.alerts_problem_ends <= c.alerts_problem_threshold:
+        problems.append("[alerts] problem_ends must not be above "
+                        "problem_threshold (0 = four fifths of it).")
+    if c.overview_failing_least < 1 or c.overview_games_least < 1:
+        problems.append("[overview] failing_least and games_least must be 1 "
+                        "or more.")
     if c.alerts_problem_clients < 1 or c.alerts_problem_names < 0:
         problems.append("[alerts] problem_clients must be 1 or more, and "
                         "problem_names 0 or more.")

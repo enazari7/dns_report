@@ -7,6 +7,9 @@ the API tokens, the webhook, the addresses of other systems, and where the
 admins sign in from. It is no help with a client's problem, and it is what an
 outsider with a viewer's password would ask for first.
 
+The role support sees the same, and the user names and the Logs besides
+(activity_routes.py); a second Filter, without `users`, is for it.
+
 Every answer and every event of the live stream that carries any of that
 goes through Filter.view() for a viewer: the server decides, not the page. An
 address of the allow-list reads MARK in a text, and a form field says whether

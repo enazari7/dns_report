@@ -37,6 +37,7 @@ from .world import (
 USER, PASSWORD = "admin", "demo-password"
 VIEWER, VIEWER_PASSWORD = "viewer", "demo-viewer"
 LOGS, LOGS_PASSWORD = "logs", "demo-logs-password"
+SUPPORT, SUPPORT_PASSWORD = "support", "demo-support-password"
 REFERENCE = "https://203.0.113.80:9443"
 
 # Stands in for update-smartdns.sh: regenerate from domains.txt, then have the
@@ -328,6 +329,7 @@ class Demo:
         for name, role in (("sara", "viewer"), ("night-shift", "viewer"),
                            ("noc", "logs")):
             people.add(name, secrets.token_urlsafe(12), role)
+        people.add(SUPPORT, SUPPORT_PASSWORD, "support")
         people.set_disabled("night-shift", True)
         real, outbound.ask = outbound.ask, self.ask
         store = Store(cfg.history_path)
@@ -560,6 +562,7 @@ def run(port: int | None = None, clients: int = 12, rate: float = 8.0,
     open        http://127.0.0.1:{port}/
     admin       {USER} / {PASSWORD}
     viewer      {VIEWER} / {VIEWER_PASSWORD}
+    support     {SUPPORT} / {SUPPORT_PASSWORD}
     logs        {LOGS} / {LOGS_PASSWORD}  (made-up rows)
 
     traffic     {rate:g} connections/s from {clients} clients

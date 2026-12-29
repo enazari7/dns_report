@@ -34,9 +34,10 @@ from dataclasses import dataclass, field, replace
 
 from .. import i18n
 from ..config import Config
+from ..games import AMBER, Groups
 from ..i18n import M
 from ..sources import domains as dom
-from . import collector, interfaces, overview, search, store, views
+from . import collector, compare, interfaces, overview, search, store, views
 from .views import Cancel, Filters, Progress, _never, _quiet
 
 RANGES = ("1h", "today", "yesterday", "7d", "30d", "custom")
@@ -146,6 +147,35 @@ def listed(cfg: Config) -> Callable[[str], bool]:
     return test
 
 
+def grouped(cfg: Config) -> Callable[[str], str]:
+    """The group that a name is in, by the domain list as it is now."""
+    groups = Groups()
+    groups.take(dom.parse(cfg.domains))
+    return lambda name: groups.group(name) if name else ""
+
+
+def _games(cfg: Config, conns: dict[str, list[int]],
+           of: Callable[[str], str]) -> list[dict]:
+    """{name: [connections, failed]} of one user, by group: the worst
+    first. Red and amber mean the same as on the first page, but for how
+    many it takes: they are one user's."""
+    by: dict[str, list[int]] = {}
+    for name, (n, bad) in conns.items():
+        g = by.setdefault(of(name), [0, 0])
+        g[0] += n
+        g[1] += bad
+
+    def level(n: int, bad: int) -> str:
+        return ("few" if n < cfg.overview_failing_least else
+                "bad" if bad / n >= cfg.alerts_problem_threshold else
+                "warn" if bad / n >= AMBER else "ok")
+    out = [{"group": g, "conns": n, "problems": bad, "level": level(n, bad)}
+           for g, (n, bad) in by.items()]
+    return sorted(out, key=lambda t: (
+        ("bad", "warn", "ok", "few").index(t["level"]),
+        -t["problems"] / t["conns"], -t["conns"], t["group"]))
+
+
 def _gaps(cfg: Config, q: store.Query) -> list[overview.Gap]:
     """Read before the rows are: what is written meanwhile is there then."""
     return overview.gaps_in(overview.log_gaps(cfg), q.t0, q.t1)
@@ -163,20 +193,36 @@ def _with_gaps(cfg: Config, q: store.Query, read: Callable[[], dict]) -> dict:
 def complaint(cfg: Config, ip: str, at: int,
               window: int = views.COMPLAINT_WINDOW_S, site: str = "",
               cancelled: Cancel = _never, progress: Progress = _quiet,
-              whose: Whose | None = None) -> dict:
+              whose: Whose | None = None,
+              others: compare.Others | None = None) -> dict:
     """views.complaint, with the domain list as it is now. `whose`: about a
-    user, and not about `ip`."""
+    user, and not about `ip`. `others`: with `compare`, how it was for
+    everybody else."""
     q = views.complaint_window(at, window, ip)
-    return views.complaint(cfg.activity_dir, ip, at, window, site,
-                           listed(cfg), cancelled, progress, _gaps(cfg, q),
-                           whose)
+    res = views.complaint(cfg.activity_dir, ip, at, window, site,
+                          listed(cfg), cancelled, progress, _gaps(cfg, q),
+                          whose)
+    t = res["totals"]
+    res["games"] = _games(cfg, res.pop("conn_names"), grouped(cfg))
+    if others and not res["cancelled"]:
+        # What was on in the window, and only that.
+        res["compare"] = compare.result(t["conn"], t["conn_failed"], others(
+            q.t0, q.t1, [(p.ip, p.t0, p.t1) for p in whose.query(
+                q.t0, q.t1).parts or ()] if whose else [(ip, q.t0, q.t1)]))
+    return res
 
 
 def ip_profile(cfg: Config, q: store.Query, f: Filters = Filters(),
-               cancelled: Cancel = _never, progress: Progress = _quiet
-               ) -> dict:
-    return _with_gaps(cfg, q, lambda: views.ip_profile(
+               cancelled: Cancel = _never, progress: Progress = _quiet,
+               others: compare.Others | None = None) -> dict:
+    res = _with_gaps(cfg, q, lambda: views.ip_profile(
         cfg.activity_dir, q, f, cancelled, progress))
+    if others and f == Filters() and not q.domain and not res["cancelled"]:
+        t = res["totals"]
+        res["compare"] = compare.result(
+            t["conn"], t["conn_failed"] + t["no_sni"],
+            others(q.t0, q.t1, [(q.ip, q.t0, q.t1)]))
+    return res
 
 
 def domain_profile(cfg: Config, q: store.Query, f: Filters = Filters(),
@@ -311,19 +357,25 @@ def say(q: store.Query, f: Filters) -> str:
 
 def user_rows(cfg: Config, q: store.Query, whose: Whose,
               f: Filters = Filters(), cancelled: Cancel = _never,
-              progress: Progress = _quiet, paging: search.Paging | int = 0
-              ) -> dict:
+              progress: Progress = _quiet, paging: search.Paging | int = 0,
+              others: compare.Others | None = None) -> dict:
     """The rows and, with the first of them, what an address's profile has:
     both of one reading."""
     first = not (paging.after or paging.offset if isinstance(
         paging, search.Paging) else paging)
     p = views.Profile() if whose.whole and first and not any(
         part.domain for part in q.parts or ()) else None
-    unsure = 0
+    unsure = conns = bad = 0
+    # All of that user's, or it cannot be compared.
+    whole = first and f == Filters() and not any(
+        part.domain for part in q.parts or ())
 
     def mine(r: dict) -> bool:
-        nonlocal unsure
+        nonlocal unsure, conns, bad
         its, sure = whose.judge(r)
+        if its and sure and r["kind"] == "conn" and r["result"] != "unused":
+            conns += 1
+            bad += views.failed(r)
         if its and p:
             if sure:
                 p.add(r)
@@ -344,25 +396,37 @@ def user_rows(cfg: Config, q: store.Query, whose: Whose,
             "عددها نیستند."))
     return {**got, "notes": [*notes, *(got.get("notes") or [])],
             **({"profile": p.result(q)} if p else {}),
+            **({"compare": compare.result(conns, bad, others(
+                q.t0, q.t1, [(p.ip, p.t0, p.t1) for p in q.parts or ()]))}
+               if others and whole and not got.get("cancelled") else {}),
             "view": "user", "user": whose.user, "spans": whose.spans,
             "spans_more": whose.more}
 
 
 def plan(cfg: Config, body: dict, now: float | None = None,
-         whose: Whose | None = None, whom: views.Whom | None = None) -> Plan:
-    """What `body` asks for (see above), checked; BadQuery says why not."""
+         whose: Whose | None = None, whom: views.Whom | None = None,
+         others: compare.Others | None = None) -> Plan:
+    """What `body` asks for (see above), checked; BadQuery says why not.
+    `others`: a complaint and a user's page say how it was for everybody
+    else, too."""
     now = time.time() if now is None else now
     view = body.get("view")
     if view not in VIEWS:
         raise search.BadQuery("Unknown view.", "نمای ناشناخته.")
-    p = _plan(cfg, body, now, whose, str(view), whom)
-    # Of which time it is: the page asks who had an address then.
-    return replace(p, work=lambda c, on: {
-        "t0": p.query.t0, "t1": p.query.t1, **p.work(c, on)})
+    p = _plan(cfg, body, now, whose, str(view), whom, others)
+
+    def work(cancelled: Cancel, progress: Progress) -> dict:
+        got = p.work(cancelled, progress)
+        if rows := got.get("rows"):
+            of = grouped(cfg)
+            got["rows"] = [{**r, "group": of(r["name"])} for r in rows]
+        # Of which time it is: the page asks who had an address then.
+        return {"t0": p.query.t0, "t1": p.query.t1, **got}
+    return replace(p, work=work)
 
 
 def _plan(cfg: Config, body: dict, now: float, whose: Whose | None, view: str,
-          whom: views.Whom | None) -> Plan:
+          whom: views.Whom | None, others: compare.Others | None) -> Plan:
     f = Filters.of(body.get("filters"))
     paging = search.Paging.of(body)
     ip, domain = str(body.get("ip") or ""), str(body.get("domain") or "")
@@ -375,7 +439,7 @@ def _plan(cfg: Config, body: dict, now: float, whose: Whose | None, view: str,
             raise search.BadQuery("A complaint needs the address.",
                                   "برای شکایت آدرس لازم است.")
         return Plan(view, q, lambda c, p: complaint(
-            cfg, q.ip, at, window, q.domain, c, p, whose),
+            cfg, q.ip, at, window, q.domain, c, p, whose, others),
             say_complaint(q, at, window, whose))
     if view == "user":
         if whose is None:
@@ -386,7 +450,7 @@ def _plan(cfg: Config, body: dict, now: float, whose: Whose | None, view: str,
         q = whose.query(t0, t1, q.domain if domain else "")
         what = f"{whose.say()} {say(q, f)}"
         return Plan(view, q, lambda c, p: user_rows(
-            cfg, q, whose, f, c, p, paging), what + (
+            cfg, q, whose, f, c, p, paging, others), what + (
                 f", rows from {paging.offset}" if paging.offset else ""))
     q = search.make_query(ip, domain, *time_range(body, now))
     if view == "ip" and not q.ip:
@@ -397,7 +461,8 @@ def _plan(cfg: Config, body: dict, now: float, whose: Whose | None, view: str,
                               "نمای دامنه به دامنه نیاز دارد.")
     what = f"{view} {say(q, f)}"
     if view == "ip":
-        return Plan(view, q, lambda c, p: ip_profile(cfg, q, f, c, p), what)
+        return Plan(view, q, lambda c, p: ip_profile(
+            cfg, q, f, c, p, others), what)
     if view == "domain":
         arch = body.get("archive") is True
         return Plan(view, q, lambda c, p: domain_profile(

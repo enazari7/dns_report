@@ -70,7 +70,7 @@ class Names:
     def seen_by(self, role: str) -> bool:
         """May this role see names? Only while there are any to see."""
         it = self.on()
-        return bool(it) and (role in ("operator", "logs")
+        return bool(it) and (role in ("operator", "support", "logs")
                              or role == "viewer" and it["viewers"])
 
     def not_for_viewers(self) -> list[str]:

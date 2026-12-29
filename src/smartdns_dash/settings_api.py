@@ -30,6 +30,7 @@ from . import (
     settings,
     shortcache,
     update,
+    users,
 )
 from .bodylimit import NUMBER, body_of
 from .config import Config
@@ -733,7 +734,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
     async def api_update(sess: dict = Depends(session)):
         def now() -> dict:
             got = update_now()
-            if sess.get("r") == "viewer":       # it quotes config.ini
+            if sess.get("r") in users.READ_ONLY:    # it quotes config.ini
                 got.pop("config_problem", None)
             return guards.shown(sess, "update", got)
         return await asyncio.to_thread(now)

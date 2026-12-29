@@ -72,16 +72,25 @@ Old links to a panel (`#feed`, `#allow`, `#audit` …) still open it. Since 1.9.
 
 **Logs** (since 1.8.0, after Investigate) is the activity log: "which address
 asked for which name, and when" for the last months, with its recording
-switch and its settings. A viewer does not see it; see
+switch and its settings. Support searches in it and changes nothing there; a
+viewer does not see it; see
 [The activity log](#the-activity-log) below.
 
-A **status strip** stays on top of every panel and answers three questions: is
-this server healthy, is the proxy working, and what is failing right now. The
-answers come from the same rules that raise alerts, so it cannot disagree with
-**History → Problems**. If the browser loses the server, all three become "unknown"
-instead of staying green.
+At the end of the menu, on every panel, stand **four numbers** (who is active now,
+the connections of 15 minutes and how many failed, DNS queries a minute, the
+network's speed now) and under them **three states**: is this server healthy, is the
+proxy working, and what is failing right now. The states come from the same rules that
+raise alerts, so they cannot disagree with **History → Problems**. If the browser loses
+the server, all three become "unknown" instead of staying green. The small controls
+(language, theme, motion, sign out) are the last row. On a phone the numbers and the
+states stand at the top of the page, and the controls in the menu.
 
-Below it a **staleness banner** appears when needed. sniproxy reads its config only at
+A **search box** is at the top of every panel: type a user, an address or a domain
+(`/` puts the cursor there) and Enter opens it. Beside it, on the Overview, stands one
+time window (1 hour to 7 days) for all of its charts: network quality, traffic and
+network speed. The browser remembers it.
+
+A **staleness banner** appears when needed. sniproxy reads its config only at
 startup, so a regenerate-without-restart leaves the stale routing table live in
 memory while the file on disk looks correct. The banner compares `domains.txt`
 mtime against the sniproxy process start time and shouts when the process is
@@ -108,14 +117,34 @@ Any number of users (since 1.10.0), each with a password and one role:
 | Role | Sees | Changes |
 |---|---|---|
 | **admin** | everything | everything, through the guards |
+| **support** (since 1.15.0) | what a viewer sees, and the names of the users and Logs: for whoever answers customers | nothing |
 | **viewer** | every place but Logs, with the addresses of clients and servers; not who may open the dashboard, the users, the tokens, the webhook, or what was searched in Logs | nothing |
 | **logs** | Logs only | nothing |
+
+Who sees and does what:
+
+| | admin | support | viewer | logs |
+|---|---|---|---|---|
+| Overview, Traffic, Domains, Health, History, Tools | yes | yes | yes | no |
+| Names of the users of the service, where they are set up | yes | yes | only if an admin allows it | yes |
+| Logs: search, a user's page, a complaint | yes | yes | no | yes |
+| Logs as CSV | yes | yes, unless an admin switches it off | no | yes |
+| Investigate, and watching one client live | yes | yes | yes | no |
+| Who may open the dashboard, its users, tokens, the webhook | yes | no | no | no |
+| What was searched in Logs, in the change log | yes | no | no | no |
+| Hide a known destination, note on a problem, planned work | yes | no | no | no |
+| Domain list, restarts, port capture | yes | no | no | no |
+| Settings, users, updates, pairing | yes | no | no | no |
+| Least length of the password | 8 | 12 | 8 | 12 |
+
+The server refuses what a role may not do, whatever the page shows, and writes the try into
+the change log.
 
 An admin manages them in **Settings → Users and API**, or root on the server:
 
 ```sh
 smartdns-dashboard user list
-smartdns-dashboard user add sara --role viewer      # asks for the password
+smartdns-dashboard user add sara --role support     # asks for the password
 smartdns-dashboard user password sara
 smartdns-dashboard user role sara admin
 smartdns-dashboard user disable sara                # enable, remove
@@ -188,7 +217,8 @@ these passively: nothing in dnsdist, unbound or sniproxy is configured for it.
 
 An admin switches it on in **Logs → Settings** (or `sudo
 smartdns-dashboard activity on`; the same self-test first, either way). A user
-with the role **logs** sees the Logs place and nothing else; a viewer never
+with the role **logs** sees the Logs place and nothing else, one with the role
+**support** Logs besides the rest of the dashboard; a viewer never
 sees it.
 
 ```sh
@@ -231,14 +261,14 @@ address did at a time, nothing more.
 Up to three places this server pings all the time (since 1.9.0): the exit of a
 tunnel, an upstream DNS server, a game server. Set them in **Settings →
 Network quality**; until then nothing is pinged. Each has its own limits, and a
-lane of its own above Traffic on the Overview: green, yellow or orange by
+lane of its own on the Overview: green, yellow or orange by
 latency, red where packets were lost.
 
 A packet every 10 seconds to each (5 to 60 can be set), ICMP or a TCP connect,
 from the address you choose if the server has several. It costs the dashboard
 about 13 seconds of CPU time and 0.1 MB of disk a day for three targets.
 
-Beside it, **Network speed** (since 1.9.8) shows what the server's network cards
+**Network speed** (since 1.9.8), beside Traffic, shows what the server's network cards
 receive and send, in megabits per second. Rates are always in Mb/s; amounts of data
 are in KB, MB or GB.
 
@@ -1049,6 +1079,10 @@ smartdns-dashboard/
 │   │                           second, the fetching, and who may see them
 │   ├── test_users_first.py     users instead of addresses: lists that count them,
 │   │                           the log by user, and the same sums as by address
+│   ├── test_first_page.py      the first page: the numbers, the games, what
+│   │                           fails and what is hidden, and "only this user?"
+│   ├── test_support.py         the role support: what it sees, and that it
+│   │                           changes nothing
 │   ├── test_problems.py        planned work, notes, the hour before a problem,
 │   │                           and what is said before something ends
 │   ├── test_failed_restart.py  a restart that fails with a new list: the

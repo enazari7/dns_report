@@ -32,7 +32,7 @@ import secrets
 import stat
 import time
 import zlib
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from datetime import datetime
 
 TX_IS_FROM_ORIGIN = True
@@ -807,6 +807,25 @@ class Tailer:
                 out.append(rec)
         out.reverse()
         return out
+
+    def recent(self) -> Iterator[dict]:
+        """The records of the final 2 MiB, one after the other, as cheaply
+        as that goes. The first has "cut" if there were older ones."""
+        limit = 2 * 1024 * 1024
+        try:
+            with open(self.path, "rb") as fh:
+                cut = os.fstat(fh.fileno()).st_size > limit
+                if cut:
+                    fh.seek(-limit, os.SEEK_END)
+                    fh.readline()           # probably cut mid-record
+                for line in fh:
+                    rec = parse_line(line.decode("utf-8", errors="replace"),
+                                     source=self.label)
+                    if rec:
+                        yield {**rec, "cut": True} if cut else rec
+                        cut = False
+        except OSError:
+            return
 
     def stats(self) -> dict:
         return {

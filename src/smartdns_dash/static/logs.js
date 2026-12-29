@@ -143,6 +143,23 @@
     'lg.rowsOf': ['Rows of %v', 'ردیف‌های %v'],
     'lg.prev': ['Earlier', 'قبلی'],
     'lg.next': ['Later', 'بعدی'],
+    'lg.cmp.title': ['Only this user, or everybody?', 'فقط همین کاربر، یا همه؟'],
+    'lg.cmp.titleIp': ['Only this address, or everybody?', 'فقط همین آدرس، یا همه؟'],
+    'lg.cmp.only': ['Only this user', 'فقط همین کاربر'],
+    'lg.cmp.onlyIp': ['Only this address', 'فقط همین آدرس'],
+    'lg.cmp.all': ['Everybody', 'همه'],
+    'lg.cmp.none': ['Little fails here', 'اینجا خطای زیادی نیست'],
+    'lg.cmp.few': ['Too few connections to say', 'اتصال کمتر از آن است که بشود گفت'],
+    'lg.cmp.unknown': ['Not known for so long ago', 'برای این زمان معلوم نیست'],
+    'lg.cmp.mine': ['This user: %p of %n failed.', 'این کاربر: %p از %n اتصال ناموفق.'],
+    'lg.cmp.mineIp': ['This address: %p of %n failed.', 'این آدرس: %p از %n اتصال ناموفق.'],
+    'lg.cmp.mineNo': ['No connection of this one in that time.', 'در این بازه اتصالی از او نیست.'],
+    'lg.cmp.others': ['Everybody else: %p of %n.', 'بقیه: %p از %n.'],
+    'lg.cmp.othersNo': ['Nobody else had a connection.', 'کس دیگری اتصالی نداشت.'],
+    'lg.cmp.gone': ['The others: not kept for so long.', 'بقیه: برای این زمان دیگر نگه داشته نشده.'],
+    'lg.cmp.why': ['Connections through the proxy in the same time. Those that were opened and never used are counted on neither side. The others are counted in whole five minutes.',
+      'اتصال‌های پروکسی در همین بازه. اتصالی که باز شده و استفاده نشده در هیچ طرف شمرده نمی‌شود. بقیه در پنج دقیقه‌های کامل شمرده می‌شوند.'],
+    'lg.c.games': ['The games of this one, in this time', 'بازی‌های همین کاربر، در این بازه'],
     'lg.csv': ['Export CSV', 'خروجی CSV'],
     'lg.copy': ['Copy this row', 'کپی این ردیف'],
     'lg.watch': ['Watch live', 'تماشای زنده'],
@@ -923,6 +940,23 @@
     return o.join('');
   }
 
+  /** Not for support where an admin has switched it off. */
+  const csvButton = () => (H && H.export === false ? '' : `<button class="ghost" data-lg-csv>${t('lg.csv')}</button>`);
+
+  /** The first question of every complaint, in one line. */
+  function compared(c, ofUser) {
+    if (!c) return '';
+    const { mine, others } = c;
+    const word = !others ? t('lg.cmp.unknown') : { only: ofUser ? t('lg.cmp.only') : t('lg.cmp.onlyIp'), all: t('lg.cmp.all'),
+      none: t('lg.cmp.none'), few: t('lg.cmp.few') }[c.verdict];
+    const lv = !others ? 'idle' : { only: 'warn', all: 'bad', none: 'ok' }[c.verdict] || 'idle';
+    const p = (x) => pct(x.failed / x.conns);
+    const said = [!mine.conns ? t('lg.cmp.mineNo') : t(ofUser ? 'lg.cmp.mine' : 'lg.cmp.mineIp', { p: p(mine), n: mine.conns }),
+      !others ? t('lg.cmp.gone') : !others.conns ? t('lg.cmp.othersNo') : t('lg.cmp.others', { p: p(others), n: others.conns })].join(' ');
+    return `<div class="card lg-compare lv-${lv}" title="${esc(t('lg.cmp.why'))}">
+      <span class="meta">${ofUser ? t('lg.cmp.title') : t('lg.cmp.titleIp')}</span> <b>${esc(word)}</b> <span>${esc(said)}</span></div>`;
+  }
+
   function tiles(list) {
     return `<div class="lg-tiles">${list.filter(Boolean).map(([label, value, sub, lv]) => `
       <div class="lg-tile${lv ? ' lv-' + lv : ''}"><span class="lg-label">${label}</span><b>${value}</b>${sub ? `<span class="meta">${sub}</span>` : ''}</div>`).join('')}</div>`;
@@ -1042,14 +1076,14 @@
           <td>${whoFirst() ? whoIp(s.ip) : `<button class="link mono" dir="ltr" data-lg-ip="${esc(s.ip)}">${esc(s.ip)}</button>`}</td>
           <td>${timeSpan(fullTime(s.start))}</td><td>${s.end === null ? t('lg.stillOn') : timeSpan(fullTime(s.end))}</td></tr>`).join('')}</tbody></table></div>`}
         ${res.spans_more ? `<div class="alert warn">${t('lg.userMore')}</div>` : ''}</div>`);
-      o.push(p ? profileCards(p, hints(res)) : hints(res), rowsCard(res, true));
+      o.push(compared(res.compare, true), p ? profileCards(p, hints(res)) : hints(res), rowsCard(res, true));
     } else if (res.view === 'ip') {
       o.push(`<div class="card lg-title"><h2>${mono(res.ip)} <span class="meta">${seen(res.totals)}</span></h2>
         <div class="btn-line end">
           ${STANDALONE ? '' : `<button class="ghost" data-lg-watch="${esc(res.ip)}">${t('lg.watch')}</button>`}
           <button class="ghost" data-lg-complain="${esc(res.ip)}">${t('lg.checkThis')}</button>
-          <button class="ghost" data-lg-csv>${t('lg.csv')}</button></div>${whoList(res.ip, res.t0, upTo(res))}</div>`);
-      o.push(profileCards(res, hints(res)));
+          ${csvButton()}</div>${whoList(res.ip, res.t0, upTo(res))}</div>`);
+      o.push(compared(res.compare, false), profileCards(res, hints(res)));
     } else if (res.view === 'domain') {
       const T = res.totals;
       o.push(`<div class="card lg-title"><h2>${mono(res.domain)} <span class="meta">${t('lg.subnames')}: ${num(T.names)}</span></h2>
@@ -1197,7 +1231,7 @@
     ? timeAttrs(r.when, r.kind === 'dns' && t('lg.byMinute')) + `>${esc(shortTime(r.when))}` : `>${esc(r.when)}`}</span>`;
   const rowCells = (r, link, own) => `<td dir="ltr" class="mono">${rowWhen(r, link)}</td>
     <td>${ipOf(r.ip, r.t, r.kind === 'dns' ? r.t + 59 : r.t, `<span dir="ltr" class="mono">${link ? link('ip', r.ip) : esc(r.ip)}</span>`, own)}</td>
-    <td dir="ltr" class="name mono">${link && r.name ? link('domain', r.name) : esc(r.name || '-')}</td><td>${what(r)}</td>
+    <td dir="ltr" class="name mono">${inGroup(link && r.name ? link('domain', r.name) : esc(r.name || '-'), r.group)}</td><td>${what(r)}</td>
     <td class="num">${r.kind === 'dns' ? num(r.count) : ''}</td>`;
   function rowsCard(res, paged) {
     if (!res.rows || !res.rows.length) return `<div class="card">${stateHtml('empty', t('lg.nothing'))}</div>`;
@@ -1207,7 +1241,7 @@
       <div class="end btn-line">
       ${paged ? `<button class="ghost" data-lg-page="prev" ${res.prev ? '' : 'disabled'}>${t('lg.prev')}</button>
       <button class="ghost" data-lg-page="next" ${res.next ? '' : 'disabled'}>${t('lg.next')}</button>` : ''}
-      <button class="ghost" data-lg-csv>${t('lg.csv')}</button></div></div>
+      ${csvButton()}</div></div>
       <div class="scroll tall"><table class="t lg-rows">${rowsHead(true, res.user)}<tbody>${res.rows.map((r, i) => `<tr class="${failedRow(r) ? 'lg-failrow' : ''}">
         ${rowCells(r, null, res.user)}
         <td><button class="icon-btn lg-copy" data-lg-copy="${i}" title="${esc(t('lg.copy'))}">⧉</button></td></tr>`).join('')}</tbody></table></div></div>`;
@@ -1287,10 +1321,15 @@
       : whoFirst() ? whoCell(res.ip, res.t0, upTo(res)) : mono(res.ip);
     const was = !res.user ? whoList(res.ip, res.t0, upTo(res)) : res.ips.length ? `<div class="who-all"><span class="meta">${t('lg.userIps')}</span>${
       res.ips.map((ip) => `<span class="who-line">${whoIp(ip)}</span>`).join('')}</div>` : '';
+    /* The first question of every complaint, before the details. */
+    o.push(compared(res.compare, !!res.user));
+    if ((res.games || []).length) {
+      o.push(`<div class="card"><h2>${t('lg.c.games')}</h2><div class="games">${res.games.map((g) => gameTile(g)).join('')}</div></div>`);
+    }
     o.push(`<div class="card"><h2>${t('lg.c.found')} <span class="meta">${about} · ${range}</span>
       <span class="btn-line end">${STANDALONE ? '' : `<button class="ghost" data-lg-watch="${esc(of)}">${t('lg.watch')}</button>`}
       ${res.user ? `<button class="ghost" data-lg-user="${esc(res.user)}">${t('lg.profileUser')}</button>` : `<button class="ghost" data-lg-ip="${esc(res.ip)}">${t('lg.profile')}</button>`}
-      <button class="ghost" data-lg-csv>${t('lg.csv')}</button></span></h2>${was}
+      ${csvButton()}</span></h2>${was}
       ${res.findings.map((f) => `<div class="lg-finding lv-${f.level}">
         <span class="lg-ficon">${icon[f.level] || '·'}</span>
         <div><b>${esc(msg(f.text))}</b><div class="meta">${t('lg.fix')} ${esc(msg(f.fix))}</div>

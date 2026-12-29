@@ -124,7 +124,7 @@
       <div id="planBox"></div>
     </div>
 
-    {% if role != 'viewer' %}<div class="card" id="dlCopies">
+    {% if role == 'operator' %}<div class="card" id="dlCopies">
       <h2 data-i18n="dl.copies">Export and backup</h2>
       <div class="btn-line">
         <button class="ghost" data-export="file" data-i18n="dl.exportFile"></button>
@@ -137,7 +137,7 @@
       <div id="dlCopiesOut" role="status"></div>
     </div>{% endif %}
 
-    {% if role != 'viewer' %}<div id="lastCard" class="card hidden">
+    {% if role == 'operator' %}<div id="lastCard" class="card hidden">
       <h2 data-i18n="un.title">Last change</h2>
       <div id="lastBody"></div>
     </div>{% endif %}
@@ -174,10 +174,10 @@
         </span>
         <span id="dlSays" class="meta" role="status"></span>
         <span class="dl-links"><button id="dlOff" class="link hidden"></button>
-          <button id="dlAll" class="link hidden"></button>{% if role != 'viewer' %}
+          <button id="dlAll" class="link hidden"></button>{% if role == 'operator' %}
           <button id="dlPick" class="link"></button>{% endif %}</span>
       </div>
-      {% if role != 'viewer' %}<div id="dlMove" class="dl-move hidden">
+      {% if role == 'operator' %}<div id="dlMove" class="dl-move hidden">
         <span id="dlPicked" class="dl-picked" role="status"></span>
         <button id="dlPickNone" class="link hidden" data-i18n="dl.pickNone"></button>
         <span class="dl-to"><label for="dlTo" data-i18n="dl.moveTo"></label>
@@ -282,7 +282,7 @@
         <span id="bkAt" class="meta end read-at"></span>
       <button id="bkReload" class="ghost" data-i18n="btn.reload">Reload</button>
       </div>
-      {% if role != 'viewer' %}<div class="note-line">
+      {% if role == 'operator' %}<div class="note-line">
         <input id="bkNowNote" type="text" maxlength="200" data-i18n-ph="dl.backupPh" data-i18n-title="dl.backupPh">
         <button id="bkNow" class="primary" data-i18n="dl.backupNow"></button>
       </div>
@@ -418,11 +418,11 @@
     <div class="toolbar">
       <h2><span data-i18n="tab.events"></span> {{ help('helpEvents') }}</h2>
       <span id="evMeta" class="meta"></span>
-      {% if role != 'viewer' %}<button id="plannedOpen" class="ghost" data-planned="open" aria-controls="plannedForm" aria-expanded="false" data-i18n="pw.open"></button>{% endif %}
+      {% if role == 'operator' %}<button id="plannedOpen" class="ghost" data-planned="open" aria-controls="plannedForm" aria-expanded="false" data-i18n="pw.open"></button>{% endif %}
       <span id="evAt" class="meta end read-at"></span>
       <button id="evReload" class="ghost" data-i18n="btn.reload">Reload</button>
     </div>
-    {% if role != 'viewer' %}<form id="plannedForm"></form>{% endif %}
+    {% if role == 'operator' %}<form id="plannedForm"></form>{% endif %}
     <p class="hint help-text hidden" id="helpEvents" data-i18n="events.help"></p>
   </div>
   <div class="card">
@@ -610,7 +610,7 @@
 </section>
 
 {# Settings > Users and API: for admins only, so the read-only page has none #}
-{% if role != 'viewer' %}
+{% if role == 'operator' %}
 <section class="panel" id="tab-users">
   <div class="card">
     <h2><span data-i18n="us.title">Users</span> {{ help('helpUsers') }}</h2>
@@ -624,10 +624,13 @@
       <div class="field"><label for="usPass" data-i18n="us.pass">Password</label>
         <input id="usPass" type="password" size="16" dir="ltr" autocomplete="new-password" required></div>
       <div class="field"><label for="usRole" data-i18n="us.role">Role</label>
-        <select id="usRole"><option value="viewer"></option><option value="logs"></option><option value="operator"></option></select></div>
+        <select id="usRole"><option value="support"></option><option value="viewer"></option><option value="logs"></option><option value="operator"></option></select></div>
       <button class="primary" id="usAdd" data-i18n="us.add">Add</button>
     </form>
     <p class="hint" id="usRoleHint"></p>
+    <h3 data-i18n="us.supportTitle">Support</h3>
+    <label class="check"><input id="usExport" type="checkbox">
+      <span data-i18n="us.supportExport"></span></label>
     <div id="usOut"></div>
   </div>
   <div class="card">
@@ -715,7 +718,7 @@
       <p class="hint help-text hidden" id="helpRefs" data-i18n-html="rf.help"></p>
       <div id="rfList"></div>
       <div id="rfAsk"></div>
-      {% if role != 'viewer' %}
+      {% if role == 'operator' %}
       <details class="pair" id="rfNew">
         <summary data-i18n="rf.addTitle">Add a reference server</summary>
         <form class="toolbar" id="rfForm" autocomplete="off">
@@ -733,7 +736,7 @@
       {% endif %}
       <div id="rfOut"></div>
     </div>
-    {% if role != 'viewer' %}
+    {% if role == 'operator' %}
     <div class="card" id="nmCard">
       <h2><span data-i18n="nm.title">User names</span> {{ help('helpNames') }}</h2>
       <p class="hint help-text hidden" id="helpNames" data-i18n-html="nm.help"></p>

@@ -50,6 +50,8 @@ LOGS_MAY = {("POST", "/api/activity/search"), ("POST", "/api/activity/export"),
             ("POST", "/api/activity/jobs/{job_id}/cancel"),
             ("POST", "/api/names/at"), ("POST", "/api/names/find"),
             ("POST", "/logout")}
+# Support reads what both of them do, and changes nothing either.
+SUPPORT_MAY = VIEWER_MAY | LOGS_MAY
 
 # What would change something, if the token were right. Others get {}.
 BODIES = {
@@ -61,6 +63,9 @@ BODIES = {
     "/api/events/note/remove": {"id": 7000},
     "/api/planned": {"minutes": 30, "reason": "a restart"},
     "/api/backups/restore/preview": {"name": "domains.txt.20260101-000000"},
+    "/api/destinations/hide": {"name": "always-fails.example.com"},
+    "/api/destinations/show": {"name": "always-fails.example.com"},
+    "/api/settings/users/support": {"export": False},
     "/api/settings/access/apply": {"allow_ips": ["127.0.0.0/8"]},
     "/api/settings/health": {"role": "dns"},
     "/api/settings/users/add": {"name": "ann", "role": "admin",
@@ -84,7 +89,8 @@ BODIES = {
 
 LOGS_PASSWORD = "the logs account's password"
 LOGS_HASH = auth.hash_password(LOGS_PASSWORD)
-ROLE_REFUSALS = (i18n.READ_ONLY, i18n.LOGS_ONLY, NOT_YOURS, OPERATOR_ONLY)
+ROLE_REFUSALS = (i18n.READ_ONLY, i18n.LOGS_ONLY, NOT_YOURS, OPERATOR_ONLY,
+                 i18n.SUPPORT_READS)
 
 
 def changing(app) -> list[tuple[str, str]]:
@@ -102,7 +108,7 @@ def changing(app) -> list[tuple[str, str]]:
 
 @pytest.fixture
 def everything_on(deployment, tmp_path):
-    """A config with all three accounts and every feature switched on, so
+    """A config with all four accounts and every feature switched on, so
     that no route refuses for another reason first."""
     p = pathlib.Path(deployment.config)
     text = p.read_text()
@@ -118,7 +124,10 @@ def everything_on(deployment, tmp_path):
     p.write_text(text)
     (deployment.backups / "domains.txt.20260101-000000").write_text("a.com\n")
     from smartdns_dash.config import load
-    return load(str(p))
+    from smartdns_dash.users import Users
+    cfg = load(str(p))
+    Users(cfg).do("add", "helper", LOGS_PASSWORD, "support")
+    return cfg
 
 
 @pytest.fixture
@@ -138,7 +147,7 @@ def sign_in(everything_on, monkeypatch):
         monkeypatch.setattr(AppState, name, idle)
     passwords = {"admin": "correct horse battery staple",
                  "viewer": "read only account password",
-                 "logs": LOGS_PASSWORD}
+                 "logs": LOGS_PASSWORD, "helper": LOGS_PASSWORD}
 
     class In:
         def __init__(self, user):
@@ -254,7 +263,8 @@ def declared(app) -> dict[tuple[str, str], str]:
 
 
 @pytest.mark.parametrize("user, may, role", [
-    ("viewer", VIEWER_MAY, "session"), ("logs", LOGS_MAY, "reader")])
+    ("viewer", VIEWER_MAY, ("session",)), ("logs", LOGS_MAY, ("reader",)),
+    ("helper", SUPPORT_MAY, ("session", "reader"))])
 def test_every_changing_route_refuses_the_accounts_it_is_not_for(
         sign_in, deployment, user, may, role):
     """With the right token, so that only the account is in the way."""
@@ -262,7 +272,7 @@ def test_every_changing_route_refuses_the_accounts_it_is_not_for(
         routes = [k for k in changing(c.app) if k not in NO_CSRF]
         assert set(routes) >= may
         says = declared(c.app)
-        assert {k for k in routes if says[k] in (role, "account")} | {
+        assert {k for k in routes if says[k] in (*role, "account")} | {
             ("POST", "/logout")} == may
         before = what_is(c, deployment.root)
         for method, path in routes:
@@ -361,6 +371,9 @@ READS_FIELDS = {
     "/api/settings/users/add": {"name": TEXT, "password": TEXT, "role": TEXT},
     "/api/settings/users/password": {"name": TEXT, "password": TEXT},
     "/api/settings/users/role": {"name": TEXT, "role": TEXT},
+    "/api/settings/users/support": {"export": YES},
+    "/api/destinations/hide": {"name": TEXT},
+    "/api/destinations/show": {"name": TEXT},
     "/api/settings/tokens/add": {"name": TEXT, "scopes": LIST,
                                  "sources": TEXT, "days": WHOLE},
     "/api/settings/tokens/extend": {"name": TEXT, "days": WHOLE},

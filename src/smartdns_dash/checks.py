@@ -1206,7 +1206,7 @@ def _counters(text: str, now: float) -> dict | None:
             "wait": float(total.get("recursion.time.avg", 0))}
 
 
-def _same_run(old: dict, new: dict) -> bool:
+def same_run(old: dict, new: dict) -> bool:
     """Has unbound been running since, with the same counters? They start
     again with it, and with its config read again."""
     try:
@@ -1258,7 +1258,7 @@ def unbound_stats(look: Look) -> Result:
     if now is None:
         return _failed("unbound-control", text, data=look.previous)
     looks = [x for x in look.previous.get("looks") or ()
-             if _same_run(x, now)]
+             if same_run(x, now)]
     # The newest that is old enough. After a break it may be very old: then
     # nothing is known of these ten minutes.
     old_enough = [x for x in looks

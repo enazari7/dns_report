@@ -671,13 +671,16 @@ def test_the_viewers_live_status_and_health_tile_carry_no_log_data(seeded):
                           .split("data: ", 1)[1].split("\n", 1)[0])
         assert "bytes" in full["activity"]
         # No status event leaves the stream but through status_frame: the
-        # first one of a stream, and the read-only account's copy of each
-        # one after (the others are the frames publish() made).
+        # first one of a stream, and the read-only accounts' copy of each
+        # one after, a viewer's and support's by the same function (the
+        # others are the frames publish() made).
         src = pathlib.Path(appmod.__file__).read_text()
         assert '_sse("status"' in src and src.count('_sse("status"') == 1
         assert src.count("yield status_frame(") == 1
         assert src.count("status_frame(state.status_cache,") == 1
-        assert src.count("status_frame(data, seen)") == 1
+        assert src.count("status_frame(data, f)") == 1
+        assert src.count("frame_for(seen)") == 1
+        assert src.count("frame_for(seen_named)") == 1
         tile = {"id": "activity", "level": "ok", "summary": {"en": "x"},
                 "details": [{"en": "Heartbeat 3 s ago; 14 fast days"}],
                 "problems": [{"severity": "warning", "detail": {"en": "y"},
@@ -1611,7 +1614,7 @@ def test_a_complaint_names_what_went_wrong_and_links_to_the_fix(tmp_path):
     assert by["dns_failed"]["names"][0]["name"] == "telemetry.example.net"
     assert r["rows_total"] == 5                    # not the one at -15 min
     assert r["totals"] == {"dns": 3, "ours": 1, "conn": 2, "failed": 3,
-                           "unused": 0}
+                           "conn_failed": 2, "unused": 0}
     assert [d[0] for d in r["dots"]] == [-300, -240, -200, -100, -60]
     # A site it never asked for in the window.
     r = views.complaint(base, CLIENT, at, 600, site="www.example.org")
@@ -1781,6 +1784,7 @@ def test_what_is_kept_follows_the_settings_while_nothing_records(
     """Recording off, or a capture that cannot open: days past keep_days
     still go, and the size limit still holds."""
     import asyncio
+    import fcntl
 
     from smartdns_dash.state import AppState
     now = time.time()
@@ -1806,6 +1810,10 @@ def test_what_is_kept_follows_the_settings_while_nothing_records(
         task.cancel()
     asyncio.run(once())
     assert kinds() == want
+    # Its thread may still be on the way out, and whoever comes while it has
+    # the lock leaves the tidying to it.
+    with open(os.path.join(base, ".housekeeping.lock")) as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
     # The recorder that cannot open its capture tidies before it ends.
     _fill(base, int(now) - 86400 * 300, n_ips=3)
     act_cfg.activity_enabled = True

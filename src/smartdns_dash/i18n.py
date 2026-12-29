@@ -176,6 +176,10 @@ READ_ONLY = M(
     "A viewer changes nothing. Sign in as an admin to make changes.",
     "این کاربر فقط مشاهده می‌کند. برای اعمال تغییر با حساب مدیر وارد شو.")
 
+SUPPORT_READS = M(
+    "A support account changes nothing. An admin has to do this.",
+    "حساب پشتیبانی چیزی را عوض نمی‌کند. این کار با مدیر است.")
+
 PEER_NOT_SET = M(
     "No second server is set up. See Settings.",
     "سرور دومی تنظیم نشده. بخش تنظیمات را ببین.")

@@ -706,6 +706,8 @@ class Writer:
         # rows for it are late too.
         self.frozen = ""
         self.written = {"dns": 0, "conn": 0}
+        # Told at each flush: {address: DNS answers} since the last one.
+        self.heard: Callable[[dict[str, int]], None] | None = None
         # How far the proxy's logs are read with what is in memory here:
         # {"live": ..., "back": ...}, or None if nobody says (add_conns).
         self.logs: dict | None = None
@@ -871,6 +873,11 @@ class Writer:
             self._conn = defaultdict(list)
             self._pending = 0
             logs = self.logs
+        if self.heard:
+            answers: dict[str, int] = {}
+            for (_, ip), counts in dns.items():
+                answers[ip] = answers.get(ip, 0) + counts.total()
+            self.heard(answers)
         state = None
         if logs is not None and logs != self._saved:
             self.seq += 1

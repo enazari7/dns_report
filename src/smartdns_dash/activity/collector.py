@@ -54,6 +54,7 @@ ends at once with EXIT_BUSY.
 from __future__ import annotations
 
 import collections
+import contextlib
 import errno
 import fcntl
 import json
@@ -69,7 +70,7 @@ from .. import __version__
 from ..config import Config
 from ..sources import domains as dom
 from ..sources import sniproxy_log as slog
-from . import interfaces, search, store
+from . import interfaces, lately, search, store
 from .capture import (
     CARDS_MAX,
     TOO_MANY,
@@ -415,6 +416,8 @@ class Collector:
         # What was left out of what is read back, for a while.
         self.left: list[dict] = []
         self._left_lock = threading.Lock()
+        self.lately = lately.Lately(self.base)
+        self.writer.heard = lambda n: self.lately.note(n, self.clock())
         self._note_lock = threading.Lock()
         # The days it writes to meanwhile.
         self._back_days: set[str] = set()
@@ -727,6 +730,9 @@ class Collector:
         """What came since the last time, to the disk."""
         self._flush()
         now = self.clock()
+        if not self.capped:
+            with contextlib.suppress(OSError):
+                self.lately.write(now)      # if a page is open
         # A minute late: the last answers of the hour are in it by then. An
         # hour that is still read back is merged when that is done, once.
         before, back = int(now - 60) // 3600, self.tail.back_ts()

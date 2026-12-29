@@ -120,6 +120,7 @@ def test_failing_destinations_are_recent_and_worst_first(tmp_path):
 
 def test_without_history_the_failures_come_from_memory(cfg):
     cfg.history_enabled = False
+    cfg.overview_failing_least = 2
     state = AppState(cfg)
     state.feed.extend([connection("a.example.com", True),
                        connection("a.example.com", False),
@@ -127,7 +128,8 @@ def test_without_history_the_failures_come_from_memory(cfg):
                        connection("a.example.com", True, ts=time.time() - 7200),
                        {**connection("", False), "unused": True}])
     d = state.overview()
-    assert d["failing"] == [{"sni": "a.example.com", "conns": 2, "problems": 1}]
+    assert d["failing"] == [{"sni": "a.example.com", "conns": 2,
+                             "problems": 1, "clients": 0}]
     assert (d["proxy"]["conns"], d["proxy"]["problems"]) == (3, 1)
 
 
@@ -242,10 +244,10 @@ def test_every_id_the_logs_account_page_asks_for_exists():
     wanted = set(re.findall(r"\$\('([\w-]+)'\)", script))
     assert len(wanted) > 30
     assert wanted - have == set()
-    # The shared formatter, the users' names and what moves first, then the
-    # Logs place: nothing of the dashboard's own.
+    # The shared formatter, the users' names, the search box and what moves
+    # first, then the Logs place: nothing of the dashboard's own.
     assert re.findall(r'src="[^"]*/static/(\w+)\.js', page) == [
-        "common", "names", "motion", "logs"]
+        "common", "names", "search", "motion", "logs"]
     assert '{% include "_head.html" %}' in page
     assert '{% include "_logs.html" %}' in page
     index = (PACKAGE / "templates" / "index.html").read_text(
@@ -273,7 +275,7 @@ def test_every_link_into_logs_is_a_route_the_place_follows():
     assert "ipCell(r.client_ip, NOW)" in js["app.js"]     # blocked ports
     assert "logsLink('domain'" in js["app.js"]            # Investigate
     assert "auditAgain(a)" in js["app.js"]                # History
-    assert "goto: 'logs'" in js["overview.js"]        # Overview
+    assert "goto = 'logs'" in js["overview.js"]       # Overview
     assert "words.more && !READONLY" in js["health.js"]   # Health
 
 
@@ -334,7 +336,7 @@ def test_the_home_screen_app_opens_the_dashboard(client):
 def test_no_shipped_script_or_style_names_an_external_origin():
     files = [p for p in (PACKAGE / "static").iterdir()
              if p.suffix in (".js", ".css", ".webmanifest")]
-    assert len(files) == 17             # names.js too, since 1.13.0
+    assert len(files) == 19             # search.js and games.js: 1.15.0
     for p in files:
         body = p.read_text(encoding="utf-8").replace(
             "https://api.telegram.org", "")     # a configured notifier target

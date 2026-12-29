@@ -529,7 +529,32 @@ def test_the_page_may_grow_so_that_the_sidebar_can_stay():
     for selectors, rules in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
         if re.search(r"(^|,)\s*(html|body)\b[^ ,]*\s*(,|$)", selectors.strip()):
             assert not re.search(r"(^|[;\s])height\s*:", rules), selectors
-    assert re.search(r"\.side\s*\{[^}]*position:\s*sticky", css)
+    # The menu with the numbers and states under it.
+    assert re.search(r"\.left\s*\{[^}]*position:\s*sticky", css)
+
+
+def test_the_small_controls_are_the_last_row_of_the_menu():
+    """Under the numbers and the states on a wide screen; on a phone they are
+    in the drawer, so they stay inside the menu in the page itself."""
+    import pathlib
+
+    import smartdns_dash
+
+    here = pathlib.Path(smartdns_dash.__file__).parent
+    css = (here / "static" / "style.css").read_text("utf-8")
+    wide = css[css.index(".now-side {"):]
+    wide = wide[wide.index("@media (min-width: 821px) {"):]
+    wide = wide[:wide.index("\n}\n")]
+    # Its children are then in one column with the numbers and the states.
+    assert re.search(r"\.side \{ display: contents; \}", wide)
+    order = {n: int(re.search(re.escape(n) + r" \{ order: (\d+);", wide)[1])
+             for n in (".now-side", ".side-foot")}
+    assert 0 < order[".now-side"] < order[".side-foot"]
+    html = (here / "templates" / "index.html").read_text("utf-8")
+    menu = html[html.index('id="side"'):html.index("</aside>")]
+    assert "side-tools" in menu and 'id="nums"' not in menu
+    now = html[html.index('class="now-side"'):]
+    assert now.index('id="nums"') < now.index('id="strip"')
 
 
 def test_metrics_without_a_token_refuse_every_request(deployment):
