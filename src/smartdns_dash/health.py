@@ -9,9 +9,12 @@ deciding again.
 
 from __future__ import annotations
 
-from .alerts import Finding
+from .alerts import HERE_ONLY, Finding
 
 WINDOW_MINUTES = 15
+# Problems, but not of this server: a slow place outside, a user's broken
+# device, a game whose servers are down. They are listed, and make no level.
+NOT_OURS = HERE_ONLY | {"health:ping"}
 
 # What each level means to a reader:
 #   ok    nothing wrong that we can see
@@ -44,9 +47,8 @@ def assess(findings: list[Finding], rate: dict, proxy_unit: str) -> dict:
     if level == "ok" and not rate.get("conns"):
         level = "idle"
     return {
-        # A slow place outside is a problem, but not one of this server.
         "server": {"level": _level([f for f in server
-                                    if f.fingerprint != "health:ping"]),
+                                    if f.fingerprint not in NOT_OURS]),
                    "findings": _public(server)},
         "proxy": {"level": level, "findings": _public(proxy),
                   "conns": rate.get("conns") or 0,
@@ -57,13 +59,14 @@ def assess(findings: list[Finding], rate: dict, proxy_unit: str) -> dict:
 
 def verdict(overview: dict) -> dict:
     """An overview in a few words, the way the strip on every page shows it:
-    the two levels, and how bad the worst current problem is. A slow place
-    outside is listed, but is not a problem of this server's: like in
-    assess(), it does not make the level."""
+    the two levels, and how bad the worst current problem is. What is not
+    this server's (NOT_OURS) does not make the level, like in assess(). It is
+    given to other systems: without what only the dashboard shows."""
     problems = [f for part in ("server", "proxy")
-                for f in overview[part]["findings"] if f["severity"] != "info"]
+                for f in overview[part]["findings"] if f["severity"] != "info"
+                and f["id"] not in HERE_ONLY]
     levels = {_LEVEL.get(f["severity"], "ok") for f in problems
-              if f["id"] != "health:ping"}
+              if f["id"] not in NOT_OURS}
     return {
         "level": next((lv for lv in ("bad", "warn") if lv in levels), "ok"),
         "server": overview["server"]["level"],

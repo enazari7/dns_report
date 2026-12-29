@@ -176,6 +176,8 @@ READ_ONLY = M(
     "A viewer changes nothing. Sign in as an admin to make changes.",
     "این کاربر فقط مشاهده می‌کند. برای اعمال تغییر با حساب مدیر وارد شو.")
 
+NO_EXPORT = M("An admin has switched the CSV off for support.",
+              "مدیر خروجی CSV را برای پشتیبانی خاموش کرده است.")
 SUPPORT_READS = M(
     "A support account changes nothing. An admin has to do this.",
     "حساب پشتیبانی چیزی را عوض نمی‌کند. این کار با مدیر است.")

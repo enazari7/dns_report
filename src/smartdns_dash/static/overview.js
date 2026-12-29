@@ -83,6 +83,8 @@ function ovSince(id) {
 const ovWarnsOnly = (list) => list.length > 0 && !list.some((f) => f.severity === 'critical');
 
 /** The three answers: {level, icon, label, word, sub}. */
+/* Problems, but none of this server: health.py, NOT_OURS. */
+const OV_NOT_OURS = new Set(['usage:unusual', 'health:games', 'health:ping']);
 function ovAnswers() {
   const blank = (label) => (OV_ERROR ? { level: 'unknown', label, word: t('ov.unknown'), sub: OV_ERROR }
     : { level: 'unknown', label, word: t('ov.loading'), sub: '' });
@@ -94,7 +96,7 @@ function ovAnswers() {
   else if (s.level === 'warn') server.word = t('ov.serverWarn');
   else server.word = t('ov.serverOk');
   server.sub = s.level === 'ok' ? t('ov.serverOkSub')
-    : s.findings.filter((f) => f.severity !== 'info').map((f) => subjectOf(f.id, f.subject)).join(LIST_COMMA());
+    : s.findings.filter((f) => f.severity !== 'info' && !OV_NOT_OURS.has(f.id)).map((f) => subjectOf(f.id, f.subject)).join(LIST_COMMA());
 
   const proxy = { level: p.level, label: t('ov.proxy') };
   if (p.level === 'bad') proxy.word = t('ov.proxyBad');
@@ -311,9 +313,11 @@ function drawProblems() {
   $('ovNowTitle').textContent = t(title);
   patch($('ovProblems'), !OV ? stateHtml(OV_ERROR ? 'error' : 'loading', OV_ERROR || t('ov.loading'), 2)
     : ovLost() ? `<div class="problem-row lv-unknown">${icon('unknown')}<div><strong>${t('ov.unreachable')}</strong></div></div>`
-    : list.length ? list.map((f) => problemRow(f, ovSince(f.id))).join('')
+    : list.length ? list.map((f) => problemRow(f, ovSince(f.id), f.id === 'usage:unusual' ? `<button class="link" data-ov-unusual>${t('ov.open')}</button>` : '')).join('')
     : nothingWrong());
 }
+
+$('ovProblems').addEventListener('click', (e) => { if (e.target.closest('[data-ov-unusual]')) showTab('unusual'); });
 
 /* The worst few, so that the games below fit on a laptop's screen; the rest
  * one click away. */

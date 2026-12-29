@@ -412,6 +412,142 @@
   </div>
 </section>
 
+<section class="panel" id="tab-usage">
+  <div class="card">
+    <div class="toolbar">
+      <h2><span data-i18n="tab.usage"></span> {{ help('helpUsage') }}</h2>
+      <div class="field">
+        <label for="uqHours" data-i18n="traffic.window">Window</label>
+        <select id="uqHours">
+          <option value="1" data-i18n="win.h1"></option>
+          <option value="6" data-i18n="win.h6"></option>
+          <option value="24" selected data-i18n="win.h24"></option>
+          <option value="168" data-i18n="win.d7"></option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="uqFind" data-i18n="uq.find"></label>
+        <input id="uqFind" type="search" size="18" dir="ltr" autocomplete="off" spellcheck="false">
+      </div>
+      <span id="uqCount" class="meta"></span>
+      <span id="uqAt" class="meta end read-at"></span>
+      {% if role != 'viewer' %}<button id="uqCsv" class="ghost" data-i18n="uq.csv"></button>{% endif %}
+      <button id="uqReload" class="ghost" data-i18n="btn.reload">Reload</button>
+    </div>
+    <p class="hint help-text hidden" id="helpUsage" data-i18n="uq.help"></p>
+    <div id="uqNote"></div>
+    <div id="uqOut" class="bad-text" role="alert"></div>
+  </div>
+  <div class="grid2">
+    <div class="card">
+      <h2 data-i18n="uq.spread"></h2>
+      <p class="hint" data-i18n="uq.spreadHint"></p>
+      <div id="uqSpread"></div>
+    </div>
+    <div class="card">
+      <h2 data-i18n="uq.whatIf"></h2>
+      <p class="hint" data-i18n="uq.whatIfHint"></p>
+      <form class="toolbar uq-if" id="uqIf">
+        <div class="field"><label for="uqLimit" data-i18n="uq.limit"></label>
+          <input id="uqLimit" type="number" min="1" max="1000000000" value="300" dir="ltr" inputmode="numeric" required>
+          <select id="uqPer" data-i18n-title="uq.whatIf"><option value="minute" data-i18n="uq.inMinute"></option><option value="hour" data-i18n="uq.inHour"></option><option value="day" data-i18n="uq.inDay"></option></select></div>
+        <button data-i18n="uq.count"></button>
+      </form>
+      <div id="uqWhat" role="status"></div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="scroll"><table class="t uq-t"><thead id="uqHead"></thead><tbody id="uqBody"></tbody></table></div>
+  </div>
+</section>
+
+<section class="panel" id="tab-groups">
+  <div class="card">
+    <div class="toolbar">
+      <h2><span data-i18n="gu.what"></span> {{ help('helpUseGroups') }}</h2>
+      <div class="field">
+        <label for="guHours" data-i18n="traffic.window">Window</label>
+        <select id="guHours">
+          <option value="1" data-i18n="win.h1"></option>
+          <option value="6" data-i18n="win.h6"></option>
+          <option value="24" selected data-i18n="win.h24"></option>
+          <option value="168" data-i18n="win.d7"></option>
+          <option value="336" data-i18n="win.d14"></option>
+        </select>
+      </div>
+      <span id="guAt" class="meta end read-at"></span>
+      <button id="guReload" class="ghost" data-i18n="btn.reload">Reload</button>
+    </div>
+    <p class="hint help-text hidden" id="helpUseGroups" data-i18n="gu.help"></p>
+    <div id="guKinds"></div>
+  </div>
+  <div class="card">
+    <h2 data-i18n="gu.chart"></h2>
+    <div id="guChart"></div>
+  </div>
+  <div class="card hidden" id="guOne"></div>
+  <div class="card">
+    <div id="guNote" role="status"></div>
+    <div class="scroll"><table class="t gu-t"><thead><tr>
+      <th data-i18n="gu.group"></th><th class="num" data-i18n="gu.share"></th><th class="num" data-i18n="traffic.fromOrigin"></th><th class="num" data-i18n="traffic.toOrigin"></th>
+      <th class="num" data-i18n="col.conns"></th><th class="num" id="guUsersHead"></th><th data-i18n="gu.kind"></th>
+    </tr></thead><tbody id="guBody"></tbody></table></div>
+  </div>
+</section>
+
+<section class="panel" id="tab-unusual">
+  <div class="card">
+    <div class="toolbar">
+      <h2><span data-i18n="tab.unusual"></span> {{ help('helpUnusual') }}</h2>
+      <span id="uuAt" class="meta end read-at"></span>
+      <button id="uuReload" class="ghost" data-i18n="btn.reload">Reload</button>
+    </div>
+    <p class="hint" data-i18n="uu.only"></p>
+    <p class="hint help-text hidden" id="helpUnusual" data-i18n="uu.help"></p>
+    <h3 data-i18n="uu.now"></h3>
+    <div id="uuNow"></div>
+    <div id="uuOut" class="bad-text" role="alert"></div>
+  </div>
+  <div class="card hidden" id="uuNoneCard">
+    <h2 data-i18n="uu.nobody"></h2>
+    <p class="hint" data-i18n="uu.nobodyHint"></p>
+    <div id="uuNone"></div>
+  </div>
+  <div class="card hidden" id="uuEndedCard">
+    <h2 data-i18n="uu.ended"></h2>
+    <div id="uuEnded"></div>
+  </div>
+  <div class="card hidden" id="uuKnownCard">
+    <h2 data-i18n="uu.known"></h2>
+    <div id="uuKnown"></div>
+  </div>
+  <div class="card">
+    <h2 data-i18n="uu.limits"></h2>
+    <div id="uuLimits"></div>
+    <p class="hint" data-i18n="uu.limitsHint"></p>
+  </div>
+</section>
+
+<section class="panel" id="tab-missing">
+  <div class="card">
+    <div class="toolbar">
+      <h2><span data-i18n="tab.missing"></span> {{ help('helpMissing') }}</h2>
+      <span id="mmMeta" class="meta"></span>
+      <span id="mmAt" class="meta end read-at"></span>
+      {% if role == 'operator' %}<button id="mmLook" class="ghost" data-i18n="mm.look"></button>{% endif %}
+      <button id="mmReload" class="ghost" data-i18n="btn.reload">Reload</button>
+    </div>
+    <p class="hint" data-i18n="mm.cannot"></p>
+    <p class="hint help-text hidden" id="helpMissing" data-i18n="mm.help"></p>
+    <div id="mmSaid"></div>
+    <div id="mmBody"></div>
+  </div>
+  <div class="card hidden" id="mmNotCard">
+    <h2 data-i18n="mm.not"></h2>
+    <ul id="mmNot" class="mm-not"></ul>
+  </div>
+</section>
+
 <!-- ================= EVENTS ================= -->
 <section class="panel" id="tab-events">
   <div class="card">
@@ -606,6 +742,30 @@
       <button id="pgReset" class="ghost hidden" data-i18n="set.discard">Discard</button>
     </div>
     <div id="pgOut"></div>
+  </div>
+  <div class="card" id="setTests">
+    <h2><span data-i18n="gt.title"></span> {{ help('helpGameTests') }}</h2>
+    <p class="hint help-text hidden" id="helpGameTests" data-i18n="gt.help"></p>
+    <p class="hint" id="gtEvery"></p>
+    <div id="gtList"></div>
+    {% if role == 'operator' %}<h3 data-i18n="gt.addTitle"></h3>
+    <form id="gtForm" autocomplete="off">
+      <div class="form">
+        <label for="gtGroup" data-i18n="gt.group"></label>
+        <div><select id="gtGroup"></select><div id="gtNames"></div></div>
+        <label for="gtName" data-i18n="gt.name"></label>
+        <input id="gtName" type="text" dir="ltr" maxlength="253" autocapitalize="none" spellcheck="false" required>
+        <label for="gtLabel" data-i18n="gt.label"></label>
+        <input id="gtLabel" type="text" maxlength="40" data-i18n-ph="gt.labelPh">
+        <label for="gtKind" data-i18n="gt.kind"></label>
+        <select id="gtKind"><option value="tls" data-i18n="gt.tls"></option><option value="tcp" data-i18n="gt.tcp"></option></select>
+        <label for="gtPort" data-i18n="gt.port"></label>
+        <input id="gtPort" type="number" min="1" max="65535" value="443" dir="ltr" required>
+      </div>
+      <div class="btn-line"><button type="button" id="gtTry" class="ghost" data-i18n="gt.try"></button>
+        <button id="gtAdd" class="primary" data-i18n="gt.add"></button></div>
+    </form>
+    <div id="gtOut" role="status"></div>{% endif %}
   </div>
 </section>
 

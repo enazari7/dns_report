@@ -70,7 +70,7 @@ from .. import __version__
 from ..config import Config
 from ..sources import domains as dom
 from ..sources import sniproxy_log as slog
-from . import interfaces, lately, search, store
+from . import interfaces, lately, search, store, unusual
 from .capture import (
     CARDS_MAX,
     TOO_MANY,
@@ -417,7 +417,8 @@ class Collector:
         self.left: list[dict] = []
         self._left_lock = threading.Lock()
         self.lately = lately.Lately(self.base)
-        self.writer.heard = lambda n: self.lately.note(n, self.clock())
+        self.unusual = unusual.Watcher(self.base, cfg.unusual, clock())
+        self.writer.heard = self._heard
         self._note_lock = threading.Lock()
         # The days it writes to meanwhile.
         self._back_days: set[str] = set()
@@ -581,6 +582,8 @@ class Collector:
         if self.capped:
             self.not_kept += 1
             return
+        if a.size >= self.unusual.from_bytes or a.qtype == unusual.ANY:
+            self.unusual.note(a.client, a.name, a.qtype, a.size)
         proxied = a.ours or (a.rcode == 0 and self.listed(a.name))
         self.writer.add_dns(sec, a.client, a.name, a.qtype, a.rcode,
                             proxied)
@@ -711,6 +714,15 @@ class Collector:
                                   else self.clock()}
         else:
             self.trouble.pop(what, None)
+
+    def _heard(self, dns: dict) -> None:
+        """What is about to be written, once a minute."""
+        now = self.clock()
+        answers: dict[str, int] = {}
+        for (_hour, ip), of in dns.items():
+            answers[ip] = answers.get(ip, 0) + of.total()
+        self.lately.note(answers, now)
+        self._try("unusual", lambda: self.unusual.minute(dns, now))
 
     def _flush(self) -> None:
         at = self.clock()

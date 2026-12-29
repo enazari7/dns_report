@@ -624,6 +624,123 @@ yet. Nothing else is.
 
 ---
 
+## Use, quality and the list (since 1.16.0)
+
+All of this reads and shows. Nothing limits, blocks or changes what a user gets, and the domain
+list changes only through its own guarded routes. A row about an address has `client_ip`; where
+names are set up and this account may see them, a row has `user` and, if there is one, `shown`,
+instead. What was asked for goes in the body: a user's name is never part of an address. These
+answers are worked out one at a time at the lowest priority and kept for a minute; one that
+takes more than 60 seconds is a 503.
+
+### `POST /api/usage/table` — session, CSRF
+
+`{"hours": 24, "sort": "n", "down": true, "q": ""}`: the DNS queries of each user or address.
+`hours` 1, 6, 24 or 168; `sort` `n`, `failed`, `nx`, `minute`, `hour` or `day`; `q` a part of the
+name or address. Returns `{hours, t0, ts, enabled, since, rows, found, unsure, by_user, spread,
+big, notes}`. A row: `n`, `failed` (SERVFAIL, REFUSED), `nx` (no such name), and the busiest
+`minute`, `hour` and `day` with `minute_at`, `hour_at`, `day_at`. Of the
+minutes with fewer than `big` (20) only the busiest of each hour is kept, and the hour's sum. At most 200 rows; `found` says
+how many there are. `spread`: `{of, minute, hour, day}`, each `{median, p95, p99, most}`.
+`unsure`: queries of which it is not certain whose they were.
+
+Counted are the DNS answers that left this server over UDP, those from the cache included. Not
+counted: DNS over TCP, and what was not answered.
+
+### `POST /api/usage/what-if` — session, CSRF
+
+`{"per": "minute", "limit": 300}` (`minute`, `hour` or `day`): who would have been over it in the last 7
+days. `{per, limit, of, over, times, queries, who, t0, ts, since}`; of `who` `times`, `most`, `most_at`
+and `above`. It only counts. A limit per minute below 20 is a 400.
+
+### `POST /api/usage/one` — account, CSRF
+
+`{"client_ip": "192.0.2.7", "hours": 24}` or `{"user": "...", "hours": 24}`: this one's hours beside the
+others': `hours: [{at, n, failed, nx, minute, of, median, p95}]` and the sums.
+
+### `POST /api/usage/export` — reader, CSRF
+
+The whole table as CSV, for whoever may take one out of the Logs. In the audit log.
+
+### `GET /api/unusual` — session
+
+`{ts, enabled, recording, at, fresh, on, ended, known, limits}`. An entry of `on`: `{client_ip, kind,
+since, last, most, now}`; `kind` is `flood`, `nx`, `tunnel` or `large`, and `most` and
+`now` are the evidence in numbers. The domain in it is left out for a viewer. `ended`: of the last
+days. `known`: `{client_ip, by, at, now}`.
+
+### `POST /api/unusual/known` — operator, CSRF
+
+`{"client_ip": "192.0.2.7"}`: known, leave it out of the list and of the first page.
+
+### `POST /api/unusual/not-known` — operator, CSRF
+
+The same body; takes that back.
+
+### `POST /api/unusual/unknown` — session, CSRF
+
+The addresses that no user was known for in the last 24 hours, and how much they asked. 409
+where no names are set up, or this account may not see them.
+
+### `GET /api/groups/use?hours=` — session
+
+`hours` 1, 6, 24, 168 or 336. `{hours, bucket_seconds, groups: [{group, from_origin, to_origin, conns}],
+total, series: {group: [[time, bytes], ...]}, rest, down, kinds, users}`. `group` empty: the names
+without one. `series` has the five biggest groups, and `rest` is the sum of the others. `kinds`: `{group: "game" | "download" | "other"}`.
+
+### `GET /api/groups/users?hours=` — session
+
+`{groups: {group: users}, all, unsure, hours, by_user}`, of 7 days at most.
+
+### `GET /api/groups/open?group=&hours=` — session
+
+One group: its biggest names, and its biggest users in the last 24 hours at most.
+
+### `POST /api/groups/kind` — operator, CSRF
+
+`{"group": "codm", "kind": "game"}`; an empty `kind` takes it back. The domain list is not touched.
+
+### `GET /api/tests` — session
+
+`{ts, minutes, most, tests: [{id, label, sni, port, kind, group, listed, state, since, ts, failed,
+place, why, ms, steps}]}`. `state`: `waiting`, `ok`, `once` (failed once) or `down` (twice in a row, until two
+successes); `failed`: `dns`, `proxy` or `far`.
+
+### `GET /api/tests/names?group=` — operator
+
+The busiest names of a group in the last days, to choose from.
+
+### `POST /api/tests/try` — operator, CSRF
+
+`{"label", "name", "port": 443, "kind": "tls" | "tcp"}`: once, now; nothing is kept. `{ok, failed, place,
+why, group, steps: {dns, proxy, far}}`, in milliseconds. One at a time, otherwise 429.
+
+### `POST /api/tests/add` — operator, CSRF
+
+The same body. At most 12, and only names that are on the domain list.
+
+### `POST /api/tests/remove` — operator, CSRF
+
+`{"id": "..."}`
+
+### `GET /api/missing` — session
+
+Names that may be missing from the list: `{ts, recording, at, days, by_user, found, names: [{name,
+users, asked, days, groups, under, beside, why, address}], broader: [{name, group, covers, root}],
+not_this: [{name, by, at}]}`. `address`: whether the name gets one now.
+
+### `POST /api/missing/look` — operator, CSRF
+
+Looks again now. `{}`
+
+### `POST /api/missing/not-this` — operator, CSRF
+
+`{"name": "api.example.com"}`: it is not suggested any more.
+
+### `POST /api/missing/maybe-this` — operator, CSRF
+
+Takes that back.
+
 ## History, charts, events, audit
 
 ### `GET /api/history` — session

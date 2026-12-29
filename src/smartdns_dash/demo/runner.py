@@ -18,6 +18,7 @@ import time
 from .. import __version__, auth, updater
 from ..config import load
 from ..sources import domains as dom
+from . import use
 from .stubs import PEER_HOST, PROGRAMS
 from .world import (
     DOMAINS_TXT,
@@ -351,6 +352,8 @@ class Demo:
             names = Names(cfg)
             names.set(names.wanted(PANEL, secrets.token_urlsafe(32)), USER)
             names.step()        # so that the first page has them
+            use.seed_choices(cfg, store, USER, self.trouble)
+            use.seed_missing(cfg, names)
         finally:
             store.close()
             outbound.ask = real
@@ -482,6 +485,7 @@ async def _record_once(cfg, w, rng, started: float, last: int | None,
 
     from ..activity import collector as coll
     from ..activity import store
+    from .use import write_unusual
     from .world import DIRECT, HOSTS, client_ip
 
     now = time.time()
@@ -505,6 +509,7 @@ async def _record_once(cfg, w, rng, started: float, last: int | None,
         for kind, args in events:
             (w.add_dns if kind == "dns" else w.add_conn)(*args)
         w.flush()
+        write_unusual(cfg.activity_dir, started)
     await asyncio.get_running_loop().run_in_executor(one, write)
     coll.write_file(cfg, {
         "pid": os.getpid(), "started": started, "updated": now,
@@ -519,7 +524,7 @@ async def _record_once(cfg, w, rng, started: float, last: int | None,
 
 def run(port: int | None = None, clients: int = 12, rate: float = 8.0,
         trouble: bool = False) -> int:
-    from .. import outbound, ping, preflight, resources, update
+    from .. import gametests, outbound, ping, preflight, resources, update
     from ..__main__ import main
     from ..sources import dnsdist
     from .world import NetworkCards
@@ -547,6 +552,7 @@ def run(port: int | None = None, clients: int = 12, rate: float = 8.0,
         from ..state import AppState
         AppState._run_collector = demo_recorder
         ping.Prober.probe, ping.Prober._resolve = demo_probe, demo_resolve
+        gametests.Runner.once = use.demo_test
         outbound.ask = demo.ask
         # The pretend systemd-run updates any copy, because it updates none.
         update.unavailable = lambda: None

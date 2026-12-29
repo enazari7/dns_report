@@ -44,11 +44,15 @@ VIEWER_MAY = {("POST", "/api/health/run"), ("POST", "/api/probe"),
               # Who had an address: it reads, and answers for each role.
               ("POST", "/api/names/at"), ("POST", "/api/names/find"),
               ("POST", "/api/names/traffic"), ("POST", "/api/names/clients"),
+              # How much each user or address asks: counted, nothing changed.
+              ("POST", "/api/usage/table"), ("POST", "/api/usage/what-if"),
+              ("POST", "/api/usage/one"), ("POST", "/api/unusual/unknown"),
               ("POST", "/logout")}
 # The logs account searches; how the log is kept is the operator's.
 LOGS_MAY = {("POST", "/api/activity/search"), ("POST", "/api/activity/export"),
             ("POST", "/api/activity/jobs/{job_id}/cancel"),
             ("POST", "/api/names/at"), ("POST", "/api/names/find"),
+            ("POST", "/api/usage/one"), ("POST", "/api/usage/export"),
             ("POST", "/logout")}
 # Support reads what both of them do, and changes nothing either.
 SUPPORT_MAY = VIEWER_MAY | LOGS_MAY
@@ -65,6 +69,8 @@ BODIES = {
     "/api/backups/restore/preview": {"name": "domains.txt.20260101-000000"},
     "/api/destinations/hide": {"name": "always-fails.example.com"},
     "/api/destinations/show": {"name": "always-fails.example.com"},
+    "/api/unusual/known": {"client_ip": "198.51.100.20"},
+    "/api/unusual/not-known": {"client_ip": "198.51.100.20"},
     "/api/settings/users/support": {"export": False},
     "/api/settings/access/apply": {"allow_ips": ["127.0.0.0/8"]},
     "/api/settings/health": {"role": "dns"},
@@ -85,6 +91,8 @@ BODIES = {
                                "max_share": 0, "at_limit": "stop"},
     "/api/activity/search": {"view": "ip", "ip": "198.51.100.20"},
     "/api/activity/export": {"ip": "198.51.100.20"},
+    "/api/usage/one": {"client_ip": "198.51.100.20"},
+    "/api/usage/what-if": {"per": "hour", "limit": 100},
 }
 
 LOGS_PASSWORD = "the logs account's password"
@@ -385,6 +393,21 @@ READS_FIELDS = {
     "/api/names/find": {"user": TEXT, "days": NUMBER},
     "/api/names/traffic": {"user": TEXT, "hours": NUMBER},
     "/api/names/clients": {"client_ip": TEXT, "hours": NUMBER},
+    **dict.fromkeys(("/api/usage/table", "/api/usage/export"), {
+        "hours": WHOLE, "sort": TEXT, "down": YES, "q": TEXT}),
+    "/api/usage/what-if": {"per": TEXT, "limit": NUMBER},
+    "/api/usage/one": {"user": TEXT, "client_ip": TEXT, "hours": WHOLE},
+    "/api/unusual/unknown": {}, "/api/unusual/known": {"client_ip": TEXT},
+    "/api/unusual/not-known": {"client_ip": TEXT},
+    "/api/groups/kind": {"group": TEXT, "kind": TEXT},
+    "/api/tests/try": {"label": TEXT, "name": TEXT, "port": NUMBER,
+                       "kind": TEXT},
+    "/api/tests/add": {"label": TEXT, "name": TEXT, "port": NUMBER,
+                       "kind": TEXT},
+    "/api/tests/remove": {"id": TEXT},
+    "/api/missing/look": {},
+    "/api/missing/not-this": {"name": TEXT},
+    "/api/missing/maybe-this": {"name": TEXT},
     **{f"/api/settings/names/{what}": {"url": TEXT, "token": TEXT,
                                        "pin": TEXT}
        for what in ("test", "set")},
@@ -415,7 +438,7 @@ NEVER = ("\ud800", ["\ud800"], {"\ud800": 1}, float("nan"), float("inf"),
          [{"slot": 1, "host": "192.0.2.9", "ok_ms": float("nan")}])
 
 
-@pytest.mark.parametrize("part", range(5))
+@pytest.mark.parametrize("part", range(8))
 def test_a_field_of_the_wrong_type_is_an_answer_and_never_an_error(
         sign_in, monkeypatch, part):
     """Whatever stands in a field: an answer below 500. What is of another
@@ -453,7 +476,7 @@ def test_a_field_of_the_wrong_type_is_an_answer_and_never_an_error(
                 return f"{r.status_code}, {len(now) - len(before)} rows"
             return None
 
-        for path in sorted(READS_FIELDS)[part::5]:
+        for path in sorted(READS_FIELDS)[part::8]:
             fields = READS_FIELDS[path]
             tries = [({**BODIES.get(path, {}), f: v}, v in NEVER or
                       not isinstance(v, kinds)

@@ -22,6 +22,7 @@ opposite, flip ``TX_IS_FROM_ORIGIN`` below and nothing else changes.
 
 from __future__ import annotations
 
+import collections
 import contextlib
 import errno
 import gzip
@@ -36,6 +37,23 @@ from collections.abc import Callable, Iterable, Iterator
 from datetime import datetime
 
 TX_IS_FROM_ORIGIN = True
+
+# Where the dashboard's own tests of the games come from (gametests.py): an
+# address that only this machine can use, and that nothing else does. Their
+# lines are nobody's traffic and are dropped as they are read.
+TEST_CLIENT = "127.71.84.1"
+# {port it came from: did the proxy connect to the destination?}
+tested: collections.OrderedDict[int, bool] = collections.OrderedDict()
+
+
+def _of_a_test(rec: dict) -> bool:
+    if rec.get("client_ip") != TEST_CLIENT:
+        return False
+    tested[rec["client_port"]] = not rec["origin_failed"]
+    while len(tested) > 50:
+        with contextlib.suppress(KeyError):
+            tested.popitem(last=False)
+    return True
 
 # The byte fields appear as "4363/4363" (written/total). Accept a bare number
 # too, in case a build emits only one value.
@@ -625,7 +643,8 @@ class Tailer:
             if rec is None:
                 self.lines_unparsed += 1
                 continue
-            out.append(rec)
+            if not _of_a_test(rec):
+                out.append(rec)
         return out, rest
 
     def _take(self, f: _File, chunk: bytes) -> list[dict]:
@@ -803,7 +822,7 @@ class Tailer:
             if len(out) >= n:
                 break
             rec = parse_line(line, source=self.label)
-            if rec:
+            if rec and rec["client_ip"] != TEST_CLIENT:
                 out.append(rec)
         out.reverse()
         return out
@@ -821,7 +840,7 @@ class Tailer:
                 for line in fh:
                     rec = parse_line(line.decode("utf-8", errors="replace"),
                                      source=self.label)
-                    if rec:
+                    if rec and rec["client_ip"] != TEST_CLIENT:
                         yield {**rec, "cut": True} if cut else rec
                         cut = False
         except OSError:

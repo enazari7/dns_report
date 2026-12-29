@@ -37,11 +37,14 @@ from . import (
     bodylimit,
     checks,
     games,
+    gametests_api,
+    groupuse_api,
     health,
     healthcenter,
     i18n,
     lastchange,
     lists_api,
+    missing_api,
     names_api,
     peer_routes,
     peerapi,
@@ -52,10 +55,13 @@ from . import (
     shortcache,
     systems,
     systems_api,
+    unusual_api,
+    usage_api,
     users,
     users_api,
     viewer,
 )
+from . import alerts as alertmod
 from . import config as configmod
 from . import probe as probemod
 from .config import Config
@@ -228,6 +234,7 @@ def create_app(cfg: Config) -> FastAPI:
             yield
         finally:
             looking.cancel()
+            quiet.stop()
             await state.stop()
 
     async def look_at_users() -> None:
@@ -689,9 +696,11 @@ def create_app(cfg: Config) -> FastAPI:
                        sess: dict = Depends(require_session)):
         """One group of the domain list, opened. "": names without one."""
         return await shown(sess, "games", await asyncio.to_thread(
-            lambda: games.opened(
+            lambda: {**games.opened(
                 group, state.store, state.names_in(health.WINDOW_MINUTES),
-                state.groups, state.window, state.choices.hidden())))
+                state.groups, state.window, state.choices.hidden()),
+                "tests": gametests_api.with_series(
+                    state, group, games.CHART_HOURS)}))
 
     @app.get("/api/doctor")
     async def api_doctor(sess: dict = Depends(require_session)):
@@ -1832,8 +1841,13 @@ def create_app(cfg: Config) -> FastAPI:
     ask_api = apiv1.register(app, cfg, state, tokens, client_addr,
                               over_https, seen)
     peer_routes.register(app, cfg, state, client_addr)
-    activity_routes.register(app, cfg, state, session_of, actor, require_csrf,
-                             seen.text)
+    reader = activity_routes.register(app, cfg, state, session_of, actor,
+                                      require_csrf, seen.text)
+    quiet = usage_api.register(app, cfg, state, guards, session_of, reader)
+    unusual_api.register(app, cfg, state, guards, quiet)
+    groupuse_api.register(app, cfg, state, guards, quiet)
+    gametests_api.register(app, cfg, state, guards, quiet)
+    missing_api.register(app, cfg, state, guards, quiet)
 
     # -- SSE -----------------------------------------------------------
     @app.get("/events")
@@ -1968,7 +1982,7 @@ def _render_metrics(cfg, state) -> str:
     metric("smartdns_events_open", "gauge",
            "Currently open alert conditions.",
            [({"server": server, "severity": sev},
-             len([e for e in state.store.open_events()
+             len([e for e in alertmod.outside(state.store.open_events())
                   if e["severity"] == sev]))
             for sev in ("critical", "warning", "info")])
 

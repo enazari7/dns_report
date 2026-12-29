@@ -143,6 +143,10 @@ disk will not hold the days it should, when it is near its limit (not with
 1.9.2 when the recorder lost answers lately: 100 or more in the last 15
 minutes and at least 1% of those the kernel saw.
 
+**Games** (since 1.16.0). The tests of the games, if any are set: a test that failed twice in a row and has not
+come back twice. If all of them fail at once it is one problem: the tunnel, or this server. It is run
+again when that changes, does not count for the verdict on the server, and is not sent to the webhook or Telegram.
+
 **Network quality.** The ping targets of Settings, if there are any: slow, losing
 packets or not answering for three minutes or more (and for six packets or
 more, so at a 60-second interval six minutes; until then the target is shown as

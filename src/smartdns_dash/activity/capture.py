@@ -267,6 +267,7 @@ class Answer:
     qtype: int
     rcode: int
     ours: bool           # one of our addresses is in the answer
+    size: int = 0        # bytes, also of what the ring did not keep
 
 
 def parse_answer(pkt: bytes | memoryview, ours: frozenset[bytes]) -> Answer | None:
@@ -319,7 +320,9 @@ def parse_answer(pkt: bytes | memoryview, ours: frozenset[bytes]) -> Answer | No
     name = ".".join(escape_label(lb) for lb in labels)
     rest = bytes(pkt[at + 4:])
     return Answer(client, name, qtype, rcode,
-                  any(o in rest for o in ours) if ours else False)
+                  any(o in rest for o in ours) if ours else False,
+                  # The UDP header says how long it is, with itself.
+                  (pkt[d - 4] << 8 | pkt[d - 3]) - 8)
 
 
 # -- names -------------------------------------------------------------------

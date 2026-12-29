@@ -29,6 +29,8 @@ the rows of that hour packed and compressed in one blob:
                                   did anything (since 1.9.1)
     active_name (name, slots)     in which half hours a name was asked for
                                   or connected to (since 1.9.1)
+    asked (hour, part, data)      how much each address asked, per hour and
+                                  minute (since 1.16.0; asked.py)
     ip, name                      the strings, once
 
 A blob is written every minute (`part`); once an hour is over its parts are
@@ -64,6 +66,7 @@ from dataclasses import dataclass, field, replace
 from .. import __version__
 from ..resources import JUMP_S, TRUST_S
 from ..sources import sniproxy_log as slog
+from . import asked
 from .capture import QTYPES, RCODES
 
 DNS_ROW = struct.Struct("<IBHBH")       # name id, minute, qtype, flags, count
@@ -105,7 +108,7 @@ CREATE TABLE IF NOT EXISTS active_name (name INTEGER PRIMARY KEY,
     slots INTEGER NOT NULL) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS dns_hour ON dns(hour);
 CREATE INDEX IF NOT EXISTS conn_hour ON conn(hour);
-"""
+""" + asked.SCHEMA
 
 NOTICE = ("An address is not a person: addresses change hands. This says "
           "what an address did, at a time.")
@@ -706,8 +709,10 @@ class Writer:
         # rows for it are late too.
         self.frozen = ""
         self.written = {"dns": 0, "conn": 0}
-        # Told at each flush: {address: DNS answers} since the last one.
-        self.heard: Callable[[dict[str, int]], None] | None = None
+        # Told at each flush: the DNS answers since the last one, {(hour,
+        # address): {(name, minute, type, flags): how many}}. Only to read.
+        self.heard: Callable[[dict[tuple[int, str], Counter]], None
+                             ] | None = None
         # How far the proxy's logs are read with what is in memory here:
         # {"live": ..., "back": ...}, or None if nobody says (add_conns).
         self.logs: dict | None = None
@@ -874,10 +879,7 @@ class Writer:
             self._pending = 0
             logs = self.logs
         if self.heard:
-            answers: dict[str, int] = {}
-            for (_, ip), counts in dns.items():
-                answers[ip] = answers.get(ip, 0) + counts.total()
-            self.heard(answers)
+            self.heard(dns)
         state = None
         if logs is not None and logs != self._saved:
             self.seq += 1
@@ -1059,6 +1061,7 @@ class Writer:
         slots: dict[int, Counter] = defaultdict(Counter)
         active: dict[int, int] = defaultdict(int)
         named: dict[int, int] = defaultdict(int)
+        minutes: dict[int, asked.Minutes] = defaultdict(dict)
         for kind, hour, ip, rows in items:
             part = self._part.get(hour, 0) + 1
             ipid = d.ip_id(ip)
@@ -1069,7 +1072,14 @@ class Writer:
             used = 0
             if kind == "dns":
                 packed = []
+                ask = minutes[hour]
                 for (name, minute, qtype, flags), count in rows.items():
+                    a = ask.get((ipid, minute))
+                    if a is None:
+                        a = ask[(ipid, minute)] = [0, 0, 0]
+                    a[0] += count
+                    if (flags & 0x0F) == asked.NXDOMAIN:
+                        a[2] += count
                     nid = d.name_id(name)
                     half = minute >= 30
                     counts = halves[half]
@@ -1082,6 +1092,7 @@ class Writer:
                                    else SEEN_UPSTREAM)
                     if (flags & 0x0F) in DNS_FAILED:
                         s[0] |= SEEN_FAILED
+                        a[1] += count
                         counts["dns_failed"] += count
                     s[1] += count
                     counts["answers"] += count
@@ -1125,6 +1136,10 @@ class Writer:
                          (ipid, hour, part, blob))
             active[ipid] |= used
             n += len(packed)
+        for hour, ask in minutes.items():
+            d.db.execute("INSERT OR REPLACE INTO asked VALUES (?,?,?)",
+                         (hour, self._part.get(hour, 0) + 1,
+                          asked.pack_part(ask)))
         for hour in {h for _, h, _, _ in items}:
             self._part[hour] = self._part.get(hour, 0) + 1
         d.db.executemany(
@@ -1172,6 +1187,7 @@ class Writer:
                 d.db.execute("BEGIN")
                 try:
                     _merge_hour(d.db, hour)
+                    asked.merge(d.db, hour)
                     d.db.execute("COMMIT")
                 except BaseException as exc:
                     _rollback(d.db)

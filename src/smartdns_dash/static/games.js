@@ -15,6 +15,18 @@ let GM_ERROR = '';
 
 const gmUsers = (n, users) => (n === 1 ? t(users ? 'gm.user1' : 'gm.address1') : t(users ? 'gm.usersN' : 'gm.addressesN', { n }));
 
+const GM_KIND = { download: () => t('gu.download1'), other: () => t('gu.other1') };
+/** Games first, and what an admin called something else after them, unless it
+ *  is in trouble: each part the worst first, as the server has put them. A
+ *  tested group without a connection has a tile, too. */
+function gmOrder(g) {
+  const tests = g.tests || [], down = new Set(tests.filter((x) => x.state === 'down').map((x) => x.group));
+  const quiet = [...new Set(tests.map((x) => x.group))].filter((x) => x && !g.tiles.some((y) => y.group === x))
+    .map((group) => ({ group, conns: 0, problems: 0, users: 0, level: 'few', kind: '' }));
+  const place = (x) => (down.has(x.group) || x.level === 'bad' ? 0 : GM_KIND[x.kind] ? 2 : 1);
+  return g.tiles.concat(quiet).map((x, i) => [place(x), i, x]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((x) => x[2]);
+}
+
 function drawGames() {
   const el = $('ovGames'), g = OV && OV.games;
   if (!g) { patch(el, stateHtml(OV_ERROR ? 'error' : 'loading', OV_ERROR, 3)); return; }
@@ -22,13 +34,14 @@ function drawGames() {
   $('gmSub').textContent = t('gm.sub', { m: OV.window_minutes }) + (short ? ' · ' + t('gm.since', { t: clock(g.since) }) : '');
   $('gmSub').title = t('gm.help', { n: g.least });
   $('gmAll').textContent = g.groups ? t('gm.all', { n: g.groups }) : t('gm.list');
-  if (!g.tiles.length) {
+  const shown = gmOrder(g);
+  if (!shown.length) {
     patch(el, quietHtml('idle', g.groups ? t('gm.none', { m: OV.window_minutes }) : t('gm.noGroups')));
   } else {
-    const few = GM_ALL || g.tiles.length <= GM_FEW + 1 ? g.tiles : g.tiles.slice(0, GM_FEW), rest = g.tiles.length - few.length;
-    patch(el, `<div class="games">${few.map((x) => gameTile(x, gmUsers(x.users, g.by_user),
+    const few = GM_ALL || shown.length <= GM_FEW + 1 ? shown : shown.slice(0, GM_FEW), rest = shown.length - few.length;
+    patch(el, `<div class="games">${few.map((x) => gameTile(x, x.conns ? gmUsers(x.users, g.by_user) : '',
       `data-game="${esc(x.group)}" aria-expanded="${GM_OPEN === x.group}" aria-controls="ovGame"`,
-      x.problems ? t('gm.hit', { u: gmUsers(x.failed_users, g.by_user) }) : '')).join('')}</div>${
+      x.problems ? t('gm.hit', { u: gmUsers(x.failed_users, g.by_user) }) : '', gtTile(x.group) || (GM_KIND[x.kind] ? `<span class="gt-line">${esc(GM_KIND[x.kind]())}</span>` : ''))).join('')}</div>${
       rest || GM_ALL ? `<button class="link gm-more" data-gm-all>${rest ? t('gm.more', { n: rest }) : t('gm.fewer')}</button>` : ''}`);
   }
   drawGame();
@@ -52,7 +65,8 @@ function drawGame() {
       <td>${ipCell(r.client_ip, Math.floor(GM.ts) - 60 * OV.window_minutes, Math.floor(GM.ts))}</td>
       <td class="num">${esc(t('gm.failedN', { n: r.problems }))}</td></tr>`).join('') + more(GM.clients_more, 2)
       || emptyRow(2, t('gm.nobody'))}</tbody></table></div>
-    <div><h4>${t('gm.chart', { h: GM.hours })}</h4><div id="gmChart" data-keep></div></div></div>`);
+    <div><h4>${t('gm.chart', { h: GM.hours })}</h4><div id="gmChart" data-keep></div></div></div>${gtOpened(GM.tests)}`);
+  gtDrawOpened(GM);
   drawFitting($('gmChart'), (width) => drawGameChart($('gmChart'), GM, width));
 }
 

@@ -860,6 +860,7 @@
   }
   function paint(v) {
     if (v.job) patch($(v.out), viewHtml(v)); else $(v.out).innerHTML = viewHtml(v);
+    askedFill($(v.out));
   }
 
   /** Search for `req` in the view `v`, in place of what it shows or waits
@@ -1076,6 +1077,7 @@
           <td>${whoFirst() ? whoIp(s.ip) : `<button class="link mono" dir="ltr" data-lg-ip="${esc(s.ip)}">${esc(s.ip)}</button>`}</td>
           <td>${timeSpan(fullTime(s.start))}</td><td>${s.end === null ? t('lg.stillOn') : timeSpan(fullTime(s.end))}</td></tr>`).join('')}</tbody></table></div>`}
         ${res.spans_more ? `<div class="alert warn">${t('lg.userMore')}</div>` : ''}</div>`);
+      o.push(askedCard({ user: res.user }, res));
       o.push(compared(res.compare, true), p ? profileCards(p, hints(res)) : hints(res), rowsCard(res, true));
     } else if (res.view === 'ip') {
       o.push(`<div class="card lg-title"><h2>${mono(res.ip)} <span class="meta">${seen(res.totals)}</span></h2>
@@ -1083,7 +1085,7 @@
           ${STANDALONE ? '' : `<button class="ghost" data-lg-watch="${esc(res.ip)}">${t('lg.watch')}</button>`}
           <button class="ghost" data-lg-complain="${esc(res.ip)}">${t('lg.checkThis')}</button>
           ${csvButton()}</div>${whoList(res.ip, res.t0, upTo(res))}</div>`);
-      o.push(compared(res.compare, false), profileCards(res, hints(res)));
+      o.push(askedCard({ client_ip: res.ip }, res), compared(res.compare, false), profileCards(res, hints(res)));
     } else if (res.view === 'domain') {
       const T = res.totals;
       o.push(`<div class="card lg-title"><h2>${mono(res.domain)} <span class="meta">${t('lg.subnames')}: ${num(T.names)}</span></h2>
@@ -1138,6 +1140,13 @@
     return o.join('');
   }
 
+  /** The queries of this one, beside the rest: asked for when it is drawn.
+      It knows the last hours; of an older range it says nothing. */
+  function askedCard(who, res) {
+    if (res.t1 < whoNow() - 3600) return '';
+    const back = (whoNow() - res.t0) / 3600, hours = back <= 6.1 ? 6 : back <= 24.1 ? 24 : 168;
+    return `<div class="card"><h2>${esc(askWord('title'))}</h2>${askedBox(who, hours)}</div>`;
+  }
   const failRow = (e) => (e.failed ? 'lg-failrow' : '');
   /** The last second that a result is about: not after now. */
   const upTo = (res) => Math.min(res.t1 - 1, Math.floor(whoNow()));

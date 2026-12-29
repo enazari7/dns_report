@@ -109,10 +109,20 @@ src/smartdns_dash/
 ├── health.py        the first screen's verdicts, from the alert rules
 ├── firstpage.py     what stands beside them: the four numbers, the games, the
 │                    destinations that fail (§8)
+├── usage_api.py     how much each user asks: the routes, one heavy reading at a time
+├── unusual_api.py   the list of unusual use, and what an admin knows of
+├── groupuse.py      what the network is used for, by group
+├── groupuse_api.py  its routes, and what kind of thing a group is
+├── gametests.py     the tests of the games, the way a user goes
+├── gametests_api.py their routes
+├── gametests_cli.py `gametest list|add|try|remove`
+├── missing.py       names that may be missing from the list
+├── missing_api.py   their routes; adding is not one of them
 ├── window.py        who used what in the last 15 minutes, in memory only
 ├── games.py         which group a name belongs to, and how each group does
 ├── choices.py       what admins chose for the dashboard: hidden destinations,
-│                    and whether support may export
+│                    whether support may export, the kinds of groups, the
+│                    tests of the games, "known" and "not this"
 ├── checks.py        the health checks; each reads and returns a result
 ├── healthcenter.py  their schedule, lock and memory, and what becomes a finding
 ├── resources.py     one sample a minute from /proc and the own cgroup
@@ -178,6 +188,9 @@ src/smartdns_dash/
 │   │                     the size policy and housekeeping
 │   ├── lately.py         whom the DNS answered in the last minutes: from the
 │   │                     recorder to the first page, while somebody looks
+│   ├── asked.py          DNS queries per address and minute, packed by the hour
+│   ├── usage.py          reading them: the table, the spread, "what if"
+│   ├── unusual.py        what looks like abuse or a broken device
 │   ├── compare.py        only this user, or everybody: the line of a complaint
 │   ├── search.py         searches and CSV: jobs in a thread, cancellable
 │   ├── views.py          what Logs shows: an address, a name, a time
@@ -203,6 +216,7 @@ src/smartdns_dash/
 │   │                inputs only; nothing in the app imports or checks for it
 │   ├── runner.py         builds a throwaway deployment, runs the normal app
 │   ├── world.py          the simulated traffic
+│   ├── use.py            queries, unusual use, tests and missing names of 1.16.0
 │   ├── people.py         a made-up system that knows made-up users
 │   └── stubs.py          stand-ins for the programs the dashboard runs
 ├── templates/       index.html (with _head, _icons, _panels), activity.html
@@ -218,6 +232,11 @@ src/smartdns_dash/
     │                     and "Back up now"
     ├── overview.js       the first screen; the numbers and states of the menu
     ├── games.js          the games: their tiles, and one opened
+    ├── gametests.js      the tests of the games: tiles, the chart, Settings
+    ├── groups.js         Traffic by group
+    ├── usage.js          DNS queries of each user, and unusual use
+    ├── asked.js          one user's queries beside the others', for both pages
+    ├── missing.js        names that may be missing from the list
     ├── chart.js          the charts, plain SVG
     ├── motion.js         drawing a panel again in place, and what may move
     ├── ping.js           the ping lanes, and their Settings card
@@ -756,6 +775,30 @@ counting itself.
 - **One time window** (`OV_HOURS` in `static/overview.js`) for network quality, traffic, the
   busiest clients and network speed, set beside the search box and kept in the browser. The
   numbers, the games and the failing destinations are always of the last minutes.
+
+### Use, unusual use and tests (since 1.16.0)
+
+None of this limits or changes anything, and none of it asks dnsdist, unbound or sniproxy for more.
+
+- **Queries per user** (`activity/asked.py`). The recorder sees each DNS answer anyway; for this it
+  adds to three counters of the address and the minute, in memory, and writes them once a minute. An hour that
+  is over becomes one packed row: of each address the sums, its busiest minute, and every minute with 20
+  queries or more. Smaller minutes are only in the sum, which is what keeps it small: with
+  10,000 users about 0.5 to 1.5 MB a day, for as long as the fast days are kept.
+- **Whose they were** is worked out when somebody looks, from the assignment at that hour.
+- **Unusual use** (`activity/unusual.py`) runs in the recorder, once a minute, on the same counters.
+  The names of an address are looked at only once its count is over `look_from`. It begins after `minutes`
+  minutes over a limit and ends under `end_share` percent of it. It is a line in "Needs attention", and
+  does not make the server "not healthy".
+- **By group** (`groupuse.py`) reads what the history and the activity log have. Nothing new is stored.
+- **Tests of the games** (`gametests.py`): ask this server's DNS for the name and expect this server's own
+  address; then connect to it with that name, so that the list, sniproxy and the tunnel are in the
+  way. Both start from a loopback address, which is how the counts leave them out. A plain TCP test cannot tell the
+  proxy a name; there the destination is connected to directly, and the page says so. When every test fails at
+  once it is one problem.
+- **Maybe missing** (`missing.py`): once a day at the quietest hour, at the lowest priority, and it stops when the
+  server is busy. It reads the names that got no address of this server and lie beside names of the list. "Add…" fills in the
+  form of the domain list and asks for its preview; there is no other way from here into the list.
 
 ### Network quality (since 1.9.0)
 

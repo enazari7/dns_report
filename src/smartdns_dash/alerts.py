@@ -465,6 +465,24 @@ def rule_not_compared(trouble: tuple[str, str] | None,
         seen=trouble[1])]
 
 
+def rule_unusual(addresses: int) -> list[Finding]:
+    """How many addresses have unusual use (activity/unusual.py): one line,
+    and never which."""
+    if not addresses:
+        return []
+    return [Finding(
+        fingerprint="usage:unusual", kind="usage", severity="warning",
+        subject="unusual use",
+        detail=M(
+            ("1 address has" if addresses == 1 else f"{addresses} addresses "
+             "have") + " unusual use: it looks like abuse, or like a broken "
+            "device. Nobody is blocked or slowed down.",
+            f"{i18n.fa(addresses)} آدرس استفادهٔ غیرعادی دارد: شبیه سوءاستفاده یا دستگاه "
+            "خراب است. کسی مسدود یا کند نمی‌شود."),
+        short=M("1 address" if addresses == 1 else f"{addresses} addresses",
+                f"{i18n.fa(addresses)} آدرس"))]
+
+
 def rule_webhook(trouble: dict | None) -> list[Finding]:
     """The other system has not been told anything for a while. It is not
     named: the read-only accounts see the events."""
@@ -848,7 +866,15 @@ RETRY_S = 60
 
 # Shown on the dashboard like any other, and never told by a message, neither
 # that it began nor that it ended: nobody has to act on it at once.
-UNTOLD = frozenset({"peer:not-compared"})
+UNTOLD = frozenset({"peer:not-compared", "usage:unusual", "health:games"})
+# Of these, the ones that other systems are not given either when they ask
+# (apiv1.py, /metrics), and that say nothing about this server's own health.
+HERE_ONLY = frozenset({"usage:unusual", "health:games"})
+
+
+def outside(events: list[dict]) -> list[dict]:
+    """The events that others may be told of."""
+    return [e for e in events if e["fingerprint"] not in HERE_ONLY]
 
 
 def dispatch(store, notifiers: list[Notifier], lang: str = "en",

@@ -208,6 +208,19 @@ CREATE TABLE IF NOT EXISTS ping_minutes (
     rtts   BLOB NOT NULL,
     PRIMARY KEY (target, ts)
 ) WITHOUT ROWID;
+
+-- The tests of the games (1.16.0): each run, and how long its steps took.
+-- `failed` is 0 or the number of the step (gametests.STEPS). An older version
+-- leaves it alone.
+CREATE TABLE IF NOT EXISTS game_tests (
+    test   TEXT NOT NULL,
+    ts     INTEGER NOT NULL,
+    failed INTEGER NOT NULL,
+    dns    REAL,
+    proxy  REAL,
+    far    REAL,
+    PRIMARY KEY (test, ts)
+) WITHOUT ROWID;
 """.replace("@FIELDS@", ", ".join(f"{f} REAL" for f in FIELDS))
 
 # The dashboard's own runs are rows of service_starts too, under a name that
@@ -566,6 +579,13 @@ class Store:
         """A connection for one question, as `read(sql, params)`: nobody
         waits for it, and it ends soon after `stop()` is true. Unlike all the
         others it says when there is no answer: Unreadable, or Stopped."""
+        with self._question(stop) as each:
+            yield lambda sql, params=(): [dict(r) for r in each(sql, params)]
+
+    @contextlib.contextmanager
+    def _question(self, stop: Callable[[], bool]
+                  ) -> Iterator[Callable[..., Iterator[sqlite3.Row]]]:
+        """reading(), one row after the other."""
         if not self.enabled:
             raise Unreadable(self._broken or "")
         try:
@@ -577,20 +597,39 @@ class Store:
         conn.row_factory = sqlite3.Row
         conn.set_progress_handler(stop, 20000)
 
-        def read(sql: str, params: tuple = ()) -> list[dict]:
+        def each(sql: str, params: tuple = ()) -> Iterator[sqlite3.Row]:
             try:
-                got = [dict(r) for r in conn.execute(sql, params)]
+                yield from conn.execute(sql, params)
                 self._works(_what(sql))
-                return got
             except sqlite3.Error as exc:
                 if stop():
                     raise Stopped from None
                 self._fails(_what(sql), exc)
                 raise Unreadable(str(exc)) from None
         try:
-            yield read
+            yield each
         finally:
             conn.close()
+
+    @contextlib.contextmanager
+    def each_name(self, t0: float, t1: float, stop: Callable[[], bool]
+                  ) -> Iterator[Iterator[tuple]]:
+        """The data per name and step, one row after the other: a week has
+        more of them than belong into memory. Like reading()."""
+        with self._question(stop) as each:
+            yield each(
+                "SELECT bucket, sni, conns, problems, from_origin, to_origin "
+                "FROM sni_traffic WHERE bucket >= ? AND bucket < ?",
+                (int(t0 // BUCKET_SECONDS * BUCKET_SECONDS), t1))
+
+    @staticmethod
+    def name_totals(read: Read, t0: float) -> list[dict]:
+        """Every name since then, with its connections and data."""
+        return read(
+            "SELECT sni, SUM(conns) AS conns, SUM(problems) AS problems, "
+            "SUM(from_origin) AS from_origin, SUM(to_origin) AS to_origin "
+            "FROM sni_traffic WHERE bucket >= ? GROUP BY sni",
+            (int(t0 // BUCKET_SECONDS * BUCKET_SECONDS),))
 
     # -- events --------------------------------------------------------
     def _change(self, event_id: int, new: dict | None = None, **to) -> bool:
@@ -1196,6 +1235,19 @@ class Store:
             (int(since), key))
         return [(r["ts"], r["rtts"]) for r in rows]
 
+    # -- the tests of the games ----------------------------------------
+    def add_game_test(self, test: str, ts: int, failed: int,
+                      dns: float | None, proxy: float | None,
+                      far: float | None) -> None:
+        self._exec("INSERT OR REPLACE INTO game_tests VALUES (?,?,?,?,?,?)",
+                   (test, ts, failed, dns, proxy, far))
+
+    def game_tests(self, since: float, test: str = "") -> list[dict]:
+        """The oldest first."""
+        return self._read(
+            "SELECT * FROM game_tests WHERE ts >= ? AND (? = '' OR test = ?) "
+            "ORDER BY ts", (int(since), test, test))
+
     # -- audit ---------------------------------------------------------
     def audit(self, actor: str, action: str, outcome: str, target: str = "",
               actor_ip: str = "", detail: str = "", diff: str = "",
@@ -1751,6 +1803,7 @@ class Store:
         for table, col, val in (
             ("audit", "ts", cutoff),
             ("ping_minutes", "ts", bucket_cutoff),
+            ("game_tests", "ts", bucket_cutoff),
         ):
             cur = self._exec(f"DELETE FROM {table} WHERE {col} < ?", (val,))
             out[table] = cur.rowcount if cur is not None else 0
