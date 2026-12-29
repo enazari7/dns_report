@@ -339,7 +339,8 @@ def _failed_most(worst: list[dict]) -> Msg:
 
 def rule_problem_rate(rate_info: dict, threshold: float = 0.25,
                       min_conns: int = MIN_CONNS, min_clients: int = 3,
-                      min_names: int = 2) -> list[Finding]:
+                      min_names: int = 2, ends: float = 0.0
+                      ) -> list[Finding]:
     """Connections that the proxy could not take anywhere, or that came
     without a name, as a share of the recent ones. `rate_info`: what
     Store.problem_rate() says, with Store.failing().
@@ -347,11 +348,16 @@ def rule_problem_rate(rate_info: dict, threshold: float = 0.25,
     Needs a minimum sample: two failures out of three connections at 4am is
     noise, not an incident. And more than one device and one site: a broken
     client is not a broken server.
+
+    `ends`: given while the warning stands already. It ends only with a rate
+    below this lower limit, whatever else has changed: at the limit itself it
+    would come and go with every look.
     """
     conns = rate_info.get("conns") or 0
     rate = rate_info.get("rate") or 0.0
     clients = rate_info.get("clients") or 0
-    if (conns < min_conns or rate < threshold or clients < min_clients
+    if (rate < ends if ends else
+            conns < min_conns or rate < threshold or clients < min_clients
             or (rate_info.get("names") or 0) < min_names):
         return []
     pct = int(rate * 100)
@@ -611,7 +617,8 @@ def evaluate(status: dict, rate_info: dict,
              planned: dict | None = None,
              explained: Callable[[float], bool] = lambda t: False,
              by_list: frozenset[str] = frozenset(),
-             min_clients: int = 3, min_names: int = 2) -> list[Finding]:
+             min_clients: int = 3, min_names: int = 2,
+             problem_ends: float = 0.0) -> list[Finding]:
     """Run every rule. Returns all currently-true conditions."""
     findings: list[Finding] = []
     findings += rule_services_down(status)
@@ -625,7 +632,7 @@ def evaluate(status: dict, rate_info: dict,
     findings += rule_identity(status)
     findings += rule_problem_rate(rate_info, threshold=problem_threshold,
                                   min_clients=min_clients,
-                                  min_names=min_names)
+                                  min_names=min_names, ends=problem_ends)
     findings += rule_peer_diverged(peer_diff)
     return findings
 

@@ -30,6 +30,7 @@ from . import (
     certs,
     comparisons,
     firewall,
+    games,
     health,
     healthcenter,
     i18n,
@@ -46,8 +47,12 @@ from . import (
     webhooks,
 )
 from . import alerts as alertmod
+from .activity.lately import Reader as Lately
+from .choices import Choices
 from .config import Config, copied_values
 from .config import page_warnings as cfgwarnings
+from .firstpage import FirstPage
+from .games import Groups
 from .i18n import Msg
 from .ipnames.source import Names
 from .lastchange import LastChange
@@ -58,6 +63,7 @@ from .sources import peer as peermod
 from .sources import portwatch as pw
 from .sources import sniproxy_log as slog
 from .store import NullStore, Store
+from .window import Window
 
 # A list that is newer than what runs is a problem after so long.
 STALE_WARN_S = 300
@@ -79,11 +85,14 @@ class _Stream(asyncio.Queue):
     one busy second can be a single item with thousands of them."""
 
     def __init__(self, maxsize: int, session: str = "",
-                 viewer: bool = False, user: str = ""):
+                 viewer: bool = False, user: str = "",
+                 support: bool = False):
         self.rows = 0
         # Whose it is: a signed-out session's stream ends, and the
-        # read-only account's gets its own copy of each event.
-        self.session, self.viewer, self.user = session, viewer, user
+        # read-only accounts' get their own copy of each event: "viewer" or
+        # "support", or "" for all of it.
+        self.session, self.user = session, user
+        self.reads = "support" if support else "viewer" if viewer else ""
         super().__init__(maxsize)
 
     @staticmethod
@@ -120,9 +129,10 @@ class Broadcaster:
         self._subs: list[_Stream] = []
         self._lock = asyncio.Lock()
         self.closing = False
-        # (event, data) -> the frame the read-only account is sent instead;
+        # (event, data) -> the frame a read-only account is sent instead;
         # set by the app (viewer.py). Without it that account gets nothing.
         self.for_viewer: Callable[[str, Any], str] | None = None
+        self.for_support: Callable[[str, Any], str] | None = None
 
     def close(self) -> None:
         """End every live stream, because the server is shutting down.
@@ -155,8 +165,8 @@ class Broadcaster:
             q.end()
 
     async def subscribe(self, session: str = "", viewer: bool = False,
-                        user: str = "") -> _Stream:
-        q = _Stream(self.queue_size, session, viewer, user)
+                        user: str = "", support: bool = False) -> _Stream:
+        q = _Stream(self.queue_size, session, viewer, user, support)
         async with self._lock:
             self._subs.append(q)
         return q
@@ -171,11 +181,10 @@ class Broadcaster:
             subs = list(self._subs)
         item = _Item((event, data))
         item.frame = sse_frame(event, data)
-        seen = None
-        if any(q.viewer for q in subs):
-            seen = self.viewer_item(event, data)
+        copies = {"": item, **{role: self.viewer_item(event, data, role)
+                               for role in {q.reads for q in subs} if role}}
         for q in subs:
-            mine = seen if q.viewer else item
+            mine = copies[q.reads]
             if mine is None:
                 continue
             waiting = q.rows and q.rows + q.weight(mine) > self.max_rows
@@ -185,13 +194,15 @@ class Broadcaster:
             else:
                 q.put_nowait(mine)
 
-    def viewer_item(self, event: str, data: Any) -> _Item | None:
-        """The event as the read-only account gets it, made once for all
+    def viewer_item(self, event: str, data: Any, role: str = "viewer"
+                    ) -> _Item | None:
+        """The event as a read-only account gets it, made once for all
         its tabs; None: not for it."""
-        if self.for_viewer is None:
+        way = self.for_support if role == "support" else self.for_viewer
+        if way is None:
             return None
         try:
-            frame = self.for_viewer(event, data)
+            frame = way(event, data)
         except Exception as exc:  # noqa: BLE001 - better nothing than all
             print(f"live stream: an event was not sent to the read-only "
                   f"account: {exc}", flush=True)
@@ -378,6 +389,15 @@ class AppState:
         self.certificate = certs.Served(cfg)
         self.references = references.References(cfg, self.store)
         self.names = Names(cfg)
+        self.choices = Choices(cfg.path)
+        # Who came for what lately, and the groups of the domain list.
+        self.groups = Groups()
+        self._groups_at: tuple | None = None
+        self.window = Window(self.groups.group)
+        self.groups.regrouped = self.window.regrouped
+        self.lately = Lately(cfg.activity_dir)
+        self._rate_warned = False
+        self.first = FirstPage(self)
         from .activity.search import low_priority
         # A thread of its own, at the lowest priority: whoever waits for
         # another system or for the disk keeps nobody else waiting.
@@ -494,15 +514,37 @@ class AppState:
         every restart would inflate the totals. The domain registry gets
         them (`names`) when it cannot get them from resume_logs().
         """
+        self.regroup()
         rows = self.tailer.backfill(n)
         for rec in rows:
-            self.feed_seq += 1
-            rec["seq"] = self.feed_seq
-            self.feed.append(rec)
+            self._into_feed(rec)
         seen = [{"name": r["sni"], "upstream": False, "client": r["client_ip"]}
                 for r in rows if r["sni"]]
         if seen and names:
             self.store.note_domains(seen)
+
+    def seed_window(self) -> None:
+        """What the ends of the proxy's logs, 2 MiB of each at most, still
+        tell of the last minutes (window.py)."""
+        for t in self.tailer.tailers:
+            self.window.seed(t.recent())
+
+    def _into_feed(self, rec: dict) -> None:
+        self.feed_seq += 1
+        rec["seq"] = self.feed_seq
+        rec["group"] = self.groups.group(rec["sni"]) if rec["sni"] else ""
+        self.feed.append(rec)
+
+    def regroup(self) -> None:
+        """Read the domain list again if it is another one by now."""
+        try:
+            st = os.stat(self.cfg.domains)
+            stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
+        except OSError:
+            return                      # what was read last stays
+        if stamp != self._groups_at:
+            self.groups.take(dom.parse(self.cfg.domains))
+            self._groups_at = stamp
 
     def resume_logs(self) -> bool:
         """Open the proxy's logs at their ends, and have what was written
@@ -625,6 +667,7 @@ class AppState:
         self._loop = asyncio.get_running_loop()
         self.trial.watch()
         self.backfill(200, names=not self.resume_logs())
+        self.seed_window()
         self._tasks = [
             asyncio.create_task(self._poll_logs()),
             asyncio.create_task(self._poll_grepq()),
@@ -783,13 +826,12 @@ class AppState:
                 # anything else can fail, as they are read now.
                 kept = await self._bg(self._count_logs, recs)
                 if recs:
-                    batch = []
+                    self.regroup()
+                    if kept:            # else they are read again
+                        self.window.add(recs)
                     for r in recs:
-                        self.feed_seq += 1
-                        r["seq"] = self.feed_seq
-                        self.feed.append(r)
-                        batch.append(r)
-                    await self.broadcaster.publish("feed", batch)
+                        self._into_feed(r)
+                    await self.broadcaster.publish("feed", list(recs))
                 if kept and self.tailer.behind:
                     await self._bg(self._read_logs_back,
                                    self.READ_BACK_S * interval)
@@ -1274,11 +1316,7 @@ class AppState:
         status = self.status_cache
         if not status.get("ts"):
             status = self._status_or_why()
-        if self.store.enabled:
-            rate = self._rate(minutes)
-            failing = self.store.failing_snis(minutes=minutes)
-        else:
-            rate, failing = self._recent_failures(minutes)
+        rate = self.rate(minutes)
         findings = self._findings(status, rate)
         unit = self.cfg.staleness_unit
         if status.get("error") and not any(
@@ -1298,18 +1336,71 @@ class AppState:
             "window_minutes": minutes,
             "threshold": self.cfg.alerts_problem_threshold,
             "last_connection": self.feed[-1]["ts"] if self.feed else None,
-            "failing": failing,
+            **self.failing(minutes),
             **health.assess(findings, rate, self.cfg.staleness_unit),
         }
 
-    def _rate(self, minutes: float) -> dict:
-        """For the rule about failed connections. Whose they were is asked
-        only where there are enough of them."""
-        rate = self.store.problem_rate(minutes=minutes)
-        if (rate["conns"] >= alertmod.MIN_CONNS
-                and rate["rate"] >= self.cfg.alerts_problem_threshold):
-            rate = {**rate, **self.store.failing(minutes=minutes)}
-        return rate
+    def rate(self, minutes: float) -> dict:
+        """For the rule about failed connections, without the destinations
+        that an admin has hidden. Whose they were is asked only where there
+        are enough of them, or while the warning stands (`ends`)."""
+        hidden = tuple(self.choices.hidden())
+        but = {"without": hidden} if hidden else {}
+        if not self.store.enabled:
+            rate = self._recent_failures(minutes, hidden)
+        else:
+            rate = self.store.problem_rate(minutes=minutes, **but)
+        cfg, ends = self.cfg, 0.0
+        if self._rate_stands():
+            ends = cfg.alerts_problem_ends or 0.8 * cfg.alerts_problem_threshold
+        if self.store.enabled and (rate["rate"] >= ends if ends else (
+                rate["conns"] >= alertmod.MIN_CONNS
+                and rate["rate"] >= cfg.alerts_problem_threshold)):
+            rate = {**rate, **self.store.failing(minutes=minutes, **but)}
+            if hidden and self.window.covers(minutes):
+                # The history does not know which client went where.
+                rate["clients"] = min(rate["clients"], len(
+                    {ip for name, of in self.window.failed().items()
+                     if name not in hidden for ip in of}))
+        return {**rate, "ends": ends}
+
+    def _rate_stands(self) -> bool:
+        """Is there a warning about failed connections already?"""
+        if not self.store.enabled:
+            return self._rate_warned
+        return any(ev["fingerprint"] == "traffic:problem_rate"
+                   for ev in self.store.open_events())
+
+    def names_in(self, minutes: float) -> list[dict]:
+        """{sni, conns, problems} of each name; from memory without the
+        history."""
+        if self.store.enabled:
+            return self.store.names_in(minutes)
+        return self._recent_names(minutes)
+
+    def failing(self, minutes: float) -> dict:
+        """The destinations that fail: those that hit the most clients
+        first, from a few connections on. And those that an admin has
+        hidden, with what became of them."""
+        least = self.cfg.overview_failing_least
+        rows, hits = self.names_in(minutes), self.window.failed()
+        hidden = self.choices.hidden()
+        of = {r["sni"]: r for r in rows}
+        found = [{**r, "clients": len(hits.get(r["sni"], ()))} for r in rows
+                 if r["problems"] and r["conns"] >= least
+                 and r["sni"] not in hidden]
+        found.sort(key=lambda r: (-r["clients"], -r["problems"], r["conns"],
+                                  r["sni"]))
+        gone = []
+        for name, it in sorted(hidden.items()):
+            r = of.get(name) or {"conns": 0, "problems": 0}
+            gone.append({"sni": name, **it, "conns": r["conns"],
+                         "problems": r["problems"],
+                         # It may be shown again. That is for an admin to do.
+                         "works": r["conns"] >= least and
+                         r["problems"] < games.AMBER * r["conns"]})
+        return {"failing": found[:8], "failing_more": max(0, len(found) - 8),
+                "failing_least": least, "hidden": gone}
 
     def _findings(self, status: dict, rate: dict) -> list[alertmod.Finding]:
         """Everything that is wrong now, each thing once."""
@@ -1318,10 +1409,13 @@ class AppState:
             problem_threshold=self.cfg.alerts_problem_threshold,
             min_clients=self.cfg.alerts_problem_clients,
             min_names=self.cfg.alerts_problem_names,
+            problem_ends=rate.get("ends") or 0.0,
             restarts_per_hour=self.cfg.alerts_restarts,
             planned=self.planned.over(),
             explained=self.list_changes.explain,
             by_list=frozenset(self.cfg.restart))
+        self._rate_warned = any(f.fingerprint == "traffic:problem_rate"
+                                for f in findings)
         findings += self._peer_carried()
         findings += self._not_compared()
         findings += self._activity_findings()
@@ -1396,33 +1490,40 @@ class AppState:
                                ping.live_of(self.pinger)),
         }
 
-    def _recent_failures(self, minutes: float) -> tuple[dict, list[dict]]:
-        """The same two answers from memory, for when history is disabled."""
-        since = time.time() - minutes * 60
+    def _recent_names(self, minutes: float) -> list[dict]:
         by_sni: dict[str, dict] = {}
-        clients, unused = set(), 0
+        since = time.time() - minutes * 60
         for rec in list(self.feed):
-            if rec["ts"] < since:
+            if rec["ts"] < since or rec["unused"]:
                 continue
-            if rec["unused"]:
-                unused += 1
-                continue
-            if rec["problem"]:
-                clients.add(rec["client_ip"])
             e = by_sni.setdefault(rec["sni"] or "(none)",
                                   {"conns": 0, "problems": 0})
             e["conns"] += 1
             e["problems"] += 1 if rec["problem"] else 0
-        conns = sum(e["conns"] for e in by_sni.values())
-        problems = sum(e["problems"] for e in by_sni.values())
-        failing = sorted(
-            ({"sni": sni, **e} for sni, e in by_sni.items() if e["problems"]),
-            key=lambda e: (-e["problems"], e["conns"]))
-        return ({"conns": conns, "problems": problems,
-                 "rate": problems / conns if conns else 0.0,
-                 "unused": unused, "clients": len(clients),
-                 "names": sum(e["sni"] != "(none)" for e in failing),
-                 "worst": failing[:3]}, failing[:8])
+        return [{"sni": sni, **e} for sni, e in by_sni.items()]
+
+    def _recent_failures(self, minutes: float, hidden: tuple[str, ...]
+                         ) -> dict:
+        """rate() from memory, for when history is disabled."""
+        since = time.time() - minutes * 60
+        clients, unused = set(), 0
+        for rec in list(self.feed):
+            if rec["ts"] < since:
+                continue
+            unused += bool(rec["unused"])
+            if rec["problem"] and rec["sni"] not in hidden:
+                clients.add(rec["client_ip"])
+        rows = [r for r in self._recent_names(minutes)
+                if r["sni"] not in hidden]
+        conns = sum(e["conns"] for e in rows)
+        problems = sum(e["problems"] for e in rows)
+        failing = sorted((e for e in rows if e["problems"]),
+                         key=lambda e: (-e["problems"], e["conns"]))
+        return {"conns": conns, "problems": problems,
+                "rate": problems / conns if conns else 0.0,
+                "unused": unused, "clients": len(clients),
+                "names": sum(e["sni"] != "(none)" for e in failing),
+                "worst": failing[:3]}
 
     def _alerts_once(self, status: dict) -> None:
         """Evaluate the rules, then reconcile and dispatch.
@@ -1433,7 +1534,7 @@ class AppState:
         try:
             quiet = self.planned.now() is not None
             hold, minutes = self._after_work(quiet)
-            rate = {**self._rate(minutes), "minutes": minutes}
+            rate = {**self.rate(minutes), "minutes": minutes}
             findings = self._findings(status, rate)
             self.alert_summary = alertmod.reconcile(
                 self.store, findings, role=self.cfg.health_role)
@@ -1481,7 +1582,7 @@ class AppState:
         try:
             if self.store.open_events():
                 alertmod.reconcile(self.store, self._findings(
-                    status, self._rate(15)),
+                    status, self.rate(15)),
                     open_new=False, role=self.cfg.health_role)
             if not self.planned.now():
                 self.webhook.note(self.store.open_events(),

@@ -804,6 +804,12 @@ def complaint(base: str, ip: str, at: int, window: int = COMPLAINT_WINDOW_S,
                   1 + ("bad", "warn", "ok").index(f["level"]))
     unused = sum(1 for r in conns if r["result"] == "unused")
     shown = [search.shown(r) for r in rows[:COMPLAINT_ROWS]]
+    by_name: dict[str, list[int]] = {}
+    for r in conns:
+        if r["name"] and r["result"] != "unused":
+            n = by_name.setdefault(r["name"], [0, 0])
+            n[0] += 1
+            n[1] += failed(r)
     return {
         "view": "complaint", "ip": ip, "at": at,
         **({"user": mine.user, "ips": mine.ips(w.t0, w.t1)} if mine else {}),
@@ -813,7 +819,9 @@ def complaint(base: str, ip: str, at: int, window: int = COMPLAINT_WINDOW_S,
         "totals": {"dns": sum(r["count"] for r in dns),
                    "ours": sum(r["count"] for r in dns if r["proxied"]),
                    "conn": len(conns) - unused, "unused": unused,
-                   "failed": sum(1 for r in rows if failed(r))},
+                   "failed": sum(1 for r in rows if failed(r)),
+                   "conn_failed": sum(1 for r in conns if failed(r))},
+        "conn_names": by_name,
         "rows": shown, "rows_total": len(rows),
         "dots": [[max(w.t0, min(r["t"], w.t1 - 1)) - at, r["kind"],
                   bool(r.get("proxied")) if r["kind"] == "dns"

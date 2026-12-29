@@ -7,7 +7,7 @@ which other systems and the read-only account get, too. So the page asks here
 for the addresses that it shows (static/names.js); and, while users are shown
 instead of addresses, for the lists that count users.
 
-    admin, logs account     yes
+    admin, support, logs    yes
     viewer                  while Settings says so, and no further back than
                             its pages go
     everybody else          no

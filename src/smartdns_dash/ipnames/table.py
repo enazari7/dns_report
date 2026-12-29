@@ -312,6 +312,25 @@ class Table:
         return {str(ipaddress.ip_address(ip)): self.times(r)
                 for ip, r in rows.items()}
 
+    def now(self, since: int) -> tuple[dict[str, str], int, int]:
+        """Who has each address, or was the last to have it since then; how
+        many users have one now, and how many addresses have a user."""
+        with self._reading() as db:
+            if db is None:
+                return {}, 0, 0
+            try:
+                users = dict(db.execute("SELECT id, name FROM users"))
+                ended = db.execute("SELECT ip, user FROM spans WHERE end >= ?"
+                                   " ORDER BY end", (since,)).fetchall()
+                here = db.execute("SELECT ip, user FROM spans WHERE end IS "
+                                  "NULL ORDER BY start").fetchall()
+            except sqlite3.Error:
+                return {}, 0, 0
+        return ({str(ipaddress.ip_address(ip)): users[user]
+                 for ip, user in dict([*ended, *here]).items()
+                 if user in users}, len({user for _ip, user in here}),
+                len({ip for ip, _user in here}))
+
     @contextlib.contextmanager
     def asking(self, t0: int, t1: int) -> Iterator[Callable[[str], Times]]:
         """For one long piece of work: what is known of an address in that

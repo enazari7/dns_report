@@ -1,4 +1,5 @@
-/* The first screen, and the status strip and sidebar around every panel.
+/* The first screen, and what stands in the menu on every panel: four numbers
+ * and three states.
  *
  * The verdicts are the server's (GET /api/overview). This file only fetches
  * them, puts them into words, and refuses to show a green light it can no
@@ -123,6 +124,44 @@ function ovAnswers() {
   return all;
 }
 
+/* ================= the four numbers ================= */
+/** Against an hour ago, in per cent, or nothing. No colour: more is neither
+ *  good nor bad. */
+function ovChange(x) {
+  const was = x.n - (x.change || 0), by = was > 0 ? Math.round(100 * x.change / was) : 0;
+  if (!by) return '';
+  return ` <i class="num-change" title="${esc(t('nm.change', { n: was }))}">${by > 0 ? '▲' : '▼'} ${pct(Math.min(999, Math.abs(by)) / 100)}</i>`;
+}
+
+/** The numbers: [place it leads to, label, value, change, small line, what is counted]. */
+function ovNumbers() {
+  const now = OV && !ovLost() ? OV.now : null;
+  const u = now && now.users, c = now && now.conns, d = now && now.dns, n = now && now.net;
+  const users = u ? u.what === 'users' : whoFirst();
+  const wait = OV || OV_ERROR ? '—' : '…';
+  return [
+    ['traffic', t(users ? 'nm.users' : 'nm.addresses'), u ? num(u.n) : wait, u && ovChange(u),
+      u && u.of ? t(users ? 'nm.ofUsers' : 'nm.ofAddresses', { n: u.of }) : '',
+      [t(users ? 'nm.usersHelp' : 'nm.addressesHelp'), u && !u.dns ? t('nm.noDns') : '', u && u.of ? t('nm.ofHelp') : ''].filter(Boolean).join(' ')],
+    ['feed', t('nm.conns'), c ? compact(c.n) : wait, c && ovChange(c),
+      c && c.n ? t('nm.failed', { p: pct(c.failed / c.n) }) : '', t('nm.connsHelp')],
+    ['health', t('nm.dns'), d ? compact(d.n) : wait, d && ovChange(d),
+      d && d.cached != null ? t('nm.cached', { p: pct(d.cached) }) : '',
+      [!now || !d ? t('nm.dnsNone') : d.of === 'unbound' ? t('nm.dnsUnbound') : t('nm.dnsAnswers'), d && d.cached != null ? t('nm.cachedHelp') : ''].filter(Boolean).join(' ')],
+    ['health', t('nm.net'), n ? `${mbits(n.n)} <span class="num-unit">${esc(t('nm.unit'))}</span>` : wait, '',
+      n && n.peak ? t('nm.peak', { v: mbits(n.peak) }) : '', t('nm.netHelp')],
+  ];
+}
+
+function drawNumbers() {
+  patch($('nums'), ovNumbers().map(([to, label, value, change, small, help]) => `
+    <button class="num-card" data-go="${to}" title="${esc(help)}">
+      <span class="num-label">${esc(label)}</span>
+      <b>${value}${change || ''}</b>
+      <small>${esc(small) || '&nbsp;'}</small>
+    </button>`).join(''));
+}
+
 /** What sysinfo.unit_state found, as [level, word]. */
 const OV_STATES = {
   up: ['ok', () => t('ov.running')],
@@ -165,16 +204,12 @@ function ovComponents(s) {
   add(d.error ? 'bad' : old ? 'warn' : 'ok', t('ov.list'),
     d.error ? t('ov.unreadable') : old ? t('ov.outdated') : t('ov.inEffect'),
     d.error || t('sv.suffixes', { n: d.count || 0 }));
-  (s.logs || []).forEach((l) => add(l.error ? 'warn' : 'ok', t('ov.logFile', { n: l.label }),
-    l.error ? t('ov.unreadable') : t('ov.reading'), l.error || ''));
-  const a = s.activity;
-  if (a && !READONLY) {
-    /* One line, linked to the Logs place. */
-    const state = a.recording ? t('ov.act.recording') : a.enabled ? t('ov.act.stopped') : t('ov.act.off');
-    rows.push({ level: a.problem === 'bad' ? 'bad' : a.problem === 'warn' ? 'warn' : a.recording ? 'ok' : 'idle',
-      name: t('ov.activity'), state, goto: 'logs',
-      /* How long it lasts is not known before the first full day. */
-      note: !a.enabled ? '' : a.keeps_days ? t('ov.actNote', { b: bytes(a.bytes || 0), d: num(a.keeps_days) }) : bytes(a.bytes || 0) });
+  rows.push(ovLogs(s.logs || [], SEES_LOGS && s.activity));
+  const n = OV && OV.names;
+  if (n) {
+    add(n.old ? 'warn' : n.ok ? 'ok' : 'idle', t('ov.names'),
+      n.ok ? t('hc.ago', { a: span(Date.now() / 1000 - n.ok) }) : t('ov.act.waiting'), t(n.old ? 'ov.namesOld' : 'ov.namesNote'));
+    if (!READONLY) rows[rows.length - 1].goto = 'systems';
   }
   const h = s.history || {};
   add(h.error ? 'warn' : h.enabled ? 'ok' : 'idle', t('ov.history'),
@@ -184,6 +219,26 @@ function ovComponents(s) {
     srv.spoof_ip ? t('ov.source', { s: srv.spoof_source }) : '');
   if (!srv.single_server) add('idle', t('ov.peer'), srv.peer_name || '', '');
   return rows;
+}
+
+/** The proxy's logs, which this page is made of, and the activity log: one
+ *  line, that says the worst of them. */
+function ovLogs(logs, a) {
+  const broken = logs.filter((l) => l.error);
+  const row = { level: 'ok', name: t(a ? 'ov.logsAll' : 'ov.logs'), state: t('ov.reading'), note: logs.map((l) => l.label).join(LIST_COMMA()) };
+  if (a) {
+    row.goto = 'logs';
+    /* How long it lasts is not known before the first full day. */
+    if (a.enabled) row.note += ' · ' + (a.keeps_days ? t('ov.actNote', { b: bytes(a.bytes || 0), d: num(a.keeps_days) }) : bytes(a.bytes || 0));
+    if (a.recording) row.state = t('ov.act.recording');
+    else if (a.enabled) Object.assign(row, { level: 'idle', state: t('ov.act.stopped') });
+    else row.note += ' · ' + t('ov.actIsOff');
+    if (a.problem === 'bad' || a.problem === 'warn') row.level = a.problem;
+  }
+  if (broken.length && row.level !== 'bad') {
+    Object.assign(row, { level: 'warn', state: t('ov.unreadable'), note: broken.map((l) => `${l.label}: ${l.error}`).join(' · ') });
+  }
+  return row;
 }
 
 /** A destination's name as people should read it. */
@@ -220,8 +275,8 @@ document.addEventListener('sd:events', (e) => {
   const ids = (e.detail.open || []).map((x) => x.fingerprint).sort().join();
   if (ids !== ovOpenIds) { ovOpenIds = ids; loadOverview(); }
 });
-/* The strip is on every panel: its answers every 10 s while the page is in
-   view. The Traffic chart only while the Overview is open. */
+/* The numbers and the states are on every panel: every 10 s while the page is
+   in view. The Traffic chart only while the Overview is open. */
 const overviewNow = poll(OV_REFRESH_MS, null, loadOverview);
 const overviewTrafficNow = poll(60000, ['overview'], loadOverviewTraffic);
 let OV_TRAFFIC_AT = 0;
@@ -232,14 +287,10 @@ document.addEventListener('sd:tab', (e) => {
 });
 
 /* ================= drawing ================= */
-/* The row of the ping lanes and the network's speed: what is under the two
- * titles is as high in both, however many targets there are, and is there from
- * the start (style.css, --lanes and --speed). Lower on a laptop, where it has
- * to fit; on a phone they stand under each other. */
-const LAPTOP = matchMedia('(min-width: 821px) and (max-width: 1400px)');
-const PHONE = matchMedia('(max-width: 640px)');
-const rowBody = () => (LAPTOP.matches ? 294 : 336);
+const OV_CHART_H = 222;     // with its legend, what style.css keeps free for it
 const NET_TABLE_H = 84;
+/* As high as the Traffic chart beside it. */
+const NET_PLOT_H = OV_CHART_H - NET_TABLE_H + 22;
 const STRIP_GOES_TO = ['overview', 'traffic', 'events'];
 
 function drawStrip() {
@@ -262,28 +313,61 @@ function drawProblems() {
     : nothingWrong());
 }
 
-/* The worst few, so that the ping lanes below fit on a laptop's screen; the
- * rest one click away. */
+/* The worst few, so that the games below fit on a laptop's screen; the rest
+ * one click away. */
 const OV_FAIL_FEW = 5;
 let OV_FAIL_ALL = false;
+let OV_HIDDEN = false;      // those that an admin has hidden are shown
+let OV_HIDE_NO = '';        // why the last one could not be hidden, or shown
+
+/** "Known, hide", and back. Only the lists and the rate of this dashboard. */
+async function ovHide(name, hide) {
+  try {
+    await post(`/api/destinations/${hide ? 'hide' : 'show'}`, { name });
+    OV_HIDE_NO = '';
+  } catch (e) { OV_HIDE_NO = e.message; }
+  await loadOverview();
+}
+
+/** Under the list: how many are hidden, and on a click which, by whom and
+ *  since when. One that works again says so. */
+function drawHidden() {
+  const list = (OV && OV.hidden) || [], el = $('ovHidden');
+  if (!list.length) OV_HIDDEN = false;
+  const again = list.filter((h) => h.works).length;
+  patch(el, (OV_HIDE_NO ? `<div class="alert error" role="alert">${esc(OV_HIDE_NO)}</div>` : '') + (list.length ? `
+    <p class="meta ov-hidden">${esc(list.length === 1 ? t('ov.hidden1') : t('ov.hiddenN', { n: list.length }))}${
+      again ? ` · ${esc(t('ov.hiddenWorks', { n: again }))}` : ''} · <button class="link" data-hidden aria-expanded="${OV_HIDDEN}">${t(OV_HIDDEN ? 'ov.hiddenClose' : 'ov.hiddenShow')}</button></p>
+    ${OV_HIDDEN ? `<ul class="ov-hidden-list">${list.map((h) => `<li data-row-id="h ${esc(h.sni)}"><span class="mono" dir="ltr">${esc(h.sni)}</span>
+      ${h.works ? `<span class="tag ok">${esc(t('ov.worksAgain'))}</span>` : ''}
+      <span class="meta">${esc(h.conns ? t('ov.failedOf', { p: h.problems, c: h.conns }) : t('ov.noConns'))} · ${
+        h.by ? `${esc(t('ov.hiddenBy'))} <bdi>${esc(h.by)}</bdi>${LIST_COMMA()}` : ''}${dateTime(h.at)}</span>
+      ${READONLY ? '' : `<button class="link" data-unhide="${esc(h.sni)}">${t('ov.unhide')}</button>`}</li>`).join('')}</ul>` : ''}` : ''));
+}
+$('ovHidden').addEventListener('click', (e) => {
+  const back = e.target.closest('[data-unhide]');
+  if (back) { back.disabled = true; ovHide(back.dataset.unhide, false); }
+  if (e.target.closest('[data-hidden]')) { OV_HIDDEN = !OV_HIDDEN; drawHidden(); }
+});
 
 function drawFailing() {
-  if (!OV) { if (!OV_ERROR) patch($('ovFailing'), emptyRow(4, '', 'loading', 8)); return; }
-  $('ovWindow').textContent = t('ov.failingSub', { m: OV.window_minutes });
+  if (!OV) { if (!OV_ERROR) patch($('ovFailing'), emptyRow(4, '', 'loading', 5)); return; }
+  $('ovWindow').textContent = t('ov.failingSub', { m: OV.window_minutes, n: OV.failing_least });
   const all = ovFailing(), rows = OV_FAIL_ALL ? all : all.slice(0, OV_FAIL_FEW);
   const more = all.length > OV_FAIL_FEW ? `<tr class="more" data-row-id=" more"><td colspan="4"><button class="link" data-more>${
     OV_FAIL_ALL ? t('ov.failFewer', { n: OV_FAIL_FEW }) : t('ov.failAll', { n: all.length })}</button></td></tr>` : '';
   const body = $('ovFailing');
   const html = rows.length ? rows.map((r, i) => `<tr data-row-id="${esc(r.sni)}">
       <td class="name ${r.sni === '(none)' ? 'phrase' : ''}"><button class="link ${r.sni === '(none)' ? '' : 'mono'}"
-        data-row="${i}" title="${esc(r.sni === '(none)' ? t('ov.noNameHelp') : t('ov.seeInFeed'))}">${esc(ovName(r.sni))}</button></td>
-      <td class="phrase">${esc(t('ov.failedOf', { p: r.problems, c: r.of }))}</td>
-      <td class="meter-cell" aria-hidden="true"><meter min="0" max="1" value="${r.share}"></meter></td>
-      <td class="num">${pct(r.share)}</td></tr>`).join('') + more
-    : emptyRow(4, t('ov.failingNone', { m: OV.window_minutes }));
+        data-row="${i}" title="${esc(r.sni === '(none)' ? t('ov.noNameHelp') : `${r.sni}\n${t('ov.seeInFeed')}`)}">${esc(ovName(r.sni))}</button>
+        <small class="meta">${esc(t('ov.failedOf', { p: r.problems, c: r.of }))}${r.clients ? ` · ${esc(r.clients === 1 ? t('ov.client1') : t('ov.clientsN', { n: r.clients }))}` : ''}</small></td>
+      <td class="num">${pct(r.share)}<meter min="0" max="1" value="${r.share}" aria-hidden="true"></meter></td>
+      <td class="acts">${READONLY || r.sni === '(none)' ? '' : `<button class="link quiet" data-hide="${esc(r.sni)}" title="${esc(t('ov.hideHelp'))}">${t('ov.hide')}</button>`}</td></tr>`).join('') + more
+    : emptyRow(4, OV.proxy.problems ? t('ov.failingFew', { m: OV.window_minutes, n: OV.failing_least }) : t('ov.failingNone', { m: OV.window_minutes }));
   /* The buttons of what stands there already ask for the rows of then. */
   patch(body, html);
   body.querySelectorAll('[data-row]').forEach((b) => { b.onclick = () => ovOpenFeed(rows[b.dataset.row].sni, true); });
+  body.querySelectorAll('[data-hide]').forEach((b) => { b.onclick = () => { b.disabled = true; ovHide(b.dataset.hide, true); }; });
   body.querySelectorAll('[data-more]').forEach((b) => { b.onclick = () => {
     OV_FAIL_ALL = !OV_FAIL_ALL;
     drawFailing();
@@ -297,7 +381,7 @@ function ovBrief(c, level) {
 }
 
 function drawComponents() {
-  if (!LAST_STATUS) { patch($('ovComp'), stateHtml('loading', '', 11)); return; }
+  if (!LAST_STATUS) { patch($('ovComp'), stateHtml('loading', '', 8)); return; }
   const level = (c) => (ovLost() ? 'unknown' : c.level);
   const html = ovComponents(LAST_STATUS).map((c) => ovBrief(c, level(c)) ? `
     <div class="comp brief lv-${level(c)}" data-row-id="${esc(c.name)}"${c.note ? ` title="${esc(c.note)}"` : ''}>${icon(level(c))}
@@ -316,8 +400,8 @@ function drawComponents() {
 }
 
 /* ================= the network's speed ================= */
-/* What Health > Network speed shows, beside the ping lanes and over their
- * range: the samples that are taken once a minute anyway. */
+/* What Health > Network speed shows, beside the Traffic chart and over its
+ * hours: the samples that are taken once a minute anyway. */
 let NET = null;             // GET /api/resources, its two network fields
 let NET_AT = 0;             // when it came
 let NET_ERROR = '';
@@ -360,6 +444,7 @@ function netTable() {
 
 function drawNet() {
   const el = $('ovNet');
+  $('netRange').textContent = t({ 1: 'win.h1', 6: 'win.h6', 24: 'win.h24', 168: 'win.d7' }[OV_HOURS]);
   /* Neither data nor an error of another range under the one that is chosen. */
   if (!NET || (NET_ERROR && NET.hours !== OV_HOURS)) {
     patch(el, stateHtml(NET_ERROR ? 'error' : 'loading', NET_ERROR, 9));
@@ -376,7 +461,7 @@ function drawNet() {
   const series = NET.now && NET.now.ts > last.ts ? [...NET.series, NET.now] : NET.series;
   drawLines(el.querySelector('.nt-plot'), { ...NET, series }, { title: `${t('net.title')}, ${t('net.unit')}`,
     lines: NET_LINES(), show: rate, ticks: niceRates, tick: mbits, least: 0.1 * MBIT,
-    height: (PHONE.matches ? 300 : rowBody()) - NET_TABLE_H, left: 40, right: 6, unit: t('net.unit'), linked: true });
+    height: NET_PLOT_H, left: 40, right: 6, unit: t('net.unit'), linked: true });
 }
 
 const netNow = poll(60000, ['overview'], loadNet);
@@ -384,8 +469,6 @@ document.addEventListener('sd:tab', (e) => {
   if (e.detail !== 'overview') return;
   if (Date.now() - NET_AT >= 60000) netNow(); else drawNet();
 });
-
-const OV_CHART_H = 222;     // with its legend, what style.css keeps free for it
 
 function showHours() {
   document.querySelectorAll('.hour').forEach((b) => {
@@ -410,20 +493,22 @@ function drawOvTraffic() {
   drawTraffic($('ovChart'), OV_TRAFFIC, OV_CHART_H);
   const users = OV_TRAFFIC.top_users, keys = ['conns', 'problems', 'from_origin', 'to_origin'];
   const rows = (OV_TRAFFIC.top_clients || []).slice(0, 8);
+  /* Under the size: how it compares with the largest. */
+  const most = Math.max(1, ...(users || []).concat(rows).map(trafficOf));
+  const size = (r, sub) => `<td class="num">${bytes(trafficOf(r))}${sub || r.rows ? '' : `<meter min="0" max="1" value="${(trafficOf(r) / most).toFixed(3)}" aria-hidden="true"></meter>`}</td>`;
   const html = users && (users.length || OV_TRAFFIC.unsure) ? userRows('ov', users.slice(0, 8), {
     unsure: OV_TRAFFIC.unsure, rest: restOf(users, 8, OV_TRAFFIC.rest, keys), size: trafficOf,
-    cells: (r) => `<td class="num">${num(r.conns)}</td><td class="num">${num(r.problems)}</td><td class="num">${bytes(trafficOf(r))}</td>` })
+    cells: (r, sub) => `<td class="num">${num(r.conns)}</td><td class="num">${num(r.problems)}</td>${size(r, sub)}` })
     : rows.length ? rows.map((r) => `<tr data-row-id="${esc(r.client_ip)}">
       <td><button class="link mono" data-ip="${esc(r.client_ip)}" title="${esc(t('ov.debugClient'))}">${esc(r.client_ip)}</button>${who(r.client_ip, -3600 * OV_TRAFFIC.hours, NOW)}</td>
-      <td class="num">${num(r.conns)}</td><td class="num">${num(r.problems)}</td>
-      <td class="num">${bytes(r.from_origin + r.to_origin)}</td></tr>`).join('')
+      <td class="num">${num(r.conns)}</td><td class="num">${num(r.problems)}</td>${size(r)}</tr>`).join('')
     : emptyRow(4, t('traffic.empty'));
   patch($('ovClients'), html);
   $('ovClients').querySelectorAll('[data-ip]').forEach((b) => { b.onclick = () => ovDebugClient(b.dataset.ip); });
 }
 
 const ovFeedRow = (r) => `<tr data-row-id="${r.seq}" class="${r.problem ? 'problem' : ''}">
-      ${rowTimeCell(r)}<td>${ipCell(r.client_ip, beganAt(r))}</td><td class="name">${sniCell(r)}</td>
+      ${rowTimeCell(r)}<td>${ipCell(r.client_ip, beganAt(r))}</td><td class="name">${inGroup(sniCell(r), r.group)}</td>
       <td>${originCell(r, false)}</td><td class="num">${bytes(r.from_origin)}</td></tr>`;
 
 function drawOvFeed() {
@@ -441,26 +526,26 @@ function drawOvFeed() {
 }
 
 function drawAll() {
-  drawStrip(); drawProblems(); drawFailing(); drawComponents(); drawNet(); drawOvTraffic(); drawOvFeed();
+  drawNumbers(); drawStrip(); drawProblems(); drawFailing(); drawHidden(); drawComponents(); drawNet(); drawOvTraffic(); drawOvFeed();
   $('phoneTab').textContent = TAB ? tabTitle() : '';
 }
 
-document.addEventListener('sd:overview', () => { drawStrip(); drawProblems(); drawFailing(); drawComponents(); });
+document.addEventListener('sd:overview', () => { drawNumbers(); drawStrip(); drawProblems(); drawFailing(); drawHidden(); drawComponents(); });
 document.addEventListener('sd:status', drawComponents);
 document.addEventListener('sd:events', drawProblems);
 document.addEventListener('sd:traffic', drawOvTraffic);
 document.addEventListener('sd:first', () => { if (OV_TRAFFIC || TAB === 'overview') loadOverviewTraffic(); });
 document.addEventListener('sd:feed', drawOvFeed);
-document.addEventListener('sd:link', drawStrip);
+document.addEventListener('sd:link', () => { drawNumbers(); drawStrip(); });
 document.addEventListener('sd:redraw', drawAll);
 document.addEventListener('sd:tab', () => { menu(false); drawAll(); });
 document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-go]');
   if (b) showTab(b.dataset.go);
 });
-/* One range for the ping lanes, the network's speed and the Traffic chart,
+/* One range for the ping charts, the network's speed and the Traffic chart,
    whichever of the two switches is pressed. Without the history there is no
-   Traffic chart, and the lanes are drawn again all the same. */
+   Traffic chart, and the ping charts are drawn again all the same. */
 document.querySelectorAll('.hour').forEach((b) => b.addEventListener('click', () => {
   OV_HOURS = +b.dataset.h;
   OV_TRAFFIC_ERROR = '';

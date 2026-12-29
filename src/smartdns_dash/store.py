@@ -48,7 +48,7 @@ import re
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
 from .resources import FIELDS, TRUST_S, ClockGuard
@@ -1581,6 +1581,18 @@ class Store:
             "FROM traffic WHERE bucket >= ? AND bucket < ? GROUP BY bucket "
             "ORDER BY bucket", (since, t1))
 
+    def everybody(self, t0: float, t1: float, read: Read) -> dict:
+        """All connections between two times, how many failed, and whose
+        those were."""
+        since = int(t0 // BUCKET_SECONDS * BUCKET_SECONDS)
+        all_, = read("SELECT SUM(conns) AS conns, SUM(problems) AS failed "
+                     "FROM traffic WHERE bucket >= ? AND bucket < ?",
+                     (since, t1))
+        of = read("SELECT DISTINCT client_ip FROM traffic WHERE bucket >= ? "
+                  "AND bucket < ? AND problems > 0", (since, t1))
+        return {"conns": all_["conns"] or 0, "failed": all_["failed"] or 0,
+                "clients": {r["client_ip"] for r in of}}
+
     CLIENTS_BY = {"bytes": "SUM(from_origin) + SUM(to_origin)",
                   "conns": "SUM(conns)", "problems": "SUM(problems)"}
 
@@ -1621,24 +1633,49 @@ class Store:
             "ORDER BY (SUM(from_origin) + SUM(to_origin)) DESC LIMIT ?",
             (since, int(limit)))
 
-    def problem_rate(self, minutes: float = 15) -> dict:
+    @staticmethod
+    def _but(without: Iterable[str]) -> tuple[str, tuple[str, ...]]:
+        """SQL for "not these names"."""
+        names = tuple(sorted(without))
+        return (f" AND sni NOT IN ({','.join('?' * len(names))})"
+                if names else ""), names
+
+    def problem_rate(self, minutes: float = 15,
+                     without: Iterable[str] = (), ago: int = 0) -> dict:
         """Share of connections flagged as a problem in the recent window.
-        Used by the alert rules. `unused`: beside `conns`, not of them."""
-        since = int((time.time() - minutes * 60) // BUCKET_SECONDS
-                    * BUCKET_SECONDS)
+        Used by the alert rules. `unused`: beside `conns`, not of them.
+        `without`: these names count in neither. `ago`: as it was so many
+        seconds before now."""
+        now = time.time() - ago
+        since = int((now - minutes * 60) // BUCKET_SECONDS * BUCKET_SECONDS)
+        span: tuple[int, ...] = (since,)
+        when = "bucket >= ?"
+        if ago:
+            span, when = (since, int(now)), "bucket >= ? AND bucket <= ?"
         rows = self._read(
             "SELECT SUM(conns) AS conns, SUM(problems) AS problems, "
-            "SUM(unused) AS unused FROM traffic WHERE bucket >= ?", (since,))
+            f"SUM(unused) AS unused FROM traffic WHERE {when}", span)
         got = rows[0] if rows else {}
         conns, problems = got.get("conns") or 0, got.get("problems") or 0
+        if names := tuple(without):
+            less = self._read(
+                "SELECT SUM(conns) AS conns, SUM(problems) AS problems FROM "
+                f"sni_traffic WHERE {when} AND sni IN "
+                f"({','.join('?' * len(names))})", (*span, *names))
+            for r in less:
+                conns = max(0, conns - (r["conns"] or 0))
+                problems = max(0, problems - (r["problems"] or 0))
         return {"conns": conns, "problems": problems,
                 "rate": (problems / conns) if conns else 0.0,
                 "unused": got.get("unused") or 0}
 
-    def failing(self, minutes: float = 15) -> dict:
+    def failing(self, minutes: float = 15,
+                without: Iterable[str] = ()) -> dict:
         """Is it the server, or one device? Of how many clients connections
         failed in the recent window, how many names could not be reached, and
-        the worst of these."""
+        the worst of these. `clients` knows nothing of `without`: which
+        address went to which name is not in here."""
+        but, gone = self._but(without)
         since = int((time.time() - minutes * 60) // BUCKET_SECONDS
                     * BUCKET_SECONDS)
         clients = self._read(
@@ -1646,11 +1683,11 @@ class Store:
             "WHERE bucket >= ? AND problems > 0", (since,))
         names = self._read(
             "SELECT COUNT(DISTINCT sni) AS n FROM sni_traffic "
-            "WHERE bucket >= ? AND problems > 0 AND sni != '(none)'",
-            (since,))
+            "WHERE bucket >= ? AND problems > 0 AND sni != '(none)'" + but,
+            (since, *gone))
         return {"clients": clients[0]["n"] if clients else 0,
                 "names": names[0]["n"] if names else 0,
-                "worst": self.failing_snis(minutes, 3)}
+                "worst": self.failing_snis(minutes, 3, without)}
 
     def unused_since(self) -> float | None:
         """See UNUSED_SINCE; None: it holds for all that is there."""
@@ -1659,16 +1696,33 @@ class Store:
         except ValueError:
             return None
 
-    def failing_snis(self, minutes: float = 15, limit: int = 8) -> list[dict]:
-        """Destinations with failed connections in the recent window, most
-        failures first. `(none)` is a client that sent no name at all."""
+    def names_in(self, minutes: float = 15) -> list[dict]:
+        """{sni, conns, problems} of every name in the recent window."""
         since = int((time.time() - minutes * 60) // BUCKET_SECONDS
                     * BUCKET_SECONDS)
         return self._read(
             "SELECT sni, SUM(conns) AS conns, SUM(problems) AS problems "
-            "FROM sni_traffic WHERE bucket >= ? GROUP BY sni "
+            "FROM sni_traffic WHERE bucket >= ? GROUP BY sni", (since,))
+
+    def names_between(self, t0: float, t1: float) -> list[dict]:
+        """The same for each step from the one that `t0` is in."""
+        return self._read(
+            "SELECT bucket, sni, conns, problems FROM sni_traffic "
+            "WHERE bucket >= ? AND bucket < ?",
+            (int(t0 // BUCKET_SECONDS * BUCKET_SECONDS), t1))
+
+    def failing_snis(self, minutes: float = 15, limit: int = 8,
+                     without: Iterable[str] = ()) -> list[dict]:
+        """Destinations with failed connections in the recent window, most
+        failures first. `(none)` is a client that sent no name at all."""
+        since = int((time.time() - minutes * 60) // BUCKET_SECONDS
+                    * BUCKET_SECONDS)
+        but, gone = self._but(without)
+        return self._read(
+            "SELECT sni, SUM(conns) AS conns, SUM(problems) AS problems "
+            f"FROM sni_traffic WHERE bucket >= ?{but} GROUP BY sni "
             "HAVING SUM(problems) > 0 ORDER BY problems DESC, conns LIMIT ?",
-            (since, int(limit)))
+            (since, *gone, int(limit)))
 
     # -- housekeeping --------------------------------------------------
     def prune(self, force: bool = False) -> dict:

@@ -1,0 +1,10 @@
+{# One box for a user, an address or a domain, at the top of both pages. Its
+   words and all it does are in static/search.js. #}
+{% from "_icons.html" import icon %}
+<div class="find" id="find" role="search">
+  {{ icon('find') }}
+  <input id="findQ" type="search" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="253" enterkeyhint="go"
+         role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="findList">
+  <kbd class="find-key" aria-hidden="true">/</kbd>
+  <div id="findList" class="find-list hidden" role="listbox"></div>
+</div>

@@ -47,6 +47,7 @@ class Element extends Target {
   }
   deleteRow(i) { this.rows.splice(i, 1); }
   focus() {}
+  blur() {}
   scrollIntoView() {}
   remove() {}
   append() {}
@@ -114,7 +115,7 @@ function openPage(opts = {}) {
     clearTimeout() {}, clearInterval() {}, Date: Clock,
     requestAnimationFrame: () => 0, scrollTo() {},
   }));
-  for (const name of ['common.js', 'names.js', 'motion.js', 'app.js', 'domains.js', 'chart.js', 'overview.js', 'health.js', 'settings.js', 'ping.js', 'systems.js', 'problems.js']) {
+  for (const name of ['common.js', 'names.js', 'search.js', 'motion.js', 'app.js', 'domains.js', 'chart.js', 'overview.js', 'games.js', 'health.js', 'settings.js', 'ping.js', 'systems.js', 'problems.js']) {
     vm.runInContext(readFileSync(new URL(name, STATIC), 'utf8'), context, { filename: name });
   }
 
@@ -1217,15 +1218,18 @@ test('without a target the ping card stays in its place and says what to do', ()
 });
 
 test('the ping card is as high with one target as with three', () => {
-  const p = openPage();
-  const high = (n) => n * (p.run(`pingPlotH(${n})`) + 47) + 13;
-  for (const n of [1, 2, 3]) assert.ok(high(n) <= 314 && high(n) > 310, `${n}: ${high(n)}`);
+  const css = readFileSync(new URL('style.css', STATIC), 'utf8');
+  const lane = +css.match(/\.pg-lane \{[^}]*min-height: (\d+)px/)[1];
+  assert.equal(+css.match(/#ovPing \{ min-height: (\d+)px/)[1], 3 * lane + 2);     // two lines between them
+  assert.ok(openPage().run('PING_PLOT_H') + 16 < lane);
 });
 
 test('the row has the columns of the rows around it, and ping comes first on a phone', () => {
   const css = readFileSync(new URL('style.css', STATIC), 'utf8');
-  assert.match(css, /"fail comp" "ping net" "chart clients" "feed feed"/);
-  assert.match(css, /"fail" "ping" "net" "chart"/);
+  const rows = [...css.match(/grid-template-areas:\s*("ping ping ping[^;]+);/)[1].matchAll(/"([^"]+)"/g)]
+    .map((m) => [...new Set(m[1].split(' '))].join(' '));
+  assert.deepEqual(rows, ['ping fail comp', 'games', 'chart net', 'feed clients']);
+  assert.match(css, /"ping" "fail" "comp" "games" "chart" "net" "feed" "clients"/);
 });
 
 const pingTarget = (more) => ({ slot: 1, label: 'Tunnel exit', method: 'icmp', port: 443, enabled: true,
@@ -1331,7 +1335,8 @@ test('the badge and the big number are the same verdict, in the same colour', ()
   const ok = pingTarget({ now: 353, now_age: 4, state: { level: 'ok', why: '', value: 40, loss: 0, loss_level: 'ok' } });
   let { html } = pingPage('en', ok);
   assert.deepEqual(levelsOf(html), { word: ['ok'], number: ['ok'] });
-  assert.match(html, /Now · 3 min<\/span><b><bdi>40 ms</);
+  assert.match(html, /Now<\/span><b><bdi>40 ms</);
+  assert.match(html, /title="[^"]*last three minutes[^"]*"><span>Now</, 'over what time, on hover');
   assert.match(html, /title="[^"]*Newest answer: 353 ms, 4 s ago/);
   const slow = pingTarget({ state: { level: 'warn', why: 'slow', value: 120, loss: 0, loss_level: 'ok' } });
   const lossy = pingTarget({ state: { level: 'bad', why: 'loss', value: 16.7, loss: 16.7, loss_level: 'bad' } });
@@ -1339,9 +1344,9 @@ test('the badge and the big number are the same verdict, in the same colour', ()
   ({ html } = pingPage('en', slow, lossy, waiting));
   assert.deepEqual(levelsOf(html), { word: ['warn', 'bad', 'unknown'], number: ['warn', 'bad', 'unknown'] });
   /* One decimal under 10, none above: as every percentage of the page. */
-  assert.match(html, /Lost · 15 min<\/span><b><bdi>17%/);
+  assert.match(html, /Lost<\/span><b><bdi>17%/);
   /* The Lost cell is the judged loss, in the colour of its verdict. */
-  assert.match(html, /<div class="pg-c-bad" title="[^"]*"><span>Lost · 15 min<\/span><b><bdi>17%/);
+  assert.match(html, /<div class="pg-c-bad" title="[^"]*15 minutes[^"]*"><span>Lost<\/span><b><bdi>17%/);
   assert.match(html, /No packet in the last 5 minutes/);
 });
 
@@ -1440,12 +1445,12 @@ test('each zone of a lane has a line at its top, for the colour to be carried at
   p.run(`LANG = 'en'; PING = { ts: 1790000000, hours: 1, step: 60, interval: 10, targets: [] }`);
   const el = p.$('lane');
   el.clientWidth = 600;
-  p.run(`drawPingLane($('lane'), ${JSON.stringify(x)}, true)`);
+  p.run(`drawPingLane($('lane'), ${JSON.stringify(x)})`);
   const lines = [...el.innerHTML.matchAll(/<line class="pg-limit ([^"]+)"[^>]*y1="([\d.]+)"/g)].map((m) => [m[1], +m[2]]);
   /* Top 240 (1.6 times the warning limit): green at 80, yellow at 150, orange at the top. */
   assert.deepEqual(lines.map((l) => l[0]), ['pg-l-ok', 'pg-l-warn', 'pg-l-bad pg-ceil']);
   assert.ok(lines[0][1] > lines[1][1] && lines[1][1] > lines[2][1]);
-  assert.equal(lines[2][1], 4);
+  assert.equal(lines[2][1], 2);
 });
 
 /* ================= 1.9.1: the Logs place ================= */
@@ -2104,10 +2109,14 @@ test('all three charts carry the mark, its words for a screen reader, and its ke
   assert.match(p.$('resNote').innerHTML, /Dashboard off/);
 });
 
-test('the grey of a ping lane has a name in the legend', () => {
-  const html = readFileSync(new URL('../templates/index.html', STATIC), 'utf8');
-  assert.match(html, /pg-k-range"><\/i><span data-i18n="pg\.range">/);
-  assert.match(html, /id="pgPauseKey" class="hidden"/);
+test('the grey of a ping lane has a name where the lane is pointed at', () => {
+  const p = openPage();
+  const x = pingTarget({ series: [{ ts: 1789999000, med: 60, avg: 61, max: 70, min: 50, p95: 68, jitter: 2, sent: 6, lost: 0 }] });
+  p.run("LANG = 'en'; PING = { ts: 1790000000, hours: 1, step: 60, interval: 10, targets: [] }");
+  p.run('var told = []; pingHover = (el, ax, series, pauses, say) => series.forEach((s) => told.push(say(s)))');
+  p.$('lane').clientWidth = 600;
+  p.run(`drawPingLane($('lane'), ${JSON.stringify(x)})`);
+  assert.ok(p.run("told[0].some((r) => r[0] === 'pg-k-range' && r[2] === 'fastest – slowest')"));
 });
 
 test('without fresh data for 45 s the ping lanes are last known and grey, and recover', async () => {
@@ -2685,7 +2694,10 @@ test('the preview of a restore names the other server', async () => {
 
 test('after a pause the badge, the number and the Lost cell say that too little is measured', () => {
   const held = (next, more) => pingTarget({ state: { level: 'bad', why: 'loss', value: 0, loss: 0, loss_level: 'bad', loss_next: next, ...more } });
-  const titles = (lang, x) => [...pingPage(lang, x).html.matchAll(/title="([^"]*)"/g)].map((m) => m[1]);
+  let titles = (lang, x) => [...pingPage(lang, x).html.matchAll(/title="([^"]*)"/g)].map((m) => m[1]);
+  /* The average has a hover text of its own, that the judgement has no part in. */
+  const own = titles;
+  titles = (lang, x) => own(lang, x).filter((title) => !/95%|۹۵٪/.test(title));
   let all = titles('en', held('ok'));
   assert.equal(all.length, 3);
   for (const title of all) assert.match(title, /Too little of the last 15 minutes .* whether this is over\./);
@@ -6325,4 +6337,200 @@ test('a finding with many names shows the first few, and no name can not be prob
   assert.match(src, /STANDALONE \|\| n\.name === NO_SNI \? ''/);
   assert.match(src, /<details class="lg-fmore">/);
   assert.match(readFileSync(new URL('style.css', STATIC), 'utf8'), /\.lg-finding > div \{ flex: 1 1 0; min-width: 0;/);
+});
+
+/* ================= 1.15.0: the new first page ================= */
+
+const tile = (group, level, more) => ({ group, conns: 40, problems: level === 'ok' ? 0 : 20, users: 7, failed_users: level === 'ok' ? 0 : 6, level, ...more });
+const firstPage = (more) => ({
+  ts: 1797580800, server: { level: 'ok', services: [] }, proxy: { level: 'ok', conns: 1900, problems: 38, rate: 0.02 },
+  findings: [], services: [], threshold: 0.25, window_minutes: 15, failing: [], failing_more: 0, failing_least: 5, hidden: [],
+  now: { users: { n: 1204, what: 'addresses', dns: true, of: 3100, change: 200 }, conns: { n: 1900, failed: 38, change: -100 },
+    dns: { n: 5400, of: 'answers', cached: 0.81, change: 0 }, net: { n: 12500000, peak: 50000000 } },
+  games: { tiles: [], least: 20, groups: 62, by_user: false, since: null }, names: null, ...more,
+});
+/** The first page as `role` has it, with this answer to its question. */
+function firstOf(more, role = 'operator', lang = 'en') {
+  const p = openPage({ body: { role } });
+  p.run(`LANG = '${lang}'; TAB = 'overview'; OV = ${JSON.stringify(firstPage(more))}; OV_AT = Date.now() / 1000; drawNumbers(); drawGames(); drawFailing(); drawHidden()`);
+  return p;
+}
+
+test('the four numbers say what is counted and lead to the page that explains them', () => {
+  const p = firstOf();
+  const html = p.$('nums').innerHTML;
+  assert.deepEqual([...html.matchAll(/data-go="(\w+)"/g)].map((m) => m[1]), ['traffic', 'feed', 'health', 'health']);
+  for (const part of ['Active IPs now', '1,204', '▲ 20%', 'of 3,100 IPs', '1,900', '▼ 5%', '2% failed', '5,400', '81% from cache', '100 <span', '7d peak: 400']) assert.ok(html.includes(part), part);
+  assert.match(html, /title="Client addresses with a connection or a DNS answer in the last 5 minutes\./);
+  const users = firstOf({ now: { users: { n: 12, what: 'users', dns: false, of: 40, change: null }, conns: { n: 0, failed: 0, change: null }, dns: null, net: null } });
+  const said = users.$('nums').innerHTML;
+  assert.match(said, /Active users now/);
+  assert.match(said, /Only connections are counted now/);
+  assert.doesNotMatch(said, /[▲▼]|NaN|undefined|null/);
+  assert.equal([...said.matchAll(/<b>—/g)].length, 2, 'what is not known is a dash');
+});
+
+test('before the first answer, and without one, the page has its places and no false number', () => {
+  const p = openPage();
+  p.run("LANG = 'en'; OV = null; drawNumbers(); drawGames(); drawHidden()");
+  assert.equal([...p.$('nums').innerHTML.matchAll(/class="num-card"/g)].length, 4);
+  assert.doesNotMatch(p.$('nums').innerHTML, /<b>0/);
+});
+
+test('with no traffic at all the first page says so', () => {
+  const p = firstOf({ now: { users: { n: 0, what: 'addresses', dns: true, of: null, change: null }, conns: { n: 0, failed: 0, change: null },
+    dns: { n: 0, of: 'answers', cached: null, change: null }, net: null } });
+  assert.match(p.$('ovGames').innerHTML, /No connection in the last 15 minutes/);
+  assert.doesNotMatch(p.$('nums').innerHTML, />[^<]*failed|NaN/);
+  const fa = firstOf({}, 'operator', 'fa');
+  assert.match(fa.$('ovGames').innerHTML, /اتصالی نبود/);
+});
+
+test('a tile of a game has the colour the server says, and opens with one request', async () => {
+  const p = firstOf({ games: { tiles: [tile('shooter', 'bad'), tile('racer', 'warn', { failed_users: 1 }), tile('', 'ok')], least: 20, groups: 2, by_user: false, since: null } });
+  const html = p.$('ovGames').innerHTML;
+  assert.deepEqual([...html.matchAll(/class="game lv-(\w+)"/g)].map((m) => m[1]), ['bad', 'warn', 'ok']);
+  assert.match(html, /without a group/);
+  assert.match(html, /40 connections · 7 IPs/);
+  const press = { target: { closest: (sel) => (sel === '[data-game]' ? { dataset: { game: 'shooter' } } : null) } };
+  const got = await p.asked(() => p.$('ovGames').listeners.click[0](press));
+  assert.deepEqual(got.map((r) => r.path), ['/api/games?group=shooter']);
+  await got[0].reply({ group: 'shooter', ts: 1797580800, hours: 6, bucket_seconds: 300, names: [{ sni: 'play.shooter.example', conns: 40, problems: 20, clients: 6 }], names_more: 0,
+    clients: [{ client_ip: '192.0.2.9', problems: 4 }], clients_more: 3, series: [], down: [] });
+  const open = p.$('ovGame').innerHTML;
+  assert.match(open, /play\.shooter\.example/);
+  assert.match(open, /192\.0\.2\.9/);
+  assert.match(open, /and 3 more/);
+});
+
+test('the names of groups are text, and never markup', () => {
+  const p = firstOf({ games: { tiles: [tile('<img src=x>', 'ok')], least: 20, groups: 1, by_user: false, since: null } });
+  assert.doesNotMatch(p.$('ovGames').innerHTML, /<img/);
+  assert.doesNotMatch(p.run("inGroup('a', '<b>')"), /<b>/);
+  assert.equal(p.run("inGroup('a.example', '')"), 'a.example');
+});
+
+test('only an admin can hide a destination; what is hidden is said to everybody', async () => {
+  const more = { failing: [{ sni: 'dead.example', conns: 59, problems: 59, clients: 9 }, { sni: '(none)', conns: 9, problems: 9, clients: 2 }],
+    hidden: [{ sni: 'gone.example', by: 'ada', at: 1797500000, conns: 30, problems: 0, works: true }] };
+  const p = firstOf(more);
+  const html = p.$('ovFailing').innerHTML;
+  assert.deepEqual([...html.matchAll(/data-hide="([^"]+)"/g)].map((m) => m[1]), ['dead.example'], 'not what has no name');
+  assert.match(html, /59 of 59 failed · 9 clients/);
+  assert.match(p.$('ovHidden').innerHTML, /1 known destination hidden/);
+  p.run('OV_HIDDEN = true; drawHidden()');
+  assert.match(p.$('ovHidden').innerHTML, /works again/);
+  assert.match(p.$('ovHidden').innerHTML, /data-unhide="gone\.example"/);
+  const got = await p.asked("ovHide('dead.example', true)");
+  assert.deepEqual([got[0].method, got[0].path, JSON.parse(got[0].body)], ['POST', '/api/destinations/hide', { name: 'dead.example' }]);
+  for (const role of ['viewer', 'support']) {
+    const other = firstOf(more, role);
+    other.run('OV_HIDDEN = true; drawHidden()');
+    assert.doesNotMatch(other.$('ovFailing').innerHTML + other.$('ovHidden').innerHTML, /data-(un)?hide/, role);
+    assert.match(other.$('ovHidden').innerHTML, /gone\.example/);
+  }
+});
+
+test('a page left open asks for the first page no more than 1.14.1 did', () => {
+  const p = openPage();
+  const js = ['overview.js', 'games.js', 'search.js'].map((f) => readFileSync(new URL(f, STATIC), 'utf8'));
+  assert.doesNotMatch(js[1] + js[2], /setInterval|poll\(/, 'the games and the search box ask by themselves');
+  assert.ok(p.opening.length <= 8);
+  assert.ok(!p.opening.some((r) => /games|destinations|names\/find/.test(r.path)));
+});
+
+/* ---- the search box ---- */
+test('what a text is by its looks', () => {
+  const p = openPage();
+  const kind = (s) => JSON.parse(p.run(`JSON.stringify(findKind(${JSON.stringify(s)}))`));
+  for (const [text, is] of [['192.0.2.7', { ip: '192.0.2.7' }], ['۱۹۲.۰.۲.۷', { ip: '192.0.2.7' }], ['192.0.2.700', {}], ['2001:DB8::1', { ip: '2001:db8::1' }],
+    ['Play.Example.com', { domain: 'play.example.com' }], ['https://play.example.com:443/x?y=1', { domain: 'play.example.com' }], ['ada', {}], ['12:30', {}], ['a..b', {}]]) assert.deepEqual(kind(text), is, text);
+});
+
+/** A page whose search box is typed into: `type` says what was asked for. */
+function finder(role = 'operator', names = true) {
+  const p = openPage({ body: { role }, opts: {} });
+  const el = p.$('findQ');
+  p.run(`LANG = 'en'; NAMES = ${names ? '{ now: 1797580800 }' : 'null'}`);
+  const key = (k) => el.listeners.keydown[0]({ key: k, preventDefault() {}, stopPropagation() {} });
+  const type = async (text) => {
+    el.value = text;
+    const before = p.timers.length;
+    return p.asked(async () => {
+      el.listeners.input[0]();
+      for (const t of p.timers.slice(before)) { assert.ok(t.ms >= 200, 'a pause first'); t.f(); }
+    });
+  };
+  return { ...p, type, key, hash: () => p.run('location.hash'), list: () => p.$('findList').innerHTML };
+}
+
+test('users are asked for from two characters on, in the body, and Enter opens the page', async () => {
+  const f = finder();
+  assert.equal((await f.type('a')).length, 0);
+  const [r] = await f.type('ada');
+  assert.deepEqual([r.method, r.path], ['POST', '/api/names/find']);
+  assert.equal(JSON.parse(r.body).user, 'ada');
+  await r.reply({ user: '', users: ['adam', 'adamant'], more: false, spans: [] });
+  assert.match(f.list(), /adam/);
+  /* Two users, and neither is called just that: Enter takes no guess. */
+  await f.key('Enter');
+  assert.equal(f.hash(), '');
+  assert.match(f.list(), /choose one/);
+  await f.key('ArrowDown');
+  await f.key('Enter');
+  assert.equal(f.hash(), '#logs/user/adam?r=7d');
+});
+
+test('an address and a domain are opened without asking for a user', async () => {
+  const f = finder();
+  assert.equal((await f.type('192.0.2.7')).length, 0);
+  await f.key('Enter');
+  assert.equal(f.hash(), '#logs/ip/192.0.2.7?r=7d');
+  const g = finder('support', false);
+  assert.equal((await g.type('play.example.com')).length, 0, 'no names: nobody to ask for');
+  await g.key('Enter');
+  assert.equal(g.hash(), '#logs/domain/play.example.com?r=7d');
+});
+
+test('a viewer without names is asked for nobody and stays outside Logs', async () => {
+  const f = finder('viewer', false);
+  assert.equal((await f.type('ada')).length, 0);
+  assert.doesNotMatch(f.$('findQ').placeholder, /user/);
+  let told = null;
+  f.document.dispatchEvent = (e) => { told = e; };
+  await f.type('192.0.2.7');
+  await f.key('Enter');
+  assert.deepEqual([told.type, { ...told.detail }], ['sd:logs-go', { watch: '192.0.2.7' }]);
+  assert.equal(f.hash(), '');
+});
+
+/* ---- support ---- */
+test('support has the Logs and none of the buttons that change something', () => {
+  const run = (role, code) => openPage({ body: { role } }).run(code);
+  for (const [role, readonly, logs] of [['operator', false, true], ['support', true, true], ['viewer', true, false]]) {
+    assert.equal(run(role, 'READONLY'), readonly, role);
+    assert.equal(run(role, 'SEES_LOGS'), logs, role);
+  }
+});
+
+/* ---- only this user, or everybody? ---- */
+const compareOf = (mine, others, verdict) => ({ mine: { conns: mine[0], failed: mine[1] }, others: others && { conns: others[0], failed: others[1], clients: 9 }, verdict });
+
+test('a complaint says at once whether it is only this user', async () => {
+  const said = async (compare, more) => {
+    const L = openLogs();
+    L.run("LANG = 'en'");
+    await L.open('logs/complaint/192.0.2.10', { local_now: '2026-12-18T09:00' });
+    await L.pending('/api/activity/header').reply(L.header({ local_now: '2026-12-18T15:31' }));
+    await L.pending('/api/activity/search').reply({ id: 'J', done: true, progress: [1, 1], result: { ...COMPLAINT('192.0.2.10'), compare, ...more } });
+    const all = Object.values(['lgOut', 'lgComplaintOut', 'lgCOut'].map((id) => L.$(id).innerHTML)).join(' ');
+    return all.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+  };
+  assert.match(await said(compareOf([40, 24], [1900, 38], 'only')), /Only this [^:]*This address: 60% of 40 failed\. Everybody else: 2% of 1,900\./);
+  assert.match(await said(compareOf([40, 24], [1900, 800], 'all')), /Everybody/);
+  assert.match(await said(compareOf([4, 4], [1900, 38], 'few')), /Too few connections to say/);
+  assert.doesNotMatch(await said(compareOf([0, 0], null, 'few')), /NaN|undefined/);
+  /* And the games of this one user, with their colour. */
+  const games = await said(compareOf([40, 24], [1900, 38], 'only'), { games: [{ group: 'shooter', conns: 40, problems: 24, level: 'bad' }] });
+  assert.match(games, /shooter/);
 });

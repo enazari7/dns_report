@@ -1043,7 +1043,7 @@ def as_role(site):
     from smartdns_dash import users
     from smartdns_dash.app import create_app
     people = users.Users(site.cfg)
-    for role in ("viewer", "logs"):
+    for role in ("viewer", "logs", "support"):
         people.add(f"one-{role}", LOGS_PASSWORD, role)
     with TestClient(create_app(site.cfg)) as c:
         def sign_in(role):
@@ -1068,13 +1068,13 @@ def who(c, *asks):
 def test_each_role_sees_what_it_may(as_role, site):
     ask = [A, site.change, site.change]
     old = [A, site.change - 86400 * 16, site.change - 86400 * 16]
-    for role in ("operator", "logs", "viewer"):
+    for role in ("operator", "logs", "support", "viewer"):
         got = who(as_role(role), ask, old)
         assert got["who"][0]["had"][0]["user"] == "sara", role
         # The read-only account: no further back than its own pages go.
         assert bool(got["who"][1]["had"]) is (role != "viewer")
     site.names.change(viewers=False)
-    for role in ("operator", "logs", "viewer"):
+    for role in ("operator", "logs", "support", "viewer"):
         c = as_role(role)
         got = who(c, ask)
         assert bool(got["who"]) is (role != "viewer")
@@ -1090,7 +1090,7 @@ def test_each_role_sees_what_it_may(as_role, site):
 
 
 def test_only_an_admin_sees_and_changes_the_settings(as_role, site):
-    for role in ("logs", "viewer"):
+    for role in ("logs", "support", "viewer"):
         c = as_role(role)
         assert c.get("/api/settings/names").status_code == 403
         for what in ("test", "set", "switch", "remove", "forget"):

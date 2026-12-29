@@ -529,7 +529,8 @@ def test_the_page_may_grow_so_that_the_sidebar_can_stay():
     for selectors, rules in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
         if re.search(r"(^|,)\s*(html|body)\b[^ ,]*\s*(,|$)", selectors.strip()):
             assert not re.search(r"(^|[;\s])height\s*:", rules), selectors
-    assert re.search(r"\.side\s*\{[^}]*position:\s*sticky", css)
+    # The menu with the numbers and states under it.
+    assert re.search(r"\.left\s*\{[^}]*position:\s*sticky", css)
 
 
 def test_metrics_without_a_token_refuse_every_request(deployment):

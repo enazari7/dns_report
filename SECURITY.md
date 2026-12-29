@@ -25,9 +25,10 @@ a proxy. There is no bounty; this is a small self-hosted tool.
 
 - Reaching any `/api/*` route, `/metrics`, or the write path without valid
   credentials.
-- Escalating from the **viewer** or the **logs** role to an admin, or reading
-  what a role is not shown: the activity log, the users or the access settings
-  as a viewer, anything but Logs with the role logs.
+- Escalating from the **viewer**, the **support** or the **logs** role to an admin,
+  or reading what a role is not shown: the activity log, the users or the access
+  settings as a viewer, the users or the access settings as support, anything but Logs
+  with the role logs.
 - Reading with an API token what its scopes do not name, or from an address
   that is not in its list; changing anything at all with one.
 - Bypassing the guarded write path: writing `domains.txt` without a plan
@@ -68,7 +69,7 @@ a proxy. There is no bounty; this is a small self-hosted tool.
 | Password | scrypt, n=16384; never stored or logged in plaintext |
 | Session | HMAC-SHA256-signed token, HttpOnly, `SameSite=Lax`, `Secure` when the browser's connection is HTTPS. Ends when the user's password changes, and (since 1.9.2) when the user signs out: the token is refused from then on, also after a restart, and its live stream ends |
 | Role | inside the signed payload, and compared with the user's role on every request, so neither an edited cookie nor an old one grants more. A viewer is not shown the addresses allowed to open the dashboard, the trusted proxy, the users, tokens and webhook, where the reference servers are, or the audit log's rows about these and about the activity log |
-| Users | (since 1.10.0) removing or disabling one, a new password or another role ends that user's sessions and live pages at once. Passwords have at least 8 characters, 12 for the role logs; whoever is given that role gets a new password. Only admins manage users, never themselves out of the last admin; a viewer sees no more of them than the names of those who made a change |
+| Users | (since 1.10.0) removing or disabling one, a new password or another role ends that user's sessions and live pages at once. Passwords have at least 8 characters, 12 for the roles logs and support; whoever is given one of these gets a new password. Only admins manage users, never themselves out of the last admin; a viewer sees no more of them than the names of those who made a change |
 | API tokens | (since 1.10.0) 256 bits of randomness, shown once, kept as a SHA-256. A token needs a list of addresses, has an end, and works over plain HTTP only from a private address. It opens `/api/v1` and nothing else, to read; a session or a pairing does not open `/api/v1`. Requests are limited per token and answered only when the server has time |
 | Addresses that an admin types in | (since 1.10.0: webhook, reference servers) https, or http to a private address; never this machine itself, checked on the address that is connected to; redirects are not followed; a self-signed certificate is pinned by its SHA-256. Webhook messages are signed with HMAC-SHA256 over the time and the body |
 | CSRF | token bound to the session `jti`, required on every state-changing POST |
@@ -89,10 +90,11 @@ a proxy. There is no bounty; this is a small self-hosted tool.
 | Peer SSH | only until the two are paired: `BatchMode=yes`, `IdentitiesOnly=yes`; only the commands listed below |
 | Metrics | aggregate series only; no per-client counters; refused without a token |
 | File modes | config 600, users.json and systems.json beside it 600, backups 700, history 700 and 600. Of config.ini the last 20 copies are kept (600); `--new-identity` deletes them all |
-| Activity log | off by default; admins and the role **logs** read it, never a viewer. The role logs sees nothing else, and its sessions last 2 hours. An API token with the scope `logs` reads it too. The files are mode 600 in a folder of mode 700. Every search, export, download and change is in the audit log with what was asked |
+| Support | (since 1.15.0) is shown what a viewer is shown, and the names of the users and the activity log; every route that changes something refuses it |
+| Activity log | off by default; admins and the roles **logs** and **support** read it, never a viewer. An admin can switch the CSV off for support. The role logs sees nothing else, and its sessions last 2 hours. An API token with the scope `logs` reads it too. The files are mode 600 in a folder of mode 700. Every search, export, download and change is in the audit log with what was asked |
 
 Tests for most of these live in `tests/test_app.py`, `tests/test_sessions.py`,
-`tests/test_viewer_view.py`, `tests/test_peer_api.py`, `tests/test_activity.py`
+`tests/test_viewer_view.py`, `tests/test_support.py`, `tests/test_peer_api.py`, `tests/test_activity.py`
 and `tests/test_config_and_ports.py`.
 
 ## The two servers of a pair: the peer API

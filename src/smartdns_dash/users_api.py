@@ -26,11 +26,28 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
                            "last_login": last.get(u["name"])}
                           for u in people.view()],
                 "trouble": people.file.trouble,
-                "min_password": {r: users.least(r) for r in users.ROLES}}
+                "min_password": {r: users.least(r) for r in users.ROLES},
+                "support_export": state.choices.support_export()}
 
     @app.get("/api/settings/users")
     def api_users(sess: dict = Depends(operator)):
         return view(sess)
+
+    @app.post("/api/settings/users/support")
+    async def api_support_may(request: Request,
+                              sess: dict = Depends(operator)):
+        """May the role support take a CSV out of the Logs?"""
+        async with recorded(request, sess, "user:support-export") as entry:
+            on = (await body_of(request, export=bool)).get("export")
+            if not isinstance(on, bool):
+                raise HTTPException(400, "export must be true or false")
+            entry.detail = ("support may export" if on
+                            else "support may not export")
+
+            def work() -> dict:
+                state.choices.let_support_export(on)
+                return view(sess)
+            return await asyncio.to_thread(work)
 
     async def change(what: str, request: Request, sess: dict) -> dict:
         async with recorded(request, sess, f"user:{what}") as entry:

@@ -22,7 +22,7 @@ let SY_ASK = null;
 
 const pill = (kind, words) => `<span class="pill ${kind}">${words}</span>`;
 const mono = (text) => `<bdi class="mono" dir="ltr">${esc(text)}</bdi>`;
-const roleName = (r) => ({ operator: t('us.admin'), viewer: t('us.viewer'), logs: t('us.logs') }[r] || esc(r));
+const roleName = (r) => ({ operator: t('us.admin'), support: t('us.support'), viewer: t('us.viewer'), logs: t('us.logs') }[r] || esc(r));
 const when = (ts) => (ts ? timeSpan(fullTime(ts, false)) : t('sy.never'));
 /** A cell that is a line of its own card on a phone, with its column's name. */
 const cell = (label, html, cls) => `<td data-l="${esc(label)}" ${cls ? `class="${cls}"` : ''}><div>${html}</div></td>`;
@@ -136,7 +136,7 @@ function drawUsers() {
   if (!box || !SY.users) return;
   const rows = SY.users.users.map((u) => {
     const me = u.you ? 'disabled' : '', n = esc(u.name);
-    const roles = ['operator', 'viewer', 'logs'].map((r) =>
+    const roles = ['operator', 'support', 'viewer', 'logs'].map((r) =>
       `<option value="${r}" ${r === u.role ? 'selected' : ''}>${roleName(r)}</option>`).join('');
     return `<tr data-row-id="${n}">
       ${cell(t('us.name'), `${mono(u.name)}${u.you ? ` <span class="tag">${t('us.you')}</span>` : ''}`, 'name')}
@@ -151,12 +151,13 @@ function drawUsers() {
     + `<table class="t cards"><thead><tr><th>${t('us.name')}</th><th>${t('us.role')}</th><th>${t('us.state')}</th>
       <th>${t('us.last')}</th><th></th></tr></thead><tbody>${rows}</tbody></table>`);
   [...$('usRole').options].forEach((o) => { o.textContent = roleName(o.value); });
+  $('usExport').checked = SY.users.support_export;
   drawRoleHint();
 }
 const least = (role) => t('us.min', { n: num(SY.users ? SY.users.min_password[role] : 8) });
 function drawRoleHint() {
   const r = $('usRole').value;
-  $('usRoleHint').textContent = `${{ operator: t('us.adminHint'), viewer: t('us.viewerHint'), logs: t('us.logsHint') }[r]} ${least(r)}`;
+  $('usRoleHint').textContent = `${{ operator: t('us.adminHint'), support: t('us.supportHint'), viewer: t('us.viewerHint'), logs: t('us.logsHint') }[r]} ${least(r)}`;
 }
 async function userDo(what, body) {
   SY.users = await post(`/api/settings/users/${what}`, body);
@@ -173,7 +174,7 @@ function userAsk(what, name, role) {
       <input id="usNew" type="password" size="20" dir="ltr" autocomplete="new-password">`;
   const words = {
     remove: () => t('us.askRemove', { n }), disable: () => t('us.askDisable', { n }),
-    role: () => t('us.askRole', { n, r: roleName(role) }) + (role === 'logs' ? field(`${t('us.askLogs')} ${least(role)}`) : ''),
+    role: () => t('us.askRole', { n, r: roleName(role) }) + (['logs', 'support'].includes(role) ? field(`${t('us.askLogs')} ${least(role)}`) : ''),
     password: () => field(t('us.askPassword', { n })),
   }[what];
   const yes = { remove: () => t('us.remove'), disable: () => t('us.disable'), role: () => t('us.change'), password: () => t('us.reset') }[what];
@@ -193,6 +194,14 @@ if ($('usList')) {
     userAsk('role', s.dataset.n, role);
   });
   $('usRole').addEventListener('change', drawRoleHint);
+  $('usExport').addEventListener('change', async () => {
+    $('usExport').disabled = true;
+    try {
+      await userDo('support', { export: $('usExport').checked });
+      sayIn('us', () => savedBox(t('set.saved')));
+    } catch (err) { drawUsers(); wrongIn('us', err); }
+    $('usExport').disabled = false;
+  });
   $('usForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const name = $('usName').value.trim();

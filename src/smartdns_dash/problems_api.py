@@ -15,6 +15,7 @@ from .i18n import M
 from .reads import in_persian
 from .settings import SettingsError
 from .settings_api import Guards, recorder
+from .sources import domains as dom
 from .state import AppState
 from .store import Unreadable
 
@@ -101,6 +102,36 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                                            "چنین یادداشتی نیست."))
             entry.target, entry.detail = of, f"note {note}"
         return {"ok": True}
+
+    # -- destinations that always fail ------------------------------------
+    async def hide_or_show(request: Request, sess: dict, hide: bool) -> dict:
+        async with recorded(request, sess, "destination:" + (
+                "hide" if hide else "show")) as entry:
+            name = dom.normalize(
+                str((await body_of(request, name=str)).get("name") or ""))
+            entry.target = name if dom.valid_hostname(name) else "?"
+
+            def work() -> None:
+                if hide:
+                    state.choices.hide(name, entry.actor)
+                else:
+                    state.choices.show(name)
+            await asyncio.to_thread(work)
+            state.first.clear()
+        return {"ok": True}
+
+    @app.post("/api/destinations/hide")
+    async def api_hide(request: Request,
+                       sess: dict = Depends(operator)):
+        """It always fails, and nobody here can repair it: leave it out of
+        the first page, the failure rate and its warning. The domain list is
+        not touched."""
+        return await hide_or_show(request, sess, True)
+
+    @app.post("/api/destinations/show")
+    async def api_show(request: Request,
+                       sess: dict = Depends(operator)):
+        return await hide_or_show(request, sess, False)
 
     # -- planned work ----------------------------------------------------
     @app.post("/api/planned")

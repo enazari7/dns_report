@@ -1,8 +1,9 @@
 """Who may sign in to the dashboard, and as what.
 
 Any number of users, each with a name, a password and one role: "operator"
-(called admin on the page), "viewer" (sees, changes nothing) or "logs" (the
-activity log and nothing else).
+(called admin on the page), "support" (sees what a viewer sees, the user names
+and the activity log, and changes nothing), "viewer" (sees, changes nothing)
+or "logs" (the activity log and nothing else).
 
 Where they are kept:
 
@@ -10,7 +11,11 @@ Where they are kept:
   operator, one viewer, one logs account. A dashboard of 1.9.x finds them
   there, so going back to one works.
 * users.json beside it keeps everybody else, and everybody who is disabled:
-  a disabled user in [auth] could sign in again after going back.
+  a disabled user in [auth] could sign in again after going back. Those with
+  the role support (since 1.15.0) are in a list of their own there: a
+  dashboard before it takes a file with a role that it does not know for a
+  damaged one, and leaves a list alone that it does not know. After going
+  back they cannot sign in; after the next update they can again.
 
 A user is in one of the two, never in both. A change that touches both files
 is written down in users.json first ("moving"), so that one that was cut off
@@ -37,7 +42,7 @@ from .i18n import M
 from .keptfile import KeptFile
 from .settings import SettingsError
 
-ROLES = ("operator", "viewer", "logs")
+ROLES = ("operator", "support", "viewer", "logs")
 # role -> its keys in [auth]
 IN_AUTH = {"operator": ("username", "password_hash"),
            "viewer": ("viewer_username", "viewer_password_hash"),
@@ -46,11 +51,15 @@ IN_AUTH = {"operator": ("username", "password_hash"),
 # "api:NAME") can never be a user's name.
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@-]{0,63}")
 # What the page and the command line call the roles.
-SAID = {"operator": M("admin", "مدیر"), "viewer": M("viewer", "فقط مشاهده"),
+SAID = {"operator": M("admin", "مدیر"), "support": M("support", "پشتیبانی"),
+        "viewer": M("viewer", "فقط مشاهده"),
         "logs": M("logs", "گزارش فعالیت")}
 ALIASES = {"admin": "operator"}
-# The logs role reads who asked for what.
+# These two roles read who asked for what.
 MIN_LOGS_PASSWORD = 12
+READS_THE_LOG = ("logs", "support")
+# These see what a viewer sees (viewer.py), and change nothing.
+READ_ONLY = ("viewer", "support")
 
 
 class Refused(SettingsError):
@@ -74,22 +83,23 @@ def role_of(text: str) -> str:
 def _empty() -> dict:
     # moving: a change of [auth] that has begun: {before, after}.
     # wrote: how config.ini changed with it, [[SHA-256 before, after], ...].
-    return {"version": 1, "users": [], "epochs": {}, "moving": None,
-            "wrote": []}
+    return {"version": 1, "users": [], "support": [], "epochs": {},
+            "moving": None, "wrote": []}
 
 
 def _check(data: dict) -> None:
-    names = set()
-    for u in data["users"]:
-        if not (isinstance(u["name"], str) and u["name"]
-                and isinstance(u["hash"], str) and u["role"] in ROLES
-                and isinstance(u["disabled"], bool)
-                and isinstance(u["epoch"], int)
-                and isinstance(u["created"], int | float)):
-            raise ValueError("a user in it is not one")
-        if u["name"] in names:
-            raise ValueError("a user is in it twice")
-        names.add(u["name"])
+    for key, roles in (("users", tuple(IN_AUTH)), ("support", ("support",))):
+        names = set()
+        for u in data[key]:
+            if not (isinstance(u["name"], str) and u["name"]
+                    and isinstance(u["hash"], str) and u["role"] in roles
+                    and isinstance(u["disabled"], bool)
+                    and isinstance(u["epoch"], int)
+                    and isinstance(u["created"], int | float)):
+                raise ValueError("a user in it is not one")
+            if u["name"] in names:
+                raise ValueError("a user is in it twice")
+            names.add(u["name"])
     if not (isinstance(data["epochs"], dict)
             and all(isinstance(n, int) for n in data["epochs"].values())
             and isinstance(data["wrote"], list)
@@ -196,6 +206,10 @@ class Users:
         for u in data["users"]:
             if u["name"] not in got or u["disabled"]:
                 got[u["name"]] = {**u}
+        # Under the name of one of these, an older version has made another
+        # user since: that one counts.
+        for u in data["support"]:
+            got.setdefault(u["name"], {**u})
         return got
 
     def finish(self) -> None:
@@ -333,7 +347,8 @@ class Users:
 
     def forget_others(self) -> list[str]:
         """For a new identity: only [auth] is left. Whose names went."""
-        gone = [u["name"] for u in self.file.get()["users"]]
+        gone = [u["name"] for key in ("users", "support")
+                for u in self.file.get()[key]]
         for p in (self.file.path, self.file.path + ".lock"):
             if os.path.exists(p):
                 os.unlink(p)
@@ -364,8 +379,10 @@ class Users:
                     "نمی‌تواند اینجا چیزی را عوض کند. اول یک مدیر دیگر بساز.")
             old = {**data}
             after = _places(users, slots)
-            data["users"] = [u for n, u in users.items()
-                             if (n, u["hash"]) not in after.values()]
+            rest = [u for n, u in users.items()
+                    if (n, u["hash"]) not in after.values()]
+            data["users"] = [u for u in rest if u["role"] != "support"]
+            data["support"] = [u for u in rest if u["role"] == "support"]
             data["epochs"] = {n: users[n]["epoch"]
                               for n, _ in after.values()
                               if users[n]["epoch"]}
@@ -419,7 +436,7 @@ def _places(users: dict[str, dict], slots: dict) -> dict:
     """Who is in [auth] after a change: whoever is there stays while they are
     active and have the role; else the one who was made first."""
     out = {}
-    for role in ROLES:
+    for role in IN_AUTH:
         fit = [u for u in users.values()
                if u["role"] == role and not u["disabled"]]
         here = [u for u in fit if u["name"] == slots.get(role, ("",))[0]]
@@ -432,13 +449,14 @@ def _places(users: dict[str, dict], slots: dict) -> dict:
 def _role(text: str) -> str:
     if role := role_of(text):
         return role
-    raise Refused("role", "The role is admin, viewer or logs.",
-                  "نقش مدیر، فقط مشاهده یا گزارش فعالیت است.")
+    raise Refused("role", "The role is admin, support, viewer or logs.",
+                  "نقش مدیر، پشتیبانی، فقط مشاهده یا گزارش فعالیت است.")
 
 
 def least(role: str) -> int:
     """How long a password of this role is at least."""
-    return MIN_LOGS_PASSWORD if role == "logs" else identity.MIN_PASSWORD
+    return (MIN_LOGS_PASSWORD if role in READS_THE_LOG
+            else identity.MIN_PASSWORD)
 
 
 def _password(password: str, role: str) -> None:

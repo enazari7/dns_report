@@ -24,11 +24,13 @@
   </div>
 </header>
 <main class="act-main">
+  {% include "_search.html" %}
   <div id="plannedBanner" class="banner hidden" role="status"></div>
   {% include "_logs.html" %}
 </main>
 <script src="{{ base }}/static/common.js?v={{ version }}"></script>
 <script src="{{ base }}/static/names.js?v={{ version }}"></script>
+<script src="{{ base }}/static/search.js?v={{ version }}"></script>
 <script src="{{ base }}/static/motion.js?v={{ version }}"></script>
 <script src="{{ base }}/static/logs.js?v={{ version }}"></script>
 </body>

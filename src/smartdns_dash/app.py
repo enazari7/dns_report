@@ -15,6 +15,7 @@ import secrets
 import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request, Response
 from fastapi.exception_handlers import http_exception_handler
@@ -35,6 +36,8 @@ from . import (
     auth,
     bodylimit,
     checks,
+    games,
+    health,
     healthcenter,
     i18n,
     lastchange,
@@ -179,12 +182,22 @@ def create_app(cfg: Config) -> FastAPI:
         os.path.dirname(cfg.history_path) or ".", "signed-out.json"))
     # What a viewer is shown: one place decides it, for every answer and
     # every event of the live stream.
-    seen = viewer.Filter(cfg, names=lambda: people.names("viewer"),
-                         private=lambda: (*people.all(), *tokens.private()),
+    def readers() -> frozenset[str]:
+        return people.names("viewer") | people.names("support")
+
+    def private() -> tuple[str, ...]:
+        return (*people.all(), *tokens.private())
+    seen = viewer.Filter(cfg, names=readers, private=private,
                          users=state.names.not_for_viewers)
-    state.broadcaster.for_viewer = lambda event, data: (
-        status_frame(data, seen) if event == "status"
-        else _sse(event, seen.view(event, data, refresh=False)))
+    # Support sees the same, and the names of the users.
+    seen_named = viewer.Filter(cfg, names=readers, private=private)
+
+    def frame_for(f: viewer.Filter) -> Callable[[str, Any], str]:
+        return lambda event, data: (
+            status_frame(data, f) if event == "status"
+            else _sse(event, f.view(event, data, refresh=False)))
+    state.broadcaster.for_viewer = frame_for(seen)
+    state.broadcaster.for_support = frame_for(seen_named)
     # A few seconds of the answers that start a process on every call. Not
     # over a change of the list: they were of the one before.
     recent = shortcache.Recent(5)
@@ -322,7 +335,12 @@ def create_app(cfg: Config) -> FastAPI:
                                   time.time() - float(e["ts"] or 0))
 
     def is_viewer(sess: dict) -> bool:
-        return sess.get("r") == "viewer"
+        """One that sees what viewer.py says, and changes nothing."""
+        return sess.get("r") in users.READ_ONLY
+
+    def lens(sess: dict) -> viewer.Filter:
+        """For is_viewer: a viewer's, or support's."""
+        return seen_named if sess.get("r") == "support" else seen
 
     def asked(read: Callable, *args):
         """One of `reads`; an argument it refuses is the caller's mistake."""
@@ -335,7 +353,7 @@ def create_app(cfg: Config) -> FastAPI:
         """`data` as this session may see it (see viewer.py)."""
         if not is_viewer(sess):
             return data
-        return await asyncio.to_thread(seen.view, kind, data)
+        return await asyncio.to_thread(lens(sess).view, kind, data)
 
     async def may_name(resolver: str, ours: str) -> bool:
         """May the read-only account name this resolver? Only the one it gets
@@ -381,13 +399,16 @@ def create_app(cfg: Config) -> FastAPI:
         not by hiding buttons.
         """
         sess = require_session(request)
-        if sess.get("r") == "viewer":
+        if is_viewer(sess):
+            helps = sess.get("r") == "support"
             if request.method != "GET":
                 who, ip = actor(sess, request)
                 path = request.scope["path"].removeprefix(cfg.root_path)
                 state.store.audit(who, path.removeprefix("/api/"), "refused",
-                                  actor_ip=ip, detail="read-only account")
-            raise HTTPException(status_code=403, detail=i18n.READ_ONLY)
+                                  actor_ip=ip, detail="support account"
+                                  if helps else "read-only account")
+            raise HTTPException(status_code=403, detail=i18n.SUPPORT_READS
+                                if helps else i18n.READ_ONLY)
         return sess
 
     def actor(sess: dict, request: Request) -> tuple:
@@ -654,8 +675,23 @@ def create_app(cfg: Config) -> FastAPI:
 
     @app.get("/api/overview")
     async def api_overview(sess: dict = Depends(require_session)):
-        return await shown(sess, "overview",
-                           await asyncio.to_thread(state.overview))
+        """The verdicts, and what of now the menu and the first page show
+        (firstpage.py). Every open page asks for it."""
+        role = sess.get("r") or "operator"
+        got = await asyncio.to_thread(
+            lambda: {**state.overview(), **state.first.view(role)})
+        if role != "operator":      # who hid it is for the admins
+            got["hidden"] = [{**h, "by": ""} for h in got["hidden"]]
+        return await shown(sess, "overview", got)
+
+    @app.get("/api/games")
+    async def api_game(group: str = "",
+                       sess: dict = Depends(require_session)):
+        """One group of the domain list, opened. "": names without one."""
+        return await shown(sess, "games", await asyncio.to_thread(
+            lambda: games.opened(
+                group, state.store, state.names_in(health.WINDOW_MINUTES),
+                state.groups, state.window, state.choices.hidden())))
 
     @app.get("/api/doctor")
     async def api_doctor(sess: dict = Depends(require_session)):
@@ -688,8 +724,8 @@ def create_app(cfg: Config) -> FastAPI:
     @app.get("/api/health")
     def api_health(sess: dict = Depends(require_session)):
         view = state.health.view()
-        return (seen.view("health", viewer_health(view)) if is_viewer(sess)
-                else view)
+        return (lens(sess).view("health", viewer_health(view))
+                if is_viewer(sess) else view)
 
     @app.post("/api/health/run")
     async def api_health_run(request: Request,
@@ -715,7 +751,7 @@ def create_app(cfg: Config) -> FastAPI:
         if hours not in ping.STEPS:
             raise HTTPException(400, "hours must be 1, 6, 24 or 168")
         got = state.ping_view(hours)
-        return seen.view("ping", got) if is_viewer(sess) else got
+        return lens(sess).view("ping", got) if is_viewer(sess) else got
 
     @app.get("/api/resources")
     def api_resources(sess: dict = Depends(require_session),
@@ -733,7 +769,7 @@ def create_app(cfg: Config) -> FastAPI:
     def api_events(sess: dict = Depends(require_session),
                    limit: int = 100, open_only: bool = False):
         got = reads.events(limit, open_only)
-        return seen.view("events", got) if is_viewer(sess) else got
+        return lens(sess).view("events", got) if is_viewer(sess) else got
 
     @app.post("/api/events/ack")
     async def api_event_ack(request: Request,
@@ -762,7 +798,7 @@ def create_app(cfg: Config) -> FastAPI:
             # `who` is looked for in what is shown: asked for in the store it
             # would say which hidden names there are.
             who = who.strip()
-            got = seen.view("audit", {
+            got = lens(sess).view("audit", {
                 **reads.audit(1000 if who else limit, action, hide_logs=True),
                 "me": sess.get("u")})
             if who:
@@ -1632,7 +1668,8 @@ def create_app(cfg: Config) -> FastAPI:
     def api_backups(sess: dict = Depends(require_session)):
         got = reads.backups()
         if is_viewer(sess):         # a note is text, and may name anybody
-            notes = seen.view("error", [b["note"] for b in got["backups"]])
+            notes = lens(sess).view("error",
+                                    [b["note"] for b in got["backups"]])
             for b, note in zip(got["backups"], notes, strict=True):
                 b["note"] = note
         return got
@@ -1641,7 +1678,7 @@ def create_app(cfg: Config) -> FastAPI:
     def api_backup_diff(name: str, sess: dict = Depends(require_session)):
         path = _backup_path(cfg, name)
         diff = dom.diff_backup(path, cfg.domains) or "(identical)"
-        return seen.view("diff", diff) if is_viewer(sess) else diff
+        return lens(sess).view("diff", diff) if is_viewer(sess) else diff
 
     @app.post("/api/backups/restore/preview")
     async def api_restore_preview(request: Request,
@@ -1783,8 +1820,8 @@ def create_app(cfg: Config) -> FastAPI:
 
     guards = settings_api.Guards(
         require_session, require_operator, settings_csrf, actor, client_addr,
-        lambda sess, kind, data: (seen.view(kind, data) if is_viewer(sess)
-                                  else data))
+        lambda sess, kind, data: (lens(sess).view(kind, data)
+                                  if is_viewer(sess) else data))
     settings_api.register(app, cfg, state, guards)
     users_api.register(app, cfg, state, guards, people)
     tokens = app.state.tokens = systems.Tokens(cfg)
@@ -1810,11 +1847,11 @@ def create_app(cfg: Config) -> FastAPI:
             return (jti in revoked or until < time.time()
                     or people.session(sess) is None)
         if ro:
-            await asyncio.to_thread(seen.refresh)
+            await asyncio.to_thread(lens(sess).refresh)
 
         async def gen():
             q = await state.broadcaster.subscribe(
-                jti, ro, sess.get("u") or "")
+                jti, ro, sess.get("u") or "", sess.get("r") == "support")
             state.watches.connected(jti)
             try:
                 # `started` tells a restarted server, which counts from 1
@@ -1825,7 +1862,7 @@ def create_app(cfg: Config) -> FastAPI:
                                      "version": __version__})
                 if state.status_cache.get("ts"):
                     yield status_frame(state.status_cache,
-                                       seen if ro else None)
+                                       lens(sess) if ro else None)
                 last_ping = time.time()
                 while not state.broadcaster.closing:
                     if await request.is_disconnected() or ended():
@@ -1935,7 +1972,7 @@ def _render_metrics(cfg, state) -> str:
                   if e["severity"] == sev]))
             for sev in ("critical", "warning", "info")])
 
-    rate = state.store.problem_rate(minutes=15)
+    rate = state.store.problem_rate(15, tuple(state.choices.hidden()))
     metric("smartdns_proxy_connections_recent", "gauge",
            "Proxied connections seen in the last 15 minutes, without those "
            "that were opened and never used.",

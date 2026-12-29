@@ -1,5 +1,5 @@
-{# The page: a sidebar, one status strip that stays on every panel, the
-   overview, and the panels from _panels.html. #}
+{# The page: the menu with four numbers and three states under it, on every
+   panel; the search box; the overview, and the panels from _panels.html. #}
 {% from "_icons.html" import icon, sprite, brand %}
 {% include "_head.html" %}
 <body data-csrf="{{ csrf }}"
@@ -22,6 +22,7 @@
   <span id="phoneTab" class="meta"></span>
 </header>
 
+<div class="left">
 <aside class="side" id="side">
   <div class="side-head">
     {{ brand() }}
@@ -62,10 +63,17 @@
     </div>
   </div>
 </aside>
+{# Of now, on every panel: beside the menu on a wide screen, over the page on
+   a phone, where the menu is a drawer. #}
+<div class="now-side">
+  <div id="nums" class="nums">{% for _ in range(4) %}<div class="num-card"><span class="num-label">&nbsp;</span><b>&nbsp;</b><small>&nbsp;</small></div>{% endfor %}</div>
+  <div id="strip" class="states">{% for _ in range(3) %}<div class="cell lv-unknown"><span class="badge"></span><span class="cell-label">&nbsp;</span><strong>&nbsp;</strong><span class="cell-sub">&nbsp;</span></div>{% endfor %}</div>
+</div>
+</div>
 <div id="shade" class="shade"></div>
 
 <div class="page">
-  <div id="strip" class="strip">{% for _ in range(3) %}<div class="cell lv-unknown"><span class="badge"></span><span class="cell-label">&nbsp;</span><strong>&nbsp;</strong><span class="cell-sub">&nbsp;</span></div>{% endfor %}</div>
+  {% include "_search.html" %}
   <div id="linkBanner" class="banner hidden" role="alert"></div>
   <div id="newBanner" class="banner note hidden" role="status"></div>
   <div id="trialBanner" class="banner hidden"></div>
@@ -97,23 +105,12 @@
   </div>
   <div class="subtabs hidden" data-group="settings">
     <button class="tab subtab" data-tab="settings"><span data-i18n="tab.settings"></span></button>
-    {% if role != 'viewer' %}<button class="tab subtab" data-tab="users"><span data-i18n="tab.users"></span></button>{% endif %}
+    {% if role == 'operator' %}<button class="tab subtab" data-tab="users"><span data-i18n="tab.users"></span></button>{% endif %}
     <button class="tab subtab" data-tab="systems"><span data-i18n="tab.systems"></span></button>
   </div>
   <main>
     <section class="panel active" id="tab-overview">
       <div class="board">
-        <div class="pane p-fail">
-          <h2 id="ovNowTitle" data-i18n="ov.now"></h2>
-          <div id="ovProblems"></div>
-          <h2 class="sub"><span data-i18n="ov.failingTitle"></span>
-            <span id="ovWindow" class="meta"></span></h2>
-          <div class="scroll-x"><table class="t"><tbody id="ovFailing"></tbody></table></div>
-        </div>
-        <div class="pane p-comp">
-          <h2 data-i18n="ov.components"></h2>
-          <div id="ovComp"></div>
-        </div>
         {% macro hours() %}<span class="seg hours" role="group" data-i18n-title="ov.hours">
               <button class="hour" data-h="1" data-i18n="win.h1"></button>
               <button class="hour" data-h="6" data-i18n="win.h6"></button>
@@ -124,21 +121,33 @@
           <h2><span data-i18n="pg.title"></span> <span class="meta"><span data-i18n="pg.sub"></span><span id="pgEveryNote"></span></span>
             {{ hours() }}</h2>
           <div id="ovPing"></div>
-          <div class="legend pg-legend" id="pgLegend"><span><i class="sw pg-b-ok"></i><span data-i18n="pg.normal"></span></span>
-              <span><i class="sw pg-b-warn"></i><span data-i18n="hc.warn"></span></span>
-              <span><i class="sw pg-b-bad"></i><span data-i18n="pg.critical"></span></span>
-              <span><i class="sw pg-k-loss"></i><span data-i18n="pg.lostKey"></span></span>
-              <span><i class="sw pg-k-range"></i><span data-i18n="pg.range"></span></span>
-              <span id="pgPauseKey" class="hidden"><i class="sw sw-pause"></i><span data-i18n="ch.pause"></span></span></div>
         </div>
-        <div class="pane p-net">
-          <h2><span data-i18n="net.title"></span>
-            {{ hours() }}</h2>
-          <div id="ovNet"></div>
+        <div class="pane p-fail">
+          <h2 id="ovNowTitle" data-i18n="ov.now"></h2>
+          <div id="ovProblems"></div>
+          <h2 class="sub"><span data-i18n="ov.failingTitle"></span>
+            <span id="ovWindow" class="meta"></span></h2>
+          <table class="t"><tbody id="ovFailing"></tbody></table>
+          <div id="ovHidden"></div>
+        </div>
+        <div class="pane p-comp">
+          <h2 data-i18n="ov.components"></h2>
+          <div id="ovComp"></div>
+        </div>
+        <div class="pane p-games">
+          <h2><span data-i18n="gm.title"></span> <span id="gmSub" class="meta"></span>
+            <button id="gmAll" class="link" data-go="allow"></button></h2>
+          <div id="ovGames"></div>
+          <div id="ovGame" class="hidden"></div>
         </div>
         <div class="pane p-chart">
-          <h2><span data-i18n="ov.trafficTitle"></span> <span class="meta" data-i18n="ov.volume"></span></h2>
+          <h2><span data-i18n="ov.trafficTitle"></span> <span class="meta" data-i18n="ov.volume"></span>
+            {{ hours() }}</h2>
           <div id="ovChart"></div>
+        </div>
+        <div class="pane p-net">
+          <h2><span data-i18n="net.title"></span> <span id="netRange" class="meta"></span></h2>
+          <div id="ovNet"></div>
         </div>
         <div class="pane p-feed">
           <h2><span data-i18n="ov.latest"></span>
@@ -165,11 +174,13 @@
 
 <script src="{{ base }}/static/common.js?v={{ version }}"></script>
 <script src="{{ base }}/static/names.js?v={{ version }}"></script>
+<script src="{{ base }}/static/search.js?v={{ version }}"></script>
 <script src="{{ base }}/static/motion.js?v={{ version }}"></script>
 <script src="{{ base }}/static/app.js?v={{ version }}"></script>
 <script src="{{ base }}/static/domains.js?v={{ version }}"></script>
 <script src="{{ base }}/static/chart.js?v={{ version }}"></script>
 <script src="{{ base }}/static/overview.js?v={{ version }}"></script>
+<script src="{{ base }}/static/games.js?v={{ version }}"></script>
 <script src="{{ base }}/static/health.js?v={{ version }}"></script>
 <script src="{{ base }}/static/settings.js?v={{ version }}"></script>
 <script src="{{ base }}/static/ping.js?v={{ version }}"></script>

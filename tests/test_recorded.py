@@ -979,6 +979,11 @@ def test_a_search_is_the_same_from_the_route_and_the_function(panel, cfg,
     assert not job["error"]
     p = reads.plan(cfg, body)
     got = json.loads(json.dumps(p.work(lambda: False, lambda d, t: None)))
+    # How it was for everybody else is from the history, which only the
+    # dashboard has.
+    assert ("compare" in job["result"]) == (body["view"] in (
+        "ip", "complaint")) and "compare" not in got
+    job["result"].pop("compare", None)
     for res in (got, job["result"]):
         until = res.pop("t1", 0)                # "until now", asked twice
         if body["view"] == "slice":
@@ -1014,6 +1019,7 @@ def test_the_top_and_the_settings_are_the_functions(panel, cfg):
     got = panel.get("/api/activity/header").json()
     assert got.pop("role") == "operator"
     assert got.pop("names") is None             # not set up
+    assert got.pop("export") is True            # who asks may take a CSV
     mine = reads.header(cfg, [])
     assert still(got) == still(mine) and {"gap", "losses"} <= mine.keys()
     assert "gap" not in reads.header(cfg)

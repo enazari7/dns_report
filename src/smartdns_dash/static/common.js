@@ -84,6 +84,11 @@ const FMT = {
   noAnswer: ['The dashboard did not answer. It may be restarting, or the connection is down.',
     'داشبورد جواب نداد. شاید دارد دوباره راه می‌افتد، یا ارتباط قطع است.'],
   badInput: ['The server did not accept what was sent: %n.', 'سرور آنچه فرستاده شد را نپذیرفت: %n.'],
+  group: ['its group in the domain list', 'گروه آن در لیست دامنه‌ها'],
+  noGroup: ['without a group', 'بدون گروه'],
+  conn1: ['1 connection', '۱ اتصال'], conns: ['%n connections', '%n اتصال'],
+  gmFailed: ['%p of %c connections failed', '%p از %c اتصال ناموفق'],
+  gmFew: ['too few connections to judge', 'اتصال‌ها کمتر از آن است که بشود قضاوت کرد'],
   badStatus: ['The server could not do this (error %n).', 'سرور نتوانست این کار را انجام دهد (خطای %n).'],
 };
 const fmtWord = (key, n) => FMT[key][LANG === 'fa' ? 1 : 0].replace('%n', n);
@@ -362,6 +367,24 @@ function stateHtml(kind, text, lines) {
  *  is one the thing to do next. `next` is HTML, a link or a button. */
 function quietHtml(name, text, next) {
   return `<div class="empty nice"><svg class="i" aria-hidden="true"><use href="#i-${name}"/></svg><span>${esc(text)}</span>${next || ''}</div>`;
+}
+
+/* ================= the games ================= */
+/** A name with the group of the domain list that it belongs to: where there is
+ *  little room the name is cut, and not its group. */
+const inGroup = (html, g) => (g ? `<span class="with-grp"><span>${html}</span><span class="tag grp" title="${esc(fmtWord('group'))}"><bdi>${esc(g)}</bdi></span></span>` : html);
+const groupName = (g) => (g ? `<bdi>${esc(g)}</bdi>` : esc(fmtWord('noGroup')));
+const connsWord = (n) => (n === 1 ? fmtWord('conn1') : fmtWord('conns', num(n)));
+/** One group: { group, conns, problems, level }. `more`: what stands after
+ *  the connections; `button`: the attributes of one that can be pressed. */
+function gameTile(g, more = '', button = '', why = '') {
+  const said = fmtWord('gmFailed').replace('%p', num(g.problems)).replace('%c', num(g.conns));
+  const title = [said, g.level === 'few' ? fmtWord('gmFew') : '', why].filter(Boolean).join(' · ');
+  const mark = { bad: 'bad', warn: 'warn' }[g.level];
+  return `<${button ? `button type="button" ${button}` : 'div'} class="game lv-${esc(g.level)}" title="${esc(title)}" data-row-id="g ${esc(g.group)}">
+    <span class="game-name">${mark ? `<svg class="i" aria-hidden="true"><use href="#i-${mark}"/></svg>` : ''}<b>${groupName(g.group)}</b></span>
+    <em>${pct(g.conns ? g.problems / g.conns : 0)}</em>
+    <span class="meta">${esc(connsWord(g.conns))}${more ? ` · ${esc(more)}` : ''}</span></${button ? 'button' : 'div'}>`;
 }
 
 /* ================= help behind a "?" ================= */

@@ -368,7 +368,7 @@ comment needs a line of its own: after a value it becomes part of the value.
 
 ```ini
 [auth]
-; More users, with the role admin, viewer or logs, are added in the panel
+; More users, with the role admin, support, viewer or logs, are added in the panel
 ; (Settings → Users and API) or with `smartdns-dashboard user add`, not here.
 
 [history]
@@ -549,7 +549,7 @@ in Investigate the name goes into the field for the address. Each address is sea
 only for the time in which it was that user's. By client counts a connection when it ends,
 so there the first hour after another user is left out; Logs is exact.
 
-**Who sees them.** Admins and the role logs. Viewers do not, until an admin switches that
+**Who sees them.** Admins and the roles logs and support. Viewers do not, until an admin switches that
 on: names are often mobile numbers. Names are
 not in alerts, messages, the webhook, `/metrics`, the page for the public, the API for
 the other server or `/api/v1`, and never in the log files. The CSV of Logs has them in

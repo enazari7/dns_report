@@ -107,6 +107,12 @@ src/smartdns_dash/
 ├── lastchange.py    the last change of the list, kept in a file beside the
 │                    history, and taking it back
 ├── health.py        the first screen's verdicts, from the alert rules
+├── firstpage.py     what stands beside them: the four numbers, the games, the
+│                    destinations that fail (§8)
+├── window.py        who used what in the last 15 minutes, in memory only
+├── games.py         which group a name belongs to, and how each group does
+├── choices.py       what admins chose for the dashboard: hidden destinations,
+│                    and whether support may export
 ├── checks.py        the health checks; each reads and returns a result
 ├── healthcenter.py  their schedule, lock and memory, and what becomes a finding
 ├── resources.py     one sample a minute from /proc and the own cgroup
@@ -156,8 +162,8 @@ src/smartdns_dash/
 ├── keptfile.py      a small JSON file that the service and the commands
 │                    both read and change, one at a time
 │
-├── activity_routes.py  the Logs place's routes: admins and the role logs
-│                    read, admins change; never a viewer
+├── activity_routes.py  the Logs place's routes: admins, support and the role
+│                    logs read, admins change; never a viewer
 ├── activity_cli.py  `activity on|off|set|status`, `logs-account set|remove`
 ├── activity/        the per-address activity log (§8)
 │   ├── capture.py        DNS answers leaving the machine, read passively:
@@ -170,6 +176,9 @@ src/smartdns_dash/
 │   │                     reads, one writes
 │   ├── store.py          day files: SQLite for recent days, gzip after;
 │   │                     the size policy and housekeeping
+│   ├── lately.py         whom the DNS answered in the last minutes: from the
+│   │                     recorder to the first page, while somebody looks
+│   ├── compare.py        only this user, or everybody: the line of a complaint
 │   ├── search.py         searches and CSV: jobs in a thread, cancellable
 │   ├── views.py          what Logs shows: an address, a name, a time
 │   │                     slice, a complaint
@@ -203,10 +212,12 @@ src/smartdns_dash/
     ├── common.js         shared by both pages, first: t(), and the one way
     │                     numbers, sizes, times and states are shown
     ├── names.js          the user beside an address, for both pages
+    ├── search.js         the search box on top of both pages
     ├── app.js            the panels, their strings, the live stream
     ├── domains.js        the domain list in its groups or flat, its export,
     │                     and "Back up now"
-    ├── overview.js       the first screen, the strip and the sidebar
+    ├── overview.js       the first screen; the numbers and states of the menu
+    ├── games.js          the games: their tiles, and one opened
     ├── chart.js          the charts, plain SVG
     ├── motion.js         drawing a panel again in place, and what may move
     ├── ping.js           the ping lanes, and their Settings card
@@ -542,7 +553,10 @@ root on the box. Everything below follows from that.
   cached, and never echoed into an error message or a log line.
 - **Port safety**: ports belonging to the DNS/proxy stack are refused at config
   load and again before the server starts. See `preflight.RESERVED`.
-- **The activity log (Logs) is for admins and the role logs**, never for a
+- **Support** (since 1.15.0) is a viewer who also sees the names of the users and Logs. For
+  the routes it is one that reads only: `require_operator` refuses it, and the filter of a
+  viewer is applied to its answers, with the names left in.
+- **The activity log (Logs) is for admins, support and the role logs**, never for a
   viewer: no menu item, every route refuses (and the refusal
   is audited), and the viewer's status, its live stream included, says only
   whether it records. The role logs sees Logs and nothing else; its sessions are short. Every search,
@@ -716,6 +730,30 @@ added up on the server:
 - Lists by user are in answers of their own, or only in the answer to an account that may see
   names (`names_api.whom`): the caches that everybody shares have none.
 
+### The first page (since 1.15.0)
+
+`GET /api/overview` is what every open page asks for every ten seconds, so the numbers, the
+games and the failing destinations come with it: no request of their own, no new command
+against dnsdist, unbound or sniproxy, and nothing at all while no page is open but the
+counting itself.
+
+- **The history does not know which address used which name**, only how much each did. How
+  many clients a game or a failing name has is therefore counted in memory, as the lines of the proxy's
+  logs come (`window.py`): a few entries in a dict for each connection, for twenty minutes, and
+  never on disk. After a restart it reads the last 2 MiB of each log; what is older is not known, and the page
+  says since when it counts.
+- **Active users** also needs whom the DNS answered. Only the recorder of the activity log
+  sees that. While a page is open the dashboard touches `lately.asked`, and as long as that file
+  is fresh the recorder writes `lately.json` once a minute. Without the activity log only connections count, and
+  the page says so.
+- **A game** is a group of the domain list; the most specific entry that covers a name says
+  which (`games.py`). It is red when its share of failures is at the limit of the failure
+  warning and more than one client is behind it, counted without the one that failed most.
+- **Hidden destinations** (`choices.py`) are left out of the list, the games, the failure
+  rate and its warning. They stay in the history, in Traffic and in Logs.
+- **Only this user, or everybody?** (`activity/compare.py`) takes this user's connections from
+  what the search has read, and everybody's from the history, in whole steps of five minutes.
+
 ### Network quality (since 1.9.0)
 
 `ping.Prober` runs in the dashboard's own event loop: no thread, no `ping`
@@ -797,7 +835,7 @@ right-to-left is unreadable.
    `${WRITES}` on every button that changes something.
 4. A read-only endpoint in `app.py` behind `require_session`. If it carries an
    address of this server or of the other one, pass it through `viewer.Filter`
-   for a viewer.
+   for a viewer and for support.
 5. Its loading, empty and error states with `stateHtml`, and its numbers with
    the formatters of `common.js`.
 
