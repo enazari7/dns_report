@@ -1244,10 +1244,13 @@ test('the ping card is as high with one target as with three', () => {
 });
 
 test('the lanes grow into the height that the cards beside them need, and not under them', () => {
-  const p = openPage(), card = Object.assign(new Element(), { offsetTop: 60 });
+  const at = (top, bottom) => () => ({ top, bottom });
+  const p = openPage(), card = Object.assign(new Element(), { offsetTop: 60, getBoundingClientRect: at(60, 500) });
   p.document.querySelector = (sel) => (sel === '.p-ping' ? card : new Element());
-  const beside = (id, top, bottom) => Object.assign(p.$(id), { offsetTop: bottom - 10, offsetHeight: 10, closest: () => ({ offsetTop: top }) });
-  p.$('ovPing').offsetTop = 100;
+  /* The card beside it is 8 pixels lower: it is still moving in. */
+  const beside = (id, top, bottom) => Object.assign(p.$(id), { getBoundingClientRect: at(0, bottom + 8),
+    closest: () => ({ offsetTop: top, getBoundingClientRect: at(top + 8, 0) }) });
+  p.$('ovPing').getBoundingClientRect = at(100, 100);
   beside('ovComp', 60, 300);
   const room = (top, bottom) => { beside('ovHidden', top, bottom); return p.run('PING_ROOM = pingRoom()'); };
   assert.equal(room(60, 400), 366);                     // what it always has

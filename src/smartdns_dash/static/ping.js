@@ -192,9 +192,12 @@ let PING_ROOM = PING_BODY_H;
 /** The height for the lanes: where the cards beside this one need more, the
  *  charts have it too. In steps, so that a line more or less moves nothing. */
 function pingRoom() {
-  const card = document.querySelector('.p-ping'), need = ['ovHidden', 'ovComp'].map((id) => {
-    const last = $(id), pane = last.closest('.pane');
-    return card && pane && pane.offsetTop === card.offsetTop ? last.offsetTop + last.offsetHeight - $('ovPing').offsetTop : 0;
+  /* Each within its own card: the cards may still be moving in. */
+  const box = (el) => el.getBoundingClientRect(), card = document.querySelector('.p-ping');
+  const need = ['ovHidden', 'ovComp'].map((id) => {
+    const pane = $(id).closest('.pane');
+    return card && pane && pane.offsetTop === card.offsetTop
+      ? box($(id)).bottom - box(pane).top - (box($('ovPing')).top - box(card).top) : 0;
   });
   const most = Math.max(0, ...need.filter(Number.isFinite));
   return Math.max(PING_BODY_H, Math.min(PING_BODY_MOST, Math.floor(most / 30) * 30));
