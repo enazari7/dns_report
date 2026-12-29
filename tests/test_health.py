@@ -1179,6 +1179,9 @@ def test_nothing_but_reading_commands_is_ever_started(
     center.names = SimpleNamespace(on=lambda: True, health=lambda: {
         "since": time.time(), "ok": None if broken else time.time(),
         "ips": 3, "apart": 0.0})
+    center.games = lambda: [{
+        "key": "a", "id": "a", "label": "Login", "group": "racer",
+        "state": "waiting", "ms": None}]
     checks_run = center.checks()
     assert len(checks_run) == len(checks.CHECKS)
     center.run()

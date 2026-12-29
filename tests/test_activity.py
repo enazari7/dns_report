@@ -2411,6 +2411,12 @@ def test_housekeeping_removes_what_an_archiving_cut_short_left(tmp_path):
 
 def test_newest_holds_the_rows_it_shows_not_the_hour(tmp_path):
     import tracemalloc
+    # It counts every thread: the app of the test before may still be at its
+    # last look, in one of its own.
+    until = time.monotonic() + 10
+    for other in threading.enumerate():
+        if other is not threading.current_thread():
+            other.join(max(0, until - time.monotonic()))
     peaks = []
     for minutes in (6, 60):
         base = str(tmp_path / str(minutes))

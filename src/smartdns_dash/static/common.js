@@ -376,15 +376,16 @@ const inGroup = (html, g) => (g ? `<span class="with-grp"><span>${html}</span><s
 const groupName = (g) => (g ? `<bdi>${esc(g)}</bdi>` : esc(fmtWord('noGroup')));
 const connsWord = (n) => (n === 1 ? fmtWord('conn1') : fmtWord('conns', num(n)));
 /** One group: { group, conns, problems, level }. `more`: what stands after
- *  the connections; `button`: the attributes of one that can be pressed. */
-function gameTile(g, more = '', button = '', why = '') {
+ *  the connections; `button`: the attributes of one that can be pressed;
+ *  `under`: a line of its own, as HTML. */
+function gameTile(g, more = '', button = '', why = '', under = '') {
   const said = fmtWord('gmFailed').replace('%p', num(g.problems)).replace('%c', num(g.conns));
   const title = [said, g.level === 'few' ? fmtWord('gmFew') : '', why].filter(Boolean).join(' · ');
   const mark = { bad: 'bad', warn: 'warn' }[g.level];
   return `<${button ? `button type="button" ${button}` : 'div'} class="game lv-${esc(g.level)}" title="${esc(title)}" data-row-id="g ${esc(g.group)}">
     <span class="game-name">${mark ? `<svg class="i" aria-hidden="true"><use href="#i-${mark}"/></svg>` : ''}<b>${groupName(g.group)}</b></span>
-    <em>${pct(g.conns ? g.problems / g.conns : 0)}</em>
-    <span class="meta">${esc(connsWord(g.conns))}${more ? ` · ${esc(more)}` : ''}</span></${button ? 'button' : 'div'}>`;
+    <em>${g.conns ? pct(g.problems / g.conns) : '–'}</em>
+    <span class="meta">${esc(connsWord(g.conns))}${more ? ` · ${esc(more)}` : ''}</span>${under}</${button ? 'button' : 'div'}>`;
 }
 
 /* ================= help behind a "?" ================= */

@@ -11,7 +11,8 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
+from types import MappingProxyType
 
 from .sources import domains as dom
 from .store import BUCKET_SECONDS
@@ -23,6 +24,7 @@ AMBER = 0.05
 MOST_NAMES = 20_000             # remembered with their group
 MOST_SHOWN = 30                 # names and clients of one opened group
 CHART_HOURS = 6
+NO_KINDS: Mapping[str, str] = MappingProxyType({})
 
 
 class Groups:
@@ -35,6 +37,7 @@ class Groups:
         self._listed: dom.ParsedFile | None = None
         self._known: dict[str, str] = {}        # name -> group
         self.regrouped: Callable[[], None] = lambda: None
+        self.renamed: Callable[[str, str], None] = lambda was, to: None
 
     def take(self, listed: dom.ParsedFile) -> None:
         if listed.error or (self._listed is not None
@@ -43,6 +46,8 @@ class Groups:
         of: dict[str, str] = {}
         for e in listed.entries:
             of.setdefault(e.suffix, e.group or "")
+        for old, new in _moved(self._listed, listed) if self._listed else ():
+            self.renamed(old, new)
         with self._lock:
             first, was = self._listed is None, self._known
             self._listed, self._of, self._known = listed, of, {}
@@ -61,8 +66,40 @@ class Groups:
                 self._known[name] = got
         return got
 
+    def listed(self, name: str) -> str | None:
+        """The same for very many names, which are not remembered. None: on
+        no list."""
+        with self._lock:
+            listed, of = self._listed, self._of
+        suffix = listed and dom.match_suffix(name, listed)
+        return of.get(suffix, "") if suffix else None
+
+    def names(self) -> set[str]:
+        with self._lock:
+            return {g for g in self._of.values() if g}
+
     def count(self) -> int:
-        return len({g for g in self._of.values() if g})
+        return len(self.names())
+
+    @property
+    def version(self) -> str:
+        """Another one for another list."""
+        return self._listed.sha256 if self._listed else ""
+
+
+def _moved(was: dom.ParsedFile, now: dom.ParsedFile
+           ) -> list[tuple[str, str]]:
+    """The groups that are gone and whose names are all in one other group
+    now: renamed, or put into that one. Seen in the list itself, whoever
+    wrote it: this dashboard, the other server's, or an editor."""
+    of = {e.suffix: e.group for e in (*now.entries, *now.disabled)}
+    to: dict[str, set[str | None]] = {}
+    for e in (*was.entries, *was.disabled):
+        if e.group:
+            to.setdefault(e.group, set()).add(of.get(e.suffix))
+    left = set(of.values())
+    return [(g, new) for g, went in to.items() if g not in left
+            for new in went if new and len(went) == 1]
 
 
 def _failures(window: Window, hidden: Iterable[str],
@@ -98,9 +135,11 @@ _ORDER = ("bad", "warn", "ok", "few")
 
 def tiles(names: Iterable[dict], groups: Groups, window: Window,
           hidden: Iterable[str], who: Callable[[str], str], least: int,
-          limit: float, now: float | None = None) -> list[dict]:
+          limit: float, now: float | None = None,
+          kinds: Mapping[str, str] = NO_KINDS) -> list[dict]:
     """One for each group with traffic, the worst first. `names`: {sni,
-    conns, problems} of the window, from the history."""
+    conns, problems} of the window, from the history. `kinds`: what an admin
+    has said that a group is (choices.py)."""
     of: dict[str, list[int]] = {}
     for r in names:
         if r["sni"] == NO_NAME or r["sni"] in hidden:
@@ -120,6 +159,7 @@ def tiles(names: Iterable[dict], groups: Groups, window: Window,
         worst = min(problems, max(by.values(), default=0))
         out.append({"group": group, "conns": conns, "problems": problems,
                     "users": users.get(group, 0), "failed_users": len(by),
+                    "kind": kinds.get(group, ""),
                     "level": level(conns, problems, worst, least, limit)})
     return sorted(out, key=lambda t: (
         _ORDER.index(t["level"]), -t["problems"] / t["conns"], -t["conns"],

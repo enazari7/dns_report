@@ -17,8 +17,10 @@ import os
 import re
 import shlex
 import socket
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 
+from .activity.unusual import Limits
+from .activity.unusual import problem as unusual_problem
 from .addresses import (
     BIND_IPS_VAR,
     PublicIP,
@@ -96,6 +98,11 @@ class Config:
     # Where to read the answers. Empty: found from the addresses dnsdist
     # answers on (activity/interfaces.py). 1.7.1.
     activity_interfaces: list[str] = field(default_factory=list)
+
+    # How often each test of a game runs: gametests.py.
+    tests_minutes: int = 5
+    # What looks like abuse or a broken device: activity/unusual.py.
+    unusual: Limits = field(default_factory=Limits)
 
     ping_interval: int = 10
     ping_targets: list = field(default_factory=list)    # of ping.Target
@@ -555,6 +562,11 @@ def load(path: str | None = None) -> Config:
     c.activity_interfaces = _split_list(
         (g("activity", "interfaces", "") or "").replace(" ", ","))
 
+    c.tests_minutes = gi("tests", "minutes", c.tests_minutes)
+    c.unusual = Limits(**{
+        f.name: {bool: gb, int: gi, float: gf}[type(f.default)](
+            "unusual", f.name, f.default) for f in fields(Limits)})
+
     from . import ping
     c.ping_interval = gi("ping", "interval", c.ping_interval)
     for n in range(1, ping.MAX_TARGETS + 1):
@@ -779,6 +791,10 @@ def _validate(c: Config) -> None:
                 f"[activity] interfaces: {name!r} is not an interface name "
                 "that can be recorded (up to 15 letters, digits, - _ and .; "
                 "not lo).")
+    if not 1 <= c.tests_minutes <= 60:
+        problems.append("[tests] minutes must be 1 to 60.")
+    if why := unusual_problem(c.unusual):
+        problems.append("[unusual] " + why)
     from . import ping
     if not ping.INTERVAL_MIN <= c.ping_interval <= ping.INTERVAL_MAX:
         problems.append(f"[ping] interval must be {ping.INTERVAL_MIN} to "

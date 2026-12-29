@@ -1459,6 +1459,10 @@ def test_a_viewer_gets_the_pauses_and_no_key_of_a_target(
 @pytest.fixture
 def fresh(cfg):
     """[ping] in the config, and minutes that the service has kept."""
+    # The windows are of whole minutes: one that begins in the middle of a
+    # test would push the oldest out.
+    if (left := 60 - time.time() % 60) < 8:
+        time.sleep(left)
     add(cfg, host="198.51.100.40", label="Tunnel exit")
     t, = load(cfg.path).ping_targets
     now = int(time.time() // 60 * 60)

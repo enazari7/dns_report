@@ -115,7 +115,7 @@ function openPage(opts = {}) {
     clearTimeout() {}, clearInterval() {}, Date: Clock,
     requestAnimationFrame: () => 0, scrollTo() {},
   }));
-  for (const name of ['common.js', 'names.js', 'search.js', 'motion.js', 'app.js', 'domains.js', 'chart.js', 'overview.js', 'games.js', 'health.js', 'settings.js', 'ping.js', 'systems.js', 'problems.js']) {
+  for (const name of ['common.js', 'names.js', 'asked.js', 'search.js', 'motion.js', 'app.js', 'domains.js', 'missing.js', 'chart.js', 'overview.js', 'usage.js', 'groups.js', 'gametests.js', 'games.js', 'health.js', 'settings.js', 'ping.js', 'systems.js', 'problems.js']) {
     vm.runInContext(readFileSync(new URL(name, STATIC), 'utf8'), context, { filename: name });
   }
 
@@ -1535,7 +1535,7 @@ function openLogs(lang = 'en', alone = false) {
     matchMedia: () => ({ matches: false, addEventListener() {} }),
     setTimeout: (f, ms) => timers.push({ f, ms }), setInterval: (f, ms) => intervals.push({ f, ms }), clearInterval() {}, clearTimeout() {},
   });
-  for (const name of ['common.js', 'names.js', 'motion.js', 'logs.js']) {
+  for (const name of ['common.js', 'names.js', 'asked.js', 'motion.js', 'logs.js']) {
     vm.runInContext(readFileSync(new URL(name, STATIC), 'utf8'), context, { filename: name });
   }
   const header = (more) => Object.assign({
@@ -1736,6 +1736,7 @@ test('the formatter, esc(), t(), the storage and the clock live in common.js alo
  *  names of programs, protocols, files and settings. */
 const LATIN_OK = new Set(('API CIDR CNAME CSV DNS HTTP HTTPS ICMP IP PSN Quad9 RESTORE SNI SSH SYN SYN-ACK TCP TLS UDP UTC ' +
   'NONE CODM GCloud Tencent Host sniproxy dnsdist unbound systemd ufw nginx gzip zcat cat smartdns smartdns-dashboard ' +
+  'SERVFAIL REFUSED NXDOMAIN TXT NULL ANY handshake ' +
   'root ss grepq portwatch ms KB MB GB B enabled true health history ping').split(' '));
 function latinLeft(src, at) {
   const i = src.indexOf('const STR = {', at);
@@ -1752,7 +1753,7 @@ function latinLeft(src, at) {
 }
 
 test('no English is left in the Persian strings', () => {
-  for (const f of ['app.js', 'logs.js', 'names.js']) {
+  for (const f of ['app.js', 'logs.js', 'names.js', 'asked.js']) {
     assert.deepEqual(latinLeft(readFileSync(new URL(f, STATIC), 'utf8'), 0), [], f);
   }
 });
@@ -6578,4 +6579,225 @@ test('a complaint says at once whether it is only this user', async () => {
   assert.match(games, /shooter/);
   /* Both before what the log says in detail. */
   assert.ok(games.indexOf('60% of 40') < games.indexOf('shooter') && games.indexOf('shooter') < games.indexOf('What the log says'), games);
+});
+
+/* ================= 1.16.0: queries, unusual use, groups, tests of the games, missing names ================= */
+const T0 = 1797580800;                              // 2026-12-18 11:30 at the server
+const inWords = (html) => html.replace(/<[^>]+>/g, ' ').replace(/[\u2066-\u2069]/g, '').replace(/\s+/g, ' ');
+const asker = (who, n, more) => ({ ...who, n, day: n, day_at: T0 - 3600, hour: 90, hour_at: T0 - 3600, minute: 12, minute_at: T0 - 3000, failed: 0, nx: 0, ...more });
+const useOf = (rows, more) => ({
+  hours: 24, t0: T0 - 86400, ts: T0, enabled: true, since: T0 - 9 * 86400, rows, found: rows.length, unsure: 0, by_user: false, big: 20, notes: [],
+  spread: { of: rows.length, minute: { median: 4, p95: 61, p99: 70, most: 700 }, hour: { median: 90, p95: 95, p99: 99, most: 900 }, day: { median: 1, p95: 2, p99: 3, most: 4 } }, ...more,
+});
+const hit = (sel, dataset, more) => ({ preventDefault() {}, target: { closest: (s) => (s.includes(sel) ? { dataset, ...more } : null) } });
+
+test('queries: a row for each with its busiest minute, the spread, and an order that the server makes', async () => {
+  const p = openPage({ body: { role: 'operator' } });
+  p.run("TAB = 'usage'; LANG = 'en'");
+  const [r] = await p.asked('loadUsage()');
+  assert.deepEqual([r.path, JSON.parse(r.body)], ['/api/usage/table', { hours: 24, sort: 'n', down: true, q: '' }]);
+  await r.reply(useOf([asker({ client_ip: '192.0.2.7' }, 1200, { minute: 700, minute_at: T0, failed: 12, nx: 600 }), asker({ client_ip: '192.0.2.8' }, 40)], { found: 900, unsure: 33 }));
+  const body = inWords(p.$('uqBody').innerHTML);
+  assert.match(body, /192\.0\.2\.7 .*1,200 90 700 12 1% 600 50%/);
+  assert.match(body, /192\.0\.2\.8 .*40 90 12 0 0/);
+  assert.match(body, /33/);
+  assert.match(p.$('uqCount').textContent, /900 addresses · the first 2 are shown/);
+  const spread = inWords(p.$('uqSpread').innerHTML);
+  assert.match(spread, /the busiest minute 4 61 70 700/);
+  assert.doesNotMatch(spread, /busiest day/, 'one day has no busiest day');
+  const [again] = await p.asked(() => { p.$('uqHead').listeners.click[0](hit('uq-sort', { uqSort: 'minute' })); });
+  assert.deepEqual(JSON.parse(again.body), { hours: 24, sort: 'minute', down: true, q: '' });
+  const [back] = await p.asked(() => { p.$('uqHead').listeners.click[0](hit('uq-sort', { uqSort: 'minute' })); });
+  assert.equal(JSON.parse(back.body).down, false);
+});
+
+test('"what if" counts, says of how many, and never that anything is limited', async () => {
+  const p = openPage({ body: { role: 'support' } });
+  p.run("TAB = 'usage'; LANG = 'en'");
+  p.$('uqPer').value = 'minute';
+  p.$('uqLimit').value = '300';
+  const [r] = await p.asked(() => { p.$('uqIf').listeners.submit[0]({ preventDefault() {} }); });
+  assert.deepEqual([r.path, JSON.parse(r.body)], ['/api/usage/what-if', { per: 'minute', limit: 300 }]);
+  await r.reply({ per: 'minute', limit: 300, of: 812, over: 3, times: 41, queries: 9000, t0: T0 - 7 * 86400, ts: T0, since: T0 - 30 * 86400, who: [{ client_ip: '192.0.2.7', times: 38, most: 700, most_at: T0 - 60, above: 8000 }] });
+  assert.match(inWords(p.$('uqWhat').innerHTML), /3 of 812 would have been over 300 queries a minute, in 41 minutes together\. .*192\.0\.2\.7 .*38 700 .*and 2 more/);
+  for (const [hint] of [TEXTS['uq.whatIfHint']]) assert.match(hint, /only counts.*limits nothing/);
+  const [no] = await p.asked(() => { p.$('uqIf').listeners.submit[0]({ preventDefault() {} }); });
+  await no.reply({ detail: 'a minute is kept from 20 queries on' }, 400);
+  assert.match(p.$('uqWhat').innerHTML, /a minute is kept from 20 queries on/);
+  assert.doesNotMatch(p.$('uqWhat').innerHTML, /812/, 'the old answer does not stand under the new question');
+});
+
+test("one user's queries over time stand beside the rest", () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  const hours = [1, 2, 0].map((n, i) => ({ at: T0 - 3600 - i * 3600, n: 100 * n, failed: 0, nx: 0, minute: 0, of: 500, median: 40, p95: 150 }));
+  const html = p.run(`askedHtml(${JSON.stringify({ t0: T0 - 21600, t1: T0, hours, n: 300, failed: 3, nx: 0, minute: 44, minute_at: T0 - 7000, hour: 200, hour_at: T0 - 9000, ips: 1, enabled: true, since: 1 })}, 600)`);
+  assert.equal([...html.matchAll(/class="s1"/g)].length, 2, 'an hour without a query has no bar');
+  assert.equal([...html.matchAll(/class="asked-m2"/g)].length, 3, 'but the others are shown in it');
+  assert.match(html, /100 queries\. Of 500 others: half up to 40, 95% up to 150/);
+  assert.match(inWords(html), /1% failed/);
+  assert.match(inWords(html), /Not counted: DNS over TCP/);
+  assert.doesNotMatch(html, /NaN|undefined/);
+  assert.match(p.run(`askedHtml(${JSON.stringify({ t0: 0, t1: 1, hours: [], n: 0, enabled: false, since: null })}, 600)`), /switched off/);
+});
+
+const LIMITS = { minutes: 5, end_share: 50, flood: 600, flood_times: 10, nx_share: 50, nx_names: 50, long_names: 30, long_length: 40, txt: 100, any: 20, large_bytes: 1000, large_times: 60 };
+const odd = (ip, kind, most, more) => ({ client_ip: ip, kind, since: T0 - 1500, last: T0, most, now: most, ...more });
+const unusual = (more) => ({
+  ts: T0, enabled: true, recording: true, at: T0 - 20, fresh: true, on: [odd('192.0.2.7', 'flood', { rate: 758, limit: 600, others: 11 }), odd('192.0.2.9', 'nx', { rate: 90, limit: 50, share: 97, asked: 92, domain: '<b>.example' })],
+  ended: [], known: [{ client_ip: '192.0.2.30', by: 'ada', at: T0 - 86400, now: ['large'] }], limits: LIMITS, ...more,
+});
+
+test('unusual use: the evidence in numbers, and only an admin can leave an address alone', async () => {
+  for (const role of ['operator', 'support', 'viewer']) {
+    const p = openPage({ body: { role } });
+    p.run("TAB = 'unusual'; LANG = 'en'");
+    const asked = await p.asked('loadUnusual()');
+    assert.deepEqual(asked.map((r) => r.path), ['/api/unusual'], 'without names nobody is unknown');
+    await asked[0].reply(unusual());
+    const html = p.$('uuNow').innerHTML;
+    assert.match(inWords(html), /A flood 192\.0\.2\.7 .*758 queries a minute \(limit 600\); 95 of 100 addresses ask 11 or fewer/);
+    assert.match(inWords(html), /90 different names a minute that do not exist \(limit 50\), 97% of its queries, under &lt;b&gt;\.example/);
+    assert.equal(/data-uu-know/.test(html), role === 'operator', role);
+    assert.equal(/data-uu-forget/.test(p.$('uuKnown').innerHTML), role === 'operator', role);
+    assert.match(inWords(p.$('uuKnown').innerHTML), /192\.0\.2\.30 .*by ada, .*now: Queries for large answers/);
+    assert.match(inWords(p.$('uuLimits').innerHTML), /600 queries a minute or more, and 10 times what 95 of 100 addresses stay under, for 5 minutes/);
+  }
+  const p = openPage({ body: { role: 'operator' } });
+  p.run("TAB = 'unusual'; LANG = 'en'; UU = " + JSON.stringify(unusual({ on: [], fresh: false, at: null })) + '; drawUnusual()');
+  assert.doesNotMatch(p.$('uuNow').innerHTML, /Nothing unusual/, 'a recorder that has not looked does not say that all is well');
+  const [r] = await p.asked(() => { p.$('tab-unusual').listeners.click[0](hit('uu-know', { uuKnow: '192.0.2.7' })); });
+  assert.deepEqual([r.path, JSON.parse(r.body)], ['/api/unusual/known', { client_ip: '192.0.2.7' }]);
+});
+
+test('"Needs attention" has one line for unusual use, and it leads to the list', () => {
+  const p = openPage({ body: { role: 'operator' } });
+  const f = { id: 'usage:unusual', severity: 'warning', subject: '', short: { en: '3 addresses', fa: '۳ آدرس' }, detail: { en: '3 addresses have unusual use.', fa: 'x' } };
+  p.run(`LANG = 'en'; OV = ${JSON.stringify({ proxy: { findings: [] }, server: { findings: [f] }, findings: [] })}; ovLost = () => false; drawProblems()`);
+  const html = p.$('ovProblems').innerHTML;
+  assert.match(inWords(html), /Unusual use: 3 addresses/);
+  assert.equal([...html.matchAll(/data-ov-unusual/g)].length, 1);
+});
+
+test('what is no problem of this server is not named under its state', () => {
+  const p = openPage({ body: { role: 'operator' } });
+  const f = (id, subject = '') => ({ id, severity: 'warning', subject });
+  const sub = (...ids) => p.run(`LANG = 'en'; OV = ${JSON.stringify({ proxy: { level: 'ok', findings: [], rate: 0, conns: 0, problems: 0 }, server: { level: 'warn', findings: ids.map((i) => f(i)) }, findings: [] })}; ovAnswers()[0].sub`);
+  assert.equal(sub('usage:unusual', 'health:games', 'health:ping', 'health:timers'), sub('health:timers'));
+  assert.notEqual(sub('health:timers'), '');
+});
+
+const groupUse = (groups, more) => ({
+  hours: 24, bucket_seconds: 1800, ts: T0, down: [], users: true, kinds: { shooter: 'game', shop: 'download' },
+  groups: groups.map(([group, n]) => ({ group, from_origin: n, to_origin: 0, conns: 5 })),
+  total: { from_origin: groups.reduce((a, g) => a + g[1], 0), to_origin: 0, conns: 5 * groups.length },
+  series: Object.fromEntries(groups.slice(0, 5).map(([g, n]) => [g, [[T0 - 7200, n]]])),
+  rest: groups.length > 5 ? [[T0 - 7200, groups.slice(5).reduce((a, g) => a + g[1], 0)]] : [], ...more,
+});
+
+test('by group: the shares of games and downloads, users after it, and a colour stays with its group', async () => {
+  const p = openPage({ body: { role: 'operator' } });
+  p.run("TAB = 'groups'; LANG = 'en'");
+  const [r] = await p.asked('loadGroups()');
+  assert.equal(r.path, '/api/groups/use?hours=24');
+  const [users] = await p.asked(() => r.reply(groupUse([['shooter', 600], ['shop', 300], ['a', 40], ['', 30], ['b', 20], ['c', 10]])));
+  assert.match(inWords(p.$('guKinds').innerHTML), /60% games .*30% downloads and updates .*7% not said yet .*3% without a group/);
+  assert.equal(users.path, '/api/groups/users?hours=24');
+  await users.reply({ groups: { shooter: 71 }, all: 90, unsure: 0, hours: 24, by_user: true });
+  assert.match(inWords(p.$('guBody').innerHTML), /shooter 60% 600 B 0 B 5 71/);
+  assert.match(p.$('guChart').innerHTML, /the others/);
+  assert.match(p.$('guChart').innerHTML, /<path class="gu-c0"/, 'and they are drawn');
+  const colours = () => JSON.parse(p.run('JSON.stringify([...GU_COLOUR])'));
+  assert.deepEqual(colours(), [['shooter', 1], ['shop', 2], ['a', 3], ['', 4], ['b', 5]]);
+  p.$('guHours').value = '6';
+  const [six] = await p.asked(() => { p.$('guHours').listeners.change[0](); });
+  await six.reply(groupUse([['shop', 700], ['c', 600], ['shooter', 5], ['a', 4], ['', 3], ['b', 2]], { hours: 6, users: false }));
+  const now = Object.fromEntries(colours());
+  assert.deepEqual([now.shooter, now.shop, now.a, now[''], now.c], [1, 2, 3, 4, 5], 'the new one takes the free colour');
+  const select = { dataset: { guKind: 'c' }, value: 'other' };
+  const [kind] = await p.asked(() => { p.$('guBody').listeners.change[0]({ target: select }); });
+  assert.deepEqual([kind.path, JSON.parse(kind.body)], ['/api/groups/kind', { group: 'c', kind: 'other' }]);
+  await kind.reply({ detail: 'no such group' }, 400);
+  assert.equal(select.value, '', 'what was refused does not stay chosen');
+  assert.match(p.$('guNote').innerHTML, /no such group/);
+  const viewer = openPage({ body: { role: 'viewer' } });
+  viewer.run(`LANG = 'en'; GU.got = ${JSON.stringify(groupUse([['shooter', 600]]))}; guColours(); drawGroups()`);
+  assert.doesNotMatch(viewer.$('guBody').innerHTML, /<select/);
+});
+
+const gameTest = (id, group, state, more) => ({ id, label: `Test ${id}`, sni: `${id}.example`, port: 443, kind: 'tls', group, listed: true, state, since: state === 'down' ? T0 - 5100 : null,
+  ts: T0, failed: state === 'down' ? 'far' : '', place: state === 'down' ? 'destination' : '', why: null, ms: state === 'ok' ? 180.4 : null, steps: null, ...more });
+
+test('the first page has the games first, what is something else after them, and the tests on the tiles', () => {
+  const tests = [gameTest('t1', 'racer', 'ok'), gameTest('t2', 'silent', 'down'), gameTest('t3', 'racer', 'ok', { ms: 20 })];
+  const p = firstOf({ games: { tiles: [tile('shop', 'warn', { kind: 'download' }), tile('racer', 'ok', { kind: 'game' }), tile('os', 'bad', { kind: 'other' }), tile('puzzle', 'ok', { kind: '' })],
+    tests, least: 20, groups: 5, by_user: true, since: null } });
+  p.later(T0 * 1000 - p.run('Date.now()'));
+  p.run('drawGames()');
+  const html = p.$('ovGames').innerHTML;
+  assert.deepEqual([...html.matchAll(/data-game="(\w+)"/g)].map((m) => m[1]), ['os', 'silent', 'racer', 'puzzle', 'shop'],
+    'in trouble first, whatever it is; a tested group without a connection is there');
+  assert.match(inWords(html), /test OK, 180 ms/, 'the slowest of its tests');
+  assert.match(inWords(html), /silent – 0 connections test fails since 10:05/);
+  assert.match(inWords(html), /shop 50% 40 connections · 7 users downloads/);
+});
+
+test('an opened group shows how long each step of its tests took, and which run failed', () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  const data = { group: 'racer', ts: T0, hours: 6, bucket_seconds: 300, down: [], series: [],
+    tests: [gameTest('t1', 'racer', 'down', { series: [{ ts: T0 - 900, failed: 0, dns: 2, proxy: 1, far: 90 }, { ts: T0 - 600, failed: 3, dns: 2, proxy: 1, far: null }] })] };
+  assert.match(inWords(p.run(`gtOpened(${JSON.stringify(data.tests)})`)), /Test t1 t1\.example:443 fails since .* It fails at the destination/);
+  p.run(`gtChart($('one'), ${JSON.stringify(data.tests[0])}, ${JSON.stringify(data)}, 640)`);
+  const html = p.$('one').innerHTML;
+  assert.equal([...html.matchAll(/<path class="gu-c3"/g)].length, 1);
+  assert.equal([...html.matchAll(/<path class="sbad"/g)].length, 1);
+  assert.match(inWords(html), /DNS proxy destination failed/);
+});
+
+test('Settings: a test is tried before it is added, and removed only after a question', async () => {
+  const p = openPage({ body: { role: 'operator' } });
+  p.run("LANG = 'en'; TAB = 'settings'; CHOICE = ['racer']");
+  const [list] = await p.asked('loadTests()');
+  await list.reply({ ts: T0, minutes: 5, most: 12, tests: [gameTest('t1', 'racer', 'ok')] });
+  assert.match(inWords(p.$('gtEvery').textContent), /Every 5 minutes, .* 1 of 12 are set/);
+  Object.entries({ gtLabel: 'Login', gtName: 'login.racer.example', gtPort: '443', gtKind: 'tls' }).forEach(([id, v]) => { p.$(id).value = v; });
+  const [once] = await p.asked(() => { p.$('gtTry').listeners.click[0](); });
+  assert.deepEqual([once.path, JSON.parse(once.body)], ['/api/tests/try', { label: 'Login', name: 'login.racer.example', port: 443, kind: 'tls' }]);
+  await once.reply({ ok: false, failed: 'proxy', place: 'proxy', why: { en: 'refused', fa: 'رد شد' }, group: 'racer', steps: { dns: 3, proxy: null, far: null } });
+  assert.match(inWords(p.$('gtOut').innerHTML), /It fails at the proxy of this server \(refused\) DNS: 3 ms/);
+  const click = (d) => p.asked(() => { p.$('gtList').listeners.click[0]({ target: { closest: () => ({ dataset: d }) } }); });
+  assert.deepEqual(await click({ gtGone: 't1' }), [], 'it only asks');
+  assert.match(p.$('gtList').innerHTML, /data-gt-yes="t1"/);
+  const [gone] = await click({ gtYes: 't1' });
+  assert.deepEqual([gone.path, JSON.parse(gone.body)], ['/api/tests/remove', { id: 't1' }]);
+});
+
+const missing = (more) => ({
+  ts: T0, recording: true, at: T0 - 9000, days: 7, by_user: true, found: 2, not_this: [{ name: 'ads.racer.example', by: 'ada', at: T0 }],
+  names: [{ name: 'api.racer.example', users: 25, asked: 400, days: 7, groups: ['racer'], under: 'racer.example', beside: 2, why: { en: 'both names under racer.example', fa: 'x' }, address: false }],
+  broader: [{ name: 'racer.example', group: 'racer', covers: ['api.racer.example', 'cdn.racer.example'], root: true }], ...more,
+});
+
+test('a name that may be missing goes into the ordinary form with its preview, and nothing else adds it', async () => {
+  const p = openPage({ body: { role: 'operator' } });
+  p.run("LANG = 'en'; TAB = 'missing'; CHOICE = ['racer']; showTab = (x) => { TAB = x; }");
+  const [r] = await p.asked('loadMissing()');
+  await r.reply(missing());
+  const text = inWords(p.$('mmBody').innerHTML);
+  assert.match(text, /racer\.example api\.racer\.example , cdn\.racer\.example It covers the whole site racer\.example and everything under it/);
+  assert.match(text, /api\.racer\.example 25 400 7 of 7 racer both names under racer\.example gets no address/);
+  const click = (d, more) => p.asked(() => { p.$('tab-missing').listeners.click[0]({ target: { closest: () => ({ dataset: d, ...more }) } }); });
+  const asked = await click({ mmAdd: 'api.racer.example', mmGroup: 'racer' });
+  assert.deepEqual([p.$('addDomain').value, p.$('addGroup').value, p.run('TAB')], ['api.racer.example', 'racer', 'allow']);
+  assert.deepEqual(asked.map((x) => x.path), ['/api/domains/preview'], 'a preview, and no more');
+  assert.equal(JSON.parse(asked[0].body).group, 'racer');
+  const [no] = await click({ mmNo: 'api.racer.example' });
+  assert.deepEqual([no.path, JSON.parse(no.body)], ['/api/missing/not-this', { name: 'api.racer.example' }]);
+  assert.match(p.$('mmNot').innerHTML, /data-mm-back="ads\.racer\.example"/);
+  for (const role of ['viewer', 'support']) {
+    const v = openPage({ body: { role } });
+    v.run(`LANG = 'en'; MM = ${JSON.stringify(missing())}; drawMissing()`);
+    assert.doesNotMatch(v.$('mmBody').innerHTML + v.$('mmNot').innerHTML, /<button/, role);
+  }
 });

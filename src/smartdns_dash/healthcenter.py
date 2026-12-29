@@ -117,6 +117,8 @@ class HealthCenter:
         self._again = 0.0                       # see again()
         self.ping_errors: Callable[[], dict] = dict
         self.ping_live: Callable[[], dict] = dict
+        # gametests.Runner.view(), or None while no test is set.
+        self.games: Callable[[], list[dict] | None] = lambda: None
         self.references = References(cfg, store)
         self.names = Names(cfg)
 
@@ -141,7 +143,8 @@ class HealthCenter:
     def checks(self) -> list[Check]:
         """Those that fit this server's role, and what is set up here."""
         return [c for c in CHECKS if c.role in ("", self.cfg.health_role)
-                and (c.id != "names" or self.names.on())]
+                and (c.id != "names" or self.names.on())
+                and (c.id != "games" or self.games() is not None)]
 
     def interval(self, every: str) -> float:
         return 60.0 * getattr(self.cfg, f"health_{every}_minutes")
@@ -283,6 +286,7 @@ class HealthCenter:
                     ping_errors=self.ping_errors(),
                     ping_live=self.ping_live(), standing=_standing(old),
                     references=self.references.said(),
+                    games=self.games() if check.id == "games" else None,
                     names=self.names.health() if check.id == "names"
                     else None)
         try:

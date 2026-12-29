@@ -706,6 +706,8 @@ def seed_activity(base: str, allowed: list[str], clients: int,
                     n += 1
         w.flush()
     n += _complaint(w, hosts, now - 1800, rng)
+    from .use import seed_queries
+    n += seed_queries(w, hosts or DIRECT, people, now)
     w.flush()
     w.close()
     store.housekeeping(base, now, store.Policy(hot_days, 183), 0)

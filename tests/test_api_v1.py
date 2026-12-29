@@ -533,6 +533,21 @@ def test_every_look_into_the_log_is_in_the_audit_log(api):
     assert "over the API" in rows[0]["detail"]
 
 
+def test_what_only_the_dashboard_shows_is_not_given_out(api):
+    """Unusual use and the tests of the games (1.16.0) are for whoever looks
+    at the dashboard: another system may raise an alarm for each."""
+    c = api.at(FAR, token=api.token())
+    n = c.get("/api/v1/status").json()["open_alerts"]
+    for one in ("usage:unusual", "health:games"):
+        api.store.open_event(one, "usage", "warning", "x", {"en": "y"})
+    api.app.state.api["kept"].clear()
+    got = c.get("/api/v1/alerts").json()
+    assert "service:x:down" in {a["fingerprint"] for a in got["open"]}
+    assert not {"usage:unusual", "health:games"} & {
+        a["fingerprint"] for a in got["open"] + got["changed"]}
+    assert c.get("/api/v1/status").json()["open_alerts"] == n
+
+
 def test_what_changed_since_a_cursor(api):
     c = api.at(FAR, token=api.token())
     first = c.get("/api/v1/alerts").json()

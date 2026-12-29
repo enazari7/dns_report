@@ -56,6 +56,7 @@ from . import (
 )
 from .activity import reads as logs
 from .activity import search, views
+from .alerts import outside
 from .config import Config
 from .shortcache import Recent
 from .sources import domains as dom
@@ -639,7 +640,7 @@ def register(app: FastAPI, cfg: Config, state: AppState, tokens: Tokens,
 
     def open_alerts() -> int | None:
         try:
-            return len(state.store.open_events(strict=True))
+            return len(outside(state.store.open_events(strict=True)))
         except store.Unreadable:
             return None
 
@@ -748,8 +749,8 @@ def register(app: FastAPI, cfg: Config, state: AppState, tokens: Tokens,
             # moment are not told in the order they are written.
             after = f"{last!r}-{rows[-1]['id']}" if len(rows) == limit \
                 else str(max(whole, int((last - 5) * 1000)))
-            return {"open": [shown(alert(e)) for e in still],
-                    "changed": [shown(alert(e)) for e in rows],
+            return {"open": [shown(alert(e)) for e in outside(still)],
+                    "changed": [shown(alert(e)) for e in outside(rows)],
                     "next": after}
         return await quick(request, ("alerts", since, limit), make)
 

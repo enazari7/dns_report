@@ -14,14 +14,12 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
-from smartdns_dash import names_api, settings, users
+from smartdns_dash import names_api
 from smartdns_dash.activity import overview, views
 from smartdns_dash.activity import store as log
 from smartdns_dash.app import create_app
-from smartdns_dash.config import load
-from smartdns_dash.ipnames import adapter, shares, source, table
+from smartdns_dash.ipnames import shares, source, table
 from smartdns_dash.ipnames.adapter import Row
-from smartdns_dash.state import AppState
 
 A, B, C = "198.51.100.7", "198.51.100.8", "198.51.100.9"
 T0 = 1_790_000_000 // 300 * 300
@@ -200,83 +198,6 @@ def test_rows_of_a_gap_are_the_users_in_logs_and_say_so(as_role, site):
 
 LOGS_PASSWORD = "only the logs, please"
 DAY = 86400
-
-
-@pytest.fixture
-def site(deployment, tmp_path, monkeypatch):
-    """`site.had(address, user, from, to, called)`: written as the fetching
-    would. The switch is on; `since` is when the notes begin."""
-    p = pathlib.Path(deployment.config)
-    p.write_text(settings.set_ini(p.read_text(), "activity", "dir",
-                                  str(tmp_path / "activity")))
-    cfg = load(str(p))
-
-    async def quiet(_self):
-        return None
-    monkeypatch.setattr(AppState, "_poll_names", quiet)
-
-    class Site:
-        now = int(time.time())
-        names = source.Names(cfg)
-
-        def had(self, ip, user, start, end=None, shown=""):
-            with self.names.table.writing() as w:
-                w.put([Row(ip, user, start, end, shown=shown)])
-                w.note({"id": "one", "ok": self.now, "since": w.first()})
-
-        def log(self, *rows):
-            """(time, address, name[, bytes]): a connection; with "dns" in
-            place of the bytes an answer."""
-            w = log.Writer(cfg.activity_dir)
-            for t, ip, name, *n in rows:
-                if n == ["dns"]:
-                    w.add_dns(t, ip, name, 1, 0, True)
-                else:
-                    w.add_conn(t, ip, name, 10, *(n or [10]), 0.1, 0)
-            w.flush()
-            w.close()
-    s = Site()
-    s.cfg = cfg
-    with s.names.file.changing() as d:
-        d["names"] = {
-            "id": "one", "url": "https://panel.example.com", "pin": "",
-            "token": "made-up-token-0123456789", "kind": adapter.KIND,
-            "on": True, "viewers": True, "first": True, "by": "admin",
-            "created": s.now}
-    return s
-
-
-@pytest.fixture
-def as_role(site):
-    """as_role("viewer"): that one, signed in. `c.ask(path, **body)`."""
-    people = users.Users(site.cfg)
-    for role in ("viewer", "logs", "support"):
-        people.add(f"one-{role}", LOGS_PASSWORD, role)
-    with TestClient(create_app(site.cfg)) as c:
-        def sign_in(role):
-            c.cookies.clear()
-            c.post("/login", data={
-                "username": "admin" if role == "operator" else f"one-{role}",
-                "password": "correct horse battery staple"
-                if role == "operator" else LOGS_PASSWORD})
-            c.h = {"X-CSRF-Token": re.search(r'data-csrf="([^"]+)"',
-                                             c.get("/").text)[1]}
-            return c
-
-        def ask(path, **body):
-            r = c.post(path, headers=c.h, json=body)
-            assert r.status_code == 200, r.text
-            return r.json()
-
-        def look(**body):
-            j = ask("/api/activity/search", **body)
-            while not j["done"]:
-                time.sleep(0.05)
-                j = c.get(f"/api/activity/jobs/{j['id']}").json()
-            assert not j["error"], j
-            return j["result"]
-        c.ask, c.look, c.store = ask, look, c.app.state.dash.store
-        yield sign_in
 
 
 def local(t):

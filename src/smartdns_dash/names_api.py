@@ -82,9 +82,12 @@ def whose(names: Names, role: str, user: str, t0: int, t1: int
 def whom(names: Names, role: str) -> Whom | None:
     """For lists that count users: None while they count addresses."""
     how = brief(names, role)
-    if not how or not how["first"]:
-        return None
+    return whom_known(names) if how and how["first"] else None
 
+
+def whom_known(names: Names) -> Whom:
+    """The user of an address then, whatever the pages show now. For a role
+    that sees the names."""
     @contextlib.contextmanager
     def asking(t0: int, t1: int) -> Iterator[Key]:
         now, certain = int(time.time()), names.certain_to()

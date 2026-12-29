@@ -21,6 +21,7 @@ from __future__ import annotations
 import datetime
 import ipaddress
 import os
+import pathlib
 import re
 import socket
 import textwrap
@@ -511,3 +512,95 @@ def client_from():
     def make(cfg, addr):
         return TestClient(FromAddress(create_app(cfg), addr))
     return make
+
+
+# --------------------------------------------------------------------------
+# users instead of addresses
+# --------------------------------------------------------------------------
+
+@pytest.fixture
+def site(deployment, tmp_path, monkeypatch):
+    """`site.had(address, user, from, to, called)`: written as the fetching
+    would. The switch is on; `since` is when the notes begin."""
+    from smartdns_dash import settings
+    from smartdns_dash.activity import store as log
+    from smartdns_dash.config import load
+    from smartdns_dash.ipnames import adapter, source
+    from smartdns_dash.state import AppState
+    p = pathlib.Path(deployment.config)
+    p.write_text(settings.set_ini(p.read_text(), "activity", "dir",
+                                  str(tmp_path / "activity")))
+    cfg = load(str(p))
+
+    async def quiet(_self):
+        return None
+    monkeypatch.setattr(AppState, "_poll_names", quiet)
+
+    class Site:
+        now = int(time.time())
+        names = source.Names(cfg)
+
+        def had(self, ip, user, start, end=None, shown=""):
+            with self.names.table.writing() as w:
+                w.put([adapter.Row(ip, user, start, end, shown=shown)])
+                w.note({"id": "one", "ok": self.now, "since": w.first()})
+
+        def log(self, *rows):
+            """(time, address, name[, bytes]): a connection; with "dns" in
+            place of the bytes an answer."""
+            w = log.Writer(cfg.activity_dir)
+            for t, ip, name, *n in rows:
+                if n == ["dns"]:
+                    w.add_dns(t, ip, name, 1, 0, True)
+                else:
+                    w.add_conn(t, ip, name, 10, *(n or [10]), 0.1, 0)
+            w.flush()
+            w.close()
+    s = Site()
+    s.cfg = cfg
+    with s.names.file.changing() as d:
+        d["names"] = {
+            "id": "one", "url": "https://panel.example.com", "pin": "",
+            "token": "made-up-token-0123456789", "kind": adapter.KIND,
+            "on": True, "viewers": True, "first": True, "by": "admin",
+            "created": s.now}
+    return s
+
+
+@pytest.fixture
+def as_role(site):
+    """as_role("viewer"): that one, signed in. `c.ask(path, **body)`, or
+    c.ask(path, 403, **body) where it is refused."""
+    from fastapi.testclient import TestClient
+
+    from smartdns_dash import users
+    from smartdns_dash.app import create_app
+    people = users.Users(site.cfg)
+    for role in ("viewer", "logs", "support"):
+        people.add(f"one-{role}", VIEWER_PASSWORD, role)
+    with TestClient(create_app(site.cfg)) as c:
+        def sign_in(role):
+            c.cookies.clear()
+            c.post("/login", data={
+                "username": "admin" if role == "operator" else f"one-{role}",
+                "password": PASSWORD if role == "operator"
+                else VIEWER_PASSWORD})
+            c.h = {"X-CSRF-Token": re.search(r'data-csrf="([^"]+)"',
+                                             c.get("/").text)[1]}
+            return c
+
+        def ask(path, code=200, **body):
+            r = c.post(path, headers=c.h, json=body)
+            assert r.status_code == code, r.text
+            return r.json()
+
+        def look(**body):
+            j = ask("/api/activity/search", **body)
+            while not j["done"]:
+                time.sleep(0.05)
+                j = c.get(f"/api/activity/jobs/{j['id']}").json()
+            assert not j["error"], j
+            return j["result"]
+        c.ask, c.look, c.dash = ask, look, c.app.state.dash
+        c.store = c.dash.store
+        yield sign_in

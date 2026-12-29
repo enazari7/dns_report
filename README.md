@@ -53,7 +53,11 @@ explanation sits behind the **?** beside its title.
 | **Overview** | | The first screen: what is failing now, the state of every component, network quality and speed, traffic, the latest connections and the busiest clients. |
 | **Traffic** | Live | Merged tail of `https_access.log` and `http_access.log`, streamed over SSE. Rows flagged when the origin is `NONE` or the SNI is empty. |
 | | By client | Bandwidth and connection counts over time, top clients and top destinations. Inline SVG, no chart library. |
+| | By group | What the network is used for: each group's data, connections and users, over time; and how much of it is games, downloads or something else, once an admin has said which group is what. |
+| | DNS queries | How much each user or address asks, its busiest minute, hour and day, what failed, the spread over all, and "what if there were a limit". It only counts. |
+| | Unusual use | Addresses that look like abuse or a broken device, with the numbers, and those that no user is known for. Nobody is blocked. |
 | **Domains** | Domain list | Every active suffix in its group (or as a flat list), with one search over names, groups and comments, plus duplicates, unparsable lines, and entries already covered by a broader suffix. Adding, disabling, removing duplicates and commenting out covered entries go through the guarded flow. Admins can export the file as it is, or only the active names, rename or merge groups, undo the last change, and get groups suggested for names without one. |
+| | Maybe missing | Names that users ask for, that do not go through this server, and that lie beside names of a group. An admin adds one through the guarded flow, or says "not this". |
 | | Compare servers | Normalized active list from both boxes, showing what exists on only one; through the paired API, SSH or paste. When paired, it can also make the other server's file identical to this one (or this one to the other's), comments and groups included. The list can also be compared with that of a reference server, which only reads. |
 | | Backups | Everything in `/root/smartdns-backups/`, the last made first, diffed against current. Admins can make one at any time, with a note, and download each. Restoring one is a change like any other: preview, the backup's name typed, a backup of the current list first. |
 | **Investigate** | A client, live | Pick a client IP. One side: what sniproxy actually routed. Other side: what that client asked for that went upstream, i.e. **not** proxied. The candidate list when a game breaks. |
@@ -255,6 +259,23 @@ still fast to search are never deleted to make room (`[activity]` in
 
 **An address is not a person.** Addresses change hands, so a row says what an
 address did at a time, nothing more.
+
+### Tests of the games
+
+An admin sets which names are tested, twelve at most (since 1.16.0). A test goes the way a user goes: ask this server's DNS for the name, connect
+to this server's proxy with it, and complete the handshake with the game's server behind it. One attempt every 5 minutes
+(`[tests] minutes`), no sign-in and no request after the handshake. When one fails twice in a row, the first page says so,
+and at which step: DNS, proxy, tunnel or destination. Set them in **Settings → Tests of the games**, which offers
+the busiest names of a group, or from a shell:
+
+```sh
+sudo smartdns-dashboard gametest try login.example.com       # changes nothing
+sudo smartdns-dashboard gametest add login.example.com --label "Login" --port 443 --kind tls
+sudo smartdns-dashboard gametest list
+```
+
+A test of the kind `tcp` cannot tell the proxy a name: it proves the DNS and the proxy, and
+connects to the destination directly from this server.
 
 ### Network quality (ping)
 
@@ -1081,6 +1102,12 @@ smartdns-dashboard/
 │   │                           the log by user, and the same sums as by address
 │   ├── test_first_page.py      the first page: the numbers, the games, what
 │   │                           fails and what is hidden, and "only this user?"
+│   ├── test_usage.py           DNS queries of each user, against a count by hand
+│   ├── test_unusual.py         what is unusual use, and that a game's start is not
+│   ├── test_groupuse.py        what each group uses, and what kind it is
+│   ├── test_gametests.py       the tests of the games: each step that can fail,
+│   │                           and that they leave no trace in the traffic
+│   ├── test_missing.py         names that may be missing from the list
 │   ├── test_support.py         the role support: what it sees, and that it
 │   │                           changes nothing
 │   ├── test_problems.py        planned work, notes, the hour before a problem,

@@ -4,6 +4,33 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.16.0]
+
+What the server is used for, whether the games work, and what may be missing from the list. Everything here
+reads and shows: nothing limits, blocks or changes what a user gets.
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`. Nothing changes in the
+configuration of dnsdist, unbound or sniproxy. Two new config sections have defaults: `[unusual]` and
+`[tests]`. The counts of DNS queries begin with this version. Going back to 1.15.0 works with the same files; what
+admins chose here waits in `choices.json`.
+
+### Added
+- **Traffic → DNS queries**: how much each user or address asks, its busiest minute, hour and day, how much failed, and names that
+  do not exist. The spread over all users, and "what if there were a limit": who would have been over it
+  in the last 7 days. It only counts. The pages of a user and an address show their queries beside the others'.
+- **Traffic → Unusual use**: floods, masses of names that do not exist, data hidden in DNS, queries for
+  large answers, and addresses that no user is known for. Each with its numbers. An admin can mark an address
+  as known. One line in "Needs attention"; nobody is blocked.
+- **Traffic → By group**: what each group of the list uses, over time, with its biggest names and users. An admin
+  says which groups are games, downloads or something else.
+- **Tests of the games**: up to 12, through this server's own DNS and proxy, every 5 minutes. They say which
+  step fails. In Settings, on the tiles of the first page, in Health, and as `smartdns-dashboard gametest`.
+- **Domains → Maybe missing**: names that users ask for beside names of a group. Adding one goes
+  through the usual preview and confirmation.
+
+### Changed
+- "State of the games" is called "Games and other groups": games come first, unless something else is in trouble.
+
 ## [1.15.0]
 
 A new first page, and help for whoever answers the users.

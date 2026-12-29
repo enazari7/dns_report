@@ -94,9 +94,13 @@
   <div class="subtabs hidden" data-group="traffic">
     <button class="tab subtab" data-tab="feed"><span data-i18n="tab.feed"></span></button>
     <button class="tab subtab" data-tab="traffic"><span data-i18n="tab.traffic" data-i18n-user="tab.trafficUser"></span></button>
+    <button class="tab subtab" data-tab="usage"><span data-i18n="tab.usage"></span></button>
+    <button class="tab subtab" data-tab="groups"><span data-i18n="tab.groups"></span></button>
+    <button class="tab subtab" data-tab="unusual"><span data-i18n="tab.unusual"></span></button>
   </div>
   <div class="subtabs hidden" data-group="domains">
     <button class="tab subtab" data-tab="allow"><span data-i18n="tab.allow"></span></button>
+    <button class="tab subtab" data-tab="missing"><span data-i18n="tab.missing"></span></button>
     <button class="tab subtab" data-tab="peer"><span data-i18n="tab.peer"></span></button>
     <button class="tab subtab" data-tab="backups"><span data-i18n="tab.backups"></span></button>
   </div>
@@ -181,12 +185,17 @@
 
 <script src="{{ base }}/static/common.js?v={{ version }}"></script>
 <script src="{{ base }}/static/names.js?v={{ version }}"></script>
+<script src="{{ base }}/static/asked.js?v={{ version }}"></script>
 <script src="{{ base }}/static/search.js?v={{ version }}"></script>
 <script src="{{ base }}/static/motion.js?v={{ version }}"></script>
 <script src="{{ base }}/static/app.js?v={{ version }}"></script>
 <script src="{{ base }}/static/domains.js?v={{ version }}"></script>
+<script src="{{ base }}/static/missing.js?v={{ version }}"></script>
 <script src="{{ base }}/static/chart.js?v={{ version }}"></script>
 <script src="{{ base }}/static/overview.js?v={{ version }}"></script>
+<script src="{{ base }}/static/usage.js?v={{ version }}"></script>
+<script src="{{ base }}/static/groups.js?v={{ version }}"></script>
+<script src="{{ base }}/static/gametests.js?v={{ version }}"></script>
 <script src="{{ base }}/static/games.js?v={{ version }}"></script>
 <script src="{{ base }}/static/health.js?v={{ version }}"></script>
 <script src="{{ base }}/static/settings.js?v={{ version }}"></script>

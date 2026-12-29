@@ -31,6 +31,7 @@ from . import (
     comparisons,
     firewall,
     games,
+    gametests,
     health,
     healthcenter,
     i18n,
@@ -48,6 +49,7 @@ from . import (
 )
 from . import alerts as alertmod
 from .activity.lately import Reader as Lately
+from .activity.unusual import Reader as Unusual
 from .choices import Choices
 from .config import Config, copied_values
 from .config import page_warnings as cfgwarnings
@@ -56,6 +58,7 @@ from .games import Groups
 from .i18n import Msg
 from .ipnames.source import Names
 from .lastchange import LastChange
+from .settings import SettingsError
 from .sources import activation, listchanges, sysinfo
 from .sources import dnsdist as dd
 from .sources import domains as dom
@@ -390,11 +393,13 @@ class AppState:
         self.references = references.References(cfg, self.store)
         self.names = Names(cfg)
         self.choices = Choices(cfg.path)
+        self.unusual = Unusual(cfg.activity_dir)
         # Who came for what lately, and the groups of the domain list.
         self.groups = Groups()
         self._groups_at: tuple | None = None
         self.window = Window(self.groups.group)
         self.groups.regrouped = self.window.regrouped
+        self.groups.renamed = self._group_renamed
         self.lately = Lately(cfg.activity_dir)
         self._rate_warned = False
         self.first = FirstPage(self)
@@ -476,6 +481,13 @@ class AppState:
         self._ping_seen: dict[tuple, tuple[float, dict]] = {}
         self._ping_seen_lock = threading.Lock()
         self.health.ping_errors = self._ping_errors
+        # What the routes' modules want to run beside the pollers.
+        self.daily: list[Callable] = []
+        self.tests = gametests.Runner(cfg, self.store, self.choices.tests,
+                                      self.dns_targets, self.look_at_tests)
+        self.health.games = lambda: (
+            self.tests.view(self.groups.listed) if self.choices.tests()
+            else None)
         self.health.references = self.references
         self.health.names = self.names
         self.health.ping_live = lambda: ping.live_of(self.pinger)
@@ -681,6 +693,8 @@ class AppState:
         if self.cfg.health_enabled:
             self._tasks += [asyncio.create_task(self._poll_resources()),
                             asyncio.create_task(self._poll_health())]
+        self._tasks.append(asyncio.create_task(self.tests.loop()))
+        self._tasks += [asyncio.create_task(each()) for each in self.daily]
         await self._start_ping()
         # `ping remove` and `ping set --disable` restart the service.
         if self.cfg.health_enabled and self.health.ping_gone():
@@ -697,6 +711,7 @@ class AppState:
         self.webhook.stopping = True
         self.names.stopping = True
         self.health.stop()
+        self.tests.stop()
         self.store.end_run()
         await self._stop_collector()
         if self.pinger:
@@ -741,6 +756,17 @@ class AppState:
             self.pinger = new
             await new.start()
             return True
+
+    def look_at_tests(self) -> None:
+        """A test of a game went down or came up, or there is another one:
+        not in five minutes. Blocks."""
+        self.first.clear()
+        if not self.cfg.health_enabled:
+            return
+        self.health.run([c for c in self.health.checks() if c.id == "games"],
+                        30)
+        self._if_running(lambda: asyncio.ensure_future(
+            self.broadcaster.publish("health", {})))
 
     def _ping_check(self) -> list:
         return [c for c in self.health.checks() if c.id == "ping"]
@@ -1419,6 +1445,7 @@ class AppState:
         findings += self._peer_carried()
         findings += self._not_compared()
         findings += self._activity_findings()
+        findings += alertmod.rule_unusual(self._unusual_now())
         findings += alertmod.rule_webhook(self.webhook.failing())
         findings += alertmod.rule_tokens(self._tokens.ending(), time.time())
         findings += alertmod.rule_certificate(self.certificate.ending())
@@ -1439,6 +1466,25 @@ class AppState:
             if not (silent and f.fingerprint in ("health:dns",
                                                  "health:psn"))],
             self.cfg.health_role)
+
+    def _group_renamed(self, was: str, to: str) -> None:
+        try:
+            self.choices.group_moved(was, to)
+        except (SettingsError, OSError, ValueError) as exc:
+            # A list that is read must not fail for it: only the kind of the
+            # group has to be said again.
+            print(f"the kind of the group {was} did not go with it to {to}: "
+                  f"{exc}", flush=True)
+
+    def _unusual_now(self) -> int:
+        """How many addresses have unusual use that nobody said is known."""
+        cfg = self.cfg
+        if not (cfg.activity_enabled and cfg.unusual.enabled):
+            return 0
+        got, now = self.unusual.read(), time.time()
+        if got["at"] is None or not self.unusual.fresh(got["at"], now):
+            return 0                # nobody looks now
+        return len({e["ip"] for e in got["on"]} - self.choices.known().keys())
 
     def _not_judged_yet(self, status: dict, rate: dict) -> frozenset[str]:
         """Right after a start too few connections may be counted yet (some

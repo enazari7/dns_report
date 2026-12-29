@@ -112,6 +112,8 @@ class Look:
     ping_live: dict = field(default_factory=dict)
     # (name, how the last comparison went) of each reference server
     references: list[tuple[str, Msg]] = field(default_factory=list)
+    # the tests of the games (gametests.Runner.view()); None: none is set
+    games: list[dict] | None = None
     # how the user names come in (ipnames/source.py health())
     names: dict | None = None
     # the problems that its last run that could tell has found, as stored
@@ -1904,6 +1906,38 @@ def references(look: Look) -> Result:
                   details=lines if len(lines) > 1 else [], level="ok")
 
 
+def games(look: Look) -> Result:
+    """The tests of the games. That a test failed twice in a row, and has not
+    come back twice, is judged where they run (gametests.State)."""
+    from . import gametests
+    tests = look.games or []
+    details = [
+        M(f"{t['label']}: {t['ms']:g} ms",
+          f"{_ltr(t['label'])}: {_n(t['ms'])} میلی‌ثانیه")
+        if t["ms"] is not None and t["state"] == "ok" else
+        M(f"{t['label']}: " + ("not tested yet" if t["state"] == "waiting"
+                               else "fails" if t["state"] == "down"
+                               else "failed once"),
+          f"{_ltr(t['label'])}: " + (
+              "هنوز آزمایش نشده" if t["state"] == "waiting"
+              else "ناموفق" if t["state"] == "down" else "یک بار ناموفق"))
+        for t in tests]
+    if all(t["state"] == "waiting" for t in tests):
+        return Result(M("The first results come in some minutes.",
+                        "نتیجه‌های اول تا چند دقیقهٔ دیگر می‌آید."),
+                      details=details, level="unknown")
+    return _judged([
+        Problem(p["key"], "critical" if p["worst"] else "warning",
+                p["subject"], p["detail"], p["short"])
+        for p in gametests.problems(tests)],
+        M(f"{len(tests)} games are tested through this server, and all "
+          "work." if len(tests) > 1 else
+          "One game is tested through this server, and it works.",
+          f"{i18n.fa(len(tests))} بازی از راه همین سرور آزمایش می‌شود و "
+          "همه کار می‌کنند." if len(tests) > 1 else
+          "یک بازی از راه همین سرور آزمایش می‌شود و کار می‌کند."), details)
+
+
 def user_names(look: Look) -> Result:
     """Do the names of the users come in? The numbers and our own words: no
     name, and nothing of what the other system says."""
@@ -2004,5 +2038,6 @@ CHECKS = (
     Check("ping", ping, "fast"),
     Check("warnings", warnings, "slow"),
     Check("references", references, "slow"),
+    Check("games", games, "fast"),          # only when there are tests
     Check("names", user_names, "fast"),     # only when they are set up
 )

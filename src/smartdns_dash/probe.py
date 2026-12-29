@@ -36,7 +36,7 @@ import ipaddress
 import socket
 import ssl
 import time
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 
 from . import i18n
 from .i18n import M
@@ -103,7 +103,8 @@ def _tcp_result(port: int) -> dict:
 
 def _tls_result() -> dict:
     return {"ok": False, "error": None, "protocol": None, "cipher": None,
-            "cert_names": [], "sni_respected": None, "ms": None}
+            "cert_names": [], "sni_respected": None, "ms": None,
+            "connect_ms": None}
 
 
 def _http_result() -> dict:
@@ -126,11 +127,20 @@ def _unanswered(res: dict, timeout: float) -> dict:
     return res
 
 
-def tcp_connect(host: str, port: int, timeout: float = DEFAULT_TIMEOUT) -> dict:
+def _connect(host: str, port: int, timeout: float, source: str
+             ) -> socket.socket:
+    """`source`: one of this machine's addresses to come from; "": any."""
+    if source:
+        return socket.create_connection((host, port), timeout, (source, 0))
+    return socket.create_connection((host, port), timeout=timeout)
+
+
+def tcp_connect(host: str, port: int, timeout: float = DEFAULT_TIMEOUT,
+                source: str = "") -> dict:
     t0 = time.monotonic()
     res = _tcp_result(port)
     try:
-        with socket.create_connection((host, port), timeout=timeout):
+        with _connect(host, port, timeout, source):
             res["open"] = True
     except OSError as exc:
         res["error"] = exc.strerror or str(exc)
@@ -139,12 +149,14 @@ def tcp_connect(host: str, port: int, timeout: float = DEFAULT_TIMEOUT) -> dict:
 
 
 def tls_with_sni(host_ip: str, sni: str, port: int = 443,
-                 timeout: float = DEFAULT_TIMEOUT) -> dict:
+                 timeout: float = DEFAULT_TIMEOUT, source: str = "",
+                 opened: Callable[[int], object] = lambda port: None) -> dict:
     """Complete a TLS handshake presenting `sni`, and report what came back.
 
     A completed handshake is the proof sniproxy needs: it means the server
     selected a certificate based on the SNI, which is exactly the mechanism
-    sniproxy relies on to route.
+    sniproxy relies on to route. `opened` gets the port that the connection
+    comes from, once there is one.
     """
     res = _tls_result()
     t0 = time.monotonic()
@@ -154,18 +166,19 @@ def tls_with_sni(host_ip: str, sni: str, port: int = 443,
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
     try:
-        with socket.create_connection((host_ip, port),
-                                     timeout=timeout) as sock, \
-                ctx.wrap_socket(sock, server_hostname=sni) as tls:
-            res["ok"] = True
-            res["protocol"] = tls.version()
-            cipher = tls.cipher()
-            res["cipher"] = cipher[0] if cipher else None
-            # With verify_mode = CERT_NONE, Python leaves getpeercert()
-            # empty, so read the names out of the DER ourselves.
-            names = _names_from_der(tls.getpeercert(binary_form=True))
-            res["cert_names"] = names
-            res["sni_respected"] = _cert_covers(sni, names)
+        with _connect(host_ip, port, timeout, source) as sock:
+            res["connect_ms"] = round((time.monotonic() - t0) * 1000, 1)
+            opened(sock.getsockname()[1])
+            with ctx.wrap_socket(sock, server_hostname=sni) as tls:
+                res["ok"] = True
+                res["protocol"] = tls.version()
+                cipher = tls.cipher()
+                res["cipher"] = cipher[0] if cipher else None
+                # With verify_mode = CERT_NONE, Python leaves getpeercert()
+                # empty, so read the names out of the DER ourselves.
+                names = _names_from_der(tls.getpeercert(binary_form=True))
+                res["cert_names"] = names
+                res["sni_respected"] = _cert_covers(sni, names)
     except ssl.SSLError as exc:
         res["error"] = f"TLS: {exc.reason or exc}"
     except OSError as exc:

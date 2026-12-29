@@ -151,7 +151,7 @@ def test_every_panel_has_exactly_one_way_in(client):
     panels = re.findall(r'<section class="panel[^>]*id="tab-([\w-]+)"', page)
     tabs = re.findall(r'data-tab="([\w-]+)"', page)
     assert sorted(panels) == sorted(tabs)
-    assert len(set(tabs)) == len(tabs) == 17
+    assert len(set(tabs)) == len(tabs) == 21
 
 
 def test_the_menu_has_nine_places_and_old_links_still_open_a_panel(client):
@@ -165,8 +165,8 @@ def test_the_menu_has_nine_places_and_old_links_still_open_a_panel(client):
         r'<div class="subtabs hidden" data-group="(\w+)">(.*?)</div>', page,
         re.S))
     assert {g: re.findall(r'data-tab="([\w-]+)"', r) for g, r in rows.items()} \
-        == {"traffic": ["feed", "traffic"],
-            "domains": ["allow", "peer", "backups"],
+        == {"traffic": ["feed", "traffic", "usage", "groups", "unusual"],
+            "domains": ["allow", "missing", "peer", "backups"],
             "investigate": ["debug", "lookup"],
             "history": ["events", "audit"], "tools": ["ports", "service-logs"],
             "settings": ["settings", "users", "systems"]}
@@ -247,7 +247,7 @@ def test_every_id_the_logs_account_page_asks_for_exists():
     # The shared formatter, the users' names, the search box and what moves
     # first, then the Logs place: nothing of the dashboard's own.
     assert re.findall(r'src="[^"]*/static/(\w+)\.js', page) == [
-        "common", "names", "search", "motion", "logs"]
+        "common", "names", "asked", "search", "motion", "logs"]
     assert '{% include "_head.html" %}' in page
     assert '{% include "_logs.html" %}' in page
     index = (PACKAGE / "templates" / "index.html").read_text(
@@ -336,7 +336,7 @@ def test_the_home_screen_app_opens_the_dashboard(client):
 def test_no_shipped_script_or_style_names_an_external_origin():
     files = [p for p in (PACKAGE / "static").iterdir()
              if p.suffix in (".js", ".css", ".webmanifest")]
-    assert len(files) == 19             # search.js and games.js: 1.15.0
+    assert len(files) == 24             # five of them of 1.16.0
     for p in files:
         body = p.read_text(encoding="utf-8").replace(
             "https://api.telegram.org", "")     # a configured notifier target

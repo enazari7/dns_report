@@ -44,8 +44,6 @@ NOT_YOURS = M("A viewer cannot see the activity log.",
               "کاربر فقط مشاهده نمی‌تواند گزارش فعالیت را ببیند.")
 OPERATOR_ONLY = M("Only an admin can change how the log is kept.",
                   "فقط مدیر می‌تواند نحوهٔ نگه‌داری لاگ را عوض کند.")
-NO_EXPORT = M("An admin has switched the CSV off for support.",
-              "مدیر خروجی CSV را برای پشتیبانی خاموش کرده است.")
 # What a search or an export, and the settings, have in their bodies.
 ASKED = {"view": str, "ip": str, "domain": str, "at": str, "window": int,
          "range": str, "from": str, "to": str, "filters": dict, "user": str}
@@ -57,8 +55,9 @@ def register(app: FastAPI, cfg: Config, state: AppState,
              session_of: Callable[[Request], dict | None],
              actor: Callable[[dict, Request], tuple],
              require_csrf: Callable[[Request, dict], None],
-             without_access: Callable[[str], str]) -> None:
-    """`without_access`: a text without who may open the dashboard."""
+             without_access: Callable[[str], str]) -> Callable:
+    """`without_access`: a text without who may open the dashboard. Returns
+    what refuses a session that may not read the log."""
     jobs = search.Jobs(cfg.activity_dir)
     base = cfg.activity_dir
 
@@ -235,7 +234,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         if role == "support" and not await asyncio.to_thread(
                 state.choices.support_export):
             await refuse(sess, request, "the CSV is switched off for support",
-                         NO_EXPORT)
+                         i18n.NO_EXPORT)
         try:
             p = reads.plan_export(cfg, body, whose=await asyncio.to_thread(
                 of_user, sess, body))
@@ -410,3 +409,5 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         return FileResponse(path, media_type="application/gzip",
                             filename=f"activity-{day}.tsv.gz",
                             headers={"Cache-Control": "no-store"})
+
+    return reader

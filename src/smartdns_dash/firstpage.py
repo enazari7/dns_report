@@ -72,11 +72,16 @@ class FirstPage:
                 "tiles": games.tiles(
                     state.names_in(WINDOW_MINUTES), state.groups,
                     state.window, hidden, by, cfg.overview_games_least,
-                    cfg.alerts_problem_threshold, now),
+                    cfg.alerts_problem_threshold, now,
+                    state.choices.kinds()),
                 "least": cfg.overview_games_least,
                 "groups": state.groups.count(), "by_user": users,
                 # After a start: who was here before is not known.
-                "since": state.window.groups_since},
+                "since": state.window.groups_since,
+                "tests": [{k: t[k] for k in (
+                    "group", "label", "state", "failed", "since", "ms")}
+                    for t in state.tests.view(state.groups.listed)]
+                if state.choices.tests() else []},
             "names": self._names(now)}
 
     def _who(self, now: float) -> tuple[dict[str, str], int, int]:
