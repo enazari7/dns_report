@@ -1243,6 +1243,21 @@ test('the ping card is as high with one target as with three', () => {
   assert.ok(p.run('pingPlotH(3)') > 53);
 });
 
+test('the lanes grow into the height that the cards beside them need, and not under them', () => {
+  const p = openPage(), card = Object.assign(new Element(), { offsetTop: 60 });
+  p.document.querySelector = (sel) => (sel === '.p-ping' ? card : new Element());
+  const beside = (id, top, bottom) => Object.assign(p.$(id), { offsetTop: bottom - 10, offsetHeight: 10, closest: () => ({ offsetTop: top }) });
+  p.$('ovPing').offsetTop = 100;
+  beside('ovComp', 60, 300);
+  const room = (top, bottom) => { beside('ovHidden', top, bottom); return p.run('PING_ROOM = pingRoom()'); };
+  assert.equal(room(60, 400), 366);                     // what it always has
+  assert.equal(room(60, 620), 510);
+  assert.equal(room(60, 635), 510, 'a line more moves nothing');
+  assert.ok(p.run('pingPlotH(3)') > 100);
+  assert.equal(room(60, 2000), 640);
+  assert.equal(room(500, 1060), 366, 'under it, not beside it');
+});
+
 test('the row has the columns of the rows around it, and ping comes first on a phone', () => {
   const css = readFileSync(new URL('style.css', STATIC), 'utf8');
   const rows = [...css.match(/grid-template-areas:\s*("ping fail[^;]+);/)[1].matchAll(/"([^"]+)"/g)]

@@ -187,10 +187,21 @@ function pingHover(el, ax, rows, pauses, tip) {
  * there from the start (style.css, --lanes): the legend and the axis, and of
  * each lane its name and numbers; the rest is the plot's. */
 const PHONE = matchMedia('(max-width: 640px)');
-const PING_BODY_H = 366, PING_FOOT_H = 35;
+const PING_BODY_H = 366, PING_BODY_MOST = 640, PING_FOOT_H = 35;
+let PING_ROOM = PING_BODY_H;
+/** The height for the lanes: where the cards beside this one need more, the
+ *  charts have it too. In steps, so that a line more or less moves nothing. */
+function pingRoom() {
+  const card = document.querySelector('.p-ping'), need = ['ovHidden', 'ovComp'].map((id) => {
+    const last = $(id), pane = last.closest('.pane');
+    return card && pane && pane.offsetTop === card.offsetTop ? last.offsetTop + last.offsetHeight - $('ovPing').offsetTop : 0;
+  });
+  const most = Math.max(0, ...need.filter(Number.isFinite));
+  return Math.max(PING_BODY_H, Math.min(PING_BODY_MOST, Math.floor(most / 30) * 30));
+}
 /** One target has the height of three, so the card never changes its own. */
 const pingPlotH = (n) => (PHONE.matches ? Math.floor((420 - PING_FOOT_H) / n) - 74
-  : Math.floor((PING_BODY_H - PING_FOOT_H) / n) - 47);
+  : Math.floor((PING_ROOM - PING_FOOT_H) / n) - 47);
 
 /** One lane: zones, the spread of the answers, the line, the losses. */
 function drawPingLane(el, x, last, n = 1) {
@@ -241,6 +252,7 @@ function drawPing() {
   $('pgLegend').classList.toggle('hidden', !xs.length);
   if (!xs.length) { patch($('ovPing'), pingNone()); return; }
   PING_OLD = pingOld();
+  PING_ROOM = pingRoom();
   $('pgPauseKey').classList.toggle('hidden', !(PING.down || []).length);
   $('pgEveryNote').textContent = ' · ' + t('pg.legend', { n: num(PING.interval) });
   patch($('ovPing'), xs.map((x) => {
@@ -419,6 +431,8 @@ document.addEventListener('sd:settings', () => drawPingForm());
 const pingAgain = poll(15000, ['overview'], loadPing);
 /* Also when no answer comes at all, not even an error. */
 setInterval(() => { if (TAB === 'overview' && !document.hidden) pingAge(); }, 5000);
+/* A problem came or went beside it: another height. After overview.js, which draws them. */
+document.addEventListener('sd:overview', () => { if (TAB === 'overview' && PING && pingRoom() !== PING_ROOM) drawPing(); });
 document.addEventListener('sd:tab', (e) => {
   if (e.detail === 'overview' && Date.now() - PING_AT >= 15000) pingAgain(); else drawPing();
 });
