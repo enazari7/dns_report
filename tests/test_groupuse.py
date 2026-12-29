@@ -70,7 +70,7 @@ def test_each_groups_data_names_and_users(used, as_role):
     # ali has two addresses, sara only asked for a name of racer.
     assert c.get("/api/groups/users?hours=6").json() == {
         "groups": {"racer": 2, "shop": 1, "": 1}, "all": 2, "unsure": 0,
-        "hours": 6, "by_user": True}
+        "names": {}, "hours": 6, "by_user": True}
     one = c.get("/api/groups/open?group=racer&hours=6").json()
     assert [(n["sni"], n["from_origin"]) for n in one["names"]] == [
         ("a.racer.example.com", 780), ("cars.example.net", 90)]
@@ -85,7 +85,8 @@ def test_each_groups_data_names_and_users(used, as_role):
 def test_the_chart_has_the_biggest_five_and_the_sum_of_the_others():
     rows = [(at, f"n.g{g}.example", 1, 0, 100 * g, g)
             for g in range(1, 9) for at in (3000, 3300)]
-    got = groupuse.table(rows, 6, lambda n: n.split(".")[1])
+    got = groupuse.table(rows, 6, lambda n: n.split(".")[1],
+                         groupuse.judge(1, .25, {}))
     assert list(got["series"]) == ["g8", "g7", "g6", "g5", "g4"]
     assert got["series"]["g8"] == [(3000, 808), (3300, 808)]
     assert got["rest"] == [(3000, 606), (3300, 606)]
@@ -125,7 +126,8 @@ def test_an_address_that_changes_hands_is_each_ones_in_its_own_hours(
     from smartdns_dash import names_api
     whom = names_api.whom_known(used.names)
     got = groupuse.users(base, h, h + 86400, g.listed, whom)
-    assert got == {"groups": {"racer": 2, "shop": 1}, "all": 2, "unsure": 0}
+    assert got == {"groups": {"racer": 2, "shop": 1}, "all": 2, "unsure": 0,
+                   "names": {}}
     assert groupuse.users(base, h + 3 * 3600, h + 6 * 3600, g.listed, whom
                           )["groups"] == {"shop": 1}
     top = groupuse.biggest(base, h, h + 86400, "racer", g.listed, whom)
@@ -161,7 +163,7 @@ def test_a_kind_survives_a_rename_a_merge_and_taking_it_back(tmp_path):
     path, own = tmp_path / "domains.txt", choices.Choices(
         str(tmp_path / "config.ini"))
     g = games.Groups()
-    g.renamed = own.group_moved
+    g.moved = own.about.moved
 
     def now(text):
         path.write_text(text)

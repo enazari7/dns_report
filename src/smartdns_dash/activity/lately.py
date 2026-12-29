@@ -35,6 +35,10 @@ class Lately:
     def note(self, answers: dict[str, int], now: float) -> None:
         """{address: answers} since the last time."""
         began, self._from = self._from or now, now
+        if now < began:             # the clock was set back: none of it fits
+            began = now
+            self._ips.clear()
+            self._answers.clear()
         if answers:
             self._ips.update(dict.fromkeys(answers, now))
         self._answers.append((began, now, sum(answers.values())))

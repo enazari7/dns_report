@@ -118,6 +118,12 @@ class Config:
     # [overview]
     overview_failing_least: int = 5
     overview_games_least: int = 20
+    overview_failing_clients: int = 2
+    overview_games_clients: int = 2
+
+    # [groups]
+    groups_download_mb: float = 1.0
+    groups_play_mb: float = 0.25
 
     # [alerts]
     alerts_enabled: bool = True
@@ -598,6 +604,12 @@ def load(path: str | None = None) -> Config:
                                   c.overview_failing_least)
     c.overview_games_least = gi("overview", "games_least",
                                 c.overview_games_least)
+    c.overview_failing_clients = gi("overview", "failing_clients",
+                                    c.overview_failing_clients)
+    c.overview_games_clients = gi("overview", "games_clients",
+                                  c.overview_games_clients)
+    c.groups_download_mb = gf("groups", "download_mb", c.groups_download_mb)
+    c.groups_play_mb = gf("groups", "play_mb", c.groups_play_mb)
     c.alerts_problem_clients = gi("alerts", "problem_clients",
                                   c.alerts_problem_clients)
     c.alerts_problem_names = gi("alerts", "problem_names",
@@ -816,6 +828,12 @@ def _validate(c: Config) -> None:
     if c.overview_failing_least < 1 or c.overview_games_least < 1:
         problems.append("[overview] failing_least and games_least must be 1 "
                         "or more.")
+    if c.overview_failing_clients < 1 or c.overview_games_clients < 1:
+        problems.append("[overview] failing_clients and games_clients must "
+                        "be 1 or more.")
+    if not 0 < c.groups_play_mb <= c.groups_download_mb < float("inf"):
+        problems.append("[groups] play_mb must be above 0 and not above "
+                        "download_mb.")
     if c.alerts_problem_clients < 1 or c.alerts_problem_names < 0:
         problems.append("[alerts] problem_clients must be 1 or more, and "
                         "problem_names 0 or more.")

@@ -371,3 +371,35 @@ def test_addresses_that_no_user_is_known_for(as_role, site):
         d["names"]["viewers"] = False
     as_role("viewer").ask("/api/unusual/unknown", 409)
     as_role("support").ask("/api/unusual/unknown")
+
+
+def test_who_knows_of_it_is_for_the_admins(as_role, seen):
+    as_role("operator").ask("/api/unusual/known", client_ip=BAD)
+    for role, by in (("operator", "admin"), ("support", ""), ("viewer", "")):
+        (k,) = as_role(role).get("/api/unusual").json()["known"]
+        assert (k["client_ip"], k["by"]) == (BAD, by)
+
+
+def test_rows_that_could_not_be_written_are_told_once(tmp_path, monkeypatch):
+    """A full disk: they wait in memory for the next minute. A device with
+    one busy minute was a flood for as long as that went on."""
+    w, told = store.Writer(str(tmp_path)), []
+    w.heard = lambda dns: told.append(sum(c.total() for c in dns.values()))
+    works = w._write_day
+
+    def full(*a):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(w, "_write_day", full)
+    for n in (700, 5, 0):
+        for _ in range(n):
+            w.add_dns(T0, BAD, "a.example", 1, 0, False)
+        with pytest.raises(OSError):
+            w.flush()
+    monkeypatch.setattr(w, "_write_day", works)
+    w.add_dns(T0, BAD, "a.example", 1, 0, False)
+    w.flush()
+    assert told == [700, 5, 0, 1]
+    w.add_dns(T0, BAD, "a.example", 1, 0, False)
+    w.flush()
+    assert told[-1] == 1
+    w.close()

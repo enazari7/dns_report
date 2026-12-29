@@ -217,6 +217,13 @@ def test_only_the_lines_of_a_test_are_dropped(world):
         "127.0.0.1", "198.51.100.7"]
     assert [r["client_ip"] for r in world.tail.read_new()] == [
         "127.0.0.1", "198.51.100.7"]
+    # A proxy that listens on [::] writes the same address in another form.
+    world.proxy.line(f"[::ffff:{slog.TEST_CLIENT}]", 4)
+    world.proxy.line("[::ffff:198.51.100.7]", 5)
+    assert [r["client_ip"] for r in world.tail.read_new()] == [
+        "::ffff:198.51.100.7"]
+    assert 4 in slog.tested
+    assert slog.TEST_CLIENT not in str(tail.backfill(10))
     # They are lines like any other: the log is not "unreadable".
     assert world.tail.stats()[0]["lines_unparsed"] == 0
 

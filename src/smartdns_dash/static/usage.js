@@ -178,7 +178,7 @@ function drawUnusual() {
   patch($('uuEnded'), d.ended.map((e) => uuRow(e, true)).join(''));
   $('uuKnownCard').classList.toggle('hidden', !d.known.length);
   patch($('uuKnown'), d.known.map((k) => `<div class="uu-row" data-row-id="${esc(k.client_ip)}"><div class="uu-head">${ipCell(k.client_ip, NOW)}
-    <span class="meta">${esc(t('uu.knownBy', { u: k.by, t: shortTime(fullTime(k.at, false)) }))}${k.now.length ? ` · ${esc(t('uu.stillOn', { k: k.now.map((x) => UU_KIND[x]()).join(LIST_COMMA()) }))}` : ''}</span>
+    <span class="meta">${esc(t(k.by ? 'uu.knownBy' : 'uu.knownAt', { u: k.by, t: shortTime(fullTime(k.at, false)) }))}${k.now.length ? ` · ${esc(t('uu.stillOn', { k: k.now.map((x) => UU_KIND[x]()).join(LIST_COMMA()) }))}` : ''}</span>
     ${READONLY ? '' : `<button class="ghost" data-uu-forget="${esc(k.client_ip)}">${t('uu.forget')}</button>`}</div></div>`).join(''));
   patch($('uuLimits'), `<ul class="hint">${UU_LIMITS.map((say) => `<li>${esc(say({
     m: L.minutes, f: L.flood, x: L.flood_times, s: L.nx_share, n: L.nx_names, a: L.long_names, b: L.long_length, c: L.txt, d: L.any, g: L.large_times, z: L.large_bytes, e: L.end_share }))}</li>`).join('')}</ul>`);

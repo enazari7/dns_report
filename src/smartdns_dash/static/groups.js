@@ -2,19 +2,45 @@
  * list with its data, over time and in a table; a click opens one: its biggest
  * names and users. An admin says what kind of thing a group is.
  *
+ * A group of a game holds both playing and downloading. Which a name is, the
+ * server estimates from the data of each of its connections (parts.py); an
+ * admin can overrule it. The shares at the top are of names, not of groups.
+ *
  * A colour belongs to a group and not to its place: it stays when another
  * window has another order.
  */
 'use strict';
 
-const GU = { hours: 24, got: null, users: null, usersError: '', open: null, one: null, oneError: '', said: '' };
+const GU = { hours: 24, got: null, users: null, usersError: '', open: null, one: null, oneError: '', said: '', plat: '' };
 const GU_TOP = 5;
 const GU_COLOUR = new Map();        // group -> 1 to 5
 
-const GU_KIND = { game: () => t('gu.game'), download: () => t('gu.download'), other: () => t('gu.other'), '': () => t('gu.unsaid'), none: () => t('gm.noGroup') };
+const GU_FIXED = { game: () => t('gu.game'), download: () => t('gu.download'), other: () => t('gu.other'), '': () => t('gu.unsaid') };
+const guOwn = (k) => SAID.kinds.find((x) => x.id === k);
+/** Not said yet, the three, and the kinds of the admins' own. */
+const guKinds = () => ['', 'game', 'download', 'other', ...SAID.kinds.map((k) => k.id)];
+const guKindWord = (k) => { const own = guOwn(k); return own ? (LANG === 'fa' ? own.fa : own.en) : (GU_FIXED[k] || GU_FIXED[''])(); };
+const guKindTag = (k) => (k ? `<span class="tag kind"><i class="sw kd-${guOwn(k) ? guOwn(k).colour : 0}"></i> <bdi>${esc(guKindWord(k))}</bdi></span>` : '');
+
+const PLATFORMS = { playstation: () => t('pl.playstation'), xbox: () => t('pl.xbox'), pc: () => t('pl.pc'), mobile: () => t('pl.mobile'), nintendo: () => t('pl.nintendo') };
+const platWord = (p) => (PLATFORMS[p] ? PLATFORMS[p]() : p);
+const platTags = (g) => saidOf(g).platforms.map((p) => `<span class="tag plat">${esc(platWord(p))}</span>`).join('');
+/** The choice of a platform: those that a group has, hidden without any. */
+function platChoice(box, now) {
+  const has = SAID.platforms.filter((p) => Object.values(SAID.groups).some((it) => it.platforms.includes(p)));
+  const to = has.includes(now) ? now : '';
+  box.classList.toggle('hidden', !has.length);
+  box.setAttribute('aria-label', t('gu.platform'));
+  box.innerHTML = `<option value="">${esc(t('gu.everyPlatform'))}</option>${has.map((p) => `<option value="${p}"${p === to ? ' selected' : ''}>${esc(platWord(p))}</option>`).join('')}`;
+  box.value = to;
+  return SAID.v === null ? now : to;
+}
 
 const guSize = (g) => g.from_origin + g.to_origin;
 const guKind = (g) => (g ? (GU.got.kinds[g] || '') : 'none');
+/** Only of what may be a game: a film is no "play". */
+const guSplits = (g) => ['game', ''].includes(guKind(g.group));
+const guWhoSaid = (it) => t(it.by ? 'uu.knownBy' : 'uu.knownAt', { u: it.by, t: shortTime(fullTime(it.at, false)) });
 
 async function loadGroups() {
   const hours = GU.hours;
@@ -23,7 +49,9 @@ async function loadGroups() {
       GU.got = null;
       $('guKinds').innerHTML = '';
       $('guChart').innerHTML = stateHtml(kind, text, 5);
-      $('guBody').innerHTML = emptyRow(7, text, kind, 6);
+      $('guBody').innerHTML = emptyRow(8, text, kind, 6);
+      $('guDowns').innerHTML = stateHtml(kind, text, 4);
+      drawGroupOne();
     },
     show: (d) => {
       if (!GU.got || GU.got.hours !== d.hours) GU.users = null;
@@ -59,25 +87,73 @@ function drawGroups() {
   const d = GU.got;
   if (!d) return;
   const all = d.total.from_origin + d.total.to_origin, users = GU.users;
-  const set = Object.keys(d.kinds).length > 0, sums = { game: 0, download: 0, other: 0, '': 0, none: 0 };
-  d.groups.forEach((g) => { sums[guKind(g.group)] += guSize(g); });
-  patch($('guKinds'), !all ? '' : `<div class="gu-kinds">${['game', 'download', 'other', '', 'none'].filter((k) => sums[k] || (k === 'game' && set)).map((k) =>
-    `<div><b>${pct(sums[k] / all)}</b><span>${GU_KIND[k]()}</span><span class="meta">${bytes(sums[k])}</span></div>`).join('')}</div>${
-    set || READONLY ? '' : `<p class="hint">${esc(t('gu.sayKinds'))}</p>`}`);
+  drawGuTop(d, all);
   drawFitting($('guChart'), (width) => drawGroupBars($('guChart'), d, width));
-  const kind = (g) => (!g ? '' : READONLY ? (d.kinds[g] ? GU_KIND[d.kinds[g]]() : '<span class="meta">–</span>')
-    : `<select data-gu-kind="${esc(g)}" aria-label="${esc(t('gu.kindOf', { g }))}">${['', 'game', 'download', 'other'].map((k) =>
-      `<option value="${k}"${(d.kinds[g] || '') === k ? ' selected' : ''}>${GU_KIND[k]()}</option>`).join('')}</select>`);
+  const kind = (g) => (!g ? '' : READONLY ? guKindTag(d.kinds[g]) || '<span class="meta">–</span>'
+    : `<select data-gu-kind="${esc(g)}" aria-label="${esc(t('gu.kindOf', { g: groupText(g) }))}">${guKinds().map((k) =>
+      `<option value="${esc(k)}"${(d.kinds[g] || '') === k ? ' selected' : ''}>${esc(guKindWord(k))}</option>`).join('')}</select>`);
   const usersOf = (g) => (users ? num(users.groups[g.group] || 0) : d.users && !GU.usersError ? '<span class="meta">…</span>' : '–');
   $('guUsersHead').textContent = t(users && !users.by_user ? 'gu.addresses' : 'gu.users') + (users && users.hours < d.hours ? ` (${t('win.d7')})` : '');
-  patch($('guBody'), d.groups.map((g) => `<tr data-row-id="g ${esc(g.group)}"${GU.open === g.group ? ' class="on"' : ''}>
-    <td><i class="sw gu-c${GU_COLOUR.get(g.group) || 0}"></i> <button class="link" data-gu-open="${esc(g.group)}" aria-expanded="${GU.open === g.group}" aria-controls="guOne">${groupName(g.group)}</button></td>
+  GU.plat = platChoice($('guPlat'), GU.plat);
+  const shown = GU.plat ? d.groups.filter((g) => saidOf(g.group).platforms.includes(GU.plat)) : d.groups;
+  patch($('guBody'), shown.map((g) => `<tr data-row-id="g ${esc(g.group)}"${GU.open === g.group ? ' class="on"' : ''}>
+    <td class="gu-name"><i class="sw gu-c${GU_COLOUR.get(g.group) || 0}"></i> <button class="link" data-gu-open="${esc(g.group)}" aria-expanded="${GU.open === g.group}" aria-controls="guOne">${groupName(g.group)}</button> ${platTags(g.group)}</td>
     <td class="num"><meter min="0" max="1" value="${all ? guSize(g) / all : 0}"></meter> ${pct(all ? guSize(g) / all : 0)}</td>
+    <td class="gu-two">${guSplits(g) ? guSplit(g) : '<span class="meta">–</span>'}</td>
     <td class="num">${bytes(g.from_origin)}</td><td class="num">${bytes(g.to_origin)}</td>
-    <td class="num">${num(g.conns)}</td><td class="num">${usersOf(g)}</td><td>${kind(g.group)}</td></tr>`).join('') || emptyRow(7, t('traffic.empty')));
+    <td class="num">${num(g.conns)}</td><td class="num">${usersOf(g)}</td><td>${kind(g.group)}</td></tr>`).join('') || emptyRow(8, GU.plat ? t('gu.noPlat', { p: platWord(GU.plat) }) : t('traffic.empty')));
   const notes = [GU.said, GU.usersError, users && users.unsure ? t('gu.unsure', { n: users.unsure }) : ''].filter(Boolean);
   patch($('guNote'), notes.map((n) => `<p class="hint">${esc(n)}</p>`).join(''));
+  drawDownloads(d);
   drawGroupOne();
+}
+
+/** What it is spent on. Of the games' groups each name counts for itself. */
+function drawGuTop(d, all) {
+  const set = Object.keys(d.kinds).length > 0, sums = new Map();
+  const add = (k, n) => sums.set(k, (sums.get(k) || 0) + n);
+  d.groups.forEach((g) => {
+    if (guKind(g.group) !== 'game') { add(guKind(g.group), guSize(g)); return; }
+    add('play', g.play);
+    add('fetch', g.download);
+    add('unclear', guSize(g) - g.play - g.download);
+  });
+  const parts = { play: () => t('gu.playing'), fetch: () => t('gu.fetching'), unclear: () => t('gu.unclear') };
+  const word = (k) => (parts[k] ? parts[k]() : k === 'none' ? t('gm.noGroup') : guKindWord(k));
+  const order = ['play', 'fetch', 'unclear', 'download', ...SAID.kinds.map((k) => k.id), 'other', '', 'none'];
+  const guessed = ['play', 'fetch', 'unclear'].some((k) => sums.get(k));
+  patch($('guKinds'), !all ? '' : `<div class="gu-kinds">${order.filter((k) => sums.get(k)).map((k) =>
+    `<div data-row-id="k ${esc(k)}"><b>${parts[k] ? '≈ ' : ''}${pct(sums.get(k) / all)}</b><span>${guOwn(k) ? `<i class="sw kd-${guOwn(k).colour}"></i> ` : ''}<bdi>${esc(word(k))}</bdi></span><span class="meta">${bytes(sums.get(k))}</span></div>`).join('')}</div>${
+    guessed ? `<p class="hint">${esc(t('gu.estimate', { d: num(d.limits.download_mb), p: num(d.limits.play_mb) }))}</p>` : ''}${set || READONLY ? '' : `<p class="hint">${esc(t('gu.sayKinds'))}</p>`}`);
+}
+
+/** The two parts of a group: a bar, and their shares in words. */
+function guSplit(g) {
+  const all = guSize(g) || 1, a = g.play / all, b = g.download / all, said = [[a, t('gu.play1')], [b, t('gu.fetch1')]].filter((x) => x[0] >= 0.005);
+  const text = said.map(([n, w]) => `${pct(n)} ${w}`).join(' · ') || t('gu.unclear');
+  return `<svg class="gu-split" viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true"><rect class="r" width="100" height="6"/><rect class="p" width="${(100 * a).toFixed(1)}" height="6"/><rect class="d" x="${(100 * a).toFixed(1)}" width="${(100 * b).toFixed(1)}" height="6"/></svg><span class="meta">${esc(text)}</span>`;
+}
+
+/** What each name of the list is thought to be, or was said to be. */
+const guPart = (r) => (r.part === 'play' ? t('gu.play1') : r.part === 'download' ? t('gu.fetch1') : t('gu.unclear1'));
+function guPartCell(r) {
+  const how = r.said ? guWhoSaid(r.said) : r.by_name ? t('gu.byName') : '';
+  if (READONLY) return `<span class="tag">${esc(guPart(r))}</span>${how ? ` <small class="meta">${esc(how)}</small>` : ''}`;
+  const now = r.said ? r.said.part : '';
+  return `<select data-gu-part="${esc(r.sni)}" aria-label="${esc(t('gu.partOf', { n: ltr(r.sni) }))}"><option value="">${esc(r.said ? t('gu.asEstimated') : t('gu.estimated', { p: guPart(r) }))}</option>
+      <option value="download"${now === 'download' ? ' selected' : ''}>${esc(t('gu.alwaysDownload'))}</option><option value="play"${now === 'play' ? ' selected' : ''}>${esc(t('gu.alwaysPlay'))}</option></select>${how ? ` <small class="meta">${esc(how)}</small>` : ''}`;
+}
+
+/** Biggest downloads through this server: what to think about, no more. */
+function drawDownloads(d) {
+  const of = GU.users && GU.users.names, all = guSize(d.total) || 1;
+  const users = (n) => (of ? num(of[n] || 0) : d.users && !GU.usersError ? '<span class="meta">…</span>' : '–');
+  const head = t(GU.users && !GU.users.by_user ? 'gu.addresses' : 'gu.users') + (GU.users && GU.users.hours < d.hours ? ` (${t('win.d7')})` : '');
+  patch($('guDowns'), !d.downloads.length ? quietHtml('idle', t('gu.noDowns')) : `<div class="scroll"><table class="t gu-t"><thead><tr><th>${t('col.name')}</th><th>${t('gu.group')}</th>
+      <th class="num">${t('gu.data')}</th><th class="num">${t('gu.share')}</th><th class="num">${t('col.conns')}</th><th class="num">${esc(head)}</th></tr></thead><tbody>${d.downloads.map((r) => `<tr data-row-id="${esc(r.sni)}">
+      <td class="name mono" dir="ltr">${esc(r.sni)}</td><td>${r.group ? `<button class="link" data-gu-open="${esc(r.group)}">${groupName(r.group)}</button>` : `<span class="meta">${esc(t('gm.noGroup'))}</span>`}</td>
+      <td class="num">${bytes(guSize(r))}</td><td class="num">${pct(guSize(r) / all)}</td><td class="num">${num(r.conns)}</td><td class="num">${users(r.sni)}</td></tr>`).join('')}${
+      d.downloads_more ? `<tr><td colspan="6" class="meta">${esc(t('gm.andMore', { n: d.downloads_more }))}</td></tr>` : ''}</tbody></table></div>`);
 }
 
 /** Data over time: the biggest five, one on the other, and the rest on top. */
@@ -110,7 +186,7 @@ function drawGroupBars(el, d, width) {
     if ((b.ts + SERVER_TZ) % every === 0 && left + i * slot < width - 34) out.push(`<text x="${left + i * slot}" y="${height - 4}">${esc(chartTime(b.ts, d.hours))}</text>`);
   });
   const pauses = pauseBoxes(d.down, (ts) => left + ((ts - bars[0].ts) / secs) * slot, left, width - right);
-  const rest = d.groups.length > names.length, word = (g) => (g === null ? t('gu.others') : g || t('gm.noGroup'));
+  const rest = d.groups.length > names.length, word = (g) => (g === null ? t('gu.others') : groupText(g));
   chartFrame(el, { width, height, top, h: base - top, cursor: slot, inside: out.join('') + pauseMarks(pauses, top, base - top), label: chartLabel(t('gu.chart'), pauses),
     under: `<div class="legend">${names.concat(rest ? [null] : []).map((g) => `<span><i class="sw gu-c${g === null ? 0 : GU_COLOUR.get(g)}"></i><bdi>${esc(word(g))}</bdi></span>`).join('')}${pauses.length ? pauseKey() : ''}</div>` });
   chartHover(el, { count: bars.length, width, pauses, down: d.down, span: (i) => [bars[i].ts, bars[i].end],
@@ -124,30 +200,32 @@ function drawGroupOne() {
   el.classList.toggle('hidden', GU.open === null);
   if (GU.open === null) { patch(el, ''); return; }
   const d = GU.one, head = `<div class="game-head"><h2>${groupName(GU.open)}</h2><button class="ghost" data-gu-close>${t('gm.close')}</button></div>`;
-  if (!d || d.group !== GU.open) { patch(el, head + stateHtml(GU.oneError ? 'error' : 'loading', GU.oneError, 5)); return; }
+  if (!d || d.group !== GU.open || d.hours !== GU.hours) { patch(el, head + stateHtml(GU.oneError ? 'error' : 'loading', GU.oneError, 5)); return; }
   const cells = (r) => `<td class="num">${bytes(guSize(r))}</td><td class="num">${num(r.conns)}</td>`;
-  const more = (n) => (n ? `<tr><td colspan="3" class="meta">${esc(t('gm.andMore', { n }))}</td></tr>` : '');
+  const more = (n, cols = 3) => (n ? `<tr><td colspan="${cols}" class="meta">${esc(t('gm.andMore', { n }))}</td></tr>` : '');
   if (d.users) d.users.forEach((r) => r.shown && whoCall({ [r.user]: r.shown }));
   patch(el, `${head}<div class="grid2 gu-parts"><div><h3>${t('gu.bigNames')}</h3><table class="t"><tbody>${d.names.map((r) => `<tr data-row-id="${esc(r.sni)}">
-      <td class="name mono" dir="ltr">${esc(r.sni)}</td>${cells(r)}</tr>`).join('') + more(d.names_more) || emptyRow(3, t('traffic.empty'))}</tbody></table></div>
+      <td class="name mono" dir="ltr">${esc(r.sni)}</td><td class="gu-part">${guPartCell(r)}</td>${cells(r)}</tr>`).join('') + more(d.names_more, 4) || emptyRow(4, t('traffic.empty'))}</tbody></table>
+      <p class="hint">${esc(t('gu.partHint'))}</p></div>
     <div><h3>${t(d.by_user ? 'gu.bigUsers' : 'gu.bigIps')} <span class="meta">${d.user_hours < d.hours ? t('gu.lastDay') : ''}</span></h3>${!d.users ? stateHtml('empty', t('gu.noLog')) : `<table class="t"><tbody>${
       d.users.map((r) => `<tr data-row-id="${esc(r.user || r.client_ip)}"><td>${r.user ? whoUser(r.user) : ipCell(r.client_ip, -3600 * d.user_hours, NOW)}</td>${cells(r)}</tr>`).join('') + more(d.users_more)
       + (d.unsure ? `<tr class="who-rest"><td><span title="${esc(whoWord('unsureWhy'))}">${esc(whoWord('unsure'))}</span></td>${cells(d.unsure)}</tr>` : '') || emptyRow(3, t('gm.nobody'))}</tbody></table>`}</div></div>`);
 }
 
 async function openGroup(group) {
-  if (!GU.one || GU.one.group !== group) GU.one = null;
+  if (!GU.one || GU.one.group !== group || GU.one.hours !== GU.hours) GU.one = null;
   GU.open = group;
   GU.oneError = '';
   drawGroups();
   if (group === null) return;
-  const current = asking('gu-one');
+  const current = asking('gu-one'), hours = GU.hours;
   try {
-    const got = await api(`/api/groups/open?group=${encodeURIComponent(group)}&hours=${GU.hours}`);
-    if (!current() || GU.open !== group) return;
+    const got = await api(`/api/groups/open?group=${encodeURIComponent(group)}&hours=${hours}`);
+    /* Another window meanwhile: these numbers would stand under it. */
+    if (!current() || GU.open !== group || GU.hours !== hours) return;
     GU.one = got;
   } catch (e) {
-    if (!current()) return;
+    if (!current() || GU.hours !== hours) return;
     GU.oneError = e.message;
   }
   drawGroupOne();
@@ -171,7 +249,37 @@ $('guBody').addEventListener('change', async (e) => {
   box.disabled = false;
   drawGroups();
 });
+$('guPlat').addEventListener('change', () => { GU.plat = $('guPlat').value; drawGroups(); });
 $('guOne').addEventListener('click', (e) => { if (e.target.closest('[data-gu-close]')) openGroup(null); });
+$('guOne').addEventListener('change', async (e) => {
+  const box = e.target, name = box.dataset.guPart;
+  if (name === undefined) return;
+  box.disabled = true;
+  GU.said = '';
+  try {
+    await api('/api/groups/part', { method: 'POST', body: { name, part: box.value } });
+    await loadGroups();                 // its data stands in other sums now
+  } catch (err) { GU.said = err.message; drawGroups(); }
+  box.disabled = false;
+});
+$('guDowns').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-gu-open]');
+  if (!b) return;
+  openGroup(b.dataset.guOpen);
+  $('guOne').scrollIntoView({ block: 'nearest' });
+});
+/* From the search box: this group, whether it had traffic or not. */
+document.addEventListener('sd:group', (e) => {
+  const here = TAB === 'groups';
+  GU.open = e.detail;
+  GU.one = null;
+  if (here) loadGroups(); else showTab('groups');
+});
 TAB_LOADERS.groups = () => loadGroups();
 document.addEventListener('sd:redraw', drawGroups);
+/* Said in Settings, or by somebody else: the kinds of this page are the server's. */
+document.addEventListener('sd:said', () => {
+  if (GU.got) GU.got.kinds = Object.fromEntries(Object.entries(SAID.groups).filter(([, it]) => it.kind).map(([g, it]) => [g, it.kind]));
+  drawGroups();
+});
 document.addEventListener('sd:first', () => { if (GU.got) { GU.users = null; GU.one = null; loadGroups(); } });

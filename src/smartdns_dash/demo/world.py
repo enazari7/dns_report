@@ -39,14 +39,14 @@ HOSTS: list[tuple[str, int, int]] = [
     ("epicgames-download1.akamaized.net", 5, 4_000_000),
     ("west-tdm.codmwest.com", 9, 12_000),
     ("sg.msdkfaas.com", 6, 4_400),
-    ("cdn.codmwest.com", 4, 2_000_000),
+    ("cdn.codmwest.com", 4, 600_000),
     ("api.steampowered.com", 6, 15_000),
     ("cache1-demo.steamcontent.com", 5, 6_000_000),
     ("auth.api.sonyentertainmentnetwork.com", 5, 9_000),
     ("gs2.ww.prod.dl.playstation.net", 4, 8_000_000),
     ("title.mgt.xboxlive.com", 5, 11_000),
     ("gs.clashofclans.com", 6, 7_000),
-    ("api.clashofclans.com", 3, 5_000),
+    ("api.clashofclans.com", 3, 400_000),
     ("eu.battle.net", 3, 14_000),
 ]
 
@@ -93,6 +93,7 @@ api.clashofclans.com   # api
 # @endgroup
 
 # @group roblox
+setup.rbxcdn.com
 # DISABLED via dashboard 2026-01-20 09:31:55 - reachable directly | clientsettingscdn.roblox.com
 # DISABLED via dashboard 2026-01-20 09:31:55 - reachable directly | assetdelivery.roblox.com
 # @endgroup

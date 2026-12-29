@@ -226,7 +226,7 @@ The first screen's three answers, decided by `health.py` from the alert rules.
                               "parts": [] } ] },
   "failing": [ { "sni": "gs.example.com", "conns": 665, "problems": 150, "clients": 41 } ],
   // since 1.15.0:
-  "failing_more": 0, "failing_least": 5,
+  "failing_more": 0, "failing_least": 5, "failing_clients": 2, "failing_alone": 0,
   "hidden": [ { "sni": "old.example.com", "by": "admin", "at": 1785700000.0,
                 "conns": 30, "problems": 30, "works": false } ],
   "now": {
@@ -241,6 +241,9 @@ The first screen's three answers, decided by `health.py` from the alert rules.
   "names": { "ok": 1785785397.0, "old": false, "loading": false }
 }
 ```
+
+Since 1.17.0 a destination is in `failing` only if it failed for `failing_clients` clients or more; `failing_alone`
+says how many were left out. A tile's `level` `one`: it would be amber, but only one client is behind it.
 
 Since 1.15.0 `failing` has only names with at least `failing_least` connections, first those that hit
 the most `clients`; `failing_more` is how many are not listed. `hidden`: the destinations that
@@ -685,20 +688,68 @@ where no names are set up, or this account may not see them.
 ### `GET /api/groups/use?hours=` — session
 
 `hours` 1, 6, 24, 168 or 336. `{hours, bucket_seconds, groups: [{group, from_origin, to_origin, conns}],
-total, series: {group: [[time, bytes], ...]}, rest, down, kinds, users}`. `group` empty: the names
-without one. `series` has the five biggest groups, and `rest` is the sum of the others. `kinds`: `{group: "game" | "download" | "other"}`.
+total, series: {group: [[time, bytes], ...]}, rest, down, kinds, limits, downloads, downloads_more,
+users}`. `group` empty: the names
+without one. `series` has the five biggest groups, and `rest` is the sum of the others. `kinds`: `{group: "game" | "download" | "other" | the id of an own kind}`.
+
+Since 1.17.0 each group also has `download` and `play`: the bytes of its names that are thought to be downloads, and
+those of play; the rest of its bytes is not clear. `limits`: `{download_mb, play_mb}`, by which this is decided. It is an estimate.
+`downloads`: the 15 names with the most data among those that are downloads, of all groups:
+`{sni, group, conns, problems, from_origin, to_origin}`.
 
 ### `GET /api/groups/users?hours=` — session
 
-`{groups: {group: users}, all, unsure, hours, by_user}`, of 7 days at most.
+`{groups: {group: users}, names: {name: users}, all, unsure, hours, by_user}`, of 7 days at most. `names`: of the
+biggest downloads.
 
 ### `GET /api/groups/open?group=&hours=` — session
 
-One group: its biggest names, and its biggest users in the last 24 hours at most.
+One group: its biggest names, and its biggest users in the last 24 hours at most. Of a name also `part`
+(`download`, `play`, or empty: not clear), `by_name` (its name decided) and `said`: `{part, by, at}` if an admin overruled it.
+
+### `GET /api/groups/said` — account
+
+What the admins say of the groups (since 1.17.0): `{v, all, platforms, most, offered, kinds: [{id, en, fa, colour}],
+groups: {group: {kind, pin, platforms, en, fa}}}`. `v` changes with every change; `/api/overview` has it as `games.said`.
+The Logs account gets the names for people and nothing else. The domain list is not touched by any of these routes.
+
+### `GET /api/groups/names` — session
+
+The names that an admin has put into a part: `{names: [{sni, group, part, by, at}], most}`. `by` is empty for all but admins.
 
 ### `POST /api/groups/kind` — operator, CSRF
 
 `{"group": "codm", "kind": "game"}`; an empty `kind` takes it back. The domain list is not touched.
+
+### `POST /api/groups/say` — operator, CSRF
+
+`{"groups": ["codm"], "kind", "pin", "platforms", "add", "drop", "en", "fa"}`: a field that is not there stays as it is.
+`platforms` sets them; `add` and `drop` change them for several groups. `en` and `fa` for one group at a time.
+
+### `POST /api/groups/kinds` — operator, CSRF
+
+`{"id", "en", "fa", "colour"}`: a kind of your own, new without an `id`; `colour` 1 to 8; 12 at most. `{ok, id}`.
+
+### `POST /api/groups/kinds/remove` — operator, CSRF
+
+`{"id": "..."}`: its groups are "not said yet" again. `{ok, groups}`: which these are.
+
+### `POST /api/groups/part` — operator, CSRF
+
+`{"name": "dl.example.com", "part": "download" | "play" | ""}`: always this; empty, as its numbers say.
+
+### `POST /api/groups/export` — operator, CSRF
+
+All of it as one JSON file. No secret, no user and no address is in it. In the audit log.
+
+### `POST /api/groups/import/preview` — operator, CSRF
+
+`{"text": "..."}`: what the file would change, and nothing is kept: `{stamp, kinds, groups, names, left_out: {groups, names}}`; of
+each change `id`, `was` and `now`. Left out is what the list of this server does not have.
+
+### `POST /api/groups/import` — operator, CSRF
+
+`{"text": "...", "stamp": "..."}`: keeps exactly what was shown; 409 if something was changed meanwhile.
 
 ### `GET /api/tests` — session
 

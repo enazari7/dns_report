@@ -113,6 +113,11 @@ src/smartdns_dash/
 ├── unusual_api.py   the list of unusual use, and what an admin knows of
 ├── groupuse.py      what the network is used for, by group
 ├── groupuse_api.py  its routes, and what kind of thing a group is
+├── parts.py         is a name a download or play? The rule, and nothing else
+├── groupinfo.py     what admins say of the groups: kind, important, platforms,
+│                    names for people, overruled names; export and import
+├── groupinfo_api.py their routes
+├── groups_cli.py    `groups list|set|kind|kind-remove|part|export|import`
 ├── gametests.py     the tests of the games, the way a user goes
 ├── gametests_api.py their routes
 ├── gametests_cli.py `gametest list|add|try|remove`
@@ -234,6 +239,7 @@ src/smartdns_dash/
     ├── games.js          the games: their tiles, and one opened
     ├── gametests.js      the tests of the games: tiles, the chart, Settings
     ├── groups.js         Traffic by group
+    ├── groupset.js       Settings: what the admins say of the groups
     ├── usage.js          DNS queries of each user, and unusual use
     ├── asked.js          one user's queries beside the others', for both pages
     ├── missing.js        names that may be missing from the list
@@ -791,6 +797,14 @@ None of this limits or changes anything, and none of it asks dnsdist, unbound or
   minutes over a limit and ends under `end_share` percent of it. It is a line in "Needs attention", and
   does not make the server "not healthy".
 - **By group** (`groupuse.py`) reads what the history and the activity log have. Nothing new is stored.
+- **Play or download** (`parts.py`, since 1.17.0) is decided for each name when somebody looks, from the data and the connections that
+  the history has: data from the destination, divided by the connections that worked. From `[groups] download_mb` on it is a
+  download, under `play_mb` it is play. In between a word in the name decides ("cdn", "patch"), and
+  otherwise it is not clear. It is an estimate: a launcher that keeps one connection open for hours looks like a download, and
+  a download in many small pieces looks like play. What an admin said goes before it.
+- **What is said of a group** (`groupinfo.py`) is in `choices.json` and never in the domain list. A renamed group takes it
+  along. A group put into another one leaves that one as it was, and fills in what nobody had said of it. Every page has it
+  from `GET /api/groups/said` and reads it again when the overview tells of another version.
 - **Tests of the games** (`gametests.py`): ask this server's DNS for the name and expect this server's own
   address; then connect to it with that name, so that the list, sniproxy and the tunnel are in the
   way. Both start from a loopback address, which is how the counts leave them out. A plain TCP test cannot tell the

@@ -695,6 +695,8 @@ class Writer:
         self._dns: dict[tuple[int, str], Counter] = defaultdict(Counter)
         self._conn: dict[tuple[int, str], list] = defaultdict(list)
         self._pending = 0
+        # Of the rows in memory: what `heard` was told of already.
+        self._told: dict[tuple[int, str], Counter] = {}
         self._days: dict[str, _Day] = {}
         self._part: dict[int, int] = {}
         self._recounts: dict[str, _Recount] = {}
@@ -878,8 +880,11 @@ class Writer:
             self._conn = defaultdict(list)
             self._pending = 0
             logs = self.logs
+            told, self._told = self._told, {}
         if self.heard:
-            self.heard(dns)
+            # Not again what could not be written the last time.
+            self.heard({k: rows - told[k] if k in told else rows
+                        for k, rows in dns.items()} if told else dns)
         state = None
         if logs is not None and logs != self._saved:
             self.seq += 1
@@ -1040,6 +1045,7 @@ class Writer:
             with self._lock:
                 if kind == "dns":
                     have = self._dns[(hour, ip)]
+                    told = self._told.setdefault((hour, ip), Counter())
                     for key, count in rows.items():
                         if key not in have:
                             if self._pending >= self.max_pending:
@@ -1047,6 +1053,7 @@ class Writer:
                                 continue
                             self._pending += 1
                         have[key] += count
+                        told[key] += count
                 else:
                     fit = rows[:max(0, self.max_pending - self._pending)]
                     self._conn[(hour, ip)].extend(fit)

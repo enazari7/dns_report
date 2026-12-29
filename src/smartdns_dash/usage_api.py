@@ -106,7 +106,7 @@ def _whole(value: object, least: int, most: int) -> int | None:
         got = float(value)      # type: ignore[arg-type]
     except (TypeError, ValueError, OverflowError):
         return None
-    return int(got) if got == got and got in range(least, most + 1) else None
+    return int(got) if least <= got <= most and got == int(got) else None
 
 
 def _hours_back(now: float, hours: int) -> int:

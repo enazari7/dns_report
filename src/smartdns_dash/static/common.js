@@ -86,6 +86,8 @@ const FMT = {
   badInput: ['The server did not accept what was sent: %n.', 'سرور آنچه فرستاده شد را نپذیرفت: %n.'],
   group: ['its group in the domain list', 'گروه آن در لیست دامنه‌ها'],
   noGroup: ['without a group', 'بدون گروه'],
+  noTraffic: ['no traffic', 'بدون ترافیک'],
+  pinned: ['Important: always shown here', 'مهم: همیشه اینجا نشان داده می‌شود'],
   conn1: ['1 connection', '۱ اتصال'], conns: ['%n connections', '%n اتصال'],
   gmFailed: ['%p of %c connections failed', '%p از %c اتصال ناموفق'],
   gmFew: ['too few connections to judge', 'اتصال‌ها کمتر از آن است که بشود قضاوت کرد'],
@@ -372,20 +374,52 @@ function quietHtml(name, text, next) {
 /* ================= the games ================= */
 /** A name with the group of the domain list that it belongs to: where there is
  *  little room the name is cut, and not its group. */
-const inGroup = (html, g) => (g ? `<span class="with-grp"><span>${html}</span><span class="tag grp" title="${esc(fmtWord('group'))}"><bdi>${esc(g)}</bdi></span></span>` : html);
-const groupName = (g) => (g ? `<bdi>${esc(g)}</bdi>` : esc(fmtWord('noGroup')));
+const inGroup = (html, g) => (g ? `<span class="with-grp"><span>${html}</span>${groupTag(g, fmtWord('group'))}</span>` : html);
+/* What the admins say of the groups (GET /api/groups/said, groupinfo.py):
+ * { group: { kind, pin, platforms, en, fa } }, and the kinds of their own. The
+ * page has it from its start; its version comes with every overview. */
+let SAID = { v: null, groups: {}, kinds: [], platforms: [] };
+const SAID_NOTHING = { kind: '', pin: false, platforms: [], en: '', fa: '' };
+const saidOf = (g) => (g && Object.hasOwn(SAID.groups, g) ? SAID.groups[g] : SAID_NOTHING);
+/** Its name for people, or ''. In the other language rather than not at all. */
+const groupCalled = (g) => { const it = saidOf(g); return (LANG === 'fa' ? it.fa || it.en : it.en || it.fa) || ''; };
+/** A group as HTML: its name for people, and beside it the one of the list. */
+const groupName = (g) => (!g ? esc(fmtWord('noGroup')) : groupCalled(g) ? `<bdi>${esc(groupCalled(g))}</bdi> <small class="grp-id"><bdi>${esc(g)}</bdi></small>` : `<bdi>${esc(g)}</bdi>`);
+/** The same as text, for an option or a hover. */
+const groupText = (g) => (!g ? fmtWord('noGroup') : groupCalled(g) ? `\u2068${groupCalled(g)}\u2069 (${ltr(g)})` : ltr(g));
+const groupTag = (g, why = '') => `<span class="tag grp" title="${esc(why ? `${why}: ${groupText(g)}` : groupText(g))}">${groupName(g)}</span>`;
+/** For comparing: small letters, "-" as a space, and the two Arabic letters
+ *  that a Persian keyboard writes another way. */
+const groupFold = (s) => String(s || '').toLowerCase().replace(/ي/g, 'ی').replace(/ك/g, 'ک').replace(/[-\u200c]/g, ' ');
+const groupFits = (g, text) => [g, saidOf(g).en, saidOf(g).fa].some((n) => groupFold(n).includes(groupFold(text)));
+
+let SAID_ASKED = false;
+/** Not the answer of before: whoever changes something reads it again. */
+function takeSaid(got) {
+  if (JSON.stringify(got) === JSON.stringify(SAID)) return;
+  SAID = got;
+  document.dispatchEvent(new CustomEvent('sd:said'));
+}
+async function loadSaid() {
+  if (SAID_ASKED) return;
+  SAID_ASKED = true;
+  try { takeSaid(await api('/api/groups/said')); } catch (e) { /* the groups keep their own names */ }
+  SAID_ASKED = false;
+}
+/** A connection for which the client sent no name: the proxy has a word for it. */
+const isNoName = (name) => !name || name === '(none)' || name === '(null)';
 const connsWord = (n) => (n === 1 ? fmtWord('conn1') : fmtWord('conns', num(n)));
 /** One group: { group, conns, problems, level }. `more`: what stands after
  *  the connections; `button`: the attributes of one that can be pressed;
  *  `under`: a line of its own, as HTML. */
 function gameTile(g, more = '', button = '', why = '', under = '') {
   const said = fmtWord('gmFailed').replace('%p', num(g.problems)).replace('%c', num(g.conns));
-  const title = [said, g.level === 'few' ? fmtWord('gmFew') : '', why].filter(Boolean).join(' · ');
+  const title = [groupText(g.group), g.conns ? said : fmtWord('noTraffic'), g.conns && g.level === 'few' ? fmtWord('gmFew') : '', why].filter(Boolean).join(' · ');
   const mark = { bad: 'bad', warn: 'warn' }[g.level];
   return `<${button ? `button type="button" ${button}` : 'div'} class="game lv-${esc(g.level)}" title="${esc(title)}" data-row-id="g ${esc(g.group)}">
-    <span class="game-name">${mark ? `<svg class="i" aria-hidden="true"><use href="#i-${mark}"/></svg>` : ''}<b>${groupName(g.group)}</b></span>
+    <span class="game-name">${mark ? `<svg class="i" aria-hidden="true"><use href="#i-${mark}"/></svg>` : ''}<b>${groupName(g.group)}</b>${saidOf(g.group).pin ? `<svg class="i pinned" role="img" aria-label="${esc(fmtWord('pinned'))}"><use href="#i-pin"/></svg>` : ''}</span>
     <em>${g.conns ? pct(g.problems / g.conns) : '–'}</em>
-    <span class="meta">${esc(connsWord(g.conns))}${more ? ` · ${esc(more)}` : ''}</span>${under}</${button ? 'button' : 'div'}>`;
+    <span class="meta">${esc(g.conns ? connsWord(g.conns) : fmtWord('noTraffic'))}${more ? ` · ${esc(more)}` : ''}</span>${under}</${button ? 'button' : 'div'}>`;
 }
 
 /* ================= help behind a "?" ================= */

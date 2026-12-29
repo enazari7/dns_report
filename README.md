@@ -277,6 +277,29 @@ sudo smartdns-dashboard gametest list
 A test of the kind `tcp` cannot tell the proxy a name: it proves the DNS and the proxy, and
 connects to the destination directly from this server.
 
+### Groups: what they are, and play or download
+
+**Settings → Groups** (since 1.17.0) says what each group of the domain list is: its kind (games, downloads and
+updates, something else, or up to 12 kinds of your own), its platforms, a name for people in Persian and in English, and
+whether it is important. An important group stands first on the Overview, also without traffic. Several groups
+can be changed at once. It is kept beside the dashboard's settings; the domain list is not touched.
+
+One group of a game holds both playing and downloading. **Traffic → By group** tells them apart by name: a
+name with 1 MB or more for each connection is a download, under 0.25 MB it is play, and in between
+its name decides ("cdn", "patch") or it is unclear (`[groups]` in `config.example.ini`). This is an estimate. An
+admin can say of a name that it is always one or the other. "Biggest downloads through this server" lists what is worth
+thinking about; it changes nothing.
+
+Set up one server, save the file, and import it on the others. An import shows what would change first, and leaves
+out groups that are not on that server's list. From a shell:
+
+```sh
+sudo smartdns-dashboard groups list
+sudo smartdns-dashboard groups set codm clash --kind game --platforms mobile --important yes
+sudo smartdns-dashboard groups export /root/dashboard-groups.json
+sudo smartdns-dashboard groups import /root/dashboard-groups.json         # only shows it; --yes keeps it
+```
+
 ### Network quality (ping)
 
 Up to three places this server pings all the time (since 1.9.0): the exit of a
@@ -1105,6 +1128,8 @@ smartdns-dashboard/
 │   ├── test_usage.py           DNS queries of each user, against a count by hand
 │   ├── test_unusual.py         what is unusual use, and that a game's start is not
 │   ├── test_groupuse.py        what each group uses, and what kind it is
+│   ├── test_groupinfo.py       what admins say of the groups: kinds, names,
+│   │                           play or download, export and import
 │   ├── test_gametests.py       the tests of the games: each step that can fail,
 │   │                           and that they leave no trace in the traffic
 │   ├── test_missing.py         names that may be missing from the list

@@ -23,7 +23,7 @@ from .activity import usage
 from .bodylimit import body_of
 from .config import Config
 from .i18n import M
-from .settings_api import Guards, recorder
+from .settings_api import Guards, recorder, who_said
 from .state import AppState
 from .usage_api import MOST_ROWS, Quiet, shown_row, table_of
 
@@ -32,8 +32,10 @@ NO_NAMES = M("The names of the users are not set up here, or not shown to "
 UNKNOWN_HOURS = 24
 
 
-def view(state: AppState, names_shown: bool) -> dict:
-    """`names_shown`: with the domains that were asked for."""
+def view(state: AppState, sess: dict) -> dict:
+    """A viewer is not told which domains were asked for: that is of the
+    Logs."""
+    names_shown = sess.get("r") != "viewer"
     got, known = state.unusual.read(), state.choices.known()
 
     def entry(e: dict, now: bool) -> dict:
@@ -45,7 +47,7 @@ def view(state: AppState, names_shown: bool) -> dict:
                 **({"now": said(e.get("now"))} if now
                    else {"ended": e["ended"]})}
     now = time.time()
-    of_known = [{"client_ip": ip, **it, "now": sorted(
+    of_known = [{"client_ip": ip, **(who_said(sess, it) or {}), "now": sorted(
         e["kind"] for e in got["on"] if e["ip"] == ip)}
         for ip, it in sorted(known.items(), key=lambda x: -x[1]["at"])]
     lim = state.cfg.unusual
@@ -71,9 +73,7 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
 
     @app.get("/api/unusual")
     def api_unusual(sess: dict = Depends(session)):
-        # A name that somebody asked the DNS for is of the Logs.
-        return guards.shown(sess, "unusual", view(
-            state, role_of(sess) != "viewer"))
+        return guards.shown(sess, "unusual", view(state, sess))
 
     async def know_or_not(request: Request, sess: dict, on: bool) -> dict:
         async with recorded(request, sess, "unusual:" + (

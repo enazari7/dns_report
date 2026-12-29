@@ -1,9 +1,10 @@
 """What the network is used for: the groups of the domain list, by the data
 that went through the proxy.
 
-    table     each group's data, connections and share, and its data over time
+    table     each group's data, connections and share, how much of it was
+              downloads and how much play, and its data over time
     names_of  the biggest names of one group
-    users     how many used each group
+    users     how many used each group, and each of the biggest downloads
     biggest   who had the most data with one group
 
 The first two come from the history (sni_traffic: data per name and step), the
@@ -16,8 +17,9 @@ from __future__ import annotations
 
 import sqlite3
 import zlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 
+from . import parts
 from .activity import store as log
 from .activity.usage import DAY, HOUR
 from .activity.views import UNSURE, Cancel, Key, Whom, _never
@@ -31,35 +33,64 @@ BIGGEST_HOURS = 24
 # addresses change daily that takes ten seconds of a processor.
 USERS_HOURS = 168
 MOST_NAMES, MOST_USERS = 30, 15
+MOST_DOWNLOADS = 15
 IN_CHART = 5                    # those with a colour; the others are one
 
 Of = Callable[[str], str | None]        # name -> its group; "" none, or no list
+# (name, connections that worked, bytes down) -> (its part, the name decided)
+Judge = Callable[[str, int, int], tuple[str, bool]]
+
+
+def judge(download_mb: float, play_mb: float, said: dict[str, str]) -> Judge:
+    """`said`: {name: part} of the admins, which goes first."""
+    def of(name: str, worked: int, down: int) -> tuple[str, bool]:
+        if name in said:
+            return said[name], False
+        return parts.part(name, worked, down, download_mb, play_mb)
+    return of
 
 
 def step_of(hours: int) -> int:
     return BUCKET_SECONDS if hours <= 6 else 1800
 
 
-def table(rows: Iterator[tuple], hours: int, group_of: Of,
+def table(rows: Iterator[tuple], hours: int, group_of: Of, part_of: Judge,
           cancelled: Cancel = _never) -> dict:
     """`rows`: (step, name, connections, failed, bytes down, bytes up)."""
-    step, known = step_of(hours), {}
-    of: dict[str, list[int]] = {}
+    step = step_of(hours)
+    # name -> [connections, failed, down, up, its group, the group's steps]
+    known: dict[str, list] = {}
     series: dict[str, dict[int, int]] = {}
     for i, (at, name, conns, failed, down, up) in enumerate(rows):
         if not i % 5000 and cancelled():
             break
-        g = known.get(name)
-        if g is None:
-            g = known[name] = group_of(name) or ""
-        t = of.setdefault(g, [0, 0, 0, 0])
+        t = known.get(name)
+        if t is None:
+            g = group_of(name) or ""
+            t = known[name] = [0, 0, 0, 0, g, series.setdefault(g, {})]
         t[0] += conns
         t[1] += failed
         t[2] += down
         t[3] += up
-        s = series.setdefault(g, {})
         at -= at % step
+        s = t[5]
         s[at] = s.get(at, 0) + down + up
+    # group -> [connections, failed, down, up, of it downloads, play]
+    of: dict[str, list[int]] = {}
+    loads: list[tuple[int, str, list]] = []
+    for name, t in known.items():
+        conns, failed, down, up, g, _ = t
+        sums = of.setdefault(g, [0] * 6)
+        for i in range(4):
+            sums[i] += t[i]
+        what = part_of(name, conns - failed, down)[0]
+        if what == parts.DOWNLOAD:
+            sums[4] += down + up
+            if down + up:
+                loads.append((-down - up, name, t))
+        elif what == parts.PLAY:
+            sums[5] += down + up
+    loads.sort(key=lambda e: e[:2])
     order = sorted(of.items(), key=lambda e: (-e[1][2] - e[1][3], e[0]))
     top, rest = [g for g, _ in order[:IN_CHART]], {}
     for g, s in series.items():
@@ -70,17 +101,39 @@ def table(rows: Iterator[tuple], hours: int, group_of: Of,
         "hours": hours, "bucket_seconds": step,
         "total": {k: sum(t[i] for t in of.values()) for i, k in enumerate(
             ("conns", "problems", "from_origin", "to_origin"))},
+        # What is in neither part is not clear.
         "groups": [{"group": g, "conns": c, "problems": p, "from_origin": d,
-                    "to_origin": u} for g, (c, p, d, u) in order],
+                    "to_origin": u, "download": load, "play": play}
+                   for g, (c, p, d, u, load, play) in order],
+        "downloads": [{"sni": name, "group": t[4], "conns": t[0],
+                       "problems": t[1], "from_origin": t[2],
+                       "to_origin": t[3]}
+                      for _, name, t in loads[:MOST_DOWNLOADS]],
+        "downloads_more": max(0, len(loads) - MOST_DOWNLOADS),
         "series": {g: sorted(series[g].items()) for g in top},
         "rest": sorted(rest.items())}
 
 
-def names_of(names: list[dict], group: str, group_of: Of) -> dict:
+def downloads_of(names: Iterable[dict], part_of: Judge) -> list[str]:
+    """The biggest downloads, as table() has them."""
+    loads = [(-r["from_origin"] - r["to_origin"], r["sni"]) for r in names
+             if part_of(r["sni"], r["conns"] - r["problems"],
+                        r["from_origin"])[0] == parts.DOWNLOAD]
+    return [name for size, name in sorted(loads)[:MOST_DOWNLOADS] if size]
+
+
+def names_of(names: list[dict], group: str, group_of: Of,
+             part_of: Judge | None = None) -> dict:
     """`names`: {sni, conns, problems, from_origin, to_origin} of the
-    window."""
+    window. With `part_of`, each with its part; by_name: what it is called
+    decided."""
     rows = [r for r in names if (group_of(r["sni"]) or "") == group]
     rows.sort(key=lambda r: (-r["from_origin"] - r["to_origin"], r["sni"]))
+    if part_of:
+        rows[:MOST_NAMES] = [
+            {**r, **dict(zip(("part", "by_name"), part_of(
+                r["sni"], r["conns"] - r["problems"], r["from_origin"]),
+                strict=True))} for r in rows[:MOST_NAMES]]
     return {"names": rows[:MOST_NAMES],
             "names_more": max(0, len(rows) - MOST_NAMES)}
 
@@ -158,6 +211,7 @@ def _days(base: str, t0: int, t1: int, whom: Whom | None, cancelled: Cancel
         except sqlite3.Error:
             continue
         try:
+            db.execute("BEGIN")     # one state of it: as in activity/usage.py
             yield _Day(db, day, t0, t1, whom)
         except log.ERRORS:
             continue                # damaged: the head of the log says so
@@ -166,38 +220,51 @@ def _days(base: str, t0: int, t1: int, whom: Whom | None, cancelled: Cancel
 
 
 def users(base: str, t0: int, t1: int, group_of: Of,
-          whom: Whom | None = None, cancelled: Cancel = _never) -> dict:
+          whom: Whom | None = None, cancelled: Cancel = _never,
+          also: Iterable[str] = ()) -> dict:
     """{"groups": {group: how many users, or addresses}, "all": of any,
+    "names": the same of each of the names in `also`,
     "unsure": addresses in some hours of which nobody can say whose}. Of the
     whole hours that the window touches: the log keeps which hours an address
     used a name in."""
     at: dict[tuple[str, str], int] = {}
     marks: dict[str, bytearray] = {}
+    of_name: dict[str, bytearray] = {n: bytearray() for n in also}
     unsure: set[str] = set()
     for d in _days(base, t0, t1, whom, cancelled):
-        parts: dict[int, list[tuple[int, int]]] = {}
+        whose: dict[int, list[tuple[int, int]]] = {}
         for ip in d.ips:                # each once: a name has thousands
-            parts[ip] = [(mask, -1 if who == UNSURE else at.setdefault(
+            whose[ip] = [(mask, -1 if who == UNSURE else at.setdefault(
                 who, len(at))) for mask, who in d.parts(ip)]
-            if not len(parts) % 1000 and cancelled():
+            if not len(whose) % 1000 and cancelled():
                 break
-        for nid, group in d.names(group_of).items():
+        wanted = {i: of_name[n] for n in of_name for i, in d.db.execute(
+            "SELECT id FROM name WHERE name = ?", (n,))}
+        # A download may be on the list no more.
+        for nid, group in {**dict.fromkeys(wanted), **d.names(group_of)
+                           }.items():
             if cancelled():
                 break
-            mine = marks.setdefault(group, bytearray())
-            mine.extend(bytes(len(at) - len(mine)))
+            into = [marks.setdefault(group, bytearray())] \
+                if group is not None else []
+            if nid in wanted:
+                into.append(wanted[nid])
+            for m in into:
+                m.extend(bytes(len(at) - len(m)))
             for ip, hours in d.db.execute(
                     "SELECT ip, hours FROM seen WHERE name = ?", (nid,)):
-                for mask, i in parts.get(ip, ()):
+                for mask, i in whose.get(ip, ()):
                     if hours & mask:
                         if i < 0:
                             unsure.add(d.ips[ip])
                         else:
-                            mine[i] = 1
+                            for m in into:
+                                m[i] = 1
     anybody = 0                         # a bit pattern of all of them
     for m in marks.values():
         anybody |= int.from_bytes(m, "little")
     return {"groups": {g: m.count(1) for g, m in marks.items() if 1 in m},
+            "names": {n: m.count(1) for n, m in of_name.items()},
             "all": anybody.bit_count(), "unsure": len(unsure)}
 
 

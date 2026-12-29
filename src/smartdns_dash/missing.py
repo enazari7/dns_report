@@ -22,11 +22,11 @@ import os
 import sqlite3
 import time
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 
 from . import i18n, probe
 from .activity import store as log
-from .activity.views import Cancel, Whom, _never
+from .activity.views import UNSURE, Cancel, Whom, _never
 from .groupuse import _days
 from .i18n import M, Msg
 from .sources import domains as dom
@@ -124,8 +124,10 @@ def _users(base: str, t0: int, t1: int, of: dict[str, int], names: Callable,
     at: dict[tuple[str, str], int] = {}
     marks = {n: bytearray() for n in of}        # a bit for each user
     for d in _days(base, t0, t1, whom, cancelled):
+        # An hour of which nobody can say whose it was is of no user.
         parts = {ip: [(mask, at.setdefault(who, len(at)))
-                      for mask, who in d.parts(ip)] for ip in d.ips}
+                      for mask, who in d.parts(ip) if who != UNSURE]
+                 for ip in d.ips}
         for i, name in names(d).items():
             mine = marks.get(name)
             if mine is None:
@@ -195,13 +197,15 @@ def view(got: dict, pf: dom.ParsedFile, dismissed: set[str]) -> dict:
     rows = [{**r, "why": why(r)} for r in got["names"]
             if r["name"] not in dismissed and not listed.has(r["name"])]
     return {**{k: got[k] for k in ("at", "days", "by_user", "found")},
-            "names": rows, "broader": broader(rows, listed)}
+            "names": rows, "broader": broader(
+                rows, listed, dismissed | {e.suffix for e in pf.disabled})}
 
 
-def broader(rows: list[dict], listed: Listed) -> list[dict]:
+def broader(rows: list[dict], listed: Listed,
+            refused: Collection[str] = ()) -> list[dict]:
     """Entries that would cover several of them at once: the closest domain
     above two or more of one group. Not one under which another group has
-    names."""
+    names, nor one that would bring back what somebody has `refused`."""
     of: dict[tuple[str, str], list[str]] = defaultdict(list)
     for r in rows:
         if len(r["groups"]) == 1:
@@ -218,7 +222,9 @@ def broader(rows: list[dict], listed: Listed) -> list[dict]:
             same += 1
         above = ".".join(parts[0][:same][::-1])
         groups, under, _ = listed.group_of(above)
-        if (under == above and groups != [group]) or suggest.shared(above):
+        if (under == above and groups != [group]) or suggest.shared(above) \
+                or any(n == above or n.endswith("." + above)
+                       for n in refused):
             continue
         out.append({"name": above, "group": group,
                     "covers": sorted(names), "root": above == root})

@@ -28,11 +28,11 @@ function drawMissing() {
       <th class="num">${t('mm.days')}</th><th>${t('mm.group')}</th><th>${t('mm.address')}</th><th></th></tr></thead><tbody>${d.names.map((r) => {
     const word = r.address === true ? t('mm.gets') : r.address === false ? t('mm.getsNone') : t('mm.getsUnknown');
     return `<tr data-row-id="${esc(r.name)}"><td class="name mono" dir="ltr">${esc(r.name)}</td><td class="num" data-l="${esc(t(d.by_user ? 'mm.users' : 'mm.addresses'))}">${num(r.users)}</td><td class="num" data-l="${esc(t('mm.asked'))}">${num(r.asked)}</td><td class="num" data-l="${esc(t('mm.days'))}">${esc(t('mm.ofDays', { n: r.days, d: d.days }))}</td>
-      <td class="phrase">${r.groups.map((g) => `<span class="tag grp"><bdi>${esc(g || t('gm.noGroup'))}</bdi></span>`).join(' ')}<small>${esc(msg(r.why))}</small></td>
+      <td class="phrase">${r.groups.map((g) => groupTag(g)).join(' ')}<small>${esc(msg(r.why))}</small></td>
       <td><span class="${r.address === false ? 'warn-text' : 'meta'}">${word}</span></td><td class="mm-do">${add(r.name, r.groups.length === 1 ? r.groups[0] : '', t('mm.add'))}${READONLY ? '' : `<button class="ghost" data-mm-no="${esc(r.name)}">${t('mm.no')}</button>`}</td></tr>`;
   }).join('')}</tbody></table></div>`);
   $('mmNotCard').classList.toggle('hidden', !d.not_this.length);
-  patch($('mmNot'), d.not_this.map((r) => `<li data-row-id="${esc(r.name)}"><bdi class="mono" dir="ltr">${esc(r.name)}</bdi> <span class="meta">${esc(t('uu.knownBy', { u: r.by, t: shortTime(fullTime(r.at, false)) }))}</span>
+  patch($('mmNot'), d.not_this.map((r) => `<li data-row-id="${esc(r.name)}"><bdi class="mono" dir="ltr">${esc(r.name)}</bdi> <span class="meta">${esc(t(r.by ? 'uu.knownBy' : 'uu.knownAt', { u: r.by, t: shortTime(fullTime(r.at, false)) }))}</span>
     ${READONLY ? '' : `<button class="link" data-mm-back="${esc(r.name)}">${t('mm.undo')}</button>`}</li>`).join(''));
 }
 
@@ -78,3 +78,4 @@ $('tab-missing').addEventListener('click', async (e) => {
 $('mmReload').addEventListener('click', loadMissing);
 TAB_LOADERS.missing = () => loadMissing();
 document.addEventListener('sd:redraw', drawMissing);
+document.addEventListener('sd:said', drawMissing);

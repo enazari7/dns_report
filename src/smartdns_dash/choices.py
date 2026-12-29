@@ -8,8 +8,8 @@ choices.json, beside config.ini and root's alone:
   touched, and the proxy goes on trying them;
 * whether the role support may take a CSV out of the Logs;
 * the addresses whose unusual use is known, and fine;
-* what kind of thing a group of the domain list is: a game, downloads, or
-  something else. A group without one counts as a game;
+* what the groups of the domain list are: their kind, name, platforms and
+  which are important, and names that are a download or play (groupinfo.py);
 * the names that were suggested for the list and do not belong there;
 * which games are tested through this server (gametests.py).
 
@@ -25,18 +25,14 @@ import os
 import secrets
 import time
 
-from . import gametests, i18n
+from . import gametests, groupinfo, i18n
 from .keptfile import KeptFile
-from .settings import SettingsError
 from .sources import domains as dom
 
 MOST = 200                      # names: more is not "a few that always fail"
 MOST_NOT = 2000                 # names that are not missing
-KINDS = ("game", "download", "other")
-
-
-class Refused(SettingsError):
-    """In both languages, for the page."""
+KINDS = groupinfo.FIXED
+Refused = groupinfo.Refused
 
 
 def path_of(config_path: str) -> str:
@@ -46,7 +42,8 @@ def path_of(config_path: str) -> str:
 
 def _empty() -> dict:
     return {"version": 1, "hidden": {}, "support_export": True,
-            "known": {}, "kinds": {}, "not_missing": {}, "tests": {}}
+            "known": {}, "not_missing": {}, "tests": {},
+            **groupinfo.empty()}
 
 
 def _said(it: dict) -> bool:
@@ -73,9 +70,7 @@ def _check(data: dict) -> None:
                 _said(it) and isinstance(it["group"], str)
                 and it["slot"] in range(gametests.MOST)):
             raise ValueError("a test of a game in it is not one")
-    if not (isinstance(data["kinds"], dict)
-            and all(k in KINDS for k in data["kinds"].values())):
-        raise ValueError("a kind of group in it is not one")
+    groupinfo.check(data)
 
 
 def _an_address(text: str) -> str:
@@ -92,6 +87,7 @@ class Choices:
 
     def __init__(self, config_path: str):
         self.file = KeptFile(path_of(config_path), _empty, _check)
+        self.about = groupinfo.GroupInfo(self.file)
 
     def hidden(self) -> dict[str, dict]:
         """{name: {"by", "at"}}. Not to be changed by the caller."""
@@ -145,27 +141,13 @@ class Choices:
 
     # -- the kinds of groups ------------------------------------------------
     def kinds(self) -> dict[str, str]:
-        """{group: one of KINDS}, of those that an admin has said it of."""
-        return self.file.get()["kinds"]
+        """{group: one of KINDS, or the id of a kind that an admin added}, of
+        those that an admin has said it of."""
+        return self.about.kinds()
 
-    def set_kind(self, group: str, kind: str | None) -> None:
+    def set_kind(self, group: str, kind: str | None, by: str = "") -> None:
         """None: not said any more."""
-        with self.file.changing() as d:
-            if kind is None:
-                d["kinds"].pop(group, None)
-            elif kind in KINDS:
-                d["kinds"][group] = kind
-            else:
-                raise Refused("There is no such kind of group.",
-                              "چنین نوعی از گروه نیست.")
-
-    def group_moved(self, was: str, to: str) -> None:
-        """A group was renamed, or put into another one, which keeps its own
-        kind. What was said of the old name stays, for a change that is taken
-        back; of a group that is not there it says nothing."""
-        kinds = self.kinds()
-        if was in kinds and to not in kinds:
-            self.set_kind(to, kinds[was])
+        self.about.say([group], by, kind=kind or "")
 
     # -- names that are not missing from the list (missing.py) --------------
     def not_missing(self) -> dict[str, dict]:

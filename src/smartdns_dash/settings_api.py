@@ -86,6 +86,12 @@ def staged_refusal(which: list[str] | None = None) -> Refused:
         "است: systemctl restart smartdns-dashboard")
 
 
+def who_said(sess: dict, it: dict | None) -> dict | None:
+    """Who it was is for the admins."""
+    return it if not it or (sess.get("r") or "operator") == "operator" \
+        else {**it, "by": ""}
+
+
 def recorder(state: AppState, guards: Guards):
     """`async with recorded(...)` around one action: it checks the CSRF token
     and writes the audit entry, also if the action is refused or fails."""

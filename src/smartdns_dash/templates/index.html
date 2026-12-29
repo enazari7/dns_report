@@ -1,6 +1,6 @@
 {# The page: the menu with four numbers and three states under it, on every
    panel; the search box; the overview, and the panels from _panels.html. #}
-{% from "_icons.html" import icon, sprite, brand %}
+{% from "_icons.html" import icon, sprite, brand, help %}
 {% include "_head.html" %}
 <body data-csrf="{{ csrf }}"
       data-local-ip="{{ local_ip }}"
@@ -119,6 +119,7 @@
   <div class="subtabs hidden" data-group="settings">
     <button class="tab subtab" data-tab="settings"><span data-i18n="tab.settings"></span></button>
     {% if role == 'operator' %}<button class="tab subtab" data-tab="users"><span data-i18n="tab.users"></span></button>{% endif %}
+    <button class="tab subtab" data-tab="groupset"><span data-i18n="tab.groupset"></span></button>
     <button class="tab subtab" data-tab="systems"><span data-i18n="tab.systems"></span></button>
   </div>
   <main>
@@ -140,6 +141,7 @@
           <h2 class="sub"><span data-i18n="ov.failingTitle"></span>
             <span id="ovWindow" class="meta"></span></h2>
           <table class="t"><tbody id="ovFailing"></tbody></table>
+          <p id="ovAlone" class="meta ov-alone"></p>
           <div id="ovHidden"></div>
         </div>
         <div class="pane p-comp">
@@ -147,8 +149,10 @@
           <div id="ovComp"></div>
         </div>
         <div class="pane p-games">
-          <h2><span data-i18n="gm.title"></span> <span id="gmSub" class="meta"></span>
+          <h2><span data-i18n="gm.title"></span> {{ help('gmHelp') }} <span id="gmSub" class="meta"></span>
+            <select id="gmPlat" class="hidden" data-i18n-title="gu.platform"></select>
             <button id="gmAll" class="link" data-go="allow"></button></h2>
+          <p class="hint help-text hidden" id="gmHelp"></p>
           <div id="ovGames"></div>
           <div id="ovGame" class="hidden"></div>
         </div>
@@ -201,6 +205,7 @@
 <script src="{{ base }}/static/settings.js?v={{ version }}"></script>
 <script src="{{ base }}/static/ping.js?v={{ version }}"></script>
 <script src="{{ base }}/static/systems.js?v={{ version }}"></script>
+<script src="{{ base }}/static/groupset.js?v={{ version }}"></script>
 <script src="{{ base }}/static/problems.js?v={{ version }}"></script>
 {% if role != 'viewer' %}<script src="{{ base }}/static/logs.js?v={{ version }}"></script>{% endif %}
 </body>

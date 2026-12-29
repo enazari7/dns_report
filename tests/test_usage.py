@@ -11,6 +11,7 @@ from collections import Counter
 
 import pytest
 
+from smartdns_dash import groupuse, usage_api
 from smartdns_dash.activity import asked, store, usage
 from smartdns_dash.activity.views import UNSURE
 from smartdns_dash.ipnames import table
@@ -354,7 +355,10 @@ def test_what_if_says_who_and_refuses_what_is_not_kept(as_role, asked_site):
     for body, words in (({"per": "minute", "limit": 19}, "20 or more"),
                         ({"per": "week", "limit": 50}, "whole number"),
                         ({"per": "hour", "limit": "many"}, "whole number"),
-                        ({"per": "hour", "limit": 2.5}, "whole number")):
+                        ({"per": "hour", "limit": 2.5}, "whole number"),
+                        ({"per": "hour", "limit": 3e7 + .5}, "whole number"),
+                        ({"per": "hour", "limit": "nan"}, "whole number"),
+                        ({"per": "hour", "limit": "inf"}, "whole number")):
         r = c.post("/api/usage/what-if", headers=c.h, json=body)
         assert r.status_code == 400 and words in r.json()["detail"]["en"]
 
@@ -387,3 +391,46 @@ def test_the_csv_is_for_those_who_may_export(as_role, asked_site):
     assert csv_for("support").status_code == 403
     assert csv_for("viewer").status_code == 403
     assert csv_for("logs").status_code == 200
+
+
+def test_a_number_is_judged_at_once(monkeypatch):
+    """Whatever its size: this runs on the loop that answers every page."""
+    t = time.process_time()
+    for n, want in ((0, None), (-1, None), (5e8 + .5, None),
+                    (2 * 10 ** 9, None), (10 ** 9, 10 ** 9), (1, 1)):
+        assert usage_api._whole(n, 1, 10 ** 9) == want
+    assert time.process_time() - t < 0.5
+
+
+def test_an_address_that_comes_while_a_day_is_read(tmp_path, monkeypatch):
+    """The recorder writes once a minute. All that is read of a day is of
+    one moment, or the new address has no number here."""
+    base = str(tmp_path)
+    w = store.Writer(base)
+    w.add_dns(H + 5, A, "a.example", 1, 0, False)
+    w.add_conn(H + 5, A, "a.example", 100, 0, 1, 0)
+    w.flush()
+    came = []
+
+    @contextlib.contextmanager
+    def whom(t0, t1):
+        came.append(1)
+        new = f"198.51.100.{100 + len(came)}"
+        w.add_dns(H + 9, new, "a.example", 1, 0, False)
+        w.add_conn(H + 9, new, "a.example", 100, 0, 1, 0)
+        w.flush()
+        yield lambda ip, a, b: ("user", ip)
+    t = usage.table(base, H, H + HOUR, whom)
+    assert came and [who for _, who in t.who] == [A]
+    got = groupuse.biggest(base, H, H + HOUR, "g", lambda n: "g", whom)
+    assert {r["user"] for r in got["users"]} == {A, "198.51.100.101"}
+    w.close()
+
+
+def test_the_page_offers_no_csv_that_support_may_not_have(as_role):
+    for role, on, there in (("operator", False, True), ("support", True, True),
+                            ("support", False, False),
+                            ("viewer", True, False)):
+        c = as_role(role)
+        c.dash.choices.let_support_export(on)
+        assert ('id="uqCsv"' in c.get("/").text) is there, (role, on)

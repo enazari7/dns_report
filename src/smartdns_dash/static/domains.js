@@ -65,7 +65,7 @@ function shownGroups(groups) {
   const find = DL.find, words = find.replace(/-/g, ' ');
   return groups.map((g) => {
     const rows = DL.offOnly ? g.rows.filter((r) => r.off) : g.rows;
-    const named = !!find && !!g.name && fold(groupWords(g.name)).includes(words);
+    const named = !!find && !!g.name && [groupWords(g.name), saidOf(g.name).en, saidOf(g.name).fa].some((n) => fold(n).includes(words));
     return { ...g, named, rows: !find || named ? rows
       : rows.filter((r) => r.suffix.includes(find) || fold(r.comment).includes(find)) };
   }).filter((g) => g.rows.length);
@@ -112,7 +112,8 @@ function dlGroup(g, i) {
   const n = DL.find || DL.offOnly ? g.rows.length : g.on || g.off;
   return `<section class="dl-g${g.name ? '' : ' none'}${open ? ' open' : ''}" data-group="${esc(g.name)}">
     <button class="dl-h" data-fold="${esc(g.name)}" aria-expanded="${open}" aria-controls="dlIn${i}">${chevron}
-      <bdi class="dl-name">${g.name ? found(groupWords(g.name), g.named ? DL.find.replace(/-/g, ' ') : '') : t('dl.none')}</bdi>
+      <bdi class="dl-name">${g.name ? found(groupWords(g.name), g.named ? DL.find.replace(/-/g, ' ') : '') : t('dl.none')}</bdi>${
+        groupCalled(g.name) ? `<bdi class="dl-called">${found(groupCalled(g.name), g.named ? DL.find : '')}</bdi>` : ''}
       ${said.join(' ')} <span class="dl-n">${num(n)}</span></button>
     <div class="dl-in" id="dlIn${i}">${open ? dlInside(g) : ''}</div></section>`;
 }
@@ -120,7 +121,7 @@ function dlFlat(rows) {
   return `${DL.pick ? `<div class="dl-tools">${pickAll(rows)}</div>` : ''}<table class="t"><thead><tr><th>#</th><th class="wide">${t('col.suffix')}</th><th>${t('dl.group')}</th>
     <th class="wide">${t('col.comment')}</th><th></th></tr></thead><tbody>${rows.map((r) => `<tr class="${r.off ? 'off' : ''}">
     <td>${r.lineno}</td><td class="name">${DL.pick ? `<label class="dl-pick">${pickBox(r)}<span>${found(r.suffix, DL.find)}</span></label>` : found(r.suffix, DL.find)}</td>
-    <td class="dl-of"><bdi>${found(groupWords(r.group || ''), DL.find.replace(/-/g, ' '))}</bdi></td>
+    <td class="dl-of"><bdi>${found(groupWords(r.group || ''), DL.find.replace(/-/g, ' '))}</bdi>${groupCalled(r.group) ? ` <bdi class="dl-called">${esc(groupCalled(r.group))}</bdi>` : ''}</td>
     <td class="name">${found(r.comment, DL.find)}</td>
     <td>${DL.pick ? (r.off ? `<span class="tag warn">${t('groups.off')}</span>` : '') : r.off ? `<button class="ghost" ${WRITES} data-en="${esc(r.suffix)}">${t('groups.enableOne')}</button>`
     : `<button class="ghost" ${WRITES} data-dis="${esc(r.suffix)}">${t('allow.disableBtn')}</button>`}</td></tr>`).join('')}</tbody></table>`;
@@ -162,7 +163,7 @@ function hintsHtml() {
   const said = [given && rest ? t('dl.suggestRest', { n: num(rest) }) : '', d.shared ? t('dl.suggestShared', { n: num(d.shared) }) : ''].filter(Boolean);
   return `<div class="dl-sub"><p class="meta">${t(given ? 'dl.suggestHow' : 'dl.suggestNone')}</p>${d.groups.map((g) => {
     const n = g.names.filter((x) => h.ticked.has(x.suffix)).length;
-    return `<fieldset class="dl-hint" data-into="${esc(g.group)}"><legend>${t('dl.suggestTo', { g: `<bdi>${esc(groupWords(g.group))}</bdi>` })}</legend>
+    return `<fieldset class="dl-hint" data-into="${esc(g.group)}"><legend>${t('dl.suggestTo', { g: groupName(g.group) })}</legend>
       <ul>${g.names.map((x) => `<li><label class="dl-pick"><input type="checkbox" data-hint="${esc(x.suffix)}"${h.ticked.has(x.suffix) ? ' checked' : ''}>
         <span class="dl-what"><bdi class="mono">${esc(x.suffix)}</bdi>${x.off ? ` <span class="tag warn">${t('groups.off')}</span>` : ''}
         <span class="dl-why">${x.why.map((w) => esc(msg(w))).join(LIST_COMMA())}</span></span></label></li>`).join('')}</ul>
@@ -311,7 +312,7 @@ function drawGroupChoice() {
   const box = $('addGroup'), was = box.value;
   if (ALLOW && !ALLOW.error) CHOICE = DL_GROUPS.filter((g) => g.name).map((g) => g.name);
   box.innerHTML = `<option value="">${t('dl.addNone')}</option><option value="${NEW_GROUP}">${t('dl.addNew')}</option>`
-    + CHOICE.map((g) => `<option value="${esc(g)}">${esc(ltr(groupWords(g)))}</option>`).join('');
+    + CHOICE.map((g) => `<option value="${esc(g)}">${esc(groupCalled(g) ? groupText(g) : ltr(groupWords(g)))}</option>`).join('');
   box.value = was === NEW_GROUP || CHOICE.includes(was) ? was : '';
   $('addGroupNew').classList.toggle('hidden', box.value !== NEW_GROUP);
   drawMoveChoice();
@@ -362,7 +363,7 @@ function drawMoveChoice() {
   if (READONLY) return;
   const box = $('dlTo'), was = box.value;
   box.innerHTML = `<option value="">${t('dl.moveWhere')}</option><option value="${NEW_GROUP}">${t('dl.addNew')}</option><option value="${OUT_OF}">${t('dl.moveOut')}</option>`
-    + CHOICE.map((g) => `<option value="${esc(g)}">${esc(ltr(groupWords(g)))}</option>`).join('');
+    + CHOICE.map((g) => `<option value="${esc(g)}">${esc(groupCalled(g) ? groupText(g) : ltr(groupWords(g)))}</option>`).join('');
   box.value = [NEW_GROUP, OUT_OF, ...CHOICE].includes(was) ? was : '';
   $('dlToNew').classList.toggle('hidden', box.value !== NEW_GROUP);
   drawPicked();
@@ -475,3 +476,4 @@ if (!READONLY) {
 document.addEventListener('sd:redraw', () => { renderAllow(); drawGroupChoice(); });
 renderAllow();
 drawGroupChoice();
+document.addEventListener('sd:said', () => { renderAllow(); drawGroupChoice(); });

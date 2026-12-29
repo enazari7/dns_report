@@ -399,7 +399,7 @@ class AppState:
         self._groups_at: tuple | None = None
         self.window = Window(self.groups.group)
         self.groups.regrouped = self.window.regrouped
-        self.groups.renamed = self._group_renamed
+        self.groups.moved = self._groups_moved
         self.lately = Lately(cfg.activity_dir)
         self._rate_warned = False
         self.first = FirstPage(self)
@@ -1406,15 +1406,21 @@ class AppState:
 
     def failing(self, minutes: float) -> dict:
         """The destinations that fail: those that hit the most clients
-        first, from a few connections on. And those that an admin has
-        hidden, with what became of them."""
+        first, from a few connections on, and only what failed for more than
+        one of them. And those that an admin has hidden, with what became of
+        them."""
         least = self.cfg.overview_failing_least
+        clients = self.cfg.overview_failing_clients
         rows, hits = self.names_in(minutes), self.window.failed()
         hidden = self.choices.hidden()
         of = {r["sni"]: r for r in rows}
         found = [{**r, "clients": len(hits.get(r["sni"], ()))} for r in rows
                  if r["problems"] and r["conns"] >= least
                  and r["sni"] not in hidden]
+        # Failures that nobody knows the client of may be of many.
+        enough = [r for r in found if r["clients"] >= clients or sum(
+            hits.get(r["sni"], {}).values()) < r["problems"]]
+        alone, found = len(found) - len(enough), enough
         found.sort(key=lambda r: (-r["clients"], -r["problems"], r["conns"],
                                   r["sni"]))
         gone = []
@@ -1426,7 +1432,8 @@ class AppState:
                          "works": r["conns"] >= least and
                          r["problems"] < games.AMBER * r["conns"]})
         return {"failing": found[:8], "failing_more": max(0, len(found) - 8),
-                "failing_least": least, "hidden": gone}
+                "failing_least": least, "failing_clients": clients,
+                "failing_alone": alone, "hidden": gone}
 
     def _findings(self, status: dict, rate: dict) -> list[alertmod.Finding]:
         """Everything that is wrong now, each thing once."""
@@ -1467,14 +1474,19 @@ class AppState:
                                                  "health:psn"))],
             self.cfg.health_role)
 
-    def _group_renamed(self, was: str, to: str) -> None:
+    def _groups_moved(self, moves: list[tuple[str, str, bool]]) -> None:
         try:
-            self.choices.group_moved(was, to)
+            self.choices.about.moved(moves)
         except (SettingsError, OSError, ValueError) as exc:
-            # A list that is read must not fail for it: only the kind of the
-            # group has to be said again.
-            print(f"the kind of the group {was} did not go with it to {to}: "
-                  f"{exc}", flush=True)
+            # A list that is read must not fail for it: only what the admins
+            # said of the group has to be said again.
+            print("what was said of a group did not go with it: "
+                  + ", ".join(f"{was} to {to}" for was, to, _ in moves)
+                  + f": {exc}", flush=True)
+
+    def said_version(self) -> str:
+        """Of what /api/groups/said answers."""
+        return f"{self.choices.file.stamp()}.{self.groups.version[:12]}"
 
     def _unusual_now(self) -> int:
         """How many addresses have unusual use that nobody said is known."""

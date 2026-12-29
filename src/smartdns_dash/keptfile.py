@@ -86,6 +86,11 @@ class KeptFile:
             self._stamp = stamp
             return self._data
 
+    def stamp(self) -> str:
+        """Another one when the file is another one."""
+        self.get()
+        return "-".join(f"{n:x}" for n in self._stamp or ())
+
     @contextlib.contextmanager
     def changing(self) -> Iterator[dict]:
         """`with changing() as data:` a copy to change; written when the

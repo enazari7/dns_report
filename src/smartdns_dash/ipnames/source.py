@@ -405,9 +405,11 @@ class Names:
             # One that ends while the pages are read moves the rest up by
             # one, and a row can be missed. Not twice.
             known, n, whole, note = w.open_ones(now), 0, 0, "partly"
+            why = None
             for reading in range(1, READINGS + 1):
-                n, came = self._read_list(source, it, w, reading)
-                if not came:
+                n, not_whole = self._read_list(source, it, w, reading)
+                if not_whole:
+                    why = not_whole
                     continue
                 if n < known and (n == 0 or known >= FEW and n < known / 2):
                     note = "short"
@@ -421,6 +423,7 @@ class Names:
                     break
             state["list"] = {
                 "ts": now, "n": n, "note": note, "closed": closed,
+                **({"why": why} if note == "partly" and why else {}),
                 "whole": (state.get("list") or {}).get("whole", 0)
                 if note else now}
         except Trouble as exc:
@@ -429,18 +432,24 @@ class Names:
             state["list_at"] = now - LIST_EVERY_S + WAIT_MOST_S
 
     def _read_list(self, source: adapter.IpAssignmentsV1, it: dict,
-                   w: table.Writer, reading: int) -> tuple[int, bool]:
-        """(How many different ones, did every page come whole and do they
-        fit the total)."""
-        total, page_no, seen, whole = None, 1, 0, True
+                   w: table.Writer, reading: int) -> tuple[int, Msg | None]:
+        """(How many different ones, why it did not come whole): every page
+        has to fit, and all of them the total."""
+        total, page_no, seen, moved = None, 1, 0, False
+        # `twice`: the same row twice on one page. One answer is of one
+        # moment, so the other system has it twice, and none is missing; on
+        # two pages it may stand for one that slipped through.
+        twice = unfit = ended = 0
         while True:
             page = source.current(page_no, MORE_ROWS)
             self._still(it)
             w.put(page.rows, reading=reading)
             seen += len(page.rows) + page.skipped
-            whole = whole and not page.skipped and (
-                total in (None, page.total)) and all(
-                r.end is None for r in page.rows)
+            twice += len(page.rows) - len(
+                {(r.ip, r.start, r.ref, r.user) for r in page.rows})
+            unfit += page.skipped
+            ended += sum(r.end is not None for r in page.rows)
+            moved = moved or total not in (None, page.total)
             total = page.total
             if total > MOST_LISTED:
                 raise Trouble(
@@ -454,7 +463,22 @@ class Names:
                 break
             page_no += 1
         n = w.listed(reading)
-        return n, whole and n == total
+        if not (moved or unfit or ended) and n + twice == total:
+            return n, None
+        en, fa = "", ""
+        if unfit:
+            en += f" {unfit} rows do not fit."
+            fa += f" {i18n.fa(unfit)} ردیف جور نیست."
+        if ended:
+            en += f" {ended} of them have an end."
+            fa += f" {i18n.fa(ended)} تای آن‌ها پایان دارد."
+        return n, M(
+            "The last list of open assignments did not come whole, or changed "
+            f"meanwhile: it says that there are {total}, and {n} different "
+            f"ones came.{en} Nothing was closed because of it.",
+            "آخرین فهرست تخصیص‌های باز کامل نیامد یا در همان حین عوض شد: "
+            f"می‌گوید {i18n.fa(total)} تا هست، و {i18n.fa(n)} تای متفاوت آمد."
+            f"{fa} به‌خاطرش چیزی بسته نشد.")
 
 
 class _Gone(Exception):

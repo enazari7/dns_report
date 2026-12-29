@@ -99,6 +99,9 @@ def days(base: str, t0: int, t1: int, whom: Whom | None = None,
         except sqlite3.Error:
             continue
         try:
+            # One state of the file for all that is read of it: an address
+            # that the recorder writes in between has no number here.
+            db.execute("BEGIN")
             yield Day(db, start, whom), asked.hours_in(
                 db, max(first, start), min(last, start + 23))
         except store.ERRORS:

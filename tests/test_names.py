@@ -549,7 +549,42 @@ def test_a_list_that_does_not_fit_its_total_closes_nothing(names, panel):
     panel.answers["current"] = {"items": [panel.log[1]], "total": 2}
     names.go(T0 + 1800)
     assert spans(names)[0][2] is None
-    assert names.view()["list"]["note"] == "partly"
+    said = names.view()["list"]
+    assert said["note"] == "partly"
+    # And why, with its figures: without them nobody can tell what to repair.
+    assert "there are 2, and 1 different" in said["why"]["en"]
+
+
+def test_a_row_that_the_list_has_twice_makes_it_no_less_whole(names, panel):
+    """On one page, that is in one answer: nobody is missing for it. The
+    list would else be "partly" for as long as the two are open."""
+    panel.give(A, "ali", T0 - 7200)
+    panel.give(B, "sara", T0 - 7200)
+    names.go()
+    row = panel.log[1]
+    panel.listed = [row, row]
+    names.go(T0 + 1800)
+    assert names.view()["list"]["note"] == ""
+    assert spans(names)[0][2] == T0             # ali's has ended
+    # On two pages it can stand for one that slipped through between them.
+    panel.listed, panel.per_page = [row, row], 1
+    names.go(T0 + 3600)
+    said = names.view()["list"]
+    assert said["note"] == "partly" and "are 2, and 1" in said["why"]["en"]
+
+
+def test_a_start_of_the_service_does_not_ask_for_the_list_sooner(
+        cfg, names, panel):
+    """An update restarts it: what was read last, and how it came, is
+    known afterwards, too, and the next list is due when it was."""
+    panel.give(A, "ali", T0 - 7200)
+    names.go()
+    again = source.Names(cfg, panel.ask)
+    panel.asked.clear()
+    again._round(again.on(), T0 + 600)
+    assert lists(panel) == [] and again.view()["list"]["note"] == ""
+    again._round(again.on(), T0 + 1800)
+    assert len(lists(panel)) == 1 and again.view()["list"]["note"] == ""
 
 
 def test_a_list_with_a_row_that_does_not_fit_closes_nothing(names, panel):

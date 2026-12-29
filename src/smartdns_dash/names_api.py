@@ -81,8 +81,14 @@ def whose(names: Names, role: str, user: str, t0: int, t1: int
 
 def whom(names: Names, role: str) -> Whom | None:
     """For lists that count users: None while they count addresses."""
-    how = brief(names, role)
-    return whom_known(names) if how and how["first"] else None
+    return whom_or_none(names) if brief(names, role) else None
+
+
+def whom_or_none(names: Names) -> Whom | None:
+    """For what is counted for nobody in particular: users if they are
+    known, else addresses."""
+    return whom_known(names) if names.on() and names.brief()["first"] \
+        else None
 
 
 def whom_known(names: Names) -> Whom:

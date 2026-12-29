@@ -14,6 +14,7 @@ from smartdns_dash.activity import compare, lately
 from smartdns_dash.config import ConfigError, load
 from smartdns_dash.sources import domains as dom
 from smartdns_dash.state import AppState
+from smartdns_dash.store import Store
 from smartdns_dash.window import MOST_PAIRS, NO_NAME, Window
 
 NOW = 1_800_000_010.0
@@ -163,7 +164,8 @@ def test_a_start_reads_the_end_of_a_long_log(deployment, cfg):
 # the tiles
 # --------------------------------------------------------------------------
 
-def tiles(tmp_path, records, hidden=(), least=20, limit=0.25, who=str):
+def tiles(tmp_path, records, hidden=(), least=20, limit=0.25, who=str,
+          clients=2):
     g = grouped(tmp_path)
     w = Window(g.group)
     w.add(records, NOW)
@@ -175,7 +177,7 @@ def tiles(tmp_path, records, hidden=(), least=20, limit=0.25, who=str):
             e[1] += r["problem"]
     return games.tiles(
         [{"sni": n, "conns": c, "problems": p} for n, (c, p) in names.items()],
-        g, w, hidden, who, least, limit, NOW)
+        g, w, hidden, who, least, limit, NOW, clients=clients)
 
 
 def test_a_group_whose_every_client_fails_is_red_and_first(tmp_path):
@@ -193,16 +195,48 @@ def test_one_broken_client_makes_no_group_red(tmp_path):
     broken = [conn(client=client_ip(99), problem=True, ts=NOW)] * 60
     t, = tiles(tmp_path, fine + broken)
     assert t["problems"] / t["conns"] > .6
-    assert (t["level"], t["failed_users"]) == ("warn", 1)
+    assert (t["level"], t["failed_users"]) == ("one", 1)     # nor amber
     # Nor if it is the only one that came at all.
     t, = tiles(tmp_path, broken)
-    assert t["level"] == "warn"
+    assert t["level"] == "one"
     # Nor one user with two addresses.
     two = [conn(client=client_ip(98 + n % 2), problem=True, ts=NOW)
            for n in range(60)]
     assert tiles(tmp_path, fine + two)[0]["level"] == "bad"
     t, = tiles(tmp_path, fine + two, who=lambda ip: "ada" if ip in (
         client_ip(98), client_ip(99)) else ip)
+    assert (t["level"], t["failed_users"]) == ("one", 1)
+
+
+@pytest.mark.parametrize("hit,clients,level", [
+    (1, 2, "one"), (2, 2, "warn"), (2, 3, "one"), (3, 3, "warn"),
+    (1, 1, "warn")])
+def test_amber_needs_failures_of_so_many_clients(tmp_path, hit, clients,
+                                                 level):
+    """27 connections of one user, 1.17.0. How many it takes is in the
+    config."""
+    fine = [conn(client=client_ip(n % 10), ts=NOW) for n in range(60)]
+    bad = [conn(client=client_ip(90 + n), problem=True, ts=NOW)
+           for n in range(hit) for _ in range(6 // hit)]
+    t, = tiles(tmp_path, fine + bad, clients=clients)
+    assert (t["level"], t["failed_users"]) == (level, hit)
+
+
+def test_red_needs_as_many_clients_as_amber(tmp_path):
+    bad = [conn(client=client_ip(n % 2), problem=True, ts=NOW)
+           for n in range(40)]
+    assert tiles(tmp_path, bad)[0]["level"] == "bad"
+    assert tiles(tmp_path, bad, clients=3)[0]["level"] == "one"
+
+
+def test_failures_of_nobody_knows_whom_may_be_of_many(tmp_path):
+    """After a start, or in an outage with more of them than are counted:
+    the history has the failures, the window not whose they were."""
+    g = grouped(tmp_path)
+    w = Window(g.group)
+    w.add([conn(problem=True, ts=NOW)], NOW)
+    t, = games.tiles([{"sni": "shooter.example", "conns": 100,
+                       "problems": 9}], g, w, (), str, 20, .25, NOW)
     assert (t["level"], t["failed_users"]) == ("warn", 1)
 
 
@@ -333,6 +367,54 @@ def test_the_recorder_writes_nothing_while_no_page_is_open(tmp_path):
     assert lately.Reader(str(tmp_path)).read(NOW + 1000) is None
 
 
+def test_a_clock_that_is_set_back_leaves_no_wrong_numbers(tmp_path):
+    r = lately.Lately(str(tmp_path))
+    lately.Reader(str(tmp_path)).ask()
+    for n in range(8):
+        r.note({"192.0.2.1": 1000}, NOW + 60 * n)
+    for n in range(1, 4):           # and it is an hour earlier
+        r.note({"192.0.2.2": 1000}, NOW - 3600 + 60 * n)
+    os.utime(tmp_path / lately.ASKED, (NOW - 3420, NOW - 3420))
+    assert r.write(NOW - 3420)
+    got = lately.Reader(str(tmp_path)).read(NOW - 3420)
+    assert got["ips"] == ["192.0.2.2"]
+    assert (got["answers"], got["seconds"]) == (3000, 120)
+    w = Window(str)
+    w.add([conn(client="192.0.2.1", ts=NOW), conn(client="192.0.2.2",
+                                                  ts=NOW)], NOW)
+    w.add([conn(client="192.0.2.2", ts=NOW - 3600)], NOW - 3600)
+    assert w.active(NOW - 3600) == {"192.0.2.2"}
+    # By ten minutes: the steps are all there still.
+    w = Window(str)
+    for ts in (NOW - 600, NOW):
+        w.add([conn(client="192.0.2.1", ts=ts)], NOW)
+    w.add([conn(client="192.0.2.1", ts=NOW - 599)], NOW - 599)
+    assert w.active(NOW - 598) == {"192.0.2.1"}
+
+
+@pytest.mark.parametrize("into", [5, 60, 150, 299])
+def test_steady_traffic_is_no_change(tmp_path, monkeypatch, into):
+    """The step of five minutes that has just begun is compared with as
+    much of the one an hour ago, and not with all of it."""
+    s = Store(str(tmp_path / "h.db"))
+    step = NOW // 300 * 300
+    s._conn.executemany(
+        "INSERT INTO traffic(bucket, client_ip, conns, problems, unused) "
+        "VALUES (?, '192.0.2.1', ?, ?, 0)",
+        [(step - 300 * n, 300 if n else into, 30 if n else into // 10)
+         for n in range(20)])
+    s._conn.execute("INSERT INTO sni_traffic(bucket, sni, conns, problems) "
+                    "VALUES (?, 'hidden.example', 60, 0)", (step - 3600,))
+    s._conn.commit()
+    monkeypatch.setattr("smartdns_dash.store.time.time", lambda: step + into)
+    now, was = s.problem_rate(15), s.problem_rate(15, (), 3600)
+    assert now["conns"] == was["conns"] == 900 + into
+    assert abs(now["problems"] - was["problems"]) <= 1
+    less = s.problem_rate(15, ("hidden.example",), 3600)["conns"]
+    assert less == was["conns"] - round(60 * into / 300)
+    s.close()
+
+
 def test_support_and_a_viewer_are_not_told_who_hid_a_destination(
         grouped_list, quiet, viewer_client):
     state = viewer_client.app.state.dash
@@ -354,10 +436,29 @@ def test_one_of_two_is_no_news_and_the_most_clients_come_first(
     told(state, [conn("rare.example", problem=n < 1) for n in range(2)]
          + [conn("one.example", client_ip(0), True) for _ in range(9)]
          + [conn("many.example", client_ip(n), True) for n in range(5)])
+    def failing():
+        got = client.get("/api/overview").json()
+        return got["failing_alone"], [(r["sni"], r["clients"], r["problems"])
+                                      for r in got["failing"]]
+    assert client.get("/api/overview").json()["failing_least"] == 5
+    # What failed for one client only is counted, and not in the list.
+    assert failing() == (1, [("many.example", 5, 5)])
+    state.cfg.overview_failing_clients = 6
+    assert failing() == (2, [])
+    state.cfg.overview_failing_clients = 1
+    assert failing() == (0, [("many.example", 5, 5), ("one.example", 1, 9)])
+
+
+def test_a_destination_whose_clients_are_not_known_is_not_left_out(
+        grouped_list, quiet, client):
+    """The history has its failures, and the window was not counting yet."""
+    state = client.app.state.dash
+    told(state, [conn("one.example", client_ip(0), True) for _ in range(9)])
+    assert client.get("/api/overview").json()["failing_alone"] == 1
+    state.window = Window(state.groups.group)
     got = client.get("/api/overview").json()
-    assert got["failing_least"] == 5
-    assert [(r["sni"], r["clients"], r["problems"]) for r in got["failing"]
-            ] == [("many.example", 5, 5), ("one.example", 1, 9)]
+    assert got["failing_alone"] == 0
+    assert [r["sni"] for r in got["failing"]] == ["one.example"]
 
 
 def test_a_hidden_destination_leaves_the_list_and_the_rate_and_comes_back(
@@ -379,7 +480,7 @@ def test_a_hidden_destination_leaves_the_list_and_the_rate_and_comes_back(
             hidden["works"]) == ("dead.example", "admin", 30, 30, False)
     assert time.time() - hidden["at"] < 60
     # Against an hour ago without it, then as well.
-    ago = int(time.time()) - 3700
+    ago = int(time.time()) - 4000   # not in the step that has just begun
     state.store.add_traffic([conn("dead.example", ts=ago)] * 500
                             + [conn(ts=ago)] * 10)
     state.first.clear()
