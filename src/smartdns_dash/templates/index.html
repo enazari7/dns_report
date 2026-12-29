@@ -73,7 +73,16 @@
 <div id="shade" class="shade"></div>
 
 <div class="page">
-  {% include "_search.html" %}
+  <div class="topline">
+    {% include "_search.html" %}
+    {# One window for all charts of the Overview, and only there (style.css). #}
+    <span class="seg hours" role="group" data-i18n-title="ov.hours">
+      <button class="hour" data-h="1" data-i18n="win.h1"></button>
+      <button class="hour" data-h="6" data-i18n="win.h6"></button>
+      <button class="hour" data-h="24" data-i18n="win.h24"></button>
+      <button class="hour" data-h="168" data-i18n="win.d7"></button>
+    </span>
+  </div>
   <div id="linkBanner" class="banner hidden" role="alert"></div>
   <div id="newBanner" class="banner note hidden" role="status"></div>
   <div id="trialBanner" class="banner hidden"></div>
@@ -111,16 +120,15 @@
   <main>
     <section class="panel active" id="tab-overview">
       <div class="board">
-        {% macro hours() %}<span class="seg hours" role="group" data-i18n-title="ov.hours">
-              <button class="hour" data-h="1" data-i18n="win.h1"></button>
-              <button class="hour" data-h="6" data-i18n="win.h6"></button>
-              <button class="hour" data-h="24" data-i18n="win.h24"></button>
-              <button class="hour" data-h="168" data-i18n="win.d7"></button>
-            </span>{% endmacro %}
         <div class="pane p-ping">
-          <h2><span data-i18n="pg.title"></span> <span class="meta"><span data-i18n="pg.sub"></span><span id="pgEveryNote"></span></span>
-            {{ hours() }}</h2>
+          <h2><span data-i18n="pg.title"></span> <span class="meta"><span class="win-now"></span> · <span data-i18n="pg.sub"></span><span id="pgEveryNote"></span></span></h2>
           <div id="ovPing"></div>
+          <div class="legend pg-legend" id="pgLegend"><span><i class="sw pg-b-ok"></i><span data-i18n="pg.normal"></span></span>
+              <span><i class="sw pg-b-warn"></i><span data-i18n="hc.warn"></span></span>
+              <span><i class="sw pg-b-bad"></i><span data-i18n="pg.critical"></span></span>
+              <span><i class="sw pg-k-loss"></i><span data-i18n="pg.lostKey"></span></span>
+              <span><i class="sw pg-k-range"></i><span data-i18n="pg.range"></span></span>
+              <span id="pgPauseKey" class="hidden"><i class="sw sw-pause"></i><span data-i18n="ch.pause"></span></span></div>
         </div>
         <div class="pane p-fail">
           <h2 id="ovNowTitle" data-i18n="ov.now"></h2>
@@ -141,12 +149,11 @@
           <div id="ovGame" class="hidden"></div>
         </div>
         <div class="pane p-chart">
-          <h2><span data-i18n="ov.trafficTitle"></span> <span class="meta" data-i18n="ov.volume"></span>
-            {{ hours() }}</h2>
+          <h2><span data-i18n="ov.trafficTitle"></span> <span class="meta"><span class="win-now"></span> · <span data-i18n="ov.volume"></span></span></h2>
           <div id="ovChart"></div>
         </div>
         <div class="pane p-net">
-          <h2><span data-i18n="net.title"></span> <span id="netRange" class="meta"></span></h2>
+          <h2><span data-i18n="net.title"></span> <span class="meta win-now"></span></h2>
           <div id="ovNet"></div>
         </div>
         <div class="pane p-feed">

@@ -37,8 +37,9 @@ cannot sign in, and can again after the next update. Hidden destinations count a
 - "Destinations that fail" lists a name from 5 connections on, those that hit the most clients first.
 - The warning of failed connections ends only when the share is well below the limit
   (`problem_ends`), so it does not come and go.
-- Overview has room for more: network quality is one line for each target, with its details in
-  the hover text; the two lines about logs in the components are one, and "User names" stands there where names are set up.
+- **One time window for the Overview**, beside the search box, sets network quality, traffic and
+  network speed together, where two controls did before. The browser remembers it now.
+- In the components of the Overview the two lines about logs are one, and "User names" stands there where names are set up.
 
 ## [1.14.1]
 

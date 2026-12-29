@@ -86,7 +86,9 @@ the server, all three become "unknown" instead of staying green. The small contr
 states stand at the top of the page, and the controls in the menu.
 
 A **search box** is at the top of every panel: type a user, an address or a domain
-(`/` puts the cursor there) and Enter opens it.
+(`/` puts the cursor there) and Enter opens it. Beside it, on the Overview, stands one
+time window (1 hour to 7 days) for all of its charts: network quality, traffic and
+network speed. The browser remembers it.
 
 A **staleness banner** appears when needed. sniproxy reads its config only at
 startup, so a regenerate-without-restart leaves the stale routing table live in
@@ -259,14 +261,14 @@ address did at a time, nothing more.
 Up to three places this server pings all the time (since 1.9.0): the exit of a
 tunnel, an upstream DNS server, a game server. Set them in **Settings →
 Network quality**; until then nothing is pinged. Each has its own limits, and a
-lane of its own above Traffic on the Overview: green, yellow or orange by
+lane of its own on the Overview: green, yellow or orange by
 latency, red where packets were lost.
 
 A packet every 10 seconds to each (5 to 60 can be set), ICMP or a TCP connect,
 from the address you choose if the server has several. It costs the dashboard
 about 13 seconds of CPU time and 0.1 MB of disk a day for three targets.
 
-Beside it, **Network speed** (since 1.9.8) shows what the server's network cards
+**Network speed** (since 1.9.8), beside Traffic, shows what the server's network cards
 receive and send, in megabits per second. Rates are always in Mb/s; amounts of data
 are in KB, MB or GB.
 

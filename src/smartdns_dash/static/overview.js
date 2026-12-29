@@ -16,7 +16,9 @@ let OV_AT = 0;
 let OV_ERROR = '';          // why the last answer did not come
 let OV_TRAFFIC = null;
 let OV_TRAFFIC_ERROR = '';
-let OV_HOURS = 6;
+/* The time window of all charts of the Overview; this browser remembers it. */
+const OV_WINDOWS = { 1: 'win.h1', 6: 'win.h6', 24: 'win.h24', 168: 'win.d7' };
+let OV_HOURS = Object.keys(OV_WINDOWS).includes(prefs.get('sd_hours')) ? +prefs.get('sd_hours') : 6;
 
 async function loadOverview() {
   const current = asking('overview');
@@ -444,7 +446,6 @@ function netTable() {
 
 function drawNet() {
   const el = $('ovNet');
-  $('netRange').textContent = t({ 1: 'win.h1', 6: 'win.h6', 24: 'win.h24', 168: 'win.d7' }[OV_HOURS]);
   /* Neither data nor an error of another range under the one that is chosen. */
   if (!NET || (NET_ERROR && NET.hours !== OV_HOURS)) {
     patch(el, stateHtml(NET_ERROR ? 'error' : 'loading', NET_ERROR, 9));
@@ -470,7 +471,9 @@ document.addEventListener('sd:tab', (e) => {
   if (Date.now() - NET_AT >= 60000) netNow(); else drawNet();
 });
 
+/** The chosen window, in the control and in the title of each chart. */
 function showHours() {
+  document.querySelectorAll('.win-now').forEach((el) => { el.textContent = t(OV_WINDOWS[OV_HOURS]); });
   document.querySelectorAll('.hour').forEach((b) => {
     b.classList.toggle('active', +b.dataset.h === OV_HOURS);
     b.setAttribute('aria-pressed', String(+b.dataset.h === OV_HOURS));
@@ -543,11 +546,12 @@ document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-go]');
   if (b) showTab(b.dataset.go);
 });
-/* One range for the ping charts, the network's speed and the Traffic chart,
-   whichever of the two switches is pressed. Without the history there is no
-   Traffic chart, and the ping charts are drawn again all the same. */
+/* One range for the ping lanes, the network's speed and the Traffic chart, set
+   beside the search box. Without the history there is no Traffic chart, and
+   the lanes are drawn again all the same. */
 document.querySelectorAll('.hour').forEach((b) => b.addEventListener('click', () => {
   OV_HOURS = +b.dataset.h;
+  prefs.set('sd_hours', String(OV_HOURS));
   OV_TRAFFIC_ERROR = '';
   /* Not at once: an answer that comes soon changes the chart in place. */
   if (HISTORY_ENABLED) setTimeout(() => { if (OV_TRAFFIC && OV_TRAFFIC.hours !== OV_HOURS) drawOvTraffic(); }, 300);

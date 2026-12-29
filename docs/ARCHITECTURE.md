@@ -753,6 +753,9 @@ counting itself.
   rate and its warning. They stay in the history, in Traffic and in Logs.
 - **Only this user, or everybody?** (`activity/compare.py`) takes this user's connections from
   what the search has read, and everybody's from the history, in whole steps of five minutes.
+- **One time window** (`OV_HOURS` in `static/overview.js`) for network quality, traffic, the
+  busiest clients and network speed, set beside the search box and kept in the browser. The
+  numbers, the games and the failing destinations are always of the last minutes.
 
 ### Network quality (since 1.9.0)
 
