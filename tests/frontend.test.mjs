@@ -6656,12 +6656,12 @@ test('unusual use: the evidence in numbers, and only an admin can leave an addre
     assert.deepEqual(asked.map((r) => r.path), ['/api/unusual'], 'without names nobody is unknown');
     await asked[0].reply(unusual());
     const html = p.$('uuNow').innerHTML;
-    assert.match(inWords(html), /A flood 192\.0\.2\.7 .*758 queries a minute \(limit 600\); the others ask 11 on average/);
+    assert.match(inWords(html), /A flood 192\.0\.2\.7 .*758 queries a minute \(limit 600\); 95 of 100 addresses ask 11 or fewer/);
     assert.match(inWords(html), /90 different names a minute that do not exist \(limit 50\), 97% of its queries, under &lt;b&gt;\.example/);
     assert.equal(/data-uu-know/.test(html), role === 'operator', role);
     assert.equal(/data-uu-forget/.test(p.$('uuKnown').innerHTML), role === 'operator', role);
     assert.match(inWords(p.$('uuKnown').innerHTML), /192\.0\.2\.30 .*by ada, .*now: Queries for large answers/);
-    assert.match(inWords(p.$('uuLimits').innerHTML), /600 queries a minute or more, and 10 times what the others ask, for 5 minutes/);
+    assert.match(inWords(p.$('uuLimits').innerHTML), /600 queries a minute or more, and 10 times what 95 of 100 addresses stay under, for 5 minutes/);
   }
   const p = openPage({ body: { role: 'operator' } });
   p.run("TAB = 'unusual'; LANG = 'en'; UU = " + JSON.stringify(unusual({ on: [], fresh: false, at: null })) + '; drawUnusual()');
