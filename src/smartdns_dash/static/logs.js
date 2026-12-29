@@ -1321,6 +1321,11 @@
       : whoFirst() ? whoCell(res.ip, res.t0, upTo(res)) : mono(res.ip);
     const was = !res.user ? whoList(res.ip, res.t0, upTo(res)) : res.ips.length ? `<div class="who-all"><span class="meta">${t('lg.userIps')}</span>${
       res.ips.map((ip) => `<span class="who-line">${whoIp(ip)}</span>`).join('')}</div>` : '';
+    /* The first question of every complaint, before the details. */
+    o.push(compared(res.compare, !!res.user));
+    if ((res.games || []).length) {
+      o.push(`<div class="card"><h2>${t('lg.c.games')}</h2><div class="games">${res.games.map((g) => gameTile(g)).join('')}</div></div>`);
+    }
     o.push(`<div class="card"><h2>${t('lg.c.found')} <span class="meta">${about} · ${range}</span>
       <span class="btn-line end">${STANDALONE ? '' : `<button class="ghost" data-lg-watch="${esc(of)}">${t('lg.watch')}</button>`}
       ${res.user ? `<button class="ghost" data-lg-user="${esc(res.user)}">${t('lg.profileUser')}</button>` : `<button class="ghost" data-lg-ip="${esc(res.ip)}">${t('lg.profile')}</button>`}
@@ -1334,10 +1339,6 @@
           ${!res.around.before && !res.around.after && !(res.around.warnings || []).length ? `<span class="meta">${t('lg.c.notToday')}</span>` : ''}</div>` : ''}
         ${f.names ? foundNames(f.names) : ''}
         </div></div>`).join('')}</div>`);
-    o.push(compared(res.compare, !!res.user));
-    if ((res.games || []).length) {
-      o.push(`<div class="card"><h2>${t('lg.c.games')}</h2><div class="games">${res.games.map((g) => gameTile(g)).join('')}</div></div>`);
-    }
     if (res.dots.length) {
       o.push(tiles([
         [t('lg.t.dns'), num(res.totals.dns), t('lg.t.ours', { n: num(res.totals.ours) })],

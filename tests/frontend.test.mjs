@@ -6533,4 +6533,6 @@ test('a complaint says at once whether it is only this user', async () => {
   /* And the games of this one user, with their colour. */
   const games = await said(compareOf([40, 24], [1900, 38], 'only'), { games: [{ group: 'shooter', conns: 40, problems: 24, level: 'bad' }] });
   assert.match(games, /shooter/);
+  /* Both before what the log says in detail. */
+  assert.ok(games.indexOf('60% of 40') < games.indexOf('shooter') && games.indexOf('shooter') < games.indexOf('What the log says'), games);
 });
