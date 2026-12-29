@@ -1481,7 +1481,7 @@ table.t tr.problem.fresh td { animation-name: settle; }
   body:not(.login-body, .activity-page) { grid-template-columns: 224px minmax(0, 1fr); }
   .pane { padding-block: 10px 11px; }
 }
-@media (min-width: 821px) and (max-width: 1400px) { .num-card b { font-size: 15px; } .num-change { font-size: 10px; } }
+@media (min-width: 821px) and (max-width: 1400px) { .num-card { padding-inline: 6px; } .num-label { letter-spacing: -.02em; } .num-card b { font-size: 15px; } .num-change { font-size: 10px; } }
 /* A low screen: the menu, the numbers and the states without scrolling. */
 @media (min-width: 821px) and (max-height: 860px) {
   .side-head { padding: 10px 6px 6px; }
