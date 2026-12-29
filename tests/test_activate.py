@@ -20,13 +20,17 @@ WORD = activation.TARGET
 
 
 @pytest.fixture
-def box(client, deployment, monkeypatch, tmp_path):
+def box(cfg, request, deployment, monkeypatch, tmp_path):
     """The dashboard on a server whose services started at `started` (None:
     does not run). `failing`: units that do not start. `script`: what the
     update script does here, instead of writing the table."""
-    state, table = client.app.state.dash, tmp_path / "domains.proxy"
-    cfg = state.cfg
+    table = tmp_path / "domains.proxy"
+    # Before the app starts: its first look would know of one service only,
+    # and takes the mark of the other away.
     cfg.restart, cfg.generated_proxy = ["sniproxy", "dnsdist"], str(table)
+    client = request.getfixturevalue("client")
+    state = client.app.state.dash
+    assert state.cfg is cfg
     b = SimpleNamespace(
         ran=[], failing=set(), rc=0, state=state, client=client, cfg=cfg,
         table=table, started={"sniproxy": 5000.0, "dnsdist": 5000.0},
