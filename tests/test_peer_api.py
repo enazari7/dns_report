@@ -23,7 +23,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from smartdns_dash import firewall, i18n, identity, peerapi, settings
+from smartdns_dash import (
+    firewall,
+    i18n,
+    identity,
+    neighbour,
+    peerapi,
+    settings,
+)
 from smartdns_dash.config import load
 from smartdns_dash.sources import domains
 from smartdns_dash.sources import peer as peermod
@@ -2323,3 +2330,57 @@ def test_pairing_opens_ufw_for_the_other_server_on_both(two):
         assert r.status_code == 200, r.text
         assert not [r for r in two.ufw[side.port].rules
                     if r[2] == firewall.PEER_COMMENT]
+
+
+# --------------------------------------------------------------------------
+# how the way out of each is (1.18.0)
+# --------------------------------------------------------------------------
+
+def test_each_says_how_its_way_out_is(paired):
+    """Through the real routes: what ALPHA says is with BRAVO, signed, and
+    BRAVO's own state comes back in the answer."""
+    a, b = paired.a.state, paired.b.state
+    for side in (paired.a, paired.b):
+        r = side.client.post("/api/settings/neighbour/set", headers=side.h,
+                             json={"host": "10.20.0.2", "port": 9443,
+                                   "name": "NEAR"})
+        assert r.status_code == 200, r.text
+        assert side.state.neighbour.talks()
+    began = time.time() - 40
+    b.way.last = (began - 5000, began - 4000)
+    a.way.down = began
+    assert a.neighbour.talk(), a.neighbour.talk_error
+    assert (("POST", peerapi.PREFIX + "way")) in paired.net.sent
+    assert b.neighbour.other["down"] == pytest.approx(began)
+    assert a.neighbour.other["last"] == pytest.approx(b.way.last)
+    b.way.last = None
+    b.neighbour._down_at -= neighbour.SURE_S
+    assert [f.fingerprint for f in b.neighbour.findings()
+            if f.fingerprint == "neighbour:way"]
+    # The same again is not news; open again is.
+    assert a.neighbour.talk()
+    a.way.down = None
+    assert a.neighbour.talk()
+    said = [r["detail"] for r in _audit(paired.b) if r["action"] == "peer:way"]
+    assert [d.rpartition(" is ")[2] for d in said] == ["open again", "down"]
+    assert not [f for f in b.neighbour.findings()
+                if f.fingerprint == "neighbour:way"]
+
+
+def test_the_way_is_heard_from_the_pair_only(paired):
+    path = peerapi.PREFIX + "way"
+    body = json.dumps({"down": time.time()}).encode()
+    r = paired.a.client.post(path, content=body, headers=_signed(
+        "0" * 64, "POST", path, body))
+    assert r.status_code in (401, 403)
+    r = paired.a.client.post(path, content=body, headers=paired.a.h)
+    assert r.status_code in (401, 403)
+    assert paired.a.state.neighbour.other is None
+    # Anything else than what is expected of it is nothing.
+    odd = b'{"down": "x", "last": [1], "exit": "<b>", "tells": 1}'
+    r = paired.a.client.post(path, content=odd, headers=_signed(
+        paired.secret, "POST", path, odd))
+    assert r.status_code == 200
+    other = paired.a.state.neighbour.other
+    assert (other["down"], other["last"], other["exit"], other["tells"]) == (
+        None, None, "", False)

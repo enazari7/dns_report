@@ -30,6 +30,7 @@ NO_CSRF = {
     ("POST", "/api/peer/v1/hello"),
     ("POST", "/api/peer/v1/apply"),
     ("POST", "/api/peer/v1/event"),
+    ("POST", "/api/peer/v1/way"),
     ("POST", "/api/peer/v1/moved"),
     # Another system: a token, and a session counts for nothing
     # (test_api_v1.py).
@@ -389,6 +390,17 @@ READS_FIELDS = {
     "/api/settings/webhook/set": {"url": TEXT, "pin": TEXT},
     **{f"/api/settings/webhook/{what}": {}
        for what in ("secret", "test", "remove")},
+    "/api/settings/telegram/set": {
+        "token": TEXT, "chat": (str, int), "topic": (str, int),
+        "critical": (str, int), "kinds": (dict,), "on": YES},
+    "/api/settings/telegram/how": {
+        "lang": TEXT, "zone": TEXT, "link": TEXT, "quiet": (dict,),
+        "grades": (dict,)},
+    "/api/settings/neighbour/set": {"host": TEXT, "port": (int, str),
+                                    "name": TEXT},
+    **{f"/api/settings/{what}": {}
+       for what in ("telegram/test", "telegram/remove", "neighbour/test",
+                    "neighbour/remove")},
     "/api/names/at": {"asks": LIST},
     "/api/names/find": {"user": TEXT, "days": NUMBER},
     "/api/names/traffic": {"user": TEXT, "hours": NUMBER},

@@ -134,6 +134,8 @@ class Config:
     alerts_problem_clients: int = 3
     alerts_problem_names: int = 2
     alerts_min_severity: str = "warning"
+    # A warning goes to Telegram when it has lasted so many minutes.
+    alerts_warn_after: float = 3
     alerts_restarts: int = 3
     alerts_webhook_url: str = ""
     alerts_webhook_template: str = ""
@@ -615,6 +617,7 @@ def load(path: str | None = None) -> Config:
     c.alerts_problem_names = gi("alerts", "problem_names",
                                 c.alerts_problem_names)
     c.alerts_min_severity = g("alerts", "min_severity", c.alerts_min_severity)
+    c.alerts_warn_after = gf("alerts", "warn_after", c.alerts_warn_after)
     c.alerts_restarts = gi("alerts", "restarts_per_hour", c.alerts_restarts)
     c.alerts_webhook_url = g("alerts", "webhook_url", "")
     c.alerts_webhook_template = g("alerts", "webhook_template", "")
@@ -840,6 +843,8 @@ def _validate(c: Config) -> None:
     if not FEED_RING_MIN <= c.feed_ring <= FEED_RING_MAX:
         problems.append(f"[poll] feed_ring must be {FEED_RING_MIN} to "
                         f"{FEED_RING_MAX} rows.")
+    if not 0 <= c.alerts_warn_after <= 120:
+        problems.append("[alerts] warn_after must be 0 to 120 minutes.")
     if c.alerts_min_severity not in ("critical", "warning", "info"):
         problems.append(
             "[alerts] min_severity must be critical, warning or info.")

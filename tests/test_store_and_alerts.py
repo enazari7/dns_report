@@ -13,7 +13,7 @@ import time
 
 import pytest
 
-from smartdns_dash import alerts, i18n
+from smartdns_dash import alerts, i18n, telegram
 from smartdns_dash.store import BUCKET_SECONDS, NullStore, Store
 
 
@@ -589,10 +589,12 @@ def test_log_notifier_is_the_default_and_enabled():
                    "detail_en": "y", "detail_fa": "ی"}) is True
 
 
-def test_webhook_and_telegram_are_off_until_configured():
+def test_webhook_and_telegram_are_off_until_configured(cfg):
     assert alerts.WebhookNotifier().enabled() is False
-    assert alerts.TelegramNotifier().enabled() is False
-    assert alerts.TelegramNotifier("token", "chat").enabled() is True
+    tg = telegram.Telegram(cfg)
+    assert tg.on() is False
+    tg.set("admin", token="123456789:" + "made-up-" * 5, chat="-1001")
+    assert tg.on() is True
 
 
 def test_webhook_payload_shape():
@@ -793,26 +795,21 @@ def test_a_history_from_1_5_2_counts_on_and_can_go_back(tmp_path):
     s.close()
 
 
-def test_telegram_says_that_it_is_over(monkeypatch):
-    sent = []
+def test_telegram_says_that_it_is_over(cfg, store, telegram_api):
+    tg = telegram.Telegram(cfg, store)
+    tg.set("admin", token=telegram_api.token, chat=telegram_api.GROUP)
 
-    class Answer:
-        status = 200
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-    def urlopen(req, timeout):
-        sent.append(json.loads(req.data))
-        return Answer()
-    monkeypatch.setattr(alerts.urllib.request, "urlopen", urlopen)
-    t = alerts.TelegramNotifier("token", "chat")
-    assert t.send_resolved({"severity": "critical", "subject": "unbound",
-                            "started_at": 0, "resolved_at": 7200})
-    assert sent[0]["text"] == "✅ unbound\nResolved after 2 h."
+    def poll(now):
+        tg.note(store.open_events(), {}, store.event_of, now)
+        tg.step(now)
+    now = time.time()
+    store.open_event("service:unbound:down", "service", "critical", "unbound",
+                     i18n.M("d", "د"), now=now - 7200)
+    poll(now - 7200)
+    store.close_event("service:unbound:down", now=now)
+    poll(now)
+    assert "✅" in telegram_api.texts[0] and "2 h" in telegram_api.texts[0]
+    tg.line.close()
 
 
 def test_a_persian_message_reads_right_to_left_in_a_chat(monkeypatch):

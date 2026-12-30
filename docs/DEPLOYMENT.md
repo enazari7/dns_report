@@ -387,8 +387,7 @@ role = dns
 ; in-app and in the journal, unless a transport is set below
 enabled = true
 ; webhook_url =
-; telegram_token =
-; telegram_chat_id =
+; Telegram: Settings -> Other systems, or `api telegram set` (docs/ALERTS.md)
 
 [metrics]
 ; Prometheus at /metrics. Without a token it refuses every request.

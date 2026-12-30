@@ -84,7 +84,7 @@ const ovWarnsOnly = (list) => list.length > 0 && !list.some((f) => f.severity ==
 
 /** The three answers: {level, icon, label, word, sub}. */
 /* Problems, but none of this server: health.py, NOT_OURS. */
-const OV_NOT_OURS = new Set(['usage:unusual', 'health:games', 'health:ping']);
+const OV_NOT_OURS = new Set(['usage:unusual', 'health:games', 'games:red', 'health:ping', 'health:telegram', 'neighbour:down', 'neighbour:way']);
 function ovAnswers() {
   const blank = (label) => (OV_ERROR ? { level: 'unknown', label, word: t('ov.unknown'), sub: OV_ERROR }
     : { level: 'unknown', label, word: t('ov.loading'), sub: '' });

@@ -3,7 +3,9 @@
 Conditions are detected, opened and closed in the store, and shown under
 History > Problems with a badge in the menu. Notifiers tell about an event when
 it opens and, briefly, when it ends: `LogNotifier` writes to the journal and is
-always on; a webhook and Telegram are added by their config lines.
+always on; a webhook is added by its config line. The signed webhook
+(webhooks.py) and Telegram (telegram.py) read the same events and have a queue
+of their own.
 
 Rule design: each rule returns a fingerprint plus a bilingual detail when its
 condition is true, and nothing when it is not. The store collapses a continuing
@@ -770,7 +772,7 @@ class LogNotifier(Notifier):
 
 
 class WebhookNotifier(Notifier):
-    """Generic JSON POST. Telegram, Slack and Gotify all fit behind this.
+    """Generic JSON POST. Slack and Gotify fit behind this.
 
     Left disabled by default; a URL in the config turns it on.
     """
@@ -817,59 +819,19 @@ class WebhookNotifier(Notifier):
             return False
 
 
-class TelegramNotifier(Notifier):
-    """Telegram bot API. Disabled until a token and chat id are configured.
-
-    Included now so the shape is settled: when you want it, it is two config
-    lines rather than new code.
-    """
-
-    name = "telegram"
-
-    def __init__(self, token: str = "", chat_id: str = "",
-                 timeout: float = 8.0):
-        super().__init__()
-        self.token = (token or "").strip()
-        self.chat_id = (chat_id or "").strip()
-        self.timeout = timeout
-
-    def enabled(self) -> bool:
-        return bool(self.token and self.chat_id)
-
-    def send(self, event: dict, lang: str = "en") -> bool:
-        if not self.enabled():
-            return False
-        detail = event.get(f"detail_{lang}") or event.get("detail_en") or ""
-        if lang == "fa":
-            detail = i18n.RLM + detail
-        icon = {"critical": "⛔", "warning": "⚠️", "resolved": "✅"}.get(
-            event.get("severity"), "ℹ️")
-        text = f"{icon} {event.get('subject', '')}\n{detail}"
-        data = json.dumps({"chat_id": self.chat_id, "text": text,
-                           "disable_web_page_preview": True}).encode()
-        req = urllib.request.Request(
-            f"https://api.telegram.org/bot{self.token}/sendMessage",
-            data=data, headers={"Content-Type": "application/json"},
-            method="POST")
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                return 200 <= resp.status < 300
-        except (urllib.error.URLError, OSError, ValueError) as exc:
-            log.warning("telegram notify failed: %s", exc)
-            return False
-
-
 # How long a notifier that failed is left alone. It may wait for a timeout,
 # and the status poll waits with it.
 RETRY_S = 60
 
 
-# Shown on the dashboard like any other, and never told by a message, neither
-# that it began nor that it ended: nobody has to act on it at once.
-UNTOLD = frozenset({"peer:not-compared", "usage:unusual", "health:games"})
+# Shown on the dashboard like any other, and told neither to the journal nor
+# to a webhook, neither that it began nor that it ended. Telegram has grades
+# of its own (alertkinds.py).
+UNTOLD = frozenset({"peer:not-compared", "usage:unusual", "health:games",
+                    "games:red"})
 # Of these, the ones that other systems are not given either when they ask
 # (apiv1.py, /metrics), and that say nothing about this server's own health.
-HERE_ONLY = frozenset({"usage:unusual", "health:games"})
+HERE_ONLY = frozenset({"usage:unusual", "health:games", "games:red"})
 
 
 def outside(events: list[dict]) -> list[dict]:
@@ -978,7 +940,4 @@ def build_notifiers(cfg) -> list[Notifier]:
     if getattr(cfg, "alerts_webhook_url", ""):
         out.append(WebhookNotifier(cfg.alerts_webhook_url,
                                    template=cfg.alerts_webhook_template))
-    if getattr(cfg, "alerts_telegram_token", ""):
-        out.append(TelegramNotifier(cfg.alerts_telegram_token,
-                                    cfg.alerts_telegram_chat))
     return out

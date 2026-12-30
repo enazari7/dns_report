@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import collections
 import time
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from . import checks, games, shortcache
@@ -52,16 +53,43 @@ class FirstPage:
                  and state.names.brief().get("first", False))
         return self._views.get(users, lambda: self._make(users))
 
+    def _by(self, now: float, users: bool) -> tuple[Callable, int, int]:
+        """(who an address is, how many users, how many addresses)."""
+        owners, have, addresses = self._owners.get(
+            "owners", lambda: self._who(now))
+        return (lambda ip: owners.get(ip, ip)) if users else str, have, (
+            addresses)
+
+    def _tiles(self, now: float, by: Callable[[str], str]) -> list[dict]:
+        state, cfg = self.state, self.state.cfg
+        return games.tiles(
+            state.names_in(WINDOW_MINUTES), state.groups, state.window,
+            state.choices.hidden(), by, cfg.overview_games_least,
+            cfg.alerts_problem_threshold, now, state.choices.kinds(),
+            cfg.overview_games_clients)
+
+    def red_tiles(self, now: float) -> list[dict]:
+        """Those that are red on an admin's first page, also while nobody
+        looks at it (redgames.py). Who the clients are makes a tile less red
+        and never more: as long as no group fails often enough, that is not
+        read at all."""
+        state, cfg = self.state, self.state.cfg
+        if not any(conns and conns >= cfg.overview_games_least
+                   and problems / conns >= cfg.alerts_problem_threshold
+                   for conns, problems in games.sums(
+                       state.names_in(WINDOW_MINUTES), state.groups,
+                       state.choices.hidden()).values()):
+            return []
+        names = state.names
+        users = (names.seen_by("operator")
+                 and names.brief().get("first", False))
+        return [t for t in self._tiles(now, self._by(now, users)[0])
+                if t["level"] == "bad"]
+
     def _make(self, users: bool) -> dict:
         now = time.time()
         state, cfg = self.state, self.state.cfg
-        owners, have, addresses = self._owners.get(
-            "owners", lambda: self._who(now))
-
-        def who(ip: str) -> str:
-            return owners.get(ip, ip)
-        by = who if users else str
-        hidden = state.choices.hidden()
+        by, have, addresses = self._by(now, users)
         return {
             "now": {
                 "users": self._active(now, by, users, have, addresses),
@@ -69,11 +97,7 @@ class FirstPage:
                 "dns": self._dns(now),
                 "net": self._net()},
             "games": {
-                "tiles": games.tiles(
-                    state.names_in(WINDOW_MINUTES), state.groups,
-                    state.window, hidden, by, cfg.overview_games_least,
-                    cfg.alerts_problem_threshold, now,
-                    state.choices.kinds(), cfg.overview_games_clients),
+                "tiles": self._tiles(now, by),
                 "least": cfg.overview_games_least,
                 "clients": cfg.overview_games_clients,
                 "groups": state.groups.count(), "by_user": users,

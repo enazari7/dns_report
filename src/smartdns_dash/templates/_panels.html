@@ -924,6 +924,81 @@
         <div id="setPairOut"></div>
       </details>
     </div>
+    {% if role == 'operator' %}
+    <div class="card" id="tgCard">
+      <h2><span data-i18n="tg.title">Telegram</span> {{ help('helpTelegram') }}</h2>
+      <p class="hint help-text hidden" id="helpTelegram" data-i18n="tg.help"></p>
+      <div id="tgNow"></div>
+      <div id="tgAsk"></div>
+      <div id="tgOut"></div>
+      <details class="pair" id="tgNew">
+        <summary id="tgNewWord" data-i18n="tg.add">Set it up</summary>
+        <form id="tgForm" autocomplete="off">
+          <div class="form">
+            <label for="tgToken" data-i18n="tg.token">Token of the bot</label>
+            <div><input id="tgToken" type="password" size="30" dir="ltr" autocomplete="off" spellcheck="false">
+              <p class="hint" data-i18n="tg.tokenHint"></p></div>
+            <label for="tgChat" data-i18n="tg.chat">Group ID</label>
+            <div><input id="tgChat" type="text" size="20" dir="ltr" autocomplete="off" spellcheck="false" placeholder="-1001234567890" required>
+              <p class="hint" data-i18n="tg.chatHint"></p></div>
+            <label for="tgTopic" data-i18n="tg.topic">Default topic</label>
+            <div><input id="tgTopic" type="text" size="8" dir="ltr" inputmode="numeric" autocomplete="off"></div>
+            <label for="tgCritical" data-i18n="tg.critical">Topic for all that is critical</label>
+            <div><input id="tgCritical" type="text" size="8" dir="ltr" inputmode="numeric" autocomplete="off"></div>
+          </div>
+          <h3><span data-i18n="tg.kinds">A topic for each kind</span> {{ help('helpTopics') }}</h3>
+          <p class="hint" data-i18n="tg.winsShort"></p>
+          <p class="hint help-text hidden" id="helpTopics" data-i18n="tg.wins"></p>
+          <div id="tgKinds"></div>
+          <div class="btn-line"><button class="primary" id="tgSet" data-i18n="set.save">Save</button></div>
+        </form>
+      </details>
+      <details class="pair" id="tgHow">
+        <summary data-i18n="tg.how">Language, time and quiet hours</summary>
+        <form id="tgHowForm" autocomplete="off">
+          <div class="form">
+            <label for="tgLang" data-i18n="tg.lang">Language of the messages</label>
+            <div><select id="tgLang"><option value=""></option><option value="fa">فارسی</option><option value="en">English</option></select></div>
+            <label for="tgZone" data-i18n="tg.zone">Time zone</label>
+            <div><input id="tgZone" type="text" size="20" dir="ltr" list="tgZones" autocomplete="off" spellcheck="false" required>
+              <datalist id="tgZones"></datalist></div>
+            <label for="tgLink" data-i18n="tg.link">Public address of the dashboard</label>
+            <div><input id="tgLink" type="text" size="30" dir="ltr" inputmode="url" autocomplete="off" placeholder="http(s)://dns.example.com">
+              <p class="hint" data-i18n="tg.linkHint"></p></div>
+            <span data-i18n="tg.quiet">Quiet hours</span>
+            <div><label class="check"><input id="tgQuiet" type="checkbox"><span data-i18n="tg.quietOn">Warnings wait until these hours are over</span></label>
+              <span class="btn-line tg-times"><label for="tgFrom" data-i18n="tg.from">from</label>
+                <input id="tgFrom" type="text" size="5" maxlength="5" dir="ltr" inputmode="numeric" pattern="[0-9]{2}:[0-9]{2}" placeholder="23:00">
+                <label for="tgTo" data-i18n="tg.to">to</label>
+                <input id="tgTo" type="text" size="5" maxlength="5" dir="ltr" inputmode="numeric" pattern="[0-9]{2}:[0-9]{2}" placeholder="07:00"></span>
+              <p class="hint" data-i18n="tg.quietHint"></p></div>
+          </div>
+          <div class="btn-line"><button class="primary" id="tgHowSet" data-i18n="set.save">Save</button></div>
+        </form>
+      </details>
+      <details class="pair" id="tgWhat">
+        <summary data-i18n="tg.what">What is sent</summary>
+        <p class="hint" id="tgWhatHint"></p>
+        <div id="tgGrades"></div>
+      </details>
+    </div>
+    <div class="card" id="nbCard">
+      <h2><span data-i18n="nb.title">Neighbour</span> {{ help('helpNeighbour') }}</h2>
+      <p class="hint help-text hidden" id="helpNeighbour" data-i18n="nb.help"></p>
+      <div id="nbNow"></div>
+      <div id="nbAsk"></div>
+      <form class="toolbar" id="nbForm" autocomplete="off">
+        <div class="field"><label for="nbHost" data-i18n="nb.host">Its private address</label>
+          <input id="nbHost" type="text" size="14" dir="ltr" inputmode="decimal" autocomplete="off" required></div>
+        <div class="field"><label for="nbPort" data-i18n="nb.port">Port of its dashboard</label>
+          <input id="nbPort" type="text" size="6" dir="ltr" inputmode="numeric" autocomplete="off" required></div>
+        <div class="field"><label for="nbName" data-i18n="us.name">Name</label>
+          <input id="nbName" type="text" size="12" maxlength="60" autocomplete="off" placeholder="DNS-02"></div>
+        <button class="primary" id="nbSet" data-i18n="set.save">Save</button>
+      </form>
+      <div id="nbOut"></div>
+    </div>
+    {% endif %}
   </div>
   <div>
     <div class="card">

@@ -1,9 +1,10 @@
-"""The routes of the API tokens (Settings -> Users and API), the webhook and
-the reference servers (Settings -> Other systems): for admins only, reading
-as well.
-The API tokens (what they open is apiv1.py), the webhook (webhooks.py) and
-the reference servers (references.py). Comparing with one of these is for the
-read-only account as well, which is not told where it is."""
+"""The routes of the API tokens (Settings -> Users and API), and of the
+webhook, Telegram, the neighbour and the reference servers (Settings -> Other
+systems): for admins only, reading as well.
+The API tokens (what they open is apiv1.py), the webhook (webhooks.py),
+Telegram (telegram.py), the neighbour (neighbour.py) and the reference servers
+(references.py). Comparing with one of these is for the read-only account as
+well, which is not told where it is."""
 
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 
-from . import certs, i18n, oplock, outbound, shortcache, systems
+from . import certs, i18n, oplock, outbound, shortcache, systems, telegram
 from .bodylimit import body_of
 from .config import Config
 from .settings import SettingsError
@@ -177,6 +178,114 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
         """One message now. Nothing is changed by it."""
         async with recorded(request, sess, "webhook:test"):
             return await asyncio.to_thread(state.webhook.test)
+
+    # -- Telegram: the token goes in, and never comes out --------------
+    @app.get("/api/settings/telegram")
+    def api_telegram(sess: dict = Depends(operator)):
+        return state.telegram.view()
+
+    @app.post("/api/settings/telegram/set")
+    async def api_telegram_set(request: Request,
+                               sess: dict = Depends(operator)):
+        """The bot, the group and the topics. What is not there stays."""
+        async with recorded(request, sess, "telegram:set") as entry:
+            body = await body_of(request, token=str, chat=(str, int),
+                                 topic=(str, int), critical=(str, int),
+                                 kinds=dict, on=bool)
+            asked = {k: v for k, v in body.items() if v is not None and k in (
+                "token", "chat", "topic", "critical", "kinds", "on")}
+            # Which of them, and not what: the log is for more than admins.
+            entry.detail = ", ".join(
+                f"on: {'yes' if v else 'no'}" if k == "on" else k
+                for k, v in asked.items() if v != "" or k != "token")
+
+            def work() -> None:
+                not_while_updating()
+                with oplock.held("api"):
+                    state.telegram.set(entry.actor, **asked)
+            await asyncio.to_thread(work)
+            return await asyncio.to_thread(state.telegram.view)
+
+    @app.post("/api/settings/telegram/how")
+    async def api_telegram_how(request: Request,
+                               sess: dict = Depends(operator)):
+        """The grades, the quiet hours, the zone, the language, the link."""
+        async with recorded(request, sess, "telegram:how") as entry:
+            body = await body_of(request, lang=str, zone=str, link=str,
+                                 quiet=dict, grades=dict)
+            asked = {k: v for k, v in body.items() if v is not None and k in (
+                "lang", "zone", "link", "quiet", "grades")}
+
+            def work() -> None:
+                not_while_updating()
+                with oplock.held("api"):
+                    was = state.telegram.how()
+                    now = state.telegram.set_how(asked)
+                entry.detail = telegram.changed(was, now)
+            await asyncio.to_thread(work)
+            return await asyncio.to_thread(state.telegram.view)
+
+    @app.post("/api/settings/telegram/remove")
+    async def api_telegram_remove(request: Request,
+                                  sess: dict = Depends(operator)):
+        async with recorded(request, sess, "telegram:remove"):
+            def work() -> None:
+                not_while_updating()
+                with oplock.held("api"):
+                    state.telegram.remove()
+            await asyncio.to_thread(work)
+            return await asyncio.to_thread(state.telegram.view)
+
+    @app.post("/api/settings/telegram/test")
+    async def api_telegram_test(request: Request,
+                                sess: dict = Depends(operator)):
+        """One message to each place that is set. Nothing is changed."""
+        async with recorded(request, sess, "telegram:test") as entry:
+            tested = await asyncio.to_thread(state.telegram.test)
+            entry.detail = (f"{sum(r['ok'] for r in tested)} of "
+                            f"{len(tested)} arrived")
+            return {**await asyncio.to_thread(state.telegram.view),
+                    "tested": tested}
+
+    # -- the neighbour -------------------------------------------------
+    @app.get("/api/settings/neighbour")
+    def api_neighbour(sess: dict = Depends(operator)):
+        return state.neighbour.view()
+
+    @app.post("/api/settings/neighbour/set")
+    async def api_neighbour_set(request: Request,
+                                sess: dict = Depends(operator)):
+        async with recorded(request, sess, "neighbour:set") as entry:
+            body = await body_of(request, host=str, port=(str, int), name=str)
+
+            def work() -> None:
+                not_while_updating()
+                with oplock.held("api"):
+                    entry.target = state.neighbour.set(
+                        body.get("host") or "", body.get("port") or "",
+                        body.get("name") or "")["name"]
+            await asyncio.to_thread(work)
+            return await asyncio.to_thread(state.neighbour.view)
+
+    @app.post("/api/settings/neighbour/remove")
+    async def api_neighbour_remove(request: Request,
+                                   sess: dict = Depends(operator)):
+        async with recorded(request, sess, "neighbour:remove") as entry:
+            def work() -> None:
+                not_while_updating()
+                with oplock.held("api"):
+                    entry.target = state.neighbour.remove()["name"]
+            await asyncio.to_thread(work)
+            return await asyncio.to_thread(state.neighbour.view)
+
+    @app.post("/api/settings/neighbour/test")
+    async def api_neighbour_test(request: Request,
+                                 sess: dict = Depends(operator)):
+        """One ping, its dashboard, and the pairing. Nothing is changed."""
+        async with recorded(request, sess, "neighbour:test"):
+            tested = await asyncio.to_thread(state.neighbour.test)
+            return {**await asyncio.to_thread(state.neighbour.view),
+                    "tested": tested}
 
     # -- the reference servers -----------------------------------------
     refs = state.references

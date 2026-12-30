@@ -1182,6 +1182,10 @@ def test_nothing_but_reading_commands_is_ever_started(
     center.games = lambda: [{
         "key": "a", "id": "a", "label": "Login", "group": "racer",
         "state": "waiting", "ms": None}]
+    center.telegram = lambda: {
+        "last_ok": None, "waiting": 2 if broken else 0, "why": None,
+        "since": 1.0 if broken else None, "gone": int(broken), "moved": {},
+        "refused": [], "where": []}
     checks_run = center.checks()
     assert len(checks_run) == len(checks.CHECKS)
     center.run()

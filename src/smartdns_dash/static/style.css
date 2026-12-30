@@ -1588,7 +1588,21 @@ table.t.cards td { vertical-align: middle; max-width: none; white-space: normal;
 table.t.cards td.acts { white-space: nowrap; }
 table.t.cards td bdi { overflow-wrap: anywhere; }
 table.t.cards td.name bdi { white-space: nowrap; }
-#whNow .kv dd { overflow-wrap: anywhere; }
+:is(#whNow, #tgNow, #nbNow) .kv dd { overflow-wrap: anywhere; }
+/* Telegram: a line for each kind, and the grades (1.18.0) */
+.tg-place { display: grid; grid-template-columns: minmax(0, 1fr) 6em minmax(0, 13em); gap: 8px; align-items: center; margin: 6px 0; font-size: 12.5px; }
+.tg-place input { width: 100%; min-width: 0; }
+.form #tgToken { display: block; width: 100%; max-width: 440px; }
+.tg-times { margin: 6px 0 0; }
+.tg-times input { width: 5.5em; }
+.form .tg-times input[type="text"] { width: 5.5em; display: inline-block; }
+details.tg-group { border-top: 1px solid var(--line-soft); margin: 0; }
+.tg-group > summary { padding: 8px 0; cursor: pointer; font-size: 12.5px; }
+.tg-group > summary .meta { margin-inline-start: 8px; }
+.tg-group ul { list-style: none; margin: 0 0 10px; padding: 0; }
+.tg-group li { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 5px 0; font-size: 12.5px; }
+.tg-group li label { min-width: 0; }
+.tg-group li select { flex: none; width: 13em; max-width: 60%; }
 /* A command to copy, in a sentence: on lines of its own, from the left. */
 .hint code.cmd { display: block; width: fit-content; max-width: 100%; margin: 4px 0; text-align: left; overflow-wrap: anywhere; user-select: all; }
 .asks { margin-top: 10px; }

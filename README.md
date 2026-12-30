@@ -30,6 +30,7 @@ server, two, or a cloned VM at a new address. See section 6.
 | [docs/API-v1.md](docs/API-v1.md) | For developers of other systems: the read-only API with tokens, and the signed webhook |
 | [docs/API.md](docs/API.md) | Every HTTP route, its role requirement and its response shape |
 | [docs/CLONING.md](docs/CLONING.md) | Moving it, cloning a VM, changing addresses |
+| [docs/ALERTS.md](docs/ALERTS.md) | Alerts by Telegram: setting it up, every kind of event, when a message is sent, and the neighbour |
 | [docs/HEALTH.md](docs/HEALTH.md) | Every health check: what it reads, what it expects, and why it is safe |
 | [docs/FLEET.md](docs/FLEET.md) | Checking and upgrading many servers over SSH |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Known limitations, deliberate non-goals, candidate next work |
@@ -69,7 +70,7 @@ explanation sits behind the **?** beside its title.
 | | Service logs | `sniproxy` error log, `update.log`, and journals for sniproxy / dnsdist / unbound. |
 | **Settings** | This server | Where the dashboard listens and who may open it, what this server is called and which addresses it has, what it is for, which places it pings, and updates. |
 | | Users and API | Who may sign in and with which role, and the tokens of other systems. For admins only. |
-| | Other systems | The other server of the pair, the reference servers, and the webhook for alerts. |
+| | Other systems | The other server of the pair, the neighbour, the reference servers, Telegram and the webhook for alerts. |
 
 Old links to a panel (`#feed`, `#allow`, `#audit` …) still open it. Since 1.9.0
 `#logs` is the Logs place, and the service logs are `#service-logs`.
@@ -122,7 +123,7 @@ Any number of users (since 1.10.0), each with a password and one role:
 |---|---|---|
 | **admin** | everything | everything, through the guards |
 | **support** (since 1.15.0) | what a viewer sees, and the names of the users and Logs: for whoever answers customers | nothing |
-| **viewer** | every place but Logs, with the addresses of clients and servers; not who may open the dashboard, the users, the tokens, the webhook, or what was searched in Logs | nothing |
+| **viewer** | every place but Logs, with the addresses of clients and servers; not who may open the dashboard, the users, the tokens, the webhook, Telegram, or what was searched in Logs | nothing |
 | **logs** | Logs only | nothing |
 
 Who sees and does what:
@@ -134,7 +135,7 @@ Who sees and does what:
 | Logs: search, a user's page, a complaint | yes | yes | no | yes |
 | Logs as CSV | yes | yes, unless an admin switches it off | no | yes |
 | Investigate, and watching one client live | yes | yes | yes | no |
-| Who may open the dashboard, its users, tokens, the webhook | yes | no | no | no |
+| Who may open the dashboard, its users, tokens, the webhook, Telegram | yes | no | no | no |
 | What was searched in Logs, in the change log | yes | no | no | no |
 | Hide a known destination, note on a problem, planned work | yes | no | no | no |
 | Domain list, restarts, port capture | yes | no | no | no |
@@ -170,7 +171,7 @@ message is sent. It ends by itself, after 4 hours at the latest, stands on every
 page, and what is still wrong then is told. Under each problem there is also what
 happened in the hour before it, and room for notes that come back with it.
 
-### Other systems: API, webhook, reference servers
+### Other systems: API, webhook, Telegram, reference servers
 
 Since 1.10.0. All of it is off until an admin sets it up.
 
@@ -181,6 +182,9 @@ Since 1.10.0. All of it is off until an admin sets it up.
   on the server. The guide is [docs/API-v1.md](docs/API-v1.md).
 - **Webhook**: this server tells one address when a problem begins, gets worse or
   is over, signed, and says every 5 minutes that it is alive.
+- **Telegram** (since 1.18.0): messages into a group of yours, with topics, in three
+  grades, and one message instead of many after an outage. The server beside this one can be
+  watched as well. See [docs/ALERTS.md](docs/ALERTS.md).
 - **Reference servers**: other servers with this dashboard that are not the pair.
   The domain list is compared with theirs, on demand and once a night. Nothing
   is copied, and a difference is information, not a problem.
@@ -193,6 +197,7 @@ Since 1.10.0. All of it is off until an admin sets it up.
 smartdns-dashboard api token add central --scopes monitor,alerts --from 192.0.2.50
 smartdns-dashboard api token extend central --days 365
 smartdns-dashboard api webhook set https://central.example.com/hook
+smartdns-dashboard api telegram set --group -1001234567890
 smartdns-dashboard api reference add DNS-A https://192.0.2.10:9443
 smartdns-dashboard api names set https://panel.example.com
 ```
@@ -1119,6 +1124,14 @@ smartdns-dashboard/
 │   ├── test_references.py      comparing with a server that is not the pair
 │   ├── test_webhooks.py        the signed webhook: order, retries, heartbeat,
 │   │                           and where it may not go
+│   ├── test_telegram.py        alerts by Telegram, against a made-up one: grades,
+│   │                           rules, words, topics, outages, no double
+│   ├── test_telegram_settings.py  its card and commands, and that the token is
+│   │                           nowhere
+│   ├── test_wayout.py          is the tunnel down, or only a target?
+│   ├── test_redgames.py        a red game as an event
+│   ├── test_neighbour.py       the server beside this one, and two dashboards
+│   │                           with one, both or no way out
 │   ├── test_names.py           user names beside addresses: the right one at each
 │   │                           second, the fetching, and who may see them
 │   ├── test_users_first.py     users instead of addresses: lists that count them,

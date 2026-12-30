@@ -438,6 +438,26 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             await asyncio.to_thread(state.other_has, sha)
         return answer(caller, nonce_of(request), 200, {"ok": True})
 
+    # -- how the way out of each of the two is ------------------------
+    @app.post(peerapi.PREFIX + "way")
+    async def peer_way(request: Request):
+        got, refused = await gated(request, "way")
+        if refused:
+            return refused
+        caller, body = got
+        ip = client_addr(request)
+
+        def work() -> dict:
+            mine = state.neighbour.status()
+            if state.neighbour.hear(bodylimit.parse(body) or {}):
+                down = state.neighbour.other["down"]
+                audit(f"peer:{caller.name}", "peer:way", "applied", ip=ip,
+                      detail=f"{caller.name} says that its way out is "
+                      + ("down" if down else "open again"))
+            return mine
+        return answer(caller, nonce_of(request), 200,
+                      await asyncio.to_thread(work))
+
     # -- the other dashboard now answers on another port ---------------
     @app.post(peerapi.PREFIX + "moved")
     async def peer_moved(request: Request):
