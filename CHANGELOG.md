@@ -4,6 +4,45 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.19.0]
+
+Two servers that know the same, and a tidy Telegram card. How it works is in
+[docs/FLEET.md](docs/FLEET.md#the-same-settings-on-both).
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`; each of the two on its own this once. Nothing
+changes in the configuration of dnsdist, unbound or sniproxy, or in the domain list, and there is no new port. Nothing is the same
+on both until an admin ticks it. One new key has a default: `accept_updates` (yes) in `[peer]`. Going back to 1.18.0
+works with the same files.
+
+### Added
+- **Same on both servers**, in Settings → The other server: groups, accounts, decisions, game tests, Telegram, the user
+  system and limits, each with a tick. A change on either of two paired servers is on the other within seconds. The first time it shows what is here,
+  what is there and what would come out. The later change wins, for one thing at a time, and what gave way can be put back.
+- What is secret (password hashes, tokens) is encrypted between the two, also over plain HTTP.
+- **Domains** says when the lists of the two servers differ, and has a button that makes them the same.
+- **Updating the other dashboard** from this one, to the version that runs here. It can be refused.
+- **Telegram:** a link to a message may be pasted in place of a group or a topic, the bot can make the missing topics, each
+  topic can be tested by itself, and a message can be looked at before anything is sent.
+
+### Changed
+- **"Apply to both" and making the lists the same never touch both servers at once.** The second one is changed only after the
+  first has answered DNS again and three minutes have passed. The steps are shown while it runs. Before, the second one
+  followed at once.
+- **The Telegram card** is a path of five steps, then a summary. Topics are a table with headings, grades a compact table with a
+  filter, and one button saves all of it. Opened out it is less than half as high.
+- **Settings → Other systems** is three places now: The other server, Alerts, and Other systems.
+- Every field has a heading that stays when it is filled in, and several words that only we understood are plain ones now:
+  "through us" and "direct" in Logs, "Changes since the dashboard started" in Domains.
+
+### Fixed
+- The table of the last changes in Domains was cut at the side.
+- After a comparison the two lists were called the same, or different, for up to an hour although this one had been edited in the file since.
+  Now it says that the list was changed after the comparison.
+
+### What it costs
+- With 10,000 users, 50 connections a second and every part ticked: no more processor or memory than 1.18.0 that could be measured. While nothing
+  changes, the two exchange one short question every ten minutes.
+
 ## [1.18.0]
 
 Alerts by Telegram, with three grades and topics. Everything about them is in [docs/ALERTS.md](docs/ALERTS.md).

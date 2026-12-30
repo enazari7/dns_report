@@ -34,7 +34,7 @@ from . import (
 )
 from .bodylimit import NUMBER, body_of
 from .config import Config
-from .i18n import M
+from .i18n import M, ltr
 from .sources import peer as peermod
 from .state import AppState
 from .updater import UpdateError
@@ -199,6 +199,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         offer = peerapi.read_offer(cfg.path)
         return {
             "enabled": cfg.peer_enabled, "host": cfg.peer_host,
+            "accept_updates": cfg.peer_accept_updates,
             "name": cfg.peer_name, "ssh_user": cfg.peer_ssh_user,
             "ssh_port": cfg.peer_ssh_port, "has_key": bool(cfg.peer_ssh_key),
             "min_version": peermod.MIN_VERSION,
@@ -705,6 +706,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                               "این سرور جفت نشده است.")
             await asyncio.to_thread(settings.refuse_during_trial, cfg.path)
             await save_pairing(entry, lambda: peerapi.unpair_changes(cfg))
+            await asyncio.to_thread(state.same.drop)
             entry.detail = ("pairing removed; [peer] api_secret cleared. "
                             "Unpair the other server as well.")
             state.peer_test = None
@@ -755,6 +757,34 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                             or f"latest {got.get('latest')}")
             return got
 
+    # -- the other server's (peerupdate.py) ----------------------------
+    @app.get("/api/peer/update")
+    async def api_peer_update(sess: dict = Depends(operator)):
+        return await asyncio.to_thread(state.peer_update.look)
+
+    @app.post("/api/peer/update")
+    async def api_peer_update_start(request: Request,
+                                    sess: dict = Depends(operator)):
+        async with recorded(request, sess, "update-peer") as entry:
+            version = entry.target = str((await body_of(
+                request, version=str)).get("version") or "")[:20]
+            got = await asyncio.to_thread(state.peer_update.start, version,
+                                          sess.get("u") or "?")
+            entry.outcome = "started"
+            entry.detail = cfg.peer_name
+            return got
+
+    @app.post("/api/settings/peer/updates")
+    async def api_peer_updates(request: Request,
+                               sess: dict = Depends(operator)):
+        """May the other server update this dashboard?"""
+        async with recorded(request, sess, "settings:peer-updates") as entry:
+            on = (await body_of(request, accept=bool)).get("accept") is True
+            entry.target = "yes" if on else "no"
+            await save(entry, [("peer", "accept_updates",
+                                "true" if on else "false")])
+            return peer_now()
+
     @app.post("/api/update/start")
     async def api_update_start(request: Request,
                                sess: dict = Depends(operator)):
@@ -770,6 +800,13 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                 raise Refused(400, f"Type {version} exactly to confirm.",
                               f"برای تأیید دقیقاً {version} را تایپ کن.")
             if why := update.unavailable():
+                raise HTTPException(409, why)
+            if state.peer_update.pending:
+                raise Refused(409, f"{cfg.peer_name} is being updated just "
+                              "now. One after the other.",
+                              f"{ltr(cfg.peer_name)} همین حالا دارد به‌روز "
+                              "می‌شود. یکی بعد از دیگری.")
+            if why := state.turns.running():
                 raise HTTPException(409, why)
             if state.trial.state():
                 raise Refused(409, "A settings change is waiting to be kept "

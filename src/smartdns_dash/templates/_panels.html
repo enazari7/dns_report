@@ -104,6 +104,7 @@
 
 <!-- ================= ALLOW-LIST ================= -->
 <section class="panel" id="tab-allow">
+  {% if role == 'operator' %}<div id="pairNote" role="status"></div>{% endif %}
   <div class="cols">
   <div>
     <div class="card">
@@ -111,10 +112,13 @@
       <p class="hint" data-i18n="allow.addWarn"></p>
       <p class="hint help-text hidden" id="helpAdd" data-i18n="allow.addHelp"></p>
       <div class="stack">
-        <input id="addDomain" type="text" placeholder="sg.msdkfaas.com" dir="ltr" data-i18n-title="lb.addName">
-        <select id="addGroup" data-writes data-i18n-title="dl.addGroup"></select>
+        <label for="addDomain" data-i18n="lb.addName"></label>
+        <input id="addDomain" type="text" placeholder="sg.msdkfaas.com" dir="ltr">
+        <label for="addGroup" data-i18n="dl.addGroup"></label>
+        <select id="addGroup" data-writes></select>
         <input id="addGroupNew" class="hidden" type="text" maxlength="40" dir="ltr" data-i18n-ph="dl.addNewPh" data-i18n-title="dl.addNewHint">
-        <input id="addNote" type="text" data-i18n-ph="allow.notePh" data-i18n-title="lb.addNote">
+        <label for="addNote" data-i18n="lb.addNote"></label>
+        <input id="addNote" type="text">
         <div class="btn-line">
           <button id="addPreview" data-writes class="primary" data-i18n="allow.preview">Preview change</button>
           <button id="probeBtn" class="ghost" data-i18n="probe.run">Test first</button>
@@ -130,8 +134,9 @@
         <button class="ghost" data-export="file" data-i18n="dl.exportFile"></button>
         <button class="ghost" data-export="names" data-i18n="dl.exportNames"></button>
       </div>
+      <label for="dlBackupNote" data-i18n="dl.backupPh"></label>
       <div class="note-line">
-        <input id="dlBackupNote" type="text" maxlength="200" data-i18n-ph="dl.backupPh" data-i18n-title="dl.backupPh">
+        <input id="dlBackupNote" type="text" maxlength="200">
         <button id="dlBackup" data-i18n="dl.backupNow"></button>
       </div>
       <div id="dlCopiesOut" role="status"></div>
@@ -143,14 +148,12 @@
     </div>{% endif %}
 
     <div id="changeCard" class="card hidden">
-      <h2 data-i18n="allow.history">Change history (this process)</h2>
+      <h2 data-i18n="allow.history">Changes since the dashboard started</h2>
       <div class="scroll short"><table class="t">
         <thead><tr>
           <th data-i18n="col.when">when</th>
           <th data-i18n="col.action">action</th>
-          <th data-i18n="col.target">target</th>
           <th data-i18n="col.result">result</th>
-          <th data-i18n="col.backup">backup</th>
         </tr></thead>
         <tbody id="changeBody"></tbody>
       </table></div>
@@ -219,19 +222,9 @@
   </div>
   <div class="card hidden" id="peerLast"></div>
   <div class="card hidden" id="syncCard">
-    <h2><span data-i18n="sync.title">Make the two files identical</span> {{ help('helpSync') }}</h2>
+    <h2><span data-i18n="sync.title"></span> {{ help('helpSync') }}</h2>
     <p class="hint help-text hidden" id="helpSync" data-i18n="sync.help"></p>
-    <div class="toolbar">
-      <div class="field">
-        <label for="syncDir" data-i18n="sync.dir">Which way</label>
-        <select id="syncDir" data-writes>
-          <option value="push"></option>
-          <option value="pull"></option>
-        </select>
-      </div>
-      <button id="syncPreview" class="primary" data-writes data-i18n="sync.preview">Show what changes</button>
-    </div>
-    <div id="syncOut"></div>
+    <div class="btn-line"><button id="syncOpen" class="primary" data-writes data-i18n="sync.open"></button></div>
   </div>
   <div class="card hidden" id="peerApiCard">
     <div class="toolbar">
@@ -282,8 +275,9 @@
         <span id="bkAt" class="meta end read-at"></span>
       <button id="bkReload" class="ghost" data-i18n="btn.reload">Reload</button>
       </div>
-      {% if role == 'operator' %}<div class="note-line">
-        <input id="bkNowNote" type="text" maxlength="200" data-i18n-ph="dl.backupPh" data-i18n-title="dl.backupPh">
+      {% if role == 'operator' %}<label for="bkNowNote" data-i18n="dl.backupPh"></label>
+      <div class="note-line">
+        <input id="bkNowNote" type="text" maxlength="200">
         <button id="bkNow" class="primary" data-i18n="dl.backupNow"></button>
       </div>
       <div id="bkNowOut" role="status"></div>{% endif %}
@@ -870,8 +864,9 @@
   </div>
 </section>
 
-{# Settings > Other systems: the pair, the reference servers, the webhook #}
-<section class="panel" id="tab-systems">
+{# Settings > The other server: the pair, what is the same on both, and the
+   neighbour #}
+<section class="panel" id="tab-pair">
   <div class="cols">
   <div>
     <div class="card" id="setPeerCard">
@@ -895,6 +890,9 @@
       <p id="setPeerHow" class="hint"></p>
       <div id="setPeerResult"></div>
       <div id="setPeerCompared"></div>
+      {% if role == 'operator' %}<div id="puBox"></div>
+      <div id="puAsk"></div>
+      <div id="puOut" role="status"></div>{% endif %}
       <details id="setPairBox" class="pair">
         <summary data-i18n="set.pairTitle">Pair the two dashboards</summary>
         <p class="hint"><span data-i18n="set.pairShort"></span> {{ help('helpPair') }}</p>
@@ -925,63 +923,6 @@
       </details>
     </div>
     {% if role == 'operator' %}
-    <div class="card" id="tgCard">
-      <h2><span data-i18n="tg.title">Telegram</span> {{ help('helpTelegram') }}</h2>
-      <p class="hint help-text hidden" id="helpTelegram" data-i18n="tg.help"></p>
-      <div id="tgNow"></div>
-      <div id="tgAsk"></div>
-      <div id="tgOut"></div>
-      <details class="pair" id="tgNew">
-        <summary id="tgNewWord" data-i18n="tg.add">Set it up</summary>
-        <form id="tgForm" autocomplete="off">
-          <div class="form">
-            <label for="tgToken" data-i18n="tg.token">Token of the bot</label>
-            <div><input id="tgToken" type="password" size="30" dir="ltr" autocomplete="off" spellcheck="false">
-              <p class="hint" data-i18n="tg.tokenHint"></p></div>
-            <label for="tgChat" data-i18n="tg.chat">Group ID</label>
-            <div><input id="tgChat" type="text" size="20" dir="ltr" autocomplete="off" spellcheck="false" placeholder="-1001234567890" required>
-              <p class="hint" data-i18n="tg.chatHint"></p></div>
-            <label for="tgTopic" data-i18n="tg.topic">Default topic</label>
-            <div><input id="tgTopic" type="text" size="8" dir="ltr" inputmode="numeric" autocomplete="off"></div>
-            <label for="tgCritical" data-i18n="tg.critical">Topic for all that is critical</label>
-            <div><input id="tgCritical" type="text" size="8" dir="ltr" inputmode="numeric" autocomplete="off"></div>
-          </div>
-          <h3><span data-i18n="tg.kinds">A topic for each kind</span> {{ help('helpTopics') }}</h3>
-          <p class="hint" data-i18n="tg.winsShort"></p>
-          <p class="hint help-text hidden" id="helpTopics" data-i18n="tg.wins"></p>
-          <div id="tgKinds"></div>
-          <div class="btn-line"><button class="primary" id="tgSet" data-i18n="set.save">Save</button></div>
-        </form>
-      </details>
-      <details class="pair" id="tgHow">
-        <summary data-i18n="tg.how">Language, time and quiet hours</summary>
-        <form id="tgHowForm" autocomplete="off">
-          <div class="form">
-            <label for="tgLang" data-i18n="tg.lang">Language of the messages</label>
-            <div><select id="tgLang"><option value=""></option><option value="fa">فارسی</option><option value="en">English</option></select></div>
-            <label for="tgZone" data-i18n="tg.zone">Time zone</label>
-            <div><input id="tgZone" type="text" size="20" dir="ltr" list="tgZones" autocomplete="off" spellcheck="false" required>
-              <datalist id="tgZones"></datalist></div>
-            <label for="tgLink" data-i18n="tg.link">Public address of the dashboard</label>
-            <div><input id="tgLink" type="text" size="30" dir="ltr" inputmode="url" autocomplete="off" placeholder="http(s)://dns.example.com">
-              <p class="hint" data-i18n="tg.linkHint"></p></div>
-            <span data-i18n="tg.quiet">Quiet hours</span>
-            <div><label class="check"><input id="tgQuiet" type="checkbox"><span data-i18n="tg.quietOn">Warnings wait until these hours are over</span></label>
-              <span class="btn-line tg-times"><label for="tgFrom" data-i18n="tg.from">from</label>
-                <input id="tgFrom" type="text" size="5" maxlength="5" dir="ltr" inputmode="numeric" pattern="[0-9]{2}:[0-9]{2}" placeholder="23:00">
-                <label for="tgTo" data-i18n="tg.to">to</label>
-                <input id="tgTo" type="text" size="5" maxlength="5" dir="ltr" inputmode="numeric" pattern="[0-9]{2}:[0-9]{2}" placeholder="07:00"></span>
-              <p class="hint" data-i18n="tg.quietHint"></p></div>
-          </div>
-          <div class="btn-line"><button class="primary" id="tgHowSet" data-i18n="set.save">Save</button></div>
-        </form>
-      </details>
-      <details class="pair" id="tgWhat">
-        <summary data-i18n="tg.what">What is sent</summary>
-        <p class="hint" id="tgWhatHint"></p>
-        <div id="tgGrades"></div>
-      </details>
-    </div>
     <div class="card" id="nbCard">
       <h2><span data-i18n="nb.title">Neighbour</span> {{ help('helpNeighbour') }}</h2>
       <p class="hint help-text hidden" id="helpNeighbour" data-i18n="nb.help"></p>
@@ -1000,7 +941,150 @@
     </div>
     {% endif %}
   </div>
+  {% if role == 'operator' %}
   <div>
+    <div class="card" id="saCard">
+      <div class="card-head">
+        <h2><span data-i18n="sa.title"></span> {{ help('helpSame') }}</h2>
+        <button id="saNow" data-i18n="sa.now"></button>
+      </div>
+      <p class="hint help-text hidden" id="helpSame" data-i18n="sa.help"></p>
+      <div id="saState"></div>
+      <div id="saList"></div>
+      <div id="saLook"></div>
+      <div id="saAsk"></div>
+      <div id="saOut" role="status"></div>
+      <div id="saMore"></div>
+    </div>
+  </div>
+  {% endif %}
+  </div>
+</section>
+
+{# Settings > Alerts: who is told when something is wrong #}
+{% if role == 'operator' %}
+<section class="panel" id="tab-alerts">
+  <div class="card" id="tgCard">
+    <h2><span data-i18n="tg.title">Telegram</span> {{ help('helpTelegram') }}</h2>
+    <p class="hint help-text hidden" id="helpTelegram" data-i18n="tg.help"></p>
+    <div id="tgNow"></div>
+    <div id="tgForm" class="tg-steps">
+      <details id="tgBot" class="tg-step"><summary><span class="tg-no">1</span><strong data-i18n="tg.s1"></strong><span id="tgBotSays" class="meta"></span></summary>
+        <div class="field"><label for="tgToken" data-i18n="tg.token"></label>
+          <input id="tgToken" type="password" size="46" dir="ltr" autocomplete="off" spellcheck="false"></div>
+        <p class="hint" data-i18n="tg.tokenHint"></p>
+      </details>
+      <details id="tgGroup" class="tg-step"><summary><span class="tg-no">2</span><strong data-i18n="tg.s2"></strong><span id="tgGroupSays" class="meta"></span></summary>
+        <div class="field"><label for="tgChat" data-i18n="tg.chat"></label>
+          <input id="tgChat" type="text" size="34" dir="ltr" autocomplete="off" spellcheck="false" placeholder="-1001234567890"></div>
+        <p class="hint" data-i18n="tg.chatHint"></p>
+        <p id="tgChatSays" class="hint" role="status"></p>
+      </details>
+      <details id="tgTopics" class="tg-step"><summary><span class="tg-no">3</span><strong data-i18n="tg.s3"></strong><span id="tgTopicsSays" class="meta"></span></summary>
+        <p class="hint" data-i18n="tg.topicsHint"></p>
+        <div class="scroll-x"><table class="t cards tg-t"><thead><tr>
+          <th data-i18n="tg.colKind"></th><th data-i18n="tg.colWhat"></th><th data-i18n="tg.colTopic"></th>
+          <th class="tg-other" data-i18n="tg.colOther"></th><th data-i18n="tg.colTest"></th><th></th>
+        </tr></thead><tbody id="tgRows"></tbody></table></div>
+        <p id="tgTopicSays" class="hint" role="status"></p>
+        <div class="btn-line"><button type="button" id="tgMake"></button>
+          <button type="button" id="tgOther" class="link"></button></div>
+      </details>
+      <details id="tgTry" class="tg-step"><summary><span class="tg-no">4</span><strong data-i18n="tg.s4"></strong><span id="tgTrySays" class="meta"></span></summary>
+        <p class="hint" data-i18n="tg.tryHint"></p>
+        <div class="btn-line"><button type="button" id="tgTest" data-i18n="tg.test"></button></div>
+      </details>
+      <details id="tgWhat" class="tg-step"><summary><span class="tg-no">5</span><strong data-i18n="tg.s5"></strong><span id="tgWhatSays" class="meta"></span></summary>
+        <div class="tg-two">
+        <div>
+          <div class="toolbar">
+            <div class="field"><label for="tgFind" data-i18n="tg.find"></label><input id="tgFind" type="search" size="16" autocomplete="off"></div>
+            <label class="check"><input id="tgOnlyOwn" type="checkbox"><span data-i18n="tg.onlyOwn"></span></label>
+            <button type="button" id="tgReset" class="ghost end" data-i18n="tg.reset"></button>
+          </div>
+          <p class="hint" id="tgWhatHint"></p>
+          <div class="scroll tg-grades"><table class="t"><thead><tr><th data-i18n="tg.colEvent"></th><th data-i18n="tg.g3"></th><th data-i18n="tg.g2"></th><th data-i18n="tg.g1"></th></tr></thead><tbody id="tgGrades"></tbody></table></div>
+        </div>
+        <div>
+          <div class="form">
+            <label for="tgLang" data-i18n="tg.lang"></label>
+            <div><select id="tgLang"><option value=""></option><option value="fa">فارسی</option><option value="en">English</option></select></div>
+            <label for="tgZone" data-i18n="tg.zone"></label>
+            <div><input id="tgZone" type="text" size="20" dir="ltr" list="tgZones" autocomplete="off" spellcheck="false">
+              <datalist id="tgZones"></datalist></div>
+            <label for="tgLink" data-i18n="tg.link"></label>
+            <div><input id="tgLink" type="text" size="26" dir="ltr" inputmode="url" autocomplete="off" placeholder="http(s)://dns.example.com">
+              <p class="hint" data-i18n="tg.linkHint"></p></div>
+            <span data-i18n="tg.quiet"></span>
+            <div><label class="check"><input id="tgQuiet" type="checkbox"><span data-i18n="tg.quietOn"></span></label>
+              <span class="btn-line tg-times"><label for="tgFrom" data-i18n="tg.from"></label>
+                <input id="tgFrom" type="text" size="5" maxlength="5" dir="ltr" inputmode="numeric" placeholder="23:00">
+                <label for="tgTo" data-i18n="tg.to"></label>
+                <input id="tgTo" type="text" size="5" maxlength="5" dir="ltr" inputmode="numeric" placeholder="07:00"></span>
+              <p class="hint" data-i18n="tg.quietHint"></p></div>
+          </div>
+          <h3 data-i18n="tg.looks"></h3>
+          <div id="tgLooks" class="tg-looks"></div>
+        </div>
+        </div>
+      </details>
+      </div>
+    <div class="tg-save" id="tgSaveBar">
+      <div id="tgAsk"></div>
+      <div id="tgOut" role="status"></div>
+      <div class="btn-line"><button type="button" class="primary" id="tgSet" data-i18n="tg.saveAll"></button>
+        <button type="button" id="tgUndo" class="ghost hidden" data-i18n="set.discard"></button>
+        <span id="tgDirty" class="meta" role="status"></span></div></div>
+  </div>
+  <div class="cols">
+    <div>
+    <div class="card">
+      <h2><span data-i18n="wh.title">Webhook for alerts</span> {{ help('helpHook') }}</h2>
+      <p class="hint help-text hidden" id="helpHook" data-i18n="wh.help"></p>
+      <div id="whNow"></div>
+      <div id="whAsk"></div>
+      <form class="toolbar" id="whForm" autocomplete="off">
+        <div class="field"><label for="whUrl" id="whUrlWord" data-i18n="wh.url">Address</label>
+          <input id="whUrl" type="text" size="34" dir="ltr" inputmode="url" autocomplete="off" placeholder="http(s)://192.0.2.50/hook" required></div>
+        <div class="field"><label for="whPin" data-i18n="sy.pin">Certificate fingerprint</label>
+          <input id="whPin" type="text" size="34" dir="ltr" autocomplete="off" spellcheck="false" data-i18n-ph="sy.pinPh"></div>
+        <button class="primary" id="whSet" data-i18n="set.save">Save</button>
+      </form>
+      <div id="whOut"></div>
+    </div>
+    </div>
+  </div>
+</section>
+{% endif %}
+
+{# Settings > Other systems: the user names, the reference servers #}
+<section class="panel" id="tab-systems">
+  <div class="cols">
+    {% if role == 'operator' %}
+    <div>
+    <div class="card" id="nmCard">
+      <h2><span data-i18n="nm.title">User names</span> {{ help('helpNames') }}</h2>
+      <p class="hint help-text hidden" id="helpNames" data-i18n-html="nm.help"></p>
+      <div id="nmNow"></div>
+      <div id="nmAsk"></div>
+      <details class="pair" id="nmNew">
+        <summary id="nmNewWord" data-i18n="nm.add">Set it up</summary>
+        <form class="toolbar" id="nmForm" autocomplete="off">
+          <div class="field"><label for="nmUrl" data-i18n="nm.url">Base address</label>
+            <input id="nmUrl" type="text" size="30" dir="ltr" inputmode="url" autocomplete="off" placeholder="http(s)://panel.example.com" required></div>
+          <div class="field"><label for="nmToken" data-i18n="nm.token">Token made there</label>
+            <input id="nmToken" type="password" size="26" dir="ltr" autocomplete="off" spellcheck="false"></div>
+          <div class="field"><label for="nmPin" data-i18n="sy.pin">Certificate fingerprint</label>
+            <input id="nmPin" type="text" size="34" dir="ltr" autocomplete="off" spellcheck="false" data-i18n-ph="sy.pinPh"></div>
+          <button type="button" id="nmTest" data-i18n="nm.test">Test</button>
+          <button class="primary" id="nmSet" data-i18n="nm.set">Test and save</button>
+        </form>
+      </details>
+      <div id="nmOut"></div>
+    </div>
+    </div>
+    {% endif %}
+    <div>
     <div class="card">
       <h2><span data-i18n="rf.title">Reference servers</span> {{ help('helpRefs') }}</h2>
       <p class="hint help-text hidden" id="helpRefs" data-i18n-html="rf.help"></p>
@@ -1024,42 +1108,17 @@
       {% endif %}
       <div id="rfOut"></div>
     </div>
-    {% if role == 'operator' %}
-    <div class="card" id="nmCard">
-      <h2><span data-i18n="nm.title">User names</span> {{ help('helpNames') }}</h2>
-      <p class="hint help-text hidden" id="helpNames" data-i18n-html="nm.help"></p>
-      <div id="nmNow"></div>
-      <div id="nmAsk"></div>
-      <details class="pair" id="nmNew">
-        <summary id="nmNewWord" data-i18n="nm.add">Set it up</summary>
-        <form class="toolbar" id="nmForm" autocomplete="off">
-          <div class="field"><label for="nmUrl" data-i18n="nm.url">Base address</label>
-            <input id="nmUrl" type="text" size="30" dir="ltr" inputmode="url" autocomplete="off" placeholder="http(s)://panel.example.com" required></div>
-          <div class="field"><label for="nmToken" data-i18n="nm.token">Token made there</label>
-            <input id="nmToken" type="password" size="26" dir="ltr" autocomplete="off" spellcheck="false"></div>
-          <div class="field"><label for="nmPin" data-i18n="sy.pin">Certificate fingerprint</label>
-            <input id="nmPin" type="text" size="34" dir="ltr" autocomplete="off" spellcheck="false" data-i18n-ph="sy.pinPh"></div>
-          <button type="button" id="nmTest" data-i18n="nm.test">Test</button>
-          <button class="primary" id="nmSet" data-i18n="nm.set">Test and save</button>
-        </form>
-      </details>
-      <div id="nmOut"></div>
     </div>
-    <div class="card">
-      <h2><span data-i18n="wh.title">Webhook for alerts</span> {{ help('helpHook') }}</h2>
-      <p class="hint help-text hidden" id="helpHook" data-i18n="wh.help"></p>
-      <div id="whNow"></div>
-      <div id="whAsk"></div>
-      <form class="toolbar" id="whForm" autocomplete="off">
-        <div class="field"><label for="whUrl" id="whUrlWord" data-i18n="wh.url">Address</label>
-          <input id="whUrl" type="text" size="34" dir="ltr" inputmode="url" autocomplete="off" placeholder="http(s)://192.0.2.50/hook" required></div>
-        <div class="field"><label for="whPin" data-i18n="sy.pin">Certificate fingerprint</label>
-          <input id="whPin" type="text" size="34" dir="ltr" autocomplete="off" spellcheck="false" data-i18n-ph="sy.pinPh"></div>
-        <button class="primary" id="whSet" data-i18n="set.save">Save</button>
-      </form>
-      <div id="whOut"></div>
-    </div>
-    {% endif %}
-  </div>
   </div>
 </section>
+
+{# Domains > "Make them the same…", from wherever it is asked for #}
+<dialog id="syncBox" aria-labelledby="syncTitle">
+  <div class="card-head"><h2 id="syncTitle" data-i18n="sync.title"></h2>
+    <button id="syncClose" class="ghost" data-i18n="sy.close"></button></div>
+  <fieldset id="syncWays" class="choices"><legend data-i18n="sync.dir"></legend>
+    <label class="check"><input id="syncPush" type="radio" name="syncWay" value="push" checked><span id="syncPushWord"></span></label>
+    <label class="check"><input id="syncPull" type="radio" name="syncWay" value="pull"><span id="syncPullWord"></span></label>
+  </fieldset>
+  <div id="syncOut"></div>
+</dialog>

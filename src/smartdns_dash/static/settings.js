@@ -29,7 +29,7 @@ function post(path, body) { return api(path, { method: 'POST', body: body || {} 
 async function loadSettings() {
   const current = asking('settings');
   /* Two places wait for this answer: This server, and the card of the other
-     server in Other systems, which without it would look switched off. */
+     server, which without it would look switched off. */
   if (!SET) {
     $('setState').innerHTML = `<div class="card">${stateHtml('loading', '', 14)}</div>`;
     $('setPeerState').innerHTML = stateHtml('loading', '', 4);
@@ -349,7 +349,7 @@ function drawCompared() {
    none. One request; the form can be used meanwhile. */
 async function testPeerIfOld() {
   const p = SET && SET.peer;
-  if (!p || READONLY || PEER_ASKING || TAB !== 'systems') return;
+  if (!p || READONLY || PEER_ASKING || TAB !== 'pair') return;
   if (!p.enabled || !p.host || (p.test && testAge(p.test) <= PEER_TEST_S)) return;
   if (PEER_ASK_NO && Date.now() - PEER_ASK_NO < 60000) return;
   PEER_ASKING = true;
@@ -368,7 +368,7 @@ async function testPeerIfOld() {
 setInterval(() => {
   /* So that its age goes on, and green ends when it should; not over what a
      button has said there meanwhile. */
-  if (SET && TAB === 'systems' && !document.hidden && $('setPeerResult').querySelector('.peer-age')) {
+  if (SET && TAB === 'pair' && !document.hidden && $('setPeerResult').querySelector('.peer-age')) {
     drawPeerResult();
   }
 }, 30000);
@@ -444,6 +444,7 @@ function askUnpair() {
     try {
       SET.peer = await post('/api/settings/peer/unpair');
       drawPeerForm();
+      pairingChanged();
       $('setPeerResult').innerHTML = savedBox(t('set.saved'));
     } catch (e) { $('setPeerResult').innerHTML = alertBox('error', esc(e.message)); }
   });
@@ -519,6 +520,7 @@ $('setPairGo').addEventListener('click', async () => {
     $('setPairOut').innerHTML = savedBox(t('set.pairDone', { n: `<bdi>${esc(SET.peer.name)}</bdi>` }));
     PEER_DIRTY = false;
     drawPeerForm();
+    pairingChanged();
   } catch (e) {
     $('setPairOut').innerHTML = alertBox('error', esc(e.message));
   } finally { $('setPairGo').disabled = false; }
@@ -694,5 +696,5 @@ document.addEventListener('sd:trial', loadSettings);
 STATUS_AT_OPEN.then((d) => { if (d && d.trial && !TRIAL_ENDS) loadSettings(); });
 document.addEventListener('sd:tab', (e) => {
   if (e.detail === 'settings') { loadSettings(); loadUpdate(); }
-  if (e.detail === 'systems') loadSettings().then(testPeerIfOld);
+  if (e.detail === 'pair') loadSettings().then(() => { testPeerIfOld(); if (!READONLY) loadPeerUpdate(); });
 });

@@ -322,7 +322,7 @@ than installing fresh.
 ### Pairing the two (1.6.0 and newer)
 
 Once both run 1.6.0, pair them instead of setting up SSH: on one server
-**Settings > Other systems > The other server > Show a pairing secret**, on the other enter
+**Settings > The other server > Show a pairing secret**, on the other enter
 its address, port and secret and **Pair** (or `smartdns-dashboard peer pair`,
 see the README, section 5). The key below is then not needed; how to remove it
 is in [SECURITY.md](../SECURITY.md#removing-the-ssh-key-once-both-are-paired).
@@ -387,7 +387,7 @@ role = dns
 ; in-app and in the journal, unless a transport is set below
 enabled = true
 ; webhook_url =
-; Telegram: Settings -> Other systems, or `api telegram set` (docs/ALERTS.md)
+; Telegram: Settings -> Alerts, or `api telegram set` (docs/ALERTS.md)
 
 [metrics]
 ; Prometheus at /metrics. Without a token it refuses every request.

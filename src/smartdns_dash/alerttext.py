@@ -19,7 +19,7 @@ import re
 from dataclasses import dataclass
 
 from . import i18n
-from .alertkinds import CRITICAL, clean, isolated
+from .alertkinds import CRITICAL, KINDS, clean, isolated
 from .alertrules import OFTEN, zone_of
 from .i18n import M
 
@@ -246,3 +246,15 @@ def trial(who: Who, groups: list[i18n.Msg], default: bool, critical: bool,
         w.say("Messages arrive here.", "پیام‌ها به اینجا می‌رسند."),
         w.say("For: ", "برای: ") + w.say(", ", "، ").join(goes),
         w.zoned(w.at(now))])
+
+
+def samples(who: Who, now: float) -> list[str]:
+    """For the settings: something critical, and the same when it is over."""
+    kind = KINDS["tunnel"]
+    item = {"key": "", "what": kind.name, "grade": CRITICAL,
+            "group": kind.group, "since": now - 480, "ended": None,
+            "times": 1, "first": now - 480, "is": "on"}
+    m = {"type": "one", "at": now, "sound": True, "items": [item],
+         "grade": CRITICAL, "group": kind.group}
+    over = {**item, "is": "over", "ended": now - 60}
+    return [text_of(m, who), text_of({**m, "items": [over]}, who)]

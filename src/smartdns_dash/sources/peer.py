@@ -192,6 +192,12 @@ def compare(local_path: str, peer_text: str, my_name: str,
     result = dom.diff_lists(mine.normalized(), theirs, my_name, their_name)
     result["my_count"] = len(mine.normalized())
     result["their_count"] = len(theirs)
+    # Names that both have, in another group there.
+    there = {e.suffix: e.group for e in dom.parse_bytes(
+        dom.to_bytes(peer_text)).entries}
+    result["regrouped"] = sorted(
+        e.suffix for e in mine.entries
+        if e.suffix in there and (there[e.suffix] or "") != (e.group or ""))
     # Which file each one has: for the alert, when they differ.
     result["my_sha256"], result["my_lines"] = mine.sha256, len(mine.lines)
     result["their_sha256"], result["their_lines"] = text_sha256_lines(

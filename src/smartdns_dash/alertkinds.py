@@ -28,6 +28,10 @@ from .i18n import M, Msg
 
 NEVER, NOTE, WARNING, CRITICAL = range(4)
 GRADES = (NEVER, NOTE, WARNING, CRITICAL)
+GRADE_NAMES = {CRITICAL: M("Critical", "بحرانی"),
+               WARNING: M("Warning", "هشدار"),
+               NOTE: M("History only", "فقط تاریخچه"),
+               NEVER: M("Never", "هیچ‌وقت")}
 
 # The order of the page, and of the list in docs/ALERTS.md.
 GROUPS: dict[str, Msg] = {

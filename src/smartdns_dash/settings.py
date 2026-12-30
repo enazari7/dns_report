@@ -61,6 +61,7 @@ LIVE = {("server", "name"): "name",
         ("peer", "remote_public_ip"): "peer_remote_public_ip",
         ("peer", "paired_at"): "peer_paired_at",
         ("peer", "added_allow"): "peer_added_allow",
+        ("peer", "accept_updates"): "peer_accept_updates",
         ("health", "role"): "health_role",
         ("ping", "interval"): "ping_interval",
         **{(f"ping{n}", k): "ping_targets"
@@ -201,6 +202,42 @@ def drop_backups(path: str) -> int:
     return n
 
 
+def _mark(path: str) -> str:
+    return path + ".wrote"
+
+
+def _wrote(path: str, text: str) -> None:
+    """Which config.ini this program has written last: one that says
+    something else was changed by hand, or put back from a copy. For what
+    two servers have the same (sameparts.py); nothing fails without it."""
+    with contextlib.suppress(OSError):
+        fd = os.open(_mark(path), os.O_WRONLY | os.O_CREAT, 0o600)
+        with open(fd, "w", encoding="ascii") as fh:
+            fh.write(_sha256(text) + "\n")     # always as long
+
+
+def wrote_last(path: str) -> str:
+    """The SHA-256 of the file that this program has written last, or ""."""
+    try:
+        return _read(_mark(path)).strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def would_be(path: str, changes: list[Change]) -> Config:
+    """The config with these changes, or why it does not load. Nothing is
+    changed."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".",
+                               prefix=os.path.basename(path) + ".",
+                               suffix=".tmp")      # root's alone
+    try:
+        with open(fd, "w", encoding="utf-8") as fh:
+            fh.write(_edited(path, changes))
+        return load(tmp)
+    finally:
+        os.unlink(tmp)
+
+
 def _edited(path: str, changes: list[Change]) -> str:
     for _, _, value in changes:
         _one_line(value)
@@ -213,7 +250,9 @@ def _edited(path: str, changes: list[Change]) -> str:
 def _write(path: str, text: str, backup: str) -> Config:
     _replace(path, text)
     try:
-        return load(path)
+        new = load(path)
+        _wrote(path, text)
+        return new
     except Exception as exc:  # noqa: BLE001 - whatever it is, put it back
         try:
             with open(backup, "rb") as fh:
@@ -422,6 +461,8 @@ def _revert(path: str) -> dict | None:
             _replace(path, _read(p["backup"]))
         except OSError:
             pass
+    with contextlib.suppress(OSError, UnicodeDecodeError):
+        _wrote(path, _read(path))
     _forget(path)
     return p
 
@@ -480,6 +521,8 @@ class Trial:
         # Starts the service again with the config as it is in the file. None
         # if nobody can do that for us.
         self.restart: Callable[[], None] | None = None
+        # Why it must not start again just now, if so.
+        self.busy: Callable[[], Msg | None] = lambda: None
         self.lock = threading.Lock()
         self._task: asyncio.Task | None = None
 
@@ -498,12 +541,17 @@ class Trial:
     def needs_restart(self, changes: list[Change]) -> bool:
         return not {(s, k) for s, k, _ in changes} <= LIVE.keys()
 
+    def _not_now(self, changes: list[Change]) -> None:
+        if self.needs_restart(changes) and (why := self.busy()):
+            raise SettingsError(why["en"], why["fa"])
+
     def begin(self, changes: list[Change], what: str, by: str) -> dict:
         if self.needs_restart(changes) and self.restart is None:
             raise SettingsError(
                 "This change needs a restart, which this process cannot do.",
                 "این تغییر به راه‌اندازی دوباره نیاز دارد که این پردازه "
                 "نمی‌تواند انجام دهد.")
+        self._not_now(changes)
         clean = not staged(self.cfg)
         new, p = begin(self.cfg.path, changes, what, by, WINDOW_S)
         self._take_over(new, changes, by, clean)
@@ -511,6 +559,7 @@ class Trial:
 
     def change(self, changes: list[Change], by: str = "?") -> str:
         """Make a change that nobody has to confirm. Returns the backup."""
+        self._not_now(changes)
         clean = not staged(self.cfg)
         new, backup = write(self.cfg.path, changes)
         self._take_over(new, changes, by, clean)

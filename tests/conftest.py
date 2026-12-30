@@ -13,7 +13,8 @@ on a CI runner and on a server:
 * **No helpers imported from this file.** CI runs plain `pytest`, which does
   not put the repository root on sys.path, so `from tests.conftest import ...`
   fails at collection. (It did, on every CI run up to 1.2.1.) Helpers are
-  exposed as fixtures below instead.
+  exposed as fixtures below instead. (pair.py stands beside the tests, which
+  is where pytest looks.)
 """
 
 from __future__ import annotations
@@ -32,6 +33,9 @@ import time
 import pytest
 
 from smartdns_dash import auth
+
+pytest.register_assert_rewrite("pair")
+from pair import lan, two, ufw  # noqa: E402, F401 - two dashboards
 
 PASSWORD = "correct horse battery staple"
 VIEWER_PASSWORD = "read only account password"
@@ -409,6 +413,19 @@ def stub_dig(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_waiting(monkeypatch):
+    """A change of both servers waits for minutes between the two, and looks
+    whether DNS answers (turns.py). There is no DNS server here; the tests of
+    that have one, and set the times themselves."""
+    from smartdns_dash import turns
+    monkeypatch.setattr(turns, "WAIT_S", 0)
+    monkeypatch.setattr(turns, "LOOK_S", 0.01)
+    monkeypatch.setattr(turns, "ANSWER_S", 60)
+    monkeypatch.setattr(turns.Turns, "dns", lambda self: (True, None))
+    monkeypatch.setattr(turns, "answers_here", lambda host: True)
+
+
+@pytest.fixture(autouse=True)
 def no_firewall(monkeypatch):
     """ufw and its like change this machine's firewall. A test that wants
     them gives the module a pretend `run` of its own."""
@@ -705,6 +722,17 @@ class MadeUpTelegram:
         if group.get("mute"):
             return self.no(400, "Bad Request: not enough rights to send "
                            "text messages to the chat")
+        if method == "createForumTopic":
+            if group.get("plain"):
+                return self.no(400, "Bad Request: the chat is not a forum")
+            if not group.get("may_make", True):
+                return self.no(400, "Bad Request: not enough rights to "
+                               "create a topic")
+            topic = max(group["topics"], default=1) + 10
+            group["topics"].add(topic)
+            group.setdefault("made", []).append(body["name"])
+            return 200, {"ok": True, "result": {
+                "message_thread_id": topic, "name": body["name"]}}
         now = self.clock()
         self._lately = [t for t in self._lately if t > now - 60]
         if self.a_minute and len(self._lately) >= self.a_minute:

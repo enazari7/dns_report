@@ -1,7 +1,8 @@
-/* Settings > Users and API, and Settings > Other systems: who may sign in,
- * the tokens of other systems, the webhook, Telegram, the neighbour, the reference servers and where
- * the user names come from; and
- * "Compare with a reference server" in Compare servers.
+/* Settings > Users and API, > The other server (the neighbour), > Alerts (the
+ * webhook) and > Other systems: who may sign in, the tokens of other systems,
+ * the reference servers and where the user names come from; and "Compare with a
+ * reference server" in Compare servers. The cards of same.js and telegram.js
+ * ask and answer through what is here.
  *
  * Every rule here is the server's. A list is drawn again when it changes, a
  * form is not: what somebody is typing stays. What ends something asks first,
@@ -13,10 +14,10 @@
 const SY = { users: null, tokens: null, hook: null, refs: null, names: null, tg: null, near: null };
 /* What each card says of the last thing done in it: () => html, so that it is
    in the right language after a change of that. */
-const SY_SAID = { us: null, tk: null, wh: null, rf: null, nm: null, tg: null, nb: null };
+const SY_SAID = { us: null, tk: null, wh: null, rf: null, nm: null, tg: null, nb: null, sa: null, pu: null };
 /* A token or a secret stays while something else is done in its card:
    key => html, for each card. */
-const SY_ONCE = { us: new Map(), tk: new Map(), wh: new Map(), rf: new Map(), nm: new Map(), tg: new Map(), nb: new Map() };
+const SY_ONCE = { us: new Map(), tk: new Map(), wh: new Map(), rf: new Map(), nm: new Map(), tg: new Map(), nb: new Map(), sa: new Map(), pu: new Map() };
 /* The question that waits for its answer: { card, html(), go(), yes, back } */
 let SY_ASK = null;
 
@@ -41,7 +42,7 @@ function onceHtml(words, secret, key) {
     <button type="button" class="ghost" data-once="${esc(key)}">${t('sy.close')}</button></div></div>`;
 }
 /* Where each card is. */
-const SY_HOME = { us: 'users', tk: 'users', wh: 'systems', rf: 'systems', nm: 'systems', tg: 'systems', nb: 'systems' };
+const SY_HOME = { us: 'users', tk: 'users', wh: 'alerts', rf: 'systems', nm: 'systems', tg: 'alerts', nb: 'pair', sa: 'pair', pu: 'pair' };
 /** `left`: what is said instead if the place was left before the answer came: a
  *  secret does not wait there for whoever comes next. */
 function sayOnce(card, key, words, secret, left) {
@@ -536,174 +537,6 @@ if ($('nmNow')) {
   });
 }
 
-/* ================= Telegram ================= */
-const GRADE_WORDS = { 3: () => t('tg.g3'), 2: () => t('tg.g2'), 1: () => t('tg.g1'), 0: () => t('tg.g0') };
-const kindName = (id) => { const g = SY.tg && SY.tg.groups.find((x) => x.id === id); return g ? esc(msg(g.name)) : esc(id); };
-/** Which alerts go to a place, in words. */
-const placeWords = (r) => [r.critical ? t('tg.critShort') : '', r.default ? t('tg.rest') : '', ...r.groups.map(kindName)].filter(Boolean).join(LIST_COMMA());
-const topicWord = (n) => (n ? t('tg.inTopic', { n: mono(n) }) : t('tg.noTopic'));
-function drawTelegram() {
-  const box = $('tgNow'), d = SY.tg;
-  if (!box || !d) return;
-  $('tgNewWord').textContent = t(d.set ? 'tg.other' : 'tg.add');
-  $('tgToken').placeholder = d.set ? t('nm.keepToken') : '';
-  $('tgToken').required = !d.set;
-  const q = d.how.quiet;
-  const moved = Object.entries(d.moved || {}).map(([old, now]) => alertBox('warn', `${t('tg.moved', { a: mono(old), b: mono(now) })}
-    ${old === d.chat ? `<button type="button" data-tg-chat="${esc(now)}">${t('tg.useIt')}</button>` : ''}`)).join('');
-  patch(box, !d.set ? `<p class="hint">${t('tg.none')}</p>` : `<label class="check"><input type="checkbox" id="tgOn" ${d.on ? 'checked' : ''}><span>${t('tg.onoff')}</span></label>
-    <dl class="kv">
-      <dt>${t('tg.chat')}</dt><dd>${mono(d.chat)} · ${topicWord(d.topic)}</dd>
-      <dt>${t('tg.last')}</dt><dd>${d.last_ok ? when(d.last_ok) : t('wh.notYet')}</dd>
-      <dt>${t('wh.waiting')}</dt><dd>${d.waiting === null ? '–' : num(d.waiting)}</dd>
-      <dt>${t('tg.quiet')}</dt><dd>${q.on ? ltr(`${q.from}–${q.to}`) : t('tg.off')}</dd></dl>
-    ${d.blind ? alertBox('error', esc(msg(d.blind))) : ''}
-    ${d.on && d.why ? alertBox('warn', d.since ? t('tg.failing', { t: when(d.since), w: esc(msg(d.why)) }) : esc(msg(d.why))) : ''}
-    ${d.gone ? alertBox('warn', t('tg.gone')) : ''}${moved}
-    <div class="btn-line"><button type="button" data-tg="test">${t('tg.test')}</button>
-      <button type="button" data-tg="remove" class="danger">${t('us.remove')}</button></div>`);
-  drawGrades();
-}
-function drawGrades() {
-  const d = SY.tg;
-  $('tgWhatHint').textContent = t('tg.whatHint', { n: num(d.delay_min) });
-  patch($('tgGrades'), d.groups.map((g) => `<details class="tg-group" data-row-id="${esc(g.id)}"><summary>${esc(msg(g.name))}
-      <span class="meta">${[3, 2, 1, 0].map((n) => [n, g.kinds.filter((k) => k.grade === n).length]).filter((x) => x[1]).map(([n, c]) => `${GRADE_WORDS[n]()}: ${num(c)}`).join(' · ')}</span></summary>
-    <ul>${g.kinds.map((k) => `<li><label for="tgG-${esc(k.id)}">${esc(msg(k.name))}</label>
-      <select id="tgG-${esc(k.id)}" data-tg-grade="${esc(k.id)}">${[3, 2, 1, 0].map((n) =>
-    `<option value="${n}" ${n === k.grade ? 'selected' : ''}>${GRADE_WORDS[n]()}${n === k.default ? ` ${t('tg.default')}` : ''}</option>`).join('')}</select></li>`).join('')}</ul></details>`).join(''));
-}
-/** What is typed stays until its own form is saved or opened anew. */
-function fillTelegram() {
-  const d = SY.tg;
-  $('tgToken').value = '';
-  $('tgChat').value = d.chat || '';
-  $('tgTopic').value = String(d.topic || '');
-  $('tgCritical').value = String(d.critical || '');
-  $('tgKinds').innerHTML = d.groups.map((g) => {
-    const own = (d.kinds || {})[g.id] || {}, name = esc(msg(g.name));
-    return `<div class="tg-place" data-kind="${esc(g.id)}"><span data-tg-name="${esc(g.id)}">${name}</span>
-      <input type="text" data-of="topic" dir="ltr" inputmode="numeric" size="7" value="${esc(own.topic || '')}">
-      <input type="text" data-of="chat" dir="ltr" size="18" value="${esc(own.chat || '')}"></div>`;
-  }).join('');
-  nameKinds();
-}
-function nameKinds() {
-  if (!$('tgKinds') || !SY.tg) return;
-  $('tgKinds').querySelectorAll('.tg-place').forEach((row) => {
-    const g = SY.tg.groups.find((x) => x.id === row.dataset.kind);
-    row.querySelector('span').textContent = msg(g.name);
-    ['topic', 'chat'].forEach((of) => {
-      const i = row.querySelector(`[data-of="${of}"]`), word = of === 'topic' ? t('tg.topicPh') : t('tg.chatPh');
-      i.placeholder = word;
-      i.setAttribute('aria-label', `${msg(g.name)}: ${word}`);
-    });
-  });
-  $('tgLang').options[0].textContent = t('tg.asPage');
-}
-function fillHow() {
-  const h = SY.tg.how;
-  $('tgLang').value = h.lang;
-  $('tgZone').value = h.zone;
-  $('tgLink').value = h.link;
-  $('tgQuiet').checked = h.quiet.on;
-  $('tgFrom').value = h.quiet.from;
-  $('tgTo').value = h.quiet.to;
-  if (!$('tgZones').firstChild && Intl.supportedValuesOf) {
-    $('tgZones').innerHTML = Intl.supportedValuesOf('timeZone').map((z) => `<option value="${esc(z)}"></option>`).join('');
-  }
-}
-async function telegramDo(what, body) {
-  const { tested, ...now } = await post(`/api/settings/telegram/${what}`, body);
-  SY.tg = now;
-  drawTelegram();
-  return tested;
-}
-/** What is wrong with a form stands over it: to where it can be seen. */
-function wrongTelegram(err) {
-  wrongIn('tg', err);
-  $('tgOut').scrollIntoView({ block: 'nearest' });
-}
-const testedHtml = (rows) => alertBox(rows.every((r) => r.ok) ? 'ok' : 'warn', `<div class="nm-steps">${rows.map((r) =>
-  `<div><strong>${r.ok ? '✓' : '✕'} ${placeWords(r)}</strong> <span class="meta">${mono(r.chat)} · ${topicWord(r.topic)}</span><br>${
-    r.ok ? t('tg.arrived') : esc(msg(r.why))}${r.moved ? ` ${mono(r.moved)}` : ''}</div>`).join('')}</div>`);
-async function testTelegram() {
-  sayIn('tg', () => stateHtml('loading', t('tg.testing')));
-  try {
-    const rows = await telegramDo('test');
-    sayIn('tg', () => testedHtml(rows));
-  } catch (err) { wrongIn('tg', err); }
-}
-if ($('tgNow')) {
-  $('tgNow').addEventListener('click', async (e) => {
-    const b = e.target.closest('button[data-tg], button[data-tg-chat]');
-    if (!b) return;
-    if (b.dataset.tg === 'test') { b.disabled = true; await testTelegram(); b.disabled = false; return; }
-    if (b.dataset.tgChat) {
-      const chat = b.dataset.tgChat;
-      askFirst('tg', () => t('tg.askChat', { n: mono(chat) }), async () => {
-        await telegramDo('set', { chat });
-        fillTelegram();
-        sayIn('tg', () => savedBox(t('set.saved')));
-      }, () => t('tg.useIt'), false);
-      return;
-    }
-    askFirst('tg', () => t('tg.askRemove'), async () => {
-      await telegramDo('remove');
-      fillTelegram();
-      sayIn('tg', () => savedBox(t('tg.removed')));
-    }, () => t('us.remove'));
-  });
-  $('tgNow').addEventListener('change', async (e) => {
-    if (e.target.id !== 'tgOn') return;
-    const on = e.target.checked;
-    e.target.disabled = true;
-    try {
-      await telegramDo('set', { on });
-      sayIn('tg', () => savedBox(t('set.saved')));
-    } catch (err) { e.target.checked = !on; wrongIn('tg', err); }
-    e.target.disabled = false;
-  });
-  $('tgNew').addEventListener('toggle', () => { if ($('tgNew').open && SY.tg) fillTelegram(); });
-  $('tgHow').addEventListener('toggle', () => { if ($('tgHow').open && SY.tg) fillHow(); });
-  $('tgForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const kinds = {};
-    $('tgKinds').querySelectorAll('.tg-place').forEach((row) => {
-      kinds[row.dataset.kind] = { topic: row.querySelector('[data-of="topic"]').value.trim(), chat: row.querySelector('[data-of="chat"]').value.trim() };
-    });
-    $('tgSet').disabled = true;
-    try {
-      await telegramDo('set', { token: $('tgToken').value.trim(), chat: $('tgChat').value.trim(), topic: $('tgTopic').value.trim(), critical: $('tgCritical').value.trim(), kinds });
-      $('tgToken').value = '';
-      $('tgNew').open = false;
-      sayIn('tg', () => savedBox(t('tg.saved')));
-    } catch (err) { wrongTelegram(err); }
-    $('tgSet').disabled = false;
-  });
-  $('tgHowForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    $('tgHowSet').disabled = true;
-    try {
-      await telegramDo('how', { lang: $('tgLang').value, zone: $('tgZone').value.trim(), link: $('tgLink').value.trim(),
-        quiet: { on: $('tgQuiet').checked, from: $('tgFrom').value.trim(), to: $('tgTo').value.trim() } });
-      $('tgHow').open = false;
-      sayIn('tg', () => savedBox(t('set.saved')));
-    } catch (err) { wrongTelegram(err); }
-    $('tgHowSet').disabled = false;
-  });
-  $('tgGrades').addEventListener('change', async (e) => {
-    const s = e.target.closest('select[data-tg-grade]');
-    if (!s) return;
-    s.disabled = true;
-    try {
-      await telegramDo('how', { grades: { [s.dataset.tgGrade]: Number(s.value) } });
-      sayIn('tg', () => savedBox(t('set.saved')));
-    } catch (err) { drawGrades(); wrongTelegram(err); }
-    s.disabled = false;
-  });
-}
-
 /* ================= the neighbour ================= */
 function drawNear() {
   const box = $('nbNow'), n = SY.near;
@@ -784,13 +617,12 @@ async function readInto(what, path, box, draw, pickOut = (d) => d) {
 const loadUsers = () => readInto('users', '/api/settings/users', 'usList', drawUsers);
 const loadTokens = () => readInto('tokens', '/api/settings/tokens', 'tkList', drawTokens);
 const loadHook = () => readInto('hook', '/api/settings/webhook', 'whNow', drawHook);
-const loadTelegram = (first) => readInto('tg', '/api/settings/telegram', 'tgNow', () => { drawTelegram(); if (first) { fillTelegram(); fillHow(); } });
 const loadNear = (first) => readInto('near', '/api/settings/neighbour', 'nbNow', () => { drawNear(); if (first) fillNear(); });
 const loadNames = () => readInto('names', '/api/settings/names', 'nmNow', drawNames);
 const loadRefs = () => readInto('refs', '/api/references', 'rfList', drawRefs, (d) => d.references);
 
 function drawSystems() {
-  drawUsers(); drawTokens(); drawHook(); drawRefs(); drawNames(); drawTelegram(); nameKinds(); drawNear(); drawAsk();
+  drawUsers(); drawTokens(); drawHook(); drawRefs(); drawNames(); drawNear(); drawAsk();
   Object.keys(SY_SAID).forEach(drawSaid);
   if (LAST_REF) $('refOut').innerHTML = compareHtml(LAST_REF);
 }
@@ -803,11 +635,13 @@ function openedSystems(tab) {
   SY_ASK = null;
   drawAsk();
   if (tab === 'users') { loadUsers(); loadTokens(); }
-  if (tab === 'systems') { loadRefs(); if (!READONLY) { loadHook(); loadNames(); loadTelegram(true); loadNear(true); } }
+  if (tab === 'systems') { loadRefs(); if (!READONLY) loadNames(); }
+  if (tab === 'alerts') loadHook();
+  if (tab === 'pair' && !READONLY) loadNear(true);
   if (tab === 'peer') loadRefs();
 }
 document.addEventListener('sd:tab', (e) => openedSystems(e.detail));
 document.addEventListener('sd:redraw', drawSystems);
 /* These say how it goes while they are looked at. */
-if (!READONLY) poll(15000, ['systems'], () => { loadHook(); loadTelegram(); loadNear(); });
+if (!READONLY) poll(15000, ['pair', 'alerts'], () => (TAB === 'pair' ? loadNear() : loadHook()));
 if (TAB) openedSystems(TAB);

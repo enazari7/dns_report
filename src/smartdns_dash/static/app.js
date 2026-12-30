@@ -55,6 +55,8 @@ const STR = {
   'tab.settings': ['This server', 'این سرور'],
   'tab.users':   ['Users and API', 'کاربران و API'],
   'tab.systems': ['Other systems', 'سیستم‌های دیگر'],
+  'tab.pair':    ['The other server', 'سرور دیگر'],
+  'tab.alerts':  ['Alerts', 'هشدارها'],
   'tab.groupset': ['Groups', 'گروه‌ها'],
   'grp.settings': ['Settings', 'تنظیمات'],
   'tab.traffic': ['By client', 'به تفکیک کلاینت'],
@@ -75,7 +77,7 @@ const STR = {
   'col.log':         ['log', 'لاگ'],
   'col.client':      ['client', 'کلاینت'],
   'col.user':        ['user', 'کاربر'],
-  'col.sni':         ['SNI', 'SNI'],
+  'col.sni':         ['Site', 'سایت'],
   'col.origin':      ['origin', 'مقصد'],
   'col.fromOrigin':  ['from origin', 'از مقصد'],
   'col.toOrigin':    ['to origin', 'به مقصد'],
@@ -200,7 +202,7 @@ const STR = {
   'dl.turnOff':   ['Turn the group off…', 'خاموش کردن گروه…'],
   'dl.turnOn':    ['Turn the group on…', 'روشن کردن گروه…'],
   'dl.stored':    ['in the file: %n', 'در فایل: %n'],
-  'dl.addGroup':  ['The group it goes into', 'گروهی که در آن قرار می‌گیرد'],
+  'dl.addGroup':  ['Group', 'گروه'],
   'dl.addNone':   ['Without a group', 'بدون گروه'],
   'dl.addNew':    ['New group…', 'گروه تازه…'],
   'dl.addNewPh':  ['name of the new group', 'نام گروه تازه'],
@@ -222,7 +224,7 @@ const STR = {
   'dl.exportGroup': ['Export its active names', 'خروجی نام‌های فعالش'],
   'dl.saved':     ['Saved as %n', 'ذخیره شد: %n'],
   'dl.backupNow': ['Back up now', 'پشتیبان بگیر'],
-  'dl.backupPh':  ['note for the backup (optional)', 'یادداشت پشتیبان (اختیاری)'],
+  'dl.backupPh':  ['Note for the backup (optional)', 'یادداشت پشتیبان (اختیاری)'],
   'dl.backedUp':  ['Backup made:', 'پشتیبان گرفته شد:'],
   'bk.manual':    ['manual', 'دستی'],
   'bk.get':       ['Download', 'دانلود'],
@@ -309,22 +311,22 @@ const STR = {
     'survive restarts, which is what makes "is this new?" answerable.',
     'حلقه‌ی dnsdist فراموش می‌کند؛ این نه. زمان اولین مشاهده اینجا از ری‌استارت ' +
     'جان سالم می‌برد، و همین است که به «آیا این جدید است؟» جواب می‌دهد.'],
-  'audit.upstreamOnly': ['went upstream only', 'فقط آن‌هایی که به بالادست رفتند'],
+  'audit.upstreamOnly': ['went directly only', 'فقط آن‌هایی که مستقیم رفتند'],
   'audit.historyOff': [
     'History is disabled, so nothing is being recorded.',
     'تاریخچه غیرفعال است، پس چیزی ثبت نمی‌شود.'],
 
   'mirror.both':    ['Apply to both servers', 'اعمال روی هر دو سرور'],
   'mirror.hint': [
-    'Writes the peer first, then here. If the peer fails, nothing changes ' +
-    'here either — so the two stay identical rather than drifting apart.',
-    'اول روی سرور دیگر می‌نویسد، بعد اینجا. اگر سرور دیگر شکست بخورد، اینجا هم ' +
-    'چیزی تغییر نمی‌کند — پس هر دو یکسان می‌مانند نه واگرا.'],
+    'One after the other: first the other server, and 3 minutes after its DNS answers again, this one. ' +
+    'It takes about 4 minutes. If the first one fails, this one is left alone.',
+    'یکی بعد از دیگری: اول سرور دیگر، و ۳ دقیقه بعد از اینکه DNS آن دوباره جواب داد، این سرور. ' +
+    'حدود ۴ دقیقه طول می‌کشد. اگر اولی شکست بخورد، به این یکی دست نمی‌زند.'],
   'mirror.asking': ['Checking the other server…', 'در حال بررسی سرور دیگر…'],
   'mirror.notNow': ['Not possible on both servers now: %w', 'اعمال روی هر دو سرور الان ممکن نیست: %w'],
   'mirror.running': ['applying to both…', 'در حال اعمال روی هر دو…'],
-  'mirror.peerOk':  ['peer: applied', 'سرور دیگر: اعمال شد'],
-  'mirror.peerFail':['peer: failed', 'سرور دیگر: شکست خورد'],
+  'mirror.peerOk':  ['the other server: applied', 'سرور دیگر: اعمال شد'],
+  'mirror.peerFail':['the other server: failed', 'سرور دیگر: شکست خورد'],
 
   'dbg.clientIp':      ['Client IP', 'آی‌پی کلاینت'],
   'dbg.watch':         ['Watch', 'رصد کن'],
@@ -336,9 +338,8 @@ const STR = {
   'dbg.recentUsers': ['recent users…', 'کاربران اخیر…'],
   'dbg.proxiedTag':    ['proxied', 'پروکسی‌شده'],
   'dbg.unproxiedTag':  ['not proxied', 'پروکسی‌نشده'],
-  'dbg.proxiedTitle':  ['sniproxy access log', 'لاگ دسترسی sniproxy'],
-  'dbg.unproxiedTitle':['dnsdist ring — went upstream',
-                        'حلقه dnsdist — به بالادست رفته'],
+  'dbg.proxiedTitle':  ['Connections through us', 'اتصال‌هایی که از طریق ما رفتند'],
+  'dbg.unproxiedTitle':['Names that went directly, not through us', 'نام‌هایی که مستقیم رفتند، نه از طریق ما'],
   'dbg.help': [
     'Left is what sniproxy actually routed. Right is what this client asked ' +
     'for that went <em>upstream</em> — those names are <strong>not</strong> ' +
@@ -355,9 +356,7 @@ const STR = {
   'dbg.noProxied': [
     'no proxied connections from this client in the buffer',
     'هیچ اتصال پروکسی‌شده‌ای از این کلاینت در بافر نیست'],
-  'dbg.noUnproxied': [
-    'nothing went upstream for this client in the ring window',
-    'در بازه‌ی حلقه، چیزی برای این کلاینت به بالادست نرفته'],
+  'dbg.noUnproxied': ['no name of this client went directly in the last minutes', 'در چند دقیقهٔ اخیر هیچ نامی از این کلاینت مستقیم نرفته'],
   'dbg.loading':  ['loading…', 'در حال بارگذاری…'],
   'dbg.notWatching': ['not watching', 'در حال رصد نیست'],
   'dbg.grepqFailed': ['grepq failed', 'اجرای grepq شکست خورد'],
@@ -365,18 +364,15 @@ const STR = {
                   '%u پروکسی‌نشده / %p پاسخ محلی، از %r ردیف حلقه'],
   'dbg.addBtn': ['Add…', 'اضافه…'],
   'dbg.listedTag': ['listed?', 'در لیست؟'],
-  'dbg.listedTitle': [
-    'matches an active suffix but still went upstream - the running config may be stale',
-    'با یک پسوند فعال تطبیق دارد ولی به بالادست رفته — کانفیگ در حال اجرا ممکن است قدیمی باشد'],
+  'dbg.listedTitle': ['on the list, but went directly: the running config may be old', 'در لیست هست ولی مستقیم رفته: شاید کانفیگ در حال اجرا قدیمی باشد'],
   'dbg.alsoProxied': ['proxied too', 'پروکسی هم شده'],
-  'dbg.alsoProxiedT': ['also seen as an SNI in the proxy log',
-                       'به‌عنوان SNI در لاگ پروکسی هم دیده شده'],
+  'dbg.alsoProxiedT': ['also seen through us', 'از طریق ما هم دیده شده'],
   'dbg.noteFor': ['observed unproxied for', 'پروکسی‌نشده مشاهده شد برای'],
 
   'feed.client':   ['Client IP', 'آی‌پی کلاینت'],
   'who.field':     ['User or IP', 'کاربر یا آی‌پی'],
   'feed.noUser':   ['No user of exactly this name. Choose one from the list under the field.', 'کاربری با دقیقاً این نام نیست. از فهرست زیر کادر یکی را انتخاب کن.'],
-  'feed.sni':      ['SNI contains', 'SNI شامل'],
+  'feed.sni':      ['Site contains', 'سایت شامل'],
   'feed.problems': ['Problems only', 'فقط مشکل‌دارها'],
   'feed.pause':    ['Pause', 'توقف'],
   'feed.clear':    ['Clear', 'پاک کن'],
@@ -400,7 +396,7 @@ const STR = {
   'feed.shown':    ['%s shown / %n buffered', '%s نمایش / %n در بافر'],
   'feed.empty':    ['nothing yet — traffic will appear here as it happens',
                     'هنوز چیزی نیست — ترافیک به‌محض وقوع اینجا ظاهر می‌شود'],
-  'feed.noSni':    ['no SNI', 'بدون SNI'],
+  'feed.noSni':    ['no site name', 'بدون نام سایت'],
   'feed.unused':   ['opened, never used', 'باز شد، استفاده نشد'],
   'feed.unusedWhy': ['Browsers open connections in advance, and some they never use. No name and no data came on this one: nothing failed.',
     'مرورگرها از پیش اتصال باز می‌کنند و بعضی را هرگز استفاده نمی‌کنند. روی این یکی نه نامی آمد و نه داده‌ای: چیزی خراب نشده.'],
@@ -415,11 +411,10 @@ const STR = {
     'هر خط اینجا یعنی «این را از مسیر پروکسی عبور بده». sniproxy فقط TCP ' +
     'است و به SNI یا هدر Host نیاز دارد — سرویس‌های UDP و پروتکل‌های باینری ' +
     'اصلاً پروکسی‌شدنی نیستند.'],
-  'allow.notePh':   ['why (goes in the comment)', 'دلیل (در توضیح خط ذخیره می‌شود)'],
   'allow.preview':  ['Preview change', 'پیش‌نمایش تغییر'],
   'allow.listTitle':['Domain list', 'لیست دامنه‌ها'],
   'allow.filterPh': ['filter…', 'فیلتر…'],
-  'allow.history':  ['Change history (this process)', 'تاریخچه تغییرات (این پروسه)'],
+  'allow.history':  ['Changes since the dashboard started', 'تغییرها از زمان روشن شدن داشبورد'],
   'allow.disableBtn':['Disable…', 'غیرفعال…'],
   'allow.disableNote':['disabled from dashboard', 'از داشبورد غیرفعال شد'],
   'allow.dupes':    ['%n duplicate line(s)', '%n خط تکراری'],
@@ -480,7 +475,7 @@ const STR = {
   'lk.noAnswer': ['(no answer)', '(بدون پاسخ)'],
   'lk.shouldSuppress': ['should be suppressed', 'باید حذف می‌شد'],
 
-  'sync.title':  ['Make the two files identical', 'یکسان کردن دو فایل'],
+  'sync.title':  ['Make the two lists the same', 'یکسان کردن دو لیست'],
   'sync.help': [
     'Copies the whole domains.txt from one server to the other, comments, ' +
     'groups and disabled lines included, through the paired connection. The ' +
@@ -490,9 +485,8 @@ const STR = {
     'از یک سرور به دیگری کپی می‌کند. سروری که تغییر می‌کند اول نسخهٔ پشتیبان ' +
     'می‌گیرد و اگر راه‌اندازی دوباره شکست بخورد، فایل قبلی را برمی‌گرداند.'],
   'sync.dir':    ['Which way', 'کدام طرف'],
-  'sync.push':   ["Make %n's file identical to this one", 'فایل %n را مثل فایل این سرور کن'],
-  'sync.pull':   ["Make this server's file identical to %n's", 'فایل این سرور را مثل فایل %n کن'],
-  'sync.preview':['Show what changes', 'نشان بده چه تغییری می‌کند'],
+  'sync.push':   ['From here to %n: it gets this list', 'از اینجا به %n: این لیست را می‌گیرد'],
+  'sync.pull':   ['From %n to here: this server gets its list', 'از %n به اینجا: این سرور لیست آن را می‌گیرد'],
   'sync.reading':['Reading both files…', 'در حال خواندن هر دو فایل…'],
   'sync.start':  ['%c start being proxied on %s', '%c نام روی %s پروکسی می‌شوند'],
   'sync.stop':   ['%c stop being proxied on %s', '%c نام روی %s دیگر پروکسی نمی‌شوند'],
@@ -502,18 +496,18 @@ const STR = {
                   '%s الان %a خط و %b نام دارد؛ بعد از این %c خط و %d نام خواهد داشت.'],
   'sync.confirm':['Type %s to confirm', 'برای تأیید %s را تایپ کن'],
   'sync.shrinkConfirm': ['and type %w as well', 'و %w را هم تایپ کن'],
-  'sync.go':     ["Make %s's file identical", 'فایل %s را یکسان کن'],
+  'sync.go':     ['Change the list of %s', 'لیست %s را عوض کن'],
   'sync.willRestart': ['The active names of %s change: it regenerates and restarts its services.', 'نام‌های فعال %s عوض می‌شوند: بازتولید می‌کند و سرویس‌ها را ری‌استارت می‌کند.'],
   'sync.willNot': ['The active names of %s stay exactly the same, in the same order: only its file is written, and nothing is restarted.', 'نام‌های فعال %s دقیقاً همان‌ها و به همان ترتیب می‌مانند: فقط فایلش نوشته می‌شود و چیزی ری‌استارت نمی‌شود.'],
   'sync.writing': ['Writing…', 'در حال نوشتن…'],
   'sync.running':['Writing… the target server regenerates and restarts.',
                   'در حال نوشتن… سرور مقصد فایل‌ها را دوباره می‌سازد و راه‌اندازی می‌کند.'],
-  'sync.done':   ["%s's file is now identical.", 'فایل %s اکنون یکسان است.'],
+  'sync.done':   ['Done: %s has the same list now.', 'انجام شد: %s اکنون همین لیست را دارد.'],
   'sync.failed': ['Not done.', 'انجام نشد.'],
   'sync.notTold':['The other server could not be told; it is in this audit log only.',
                   'به سرور دیگر خبر داده نشد؛ فقط در گزارش تغییرات همین سرور ثبت شد.'],
-  'sync.open':   ['Make the two files identical', 'دو فایل را یکسان کن'],
-  'peer.probe':    ['Probe peer', 'بررسی اتصال'],
+  'sync.open':   ['Make them the same…', 'یکسانشان کن…'],
+  'peer.probe':    ['Test the connection', 'بررسی اتصال'],
   'peer.fetch':    ['Fetch & diff over SSH', 'دریافت و مقایسه با SSH'],
   'peer.sshMode':  ['Over SSH', 'از راه SSH'],
   'peer.pasteMode':['Paste mode (no SSH needed)', 'حالت چسباندن (بدون نیاز به SSH)'],
@@ -522,7 +516,7 @@ const STR = {
     'Both servers must carry an identical list. Clients alternate between ' +
     'the two nameservers, so any divergence shows up as intermittent ' +
     'behaviour — a game that works every other launch.',
-    'هر دو سرور باید لیست یکسانی داشته باشند. کلاینت‌ها بین دو نیم‌سرور ' +
+    'هر دو سرور باید لیست یکسانی داشته باشند. کلاینت‌ها بین دو سرور ' +
     'جابه‌جا می‌شوند، پس هر ناهمگونی به‌شکل رفتار متناوب ظاهر می‌شود — بازی‌ای ' +
     'که یک بار در میان کار می‌کند.'],
   'peer.fetching': ['fetching over SSH…', 'در حال دریافت با SSH…'],
@@ -1536,8 +1530,8 @@ const STR = {
   'list.updated':  ['updated %w', 'به‌روزشده: %w'],
   'list.notAgain': ['Could not be read again. %e', 'دوباره خوانده نشد. %e'],
   /* 1.9.6: fields without words beside them, and texts without a restart */
-  'lb.addName':   ['The name to add', 'نامی که اضافه می‌شود'],
-  'lb.addNote':   ['Why: a comment for the list', 'چرا: توضیحی برای لیست'],
+  'lb.addName':   ['Name', 'نام'],
+  'lb.addNote':   ['Why (kept in the list as a comment)', 'دلیل (در توضیح خط ذخیره می‌شود)'],
   'lb.filterSeen': ['Filter the names', 'فیلتر نام‌ها'],
   'lb.whichLog':  ['Which log', 'کدام لاگ'],
   'lb.paste':     ['The list of the other server', 'لیست سرور دیگر'],
@@ -1579,7 +1573,7 @@ const STR = {
   'aq.dns':       ['DNS answers only', 'فقط جواب‌های DNS'],
   'aq.conn':      ['connections only', 'فقط اتصال‌ها'],
   'aq.ours':      ['answered with our address only', 'فقط با آدرس ما'],
-  'aq.upstream':  ['answered upstream only', 'فقط از بالادست'],
+  'aq.upstream':  ['answered with the site’s own address only', 'فقط با آدرس خود سایت'],
   'aq.failed':    ['failures only', 'فقط خطاها'],
   'aq.noName':    ['connections without a site name only', 'فقط اتصال‌های بدون نام سایت'],
   'aq.archive':   ['the archive too', 'آرشیو هم خوانده شد'],
@@ -1647,6 +1641,103 @@ const STR = {
   /* 1.9.5: one short line, the rest behind "?"; and what is not known yet is not called empty */
   'pg.everyShort': ['A slow or silent target is reported after about 3 minutes.', 'مقصد کند یا بی‌جواب پس از حدود ۳ دقیقه گزارش می‌شود.'],
   'set.pairShort': ['Replaces SSH as root with a small signed API between the two. Done once.', 'به‌جای SSH با root، یک API کوچک و امضاشده میان دو سرور. یک بار انجام می‌شود.'],
+  /* 1.19.0: a change of both servers, one after the other, and the line over the list */
+  'pj.running':  ['One server after the other. This takes a few minutes.', 'یک سرور بعد از دیگری. چند دقیقه طول می‌کشد.'],
+  'pj.goesOn':   ['It goes on if this page is closed.', 'با بستن این صفحه هم ادامه پیدا می‌کند.'],
+  'pj.more':     ['another %a', '%a دیگر'],
+  'pj.left':     ['not done', 'انجام نشد'],
+  'pj.away':     ['This dashboard does not answer just now. The steps come again when it does.', 'این داشبورد الان جواب نمی‌دهد. با برگشتنش مرحله‌ها دوباره نشان داده می‌شوند.'],
+  'pj.failed':   ['The last change over both servers stopped before its end.', 'آخرین تغییر روی دو سرور پیش از پایان متوقف شد.'],
+  'pj.lost':     ['How it ended is not known here.', 'اینجا معلوم نیست چطور تمام شد.'],
+  'pj.look':     ['Compare the two servers to see how they are now.', 'دو سرور را مقایسه کن تا ببینی الان چطورند.'],
+  'pj.steps':    ['Its steps', 'مرحله‌هایش'],
+  'pn.differ':   ['This list and that of %n differ:', 'این لیست و لیست %n فرق دارند:'],
+  'pn.here':     ['only here: %n', 'فقط اینجا: %n'],
+  'pn.there':    ['only there: %n', 'فقط آنجا: %n'],
+  'pn.groups':   ['in another group: %n', 'در گروه دیگر: %n'],
+  'pn.lines':    ['only in comments or in lines that are switched off', 'فقط در توضیح‌ها یا خط‌های خاموش'],
+  'pn.at':       ['as of %t', 'تا %t'],
+  'pn.make':     ['Make them the same…', 'یکسانشان کن…'],
+  'pn.same':     ['The same list as on %n. Last look: %t', 'همان لیست %n است. آخرین نگاه: %t'],
+  'pn.notYet':   ['Whether %n has the same list is not known just now. It is looked at by itself within the hour.', 'الان معلوم نیست لیست %n همین است یا نه. تا یک ساعت دیگر خودکار نگاه می‌شود.'],
+  'sa.title':    ['Same on both servers', 'یکسان روی هر دو سرور'],
+  'sa.help':     ['What is ticked goes to the other server within seconds of a change, in both directions, so either dashboard may be used. When the same thing was changed on both, the later change stays, and the other one can be put back. An account that was removed or switched off is signed out on both at once. Passwords (as hashes), the bot token and the token of the user system travel encrypted. An account that stands in config.ini counts like any other. The domain list does not go over by itself: that is a button on its own page.',
+    'آنچه تیک دارد چند ثانیه بعد از هر تغییر به سرور دیگر می‌رود، در هر دو جهت؛ پس از هر کدام از دو داشبورد می‌شود استفاده کرد. اگر یک چیز در هر دو عوض شده باشد، تغییر دیرتر می‌ماند و آن یکی را می‌شود برگرداند. حسابی که حذف یا غیرفعال شود همان لحظه در هر دو بیرون می‌رود. رمزها (به شکل هش)، توکن ربات و توکن سیستم کاربران رمزگذاری‌شده می‌روند. حسابی که در config.ini است هم مثل بقیه حساب می‌شود. لیست دامنه خودکار نمی‌رود: آن یک دکمه در صفحهٔ خودش است.'],
+  'sa.now':      ['Sync now', 'همین حالا یکسان کن'],
+  'sa.part':     ['Part', 'بخش'],
+  'sa.last':     ['Last change', 'آخرین تغییر'],
+  'sa.hGroups':  ['kinds, pins, platforms, names for people, always download or play', 'نوع‌ها، مهم‌ها، پلتفرم‌ها، نام‌های خوانا، همیشه دانلود یا بازی'],
+  'sa.hAccounts': ['users, roles, passwords, switched off or not, export by support', 'کاربران، نقش‌ها، رمزها، غیرفعال بودن، خروجی برای پشتیبانی'],
+  'sa.hDecisions': ['hidden destinations, “not this” in Maybe missing, “known” in Unusual use', 'مقصدهای پنهان، «این نه» در شاید جا مانده، «شناخته‌شده» در مصرف غیرعادی'],
+  'sa.hTests':   ['what is tested; each server still tests for itself', 'چه چیزی آزمایش شود؛ هر سرور خودش آزمایش می‌کند'],
+  'sa.hTelegram': ['bot, group, topics, grades, language, quiet hours', 'ربات، گروه، تاپیک‌ها، درجه‌ها، زبان، ساعت‌های آرام'],
+  'sa.hSystem':  ['address, token, on or off, who sees names', 'آدرس، توکن، روشن یا خاموش، چه کسی نام‌ها را می‌بیند'],
+  'sa.hLimits':  ['activity log, unusual use, colours of games, alert limits', 'گزارش فعالیت، مصرف غیرعادی، رنگ بازی‌ها، حد هشدارها'],
+  'sa.off':      ['switched off', 'خاموش'],
+  'sa.same':     ['the same', 'یکسان'],
+  'sa.differs':  ['%n different', '%n مورد فرق دارد'],
+  'sa.waiting':  ['waiting for the other server', 'منتظر سرور دیگر'],
+  'sa.trouble':  ['does not work', 'کار نمی‌کند'],
+  'sa.held':     ['An older config.ini was put back here.', 'اینجا یک config.ini قدیمی‌تر برگردانده شده.'],
+  'sa.asHere':   ['As here', 'مثل اینجا'],
+  'sa.asThere':  ['As on %n', 'مثل %n'],
+  'sa.notPaired': ['This works between two paired dashboards. Pair them first, in the card beside this one.', 'این بین دو داشبورد جفت‌شده کار می‌کند. اول در کارت کناری جفتشان کن.'],
+  'sa.older':    ['The dashboard on %n is older than %v. Update it there first.', 'داشبورد %n از نسخهٔ %v قدیمی‌تر است. اول همان‌جا به‌روزش کن.'],
+  'sa.again':    ['It is tried again by itself.', 'خودکار دوباره امتحان می‌شود.'],
+  'sa.clocks':   ['The clocks of the two servers are %a apart. Which change was later is still judged rightly, by one clock.', 'ساعت دو سرور %a با هم فرق دارد. این‌که کدام تغییر دیرتر بوده باز هم درست سنجیده می‌شود، با یک ساعت.'],
+  'sa.okAt':     ['The two last agreed: %t', 'آخرین هماهنگی دو سرور: %t'],
+  'sa.all':      ['Keep all of it the same…', 'همه را یکسان نگه دار…'],
+  'sa.never':    ['Never carried over: %w', 'هرگز منتقل نمی‌شود: %w'],
+  'sa.limits':   ['Single limits', 'تک‌تک حدها'],
+  'sa.leftOut':  ['%n left out', '%n کنار گذاشته'],
+  'sa.ownEach':  ['each server its own', 'هر سرور مال خودش'],
+  'sa.leave':    ['Leave this one out', 'این یکی را کنار بگذار'],
+  'sa.isLeft':   ['Left out: each server keeps its own.', 'کنار گذاشته شد: هر سرور مال خودش را نگه می‌دارد.'],
+  'sa.allow':    ['The allowed addresses of the two differ', 'آدرس‌های مجاز دو سرور فرق دارند'],
+  'sa.onlyHere': ['Only here:', 'فقط اینجا:'],
+  'sa.onlyThere': ['Only on %n:', 'فقط روی %n:'],
+  'sa.allowHint': ['Only shown, never carried over: a wrong one would lock you out of both.', 'فقط نشان داده می‌شود و منتقل نمی‌شود: یک اشتباه در را به روی هر دو می‌بندد.'],
+  'sa.replaced': ['Gave way to a later change', 'جایش را به تغییر دیرتر داد'],
+  'sa.replacedHint': ['These were changed on both servers. The later change stayed.', 'این‌ها در هر دو سرور عوض شده بودند. تغییر دیرتر ماند.'],
+  'sa.was':      ['It was: %w (%u on %s).', 'این بود: %w (%u روی %s).'],
+  'sa.nothing':  ['not there', 'نبود'],
+  'sa.by':       ['Changed by %u on %s.', '%u روی %s عوضش کرد.'],
+  'sa.putBack':  ['Put back', 'برگردان'],
+  'sa.isBack':   ['It is back, on both servers.', 'برگشت، روی هر دو سرور.'],
+  'sa.looking':  ['Reading what %n has…', 'در حال خواندن آنچه %n دارد…'],
+  'sa.choose':   ['Whose settings should both servers have?', 'هر دو سرور تنظیمات کدام را داشته باشند؟'],
+  'sa.chooseHint': ['Nothing has been changed yet.', 'هنوز چیزی عوض نشده است.'],
+  'sa.already':  ['The same on both already (%n).', 'همین حالا در هر دو یکسان است (%n).'],
+  'sa.both':     ['Both put together', 'هر دو با هم'],
+  'sa.bothHint': ['nothing is lost; where they differ, as here', 'چیزی از بین نمی‌رود؛ جایی که فرق دارند، مثل اینجا'],
+  'sa.mine':     ['As on %n', 'مثل %n'],
+  'sa.has':      ['has %n', '%n مورد دارد'],
+  'sa.empty':    ['has none', 'چیزی ندارد'],
+  'sa.lost':     ['%n of these are then gone from one of the servers.', '%n مورد از این‌ها از یکی از سرورها پاک می‌شود.'],
+  'sa.rows':     ['%n different', '%n مورد فرق دارد'],
+  'sa.sameRows': ['%n the same', '%n مورد یکسان'],
+  'sa.after':    ['On both afterwards', 'بعد از این، روی هر دو'],
+  'sa.secret':   ['(other password or token)', '(رمز یا توکن دیگر)'],
+  'sa.gone':     ['removed', 'حذف'],
+  'sa.go':       ['Do it on both servers', 'روی هر دو سرور انجام بده'],
+  'sa.chosen':   ['Done. From now on a change on either server goes to the other.', 'انجام شد. از این به بعد هر تغییر در هر کدام به دیگری می‌رود.'],
+  'sa.askOff':   ['Switch off “%p” on both servers? Each keeps what it has now, and changes stay where they are made.', '«%p» روی هر دو سرور خاموش شود؟ هر کدام آنچه الان دارد نگه می‌دارد و تغییرها همان‌جا می‌مانند.'],
+  'sa.offYes':   ['Switch it off', 'خاموش کن'],
+  'sa.isOff':    ['Switched off. Each server keeps its own.', 'خاموش شد. هر سرور مال خودش را نگه می‌دارد.'],
+  'sa.syncing':  ['Talking to %n…', 'در حال گفت‌وگو با %n…'],
+  'sa.talked':   ['Done: %a came, %b went.', 'انجام شد: %a مورد آمد، %b مورد رفت.'],
+  'sa.talkedNone': ['Done. There was nothing to carry over.', 'انجام شد. چیزی برای بردن نبود.'],
+  'sa.talkedLost': ['%n were changed on both: see below.', '%n مورد در هر دو عوض شده بود: پایین را ببین.'],
+  'pu.title':    ['Version of the other dashboard', 'نسخهٔ داشبورد دیگر'],
+  'pu.here':     ['here', 'اینجا'],
+  'pu.go':       ['Update %n to %v', 'به‌روزرسانی %n به %v'],
+  'pu.ask':      ['Update the dashboard on %n to %v, the version that runs here? It checks itself and goes back if it does not run well. DNS there is not touched.', 'داشبورد %n به %v به‌روز شود، همان نسخه‌ای که اینجا اجرا می‌شود؟ خودش را بررسی می‌کند و اگر خوب کار نکند برمی‌گردد. به DNS آنجا دست نمی‌زند.'],
+  'pu.yes':      ['Update it', 'به‌روزش کن'],
+  'pu.running':  ['%n is being updated:', '%n در حال به‌روزرسانی:'],
+  'pu.away':     ['waiting for its answer', 'منتظر جوابش'],
+  'pu.same':     ['%n runs the same version.', '%n همین نسخه را اجرا می‌کند.'],
+  'pu.newer':    ['%n runs another version. This server is updated in Settings, This server.', '%n نسخهٔ دیگری را اجرا می‌کند. این سرور در تنظیمات، این سرور به‌روز می‌شود.'],
+  'pu.accept':   ['Let %n update this dashboard', '%n اجازه دارد این داشبورد را به‌روز کند'],
   'feed.noneMatch': ['No connection in the buffer matches these filters.', 'هیچ اتصالی در بافر با این فیلترها نمی‌خواند.'],
   'dbg.pick':     ['Type an address and press Watch: its connections through the proxy appear here.',
                    'آدرسی را بنویس و رصد کن: اتصال‌هایش از طریق پروکسی اینجا می‌آیند.'],
@@ -1825,21 +1916,10 @@ const STR = {
   'tg.help':      ['A bot of yours writes into a group when something is wrong: critical at once and with sound, a warning silently and only when it lasts. When it is over, the same message says so. The dashboard only sends: it never reads the group, so several servers can share one bot and one group. No message has a user’s name, phone number or address in it. When the tunnel is down, Telegram cannot be reached either: then one message comes afterwards.',
                    'ربات خودت وقتی مشکلی هست در گروه می‌نویسد: بحرانی همان لحظه و با صدا، هشدار بی‌صدا و فقط اگر ادامه پیدا کند. وقتی تمام شد، همان پیام می‌گوید. داشبورد فقط می‌فرستد و هیچ‌وقت گروه را نمی‌خواند؛ پس چند سرور می‌توانند یک ربات و یک گروه مشترک داشته باشند. در هیچ پیامی نام، شماره یا آدرس کاربر نیست. وقتی تونل قطع است به تلگرام هم راهی نیست: آن وقت بعد از وصل شدن یک پیام می‌آید.'],
   'tg.none':      ['Not set up: nothing is sent to Telegram.', 'تنظیم نشده: چیزی به تلگرام فرستاده نمی‌شود.'],
-  'tg.add':       ['Set it up', 'تنظیم'],
-  'tg.other':     ['The bot, the group and the topics', 'ربات، گروه و تاپیک‌ها'],
   'tg.token':     ['Token of the bot', 'توکن ربات'],
   'tg.tokenHint': ['From @BotFather in Telegram. It is kept on this server for root only and never shown again.', 'از ‎@BotFather در تلگرام. روی همین سرور فقط برای root نگه داشته می‌شود و دیگر نشان داده نمی‌شود.'],
   'tg.chat':      ['Group ID', 'شناسهٔ گروه'],
-  'tg.chatHint':  ['A number that begins with -100, not the invite link. The bot must be in the group and allowed to write.', 'عددی که با ‎-100 شروع می‌شود، نه لینک دعوت. ربات باید در گروه باشد و اجازهٔ نوشتن داشته باشد.'],
-  'tg.topic':     ['Default topic', 'تاپیک پیش‌فرض'],
-  'tg.critical':  ['Topic for all that is critical', 'تاپیک همهٔ بحرانی‌ها'],
-  'tg.kinds':     ['A topic for each kind', 'تاپیک هر نوع'],
-  'tg.winsShort': ['May stay empty: then it goes to the default topic.', 'می‌تواند خالی بماند: آن وقت به تاپیک پیش‌فرض می‌رود.'],
-  'tg.wins':      ['What is critical goes to the critical topic, if there is one. All else goes to the topic of its kind, and without one to the default topic, or to the group without a topic. The number of a topic is the last one in the link of a message there, before the message’s own.',
-                   'بحرانی‌ها به تاپیک بحرانی می‌روند، اگر تعیین شده باشد. بقیه به تاپیک نوع خودشان می‌روند و اگر نبود به تاپیک پیش‌فرض، یا به گروه بدون تاپیک. شمارهٔ تاپیک در لینک هر پیام آن تاپیک، عدد قبل از شمارهٔ خود پیام است.'],
-  'tg.topicPh':   ['topic', 'تاپیک'],
-  'tg.chatPh':    ['another group ID', 'شناسهٔ گروه دیگر'],
-  'tg.how':       ['Language, time and quiet hours', 'زبان، زمان و ساعت‌های آرام'],
+  'tg.chatHint':  ['Paste the link of any message there: in Telegram, press and hold the message, then Copy link.', 'لینک هر پیام آن گروه را بچسبان: در تلگرام پیام را نگه دار، بعد «کپی لینک».'],
   'tg.lang':      ['Language of the messages', 'زبان پیام‌ها'],
   'tg.asPage':    ['as the dashboard', 'مثل داشبورد'],
   'tg.zone':      ['Time zone', 'منطقهٔ زمانی'],
@@ -1849,10 +1929,8 @@ const STR = {
   'tg.quietOn':   ['Warnings wait until these hours are over', 'هشدارها تا پایان این ساعت‌ها صبر کنند'],
   'tg.quietHint': ['Then one message lists those that are still there. Critical is always sent.', 'بعد یک پیام آن‌هایی را که هنوز هستند فهرست می‌کند. بحرانی همیشه فرستاده می‌شود.'],
   'tg.from':      ['from', 'از'], 'tg.to': ['to', 'تا'], 'tg.off': ['off', 'خاموش'],
-  'tg.what':      ['What is sent', 'چه چیزی فرستاده شود'],
   'tg.whatHint':  ['Critical: at once, with sound. Warning: silently, when it has lasted %n minutes. Only History: not sent. History itself has all of them, whatever is chosen here.', 'بحرانی: همان لحظه و با صدا. هشدار: بی‌صدا، وقتی %n دقیقه ادامه پیدا کند. فقط تاریخچه: فرستاده نمی‌شود. خود تاریخچه همه را دارد، هر چه اینجا انتخاب شود.'],
   'tg.g3':        ['Critical', 'بحرانی'], 'tg.g2': ['Warning', 'هشدار'], 'tg.g1': ['Only History', 'فقط تاریخچه'], 'tg.g0': ['Never send', 'هرگز نفرست'],
-  'tg.default':   ['(default)', '(پیش‌فرض)'],
   'tg.onoff':     ['Send alerts to Telegram', 'فرستادن هشدارها به تلگرام'],
   'tg.last':      ['Last arrived', 'آخرین رسیده'],
   'tg.failing':   ['Nothing has gone out since %t: %w', 'از %t چیزی فرستاده نشده: %w'],
@@ -1861,10 +1939,50 @@ const STR = {
   'tg.useIt':     ['Use the new ID', 'شناسهٔ تازه را بگذار'],
   'tg.askChat':   ['Send to the group %n from now on? What is open now is sent there anew.', 'از این به بعد به گروه %n فرستاده شود؟ آنچه الان باز است آنجا دوباره فرستاده می‌شود.'],
   'tg.noTopic':   ['no topic', 'بدون تاپیک'], 'tg.inTopic': ['topic %n', 'تاپیک %n'],
+  'tg.s1':        ['Bot', 'ربات'], 'tg.s2': ['Group', 'گروه'], 'tg.s3': ['Topics', 'تاپیک‌ها'], 'tg.s4': ['Test', 'آزمایش'], 'tg.s5': ['What is sent', 'چه چیزی فرستاده شود'],
+  'tg.topicsHint': ['A group without topics needs nothing here. A row without a topic goes to that of “All other alerts”.', 'گروه بدون تاپیک اینجا چیزی لازم ندارد. ردیف بی‌تاپیک به تاپیک «بقیهٔ هشدارها» می‌رود.'],
+  'tg.colKind':   ['Kind of alert', 'نوع هشدار'], 'tg.colWhat': ['What belongs to it', 'چه چیزهایی'],
+  'tg.colTopic':  ['Topic: number or link', 'تاپیک: شماره یا لینک'], 'tg.colOther': ['Another group', 'گروه دیگر'],
+  'tg.colTest':   ['Last test', 'آخرین آزمایش'], 'tg.colEvent': ['Kind of event', 'نوع رویداد'],
+  'tg.showOther': ['A kind in another group', 'یک نوع در گروه دیگر'], 'tg.hideOther': ['Hide the other group', 'پنهان کردن گروه دیگر'],
+  'tg.whatCrit':  ['whatever is critical, of every kind', 'هر چه بحرانی است، از هر نوع'],
+  'tg.whatRest':  ['every kind without a topic of its own', 'هر نوعی که تاپیک خودش را ندارد'],
+  'tg.andMore':   ['and %n more', 'و %n مورد دیگر'],
+  'tg.testRow':   ['Test', 'آزمایش'],
+  'tg.testingOne': ['Writing there…', 'در حال نوشتن به آنجا…'],
+  'tg.notTested': ['not tested yet', 'هنوز آزمایش نشده'],
+  'tg.allArrived': ['every test arrived', 'همهٔ آزمایش‌ها رسید'], 'tg.someNot': ['a test did not arrive', 'یک آزمایش نرسید'],
+  'tg.done':      ['set', 'تنظیم شده'],
+  'tg.ownTopic':  ['%a of %b have a topic', '%a از %b تاپیک دارند'],
+  'tg.tryHint':   ['One message goes to every topic. It says which alerts belong there.', 'به هر تاپیک یک پیام می‌رود. پیام می‌گوید کدام هشدارها مال آنجاست.'],
+  'tg.linkBoth':  ['From the link: group %g, topic %n.', 'از لینک: گروه %g، تاپیک %n.'],
+  'tg.linkGroup': ['From the link: group %g.', 'از لینک: گروه %g.'],
+  'tg.linkTopic': ['From the link: topic %n.', 'از لینک: تاپیک %n.'],
+  'tg.linkOther': ['That link is of another group, %g: this kind goes there.', 'آن لینک مال گروه دیگری است، %g: این نوع به آنجا می‌رود.'],
+  'tg.linkWrong': ['That link is of another group, %g. This row goes to the group of step 2.', 'آن لینک مال گروه دیگری است، %g. این ردیف به گروه مرحلهٔ ۲ می‌رود.'],
+  'tg.linkNoTopic': ['There is no topic in that link. Copy the link of a message inside the topic.', 'در آن لینک تاپیکی نیست. لینک یک پیام از داخل تاپیک را کپی کن.'],
+  'tg.linkInvite': ['That is an invitation. Copy the link of a message in the group instead.', 'این لینک دعوت است. به‌جایش لینک یک پیام داخل گروه را کپی کن.'],
+  'tg.make':      ['Create the %n missing topics for me…', '%n تاپیک باقی‌مانده را برایم بساز…'],
+  'tg.makeNone':  ['Every row has its topic', 'هر ردیف تاپیک خودش را دارد'],
+  'tg.askMake':   ['The bot makes these topics in the group %g and fills in their numbers:', 'ربات این تاپیک‌ها را در گروه %g می‌سازد و شماره‌ها را پر می‌کند:'],
+  'tg.askMakeRight': ['For this the bot must be an admin of the group who may manage topics.', 'برای این کار ربات باید مدیر گروه باشد و اجازهٔ مدیریت تاپیک‌ها را داشته باشد.'],
+  'tg.askMakePair': ['The other server does not hear of them: tick Telegram in “Same on both servers” first, or it may make its own.', 'سرور دیگر خبردار نمی‌شود: اول در «یکسان روی هر دو سرور» تلگرام را تیک بزن، وگرنه شاید تاپیک‌های خودش را بسازد.'],
+  'tg.makeYes':   ['Make %n topics', '%n تاپیک بساز'],
+  'tg.saveFirst': ['Save first: the bot works with what is saved.', 'اول ذخیره کن: ربات با آنچه ذخیره شده کار می‌کند.'],
+  'tg.saveAll':   ['Save all changes', 'ذخیرهٔ همهٔ تغییرها'],
+  'tg.unsaved':   ['Not saved yet: %w', 'هنوز ذخیره نشده: %w'],
+  'tg.allSaved':  ['Everything is saved.', 'همه چیز ذخیره شده.'],
+  'tg.find':      ['Filter', 'فیلتر'], 'tg.onlyOwn': ['Only what I changed', 'فقط تغییرهای من'],
+  'tg.reset':     ['Back to the defaults', 'برگشت به پیش‌فرض‌ها'],
+  'tg.all':       ['all', 'همه'], 'tg.allTo': ['%g: all to %w', '%g: همه به %w'],
+  'tg.wasDefault': ['default: %w', 'پیش‌فرض: %w'],
+  'tg.gradesOwn': ['%n differ from the defaults', '%n مورد با پیش‌فرض فرق دارد'], 'tg.gradesDefault': ['as by default', 'مثل پیش‌فرض'],
+  'tg.noKind':    ['No kind of event fits.', 'هیچ نوع رویدادی نمی‌خواند.'],
+  'tg.looks':     ['How a message looks', 'شکل یک پیام'],
   'tg.critShort': ['Everything critical', 'همهٔ بحرانی‌ها'], 'tg.rest': ['All other alerts', 'بقیهٔ هشدارها'],
   'tg.test':      ['Send a test message', 'ارسال پیام آزمایشی'],
   'tg.testing':   ['Writing to every place…', 'در حال نوشتن به همهٔ جاها…'],
-  'tg.arrived':   ['Arrived.', 'رسید.'],
+  'tg.arrivedOf': ['%a of %b test messages arrived.', '%a پیام از %b پیام آزمایشی رسید.'],
   'tg.saved':     ['Saved. Send a test message now, to see that it arrives.', 'ذخیره شد. حالا یک پیام آزمایشی بفرست تا ببینی می‌رسد.'],
   'tg.askRemove': ['Remove the bot and the group? Nothing is sent any more, and what waits is dropped. The grades stay.', 'ربات و گروه حذف شوند؟ دیگر چیزی فرستاده نمی‌شود و آنچه منتظر است دور ریخته می‌شود. درجه‌ها می‌مانند.'],
   'tg.removed':   ['Removed.', 'حذف شد.'],
@@ -1890,7 +2008,13 @@ const STR = {
   'nb.askRemove': ['Remove %n? It is not asked any more.', '%n حذف شود؟ دیگر از آن پرسیده نمی‌شود.'],
   'nb.removed':   ['Removed.', 'حذف شد.'],
   'au.tgSet':     ['Telegram set', 'تنظیم تلگرام'], 'au.tgHow': ['What Telegram is told', 'آنچه به تلگرام گفته می‌شود'],
-  'au.tgRemove':  ['Telegram removed', 'حذف تلگرام'], 'au.tgTest': ['Telegram test', 'آزمایش تلگرام'],
+  'au.samePart':  ['From the other server: %p', 'از سرور دیگر: %p'], 'au.sameTake': ['A limit taken in again', 'یکسان شدن دوبارهٔ یک حد'],
+  'au.pAccounts': ['Accounts', 'حساب‌ها'], 'au.pDecisions': ['Decisions', 'تصمیم‌ها'], 'au.pTests': ['Game tests', 'آزمایش بازی‌ها'], 'au.pSystem': ['User system', 'سیستم کاربران'], 'au.pLimits': ['Limits', 'حدها'],
+  'au.sameOn':    ['Kept the same on both', 'یکسان روی هر دو'], 'au.sameOff': ['Not the same any more', 'دیگر یکسان نیست'], 'au.sameNow': ['Synced now', 'یکسان کردن همان لحظه'],
+  'au.sameLook':  ['Looked at the other’s settings', 'دیدن تنظیمات سرور دیگر'], 'au.sameLeave': ['A limit left out', 'کنار گذاشتن یک حد'], 'au.sameSettle': ['A limit decided', 'تصمیم دربارهٔ یک حد'],
+  'au.sameBack':  ['Put back', 'برگرداندن'], 'au.sameReplaced': ['Gave way to the other server', 'جایش را به سرور دیگر داد'],
+  'au.updPeer':   ['Update of the other dashboard', 'به‌روزرسانی داشبورد دیگر'], 'au.peerUpd': ['Updated by the other server', 'به‌روزرسانی از سرور دیگر'], 'au.peerUpdates': ['Updates from the other server', 'اجازهٔ به‌روزرسانی از سرور دیگر'],
+  'au.tgTopics': ['Telegram topics made', 'ساختن تاپیک‌های تلگرام'], 'au.tgRemove':  ['Telegram removed', 'حذف تلگرام'], 'au.tgTest': ['Telegram test', 'آزمایش تلگرام'],
   'au.nbSet':     ['Neighbour set', 'تنظیم همسایه'], 'au.nbRemove': ['Neighbour removed', 'حذف همسایه'], 'au.nbTest': ['Neighbour asked', 'پرسیدن از همسایه'],
   'au.peerWay':   ['Way out of the other server', 'راه خروج سرور دیگر'],
   'rf.title':     ['Reference servers', 'سرورهای مرجع'],
@@ -3204,12 +3328,14 @@ async function applyPlan(p, both) {
   $('applyOut').innerHTML =
     `<div class="alert info">${both ? t('mirror.running') : p.action === 'activate' ? t('act.running') : t('allow.applying')}</div>`;
   try {
-    const r = await api(both ? '/api/domains/apply-both' : '/api/domains/apply', {
+    let r = await api(both ? '/api/domains/apply-both' : '/api/domains/apply', {
       method: 'POST',
       body: { token: p.token, confirm: $('applyConfirm').value.trim() },
     });
+    if (r.running) r = await followJob($('applyOut'), r.job);
     const out = [];
-    if (both && r.refused) {
+    if (r.lost) out.push(lostHtml(r));
+    else if (both && r.refused) {
       out.push(`<div class="alert warn">${esc(msg(r.error))}` +
         (r.can_sync ? ` <button id="openSync" class="ghost">${t('sync.open')}</button>` : '') +
         '</div>');
@@ -3224,7 +3350,7 @@ async function applyPlan(p, both) {
           ${loc.error ? esc(msg(loc.error)) : ''}
           <ul>${stepList(loc.steps)}</ul>`));
       }
-      if (r.error) out.push(`<div class="alert warn">${esc(msg(r.error))}</div>`);
+      if (r.error || r.dns) out.push(`<div class="alert warn">${esc(msg(r.error || r.dns))}</div>`);
     } else {
       out.push(outcomeHtml(r.ok, `<strong>${appliedWord(r)}</strong>
         ${[r.error, ...(r.said || [])].filter(Boolean).map((m) => esc(msg(m))).join(' ')}
@@ -3236,7 +3362,7 @@ async function applyPlan(p, both) {
     LAST_PLAN = null;
     if (r.ok && p.action === 'move') pickNone();
     if (r.ok) listChanged(p);
-    loadAllow(); loadChanges(); loadLast(); loadStatus();
+    loadAllow(); loadChanges(); loadLast(); loadStatus(); loadPairNote();
   } catch (e) {
     p.busy = false;
     $('applyOut').innerHTML = `<div class="alert error">${esc(e.message)}</div>`;
@@ -3269,11 +3395,9 @@ async function loadChanges() {
 function renderChanges() {
   $('changeCard').classList.toggle('hidden', !CHANGES.length);
   $('changeBody').innerHTML = CHANGES.map((c) => `<tr>
-    ${timeCell(c.ts, {})}<td class="phrase" title="${esc(c.action)}">${esc(actionWord(c.action))}</td>
-    <td class="name">${esc(c.target)}</td>
-    <td>${c.ok ? `<span class="tag ok">${t('chg.done')}</span>`
-               : '<span class="tag bad">' + esc(msg(c.error) || '!') + '</span>'}</td>
-    <td class="name">${esc(c.backup || '')}</td></tr>`).join('');
+    ${timeCell(c.ts, {})}<td class="wrap phrase" title="${esc(c.action)}">${esc(actionWord(c.action))}<br>${mono(c.target)}</td>
+    <td class="wrap">${c.ok ? `<span class="tag ok">${t('chg.done')}</span>`
+               : '<span class="tag bad">' + esc(msg(c.error) || '!') + '</span>'}${c.backup ? `<br><span class="meta" title="${esc(c.backup)}">${t('col.backup')} ✓</span>` : ''}</td></tr>`).join('');
 }
 
 /* The last change that was written here, and taking it back (admins). */
@@ -3381,9 +3505,7 @@ function comparedHtml(c) {
   const at = (x) => timeSpan(fullTime(x.ts));
   const back = (x) => span(x.age_s == null ? Date.now() / 1000 - x.ts : x.age_s);
   const auto = (c && c.auto) || {};
-  /* What is known now: from this run of the dashboard, else what the last
-     automatic one found, over a restart too. */
-  const last = c && c.ts ? c : auto.ts ? auto : null;
+  const last = lastCompared(c);
   /* The later try that did not work; not one from before another that did. */
   const no = [c && c.failed, auto.failed].filter((f) => f && f.ts > ((last || {}).ts || 0)).sort((a, b) => b.ts - a.ts)[0];
   let level = 'idle', head = t('cmp.none');
@@ -3425,11 +3547,11 @@ async function peerProbe() {
 
 function drawProbeOfPeer(d) {
   if (!d) return;
-  drawSyncCard(d);
   const paired = !!(d.enabled && d.method === 'api');
   $('peerLast').innerHTML = d.enabled ? comparedHtml(d.compared) : '';
   $('peerLast').classList.toggle('hidden', !d.enabled);
   $('peerApiCard').classList.toggle('hidden', !paired);
+  $('syncCard').classList.toggle('hidden', !paired);
   $('peerManual').classList.toggle('hidden', paired);
   if (paired) {
     const v = { n: d.name, h: d.host };
@@ -3481,136 +3603,6 @@ function compareHtml(d) {
   return parts.join('');
 }
 
-/* ---- making the two files identical (paired servers) ---- */
-let SYNC_PLAN = null;
-function drawSyncCard(d) {
-  const paired = d.enabled && d.method === 'api';
-  $('syncCard').classList.toggle('hidden', !paired);
-  if (!paired) return;
-  const o = $('syncDir').options;
-  o[0].textContent = t('sync.push', { n: d.name });
-  o[1].textContent = t('sync.pull', { n: d.name });
-}
-
-function syncLine(x) {
-  const cls = x.kind === 'start' ? 'add name' : x.kind === 'stop' ? 'del name'
-    : x.kind === 'text' ? 'txt' : x.sign === '@' ? 'hunk' : '';
-  return `<span class="${cls}">${esc(x.sign + x.text)}</span>`;
-}
-
-function renderSync(p) {
-  SYNC_PLAN = p;
-  const parts = [];
-  if (p.blockers && p.blockers.length) {
-    parts.push(`<div class="alert warn">${p.blockers.map((b) => esc(msg(b))).join('<br>')}</div>`);
-    $('syncOut').innerHTML = parts.join('');
-    return;
-  }
-  const n = `<bdi>${esc(p.target)}</bdi>`;
-  parts.push('<div class="pills">' +
-    `<span class="pill ok">${t('sync.start', { c: p.start.length, s: n })}</span>` +
-    `<span class="pill bad">${t('sync.stop', { c: p.stop.length, s: n })}</span>` +
-    `<span class="pill">${t('sync.other', { c: p.other })}</span></div>`);
-  const c = p.counts;
-  parts.push(`<p class="meta">${t('sync.counts', { s: n, a: c.target_lines, b: c.target_names,
-    c: c.source_lines, d: c.source_names })}</p>`);
-  for (const w of p.warnings || []) parts.push(`<div class="alert warn">${esc(msg(w))}</div>`);
-  parts.push(`<pre class="diff" dir="ltr">${p.lines.map(syncLine).join('\n')}</pre>`);
-  parts.push(`<div class="alert ${p.names_same ? 'info' : 'warn'}">${t(p.names_same ? 'sync.willNot' : 'sync.willRestart', { s: n })}</div>`);
-  if (p.restarts_always) parts.push(`<div class="alert warn">${t('mirror.restartsThere', { v: esc(p.their_version || '?') })}</div>`);
-  parts.push(`<div class="toolbar"><div class="field">
-      <label for="syncConfirm">${t('sync.confirm', { s: n })}</label>
-      <input id="syncConfirm" type="text" size="18" dir="ltr" autocomplete="off" data-writes></div>` +
-    (p.shrink ? `<div class="field"><label for="syncShrink">${t('sync.shrinkConfirm',
-      { w: `<code>${esc(p.shrink_word)}</code>` })}</label>
-      <input id="syncShrink" type="text" size="10" dir="ltr" autocomplete="off" data-writes></div>` : '') +
-    `<button id="syncGo" class="danger" data-writes disabled>${t('sync.go', { s: n })}</button></div>
-    <div id="syncResult"></div>`);
-  keepTyped($('syncOut'), () => { $('syncOut').innerHTML = parts.join(''); });
-  const ready = () => {
-    $('syncGo').disabled = !!p.busy || $('syncConfirm').value.trim() !== p.target
-      || (p.shrink && $('syncShrink').value.trim() !== p.shrink_word);
-  };
-  $('syncConfirm').addEventListener('input', ready);
-  if (p.shrink) $('syncShrink').addEventListener('input', ready);
-  ready();
-  $('syncGo').addEventListener('click', applySync);
-  applyRole();
-}
-
-async function previewSync() {
-  if (SYNC_PLAN && SYNC_PLAN.busy) return;
-  const current = asking('sync');
-  SYNC_PLAN = null;
-  $('syncOut').innerHTML = stateHtml('loading', t('sync.reading'));
-  try {
-    const p = await api('/api/peer/sync/preview', {
-      method: 'POST', body: { direction: $('syncDir').value } });
-    if (current()) renderSync(p);
-  } catch (e) {
-    if (current()) $('syncOut').innerHTML = `<div class="alert error">${esc(e.message)}</div>`;
-  }
-}
-
-async function applySync() {
-  const p = SYNC_PLAN;
-  if (!p || p.busy) return;
-  p.busy = true;
-  $('syncGo').disabled = true;
-  /* The other way would take this preview, and with it the result, away. */
-  $('syncDir').disabled = $('syncPreview').disabled = true;
-  $('syncResult').innerHTML = `<div class="alert info">${p.names_same ? t('sync.writing') : t('sync.running')}</div>`;
-  try {
-    const r = await api('/api/peer/sync/apply', { method: 'POST', body: {
-      token: p.token, confirm: $('syncConfirm').value.trim(),
-      shrink: p.shrink ? $('syncShrink').value.trim() : '' } });
-    const n = `<bdi>${esc(p.target)}</bdi>`;
-    $('syncResult').innerHTML = outcomeHtml(r.ok, `<strong>${r.ok ? t('sync.done', { s: n }) : t('sync.failed')}</strong>
-      ${r.error ? esc(msg(r.error)) : ''}
-      ${r.told === false ? '<br>' + t('sync.notTold') : ''}
-      <ul>${stepList(r.steps)}</ul>`, r.outcome === 'refused' ? 'warn' : 'error');
-    SYNC_PLAN = null;
-    loadChanges();
-  } catch (e) {
-    p.busy = false;
-    $('syncResult').innerHTML = `<div class="alert error">${esc(e.message)}</div>`;
-    wrongWord($('syncConfirm'), p.target);
-    $('syncGo').disabled = false;
-  } finally {
-    $('syncDir').disabled = $('syncPreview').disabled = false;
-  }
-}
-
-function openSync(direction) {
-  location.hash = '#peer';
-  if (SYNC_PLAN && SYNC_PLAN.busy) return;      // one is being written: its result comes there
-  $('syncDir').value = direction;
-  previewSync();
-}
-
-/** This server's list alone was changed: is the other one's different now?
- *  Then the way to make it the same: the preview of Compare servers, with
- *  its own name to type. Nothing is written from here. */
-async function offerSync(id, r) {
-  if (!r.ok || !r.can_sync) return;
-  const n = PEER_NAME;
-  $(id).insertAdjacentHTML('beforeend', `<div id="${id}Sync">${stateHtml('loading', t('sync.looking', { n }))}</div>`);
-  const out = $(id + 'Sync');   // this one, whatever is previewed meanwhile
-  let d = null, w = '';
-  try { d = await api('/api/peer/diff'); } catch (e) { w = e.message; }
-  if (d && d.in_sync && sameFile(d)) {
-    out.innerHTML = `<div class="alert ok">${esc(t('sync.nowSame', { n }))}</div>`;
-    return;
-  }
-  const now = !d ? t('sync.nowUnknown', { n, w }) : d.in_sync ? t('sync.nowNames', { n }) : t('sync.nowDiffers', { n });
-  out.innerHTML = `<div class="alert warn">${esc(now)}
-    <button id="${id}SyncGo" class="ghost">${esc(t('sync.offer'))}</button></div>`;
-  const go = $(id + 'SyncGo');
-  if (go) go.addEventListener('click', () => openSync('push'));
-}
-
-$('syncPreview').addEventListener('click', previewSync);
-$('syncDir').addEventListener('change', () => { asking('sync'); SYNC_PLAN = null; $('syncOut').innerHTML = ''; });
 $('peerProbe').addEventListener('click', peerProbe);
 async function peerCompare(name) {
   $('peerOut').innerHTML = `<div class="card">${stateHtml('loading', t('peer.apiReading', { n: name || PEER_NAME }))}</div>`;
@@ -4243,7 +4235,9 @@ const ACTIONS = {
   'token:add': () => t('au.tokenAdd'), 'token:revoke': () => t('au.tokenRevoke'), 'token:extend': () => t('au.tokenExtend'), 'token:use': () => t('au.tokenUse'),
   'webhook:set': () => t('au.hookSet'), 'webhook:remove': () => t('au.hookRemove'),
   'webhook:secret': () => t('au.hookSecret'), 'webhook:test': () => t('au.hookTest'),
-  'telegram:set': () => t('au.tgSet'), 'telegram:how': () => t('au.tgHow'), 'telegram:remove': () => t('au.tgRemove'), 'telegram:test': () => t('au.tgTest'),
+  'telegram:set': () => t('au.tgSet'), 'telegram:how': () => t('au.tgHow'), 'telegram:remove': () => t('au.tgRemove'), 'telegram:test': () => t('au.tgTest'), 'telegram:topics': () => t('au.tgTopics'),
+  'same:on': () => t('au.sameOn'), 'same:off': () => t('au.sameOff'), 'same:now': () => t('au.sameNow'), 'same:look': () => t('au.sameLook'), 'same:leave-out': () => t('au.sameLeave'), 'same:settle': () => t('au.sameSettle'), 'same:take-in': () => t('au.sameTake'),
+  'same:put-back': () => t('au.sameBack'), 'same:replaced': () => t('au.sameReplaced'), 'update-peer': () => t('au.updPeer'), 'peer:update': () => t('au.peerUpd'), 'settings:peer-updates': () => t('au.peerUpdates'),
   'neighbour:set': () => t('au.nbSet'), 'neighbour:remove': () => t('au.nbRemove'), 'neighbour:test': () => t('au.nbTest'), 'peer:way': () => t('au.peerWay'),
   'reference:add': () => t('au.refAdd'), 'reference:remove': () => t('au.refRemove'), 'reference:auto': () => t('au.refAuto'),
   'planned:begin': () => t('au.plannedOn'), 'planned:end': () => t('au.plannedOff'),
@@ -4264,9 +4258,14 @@ const OUTCOMES = {
   ran: () => t('au.o.ok'), 'rolled-back': () => t('au.o.rolledBack'), interrupted: () => t('au.o.interrupted'), broken: () => t('au.o.broken'),
   True: () => t('au.o.canProxy'), False: () => t('au.o.cannotProxy'), None: () => t('au.o.notSure'),
 };
+const SAME_PARTS = { groups: () => t('tab.groupset'), accounts: () => t('au.pAccounts'), decisions: () => t('au.pDecisions'), tests: () => t('au.pTests'),
+  telegram: () => t('tg.title'), system: () => t('au.pSystem'), limits: () => t('au.pLimits') };
 function actionWord(a) {
   if (ACTIONS[a]) return ACTIONS[a]();
   const name = String(a || '');
+  /* A part that is the same on both: what came from the other server. */
+  const part = /^same:(\w+)$/.exec(name);
+  if (part && SAME_PARTS[part[1]]) return t('au.samePart', { p: SAME_PARTS[part[1]]() });
   /* "add (both)", "add (from NAME)": of the change history of the Domain list. */
   const m = /^(preview|mirror):(.+)$/.exec(name) || /^()(.+) \((both|from .+)\)$/.exec(name);
   if (!m || !ACTIONS[m[2]]) return name;
@@ -4547,7 +4546,6 @@ function redrawAll() {
   renderLookup(LAST_LOOKUP);
   renderPeer(LAST_PEER);
   drawProbeOfPeer(LAST_PROBE);
-  if (SYNC_PLAN) renderSync(SYNC_PLAN);
   renderBackups();
   drawBackup();
   if (!PW_FAILED) renderPortwatch(LAST_PW);

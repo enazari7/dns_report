@@ -191,7 +191,7 @@ MIRROR_PEER = M(
     "alternate between the two nameservers, and a divergent list produces "
     "intermittent behaviour.",
     "یادت باشد همین تغییر را روی سرور دیگر هم اعمال کنی. کلاینت‌ها بین دو "
-    "نیم‌سرور جابه‌جا می‌شوند و لیست ناهمگون باعث رفتار متناوب و گیج‌کننده "
+    "سرور جابه‌جا می‌شوند و لیست ناهمگون باعث رفتار متناوب و گیج‌کننده "
     "می‌شود.")
 
 DISABLE_NOTE = M(
@@ -505,7 +505,7 @@ def peer_reminder(peer_name: str) -> Msg:
         f"After applying, make the same change on {peer_name} - clients "
         "alternate between the two nameservers.",
         f"بعد از اعمال، همین تغییر را روی {peer_name} هم انجام بده — کلاینت‌ها "
-        "بین دو نیم‌سرور جابه‌جا می‌شوند.")
+        "بین دو سرور جابه‌جا می‌شوند.")
 
 
 def stale_message(unit: str, started_ago: Msg | str,
@@ -565,7 +565,7 @@ def peer_diverged(n_mine: int, n_theirs: int, mine: str, theirs: str) -> Msg:
         "Clients alternate between the two nameservers, so this produces "
         "intermittent behaviour.",
         f"{fa(n_mine)} ورودی فقط روی {mine}، و {fa(n_theirs)} ورودی فقط روی {theirs}. "
-        "کلاینت‌ها بین دو نیم‌سرور جابه‌جا می‌شوند، پس این باعث رفتار متناوب "
+        "کلاینت‌ها بین دو سرور جابه‌جا می‌شوند، پس این باعث رفتار متناوب "
         "می‌شود.")
 
 
@@ -1323,6 +1323,18 @@ def peer_said(why: object) -> Msg:
     return M(str(why), ltr(why))
 
 
+def first_without_dns(first: str, why: Msg) -> Msg:
+    """The second server is left alone."""
+    return M(f"{first} has the new list, and then it stopped there. "
+             f"{why['en']} Nothing was changed on this server, which goes on "
+             "answering with the old list. Put that one in order, then make "
+             "the two lists the same.",
+             f"{ltr(first)} لیست جدید را دارد و کار همان‌جا متوقف شد. "
+             f"{why['fa']} روی این سرور چیزی عوض نشد و با لیست قبلی به جواب "
+             "دادن ادامه می‌دهد. اول آن سرور را درست کن، بعد دو لیست را یکی "
+             "کن.")
+
+
 def mirror_stopped(why: object) -> Msg:
     return M(f"Applying the change to both servers stopped: {why}",
              f"اعمال تغییر روی هر دو سرور متوقف شد: {ltr(why)}")
@@ -1341,7 +1353,7 @@ SYNC_SAME = M("The two files are already identical.",
 
 SYNC_NEEDS_PAIRING = M(
     "Making the two files identical needs the two dashboards to be paired "
-    "(Settings, Other systems). Over SSH it is not offered.",
+    "(Settings, The other server). Over SSH it is not offered.",
     "یکسان کردن دو فایل نیاز دارد که دو داشبورد جفت شده باشند (تنظیمات، سرور "
     "دیگر). از راه SSH این کار پیشنهاد نمی‌شود.")
 

@@ -47,6 +47,7 @@ from . import (
     peerapi,
     pingset,
     quiet_cli,
+    same,
     settings,
     systems,
     update,
@@ -859,6 +860,14 @@ def _rewrite(cfg, args, todo: list, password: str | None,
             raise identity.IdentityError(
                 f"{half}the original's API tokens could not be removed: "
                 f"{exc}") from exc
+        # What was the same there and on its other server ends with it.
+        try:
+            if same.forget(new.path):
+                print("  forgot what the original had the same as its other "
+                      "server")
+        except OSError as exc:
+            raise identity.IdentityError(
+                f"{half}same.json could not be deleted: {exc}") from exc
         # An offer to pair that the original made holds one as well.
         with contextlib.suppress(OSError):
             peerapi.drop_offer(new.path)

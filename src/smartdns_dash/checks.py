@@ -2032,9 +2032,9 @@ def telegram(look: Look) -> Result:
         problems.append(Problem(
             "moved", "warning", "Telegram",
             M("The group has another ID now. An admin finds it in Settings "
-              "-> Other systems.",
-              "گروه حالا شناسهٔ دیگری دارد. مدیر آن را در تنظیمات ← سیستم‌های "
-              "دیگر می‌بیند."),
+              "-> Alerts.",
+              "گروه حالا شناسهٔ دیگری دارد. مدیر آن را در تنظیمات ← هشدارها "
+              "می‌بیند."),
             M("the group has another ID", "شناسهٔ گروه عوض شده"), fix=fix))
     elif n.get("refused"):
         problems.append(Problem(

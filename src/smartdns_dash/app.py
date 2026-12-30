@@ -52,10 +52,13 @@ from . import (
     ping,
     problems_api,
     resources,
+    same_api,
+    sealed,
     settings_api,
     shortcache,
     systems,
     systems_api,
+    turns,
     unusual_api,
     usage_api,
     users,
@@ -271,6 +274,7 @@ def create_app(cfg: Config) -> FastAPI:
         """From any thread: the open pages of this user get nothing more."""
         state.in_loop(lambda: state.broadcaster.end_user(name))
     people.ended = sessions_ended
+    state.with_people(people)
 
     # -- helpers -------------------------------------------------------
     def client_addr(request: Request) -> str:
@@ -457,6 +461,7 @@ def create_app(cfg: Config) -> FastAPI:
     app.add_middleware(bodylimit.BodyLimit, root_path=cfg.root_path, limits=(
         ("/login", bodylimit.LOGIN), ("/logout", bodylimit.LOGIN),
         (peerapi.PREFIX + "apply", peerapi.MAX_BODY),
+        (peerapi.PREFIX + sealed.NAME, sealed.MOST_BODY),
         (peerapi.PREFIX, peerapi.SMALL_BODY),
         (apiv1.PREFIX, bodylimit.LOGIN)))
 
@@ -1305,11 +1310,14 @@ def create_app(cfg: Config) -> FastAPI:
         return result
 
     def mirror(plan: dom.Plan, who: str = "") -> tuple[dict, str]:
-        """The two writes of apply-both, in a thread. Returns the answer and
-        the outcome for the audit log: `refused` (nothing was written
-        anywhere), `peer-failed`, `applied` or `failed`."""
+        """The two writes of apply-both, in a thread, one after the other
+        (turns.py). Returns the answer and the outcome for the audit log:
+        `refused` (nothing was written anywhere), `peer-failed`, `applied` or
+        `failed`."""
         out: dict = {"ok": False, "peer": None, "local": None, "error": None,
                      "plan": plan.to_dict()}
+        pair = turns.Pair(state.turns)
+        job = state.turns.job
         try:
             # Everything that can refuse the change here comes first. Once
             # the peer is written, a refusal leaves the two different.
@@ -1340,12 +1348,19 @@ def create_app(cfg: Config) -> FastAPI:
                     "compared_at": time.time()})
                 return out, "refused"
 
+            # The same names, and now the same bytes too; the peer writes
+            # only if its file is still the one just read.
+            if link and peer_sha256 != old_sha256:
+                out["error"] = i18n.MIRROR_FILES_DIFFER
+                return out, "refused"
+            try:
+                pair.begin(quiet=not job.has("there-dns"))
+                pair.wait("wait-here", False)
+            except turns.Stopped as exc:
+                out["error"] = exc.msg
+                return out, "refused"
+            job.at("there")
             if link:
-                # The same names, and now the same bytes too; the peer
-                # writes only if its file is still the one just read.
-                if peer_sha256 != old_sha256:
-                    out["error"] = i18n.MIRROR_FILES_DIFFER
-                    return out, "refused"
                 out["peer"] = peerapi.apply(
                     link, plan.rendered, peer_sha256, plan.action,
                     plan.target, who,
@@ -1371,7 +1386,16 @@ def create_app(cfg: Config) -> FastAPI:
                         "unknown": i18n.MIRROR_PEER_UNKNOWN,
                     }.get(out["peer"]["state"], i18n.MIRROR_PEER_FAILED))
                 return out, "peer-failed"
+            since = time.monotonic()
+            try:
+                pair.answers("there-dns", True)
+                pair.wait("wait-there", True, since)
+            except turns.Stopped as exc:
+                out["peer"].update(ok=False, state="changed")
+                out["error"] = i18n.first_without_dns(cfg.peer_name, exc.msg)
+                return out, "peer-failed"
 
+            job.at("here")
             out["local"] = dom.apply_plan(plan, cfg.domains, cfg.backup_dir,
                                           cfg.update_script, cfg.restart,
                                           table=cfg.generated_proxy)
@@ -1381,9 +1405,61 @@ def create_app(cfg: Config) -> FastAPI:
                 out["error"] = (out["local"]["error"]
                                 if out["local"].get("not_restored")
                                 else i18n.MIRROR_LOCAL_FAILED)
+            else:
+                out["dns"] = answers_after(pair, "here-dns", False)
         except (peermod.PeerError, OSError) as exc:
             out["error"] = i18n.mirror_stopped(exc)
+        finally:
+            pair.over()
         return out, "applied" if out["ok"] else "failed"
+
+    def answers_after(pair: turns.Pair, step: str, there: bool
+                      ) -> i18n.Msg | None:
+        """The list is where it belongs: that DNS does not answer now is
+        said, and takes nothing back."""
+        try:
+            pair.answers(step, there)
+        except turns.Stopped as exc:
+            state.turns.job.failed(step, exc.msg)
+            return exc.msg
+        return None
+
+    async def run_pair(work) -> dict:
+        """A change of the other server's list, or of both. It may take some
+        minutes: then the answer is how far it is, and /api/pair/job says
+        the rest. `work` gives the write lock back as soon as both files are
+        written: after that it may be the other server that has it."""
+        async def run() -> dict:
+            job = state.turns.job
+            try:
+                out = await work()
+                job.end(bool(out["ok"]), out.get("error"), out)
+                return out
+            except BaseException as exc:
+                job.end(False, i18n.mirror_stopped(type(exc).__name__))
+                raise
+        task = state.pair_task = asyncio.create_task(run())
+        done, _ = await asyncio.wait({task}, timeout=turns.ANSWER_S)
+        if done:
+            return task.result()
+        return {"running": True, "job": state.turns.job.view()}
+
+    @app.get("/api/pair/list")
+    async def api_pair_list(sess: dict = Depends(require_operator)):
+        """For the line over the domain list: how it compares with the other
+        server's, as far as is known. It asks nobody."""
+        there = cfg.peer_enabled and bool(cfg.peer_host)
+        return {"name": cfg.peer_name, "here": cfg.display_name,
+                "paired": bool(peerapi.link_of(cfg)),
+                "compared": (await asyncio.to_thread(state.last_comparison)
+                             if there else None),
+                "job": state.turns.job.view(), "now": time.time()}
+
+    @app.get("/api/pair/job")
+    def api_pair_job(sess: dict = Depends(require_operator)):
+        """The last change of the other server's list, or of both: its
+        steps, and at the end what its request would have answered."""
+        return {"job": state.turns.job.view(), "now": time.time()}
 
     @app.post("/api/domains/apply-both")
     async def api_apply_both(request: Request,
@@ -1436,9 +1512,15 @@ def create_app(cfg: Config) -> FastAPI:
         if busy := state.start_writing():
             state.plans.put(plan)
             raise await refused(request, sess, action, plan.target, 409, busy)
+        who, ip = actor(sess, request)
+        state.turns.job.begin("both", plan.names_same and not peer_check.get(
+            "restarts_always"), plan.target, who)
+        return await run_pair(lambda: both_written(plan, action, who, ip))
+
+    async def both_written(plan: dom.Plan, action: str, who: str, ip: str
+                           ) -> dict:
         try:
-            out, outcome = await asyncio.to_thread(mirror, plan,
-                                                   actor(sess, request)[0])
+            out, outcome = await asyncio.to_thread(mirror, plan, who)
             peer = out["peer"] or {}
             if not out["ok"] and peer.get("state") in ("changed", "unknown"):
                 # The peer has, or may have, the new list; this one may not.
@@ -1450,7 +1532,6 @@ def create_app(cfg: Config) -> FastAPI:
         finally:
             state.write_lock.release()
 
-        who, ip = actor(sess, request)
         if outcome != "refused":
             await asyncio.to_thread(state.record_change, {
                 "action": f"{plan.action} (both)", "target": plan.target,
@@ -1458,12 +1539,14 @@ def create_app(cfg: Config) -> FastAPI:
                 "backup": (out.get("local") or {}).get("backup"),
             }, out.get("local"), plan.action, both=True, of=plan.undoes)
         detail = (i18n.pick(out["peer"].get("error"))
-                  if outcome == "peer-failed"
+                  if outcome == "peer-failed" and out["peer"].get("error")
                   else i18n.pick(out["error"]) if out["error"]
                   else what_came(out["local"] or {}))
         here = (out.get("local") or {}).get("error")
         if here and here != out["error"]:       # which list runs here now
             detail += " | " + i18n.pick(here)
+        if out.get("dns"):
+            detail += " | " + i18n.pick(out["dns"])
         detail = " | ".join(x for x in (plan.about, detail) if x)
         await asyncio.to_thread(
             state.store.audit, who, action, outcome, plan.target, actor_ip=ip,
@@ -1561,10 +1644,30 @@ def create_app(cfg: Config) -> FastAPI:
                     "target_names")}}
 
     def sync_now(plan: dom.Plan, link: peerapi.Link, who: str) -> dict:
-        """The write of a sync, in a thread. Each file is checked against
-        the hash it had in the preview, at the moment it is used."""
+        """The write of a sync, in a thread, when the server that keeps its
+        list has been answering for a while (turns.py)."""
         out: dict = {"ok": False, "state": "unchanged", "error": None,
                      "steps": [], "backup": None, "told": None}
+        pair, push = turns.Pair(state.turns), plan.direction == "push"
+        try:
+            pair.begin(quiet=not state.turns.job.has("wait-here" if push
+                                                     else "wait-before"))
+            pair.wait("wait-here" if push else "wait-before", not push)
+            state.turns.job.at("there" if push else "here")
+            out = sync_files_now(plan, link, who, out)
+            if out["ok"]:
+                out["dns"] = answers_after(
+                    pair, "there-dns" if push else "here-dns", push)
+            return out
+        except turns.Stopped as exc:
+            return {**out, "error": exc.msg}
+        finally:
+            pair.over()
+
+    def sync_files_now(plan: dom.Plan, link: peerapi.Link, who: str,
+                       out: dict) -> dict:
+        """Each file is checked against the hash it had in the preview, at
+        the moment it is used."""
         if plan.direction == "push":
             with open(cfg.domains, "rb") as fh:
                 here = fh.read()
@@ -1635,6 +1738,14 @@ def create_app(cfg: Config) -> FastAPI:
             state.plans.put(plan)
             raise await refused(request, sess, action, plan.target, 409, busy)
         who, ip = actor(sess, request)
+        asked = (await asyncio.to_thread(state.check_peer)
+                 if plan.names_same and plan.direction == "push" else {})
+        state.turns.job.begin(plan.direction, plan.names_same and not
+                              asked.get("restarts_always"), plan.target, who)
+        return await run_pair(lambda: made_same(plan, link, action, who, ip))
+
+    async def made_same(plan: dom.Plan, link: peerapi.Link, action: str,
+                        who: str, ip: str) -> dict:
         try:
             out = await asyncio.to_thread(sync_now, plan, link, who)
             if out["ok"]:
@@ -1660,6 +1771,8 @@ def create_app(cfg: Config) -> FastAPI:
                 else None, "error": out.get("error"), "by": who},
                 out if plan.direction == "pull" else None, "sync")
         detail = what_came(out)
+        if out.get("dns"):
+            detail += " | " + i18n.pick(out["dns"])
         if out.get("told") is False:
             detail += (" | the other server could not be told: "
                        + out.get("told_error", ""))
@@ -1836,6 +1949,7 @@ def create_app(cfg: Config) -> FastAPI:
                                   if is_viewer(sess) else data))
     settings_api.register(app, cfg, state, guards)
     users_api.register(app, cfg, state, guards, people)
+    same_api.register(app, cfg, state, guards)
     tokens = app.state.tokens = systems.Tokens(cfg)
     systems_api.register(app, cfg, state, guards, tokens)
     names_api.register(app, cfg, state, guards, session_of, reads)

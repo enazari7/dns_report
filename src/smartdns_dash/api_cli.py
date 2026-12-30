@@ -2,7 +2,7 @@
 `api telegram ...`, `api neighbour ...`, `api reference ...` and
 `api names ...`.
 
-The same as Settings -> Other systems, by the same code (systems.py,
+The same as Settings -> Alerts and -> Other systems, by the same code (systems.py,
 webhooks.py, telegram.py, neighbour.py, references.py, ipnames/). A running dashboard knows of a change
 at once.
 """

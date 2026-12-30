@@ -1,4 +1,4 @@
-"""Settings -> Other systems: Telegram and the neighbour, over the page's
+"""Settings: Telegram and the neighbour, over the page's
 routes and from the command line. Who may see and change them, and that the
 token is in no answer, no page, no log and no argument of a command."""
 
@@ -64,6 +64,110 @@ def test_set_test_change_and_remove(client, telegram_api):
     assert rows(client, "telegram:how")[0]["detail"] == (
         "lang: fa, quiet: 23:00-07:00, console: 2 -> 3, dns_some: 2 -> 0")
     assert GROUP not in json.dumps(rows(client, "telegram:set"))
+
+
+MAKE = "/api/settings/telegram/topics"
+ALL = ["critical", "services", "network", "games", "usage", "server",
+       "dashboard"]
+
+
+def test_the_bot_makes_the_topics_that_are_missing(client, telegram_api):
+    v = put(client, telegram_api, kinds={"games": {"topic": "4"}},
+            how={"lang": "fa"})
+    assert [m["id"] for m in v["missing"]] == [r for r in ALL if r != "games"]
+    v = client.post(MAKE, json={"rows": ALL}).json()
+    assert [m["ok"] for m in v["made"]] == [True] * 6, v["made"]
+    assert v["missing"] == [] and v["kinds"]["games"]["topic"] == 4
+    # In the language of the messages, each with its own number.
+    names = telegram_api.groups[GROUP]["made"]
+    assert names[0] == "بحرانی" and len(set(names)) == 6
+    assert v["critical"] == v["made"][0]["topic"] > 9
+    assert len({r["topic"] for r in v["rows"]} - {0}) == 7
+    # Asked for once more, nothing is made.
+    v = client.post(MAKE, json={"rows": ALL}).json()
+    assert v["made"] == [] and len(telegram_api.groups[GROUP]["made"]) == 6
+    assert rows(client, "telegram:topics")[-1]["detail"].startswith(
+        "critical: made, services: made")
+    methods = {m for m, _ in telegram_api.asked}
+    assert methods == {"createForumTopic"}
+
+
+@pytest.mark.parametrize("group,words", [
+    ({"may_make": False}, "may not make topics"),
+    ({"plain": True}, "has no topics"),
+    ({"kicked": True}, "not in this group")])
+def test_topics_that_cannot_be_made(client, telegram_api, group, words):
+    telegram_api.groups[GROUP].update(group)
+    put(client, telegram_api)
+    v = client.post(MAKE, json={"rows": ALL}).json()
+    # One try is enough, and nothing is kept.
+    assert len(v["made"]) == 1 and words in v["made"][0]["why"]["en"], v
+    assert len(v["missing"]) == 7
+    assert rows(client, "telegram:topics")[0]["outcome"] == "failed"
+
+
+def test_what_was_made_before_the_line_broke_is_kept(client, telegram_api):
+    put(client, telegram_api)
+    telegram_api.next = ["", "", "cut", "cut"]
+    v = client.post(MAKE, json={"rows": ALL}).json()
+    assert [m["ok"] for m in v["made"]] == [True, True, False], v["made"]
+    assert [m["id"] for m in v["missing"]] == ALL[2:]
+    telegram_api.next = []
+    v = client.post(MAKE, json={"rows": ALL}).json()
+    assert v["missing"] == [] and all(m["ok"] for m in v["made"])
+
+
+def test_only_rows_that_there_are(client, telegram_api):
+    put(client, telegram_api)
+    for bad in ([], ["x"], None, "critical"):
+        assert client.post(MAKE, json={"rows": bad}).status_code == 400
+
+
+def test_one_row_is_tested_and_keeps_its_result(client, telegram_api):
+    put(client, telegram_api, topic="2", critical="77",
+        kinds={"games": {"topic": "4"}})
+    test = "/api/settings/telegram/test"
+    v = client.post(test, json={"row": "games"}).json()
+    assert [(r["topic"], r["ok"]) for r in v["tested"]] == [(4, True)]
+    row = {r["id"]: r for r in v["rows"]}
+    assert row["games"]["test"]["ok"] is True
+    assert row["critical"]["test"] is row["default"]["test"] is None
+    v = client.post(test, json={"row": "critical"}).json()
+    row = {r["id"]: r for r in v["rows"]}
+    assert row["critical"]["test"]["ok"] is False
+    assert "no such topic" in row["critical"]["test"]["why"]["en"]
+    assert row["games"]["test"]["ok"] is True
+    # Another topic there: what was said of the old one goes.
+    v = client.post(SET, json={"critical": "5"}).json()
+    assert {r["id"]: r for r in v["rows"]}["critical"]["test"] is None
+    # A row without a topic of its own is that of the default one.
+    v = client.post(test, json={"row": "server"}).json()
+    assert v["tested"][0]["topic"] == 2
+    assert client.post(test, json={"row": "x"}).status_code == 400
+
+
+def test_all_is_saved_at_once_or_nothing(client, telegram_api):
+    v = put(client, telegram_api, critical="3", how={
+        "lang": "en", "grades": {"console": 3}})
+    assert v["lang"] == "en" and v["critical"] == 3
+    r = client.post(SET, json={"critical": "4", "how": {"zone": "Mars"}})
+    assert r.status_code == 400
+    r = client.post(SET, json={"critical": "x", "how": {"lang": "fa"}})
+    assert r.status_code == 400
+    v = client.get("/api/settings/telegram").json()
+    assert (v["critical"], v["lang"]) == (3, "en")
+    assert "console: 2 -> 3" in rows(client, "telegram:set")[-1]["detail"]
+
+
+def test_a_message_as_it_would_look(client, telegram_api):
+    way = "/api/settings/telegram/preview"
+    now = client.get(way, params={"lang": "en", "zone": "Europe/Berlin"})
+    one, over = now.json()["messages"]
+    assert "Critical" in one and "Berlin" in one and "Over" in over
+    fa = client.get(way, params={"lang": "fa", "zone": "Asia/Tehran"}).json()
+    assert "بحرانی" in fa["messages"][0] and "تهران" in fa["messages"][0]
+    assert client.get(way, params={"zone": "Mars"}).status_code == 400
+    assert telegram_api.asked == []
 
 
 def test_the_token_is_in_no_answer_and_no_page(client, telegram_api):

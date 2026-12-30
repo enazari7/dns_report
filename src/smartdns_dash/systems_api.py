@@ -19,6 +19,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from . import certs, i18n, oplock, outbound, shortcache, systems, telegram
 from .bodylimit import body_of
 from .config import Config
+from .i18n import M
 from .settings import SettingsError
 from .settings_api import Guards, recorder
 from .state import AppState
@@ -191,9 +192,9 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
         async with recorded(request, sess, "telegram:set") as entry:
             body = await body_of(request, token=str, chat=(str, int),
                                  topic=(str, int), critical=(str, int),
-                                 kinds=dict, on=bool)
+                                 kinds=dict, on=bool, how=dict)
             asked = {k: v for k, v in body.items() if v is not None and k in (
-                "token", "chat", "topic", "critical", "kinds", "on")}
+                "token", "chat", "topic", "critical", "kinds", "on", "how")}
             # Which of them, and not what: the log is for more than admins.
             entry.detail = ", ".join(
                 f"on: {'yes' if v else 'no'}" if k == "on" else k
@@ -202,7 +203,10 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
             def work() -> None:
                 not_while_updating()
                 with oplock.held("api"):
+                    was = state.telegram.how()
                     state.telegram.set(entry.actor, **asked)
+                    said = telegram.changed(was, state.telegram.how())
+                entry.detail += f" ({said})" if said else ""
             await asyncio.to_thread(work)
             return await asyncio.to_thread(state.telegram.view)
 
@@ -239,13 +243,57 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
     @app.post("/api/settings/telegram/test")
     async def api_telegram_test(request: Request,
                                 sess: dict = Depends(operator)):
-        """One message to each place that is set. Nothing is changed."""
+        """One message to each place that is set, or to that of one `row`.
+        Nothing is changed."""
         async with recorded(request, sess, "telegram:test") as entry:
-            tested = await asyncio.to_thread(state.telegram.test)
+            # Without a body, as before 1.19.0: every place.
+            row = ((await body_of(request, row=str)).get("row") or ""
+                   if await request.body() else "")
+            entry.target = row if row in telegram.ROWS else ""
+            tested = await asyncio.to_thread(state.telegram.test, row)
             entry.detail = (f"{sum(r['ok'] for r in tested)} of "
                             f"{len(tested)} arrived")
             return {**await asyncio.to_thread(state.telegram.view),
                     "tested": tested}
+
+    @app.post("/api/settings/telegram/topics")
+    async def api_telegram_topics(request: Request,
+                                  sess: dict = Depends(operator)):
+        """Let the bot make a topic for each of `rows` that has none."""
+        async with recorded(request, sess, "telegram:topics") as entry:
+            rows = (await body_of(request, rows=list)).get("rows")
+            if not (isinstance(rows, list) and rows
+                    and all(r in telegram.ROWS for r in map(str, rows))):
+                raise HTTPException(400, M("Which topics?", "کدام تاپیک‌ها؟"))
+
+            def save(what: dict) -> None:
+                not_while_updating()
+                with oplock.held("api"):
+                    state.telegram.set(entry.actor, **what)
+
+            def work() -> list[dict]:
+                with state.same.alone("telegram"):
+                    return state.telegram.topics(list(map(str, rows)), save)
+            made = await asyncio.to_thread(work)
+            entry.detail = ", ".join(
+                f"{m['row']}: {'made' if m['ok'] else 'not made'}"
+                for m in made)
+            if any(not m["ok"] for m in made):
+                entry.outcome = "failed"
+            return {**await asyncio.to_thread(state.telegram.view),
+                    "made": made}
+
+    @app.get("/api/settings/telegram/preview")
+    async def api_telegram_preview(lang: str = "", zone: str = "",
+                                   link: str = "",
+                                   sess: dict = Depends(operator)):
+        """How a message would look. Nothing is kept or sent."""
+        try:
+            return {"messages": await asyncio.to_thread(
+                state.telegram.preview,
+                {"lang": lang, "zone": zone, "link": link})}
+        except SettingsError as exc:
+            raise HTTPException(400, exc.msg) from None
 
     # -- the neighbour -------------------------------------------------
     @app.get("/api/settings/neighbour")

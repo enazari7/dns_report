@@ -59,6 +59,8 @@ NAMES = {
     "api": ("smartdns-dashboard api, or a change of another system in "
             "Settings",
             "smartdns-dashboard api یا تغییر یک سیستم دیگر در تنظیمات"),
+    "same": ("a change from the other server of the pair",
+             "تغییری که از سرور دیگر می‌آید"),
     "ping": ("smartdns-dashboard ping", "smartdns-dashboard ping"),
 }
 
