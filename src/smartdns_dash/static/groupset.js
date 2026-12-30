@@ -22,11 +22,13 @@ async function loadGroupSet() {
     } });
 }
 
-/** Send one change, and show the list as it is then. */
+/** Send one change, and show the list as it is then. Until that is there a
+ *  second press would be answered about a change that is done. */
 async function gsDo(path, body, words = '') {
   if (GS.busy) return null;
   GS.busy = true;
   GS.said = '';
+  GS.stale = false;
   drawGroupSet();
   let got = null;
   try {
@@ -36,10 +38,11 @@ async function gsDo(path, body, words = '') {
   } catch (e) {
     GS.said = e.message;
     GS.bad = true;
+    GS.stale = e.status === 409;
   }
-  GS.busy = false;
   drawGroupSet();                       // what was said to it, before the new list
   await loadGroupSet();
+  GS.busy = false;
   if (GS.got) drawGroupSet();
   return got;
 }
@@ -82,6 +85,8 @@ function drawGroupSet() {
       <button type="button" class="link" data-gs-none>${t('gs.none')}</button>`);
   }
   keepFocus($('gsBody'), () => patch($('gsBody'), shown.map(gsRow).join('') || emptyRow(6, t(GS.got.all.length ? 'gs.noFit' : 'gm.noGroups'))));
+  /* What was chosen and refused is not what is kept. */
+  if (!GS.busy) $('gsBody').querySelectorAll('[data-gs-kind]').forEach((s) => { s.value = saidOf(s.dataset.gsKind).kind; });
   drawGsKinds();
   drawGsNames();
   drawGsFile();
@@ -139,18 +144,23 @@ function drawGsFile() {
   const g = f.got, rows = ['kinds', 'groups', 'names'].flatMap((w) => g[w].map((c) => `<li>${gsChange(w, c)}</li>`));
   const left = [...g.left_out.groups, ...g.left_out.names];
   patch($('gsFile'), `<h3>${rows.length ? esc(t('gs.wouldChange', { n: rows.length })) : t('gs.wouldNot')}</h3>${rows.length ? `<ul class="gs-changes">${rows.join('')}</ul>` : ''}${
-    left.length ? `<p class="hint">${esc(t('gs.leftOut', { n: left.length }))} ${left.map((n) => `<bdi class="mono" dir="ltr">${esc(n)}</bdi>`).join(LIST_COMMA())}</p>` : ''}
+    left.length ? `<p class="hint">${esc(t('gs.leftOut', { n: left.length }))}</p>${nameList(left)}` : ''}
     <div class="btn-line">${rows.length ? `<button type="button" class="primary" data-gs-take${GS.busy ? ' disabled' : ''}>${t('gs.take')}</button>` : ''}<button type="button" class="ghost" data-gs-nofile>${rows.length ? t('set.cancel') : t('gm.close')}</button></div>`);
 }
 
 async function gsReadFile(file) {
+  GS.said = '';
+  await gsLook(async () => {
+    if (file.size > 2e6) throw new Error(t('gs.tooBig'));
+    return file.text();
+  });
+}
+async function gsLook(read) {
   const mine = {};
   GS.file = mine;
-  GS.said = '';
   drawGroupSet();
   try {
-    if (file.size > 2e6) throw new Error(t('gs.tooBig'));
-    mine.text = await file.text();
+    mine.text = await read();
     mine.got = await api('/api/groups/import/preview', { method: 'POST', body: { text: mine.text } });
   } catch (e) { mine.error = e.message; }
   if (GS.file === mine) drawGsFile();
@@ -183,6 +193,9 @@ $('tab-groupset').addEventListener('change', (e) => {
     drawGroupSet();
   }
   if (d.gsKind !== undefined) gsDo('/api/groups/say', { groups: [d.gsKind], kind: v });
+  /* Each does one thing, once: the same again can be chosen after it. */
+  if (e.target.id === 'gsManyKind') e.target.value = '-';
+  if (e.target.id === 'gsManyPlat') e.target.value = '';
   if (e.target.id === 'gsManyKind' && v !== '-') gsDo('/api/groups/say', { groups: all, kind: v }, t('gs.done', { n: all.length }));
   if (e.target.id === 'gsManyPlat' && v) {
     const [how, p] = v.split(' ');
@@ -227,7 +240,11 @@ $('tab-groupset').addEventListener('click', (e) => {
   if (d.gsNofile !== undefined) { GS.file = null; drawGroupSet(); }
   if (d.gsTake !== undefined && GS.file && GS.file.got) {
     const f = GS.file;
-    gsDo('/api/groups/import', { text: f.text, stamp: f.got.stamp }, t('gs.taken')).then((ok) => { if (GS.file === f && ok) { GS.file = null; drawGroupSet(); } });
+    gsDo('/api/groups/import', { text: f.text, stamp: f.got.stamp }, t('gs.taken')).then((ok) => {
+      if (GS.file !== f) return;
+      if (ok) { GS.file = null; drawGroupSet(); }
+      else if (GS.stale) gsLook(() => f.text);      // as it would be now
+    });
   }
 });
 $('tab-groupset').addEventListener('submit', async (e) => {

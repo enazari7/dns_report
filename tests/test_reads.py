@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import inspect
 import json
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -116,3 +120,100 @@ def test_no_function_knows_of_a_request_or_a_session():
     for name, f in inspect.getmembers(reads.Reads, inspect.isfunction):
         assert not {"request", "sess", "session"} & set(
             inspect.signature(f).parameters), name
+
+
+# -- 1.17.1: traffic over a long time --------------------------------------
+@pytest.fixture
+def counted(client):
+    """The dashboard's state, with connections in its history."""
+    store = client.app.state.dash.store
+    now = int(time.time()) // 300 * 300
+    with store._lock, store._conn:
+        store._conn.executemany(
+            "INSERT OR REPLACE INTO traffic(bucket, client_ip, conns, problems"
+            ", from_origin, to_origin, unused) VALUES (?, ?, ?, ?, ?, ?, 0)",
+            [(now - h * 3600, CLIENT, 10 + h, h % 3, 1000 * h, 50)
+             for h in range(1, 90)])
+        store._conn.executemany(
+            "INSERT OR REPLACE INTO sni_traffic(bucket, sni, conns, problems, "
+            "from_origin, to_origin) VALUES (?, 'a.example', ?, 1, 9, 9)",
+            [(now - h * 3600, 5 + h) for h in range(1, 90)])
+    return client.app.state.dash
+
+
+def test_a_long_time_is_not_read_where_the_quick_readings_wait(
+        counted, reads, monkeypatch):
+    """On 10,000 users two weeks take seconds, and the Overview and the alert
+    rules read on the connection that all share."""
+    shared, usual = [], counted.store._read
+
+    def noted(sql, params=()):
+        shared.append(sql)
+        return usual(sql, params)
+    monkeypatch.setattr(counted.store, "_read", noted)
+
+    def of_traffic():
+        return [s for s in shared if "SUM(conns" in s]
+    reads.traffic(24)
+    assert len(of_traffic()) == 4
+    shared.clear()
+    got = reads.traffic(80)
+    assert not of_traffic()
+    store = counted.store
+    assert got["series"] == store.traffic_series(80) and got["series"]
+    assert got["top_clients"] == store.top_talkers(80) and got["top_clients"]
+    assert got["top_snis"] == store.top_snis(80) and got["top_snis"]
+    assert got["problem_rate"] == store.problem_rate(minutes=80 * 60)
+
+
+def test_only_so_many_long_times_are_asked_at_once(
+        counted, reads, monkeypatch):
+    """The same question is read once for all, and more than a few different
+    ones are refused instead of each taking a thread for minutes."""
+    from smartdns_dash.reads import MOST_LONG, BadArgument
+    go, begun, usual = threading.Event(), [], counted.store.aside
+
+    @contextlib.contextmanager
+    def slow():
+        begun.append(1)
+        assert go.wait(20)
+        with usual() as read:
+            yield read
+    monkeypatch.setattr(counted.store, "aside", slow)
+    with ThreadPoolExecutor(MOST_LONG + 3) as pool:
+        asked = [pool.submit(reads.traffic, 30 + n) for n in range(MOST_LONG)]
+        try:
+            until = time.monotonic() + 10
+            while reads._places._value and time.monotonic() < until:
+                time.sleep(.01)
+            same = [pool.submit(reads.traffic, 30) for _ in range(2)]
+            with pytest.raises(BadArgument) as no:
+                pool.submit(reads.traffic, 99).result(5)
+            assert no.value.status == 503
+            assert reads.traffic(24)["series"]      # a day needs no turn
+        finally:
+            go.set()
+        assert all(a.result(20)["series"] for a in asked + same)
+    assert len(begun) == MOST_LONG
+    assert reads.traffic(99)["series"]              # the places are free again
+
+
+def test_a_long_time_without_a_history_is_empty(counted, reads, monkeypatch):
+    from smartdns_dash.store import Unreadable
+
+    @contextlib.contextmanager
+    def reading(stop=None):
+        raise Unreadable("gone")
+        yield
+    monkeypatch.setattr(counted.store, "reading", reading)
+    assert reads.traffic(80)["series"]              # on the other connection
+
+    @contextlib.contextmanager
+    def ends(stop=None):
+        def read(sql, params=()):
+            raise Unreadable("ended")
+        yield read
+    monkeypatch.setattr(counted.store, "reading", ends)
+    got = reads.traffic(81)
+    assert (got["series"], got["top_snis"], got["problem_rate"]["conns"]) == (
+        [], [], 0)

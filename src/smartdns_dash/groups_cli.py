@@ -70,6 +70,11 @@ def run(cfg, args, audit: Callable) -> int:
     groups.take(listed)
     names = groups.names()
     if cmd == "list":
+        try:
+            about.file.sure()
+        except SettingsError as exc:
+            print(i18n.pick(exc.msg), file=sys.stderr)
+            return 2
         return _list(about, names, groups, args.json)
     what = {"set": lambda: ", ".join(args.group),
             "kind": lambda: args.en, "kind-remove": lambda: args.id,

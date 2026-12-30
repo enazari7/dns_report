@@ -597,7 +597,7 @@ const STR = {
   'ov.server': ['Server', 'سرور'],
   'ov.proxy':  ['Proxy', 'پروکسی'],
   'ov.now':    ['Failing now', 'خرابی همین حالا'],
-  'ov.look':   ['Needs attention', 'نیاز به بررسی'],
+  'ov.look':   ['Attention', 'نیاز به بررسی'],
   'events.worst': ['At its worst: %w (%t)', 'بدترین حالت: %w (%t)'],
   'ov.loading': ['Checking…', 'در حال بررسی…'],
   'ov.lastKnown': ['last known: %w', 'آخرین وضعیت: %w'],
@@ -613,14 +613,20 @@ const STR = {
   'ov.nothing':    ['Nothing', 'هیچ'],
   'ov.problemsN':  ['%n problems', '%n مشکل'],
   'ov.problem1':   ['1 problem', '۱ مشکل'],
-  'ov.serverOkSub': ['Services are up and the allow-list is in effect',
-                     'سرویس‌ها روشن‌اند و لیست دامنه‌ها اعمال شده'],
-  'ov.rateSub': ['%p of %c connections failed in the last %m minutes',
-                 '%p از %c اتصال در %m دقیقه‌ی اخیر ناموفق بود'],
-  'ov.idleSub': ['No connections in the last %m minutes',
-                 'در %m دقیقه‌ی اخیر اتصالی نبوده'],
-  'ov.nothingSub': ['Failures are at their usual low level',
-                    'خطاها در حد کم و معمول است'],
+  /* What stands in the menu's column has the room of about 25 letters; the
+     whole is on hover. */
+  'ov.serverOkSub': ['Services and list in order', 'سرویس‌ها و لیست درست‌اند'],
+  'ov.serverOkFull': ['Services are up and the allow-list is in effect',
+                      'سرویس‌ها روشن‌اند و لیست دامنه‌ها اعمال شده'],
+  'ov.rateSub': ['%s failed in %m min', '%s ناموفق در %m دقیقه'],
+  'ov.rateFull': ['%p of %c connections failed in the last %m minutes',
+                  '%p از %c اتصال در %m دقیقه‌ی اخیر ناموفق بود'],
+  'ov.idleSub': ['No connection in %m min', '%m دقیقه بدون اتصال'],
+  'ov.idleFull': ['No connections in the last %m minutes',
+                  'در %m دقیقه‌ی اخیر اتصالی نبوده'],
+  'ov.nothingSub': ['Few failures, as usual', 'خطا کم است، مثل همیشه'],
+  'ov.nothingFull': ['Failures are at their usual low level',
+                     'خطاها در حد کم و معمول است'],
   'ov.failRate': ['failed', 'ناموفق'],
   'ov.failingTitle': ['Destinations with failures', 'مقصدهای دارای خطا'],
   'ov.failingSub': ['last %m minutes, from %n connections on', '%m دقیقهٔ اخیر، حداقل %n اتصال'],
@@ -695,9 +701,10 @@ const STR = {
 
   'gm.title':  ['Games and other groups', 'بازی‌ها و گروه‌های دیگر'],
   'gm.sub':    ['connections of the last %m minutes, by group of the domain list', 'اتصال‌های %m دقیقهٔ اخیر، به تفکیک گروه لیست'],
-  'gm.help':   ['A tile says whether the connections of a group work, not how much is played: one group holds both playing and downloading, and what the data is spent on is under Traffic, By group. Coloured from %n connections on, and only if at least %c clients had failures. First are the groups that an admin has marked as important, then those in trouble.',
-    'هر کاشی می‌گوید اتصال‌های یک گروه کار می‌کنند یا نه، نه اینکه چقدر بازی می‌شود: یک گروه هم بازی کردن را در خود دارد هم دانلود را، و اینکه داده صرف چه شده در بخش ترافیک، «به تفکیک گروه» است. رنگ از %n اتصال به بالا، و فقط وقتی دست‌کم %c کلاینت خطا داشته باشند. اول گروه‌هایی می‌آیند که مدیر مهم علامت زده، بعد آن‌هایی که مشکل دارند.'],
+  'gm.help':   ['A tile says whether the connections of a group work, not how much is played: one group holds both playing and downloading, and what the data is spent on is under Traffic, By group. Coloured from %n connections on, and only if at least %c clients had failures. First are the groups that an admin has marked as important, then those in trouble. An address that nobody is known for counts as one user.',
+    'هر کاشی می‌گوید اتصال‌های یک گروه کار می‌کنند یا نه، نه اینکه چقدر بازی می‌شود: یک گروه هم بازی کردن را در خود دارد هم دانلود را، و اینکه داده صرف چه شده در بخش ترافیک، «به تفکیک گروه» است. رنگ از %n اتصال به بالا، و فقط وقتی دست‌کم %c کلاینت خطا داشته باشند. اول گروه‌هایی می‌آیند که مدیر مهم علامت زده، بعد آن‌هایی که مشکل دارند. آدرسی که کاربرش معلوم نیست یک کاربر حساب می‌شود.'],
   'gm.oneUser': ['only one user has failures', 'فقط یک کاربر خطا دارد'],
+  'gm.onlyFew': ['only %u have failures', 'فقط %u خطا دارند'],
   'gm.oneAddress': ['only one address has failures', 'فقط یک آدرس خطا دارد'],
   'gm.unseen1': ['One group in trouble is not of this platform.', 'یک گروهِ دارای مشکل از این پلتفرم نیست.'],
   'gm.unseen': ['%n groups in trouble are not of this platform.', '%n گروهِ دارای مشکل از این پلتفرم نیستند.'],
@@ -759,6 +766,8 @@ const STR = {
   'uq.median': ['median', 'میانه'],
   'uq.most': ['highest', 'بیشترین'],
   'uq.spreadUsers': ['Over %n users. 95% means: 95 of 100 stay at or under it.', 'روی %n کاربر. ۹۵٪ یعنی از هر ۱۰۰ نفر ۹۵ نفر به این عدد می‌رسند یا کمترند.'],
+  'uq.spreadBoth': ['Over %n users and %a addresses that nobody is known for. 95% means: 95 of 100 stay at or under it.',
+    'روی %n کاربر و %a آدرس که کاربرشان معلوم نیست. ۹۵٪ یعنی از هر ۱۰۰ تا ۹۵ تا به این عدد می‌رسند یا کمترند.'],
   'uq.spreadIps': ['Over %n addresses. 95% means: 95 of 100 stay at or under it.', 'روی %n آدرس. ۹۵٪ یعنی از هر ۱۰۰ آدرس ۹۵ تا به این عدد می‌رسند یا کمترند.'],
   'uq.countUsers': ['%n users', '%n کاربر'],
   'uq.countIps': ['%n addresses', '%n آدرس'],
@@ -994,6 +1003,10 @@ const STR = {
   'mm.off': ['The activity log is switched off: nobody knows which names are asked for.',
     'لاگ فعالیت خاموش است: معلوم نیست چه نام‌هایی پرسیده می‌شوند.'],
   'mm.users': ['users', 'کاربر'],
+  'mm.either': ['users or addresses', 'کاربر یا آدرس'],
+  'mm.others': ['+ %n IPs', '+ %n آدرس'],
+  'mm.othersWhy': ['Addresses that no user is known for. One user may have had several of them, so they are not counted as users.',
+    'آدرس‌هایی که کاربرشان معلوم نیست. شاید یک کاربر چند تا از آن‌ها را داشته، پس جزو کاربرها شمرده نمی‌شوند.'],
   'mm.addresses': ['addresses on a day', 'آدرس در یک روز'],
   'mm.asked': ['asked', 'دفعات'],
   'mm.days': ['on days', 'در روزها'],
@@ -1009,10 +1022,12 @@ const STR = {
   'mm.back': ['%d may be suggested again.', '%d دوباره می‌تواند پیشنهاد شود.'],
   'mm.undo': ['Undo', 'برگردان'],
   'mm.not': ['Not suggested again', 'دیگر پیشنهاد نمی‌شوند'],
-  'mm.broader': ['One entry for %n of these:', 'یک مورد به جای %n تا از این‌ها:'],
-  'mm.coversMore': ['It covers everything under %d, also names that nobody has seen yet.', 'هر چه زیر %d باشد را می‌پوشاند، حتی نام‌هایی که هنوز کسی ندیده.'],
-  'mm.coversSite': ['It covers the whole site %d and everything under it: often far more than the game.',
-    'کل سایت %d و هر چه زیر آن است را می‌پوشاند: خیلی وقت‌ها بسیار بیشتر از بازی.'],
+  'mm.broaderHead': ['One entry in place of several', 'یک مورد به جای چند تا'],
+  'mm.siteHead': ['For a whole site: be careful', 'برای کل یک سایت: با احتیاط'],
+  'mm.broader': ['for %n of these names', 'به جای %n تا از این نام‌ها'],
+  'mm.coversMore': ['Such an entry covers everything under it, also names that nobody has seen yet.', 'چنین موردی هر چه زیر آن باشد را می‌پوشاند، حتی نام‌هایی که هنوز کسی ندیده.'],
+  'mm.coversSite': ['Such an entry covers the whole site and everything under it: often far more than the game.',
+    'چنین موردی کل سایت و هر چه زیر آن است را می‌پوشاند: خیلی وقت‌ها بسیار بیشتر از بازی.'],
   'mm.addBroader': ['Add this one…', 'افزودن همین…'],
   'hc.games': ['Tests of the games', 'آزمایش بازی‌ها'],
   'hc.games?': ['The tests that are set under Settings: this server’s DNS, its proxy, and the destination behind it. A test is a problem after two failures in a row, and all right again after two successes.',
@@ -2200,12 +2215,6 @@ const TAB_LOADERS = {
 };
 let TAB = '';
 
-/* What does not fit is cut with an ellipsis; pointing at it shows all of it. */
-document.addEventListener('mouseover', (e) => {
-  const cut = e.target.closest && e.target.closest('td, .comp-note');
-  if (cut && !cut.title && cut.scrollWidth > cut.clientWidth) cut.title = cut.textContent.trim();
-});
-
 /** The place in the menu a panel belongs to: its row of sub-tabs, if any. */
 function groupOf(name) {
   const sub = document.querySelector(`.subtab[data-tab="${name}"]`);
@@ -2529,6 +2538,8 @@ function feedMatches(r) {
   return true;
 }
 
+/** A name of a list; a connection without one is not called "(null)". */
+const nameCell = (name) => (isNoName(name) ? `<span class="meta phrase" title="${esc(t('ov.noNameHelp'))}">${esc(t('ov.noName'))}</span>` : esc(name));
 function sniCell(r) {
   if (r.unused) return `<span class="phrase meta" title="${esc(t('feed.unusedWhy'))}">${esc(t('feed.unused'))}</span>`;
   return !isNoName(r.sni) ? esc(r.sni) : `<span class="tag bad">${t('feed.noSni')}</span>`;
@@ -3264,7 +3275,7 @@ function renderLookup(d) {
     `<dt>${t('lk.bareRoot')}</dt><dd>${d.is_bare_root ? t('word.yes') : t('word.no')}</dd>` +
     `<dt>${t('lk.resolver')}</dt><dd>${esc(d.resolver)}</dd>` +
     `<dt>${t('lk.expected')}</dt><dd>${esc(d.spoof_ip || '—')}</dd>` +
-    `<dt>${t('lk.spoofedTo')}</dt><dd>${d.spoofed_now ? esc((d.spoofed_to || []).join(', ')) : d.spoofed_now == null ? t('ov.unknown') : t('word.no')}</dd>` +
+    `<dt>${t('lk.spoofedTo')}</dt><dd>${d.spoofed_now ? esc((d.spoofed_to || []).map(ltr).join(LIST_COMMA())) : d.spoofed_now == null ? t('ov.unknown') : t('word.no')}</dd>` +
     '</dl>');
 
   parts.push('</div><div class="card"><dl class="kv">');
@@ -4073,7 +4084,7 @@ function renderTraffic() {
 
   $('trSnis').innerHTML = (d.top_snis || []).length
     ? d.top_snis.map((r) => `<tr class="${unusual(r) ? 'problem' : ''}">
-        <td class="name">${esc(r.sni)}</td>
+        <td class="name">${nameCell(r.sni)}</td>
         <td class="num">${num(r.conns)}</td>
         <td class="num">${num(r.problems)}</td>
         <td class="num">${bytes((r.from_origin || 0) + (r.to_origin || 0))}</td>
@@ -4377,7 +4388,7 @@ function renderRegistry() {
   }
   const rows = REGISTRY.domains || [];
   $('regBody').innerHTML = rows.length ? rows.map((r) => `<tr>
-    <td class="name">${esc(r.name)}</td>
+    <td class="name">${nameCell(r.name)}</td>
     <td class="phone-label">${t('col.firstSeen')}</td>${timeCell(r.first_seen)}
     ${timeCell(r.last_seen)}
     <td class="num">${num(r.times_seen)}</td>
@@ -4431,7 +4442,7 @@ function renderProbe() {
   const tls = p.tls || {}, http = p.http || {};
   const openPorts = (p.ports || []).filter((x) => x.open).map((x) => x.port);
   parts.push('<dl class="kv">' +
-    `<dt>${t('probe.resolved')}</dt><dd>${esc((r.addresses || []).join(', ') || '—')}</dd>` +
+    `<dt>${t('probe.resolved')}</dt><dd>${esc((r.addresses || []).map(ltr).join(LIST_COMMA()) || '—')}</dd>` +
     `<dt>${t('probe.tls')}</dt><dd>${tls.ok ? '✓ ' + esc(tls.protocol || '')
       : '✗ ' + esc(tls.error || '')}</dd>` +
     `<dt>${t('probe.http')}</dt><dd>${http.ok ? '✓ ' + (http.status || '')

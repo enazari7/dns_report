@@ -81,7 +81,7 @@ class Page:
     skipped: int = 0                    # rows that did not fit
     lacking: int = 0                    # of those, without one of FIELDS
     cursor: str = ""                    # changes: for the next time
-    more: bool = False
+    more: bool | None = False           # current: None if it does not say
     total: int = 0                      # current: of all pages together
     missing: Counter = field(default_factory=Counter)
     strange: Counter = field(default_factory=Counter)
@@ -327,6 +327,8 @@ class IpAssignmentsV1:
         said, _ = self._get("current", page=page, per_page=per_page)
         got = self._page(said, "current", {"items": list, "total": int})
         got.total = said["total"]
+        more = said.get("has_more")
+        got.more = more if isinstance(more, bool) else None
         return got
 
     def health(self) -> Health:

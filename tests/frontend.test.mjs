@@ -5410,7 +5410,7 @@ test('only what is failing is called failing', async () => {
     assert.equal(p.run('ovAnswers()[2].label'), p.$('ovNowTitle').textContent);
     return p.$('ovNowTitle').textContent;
   };
-  assert.equal(title(FINDING('warning')), 'Needs attention');
+  assert.equal(title(FINDING('warning')), 'Attention');
   assert.equal(title(FINDING('warning'), FINDING('critical', 'service:dnsdist:down')), 'Failing now');
   assert.equal(title(), 'Failing now');
   p.run("LANG = 'fa'");
@@ -6412,14 +6412,15 @@ test('the four numbers say what is counted and lead to the page that explains th
   assert.match(said, /Active users now/);
   assert.match(said, /Only connections are counted now/);
   assert.doesNotMatch(said, /[▲▼]|NaN|undefined|null/);
-  assert.equal([...said.matchAll(/<b>—/g)].length, 2, 'what is not known is a dash');
+  assert.equal([...said.matchAll(/<b><span>—/g)].length, 2, 'what is not known is a dash');
 });
 
 test('before the first answer, and without one, the page has its places and no false number', () => {
   const p = openPage();
   p.run("LANG = 'en'; OV = null; drawNumbers(); drawGames(); drawHidden()");
   assert.equal([...p.$('nums').innerHTML.matchAll(/class="num-card"/g)].length, 4);
-  assert.doesNotMatch(p.$('nums').innerHTML, /<b>0/);
+  assert.equal([...p.$('nums').innerHTML.matchAll(/<b><span>/g)].length, 4);
+  assert.doesNotMatch(p.$('nums').innerHTML, /<b><span>0/);
 });
 
 test('with no traffic at all the first page says so', () => {
@@ -6787,7 +6788,7 @@ test('a name that may be missing goes into the ordinary form with its preview, a
   const [r] = await p.asked('loadMissing()');
   await r.reply(missing());
   const text = inWords(p.$('mmBody').innerHTML);
-  assert.match(text, /racer\.example api\.racer\.example , cdn\.racer\.example It covers the whole site racer\.example and everything under it/);
+  assert.match(text, /For a whole site: be careful Such an entry covers the whole site .* racer\.example for 2 of these names racer api\.racer\.example cdn\.racer\.example/);
   assert.match(text, /api\.racer\.example 25 400 7 of 7 racer both names under racer\.example gets no address/);
   const click = (d, more) => p.asked(() => { p.$('tab-missing').listeners.click[0]({ target: { closest: () => ({ dataset: d, ...more }) } }); });
   const asked = await click({ mmAdd: 'api.racer.example', mmGroup: 'racer' });
@@ -6958,7 +6959,14 @@ const sent = (r) => [r.path, JSON.parse(r.body)];
 test('Settings, Groups: one row for each group, and each change is one request of its own', async () => {
   const p = await setPage('operator', { shooter: { kind: 'game', platforms: ['pc'], en: 'Shooter Two' }, films: {} });
   assert.match(inWords(p.$('gsBody').innerHTML), /shooter .*Shooter Two/);
-  const answer = async ([r]) => { await r.reply({ ok: true }); return sent(r); };
+  const answer = async ([r]) => {
+    const [said, names] = await p.asked(() => r.reply({ ok: true }));
+    /* Until the list is there again a second press sends nothing. */
+    assert.deepEqual(await p.press({ gsPin: 'films' }), []);
+    await names.reply({ names: [], most: 500 });
+    await said.reply(SAID_OF({ shooter: { kind: 'game', platforms: ['pc'] }, films: {} }));
+    return sent(r);
+  };
   assert.deepEqual(await answer(await p.choose({ dataset: { gsKind: 'films' }, value: 'other' })), ['/api/groups/say', { groups: ['films'], kind: 'other' }]);
   assert.deepEqual(await answer(await p.press({ gsPlat: 'pc', of: 'shooter' })), ['/api/groups/say', { groups: ['shooter'], drop: ['pc'] }]);
   assert.deepEqual(await answer(await p.press({ gsPlat: 'xbox', of: 'shooter' })), ['/api/groups/say', { groups: ['shooter'], add: ['xbox'] }]);
@@ -7018,11 +7026,15 @@ test('Settings, Groups: an import shows what would change and what is left out, 
   assert.match(html, /Films &lt;1&gt;/);
   assert.match(text, /shooter : what it is not said yet → Films &lt;1&gt; · Mark as important · platforms – → PC/i);
   assert.match(text, /dl\.shooter\.example : as estimated → always play/);
-  assert.match(text, /\(2\): elsewhere , x\.elsewhere\.example/);
+  assert.match(text, /\(2\): elsewhere x\.elsewhere\.example/);
   const [r] = await p.press({ gsTake: '' });
   assert.deepEqual(sent(r), ['/api/groups/import', { text: 'the file', stamp: 's1' }]);
-  await r.reply({ detail: 'Something was changed meanwhile.' }, 409);
+  /* What was shown is not what would be done now: it is shown again. */
+  const [said, names] = await p.asked(() => r.reply({ detail: 'Something was changed meanwhile.' }, 409));
   assert.match(p.$('gsSaid').innerHTML, /changed meanwhile/);
+  await names.reply({ names: [], most: 500 });
+  const [again] = await p.asked(() => said.reply(SAID_OF({ shooter: {} })));
+  assert.deepEqual(sent(again), ['/api/groups/import/preview', { text: 'the file' }]);
 });
 
 test('Settings, Groups: viewer and support see all of it, and nothing that changes it', async () => {
@@ -7042,4 +7054,166 @@ test('a group fits a search by each of its three names', () => {
   for (const [text, yes] of [['sky raid', 1], ['SKY-R', 1], ['of the sky', 1], ['كهكشاني', 1], ['other', 0]]) {
     assert.equal(p.run(`groupFits('sky-raiders', ${JSON.stringify(text)})`), !!yes, text);
   }
+});
+
+/* ================= 1.17.1 ================= */
+
+const NAMES_KEPT = missing({ apart: true,
+  names: [{ name: 'api.racer.example', users: 12, others: 5, asked: 400, days: 7, groups: ['racer'], under: 'racer.example', beside: 2, why: { en: 'w', fa: 'x' }, address: null }],
+  broader: [{ name: 'eu.shop.example', group: 'shop', covers: Array.from({ length: 30 }, (_, i) => `n${i}.eu.shop.example`), root: false },
+    { name: 'racer.example', group: 'racer', covers: ['api.racer.example', 'cdn.racer.example'], root: true }] });
+
+test('Maybe missing: the list first, then one line for each broader entry, and whole sites last with their warning in sight', () => {
+  const p = openPage({ body: { role: 'operator' } });
+  p.run(`LANG = 'en'; MM = ${JSON.stringify(NAMES_KEPT)}; drawMissing()`);
+  const html = p.$('mmBody').innerHTML, at = (x) => { const i = html.indexOf(x); assert.ok(i >= 0, x); return i; };
+  const order = ['<table', '</table>', 'data-mm-broad="eu.shop.example"', p.run("esc(t('mm.siteHead'))"), p.run("esc(t('mm.coversSite'))"), 'data-mm-broad="racer.example"'].map(at);
+  assert.deepEqual(order, [...order].sort((a, b) => a - b));
+  assert.doesNotMatch(html, /<details[^>]* open/, 'closed until somebody opens one');
+  /* The line says entry, how many and the group; the warning is in no fold. */
+  assert.match(inWords(html.match(/<summary>[^]*?<\/summary>/)[0]), /eu\.shop\.example for 30 of these names shop/);
+  assert.doesNotMatch(html.replace(/<details[^]*?<\/details>/g, ''), /n7\.eu\.shop/);
+  assert.match(html.replace(/<details[^]*?<\/details>/g, ''), /covers the whole site/);
+  /* One that is open stays open when the page is drawn again. */
+  const fold = { dataset: { mmBroad: 'eu.shop.example' }, open: true };
+  p.$('tab-missing').listeners.toggle[0]({ target: fold });
+  p.run('drawMissing()');
+  assert.match(p.$('mmBody').innerHTML, /data-mm-broad="eu\.shop\.example" open/);
+  p.$('tab-missing').listeners.toggle[0]({ target: { ...fold, open: false } });
+  p.run('drawMissing()');
+  assert.doesNotMatch(p.$('mmBody').innerHTML, /<details[^>]* open/);
+});
+
+test('names one after the other are pieces of their own, never one line joined with commas', () => {
+  const p = openPage();
+  const html = p.run("nameList(['a.example', 'b<i>.example'])");
+  assert.deepEqual([...html.matchAll(/<li><bdi class="mono" dir="ltr">([^]*?)<\/bdi><\/li>/g)].map((m) => m[1]), ['a.example', 'b&lt;i&gt;.example']);
+  assert.doesNotMatch(html, /[,،]/);
+  const css = readFileSync(new URL('style.css', STATIC), 'utf8');
+  assert.match(css, /\.name-list \{ display: flex; flex-wrap: wrap;/);
+  for (const f of ['missing.js', 'groupset.js']) assert.doesNotMatch(readFileSync(new URL(f, STATIC), 'utf8'), /bdi>`\)\.join\(LIST_COMMA/, f);
+});
+
+test('users and addresses that nobody is known for are two numbers', () => {
+  const p = openPage({ body: { role: 'viewer' } });
+  p.run(`LANG = 'en'; MM = ${JSON.stringify(NAMES_KEPT)}; drawMissing()`);
+  assert.match(inWords(p.$('mmBody').innerHTML), /name users .*api\.racer\.example 12 \+ ?5 /);
+  /* What was looked at before the update is one number for both. */
+  p.run(`MM = ${JSON.stringify({ ...NAMES_KEPT, apart: false })}; drawMissing()`);
+  assert.ok(p.$('mmBody').innerHTML.includes(p.run("esc(t('mm.either'))")));
+  const g = openPage({ body: { role: 'viewer' } });
+  g.run(`TAB = 'groups'; LANG = 'en'; GU.got = ${JSON.stringify(groupUse([['shooter', 600]]))}; GU.users = { hours: 24, by_user: true, groups: { shooter: 12 }, names: {}, unsure: 0, all: 12, others: { groups: { shooter: 5 }, names: {}, all: 5 } }; guColours(); drawGroups()`);
+  assert.match(inWords(g.$('guBody').innerHTML), /12 \+ ?5/);
+});
+
+test('a name that no client sent is called that, wherever names are listed', () => {
+  const p = openPage();
+  p.run(`LANG = 'en'; REGISTRY = { history_enabled: true, domains: [{ name: '(null)', first_seen: ${T0}, last_seen: ${T0}, times_seen: 2 }] }; renderRegistry()`);
+  assert.doesNotMatch(p.$('regBody').innerHTML, />\(null\)</);
+  assert.match(inWords(p.$('regBody').innerHTML), /client sent no name/);
+  /* And no part can be chosen for it: it is no name. */
+  const g = openPage({ body: { role: 'operator' } });
+  const row = { sni: '(none)', group: '', conns: 5, problems: 0, from_origin: 300, to_origin: 0 };
+  g.run(`TAB = 'groups'; LANG = 'en'; GU.got = ${JSON.stringify(groupUse([['', 600]], { downloads: [row], downloads_more: 0 }))}; guColours(); GU.open = ''; GU.one = ${JSON.stringify({ ...oneGroup(24), group: '', names: [{ ...row, part: '', said: null }] })}; drawGroups()`);
+  assert.match(inWords(g.$('guOne').innerHTML), /client sent no name/);
+  assert.doesNotMatch(g.$('guOne').innerHTML, /<select/);
+});
+
+/** An element that is `room` wide with text that needs `needs`. */
+const cutBox = (text, { room = 100, needs = 100, title = '', ellipsis = true, parent = null } = {}) => {
+  const el = { dataset: {}, title, textContent: text, innerText: text, clientWidth: room, scrollWidth: needs, parentElement: parent, ellipsis,
+    removeAttribute(a) { assert.equal(a, 'title'); el.title = ''; },
+    contains: (x) => { for (let y = x; y; y = y.parentElement) if (y === el) return true; return false; },
+    closest: (sel) => { assert.equal(sel, '[title]'); for (let y = el; y; y = y.parentElement) if (y.title) return y; return null; } };
+  return el;
+};
+
+test('a text that has no room is whole in its hover text, wherever it stands, and gone from there when it fits', () => {
+  const p = openPage();
+  p.run('getComputedStyle = (el) => ({ textOverflow: el.ellipsis ? "ellipsis" : "clip" })');
+  const over = (el) => p.document.listeners.mouseover.forEach((f) => f({ target: el }));
+  const plain = cutBox('a-long-name.example', { needs: 180 });
+  over(plain);
+  assert.equal(plain.title, 'a-long-name.example');
+  plain.scrollWidth = 100;
+  over(plain);
+  assert.equal(plain.title, '', 'it fits by now');
+  /* What the page says there anyway stays, under it. */
+  const cell = cutBox('user one 198.51.100.7', { needs: 300 }), name = cutBox('user one', { title: 'since 10:05', parent: cell, ellipsis: false });
+  over(name);
+  assert.equal(name.title, 'user one 198.51.100.7\nsince 10:05');
+  over(name);
+  assert.equal(name.title, 'user one 198.51.100.7\nsince 10:05', 'and not twice');
+  /* One that says it already is left alone, and so is one that is not cut. */
+  const said = cutBox('192.0.2.1', { needs: 180, title: 'address 192.0.2.1' }), fits = cutBox('ok');
+  over(said); over(fits);
+  assert.deepEqual([said.title, fits.title], ['address 192.0.2.1', '']);
+  /* A choice in a narrow column says what is chosen now. */
+  const choice = Object.assign(cutBox('all of them'), { tagName: 'SELECT', selectedOptions: [{ textContent: 'downloads and updates' }] });
+  over(choice);
+  assert.equal(choice.title, 'downloads and updates');
+  choice.selectedOptions = [{ textContent: 'games' }];
+  over(choice);
+  assert.equal(choice.title, 'games');
+});
+
+test('whatever is cut in the page shows that it is, so its hover text finds it', () => {
+  /* The rule of the hover text looks for the three dots. */
+  const css = readFileSync(new URL('style.css', STATIC), 'utf8').replace(/\/\*[^]*?\*\//g, '');
+  const bad = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, , b]) => /overflow: hidden/.test(b) && /white-space: nowrap/.test(b) && !/text-overflow: ellipsis/.test(b)).map(([, sel]) => sel.trim());
+  assert.deepEqual(bad.filter((s) => s !== '.sr' && s !== '.charts .now'), []);
+});
+
+test('low windows: icon and text stay together, the change is whole or away, and the small controls are always there', () => {
+  const css = readFileSync(new URL('style.css', STATIC), 'utf8');
+  assert.match(css, /\.num-card b \{ display: flex; flex-wrap: wrap; [^}]*height: 1\.35em; \}/);
+  assert.match(css, /\.side-foot \{ order: 2; [^}]*position: sticky; bottom: 0;[^}]*background: var\(--bg\)/);
+  assert.match(css, /\.left \{ padding-bottom: 0; \}/, 'the foot stands at the very end, over nothing');
+  assert.match(css, /table\.t td\[dir="ltr"\] \{ text-align: right; \}/);
+  /* 15 characters: in a row of its own, over all of the columns. */
+  assert.match(css, /\.pg-who \.pg-addr \{ grid-column: 1 \/ -1; \}/);
+  const p = firstOf();
+  const card = p.$('nums').innerHTML.match(/<button[^]*?<\/button>/)[0];
+  assert.match(card, /<b><span>1,204<\/span><i class="num-change"/);
+  assert.match(card, /title="[^"]*\n[^"]*1,00\d/, 'without room for it, the title says the change');
+});
+
+test('in a window of 821 to 1100 px a name that may be missing is a card, with its buttons in reach', () => {
+  const css = readFileSync(new URL('style.css', STATIC), 'utf8');
+  const from = css.indexOf('/* A name is a card:'), part = css.slice(from, css.indexOf('/* =====', from));
+  assert.match(part, /^[^\n]*\n@media \(max-width: 1100px\) \{\n {2}\.mm-t thead \{ display: none; \}/);
+  assert.match(part, /td\.mm-do \{ display: flex;/);
+});
+
+test('the second lines of the three boxes are short, and whole in the hover text', () => {
+  const p = openPage();
+  for (const lang of ['fa', 'en']) {
+    p.run(`LANG = '${lang}'`);
+    for (const [short, full] of [['ov.serverOkSub', 'ov.serverOkFull'], ['ov.nothingSub', 'ov.nothingFull'], ['ov.idleSub', 'ov.idleFull'], ['ov.rateSub', 'ov.rateFull']]) {
+      const [a, b] = [short, full].map((k) => inWords(p.run(`t('${k}', { p: 12, c: 45678, m: 15, s: '0.1%' })`)));
+      assert.ok(a.length <= 32, `${lang} ${short}: ${a.length} ${a}`);
+      assert.ok(b.length > a.length, `${lang} ${full}`);
+    }
+  }
+});
+
+test('a refused change shows what is kept, and what is done to several can be chosen again', async () => {
+  const p = await setPage('operator', { shooter: { kind: 'game' }, films: {} });
+  const row = { dataset: { gsKind: 'shooter' }, value: 'other' };
+  p.$('gsBody').querySelectorAll = (sel) => (sel === '[data-gs-kind]' ? [row] : []);
+  const [r] = await p.choose(row);
+  const [said, names] = await p.asked(() => r.reply({ detail: 'no' }, 400));
+  await names.reply({ names: [], most: 500 });
+  await said.reply(SAID_OF({ shooter: { kind: 'game' }, films: {} }));
+  assert.equal(row.value, 'game');
+  await p.choose({ dataset: { gsPick: 'films' }, checked: true });
+  const many = { dataset: {}, id: 'gsManyKind', value: 'game' };
+  await p.choose(many);
+  assert.equal(many.value, '-');
+});
+
+test('a tile says that only one has failures if it is one', () => {
+  const p = firstOf({ games: { tiles: [tile('racer', 'one', { failed_users: 1 }), tile('shop', 'one', { failed_users: 3 })], clients: 5, least: 20, groups: 2, by_user: true, since: null } });
+  const text = inWords(p.$('ovGames').innerHTML);
+  assert.match(text, /racer .*only one user has failures.* shop .*only 3 users have failures/);
 });

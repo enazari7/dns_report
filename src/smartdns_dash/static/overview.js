@@ -95,6 +95,7 @@ function ovAnswers() {
   if (s.level === 'bad') server.word = t('ov.serverBad');
   else if (s.level === 'warn') server.word = t('ov.serverWarn');
   else server.word = t('ov.serverOk');
+  if (s.level === 'ok') server.full = t('ov.serverOkFull');
   server.sub = s.level === 'ok' ? t('ov.serverOkSub')
     : s.findings.filter((f) => f.severity !== 'info' && !OV_NOT_OURS.has(f.id)).map((f) => subjectOf(f.id, f.subject)).join(LIST_COMMA());
 
@@ -105,9 +106,9 @@ function ovAnswers() {
   else if (p.level === 'warn') proxy.word = t('ov.proxyWarn');
   else if (p.level === 'idle') proxy.word = t('ov.proxyIdle');
   else proxy.word = t('ov.proxyOk');
-  proxy.sub = p.conns
-    ? t('ov.rateSub', { p: p.problems, c: p.conns, m: OV.window_minutes })
-    : t('ov.idleSub', { m: OV.window_minutes });
+  const rate = { p: p.problems, c: p.conns, m: OV.window_minutes, s: p.conns ? pct(p.problems / p.conns) : '' };
+  proxy.sub = t(p.conns ? 'ov.rateSub' : 'ov.idleSub', rate);
+  proxy.full = t(p.conns ? 'ov.rateFull' : 'ov.idleFull', rate);
 
   const list = ovProblems(), warns = ovWarnsOnly(list);
   const now = {
@@ -116,12 +117,14 @@ function ovAnswers() {
     word: list.length === 0 ? t('ov.nothing')
       : list.length === 1 ? t('ov.problem1') : t('ov.problemsN', { n: list.length }),
     sub: list.length === 0 ? t('ov.nothingSub') : headline(list[0]),
+    full: list.length === 0 ? t('ov.nothingFull') : '',
   };
   const all = [server, proxy, now];
   if (ovLost()) {
     all.forEach((a) => {
       a.level = 'unknown';
       a.sub = t('ov.lastKnown', { w: a.word });
+      a.full = '';
       a.word = t('ov.unknown');
     });
   }
@@ -134,7 +137,7 @@ function ovAnswers() {
 function ovChange(x) {
   const was = x.n - (x.change || 0), by = was > 0 ? Math.round(100 * x.change / was) : 0;
   if (!by) return '';
-  return ` <i class="num-change" title="${esc(t('nm.change', { n: was }))}">${by > 0 ? '▲' : '▼'} ${pct(Math.min(999, Math.abs(by)) / 100)}</i>`;
+  return `<i class="num-change" title="${esc(t('nm.change', { n: was }))}">${by > 0 ? '▲' : '▼'} ${pct(Math.min(999, Math.abs(by)) / 100)}</i>`;
 }
 
 /** The numbers: [place it leads to, label, value, change, small line, what is counted]. */
@@ -146,22 +149,24 @@ function ovNumbers() {
   return [
     ['traffic', t(users ? 'nm.users' : 'nm.addresses'), u ? num(u.n) : wait, u && ovChange(u),
       u && u.of ? t(users ? 'nm.ofUsers' : 'nm.ofAddresses', { n: u.of }) : '',
-      [t(users ? 'nm.usersHelp' : 'nm.addressesHelp'), u && !u.dns ? t('nm.noDns') : '', u && u.of ? t('nm.ofHelp') : ''].filter(Boolean).join(' ')],
+      [t(users ? 'nm.usersHelp' : 'nm.addressesHelp'), u && !u.dns ? t('nm.noDns') : '', u && u.of ? t('nm.ofHelp') : ''].filter(Boolean).join(' '), u],
     ['feed', t('nm.conns'), c ? compact(c.n) : wait, c && ovChange(c),
-      c && c.n ? t('nm.failed', { p: pct(c.failed / c.n) }) : '', t('nm.connsHelp')],
+      c && c.n ? t('nm.failed', { p: pct(c.failed / c.n) }) : '', t('nm.connsHelp'), c],
     ['health', t('nm.dns'), d ? compact(d.n) : wait, d && ovChange(d),
       d && d.cached != null ? t('nm.cached', { p: pct(d.cached) }) : '',
-      [!now || !d ? t('nm.dnsNone') : d.of === 'unbound' ? t('nm.dnsUnbound') : t('nm.dnsAnswers'), d && d.cached != null ? t('nm.cachedHelp') : ''].filter(Boolean).join(' ')],
+      [!now || !d ? t('nm.dnsNone') : d.of === 'unbound' ? t('nm.dnsUnbound') : t('nm.dnsAnswers'), d && d.cached != null ? t('nm.cachedHelp') : ''].filter(Boolean).join(' '), d],
     ['health', t('nm.net'), n ? `${mbits(n.n)} <span class="num-unit">${esc(t('nm.unit'))}</span>` : wait, '',
       n && n.peak ? t('nm.peak', { v: mbits(n.peak) }) : '', t('nm.netHelp')],
   ];
 }
 
 function drawNumbers() {
-  patch($('nums'), ovNumbers().map(([to, label, value, change, small, help]) => `
-    <button class="num-card" data-go="${to}" title="${esc(help)}">
+  /* The change is there whole or, where there is no room for it, not at all:
+     then the title says it. */
+  patch($('nums'), ovNumbers().map(([to, label, value, change, small, help, x]) => `
+    <button class="num-card" data-go="${to}" title="${esc(help + (change ? `\n${t('nm.change', { n: x.n - x.change })}` : ''))}">
       <span class="num-label">${esc(label)}</span>
-      <b>${value}${change || ''}</b>
+      <b><span>${value}</span>${change || ''}</b>
       <small>${esc(small) || '&nbsp;'}</small>
     </button>`).join(''));
 }
@@ -303,7 +308,7 @@ function drawStrip() {
       <span class="badge">${icon(a.level)}</span>
       <span class="cell-label">${esc(a.label)}</span>
       <strong>${esc(a.word)}</strong>
-      <span class="cell-sub" title="${esc(a.sub)}">${esc(a.sub)}</span>
+      <span class="cell-sub" title="${esc(a.full || a.sub)}">${esc(a.sub)}</span>
     </button>`).join(''));
 }
 

@@ -20,8 +20,10 @@ change of the list that is taken back, and is shown nowhere.
 from __future__ import annotations
 
 import copy
+import hashlib
 import ipaddress
 import json
+import re
 import secrets
 import time
 import unicodedata
@@ -50,6 +52,7 @@ OFFERED = {
     "ads": ("Ads and analytics", "تبلیغات و آمار", 8),
     "ai": ("AI tools", "ابزار هوش مصنوعی", 2),
 }
+OWN_ID = re.compile("own-[0-9a-f]{8}")
 # So the page calls the three; a kind of one's own may not be called so, too.
 _TAKEN = {"games", "game", "downloads", "downloads and updates", "other",
           "something else", "not said yet", "بازی‌ها", "بازی",
@@ -61,6 +64,10 @@ FIELDS = ("kind", "pin", "platforms", "en", "fa")
 
 class Refused(SettingsError):
     """In both languages, for the page."""
+
+
+class Changed(Refused):
+    """It is not any more what somebody has looked at."""
 
 
 def empty() -> dict:
@@ -118,9 +125,22 @@ def check(data: dict) -> None:
             raise ValueError("a name that is a download, or play, is not one")
 
 
+def _shows(text: str) -> bool:
+    """Not only letters of no width. Asked of what comes in, and not of what
+    is kept: a file that was good yesterday stays good."""
+    return bool(text.replace("\u200c", "").strip())
+
+
+def _fold(text: str) -> str:
+    """Two names that look the same are the same: without the letter of no
+    width, and with the two that an Arabic keyboard writes another way."""
+    return text.casefold().replace("\u200c", "").replace(
+        "\u064a", "\u06cc").replace("\u0643", "\u06a9")
+
+
 def _name(text: str, what: tuple[str, str]) -> str:
     text = " ".join(text.split())
-    if not _is_name(text):
+    if not _is_name(text) or text and not _shows(text):
         raise Refused(f"{what[0]}: at most {NAME_MOST} characters, all of "
                       "them visible.",
                       f"{what[1]}: حداکثر {i18n.fa(NAME_MOST)} حرف، و همه "
@@ -236,9 +256,11 @@ def read_file(text: str) -> dict:
              and isinstance(names, dict) and len(kinds) <= MOST_KINDS
              and len(names) <= MOST_PARTS)
         for k in kinds:
-            need(isinstance(k["id"], str) and _is_name(k["id"], 1)
-                 and k["id"] not in FIXED and _is_name(k["en"], 1)
-                 and _is_name(k["fa"], 1) and _is_colour(k["colour"]))
+            need(isinstance(k["id"], str)
+                 and (k["id"] in OFFERED or bool(OWN_ID.fullmatch(k["id"])))
+                 and _is_name(k["en"], 1) and _shows(k["en"])
+                 and _is_name(k["fa"], 1) and _shows(k["fa"])
+                 and _is_colour(k["colour"]))
         ids = [k["id"] for k in kinds]
         need(len(set(ids)) == len(ids))
         for g, it in groups.items():
@@ -261,14 +283,20 @@ def read_file(text: str) -> dict:
 def _take(d: dict, got: dict, groups: Collection[str],
           listed: Callable[[str], str | None], by: str, at: float) -> dict:
     """Into the data; returns what was left out of it."""
-    here = {}
+    # First which one here each of them is: the one with its id, else one of
+    # its name that is none of the file's others. Then all of them at once,
+    # so that two may change their names with each other.
+    here = {k["id"]: k["id"] for k in got["kinds"]}
     for k in got["kinds"]:
-        key = k["id"] if k["id"] in d["own_kinds"] else next(
-            (i for i, it in d["own_kinds"].items() if any(
-                it[x].casefold() == k[x].casefold() for x in ("en", "fa"))),
-            k["id"])
-        here[k["id"]] = key
-        _put_kind(d, key, k["en"], k["fa"], k["colour"], by, at)
+        if k["id"] not in d["own_kinds"]:
+            here[k["id"]] = next(
+                (i for i, it in d["own_kinds"].items()
+                 if i not in here and i not in here.values()
+                 and _alike(it, k)), k["id"])
+    for k in got["kinds"]:
+        _set_kind(d, here[k["id"]], k["en"], k["fa"], k["colour"], by, at)
+    for key in here.values():
+        _fits(d, key)
     for g, it in got["groups"].items():
         if g in groups:
             now = {k: it[k] for k in FIELDS}
@@ -284,26 +312,42 @@ def _take(d: dict, got: dict, groups: Collection[str],
             "names": sorted(n for n in got["names"] if listed(n) is None)}
 
 
+def _alike(a: dict, b: dict) -> bool:
+    return any(_fold(a[x]) == _fold(b[x]) for x in ("en", "fa"))
+
+
 def _put_kind(d: dict, key: str, en: str, fa: str, colour: int, by: str,
               at: float) -> None:
-    for other, it in d["own_kinds"].items():
-        if other != key and any(it[x].casefold() == v.casefold()
-                                for x, v in (("en", en), ("fa", fa))):
-            raise Refused(f"There is a kind {it['en']} already.",
-                          f"نوع «{it['fa']}» از قبل هست.")
-    if {en.casefold(), fa.casefold()} & _TAKEN:
-        raise Refused("One of the three kinds that are always there is "
-                      "called so.",
-                      "یکی از سه نوع همیشگی همین نام را دارد.")
-    if key not in d["own_kinds"] and len(d["own_kinds"]) >= MOST_KINDS:
-        raise Refused(f"There are {MOST_KINDS} kinds of your own already, "
-                      "which is the most.",
-                      f"{i18n.fa(MOST_KINDS)} نوع اضافه هست که بیشترین "
-                      "تعداد است.")
+    _set_kind(d, key, en, fa, colour, by, at)
+    _fits(d, key)
+
+
+def _set_kind(d: dict, key: str, en: str, fa: str, colour: int, by: str,
+              at: float) -> None:
     was = d["own_kinds"].get(key)
     if not was or (was["en"], was["fa"], was["colour"]) != (en, fa, colour):
         d["own_kinds"][key] = {"en": en, "fa": fa, "colour": colour,
                                "by": by, "at": at}
+
+
+def _fits(d: dict, key: str) -> None:
+    """Beside the others that are there. Before anything is written."""
+    mine = d["own_kinds"][key]
+    for other, it in d["own_kinds"].items():
+        if other != key and _alike(it, mine):
+            raise Refused(f"There is a kind {it['en']} already. Give one of "
+                          "the two another name first.",
+                          f"نوع «{it['fa']}» از قبل هست. اول نام یکی از این "
+                          "دو را عوض کن.")
+    if {_fold(mine["en"]), _fold(mine["fa"])} & {_fold(x) for x in _TAKEN}:
+        raise Refused("One of the three kinds that are always there is "
+                      "called so.",
+                      "یکی از سه نوع همیشگی همین نام را دارد.")
+    if len(d["own_kinds"]) > MOST_KINDS:
+        raise Refused(f"There are {MOST_KINDS} kinds of your own already, "
+                      "which is the most.",
+                      f"{i18n.fa(MOST_KINDS)} نوع اضافه هست که بیشترین "
+                      "تعداد است.")
 
 
 def _put_part(d: dict, name: str, part: str,
@@ -359,8 +403,8 @@ class GroupInfo:
         own = self.file.get()["own_kinds"]
         return [{"id": k, "en": en, "fa": fa, "colour": colour}
                 for k, (en, fa, colour) in OFFERED.items() if k not in own
-                and not any(it["en"].casefold() == en.casefold()
-                            or it["fa"] == fa for it in own.values())]
+                and not any(_alike(it, {"en": en, "fa": fa})
+                            for it in own.values())]
 
     def say(self, groups: Collection[str], by: str, *,
             kind: str | None = None, pin: bool | None = None,
@@ -485,34 +529,41 @@ class GroupInfo:
     # -- one file for all servers --------------------------------------
     def export(self, groups: Collection[str],
                listed: Callable[[str], str | None]) -> dict:
-        return exported(self.file.get(), groups, listed)
+        return exported(self.file.sure(), groups, listed)
+
+    def _seen(self, text: str, of_list: str) -> str:
+        """Another one if the file, what is kept here or the domain list is
+        another one: `of_list` is that of the list."""
+        return hashlib.sha256("\n".join(
+            (self.file.stamp(), of_list, text)).encode()).hexdigest()[:32]
 
     def preview(self, text: str, groups: Collection[str],
-                listed: Callable[[str], str | None]) -> dict:
+                listed: Callable[[str], str | None], of_list: str = "",
+                ) -> dict:
         """What an import would change; nothing is kept."""
-        got, d = read_file(text), self.file.get()
+        got, d = read_file(text), self.file.sure()
         now = copy.deepcopy(d)
         left = _take(now, got, groups, listed, "", 0)
-        return {"stamp": self.file.stamp(), "left_out": left,
+        return {"stamp": self._seen(text, of_list), "left_out": left,
                 **_told(d, now, groups)}
 
     def would(self, text: str, groups: Collection[str],
               listed: Callable[[str], str | None]) -> list[str]:
         """The same as lines, for the terminal."""
-        d = self.file.get()
+        d = self.file.sure()
         now = copy.deepcopy(d)
         _take(now, read_file(text), groups, listed, "", 0)
         return lines(d, now, groups)
 
     def take(self, text: str, stamp: str, groups: Collection[str],
-             listed: Callable[[str], str | None], by: str
+             listed: Callable[[str], str | None], by: str, of_list: str = "",
              ) -> tuple[dict, dict, dict]:
         """`stamp`: the preview's. If anything was changed since, somebody
         has seen another list of changes than what would come."""
         got = read_file(text)
         with self.file.changing() as d:
-            if self.file.stamp() != stamp:
-                raise Refused("Something was changed since you looked at it. "
+            if self._seen(text, of_list) != stamp:
+                raise Changed("Something was changed since you looked at it. "
                               "Look again at what would change.",
                               "از وقتی نگاه کردی چیزی عوض شده است. دوباره "
                               "ببین چه عوض می‌شود.")

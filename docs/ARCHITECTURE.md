@@ -801,7 +801,10 @@ None of this limits or changes anything, and none of it asks dnsdist, unbound or
   the history has: data from the destination, divided by the connections that worked. From `[groups] download_mb` on it is a
   download, under `play_mb` it is play. In between a word in the name decides ("cdn", "patch"), and
   otherwise it is not clear. It is an estimate: a launcher that keeps one connection open for hours looks like a download, and
-  a download in many small pieces looks like play. What an admin said goes before it.
+  a download in many small pieces looks like play. What an admin said goes before it. A name with no connection that worked
+  is not clear.
+- **Users and addresses** are two numbers since 1.17.1 wherever users are counted: an address that nobody is known for is no user,
+  since one user may have had many of them.
 - **What is said of a group** (`groupinfo.py`) is in `choices.json` and never in the domain list. A renamed group takes it
   along. A group put into another one leaves that one as it was, and fills in what nobody had said of it. Every page has it
   from `GET /api/groups/said` and reads it again when the overview tells of another version.

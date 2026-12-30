@@ -14,6 +14,7 @@ connections and its data, says which of the two it is, most of the time:
 Counted is what came from the destination, and only connections that worked.
 It is an estimate. It is unsure
 
+* where no connection worked;
 * between the two limits, where nothing in the name helps;
 * where a game sends its play through one connection that stays open for
   hours: that carries as much as a download. How long a connection was open is
@@ -40,7 +41,9 @@ _WORD = re.compile(r"(?:^|[.-])(?:" + "|".join(WORDS) + r")\d*(?=[.-])")
 def part(name: str, worked: int, down: int, download_mb: float,
          play_mb: float) -> tuple[str, bool]:
     """(what it is, was it the name that decided)."""
-    each = down / worked / MIB if worked > 0 else 0.0
+    if worked <= 0:
+        return UNSURE, False
+    each = down / worked / MIB
     if each >= download_mb:
         return DOWNLOAD, False
     if each < play_mb:

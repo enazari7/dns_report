@@ -4,6 +4,47 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.17.1]
+
+Repairs only: what was seen on real servers, and what a review of 1.17.0 found.
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`. Nothing changes in the
+configuration of dnsdist, unbound or sniproxy, or in the domain list, and there is no new setting. Going back to
+1.17.0 works with the same files.
+
+### Changed
+- **Maybe missing** begins with the list. The entries that could stand in place of several names come after it, one line each,
+  with the names when a line is opened. Those that would cover a whole site are the last, under a warning that is
+  always in sight. From 821 to 1100 px wide each name is a card, so its buttons are in reach.
+- **Users and addresses are counted apart** where names are known: "12 + 5 IPs" are 12 users and 5
+  addresses that nobody is known for. Before, each such address counted as one more user. In Maybe missing, By group and DNS queries.
+- The second lines of the three boxes in the menu are shorter; the whole sentence is their hover text.
+
+### Fixed
+- Names in a row of names could break in the middle in Persian. Each is a piece of its own now.
+- In Persian, names in tables stood at the left end while everything else stood at the right.
+- "(null)" in History, By group, an opened game and Debug is shown as "client sent no name". What is stored stays as it is.
+- The address of a ping target was cut at every width. An IPv4 address always fits now.
+- Every text that is cut has its whole form on hover, on every page.
+- In a low window: icon and text of the three boxes stay together, the change beside a number is shown whole or not at all, and
+  the language, theme and sign-out buttons are always in sight.
+- The list of open assignments: if one row came twice and the other system counts it once, the list was never called
+  whole, or an assignment that was still open could be ended. One more page is read then, and decides.
+- A damaged day of the activity log is left out of By group, DNS queries and Maybe missing. It was an error of the whole page.
+- An export of the groups is refused when the file it comes from cannot be read. It was an empty export.
+- An import is refused if the domain list or the file changed after the preview, and shows the preview again. Kinds that exchange
+  their names in a file are taken over right.
+- A group that is renamed while one of its names is removed keeps what was said of it.
+- A choice that was refused no longer stays in the box, and a second press during a change sends nothing.
+- A name without a single working connection is "unclear" instead of "play".
+- A tile said "only one user has failures" also with a higher `games_clients`.
+- A new group is there right after the list was changed, also without traffic.
+- While one person looked at Traffic over several days on a busy server, every other page waited until that was read: up to 5
+  seconds with 10,000 users. It has a connection of its own now, and who asks for the same meanwhile gets the same answer.
+- After a change the page could show the server's state from before it for up to 15 seconds, if a look at the services had begun
+  before the change and ended after it.
+- Hardening of several routes against very large and very many questions.
+
 ## [1.17.0]
 
 Groups that say more, and repairs after a review of 1.15.0 and 1.16.0.

@@ -1031,3 +1031,28 @@ def test_when_this_client_asked_is_kept_beside_when_anybody_did(
         assert e["first_seen"] == pytest.approx(now - 9 * DAY)
         assert e["client_seen"] == pytest.approx(now - ago)
     s.store.close()
+
+
+def test_a_poll_from_before_a_change_does_not_hide_the_change(
+        world, monkeypatch):
+    """1.17.1: the poll began first and ended last, on a busy server. Its
+    status was shown until the next one, and the change was not in it."""
+    s, sent = world.now, []
+
+    async def publish(what, data):
+        sent.append((what, data["ts"]))
+    monkeypatch.setattr(s.broadcaster, "publish", publish)
+
+    def overtaken(poll=False):
+        s.status_cache = {"ts": 9, "of": "after the change"}
+        return {"ts": 5, "of": "before it"}
+    monkeypatch.setattr(s, "_status_or_why", overtaken)
+    asyncio.run(s._new_status())
+    assert s.status_cache["of"] == "after the change"
+    assert sent == [("status", 9)]          # and every open page is told
+    monkeypatch.setattr(s, "_status_or_why",
+                        lambda poll=False: {"ts": 12, "of": "the next"})
+    asyncio.run(s._new_status())
+    assert s.status_cache["of"] == "the next" and sent[1:] == [("status", 12)]
+    asyncio.run(s.planned_changed())        # the same status, told again
+    assert sent[2:] == [("status", 12)]

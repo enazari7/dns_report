@@ -19,6 +19,7 @@ Nothing here writes to the list, the config or the history.
 from __future__ import annotations
 
 import os
+import threading
 import time
 from collections.abc import Callable
 
@@ -29,11 +30,15 @@ from .sources import dnsdist as dd
 from .sources import domains as dom
 from .sources import sysinfo
 from .state import AppState
-from .store import BUCKET_SECONDS
+from .store import BUCKET_SECONDS, Read
 
 # The audit rows of the Logs place (activity_routes): what was searched for,
 # exported or downloaded.
 LOGS_AUDIT = "logs:"
+# Traffic over more hours than this takes seconds on a busy server: one at a
+# time, and so many different ones may be under way.
+LONG_H = 24
+MOST_LONG = 4
 
 
 class BadArgument(ValueError):
@@ -71,6 +76,8 @@ class Reads:
     def __init__(self, cfg: Config, state: AppState,
                  recent: shortcache.Recent):
         self.cfg, self.state, self.recent = cfg, state, recent
+        self._long = threading.Lock()
+        self._places = threading.BoundedSemaphore(MOST_LONG)
 
     # -- the allow-list ------------------------------------------------
     def domains(self) -> dict:
@@ -110,25 +117,43 @@ class Reads:
     # -- history -------------------------------------------------------
     def traffic(self, hours: float = 6, client_ip: str = "",
                 clients: Callable[[float], dict] | None = None) -> dict:
-        """BadArgument if `client_ip` is given and is no address. `clients`:
-        asked instead of the busiest addresses, for what is to be there."""
+        """BadArgument if `client_ip` is given and is no address, or too many
+        long questions are under way. `clients`: asked instead of the busiest
+        addresses, for what is to be there."""
         hours = max(0.25, min(float(hours), 24 * 30))
         if client_ip and not plausible_ip(client_ip):
             raise BadArgument(i18n.NOT_AN_IP)
         store = self.state.store
+
+        def counted(read: Read | None = None) -> dict:
+            return {
+                "series": store.traffic_series(hours, client_ip, read=read),
+                **({} if clients else
+                   {"top_clients": store.top_talkers(hours, read=read)}),
+                "top_snis": store.top_snis(hours, read=read),
+                "problem_rate": store.problem_rate(minutes=hours * 60,
+                                                   read=read)}
+
+        def long() -> dict:
+            if not self._places.acquire(blocking=False):
+                raise BadArgument(i18n.TOO_MANY, 503)
+            try:
+                with self._long, store.aside() as read:
+                    return counted(read)
+            finally:
+                self._places.release()
+        got = (counted() if hours <= LONG_H else self.recent.get(
+            ("traffic", hours, client_ip, bool(clients)), long))
         return {
             "hours": hours,
             "ts": time.time(),          # the charts end now, by this clock
             "client_ip": client_ip,
             "bucket_seconds": BUCKET_SECONDS,
-            "series": store.traffic_series(hours, client_ip),
+            **got,
             # Not a pause of which the proxy's logs told afterwards.
             "down": store.traffic_pauses(time.time() - hours * 3600,
                                          time.time()),
-            **(clients(hours) if clients else
-               {"top_clients": store.top_talkers(hours)}),
-            "top_snis": store.top_snis(hours),
-            "problem_rate": store.problem_rate(minutes=hours * 60),
+            **(clients(hours) if clients else {}),
             "unused_since": store.unused_since(),
             "disclaimer": i18n.NOT_ACCOUNTING,
         }

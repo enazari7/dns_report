@@ -1265,6 +1265,8 @@ def restore_shrink(guard: dict) -> Msg:
         f"جای {fa(guard['target_lines'])} و {fa(guard['target_names'])}). پیش "
         "از تأیید، تغییرهای زیر را ببین.")
 NOT_AN_IP = M("not a plausible IP address", "یک نشانی IP معتبر نیست")
+TOO_MANY = M("Too many questions are waiting for their turn. Try again in a "
+             "moment.", "پرسش‌های زیادی در نوبت‌اند. کمی بعد دوباره امتحان کن.")
 RESOLVER_NOT_IP = M("resolver must be an IP address",
                     "resolver باید یک نشانی IP باشد")
 NOT_A_HOSTNAME = M("not a hostname", "این نام میزبان نیست")

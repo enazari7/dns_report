@@ -95,7 +95,9 @@ def _moved(was: dom.ParsedFile, now: dom.ParsedFile
     now: renamed, or put into that one. (was, to, is `to` a new one?) Seen in
     the list itself, whoever wrote it: this dashboard, the other server's, or
     an editor. A name of a group that went is gone, too, if all that it has
-    now was another group's: two renames came at once."""
+    now was another group's: two renames came at once. Names that left the
+    list in the same change say nothing against a new group being the old
+    one; a group that was there before is not made of one name that is left."""
     of = {e.suffix: e.group for e in (*now.entries, *now.disabled)}
     old = {e.suffix: e.group for e in (*was.entries, *was.disabled)}
     to: dict[str, set[str | None]] = {}
@@ -105,9 +107,13 @@ def _moved(was: dom.ParsedFile, now: dom.ParsedFile
     has: dict[str | None, set[str | None]] = {}
     for name, g in of.items():
         has.setdefault(g, set()).add(old.get(name))
-    went = {g: next(iter(into)) for g, into in to.items()
-            if len(into) == 1 and into != {g}
-            and not has.get(g, set()) & {None, g}}
+    went = {}
+    for g, into in to.items():
+        if len(into) == 2 and None in into:
+            into = {x for x in into if x and x not in to} or into
+        if len(into) == 1 and into != {g} \
+                and not has.get(g, set()) & {None, g}:
+            went[g] = next(iter(into))
     return [(g, new, new not in to or new in went)
             for g, new in went.items() if new]
 

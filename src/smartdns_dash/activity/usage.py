@@ -22,7 +22,7 @@ import math
 import sqlite3
 import time
 from array import array
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 
 from . import asked, store
 from .views import UNSURE, Cancel, Whom, _never
@@ -86,7 +86,9 @@ class Day:
 def days(base: str, t0: int, t1: int, whom: Whom | None = None,
          cancelled: Cancel = _never
          ) -> Iterator[tuple[Day, Iterator[tuple[int, asked.Hour]]]]:
-    """Each fast day of the window, and its hours that begin in it."""
+    """Each fast day of the window, and its hours that begin in it. What is
+    damaged in one is found only while it is read: whoever goes through them
+    leaves the rest of that day out, and not the others."""
     first, last = -(-t0 // HOUR), (t1 - 1) // HOUR
     for day, how in sorted(store.days(base).items()):
         start = store._utc_midnight(day) // HOUR
@@ -145,8 +147,8 @@ class Table:
     COLUMNS = ("n", "failed", "nx", "minute", "minute_at", "hour", "hour_at",
                "day", "day_at")
 
-    def __init__(self, t0: int, t1: int):
-        self.t0, self.t1, self.hours = t0, t1, 0
+    def __init__(self, t0: int, t1: int, by_user: bool = False):
+        self.t0, self.t1, self.hours, self.by_user = t0, t1, 0, by_user
         self.who: list[Who] = []
         self._at: dict[Who, int] = {}
         self.col = {c: array("Q") for c in (*self.COLUMNS, "_day", "_n")}
@@ -168,10 +170,17 @@ class Table:
         kind, value = self.who[r]
         return {kind: value, **{c: self.col[c][r] for c in self.COLUMNS}}
 
+    def others(self, rows: Iterable[int]) -> int:
+        """How many of these rows are an address that nobody is known for:
+        0 where all are addresses, since nobody was looked for then."""
+        return sum(self.who[r][0] != "user" for r in rows
+                   ) if self.by_user else 0
+
     def spread(self) -> dict:
         """Of the rows' busiest minutes, hours and days: half of them stay
         at or under `median`, and so on; and who had the most."""
-        out: dict = {"of": len(self.who)}
+        out: dict = {"of": len(self.who), "others": self.others(
+            range(len(self.who)))}
         for per in PER:
             got = sorted(self.col[per])
             out[per] = {name: got[max(0, math.ceil(p * len(got)) - 1)]
@@ -181,7 +190,7 @@ class Table:
 
 def table(base: str, t0: int, t1: int, whom: Whom | None = None,
           cancelled: Cancel = _never) -> Table:
-    out = Table(t0, t1)
+    out = Table(t0, t1, whom is not None)
     (n, failed, nx, minute, minute_at, hour_, hour_at, day_, day_at, today,
      so_far) = out.col.values()
 
@@ -203,26 +212,27 @@ def table(base: str, t0: int, t1: int, whom: Whom | None = None,
         if q > day_[r]:
             day_[r], day_at[r] = q, day
     for day, hours in days(base, t0, t1, whom, cancelled):
-        last = None
-        for hour, h in hours:
-            if cancelled():
-                return out
-            if hour != last:
-                out.hours, last = out.hours + 1, hour
-            begins, at = _day_of(hour), hour * HOUR
-            whose, several = day.whose(hour, h)
-            for k, *row in zip(whose, h.n, h.bad, h.nx, h.top, h.top_at,
-                               strict=True):
-                if k == UNSURE:
-                    out.unsure += row[0]
-                elif k:
-                    add(out.row(k), begins, at, *row)
-            for k, p in several.items():
-                if k == UNSURE:
-                    out.unsure += p.n
-                else:
-                    add(out.row(k), begins, at, p.n, p.bad, p.nx, p.top,
-                        p.top_at)
+        with contextlib.suppress(*store.ERRORS):    # damaged
+            last = None
+            for hour, h in hours:
+                if cancelled():
+                    return out
+                if hour != last:
+                    out.hours, last = out.hours + 1, hour
+                begins, at = _day_of(hour), hour * HOUR
+                whose, several = day.whose(hour, h)
+                for k, *row in zip(whose, h.n, h.bad, h.nx, h.top, h.top_at,
+                                   strict=True):
+                    if k == UNSURE:
+                        out.unsure += row[0]
+                    elif k:
+                        add(out.row(k), begins, at, *row)
+                for k, p in several.items():
+                    if k == UNSURE:
+                        out.unsure += p.n
+                    else:
+                        add(out.row(k), begins, at, p.n, p.bad, p.nx, p.top,
+                            p.top_at)
     return out
 
 
@@ -251,41 +261,42 @@ def what_if(base: str, per: str, limit: int, t0: int, t1: int,
                 note(k, n, begins)
         today.clear()
     for day, hours in days(base, t0, t1, whom, cancelled):
-        for hour, h in hours:
-            if cancelled():
-                break
-            whose, several = day.whose(hour, h)
-            everybody.update(whose)
-            everybody.update(several)
-            at = hour * HOUR
-            if per == "day" and _day_of(hour) != begins:
-                day_is_over()
-                begins = _day_of(hour)
-            if per == "minute":
-                for i, top in enumerate(h.top):
-                    if top > limit and (k := whose[i]) and k != UNSURE:
-                        for j in range(h.start[i], h.start[i + 1]):
-                            if h.big_n[j] > limit:
-                                note(k, h.big_n[j], at + h.big_at[j] * 60)
-            else:
-                for i, n in enumerate(h.n):
-                    if (per == "day" or n > limit) and (
-                            k := whose[i]) and k != UNSURE:
-                        if per == "hour":
-                            note(k, n, at)
-                        else:
-                            today[k] = today.get(k, 0) + n
-            for k, p in several.items():
-                if k == UNSURE:
-                    continue
+        with contextlib.suppress(*store.ERRORS):    # damaged
+            for hour, h in hours:
+                if cancelled():
+                    break
+                whose, several = day.whose(hour, h)
+                everybody.update(whose)
+                everybody.update(several)
+                at = hour * HOUR
+                if per == "day" and _day_of(hour) != begins:
+                    day_is_over()
+                    begins = _day_of(hour)
                 if per == "minute":
-                    for m, n in p.bigs.items():
-                        if n > limit:
-                            note(k, n, at + m * 60)
-                elif per == "day":
-                    today[k] = today.get(k, 0) + p.n
-                elif p.n > limit:
-                    note(k, p.n, at)
+                    for i, top in enumerate(h.top):
+                        if top > limit and (k := whose[i]) and k != UNSURE:
+                            for j in range(h.start[i], h.start[i + 1]):
+                                if h.big_n[j] > limit:
+                                    note(k, h.big_n[j], at + h.big_at[j] * 60)
+                else:
+                    for i, n in enumerate(h.n):
+                        if (per == "day" or n > limit) and (
+                                k := whose[i]) and k != UNSURE:
+                            if per == "hour":
+                                note(k, n, at)
+                            else:
+                                today[k] = today.get(k, 0) + n
+                for k, p in several.items():
+                    if k == UNSURE:
+                        continue
+                    if per == "minute":
+                        for m, n in p.bigs.items():
+                            if n > limit:
+                                note(k, n, at + m * 60)
+                    elif per == "day":
+                        today[k] = today.get(k, 0) + p.n
+                    elif p.n > limit:
+                        note(k, p.n, at)
     day_is_over()
     everybody -= {None, UNSURE}
     order = sorted(over.items(), key=lambda e: (-e[1][0], -e[1][1], e[0]))
@@ -310,35 +321,36 @@ def one(base: str, t0: int, t1: int, ips: set[str],
     total = dict.fromkeys(("n", "failed", "nx", "minute", "minute_at", "hour",
                            "hour_at"), 0)
     for day, hours in days(base, t0, t1, None, cancelled):
-        my = {i for i, ip in enumerate(day.ips) if ip in ips}
-        for hour, h in hours:
-            p, rest = Part(), list(h.n)
-            for i in [i for i, ipid in enumerate(h.ips) if ipid in my
-                      ] if my else ():
-                if mine(day.ips[h.ips[i]], hour):
-                    p.add(h, i)
-                    rest[i] = 0
-                    had.add(day.ips[h.ips[i]])
-            order = sorted(filter(None, rest))
-            at = hour * HOUR
-            was = out.get(at)
-            if was and was["of"] > len(order):  # what came late for it
-                was["n"] += p.n
-            else:
-                out[at] = {
-                    "at": at, "n": p.n + (was["n"] if was else 0),
-                    "failed": p.bad, "nx": p.nx, "minute": p.top,
-                    "of": len(order), **{name: order[max(0, math.ceil(
-                        x * len(order)) - 1)] if order else 0
-                        for name, x in PERCENTS[:2]}}
-            total["n"] += p.n
-            total["failed"] += p.bad
-            total["nx"] += p.nx
-            if out[at]["n"] > total["hour"]:
-                total["hour"], total["hour_at"] = out[at]["n"], at
-            if p.top > total["minute"]:
-                total["minute"] = p.top
-                total["minute_at"] = at + p.top_at * 60
+        with contextlib.suppress(*store.ERRORS):    # damaged
+            my = {i for i, ip in enumerate(day.ips) if ip in ips}
+            for hour, h in hours:
+                p, rest = Part(), list(h.n)
+                for i in [i for i, ipid in enumerate(h.ips) if ipid in my
+                          ] if my else ():
+                    if mine(day.ips[h.ips[i]], hour):
+                        p.add(h, i)
+                        rest[i] = 0
+                        had.add(day.ips[h.ips[i]])
+                order = sorted(filter(None, rest))
+                at = hour * HOUR
+                was = out.get(at)
+                if was and was["of"] > len(order):  # what came late for it
+                    was["n"] += p.n
+                else:
+                    out[at] = {
+                        "at": at, "n": p.n + (was["n"] if was else 0),
+                        "failed": p.bad, "nx": p.nx, "minute": p.top,
+                        "of": len(order), **{name: order[max(0, math.ceil(
+                            x * len(order)) - 1)] if order else 0
+                            for name, x in PERCENTS[:2]}}
+                total["n"] += p.n
+                total["failed"] += p.bad
+                total["nx"] += p.nx
+                if out[at]["n"] > total["hour"]:
+                    total["hour"], total["hour_at"] = out[at]["n"], at
+                if p.top > total["minute"]:
+                    total["minute"] = p.top
+                    total["minute_at"] = at + p.top_at * 60
     return {"t0": t0, "t1": t1, "hours": [out[at] for at in sorted(out)],
             **total, "ips": len(had)}
 

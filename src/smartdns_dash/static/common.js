@@ -97,10 +97,28 @@ const fmtWord = (key, n) => FMT[key][LANG === 'fa' ? 1 : 0].replace('%n', n);
 
 /* What a cell has no room for is in its hover text. */
 document.addEventListener('mouseover', (e) => {
-  const el = e.target && e.target.closest && e.target.closest('td, td button, .who-name');
-  if (el && el.scrollWidth > el.clientWidth + 1 && !el.closest('[title]') && getComputedStyle(el).textOverflow === 'ellipsis') {
-    el.title = el.textContent.trim().replace(/\s+/g, ' ');
+  if (!e.target || !e.target.closest) return;
+  /* A choice does not tell whether its words fit: it always says them. */
+  if (e.target.tagName === 'SELECT') {
+    const s = e.target, now = s.selectedOptions[0];
+    if (now && (!s.title || s.dataset.cut !== undefined)) { s.title = now.textContent.trim(); s.dataset.cut = ''; }
+    return;
   }
+  let inner = null, outer = null;
+  for (let el = e.target; el && el !== document.body; el = el.parentElement) {
+    if (el.dataset && el.dataset.cut !== undefined) {   // it may fit by now
+      if (el.dataset.cut) el.title = el.dataset.cut; else el.removeAttribute('title');
+      delete el.dataset.cut;
+    }
+    if (el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).textOverflow === 'ellipsis') { outer = el; inner = inner || el; }
+  }
+  if (!inner) return;
+  /* What the page says there anyway stays, under it. */
+  const at = e.target.closest('[title]'), said = at ? at.title : '', el = at && outer.contains(at) ? at : inner;
+  const bare = (s) => s.replace(/[\s()·\u2066-\u2069]/g, ''), whole = (outer.innerText || outer.textContent).trim().replace(/\s+/g, ' ');
+  if (!whole || bare(said).includes(bare(whole))) return;
+  el.dataset.cut = el.title || '';
+  el.title = said ? `${whole}\n${said}` : whole;
 });
 
 /* ================= numbers ================= */
@@ -372,6 +390,10 @@ function quietHtml(name, text, next) {
 }
 
 /* ================= the games ================= */
+/** Names one after the other: each reads left to right by itself, whatever
+ *  the page does, and a line ends between two of them and not inside one. */
+const nameList = (names) => `<ul class="name-list">${names.map((n) => `<li><bdi class="mono" dir="ltr">${esc(n)}</bdi></li>`).join('')}</ul>`;
+
 /** A name with the group of the domain list that it belongs to: where there is
  *  little room the name is cut, and not its group. */
 const inGroup = (html, g) => (g ? `<span class="with-grp"><span>${html}</span>${groupTag(g, fmtWord('group'))}</span>` : html);

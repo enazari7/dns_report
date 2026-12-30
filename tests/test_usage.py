@@ -434,3 +434,46 @@ def test_the_page_offers_no_csv_that_support_may_not_have(as_role):
         c = as_role(role)
         c.dash.choices.let_support_export(on)
         assert ('id="uqCsv"' in c.get("/").text) is there, (role, on)
+
+
+# --------------------------------------------------------------------------
+# 1.17.1
+# --------------------------------------------------------------------------
+
+def test_the_spread_says_how_many_are_no_known_user(as_role, asked_site):
+    c = as_role("operator")
+    got = c.ask("/api/usage/table", hours=24)
+    others = sum("client_ip" in r for r in got["rows"])
+    assert got["by_user"] and others
+    assert (got["found_others"], got["spread"]["others"]) == (others, others)
+    assert got["spread"]["of"] == len(got["rows"])
+
+
+def test_by_address_there_are_no_others(as_role, asked_site, monkeypatch):
+    """Nobody was looked for: "0 + 40 addresses" would be wrong."""
+    c = as_role("operator")
+    monkeypatch.setattr("smartdns_dash.names_api.whom", lambda *_a: None)
+    got = c.ask("/api/usage/table", hours=24)
+    assert not got["by_user"] and got["found"] == got["spread"]["of"] > 0
+    assert (got["found_others"], got["spread"]["others"]) == (0, 0)
+
+
+def test_a_damaged_day_of_counts_is_left_out(by_hand):
+    w = store.Writer(by_hand)
+    ask(w, DAY - 6 * HOUR, C, 9)
+    w.flush()
+    w.close()
+    path = store.hot_path(by_hand, store.day_of(H))
+    db = sqlite3.connect(path)
+    page, = db.execute("SELECT rootpage FROM sqlite_master "
+                       "WHERE name = 'asked'").fetchone()
+    size, = db.execute("PRAGMA page_size").fetchone()
+    db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    db.close()
+    with open(path, "r+b") as fh:
+        fh.seek((page - 1) * size)
+        fh.write(b"\xff" * size)
+    t0, t1 = DAY - 12 * HOUR, H + 2 * HOUR
+    assert usage.table(by_hand, t0, t1).spread()["day"]["most"] == 9
+    assert usage.what_if(by_hand, "hour", 5, t0, t1)["over"] == 1
+    assert usage.one(by_hand, t0, t1, {C})["n"] == 9

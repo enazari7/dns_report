@@ -33,7 +33,7 @@ from .config import Config
 from .i18n import M
 from .ipnames import shares, table
 from .ipnames.source import VIEWER_DAYS, Names
-from .reads import Reads, plausible_ip
+from .reads import BadArgument, Reads, plausible_ip
 from .settings_api import Guards, recorder
 from .state import AppState
 from .store import BUCKET_SECONDS, Unreadable
@@ -373,7 +373,10 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
                 hours, ip, clients=lambda h: recent.get(
                     (h, role == "viewer", how["ok"], how["since"]),
                     lambda: busiest(state, role, h)))}
-        return await asyncio.to_thread(work)
+        try:
+            return await asyncio.to_thread(work)
+        except BadArgument as exc:
+            raise HTTPException(exc.status, exc.msg) from None
 
     @app.post("/api/names/traffic")
     async def api_names_traffic(request: Request,

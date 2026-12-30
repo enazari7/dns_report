@@ -363,7 +363,8 @@ class AppState:
         self.grepq_cache: dict[str, dict] = {}
 
         # Status
-        self.status_cache: dict[str, Any] = {"ts": 0}
+        self._status: dict[str, Any] = {"ts": 0}
+        self._statuses = 0              # how often there was a new one
 
         # Guarded writes
         self.plans = dom.PlanStore(ttl_s=300)
@@ -399,6 +400,7 @@ class AppState:
         self._groups_at: tuple | None = None
         self.window = Window(self.groups.group)
         self.groups.regrouped = self.window.regrouped
+        self._regroup_lock = threading.Lock()
         self.groups.moved = self._groups_moved
         self.lately = Lately(cfg.activity_dir)
         self._rate_warned = False
@@ -548,15 +550,17 @@ class AppState:
         self.feed.append(rec)
 
     def regroup(self) -> None:
-        """Read the domain list again if it is another one by now."""
-        try:
-            st = os.stat(self.cfg.domains)
-            stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
-        except OSError:
-            return                      # what was read last stays
-        if stamp != self._groups_at:
-            self.groups.take(dom.parse(self.cfg.domains))
-            self._groups_at = stamp
+        """Read the domain list again if it is another one by now. By one
+        at a time: a group that was renamed is that once."""
+        with self._regroup_lock:
+            try:
+                st = os.stat(self.cfg.domains)
+                stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
+            except OSError:
+                return                  # what was read last stays
+            if stamp != self._groups_at:
+                self.groups.take(dom.parse(self.cfg.domains))
+                self._groups_at = stamp
 
     def resume_logs(self) -> bool:
         """Open the proxy's logs at their ends, and have what was written
@@ -852,7 +856,8 @@ class AppState:
                 # anything else can fail, as they are read now.
                 kept = await self._bg(self._count_logs, recs)
                 if recs:
-                    self.regroup()
+                    # Not here: a renamed group writes a file, under a lock.
+                    await self._bg(self.regroup)
                     if kept:            # else they are read again
                         self.window.add(recs)
                     for r in recs:
@@ -961,23 +966,38 @@ class AppState:
                 print(f"status poll: {what}: {why}", flush=True)
             self._trouble[what] = why
 
+    @property
+    def status_cache(self) -> dict[str, Any]:
+        return self._status
+
+    @status_cache.setter
+    def status_cache(self, data: dict[str, Any]) -> None:
+        self._status = data
+        self._statuses += 1
+
     async def _new_status(self) -> None:
+        before = self._statuses
         data = await self._bg(self._status_or_why, True)
+        if self._statuses != before:
+            # A change was made meanwhile, and this may be of before it.
+            await self._show_status()
+            return
         if data.get("error"):
             self.status_cache = data
             self._blind += 1
             raise RuntimeError(data["error"])
         self._blind = 0
-        await self._show_status(data)
+        self.status_cache = data
+        await self._show_status()
 
-    async def _show_status(self, data: dict | None = None) -> None:
-        """`data`, or the last one, with the planned work as it is now: it
-        may have begun while the rest was being looked at."""
+    async def _show_status(self) -> None:
+        """The last one, with the planned work as it is now: it may have
+        begun while the rest was being looked at."""
         async with self._showing:
             work = await self._bg(self.planned.now)
-            data = {**(data or self.status_cache), "planned": work}
+            data = {**self.status_cache, "planned": work}
             if data.get("ts") and not data.get("error"):
-                self.status_cache = data
+                self._status = data             # the same one still
                 await self.broadcaster.publish("status", data)
 
     async def planned_changed(self) -> None:

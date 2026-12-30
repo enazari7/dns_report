@@ -528,7 +528,7 @@ time is UTC as ISO 8601 with its zone (`2026-12-27T10:15:00Z`).
 |---|---|---|
 | `/api/ip-assignments/health` | every 30 minutes, and for the test | `{"server_time_utc": "...", "retention_days": 180, "oldest_record_utc": "..."}`. Without a time of its own the clock is compared by the `Date` header of the answer |
 | `/api/ip-assignments/changes?since=<cursor>&limit=1000` | every minute | `{"items": [...], "next_cursor": "...", "has_more": false}`. The first time it is `since=0`, for all that is kept there; instead of a cursor it may be a time |
-| `/api/ip-assignments/current?page=1&per_page=5000` | every 30 minutes | `{"items": [...], "total": 1234}`: everything that is open now |
+| `/api/ip-assignments/current?page=1&per_page=5000` | every 30 minutes | `{"items": [...], "total": 1234}`: everything that is open now. If a row comes twice, `total` may count it once or twice, and one more page is asked for |
 
 An item is `{"ip": "198.51.100.7", "username": "sara", "start": "...", "end": null}`,
 and comes again with its `end`. A `subscription_id` (a number) tells two of them apart

@@ -938,3 +938,18 @@ def test_a_viewer_never_gets_a_name(as_role, site, gone, deployment, log_line):
         assert status == first[p][0], p
         if text[:1] in "{[" and p.startswith("/api") and "audit" not in p:
             assert shape(json.loads(text)) == shape(json.loads(first[p][1])), p
+
+
+def test_users_over_a_long_time_wait_for_a_turn_too(
+        as_role, site, monkeypatch):
+    """1.17.1: the answer is why, and not an error of the server."""
+    from smartdns_dash import i18n, reads
+    site.had(A, "ali", site.now - DAY)
+    c = as_role("operator")
+    assert c.ask("/api/names/clients", hours=48)["traffic"]
+
+    def full(*_a, **_k):
+        raise reads.BadArgument(i18n.TOO_MANY, 503)
+    monkeypatch.setattr(reads.Reads, "traffic", full)
+    got = c.ask("/api/names/clients", 503, hours=48)
+    assert "waiting for their turn" in str(got)

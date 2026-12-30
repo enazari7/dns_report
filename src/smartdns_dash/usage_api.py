@@ -46,6 +46,8 @@ TOO_LONG = M("This takes too long on this server now. Choose a shorter time, "
              "or try again later.",
              "این الان روی این سرور خیلی طول می‌کشد. بازهٔ کوتاه‌تری انتخاب کن "
              "یا بعداً دوباره امتحان کن.")
+MOST_WAITING = 24
+TOO_MANY = i18n.TOO_MANY
 TOO_LOW = M(f"Of a minute with less than {asked.BIG} queries only the sum of "
             f"the hour is kept: a limit per minute can be {asked.BIG} or more.",
             f"از دقیقه‌ای با کمتر از {i18n.fa(asked.BIG)} درخواست فقط جمع ساعت "
@@ -58,7 +60,8 @@ NOT_A_LIMIT = M("Give a whole number from 1 on, a minute, an hour or a day.",
 class Quiet:
     """One heavy reading at a time, at the lowest priority. The newest answer
     is kept KEEP_S for whoever asks the same, and then let go: it can have a
-    row for each of 70,000 addresses."""
+    row for each of 70,000 addresses. MOST_WAITING may wait for their turn:
+    who comes then is told so, instead of after minutes."""
 
     def __init__(self) -> None:
         self._pool = ThreadPoolExecutor(1, "usage", search.low_priority)
@@ -66,6 +69,7 @@ class Quiet:
         self._got: Any = None
         self._gone: threading.Timer | None = None
         self._stopping = False
+        self._waiting = 0
 
     def _drop(self) -> None:
         self._key = self._got = None
@@ -91,8 +95,17 @@ class Quiet:
             self._gone.daemon = True
             self._gone.start()
             return got
-        return await asyncio.get_running_loop().run_in_executor(
-            self._pool, do)
+        if self._waiting >= MOST_WAITING:
+            raise HTTPException(503, TOO_MANY)
+        self._waiting += 1
+        turn = asyncio.get_running_loop().run_in_executor(self._pool, do)
+        turn.add_done_callback(self._done)      # also if nobody waits for it
+        return await turn
+
+    def _done(self, turn: asyncio.Future) -> None:
+        self._waiting -= 1
+        if not turn.cancelled():
+            turn.exception()            # told to whoever still waits
 
     def stop(self) -> None:
         self._stopping = True
@@ -243,7 +256,8 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
             return {"hours": hours, "t0": t.t0, "ts": t.t1,
                     "enabled": cfg.activity_enabled,
                     "since": usage.since(base), "rows": top,
-                    "found": len(rows), "unsure": t.unsure,
+                    "found": len(rows), "found_others": t.others(rows),
+                    "unsure": t.unsure,
                     "by_user": names_api.whom(names, role) is not None,
                     "spread": t.spread(), "big": asked.BIG,
                     # Viewers are told that it records, and no more.
