@@ -27,6 +27,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from . import i18n, resources
+from . import telegram as telegram_way
 from .config import Config
 from .i18n import M, Msg
 from .ipnames import source
@@ -116,6 +117,8 @@ class Look:
     games: list[dict] | None = None
     # how the user names come in (ipnames/source.py health())
     names: dict | None = None
+    # how the messages to Telegram go (telegram.py health())
+    telegram: dict | None = None
     # the problems that its last run that could tell has found, as stored
     standing: list[dict] = field(default_factory=list)
 
@@ -2007,6 +2010,63 @@ def user_names(look: Look) -> Result:
     return _judged(problems, fine, details)
 
 
+def telegram(look: Look) -> Result:
+    """Do the alerts arrive? No ID of a group: viewers read this."""
+    n = look.telegram
+    if not n:
+        return skipped("Telegram is not set up, or off.",
+                       "تلگرام تنظیم نشده یا خاموش است.")
+    problems, details = [], []
+    why, waiting, ok = n.get("why"), n.get("waiting") or 0, n.get("last_ok")
+    because = (f": {why['en']}", f": {why['fa']}") if why else ("", "")
+    fix = "smartdns-dashboard api telegram test"
+    if n.get("gone"):
+        problems.append(Problem(
+            "topic", "warning", "Telegram",
+            M("A topic of the group is gone or closed. Its messages go to "
+              "the group without a topic. Set another one in Settings.",
+              "یکی از تاپیک‌های گروه حذف یا بسته شده. پیام‌هایش بدون تاپیک به "
+              "گروه می‌روند. در تنظیمات تاپیک دیگری بگذار."),
+            M("a topic is gone", "یک تاپیک نیست"), fix=fix))
+    if n.get("moved"):
+        problems.append(Problem(
+            "moved", "warning", "Telegram",
+            M("The group has another ID now. An admin finds it in Settings "
+              "-> Other systems.",
+              "گروه حالا شناسهٔ دیگری دارد. مدیر آن را در تنظیمات ← سیستم‌های "
+              "دیگر می‌بیند."),
+            M("the group has another ID", "شناسهٔ گروه عوض شده"), fix=fix))
+    elif n.get("refused"):
+        problems.append(Problem(
+            "refused", "warning", "Telegram",
+            M(f"Telegram refuses the messages{because[0]}",
+              f"تلگرام پیام‌ها را رد می‌کند{because[1]}"),
+            M("messages are refused", "پیام‌ها رد می‌شوند"), fix=fix))
+    elif n.get("since") and look.now - n["since"] > telegram_way.LATE_S:
+        long = i18n.lasted(look.now - n["since"])
+        problems.append(Problem(
+            "unreachable", "warning", "Telegram",
+            M(f"No message has arrived for {long['en']}{because[0]}",
+              f"{long['fa']} است که هیچ پیامی نرسیده{because[1]}"),
+            M(f"not reached for {long['en']}",
+              f"{long['fa']} در دسترس نیست"), fix=fix))
+    if ok:
+        when = i18n.at(ok)
+        fine = M(f"The last message arrived at {when['en']}.",
+                 f"آخرین پیام ساعت {when['fa']} رسید.")
+    else:
+        fine = M("Set up; no message was sent yet.",
+                 "تنظیم شده؛ هنوز پیامی فرستاده نشده است.")
+    if problems:
+        details.append(fine)
+    if waiting:
+        details.append(M(
+            f"{waiting} messages wait{because[0] or '.'}" if waiting > 1
+            else f"One message waits{because[0] or '.'}",
+            f"{i18n.fa(waiting)} پیام در صف است{because[1] or '.'}"))
+    return _judged(problems, fine, details)
+
+
 # ----------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -2040,4 +2100,5 @@ CHECKS = (
     Check("references", references, "slow"),
     Check("games", games, "fast"),          # only when there are tests
     Check("names", user_names, "fast"),     # only when they are set up
+    Check("telegram", telegram, "fast"),    # only while it is on
 )

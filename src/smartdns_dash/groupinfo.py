@@ -394,6 +394,17 @@ class GroupInfo:
                if it.get("kind") in d["own_kinds"]}
         return {**own, **d["kinds"]}
 
+    def pinned(self) -> set[str]:
+        """The groups that are important."""
+        return {g for g, it in self.file.get()["groups"].items()
+                if it.get("pin")}
+
+    def called(self, group: str) -> dict:
+        """What an admin calls it: {en, fa}; the group itself where nobody
+        has said."""
+        it = of(self.file.get(), group)
+        return {"en": it["en"] or group, "fa": it["fa"] or it["en"] or group}
+
     def parts(self) -> dict[str, dict]:
         """{name: {"part", "by", "at"}}. Not to be changed by the caller."""
         return self.file.get()["parts"]

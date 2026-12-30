@@ -152,6 +152,19 @@ def level(conns: int, problems: int, worst: int, least: int, limit: float,
 _ORDER = ("bad", "warn", "one", "ok", "few")
 
 
+def sums(names: Iterable[dict], groups: Groups, hidden: Iterable[str]
+         ) -> dict[str, list[int]]:
+    """[connections, failures] of each group."""
+    of: dict[str, list[int]] = {}
+    for r in names:
+        if r["sni"] == NO_NAME or r["sni"] in hidden:
+            continue
+        t = of.setdefault(groups.group(r["sni"]), [0, 0])
+        t[0] += r["conns"]
+        t[1] += r["problems"]
+    return of
+
+
 def tiles(names: Iterable[dict], groups: Groups, window: Window,
           hidden: Iterable[str], who: Callable[[str], str], least: int,
           limit: float, now: float | None = None,
@@ -161,13 +174,7 @@ def tiles(names: Iterable[dict], groups: Groups, window: Window,
     conns, problems} of the window, from the history. `kinds`: what an admin
     has said that a group is (choices.py). `clients`: amber and red need
     failures of so many."""
-    of: dict[str, list[int]] = {}
-    for r in names:
-        if r["sni"] == NO_NAME or r["sni"] in hidden:
-            continue
-        t = of.setdefault(groups.group(r["sni"]), [0, 0])
-        t[0] += r["conns"]
-        t[1] += r["problems"]
+    of = sums(names, groups, hidden)
     failed: dict[str, dict[str, int]] = {}
     for name, by in _failures(window, hidden, who, now).items():
         to = failed.setdefault(groups.group(name), {})

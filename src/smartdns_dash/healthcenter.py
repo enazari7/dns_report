@@ -25,7 +25,7 @@ try:
 except ImportError:                         # not on Windows
     fcntl = None                            # type: ignore[assignment]
 
-from . import __version__, i18n, resources
+from . import __version__, i18n, resources, systems
 from .alerts import SEVERITIES, Finding
 from .checks import (
     CHECKS,
@@ -119,6 +119,8 @@ class HealthCenter:
         self.ping_live: Callable[[], dict] = dict
         # gametests.Runner.view(), or None while no test is set.
         self.games: Callable[[], list[dict] | None] = lambda: None
+        # telegram.Telegram.health(), or None while it is off.
+        self.telegram: Callable[[], dict | None] = lambda: None
         self.references = References(cfg, store)
         self.names = Names(cfg)
 
@@ -144,7 +146,8 @@ class HealthCenter:
         """Those that fit this server's role, and what is set up here."""
         return [c for c in CHECKS if c.role in ("", self.cfg.health_role)
                 and (c.id != "names" or self.names.on())
-                and (c.id != "games" or self.games() is not None)]
+                and (c.id != "games" or self.games() is not None)
+                and (c.id != "telegram" or self.telegram() is not None)]
 
     def interval(self, every: str) -> float:
         return 60.0 * getattr(self.cfg, f"health_{every}_minutes")
@@ -288,6 +291,8 @@ class HealthCenter:
                     references=self.references.said(),
                     games=self.games() if check.id == "games" else None,
                     names=self.names.health() if check.id == "names"
+                    else None,
+                    telegram=self.telegram() if check.id == "telegram"
                     else None)
         try:
             result = check.look(look)
@@ -340,7 +345,8 @@ class HealthCenter:
         cfg = self.cfg
         secrets = {v for k, v in cfg.env().items() if _SECRET_NAME.search(k)}
         secrets |= {cfg.secret_key, cfg.metrics_token,
-                    cfg.alerts_telegram_token, cfg.alerts_webhook_url}
+                    cfg.alerts_telegram_token, cfg.alerts_webhook_url,
+                    systems.bot_token(cfg.path)}
         secrets = {s for s in secrets if len(s) >= 6}
 
         def clean(v):

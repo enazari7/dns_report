@@ -145,7 +145,11 @@ minutes and at least 1% of those the kernel saw.
 
 **Games** (since 1.16.0). The tests of the games, if any are set: a test that failed twice in a row and has not
 come back twice. If all of them fail at once it is one problem: the tunnel, or this server. It is run
-again when that changes, does not count for the verdict on the server, and is not sent to the webhook or Telegram.
+again when that changes, does not count for the verdict on the server, and is not sent to the webhook. Telegram gets it (since 1.18.0): see [ALERTS.md](ALERTS.md).
+
+**Telegram** (since 1.18.0). Only while it is on: whether the messages arrive. A topic that is
+gone, a group with a new ID, a refused token and a Telegram that has not been reached for 15 minutes are
+warnings. It sends nothing itself, and does not count for the verdict on the server. See [ALERTS.md](ALERTS.md).
 
 **Network quality.** The ping targets of Settings, if there are any: slow, losing
 packets or not answering for three minutes or more (and for six packets or

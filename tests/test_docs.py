@@ -190,6 +190,19 @@ def test_the_module_map_has_every_module_and_every_script():
     _compare(named, real)
 
 
+def test_the_list_of_events_is_the_one_of_the_program():
+    from smartdns_dash.alertkinds import GROUPS, KINDS
+    words = {3: "3 critical", 2: "2 warning", 1: "1 only History"}
+    text, at = _read(ROOT / "docs/ALERTS.md"), 0
+    for group, name in GROUPS.items():
+        table = f"### {name['en']} (`{group}`)\n\n" + "\n".join([
+            "| Event | Kind | Default |", "|---|---|---|",
+            *(f"| {k.name['en']} | `{k.id}` | {words[k.grade]} |"
+              for k in KINDS.values() if k.group == group)]) + "\n\n"
+        assert text.find(table, at) > at, f"docs/ALERTS.md: {group}"
+        at = text.find(table, at)
+
+
 def _repository_tree() -> set[str]:
     # The package is drawn as `src/smartdns_dash/`, one folder in the tree.
     return _files_in_tree(ROOT / "README.md", "smartdns-dashboard/")

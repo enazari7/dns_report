@@ -36,15 +36,19 @@ from . import (
     healthcenter,
     i18n,
     identity,
+    neighbour,
     peerapi,
     ping,
     pingset,
     planned,
+    redgames,
     references,
     resources,
     settings,
     systems,
+    telegram,
     update,
+    wayout,
     webhooks,
 )
 from . import alerts as alertmod
@@ -390,6 +394,16 @@ class AppState:
         self._work_seen = 0.0       # the end of the last planned work
         self._showing = asyncio.Lock()
         self.webhook = webhooks.Webhook(cfg, self.store, self.planned.now)
+        self.telegram = telegram.Telegram(cfg, self.store)
+        self.way = wayout.WayOut(self.store, lambda: self.pinger,
+                                 lambda: reversed(list(self.feed)))
+        self.neighbour = neighbour.Neighbour(
+            cfg, self.store, self.way, self.telegram,
+            lambda: self.health.exits()["public"])
+        self.telegram.tunnel = self.way.between
+        self.telegram.agreed = self._who_tells
+        self._way_ended: float | None = None    # as the checks were told
+        self._told_at = 0.0         # when what is wrong was last looked at
         self.certificate = certs.Served(cfg)
         self.references = references.References(cfg, self.store)
         self.names = Names(cfg)
@@ -405,11 +419,15 @@ class AppState:
         self.lately = Lately(cfg.activity_dir)
         self._rate_warned = False
         self.first = FirstPage(self)
+        self.red_games = redgames.RedGames(self)
         from .activity.search import low_priority
         # A thread of its own, at the lowest priority: whoever waits for
         # another system or for the disk keeps nobody else waiting.
         self._names_pool = ThreadPoolExecutor(
             1, "user-names", initializer=low_priority)
+        # The same for Telegram and the neighbour: each may wait for half a
+        # minute.
+        self._outside_pool = ThreadPoolExecutor(2, "outside")
         self.restarts = RestartLog(self.store, read_only)
         # A command looks once, so it says at once what it could not find out.
         self.units = sysinfo.UnitWatch(1 if read_only
@@ -492,6 +510,8 @@ class AppState:
             else None)
         self.health.references = self.references
         self.health.names = self.names
+        self.health.telegram = lambda: (
+            self.telegram.health() if self.telegram.on() else None)
         self.health.ping_live = lambda: ping.live_of(self.pinger)
 
         # Port watcher
@@ -681,6 +701,7 @@ class AppState:
         self.store.begin_run()
         self.health.rename_ping_keys()
         self._loop = asyncio.get_running_loop()
+        await asyncio.to_thread(self._take_telegram_over)
         self.trial.watch()
         self.backfill(200, names=not self.resume_logs())
         self.seed_window()
@@ -691,6 +712,8 @@ class AppState:
             asyncio.create_task(self._poll_peer()),
             asyncio.create_task(self._poll_peer_moved()),
             asyncio.create_task(self._poll_webhook()),
+            asyncio.create_task(self._poll_telegram()),
+            asyncio.create_task(self._poll_neighbour()),
             asyncio.create_task(self._poll_references()),
             asyncio.create_task(self._poll_names()),
         ]
@@ -713,6 +736,8 @@ class AppState:
     async def stop(self) -> None:
         self.trial.stop()
         self.webhook.stopping = True
+        self.telegram.stop()
+        self.neighbour.stop()
         self.names.stopping = True
         self.health.stop()
         self.tests.stop()
@@ -730,6 +755,7 @@ class AppState:
         self._tasks = []
         self._pool.shutdown(wait=False)
         self._names_pool.shutdown(wait=False)
+        self._outside_pool.shutdown(wait=False)
         self.portwatcher.stop()
         self.sampler.flush()
         self.store.close()
@@ -1108,6 +1134,39 @@ class AppState:
                 print(f"webhook: {exc}", flush=True)
             await asyncio.sleep(1)
 
+    async def _poll_telegram(self) -> None:
+        await self._outside("telegram", self.telegram, 1)
+
+    async def _poll_neighbour(self) -> None:
+        await self._outside("neighbour", self.neighbour, 5)
+
+    async def _outside(self, what: str, who, every: float) -> None:
+        """`who` waits for another machine, in a thread of its own."""
+        while True:
+            try:
+                if who.due():
+                    await asyncio.get_running_loop().run_in_executor(
+                        self._outside_pool, who.step)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - the next one may work
+                # Not its text: it may quote what was asked.
+                print(f"{what}: {type(exc).__name__}", flush=True)
+                await asyncio.sleep(60)
+            await asyncio.sleep(every)
+
+    def _take_telegram_over(self) -> None:
+        """From config.ini, where it was set before 1.18.0."""
+        try:
+            if self.telegram.take_over():
+                self.store.audit(
+                    "dashboard", "telegram:set", "applied", "",
+                    detail="taken over from [alerts] telegram_token and "
+                    "telegram_chat_id in config.ini")
+        except (SettingsError, OSError) as exc:
+            print(f"telegram: the settings of config.ini were not taken "
+                  f"over: {exc}", flush=True)
+
     async def _poll_health(self) -> None:
         while True:
             try:
@@ -1472,6 +1531,14 @@ class AppState:
         findings += self._peer_carried()
         findings += self._not_compared()
         findings += self._activity_findings()
+        if self.read_only:          # only the service can see these
+            findings += alertmod.recorded(self.store, lambda ev: ev[
+                "fingerprint"] in ("net:tunnel", "neighbour:down",
+                                   "neighbour:way", redgames.RED))
+        else:
+            findings += self.way.findings()
+            findings += self.neighbour.findings()
+            findings += self.red_games.findings()
         findings += alertmod.rule_unusual(self._unusual_now())
         findings += alertmod.rule_webhook(self.webhook.failing())
         findings += alertmod.rule_tokens(self._tokens.ending(), time.time())
@@ -1610,6 +1677,7 @@ class AppState:
         event that never clears teaches people to ignore the badge.
         """
         try:
+            self._look_around()
             quiet = self.planned.now() is not None
             hold, minutes = self._after_work(quiet)
             rate = {**self.rate(minutes), "minutes": minutes}
@@ -1621,6 +1689,7 @@ class AppState:
             if not quiet:
                 self.webhook.note(self.store.open_events(),
                                   self.store.event_of, hold=hold)
+                self._tell_telegram(findings, hold)
             if self.notifiers:
                 self.alert_summary.update(alertmod.dispatch(
                     self.store, self.notifiers,
@@ -1630,6 +1699,52 @@ class AppState:
                         alertmod.ENDS_KEPT_S), hold=hold))
         except Exception as exc:  # noqa: BLE001 - alerting must never kill the poller
             self.alert_summary = {"error": str(exc)}
+
+    def _look_around(self) -> None:
+        """What only this process can see: the way out, and the games."""
+        tg = self.telegram.health()
+        self.way.look(reached=tg["last_ok"] or 0, silent=bool(tg["since"]))
+        ended = self.way.over(time.time())
+        if ended != self._way_ended:
+            if ended and time.time() - ended < 600:
+                # What the checks have found may only be left over from it.
+                self.health.again()
+                self.telegram.hurry()
+            self._way_ended, self._told_at = ended, 0.0
+        self.red_games.look()
+
+    def _tell_telegram(self, findings: list[alertmod.Finding],
+                       hold: Callable[[dict], bool] = lambda _ev: False
+                       ) -> None:
+        self.telegram.note(
+            self.store.open_events(), {f.fingerprint: f.short
+                                       for f in findings},
+            self.store.event_of,
+            hold=lambda ev: hold(ev) or self._after_outage(ev))
+        self._told_at = time.time()
+
+    def _after_outage(self, ev: dict) -> bool:
+        """May this be left over from a time without a way out? The failed
+        connections count for a quarter of an hour, and a health check stands
+        until its next run."""
+        ended = self.way.over(time.time())
+        ago = time.time() - ended if ended else math.inf
+        kind, _, check = ev["fingerprint"].partition(":")
+        if kind == "health":
+            return ago < 600 and self.health.decided_at(
+                check.partition(":")[0]) < ended
+        return ago < 900 and ev["fingerprint"] in (
+            "traffic:problem_rate", redgames.RED)
+
+    def _who_tells(self, begin: float, end: float, last: bool
+                   ) -> dict | None:
+        """This server can be heard again (Telegram._opened): is it known
+        yet what of the rest is over, and does the neighbour tell of it?"""
+        ended = self.way.over(time.time())
+        if not last and (ended is None or not self._told_at
+                         or self._way_ended != ended):
+            return None
+        return self.neighbour.agreed(begin, end, last)
 
     def _after_work(self, quiet: bool) -> tuple[
             Callable[[dict], bool], float]:
@@ -1651,20 +1766,24 @@ class AppState:
             if kind == "health":
                 return self.health.decided_at(
                     check.partition(":")[0]) < over["ended"]
-            return ev["fingerprint"] == "traffic:problem_rate" and ago < 600
+            return (ev["fingerprint"] == "traffic:problem_rate" and ago < 600
+                    or ev["fingerprint"] == redgames.RED and ago < 900)
         return hold, max(5.0, ago / 60 - 5)
 
     def _close_only(self, status: dict) -> None:
         """Alerts are off: nothing new is opened, but what was opened before
         they were turned off closes when it is no longer true."""
         try:
+            findings: list[alertmod.Finding] = []
             if self.store.open_events():
-                alertmod.reconcile(self.store, self._findings(
-                    status, self.rate(15)),
-                    open_new=False, role=self.cfg.health_role)
+                self._look_around()
+                findings = self._findings(status, self.rate(15))
+                alertmod.reconcile(self.store, findings,
+                                   open_new=False, role=self.cfg.health_role)
             if not self.planned.now():
                 self.webhook.note(self.store.open_events(),
                                   self.store.event_of)
+                self._tell_telegram(findings)
         except Exception as exc:  # noqa: BLE001 - must never kill the poller
             print(f"events: {exc}", flush=True)
 

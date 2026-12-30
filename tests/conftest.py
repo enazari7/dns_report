@@ -20,11 +20,13 @@ from __future__ import annotations
 
 import datetime
 import ipaddress
+import json
 import os
 import pathlib
 import re
 import socket
 import textwrap
+import threading
 import time
 
 import pytest
@@ -604,3 +606,148 @@ def as_role(site):
         c.ask, c.look, c.dash = ask, look, c.app.state.dash
         c.store = c.dash.store
         yield sign_in
+
+
+# --------------------------------------------------------------------------
+# a made-up Telegram
+# --------------------------------------------------------------------------
+
+BOT = "123456789:" + "made-up_token_" * 3
+
+
+class MadeUpTelegram:
+    """As much of the Bot API as the dashboard uses, on this machine. `next`
+    has what goes wrong with the next calls, one after the other."""
+
+    GROUP = "-1001111111111"
+
+    def __init__(self):
+        import http.server
+        self.token, self.next, self.asked = BOT, [], []
+        self.up, self.a_minute, self.clock = True, 0, time.time
+        self.groups = {self.GROUP: {"topics": {2, 3, 4, 5, 6, 7, 8, 9}}}
+        self.sent: list[dict] = []
+        self._lately: list[float] = []
+        self._lock = threading.Lock()
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(
+                    int(self.headers["Content-Length"])))
+                with outer._lock:
+                    if not outer.up:
+                        return self.cut()
+                    how = outer.next.pop(0) if outer.next else ""
+                    if how == "cut before":
+                        return self.cut()
+                    status, answer = outer.does(self.path, body, how)
+                if how == "cut":
+                    return self.cut()
+                if how == "late":
+                    time.sleep(1)
+                raw = json.dumps(answer).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def cut(self):
+                self.close_connection = True
+                self.connection.shutdown(2)
+
+            def handle(self):
+                try:
+                    super().handle()
+                except OSError:
+                    pass
+
+            def log_message(self, *_a):
+                pass
+        self.server = http.server.ThreadingHTTPServer(
+            ("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        threading.Thread(target=self.server.serve_forever,
+                         kwargs={"poll_interval": 0.02}, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    @staticmethod
+    def no(status, text, **parameters):
+        return status, {"ok": False, "error_code": status, "description":
+                        text, "parameters": parameters}
+
+    def does(self, path, body, how):
+        _, bot, method = path.split("/")
+        self.asked.append((method, body))
+        if isinstance(how, int):
+            return self.no(how, "Internal Server Error")
+        if isinstance(how, tuple):
+            return self.no(*how[:2], **(how[2] if len(how) > 2 else {}))
+        if bot != f"bot{self.token}":
+            return self.no(401, "Unauthorized")
+        if method == "getMe":
+            return 200, {"ok": True, "result": {"id": 1, "is_bot": True}}
+        group = self.groups.get(str(body["chat_id"]))
+        if group is None:
+            return self.no(400, "Bad Request: chat not found")
+        if group.get("kicked"):
+            return self.no(403, "Forbidden: bot was kicked from the "
+                           "supergroup chat")
+        if group.get("moved"):
+            return self.no(400, "Bad Request: group chat was upgraded to a "
+                           "supergroup chat", migrate_to_chat_id=int(
+                               group["moved"]))
+        if group.get("mute"):
+            return self.no(400, "Bad Request: not enough rights to send "
+                           "text messages to the chat")
+        now = self.clock()
+        self._lately = [t for t in self._lately if t > now - 60]
+        if self.a_minute and len(self._lately) >= self.a_minute:
+            return self.no(429, "Too Many Requests: retry after 5",
+                           retry_after=5)
+        self._lately.append(now)
+        if method == "sendMessage":
+            topic = body.get("message_thread_id")
+            if topic is not None and topic not in group["topics"]:
+                return self.no(400, "Bad Request: message thread not found")
+            m = {"id": len(self.sent) + 1, "chat": str(body["chat_id"]),
+                 "topic": topic, "text": body["text"], "at": now,
+                 "edits": 0,
+                 "silent": body.get("disable_notification", False),
+                 "reply": body.get("reply_parameters", {}).get("message_id")}
+            self.sent.append(m)
+            return 200, {"ok": True, "result": {"message_id": m["id"]}}
+        assert method == "editMessageText", method
+        m = next((m for m in self.sent if m["id"] == body["message_id"]
+                  and not m.get("deleted")), None)
+        if m is None:
+            return self.no(400, "Bad Request: message to edit not found")
+        if m["text"] == body["text"]:
+            return self.no(400, "Bad Request: message is not modified")
+        m.update(text=body["text"], edits=m["edits"] + 1)
+        return 200, {"ok": True, "result": {"message_id": m["id"]}}
+
+    @property
+    def texts(self):
+        return [m["text"].replace("\u200f", "") for m in self.sent]
+
+
+@pytest.fixture
+def telegram_api(monkeypatch):
+    """The dashboard's line to Telegram ends at a made-up one."""
+    from smartdns_dash import telegram
+    api = MadeUpTelegram()
+
+    def connect(_self):
+        if not api.up:
+            raise telegram.NotSent(telegram.NOBODY)
+        return socket.create_connection(api.server.server_address, 5)
+    monkeypatch.setattr(telegram.Line, "connect", connect)
+    monkeypatch.setattr(telegram.Line, "wrap", lambda _self, sock: sock)
+    yield api
+    api.close()

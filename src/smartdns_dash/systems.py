@@ -2,8 +2,10 @@
 
 systems.json, beside config.ini and root's alone, keeps the API tokens (only
 their SHA-256), the signed webhook (webhooks.py), the reference servers
-(references.py) and the system that the user names come from (ipnames/). A
-dashboard before 1.10.0 does not read it.
+(references.py), the system that the user names come from (ipnames/), the
+Telegram bot (telegram.py), when it is told what (alertrules.py) and the
+neighbour (neighbour.py). A dashboard before 1.10.0 does not read it, and an
+older one leaves alone what it does not know.
 
 A token is `sd1_<id>_<secret>`: shown once, when it is made. It opens what
 its scopes say, from the addresses it was made for, until it expires or is
@@ -35,6 +37,7 @@ DAYS, MAX_DAYS = 365, 3650
 MOST = 50                       # tokens, or anything else a list here holds
 NAME = users.NAME
 NAME_KINDS = ("ip-assignments-v1",)     # ipnames/adapter.py has them
+TIME = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
 _TOKEN = re.compile(r"sd1_([0-9a-f]{8})_([A-Za-z0-9_-]{43})")
 # How often the time a token was last used is written down.
 USED_EVERY_S = 300
@@ -90,12 +93,50 @@ def _check(data: dict) -> None:
             and isinstance(names.get("first", False), bool)     # since 1.14.0
             and isinstance(names["created"], int)):
         raise ValueError("the system of the user names is damaged")
+    _check_alerting(data["alerting"])
+    tg = data["telegram"]
+    if tg is not None and not (
+            all(isinstance(tg[k], str) for k in ("id", "token", "chat", "by"))
+            and all(isinstance(tg[k], int) for k in (
+                "topic", "critical", "created"))
+            and isinstance(tg["on"], bool)
+            and all(isinstance(p["chat"], str) and isinstance(p["topic"], int)
+                    for p in tg["kinds"].values())):
+        raise ValueError("the Telegram bot is damaged")
+    near = data["neighbour"]
+    if near is not None and not (
+            isinstance(near["host"], str) and isinstance(near["port"], int)
+            and isinstance(near["name"], str)):
+        raise ValueError("the neighbour is damaged")
+
+
+def _check_alerting(how: dict) -> None:
+    quiet = how["quiet"]
+    if not (isinstance(quiet["on"], bool)
+            and all(TIME.fullmatch(quiet[k]) for k in ("from", "to"))
+            and all(isinstance(how[k], str) for k in ("zone", "lang", "link"))
+            and all(isinstance(k, str) and type(v) is int and 0 <= v <= 3
+                    for k, v in how["grades"].items())):
+        raise ValueError("what is told when is damaged")
+
+
+def alerting() -> dict:
+    """What is told when, until an admin says something else."""
+    return {"grades": {}, "quiet": {"on": False, "from": "23:00",
+                                    "to": "07:00"},
+            "zone": "Asia/Tehran", "lang": "", "link": ""}
 
 
 def kept(config_path: str) -> KeptFile:
     return KeptFile(path_of(config_path), lambda: {
-        "tokens": [], "webhook": None, "references": [], "names": None},
+        "tokens": [], "webhook": None, "references": [], "names": None,
+        "alerting": alerting(), "telegram": None, "neighbour": None},
         _check)
+
+
+def bot_token(config_path: str) -> str:
+    """To leave it out of what is written anywhere."""
+    return (kept(config_path).get()["telegram"] or {}).get("token", "")
 
 
 def forget(config_path: str) -> bool:
@@ -199,9 +240,12 @@ class Tokens:
     def private(self) -> set[str]:
         """Who the other systems are and where: no other one is told."""
         d = self.file.get()
+        tg, near = d["telegram"], d["neighbour"]
         return {w for t in d["tokens"] for w in (t["name"], *t["from"])} | {
             host for r in (*d["references"], d["webhook"], d["names"]) if r
-            and (host := urllib.parse.urlsplit(r["url"]).hostname)}
+            and (host := urllib.parse.urlsplit(r["url"]).hostname)} | (
+            {tg["token"], tg["chat"]} if tg else set()) | (
+            {near["host"]} if near else set())
 
     # -- changing ------------------------------------------------------
     def add(self, name: str, scopes: list[str], sources: str,

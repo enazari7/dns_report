@@ -13,8 +13,10 @@ from .alerts import HERE_ONLY, Finding
 
 WINDOW_MINUTES = 15
 # Problems, but not of this server: a slow place outside, a user's broken
-# device, a game whose servers are down. They are listed, and make no level.
-NOT_OURS = HERE_ONLY | {"health:ping"}
+# device, a game whose servers are down, the neighbour. They are listed, and
+# make no level.
+NOT_OURS = HERE_ONLY | {"health:ping", "health:telegram", "neighbour:down",
+                        "neighbour:way"}
 
 # What each level means to a reader:
 #   ok    nothing wrong that we can see
@@ -34,6 +36,7 @@ def _is_proxy(f: Finding, unit: str) -> bool:
     ids = {f.fingerprint} | {f"{f.fingerprint}:{p['key']}" for p in f.parts}
     return (f.fingerprint.startswith(f"service:{unit}:")
             or bool(ids & {f"stale:{unit}", "traffic:problem_rate",
+                           "net:tunnel",
                            f"health:sniproxy:origin:{unit}",
                            "health:exit:tunnel"}))
 

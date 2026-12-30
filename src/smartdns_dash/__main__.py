@@ -852,7 +852,8 @@ def _rewrite(cfg, args, todo: list, password: str | None,
         try:
             if systems.forget(new.path):
                 print("  deleted the original server's API tokens, webhook, "
-                      "reference servers and the token for user names")
+                      "Telegram bot, neighbour, reference servers and the "
+                      "token for user names")
                 _cli_firewall(new, cfg)
         except OSError as exc:
             raise identity.IdentityError(

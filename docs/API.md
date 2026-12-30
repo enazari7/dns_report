@@ -619,6 +619,7 @@ the request's nonce, the status code and the SHA-256 of the body.
 | GET | `/api/peer/v1/domains` | signature | `{content, sha256, lines}`: `domains.txt` as it is on disk, base64 |
 | POST | `/api/peer/v1/apply` | signature | "Apply to both", this server's half, or a whole-file sync (`action: sync`): `{content, sha256, expected_sha256, action, target, by, shrink}`. Written only if its file still has `expected_sha256`, with a backup, then regenerated and restarted unless the active names stay the same (since 1.11.0, `names_same`); a failed restart puts the old list back. Never empties the file; a sync that cuts it below half needs `shrink: true`. Answers `{ok, state, differs, names_same, steps, backup, rolled_back, error}`. Refused while another change runs here. In the audit log as `mirror:<action>` by `peer:<name>` |
 | POST | `/api/peer/v1/event` | signature | `{kind, ...}`: something the other server did that concerns this one, for the audit log. The only kind is `synced-from-me` (it made its list identical to this one's), logged as `peer:synced-from-me` |
+| POST | `/api/peer/v1/way` | signature | How the way out of each of the two is (since 1.18.0). Body and answer have the same shape: `{id, down, last, told, gap, tells, exit}`. `down`: since when, or null; `last`: `[from, to]` of the last outage; `told`: when that was sent to Telegram; `tells`: it can send; `exit`: its exit address. In the audit log as `peer:way`, only when it goes down or opens |
 | POST | `/api/peer/v1/moved` | signature | `{port, scheme}`: the other dashboard now answers there. Stored as `[peer] api_port` and `api_scheme`; the pairing is kept. Never a DNS-stack port. In the audit log as `peer:moved`. The other side retries once a minute until this is heard (`peer:tell-moved`) |
 
 While an offer to pair is open, the hello is let through the allow-list, so
@@ -1215,6 +1216,15 @@ restart first, so that nothing comes in unseen.
 | POST | `/api/settings/webhook/secret` | operator, CSRF | A new `secret`, in this answer only |
 | POST | `/api/settings/webhook/test` | operator, CSRF | Sends one message now: `{ok, ms}`, or 400 with the reason |
 | POST | `/api/settings/webhook/remove` | operator, CSRF | Nothing is sent any more; what waits is dropped |
+| GET | `/api/settings/telegram` | operator | Telegram (since 1.18.0): `{set, on, chat, topic, critical, kinds, how: {lang, zone, link, quiet, grades}, lang, delay_min, groups, last_ok, waiting, why, since, gone, moved, refused, where, blind, by, created}`; never the token. `groups`: every kind of event with its `grade` and `default`. `waiting` is null while that is not known. `moved`: the new ID of a group. See [ALERTS.md](ALERTS.md) |
+| POST | `/api/settings/telegram/set` | operator, CSRF | `{"token", "chat", "topic", "critical", "kinds": {"games": {"topic", "chat"}}, "on"}`. What is not there stays as it is. Returns the same as the `GET` |
+| POST | `/api/settings/telegram/how` | operator, CSRF | `{"lang", "zone", "link", "quiet": {"on", "from", "to"}, "grades": {"console": 3}}`; a grade is 0 to 3, or null for the default. Returns the same as the `GET` |
+| POST | `/api/settings/telegram/test` | operator, CSRF | One message to every place that is set. The same as the `GET`, and `tested: [{groups, default, critical, chat, topic, ok, why, moved}]` |
+| POST | `/api/settings/telegram/remove` | operator, CSRF | The bot and the group are forgotten; the grades stay |
+| GET | `/api/settings/neighbour` | operator | The server beside this one (since 1.18.0): `{set, host, port, name, state, by, ok_at, every_s, paired, talks, peer, peer_host, peer_port, older, error, way, heard, other: {down, tells}, same_exit}`. `state`: `ok`, `unsure`, `down` or null |
+| POST | `/api/settings/neighbour/set` | operator, CSRF | `{"host", "port", "name"}`: a private address. Returns the same as the `GET` |
+| POST | `/api/settings/neighbour/test` | operator, CSRF | Asks it now: the same as the `GET`, and `tested: {ping, web, told, why}` |
+| POST | `/api/settings/neighbour/remove` | operator, CSRF | It is not asked any more |
 | POST | `/api/settings/references/add` | operator, CSRF | `{"name", "url", "token", "pin"}`: another dashboard, and its token with the scope `domains:read`. It is asked before it is kept. Returns `{references, diff}` (since 1.10.0) |
 | POST | `/api/settings/references/remove` | operator, CSRF | `{"id"}` |
 | POST | `/api/settings/references/auto` | operator, CSRF | `{"id", "on"}`: compare by itself, once a night |

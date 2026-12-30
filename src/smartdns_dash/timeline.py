@@ -24,7 +24,8 @@ MOST = 100                      # of each kind
 NO_CHANGE = (
     "login", "logout", "logs", "probe", "health-check", "ack-event", "watch",
     "peer-paste", "peer-test", "peer-diff", "peer-probe", "portwatch",
-    "update-check", "settings:ping-test", "webhook:test", "logs:", "preview:",
+    "update-check", "settings:ping-test", "webhook:test",
+    "telegram:test", "neighbour:test", "logs:", "preview:",
     "note:", "portwatch:", "activity:gap-notice", "domains:export",
     "backup:make", "backup:download")
 

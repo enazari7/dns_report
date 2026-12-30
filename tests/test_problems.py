@@ -180,7 +180,7 @@ def test_the_journal_gets_it_and_nobody_else_until_it_is_over(store):
 
 def test_the_log_of_the_program_itself_is_the_journal():
     assert alerts.LogNotifier.sends is False
-    assert alerts.WebhookNotifier.sends and alerts.TelegramNotifier.sends
+    assert alerts.WebhookNotifier.sends
 
 
 def test_the_end_of_what_was_told_before_is_told_after_long_work(store, work):

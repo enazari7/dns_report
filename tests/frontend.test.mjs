@@ -1737,7 +1737,7 @@ test('the formatter, esc(), t(), the storage and the clock live in common.js alo
 const LATIN_OK = new Set(('API CIDR CNAME CSV DNS HTTP HTTPS ICMP IP PSN Quad9 RESTORE SNI SSH SYN SYN-ACK TCP TLS UDP UTC ' +
   'NONE CODM GCloud Tencent Host sniproxy dnsdist unbound systemd ufw nginx gzip zcat cat smartdns smartdns-dashboard ' +
   'SERVFAIL REFUSED NXDOMAIN TXT NULL ANY handshake ' +
-  'root ss grepq portwatch ms KB MB GB B enabled true health history ping').split(' '));
+  'BotFather root ss grepq portwatch ms KB MB GB B enabled true health history ping').split(' '));
 function latinLeft(src, at) {
   const i = src.indexOf('const STR = {', at);
   const end = src.indexOf('};', src.indexOf(src.slice(src.lastIndexOf('\n', i) + 1, i) + '};', i));
@@ -4304,7 +4304,8 @@ test('each part of Settings asks only for its own', async () => {
   const p = openPage();
   const paths = async (tab) => (await p.asked(`openedSystems('${tab}')`)).map((r) => r.path);
   assert.deepEqual(await paths('users'), ['/api/settings/users', '/api/settings/tokens']);
-  assert.deepEqual(await paths('systems'), ['/api/references', '/api/settings/webhook', '/api/settings/names']);
+  assert.deepEqual(await paths('systems'), ['/api/references', '/api/settings/webhook', '/api/settings/names',
+    '/api/settings/telegram', '/api/settings/neighbour']);
   assert.deepEqual(await paths('peer'), ['/api/references']);
   assert.deepEqual(await paths('settings'), []);
 });
@@ -7216,4 +7217,88 @@ test('a tile says that only one has failures if it is one', () => {
   const p = firstOf({ games: { tiles: [tile('racer', 'one', { failed_users: 1 }), tile('shop', 'one', { failed_users: 3 })], clients: 5, least: 20, groups: 2, by_user: true, since: null } });
   const text = inWords(p.$('ovGames').innerHTML);
   assert.match(text, /racer .*only one user has failures.* shop .*only 3 users have failures/);
+});
+
+/* ================= 1.18.0: Telegram and the neighbour ================= */
+const NO_NAME = '<img src=x>';
+const TG = { set: true, on: true, chat: '-1001234567890', topic: 2, critical: 3, kinds: { games: { chat: '', topic: 4 } }, lang: 'fa', delay_min: 3,
+  how: { lang: '', zone: 'Asia/Tehran', link: '', quiet: { on: false, from: '23:00', to: '07:00' }, grades: {} },
+  groups: [{ id: 'services', name: { en: 'Services', fa: 'سرویس‌ها' }, kinds: [
+    { id: 'service_down', name: { en: 'A service is not running', fa: 'x' }, default: 3, grade: 3 },
+    { id: 'console', name: { en: 'The console', fa: 'x' }, default: 2, grade: 0 }] },
+  { id: 'games', name: { en: 'Games', fa: 'بازی‌ها' }, kinds: [{ id: 'game_red', name: { en: 'A game', fa: 'x' }, default: 2, grade: 2 }] }],
+  last_ok: 1790000000, waiting: 0, why: null, since: null, gone: 0, moved: {}, refused: [], where: [], blind: null };
+const NEAR = { set: true, host: '10.20.0.2', port: 9443, name: NO_NAME, state: 'ok', by: 'ping', ok_at: 1790000000, every_s: 60, paired: true, talks: true,
+  peer: 'BRAVO', peer_host: '10.20.0.2', peer_port: 9443, older: false, error: null, way: null, heard: 1790000000, other: { down: null, tells: true }, same_exit: false };
+const telegramPage = (tg = TG, near = NEAR) => {
+  const p = real({ ...Object.fromEntries(['tgToken', 'tgChat', 'tgTopic', 'tgCritical', 'tgZone', 'tgLink', 'tgQuiet', 'tgFrom', 'tgTo', 'nbHost', 'nbPort', 'nbName'].map((id) => [id, 'input'])), tgLang: 'select' });
+  p.$('tgLang').innerHTML = '<option value=""></option><option value="fa"></option><option value="en"></option>';
+  p.run(`LANG = 'en'; TAB = 'systems'; SY.tg = ${JSON.stringify(tg)}; SY.near = ${JSON.stringify(near)}; drawTelegram(); fillTelegram(); fillHow(); drawNear(); fillNear()`);
+  return p;
+};
+
+test('the card of Telegram says how it goes, and what an admin has to do', () => {
+  const p = telegramPage();
+  assert.doesNotMatch(p.$('tgNow').innerHTML, /class="alert/);
+  const bad = telegramPage({ ...TG, waiting: 7, since: 1790000000, why: { en: 'not <reached>', fa: 'x' }, gone: 1, moved: { '-1001234567890': '-1009' } });
+  const html = bad.$('tgNow').innerHTML;
+  assert.match(html, /since [^]*not &lt;reached&gt;/);
+  assert.match(html, /go to the group without a topic/);
+  assert.match(html, /data-tg-chat="-1009"/);
+  const off = telegramPage({ set: false, how: TG.how, groups: TG.groups, lang: 'fa', delay_min: 3 });
+  assert.match(off.$('tgNow').innerHTML, /Not set up/);
+  assert.ok(off.$('tgToken').required);
+});
+
+test('the new ID of a group is taken only after a question', async () => {
+  const p = telegramPage({ ...TG, moved: { '-1001234567890': '-1009' } });
+  assert.deepEqual(await click(p, 'tgNow', '[data-tg-chat]'), []);
+  const [r] = await p.asked(() => p.$('tgAsk').querySelector('form').fire('submit'));
+  assert.equal(r.path, '/api/settings/telegram/set');
+  assert.deepEqual(JSON.parse(r.body), { chat: '-1009' });
+});
+
+test('the token is sent once and does not stay in its field, and a poll changes nothing that is typed', async () => {
+  const p = telegramPage();
+  p.$('tgToken').value = 'made-up';
+  p.$('tgTopic').value = '77';
+  p.run('drawTelegram()');
+  assert.equal(p.$('tgTopic').value, '77');
+  const [r] = await p.asked(() => p.$('tgForm').fire('submit'));
+  const body = JSON.parse(r.body);
+  assert.deepEqual([r.path, body.token, body.topic, body.kinds.games], ['/api/settings/telegram/set', 'made-up', '77', { topic: '4', chat: '' }]);
+  await r.reply(TG);
+  assert.equal(p.$('tgToken').value, '');
+});
+
+test('each kind of event has its grade, with the default named', async () => {
+  const p = telegramPage();
+  const html = p.$('tgGrades').innerHTML;
+  assert.match(html, /<option value="3" selected[^>]*>Critical \(default\)/);
+  assert.match(html, /<option value="0" selected[^>]*>Never send<\/option>/);
+  const s = p.$('tgGrades').querySelector('[data-tg-grade="console"]');
+  s.value = '2';
+  const [r] = await p.asked(() => s.fire('change'));
+  assert.deepEqual(JSON.parse(r.body), { grades: { console: 2 } });
+});
+
+test('a test says for each place what became of it', async () => {
+  const p = telegramPage();
+  const [r] = await click(p, 'tgNow', '[data-tg="test"]');
+  await r.reply({ ...TG, tested: [
+    { groups: ['games'], default: false, critical: false, ok: false, why: { en: 'no such <topic>', fa: 'x' }, chat: '-1001234567890', topic: 4, moved: '' },
+    { groups: [], default: true, critical: false, ok: true, why: null, chat: '-1001234567890', topic: 2, moved: '' }] });
+  assert.match(inWords(p.$('tgOut').innerHTML), /✕ Games.*no such.*✓ All other alerts.*Arrived/s);
+  assert.doesNotMatch(p.$('tgOut').innerHTML, /<topic>/);
+});
+
+test('the neighbour: what it is, whether its way out is open, and what this cannot do', () => {
+  const p = telegramPage();
+  assert.ok(!p.$('nbNow').innerHTML.includes(NO_NAME));
+  assert.match(inWords(p.$('nbNow').innerHTML), /answers.*BRAVO ?: ?open.*share one tunnel/s);
+  const q = telegramPage(TG, { ...NEAR, state: 'down', other: { down: 1790000000, tells: true }, same_exit: true });
+  assert.match(inWords(q.$('nbNow').innerHTML), /does not answer.*down since.*same address/s);
+  /* One that is paired is offered, not set. */
+  const r = telegramPage(TG, { ...NEAR, set: false, name: undefined, host: undefined, port: undefined, state: null });
+  assert.deepEqual([r.$('nbHost').value, String(r.$('nbPort').value), r.$('nbName').value], ['10.20.0.2', '9443', 'BRAVO']);
 });

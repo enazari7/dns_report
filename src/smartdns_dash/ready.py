@@ -635,6 +635,7 @@ def _secrets(cfg) -> set[str]:
     kept = systems.kept(cfg.path).get()
     got |= {kept["webhook"][k] for k in ("secret", "url")
             if kept["webhook"]} | {r["token"] for r in kept["references"]}
+    got.add(systems.bot_token(cfg.path))
     return {s for s in got if s and len(s) >= 6}
 
 

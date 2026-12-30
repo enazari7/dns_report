@@ -97,6 +97,13 @@ src/smartdns_dash/
 │
 ├── store.py         SQLite diagnostic history (NOT an accounting source)
 ├── alerts.py        rules → findings → reconcile → notifiers
+├── alertkinds.py    every kind of event, its grade, and what may be in a message
+├── alertrules.py    when somebody is told: delay, flood, quiet hours, an outage
+├── alerttext.py     the words of a message
+├── telegram.py      the way there: one line, the queue, what Telegram refuses
+├── wayout.py        is the tunnel open? From the ping targets and connections
+├── redgames.py      a red game is a problem of its own
+├── neighbour.py     the server beside this one, and what the two tell each other
 ├── planned.py       planned work: until when nobody is told
 ├── certs.py         when the dashboard's own certificate ends
 ├── timeline.py      what happened in the hour before a problem
@@ -154,8 +161,9 @@ src/smartdns_dash/
 │
 ├── systems.py       other systems that may read this server: their tokens,
 │                    kept in systems.json beside the config
-├── api_cli.py       `api token|webhook|reference|names ...`
-├── systems_api.py   the routes of tokens, webhook and references
+├── api_cli.py       `api token|webhook|telegram|neighbour|reference|names ...`
+├── systems_api.py   the routes of tokens, webhook, Telegram, neighbour and
+│                    references
 ├── webhooks.py      telling one of them what goes wrong: signed, in order,
 │                    tried again for a day; the heartbeat
 ├── references.py    comparing the domain list with another server's, now or
@@ -248,7 +256,8 @@ src/smartdns_dash/
     ├── ping.js           the ping lanes, and their Settings card
     ├── health.js         the Health panel
     ├── settings.js       Settings: this server, and its pair
-    ├── systems.js        Settings: users, tokens, webhook, references, names
+    ├── systems.js        Settings: users, tokens, webhook, Telegram, neighbour,
+│                         references, names
     ├── problems.js       under a problem: the hour before it, its notes; and
     │                     planned work
     ├── logs.js           the Logs place, in the panel and on its own page
@@ -549,6 +558,12 @@ root on the box. Everything below follows from that.
   servers and where the user names come from are in `systems.json` beside the config. `/api/v1` takes a token and
   nothing else, and no other route takes one. What this server asks or tells
   other machines goes through `outbound.py`, which decides where it may go.
+- **Telegram** (since 1.18.0) gets what is written in the history, by rules of
+  its own ([ALERTS.md](ALERTS.md)). An event keeps its severity; the grade is
+  only for the message. Four parts that do not know of each other: the kind and
+  grade, when somebody is told, the words, and the way there. What waits is kept
+  in the history's `meta`, so a restart loses nothing and tells nothing twice.
+  Sending has two threads of its own and never holds up a poll or a page.
 - **DNS first**: the service is in the kernel's idle class (`CPUWeight=idle`):
   a small weight still let a query wait milliseconds behind the dashboard.
   Besides, `/api/v1` keeps its answers for a short time, limits each token and

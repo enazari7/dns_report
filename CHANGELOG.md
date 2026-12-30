@@ -4,6 +4,37 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.18.0]
+
+Alerts by Telegram, with three grades and topics. Everything about them is in [docs/ALERTS.md](docs/ALERTS.md).
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`. Nothing changes in the
+configuration of dnsdist, unbound or sniproxy, or in the domain list, and there is no new port. Whoever had `telegram_token` and
+`telegram_chat_id` in `[alerts]`: they are taken over once at the first start, and what is open then is not sent again. They stay in the file, so
+going back to 1.17.1 works with the same files. One new key has a default: `warn_after` (3 minutes) in `[alerts]`.
+
+### Added
+- **Telegram**, in Settings → Other systems and as `api telegram`: the bot, the group, a topic for each kind of alert and one for all critical
+  ones, the grade of each kind of event, language, time zone, quiet hours, and a test that says for each place whether the message arrived.
+- **Three grades:** critical is sent at once and with sound, a warning without sound once it has lasted 3 minutes, and the rest stays in
+  History. History shows everything as before, whatever is chosen.
+- **One message instead of many:** when a problem is over its message is changed; many at once are one list; what comes and goes is counted; a
+  critical one that stays open is repeated three times at most.
+- **After an outage of the tunnel** one message says from when to when, what is still open and what is over. What waits is kept over a restart.
+- **New events:** the tunnel is down, a game is red (critical if it is pinned), the neighbour does not answer, its way out is down.
+- **The neighbour**, in Settings → Other systems and as `api neighbour`: a ping every minute to the server beside this one. Where the two are
+  paired, each tells the other when its way out is down, and the other one sends the message.
+- Health has a check for Telegram.
+
+### Changed
+- Telegram gets unusual use and the game tests too. The webhook and the API stay as they were.
+- The sender of before waited up to 8 seconds inside the status poll. The new one has a thread of its own.
+
+### What it costs
+- 100 messages with their changes and answers: 0.33 to 0.79 MB, both directions together. The day stays at about 1 MB also with very many
+  warnings: they go together once an hour then.
+- With 10,000 users and 50 connections a second: 2.6 MB more memory and 0.04 seconds of processor a minute more than 1.17.1.
+
 ## [1.17.1]
 
 Repairs only: what was seen on real servers, and what a review of 1.17.0 found.

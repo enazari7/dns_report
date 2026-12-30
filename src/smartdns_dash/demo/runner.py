@@ -184,6 +184,7 @@ class Demo:
         self.clients, self.rate = clients, rate
         self.trouble, self.days = trouble, days
         self.panel = None               # people.Panel, once it is asked
+        self.messages = 100             # that Telegram has got
         self._proxy: subprocess.Popen | None = None
         self._halt = threading.Event()
         self._supervisor = threading.Thread(
@@ -317,11 +318,29 @@ class Demo:
                 "central.example.com جواب نمی‌دهد (دمو).")
         return outbound.Answer(204, {}, b"")
 
+    def telegram(self, _line, _token: str, _method: str, body: dict,
+                 sent=lambda: None) -> tuple[int, dict]:
+        """Stands in for telegram.Line.call: every message arrives, and
+        nobody is there to read it."""
+        sent()
+        self.messages += 1
+        return 200, {"ok": True, "result": {
+            "message_id": body.get("message_id") or self.messages}}
+
     def _seed_systems(self) -> None:
         """Somebody of every role, a token of two systems, a webhook, a
-        reference server and a system that knows the users. What is made up here opens nothing: the demo listens
+        Telegram group, a neighbour, a reference server and a system that
+        knows the users. What is made up here opens nothing: the demo listens
         on loopback, and those addresses are not there."""
-        from .. import outbound, references, systems, users, webhooks
+        from .. import (
+            neighbour,
+            outbound,
+            references,
+            systems,
+            telegram,
+            users,
+            webhooks,
+        )
         from ..ipnames.source import Names
         from ..store import Store
         from .people import PANEL
@@ -345,6 +364,13 @@ class Demo:
             tokens.write_used(store)
             webhooks.Webhook(cfg, store).set(
                 "https://central.example.com/hook", "", USER)
+            telegram.Telegram(cfg, store).set(
+                USER, token=f"{secrets.randbelow(10 ** 9) + 10 ** 9}:"
+                + secrets.token_urlsafe(27), chat="-1001234567890", topic=2,
+                critical=3, kinds={"games": {"topic": 4},
+                                   "network": {"topic": 5}})
+            neighbour.Neighbour(cfg).set("10.20.0.2", 9443,
+                                         "DEMO-DNS-B")
             references.References(cfg, store).add(
                 "DEMO-DNS-A", REFERENCE,
                 "sd1_" + secrets.token_hex(4) + "_"
@@ -524,7 +550,16 @@ async def _record_once(cfg, w, rng, started: float, last: int | None,
 
 def run(port: int | None = None, clients: int = 12, rate: float = 8.0,
         trouble: bool = False) -> int:
-    from .. import gametests, outbound, ping, preflight, resources, update
+    from .. import (
+        gametests,
+        neighbour,
+        outbound,
+        ping,
+        preflight,
+        resources,
+        telegram,
+        update,
+    )
     from ..__main__ import main
     from ..sources import dnsdist
     from .world import NetworkCards
@@ -554,6 +589,8 @@ def run(port: int | None = None, clients: int = 12, rate: float = 8.0,
         ping.Prober.probe, ping.Prober._resolve = demo_probe, demo_resolve
         gametests.Runner.once = use.demo_test
         outbound.ask = demo.ask
+        telegram.Line.call = lambda *a, **kw: demo.telegram(*a, **kw)
+        neighbour.echoes = neighbour.answers = lambda *_a: True
         # The pretend systemd-run updates any copy, because it updates none.
         update.unavailable = lambda: None
         # Nor its name: a screenshot of the demo shows nothing real.

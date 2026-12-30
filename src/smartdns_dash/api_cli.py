@@ -1,8 +1,9 @@
 """`smartdns-dashboard api token ...`, `api webhook ...`,
-`api reference ...` and `api names ...`.
+`api telegram ...`, `api neighbour ...`, `api reference ...` and
+`api names ...`.
 
 The same as Settings -> Other systems, by the same code (systems.py,
-webhooks.py, references.py, ipnames/). A running dashboard knows of a change
+webhooks.py, telegram.py, neighbour.py, references.py, ipnames/). A running dashboard knows of a change
 at once.
 """
 
@@ -16,12 +17,15 @@ import time
 from collections.abc import Callable, Iterator
 
 from . import (
+    alertkinds,
     i18n,
+    neighbour,
     oplock,
     outbound,
     references,
     settings,
     systems,
+    telegram,
     webhooks,
 )
 from .ipnames.source import Names
@@ -64,6 +68,20 @@ def add_parser(sub) -> None:
                        ("secret", "make a new secret; it is shown once"),
                        ("remove", "nothing is sent any more")):
         w.add_parser(name, help=text)
+    _telegram_parser(what)
+    nb = what.add_parser("neighbour", help="the server beside this one, "
+                                           "which is asked whether it is "
+                                           "there")
+    n = nb.add_subparsers(dest="neighbour_cmd", required=True)
+    ns = n.add_parser("set", help="where it is, in the private network")
+    ns.add_argument("host", help="its private address")
+    ns.add_argument("port", help="of its dashboard")
+    ns.add_argument("--name", default="", help="as DNS-02 (default: from the "
+                                               "pairing, if they are paired)")
+    for name, text in (("show", "which one it is"),
+                       ("test", "ask it now"),
+                       ("remove", "it is not asked any more")):
+        n.add_parser(name, help=text)
     rf = what.add_parser("reference", help="other servers whose domain list "
                                            "this one's is compared with")
     r = rf.add_subparsers(dest="reference_cmd", required=True)
@@ -104,9 +122,52 @@ def add_parser(sub) -> None:
                     help="the stored names, too")
 
 
+def _telegram_parser(what) -> None:
+    tg = what.add_parser("telegram", help="the Telegram group that is told "
+                                          "about problems")
+    t = tg.add_subparsers(dest="telegram_cmd", required=True)
+    st = t.add_parser("set", help="the bot, the group and the topics; asks "
+                                  "for the bot's token. What is not given "
+                                  "stays")
+    st.add_argument("--group", metavar="ID", help="as -1001234567890")
+    st.add_argument("--topic", metavar="N",
+                    help="for all that has no topic of its own; 0: none")
+    st.add_argument("--critical", metavar="N",
+                    help="a topic for all that is critical; it wins over the "
+                         "others; 0: none")
+    st.add_argument("--kind", action="append", default=[],
+                    metavar="KIND=N[@GROUP]",
+                    help="a topic for one kind, and another group for it: "
+                         + ", ".join(alertkinds.GROUPS))
+    hw = t.add_parser("how", help="language, time zone, quiet hours, link")
+    hw.add_argument("--lang", choices=("", *i18n.LANGS),
+                    help="of the messages (default: the dashboard's)")
+    hw.add_argument("--zone", help="of the times, as Asia/Tehran")
+    hw.add_argument("--quiet", metavar="HH:MM-HH:MM|off",
+                    help="warnings wait until these hours are over")
+    hw.add_argument("--link", help="the dashboard's public address, for "
+                                   "every message; '' for none")
+    gr = t.add_parser("grade", help="how much one kind of event matters")
+    gr.add_argument("kind", help="see: api telegram grades")
+    gr.add_argument("grade", choices=("0", "1", "2", "3", "default"),
+                    help="0 never sent, 1 only in History, 2 a warning, 3 "
+                         "critical")
+    for name, text in (("show", "how it is set, and how it goes"),
+                       ("grades", "every kind of event, with its grade"),
+                       ("test", "one message to every place, now"),
+                       ("on", "send"),
+                       ("off", "do not send; the settings stay"),
+                       ("remove", "forget the bot and the group")):
+        t.add_parser(name, help=text)
+
+
 def run(cfg, args, audit: Callable, firewall: Callable) -> int:
     if args.api_cmd == "webhook":
         return _webhook(cfg, args, audit)
+    if args.api_cmd == "telegram":
+        return _telegram(cfg, args, audit)
+    if args.api_cmd == "neighbour":
+        return _neighbour(cfg, args, audit)
     if args.api_cmd == "reference":
         return _reference(cfg, args, audit)
     if args.api_cmd == "names":
@@ -207,6 +268,157 @@ def _webhook(cfg, args, audit: Callable) -> int:
     else:
         print(f"  {done}")
     return 0
+
+
+def _topic(n: int, chat: str = "") -> str:
+    return (f"topic {n}" if n else "no topic") + (f" in {chat}" if chat
+                                                  else "")
+
+
+def _telegram_show(cfg, tg: telegram.Telegram, grades: bool) -> int:
+    with _history(cfg) as tg.store:
+        v = tg.view()
+    if grades:
+        for g in v["groups"]:
+            print(f"  {i18n.pick(g['name'])} ({g['id']})")
+            for k in g["kinds"]:
+                own = ("" if k["grade"] == k["default"]
+                       else f" (default {k['default']})")
+                print(f"    {k['grade']}{own}  {k['id']}: "
+                      f"{i18n.pick(k['name'])}")
+        return 0
+    q = v["how"]["quiet"]
+    if not v["set"]:
+        print("  no bot")
+        return 0
+    ok = (time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(v["last_ok"]))
+          if v["last_ok"] else "nothing yet")
+    print(f"  {'on' if v['on'] else 'OFF'}; group {v['chat']}, "
+          f"{_topic(v['topic'])}")
+    if v["critical"]:
+        print(f"      critical: {_topic(v['critical'])}")
+    for g, own in v["kinds"].items():
+        print(f"      {g}: {_topic(own['topic'], own['chat'])}")
+    print(f"      language: {v['lang']}; zone: {v['how']['zone']}; quiet "
+          f"hours: {q['from'] + '-' + q['to'] if q['on'] else 'off'}\n"
+          f"      last arrived: {ok}; waiting: "
+          f"{'not known now' if v['waiting'] is None else v['waiting']}")
+    if v["why"]:
+        print(f"      not sent: {i18n.pick(v['why'])}")
+    for old, new in v["moved"].items():
+        print(f"      WARNING: the group {old} has the ID {new} now; set it "
+              "with: api telegram set --group")
+    if v["gone"]:
+        print("      WARNING: a topic is gone; its messages go to the group "
+              "without one")
+    if v["blind"]:
+        print(f"      WARNING: {i18n.pick(v['blind'])}")
+    return 1 if v["on"] and (v["why"] or v["blind"] or v["gone"]) else 0
+
+
+def _telegram_asked(args) -> dict:
+    """What `api telegram set` was given."""
+    # Not an option: those are seen by everybody on the machine.
+    token = (getpass.getpass("The bot's token (empty: as it is): ")
+             if sys.stdin.isatty() else sys.stdin.readline())
+    kinds = {}
+    for one in args.kind:
+        kind, _, place = one.partition("=")
+        topic, _, chat = place.partition("@")
+        kinds[kind.strip()] = {"topic": topic.strip() or 0, "chat": chat}
+    return {"token": token.strip(), "chat": args.group, "topic": args.topic,
+            "critical": args.critical, "kinds": kinds}
+
+
+def _telegram_how(args) -> dict:
+    asked = {k: getattr(args, k) for k in ("lang", "zone", "link")
+             if getattr(args, k) is not None}
+    if args.quiet == "off":
+        asked["quiet"] = {"on": False}
+    elif args.quiet:
+        begin, _, end = args.quiet.partition("-")
+        asked["quiet"] = {"on": True, "from": begin.strip(),
+                          "to": end.strip()}
+    return asked
+
+
+def _telegram(cfg, args, audit: Callable) -> int:
+    tg, what = telegram.Telegram(cfg), args.telegram_cmd
+    if what in ("show", "grades"):
+        return _telegram_show(cfg, tg, what == "grades")
+    action = "telegram:" + {"on": "set", "off": "set", "grade": "how"}.get(
+        what, what)
+    detail, fine = "", True
+    try:
+        if what == "test":
+            rows = tg.test()
+            for r in rows:
+                print(f"  {'ok  ' if r['ok'] else 'NOT '} {r['chat']}, "
+                      f"{_topic(r['topic'])}"
+                      + ("" if r["ok"] else f": {i18n.pick(r['why'])}")
+                      + (f" Its new ID: {r['moved']}" if r["moved"] else ""))
+            fine = all(r["ok"] for r in rows)
+            detail = f"{sum(r['ok'] for r in rows)} of {len(rows)} arrived"
+        else:
+            asked = (_telegram_asked(args) if what == "set" else
+                     {"on": what == "on"} if what in ("on", "off") else {})
+            with oplock.held("api"):
+                was = tg.how()
+                if what == "remove":
+                    tg.remove()
+                elif what in ("set", "on", "off"):
+                    tg.set("cli", **asked)
+                    detail = ", ".join(
+                        f"on: {'yes' if v else 'no'}" if k == "on" else k
+                        for k, v in asked.items() if v not in (None, "", {}))
+                else:
+                    tg.set_how(_telegram_how(args) if what == "how" else {
+                        "grades": {args.kind: None if args.grade == "default"
+                                   else int(args.grade)}})
+                    detail = telegram.changed(was, tg.how())
+    except (settings.SettingsError, oplock.Busy) as exc:
+        print(f"refused, nothing was changed: {i18n.pick(exc.msg)}",
+              file=sys.stderr)
+        audit(cfg, "refused", "", action=action,
+              detail=i18n.pick(exc.msg)[:2000])
+        return 2
+    audit(cfg, "applied", "", action=action, detail=detail)
+    if what != "test":
+        print("  done" + (". Try it with: smartdns-dashboard api telegram "
+                          "test" if what == "set" else ""))
+    return 0 if fine else 1
+
+
+def _neighbour(cfg, args, audit: Callable) -> int:
+    near, what = neighbour.Neighbour(cfg), args.neighbour_cmd
+    if what == "show":
+        rec = near.current()
+        print(f"  {rec['name']}  {rec['host']}:{rec['port']}" if rec
+              else "  no neighbour")
+        return 0
+    target, fine = "", True
+    try:
+        if what == "test":
+            got = near.test()
+            for key, text in (("ping", "answers a ping"),
+                              ("web", "its dashboard answers")):
+                print(f"  {'ok  ' if got[key] else 'NOT '} {text}")
+            fine = got["ping"] or got["web"]
+        else:
+            with oplock.held("api"):
+                rec = (near.set(args.host, args.port, args.name)
+                       if what == "set" else near.remove())
+                target = rec["name"]
+    except (settings.SettingsError, oplock.Busy) as exc:
+        print(f"refused, nothing was changed: {i18n.pick(exc.msg)}",
+              file=sys.stderr)
+        audit(cfg, "refused", target, action=f"neighbour:{what}",
+              detail=i18n.pick(exc.msg)[:2000])
+        return 2
+    audit(cfg, "applied", target, action=f"neighbour:{what}")
+    if what != "test":
+        print(f"  {target}: {'set' if what == 'set' else 'removed'}")
+    return 0 if fine else 1
 
 
 def _print_diff(d: dict) -> None:

@@ -9,11 +9,21 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
 
-from smartdns_dash import alerts, checks, config, i18n, ping, resources, update
+from smartdns_dash import (
+    alerts,
+    checks,
+    config,
+    i18n,
+    ping,
+    resources,
+    telegram,
+    update,
+)
 from smartdns_dash.activity import collector as coll
 from smartdns_dash.activity import overview
 from smartdns_dash.resources import FIELDS
@@ -1056,3 +1066,114 @@ def test_a_poll_from_before_a_change_does_not_hide_the_change(
     assert s.status_cache["of"] == "the next" and sent[1:] == [("status", 12)]
     asyncio.run(s.planned_changed())        # the same status, told again
     assert sent[2:] == [("status", 12)]
+
+
+# -- alerts by Telegram, from the poll to the message (1.18.0) -----------------
+
+def _tell(s) -> None:
+    """What _poll_telegram does, as long as there is something to do."""
+    for _ in range(20):
+        if not s.telegram.due():
+            return
+        s.telegram.step()
+    raise AssertionError("it never ends")
+
+
+def test_a_service_that_stops_and_comes_back_is_one_message(
+        world, telegram_api):
+    s = world.now
+    world.poll(2)
+    s.telegram.set("admin", token=telegram_api.token, chat=telegram_api.GROUP)
+    _tell(s)
+    assert telegram_api.sent == []
+    world.units["sniproxy"] = DEAD
+    world.poll(2)
+    _tell(s)
+    [m] = telegram_api.sent
+    assert m["text"].startswith("🔴") and "sniproxy" in m["text"]
+    assert not m["silent"]
+    # A restart tells nothing twice, and still knows which message it was.
+    s.telegram.stop()
+    s = world.restart()
+    world.poll(2)
+    _tell(s)
+    assert len(telegram_api.sent) == 1 and m["edits"] == 0
+    world.units["sniproxy"] = UP
+    world.poll(3)
+    _tell(s)
+    assert m["text"].startswith("✅")
+    assert [x["reply"] for x in telegram_api.sent] == [None, m["id"]]
+    assert telegram_api.sent[1]["silent"]
+
+
+def test_planned_work_is_not_told(world, telegram_api):
+    s = world.now
+    world.poll(2)
+    s.telegram.set("admin", token=telegram_api.token, chat=telegram_api.GROUP)
+    s.planned.begin(30, "made up", "admin")
+    world.units["sniproxy"] = DEAD
+    world.poll(3)
+    _tell(s)
+    assert telegram_api.sent == []
+    assert any("service:sniproxy" in f for f in world.open()), "History has it"
+    s.planned.end()
+    world.poll(2)
+    _tell(s)
+    assert ["sniproxy" in m["text"] for m in telegram_api.sent] == [True]
+
+
+def test_what_an_outage_leaves_behind_is_not_told_at_once(
+        world, telegram_api):
+    """The share of failed connections looks back over a quarter of an
+    hour, and a health check stands until its next run."""
+    s = world.now
+    world.poll(2)
+    s.telegram.set("admin", token=telegram_api.token, chat=telegram_api.GROUP)
+    now = time.time()
+    s.way.last, s.way._loaded = (now - 1200, now - 100), True
+
+    def after(fp):
+        return s._after_outage({"fingerprint": fp})
+    assert after("traffic:problem_rate") and after("games:red")
+    assert not after("service:sniproxy:down")
+    s.health.results["sniproxy"] = {"level": "warning", "ran_at": now - 200}
+    assert after("health:sniproxy")
+    s.health.results["sniproxy"]["ran_at"] = now - 50       # looked again
+    assert not after("health:sniproxy")
+    s.way.last = (now - 5000, now - 4000)
+    assert not after("traffic:problem_rate")
+    # And it is asked, for each event.
+    asked = []
+    s._after_outage = lambda ev: asked.append(ev["fingerprint"]) or True
+    world.units["sniproxy"] = DEAD
+    world.poll(2)
+    _tell(s)
+    assert telegram_api.sent == [] and "service:sniproxy:down" in asked
+
+
+def test_a_telegram_that_does_not_answer_holds_up_nothing(
+        world, telegram_api, monkeypatch):
+    s = world.now
+    world.poll(2)
+    s.telegram.set("admin", token=telegram_api.token, chat=telegram_api.GROUP)
+    world.units["sniproxy"] = DEAD
+    asked, go = threading.Event(), threading.Event()
+
+    def hangs(_line):
+        asked.set()
+        go.wait(20)
+        raise telegram.NotSent(telegram.NOBODY)
+    monkeypatch.setattr(telegram.Line, "connect", hangs)
+    world.poll()
+    t = threading.Thread(target=s.telegram.step)
+    t.start()
+    try:
+        assert asked.wait(5)
+        began = time.monotonic()
+        world.poll()
+        s.telegram.view(), s.telegram.health()
+        assert time.monotonic() - began < 5
+        assert t.is_alive()
+    finally:
+        go.set()
+        t.join()
