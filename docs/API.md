@@ -634,7 +634,7 @@ list changes only through its own guarded routes. A row about an address has `cl
 names are set up and this account may see them, a row has `user` and, if there is one, `shown`,
 instead. What was asked for goes in the body: a user's name is never part of an address. These
 answers are worked out one at a time at the lowest priority and kept for a minute; one that
-takes more than 60 seconds is a 503.
+takes more than 60 seconds is a 503, and so is one that comes while 24 others wait.
 
 ### `POST /api/usage/table` — session, CSRF
 
@@ -644,7 +644,8 @@ name or address. Returns `{hours, t0, ts, enabled, since, rows, found, unsure, b
 big, notes}`. A row: `n`, `failed` (SERVFAIL, REFUSED), `nx` (no such name), and the busiest
 `minute`, `hour` and `day` with `minute_at`, `hour_at`, `day_at`. Of the
 minutes with fewer than `big` (20) only the busiest of each hour is kept, and the hour's sum. At most 200 rows; `found` says
-how many there are. `spread`: `{of, minute, hour, day}`, each `{median, p95, p99, most}`.
+how many there are, and since 1.17.1 `found_others` how many of them are addresses that nobody is known for (0 without `by_user`). `spread`: `{of,
+others, minute, hour, day}`: `others` as before, and of the last three each `{median, p95, p99, most}`.
 `unsure`: queries of which it is not certain whose they were.
 
 Counted are the DNS answers that left this server over UDP, those from the cache included. Not
@@ -699,12 +700,13 @@ those of play; the rest of its bytes is not clear. `limits`: `{download_mb, play
 
 ### `GET /api/groups/users?hours=` — session
 
-`{groups: {group: users}, names: {name: users}, all, unsure, hours, by_user}`, of 7 days at most. `names`: of the
-biggest downloads.
+`{groups: {group: users}, names: {name: users}, all, others, unsure, hours, by_user}`, of 7 days at most. `names`: of the
+biggest downloads. Since 1.17.1 `groups`, `names` and `all` count known users only, and `others` has the same three for the
+addresses that nobody is known for; without `by_user` all of them are addresses, and `others` is empty.
 
 ### `GET /api/groups/open?group=&hours=` — session
 
-One group: its biggest names, and its biggest users in the last 24 hours at most. Of a name also `part`
+404 for a group that is not on the list. One group: its biggest names, and its biggest users in the last 24 hours at most. Of a name also `part`
 (`download`, `play`, or empty: not clear), `by_name` (its name decided) and `said`: `{part, by, at}` if an admin overruled it.
 
 ### `GET /api/groups/said` — account
@@ -749,7 +751,8 @@ each change `id`, `was` and `now`. Left out is what the list of this server does
 
 ### `POST /api/groups/import` — operator, CSRF
 
-`{"text": "...", "stamp": "..."}`: keeps exactly what was shown; 409 if something was changed meanwhile.
+`{"text": "...", "stamp": "..."}`: keeps exactly what was shown; 409 if something was changed meanwhile: the text, what
+is said here, or the domain list.
 
 ### `GET /api/tests` — session
 
@@ -776,9 +779,11 @@ The same body. At most 12, and only names that are on the domain list.
 
 ### `GET /api/missing` — session
 
-Names that may be missing from the list: `{ts, recording, at, days, by_user, found, names: [{name,
-users, asked, days, groups, under, beside, why, address}], broader: [{name, group, covers, root}],
-not_this: [{name, by, at}]}`. `address`: whether the name gets one now.
+Names that may be missing from the list: `{ts, recording, at, days, by_user, apart, found, names: [{name,
+users, others, asked, days, groups, under, beside, why, address}], broader: [{name, group, covers, root}],
+not_this: [{name, by, at}]}`. `address`: whether the name gets one now. `others`: the addresses that nobody is known for,
+which are not among `users`; `apart` is false for what was looked at before 1.17.1, where they are. `root`: it covers a whole site;
+these come last.
 
 ### `POST /api/missing/look` — operator, CSRF
 

@@ -17,6 +17,7 @@ found is in missing.json beside the log: names and numbers, no user.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sqlite3
@@ -94,57 +95,69 @@ def look(base: str, now: float, pf: dom.ParsedFile, whom: Whom | None = None,
                 out[i] = name
         return out
     for d in _days(base, t0, t1, None, cancelled):
-        for i, name in names(d).items():
-            n, asked = d.db.execute(
-                "SELECT COUNT(*), SUM(n) FROM seen WHERE name = ? "
-                "AND hours & ? = ?", (i, way, log.SEEN_UPSTREAM)).fetchone()
-            if n:
-                r = seen.setdefault(name, [0, 0, 0])
-                r[0] += asked
-                r[1] += 1
-                r[2] = max(r[2], n)
+        with contextlib.suppress(*log.ERRORS):    # damaged
+            for i, name in names(d).items():
+                n, asked = d.db.execute(
+                    "SELECT COUNT(*), SUM(n) FROM seen WHERE name = ? "
+                    "AND hours & ? = ?", (i, way, log.SEEN_UPSTREAM)).fetchone()
+                if n:
+                    r = seen.setdefault(name, [0, 0, 0])
+                    r[0] += asked
+                    r[1] += 1
+                    r[2] = max(r[2], n)
     order = sorted(seen, key=lambda x: (-seen[x][2], -seen[x][0], x))
-    users = {n: seen[n][2] for n in order[:MOST_COUNTED]}
+    users = {n: (seen[n][2], 0) for n in order[:MOST_COUNTED]}
     if whom is not None:
         users = _users(base, t0, t1, users, names, whom, cancelled)
     rows = []
-    for name in sorted(users, key=lambda x: (-users[x], -seen[x][0], x)
+    for name in sorted(users, key=lambda x: (-sum(users[x]), -seen[x][0], x)
                        )[:MOST]:
         groups, under, n = listed.group_of(name)
-        rows.append({"name": name, "users": users[name],
+        rows.append({"name": name, "users": users[name][0],
+                     "others": users[name][1],
                      "asked": seen[name][0], "days": seen[name][1],
                      "groups": groups, "under": under, "beside": n})
     return {"v": 1, "at": now, "days": DAYS, "by_user": whom is not None,
             "found": len(seen), "names": rows}
 
 
-def _users(base: str, t0: int, t1: int, of: dict[str, int], names: Callable,
-           whom: Whom, cancelled: Cancel) -> dict[str, int]:
-    """How many different users asked for each, over all the days."""
+def _users(base: str, t0: int, t1: int, of: Collection[str], names: Callable,
+           whom: Whom, cancelled: Cancel) -> dict[str, tuple[int, int]]:
+    """How many different users asked for each, over all the days; and how
+    many addresses that nobody is known for, which are not called users: one
+    user may have had many of them."""
     at: dict[tuple[str, str], int] = {}
     marks = {n: bytearray() for n in of}        # a bit for each user
     for d in _days(base, t0, t1, whom, cancelled):
-        # An hour of which nobody can say whose it was is of no user.
-        parts = {ip: [(mask, at.setdefault(who, len(at)))
-                      for mask, who in d.parts(ip) if who != UNSURE]
-                 for ip in d.ips}
-        for i, name in names(d).items():
-            mine = marks.get(name)
-            if mine is None:
-                continue
-            if cancelled():
-                break
-            mine.extend(bytes(max(0, len(at) // 8 + 1 - len(mine))))
-            for ip, hours in d.db.execute(
-                    "SELECT ip, hours FROM seen WHERE name = ? "
-                    "AND hours & ? = ?",
-                    (i, log.SEEN_OURS | log.SEEN_UPSTREAM,
-                     log.SEEN_UPSTREAM)):
-                for mask, u in parts.get(ip, ()):
-                    if hours & mask:
-                        mine[u >> 3] |= 1 << (u & 7)
-    return {n: int.from_bytes(m, "little").bit_count()
-            for n, m in marks.items()}
+        with contextlib.suppress(*log.ERRORS):    # damaged
+            # An hour of which nobody can say whose it was is of no user.
+            parts = {ip: [(mask, at.setdefault(who, len(at)))
+                          for mask, who in d.parts(ip) if who != UNSURE]
+                     for ip in d.ips}
+            for i, name in names(d).items():
+                mine = marks.get(name)
+                if mine is None:
+                    continue
+                if cancelled():
+                    break
+                mine.extend(bytes(max(0, len(at) // 8 + 1 - len(mine))))
+                for ip, hours in d.db.execute(
+                        "SELECT ip, hours FROM seen WHERE name = ? "
+                        "AND hours & ? = ?",
+                        (i, log.SEEN_OURS | log.SEEN_UPSTREAM,
+                         log.SEEN_UPSTREAM)):
+                    for mask, u in parts.get(ip, ()):
+                        if hours & mask:
+                            mine[u >> 3] |= 1 << (u & 7)
+    known = bytearray(len(at) // 8 + 1)
+    for (kind, _), u in at.items():
+        if kind == "user":
+            known[u >> 3] |= 1 << (u & 7)
+    users, out = int.from_bytes(known, "little"), {}
+    for name, m in marks.items():
+        got = int.from_bytes(m, "little")
+        out[name] = ((got & users).bit_count(), (got & ~users).bit_count())
+    return out
 
 
 def resolve(got: dict, resolver: str, own: set[str],
@@ -197,6 +210,8 @@ def view(got: dict, pf: dom.ParsedFile, dismissed: set[str]) -> dict:
     rows = [{**r, "why": why(r)} for r in got["names"]
             if r["name"] not in dismissed and not listed.has(r["name"])]
     return {**{k: got[k] for k in ("at", "days", "by_user", "found")},
+            # Until the first look of 1.17.1 the two are one number.
+            "apart": all("others" in r for r in rows),
             "names": rows, "broader": broader(
                 rows, listed, dismissed | {e.suffix for e in pf.disabled})}
 
@@ -205,7 +220,8 @@ def broader(rows: list[dict], listed: Listed,
             refused: Collection[str] = ()) -> list[dict]:
     """Entries that would cover several of them at once: the closest domain
     above two or more of one group. Not one under which another group has
-    names, nor one that would bring back what somebody has `refused`."""
+    names, nor one that would bring back what somebody has `refused`. The
+    ones that cover a whole site are the last: they cover the most."""
     of: dict[tuple[str, str], list[str]] = defaultdict(list)
     for r in rows:
         if len(r["groups"]) == 1:
@@ -228,7 +244,8 @@ def broader(rows: list[dict], listed: Listed,
             continue
         out.append({"name": above, "group": group,
                     "covers": sorted(names), "root": above == root})
-    return sorted(out, key=lambda b: (-len(b["covers"]), b["name"]))
+    return sorted(out, key=lambda b: (b["root"], -len(b["covers"]),
+                                      b["name"]))
 
 
 def busy() -> bool:

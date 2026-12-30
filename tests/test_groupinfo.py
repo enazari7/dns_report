@@ -82,7 +82,8 @@ def listed_of(text, path):
     ("cdn.a.example", 100, MB, ("play", False)),            # many small ones
     ("candle.a.example", 10, 5 * MB, ("", False)),          # no "dl" of its own
     ("updated.a.example", 10, 5 * MB, ("", False)),
-    ("a.example", 0, 0, ("play", False)),                   # none worked
+    ("a.example", 0, 0, ("", False)),                       # none worked
+    ("a.example", 0, 90 * MB, ("", False)),
 ])
 def test_the_rule_and_its_limits(name, worked, down, want):
     assert parts.part(name, worked, down, 1, .25) == want
@@ -466,7 +467,7 @@ def test_the_export_and_the_import_are_written_down(box):
     assert [g["id"] for g in p["groups"]] == ["racer"]
     assert not box.store.audit_log(9, action="group:import")
     box.ask("/api/groups/import", text=text, stamp=p["stamp"])
-    box.ask("/api/groups/import", 400, text=text, stamp=p["stamp"])
+    box.ask("/api/groups/import", 409, text=text, stamp=p["stamp"])
     done, = box.store.audit_log(9, action="group:export")
     assert done["detail"] == "3 groups, 2 kinds, 2 names"
     no, yes = box.store.audit_log(9, action="group:import")
@@ -622,3 +623,155 @@ def test_the_command_does_the_same(cfg, tmp_path, capsys):
                 ("set", "racer", "--kind", "toy"),
                 ("import", cfg.domains), ("kind-remove", "x")):
         assert "nothing was changed" in run(*bad, code=2).err
+
+
+# --------------------------------------------------------------------------
+# 1.17.1: what a review of it found
+# --------------------------------------------------------------------------
+
+def test_a_damaged_file_is_not_exported_as_an_empty_one(box, capsys):
+    """Whoever kept that as a copy would have had nothing."""
+    box.ask("/api/groups/say", groups=["racer"], pin=True)
+    text = box.post("/api/groups/export", headers=box.h, json={}).text
+    with open(box.about.file.path, "w") as fh:
+        fh.write('{"kinds": ')
+    os.utime(box.about.file.path, ns=(1, 1))
+    for path, body in (("export", {}), ("import/preview", {"text": text})):
+        said = box.ask(f"/api/groups/{path}", 400, **body)["detail"]["en"]
+        assert "cannot be read" in said, path
+    capsys.readouterr()
+    for args in (["export", "-"], ["list"]):
+        assert cli.main(["-c", box.cfg.path, "groups", *args]) == 2
+        out = capsys.readouterr()
+        # A script that takes the output for the file gets none of it.
+        assert out.out == "" and "cannot be read" in out.err
+
+
+def test_a_file_that_could_not_be_looked_at_once_is_read_again(
+        own, monkeypatch):
+    own.about.say(["racer"], "admin", pin=True)
+    real = os.stat
+
+    def refuse(path, *a, **k):
+        if path == own.file.path:
+            raise PermissionError("not now")
+        return real(path, *a, **k)
+    with monkeypatch.context() as m:
+        m.setattr(os, "stat", refuse)
+        with pytest.raises(groupinfo.SettingsError):
+            own.file.sure()
+    assert own.file.sure()["groups"]["racer"]["pin"] is True
+
+
+def test_an_import_is_refused_if_the_list_or_the_text_is_another_one(box):
+    filled(box.about, box.dash.groups.listed)
+    text = box.post("/api/groups/export", headers=box.h, json={}).text
+    box.ask("/api/groups/say", groups=["films"], kind="")
+    p = box.ask("/api/groups/import/preview", text=text)
+    other = text.replace("Sims", "Sums")
+    box.ask("/api/groups/import", 409, text=other, stamp=p["stamp"])
+    with open(box.cfg.domains, "w") as fh:
+        fh.write(LIST.replace("@group films", "@group cinema"))
+    said = box.ask("/api/groups/import", 409, text=text, stamp=p["stamp"])
+    assert "since you looked" in said["detail"]["en"]
+    p = box.ask("/api/groups/import/preview", text=text)
+    assert p["left_out"]["groups"] == ["films"]
+    box.ask("/api/groups/import", text=text, stamp=p["stamp"])
+
+
+@pytest.mark.parametrize("change,to", [
+    ([("@group racer", "@group rally"), ("cars.example.net\n", "")], "rally"),
+    # Into one that was there: what is left of racer is no sign of that.
+    ([("@group racer", "@group shooter"), ("cars.example.net\n", "")], None),
+])
+def test_a_rename_beside_a_name_that_is_removed(own, tmp_path, change, to):
+    path = tmp_path / "d"
+    g = listed_of(LIST, path)
+    g.moved = own.about.moved
+    own.about.say(["racer"], "admin", pin=True, en="Fast Cars")
+    text = LIST
+    for a, b in change:
+        text = text.replace(a, b)
+    path.write_text(text)
+    g.take(dom.parse(str(path)))
+    said = own.about.said(g.names())["groups"]
+    assert {n: s["en"] for n, s in said.items()} == (
+        {to: "Fast Cars"} if to else {})
+
+
+def kinds_file(*kinds):
+    return json.dumps({
+        "format": "dns-report-groups", "version": 1, "groups": {},
+        "names": {}, "kinds": [dict(zip(
+            ("id", "en", "fa", "colour"), k, strict=True)) for k in kinds]})
+
+
+def taken(about, text):
+    p = about.preview(text, (), lambda n: None)
+    about.take(text, p["stamp"], (), lambda n: None, "me")
+    return [(k["id"], k["en"]) for k in about.said(())["kinds"]]
+
+
+def test_an_import_that_changes_the_names_of_two_kinds(own):
+    a, b = "own-0000000a", "own-0000000b"
+    assert taken(own.about, kinds_file((a, "One", "یک", 1),
+                                       (b, "Two", "دو", 2))) == [
+        (a, "One"), (b, "Two")]
+    assert taken(own.about, kinds_file((a, "Two", "دو", 1),
+                                       (b, "One", "یک", 2))) == [
+        (b, "One"), (a, "Two")]
+    # A new one with the name of one that the file calls something else now
+    # is a kind of its own, and not that one.
+    c = "own-0000000c"
+    assert taken(own.about, kinds_file(
+        (c, "One", "یک", 3), (b, "Three", "سه", 2))) == [
+        (c, "One"), (b, "Three"), (a, "Two")]
+    # Two that would be called the same are refused, and nothing is kept.
+    was = json.dumps(own.file.get())
+    with pytest.raises(groupinfo.Refused, match="There is a kind Two"):
+        own.about.preview(kinds_file((b, "Two", "چیز", 2)), (),
+                          lambda n: None)
+    assert json.dumps(own.file.get()) == was
+
+
+def test_names_that_look_the_same_are_the_same(own):
+    own.about.keep_kind(None, "Films", "فیلم‌ها", 1, "admin")
+    for en, fa in (("Clips", "فیلمها"), ("Fi\u200clms", "کلیپ")):
+        with pytest.raises(groupinfo.Refused, match="already"):
+            own.about.keep_kind(None, en, fa, 2, "admin")
+    own.about.keep_kind(None, "Books", "کتاب", 1, "admin")
+    with pytest.raises(groupinfo.Refused, match="already"):
+        own.about.keep_kind(None, "Texts", "\u0643تاب", 2, "admin")
+    # And one of letters that nobody sees is none.
+    for en, fa in (("\u200c", "نام"), ("Name", "\u200c\u200c")):
+        with pytest.raises(groupinfo.Refused):
+            own.about.keep_kind(None, en, fa, 2, "admin")
+    with pytest.raises(groupinfo.Refused):
+        own.about.say(["racer"], "admin", fa="\u200c")
+
+
+@pytest.mark.parametrize("key", ["-", "none", "__proto__", "own-1", "x" * 40])
+def test_a_kind_in_a_file_has_an_id_that_we_gave(own, key):
+    with pytest.raises(groupinfo.Refused):
+        own.about.preview(kinds_file((key, "One", "یک", 1)), (),
+                          lambda n: None)
+    assert taken(own.about, kinds_file(("streaming", "S", "پ", 1)))
+
+
+def test_a_name_that_is_too_long_is_not_kept_as_another_one(box):
+    box.ask("/api/groups/part", 400, part="play",
+            name=".".join(["a" * 49] * 5) + ".com.example")
+    assert box.about.parts() == {}
+    box.ask("/api/groups/say", 404, groups=["x" * 100_000], pin=True)
+    entry, = box.store.audit_log(9, action="group:say")
+    assert len(entry["target"]) <= 300
+    said = box.ask("/api/groups/say", 400, groups=["racer"] * 1001, pin=True)
+    assert "At most 1000" in said["detail"]["en"]
+
+
+def test_a_group_that_was_just_made_is_there_without_any_traffic(box):
+    """The list was only read again when the proxy had logged something."""
+    with open(box.cfg.domains, "a") as fh:
+        fh.write("# @group chess\nchess.example.com\n# @endgroup\n")
+    assert "chess" in box.get("/api/groups/said").json()["all"]
+    box.ask("/api/groups/say", groups=["chess"], pin=True)

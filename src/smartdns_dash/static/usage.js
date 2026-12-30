@@ -44,11 +44,12 @@ function drawUsage() {
   if (d.since && d.since > d.t0) said.push(t('uq.since', { t: shortTime(fullTime(d.since, false)) }));
   patch($('uqNote'), said.concat((d.notes || []).map(msg)).map((x) => `<p class="hint">${esc(x)}</p>`).join(''));
   const s = d.spread, per = ['minute', 'hour'].concat(UQ.hours > 24 ? ['day'] : []);
+  const over = { n: s.of - (s.others || 0), a: s.others };
   patch($('uqSpread'), !s.of ? stateHtml('empty', t('uq.none')) : `<table class="t uq-spread"><thead><tr><th></th>
     <th class="num">${t('uq.median')}</th><th class="num">${percent(95)}</th><th class="num">${percent(99)}</th><th class="num">${t('uq.most')}</th></tr></thead>
     <tbody>${per.map((p) => `<tr><td class="phrase">${UQ_PER[p].row()}</td>${['median', 'p95', 'p99', 'most'].map((k) =>
       `<td class="num">${num(s[p][k])}</td>`).join('')}</tr>`).join('')}</tbody></table>
-    <p class="hint">${esc(t(d.by_user ? 'uq.spreadUsers' : 'uq.spreadIps', { n: s.of }))}</p>`);
+    <p class="hint">${esc(!d.by_user ? t('uq.spreadIps', { n: s.of }) : s.others ? t('uq.spreadBoth', over) : t('uq.spreadUsers', over))}</p>`);
   const cols = uqCols();
   $('uqHead').innerHTML = `<tr><th>${t(d.by_user ? 'col.user' : 'col.client')}</th>${cols.map((c) =>
     `<th class="num" aria-sort="${UQ.sort === c ? (UQ.down ? 'descending' : 'ascending') : 'none'}"><button class="link uq-sort" data-uq-sort="${c}">${UQ_COL[c]()}${
@@ -56,7 +57,7 @@ function drawUsage() {
   const share = (n, r) => (n ? `${num(n)} <span class="meta">${pct(n / r.n)}</span>` : num(0));
   const cell = (c, r) => (c === 'failed' || c === 'nx' ? share(r[c], r)
       : c === 'n' ? num(r.n) : `<span title="${r[c + '_at'] ? esc(fullTime(r[c + '_at'], false).slice(0, c === 'day' ? 10 : 16)) : ''}">${num(r[c])}</span>`);
-  $('uqCount').textContent = t(d.by_user ? 'uq.countUsers' : 'uq.countIps', { n: d.found }) + (d.found > d.rows.length ? ' · ' + t('uq.first', { n: d.rows.length }) : '');
+  $('uqCount').textContent = t(d.by_user ? 'uq.countUsers' : 'uq.countIps', { n: d.found - (d.found_others || 0) }) + (d.found_others ? ` ${t('mm.others', { n: d.found_others })}` : '') + (d.found > d.rows.length ? ' · ' + t('uq.first', { n: d.rows.length }) : '');
   patch($('uqBody'), d.rows.map((r) => {
     const key = uqKey(r), open = UQ.open === key;
     return `<tr data-row-id="${esc(key)}"><td class="who-td"><div>${uqCell(r)} <button type="button" class="who-fold" data-uq-open="${esc(key)}" aria-expanded="${open}">${t('uq.over')}</button></div></td>

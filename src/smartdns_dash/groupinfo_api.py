@@ -20,7 +20,7 @@ import asyncio
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 
-from . import groupinfo
+from . import groupinfo, i18n
 from .bodylimit import body_of
 from .i18n import M
 from .settings_api import Guards, recorder, who_said
@@ -29,6 +29,9 @@ from .state import AppState
 
 NO_GROUP = M("There is no such group.", "چنین گروهی نیست.")
 MOST_AT_ONCE = 1000
+MOST_TARGET = 300               # of what was sent, in the audit log
+TOO_MANY = M(f"At most {MOST_AT_ONCE} groups at a time.",
+             f"هر بار حداکثر {i18n.fa(MOST_AT_ONCE)} گروه.")
 
 
 def register(app: FastAPI, state: AppState, guards: Guards,
@@ -46,10 +49,16 @@ def register(app: FastAPI, state: AppState, guards: Guards,
     def noted(entry, was: dict, now: dict, groups) -> None:
         entry.diff = "\n".join(groupinfo.lines(was, now, groups))
 
+    async def names_now() -> set[str]:
+        """Of the list as it is now: without traffic nobody else has read
+        it since it was changed."""
+        await asyncio.to_thread(state.regroup)
+        return state.groups.names()
+
     async def say(entry, groups: list[str], by: str, **what) -> None:
-        have = state.groups.names()
+        have = await names_now()
         groups = list(dict.fromkeys(dom.group_key(g) for g in groups))
-        entry.target = ", ".join(groups[:5]) + (
+        entry.target = ", ".join(groups[:5])[:MOST_TARGET] + (
             f" +{len(groups) - 5}" if len(groups) > 5 else "")
         if not groups or any(g not in have for g in groups):
             raise HTTPException(404, NO_GROUP)
@@ -62,7 +71,7 @@ def register(app: FastAPI, state: AppState, guards: Guards,
     async def api_groups_said(sess: dict = Depends(anybody)):
         """The Logs account's page writes groups, too: their names for
         people, and nothing else of them."""
-        names = state.groups.names()
+        names = await names_now()
         if (sess.get("r") or "operator") == "logs":
             said = await asyncio.to_thread(about.said, names)
             return {"v": state.said_version(), "kinds": [], "platforms": [],
@@ -110,7 +119,9 @@ def register(app: FastAPI, state: AppState, guards: Guards,
                                  en=str, fa=str)
             groups = body.get("groups") or []
             lists = [body.get(k) or () for k in ("platforms", "add", "drop")]
-            if len(groups) > MOST_AT_ONCE or not all(
+            if len(groups) > MOST_AT_ONCE:
+                raise HTTPException(400, TOO_MANY)
+            if not all(
                     isinstance(x, str) for x in (*groups, *sum(
                         map(list, lists), []))):
                 raise HTTPException(400, NO_GROUP)
@@ -149,7 +160,8 @@ def register(app: FastAPI, state: AppState, guards: Guards,
             gone, was, now = await asyncio.to_thread(
                 about.drop_kind, body.get("id") or "")
             entry.target = was["own_kinds"][body["id"]]["en"]
-            gone = [g for g in gone if g in state.groups.names()]
+            have = state.groups.names()
+            gone = [g for g in gone if g in have]
             entry.detail = f"{len(gone)} groups are not said yet again"
             noted(entry, was, now, gone)
             state.first.clear()
@@ -161,12 +173,13 @@ def register(app: FastAPI, state: AppState, guards: Guards,
         """`part` "download" or "play"; "": as its numbers say."""
         async with recorded(request, sess, "group:part") as entry:
             body = await body_of(request, name=str, part=str)
-            entry.target = (body.get("name") or "")[:253]
+            name = body.get("name") or ""
+            entry.target = name[:MOST_TARGET]
             part = body.get("part") or ""
             entry.detail = {"download": "always a download",
                             "play": "always play"}.get(
                                 part, "as its numbers say")
-            await asyncio.to_thread(about.put_name, entry.target, part,
+            await asyncio.to_thread(about.put_name, name, part,
                                     entry.actor, state.groups.listed)
         return {"ok": True}
 
@@ -175,7 +188,7 @@ def register(app: FastAPI, state: AppState, guards: Guards,
                                 sess: dict = Depends(operator)):
         async with recorded(request, sess, "group:export") as entry:
             got = await asyncio.to_thread(
-                about.export, state.groups.names(), state.groups.listed)
+                about.export, await names_now(), state.groups.listed)
             entry.detail = (f"{len(got['groups'])} groups, "
                             f"{len(got['kinds'])} kinds, "
                             f"{len(got['names'])} names")
@@ -190,8 +203,8 @@ def register(app: FastAPI, state: AppState, guards: Guards,
                             only_refusals=True):
             body = await body_of(request, text=str)
             return await asyncio.to_thread(
-                about.preview, body.get("text") or "", state.groups.names(),
-                state.groups.listed)
+                about.preview, body.get("text") or "", await names_now(),
+                state.groups.listed, state.groups.version)
 
     @app.post("/api/groups/import")
     async def api_groups_import(request: Request,
@@ -199,10 +212,14 @@ def register(app: FastAPI, state: AppState, guards: Guards,
         """`stamp`: the preview's."""
         async with recorded(request, sess, "group:import") as entry:
             body = await body_of(request, text=str, stamp=str)
-            names = state.groups.names()
-            left, was, now = await asyncio.to_thread(
-                about.take, body.get("text") or "", body.get("stamp") or "",
-                names, state.groups.listed, entry.actor)
+            names = await names_now()
+            try:
+                left, was, now = await asyncio.to_thread(
+                    about.take, body.get("text") or "",
+                    body.get("stamp") or "", names, state.groups.listed,
+                    entry.actor, state.groups.version)
+            except groupinfo.Changed as exc:
+                raise HTTPException(409, exc.msg) from None
             noted(entry, was, now, names)
             entry.detail = "left out: " + (", ".join(
                 left["groups"] + left["names"]) or "nothing")

@@ -27,6 +27,7 @@ NO_HISTORY = M("The history of this server cannot be read now, or is "
                "switched off.",
                "تاریخچهٔ این سرور الان خوانده نمی‌شود یا خاموش است.")
 NO_WINDOW = M("No such window.", "چنین بازه‌ای نیست.")
+NO_GROUP = M("There is no such group.", "چنین گروهی نیست.")
 
 
 def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
@@ -49,11 +50,16 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
         return groupuse.judge(cfg.groups_download_mb, cfg.groups_play_mb,
                               dict(key[1]))
 
+    def known(hours: int, group: str = "") -> None:
+        """Before anything waits, or is worked out, for it."""
+        if hours not in groupuse.WINDOWS:
+            raise HTTPException(400, NO_WINDOW)
+        if group and group not in state.groups.names():
+            raise HTTPException(404, NO_GROUP)
+
     def from_history(hours: int, make: Callable) -> Callable:
         def work(cancelled: Callable[[], bool]) -> dict:
             now = time.time()
-            if hours not in groupuse.WINDOWS:
-                raise HTTPException(400, NO_WINDOW)
             try:
                 return {**make(now - hours * 3600, now, cancelled), "ts": now}
             except Stopped:
@@ -64,6 +70,7 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
 
     @app.get("/api/groups/use")
     async def api_groups_use(hours: int = 24, sess: dict = Depends(session)):
+        known(hours)
         key = the_list()
 
         def make(t0: float, now: float, cancelled) -> dict:
@@ -75,9 +82,10 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
         got = await quiet.get(("groups", hours, key),
                               from_history(hours, make))
         # Who said it is one, a moment ago: not kept with the numbers.
+        have = state.groups.names()
         return await asyncio.to_thread(guards.shown, sess, "groups", {
             **got, "kinds": {g: k for g, k in state.choices.kinds().items()
-                             if g in state.groups.names()},
+                             if g in have},
             "limits": {"download_mb": cfg.groups_download_mb,
                        "play_mb": cfg.groups_play_mb},
             "users": cfg.activity_enabled})
@@ -85,8 +93,7 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
     @app.get("/api/groups/users")
     async def api_groups_users(hours: int = 24,
                                sess: dict = Depends(session)):
-        if hours not in groupuse.WINDOWS:
-            raise HTTPException(400, NO_WINDOW)
+        known(hours)
         whom, key = names_api.whom(names, role_of(sess)), the_list()
         asked = hours
         hours = min(hours, groupuse.USERS_HOURS)
@@ -117,6 +124,7 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
                               sess: dict = Depends(session)):
         """"": the names without a group. The users are of the last 24 hours
         at most."""
+        known(hours, group)
         whom, key = names_api.whom(names, role_of(sess)), the_list()
         lately = min(hours, groupuse.BIGGEST_HOURS)
 

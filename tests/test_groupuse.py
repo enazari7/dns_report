@@ -3,12 +3,16 @@ domain list, who used it, and what kind of thing it is."""
 
 from __future__ import annotations
 
+import asyncio
 import os
+import sqlite3
+import threading
 import time
 
 import pytest
+from fastapi import HTTPException
 
-from smartdns_dash import choices, games, groupuse
+from smartdns_dash import choices, games, groupuse, usage_api
 from smartdns_dash.activity import store as log
 from smartdns_dash.sources import domains as dom
 from smartdns_dash.store import Store
@@ -70,6 +74,7 @@ def test_each_groups_data_names_and_users(used, as_role):
     # ali has two addresses, sara only asked for a name of racer.
     assert c.get("/api/groups/users?hours=6").json() == {
         "groups": {"racer": 2, "shop": 1, "": 1}, "all": 2, "unsure": 0,
+        "others": {"groups": {}, "names": {}, "all": 0},
         "names": {}, "hours": 6, "by_user": True}
     one = c.get("/api/groups/open?group=racer&hours=6").json()
     assert [(n["sni"], n["from_origin"]) for n in one["names"]] == [
@@ -127,7 +132,8 @@ def test_an_address_that_changes_hands_is_each_ones_in_its_own_hours(
     whom = names_api.whom_known(used.names)
     got = groupuse.users(base, h, h + 86400, g.listed, whom)
     assert got == {"groups": {"racer": 2, "shop": 1}, "all": 2, "unsure": 0,
-                   "names": {}}
+                   "names": {}, "others": {"groups": {}, "names": {},
+                                           "all": 0}}
     assert groupuse.users(base, h + 3 * 3600, h + 6 * 3600, g.listed, whom
                           )["groups"] == {"shop": 1}
     top = groupuse.biggest(base, h, h + 86400, "racer", g.listed, whom)
@@ -200,3 +206,92 @@ def test_the_kinds_stay_out_of_the_way_of_a_damaged_file(tmp_path):
         fh.write("x")
     os.utime(own.file.path, (time.time() + 5,) * 2)
     assert own.kinds() == {"shop": "other"}     # as it was read last
+
+
+# --------------------------------------------------------------------------
+# 1.17.1
+# --------------------------------------------------------------------------
+
+def test_an_address_that_nobody_is_known_for_is_no_user(used, as_role):
+    """A week of changing addresses made many "users" of one."""
+    D = "198.51.100.77"
+    used.log((used.t, D, "a.racer.example.com", 50),
+             (used.t, D, "loose.example.com", 50))
+    c = as_role("operator")
+    c.dash.cfg.activity_enabled = True
+    c.dash.groups.take(dom.parse(used.cfg.domains))
+    got = c.get("/api/groups/users?hours=6").json()
+    assert (got["groups"], got["all"]) == (
+        {"racer": 2, "shop": 1, "": 1}, 2)
+    assert got["others"] == {"groups": {"racer": 1, "": 1}, "all": 1,
+                             "names": {}}
+    # Where addresses are counted there is nobody apart.
+    with used.names.file.changing() as d:
+        d["names"]["viewers"] = False
+    v = as_role("viewer").get("/api/groups/users?hours=6").json()
+    assert (v["groups"]["racer"], v["others"]["all"]) == (4, 0)
+
+
+@pytest.mark.parametrize("table", ["seen", "name", "conn", "blob"])
+def test_a_damaged_day_is_left_out_and_not_the_others(used, as_role, table):
+    """What is damaged is found while it is read: that made it an error of
+    the whole page."""
+    day = 86400
+    used.log((used.t - day, A, "a.racer.example.com", 100))
+    base = used.cfg.activity_dir
+    path = log.hot_path(base, log.day_of(used.t - day))
+    db = sqlite3.connect(path)
+    if table == "blob":
+        db.execute("UPDATE conn SET rows = x'00112233'")
+        db.commit()
+    page, = db.execute("SELECT rootpage FROM sqlite_master WHERE name = ?",
+                       ("conn" if table == "blob" else table,)).fetchone()
+    size, = db.execute("PRAGMA page_size").fetchone()
+    db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    db.close()
+    if table != "blob":
+        with open(path, "r+b") as fh:
+            fh.seek((page - 1) * size)
+            fh.write(b"\xff" * size)
+    c = as_role("operator")
+    c.dash.cfg.activity_enabled = True
+    c.dash.groups.take(dom.parse(used.cfg.domains))
+    got = c.get("/api/groups/users?hours=168")
+    assert got.status_code == 200, got.text
+    assert got.json()["groups"]["shop"] == 1
+    one = c.get("/api/groups/open?group=racer&hours=24")
+    assert one.status_code == 200, one.text
+    assert "ali" in {u.get("user") for u in one.json()["users"]}
+
+
+def test_what_is_not_there_is_refused_before_it_waits(used, as_role):
+    """Each invented group was a whole reading of the history, one after
+    the other, before everybody else's question."""
+    c = as_role("viewer")
+    c.dash.groups.take(dom.parse(used.cfg.domains))
+    was = c.get("/api/groups/use?hours=6").json()
+    for path, code in (("open?group=nobody&hours=6", 404),
+                       ("open?group=racer&hours=5", 400),
+                       ("use?hours=5", 400), ("users?hours=0", 400)):
+        assert c.get(f"/api/groups/{path}").status_code == code, path
+    # And the answer that was kept is still that one.
+    assert c.get("/api/groups/use?hours=6").json()["ts"] == was["ts"]
+
+
+def test_only_so_many_wait_for_the_heavy_readings():
+    async def go():
+        quiet, free = usage_api.Quiet(), threading.Event()
+        turns = [asyncio.create_task(quiet.get(i, lambda late: free.wait(20)))
+                 for i in range(usage_api.MOST_WAITING)]
+        await asyncio.sleep(0)
+        try:
+            with pytest.raises(HTTPException) as no:
+                await asyncio.wait_for(quiet.get("one more", lambda late: 1),
+                                       2)
+        finally:
+            free.set()
+        assert no.value.status_code == 503
+        assert all(await asyncio.gather(*turns))
+        assert await quiet.get("one more", lambda late: 7) == 7
+        quiet.stop()
+    asyncio.run(go())

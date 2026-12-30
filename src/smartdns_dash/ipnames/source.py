@@ -438,10 +438,21 @@ class Names:
         total, page_no, seen, moved = None, 1, 0, False
         # `twice`: the same row twice on one page. One answer is of one
         # moment, so the other system has it twice, and none is missing; on
-        # two pages it may stand for one that slipped through.
-        twice = unfit = ended = 0
+        # two pages it may stand for one that slipped through. Its total may
+        # count such a row once or twice. If once, the last ones are on a
+        # page that the total does not ask for, and what it says of there
+        # being more may come from that total. So one more page is read:
+        # only if that brings nothing new, the total counts rows.
+        twice = unfit = ended = n = 0
+        fits = whole = False
         while True:
-            page = source.current(page_no, MORE_ROWS)
+            try:
+                page = source.current(page_no, MORE_ROWS)
+            except Trouble as exc:
+                if fits and page.more is False and exc.kind == "answer":
+                    whole = True        # there is no such page, as it said
+                    break
+                raise
             self._still(it)
             w.put(page.rows, reading=reading)
             seen += len(page.rows) + page.skipped
@@ -457,13 +468,16 @@ class Names:
                     f"More than {MOST_LISTED} are not read.",
                     f"می‌گوید {i18n.fa(total)} تخصیص باز است. بیشتر از "
                     f"{i18n.fa(MOST_LISTED)} خوانده نمی‌شود.")
+            before, n = n, w.listed(reading)
+            whole = n == total or fits and n == before
+            fits = n + twice == total == seen
             # As many pages as the total needs, however full each one is.
-            if (not page.rows and not page.skipped) or seen >= total or \
-                    page_no > math.ceil(total / 100) + 1:
+            if whole or (not page.rows and not page.skipped) or \
+                    page_no > math.ceil(total / 100) + 1 or \
+                    seen >= total and (not twice or n == before):
                 break
             page_no += 1
-        n = w.listed(reading)
-        if not (moved or unfit or ended) and n + twice == total:
+        if whole and not (moved or unfit or ended):
             return n, None
         en, fa = "", ""
         if unfit:

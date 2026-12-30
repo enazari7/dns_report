@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import sys
 import threading
 from collections.abc import Callable, Iterator
 from typing import Any
@@ -69,7 +70,7 @@ class KeptFile:
         try:
             stamp = self._look()
         except OSError as exc:
-            self.trouble = str(exc)
+            self.trouble, self._stamp = str(exc), ()    # read when it can be
             return self._data or self.empty()
         if stamp == self._stamp:
             return self._data
@@ -81,10 +82,18 @@ class KeptFile:
                     AttributeError) as exc:
                 self.trouble = f"{type(exc).__name__}: {exc}"
                 print(f"WARNING: {self.path} cannot be read: "
-                      f"{self.trouble}", flush=True)
+                      f"{self.trouble}", file=sys.stderr, flush=True)
                 self._data = self._data or self.empty()
             self._stamp = stamp
             return self._data
+
+    def sure(self) -> dict:
+        """The same, for who goes on to say that this is all there is. Not
+        what stands for a file that cannot be read."""
+        got = self.get()
+        if self.trouble:
+            raise Unreadable(self.path, self.trouble)
+        return got
 
     def stamp(self) -> str:
         """Another one when the file is another one."""

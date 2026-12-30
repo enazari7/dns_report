@@ -4,7 +4,9 @@ suggested, why, and that nothing is added by it."""
 from __future__ import annotations
 
 import contextlib
+import json
 import os
+import sqlite3
 import time
 
 import pytest
@@ -229,3 +231,67 @@ def test_a_damaged_result_is_none(asked):
         with open(path, "w") as fh:
             fh.write(text)
         assert missing.kept(asked.cfg.activity_dir) is None
+
+
+# --------------------------------------------------------------------------
+# 1.17.1
+# --------------------------------------------------------------------------
+
+def test_users_and_unknown_addresses_are_two_numbers(asked, as_role):
+    w = log.Writer(asked.cfg.activity_dir)
+    for i in range(20, 25):
+        w.add_dns(asked.now - DAY, f"198.51.100.{i}", STATS, 1, 0, False)
+    w.flush()
+    w.close()
+    c = as_role("operator")
+    c.dash.cfg.activity_enabled = True
+    got = c.ask("/api/missing/look")
+    assert got["apart"] is True
+    assert [(r["name"], r["users"], r["others"]) for r in got["names"]][:2] \
+        == [(STATS, 2, 5), (LOGIN, 3, 0)]       # the most asked for it
+    # What was looked at before the update has one number for both.
+    path = os.path.join(asked.cfg.activity_dir, missing.FILE)
+    with open(path) as fh:
+        kept = json.load(fh)
+    for r in kept["names"]:
+        r["users"] += r.pop("others")
+    with open(path, "w") as fh:
+        json.dump(kept, fh)
+    old = c.get("/api/missing").json()
+    assert (old["apart"], old["names"][0]["users"]) == (False, 7)
+
+
+def test_an_entry_for_a_whole_site_is_the_last(asked, tmp_path):
+    path = tmp_path / "list"
+    path.write_text("# @group a\nx.big.example\n# @endgroup\n"
+                    "# @group b\np.q.small.example\n# @endgroup\n")
+    listed = missing.Listed(dom.parse(str(path)))
+    rows = [{"name": f"{x}.big.example", "groups": ["a"]} for x in "abcde"] + [
+        {"name": f"{x}.q.small.example", "groups": ["b"]} for x in "ab"]
+    assert [(b["name"], b["root"]) for b in missing.broader(rows, listed)] \
+        == [("q.small.example", False), ("big.example", True)]
+
+
+def test_a_damaged_day_does_not_stop_the_look(asked):
+    path = log.hot_path(asked.cfg.activity_dir, log.day_of(asked.now - 2 * DAY))
+    if not os.path.exists(path):
+        w = log.Writer(asked.cfg.activity_dir)
+        w.add_dns(asked.now - 2 * DAY, "198.51.100.1", LOGIN, 1, 0, False)
+        w.flush()
+        w.close()
+    db = sqlite3.connect(path)
+    page, = db.execute("SELECT rootpage FROM sqlite_master "
+                       "WHERE name = 'seen'").fetchone()
+    size, = db.execute("PRAGMA page_size").fetchone()
+    db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    db.close()
+    with open(path, "r+b") as fh:
+        fh.seek((page - 1) * size)
+        fh.write(b"\xff" * size)
+
+    @contextlib.contextmanager
+    def whom(t0, t1):
+        yield lambda ip, a, b: ("user", ip)
+    got = missing.look(asked.cfg.activity_dir, asked.now,
+                       dom.parse(asked.path), whom)
+    assert got["names"][0]["name"] == LOGIN

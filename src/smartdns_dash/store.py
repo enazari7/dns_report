@@ -583,6 +583,24 @@ class Store:
             yield lambda sql, params=(): [dict(r) for r in each(sql, params)]
 
     @contextlib.contextmanager
+    def aside(self) -> Iterator[Read]:
+        """_read() on a connection of its own, for what takes seconds: what
+        is quick, and the alert rules, do not wait for it."""
+        with contextlib.ExitStack() as stack:
+            try:
+                read = stack.enter_context(self.reading())
+            except Unreadable:
+                yield self._read
+                return
+
+            def each(sql: str, params: tuple = ()) -> list[dict]:
+                try:
+                    return read(sql, params)
+                except Unreadable:
+                    return []
+            yield each
+
+    @contextlib.contextmanager
     def _question(self, stop: Callable[[], bool]
                   ) -> Iterator[Callable[..., Iterator[sqlite3.Row]]]:
         """reading(), one row after the other."""
@@ -1550,18 +1568,20 @@ class Store:
             (READ_BACK, json.dumps({k: have[k] for k in keep})))
 
     def traffic_series(self, hours: float = 6, client_ip: str = "",
-                       buckets: int = 0) -> list[dict]:
+                       buckets: int = 0, read: Read | None = None
+                       ) -> list[dict]:
         """Totals per bucket over a window, optionally for one client."""
         since = int((time.time() - hours * 3600) // BUCKET_SECONDS
                     * BUCKET_SECONDS)
+        read = read or self._read
         if client_ip:
-            rows = self._read(
+            rows = read(
                 "SELECT bucket, conns, problems, from_origin, to_origin, "
                 "unused "
                 "FROM traffic WHERE bucket >= ? AND client_ip = ? "
                 "ORDER BY bucket", (since, client_ip))
         else:
-            rows = self._read(
+            rows = read(
                 "SELECT bucket, SUM(conns) AS conns, SUM(problems) AS problems,"
                 " SUM(from_origin) AS from_origin, SUM(to_origin) AS to_origin,"
                 " SUM(unused) AS unused "
@@ -1569,10 +1589,11 @@ class Store:
                 "ORDER BY bucket", (since,))
         return rows
 
-    def top_talkers(self, hours: float = 6, limit: int = 15) -> list[dict]:
+    def top_talkers(self, hours: float = 6, limit: int = 15,
+                    read: Read | None = None) -> list[dict]:
         since = int((time.time() - hours * 3600) // BUCKET_SECONDS
                     * BUCKET_SECONDS)
-        return self._read(
+        return (read or self._read)(
             "SELECT client_ip, SUM(conns) AS conns, SUM(problems) AS problems, "
             "SUM(from_origin) AS from_origin, SUM(to_origin) AS to_origin, "
             "MAX(bucket) AS last_bucket "
@@ -1675,10 +1696,11 @@ class Store:
             lambda e: (changed_at(e), e["id"]) > (since, first), True),
             key=lambda e: (changed_at(e), e["id"]))[:int(limit)])
 
-    def top_snis(self, hours: float = 6, limit: int = 15) -> list[dict]:
+    def top_snis(self, hours: float = 6, limit: int = 15,
+                 read: Read | None = None) -> list[dict]:
         since = int((time.time() - hours * 3600) // BUCKET_SECONDS
                     * BUCKET_SECONDS)
-        return self._read(
+        return (read or self._read)(
             "SELECT sni, SUM(conns) AS conns, SUM(problems) AS problems, "
             "SUM(from_origin) AS from_origin, SUM(to_origin) AS to_origin "
             "FROM sni_traffic WHERE bucket >= ? GROUP BY sni "
@@ -1693,7 +1715,8 @@ class Store:
                 if names else ""), names
 
     def problem_rate(self, minutes: float = 15,
-                     without: Iterable[str] = (), ago: int = 0) -> dict:
+                     without: Iterable[str] = (), ago: int = 0,
+                     read: Read | None = None) -> dict:
         """Share of connections flagged as a problem in the recent window.
         Used by the alert rules. `unused`: beside `conns`, not of them.
         `without`: these names count in neither. `ago`: as it was so many
@@ -1709,14 +1732,15 @@ class Store:
             share = (f" * CASE bucket WHEN {last} THEN "
                      f"{(now - last) / BUCKET_SECONDS:.4f} ELSE 1 END")
             span, when = (since, last), "bucket >= ? AND bucket <= ?"
-        rows = self._read(
+        read = read or self._read
+        rows = read(
             f"SELECT SUM(conns{share}) AS conns, SUM(problems{share}) AS "
             f"problems, SUM(unused{share}) AS unused FROM traffic "
             f"WHERE {when}", span)
         got = {k: round(v or 0) for k, v in rows[0].items()} if rows else {}
         conns, problems = got.get("conns") or 0, got.get("problems") or 0
         if names := tuple(without):
-            less = self._read(
+            less = read(
                 f"SELECT SUM(conns{share}) AS conns, SUM(problems{share}) AS "
                 f"problems FROM sni_traffic WHERE {when} AND sni IN "
                 f"({','.join('?' * len(names))})", (*span, *names))

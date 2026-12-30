@@ -573,6 +573,70 @@ def test_a_row_that_the_list_has_twice_makes_it_no_less_whole(names, panel):
     assert said["note"] == "partly" and "are 2, and 1" in said["why"]["en"]
 
 
+def closed(names):
+    with sqlite3.connect(names.table.path) as db:
+        return [n for n, in db.execute(
+            "SELECT name FROM spans JOIN users ON users.id = user "
+            "WHERE end IS NOT NULL ORDER BY name")]
+
+
+@pytest.mark.parametrize("more", ["by the rows", "by the total", None])
+@pytest.mark.parametrize("per_page,rows", [(5000, 4), (2, 4), (3, 6)])
+def test_a_total_that_counts_a_double_row_once(
+        names, panel, monkeypatch, more, per_page, rows):
+    """The last rows are then on a page that the total does not ask for:
+    without them an assignment that is open was closed."""
+    for i in range(rows):
+        panel.give(f"198.51.100.{100 + i}", f"u{i}", T0 - 7200)
+    names.go()
+    say, total = panel.say, [rows]
+
+    def once(what, status=200):
+        if "total" in what:
+            what = {**what, "total": total[0]}
+            if more == "by the total":
+                what["has_more"] = what["page"] * per_page < total[0]
+            elif more is None:
+                del what["has_more"]
+        return say(what, status)
+    monkeypatch.setattr(panel, "say", once)
+    panel.listed = [panel.log[0], *panel.log]
+    panel.per_page = per_page
+    names.go(T0 + 1800)
+    assert (names.view()["list"]["note"], closed(names)) == ("", [])
+    # One has ended and nobody said so: the list does.
+    panel.listed = [panel.log[0], *panel.log[:-1]]
+    total[0] -= 1
+    names.go(T0 + 3600)
+    assert (names.view()["list"]["note"], closed(names)) == (
+        "", [f"u{rows - 1}"])
+
+
+@pytest.mark.parametrize("after", ["nothing", "the last again", "no such page"])
+def test_a_total_that_counts_rows_is_still_whole(
+        names, panel, monkeypatch, after):
+    """The page after the last one, however the other system answers it."""
+    for i in range(4):
+        panel.give(f"198.51.100.{100 + i}", f"u{i}", T0 - 7200)
+    names.go()
+    rows = [panel.log[0], *panel.log[:3]]
+    real = panel.ask
+
+    def ask(method, url, headers, **more):
+        if "/current" in url:
+            page = int(re.search(r"\bpage=(\d+)", url)[1])
+            if page > 1 and after == "no such page":
+                return panel.say({"error": "no such page"}, 404)
+            return panel.say({
+                "items": rows if page == 1 or after == "the last again"
+                else [], "total": 4, "page": page, "per_page": 100,
+                "total_pages": 1, "has_more": False})
+        return real(method, url, headers, **more)
+    monkeypatch.setattr(names, "_ask", ask)
+    names.go(T0 + 1800)
+    assert (names.view()["list"]["note"], closed(names)) == ("", ["u3"])
+
+
 def test_a_start_of_the_service_does_not_ask_for_the_list_sooner(
         cfg, names, panel):
     """An update restarts it: what was read last, and how it came, is

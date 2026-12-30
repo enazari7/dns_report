@@ -33,7 +33,7 @@ function gmOrder(g) {
 /** Under a tile: what its test says, or that only one is hit, or what kind of
  *  thing it is; and its platforms. */
 function gmUnder(x, users) {
-  const line = gtTile(x.group) || (x.level === 'one' ? `<span class="gt-line">${esc(t(users ? 'gm.oneUser' : 'gm.oneAddress'))}</span>`
+  const line = gtTile(x.group) || (x.level === 'one' ? `<span class="gt-line">${esc(x.failed_users === 1 ? t(users ? 'gm.oneUser' : 'gm.oneAddress') : t('gm.onlyFew', { u: gmUsers(x.failed_users, users) }))}</span>`
     : x.kind && x.kind !== 'game' ? `<span class="gt-line">${esc(guKindWord(x.kind))}</span>` : '');
   return line + (saidOf(x.group).platforms.length ? `<span class="gt-line">${platTags(x.group)}</span>` : '');
 }
@@ -77,7 +77,7 @@ function drawGame() {
   const more = (n, cols) => (n ? `<tr><td colspan="${cols}" class="meta">${esc(t('gm.andMore', { n }))}</td></tr>` : '');
   patch(el, `${head}<div class="game-parts">
     <div><h4>${t('gm.names')}</h4><table class="t"><tbody>${GM.names.map((r) => `<tr data-row-id="${esc(r.sni)}">
-      <td class="name"><button class="link mono" data-game-name="${esc(r.sni)}" title="${esc(t('ov.seeInFeed'))}">${esc(r.sni)}</button></td>
+      <td class="name"><button class="link mono" data-game-name="${esc(r.sni)}" title="${esc(t('ov.seeInFeed'))}">${nameCell(r.sni)}</button></td>
       <td class="num">${esc(t('ov.failedOf', { p: r.problems, c: r.conns }))}</td></tr>`).join('') + more(GM.names_more, 2)
       || emptyRow(2, t('gm.noFail', { m: OV.window_minutes }))}</tbody></table></div>
     <div><h4>${whoFirst() ? t('gm.usersHit') : t('gm.addressesHit')}</h4><table class="t"><tbody>${GM.clients.map((r) => `<tr data-row-id="${esc(r.client_ip)}">

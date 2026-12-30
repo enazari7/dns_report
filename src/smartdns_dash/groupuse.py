@@ -15,6 +15,7 @@ at the lowest priority (usage_api.Quiet).
 
 from __future__ import annotations
 
+import contextlib
 import sqlite3
 import zlib
 from collections.abc import Callable, Iterable, Iterator
@@ -224,6 +225,8 @@ def users(base: str, t0: int, t1: int, group_of: Of,
           also: Iterable[str] = ()) -> dict:
     """{"groups": {group: how many users, or addresses}, "all": of any,
     "names": the same of each of the names in `also`,
+    "others": the same three of the addresses that nobody is known for,
+    where users are counted: one user may have had many of them,
     "unsure": addresses in some hours of which nobody can say whose}. Of the
     whole hours that the window touches: the log keeps which hours an address
     used a name in."""
@@ -232,40 +235,54 @@ def users(base: str, t0: int, t1: int, group_of: Of,
     of_name: dict[str, bytearray] = {n: bytearray() for n in also}
     unsure: set[str] = set()
     for d in _days(base, t0, t1, whom, cancelled):
-        whose: dict[int, list[tuple[int, int]]] = {}
-        for ip in d.ips:                # each once: a name has thousands
-            whose[ip] = [(mask, -1 if who == UNSURE else at.setdefault(
-                who, len(at))) for mask, who in d.parts(ip)]
-            if not len(whose) % 1000 and cancelled():
-                break
-        wanted = {i: of_name[n] for n in of_name for i, in d.db.execute(
-            "SELECT id FROM name WHERE name = ?", (n,))}
-        # A download may be on the list no more.
-        for nid, group in {**dict.fromkeys(wanted), **d.names(group_of)
-                           }.items():
-            if cancelled():
-                break
-            into = [marks.setdefault(group, bytearray())] \
-                if group is not None else []
-            if nid in wanted:
-                into.append(wanted[nid])
-            for m in into:
-                m.extend(bytes(len(at) - len(m)))
-            for ip, hours in d.db.execute(
-                    "SELECT ip, hours FROM seen WHERE name = ?", (nid,)):
-                for mask, i in whose.get(ip, ()):
-                    if hours & mask:
-                        if i < 0:
-                            unsure.add(d.ips[ip])
-                        else:
-                            for m in into:
-                                m[i] = 1
-    anybody = 0                         # a bit pattern of all of them
-    for m in marks.values():
-        anybody |= int.from_bytes(m, "little")
-    return {"groups": {g: m.count(1) for g, m in marks.items() if 1 in m},
-            "names": {n: m.count(1) for n, m in of_name.items()},
-            "all": anybody.bit_count(), "unsure": len(unsure)}
+        with contextlib.suppress(*log.ERRORS):    # damaged
+            whose: dict[int, list[tuple[int, int]]] = {}
+            for ip in d.ips:                # each once: a name has thousands
+                whose[ip] = [(mask, -1 if who == UNSURE else at.setdefault(
+                    who, len(at))) for mask, who in d.parts(ip)]
+                if not len(whose) % 1000 and cancelled():
+                    break
+            wanted = {i: of_name[n] for n in of_name for i, in d.db.execute(
+                "SELECT id FROM name WHERE name = ?", (n,))}
+            # A download may be on the list no more.
+            for nid, group in {**dict.fromkeys(wanted), **d.names(group_of)
+                               }.items():
+                if cancelled():
+                    break
+                into = [marks.setdefault(group, bytearray())] \
+                    if group is not None else []
+                if nid in wanted:
+                    into.append(wanted[nid])
+                for m in into:
+                    m.extend(bytes(len(at) - len(m)))
+                for ip, hours in d.db.execute(
+                        "SELECT ip, hours FROM seen WHERE name = ?", (nid,)):
+                    for mask, i in whose.get(ip, ()):
+                        if hours & mask:
+                            if i < 0:
+                                unsure.add(d.ips[ip])
+                            else:
+                                for m in into:
+                                    m[i] = 1
+    # Bit patterns: who is meant, and of each group and name who used it.
+    meant = {True: int.from_bytes(bytes(
+        whom is None or kind == "user" for kind, _ in at), "little"),
+        False: int.from_bytes(bytes(
+            whom is not None and kind != "user" for kind, _ in at), "little")}
+    of_groups = {g: int.from_bytes(m, "little") for g, m in marks.items()}
+    of_names = {n: int.from_bytes(m, "little") for n, m in of_name.items()}
+    anybody = 0
+    for used in of_groups.values():
+        anybody |= used
+
+    def count(them: int) -> dict:
+        return {"groups": {g: n for g, used in of_groups.items()
+                           if (n := (used & them).bit_count())},
+                "names": {n: (used & them).bit_count()
+                          for n, used in of_names.items()},
+                "all": (anybody & them).bit_count()}
+    return {**count(meant[True]), "others": count(meant[False]),
+            "unsure": len(unsure)}
 
 
 def biggest(base: str, t0: int, t1: int, group: str, group_of: Of,
@@ -275,30 +292,31 @@ def biggest(base: str, t0: int, t1: int, group: str, group_of: Of,
     of: dict[tuple[str, str], list[int]] = {}
     size, unpack = log.CONN_ROW.size, log.CONN_ROW.iter_unpack
     for d in _days(base, t0, t1, whom, cancelled):
-        ids = {i for i, g in d.names(group_of).items() if g == group}
-        ips = {ip for i in ids for ip, in d.db.execute(
-            "SELECT ip FROM seen WHERE name = ?", (i,))}
-        for ip, hour, blob in d.db.execute(
-                "SELECT ip, hour, rows FROM conn WHERE hour BETWEEN ? AND ?",
-                (d.first, d.last)):
-            if ip not in ips:
-                continue
-            if cancelled():
-                break
-            raw = zlib.decompress(blob)
-            conns = down = up = 0
-            least = d.t0 - hour * HOUR
-            for sec, sni, got, sent, _, _ in unpack(
-                    raw[:len(raw) // size * size]):
-                if sni in ids and sec >= least:
-                    conns += 1
-                    down += got
-                    up += sent
-            if conns:
-                t = of.setdefault(d.whose(ip, hour), [0, 0, 0])
-                t[0] += conns
-                t[1] += down
-                t[2] += up
+        with contextlib.suppress(*log.ERRORS):    # damaged
+            ids = {i for i, g in d.names(group_of).items() if g == group}
+            ips = {ip for i in ids for ip, in d.db.execute(
+                "SELECT ip FROM seen WHERE name = ?", (i,))}
+            for ip, hour, blob in d.db.execute(
+                    "SELECT ip, hour, rows FROM conn WHERE hour BETWEEN ? AND ?",
+                    (d.first, d.last)):
+                if ip not in ips:
+                    continue
+                if cancelled():
+                    break
+                raw = zlib.decompress(blob)
+                conns = down = up = 0
+                least = d.t0 - hour * HOUR
+                for sec, sni, got, sent, _, _ in unpack(
+                        raw[:len(raw) // size * size]):
+                    if sni in ids and sec >= least:
+                        conns += 1
+                        down += got
+                        up += sent
+                if conns:
+                    t = of.setdefault(d.whose(ip, hour), [0, 0, 0])
+                    t[0] += conns
+                    t[1] += down
+                    t[2] += up
     unsure = of.pop(UNSURE, None)
     order = sorted(of.items(), key=lambda e: (-e[1][1] - e[1][2], e[0]))
 
