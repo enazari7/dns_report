@@ -216,6 +216,7 @@ export function newDocument(tags = {}) {
   const doc = {
     hidden: false, activeElement: null, currentScript: null, listeners: {},
     addEventListener(type, f) { (this.listeners[type] ||= []).push(f); },
+    removeEventListener(type, f) { this.listeners[type] = (this.listeners[type] || []).filter((x) => x !== f); },
     dispatchEvent(e) { (this.listeners[e.type] || []).slice().forEach((f) => f(e)); },
   };
   doc.body = new El(doc, 'body');

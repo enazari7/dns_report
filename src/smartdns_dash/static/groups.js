@@ -50,7 +50,8 @@ function guWho(users, what, of) {
 
 async function loadGroups() {
   const hours = GU.hours;
-  await readList('gu', { key: String(hours), path: `/api/groups/use?hours=${hours}`,
+  await readList('gu', { key: String(hours),
+    read: (soon) => (bothOn() ? bothRead('gu', 'groups-use', { hours }, { tab: 'groups', soon }) : api(`/api/groups/use?hours=${hours}`)),
     state: (kind, text) => {
       GU.got = null;
       $('guKinds').innerHTML = '';
@@ -71,7 +72,9 @@ async function loadGroups() {
   if (!GU.got.users) return;
   const current = asking('gu-users');
   try {
-    const got = await api(`/api/groups/users?hours=${hours}`);
+    const put = (got) => { if (current() && GU.hours === hours) { GU.users = got; drawGroups(); } };
+    const got = await (bothOn() ? bothRead('gu-users', 'groups-users', { hours, also: GU.got.downloads.map((r) => r.sni) },
+      { tab: 'groups', word: () => t('gu.users'), soon: put }) : api(`/api/groups/users?hours=${hours}`));
     if (!current() || GU.hours !== hours) return;
     GU.users = got;
   } catch (e) {
@@ -98,16 +101,19 @@ function drawGroups() {
   const kind = (g) => (!g ? '' : READONLY ? guKindTag(d.kinds[g]) || '<span class="meta">–</span>'
     : `<select data-gu-kind="${esc(g)}" aria-label="${esc(t('gu.kindOf', { g: groupText(g) }))}">${guKinds().map((k) =>
       `<option value="${esc(k)}"${(d.kinds[g] || '') === k ? ' selected' : ''}>${esc(guKindWord(k))}</option>`).join('')}</select>`);
+  const usersBy = (x, what, of) => { const its = ((users || {}).by || []).find((u) => u.server === x.server); return its ? guWho({ ...its, by_user: users.by_user }, what, of) : '–'; };
   const usersOf = (g) => (users ? guWho(users, 'groups', g.group) : d.users && !GU.usersError ? '<span class="meta">…</span>' : '–');
   $('guUsersHead').textContent = t(users && !users.by_user ? 'gu.addresses' : 'gu.users') + (users && users.hours < d.hours ? ` (${t('win.d7')})` : '');
   GU.plat = platChoice($('guPlat'), GU.plat);
   const shown = GU.plat ? d.groups.filter((g) => saidOf(g.group).platforms.includes(GU.plat)) : d.groups;
   patch($('guBody'), shown.map((g) => `<tr data-row-id="g ${esc(g.group)}"${GU.open === g.group ? ' class="on"' : ''}>
-    <td class="gu-name"><i class="sw gu-c${GU_COLOUR.get(g.group) || 0}"></i> <button class="link" data-gu-open="${esc(g.group)}" aria-expanded="${GU.open === g.group}" aria-controls="guOne">${groupName(g.group)}</button> ${platTags(g.group)}</td>
+    <td class="gu-name"><i class="sw gu-c${GU_COLOUR.get(g.group) || 0}"></i> <button class="link" data-gu-open="${esc(g.group)}" aria-expanded="${GU.open === g.group}" aria-controls="guOne">${groupName(g.group)}</button>${srvFold(g, `gu ${g.group}`)} ${platTags(g.group)}</td>
     <td class="num"><meter min="0" max="1" value="${all ? guSize(g) / all : 0}"></meter> ${pct(all ? guSize(g) / all : 0)}</td>
     <td class="gu-two">${guSplits(g) ? guSplit(g) : '<span class="meta">–</span>'}</td>
     <td class="num">${bytes(g.from_origin)}</td><td class="num">${bytes(g.to_origin)}</td>
-    <td class="num">${num(g.conns)}</td><td class="num">${usersOf(g)}</td><td>${kind(g.group)}</td></tr>`).join('') || emptyRow(8, GU.plat ? t('gu.noPlat', { p: platWord(GU.plat) }) : t('traffic.empty')));
+    <td class="num">${num(g.conns)}</td><td class="num">${usersOf(g)}</td><td>${kind(g.group)}</td></tr>${srvRows(g, `gu ${g.group}`, (x) =>
+      `<td class="num">${pct(all ? guSize(x) / all : 0)}</td><td></td><td class="num">${bytes(x.from_origin)}</td><td class="num">${bytes(x.to_origin)}</td>
+      <td class="num">${num(x.conns)}</td><td class="num">${usersBy(x, 'groups', g.group)}</td><td></td>`)}`).join('') || emptyRow(8, GU.plat ? t('gu.noPlat', { p: platWord(GU.plat) }) : t('traffic.empty')));
   const notes = [GU.said, GU.usersError, users && users.unsure ? t('gu.unsure', { n: users.unsure }) : ''].filter(Boolean);
   patch($('guNote'), notes.map((n) => `<p class="hint">${esc(n)}</p>`).join(''));
   drawDownloads(d);
@@ -158,8 +164,9 @@ function drawDownloads(d) {
   const head = t(GU.users && !GU.users.by_user ? 'gu.addresses' : 'gu.users') + (GU.users && GU.users.hours < d.hours ? ` (${t('win.d7')})` : '');
   patch($('guDowns'), !d.downloads.length ? quietHtml('idle', t('gu.noDowns')) : `<div class="scroll"><table class="t gu-t"><thead><tr><th>${t('col.name')}</th><th>${t('gu.group')}</th>
       <th class="num">${t('gu.data')}</th><th class="num">${t('gu.share')}</th><th class="num">${t('col.conns')}</th><th class="num">${esc(head)}</th></tr></thead><tbody>${d.downloads.map((r) => `<tr data-row-id="${esc(r.sni)}">
-      <td class="name mono" dir="ltr">${nameCell(r.sni)}</td><td>${r.group ? `<button class="link" data-gu-open="${esc(r.group)}">${groupName(r.group)}</button>` : `<span class="meta">${esc(t('gm.noGroup'))}</span>`}</td>
-      <td class="num">${bytes(guSize(r))}</td><td class="num">${pct(guSize(r) / all)}</td><td class="num">${num(r.conns)}</td><td class="num">${users(r.sni)}</td></tr>`).join('')}${
+      <td class="name mono" dir="ltr">${nameCell(r.sni)}${srvFold(r, `gd ${r.sni}`)}</td><td>${r.group ? `<button class="link" data-gu-open="${esc(r.group)}">${groupName(r.group)}</button>` : `<span class="meta">${esc(t('gm.noGroup'))}</span>`}</td>
+      <td class="num">${bytes(guSize(r))}</td><td class="num">${pct(guSize(r) / all)}</td><td class="num">${num(r.conns)}</td><td class="num">${users(r.sni)}</td></tr>${srvRows(r, `gd ${r.sni}`, (x) =>
+        `<td></td><td class="num">${bytes(guSize(x))}</td><td class="num">${pct(guSize(x) / all)}</td><td class="num">${num(x.conns)}</td><td></td>`)}`).join('')}${
       d.downloads_more ? `<tr><td colspan="6" class="meta">${esc(t('gm.andMore', { n: d.downloads_more }))}</td></tr>` : ''}</tbody></table></div>`);
 }
 
@@ -212,10 +219,12 @@ function drawGroupOne() {
   const more = (n, cols = 3) => (n ? `<tr><td colspan="${cols}" class="meta">${esc(t('gm.andMore', { n }))}</td></tr>` : '');
   if (d.users) d.users.forEach((r) => r.shown && whoCall({ [r.user]: r.shown }));
   patch(el, `${head}<div class="grid2 gu-parts"><div><h3>${t('gu.bigNames')}</h3><table class="t"><tbody>${d.names.map((r) => `<tr data-row-id="${esc(r.sni)}">
-      <td class="name mono" dir="ltr">${nameCell(r.sni)}</td><td class="gu-part">${guPartCell(r)}</td>${cells(r)}</tr>`).join('') + more(d.names_more, 4) || emptyRow(4, t('traffic.empty'))}</tbody></table>
+      <td class="name mono" dir="ltr">${nameCell(r.sni)}${srvFold(r, `go ${r.sni}`)}</td><td class="gu-part">${guPartCell(r)}</td>${cells(r)}</tr>${
+        srvRows(r, `go ${r.sni}`, (x) => `<td></td>${cells(x)}`)}`).join('') + more(d.names_more, 4) || emptyRow(4, t('traffic.empty'))}</tbody></table>
       <p class="hint">${esc(t('gu.partHint'))}</p></div>
     <div><h3>${t(d.by_user ? 'gu.bigUsers' : 'gu.bigIps')} <span class="meta">${d.user_hours < d.hours ? t('gu.lastDay') : ''}</span></h3>${!d.users ? stateHtml('empty', t('gu.noLog')) : `<table class="t"><tbody>${
-      d.users.map((r) => `<tr data-row-id="${esc(r.user || r.client_ip)}"><td>${r.user ? whoUser(r.user) : ipCell(r.client_ip, -3600 * d.user_hours, NOW)}</td>${cells(r)}</tr>`).join('') + more(d.users_more)
+      d.users.map((r) => `<tr data-row-id="${esc(r.user || r.client_ip)}">${srvFirst(r, r.user ? whoUser(r.user) : ipCell(r.client_ip, -3600 * d.user_hours, NOW), `gw ${r.user || r.client_ip}`)}${cells(r)}</tr>${
+        srvRows(r, `gw ${r.user || r.client_ip}`, cells)}`).join('') + more(d.users_more)
       + (d.unsure ? `<tr class="who-rest"><td><span title="${esc(whoWord('unsureWhy'))}">${esc(whoWord('unsure'))}</span></td>${cells(d.unsure)}</tr>` : '') || emptyRow(3, t('gm.nobody'))}</tbody></table>`}</div></div>`);
 }
 
@@ -224,12 +233,15 @@ async function openGroup(group) {
   GU.open = group;
   GU.oneError = '';
   drawGroups();
-  if (group === null) return;
+  if (group === null) { bothDrop('gu-one'); return; }
   const current = asking('gu-one'), hours = GU.hours;
   try {
-    const got = await api(`/api/groups/open?group=${encodeURIComponent(group)}&hours=${hours}`);
     /* Another window meanwhile: these numbers would stand under it. */
-    if (!current() || GU.open !== group || GU.hours !== hours) return;
+    const still = () => current() && GU.open === group && GU.hours === hours;
+    const put = (got) => { if (still()) { GU.one = got; drawGroupOne(); } };
+    const got = await (bothOn() ? bothRead('gu-one', 'groups-open', { group, hours }, { tab: 'groups', word: () => groupText(group), soon: put })
+      : api(`/api/groups/open?group=${encodeURIComponent(group)}&hours=${hours}`));
+    if (!still()) return;
     GU.one = got;
   } catch (e) {
     if (!current() || GU.hours !== hours) return;
@@ -289,4 +301,5 @@ document.addEventListener('sd:said', () => {
   if (GU.got) GU.got.kinds = Object.fromEntries(Object.entries(SAID.groups).filter(([, it]) => it.kind).map(([g, it]) => [g, it.kind]));
   drawGroups();
 });
+document.addEventListener('sd:both', (e) => { if (e.detail === 'choice') Object.assign(GU, { got: null, users: null, one: null }); });
 document.addEventListener('sd:first', () => { if (GU.got) { GU.users = null; GU.one = null; loadGroups(); } });

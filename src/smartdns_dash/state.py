@@ -412,6 +412,7 @@ class AppState:
         self.certificate = certs.Served(cfg)
         self.references = references.References(cfg, self.store)
         self.same: same.Same | None = None      # with_people()
+        self.people: users.Users | None = None
         self.turns = turns.Turns(self)
         self.peer_update = peerupdate.PeerUpdate(self)
         # A change of both servers' lists, or of one to the other's.
@@ -435,9 +436,9 @@ class AppState:
         # another system or for the disk keeps nobody else waiting.
         self._names_pool = ThreadPoolExecutor(
             1, "user-names", initializer=low_priority)
-        # The same for Telegram, the neighbour and what is the same on both
-        # servers: each may wait for half a minute.
-        self._outside_pool = ThreadPoolExecutor(3, "outside")
+        # The same for Telegram, the neighbour, what is the same on both
+        # servers and the other one's update: each may wait for half a minute.
+        self._outside_pool = ThreadPoolExecutor(4, "outside")
         self.restarts = RestartLog(self.store, read_only)
         # A command looks once, so it says at once what it could not find out.
         self.units = sysinfo.UnitWatch(1 if read_only
@@ -1516,31 +1517,10 @@ class AppState:
         first, from a few connections on, and only what failed for more than
         one of them. And those that an admin has hidden, with what became of
         them."""
-        least = self.cfg.overview_failing_least
-        clients = self.cfg.overview_failing_clients
-        rows, hits = self.names_in(minutes), self.window.failed()
-        hidden = self.choices.hidden()
-        of = {r["sni"]: r for r in rows}
-        found = [{**r, "clients": len(hits.get(r["sni"], ()))} for r in rows
-                 if r["problems"] and r["conns"] >= least
-                 and r["sni"] not in hidden]
-        # Failures that nobody knows the client of may be of many.
-        enough = [r for r in found if r["clients"] >= clients or sum(
-            hits.get(r["sni"], {}).values()) < r["problems"]]
-        alone, found = len(found) - len(enough), enough
-        found.sort(key=lambda r: (-r["clients"], -r["problems"], r["conns"],
-                                  r["sni"]))
-        gone = []
-        for name, it in sorted(hidden.items()):
-            r = of.get(name) or {"conns": 0, "problems": 0}
-            gone.append({"sni": name, **it, "conns": r["conns"],
-                         "problems": r["problems"],
-                         # It may be shown again. That is for an admin to do.
-                         "works": r["conns"] >= least and
-                         r["problems"] < games.AMBER * r["conns"]})
-        return {"failing": found[:8], "failing_more": max(0, len(found) - 8),
-                "failing_least": least, "failing_clients": clients,
-                "failing_alone": alone, "hidden": gone}
+        return games.failing(
+            self.names_in(minutes), self.window.failed(),
+            self.choices.hidden(), self.cfg.overview_failing_least,
+            self.cfg.overview_failing_clients)
 
     def _findings(self, status: dict, rate: dict) -> list[alertmod.Finding]:
         """Everything that is wrong now, each thing once."""
@@ -2393,6 +2373,7 @@ class AppState:
 
     def with_people(self, people: users.Users) -> None:
         """What the two servers of a pair may have the same (same.py)."""
+        self.people = people
         self.same = same.Same(self.cfg, self.store, [
             sameparts.Groups(self.choices.file),
             sameparts.Accounts(people, self.choices),

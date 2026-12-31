@@ -40,8 +40,12 @@ def _usable(run: object) -> dict | None:
     if not isinstance(run, dict):
         return None
     try:
+        why = run.get("error")
         return {**run, "updated": float(run.get("updated") or 0),
-                "started": float(run.get("started") or 0)}
+                "started": float(run.get("started") or 0),
+                "error": why if isinstance(why, str) or (
+                    isinstance(why, dict) and {"en", "fa"} <= why.keys())
+                else None}
     except (TypeError, ValueError, OverflowError):
         return None
 

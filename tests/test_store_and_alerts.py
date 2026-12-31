@@ -375,6 +375,8 @@ def test_null_store_is_silent():
     assert n.open_events() == []
     assert n.top_talkers() == []
     assert n.stats()["enabled"] is False
+    # "Both servers" asks it whether something was done since.
+    assert n.audits == 1
 
 
 # --------------------------------------------------------------------------

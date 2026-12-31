@@ -283,7 +283,15 @@ async function whoAsk(keys) {
     const t0 = whoAt(a), t1 = whoAt(b);
     return [ip, Math.max(0, Math.min(t0, t1)), Math.max(0, t1)];
   });
-  const got = await api('/api/names/at', { method: 'POST', body: { asks } });
+  /* With "Both", what both know: where they name different users it is not
+     certain. This server's word first; the other's changes it when it comes. */
+  const both = bothOn();
+  const got = both && asks.length ? await bothOnce('names-at', { asks }, (more) => whoPutAll(keys, asks, more))
+    : await api('/api/names/at', { method: 'POST', body: { asks } });
+  /* Of the other choice: asked again. */
+  return both !== bothOn() || whoPutAll(keys, asks, got);
+}
+function whoPutAll(keys, asks, got) {
   if (!NAMES) return false;             // taken away while this was on its way
   if (!got.names) { setNames(null); return false; }
   whoCall(got.called, got.who.flatMap((one) => one.had.map((h) => h.user)));
@@ -306,6 +314,7 @@ setInterval(whoTick, 60000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { whoTick(); whoLook(); } });
 document.addEventListener('sd:tab', whoLook);
 document.addEventListener('sd:redraw', whoLook);
+document.addEventListener('sd:both', (e) => { if (e.detail === 'choice') { WHO = new Map(); WHO_LAST = new Map(); whoLook(); } });
 
 /* ================= an address, or a user? ================= */
 /** What was typed into a field for an address: is it one, or a piece of one? */
@@ -317,10 +326,11 @@ const userOf = (text) => {
   const named = whoFirst() && String(text).trim().match(NAMED);
   return named ? named[1].trim() : isUser(text) ? String(text).trim() : '';
 };
-async function findUser(user, days) {
-  const got = await api('/api/names/find', { method: 'POST', body: { user, days } });
-  whoCall(got.shown, got.users);
-  return got;
+/** `later(answer)`: with "Both", if the other server's word changes it. */
+async function findUser(user, days, later = null) {
+  const known = (got) => { whoCall(got.shown, got.users); return got; };
+  return known(await (bothOn() ? bothOnce('names-find', { user, days }, later && ((got) => later(known(got))))
+    : api('/api/names/find', { method: 'POST', body: { user, days } })));
 }
 /** Had that user the address in this second? In the last one of a time it may
  *  be the next one's already. */
@@ -336,15 +346,22 @@ function userPicks(got, attr) {
 
 /* ================= lists that count users ================= */
 /** What the history has of these hours; while users are shown, with the
- *  busiest users in place of the busiest addresses. */
-async function askTraffic(hours, ip = '') {
+ *  busiest users in place of the busiest addresses. `both`: for a page that can
+ *  show both servers, { slot, soon, … } (bothRead). */
+async function askTraffic(hours, ip = '', both = null) {
+  const named = (d) => {
+    const users = d.top_users.filter((r) => r.user);
+    whoCall(Object.fromEntries(users.filter((r) => r.shown).map((r) => [r.user, r.shown])), users.map((r) => r.user));
+    return d;
+  };
+  if (both && bothOn()) {
+    const of = (got) => (got.by_user ? named(got.traffic) : got.traffic);
+    const soon = Object.assign((got) => both.soon(of(got)), { keeps: both.soon.keeps });
+    return of(await bothRead(both.slot, 'traffic', { hours: Number(hours), client_ip: ip, users: whoFirst() }, { ...both, soon }));
+  }
   if (whoFirst()) {
     const got = await api('/api/names/clients', { method: 'POST', body: { hours: Number(hours), client_ip: ip } });
-    if (got.traffic) {
-      const users = got.traffic.top_users.filter((r) => r.user);
-      whoCall(Object.fromEntries(users.filter((r) => r.shown).map((r) => [r.user, r.shown])), users.map((r) => r.user));
-      return got.traffic;
-    }
+    if (got.traffic) return named(got.traffic);
     if (NAMES) setNames(got.names);     // switched off meanwhile
   }
   return api(`/api/traffic?hours=${encodeURIComponent(hours)}` + (ip ? `&client_ip=${encodeURIComponent(ip)}` : ''));
@@ -367,7 +384,7 @@ function userRows(id, list, { unsure, rest, cells, size, tint = () => '' }) {
       : r.unsure ? `<span class="who-none" title="${esc(whoWord('unsureWhy'))}">${esc(whoWord('unsure'))}</span> <b class="who-q">?</b>` : whoIp(ipOf(r));
     const fold = of.length ? ` <button type="button" class="who-fold" data-who-open="${esc(key)}" aria-expanded="${open}" title="${
       esc(r.user ? whoWord('ipsOf', { u: ltrName(r.user) }) : whoWord('unsureWhy'))}">${esc(whoWord('ips', { n: r.ips }))}</button>` : '';
-    return `<tr data-row-id="${esc(key)}" class="${tint(r)}"><td class="who-td"><div>${name}${fold}</div></td>${cells(r)}</tr>` + of.map((p) =>
+    return `<tr data-row-id="${esc(key)}" class="${tint(r)}"><td class="who-td"><div>${name}${fold}${srvFold(r, key)}</div></td>${cells(r)}</tr>` + srvRows(r, key, (x) => cells(x, true)) + of.map((p) =>
       `<tr class="who-sub${open ? '' : ' hidden'}" data-who-of="${esc(key)}" data-row-id="${esc(`${key} ${ipOf(p)}`)}"><td>${whoIp(ipOf(p))}
         <span class="who-at">${size(r) ? esc(whoWord('share', { p: percent(100 * size(p) / size(r)) })) : ''}</span>${
         p.spans ? ` <span class="who-at who-when">${esc(times(p)).replace(/\d{4}-\d\d-\d\d/g, '<span class="who-day">$&</span>')}</span>` : ''}</td>${cells(p, true)}</tr>`).join('')

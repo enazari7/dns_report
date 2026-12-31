@@ -4,7 +4,50 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.20.0]
+
+Both servers in one view. How it works is in [docs/FLEET.md](docs/FLEET.md#both-servers-in-one-view), who may see what in
+[SECURITY.md](SECURITY.md#both-servers-in-one-view).
+
+**This release contains 1.19.0**, which was not released by itself: the same settings on both servers, updating the other dashboard from this one,
+and the tidy Telegram card. All of it is under [1.19.0](#1190) below, and new for whoever comes from 1.18.0.
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`; each of the two servers on its own this once. Nothing changes in the configuration of dnsdist, unbound or
+sniproxy, or in the domain list, and there is no new port. The choice appears when both servers of a pair run 1.20.0. Three new
+keys in `[peer]` have a default: `accept_view`, `accept_same` and `accept_updates` (yes). Going back to 1.18.0 works with the same files.
+
+### Added
+- **"This server | Both servers"** beside the search box, on either dashboard. Overview, Live, By client, DNS queries, By group,
+  Unusual use, Investigate, Logs, Problems and the tests of the games then show the two servers together, and a row that is a sum opens to each server's
+  share. A page that shows one server says so. The choice stays in the browser and in the address line.
+- **The numbers are those of one server that had all of the traffic:** users on both are counted once, tops are the first of the sum, and a user has
+  one limit, not two. What is an estimate says so, like the busiest minute, which is "at least". Ping, network speed and components are beside each other and never added up.
+- **Logs of both in one list** by time, each row with its server: search, complaint, "only this user, or everybody?" and the CSV.
+- **This server's part is there at once**, the other one's joins it. If it does not come, a line says why and since when, and no half is shown as if it were
+  the sum. What takes the other server long is asked for with a button and can be cancelled on both.
+- **A line on the first page about the other server:** whether it answers, its version, and whether settings and domain list are the same.
+- The tick **The other dashboard may show this server's data**, in Settings → The other server.
+
+### Changed
+- **Traffic by user takes less** on one server as well: it reads only the addresses that were there in the chosen time, a part after the other.
+
+### Fixed
+- **Same on both servers:** a change that the other server could not write for a passing reason is tried again, and is not called the same until then.
+  An older file that is put back brings back nothing that the pair no longer has. A full list takes an entry that replaces another. One value that the other server cannot take keeps the
+  rest of Telegram's settings going. A server that is busy says so instead of an error.
+- **Telegram:** a topic is not made twice when the line breaks, saving sends only what was changed, what is typed meanwhile stays, "all" changes only the
+  rows that are shown, and the reason of a failed test can be read on a phone.
+- **Logs, a domain over several days:** an address that asked on two days was counted twice beside a name under it. It is "at least" now.
+
+### What it costs
+Two servers with 10,000 users and 50 connections a second each, one Overview left open on "Both servers" (6 hours), against the same page on
+"This server": 0.4 seconds of processor a minute more on this server and 0.6 on the other, 5 and 19 MB of memory at the peak, and about 0.5 MB a minute between
+the two. Nobody on "Both servers": nothing, but one question for the version every 5 minutes while a page is open. Five people on the same page
+cost the other server hardly more than one.
+
 ## [1.19.0]
+
+Not released by itself: it came with 1.20.0.
 
 Two servers that know the same, and a tidy Telegram card. How it works is in
 [docs/FLEET.md](docs/FLEET.md#the-same-settings-on-both).

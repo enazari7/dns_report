@@ -57,6 +57,7 @@ MIN_VERSION = sealed.MIN_VERSION
 CHECK_S = 600                   # the question whether all is the same
 WAITS = (10, 30, 60, 120, 300)  # after one that did not work
 KEEP_REPLACED = 100
+MOST_LEFT = 200
 CHOOSE_S = 900                  # so long a preview holds
 LAST = "dashboard"              # who kept the last admin
 NAMED = 10                      # things named in one line of the audit log
@@ -182,6 +183,12 @@ class Same:
         self._next = 0.0
         self._tries = 0
         self.trouble: dict[str, Msg] = {}
+        # What came and could not be written now, by part, and how often.
+        self._unwritten: dict[str, Msg] = {}
+        self._failures = 0
+        # The config.ini that this process runs with; which process this is.
+        self._ran = sameparts.config_sha(cfg.path)
+        self._run = secrets.token_hex(4)
         # The last talk: when, and what was wrong with it.
         self.ok_at: float | None = None
         self.error: Msg | None = None
@@ -260,11 +267,12 @@ class Same:
             d["things"].pop(which, None)
 
     # -- looking at what is here ----------------------------------------------
-    def _look(self, d: dict, known: dict | None = None, by: str | None = None
-              ) -> bool:
+    def _look(self, d: dict, known: dict | None = None, by: str | None = None,
+              fresh: set[str] = frozenset()) -> bool:
         """What has changed here since the last look. `known`: what the other
         server has a version of, and this one has none of yet: that one's
-        counts. True: something has."""
+        counts. `fresh`: parts whose tick came from there this moment. True:
+        something has."""
         who, news, found = by, False, set()
         hand = self._config_by_hand(d)
         for p in self._on(d):
@@ -293,6 +301,9 @@ class Same:
                         and not self._given(full, it)
                         and list(_ver(it)) != it["base"]
                         and not it.get("held")):
+                    if it.get("drop"):      # it is out of an older file
+                        self._give[full] = None
+                        continue
                     # Decided here, and lost with the process before the
                     # other server heard of it: as if it had not been.
                     it.setdefault("prior", {"at": 0.0, "on": "", "by": ""})
@@ -304,11 +315,25 @@ class Same:
                         "base": [0.0, ""]}
                     if known is not None and full in known:
                         continue
+                    if (old_file or p.id in fresh) and h is not None:
+                        # Not new: the pair has not had it any more, or never.
+                        # Any version that the other server has counts more.
+                        self._keep_replaced(d, full, values.get(key), it, "",
+                                            d["id"], "old-file")
+                        it.update(at=0.001, on=d["id"], by="", h=None,
+                                  drop=True, prior={
+                                      "at": 0.0, "on": "", "by": ""})
+                        self._give[full] = None
+                        news = True
+                        if old_file:
+                            found.add(p.id)
+                        continue
                 elif h == it["seen"]:
                     continue
                 elif h == it["h"]:
                     it["seen"] = h
                     it.pop("why", None)
+                    it.pop("drop", None)
                     continue
                 elif hand and p.id == "limits":
                     it.update(seen=h, held=True)
@@ -325,7 +350,7 @@ class Same:
                 if "prior" in it:       # changed before that was written
                     self._back(it)
                 it.update(at=self._stamp(d), on=d["id"], by=who, h=h, seen=h)
-                for k in ("why", "held", "prior"):
+                for k in ("why", "held", "prior", "drop"):
                     it.pop(k, None)
         for pid in found:
             self._audit(
@@ -347,17 +372,24 @@ class Same:
                 for f in p.files}
 
     def _config_by_hand(self, d: dict) -> bool:
+        """Is what this process runs with a config.ini that was put back? In
+        the time from the copy to the restart it runs with the one before."""
+        self._note_config(d)
+        if d.get("hand") and (d["hand"] != self._run
+                              or d["config"][0] == self._ran):
+            del d["hand"]
+            return True
+        return False
+
+    def _note_config(self, d: dict) -> None:
         path = self.cfg.path
         sha = sameparts.config_sha(path)
         if not sha or sha == d["config"][0]:
-            return False
-        hand = bool(d["config"][0]) and sameparts.put_back_by_hand(
-            path, d["config"][1])
-        try:
-            d["config"] = [sha, os.stat(path).st_mtime]
-        except OSError:
-            pass
-        return hand
+            return
+        if d["config"][0] and sameparts.put_back_by_hand(path,
+                                                         d["config"][1]):
+            d["hand"] = self._run
+        d["config"] = [sha, _mtime(path)]
 
     def _who(self) -> str:
         """Who has just changed something here, by the audit log."""
@@ -389,10 +421,16 @@ class Same:
             elif self._given(full, it):
                 row.append(self._give[full])
             things[full] = row
-        return {"id": d["id"], "now": time.time(),
+        return {"id": d["id"], "now": time.time(), "left": self._left(d),
                 "offset": d["offset"], "ticks": d["ticks"],
                 "things": things, "allow": list(self.cfg.allow_ips),
                 "lost": [r for r in d["replaced"] if not r.get("told", True)]}
+
+    @staticmethod
+    def _left(d: dict) -> list[str]:
+        """What this server has heard of and does not have."""
+        return sorted(k for k, it in d["things"].items()
+                      if it["seen"] != it["h"])[:MOST_LEFT]
 
     def _given(self, full: str, it: dict) -> bool:
         """Was the version of now decided here? Not one before it."""
@@ -423,10 +461,14 @@ class Same:
         """The same on both when all is the same. It says nothing without the
         pairing's secret."""
         on = {p.id for p in self._on(d)}
+        # What either has not got, and whether the other one knows that.
+        left = {k: v for k, v in ((d["id"], self._left(d)),
+                                  (d["other"], d.get("there"))) if v}
         what = json.dumps([
             sorted((k, t["yes"], *_ver(t)) for k, t in d["ticks"].items()),
             sorted((k, *_ver(it)) for k, it in d["things"].items()
-                   if k.partition("/")[0] in on)])
+                   if k.partition("/")[0] in on),
+            *([sorted(left.items())] if left else [])])
         return hmac.new(bytes.fromhex(self.cfg.peer_api_secret),
                         b"same\n" + what.encode(), hashlib.sha256).hexdigest()
 
@@ -443,10 +485,13 @@ class Same:
         with self.file.changing() as d:
             self._fresh(d)
             self._hear_clock(d, said, sent, got)
+            d["there"] = sorted(k for k in map(str, said.get("left") or ())
+                                if self._can_be(k))[:MOST_LEFT]
+            were = {p.id for p in self._on(d)}
             for tick, t in dict(said["ticks"]).items():
                 self._merge_tick(d, str(tick)[:400], t)
-            self._look(d, known=theirs)
             on = {p.id for p in self._on(d)}
+            self._look(d, known=theirs, fresh=on - were)
             for full, t in theirs.items():
                 pid, _, key = full.partition("/")
                 if pid not in on or self._yes(d, "skip:" + full):
@@ -692,8 +737,16 @@ class Same:
             except (Later, oplock.Busy):
                 continue                # the next talk asks for it again
             except (SettingsError, OSError) as exc:
+                # Nothing is wrong with what came: the disk is full, or
+                # config.ini is being edited. It is asked for again.
                 why = getattr(exc, "msg", None) or M(str(exc), str(exc))
-                left = dict.fromkeys(changes, why)
+                if pid not in self._unwritten:
+                    self._audit(f"same:{pid}", "failed", p.title["en"],
+                                f"not written, and tried again: {why['en']}",
+                                self._peer())
+                self._unwritten[pid] = why
+                continue
+            self._unwritten.pop(pid, None)
             wrote = [k for k in changes if k not in left]
             with self.file.changing() as d:
                 for key in changes:
@@ -704,6 +757,7 @@ class Same:
                         it["seen"] = it["h"]
                         it.pop("why", None)
                         it.pop("prior", None)
+                        it.pop("drop", None)
                         self._values.setdefault(pid, {})[key] = \
                             changes[key][0]
                     elif why == sameparts.STAYS:
@@ -714,8 +768,7 @@ class Same:
                     else:
                         it["why"] = why
                 d["revs"].update(self._revs(p))
-                d["config"] = [sameparts.config_sha(self.cfg.path),
-                               _mtime(self.cfg.path)]
+                self._note_config(d)
             n += len(wrote)
             if wrote:
                 done.add(pid)
@@ -778,7 +831,8 @@ class Same:
             self._failed(bad)
             raise bad from None
         self._worked(said, back)
-        return {"came": n, "went": int(back.get("took") or 0),
+        took = back.get("took")
+        return {"came": n, "went": took if isinstance(took, int) else 0,
                 "new": len(new), "lost": len(lost)}
 
     def _written(self, by: str) -> None:
@@ -848,7 +902,14 @@ class Same:
             self._give = {k: v for k, v in self._give.items()
                           if k in d["things"] and d["things"][k]["seen"]
                           != d["things"][k]["h"]}
-            if self._new(d) or self._missing(d):
+            if not self._unwritten:
+                self._failures = 0
+            else:
+                self._next = time.monotonic() + WAITS[min(
+                    self._failures, len(WAITS) - 1)]
+                self._failures += 1
+            if self._new(d) or self._missing(d) and not self._unwritten or (
+                    said and self._left(d) != said["left"]):
                 self._next = time.monotonic() + 5       # changed meanwhile
 
     @staticmethod
@@ -1127,8 +1188,7 @@ class Same:
                             "base": [0.0, ""]}
                         self._give[full] = out[i].get(key)
                     d["revs"].update(self._revs(self.parts[i]))
-                d["config"] = [sameparts.config_sha(self.cfg.path),
-                               _mtime(self.cfg.path)]
+                self._note_config(d)
         try:
             got = self.talk(by)
             self._written(by)
@@ -1270,16 +1330,22 @@ class Same:
                      for k, it in sorted(its.items())
                      if it["seen"] != it["h"]]
             unsent = sum(list(_ver(it)) != it["base"] for it in its.values())
+            away = [{"key": k, "name": p.name(k.partition("/")[2]),
+                     "why": M(f"{self.cfg.peer_name} has not taken it yet",
+                              f"{ltr(self.cfg.peer_name)} هنوز آن را نگرفته")}
+                    for k in d.get("there") or () if k in its]
             on = bool(tick and tick["yes"])
             rows.append({
                 "id": p.id, "title": p.title, "on": on, "things": sum(
                     it["h"] is not None for it in its.values()),
                 "apart": apart, "unsent": unsent,
                 "state": "off" if not on else
-                "trouble" if p.id in self.trouble else
+                "trouble" if p.id in self.trouble
+                or p.id in self._unwritten else
                 "waiting" if unsent or self.error else
-                "differs" if apart else "same",
-                "trouble": self.trouble.get(p.id),
+                "differs" if apart or away else "same",
+                "trouble": self.trouble.get(p.id) or self._unwritten.get(
+                    p.id), "away": away,
                 "last": {"at": last["at"], "by": last["by"],
                          "on": self._where(d, last["on"])} if last else None})
         skip = [{"key": t.partition(":")[2],
@@ -1297,6 +1363,7 @@ class Same:
             "ok_at": self.ok_at, "error": self.error, "older": self.older,
             "not_now": self._closed(), "never": NEVER_GO,
             "accepts": self.cfg.peer_accept_same,
+            "shows": self.cfg.peer_accept_view,
             "min_version": MIN_VERSION,
             "clocks": abs(peerapi.apart(link)) if link else 0,
             "allow": None if d["allow"] is None else {

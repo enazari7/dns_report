@@ -9,6 +9,7 @@ somebody asks.
 
 from __future__ import annotations
 
+import hashlib
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
@@ -36,6 +37,7 @@ class Groups:
         self._of: dict[str, str] = {}           # suffix of the list -> group
         self._listed: dom.ParsedFile | None = None
         self._known: dict[str, str] = {}        # name -> group
+        self.mark = _mark({})
         self.regrouped: Callable[[], None] = lambda: None
         # [(was, to, was `to` not there before)] of one change of the list.
         self.moved: Callable[[list[tuple[str, str, bool]]], None] = (
@@ -53,8 +55,24 @@ class Groups:
         with self._lock:
             first, was = self._listed is None, self._known
             self._listed, self._of, self._known = listed, of, {}
+            self.mark = _mark(of)
         if not first and any(self.group(n) != g for n, g in was.items()):
             self.regrouped()
+
+    @classmethod
+    def sent(cls, of: Mapping[object, object]) -> Groups:
+        """Those of the other server's list, as each_name() gave them there:
+        what is asked for its page goes by them."""
+        out = cls()
+        out.take(dom.ParsedFile("", sha256="sent", entries=[
+            dom.Entry(0, str(name), "", group=str(group))
+            for name, group in of.items()]))
+        return out
+
+    def each_name(self) -> dict[str, str]:
+        """{name of the list: its group}."""
+        with self._lock:
+            return dict(self._of)
 
     def group(self, name: str) -> str:
         """Or "": of none, or on no list."""
@@ -87,6 +105,14 @@ class Groups:
     def version(self) -> str:
         """Another one for another list."""
         return self._listed.sha256 if self._listed else ""
+
+
+def _mark(of: Mapping[str, str]) -> str:
+    """The same on two servers whose names are in the same groups, whatever
+    else their lists say."""
+    return hashlib.sha256("\n".join(
+        f"{name} {group}" for name, group in sorted(of.items())
+        ).encode("utf-8", "replace")).hexdigest()[:32]
 
 
 def _moved(was: dom.ParsedFile, now: dom.ParsedFile
@@ -198,23 +224,56 @@ def tiles(names: Iterable[dict], groups: Groups, window: Window,
         t["group"]))
 
 
+def failing(rows: list[dict], hits: Mapping[str, Mapping[str, int]],
+            hidden: Mapping[str, dict], least: int, clients: int) -> dict:
+    """What fails, whatever its group (AppState.failing). `rows`: {sni,
+    conns, problems}; `hits`: window.failed()."""
+    of = {r["sni"]: r for r in rows}
+    found = [{**r, "clients": len(hits.get(r["sni"], ()))} for r in rows
+             if r["problems"] and r["conns"] >= least
+             and r["sni"] not in hidden]
+    # Failures that nobody knows the client of may be of many.
+    enough = [r for r in found if r["clients"] >= clients or sum(
+        hits.get(r["sni"], {}).values()) < r["problems"]]
+    alone, found = len(found) - len(enough), enough
+    found.sort(key=lambda r: (-r["clients"], -r["problems"], r["conns"],
+                              r["sni"]))
+    gone = []
+    for name, it in sorted(hidden.items()):
+        r = of.get(name) or {"conns": 0, "problems": 0}
+        gone.append({"sni": name, **it, "conns": r["conns"],
+                     "problems": r["problems"],
+                     # It may be shown again. That is for an admin to do.
+                     "works": r["conns"] >= least and
+                     r["problems"] < AMBER * r["conns"]})
+    return {"failing": found[:8], "failing_more": max(0, len(found) - 8),
+            "failing_least": least, "failing_clients": clients,
+            "failing_alone": alone, "hidden": gone}
+
+
 def opened(group: str, store, names: Iterable[dict], groups: Groups,
            window: Window, hidden: Iterable[str],
            now: float | None = None) -> dict:
     """One group: the names that fail, the addresses that it hit, and the
     last hours."""
     now = time.time() if now is None else now
+    return opened_of(group, *read_group(group, store, names, groups, window,
+                                        hidden, now), now)
+
+
+def read_group(group: str, store, names: Iterable[dict], groups: Groups,
+               window: Window, hidden: Iterable[str], now: float,
+               well: bool = False) -> tuple[
+                   list[dict], dict[str, dict[str, int]],
+                   dict[int, list[int]], list]:
+    """(the names that fail, whom each of them hit, [connections, failures]
+    of each step, when nothing was counted). `well`: also the names that do
+    not fail here, as they may on the other server."""
     failed = {n: by for n, by in _failures(window, hidden, str, now).items()
               if groups.group(n) == group}
-    clients: dict[str, int] = {}
-    for by in failed.values():
-        for ip, n in by.items():
-            clients[ip] = clients.get(ip, 0) + n
-    rows = [{**r, "clients": len(failed.get(r["sni"], ()))}
-            for r in names if r["problems"] and r["sni"] != NO_NAME
+    rows = [r for r in names if (well or r["problems"])
+            and r["sni"] != NO_NAME
             and r["sni"] not in hidden and groups.group(r["sni"]) == group]
-    rows.sort(key=lambda r: (-r["clients"], -r["problems"], r["sni"]))
-    worst = sorted(clients.items(), key=lambda e: (-e[1], e[0]))
     steps: dict[int, list[int]] = {}
     t0 = now - CHART_HOURS * 3600
     for r in store.names_between(t0, now):
@@ -224,6 +283,19 @@ def opened(group: str, store, names: Iterable[dict], groups: Groups,
         s = steps.setdefault(r["bucket"], [0, 0])
         s[0] += r["conns"]
         s[1] += r["problems"]
+    return rows, failed, steps, store.traffic_pauses(t0, now)
+
+
+def opened_of(group: str, names: list[dict],
+              failed: dict[str, dict[str, int]], steps: dict[int, list[int]],
+              down: list, now: float) -> dict:
+    clients: dict[str, int] = {}
+    for by in failed.values():
+        for ip, n in by.items():
+            clients[ip] = clients.get(ip, 0) + n
+    rows = [{**r, "clients": len(failed.get(r["sni"], ()))} for r in names]
+    rows.sort(key=lambda r: (-r["clients"], -r["problems"], r["sni"]))
+    worst = sorted(clients.items(), key=lambda e: (-e[1], e[0]))
     return {
         "group": group, "ts": now, "hours": CHART_HOURS,
         "bucket_seconds": BUCKET_SECONDS,
@@ -234,4 +306,4 @@ def opened(group: str, store, names: Iterable[dict], groups: Groups,
         "clients_more": max(0, len(worst) - MOST_SHOWN),
         "series": [{"bucket": b, "conns": c, "problems": p}
                    for b, (c, p) in sorted(steps.items())],
-        "down": store.traffic_pauses(t0, now)}
+        "down": down}

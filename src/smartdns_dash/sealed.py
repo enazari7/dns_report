@@ -9,6 +9,9 @@ tokens go through here: TLS 1.3 of Python's own `ssl`, in memory
     2. -> the last, and what is  <- the answer, in the same connection
        asked
 
+A connection may stay open for more questions (Line), each of them one POST:
+only so many requests a minute are taken from one address.
+
 There is no port for it, no proxy, no certificate to look after and no
 cryptography of our own. Who is at the other end is known twice: each flight
 is in a body that is signed with the secret of the pairing (typed in by a
@@ -27,6 +30,7 @@ import base64
 import binascii
 import hashlib
 import json
+import math
 import os
 import secrets
 import shutil
@@ -35,6 +39,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import zlib
 from collections.abc import Callable
 
 from . import peerapi
@@ -47,6 +52,9 @@ MOST = 4 * 1024 * 1024          # of what is said, in one direction
 MOST_BODY = MOST * 3 // 2       # the same as base64 in JSON
 KEEP_S = 30                     # between the first and the second request
 AT_ONCE = 4                     # connections that have begun
+STAYS_S = 90                    # one that stays, between two questions
+STAY = 6                        # so many of them
+MOST_PLAIN = 8 * 1024 * 1024    # of what came packed
 MIN_VERSION = "1.19.0"
 
 NO_OPENSSL = M(
@@ -59,6 +67,11 @@ NO_OPENSSL = M(
 class NotSealed(SettingsError):
     """There is no connection that nobody else could read. Nothing was
     sent."""
+
+
+class Gone(NotSealed):
+    """That connection is open here no more: a restart, or it was quiet for
+    long. No attack, and nothing to write down."""
 
 
 def _broken(why: object = "") -> NotSealed:
@@ -105,12 +118,23 @@ def _client() -> ssl.SSLContext:
     return ctx
 
 
+def _no_number(text: str) -> float:
+    raise ValueError(text)
+
+
+def _number(text: str) -> float:
+    """One that could be said again: Python reads 1e999 as infinity."""
+    n = float(text)
+    return n if math.isfinite(n) else _no_number(text)
+
+
 class _End:
     """One end of a TLS connection without a socket."""
 
     def __init__(self, ctx: ssl.SSLContext, server: bool):
         self._in, self._out = ssl.MemoryBIO(), ssl.MemoryBIO()
         self.tls = ctx.wrap_bio(self._in, self._out, server_side=server)
+        self.stays = False              # it has answered, and stays open
 
     def shake(self, came: bytes = b"") -> bool:
         """Is the handshake over?"""
@@ -124,15 +148,22 @@ class _End:
     def goes(self) -> bytes:
         return self._out.read()
 
-    def say(self, what: dict) -> bytes:
-        data = json.dumps(what, ensure_ascii=False).encode()
+    def say(self, what: dict, pack: bool = False) -> bytes:
+        """`pack`: what is long goes packed, to one that has said that it
+        can read that."""
+        data = json.dumps(what, ensure_ascii=False,
+                          separators=(",", ":")).encode()
+        mark = b""
+        if pack and len(data) > 1000:
+            data, mark = zlib.compress(data, 3), b"z"
         if len(data) > MOST:
             raise _broken("too much at once")
         # Its length first: a part of it is never taken for all of it.
-        self.tls.write(b"%d\n" % len(data) + data)
+        self.tls.write(mark + b"%d\n" % len(data) + data)
         return self.goes()
 
-    def hear(self, came: bytes) -> dict:
+    def hear(self, came: bytes, packed: bool = False) -> dict:
+        """`packed`: it has been told that it may pack it."""
         self._in.write(came)
         got = bytearray()
         while len(got) <= MOST + 32:
@@ -144,7 +175,17 @@ class _End:
                 break
             got += part
         size, _, data = bytes(got).partition(b"\n")
-        said = json.loads(data) if size == b"%d" % len(data) else None
+        whole = size.removeprefix(b"z") == b"%d" % len(data)
+        if whole and size[:1] == b"z":
+            if not packed:
+                raise ValueError
+            once = zlib.decompressobj()
+            data = once.decompress(data, MOST_PLAIN)
+            whole = once.eof
+        said = json.loads(data, parse_constant=_no_number,
+                          parse_float=_number) if whole else None
+        if whole and b"\\u" in data:     # maybe half of a character
+            json.dumps(said, ensure_ascii=False).encode()
         if not isinstance(said, dict):
             raise ValueError
         return said
@@ -162,7 +203,7 @@ def _raw(text: object) -> bytes:
 
 # What can go wrong in what the other side sent.
 _BAD = (ValueError, KeyError, TypeError, binascii.Error, ssl.SSLError,
-        RecursionError)
+        RecursionError, zlib.error)
 
 
 class Desk:
@@ -182,16 +223,28 @@ class Desk:
                 return self._begin(who, _raw(body["data"]))
             with self._lock:
                 self._forget()
-                began, whose, end = self._open.pop(str(body["id"]))
+                if str(body["id"]) not in self._open:
+                    raise Gone("The connection is not open any more.",
+                               "این اتصال دیگر باز نیست.")
+                _at, whose, end = self._open.pop(str(body["id"]))
             if whose != who:
                 raise ValueError
+            came = _raw(body["data"])
             # The client's last flight and what it asks come together.
-            if not end.shake(_raw(body["data"])):
-                raise ValueError
-            said = end.hear(b"")
+            if not end.stays:
+                if not end.shake(came):
+                    raise ValueError
+                came = b""
+            said = end.hear(came)
         except _BAD as exc:
             raise _broken(type(exc).__name__) from None
-        return {"data": _b64(end.say(ask(said)))}
+        stay = said.pop("stay", None) is True
+        back = _b64(end.say(ask(said), pack=stay))
+        if stay:
+            end.stays = True
+            with self._lock:
+                self._keep(str(body["id"]), who, end, STAY)
+        return {"data": back}
 
     def _begin(self, who: str, came: bytes) -> dict:
         with self._lock:
@@ -203,16 +256,22 @@ class Desk:
         key = secrets.token_hex(16)
         with self._lock:
             self._forget()
-            while len(self._open) >= AT_ONCE:
-                del self._open[min(self._open, key=lambda k:
-                                   self._open[k][0])]
-            self._open[key] = (time.monotonic(), who, end)
+            self._keep(key, who, end, AT_ONCE)
         return {"id": key, "pin": pin, "data": _b64(end.goes())}
+
+    def _keep(self, key: str, who: str, end: _End, most: int) -> None:
+        """Beside at most `most` of its kind: the oldest makes room."""
+        its = [k for k, (*_, e) in self._open.items()
+               if e.stays == end.stays]
+        for k in sorted(its, key=lambda k: self._open[k][0]
+                        )[:max(0, len(its) - most + 1)]:
+            del self._open[k]
+        self._open[key] = (time.monotonic(), who, end)
 
     def _forget(self) -> None:
         now = time.monotonic()
-        for k in [k for k, (t, *_) in self._open.items()
-                  if now - t > KEEP_S]:
+        for k in [k for k, (t, _, end) in self._open.items()
+                  if now - t > (STAYS_S if end.stays else KEEP_S)]:
             del self._open[k]
 
 
@@ -224,6 +283,12 @@ def ask(link: peerapi.Link, what: dict, timeout: float | None = None
     """Ask the other server something that nobody else may read, nor its
     answer. PeerError, peerapi.Refused or NotSealed if that did not work.
     Clocks that differ are no reason (peerapi.steady)."""
+    return _first(link, what, timeout)[0]
+
+
+def _first(link: peerapi.Link, what: dict, timeout: float | None
+           ) -> tuple[dict, str, _End]:
+    """(the answer, the connection's name, this end of it)."""
     global _context
     _context = _context or _client()
     end = _End(_context, server=False)
@@ -238,9 +303,42 @@ def ask(link: peerapi.Link, what: dict, timeout: float | None = None
             raise ValueError
         second = peerapi.steady(link, NAME, {
             "id": str(first["id"]), "data": _b64(end.say(what))}, timeout)
-        return end.hear(_raw(second["data"]))
+        return end.hear(_raw(second["data"]), True), str(first["id"]), end
     except _BAD as exc:
         raise _broken(type(exc).__name__) from None
 
 
-__all__ = ["Desk", "NotSealed", "PeerError", "ask"]
+class Line:
+    """The asking side of a connection that stays open between questions. One
+    question at a time. The other end may let go of it whenever it wants
+    (its restart, too): then there is a new one, and the question is asked
+    again, so it has to be one that may be asked twice."""
+
+    def __init__(self) -> None:
+        self._open: tuple[peerapi.Link, str, _End, float] | None = None
+
+    def ask(self, link: peerapi.Link, what: dict,
+            timeout: float | None = None) -> dict:
+        """As ask(), of a server from 1.20.0 on."""
+        what = {**what, "stay": True}
+        was, self._open = self._open, None
+        if was and was[0] == link and (
+                time.monotonic() - was[3] < STAYS_S - 15):
+            _, key, end, _ = was
+            try:
+                got = end.hear(_raw(peerapi.steady(link, NAME, {
+                    "id": key, "data": _b64(end.say(what))}, timeout)["data"]),
+                    True)
+                self._open = link, key, end, time.monotonic()
+                return got
+            except peerapi.Refused as exc:
+                if exc.code != "sealed":
+                    raise
+            except _BAD:
+                pass
+        got, key, end = _first(link, what, timeout)
+        self._open = link, key, end, time.monotonic()
+        return got
+
+
+__all__ = ["Desk", "Line", "NotSealed", "PeerError", "ask"]

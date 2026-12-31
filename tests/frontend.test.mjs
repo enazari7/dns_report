@@ -115,7 +115,7 @@ function openPage(opts = {}) {
     clearTimeout() {}, clearInterval() {}, Date: Clock,
     requestAnimationFrame: () => 0, scrollTo() {},
   }));
-  for (const name of ['common.js', 'names.js', 'asked.js', 'search.js', 'motion.js', 'app.js', 'domains.js', 'missing.js', 'chart.js', 'overview.js', 'usage.js', 'groups.js', 'gametests.js', 'games.js', 'health.js', 'settings.js', 'ping.js', 'systems.js', 'pair.js', 'same.js', 'telegram.js', 'groupset.js', 'problems.js']) {
+  for (const name of ['common.js', 'both.js', 'names.js', 'asked.js', 'search.js', 'motion.js', 'app.js', 'domains.js', 'missing.js', 'chart.js', 'overview.js', 'usage.js', 'groups.js', 'gametests.js', 'games.js', 'health.js', 'settings.js', 'ping.js', 'systems.js', 'pair.js', 'same.js', 'telegram.js', 'groupset.js', 'problems.js']) {
     vm.runInContext(readFileSync(new URL(name, STATIC), 'utf8'), context, { filename: name });
   }
 
@@ -1533,7 +1533,7 @@ function openLogs(lang = 'en', alone = false) {
     matchMedia: () => ({ matches: false, addEventListener() {} }),
     setTimeout: (f, ms) => timers.push({ f, ms }), setInterval: (f, ms) => intervals.push({ f, ms }), clearInterval() {}, clearTimeout() {},
   });
-  for (const name of ['common.js', 'names.js', 'asked.js', 'motion.js', 'logs.js']) {
+  for (const name of ['common.js', 'both.js', 'names.js', 'asked.js', 'motion.js', 'logs.js']) {
     vm.runInContext(readFileSync(new URL(name, STATIC), 'utf8'), context, { filename: name });
   }
   const header = (more) => Object.assign({
@@ -7391,7 +7391,8 @@ test('a test says for each place what became of it, and one row can be tested al
   const p = telegramPage();
   const [r] = await p.asked(() => p.$('tgTest').fire('click'));
   assert.deepEqual(JSON.parse(r.body), {});
-  assert.deepEqual(await p.asked(() => p.$('tgTest').fire('click')).then((x) => x.length && p.$('tgTest').disabled), true);
+  assert.deepEqual(await p.asked(() => p.$('tgTest').fire('click')), [], 'one at a time');
+  assert.ok(p.$('tgTest').disabled);
   await r.reply({ ...TG, tested: [
     { groups: ['games'], default: false, critical: false, ok: false, why: { en: 'no such <topic>', fa: 'x' }, chat: HOME, topic: 4, moved: '' },
     { groups: [], default: true, critical: false, ok: true, why: null, chat: HOME, topic: 2, moved: '' }] });
@@ -7621,4 +7622,585 @@ test('one that is as new, or does not accept it, has no button and says why', ()
   const p = updatePage({ can: false, why: { en: 'BRAVO does <not>', fa: 'x' } });
   assert.doesNotMatch(p.$('puBox').innerHTML, /id="puGo"/);
   assert.match(p.$('puBox').innerHTML, /does &lt;not&gt;/);
+});
+
+/* ================= 1.20.0: what the review of 1.19.0 found ================= */
+test('only the rows of the topics that were changed are saved', () => {
+  const p = telegramPage();
+  typeIn(topicOf(p, 'services'), '77');
+  assert.equal(JSON.stringify(p.run('tgChanged().body')), '{"kinds":{"services":{"topic":"77","chat":""}}}');
+});
+
+test('what is typed while Telegram is saved or topics are made is kept', async () => {
+  const p = telegramPage();
+  typeIn(p.$('tgZone'), 'Europe/Berlin');
+  const [r] = await p.asked(() => p.$('tgSet').fire('click'));
+  typeIn(p.$('tgZone'), 'Asia/Dubai');
+  typeIn(topicOf(p, 'services'), '8');
+  await r.reply({ ...TG, how: { ...TG.how, zone: 'Europe/Berlin' } });
+  assert.deepEqual([p.$('tgZone').value, topicOf(p, 'services').value], ['Asia/Dubai', '8']);
+  assert.match(p.$('tgDirty').textContent, /Not saved yet/);
+  p.$('tgUndo').fire('click');
+  assert.equal(p.$('tgZone').value, 'Europe/Berlin');
+
+  p.$('tgMake').fire('click');
+  const [m] = await p.asked(() => p.$('tgAsk').querySelector('form').fire('submit'));
+  assert.equal(m.path, '/api/settings/telegram/topics');
+  typeIn(p.$('tgLink'), 'https:' + '//dns.example.com');
+  assert.ok(p.$('tgSet').disabled && p.$('tgTest').disabled, 'one thing at a time');
+  assert.deepEqual(await p.asked(() => p.$('tgSet').fire('click')), []);
+  await m.reply({ ...TG, kinds: { ...TG.kinds, services: { chat: '', topic: 12 } }, missing: [], made: [{ row: 'services', name: 'Services', ok: true, topic: 12, why: null }] });
+  assert.equal(topicOf(p, 'services').value, '12');
+  assert.equal(p.$('tgLink').value, 'https:' + '//dns.example.com');
+  assert.ok(!p.$('tgSet').disabled);
+});
+
+test('an answer from before a save is not shown over it', async () => {
+  const p = telegramPage();
+  const [old] = await p.asked('loadTelegram()');
+  typeIn(topicOf(p, 'default'), '77');
+  const [r] = await p.asked(() => p.$('tgSet').fire('click'));
+  await r.reply({ ...TG, topic: 77 });
+  await old.reply(TG);
+  assert.equal(topicOf(p, 'default').value, '77');
+
+  const s = samePage({ parts: [partOf('groups', { on: true, state: 'same' })] });
+  const [was] = await s.asked('loadSame()');
+  const [off] = await s.asked("sameDo('off', { part: 'groups' }, () => 'x')");
+  await off.reply({ same: { ...SAME_CARD, parts: [partOf('groups', { on: false, state: 'off' })] } });
+  await was.reply({ ...SAME_CARD, parts: [partOf('groups', { on: true, state: 'same' })] });
+  assert.equal(s.run('SA.parts[0].on'), false);
+});
+
+test('"all" in the table of grades is all that it shows', () => {
+  const p = telegramPage();
+  typeIn(p.$('tgFind'), 'console');
+  const all = p.$('tgGrades').querySelector('[data-tg-all="services"][data-grade="1"]');
+  assert.match(all.getAttribute('title'), /the 1 shown here/);
+  all.fire('click');
+  assert.equal(JSON.stringify(p.run('tgChanged().body')), '{"how":{"grades":{"console":1}}}');
+});
+
+test('the form of Telegram waits for what is saved', async () => {
+  const p = telegramPage();
+  p.run('SY.tg = null; TG_FILLED = null');
+  typeIn(p.$('tgZone'), 'Asia/Dubai');
+  typeIn(p.$('tgFind'), 'x');
+  for (const id of ['tgTest', 'tgMake', 'tgSet', 'tgUndo', 'tgReset']) assert.deepEqual(await p.asked(() => p.$(id).fire('click')), [], id);
+  assert.equal(p.run('TG_BUSY'), false);
+});
+
+test('a link by name is not said to be of another group than a number', () => {
+  const p = telegramPage(), topic = topicOf(p, 'critical'), link = (g) => `https:${'//'}t.me/${g}/7/12`;
+  typeIn(topic, link('made_up_group'));
+  assert.equal(topic.value, '7');
+  assert.match(p.$('tgTopicSays').textContent, /If that is the group/);
+  typeIn(topic, link('c/999999999'));
+  assert.equal(topic.value, '');
+  assert.match(p.$('tgTopicSays').textContent, /another group/);
+});
+
+test('the version of the other dashboard is asked for again if it could not be read', async () => {
+  const p = samePage();
+  p.run("SET = { peer: { method: 'api', name: 'BRAVO' } }");
+  const [r] = await p.asked('loadPeerUpdate()');
+  const before = p.timers.length;
+  await r.reply({ detail: 'no luck' }, 500);
+  assert.match(p.$('puBox').innerHTML, /no luck/);
+  assert.equal(p.timers.length, before + 1);
+});
+
+test('what the other server has not taken yet is said on the card', () => {
+  const p = samePage({ parts: [partOf('accounts', { on: true, state: 'differs', away: [{ key: 'accounts/user/x', name: { en: 'user <x>', fa: 'x' }, why: { en: 'BRAVO has not taken it yet', fa: 'x' } }] })] });
+  assert.match(p.$('saList').innerHTML, /user &lt;x&gt;[^]*BRAVO has not taken it yet/);
+});
+
+/* ================= both servers in one view (1.20.0) ================= */
+
+const PAIR = { paired: true, here: 'ALPHA', there: 'BRAVO', can: true, looking: false, version: '1.20.0', min_version: '1.20.0', clocks: 0,
+  how: { name: 'BRAVO', ok_at: Date.UTC(2026, 11, 18, 12) / 1000 - 8, since: null, why: null, updating: false, list_same: true, same: 5, parts: 6 } };
+const saidOf = (state, more) => ({ both: { state, q: {}, own: true, here: 'ALPHA', there: 'BRAVO', why: null, code: '', since: null, ok_at: null, again: null,
+  ahead: 0, lists: true, names: true, disputed: 0, progress: { here: null, there: null }, ...more } });
+const OFF = { en: 'It cannot be reached: <refused>', fa: 'x' };
+/** A page of ALPHA, paired with BRAVO. `both`: what was chosen the last time. */
+async function pairOfPages(both = true, opts = {}) {
+  const kept = both ? { sd_both: '1' } : {}, p = openPage({ dom: true, kept, ...opts });
+  p.kept = kept;
+  p.run("LANG = 'en'");
+  const first = p.opening.find((r) => r.path === '/api/both');
+  await first.reply({ ...PAIR, ...opts.pair });
+  p.line = () => p.$('bothLine');
+  p.says = () => p.line().textContent.replace(/\s+/g, ' ').trim();
+  p.press = (what) => p.asked(() => p.line().querySelector(`[data-bo-do="${what}"]`).fire('click'));
+  /* As a page asks: `got` holds everything that it was given to show. */
+  p.run('var got = []; var ask = (slot, name, q, more) => void bothRead(slot, name, q, { tab: BOTH_TAB, soon: (x) => got.push(x), ...more }).then((x) => got.push(x), (e) => got.push({ error: e.message }))');
+  p.got = () => JSON.parse(p.run('JSON.stringify(got.map((x) => x.n ?? x.error))'));
+  p.tick = () => p.asked(() => p.timers.splice(0).forEach((x) => x.f()));
+  return p;
+}
+
+test('"This server" asks for nothing of both but whether there is a pair', async () => {
+  const p = await pairOfPages(false);
+  assert.deepEqual(p.opening.filter((r) => /both/.test(r.path)).map((r) => [r.method, r.path]), [['GET', '/api/both']]);
+  for (const tab of ['feed', 'traffic', 'usage', 'groups', 'unusual', 'events', 'debug', 'overview']) {
+    const asked = await p.asked(`showTab('${tab}')`);
+    assert.deepEqual(asked.filter((r) => /both/.test(r.path)), [], tab);
+  }
+  assert.equal(p.says(), '');
+  assert.ok(!p.document.body.classList.contains('shows-both'));
+  assert.equal(p.run("srvTag({}) + srvCell({ seq: 1 }) + srvFold({}, 'x') + srvRows({}, 'x', () => 'y') + bySaid({}, () => 'y')"), '');
+});
+
+test('the choice is there for a pair that can, and stays what it was', async () => {
+  const p = await pairOfPages(false);
+  const seg = p.$('bothSeg');
+  assert.ok(!seg.classList.contains('hidden'));
+  assert.match(seg.innerHTML, /title="Only [^"]*ALPHA/);
+  assert.match(seg.innerHTML, /title="[^"]*ALPHA[^"]* and [^"]*BRAVO/);
+  const asked = await p.asked(() => seg.querySelector('[data-bo="1"]').fire('click'));
+  assert.equal(p.kept.sd_both, '1');
+  assert.ok(asked.some((r) => r.path === '/api/both/first' && r.method === 'POST'));
+  assert.ok(!asked.some((r) => r.path === '/api/overview'));
+  /* Back again: this server's own routes. */
+  const back = await p.asked(() => seg.querySelector('[data-bo="0"]').fire('click'));
+  assert.equal(p.kept.sd_both, '0');
+  assert.ok(back.some((r) => r.path === '/api/overview'));
+  assert.ok(!back.some((r) => r.path.startsWith('/api/both/') && !r.path.endsWith('/stop')));
+
+  for (const pair of [{ paired: false, can: false, there: '', how: null }, { can: false, version: '1.19.0' }]) {
+    const q = await pairOfPages(false, { pair });
+    assert.ok(q.$('bothSeg').classList.contains('hidden'), JSON.stringify(pair));
+  }
+});
+
+test('a link that says "both" shows both', () => {
+  const p = openPage();
+  assert.equal(p.run('bothOn()'), false);
+  assert.equal(p.run("/[?&]both\\b/.test('?both')"), true);
+  assert.match(readFileSync(new URL('both.js', STATIC), 'utf8'), /if \(\/\[\?&\]both\\b\/\.test\(String\(location\.search \|\| ''\)\)\) BOTH_WANT = true;/);
+});
+
+test("this server's part is shown at once, and it says that the other's is missing", async () => {
+  const p = await pairOfPages();
+  const [r] = await p.asked("ask('x', 'traffic', { hours: 6 })");
+  assert.deepEqual([r.method, r.path, JSON.parse(r.body)], ['POST', '/api/both/traffic', { q: { hours: 6 }, wait: false, press: false }]);
+  await r.reply({ n: 1, ...saidOf('coming', { q: { hours: 6, users: true } }) });
+  assert.deepEqual(p.got(), [1]);
+  assert.match(p.says(), /BRAVO is still coming\. Shown so far: only ALPHA\./);
+  assert.doesNotMatch(p.says(), /ALPHA \+ BRAVO/);
+  /* The rest is asked for with the question as it was understood. */
+  const [w] = await p.tick();
+  assert.deepEqual(JSON.parse(w.body), { q: { hours: 6, users: true }, wait: true, press: false });
+  await w.reply({ n: 3, ...saidOf('both') });
+  assert.deepEqual(p.got(), [1, 3]);
+  assert.match(p.says(), /Both servers ALPHA \+ BRAVO/);
+  assert.ok(p.line().className.includes('both-ok'));
+});
+
+test('a sum that is there does not go down to a half while it is asked for again', async () => {
+  const p = await pairOfPages();
+  await (await p.asked("ask('x', 'feed', {}, { poll: true })"))[0].reply({ n: 3, ...saidOf('both') });
+  const [r] = await p.asked("ask('x', 'feed', {}, { poll: true })");
+  await r.reply({ n: 1, ...saidOf('coming') });
+  assert.deepEqual(p.got(), [3]);
+  assert.match(p.says(), /ALPHA \+ BRAVO/);
+  /* But once the other is gone the half is shown, and said to be one. */
+  await (await p.tick())[0].reply({ n: 1, ...saidOf('missing', { why: OFF, code: 'off', since: 1797595200, again: 20 }) });
+  assert.deepEqual(p.got(), [3, 1]);
+  assert.match(p.says(), /BRAVO is missing: It cannot be reached: <refused>\. Since \S+\. Shown is only ALPHA\./);
+  assert.doesNotMatch(p.line().innerHTML, /<refused>/);
+  assert.ok(p.line().className.includes('both-warn'));
+  const again = await p.press('again');
+  assert.deepEqual([again[0].method, again[0].path], ['POST', '/api/both-again']);
+});
+
+test('what is dear for the other server is asked only after a yes, and that once', async () => {
+  const p = await pairOfPages();
+  const [r] = await p.asked("ask('x', 'traffic', { hours: 168 })");
+  await r.reply({ n: 1, ...saidOf('press', { q: { hours: 168 } }) });
+  assert.deepEqual(p.got(), [1]);
+  assert.match(p.says(), /Shown is only ALPHA\. For this BRAVO has to read a lot\. It can take a while\. Ask BRAVO too/);
+  await p.press('press');
+  const [yes] = await p.asked("ask('x', 'traffic', { hours: 168 })");
+  assert.equal(JSON.parse(yes.body).press, true);
+  await yes.reply({ n: 3, ...saidOf('both') });
+  /* The yes was for that range. */
+  const [other] = await p.asked("ask('x', 'traffic', { hours: 336 })");
+  assert.equal(JSON.parse(other.body).press, false);
+});
+
+test('what takes long can be cancelled, on both servers, and what is there stays', async () => {
+  const p = await pairOfPages();
+  const [r] = await p.asked("ask('x', 'logs', { view: 'ip' })");
+  await r.reply({ n: 1, ...saidOf('coming', { q: { view: 'ip', t0: 5 }, progress: { here: null, there: [2, 7] } }) });
+  assert.equal(p.line().querySelector('[data-bo-do="stop"]'), null);
+  p.later(4000);
+  const [w] = await p.tick();
+  assert.match(p.says(), /2 of 7/);
+  const [stop] = await p.press('stop');
+  assert.deepEqual([stop.path, JSON.parse(stop.body)], ['/api/both/logs/stop', { q: { view: 'ip', t0: 5 } }]);
+  await w.reply({ n: 1, ...saidOf('missing', { code: 'gone', why: OFF }) });
+  assert.deepEqual(p.got(), [1, 1]);
+  assert.match(p.says(), /You cancelled BRAVO\. Shown is only ALPHA\./);
+});
+
+test('another question for the same place gives up the one before', async () => {
+  const p = await pairOfPages();
+  const [slow] = await p.asked("ask('x', 'traffic', { hours: 6 })");
+  await slow.reply({ n: 1, ...saidOf('coming', { q: { hours: 6 } }) });
+  const [w] = await p.tick();
+  const asked = await p.asked("ask('x', 'traffic', { hours: 24 })");
+  assert.deepEqual(asked.map((x) => x.path), ['/api/both/traffic/stop', '/api/both/traffic']);
+  await asked[1].reply({ n: 24, ...saidOf('both') });
+  await w.reply({ n: 6, ...saidOf('both') });
+  assert.deepEqual(p.got(), [1, 24]);
+});
+
+test('a page that shows one server says so, whatever was chosen', async () => {
+  const p = await pairOfPages();
+  p.$('tab-health');
+  p.run("bothTab('health', 'Health')");
+  assert.equal(p.says(), 'Health: only this server ALPHA');
+  assert.ok(p.line().className.includes('both-only'));
+  p.run("bothTab('traffic')");
+  assert.match(p.says(), /ALPHA \+ BRAVO/);
+});
+
+test('nothing is asked for a panel that nobody looks at', async () => {
+  const p = await pairOfPages();
+  p.run("bothTab('usage')");
+  assert.deepEqual(await p.asked("ask('y', 'traffic', { hours: 6 }, { tab: 'traffic' })"), []);
+  const [r] = await p.asked("bothTab('traffic')");
+  assert.equal(r.path, '/api/both/traffic');
+});
+
+test('what else is to be known of a sum: clocks, lists, names', async () => {
+  const p = await pairOfPages(true, { body: { role: 'operator' } });
+  await (await p.asked("ask('x', 'traffic', {})"))[0].reply({ n: 3, ...saidOf('both', { ahead: 300, lists: false, names: false, disputed: 2 }) });
+  assert.match(p.says(), /The clock of BRAVO is 5 min ahead/);
+  assert.match(p.says(), /domain lists or their groups are not the same/);
+  assert.match(p.line().innerHTML, /href="#peer"/);
+  assert.match(p.says(), /BRAVO does not say the names/);
+  assert.match(p.says(), /For 2 addresses the two servers name different users: not certain/);
+});
+
+test('the name of a server is text, wherever it stands', async () => {
+  const name = '<img src=x>';
+  const p = await pairOfPages(true, { pair: { there: name, how: { ...PAIR.how, name } } });
+  await (await p.asked("ask('x', 'traffic', {})"))[0].reply({ n: 1, ...saidOf('missing', { why: OFF, there: name }) });
+  const by = JSON.stringify({ by: [{ server: 'ALPHA', here: true, n: 1 }, { server: name, here: false, n: 2 }] });
+  const html = p.line().innerHTML + p.$('bothSeg').innerHTML + p.run('pairLine()')
+    + p.run(`srvTag({ server: ${JSON.stringify(name)} }) + srvTags(${by}) + srvFold(${by}, 'k') + srvRows(${by}, 'k', (x) => x.n) + esc(bySaid(${by}, (x) => x.n))`);
+  assert.doesNotMatch(html, /<img/);
+  assert.match(html, /&lt;img/);
+});
+
+test('a row of both opens to the share of each server', () => {
+  const p = openPage();
+  p.run("LANG = 'en'; BOTH = { here: 'ALPHA' }");
+  const by = "{ by: [{ server: 'ALPHA', here: true, n: 1 }, { server: 'BRAVO', here: false, n: 2 }] }";
+  assert.match(p.run(`srvFold(${by}, 'k')`), /data-who-open="k srv" aria-expanded="false"[^>]*>2 servers</);
+  const rows = p.run(`srvRows(${by}, 'k', (x) => '<td>' + x.n + '</td>')`);
+  assert.match(rows, /class="who-sub srv-sub hidden" data-who-of="k srv"[^]*ALPHA[^]*<td>1<[^]*BRAVO[^]*<td>2</);
+  /* Only one of them has any: its name, and nothing to open. */
+  const one = "{ by: [{ server: 'BRAVO', here: false, n: 2 }] }";
+  assert.match(p.run(`srvFold(${one}, 'k')`), /^ <span class="tag srv"><bdi>BRAVO/);
+  assert.equal(p.run(`srvRows(${one}, 'k', () => 'x')`), '');
+});
+
+test('in both the live rows are one list by time, each with its server', async () => {
+  const p = await pairOfPages();
+  p.run("bothTab('feed'); TAB = 'feed'; feedRows.push({ seq: 1, ts: 100, time: 'a', client_ip: '192.0.2.1', sni: 'a.example', source: 'https' }, { seq: 2, ts: 300, time: 'c', client_ip: '192.0.2.1', sni: 'c.example', source: 'https' })");
+  const [r] = await p.asked('loadThere()');
+  assert.equal(r.path, '/api/both/feed');
+  await r.reply({ rows: [{ seq: 1, ts: 200, server: 'BRAVO', here: false, time: 'x', client_ip: '192.0.2.2', sni: 'b.example', source: 'https' },
+    { seq: 1, ts: 100, server: 'ALPHA', here: true, time: 'a', client_ip: '192.0.2.1', sni: 'a.example', source: 'https' }], seq: 0, total: 0, ...saidOf('both') });
+  assert.equal(p.run('feedAll().map((r) => r.sni).join()'), 'a.example,b.example,c.example');
+  const rows = p.$('feedBody').innerHTML;
+  assert.ok(rows.indexOf('c.example') < rows.indexOf('b.example') && rows.indexOf('b.example') < rows.indexOf('a.example'));
+  assert.match(rows, /<td class="srv-td"><span class="tag srv"><bdi>BRAVO/);
+  /* The same rows again are not there twice; emptied is empty. */
+  const [again] = await p.asked('loadThere()');
+  await again.reply({ rows: [{ seq: 1, ts: 200, server: 'BRAVO', here: false, time: 'x', client_ip: '192.0.2.2', sni: 'b.example' }], ...saidOf('both') });
+  assert.equal(p.run('feedAll().length'), 3);
+  await p.asked(() => p.$('fClear').fire('click'));
+  assert.equal(p.run('feedAll().length'), 0);
+});
+
+test("a problem of the other server is acknowledged there, and the badge counts this one's", async () => {
+  const p = await pairOfPages();
+  const event = (id, here, more) => ({ id, here, server: here ? 'ALPHA' : 'BRAVO', severity: 'critical', fingerprint: `health:${id}`, subject: 's', started_at: 1797595200, detail: 'd', ...more });
+  p.run(`EVENTS = ${JSON.stringify({ enabled: true, open: [event(1, true), event(2, false)], events: [event(1, true), event(2, false)],
+    planned_by: [{ server: 'ALPHA', here: true, planned: null }, { server: 'BRAVO', here: false, planned: { until: 1797598800, reason: '<b>move' } }] })}; renderEvents()`);
+  const open = p.$('evOpen');
+  assert.equal(open.querySelectorAll('.problem-row').length, 2);
+  assert.equal(open.querySelectorAll('button').filter((b) => b.textContent === 'Acknowledge').length, 1);
+  assert.match(open.innerHTML, /BRAVO[^]*Planned work until[^]*&lt;b&gt;move/);
+  p.run('updateEventBadge(EVENTS.open)');
+  assert.equal(p.$('eventsCount').textContent, '1');
+  assert.match(p.$('eventsBtn').title, /Only \S*ALPHA/);
+});
+
+test('a search of the logs of both: own rows at once, the next page and the file by the question as it was understood', async () => {
+  const L = openLogs();
+  L.run("BOTH_WANT = true; BOTH_TAB = 'logs'");
+  await L.requests.find((r) => r.path === '/api/both').reply(PAIR);
+  await L.open('logs/ip/192.0.2.10');
+  const posts = (path) => L.requests.filter((r) => r.path === path);
+  const res = (rows, more) => ({ view: 'rows', rows, rows_total: 900, total: 900, offset: 0, notes: [], warnings: [], days: [], archived: [], missing: [], summary: [], next: { offset: 500, after: 'k' }, prev: null, ...more });
+  const row = (server, name) => ({ t: 1797595200, when: '2026-12-18 12:00', ip: '192.0.2.10', kind: 'dns', name, type: 'A', rcode: 'NOERROR', proxied: true, count: 1, server });
+  const q = { view: 'ip', ip: '192.0.2.10', t0: 1, t1: 2, offset: 0 };
+  assert.equal(posts('/api/activity/search').length, 0);
+  await posts('/api/both/logs')[0].reply({ ...res([row('ALPHA', 'one.example')]), ...saidOf('coming', { q }) });
+  assert.match(L.$('lgOut').innerHTML, /one\.example/);
+  L.timers.splice(0).forEach((x) => x.f());
+  await L.settle();
+  assert.deepEqual(posts('/api/both/logs')[1].body, { q, wait: true, press: false });
+  await posts('/api/both/logs')[1].reply({ ...res([row('ALPHA', 'one.example'), row('BRAVO', 'two.example')]), ...saidOf('both', { q }) });
+  assert.match(L.$('lgOut').innerHTML, /<th>server<\/th>[^]*two\.example/);
+  assert.match(L.$('lgOut').innerHTML, /<td class="srv-td"><span class="tag srv"><bdi>BRAVO/);
+  await L.press({ lgPage: 'next' }, '#lgOut');
+  assert.deepEqual(posts('/api/both/logs')[2].body.q, { ...q, offset: 500, after: 'k' });
+  await posts('/api/both/logs')[2].reply({ ...res([row('BRAVO', 'three.example')], { offset: 500 }), ...saidOf('both', { q: { ...q, offset: 500 } }) });
+  await L.press({ lgCsv: '' }, '#lgOut');
+  assert.deepEqual(posts('/api/both/logs-export')[0].body, { q: { ...q, offset: 500 }, wait: false, press: true });
+});
+
+test('with both a name goes over in the body, never in a path', async () => {
+  const p = await pairOfPages();
+  const asked = await p.asked("NAMES = NAMES || {}; void askTraffic(24, 'user:made-up', { slot: 'tr', tab: BOTH_TAB, soon: () => {} }).catch(() => {}); void findUser('made-up', 14).catch(() => {}); void whoAsk([['192.0.2.1', 1, 2]]).catch(() => {})");
+  assert.ok(asked.length >= 2);
+  for (const r of asked) {
+    assert.doesNotMatch(r.path, /made-up|192\.0\.2/);
+    assert.equal(r.method, 'POST');
+  }
+});
+
+test('the first page says how the other server is, for whatever is chosen', async () => {
+  const p = await pairOfPages(false);
+  p.run("OV_ERROR = ''; drawComponents()");
+  assert.match(p.$('ovPair').textContent, /BRAVO answered 8 s ago · version \S*1\.20\.0\S* · settings not the same in 1 parts · domain list the same/);
+  assert.match(p.$('ovPair').innerHTML, /href="#pair"[^]*href="#peer"/);
+  p.run(`BOTH = ${JSON.stringify({ ...PAIR, can: false, version: '1.19.0', how: { ...PAIR.how, why: OFF } })}; drawComponents()`);
+  assert.match(p.$('ovPair').textContent, /does not answer: It cannot be reached: <refused> · version \S*1\.19\.0\S* \(both in one view needs/);
+  /* It answers, and does not want to be shown: that is not "does not answer". */
+  p.run(`BOTH = ${JSON.stringify({ ...PAIR, how: { ...PAIR.how, why: OFF, closed: true } })}; drawComponents()`);
+  assert.match(p.$('ovPair').textContent, /BRAVO does not let its data be shown here · version/);
+});
+
+test('numbers of both: added, or beside each other, and how each came about', async () => {
+  const p = await pairOfPages();
+  const by = (a, b) => [{ server: 'ALPHA', here: true, n: a }, { server: 'BRAVO', here: false, n: b }];
+  p.run(`OV_ERROR = ''; OV_AT = Date.now() / 1000; OV = { now: { users: { n: 9, what: 'addresses', change: null, by: ${JSON.stringify(by(6, 7))} }, conns: { n: 30, failed: 3, change: 0, by: ${JSON.stringify(by(10, 20))} },
+    dns: { n: 500, about: true, cached: null, change: null, by: ${JSON.stringify(by(200, 300))} }, net: { n: null, peak: null, by: ${JSON.stringify(by(2e6, 5e6))} } } }; drawNumbers()`);
+  const cards = p.$('nums').innerHTML;
+  assert.match(cards, /a user who is on both counted once[^"]*ALPHA\S* 6, \S*BRAVO\S* 7/i);
+  assert.match(p.$('nums').textContent, /≈ 500/);
+  assert.match(cards, /num-two"><span>16<\/span><i>\|<\/i><span>40</);
+  assert.match(cards, /Of two moments, so they are not added up/);
+  /* One of the two alone is never shown as if it were the sum. */
+  p.run(`OV.now.dns = { n: 200, about: true, missing: true, cached: null, change: null, by: ${JSON.stringify(by(200, null))} }; drawNumbers()`);
+  assert.match(p.$('nums').innerHTML, /only \S*ALPHA/);
+});
+
+test('what only the other server has is changed there', async () => {
+  const p = samePage({ shows: true });
+  const box = p.$('saShows');
+  assert.ok(box.checked || /id="saShows" checked/.test(p.$('saList').innerHTML));
+  p.run("GT = { tests: [], every: 300, max: 12 }; GT_BOTH = { tests: [{ id: 'z', here: false, server: 'BRAVO', label: 'there', sni: 'a.example', port: 443, kind: 'tls', state: 'ok', ms: 5, by: [] }] }; drawTests()");
+  assert.match(p.$('gtList').innerHTML, /BRAVO[^]*there/);
+  assert.doesNotMatch(p.$('gtList').innerHTML, /data-gt-remove|data-gt-del/);
+});
+
+test('words that speak of this server speak of both, and of this one again', async () => {
+  const p = await pairOfPages();
+  p.document.body.innerHTML += '<h2 id="w" data-i18n="gu.downs" data-bo-word="downs"></h2>';
+  p.run('drawBoth()');
+  assert.equal(p.$('w').textContent, 'Biggest downloads through both servers');
+  p.run('BOTH_WANT = false; drawBoth()');
+  assert.equal(p.$('w').textContent, 'Biggest downloads through this server');
+});
+
+test('what the other server answers changes at once what is said of the pair', async () => {
+  const p = await pairOfPages();
+  p.later(6000);
+  const [r] = await p.asked("ask('x', 'traffic', {})");
+  const more = await p.asked(() => r.reply({ n: 1, ...saidOf('missing', { why: OFF }) }));
+  assert.deepEqual(more.map((x) => x.path), ['/api/both']);
+});
+
+test('after an error a half is not called the sum, and "Try again" can be pressed again', async () => {
+  const p = await pairOfPages();
+  const [r] = await p.asked("ask('x', 'traffic', { hours: 6 })");
+  assert.match(p.says(), /asked, nothing here yet/);
+  await r.reply({ n: 1, ...saidOf('coming') });
+  const [w] = await p.tick();
+  await w.reply({ detail: 'made-up trouble' }, 503);
+  assert.match(p.says(), /BRAVO is missing: made-up trouble\. Shown is only ALPHA\./);
+  assert.doesNotMatch(p.says(), /ALPHA \+ BRAVO/);
+  assert.deepEqual(p.got(), [1, 1]);
+  const button = () => p.line().querySelector('[data-bo-do="again"]');
+  const [again] = await p.press('again');
+  assert.equal(button().disabled, true);
+  await again.reply({ ok: true });
+  assert.ok(!button().disabled);
+});
+
+test('what comes by another way is a half too when the other one cannot be asked', async () => {
+  const p = await pairOfPages();
+  p.run("bothTab('feed'); TAB = 'feed'");
+  const [r] = await p.asked('loadThere()');
+  await r.reply({ detail: 'made-up trouble' }, 502);
+  assert.match(p.says(), /BRAVO is missing: made-up trouble/);
+});
+
+test('an older sum stays only where the page still shows it', async () => {
+  const p = await pairOfPages();
+  await (await p.asked("ask('x', 'logs', { a: 1 })"))[0].reply({ n: 3, ...saidOf('both') });
+  /* The page has cleared its place: this server's part is worth showing. */
+  const [r] = await p.asked("ask('x', 'logs', { a: 1 })");
+  await r.reply({ n: 1, ...saidOf('coming') });
+  assert.deepEqual(p.got(), [3, 1]);
+  assert.match(p.says(), /still coming/);
+});
+
+test('a sum is not called a half, nor the other way round', async () => {
+  const p = await pairOfPages(), ask = "ask('x', 'traffic', { hours: 168 }, { poll: true })";
+  await (await p.asked(ask))[0].reply({ n: 3, ...saidOf('both') });
+  await (await p.asked(ask))[0].reply({ n: 1, ...saidOf('missing', { why: OFF, code: 'off' }) });
+  /* After the half the sum of before does not come back by itself. */
+  await (await p.asked(ask))[0].reply({ n: 2, ...saidOf('press') });
+  assert.deepEqual(p.got(), [3, 1, 2]);
+  assert.match(p.says(), /Shown is only ALPHA\. For this BRAVO has to read a lot/);
+
+  /* Cancelled while the sum of before is still there. */
+  const q = await pairOfPages();
+  await (await q.asked("ask('x', 'traffic', {}, { press: true, poll: true })"))[0].reply({ n: 3, ...saidOf('both') });
+  await (await q.asked("ask('x', 'traffic', {}, { press: true, poll: true })"))[0].reply({ n: 1, ...saidOf('coming') });
+  const [w] = await q.tick();
+  await q.asked('bothStop(BOTH_SLOTS.get("x"))');
+  await w.reply({ n: 1, ...saidOf('missing', { why: OFF, code: 'gone' }) });
+  assert.deepEqual(q.got(), [3, 3]);
+  assert.match(q.says(), /ALPHA \+ BRAVO/);
+  assert.doesNotMatch(q.says(), /cancelled/);
+});
+
+test('what somebody has pressed for can be cancelled, also where it is asked by itself', async () => {
+  const p = await pairOfPages();
+  const [r] = await p.asked("ask('x', 'traffic', { hours: 168 }, { poll: true, press: true })");
+  await r.reply({ n: 1, ...saidOf('coming') });
+  p.later(4000);
+  await p.tick();
+  assert.ok(p.line().querySelector('[data-bo-do="stop"]'));
+});
+
+test('another choice ends a file that is on its way, and says so', async () => {
+  const p = await pairOfPages();
+  const [r] = await p.asked("var ended = null; bothFile('csv', 'usage-export', {}, 'x.csv').then((x) => { ended = 'done'; }, (e) => { ended = e.message; })");
+  p.run('bothClear()');
+  await r.reply({ rows: 3, ...saidOf('both') });
+  assert.equal(p.run('ended'), 'You cancelled it.');
+});
+
+test("an answer of the choice before is not shown under the new one", async () => {
+  const p = await pairOfPages(false);
+  const [r] = await p.asked("showTab('usage'); loadUsage()").then((all) => all.filter((x) => x.path === '/api/usage/table').slice(-1));
+  await p.asked("showTab('feed')");
+  await p.asked('bothChoose(true)');
+  await r.reply({ rows: [], recording: true });
+  assert.equal(p.run('UQ.got'), null);
+  /* Names: the answer of one server is not kept as that of both. */
+  const [n] = await p.asked("NAMES = { ok: 5, loading: false }; BOTH_WANT = false; var named = null; whoAsk(['192.0.2.1 1 2']).then((x) => { named = x; })");
+  p.run('BOTH_WANT = true');
+  await n.reply({ names: { ok: 5 }, called: {}, who: [{ sure: true, had: [{ user: 'one', start: 1, end: null }] }] });
+  assert.equal(p.run('named'), true);
+  assert.equal(p.run('WHO.size'), 0);
+});
+
+test("with both the badge has this server's problems from the start, and again after another choice", async () => {
+  const p = await pairOfPages();
+  assert.ok(p.opening.length);
+  const [r] = await p.asked('EVENTS = null; loadOwnEvents()');
+  assert.equal(r.path, '/api/events?limit=200');
+  await r.reply({ enabled: true, open: [{ id: 1, fingerprint: 'health:x', severity: 'warning', subject: 's', started_at: 1797595200, detail: 'd' }], events: [] });
+  assert.equal(p.$('eventsCount').textContent, '1');
+  const asked = await p.asked('bothChoose(false)');
+  assert.ok(asked.some((x) => x.path === '/api/events?limit=200'));
+  assert.equal(p.run('EVENTS'), null);
+});
+
+test('an older one is asked for its version once, not after every answer', async () => {
+  const p = await pairOfPages();
+  let n = 0;
+  for (let i = 0; i < 4; i++) {
+    const [r] = await p.asked("ask('x', 'feed', {}, { poll: true })");
+    const more = await p.asked(() => r.reply({ n: 1, ...saidOf('missing', { why: OFF, code: 'older', again: 60 }) }));
+    for (const x of more.filter((x) => x.path === '/api/both')) { n++; await x.reply({ ...PAIR, can: false, version: '1.19.0' }); }
+  }
+  assert.equal(n, 1);
+});
+
+test('more than one chart of queries can be asked for at the same time', async () => {
+  const p = await pairOfPages();
+  p.run("bothTab('usage')");
+  p.$('uqBody').innerHTML = ['a', 'b'].map((u) => `<div data-asked="{&quot;user&quot;:&quot;${u}&quot;,&quot;hours&quot;:24}"></div>`).join('');
+  const two = await p.asked("askedFill($('uqBody'))");
+  assert.deepEqual(two.map((r) => [r.path, JSON.parse(r.body).q.user]), [['/api/both/usage-one', 'a'], ['/api/both/usage-one', 'b']]);
+  /* A box of a panel that is not open waits for it. */
+  assert.deepEqual((await p.asked("bothTab('logs'); $('uqBody').querySelectorAll('[data-asked]').forEach((el) => { el.askedOf = ''; }); askedFill(document)"))
+    .filter((r) => r.path === '/api/both/usage-one'), []);
+  const back = await p.asked("bothTab('usage')");
+  assert.equal(back.filter((r) => r.path === '/api/both/usage-one').length, 2);
+});
+
+test('the busiest minute of both is said to be at least this, in the table and for one user', async () => {
+  const p = await pairOfPages();
+  const one = { t0: T0 - 21600, t1: T0, hours: [], n: 300, failed: 3, nx: 0, minute: 44, minute_at: T0 - 7000, hour: 200, hour_at: T0 - 9000, ips: 1, enabled: true, since: 1 };
+  for (const [state, there] of [['both', true], ['missing', false]]) {
+    p.run(`UQ.got = ${JSON.stringify({ ...useOf([asker({ client_ip: '192.0.2.7' }, 1200)]), both: { state } })}; drawUsage()`);
+    assert.equal(/“at least”/.test(p.$('uqSpread').innerHTML), there, state);
+    assert.equal(/“at least”/.test(p.run(`askedHtml(${JSON.stringify({ ...one, both: { state } })}, 600)`)), there, state);
+  }
+  p.run(`UQ.got = ${JSON.stringify(useOf([asker({ client_ip: '192.0.2.7' }, 1200)]))}; drawUsage()`);
+  assert.doesNotMatch(p.$('uqSpread').innerHTML, /“at least”/, 'one server knows its own');
+  assert.doesNotMatch(p.run(`askedHtml(${JSON.stringify(one)}, 600)`), /“at least”/);
+});
+
+test('a long name gives way in the row of a sum, the button of the shares stays', () => {
+  const p = openPage();
+  p.run("LANG = 'en'; BOTH = { here: 'ALPHA' }");
+  const by = "{ by: [{ server: 'ALPHA', n: 1 }, { server: 'BRAVO', n: 2 }] }";
+  assert.match(p.run(`srvFirst(${by}, '<i>x</i>', 'k')`), /^<td class="who-td"><div><i>x<\/i> <button [^>]*srv-fold" dir="ltr"[^]*<\/button><\/div><\/td>$/);
+  /* Of one server: as it was. */
+  assert.equal(p.run("srvFirst({}, '<i>x</i>', 'k')"), '<td><i>x</i></td>');
+  p.run("LANG = 'fa'");
+  assert.match(p.run(`srvFold(${by}, 'k')`), /srv-fold" dir="rtl"/);
+});
+
+test('the heading of the pings says from where, and the names of the servers are not cut by a unit', async () => {
+  const p = await pairOfPages();
+  p.document.body.innerHTML += '<i id="w" data-i18n="pg.sub" data-bo-word="pings"></i>';
+  p.run('drawBoth()');
+  assert.equal(p.$('w').textContent, 'ping from each server');
+  p.run("OV_ERROR = ''; OV_AT = Date.now() / 1000; OV = { now: { net: { n: null, by: [{ server: 'ALPHA', n: 29.4e6 }, { server: 'BRAVO', n: 37.6e6 }] } } }");
+  const net = p.run('ovNumbers()').at(-1);
+  assert.equal(net[1], 'Network · Mb/s');
+  assert.ok(!net[4].includes('Mb/s') && net[4].includes('BRAVO'));
+  p.run('BOTH_WANT = false; drawBoth()');
+  assert.equal(p.$('w').textContent, 'ping from this server');
+});
+
+test('the speeds of both keep their numbers after a change from one server', async () => {
+  const p = await pairOfPages(false);
+  p.document.body.innerHTML += '<div id="ovNet"></div>';
+  const net = (n) => ({ ts: 1000, hours: 6, enabled: true, now: { ts: 1000, net_rx: n, net_tx: n }, peaks: {}, series: [{ ts: 900, net_rx: n, net_tx: n }] });
+  p.run(`showTab('overview'); NET = ${JSON.stringify(net(2e6))}; NET_AT = Date.now(); NET_ERROR = ''; drawNet()`);
+  const plot = p.$('ovNet').querySelector('.nt-plot');
+  assert.ok(plot);
+  p.run(`BOTH_WANT = true; SIDE.net = { server: 'BRAVO', here: false, hours: OV_HOURS, at: Date.now(), data: ${JSON.stringify(net(5e6))} }; drawNet()`);
+  const boxes = [...p.$('ovNet').querySelectorAll('.nt-one')];
+  assert.equal(boxes.length, 2);
+  /* The chart of before draws itself again into what was its place. */
+  assert.ok(!boxes.includes(plot), 'the place of the old chart is not the box of a server');
+  assert.ok(boxes.every((b) => b.querySelector('table.nt')));
 });

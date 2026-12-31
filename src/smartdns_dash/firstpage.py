@@ -105,11 +105,22 @@ class FirstPage:
                 "said": state.said_version(),
                 # After a start: who was here before is not known.
                 "since": state.window.groups_since,
-                "tests": [{k: t[k] for k in (
-                    "group", "label", "state", "failed", "since", "ms")}
-                    for t in state.tests.view(state.groups.listed)]
-                if state.choices.tests() else []},
+                "tests": self.tests()},
             "names": self._names(now)}
+
+    def tests(self) -> list[dict]:
+        state = self.state
+        return [{k: t[k] for k in (
+            "group", "label", "state", "failed", "since", "ms")}
+            for t in state.tests.view(state.groups.listed)
+            ] if state.choices.tests() else []
+
+    def lately(self, now: float) -> tuple[bool, set[str], dict | None,
+                                          dict | None]:
+        """For the page of both servers (both/): (does the activity log say
+        who asks, the addresses of now, the DNS and the network cards)."""
+        heard, ips = self._here(now)
+        return heard is not None, ips, self._dns(now), self._net()
 
     def _who(self, now: float) -> tuple[dict[str, str], int, int]:
         state = self.state
@@ -128,14 +139,18 @@ class FirstPage:
         near = min(before, default=(NEAR_S, 0))
         return n - near[1] if near[0] < NEAR_S else None
 
-    def _active(self, now: float, by, users: bool, have: int, addresses: int
-                ) -> dict:
+    def _here(self, now: float) -> tuple[dict | None, set[str]]:
         lately = self.state.lately
         lately.ask()
         heard = lately.read(now)
         ips = self.state.window.active(now)
         if heard:
             ips |= set(heard["ips"])
+        return heard, ips
+
+    def _active(self, now: float, by, users: bool, have: int, addresses: int
+                ) -> dict:
+        heard, ips = self._here(now)
         n = len({by(ip) for ip in ips})
         what = "users" if users else "addresses"
         return {"n": n, "what": what, "dns": heard is not None,

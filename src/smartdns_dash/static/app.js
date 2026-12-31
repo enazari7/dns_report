@@ -687,6 +687,7 @@ const STR = {
   'nm.cachedHelp': ['From cache: the share that unbound had in its own cache, between its last two checks.',
                     'از کش: سهمی که unbound در کش خودش داشت، بین دو بررسی آخر.'],
   'nm.net':    ['Network now', 'مصرف شبکه'],
+  'nm.net2':   ['Network · Mb/s', 'شبکه · مگابیت'],
   'nm.unit':   ['Mb/s', 'مگابیت'],
   'nm.peak':   ['7d peak: %v', 'اوج ۷ روز: %v'],
   'nm.netHelp': ['The larger of received and sent, over all network cards of this server. The use of the tunnel alone is not measured.',
@@ -779,6 +780,8 @@ const STR = {
   'uq.nobodyMinute': ['Nobody of %of would have been over %l queries a minute.', 'هیچ‌کدام از %of تا بیشتر از %l درخواست در دقیقه نداشت.'],
   'uq.nobodyHour': ['Nobody of %of would have been over %l queries an hour.', 'هیچ‌کدام از %of تا بیشتر از %l درخواست در ساعت نداشت.'],
   'uq.nobodyDay': ['Nobody of %of would have been over %l queries a day.', 'هیچ‌کدام از %of تا بیشتر از %l درخواست در روز نداشت.'],
+  'uq.leastMinute': ['Of both, the busiest minute is “at least”: single minutes are kept from 20 queries on.', 'برای هر دو سرور، پرترین دقیقه یعنی «دست‌کم»: دقیقه‌ها از ۲۰ درخواست به بالا جدا نگه داشته می‌شوند.'],
+  'uq.least': ['At least: a minute is kept singly only from 20 queries on one server, so a few that only the sum has over it can be missing.', 'دست‌کم: هر دقیقه فقط از ۲۰ درخواست روی یک سرور به بالا جدا نگه داشته می‌شود؛ پس چند موردی که فقط جمعشان بالاتر است ممکن است نیامده باشد.'],
   'uq.overMore': ['%q queries were above it.', '%q درخواست بالاتر از آن بود.'],
   'uq.minutes': ['minutes over', 'دقیقهٔ بالاتر'],
   'uq.hours': ['hours over', 'ساعت بالاتر'],
@@ -1665,6 +1668,8 @@ const STR = {
     'آنچه تیک دارد چند ثانیه بعد از هر تغییر به سرور دیگر می‌رود، در هر دو جهت؛ پس از هر کدام از دو داشبورد می‌شود استفاده کرد. اگر یک چیز در هر دو عوض شده باشد، تغییر دیرتر می‌ماند و آن یکی را می‌شود برگرداند. حسابی که حذف یا غیرفعال شود همان لحظه در هر دو بیرون می‌رود. رمزها (به شکل هش)، توکن ربات و توکن سیستم کاربران رمزگذاری‌شده می‌روند. حسابی که در config.ini است هم مثل بقیه حساب می‌شود. مدیر هر کدام از دو سرور می‌تواند بخشی را تیک بزند، و اگر حساب‌ها تیک داشته باشند مدیر یکی مدیر دیگری هم هست. لیست دامنه خودکار نمی‌رود: آن یک دکمه در صفحهٔ خودش است.'],
   'sa.accept':   ['This server takes part', 'این سرور شرکت می‌کند'],
   'sa.acceptHint': ['Off: nothing is given to the other server or taken from it, whatever is ticked there.', 'خاموش: هر چه آنجا تیک خورده باشد، چیزی به سرور دیگر داده یا از آن گرفته نمی‌شود.'],
+  'sa.shows':    ['The other dashboard may show my data', 'داشبورد دیگر می‌تواند داده‌های من را نشان دهد'],
+  'sa.showsHint': ['For “Both servers” at the top of its pages. Off: it gets nothing, and says so there.', 'برای «هر دو سرور» در بالای صفحه‌هایش. خاموش: چیزی نمی‌گیرد و همان‌جا می‌گوید.'],
   'sa.now':      ['Sync now', 'همین حالا یکسان کن'],
   'sa.part':     ['Part', 'بخش'],
   'sa.last':     ['Last change', 'آخرین تغییر'],
@@ -1961,6 +1966,7 @@ const STR = {
   'tg.linkGroup': ['From the link: group %g.', 'از لینک: گروه %g.'],
   'tg.linkTopic': ['From the link: topic %n.', 'از لینک: تاپیک %n.'],
   'tg.linkOther': ['That link is of another group, %g: this kind goes there.', 'آن لینک مال گروه دیگری است، %g: این نوع به آنجا می‌رود.'],
+  'tg.linkMaybe': ['The link names its group %g. If that is the group of step 2, topic %n is right.', 'لینک گروهش را %g می‌نامد. اگر همان گروه مرحلهٔ ۲ است، تاپیک %n درست است.'],
   'tg.linkWrong': ['That link is of another group, %g. This row goes to the group of step 2.', 'آن لینک مال گروه دیگری است، %g. این ردیف به گروه مرحلهٔ ۲ می‌رود.'],
   'tg.linkNoTopic': ['There is no topic in that link. Copy the link of a message inside the topic.', 'در آن لینک تاپیکی نیست. لینک یک پیام از داخل تاپیک را کپی کن.'],
   'tg.linkInvite': ['That is an invitation. Copy the link of a message in the group instead.', 'این لینک دعوت است. به‌جایش لینک یک پیام داخل گروه را کپی کن.'],
@@ -1977,6 +1983,7 @@ const STR = {
   'tg.find':      ['Filter', 'فیلتر'], 'tg.onlyOwn': ['Only what I changed', 'فقط تغییرهای من'],
   'tg.reset':     ['Back to the defaults', 'برگشت به پیش‌فرض‌ها'],
   'tg.all':       ['all', 'همه'], 'tg.allTo': ['%g: all to %w', '%g: همه به %w'],
+  'tg.shownTo':   ['%g: the %n shown here to %w', '%g: %n مورد این فهرست به %w'],
   'tg.wasDefault': ['default: %w', 'پیش‌فرض: %w'],
   'tg.gradesOwn': ['%n differ from the defaults', '%n مورد با پیش‌فرض فرق دارد'], 'tg.gradesDefault': ['as by default', 'مثل پیش‌فرض'],
   'tg.noKind':    ['No kind of event fits.', 'هیچ نوع رویدادی نمی‌خواند.'],
@@ -2016,6 +2023,7 @@ const STR = {
   'au.sameLook':  ['Looked at the other’s settings', 'دیدن تنظیمات سرور دیگر'], 'au.sameLeave': ['A limit left out', 'کنار گذاشتن یک حد'], 'au.sameSettle': ['A limit decided', 'تصمیم دربارهٔ یک حد'],
   'au.sameBack':  ['Put back', 'برگرداندن'], 'au.sameReplaced': ['Gave way to the other server', 'جایش را به سرور دیگر داد'],
   'au.updPeer':   ['Update of the other dashboard', 'به‌روزرسانی داشبورد دیگر'], 'au.peerUpd': ['Updated by the other server', 'به‌روزرسانی از سرور دیگر'], 'au.peerUpdates': ['Updates from the other server', 'اجازهٔ به‌روزرسانی از سرور دیگر'],
+  'au.peerView':  ['Showing data on the other dashboard', 'نشان دادن داده‌ها در داشبورد دیگر'],
   'au.peerSame':  ['Taking part in “Same on both”', 'شرکت در «یکسان روی هر دو»'],
   'au.tgTopics': ['Telegram topics made', 'ساختن تاپیک‌های تلگرام'], 'au.tgRemove':  ['Telegram removed', 'حذف تلگرام'], 'au.tgTest': ['Telegram test', 'آزمایش تلگرام'],
   'au.nbSet':     ['Neighbour set', 'تنظیم همسایه'], 'au.nbRemove': ['Neighbour removed', 'حذف همسایه'], 'au.nbTest': ['Neighbour asked', 'پرسیدن از همسایه'],
@@ -2317,7 +2325,8 @@ function drawRead(name) {
  *  failing leaves what is shown, and says so; after another one, the old
  *  answer would stand under the wrong filters, so the error takes its place,
  *  and "loading" if it does not come at once.
- *  `ask`: for a question that is not a GET; `read`: for more than one. `state(kind, text)` draws loading and error, `show(answer)` the list. */
+ *  `ask`: for a question that is not a GET; `read(soon)`: for more than one, or
+ *  for one whose answer comes in parts: `soon(part)` shows one. `state(kind, text)` draws loading and error, `show(answer)` the list. */
 async function readList(name, { path, ask, read, key = '', state, show }) {
   const current = asking(name);
   if (!READ[name]) state('loading', '');
@@ -2329,9 +2338,16 @@ async function readList(name, { path, ask, read, key = '', state, show }) {
       drawRead(name);
     }, 300);
   }
+  const put = (got) => {
+    if (!current()) return;
+    READ[name] = { ts: Date.now() / 1000, key, error: '' };
+    keepFocus($('tab-' + TAB), () => show(got));
+    drawRead(name);
+  };
+  put.keeps = !!READ[name] && READ[name].key === key;       // what is there stays meanwhile
   let got;
   try {
-    got = await (read ? read() : api(path, ask));
+    got = await (read ? read(put) : api(path, ask));
   } catch (e) {
     if (!current()) return;
     const was = READ[name];
@@ -2340,10 +2356,7 @@ async function readList(name, { path, ask, read, key = '', state, show }) {
     drawRead(name);
     return;
   }
-  if (!current()) return;
-  READ[name] = { ts: Date.now() / 1000, key, error: '' };
-  keepFocus($('tab-' + TAB), () => show(got));
-  drawRead(name);
+  put(got);
 }
 document.addEventListener('visibilitychange', () => {
   const names = LISTS_OF[TAB];
@@ -2461,12 +2474,26 @@ function showTab(name) {
     if (/^(activity|logs)(\/|\?|$)/.test(at)) history.replaceState(null, '', '#' + route);
     else location.hash = name;
   }
+  tellBoth();
   if (TAB_LOADERS[name]) TAB_LOADERS[name]();
   announce('tab', route.split(/[/?]/)[0] === name ? route : name);
   if (((LAST_STATUS || {}).staleness || {}).settling) renderStatus(LAST_STATUS);
   placeInk();
   once($('tab-' + name), 'enter', 500);
 }
+/* The panels that can show both servers (both.js). Of the others the line under
+   the choice says that they show this one. */
+const BOTH_TABS = ['overview', 'debug', 'feed', 'traffic', 'usage', 'groups', 'unusual', 'events', 'logs'];
+function tellBoth() {
+  const b = document.querySelector(`.subtab[data-tab="${TAB}"], .tab[data-tab="${TAB}"]`), word = b && (b.querySelector('[data-i18n]') || b);
+  bothTab(TAB, BOTH_TABS.includes(TAB) ? '' : TAB === 'settings' ? t('grp.settings') : (word ? word.textContent.trim() : '') || TAB);
+}
+document.addEventListener('sd:lang', tellBoth);
+document.addEventListener('sd:both', (e) => {
+  /* What was read is of one server, or of both: not under the other choice. */
+  if (e.detail === 'choice') Object.values(LISTS_OF).flat().forEach((n) => { if (n !== 'au' && n !== 'reg') { delete READ[n]; asking(n); } });
+  if (BOTH_TABS.includes(TAB) && TAB_LOADERS[TAB]) TAB_LOADERS[TAB]();
+});
 /** The mark behind the open place in the menu goes to it. */
 function placeInk() {
   const ink = document.querySelector('.nav-ink'), to = document.querySelector('.side nav > .active');
@@ -2706,14 +2733,51 @@ async function onHello(h) {
   announce('feed', []);
 }
 
+/* ---- the rows of the other server, with "Both" ----
+ * This server's come by themselves the moment they are there; the other one is
+ * asked every few seconds, while a list of them is in view. */
+let THERE = [];
+let THERE_FROM = 0;         // the list was emptied then
+let THERE_AT = 0;           // up to then its rows are here; 0: they are not
+const THERE_MS = 4000;
+const rowKey = (r) => (r.here === false ? `b${r.seq} ${r.ts}` : String(r.seq));
+/** The rows of both, the oldest first. */
+const feedAll = () => (bothOn() && THERE.length ? feedRows.concat(THERE).sort((a, b) => a.ts - b.ts).slice(-FEED_MAX) : feedRows);
+/** Its times are by the clock of this server now; its words for them are not. */
+const fromThere = (r) => { const [date, time] = fullTime(r.ts).split(' '); return { ...r, date: r.date ? date : '', time: r.date ? time : `${date} ${time}` }; };
+async function loadThere() {
+  if (!bothOn() || !['feed', 'overview'].includes(TAB)) return;
+  const live = TAB === 'feed', c = live ? $('fClient').value.trim() : '', current = asking('there');
+  const q = { limit: live ? 400 : 20, client_ip: looksLikeIp(c) ? c : '', sni: live ? $('fSni').value.trim() : '', problems_only: live && $('fProblems').checked };
+  const at = whoNow() - 2;             // an answer may be that old
+  let got;
+  try { got = await bothRead(`feed-${TAB}`, 'feed', q, { tab: TAB, word: () => t(live ? 'tab.feed' : 'ov.latest'), poll: true }); } catch (e) { THERE_AT = 0; return; }
+  if (!current() || !got) return;
+  THERE_AT = got.both.state === 'both' ? at : 0;
+  const have = new Set(THERE.map(rowKey));
+  const more = got.rows.filter((r) => r.here === false && r.ts > THERE_FROM && !have.has(rowKey(r))).map(fromThere);
+  if (!more.length && live) return;
+  THERE = THERE.concat(more).sort((a, b) => a.ts - b.ts).slice(-FEED_MAX);
+  if (live && !$('fPause').checked) redrawFeed();
+  announce('feed', []);
+}
+const thereNow = poll(THERE_MS, ['feed'], loadThere);
+poll(5000, ['overview'], loadThere);
+document.addEventListener('sd:tab', loadThere);
+document.addEventListener('sd:both', (e) => {
+  if (e.detail === 'choice') { THERE = []; THERE_AT = 0; redrawFeed(); announce('feed', []); }
+  loadThere();
+});
+
 /** Why there is no row to show: not read yet, not readable, or none. */
 function feedNone(cols, lines) {
   if (!FEED_READ && !feedRows.length) {
     const why = FEED_ERROR || (LINK_LOST ? t('ov.unreachable') : '');
     return emptyRow(cols, why, why ? 'error' : 'loading', lines);
   }
-  if (cols === 8 && FEED_USER && !FEED_USER.got.user) return emptyRow(cols, t('feed.noUser'));
-  return emptyRow(cols, feedRows.length ? t('feed.noneMatch') : t('feed.empty'));
+  if (bothOn()) cols++;
+  if (cols >= 8 && FEED_USER && !FEED_USER.got.user) return emptyRow(cols, t('feed.noUser'));
+  return emptyRow(cols, feedAll().length ? t('feed.noneMatch') : t('feed.empty'));
 }
 
 /** Whose rows the filter wants: that one's addresses, each in its own time.
@@ -2723,10 +2787,12 @@ async function feedUser() {
   const text = whoFirst() ? userOf($('fClient').value) : '';
   const current = asking('feed-user');
   if (!text) { FEED_USER = null; return; }
-  const got = await findUser(text, 14).catch(() => null);
-  if (!got || !current()) return;
-  FEED_USER = { text, got };
-  redrawFeed();
+  const put = (got) => {
+    if (!got || !current()) return;
+    FEED_USER = { text, got };
+    redrawFeed();
+  };
+  put(await findUser(text, 14, put).catch(() => null));
 }
 
 function feedMatches(r) {
@@ -2803,7 +2869,7 @@ function news(body, n) {
 
 function feedRowHtml(r) {
   return `<tr class="${r.problem ? 'problem' : ''}">
-    ${rowTimeCell(r)}<td>${esc(r.source)}</td>
+    ${rowTimeCell(r)}${srvCell(r)}<td>${esc(r.source)}</td>
     <td>${ipCell(r.client_ip, beganAt(r))}</td><td class="name">${inGroup(sniCell(r), r.group)}</td>
     <td>${originCell(r, true)}</td>
     <td class="num">${bytes(r.from_origin)}</td>
@@ -2827,7 +2893,7 @@ function onFeed(batch) {
       news(body, shown.length);
       while (body.rows.length > FEED_MAX) body.deleteRow(body.rows.length - 1);
     }
-    $('fMeta').textContent = t('feed.buffered', { n: feedRows.length });
+    $('fMeta').textContent = t('feed.buffered', { n: feedAll().length });
   }
 
   /* The client that the server watches, not what is typed in the field. Kept
@@ -2844,11 +2910,11 @@ function onFeed(batch) {
 }
 
 function redrawFeed() {
-  const rows = feedRows.filter(feedMatches).slice().reverse();
+  const all = feedAll(), rows = all.filter(feedMatches).slice().reverse();
   $('feedBody').innerHTML = rows.length
     ? rows.map(feedRowHtml).join('')
     : feedNone(8);
-  $('fMeta').textContent = t('feed.shown', { s: rows.length, n: feedRows.length });
+  $('fMeta').textContent = t('feed.shown', { s: rows.length, n: all.length });
 }
 
 ['fClient', 'fSni'].forEach((id) => $(id).addEventListener('input', redrawFeed));
@@ -2859,11 +2925,14 @@ $('fClient').addEventListener('input', () => {
 });
 suggest($('fClient'), () => { redrawFeed(); feedUser(); });
 document.addEventListener('sd:names', feedUser);
-$('fProblems').addEventListener('change', redrawFeed);
+$('fProblems').addEventListener('change', () => { redrawFeed(); thereNow(); });
 /* What came in while it was paused. */
 $('fPause').addEventListener('change', () => { if (!$('fPause').checked) redrawFeed(); });
 $('fClear').addEventListener('click', () => {
-  feedRows.length = 0; redrawFeed();
+  feedRows.length = 0;
+  THERE = [];
+  THERE_FROM = whoNow();
+  redrawFeed();
 });
 
 /* ================= debug client ================= */
@@ -2877,15 +2946,16 @@ const isTheirs = (r) => !WATCH_FROM || beganAt(r) >= WATCH_FROM;
 const DBG_MAX = 300;        // rows in the proxied table, as many as it loads
 
 function dbgProxiedRow(r) {
-  return `<tr class="${r.problem ? 'problem' : ''}">${rowTimeCell(r)}<td class="name">${sniCell(r)}</td>
+  return `<tr class="${r.problem ? 'problem' : ''}">${rowTimeCell(r)}${srvCell(r)}<td class="name">${sniCell(r)}</td>
     <td>${originCell(r, false)}</td><td class="num">${bytes(r.from_origin)}</td>
     <td class="num">${bytes(r.to_origin)}</td>
     <td class="num">${seconds(r.duration)}</td></tr>`;
 }
 
 function onUnproxied(d) {
-  /* The client the server watches, not what is being typed in the field. */
-  if (!d || !WATCHED || d.client_ip !== WATCHED) return;
+  /* The client the server watches, not what is being typed in the field. Of
+     both it is asked for (dbgBoth). */
+  if (!d || !WATCHED || d.client_ip !== WATCHED || bothOn()) return;
   LAST_GREPQ = d;
   renderUnproxied(d);
 }
@@ -2893,13 +2963,14 @@ function onUnproxied(d) {
 function renderUnproxied(d) {
   if (!d) return;
   const tb = $('dbgUnproxied');
+  const cols = 5 + bothOn();
   if (d.error) {
-    patch(tb, emptyRow(5, t('dbg.grepqFailed') + ': ' + msg(d.error), 'error'));
+    patch(tb, emptyRow(cols, t('dbg.grepqFailed') + ': ' + msg(d.error), 'error'));
     return;
   }
   const rows = (d.unproxied || []).filter((e) => !WATCH_FROM || e.client_seen >= WATCH_FROM);
   if (!rows.length) {
-    patch(tb, emptyRow(5, t('dbg.noUnproxied')));
+    patch(tb, emptyRow(cols, t('dbg.noUnproxied')));
   } else {
     const html = rows.map((e) => {
       const listed = e.matched_suffix
@@ -2908,8 +2979,8 @@ function renderUnproxied(d) {
       const seen = e.seen_in_proxy_log
         ? `<span class="tag ok" title="${esc(t('dbg.alsoProxiedT'))}">${t('dbg.alsoProxied')}</span>`
         : '';
-      return `<tr data-row-id="${esc(e.name)}">
-        ${timeTd(fullTime(e.first_seen), e.client_seen ? { ip: d.client_ip, at: e.client_seen } : null)}
+      return `<tr data-row-id="${esc(`${e.server || ''} ${e.name}`)}">
+        ${timeTd(fullTime(e.first_seen), e.client_seen ? { ip: d.client_ip, at: e.client_seen } : null)}${srvCell(e)}
         <td class="name">${esc(e.name)}${listed}${seen}</td>
         <td class="num">${num(e.count)}</td>
         <td>${esc((e.qtypes || []).join(','))}</td>
@@ -2932,17 +3003,18 @@ function renderUnproxied(d) {
     u: (d.unproxied || []).length,
     p: (d.proxied || []).length,
     r: d.rows,
-  }) + ' · ' + ago(d.ts);
+  }) + ' · ' + ago(d.ts) + (d.part_error ? ` · ${msg(d.part_error)}` : '');
 }
 
 function renderClientRows(rows) {
   LAST_CLIENT_ROWS = rows;
+  const cols = 6 + bothOn();
   $('dbgProxied').innerHTML = rows && rows.length ? rows.map(dbgProxiedRow).join('')
-    : rows ? emptyRow(6, t('dbg.noProxied'))
-      : CLIENT_BUSY ? emptyRow(6, t('dbg.loading'), 'loading')
-        : CLIENT_ERROR ? emptyRow(6, CLIENT_ERROR, 'error')
-          : whoFirst() ? emptyNext(6, t('dbg.pickUser'), t('next.typeUser'), 'dbgClient')
-            : emptyNext(6, t('dbg.pick'), t('next.type'), 'dbgClient');
+    : rows ? emptyRow(cols, t('dbg.noProxied'))
+      : CLIENT_BUSY ? emptyRow(cols, t('dbg.loading'), 'loading')
+        : CLIENT_ERROR ? emptyRow(cols, CLIENT_ERROR, 'error')
+          : whoFirst() ? emptyNext(cols, t('dbg.pickUser'), t('next.typeUser'), 'dbgClient')
+            : emptyNext(cols, t('dbg.pick'), t('next.type'), 'dbgClient');
 }
 
 /** Who had the address while these rows came in, or, of a user, which
@@ -2976,8 +3048,10 @@ async function dbgAsk(text) {
   if (!user) { DBG_USER = null; await dbgLoad(text); return; }
   const current = asking('client');
   try {
-    const got = await findUser(user, 14);
+    /* One that only the other server knows is found with its answer. */
+    const got = await findUser(user, 14, (more) => { if (more.user && DBG_USER && !DBG_USER.user && DBG_USER.wanted === user) dbgAsk(user); });
     if (!current()) return;
+    got.wanted = user;
     /* The same one, at another address than before: what that one did at the
        last one stays, up to the second in which it was somebody else's. */
     const kept = whoFirst() && DBG_USER && DBG_USER.user && DBG_USER.user === got.user
@@ -3029,7 +3103,7 @@ async function dbgLoad(ip, from = 0, kept = []) {
   CLIENT_BUSY = true;
   CLIENT_ERROR = null;
   renderClientRows(null);
-  $('dbgUnproxied').innerHTML = emptyRow(5, t('dbg.loading'), 'loading');
+  $('dbgUnproxied').innerHTML = emptyRow(5 + bothOn(), t('dbg.loading'), 'loading');
   try {
     await api('/api/watch', { method: 'POST', body: { client_ip: ip } });
     if (!current()) return;
@@ -3042,6 +3116,7 @@ async function dbgLoad(ip, from = 0, kept = []) {
       .concat(kept.filter((r) => r.client_ip !== ip)).slice(0, DBG_MAX));
     LAST_GREPQ = d.grepq;
     renderUnproxied(d.grepq);
+    dbgBoth();
 
     const hint = $('dbgPermitHint');
     if (!(d.proxy_rows || []).length && (d.grepq.unproxied || []).length) {
@@ -3057,9 +3132,30 @@ async function dbgLoad(ip, from = 0, kept = []) {
     CLIENT_BUSY = false;
     CLIENT_ERROR = e.message;
     if (!LAST_CLIENT_ROWS) renderClientRows(null);
-    $('dbgUnproxied').innerHTML = emptyRow(5, e.message, 'error');
+    $('dbgUnproxied').innerHTML = emptyRow(5 + bothOn(), e.message, 'error');
   }
 }
+
+/** With "Both": what the other server has of the same address, and every few
+ *  seconds again. The rows of this one come in by themselves. */
+async function dbgBoth() {
+  const ip = WATCHED, current = asking('client-both');
+  if (!bothOn() || !ip) return;
+  const put = (d) => {
+    if (!current() || WATCHED !== ip || !LAST_CLIENT_ROWS) return;
+    const there = d.proxy_rows.filter((r) => r.here === false).map(fromThere).filter(isTheirs);
+    const rows = LAST_CLIENT_ROWS.filter((r) => r.here !== false || r.client_ip !== ip).concat(there);
+    renderClientRows(rows.sort((a, b) => b.ts - a.ts).slice(0, DBG_MAX));
+    LAST_GREPQ = d.grepq;
+    renderUnproxied(d.grepq);
+  };
+  try { put(await bothRead('client', 'client', { client_ip: ip, limit: DBG_MAX }, { tab: 'debug', poll: true, soon: put })); } catch (e) { /* this server's rows are there */ }
+}
+poll(10000, ['debug'], dbgBoth);
+document.addEventListener('sd:both', (e) => {
+  if (e.detail !== 'choice') { dbgBoth(); return; }
+  if (WATCHED) dbgLoad(WATCHED, WATCH_FROM); else renderClientRows(null);
+});
 
 $('dbgGo').addEventListener('click', () => dbgAsk($('dbgClient').value.trim()));
 $('dbgClient').addEventListener('keydown', (e) => {
@@ -3101,7 +3197,7 @@ $('dbgKnown').addEventListener('change', (e) => {
 
 async function loadClients() {
   try {
-    const d = await api('/api/clients');
+    const d = await (bothOn() ? bothRead('clients', 'clients', {}, { tab: 'debug', word: () => t('dbg.recent'), poll: true }) : api('/api/clients'));
     const sel = $('dbgKnown');
     const cur = sel.value;
     sel.innerHTML = `<option value="">${esc(recentWord())}</option>` +
@@ -3983,8 +4079,9 @@ function headline(f) {
  *  `more`: what stands under its text. */
 function problemRow(f, since, end, more) {
   const lv = { critical: 'bad', warning: 'warn' }[f.severity] || 'idle';
-  return `<div class="problem-row lv-${lv}" data-row-id="${esc(f.fingerprint || f.id)}">${icon(lv)}
-    <div><strong>${esc(headline(f))}</strong> <span class="meta">${esc(since)}</span>
+  const srv = f.server ? srvTags(f) : '';
+  return `<div class="problem-row lv-${lv}" data-row-id="${esc(`${f.server || ''}${f.fingerprint || f.id}`)}">${icon(lv)}
+    <div><strong>${esc(headline(f))}</strong> ${srv} <span class="meta">${esc(since)}</span>
     ${partsHtml(f.parts, f.detail ? msg(f.detail) : LANG === 'fa' ? f.detail_fa || f.detail_en : f.detail_en)}${more || ''}</div>${end || ''}</div>`;
 }
 function nothingWrong() {
@@ -4005,6 +4102,10 @@ function worstHtml(e) {
   return !rows.length ? '' : `<p class="meta">${rows.map((w) => t('events.worst', { w: `<bdi>${esc(msg(w.said))}</bdi>`, t: esc(ltr(clock(w.at))) })).join('<br>')}</p>`;
 }
 
+/** The same trouble on both is one row: when it was on each. */
+const bothTimes = (e) => ((e.by || []).length < 2 ? '' : `<p class="meta">${e.by.map((x) => `${srvTag(x)} ${timeSpan(fullTime(x.started_at))} – ${
+  x.resolved_at ? timeSpan(fullTime(x.resolved_at)) : '…'}`).join('<br>')}</p>`);
+
 function severityWord(sev) {
   return sev === 'critical' ? t('sev.critical') : sev === 'warning' ? t('sev.warning') : t('sev.info');
 }
@@ -4018,18 +4119,22 @@ function onEvents(d) {
   announce('events', d);
   if (!EVENTS) return;
   /* One opened or ended: the list under it has to say so too. */
-  const ids = (list) => (list || []).map((e) => e.id).sort().join();
+  const ids = (list) => ownEvents(list).map((e) => e.id).sort().join();
   const moved = ids(d.open) !== ids(EVENTS.open);
-  EVENTS.open = d.open;
+  /* Of both, this says it of one: they are read again. */
+  if (!EVENTS.planned_by) EVENTS.open = d.open;
   if (TAB !== 'events') return;       // it is read again when it is opened
   renderEvents();
   if (moved) loadEvents();
 }
 
-function updateEventBadge(open) {
-  const btn = $('eventsBtn');
+/** Those of this server: the badge is on every page, and counts these. */
+const ownEvents = (list) => (list || []).filter((e) => e.here !== false);
+function updateEventBadge(all) {
+  const btn = $('eventsBtn'), open = ownEvents(all);
   const n = (open || []).length;
   $('eventsCount').textContent = num(n);
+  btn.title = t('hdr.events') + (bothOn() ? `. ${bothWord('hereTip', { a: ltr(hereName()) })}` : '');
   btn.classList.toggle('hidden', n === 0);
   const worst = (open || []).some((e) => e.severity === 'critical') ? 'crit'
     : (open || []).some((e) => e.severity === 'warning') ? 'warn' : 'info';
@@ -4041,13 +4146,29 @@ $('eventsBtn').addEventListener('click', () => {
 });
 
 async function loadEvents() {
-  await readList('ev', { path: '/api/events?limit=200',
+  await readList('ev', { read: (soon) => (bothOn() ? bothRead('ev', 'events', { limit: 200, open_only: false }, { tab: 'events', soon }) : api('/api/events?limit=200')),
     state: (kind, text) => {
       patch($('evOpen'), stateHtml(kind, text, 2));
-      patch($('evHistory'), emptyRow(5, text, kind, 8));
+      patch($('evHistory'), emptyRow(5 + bothOn(), text, kind, 8));
     },
     show: (d) => { EVENTS = d; renderEvents(); } });
 }
+
+/** This server's, for the badge and "since": while no list of both is open. */
+async function loadOwnEvents() {
+  const current = asking('own-events');
+  let d;
+  try { d = await api('/api/events?limit=200'); } catch (e) { return; }
+  if (!current() || EVENTS || !d.enabled) return;
+  EVENTS = d;
+  updateEventBadge(d.open || []);
+  announce('events', d);
+}
+document.addEventListener('sd:both', (e) => {
+  if (e.detail !== 'choice' || !ALERTS_ENABLED) return;
+  EVENTS = null;
+  loadOwnEvents();
+});
 
 async function acknowledge(b) {
   const id = +b.dataset.id;
@@ -4064,29 +4185,33 @@ function renderEvents() {
   const d = EVENTS;
   if (!d.enabled) {
     patch($('evOpen'), stateHtml('empty', t('events.disabled')));
-    patch($('evHistory'), emptyRow(5, t('events.disabled')));
+    patch($('evHistory'), emptyRow(5 + bothOn(), t('events.disabled')));
     return;
   }
   const open = d.open || [];
   updateEventBadge(open);
 
-  const end = (e) => (e.acked_at ? `<span class="tag ok">${t('events.acked')}</span>`
+  /* What is written and acknowledged belongs to the server that has it. */
+  const mine = (e) => e.here !== false;
+  const end = (e) => (!mine(e) ? '' : e.acked_at ? `<span class="tag ok">${t('events.acked')}</span>`
     : READONLY ? '' : `<button class="ghost ev-ack" data-id="${e.id}">${t('events.ack')}</button>`);
   const no = (e) => (ACK_NO && ACK_NO.id === e.id ? `<p class="bad-text" role="alert">${esc(ACK_NO.why)}</p>` : '');
-  patch($('evOpen'), open.length ? open.map((e) => problemRow(e, t('events.since', { d: dur(e.started_at) }), end(e), worstHtml(e) + no(e) + underProblem(e, true))).join('')
-    : nothingWrong());
+  const planned = (d.planned_by || []).filter((p) => !p.here && p.planned).map((p) => `<p class="hint">${srvTag(p)} ${
+    esc(bothWord('planned', { t: shortTime(fullTime(p.planned.until, false)), r: p.planned.reason }))}</p>`).join('');
+  patch($('evOpen'), planned + (open.length ? open.map((e) => problemRow(e, t('events.since', { d: dur(e.started_at) }), end(e), worstHtml(e) + bothTimes(e) + no(e) + (mine(e) ? underProblem(e, true) : ''))).join('')
+    : nothingWrong()));
   $('evOpen').querySelectorAll('.ev-ack').forEach((b) => { b.onclick = () => acknowledge(b); });
 
   const rows = d.recent || [];
-  patch($('evHistory'), rows.length ? rows.map((e) => `<tr data-row-id="${e.id}">
+  patch($('evHistory'), rows.length ? rows.map((e) => `<tr data-row-id="${mine(e) ? '' : 'b'}${e.id}">
     <td><span class="tag ${e.severity === 'critical' ? 'bad'
       : e.severity === 'warning' ? 'warn' : ''}">${esc(severityWord(e.severity))}</span></td>
-    ${timeCell(e.started_at, {})}
+    ${bothOn() ? `<td class="srv-td">${e.server ? srvTags(e) : srvTag({ server: hereName(), here: true })}</td>` : ''}${timeCell(e.started_at, {})}
     <td>${esc(dur(e.started_at, e.resolved_at))}${e.resolved_at
       ? ` <span class="meta">${esc(t('events.until')).replace('%t', () => timeSpan(fullTime(e.resolved_at)))}</span>` : ' …'}</td>
     <td class="name">${esc(subjectOf(e.fingerprint, e.subject || e.kind))}${e.kind === 'activity' && SEES_LOGS ? ` <a class="link lg-xlink" href="#logs">${t('ov.open')}</a>` : ''}</td>
-    <td class="wrap phrase">${esc(LANG === 'fa' ? (e.detail_fa || e.detail_en) : e.detail_en)}${worstHtml(e)}${e.resolved_at ? underProblem(e, false) : ''}</td>
-  </tr>`).join('') : emptyRow(5, t('events.none')));
+    <td class="wrap phrase">${esc(LANG === 'fa' ? (e.detail_fa || e.detail_en) : e.detail_en)}${worstHtml(e)}${bothTimes(e)}${e.resolved_at && mine(e) ? underProblem(e, false) : ''}</td>
+  </tr>`).join('') : emptyRow(5 + bothOn(), t('events.none')));
 
   putDrafts();
 
@@ -4111,7 +4236,9 @@ async function loadTraffic(asked) {
   const { hours, ip } = LAST_ASKED.tr = asked || { hours: $('trHours').value, ip: $('trClient').value.trim() };
   const user = userOf(ip);
   await readList('tr', { key: `${hours} ${ip}`,
-    read: () => (user ? api('/api/names/traffic', { method: 'POST', body: { user, hours: Number(hours) } }) : askTraffic(hours, ip)),
+    read: (soon) => (!user ? askTraffic(hours, ip, { slot: 'tr', tab: 'traffic', soon })
+      : bothOn() ? bothRead('tr', 'user-traffic', { user, hours: Number(hours) }, { tab: 'traffic', soon })
+        : api('/api/names/traffic', { method: 'POST', body: { user, hours: Number(hours) } })),
     state: (kind, text) => {
       TRAFFIC = null;             // of another range: not under this one
       $('trChart').innerHTML = stateHtml(kind, text);
@@ -4134,17 +4261,20 @@ function renderTraffic() {
   $('trMeta').textContent = t('traffic.summary', {
     c: pr.conns || 0, p: pr.problems || 0, r: pct(pr.rate || 0),
   }) + (pr.unused ? t('traffic.unused', { n: pr.unused }) : '')
-    + (d.unused_since > d.ts - 3600 * d.hours ? t('traffic.unusedSince', { d: shortTime(fullTime(d.unused_since, false)) }) : '');
+    + (d.unused_since > d.ts - 3600 * d.hours ? t('traffic.unusedSince', { d: shortTime(fullTime(d.unused_since, false)) }) : '')
+    + (d.by ? ` · ${bySaid(d, (x) => num(x.conns))}` : '');
 
   const cells = (r, sub) => `<td class="num">${num(r.conns)}</td>
         <td class="num">${num(r.problems)}</td>
         <td class="num">${bytes((r.from_origin || 0) + (r.to_origin || 0))}</td>
         <td>${r.user || (r.client_ip && !sub) ? `<button class="ghost" data-dbg="${esc(r.user || r.client_ip)}">${t('dbg.watch')}</button>` : ''}</td>`;
+  const line = (r) => `<td class="num">${num(r.conns)}</td><td class="num">${num(r.problems)}</td><td class="num">${bytes(trafficOf(r))}</td>`;
   $('trClients').innerHTML = d.top_users && (d.top_users.length || d.unsure)
     ? userRows('tr', d.top_users, { ...d, cells, size: trafficOf, tint: (r) => (unusual(r) ? 'problem' : '') })
     : (d.top_clients || []).length
       ? d.top_clients.map((r) => `<tr class="${unusual(r) ? 'problem' : ''}">
-        <td>${ofUser && whoFirst() ? ipCell(r.client_ip) : ipCell(r.client_ip, -3600 * d.hours, NOW)}</td>${cells(r)}</tr>`).join('')
+        ${srvFirst(r, ofUser && whoFirst() ? ipCell(r.client_ip) : ipCell(r.client_ip, -3600 * d.hours, NOW), `tr ${r.client_ip}`)}${cells(r)}</tr>${
+        srvRows(r, `tr ${r.client_ip}`, (x) => cells(x, true))}`).join('')
       : emptyRow(5, t('traffic.empty'));
   $('trClients').querySelectorAll('button[data-dbg]').forEach((b) => {
     b.addEventListener('click', () => {
@@ -4156,11 +4286,8 @@ function renderTraffic() {
 
   $('trSnis').innerHTML = (d.top_snis || []).length
     ? d.top_snis.map((r) => `<tr class="${unusual(r) ? 'problem' : ''}">
-        <td class="name">${nameCell(r.sni)}</td>
-        <td class="num">${num(r.conns)}</td>
-        <td class="num">${num(r.problems)}</td>
-        <td class="num">${bytes((r.from_origin || 0) + (r.to_origin || 0))}</td>
-      </tr>`).join('')
+        <td class="name">${nameCell(r.sni)}${srvFold(r, `trs ${r.sni}`)}</td>${line(r)}
+      </tr>${srvRows(r, `trs ${r.sni}`, line)}`).join('')
     : emptyRow(4, t(ofUser ? 'traffic.noSnis' : 'traffic.empty'));
 }
 $('trWho').addEventListener('click', (e) => {
@@ -4240,7 +4367,7 @@ const ACTIONS = {
   'webhook:secret': () => t('au.hookSecret'), 'webhook:test': () => t('au.hookTest'),
   'telegram:set': () => t('au.tgSet'), 'telegram:how': () => t('au.tgHow'), 'telegram:remove': () => t('au.tgRemove'), 'telegram:test': () => t('au.tgTest'), 'telegram:topics': () => t('au.tgTopics'),
   'same:on': () => t('au.sameOn'), 'same:off': () => t('au.sameOff'), 'same:now': () => t('au.sameNow'), 'same:look': () => t('au.sameLook'), 'same:leave-out': () => t('au.sameLeave'), 'same:settle': () => t('au.sameSettle'), 'same:take-in': () => t('au.sameTake'),
-  'same:put-back': () => t('au.sameBack'), 'same:replaced': () => t('au.sameReplaced'), 'update-peer': () => t('au.updPeer'), 'peer:update': () => t('au.peerUpd'), 'settings:peer-updates': () => t('au.peerUpdates'), 'settings:peer-same': () => t('au.peerSame'),
+  'same:put-back': () => t('au.sameBack'), 'same:replaced': () => t('au.sameReplaced'), 'update-peer': () => t('au.updPeer'), 'peer:update': () => t('au.peerUpd'), 'settings:peer-updates': () => t('au.peerUpdates'), 'settings:peer-same': () => t('au.peerSame'), 'settings:peer-view': () => t('au.peerView'),
   'neighbour:set': () => t('au.nbSet'), 'neighbour:remove': () => t('au.nbRemove'), 'neighbour:test': () => t('au.nbTest'), 'peer:way': () => t('au.peerWay'),
   'reference:add': () => t('au.refAdd'), 'reference:remove': () => t('au.refRemove'), 'reference:auto': () => t('au.refAuto'),
   'planned:begin': () => t('au.plannedOn'), 'planned:end': () => t('au.plannedOff'),
@@ -4611,6 +4738,6 @@ if ('serviceWorker' in navigator) {
 document.addEventListener('sd:overview', () => { if (OV && OV.games && OV.games.said !== SAID.v) loadSaid(); });
 document.addEventListener('sd:said', () => { redrawFeed(); announce('feed', []); });
 window.addEventListener('DOMContentLoaded', () => {
-  if (ALERTS_ENABLED) loadEvents();
+  if (ALERTS_ENABLED) (bothOn() ? loadOwnEvents : loadEvents)();
   showTab(location.hash.slice(1) || 'overview');
 });

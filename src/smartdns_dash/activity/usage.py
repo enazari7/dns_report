@@ -56,36 +56,55 @@ class Day:
             self._who = [key(ip, first, first + DAY - 1) if ip else UNSURE
                          for ip in self.ips]
 
+    def owners(self, hour: int, h: asked.Hour) -> list[Who]:
+        """Of each address in the hour."""
+        who, key = self._who, self._key
+        out = [who[i] for i in h.ips]
+        if key is not None:
+            at = hour * HOUR
+            for i, k in enumerate(out):
+                if k == UNSURE:         # not one user's all day long
+                    out[i] = key(self.ips[h.ips[i]], at, at + HOUR - 1)
+        return out
+
+    def each_once(self, h: asked.Hour, counts: list[int]) -> list[int]:
+        """The queries of each address: here each of them has one row."""
+        return counts
+
     def whose(self, hour: int, h: asked.Hour
               ) -> tuple[list[Who | None], dict[Who, Part]]:
         """Of each address in the hour; and the users who had several, with
         what all of them asked together: those are None in the list."""
-        who, key = self._who, self._key
-        out: list[Who | None] = [who[i] for i in h.ips]
-        if key is None:
-            return out, {}
-        at = hour * HOUR
+        out: list[Who | None] = [*self.owners(hour, h)]
+        return out, together(out, h) if self._key else {}
+
+
+def together(out: list[Who | None], h: asked.Hour) -> dict[Who, Part]:
+    """Who is in the list more than once: what all of that one's asked. In
+    the list it is None then."""
+    several: dict[Who, Part] = {}
+    if len(set(out)) < len(out):
+        seen: dict[Who, int] = {}
         for i, k in enumerate(out):
-            if k == UNSURE:         # not one user's all day long
-                out[i] = key(self.ips[h.ips[i]], at, at + HOUR - 1)
-        several: dict[Who, Part] = {}
-        if len(set(out)) < len(out):
-            seen: dict[Who, int] = {}
-            for i, k in enumerate(out):
-                j = seen.setdefault(k, i)
-                if j != i:
-                    if k not in several:
-                        several[k] = Part()
-                        several[k].add(h, j)
-                        out[j] = None
-                    several[k].add(h, i)
-                    out[i] = None
-        return out, several
+            if k is None:
+                continue
+            j = seen.setdefault(k, i)
+            if j != i:
+                if k not in several:
+                    several[k] = Part()
+                    several[k].add(h, j)
+                    out[j] = None
+                several[k].add(h, i)
+                out[i] = None
+    return several
+
+
+# What days() gives; of several servers together it is of together.py.
+Days = Iterator[tuple["Day", Iterator[tuple[int, asked.Hour]]]]
 
 
 def days(base: str, t0: int, t1: int, whom: Whom | None = None,
-         cancelled: Cancel = _never
-         ) -> Iterator[tuple[Day, Iterator[tuple[int, asked.Hour]]]]:
+         cancelled: Cancel = _never) -> Days:
     """Each fast day of the window, and its hours that begin in it. What is
     damaged in one is found only while it is read: whoever goes through them
     leaves the rest of that day out, and not the others."""
@@ -190,7 +209,13 @@ class Table:
 
 def table(base: str, t0: int, t1: int, whom: Whom | None = None,
           cancelled: Cancel = _never) -> Table:
-    out = Table(t0, t1, whom is not None)
+    return table_of(days(base, t0, t1, whom, cancelled), t0, t1,
+                    whom is not None, cancelled)
+
+
+def table_of(read: Days, t0: int, t1: int, by_user: bool,
+             cancelled: Cancel = _never) -> Table:
+    out = Table(t0, t1, by_user)
     (n, failed, nx, minute, minute_at, hour_, hour_at, day_, day_at, today,
      so_far) = out.col.values()
 
@@ -211,7 +236,7 @@ def table(base: str, t0: int, t1: int, whom: Whom | None = None,
         so_far[r] = q
         if q > day_[r]:
             day_[r], day_at[r] = q, day
-    for day, hours in days(base, t0, t1, whom, cancelled):
+    for day, hours in read:
         with contextlib.suppress(*store.ERRORS):    # damaged
             last = None
             for hour, h in hours:
@@ -241,6 +266,12 @@ def what_if(base: str, per: str, limit: int, t0: int, t1: int,
     """How it would have been with a limit of `limit` queries a minute, hour
     or day; over it is more than that. It counts, and limits nothing. Of a
     minute, `limit` is asked.BIG at least: fewer are not kept one by one."""
+    return what_if_of(days(base, t0, t1, whom, cancelled), per, limit,
+                      cancelled)
+
+
+def what_if_of(read: Days, per: str, limit: int,
+               cancelled: Cancel = _never) -> dict:
     if per not in PER or limit < (asked.BIG if per == "minute" else 1):
         raise ValueError(per)
     everybody: set[Who] = set()
@@ -260,7 +291,7 @@ def what_if(base: str, per: str, limit: int, t0: int, t1: int,
             if n > limit:
                 note(k, n, begins)
         today.clear()
-    for day, hours in days(base, t0, t1, whom, cancelled):
+    for day, hours in read:
         with contextlib.suppress(*store.ERRORS):    # damaged
             for hour, h in hours:
                 if cancelled():
@@ -316,14 +347,24 @@ def one(base: str, t0: int, t1: int, ips: set[str],
     one's, in those hours for which `mine(address, hour)` says so. Of the
     others in each hour, half asked no more than `median`, and all but one
     in twenty no more than `p95`."""
+    return one_of(days(base, t0, t1, None, cancelled), t0, t1, ips, mine,
+                  cancelled)
+
+
+def one_of(read: Days, t0: int, t1: int, ips: set[str],
+           mine: Callable[[str, int], bool], cancelled: Cancel = _never
+           ) -> dict:
     out: dict[int, dict] = {}
     had: set[str] = set()
     total = dict.fromkeys(("n", "failed", "nx", "minute", "minute_at", "hour",
                            "hour_at"), 0)
-    for day, hours in days(base, t0, t1, None, cancelled):
+    for day, hours in read:
         with contextlib.suppress(*store.ERRORS):    # damaged
-            my = {i for i, ip in enumerate(day.ips) if ip in ips}
+            my, seen = set(), -1
             for hour, h in hours:
+                if len(day.ips) != seen:
+                    my = {i for i, ip in enumerate(day.ips) if ip in ips}
+                    seen = len(day.ips)
                 p, rest = Part(), list(h.n)
                 for i in [i for i, ipid in enumerate(h.ips) if ipid in my
                           ] if my else ():
@@ -331,7 +372,7 @@ def one(base: str, t0: int, t1: int, ips: set[str],
                         p.add(h, i)
                         rest[i] = 0
                         had.add(day.ips[h.ips[i]])
-                order = sorted(filter(None, rest))
+                order = sorted(filter(None, day.each_once(h, rest)))
                 at = hour * HOUR
                 was = out.get(at)
                 if was and was["of"] > len(order):  # what came late for it

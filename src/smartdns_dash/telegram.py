@@ -170,9 +170,11 @@ class Line:
         return False
 
     def call(self, token: str, method: str, body: dict,
-             sent: Callable[[], None] = lambda: None) -> tuple[int, dict]:
+             sent: Callable[[], None] = lambda: None, once: bool = False
+             ) -> tuple[int, dict]:
         """(status, what it said). Raises NotSent or Maybe. `sent()` is
-        called just before the request goes out."""
+        called just before the request goes out. `once`: what may not be done
+        a second time."""
         raw = json.dumps(body, ensure_ascii=False,
                          separators=(",", ":")).encode()
         while True:
@@ -206,7 +208,8 @@ class Line:
                 break
             except (OSError, http.client.HTTPException, ValueError) as exc:
                 self.close()
-                if out and (late.is_set() or isinstance(exc, TimeoutError)):
+                if out and (once or late.is_set()
+                            or isinstance(exc, TimeoutError)):
                     raise Maybe(M(
                         "Telegram did not answer in time.",
                         "تلگرام به‌موقع جواب نداد.")) from None
@@ -365,6 +368,10 @@ def is_zone(zone: str) -> bool:
 def check_how(how: dict, new: dict) -> dict:
     """What is told when, with what an admin has just said."""
     out = json.loads(json.dumps(how))
+    new = {k: v for k, v in new.items() if v is not None}
+    if not all(isinstance(new.get(k, {}), dict) for k in ("quiet", "grades")):
+        raise _no("That request is not usable.",
+                  "این درخواست قابل استفاده نیست.")
     if "lang" in new:
         if new["lang"] not in ("", *i18n.LANGS):
             raise _no("The language is fa or en.", "زبان fa است یا en.")
@@ -395,7 +402,7 @@ def check_how(how: dict, new: dict) -> dict:
             raise _no("The quiet hours end when they begin.",
                       "پایان ساعت‌های آرام همان شروعشان است.")
         out["quiet"] = q
-    for kid, grade in (new.get("grades") or {}).items():
+    for kid, grade in new.get("grades", {}).items():
         if kid not in KINDS or grade is not None and (
                 type(grade) is not int or grade not in GRADES):
             raise _no("There is no such kind of event, or no such grade.",
@@ -1064,7 +1071,7 @@ class Telegram:
                     return True         # it has got one meanwhile
                 status, said = line.call(
                     rec["token"], "createForumTopic",
-                    {"chat_id": _id(rec["chat"]), "name": name})
+                    {"chat_id": _id(rec["chat"]), "name": name}, once=True)
                 made = (said.get("result") or {}).get("message_thread_id")
                 if 200 <= status < 300 and isinstance(made, int):
                     one["topic"] = made
@@ -1149,6 +1156,8 @@ class Telegram:
     def _tested(self, rec: dict, rows: list[dict]) -> None:
         """How the last test went, for the row of each topic."""
         with self._lock, contextlib.suppress(_NotYet):
+            if not self._of_now(rec):
+                return
             st = self._load(rec)
             was = st.get("tests") or {}
             now = {_where(p) for p in places(rec)}
@@ -1158,8 +1167,14 @@ class Telegram:
                 for r in rows}
             self._save()
 
+    def _of_now(self, rec: dict) -> bool:
+        """Is it the bot and the group of now? A test takes a while."""
+        return (self.current() or {}).get("id") == rec["id"]
+
     def _works(self, rec: dict, place: tuple[str, int]) -> None:
         with self._lock, contextlib.suppress(_NotYet):
+            if not self._of_now(rec):
+                return
             st = self._load(rec)
             st["gone"].pop(_where(place), None)
             st["refused"].pop(_where(place), None)

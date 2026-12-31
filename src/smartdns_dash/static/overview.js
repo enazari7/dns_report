@@ -22,12 +22,16 @@ let OV_HOURS = Object.keys(OV_WINDOWS).includes(prefs.get('sd_hours')) ? +prefs.
 
 async function loadOverview() {
   const current = asking('overview');
-  try {
-    const got = await api('/api/overview');
-    if (!current()) return;
+  const put = (got) => {
     OV = got;
     OV_AT = Date.now() / 1000;
     OV_ERROR = '';
+  };
+  try {
+    const got = await (bothOn() ? bothRead('first', 'first', {}, { tab: '', word: () => bothWord('first'), poll: true,
+      soon: (part) => { if (current()) { put(part); announce('overview'); } } }) : api('/api/overview'));
+    if (!current()) return;
+    put(got);
   } catch (e) {
     if (!current()) return;
     OV_ERROR = e.message;     // and ovFresh() notices that it gets old
@@ -38,8 +42,9 @@ async function loadOverview() {
 async function loadOverviewTraffic() {
   if (!HISTORY_ENABLED) return;
   const current = asking('overview-traffic');
+  const soon = (d) => { if (current()) { OV_TRAFFIC = d; OV_TRAFFIC_ERROR = ''; announce('traffic'); } };
   try {
-    const d = await askTraffic(OV_HOURS);
+    const d = await askTraffic(OV_HOURS, '', { slot: 'ov-traffic', tab: 'overview', word: () => t('ov.trafficTitle'), poll: true, soon });
     if (!current()) return;
     OV_TRAFFIC = d;
     OV_TRAFFIC_ERROR = '';
@@ -49,6 +54,40 @@ async function loadOverviewTraffic() {
   }
   announce('traffic');
 }
+
+/* ---- the other server beside this one, with "Both" ----
+ * Ping, the network's speed and the parts are not added up: each server has
+ * its own. This one's come as ever; the other's once a minute. */
+const SIDE = { ping: null, net: null, status: null };     // { server, ahead, at, hours, data }
+const SIDE_WORD = { ping: () => t('pg.title'), net: () => t('net.title'), status: () => t('ov.components') };
+const SIDE_DRAW = { ping: () => drawPing(), net: () => drawNet(), status: () => drawComponents() };
+/** What it says of the time that is chosen now, or null. */
+const sideOf = (what) => (bothOn() && SIDE[what] && (what === 'status' || SIDE[what].hours === OV_HOURS) ? SIDE[what] : null);
+/** Its times, by the clock of this server. */
+function sideShift(what, data, ahead) {
+  if (!ahead) return data;
+  const at = (ts) => (ts ? ts - ahead : ts), rows = (list) => (list || []).map((r) => ({ ...r, ts: at(r.ts) }));
+  if (what === 'status') {
+    const known = (sv) => ({ ...sv, known_at: at(sv.known_at), last_start: at(sv.last_start) });
+    return { ...data, services: (data.services || []).map(known), names: data.names && { ...data.names, ok: at(data.names.ok) } };
+  }
+  const out = { ...data, ts: at(data.ts), down: (data.down || []).map((d) => d.map(at)) };
+  if (what === 'ping') return { ...out, targets: (data.targets || []).map((x) => ({ ...x, series: rows(x.series) })) };
+  return { ...out, series: rows(data.series), now: data.now && { ...data.now, ts: at(data.now.ts) },
+    peaks: Object.fromEntries(Object.entries(data.peaks || {}).map(([k, p]) => [k, p && { ...p, ts: at(p.ts) }])) };
+}
+async function loadSide(what) {
+  if (!bothOn()) { SIDE[what] = null; return; }
+  const current = asking(`side ${what}`), hours = what === 'status' ? 0 : OV_HOURS;
+  let got = null;
+  try { got = await bothRead(`ov-${what}`, 'side', { what, hours }, { tab: 'overview', word: SIDE_WORD[what], poll: true }); } catch (e) { /* this server's stay */ }
+  if (!current()) return;
+  const it = got && (got.by || []).find((x) => !x.here);
+  SIDE[what] = it ? { server: it.server, ahead: it.ahead, at: Date.now(), hours, data: sideShift(what, it.data, Math.round(it.ahead || 0)) } : null;
+  SIDE_DRAW[what]();
+  if (what === 'net') drawOvTraffic();        // beside it, and as high
+}
+const loadSides = () => ['status', 'ping', 'net'].forEach(loadSide);
 
 function ovFresh() {
   return OV !== null && Date.now() / 1000 - OV_AT < OV_STALE_S;
@@ -73,9 +112,10 @@ function ovFailing() {
   })).map((r) => Object.assign(r, { share: r.problems / r.of }));
 }
 
-/** When a finding began, if alerting recorded it. */
-function ovSince(id) {
-  const ev = ((EVENTS && EVENTS.open) || []).find((e) => e.fingerprint === id);
+/** When a finding began, if alerting recorded it: here, this server's. */
+function ovSince({ id, server }) {
+  if (server && server !== hereName()) return '';
+  const ev = ownEvents(EVENTS && EVENTS.open).find((e) => e.fingerprint === id);
   return ev ? t('events.since', { d: dur(ev.started_at) }) : '';
 }
 
@@ -120,6 +160,13 @@ function ovAnswers() {
     full: list.length === 0 ? t('ov.nothingFull') : '',
   };
   const all = [server, proxy, now];
+  /* The worse of the two, and whose it is. */
+  [[server, s], [proxy, p]].forEach(([a, of]) => {
+    if (!of.by) return;
+    a.srv = of.level === 'ok' ? '' : of.by.filter((x) => x.level === of.level).map((x) => ltr(x.server)).join(LIST_COMMA());
+    a.full = [bothWord('worse'), a.full || a.sub].join(' ');
+  });
+  if (list.length && list[0].server) now.srv = ltr(list[0].server);
   if (ovLost()) {
     all.forEach((a) => {
       a.level = 'unknown';
@@ -145,17 +192,24 @@ function ovNumbers() {
   const now = OV && !ovLost() ? OV.now : null;
   const u = now && now.users, c = now && now.conns, d = now && now.dns, n = now && now.net;
   const users = u ? u.what === 'users' : whoFirst();
+  /* Of both: how the number comes about, and what each has. */
+  const both = (x, how, say) => (x && x.by ? ` ${bothWord(how)} ${bySaid(x, say)}` : '');
+  const speeds = n && n.by && n.by.some((x) => x.n !== null && x.n !== undefined) ? n.by.map((x) => (x.n == null ? '—' : mbits(x.n))) : null;
   const wait = OV || OV_ERROR ? '—' : '…';
   return [
     ['traffic', t(users ? 'nm.users' : 'nm.addresses'), u ? num(u.n) : wait, u && ovChange(u),
       u && u.of ? t(users ? 'nm.ofUsers' : 'nm.ofAddresses', { n: u.of }) : '',
-      [t(users ? 'nm.usersHelp' : 'nm.addressesHelp'), u && !u.dns ? t('nm.noDns') : '', u && u.of ? t('nm.ofHelp') : ''].filter(Boolean).join(' '), u],
+      [t(users ? 'nm.usersHelp' : 'nm.addressesHelp'), u && !u.dns ? t('nm.noDns') : '', u && u.of ? t('nm.ofHelp') : ''].filter(Boolean).join(' ') + both(u, 'users', (x) => num(x.n)), u],
     ['feed', t('nm.conns'), c ? compact(c.n) : wait, c && ovChange(c),
-      c && c.n ? t('nm.failed', { p: pct(c.failed / c.n) }) : '', t('nm.connsHelp'), c],
-    ['health', t('nm.dns'), d ? compact(d.n) : wait, d && ovChange(d),
-      d && d.cached != null ? t('nm.cached', { p: pct(d.cached) }) : '',
-      [!now || !d ? t('nm.dnsNone') : d.of === 'unbound' ? t('nm.dnsUnbound') : t('nm.dnsAnswers'), d && d.cached != null ? t('nm.cachedHelp') : ''].filter(Boolean).join(' '), d],
-    ['health', t('nm.net'), n ? `${mbits(n.n)} <span class="num-unit">${esc(t('nm.unit'))}</span>` : wait, '',
+      c && c.n ? t('nm.failed', { p: pct(c.failed / c.n) }) : '', t('nm.connsHelp') + both(c, 'sum', (x) => num(x.n)), c],
+    ['health', t('nm.dns'), d ? (d.about ? '≈ ' : '') + compact(d.n) : wait, d && ovChange(d),
+      d && d.missing ? bothWord('onlyA', { a: ltr(d.by.filter((x) => x.n !== null).map((x) => x.server).join(' + ')) })
+        : d && d.cached != null ? t('nm.cached', { p: pct(d.cached) }) : '',
+      [!now || !d ? t('nm.dnsNone') : d.of === 'unbound' ? t('nm.dnsUnbound') : t('nm.dnsAnswers'), d && d.cached != null ? t('nm.cachedHelp') : ''].filter(Boolean).join(' ')
+        + both(d, 'aboutSum', (x) => (x.n == null ? '—' : num(x.n))), d],
+    speeds ? ['health', t('nm.net2'), `<span class="num-two">${speeds.map((v) => `<span>${v}</span>`).join('<i>|</i>')}</span>`, '',
+      n.by.map((x) => ltr(x.server)).join(' | '), bothWord('netOf') + both(n, 'apart', (x) => (x.n == null ? '—' : mbits(x.n)))]
+      : ['health', t('nm.net'), n && n.n != null ? `${mbits(n.n)} <span class="num-unit">${esc(t('nm.unit'))}</span>` : wait, '',
       n && n.peak ? t('nm.peak', { v: mbits(n.peak) }) : '', t('nm.netHelp')],
   ];
 }
@@ -199,7 +253,7 @@ function ovService(sv) {
 }
 
 /** The parts of this server, in the order a request meets them. */
-function ovComponents(s) {
+function ovComponents(s, n = OV && OV.names) {
   if (!s) return [];
   const rows = [];
   const add = (level, name, state, note) => rows.push({ level, name, state, note: note || '' });
@@ -214,7 +268,6 @@ function ovComponents(s) {
     d.error ? t('ov.unreadable') : old ? t('ov.outdated') : t('ov.inEffect'),
     d.error || t('sv.suffixes', { n: d.count || 0 }));
   rows.push(ovLogs(s.logs || [], SEES_LOGS && s.activity));
-  const n = OV && OV.names;
   if (n) {
     add(n.old ? 'warn' : n.ok ? 'ok' : 'idle', t('ov.names'),
       n.ok ? t('hc.ago', { a: span(Date.now() / 1000 - n.ok) }) : t('ov.act.waiting'), t(n.old ? 'ov.namesOld' : 'ov.namesNote'));
@@ -300,15 +353,17 @@ const OV_CHART_H = 222;     // with its legend, what style.css keeps free for it
 const NET_TABLE_H = 84;
 /* As high as the Traffic chart beside it. */
 const NET_PLOT_H = OV_CHART_H - NET_TABLE_H + 22;
+/* With two of them the Traffic chart has their height. */
+const NET_BOTH_H = 96, OV_BOTH_H = 352;
 const STRIP_GOES_TO = ['overview', 'traffic', 'events'];
 
 function drawStrip() {
   patch($('strip'), ovAnswers().map((a, i) => `
-    <button class="cell lv-${a.level}" data-go="${STRIP_GOES_TO[i]}">
+    <button class="cell lv-${a.level}"${a.srv ? ` data-srv="${esc(a.srv)}"` : ''} data-go="${STRIP_GOES_TO[i]}">
       <span class="badge">${icon(a.level)}</span>
       <span class="cell-label">${esc(a.label)}</span>
       <strong>${esc(a.word)}</strong>
-      <span class="cell-sub" title="${esc(a.full || a.sub)}">${esc(a.sub)}</span>
+      <span class="cell-sub" title="${esc((a.srv ? `${a.srv}: ` : '') + (a.full || a.sub))}">${a.srv ? `<b><bdi>${esc(a.srv)}</bdi></b>: ` : ''}${esc(a.sub)}</span>
     </button>`).join(''));
 }
 
@@ -318,7 +373,7 @@ function drawProblems() {
   $('ovNowTitle').textContent = t(title);
   patch($('ovProblems'), !OV ? stateHtml(OV_ERROR ? 'error' : 'loading', OV_ERROR || t('ov.loading'), 2)
     : ovLost() ? `<div class="problem-row lv-unknown">${icon('unknown')}<div><strong>${t('ov.unreachable')}</strong></div></div>`
-    : list.length ? list.map((f) => problemRow(f, ovSince(f.id), f.id === 'usage:unusual' ? `<button class="link" data-ov-unusual>${t('ov.open')}</button>` : '')).join('')
+    : list.length ? list.map((f) => problemRow(f, ovSince(f), f.id === 'usage:unusual' ? `<button class="link" data-ov-unusual>${t('ov.open')}</button>` : '')).join('')
     : nothingWrong());
 }
 
@@ -371,7 +426,8 @@ function drawFailing() {
   const html = rows.length ? rows.map((r, i) => `<tr data-row-id="${esc(r.sni)}">
       <td class="name ${isNoName(r.sni) ? 'phrase' : ''}"><button class="link ${isNoName(r.sni) ? '' : 'mono'}"
         data-row="${i}" title="${esc(isNoName(r.sni) ? t('ov.noNameHelp') : `${r.sni}\n${t('ov.seeInFeed')}`)}">${esc(ovName(r.sni))}</button>
-        <small class="meta">${esc(t('ov.failedOf', { p: r.problems, c: r.of }))}${r.clients < OV.failing_clients ? ` · ${esc(t('ov.clientsUnknown'))}` : r.clients ? ` · ${esc(r.clients === 1 ? t('ov.client1') : t('ov.clientsN', { n: r.clients }))}` : ''}</small></td>
+        <small class="meta">${esc(t('ov.failedOf', { p: r.problems, c: r.of }))}${r.clients < OV.failing_clients ? ` · ${esc(t('ov.clientsUnknown'))}` : r.clients ? ` · ${esc(r.clients === 1 ? t('ov.client1') : t('ov.clientsN', { n: r.clients }))}` : ''}${
+        r.by ? `<span class="ov-by">${r.by.map((x) => `<span>${srvTag(x)} ${num(x.problems)}</span>`).join(' ')}</span>` : ''}</small></td>
       <td class="num">${pct(r.share)}<meter min="0" max="1" value="${r.share}" aria-hidden="true"></meter></td>
       <td class="acts">${READONLY || isNoName(r.sni) ? '' : `<button class="link quiet" data-hide="${esc(r.sni)}" title="${esc(t('ov.hideHelp'))}">${t('ov.hide')}</button>`}</td></tr>`).join('') + more
     : emptyRow(4, OV.failing_alone ? t('ov.failingAlone', { m: OV.window_minutes, n: OV.failing_clients }) : OV.proxy.problems ? t('ov.failingFew', { m: OV.window_minutes, n: OV.failing_least }) : t('ov.failingNone', { m: OV.window_minutes }));
@@ -393,23 +449,32 @@ function ovBrief(c, level) {
 }
 
 function drawComponents() {
+  $('ovPair').innerHTML = pairLine((place, words) => (READONLY ? esc(words) : `<a class="link" href="#${place}">${esc(words)}</a>`));
   if (!LAST_STATUS) { patch($('ovComp'), stateHtml('loading', '', 8)); return; }
+  const there = sideOf('status');
+  const html = !there ? compRows(ovComponents(LAST_STATUS))
+    : `<h3 class="srv-h">${srvTag({ server: hereName() })}</h3>${compRows(ovComponents(LAST_STATUS))}
+      <h3 class="srv-h">${srvTag(there)}</h3>${compRows(ovComponents(there.data, there.data.names || null), there.server)}`;
+  if (!patch($('ovComp'), html)) return;
+  $('ovComp').querySelectorAll('[data-goto]').forEach((b) => { b.onclick = () => showTab(b.dataset.goto); });
+  $('ovComp').querySelectorAll('[data-laststop]').forEach((b) => { b.onclick = () => showLastStop(b.dataset.laststop); });
+}
+/** `srv`: they are the other server's, whose pages this one does not have. */
+function compRows(rows, srv = '') {
   const level = (c) => (ovLost() ? 'unknown' : c.level);
-  const html = ovComponents(LAST_STATUS).map((c) => ovBrief(c, level(c)) ? `
-    <div class="comp brief lv-${level(c)}" data-row-id="${esc(c.name)}"${c.note ? ` title="${esc(c.note)}"` : ''}>${icon(level(c))}
+  return rows.map((c) => (srv ? { ...c, goto: '', lastStop: '' } : c)).map((c) => ovBrief(c, level(c)) ? `
+    <div class="comp brief lv-${level(c)}" data-row-id="${esc(srv + c.name)}"${c.note ? ` title="${esc(c.note)}"` : ''}>${icon(level(c))}
       <span class="comp-name">${c.goto ? `<button class="link" data-goto="${c.goto}" title="${t('ov.open')}">${esc(c.name)}</button>`
         : `<bdi>${esc(c.name)}</bdi>`}</span>
       <span class="comp-state"><bdi>${esc(c.state)}</bdi></span></div>` : `
-    <div class="comp lv-${level(c)}" data-row-id="${esc(c.name)}">${icon(level(c))}
+    <div class="comp lv-${level(c)}" data-row-id="${esc(srv + c.name)}">${icon(level(c))}
       <span class="comp-name"><bdi>${esc(c.name)}</bdi></span>
       <span class="comp-state"><bdi>${esc(c.state)}</bdi></span>
       <span class="comp-note${c.wrap ? ' wrap' : ''}"><bdi>${esc(c.note)}</bdi>${c.lastStop
         ? ` <button class="link" data-laststop="${esc(c.lastStop)}">${t('ov.whyStopped')}</button>` : ''}${c.goto
         ? ` <button class="link" data-goto="${c.goto}">${t('ov.open')}</button>` : ''}</span></div>`).join('');
-  if (!patch($('ovComp'), html)) return;
-  $('ovComp').querySelectorAll('[data-goto]').forEach((b) => { b.onclick = () => showTab(b.dataset.goto); });
-  $('ovComp').querySelectorAll('[data-laststop]').forEach((b) => { b.onclick = () => showLastStop(b.dataset.laststop); });
 }
+document.addEventListener('sd:pair', drawComponents);
 
 /* ================= the network's speed ================= */
 /* What Health > Network speed shows, beside the Traffic chart and over its
@@ -441,8 +506,8 @@ function netAverage(rows, field) {
   return known.length ? known.reduce((a, b) => a + b, 0) / known.length : null;
 }
 
-function netTable() {
-  const now = NET.now, age = now ? NET.ts - now.ts + (Date.now() - NET_AT) / 1000 : 0, old = age > NET_OLD_S;
+function netTable(NET, at) {
+  const now = NET.now, age = now ? NET.ts - now.ts + (Date.now() - at) / 1000 : 0, old = age > NET_OLD_S;
   const cell = (v, cls, more) => `<td class="${cls}" title="${esc(rate(v) + (more || ''))}"><b><bdi>${v == null ? '—' : mbits(v)}</bdi></b></td>`;
   return `<table class="nt"><thead><tr><td>${t('net.unit')}</td><th>${t('net.now')}</th><th>${t('pg.avg')}</th><th>${t('net.peak')}</th></tr></thead>
     <tbody>${NET_LINES().map((l, i) => {
@@ -455,7 +520,15 @@ function netTable() {
 }
 
 function drawNet() {
-  const el = $('ovNet');
+  const el = $('ovNet'), there = sideOf('net');
+  if (!there) { drawNetOne(el, NET, NET_AT); return; }
+  /* One below the other: two moments are no sum. */
+  patch(el, [{ server: hereName() }, there].map((x) => `<h3 class="srv-h">${srvTag(x)}</h3><div class="nt-one" data-row-id="net ${esc(x.server)}" data-keep></div>`).join(''));
+  const [a, b] = el.querySelectorAll('.nt-one');
+  drawNetOne(a, NET, NET_AT, NET_BOTH_H);
+  drawNetOne(b, there.data, there.at, NET_BOTH_H);
+}
+function drawNetOne(el, NET, at, plot = NET_PLOT_H) {
   /* Neither data nor an error of another range under the one that is chosen. */
   if (!NET || (NET_ERROR && NET.hours !== OV_HOURS)) {
     patch(el, stateHtml(NET_ERROR ? 'error' : 'loading', NET_ERROR, 9));
@@ -466,13 +539,13 @@ function drawNet() {
     patch(el, stateHtml('empty', !NET.enabled ? t('hc.off') : NET.series.length ? t('res.none') : t('res.wait')));
     return;
   }
-  patch(el, netTable());
+  patch(el, netTable(NET, at));
   /* The averages end with the last five minutes that are saved: up to now. */
   const last = NET.series[NET.series.length - 1];
   const series = NET.now && NET.now.ts > last.ts ? [...NET.series, NET.now] : NET.series;
   drawLines(el.querySelector('.nt-plot'), { ...NET, series }, { title: `${t('net.title')}, ${t('net.unit')}`,
     lines: NET_LINES(), show: rate, ticks: niceRates, tick: mbits, least: 0.1 * MBIT,
-    height: NET_PLOT_H, left: 40, right: 6, unit: t('net.unit'), linked: true });
+    height: plot, left: 40, right: 6, unit: t('net.unit'), linked: true });
 }
 
 const netNow = poll(60000, ['overview'], loadNet);
@@ -503,7 +576,7 @@ function drawOvTraffic() {
     patch($('ovClients'), emptyRow(4, OV_TRAFFIC_ERROR, OV_TRAFFIC_ERROR ? 'error' : 'loading', 8));
     return;
   }
-  drawTraffic($('ovChart'), OV_TRAFFIC, OV_CHART_H);
+  drawTraffic($('ovChart'), OV_TRAFFIC, sideOf('net') ? OV_BOTH_H : OV_CHART_H);
   const users = OV_TRAFFIC.top_users, keys = ['conns', 'problems', 'from_origin', 'to_origin'];
   const rows = (OV_TRAFFIC.top_clients || []).slice(0, 8);
   /* Under the size: how it compares with the largest. */
@@ -513,27 +586,30 @@ function drawOvTraffic() {
     unsure: OV_TRAFFIC.unsure, rest: restOf(users, 8, OV_TRAFFIC.rest, keys), size: trafficOf,
     cells: (r, sub) => `<td class="num">${num(r.conns)}</td><td class="num">${num(r.problems)}</td>${size(r, sub)}` })
     : rows.length ? rows.map((r) => `<tr data-row-id="${esc(r.client_ip)}">
-      <td><button class="link mono" data-ip="${esc(r.client_ip)}" title="${esc(t('ov.debugClient'))}">${esc(r.client_ip)}</button>${who(r.client_ip, -3600 * OV_TRAFFIC.hours, NOW)}</td>
-      <td class="num">${num(r.conns)}</td><td class="num">${num(r.problems)}</td>${size(r)}</tr>`).join('')
+      <td${r.by ? ' class="who-td"' : ''}>${r.by ? '<div>' : ''}<button class="link mono" data-ip="${esc(r.client_ip)}" title="${esc(t('ov.debugClient'))}">${esc(r.client_ip)}</button>${who(r.client_ip, -3600 * OV_TRAFFIC.hours, NOW)}${r.by ? `${srvFold(r, `ov ${r.client_ip}`, true)}</div>` : ''}</td>
+      <td class="num">${num(r.conns)}</td><td class="num">${num(r.problems)}</td>${size(r)}</tr>${srvRows(r, `ov ${r.client_ip}`, (x) =>
+        `<td class="num">${num(x.conns)}</td><td class="num">${num(x.problems)}</td>${size(x, true)}`)}`).join('')
     : emptyRow(4, t('traffic.empty'));
   patch($('ovClients'), html);
   $('ovClients').querySelectorAll('[data-ip]').forEach((b) => { b.onclick = () => ovDebugClient(b.dataset.ip); });
 }
 
-const ovFeedRow = (r) => `<tr data-row-id="${r.seq}" class="${r.problem ? 'problem' : ''}">
-      ${rowTimeCell(r)}<td>${ipCell(r.client_ip, beganAt(r))}</td><td class="name">${inGroup(sniCell(r), r.group)}</td>
+const ovFeedRow = (r) => `<tr data-row-id="${rowKey(r)}" class="${r.problem ? 'problem' : ''}">
+      ${rowTimeCell(r)}${srvCell(r)}<td>${ipCell(r.client_ip, beganAt(r))}</td><td class="name">${inGroup(sniCell(r), r.group)}</td>
       <td>${originCell(r, false)}</td><td class="num">${bytes(r.from_origin)}</td></tr>`;
 
 function drawOvFeed() {
   if (TAB !== 'overview') return;
-  const rows = feedRows.slice(-10).reverse();
+  /* Of both, the ten newest are those of the moment the other one was asked:
+     of the seconds since then it would be this server's alone. */
+  const all = feedAll(), rows = (bothOn() && THERE_AT ? all.filter((r) => r.ts <= THERE_AT) : all).slice(-10).reverse();
   const html = rows.length ? rows.map(ovFeedRow).join('') : feedNone(5, 10);
   const body = $('ovFeed'), at = document.activeElement;
   const held = at && at.closest && body.contains && body.contains(at);
   /* The row the keyboard is on goes down with the others, and stays the last
      one rather than leave: nobody loses their place to a new connection. */
   const row = held ? at.closest('[data-row-id]') : null;
-  const gone = row && rows.length && !rows.some((r) => String(r.seq) === row.dataset.rowId);
+  const gone = row && rows.length && !rows.some((r) => rowKey(r) === row.dataset.rowId);
   if (!gone) { patch(body, html); return; }
   patch(body, rows.slice(0, -1).map(ovFeedRow).join('') + row.outerHTML);
 }
@@ -567,8 +643,26 @@ document.querySelectorAll('.hour').forEach((b) => b.addEventListener('click', ()
   if (HISTORY_ENABLED) setTimeout(() => { if (OV_TRAFFIC && OV_TRAFFIC.hours !== OV_HOURS) drawOvTraffic(); }, 300);
   showHours();
   loadNet();
+  ['ping', 'net'].forEach(loadSide);
   if (HISTORY_ENABLED) loadOverviewTraffic(); else announce('traffic');
 }));
+
+const sidesNow = poll(60000, ['overview'], loadSides);
+document.addEventListener('sd:tab', (e) => { if (e.detail === 'overview' && bothOn()) sidesNow(); });
+document.addEventListener('sd:both', (e) => {
+  if (e.detail === 'choice') {
+    /* Not one number of the other choice under this one. */
+    OV = OV_TRAFFIC = null;
+    asking('overview-traffic');
+    Object.keys(SIDE).forEach((k) => { SIDE[k] = null; });
+    drawAll();
+    drawPing();
+  }
+  loadOverview();
+  if (TAB !== 'overview') return;
+  loadOverviewTraffic();
+  loadSides();
+});
 
 /* The sidebar is a drawer on a phone. */
 function menu(open) {

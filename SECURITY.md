@@ -164,6 +164,29 @@ between can put another one in its place. The keys are made anew for each connec
 records the line and learns the pairing's secret later still cannot read it. If it
 cannot be sealed, it is not sent.
 
+### Both servers in one view
+
+Since 1.20.0 a page can show both servers. The dashboard that somebody looks at asks the other one at that moment and
+keeps nothing of the answer on its disk.
+
+- **Everything goes through `sealed`**, the questions too: rows of the Logs, users' names and addresses are not readable on
+  the line. One such connection stays open for a while between questions, so that not every one begins a new one.
+- **Both sides check the account.** The question carries its name and role. The server that a person is signed in to
+  answers only what that role may see, and the other one checks again by its own rules: an account that is switched
+  off there gets nothing from there, and one with a lesser role there gets what that lesser role may see.
+  A page cannot say who it is; the dashboard fills that in from the session.
+- **Viewers** get no Logs from either, and names of users only if *both* servers allow viewers to see them. The other
+  server's answers go through the filter for viewers on both sides.
+- **In the audit log of both:** each search and export of the Logs, with the account's name and which dashboard it came from.
+  A user's name that was searched for is not in it, as before.
+- **It can be refused:** `accept_view = no` in `[peer]`, or the tick **The other dashboard may show this server's data** in Settings
+  → The other server. On unless switched off.
+- What the other server has to do for it runs at the lowest priority, one heavy question at a time, each with a time limit, and stops
+  when nobody waits for it.
+
+What it does not do: whoever controls one of the two dashboards as root can ask the other one with any role, because the two
+trust each other's signature. If the other server's admins must not see this one's data, switch it off here.
+
 **An admin on one is an admin on the other** once the accounts are ticked, and whoever
 controls one of the two dashboards can then change the ticked parts of both. Leave accounts
 unticked if the two have different admins.

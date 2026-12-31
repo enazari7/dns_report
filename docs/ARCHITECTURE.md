@@ -159,6 +159,25 @@ src/smartdns_dash/
 ├── sameparts.py     the parts of it, each as single things: groups, accounts,
 │                    decisions, game tests, Telegram, user system, limits
 ├── same_api.py      the routes of its card
+├── both/            both servers in one view: the other one is asked at the
+│   │                moment somebody looks, and nothing is copied (§8)
+│   ├── questions.py      what a question of a page is: what each server
+│   │                     reads, and how the parts become one answer
+│   ├── together.py       what the adding up of all of them needs
+│   ├── lane.py           one heavy reading at a time, at the lowest priority
+│   ├── answer.py         the side that is asked: rights, limits, reading
+│   ├── ask.py            the side that asks: the line, how the other one is,
+│   │                     and when it is asked again
+│   ├── agree.py          addresses for which the two know different users
+│   ├── desk.py           what a page gets, at once and when the rest is there
+│   ├── api.py            its routes
+│   └── parts/            the questions, a module for each kind of page
+│       ├── first.py          the first page
+│       ├── history.py        traffic, one user, an opened game
+│       ├── groups.py         by group
+│       ├── queries.py        DNS queries, "what if", unusual use
+│       ├── logs.py           the Logs, and their CSV
+│       └── pages.py          Live, one address, problems, tests, users
 ├── turns.py         one after the other: whose DNS services may restart, and
 │                    the steps of a change on the other server or on both
 ├── peerupdate.py    bringing the other dashboard to this one's version
@@ -248,6 +267,8 @@ src/smartdns_dash/
     ├── theme.js          the theme, before anything is painted
     ├── common.js         shared by both pages, first: t(), and the one way
     │                     numbers, sizes, times and states are shown
+    ├── both.js           "This server | Both servers": the choice, asking for
+    │                     both, and what the page says of the two
     ├── names.js          the user beside an address, for both pages
     ├── search.js         the search box on top of both pages
     ├── app.js            the panels, their strings, the live stream
@@ -587,6 +608,12 @@ root on the box. Everything below follows from that.
   Nothing is asked while nothing changes, but one short question every ten minutes, and it all runs in
   a thread of its own. The domain list is not in it: that costs a restart, so
   a person presses a button.
+- **Both servers in one view** (since 1.20.0, `both/`): the other dashboard is asked at the moment somebody
+  looks, and nothing of it is stored. Each question is read in two steps, *read* (the numbers behind an answer, on each server) and
+  *join* (today's answer from the numbers of any number of servers). Both sides run the same code, and a page of one server is a join
+  of one. `ask.py` asks one server, `together.py` and `parts/` put together, and neither knows of pages. Who looks
+  at the same thing at the same time shares one question. On the answering side there is one lane for
+  heavy questions, a time limit for each, and an answer that nobody asks further for ends after some seconds.
 - **DNS first**: the service is in the kernel's idle class (`CPUWeight=idle`):
   a small weight still let a query wait milliseconds behind the dashboard.
   Besides, `/api/v1` keeps its answers for a short time, limits each token and

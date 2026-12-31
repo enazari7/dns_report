@@ -290,3 +290,28 @@ def test_the_neighbour_from_the_command_line(run, monkeypatch):
     assert code == 0 and "NOT  its dashboard answers" in out
     assert run("neighbour", "remove")[0] == 0
     assert run("neighbour", "remove")[0] == 2
+
+
+# -- what the review of 1.19.0 found -----------------------------------------
+
+@pytest.mark.parametrize("before", [[], [""]], ids=["first", "second"])
+def test_a_topic_whose_answer_was_lost_is_not_made_again(client, telegram_api,
+                                                         before):
+    put(client, telegram_api, how={"lang": "en"})
+    telegram_api.next = [*before, "cut"]
+    made = client.post(MAKE, json={"rows": ALL}).json()["made"]
+    assert [m["ok"] for m in made] == [True] * len(before) + [False]
+    assert "may have made" in made[-1]["why"]["en"]
+    names = telegram_api.groups[GROUP]["made"]
+    assert len(names) == len(set(names)) == len(before) + 1
+
+
+def test_odd_rows_and_settings_are_refused(client, telegram_api):
+    put(client, telegram_api)
+    for rows_ in (["default"], ["critical", "default"]):
+        assert client.post(MAKE, json={"rows": rows_}).status_code == 400
+    assert not telegram_api.groups[GROUP].get("made")
+    for how in ({"quiet": 5}, {"quiet": "x"}, {"grades": [1]}, {"grades": 3}):
+        assert client.post(SET, json={"how": how}).status_code == 400, how
+    assert client.post(SET, json={"how": {"quiet": None, "zone": None,
+                                     "lang": "en"}}).status_code == 200

@@ -644,12 +644,83 @@ the request's nonce, the status code and the SHA-256 of the body.
 | POST | `/api/peer/v1/turn` | signature | Since 1.19.0. Whose DNS services may restart: `{do: "ask", token}`, `{do: "look", token}` or `{do: "done", token}`. Answers `{ok, busy, dns, why, ago}`: whether DNS answers here, and how long ago the last restart was. A turn ends by itself if the server that has it goes away |
 | POST | `/api/peer/v1/update` | signature | Since 1.19.0. `{do: "look"}` or `{do: "start", version}`: this dashboard's own update, to the version of the one that asks. Refused with `[peer] accept_updates = no`, for a version that is not newer, and while anything else runs. In the audit log |
 | POST | `/api/peer/v1/same` | signature | Since 1.19.0. `{digest}`: do both have the same? `{same: true/false}`. Nothing else is in it |
-| POST | `/api/peer/v1/sealed` | signature | Since 1.19.0. What both have the same, with passwords (as hashes) and tokens in it. The body is a TLS 1.3 connection in two requests, so nobody on the line can read it ([SECURITY.md](../SECURITY.md#the-two-servers-of-a-pair-the-peer-api)) |
+| POST | `/api/peer/v1/sealed` | signature | Since 1.19.0. What both have the same, with passwords (as hashes) and tokens in it. The body is a TLS 1.3 connection in two requests, so nobody on the line can read it ([SECURITY.md](../SECURITY.md#the-two-servers-of-a-pair-the-peer-api)). Since 1.20.0 also the questions of "Both servers", and the connection stays open between them |
 | POST | `/api/peer/v1/moved` | signature | `{port, scheme}`: the other dashboard now answers there. Stored as `[peer] api_port` and `api_scheme`; the pairing is kept. Never a DNS-stack port. In the audit log as `peer:moved`. The other side retries once a minute until this is heard (`peer:tell-moved`) |
 
 While an offer to pair is open, the hello is let through the allow-list, so
 that the other server can say it from an address that is not on the list
 yet. Nothing else is.
+
+---
+
+## Both servers in one view (since 1.20.0)
+
+For a dashboard that is paired with another one of 1.20.0 or newer. The other server is asked
+at the moment somebody looks; nothing of it is stored here. Its answers come through the sealed
+connection ([SECURITY.md](../SECURITY.md#both-servers-in-one-view)).
+
+### `GET /api/both` — account
+
+Can it be, and how is the other one? Asks nobody. `{paired, can, here, there, version,
+min_version, looking, clocks, how}`; `how`: `{name, ok_at, since, why, closed, updating, list_same, same, parts}`: when it answered
+last, or since when it does not and why, whether the domain lists are the same, and how many of the `parts` of "Same on both
+servers" are the same (null if nothing is ticked). While somebody has the page open, the other server is asked for its version at most
+every five minutes; `looking` is true while that runs.
+
+### `POST /api/both/{name}` — account, CSRF
+
+`{"q": {...}, "wait": false, "press": false}`. `q` is what the route of this server alone takes,
+and the answer is that route's, with `both` beside it:
+
+| `both.` | |
+|---|---|
+| `state` | `both`: the sum. `coming`: this server's part, the other one's is on its way. `missing`: this server's part, and `why` (bilingual), `code`, `since`, `ok_at`, `again` (seconds). `press`: this server's part; the other one's takes a while and is asked for with `"press": true` |
+| `q` | what was asked, with every default and every time filled in. Send exactly this to go on |
+| `own` | this server's part is in the answer |
+| `here`, `there` | the names of the two |
+| `ahead` | the other clock against this one in seconds, or 0 while that is 2 or less. All times are this server's |
+| `lists` | the two domain lists are the same. If not, groups are those of this server's list |
+| `names` | `false`: the other one does not say the names of users to this account |
+| `disputed` | addresses for which the two know different users: they are nobody's for certain |
+| `progress` | `{here, there}`, each `[done, of]` or null |
+
+While `state` is `coming`, ask again with `"wait": true`: the answer comes as soon as there is
+something new, after 10 seconds at the latest (2 for the Logs). Whoever stops asking has given
+the question up, on both servers. A row that is a sum has `by`: `[{server, here, ...}]`, each
+server's share of it; a row that is one server's has `server`.
+
+| `name` | as | who |
+|---|---|---|
+| `first` | `GET /api/overview` | session |
+| `traffic`, `user-traffic` | `POST /api/names/clients`, `/api/names/traffic` (`"users": false`: as `GET /api/traffic`) | session |
+| `game` | `GET /api/games` | session |
+| `groups-use`, `groups-users`, `groups-open` | `GET /api/groups/use`, `/users`, `/open` | session |
+| `usage-table`, `usage-what-if` | `POST /api/usage/table`, `/what-if` | session |
+| `usage-one` | `POST /api/usage/one` | account |
+| `usage-export` | `POST /api/usage/export`: `{rows}`, then `/file` | reader |
+| `unusual`, `unusual-unknown` | `GET /api/unusual`, `POST /api/unusual/unknown` | session |
+| `logs`, `logs-now` | `POST /api/activity/search` (its result), `GET /api/activity/now` | reader |
+| `logs-export` | `POST /api/activity/export`: `{rows}`, then `/file` | reader |
+| `feed`, `clients`, `client`, `events`, `tests` | the routes of these names | session |
+| `side` | `{"what": "ping"`, `"net"` or `"status"}`: `{by: [{server, here, ahead, data}]}`; never added up | session |
+| `names-find`, `names-at` | `POST /api/names/find`, `/at` | account |
+
+403 for an account that does not see the page, 404 for another name. Searches and exports are in
+the audit log of both servers.
+
+### `POST /api/both/{name}/stop` — account, CSRF
+
+`{"q": {...}}`: this page does not wait for it any more. What nobody else waits for ends on both
+servers. `{ok, stopped}`.
+
+### `POST /api/both/{name}/file` — account, CSRF
+
+`{"q": {...}}` for `logs-export` and `usage-export`: the CSV of both, with a column for the
+server. If the other one is missing, the first line of the file says so.
+
+### `POST /api/both-again` — account, CSRF
+
+Ask the other server now, however long it has not answered. `{ok}`.
 
 ---
 
@@ -1172,7 +1243,7 @@ are from the last time the rules were changed; `urls` are where it should open
 router). `last_trial` is `{id, outcome, by, ts}` or `null`.
 
 `peer.accept_updates` (since 1.19.0): the other server may start an update of this
-dashboard.
+dashboard. `peer.accept_view` (since 1.20.0): the other dashboard may show this server's data.
 
 ### What both servers have the same (since 1.19.0)
 
@@ -1251,6 +1322,7 @@ restart first, so that nothing comes in unseen.
 | POST | `/api/settings/peer/pair` | operator, CSRF | Pairing, on the second server: `{"host": "192.0.2.10", "port": 9443, "secret": "..."}`. Says hello to the first server with it; if that works, both keep the pairing. Returns `peer` as in `/api/settings`. 502 if the other server cannot be reached |
 | POST | `/api/settings/peer/updates` | operator, CSRF | `{"accept": true}`: may the other server start an update of this dashboard (since 1.19.0) |
 | POST | `/api/settings/peer/same` | operator, CSRF | `{"accept": false}`: this server takes no part in "Same on both servers"; nothing is given or taken. Answers like `/api/same` (since 1.19.0) |
+| POST | `/api/settings/peer/view` | operator, CSRF | `{"accept": false}`: the other dashboard may not show this server's data in "Both servers" (since 1.20.0). On unless switched off |
 | POST | `/api/settings/peer/unpair` | operator, CSRF | Forgets the pairing here (the other server is not told). 409 if not paired |
 | POST | `/api/settings/ping` | operator, CSRF | `{"interval": 10, "targets": [{slot, host, label, method, port, source, enabled, ok_ms, warn_ms, loss_warn, loss_bad}]}`, all of them: one that is missing is removed. Takes effect without a restart. Returns `ping` as in `/api/settings` |
 | POST | `/api/settings/ping/test` | operator, CSRF | One target as above. Sends four packets now and changes nothing: `{sent, lost, loss, min, avg, max, p95, jitter, address, error, ok_ms, warn_ms}`, the last two being limits that would fit |

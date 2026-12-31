@@ -151,15 +151,20 @@ class Window:
             return {c for c, t in self._last.items()
                     if now - ACTIVE_S <= t <= now + 60}
 
-    def users(self, who: Callable[[str], str] = str,
-              now: float | None = None) -> dict[str, int]:
-        """{group: how many used it}. `who(address)`: counted as this one."""
+    def used(self, now: float | None = None
+             ) -> tuple[dict[str, int], dict[int, str]]:
+        """({client: the bits of the groups it used}, {bit: group})."""
         masks: dict[str, int] = {}
         with self._lock:
             for step in self._now(now):
                 for client, mask in step.groups.items():
                     masks[client] = masks.get(client, 0) | mask
-            names = {bit: group for group, bit in self._bits.items()}
+            return masks, {bit: group for group, bit in self._bits.items()}
+
+    def users(self, who: Callable[[str], str] = str,
+              now: float | None = None) -> dict[str, int]:
+        """{group: how many used it}. `who(address)`: counted as this one."""
+        masks, names = self.used(now)
         if who is not str:
             by: dict[str, int] = {}
             for client, mask in masks.items():

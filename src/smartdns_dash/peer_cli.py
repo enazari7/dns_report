@@ -20,7 +20,7 @@ from collections.abc import Callable
 
 from . import config as configmod
 from . import firewall as firewallmod
-from . import i18n, identity, oplock, peerapi, settings
+from . import i18n, identity, oplock, peerapi, same, settings
 from .sources import peer as peermod
 
 
@@ -263,6 +263,7 @@ def _unpair(cfg, audit: Callable, firewall: Callable) -> int:
     rc = _write(cfg, plain, secret, audit, firewall, "settings:peer-unpair",
                 cfg.peer_host, "pairing removed; [peer] api_secret cleared")
     if rc == 0:
+        same.forget(cfg.path)
         print("Unpair the other server as well: smartdns-dashboard peer "
               "unpair")
     return rc

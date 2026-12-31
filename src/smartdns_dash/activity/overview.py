@@ -477,12 +477,19 @@ class Now:
             return self._got[which]
 
     def _read(self, whom: views.Whom | None = None) -> dict:
-        now = time.time()
-        out = {"ts": now, "ips": [], "names": [], "rows": [], "warnings": []}
+        out, by_who = self.read_all(whom, time.time(), self.TOP)
+        return {**out, **by_who.result(self.TOP)} if by_who else out
+
+    def read_all(self, whom: views.Whom | None, now: float,
+                 top: int | None) -> tuple[dict, views.Shares | None]:
+        """(the answer, and with `whom` all users before the busiest are
+        picked). `top` None: every address and name, [it, how many]."""
+        got = None
+        out: dict = {"ts": now, "ips": [], "names": [], "rows": [], "warnings": []}
         base, today = self.cfg.activity_dir, store.day_of(now)
         path = store.hot_path(base, today)
         if not os.path.exists(path):
-            return out                  # nothing today yet
+            return out, None            # nothing today yet
         broken = M(
             f"The log file of {today} could not be read in full: what is "
             "here may not be all, or not the newest.",
@@ -491,9 +498,13 @@ class Now:
         try:
             day = store.HotDay(path, today)
         except sqlite3.Error:
-            return {**out, "warnings": [broken]}
+            return {**out, "warnings": [broken]}, None
         try:
-            out["ips"], out["names"] = day.busiest(self.TOP)
+            if top is None:
+                out["ips"] = [[ip, n] for ip, n, *_ in day.of_each()]
+                out["names"] = day.each_name()
+            else:
+                out["ips"], out["names"] = day.busiest(top)
             out["rows"] = [search.shown(r) for r in day.newest(self.ROWS)]
             if whom:
                 by_who, first = views.Shares("n"), store._utc_midnight(today)
@@ -509,12 +520,12 @@ class Now:
                                 day, today, ip, n, key) if i < views.SPLIT
                                 else {}) or {views.UNSURE: {"n": n}}).items():
                             by_who.add(who, ip, e["n"])
-                out.update(by_who.result(self.TOP))
+                got = by_who
         except store.ERRORS:
             out["warnings"] = [broken]
         finally:
             day.close()
-        return out
+        return out, got
 
 
 # -- days that may miss rows -------------------------------------------------

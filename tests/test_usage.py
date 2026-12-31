@@ -398,7 +398,7 @@ def test_a_number_is_judged_at_once(monkeypatch):
     t = time.process_time()
     for n, want in ((0, None), (-1, None), (5e8 + .5, None),
                     (2 * 10 ** 9, None), (10 ** 9, 10 ** 9), (1, 1)):
-        assert usage_api._whole(n, 1, 10 ** 9) == want
+        assert usage_api.whole(n, 1, 10 ** 9) == want
     assert time.process_time() - t < 0.5
 
 

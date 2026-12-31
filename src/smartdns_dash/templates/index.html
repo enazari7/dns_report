@@ -66,6 +66,7 @@
 {# Of now, on every panel: beside the menu on a wide screen, over the page on
    a phone, where the menu is a drawer. #}
 <div class="now-side">
+  <p class="both-of meta hidden" data-bo-slot="first" data-bo-both="1"></p>
   <div id="nums" class="nums">{% for _ in range(4) %}<div class="num-card"><span class="num-label">&nbsp;</span><b>&nbsp;</b><small>&nbsp;</small></div>{% endfor %}</div>
   <div id="strip" class="states">{% for _ in range(3) %}<div class="cell lv-unknown"><span class="badge"></span><span class="cell-label">&nbsp;</span><strong>&nbsp;</strong><span class="cell-sub">&nbsp;</span></div>{% endfor %}</div>
 </div>
@@ -82,7 +83,10 @@
       <button class="hour" data-h="24" data-i18n="win.h24"></button>
       <button class="hour" data-h="168" data-i18n="win.d7"></button>
     </span>
+    {# One server or both: static/both.js, only for a pair. #}
+    <span id="bothSeg" class="seg both-seg hidden" role="group" aria-label="This server or both servers"></span>
   </div>
+  <div id="bothLine" class="both-line hidden" role="status"></div>
   <div id="linkBanner" class="banner hidden" role="alert"></div>
   <div id="newBanner" class="banner note hidden" role="status"></div>
   <div id="trialBanner" class="banner hidden"></div>
@@ -128,7 +132,7 @@
     <section class="panel active" id="tab-overview">
       <div class="board">
         <div class="pane p-ping">
-          <h2><span data-i18n="pg.title"></span> <span class="meta"><span class="win-now"></span> · <span data-i18n="pg.sub"></span><span id="pgEveryNote"></span></span></h2>
+          <h2><span data-i18n="pg.title"></span> <span class="meta"><span class="win-now"></span> · <span data-i18n="pg.sub" data-bo-word="pings"></span><span id="pgEveryNote"></span></span> <span class="tag both-of hidden" data-bo-slot="ov-ping"></span></h2>
           <div id="ovPing"></div>
           <div class="legend pg-legend" id="pgLegend"><span><i class="sw pg-b-ok"></i><span data-i18n="pg.normal"></span></span>
               <span><i class="sw pg-b-warn"></i><span data-i18n="hc.warn"></span></span>
@@ -147,35 +151,37 @@
           <div id="ovHidden"></div>
         </div>
         <div class="pane p-comp">
-          <h2 data-i18n="ov.components"></h2>
+          <h2><span data-i18n="ov.components"></span> <span class="tag both-of hidden" data-bo-slot="ov-status"></span></h2>
           <div id="ovComp"></div>
+          <p id="ovPair" class="meta ov-pair"></p>
         </div>
         <div class="pane p-games">
           <h2><span data-i18n="gm.title"></span> {{ help('gmHelp') }} <span id="gmSub" class="meta"></span>
             <select id="gmPlat" class="hidden" data-i18n-title="gu.platform"></select>
+            <span class="tag both-of hidden" data-bo-slot="first"></span>
             <button id="gmAll" class="link" data-go="allow"></button></h2>
           <p class="hint help-text hidden" id="gmHelp"></p>
           <div id="ovGames"></div>
           <div id="ovGame" class="hidden"></div>
         </div>
         <div class="pane p-chart">
-          <h2><span data-i18n="ov.trafficTitle"></span> <span class="meta"><span class="win-now"></span> · <span data-i18n="ov.volume"></span></span></h2>
+          <h2><span data-i18n="ov.trafficTitle"></span> <span class="meta"><span class="win-now"></span> · <span data-i18n="ov.volume"></span></span> <span class="tag both-of hidden" data-bo-slot="ov-traffic"></span></h2>
           <div id="ovChart"></div>
         </div>
         <div class="pane p-net">
-          <h2><span data-i18n="net.title"></span> <span class="meta win-now"></span></h2>
+          <h2><span data-i18n="net.title"></span> <span class="meta win-now"></span> <span class="tag both-of hidden" data-bo-slot="ov-net"></span></h2>
           <div id="ovNet"></div>
         </div>
         <div class="pane p-feed">
-          <h2><span data-i18n="ov.latest"></span>
+          <h2><span data-i18n="ov.latest"></span> <span class="tag both-of hidden" data-bo-slot="feed-overview"></span>
             <button class="link" data-go="feed" data-i18n="ov.seeAll"></button></h2>
           <div class="scroll-x"><table class="t"><thead><tr>
-            <th data-i18n="col.time"></th><th data-i18n="col.client" data-i18n-user="col.user"></th><th data-i18n="col.sni"></th>
+            <th data-i18n="col.time"></th><th class="srv-col"></th><th data-i18n="col.client" data-i18n-user="col.user"></th><th data-i18n="col.sni"></th>
             <th data-i18n="col.origin"></th><th class="num" data-i18n="col.fromOrigin"></th>
           </tr></thead><tbody id="ovFeed"></tbody></table></div>
         </div>
         <div class="pane p-clients">
-          <h2><span data-i18n="ov.clientsTitle" data-i18n-user="ov.usersTitle"></span>
+          <h2><span data-i18n="ov.clientsTitle" data-i18n-user="ov.usersTitle"></span> <span class="tag both-of hidden" data-bo-slot="ov-traffic"></span>
             <button class="link" data-go="traffic" data-i18n="ov.seeAll"></button></h2>
           <div class="scroll-x"><table class="t"><thead><tr>
             <th data-i18n="col.client" data-i18n-user="col.user"></th><th class="num" data-i18n="col.conns"></th>
@@ -190,6 +196,7 @@
 </div>
 
 <script src="{{ base }}/static/common.js?v={{ version }}"></script>
+<script src="{{ base }}/static/both.js?v={{ version }}"></script>
 <script src="{{ base }}/static/names.js?v={{ version }}"></script>
 <script src="{{ base }}/static/asked.js?v={{ version }}"></script>
 <script src="{{ base }}/static/search.js?v={{ version }}"></script>

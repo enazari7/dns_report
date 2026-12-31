@@ -27,10 +27,10 @@ const hereWord = () => `<bdi>${esc((SA && SA.here) || '')}</bdi>`;
 
 function saState(p) {
   return { off: () => pill('', t('sa.off')), same: () => pill('ok', t('sa.same')), waiting: () => pill('warn', t('sa.waiting')),
-    differs: () => pill('warn', t('sa.differs', { n: p.apart.length })), trouble: () => pill('bad', t('sa.trouble')) }[p.state]();
+    differs: () => pill('warn', t('sa.differs', { n: p.apart.length + (p.away || []).length })), trouble: () => pill('bad', t('sa.trouble')) }[p.state]();
 }
 function saUnder(p) {
-  const rows = p.apart.map((a) => `<li><strong>${esc(msg(a.name))}</strong>${a.why ? `: ${esc(msg(a.why))}` : ''}${a.held
+  const rows = [...p.apart, ...(p.away || [])].map((a) => `<li><strong>${esc(msg(a.name))}</strong>${a.why ? `: ${esc(msg(a.why))}` : ''}${a.held
     ? ` ${t('sa.held')} <button type="button" data-sa="settle" data-key="${esc(a.key)}" data-whose="here">${t('sa.asHere')}</button>
       <button type="button" data-sa="settle" data-key="${esc(a.key)}" data-whose="there">${t('sa.asThere', { n: peerWord() })}</button>` : ''}</li>`);
   return (p.trouble ? alertBox('error', esc(msg(p.trouble))) : '') + (rows.length ? `<ul class="sa-apart">${rows.join('')}</ul>` : '');
@@ -63,7 +63,9 @@ function drawSame() {
     <tbody>${SA.parts.map(saRow).join('')}</tbody></table>
     ${!SA_LOOK && saAll().length > 1 ? `<div class="btn-line"><button type="button" data-sa="all" class="${SA.parts.some((p) => p.on) ? '' : 'primary'}">${t('sa.all')}</button></div>` : ''}
     <label class="check"><input type="checkbox" id="saAccept" ${SA.accepts ? 'checked' : ''}><span>${t('sa.accept')}</span></label>
-    <p class="hint">${t('sa.acceptHint')}</p>`);
+    <p class="hint">${t('sa.acceptHint')}</p>
+    <label class="check"><input type="checkbox" id="saShows" ${SA.shows ? 'checked' : ''}><span>${t('sa.shows')}</span></label>
+    <p class="hint">${t('sa.showsHint')}</p>`);
   drawLook();
   patchFolds($('saMore'), saLimits() + saAllow() + saReplaced() + saNever());
 }
@@ -147,6 +149,7 @@ async function lookAt(parts) {
 }
 async function sameDo(what, body, said) {
   const got = await post(`/api/same/${what}`, body);
+  asking('same');                   // an answer from before comes to nothing
   SA = got.same;
   drawSame();
   sayIn('sa', () => savedBox(said(got)));
@@ -156,8 +159,21 @@ async function acceptSame(box) {
   box.disabled = true;
   try {
     SA = await post('/api/settings/peer/same', { accept });
+    asking('same');
     SA_LOOK = null;
     drawSame();
+    sayIn('sa', () => savedBox(t('set.saved')));
+  } catch (e) { box.checked = !accept; wrongIn('sa', e); }
+  box.disabled = false;
+}
+/** Another setting than the one above: what goes over is shown and not kept. */
+async function showOver(box) {
+  const accept = box.checked;
+  box.disabled = true;
+  try {
+    await post('/api/settings/peer/view', { accept });
+    asking('same');
+    if (SA) SA.shows = accept;
     sayIn('sa', () => savedBox(t('set.saved')));
   } catch (e) { box.checked = !accept; wrongIn('sa', e); }
   box.disabled = false;
@@ -169,6 +185,7 @@ async function chooseSame() {
   drawLook();
   try {
     const got = await post('/api/same/choose', { token: d.token, how: d.how, skip: [...d.skip] });
+    asking('same');
     SA = got.same;
     SA_LOOK = null;
     drawSame();
@@ -185,6 +202,7 @@ const talked = (g) => t(g.came || g.went || g.lost ? 'sa.talked' : 'sa.talkedNon
 if ($('saList')) {
   $('saCard').addEventListener('change', (e) => {
     if (e.target.id === 'saAccept') { acceptSame(e.target); return; }
+    if (e.target.id === 'saShows') { showOver(e.target); return; }
     const part = e.target.closest('[data-sa-part]'), how = e.target.closest('[data-sa-how]'), skip = e.target.closest('[data-sa-skip]');
     if (how) { SA_LOOK.how[how.dataset.saHow] = how.value; drawLook(); }
     if (skip) { SA_LOOK.skip[skip.checked ? 'add' : 'delete'](skip.dataset.saSkip); drawLook(); }
@@ -238,7 +256,7 @@ function drawPeerUpdate() {
   const box = $('puBox'), d = PU, p = SET && SET.peer;
   if (!box || !p) return;
   if (p.method !== 'api') { patch(box, ''); return; }
-  if (!d) { patch(box, stateHtml('loading', '', 2)); return; }
+  if (!d) { patch(box, PU_AWAY ? stateHtml('error', t('set.loadFailed', { e: PU_AWAY })) : stateHtml('loading', '', 2)); return; }
   const n = `<bdi>${esc(p.name)}</bdi>`, run = d.run, running = d.pending || (run && run.running);
   const parts = [`<h3>${t('pu.title')}</h3><dl class="kv"><dt>${n}</dt><dd class="mono">${esc(d.there || '–')}</dd><dt>${t('pu.here')}</dt><dd class="mono">${esc(d.here)}</dd></dl>`];
   if (running) {
@@ -261,9 +279,9 @@ async function loadPeerUpdate() {
     if (!current()) return;
     PU = got;
     PU_AWAY = false;
-  } catch (e) { if (!current()) return; PU_AWAY = true; }
+  } catch (e) { if (!current()) return; PU_AWAY = e.message || '?'; }
   drawPeerUpdate();
-  if (PU && PU.pending) setTimeout(() => { if (current() && TAB === 'pair') loadPeerUpdate(); }, PU_AWAY ? 6000 : 3000);
+  if (!PU || PU.pending) setTimeout(() => { if (current() && TAB === 'pair') loadPeerUpdate(); }, !PU ? 15000 : PU_AWAY ? 6000 : 3000);
   else if (ran) loadSame();
 }
 if ($('puBox')) {

@@ -8,6 +8,8 @@ test through conftest.py.
 
 from __future__ import annotations
 
+import contextvars
+import functools
 import pathlib
 import re
 import shutil
@@ -17,7 +19,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from smartdns_dash import firewall, identity, peerapi, settings
+from smartdns_dash import auth, firewall, identity, peerapi, settings
 from smartdns_dash.config import load
 from smartdns_dash.sources import peer as peermod
 
@@ -64,9 +66,15 @@ class Ufw:
         return {src for to, src, c in self.rules if c == firewall.COMMENT}
 
 
-def from_header(app):
+# Which of the dashboards is at work; for those tests in which their clocks
+# are not the same.
+AT = contextvars.ContextVar("at", default="")
+
+
+def from_header(app, name: str = ""):
     """The app, with the address a request comes from set by the test."""
     async def wrapped(scope, receive, send):
+        AT.set(name)
         if scope["type"] == "http":
             for k, v in scope["headers"]:
                 if k == b"x-test-from":
@@ -145,6 +153,11 @@ def ufw(monkeypatch):
     return fakes
 
 
+# scrypt is slow on purpose. The same password is checked against the same hash
+# for real once per session, not for each of the dashboards of every test.
+checked_once = functools.lru_cache(maxsize=None)(auth.verify_password)
+
+
 @pytest.fixture
 def two(deployment, tmp_path_factory, lan, ufw, monkeypatch):
     """Two dashboards, ALPHA at A_ADDR and BRAVO at B_ADDR, not paired.
@@ -154,6 +167,7 @@ def two(deployment, tmp_path_factory, lan, ufw, monkeypatch):
     from smartdns_dash.app import create_app
 
     monkeypatch.setattr(identity, "_systemctl", lambda *a: False)
+    monkeypatch.setattr(auth, "verify_password", checked_once)
     paths = {"a": pathlib.Path(deployment.config),
              "b": second_tree(deployment, tmp_path_factory.mktemp("bravo"))}
     for which, name, addr, port, allow in (
@@ -162,15 +176,17 @@ def two(deployment, tmp_path_factory, lan, ufw, monkeypatch):
         change(paths[which], ("server", "name", name),
              ("server", "bind", addr), ("server", "port", str(port)),
              ("server", "exposed", "true"),
-             ("server", "allow_ips", allow))
+             ("server", "allow_ips", allow),
+             ("activity", "dir", str(paths[which].parent / "activity")))
     out = SimpleNamespace(net=lan, ufw=ufw, paths=paths)
-    with TestClient(from_header(create_app(load(str(paths["a"]))))) as ca, \
-            TestClient(from_header(create_app(load(str(paths["b"]))))) as cb:
+    apps = [from_header(create_app(load(str(paths[x]))), x) for x in "ab"]
+    with TestClient(apps[0]) as ca, TestClient(apps[1]) as cb:
         for which, c, addr, port, caller in (("a", ca, A_ADDR, A_PORT, B_ADDR),
                                              ("b", cb, B_ADDR, B_PORT, A_ADDR)):
             app = c.app
             while not hasattr(app, "state"):     # through from_header
-                app = app.__closure__[0].cell_contents
+                app = next(c.cell_contents for c in app.__closure__
+                           if callable(c.cell_contents))
             side = SimpleNamespace(
                 client=c, app=app, state=app.state.dash, cfg=app.state.cfg,
                 path=paths[which], addr=addr, port=port,

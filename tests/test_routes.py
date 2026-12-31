@@ -53,12 +53,17 @@ VIEWER_MAY = {("POST", "/api/health/run"), ("POST", "/api/probe"),
               ("POST", "/api/usage/table"), ("POST", "/api/usage/what-if"),
               ("POST", "/api/usage/one"), ("POST", "/api/unusual/unknown"),
               ("POST", "/logout")}
+# Of both servers in one view each question has its own roles, here and on the
+# other server (test_both_line.py).
+BOTH = {("POST", "/api/both/{name}"), ("POST", "/api/both/{name}/stop"),
+        ("POST", "/api/both/{name}/file"), ("POST", "/api/both-again")}
+VIEWER_MAY |= BOTH
 # The logs account searches; how the log is kept is the operator's.
 LOGS_MAY = {("POST", "/api/activity/search"), ("POST", "/api/activity/export"),
             ("POST", "/api/activity/jobs/{job_id}/cancel"),
             ("POST", "/api/names/at"), ("POST", "/api/names/find"),
             ("POST", "/api/usage/one"), ("POST", "/api/usage/export"),
-            ("POST", "/logout")}
+            ("POST", "/logout")} | BOTH
 # Support reads what both of them do, and changes nothing either.
 SUPPORT_MAY = VIEWER_MAY | LOGS_MAY
 
@@ -414,6 +419,11 @@ READS_FIELDS = {
     "/api/same/put-back": {"id": TEXT},
     "/api/settings/peer/updates": {"accept": YES},
     "/api/settings/peer/same": {"accept": YES},
+    "/api/settings/peer/view": {"accept": YES},
+    **dict.fromkeys(("/api/both/{name}", "/api/both/{name}/stop",
+                     "/api/both/{name}/file"), {
+        "q": OBJECT, "wait": YES, "press": YES}),
+    "/api/both-again": {},
     "/api/peer/update": {"version": TEXT},
     "/api/settings/telegram/test": {"row": TEXT},
     "/api/settings/telegram/topics": {"rows": LIST},

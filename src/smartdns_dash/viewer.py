@@ -361,6 +361,8 @@ class Filter:
             self.refresh()
         if kind in ("logs", "feed"):
             return data             # only clients, and what they came for
+        if kind == "side":          # each was filtered where it was read
+            return self.scrub(data)
         shape = SHAPES.get(kind)
         if shape is not None:
             data = shape(self, data)

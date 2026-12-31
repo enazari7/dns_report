@@ -134,6 +134,7 @@
     'lg.ipsOf': ['Addresses that used it', 'آدرس‌هایی که استفاده کرده‌اند'],
     'lg.timeline': ['Addresses per hour', 'آدرس در هر ساعت'],
     'lg.timelineDay': ['Addresses per day', 'آدرس در هر روز'],
+    'lg.least': ['At least: each day and each server counts for itself', 'دست‌کم: هر روز و هر سرور جدا می‌شمارد'],
     'lg.subnames': ['Names under it', 'نام‌های زیرمجموعه'],
     'lg.nowIps': ['Busiest addresses today', 'شلوغ‌ترین آدرس‌های امروز'],
     'lg.nowNames': ['Most asked names today', 'پرتکرارترین نام‌های امروز'],
@@ -304,7 +305,7 @@
      what the other shows. `req` and `res`: what is on the screen; `job`: the
      search it waits for; `error`: why there is none; `day`: the server's day
      when it was asked; `route`: its address. `draw(res)` returns its HTML. */
-  const newView = (out, draw) => ({ out, draw, req: null, res: null, job: null, error: null, day: '', route: '' });
+  const newView = (out, draw) => ({ out, draw, slot: `lg ${out}`, req: null, res: null, job: null, error: null, day: '', route: '' });
   const SEARCH = newView('lgOut', resultHtml);
   const COMPLAINT = newView('lgCOut', complaintHtml);
   let PICKED = null;     // a third one: the rows of a name (`name`) picked in a profile, under it
@@ -579,7 +580,8 @@
       : td.basis === 'log' ? t('lg.todayLogHint', { t: since })
       : td.early ? t('lg.todayEarlyHint', { t: since, z: zone }) : t('lg.todayHint', { z: zone });
     const counted = (n) => (td.whole === false ? `<span title="${esc(t('lg.counting'))}">…</span>` : compact(n || 0));
-    patch($('lgHead'), `
+    /* What stands here is of this server alone, also with "Both". */
+    patch($('lgHead'), `${bothOn() ? `<p class="meta lg-only">${esc(bothWord('hereTip', { a: ltr(hereName()) }))}</p>` : ''}
       <div class="lg-blk lg-state lv-${lv}">
         <div class="lg-big"><span class="dot ${lv === 'ok' ? 'live' : lv}"></span>${esc(stateWord())}
           ${isOp ? `<button class="lg-switch ${H.enabled ? 'on' : ''}" data-lg-mode="settings" role="switch"
@@ -754,7 +756,8 @@
     NOW_ON = true;
     if (!NOW_VIEW) { NOW_ERROR = null; drawNow(); }
     try {
-      NOW_VIEW = await api('/api/activity/now');
+      const put = (got) => { NOW_VIEW = got; if (NOW_ON) drawNow(); };
+      NOW_VIEW = await (bothOn() ? bothRead('lg-now', 'logs-now', {}, { tab: 'logs', soon: put, poll: true }) : api('/api/activity/now'));
       NOW_ERROR = null;
     } catch (e) { NOW_VIEW = null; NOW_ERROR = e; }
     if (NOW_ON) drawNow();
@@ -780,8 +783,8 @@
           <td class="num">${num(e.n)}</td></tr>`).join(''))}
         ${table(t('lg.nowNames'), 'col.name', NOW_VIEW.names.map((e) => `<tr data-row-id="${esc(e.name)}"><td class="name">${pick('domain', e.name)}</td>
           <td class="num">${num(e.n)}</td></tr>`).join(''))}</div>
-      <div class="card"><h2>${t('lg.nowRows')}</h2><div class="scroll-x"><table class="t lg-rows">${rowsHead(false)}
-        <tbody>${NOW_VIEW.rows.map((r) => `<tr data-row-id="${esc([r.when, r.ip, r.kind, r.name, r.type].join(' '))}" class="${failedRow(r) ? 'lg-failrow' : ''}">${rowCells(r, pick)}</tr>`).join('')}</tbody></table></div></div>`));
+      <div class="card"><h2>${t('lg.nowRows')}</h2><div class="scroll-x"><table class="t lg-rows">${rowsHead(false, false, NOW_VIEW.rows)}
+        <tbody>${NOW_VIEW.rows.map((r) => `<tr data-row-id="${esc([r.server || '', r.when, r.ip, r.kind, r.name, r.type].join(' '))}" class="${failedRow(r) ? 'lg-failrow' : ''}">${rowCells(r, pick)}</tr>`).join('')}</tbody></table></div></div>`));
   }
 
   /** An address with its user, or the user in its place; `link`: how it is
@@ -833,7 +836,12 @@
   /* A search the page no longer waits for is stopped on the server too:
      it would go on reading days for nobody. */
   function drop(v) {
-    if (!v || !v.job) return;
+    if (!v) return;
+    bothDrop(v.slot);
+    dropJob(v);
+  }
+  function dropJob(v) {
+    if (!v.job) return;
     v.job.dropped = true;
     if (v.job.id) cancelJob(v.job.id);
     v.job = null;
@@ -868,9 +876,10 @@
   /** Search for `req` in the view `v`, in place of what it shows or waits
       for. The other view, and what it waits for, stay as they are. */
   async function search(v, req, kept) {
-    drop(v);
+    dropJob(v);
     if (v === SEARCH) {
       NOW_ON = false;
+      bothDrop('lg-now');
       drop(PICKED);
       PICKED = null;
     }
@@ -878,6 +887,22 @@
     Object.assign(v, { req, res: null, error: null, picks: null, job: me, day: serverToday() });
     paint(v);
     try {
+      if (bothOn()) {
+        /* This server's part is there at once, and the search goes on for the
+           other's: the line under the choice says so, and cancels it. */
+        const put = (got) => {
+          if (me.dropped) return;
+          v.res = kept && !got.profile ? { ...got, profile: kept } : got;
+          v.job = null;
+          paint(v);
+        };
+        put(await bothRead(v.slot, 'logs', req, { tab: 'logs', soon: put, tick: (p) => {
+          me.progress = p.here || me.progress;
+          const at = $(v.out).querySelector('.lg-busy span');
+          if (at) at.textContent = progressText(me);
+        } }));
+        return;
+      }
       let j = await api('/api/activity/search', { method: 'POST', body: req });
       /* Replaced, or cancelled, while it was being asked for. */
       if ((me.dropped || me.stop) && !j.done) cancelJob(j.id);
@@ -912,6 +937,7 @@
   function stop(v) {
     if (!v.job) return;
     v.job.stop = true;
+    bothStop(BOTH_SLOTS.get(v.slot));
     if (v.job.id) cancelJob(v.job.id);
   }
   /** Which view a button stands in: it acts on what that one shows. */
@@ -923,6 +949,8 @@
   /** What a view shows, to be asked for again (its rows, its next page, its
       CSV). Left open past midnight, its "today" is still the day it shows. */
   function shownReq(v) {
+    /* Of both servers: the question as it was understood, its times fixed. */
+    if (v.res && v.res.both) return v.res.both.q;
     const back = { today: 0, yesterday: 1 }[v.req.range];
     if (v.req.view === 'complaint' || back === undefined || v.day === serverToday()) return v.req;
     return Object.assign({}, v.req, { range: 'custom',
@@ -1118,7 +1146,7 @@
             <td>${ipOf(e.ip, e.first, Math.min(e.last + 59, Math.max(e.last, Math.floor(whoNow()))),
               `<button class="link mono" dir="ltr" data-lg-ip="${esc(e.ip)}">${esc(e.ip)}</button>`)}</td>${about(e)}</tr>`).join('')}</tbody></table></div></div>
         <div class="card"><h2>${t('lg.subnames')}</h2><div class="scroll"><table class="t"><tbody>
-          ${res.names.map((e) => `<tr><td class="name mono" dir="ltr">${esc(e.name)}</td><td class="num">${num(e.n)}</td><td class="num meta">${num(e.ips)} ${t('lg.ips')}</td></tr>`).join('')}
+          ${res.names.map((e) => `<tr><td class="name mono" dir="ltr">${esc(e.name)}</td><td class="num">${num(e.n)}</td><td class="num meta"${e.least ? ` title="${esc(t('lg.least'))}"` : ''}>${e.least ? '≥ ' : ''}${num(e.ips)} ${t('lg.ips')}</td></tr>`).join('')}
           </tbody></table></div></div></div>`);
     } else if (res.view === 'slice') {
       const T = res.totals;
@@ -1147,7 +1175,7 @@
   function askedCard(who, res) {
     if (res.t1 < whoNow() - 3600) return '';
     const back = (whoNow() - res.t0) / 3600, hours = back <= 6.1 ? 6 : back <= 24.1 ? 24 : 168;
-    return `<div class="card"><h2>${esc(askWord('title'))}</h2>${askedBox(who, hours)}</div>`;
+    return `<div class="card"><h2>${esc(askWord('title'))} <span class="tag both-of hidden" data-bo-slot="${esc(askedSlot(JSON.stringify({ ...who, hours })))}"></span></h2>${askedBox(who, hours)}</div>`;
   }
   const failRow = (e) => (e.failed ? 'lg-failrow' : '');
   /** The last second that a result is about: not after now. */
@@ -1233,14 +1261,14 @@
   /** Why a connection failed, in words; the log's own word on hover. */
   const resultWord = (r) => (r === 'unused' ? t('lg.res.unused') : r === 'no-sni' ? t('lg.res.noSni') : r === 'no-origin' ? t('lg.res.noOrigin') : r);
   /* `own`: rows of one user, whose name is above them: which address it was. */
-  const rowsHead = (more, own) => `<thead><tr><th>${t('col.when')}</th><th>${t(whoFirst() && !own ? 'col.user' : 'col.ip')}</th><th>${t('col.name')}</th>
+  const rowsHead = (more, own, rows) => `<thead><tr><th>${t('col.when')}</th>${srvHead(rows)}<th>${t(whoFirst() && !own ? 'col.user' : 'col.ip')}</th><th>${t('col.name')}</th>
     <th>${t('col.what')}</th><th class="num">${t('col.n')}</th>${more ? '<th></th>' : ''}</tr></thead>`;
   /** Rows found are evidence: their time is in full. The newest ones, which
       lead on to profiles (`link(kind, value)`), have it as every list has.
       A DNS answer's has no seconds; the stylesheet keeps their place. */
   const rowWhen = (r, link) => `<span${r.kind === 'dns' ? ' class="lg-min"' : ''}${link
     ? timeAttrs(r.when, r.kind === 'dns' && t('lg.byMinute')) + `>${esc(shortTime(r.when))}` : `>${esc(r.when)}`}</span>`;
-  const rowCells = (r, link, own) => `<td dir="ltr" class="mono">${rowWhen(r, link)}</td>
+  const rowCells = (r, link, own) => `<td dir="ltr" class="mono">${rowWhen(r, link)}</td>${r.server ? `<td class="srv-td">${srvTag(r)}</td>` : ''}
     <td>${ipOf(r.ip, r.t, r.kind === 'dns' ? r.t + 59 : r.t, `<span dir="ltr" class="mono">${link ? link('ip', r.ip) : esc(r.ip)}</span>`, own)}</td>
     <td dir="ltr" class="name mono">${inGroup(isNoName(r.name) ? `<span class="meta" title="${esc(r.name || '')}">${t('lg.noName')}</span>` : link ? link('domain', r.name) : esc(r.name), r.group)}</td><td>${what(r)}</td>
     <td class="num">${r.kind === 'dns' ? num(r.count) : ''}</td>`;
@@ -1253,7 +1281,7 @@
       ${paged ? `<button class="ghost" data-lg-page="prev" ${res.prev ? '' : 'disabled'}>${t('lg.prev')}</button>
       <button class="ghost" data-lg-page="next" ${res.next ? '' : 'disabled'}>${t('lg.next')}</button>` : ''}
       ${csvButton()}</div></div>
-      <div class="scroll tall"><table class="t lg-rows">${rowsHead(true, res.user)}<tbody>${res.rows.map((r, i) => `<tr class="${failedRow(r) ? 'lg-failrow' : ''}">
+      <div class="scroll tall"><table class="t lg-rows">${rowsHead(true, res.user, res.rows)}<tbody>${res.rows.map((r, i) => `<tr class="${failedRow(r) ? 'lg-failrow' : ''}">
         ${rowCells(r, null, res.user)}
         <td><button class="icon-btn lg-copy" data-lg-copy="${i}" title="${esc(t('lg.copy'))}">⧉</button></td></tr>`).join('')}</tbody></table></div></div>`;
   }
@@ -1592,7 +1620,7 @@
     const g = whoFirst() && whoKnown(`${r.ip} ${r.t} ${r.kind === 'dns' ? r.t + 59 : r.t}`);
     const users = g ? [...new Set(g.had.map((h) => h.user))].join(' | ') + (g.had.length && !g.sure ? ' ?' : '') : '';
     const text = [r.when, ...(whoFirst() ? [users] : []), r.ip, r.kind, r.name, r.type || '', r.rcode || '', r.kind === 'dns' ? (r.proxied ? 'ours' : 'upstream') : r.result,
-      r.count || '', r.down || '', r.up || '', r.seconds || ''].join('\t');
+      r.count || '', r.down || '', r.up || '', r.seconds || '', ...(r.server ? [r.server] : [])].join('\t');
     const done = await copyText(text);
     btn.textContent = done ? '✓' : '✕';
     btn.title = done ? t('lg.copied') : copyNo();
@@ -1601,7 +1629,10 @@
   async function exportCsv(req) {
     if (!req) return;
     try {
-      await saveFile(await api('/api/activity/export', { method: 'POST', body: req, raw: true }), 'logs.csv');
+      if (bothOn()) {
+        const half = await bothFile('lg-csv', 'logs-export', req, 'logs.csv');
+        if (half) alert(half);
+      } else await saveFile(await api('/api/activity/export', { method: 'POST', body: req, raw: true }), 'logs.csv');
     } catch (e) {
       alert(e.message);
     }
@@ -1748,6 +1779,26 @@
     document.addEventListener('sd:said', applyStrings);
     loadSaid();
   }
+  document.addEventListener('sd:both', (e) => {
+    const views = [SEARCH, COMPLAINT, ...(PICKED ? [PICKED] : [])].filter((v) => v.req);
+    if (e.detail !== 'choice') {
+      if (!shown()) return;
+      views.filter((v) => { const s = BOTH_SLOTS.get(v.slot); return s && s.shown && s.shown !== 'both'; })
+        .forEach((v) => search(v, v.req, v.res && v.res.profile));
+      if (NOW_ON) loadNow();
+      return;
+    }
+    /* What was found is of the other choice. */
+    NOW_VIEW = null;
+    drop(PICKED);
+    PICKED = null;
+    if (shown()) {
+      rerun();
+      if (COMPLAINT.req) search(COMPLAINT, COMPLAINT.req);
+    } else [SEARCH, COMPLAINT].forEach((v) => { drop(v); Object.assign(v, newView(v.out, v.draw)); });
+    if (H) drawHeader();
+    if (NOW_ON && shown()) loadNow();
+  });
   /* Users in place of addresses, or addresses again. */
   document.addEventListener('sd:first', () => {
     /* What was found is drawn in the other way; nothing is searched again. A
@@ -1766,6 +1817,7 @@
   });
 
   if (STANDALONE) {
+    bothTab('logs');
     /* The logs account's page has no app.js: its own language and theme. */
     const applyLang = () => {
       document.documentElement.lang = LANG;

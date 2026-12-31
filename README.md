@@ -713,6 +713,8 @@ hand on one of them shows as a problem (since 1.9.6).
 
 Since 1.19.0 the two can also have the same **settings**: groups, accounts, decisions, game
 tests, Telegram, the user system and limits, each if you tick it in **Same on both servers**.
+Since 1.20.0 either dashboard can show **both servers in one view**: Overview, Traffic, Logs and
+Problems, with the numbers of the two put together. The other server is asked at the moment somebody looks.
 The domain list never goes over by itself: **Domains** says when the two differ and has a
 button for it. The older dashboard of the two can be updated from the newer one.
 All of it is in [docs/FLEET.md](docs/FLEET.md#the-same-settings-on-both).
@@ -1130,6 +1132,14 @@ smartdns-dashboard/
 │   │                           deleted, off for a week, clocks, backups, the last admin
 │   ├── test_same_random.py     the same with random changes, cut lines and restarts
 │   ├── test_sealed.py          what goes between them cannot be read on the line
+│   ├── twins.py                a pair with traffic, and one server that saw all of it
+│   ├── test_both.py            both servers in one view: what it shows is what the
+│   │                           two show alone, added up
+│   ├── test_both_live.py       the same for the first page, Live, problems and tests
+│   ├── test_both_line.py       the other one slow, gone, older or cut off; every role
+│   │                           on both sides; clocks; nothing readable on the line
+│   ├── test_both_wrong.py      wrong answers, answers without end, a thousand questions,
+│   │                           files that end early: what two readers found
 │   ├── test_turns.py           the two servers never restart DNS at the same time
 │   ├── test_peerupdate.py      updating the other dashboard, and its refusals
 │   ├── test_settings.py        the Settings panel, the trial and the way back

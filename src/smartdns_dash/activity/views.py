@@ -141,6 +141,14 @@ class Shares:
         for i, n in enumerate(more):
             got[i] += n
 
+    def dump(self) -> list:
+        return [[*key, of] for key, of in self.by.items()]
+
+    def load(self, rows: list) -> None:
+        for kind, value, of in rows:
+            for ip, n in of.items():
+                self.add((kind, value), ip, *n)
+
     def result(self, most: int, by: int = 1) -> dict:
         """The first `by` numbers, added up, say how big one is. `rest`: of
         those that are not among the `most`."""
@@ -223,8 +231,11 @@ class Mine(Protocol):
 class Profile:
     """What an address, or a user, did: `add` each row, then `result`."""
 
+    # Of the answer an hour of the server's, whatever its zone.
+    BIN_S = 900
+
     def __init__(self) -> None:
-        self.heat: dict[tuple[str, int], list[int]] = {}
+        self.heat: dict[int, list[int]] = {}
         self.names: dict[str, dict] = {}
         self.tot: Counter = Counter()
         self.first: int | None = None
@@ -238,7 +249,7 @@ class Profile:
         if r["kind"] == "conn" and r["result"] == "unused":
             tot["unused"] += 1          # in no other number
             return
-        cell = self.heat.setdefault((_local_day(t), _hour(t)), [0, 0, 0])
+        cell = self.heat.setdefault(t // self.BIN_S, [0, 0, 0])
         name = r["name"] or "(no SNI)"
         e = names.get(name)
         if e is None:
@@ -276,8 +287,43 @@ class Profile:
                 tot["no_sni" if r["result"] == "no-sni" else
                     "conn_failed"] += 1
 
+    def dump(self) -> dict:
+        """What it has added up, for one that adds more to it."""
+        return {"heat": [[b, *v] for b, v in self.heat.items()],
+                "names": list(self.names.values()), "tot": dict(self.tot),
+                "first": self.first, "last": self.last}
+
+    def load(self, d: dict) -> None:
+        for b, *v in d["heat"]:
+            cell = self.heat.setdefault(b, [0, 0, 0])
+            for i, n in enumerate(v):
+                cell[i] += n
+        self.tot.update(d["tot"])
+        ends = [t for t in (self.first, self.last, d["first"], d["last"])
+                if t is not None]
+        self.first, self.last = min(ends, default=None), max(ends,
+                                                             default=None)
+        for its in d["names"]:
+            e = self.names.get(its["name"])
+            if e is None:
+                self.names[its["name"]] = {**its, "rcodes": Counter(
+                    its["rcodes"])}
+                continue
+            e["first"] = min(e["first"], its["first"])
+            e["last"] = max(e["last"], its["last"])
+            e["rcodes"].update(its["rcodes"])
+            for k in ("dns", "conn", "down", "up", "ours", "upstream",
+                      "failed"):
+                e[k] += its[k]
+
     def result(self, q: Query) -> dict:
         tot = self.tot
+        heat: dict[tuple[str, int], list[int]] = {}
+        for b, v in self.heat.items():
+            t = b * self.BIN_S
+            cell = heat.setdefault((_local_day(t), _hour(t)), [0, 0, 0])
+            for i, n in enumerate(v):
+                cell[i] += n
         rows = sorted(self.names.values(), key=lambda e: -(e["dns"]
                                                            + e["conn"]))
         for e in rows:
@@ -293,7 +339,7 @@ class Profile:
                 "last_when": search._local(self.last) if self.last else ""},
             "heat": {"days": days, "cells": [
                 [days.index(d), h, v[0], v[1], v[2]]
-                for (d, h), v in sorted(self.heat.items()) if d in days]},
+                for (d, h), v in sorted(heat.items()) if d in days]},
             "names": rows[:NAMES_SHOWN], "names_total": len(rows)}
 
 
@@ -315,16 +361,84 @@ def ip_profile(base: str, q: Query, f: Filters = Filters(),
 
 def domain_profile(base: str, q: Query, f: Filters = Filters(),
                    cancelled: Cancel = _never, progress: Progress = _quiet,
-                   archive: bool = False, whom: Whom | None = None) -> dict:
+                   archive: bool = False, whom: Whom | None = None,
+                   raw: DomainRaw | None = None) -> dict:
+    """`raw`: is given what the answer is made of, too."""
     # A connection counts in the hour in which it began, maybe a day before.
     with whom(q.t0 - 2 * 86400, q.t1 + 86400) if whom else \
             contextlib.nullcontext() as key:
-        return _domain_profile(base, q, f, cancelled, progress, archive, key)
+        return _domain_profile(base, q, f, cancelled, progress, archive, key,
+                               raw)
+
+
+class DomainRaw:
+    """What a domain's profile is made of, to be added up with another
+    server's: `ips` as of _merge_ip, the hours of each address of each day as
+    bits, the names, and all of it by whose it was."""
+
+    def __init__(self) -> None:
+        self.ips: dict[str, dict] = {}
+        self.hours: dict[str, dict[str, int]] = {}      # day -> address
+        self.names: Counter = Counter()
+        self.name_ips: dict[str, list[int]] = {}
+        self.whose: dict[tuple[str, str], tuple[dict, dict[str, int]]] = {}
+
+    def saw(self, hours: dict[str, dict[str, int]]) -> None:
+        for day, masks in hours.items():
+            into = self.hours.setdefault(day, {})
+            for ip, m in masks.items():
+                into[ip] = into.get(ip, 0) | m
+
+    def dump(self) -> dict:
+        return {"ips": list(self.ips.values()), "hours": self.hours,
+                "names": [[n, c, *self.name_ips[n]]
+                          for n, c in self.names.items()],
+                "whose": [[*key, list(its.values()), hours]
+                          for key, (its, hours) in self.whose.items()]}
+
+    def load(self, d: dict) -> None:
+        self.saw(d["hours"])
+        for e in d["ips"]:
+            _merge_ip(self.ips, e["ip"], dict(e))
+        for name, n, *ips in d["names"]:
+            self.names[name] += n
+            _of_ips(self.name_ips, name, *ips)
+        for kind, value, its, hours in d["whose"]:
+            mine, of = self.whose.setdefault((kind, value), ({}, {}))
+            for e in its:
+                _merge_ip(mine, e["ip"], dict(e))
+            for day, m in hours.items():
+                of[day] = of.get(day, 0) | m
+
+    def result(self, f: Filters, by_user: bool) -> dict:
+        ips = self.ips
+        timeline: Counter = Counter()
+        active: Counter = Counter()
+        for day, masks in self.hours.items():
+            first = store._utc_midnight(day)
+            for h, c in enumerate(store.hour_counts(masks.values())):
+                if c:
+                    timeline[first + h * 3600] += c
+            for ip, m in masks.items():
+                active[ip] += m.bit_count()
+        for ip, e in ips.items():
+            e["hours"] = active[ip]
+        return _domain_of(ips, self.names, self.name_ips, timeline,
+                          self.whose if by_user else None, f)
+
+
+def _of_ips(all_: dict[str, list[int]], name: str, most: int,
+            times: int = 1) -> None:
+    """How many addresses asked for a name: [the most that were seen at once,
+    how often one looked]. Two days, or two servers, may have seen the same
+    ones: of more than one look it is at least this many."""
+    was = all_.get(name, (0, 0))
+    all_[name] = [max(was[0], most), was[1] + times]
 
 
 def _domain_profile(base: str, q: Query, f: Filters, cancelled: Cancel,
-                    progress: Progress, archive: bool, key: Key | None
-                    ) -> dict:
+                    progress: Progress, archive: bool, key: Key | None,
+                    raw: DomainRaw | None = None) -> dict:
     """From `seen` for the fast days; the archived days are read only when
     asked (`archive`), as they are scanned whole.
 
@@ -334,7 +448,7 @@ def _domain_profile(base: str, q: Query, f: Filters, cancelled: Cancel,
     waits until that day is read."""
     ips: dict[str, dict] = {}
     names: Counter = Counter()
-    name_ips: Counter = Counter()
+    name_ips: dict[str, list[int]] = {}
     timeline: Counter = Counter()
     active: dict[str, int] = {}             # address -> hours it was seen in
     waiting: dict[str, dict[str, int]] = {}  # day -> address -> its hours
@@ -420,7 +534,7 @@ def _domain_profile(base: str, q: Query, f: Filters, cancelled: Cancel,
             continue
         for name, (n, k) in got["names"].items():
             names[name] += n
-            name_ips[name] += k
+            _of_ips(name_ips, name, k)
         for ip, e in got["ips"].items():
             # Of which seconds the number is, asked for or not.
             of = e.pop("of")
@@ -436,6 +550,8 @@ def _domain_profile(base: str, q: Query, f: Filters, cancelled: Cancel,
                             if ip in parts else store.HOURS)
                         if m:
                             hours[d] = hours.get(d, 0) | m
+        if raw:
+            raw.saw(got["hours"])
         own = got["hours"].pop(day, {})
         for before, masks in got["hours"].items():
             into = waiting.setdefault(before, {})
@@ -444,29 +560,18 @@ def _domain_profile(base: str, q: Query, f: Filters, cancelled: Cancel,
         day_done(day, own, got["counts"])
     for day in list(waiting):               # its own file is not read
         day_done(day, {}, [0] * 24)
+    progress(len(todo), len(todo))
+    if raw:
+        raw.ips = {ip: dict(e) for ip, e in ips.items()}
+        raw.names, raw.name_ips = names, name_ips
+        raw.whose = {k: ({ip: dict(e) for ip, e in its.items()}, hours)
+                     for k, (its, hours) in whose.items()}
     for ip, e in ips.items():
         e["hours"] = active[ip]
-    progress(len(todo), len(todo))
-    if f.side != "all" or f.failed:
-        ips = {ip: e for ip, e in ips.items() if not e["known"] or (
-            (f.side == "all" or e[f.side]) and (not f.failed or e["failed"]))}
-    listed = sorted(ips.values(), key=lambda e: -e["n"])
-    for e in listed:
-        e["first_when"] = search._local(e["first"])
-        e["last_when"] = search._local(e["last"])
-    known = [e for e in listed if e["known"]]
     return {
         "view": "domain", "domain": q.domain,
-        **(_users_of(whose, set(ips)) if key else {}),
-        "totals": {"ips": len(listed), "n": sum(e["n"] for e in listed),
-                   "ours": sum(1 for e in known if e["ours"]),
-                   "upstream": sum(1 for e in known if e["upstream"]),
-                   "failed": sum(1 for e in known if e["failed"]),
-                   "names": len(names)},
-        "ips": listed[:IPS_SHOWN], "ips_total": len(listed),
-        "names": [{"name": n, "n": c, "ips": name_ips.get(n, 0)}
-                  for n, c in names.most_common(50)],
-        "timeline": sorted([ts, c] for ts, c in timeline.items()),
+        **_domain_of(ips, names, name_ips, timeline, whose if key else None,
+                     f),
         "counts_all": counts_all,
         "warnings": search.warnings(q),
         "notes": search.whole_days(base, q) if f.kind == "all" else [],
@@ -476,6 +581,31 @@ def _domain_profile(base: str, q: Query, f: Filters, cancelled: Cancel,
         "archive_read": archive,
         "cancelled": cancelled(),
     }
+
+
+def _domain_of(ips: dict[str, dict], names: Counter,
+               name_ips: dict[str, list[int]], timeline: Counter, whose: dict | None, f: Filters) -> dict:
+    """The answer, from what all days come to."""
+    if f.side != "all" or f.failed:
+        ips = {ip: e for ip, e in ips.items() if not e["known"] or (
+            (f.side == "all" or e[f.side]) and (not f.failed or e["failed"]))}
+    listed = sorted(ips.values(), key=lambda e: -e["n"])
+    for e in listed:
+        e["first_when"] = search._local(e["first"])
+        e["last_when"] = search._local(e["last"])
+    known = [e for e in listed if e["known"]]
+    return {
+        **(_users_of(whose, set(ips)) if whose is not None else {}),
+        "totals": {"ips": len(listed), "n": sum(e["n"] for e in listed),
+                   "ours": sum(1 for e in known if e["ours"]),
+                   "upstream": sum(1 for e in known if e["upstream"]),
+                   "failed": sum(1 for e in known if e["failed"]),
+                   "names": len(names)},
+        "ips": listed[:IPS_SHOWN], "ips_total": len(listed),
+        "names": [{"name": n, "n": c, "ips": name_ips[n][0],
+                   "least": name_ips[n][1] > 1}
+                  for n, c in names.most_common(50)],
+        "timeline": sorted([ts, c] for ts, c in timeline.items())}
 
 
 def _parted(hd: store.HotDay, day: str, ips: dict[str, dict], key: Key,
@@ -540,16 +670,19 @@ def _merge_ip(ips: dict, ip: str, e: dict) -> None:
 # every address, a short time
 # ----------------------------------------------------------------------
 
-def time_slice(base: str, q: Query, f: Filters = Filters(),
-               cancelled: Cancel = _never, progress: Progress = _quiet,
-               offset: int | search.Paging = 0, whom: Whom | None = None
-               ) -> dict:
-    by_who = Shares("dns", "conn", "failed")
-    by_ip: dict[str, list[int]] = {}
-    by_name: dict[str, list[int]] = {}
-    tot = Counter()
+class Slice:
+    """What everybody did in a short window: the rows go through `counted`,
+    then `result`."""
 
-    def counted(it: Iterator[dict], key: Key | None) -> Iterator[dict]:
+    def __init__(self) -> None:
+        self.by_who = Shares("dns", "conn", "failed")
+        self.by_ip: dict[str, list[int]] = {}
+        self.by_name: dict[str, list[int]] = {}
+        self.tot: Counter = Counter()
+
+    def counted(self, it: Iterator[dict], f: Filters, key: Key | None
+                ) -> Iterator[dict]:
+        tot = self.tot
         for r in it:
             if not f.keep(r):
                 continue
@@ -559,8 +692,8 @@ def time_slice(base: str, q: Query, f: Filters = Filters(),
                 continue
             n = r.get("count", 1)
             bad = failed(r)
-            a = by_ip.setdefault(r["ip"], [0, 0, 0])
-            b = by_name.setdefault(r["name"] or "(no SNI)", [0, 0, 0])
+            a = self.by_ip.setdefault(r["ip"], [0, 0, 0])
+            b = self.by_name.setdefault(r["name"] or "(no SNI)", [0, 0, 0])
             i = 0 if r["kind"] == "dns" else 1
             a[i] += n
             b[i] += n
@@ -571,28 +704,53 @@ def time_slice(base: str, q: Query, f: Filters = Filters(),
                 b[2] += n
                 tot["failed"] += n
             if key:
-                by_who.add(key(r["ip"], *row_times(r)), r["ip"],
-                           0 if i else n, n if i else 0, n if bad else 0)
+                self.by_who.add(key(r["ip"], *row_times(r)), r["ip"],
+                                0 if i else n, n if i else 0, n if bad else 0)
             yield r
+
+    def dump(self) -> dict:
+        return {"by_who": self.by_who.dump(), "by_ip": self.by_ip,
+                "by_name": self.by_name, "tot": dict(self.tot)}
+
+    def load(self, d: dict) -> None:
+        self.by_who.load(d["by_who"])
+        self.tot.update(d["tot"])
+        for mine, its in ((self.by_ip, d["by_ip"]),
+                          (self.by_name, d["by_name"])):
+            for k, v in its.items():
+                had = mine.setdefault(k, [0, 0, 0])
+                for i, n in enumerate(v):
+                    had[i] += n
+
+    def result(self, page: list[dict], links: dict, by_user: bool) -> dict:
+        def top(d: dict, key: str) -> list[dict]:
+            return [{key: k, "dns": v[0], "conn": v[1], "failed": v[2]}
+                    for k, v in sorted(d.items(), key=lambda kv: -(
+                        kv[1][0] + kv[1][1]))[:50]]
+        tot = self.tot
+        return {"view": "slice", "rows": [search.shown(r) for r in page],
+                "total": tot["rows"], "offset": links["offset"],
+                "page": search.PAGE, "next": links["next"],
+                "prev": links["prev"],
+                "totals": {"ips": len(self.by_ip),
+                           "names": len(self.by_name), "dns": tot["dns"],
+                           "conn": tot["conn"], "failed": tot["failed"]},
+                "top_ips": top(self.by_ip, "ip"),
+                "top_names": top(self.by_name, "name"),
+                **(self.by_who.result(USERS_SHOWN, 2) if by_user else {})}
+
+
+def time_slice(base: str, q: Query, f: Filters = Filters(),
+               cancelled: Cancel = _never, progress: Progress = _quiet,
+               offset: int | search.Paging = 0, whom: Whom | None = None
+               ) -> dict:
+    s = Slice()
     paging = offset if isinstance(offset, search.Paging) else \
         search.Paging(offset)
     with whom(q.t0 - 60, q.t1) if whom else contextlib.nullcontext() as key:
-        page, links = paging.page(counted(search.rows(
-            base, q, cancelled, progress), key))
-
-    def top(d: dict, key: str) -> list[dict]:
-        return [{key: k, "dns": v[0], "conn": v[1], "failed": v[2]}
-                for k, v in sorted(d.items(), key=lambda kv: -(
-                    kv[1][0] + kv[1][1]))[:50]]
-    return {"view": "slice", "rows": [search.shown(r) for r in page],
-            "total": tot["rows"], "offset": links["offset"],
-            "page": search.PAGE, "next": links["next"],
-            "prev": links["prev"],
-            "totals": {"ips": len(by_ip), "names": len(by_name),
-                       "dns": tot["dns"], "conn": tot["conn"],
-                       "failed": tot["failed"]},
-            "top_ips": top(by_ip, "ip"), "top_names": top(by_name, "name"),
-            **(by_who.result(USERS_SHOWN, 2) if whom else {}),
+        page, links = paging.page(s.counted(search.rows(
+            base, q, cancelled, progress), f, key))
+    return {**s.result(page, links, whom is not None),
             "warnings": search.warnings(q),
             **_kinds(base, q), "cancelled": cancelled()}
 
@@ -635,9 +793,23 @@ def complaint(base: str, ip: str, at: int, window: int = COMPLAINT_WINDOW_S,
     w = complaint_window(at, window, ip)
     if mine:
         w = mine.on(w.t0, w.t1)
-    rows = sorted((r for r in search.rows(base, w, cancelled, progress)
-                   if not mine or mine.keep(r)),
-                  key=lambda r: (r["t"], r["kind"] == "conn"))
+    rows = [r for r in search.rows(base, w, cancelled, progress)
+            if not mine or mine.keep(r)]
+    return {**complaint_of(rows, ip, at, w, site, listed, gaps,
+                           mine and (mine.user, mine.ips(w.t0, w.t1)),
+                           search.warnings(w), lambda: _around_said(_around(
+                               base, ip, at, w, cancelled, mine))),
+            **_kinds(base, w), "cancelled": cancelled()}
+
+
+def complaint_of(rows: list[dict], ip: str, at: int, w: Query, site: str,
+                 listed: Callable[[str], bool], gaps: Iterable,
+                 mine: tuple[str, list[str]] | None, lost: list[dict],
+                 around: Callable[[], dict]) -> dict:
+    """What the rows suggest. `mine`: (the user, that one's addresses in the
+    window); `lost`: what could not be read, in words; `around`: when it was
+    seen before and after."""
+    rows = sorted(rows, key=lambda r: (r["t"], r["kind"] == "conn"))
     site = site.strip().lower().strip(".")
     want_site = site_of(site) if site else ""
     findings: list[dict] = []
@@ -647,13 +819,12 @@ def complaint(base: str, ip: str, at: int, window: int = COMPLAINT_WINDOW_S,
     # Without all that was on, nothing is said of what is not there: only
     # what was found.
     gaps = list(gaps)
-    whole = not w.unread and not gaps
+    whole = not lost and not gaps
     # Everything but some DNS answers: enough for what did work.
-    known = not w.unread and all(g.dns_only for g in gaps)
+    known = not lost and all(g.dns_only for g in gaps)
     findings += [{"level": "warn", "code": "gap", "text": g.text,
                   "fix": g.fix} for g in gaps]
-    if w.unread:
-        lost = search.warnings(w)
+    if lost:
         findings.append({
             "level": "warn", "code": "unread",
             "text": M(*(" ".join(x[lang] for x in lost)
@@ -665,8 +836,8 @@ def complaint(base: str, ip: str, at: int, window: int = COMPLAINT_WINDOW_S,
                      "این همهٔ جواب نیست: آن‌چه پیدا شد پایین است، و آن‌چه نیست "
                      "شاید در آن فایل باشد. `smartdns-dashboard activity "
                      "status` می‌گوید پوشهٔ لاگ کجاست.")})
-    elif not rows and mine and not mine.ips(w.t0, w.t1):
-        ctx = _around(base, ip, at, w, cancelled, mine)
+    elif not rows and mine and not mine[1]:
+        ctx = around()
         findings.append({
             "level": "warn", "code": "no_address",
             "text": M("No address is known for this user in this window.",
@@ -677,7 +848,7 @@ def complaint(base: str, ip: str, at: int, window: int = COMPLAINT_WINDOW_S,
                      "ببین کاربر آن موقع وصل بوده. اگر بوده، آدرسش را بپرس و با "
                      "آن جست‌وجو کن: شاید آن سیستم ننوشته باشدش.")})
     elif not rows and whole:
-        ctx = _around(base, ip, at, w, cancelled, mine)
+        ctx = around()
         findings.append({
             "level": "bad", "code": "silent",
             "text": _open_too(M(
@@ -812,7 +983,7 @@ def complaint(base: str, ip: str, at: int, window: int = COMPLAINT_WINDOW_S,
             n[1] += failed(r)
     return {
         "view": "complaint", "ip": ip, "at": at,
-        **({"user": mine.user, "ips": mine.ips(w.t0, w.t1)} if mine else {}),
+        **({"user": mine[0], "ips": mine[1]} if mine else {}),
         "at_when": search._local(at, True), "window": w.t1 - 1 - at,
         "from_when": search._local(w.t0), "to_when": search._local(w.t1 - 1),
         "site": want_site, "findings": findings,
@@ -830,13 +1001,20 @@ def complaint(base: str, ip: str, at: int, window: int = COMPLAINT_WINDOW_S,
         # On in the window, and begun before it.
         "conn_before": sum(1 for r in conns if r["t"] < w.t0),
         "long_s": store.LONG_S,
-        "around": ctx, **_kinds(base, w),
-        "cancelled": cancelled(),
+        "around": ctx,
     }
 
 
+def _around_said(got: tuple[int | None, int | None, list[dict]]) -> dict:
+    before, after, lost = got
+    return {"before": search._local(before) if before else "",
+            "after": search._local(after) if after else "",
+            **({"warnings": lost} if lost else {})}
+
+
 def _around(base: str, ip: str, at: int, w: Query, cancelled: Cancel,
-            mine: Mine | None = None) -> dict:
+            mine: Mine | None = None
+            ) -> tuple[int | None, int | None, list[dict]]:
     """When the address was last seen before the window and first after it,
     the same day: it was active, just not then; or it was not here at all.
     A day that cannot be read is said, and does not fail the complaint."""
@@ -853,7 +1031,4 @@ def _around(base: str, ip: str, at: int, w: Query, cancelled: Cancel,
             before = last if before is None else max(before, last)
         elif r["t"] >= w.t1:
             after = r["t"] if after is None else min(after, r["t"])
-    lost = search.warnings(q)
-    return {"before": search._local(before) if before else "",
-            "after": search._local(after) if after else "",
-            **({"warnings": lost} if lost else {})}
+    return before, after, search.warnings(q)

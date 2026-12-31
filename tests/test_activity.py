@@ -2611,6 +2611,36 @@ def test_the_gap_notice_is_not_shown_without_old_days_nor_to_others(seeded):
         assert coll.read_notes(seeded).get("gap_dismissed") is None
 
 
+def test_the_addresses_of_a_name_are_not_added_up_over_days(tmp_path):
+    """An address that asked on two days is one: it is at least the most of
+    a day, and is marked so. Of one day it is exact."""
+    from smartdns_dash.activity import views
+    base = str(tmp_path)
+    w = store.Writer(base)
+    for t in (DAY0 + 3600, DAY1 + 3600):
+        for ip in (CLIENT, OTHER):
+            w.add_dns(t, ip, NAME, 1, 0, True)
+    w.add_dns(DAY1 + 3600, CLIENT, f"one.{NAME}", 1, 0, True)
+    w.flush()
+    w.close()
+    raw = views.DomainRaw()
+
+    def names(t1, raw=None):
+        got = views.domain_profile(base, store.Query(DAY0, t1, domain=NAME),
+                                   archive=True, **({"raw": raw} if raw else {}))
+        return {n["name"]: (n["ips"], n["least"]) for n in got["names"]}
+    assert names(DAY1) == {NAME: (2, False)}
+    assert names(DAY1 + 86400, raw) == {NAME: (2, True),
+                                        f"one.{NAME}": (1, False)}
+    # Of two servers: the same days once more.
+    both = views.DomainRaw()
+    both.load(raw.dump())
+    both.load(raw.dump())
+    assert {n["name"]: (n["n"], n["ips"], n["least"]) for n in
+            both.result(views.Filters(), False)["names"]} == {
+        NAME: (8, 2, True), f"one.{NAME}": (2, 1, True)}
+
+
 def test_a_domain_profile_says_the_range_its_timeline_covers(seeded):
     """The page draws the whole range asked for, not only its busy hours."""
     with _app(seeded) as c:

@@ -1123,6 +1123,7 @@ table.t tr.who-sub td:first-child { padding-inline-start: 22px; white-space: nor
 .pg-lane + .pg-lane { border-top: 1px solid var(--line-soft); }
 .pg-head { display: flex; align-items: center; justify-content: space-between; gap: 0 14px; height: 37px; min-width: 0; }
 .pg-who { flex: 1 1 0; display: grid; grid-template-columns: minmax(0, auto) max-content minmax(0, 1fr); align-items: center; gap: 0 8px; min-width: 0; line-height: 1.45; }
+.pg-who .tag.srv { flex: none; font-weight: 400; margin-inline-end: 4px; }
 .pg-who .pg-word { justify-self: start; }                         /* not as wide as a long address under it */
 .pg-who .pg-addr { grid-column: 1 / -1; }     /* as wide as there is room, whatever the name over it is */
 html[dir="rtl"] .pg-who .pg-addr { text-align: right; }     /* it is written left to right */
@@ -1609,7 +1610,7 @@ table.t:is(.tg-t, .sa-t) td.name { font-family: var(--font); }
 .tg-t .tg-other { display: none; }
 .show-other .tg-t .tg-other { display: table-cell; }
 .tg-sum { max-width: 780px; }
-.tg-sum td { max-width: none; white-space: normal; }
+table.t.tg-sum td { max-width: none; white-space: normal; }
 :is(.tg-sum, .tg-t) .ok { color: var(--ok); }
 :is(.tg-sum, .tg-t) .bad { color: var(--bad); }
 .tg-two { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 8px 28px; }
@@ -2136,4 +2137,57 @@ i.sw:is(.kd-0, .kd-1, .kd-2, .kd-3, .kd-4, .kd-5, .kd-6, .kd-7, .kd-8) { display
   .gs-t td.gs-pick { position: absolute; inset-inline-end: 12px; top: 6px; width: auto; }
   .gs-t tr { position: relative; }
   .gs-names input, .gs-kind-form input:not([type="radio"]) { width: 100%; }
+}
+
+/* ================= 1.20.0: both servers in one view ================= */
+/* The choice, beside the search box: only a pair has it. */
+.both-seg { flex: none; }
+.both-seg.hidden { display: none; }
+.topline .both-seg button { white-space: nowrap; }
+.activity-page .topline { margin: 0 0 12px; }
+.activity-page .topline .find { margin: 0; }
+/* What the page shows of the two, in words: never a sum without this. */
+.both-line {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 0 0 12px; padding: 7px 14px;
+  font-size: 12.5px; line-height: 1.6; color: var(--fg-mid);
+  background: var(--surface); border: 1px solid var(--line); border-inline-start: 3px solid var(--accent); border-radius: var(--r-l);
+}
+.both-line.hidden { display: none; }
+.both-line > * { min-width: 0; }
+.both-line strong { color: var(--fg); }
+.both-line.both-only { border-inline-start-color: var(--line-strong); }
+.both-line.both-info { border-inline-start-color: var(--info, var(--accent)); }
+.both-line.both-warn { color: var(--warn); background: var(--warn-bg); border-color: var(--warn-line); }
+.both-line.both-warn strong { color: inherit; }
+/* Over a part of the page: whose it is, while that is not both. */
+.both-of { font-family: var(--font); }
+p.both-of { margin: 0; font-size: 11.5px; }
+p.both-of.warn { color: var(--warn); }
+/* A server beside its row or its number. */
+.tag.srv { margin-inline: 0; font-family: var(--font); color: var(--s2-t); border-color: color-mix(in srgb, var(--s2) 45%, transparent); white-space: nowrap; }
+.tag.srv-here { color: var(--s1-t); border-color: color-mix(in srgb, var(--s1) 45%, transparent); }
+body:not(.shows-both) .srv-col { display: none; }
+.srv-td { white-space: nowrap; }
+.srv-fold { margin-inline-start: 6px; }
+.srv-h { margin: 10px 0 4px; font-size: 12px; font-weight: 600; }
+.srv-h:first-child { margin-top: 0; }
+.ov-by { display: flex; flex-wrap: wrap; gap: 2px 8px; margin-top: 2px; }
+.ov-pair { margin: 10px 0 0; line-height: 1.8; }
+.ov-pair:empty { display: none; }
+.lg-only { grid-column: 1 / -1; margin: 0; }
+/* The buttons keep their place; a long name or its times are cut. */
+.shows-both .who-td > div > .who { display: flex; gap: 4px; flex: 0 1 auto; min-width: 0; margin-inline: 0; white-space: nowrap; }
+/* Each at its own end: a name in Latin letters does so in a Persian page too. */
+.shows-both .who-td > div > .who > *, .pg-who strong > bdi { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shows-both .who-td > div > .who > :is(.who-q, .who-guess) { flex: none; }
+.shows-both .who-td > div > .who .who-name { max-width: 100%; vertical-align: bottom; }
+.pg-who strong { display: flex; align-items: baseline; }
+/* Two speeds of two moments: beside each other, not added up. */
+.num-card b > span:has(> .num-two) { overflow: visible; }
+.num-two { display: inline-flex; gap: 3px; font-size: .8em; letter-spacing: -.02em; }
+.num-two i { font-style: normal; font-weight: 400; color: var(--fg-dim); }
+@media (max-width: 640px) {
+  .topline .both-seg { flex: 1 1 100%; }
+  .topline .both-seg button { flex: 1; min-height: 34px; }
+  .both-line { padding: 7px 11px; }
 }

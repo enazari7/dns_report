@@ -365,6 +365,7 @@ class Store:
         self.path = path
         self.retention_days = max(1, int(retention_days))
         self.enabled = bool(enabled) and bool(path)
+        self.audits = 0         # written since the start: something was done
         # What does not work: (times in a row, until when that is news
         # (monotonic), why).
         self._failed: dict[str, tuple[int, float, str]] = {}
@@ -1276,6 +1277,7 @@ class Store:
         Called for refusals and failures too - "who tried to add a bare root
         and was stopped" is exactly as interesting as what succeeded.
         """
+        self.audits += 1
         done = self._exec(
             "INSERT INTO audit(ts, actor, actor_ip, action, target, outcome, "
             "detail, diff, backup) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -1590,7 +1592,9 @@ class Store:
         return rows
 
     def top_talkers(self, hours: float = 6, limit: int = 15,
-                    read: Read | None = None) -> list[dict]:
+                    read: Read | None = None, least: int = 1) -> list[dict]:
+        """`least`: connections. 0: also who only opened some that were never
+        used."""
         since = int((time.time() - hours * 3600) // BUCKET_SECONDS
                     * BUCKET_SECONDS)
         return (read or self._read)(
@@ -1598,44 +1602,58 @@ class Store:
             "SUM(from_origin) AS from_origin, SUM(to_origin) AS to_origin, "
             "MAX(bucket) AS last_bucket "
             "FROM traffic WHERE bucket >= ? GROUP BY client_ip "
-            "HAVING SUM(conns) > 0 "
+            "HAVING SUM(conns) >= ? "
             "ORDER BY (SUM(from_origin) + SUM(to_origin)) DESC LIMIT ?",
-            (since, int(limit)))
+            (since, least, int(limit)))
+
+    SHARE = 2000                # addresses
 
     def traffic_in(self, hours: float,
                    pieces: Callable[[list[str], int, int],
                                     list[tuple[str, int, int]]]
-                   ) -> list[dict]:
+                   ) -> Iterator[list[dict]]:
         """What each piece of the window comes to: conns, problems,
         from_origin, to_origin and `n`, its place in the list that
         `pieces(addresses, since, step)` gives, each (address, first step,
-        one after the last). Empty ones are left out. As one question: the
-        steps of a piece are read where they are, and the rest is not."""
+        one after the last). Empty ones are left out. For a share of the
+        addresses after the other, so that not all of it is in memory at
+        once, and all from one moment. The steps of a piece are read where
+        they are, and the rest is not."""
         since = int((time.time() - hours * 3600) // BUCKET_SECONDS
                     * BUCKET_SECONDS)
         with self.reading() as read:
-            # Every address of the history, one step of the index for each.
-            ips = [r["ip"] for r in read(
-                "WITH RECURSIVE one(ip) AS (SELECT min(client_ip) FROM "
-                "traffic UNION ALL SELECT (SELECT min(client_ip) FROM traffic "
-                "WHERE client_ip > ip) FROM one WHERE ip IS NOT NULL) "
-                "SELECT ip FROM one WHERE ip IS NOT NULL")]
             read("PRAGMA temp_store=MEMORY")
+            read("BEGIN")
+            # Of a long time every address of the history, one step of the
+            # index for each: reading all its rows would take longer.
+            # All of them in one text: a row for each would be thirty times
+            # as much.
+            ips = (read(
+                "SELECT group_concat(DISTINCT client_ip) AS ips FROM "
+                "traffic WHERE bucket >= ?", (since,)) if hours <= 24 else read(
+                    "WITH RECURSIVE one(ip) AS (SELECT min(client_ip) FROM "
+                    "traffic UNION ALL SELECT (SELECT min(client_ip) FROM "
+                    "traffic WHERE client_ip > ip) FROM one WHERE ip IS NOT "
+                    "NULL) SELECT group_concat(ip) AS ips FROM one WHERE ip "
+                    "IS NOT NULL"))[0]["ips"]
+            ips = ips.split(",") if ips else []
             read("CREATE TEMP TABLE piece(n INTEGER PRIMARY KEY, ip TEXT, "
                  "a INTEGER, b INTEGER)")
-            got = pieces(ips, since, BUCKET_SECONDS)
-            for i in range(0, len(got), 200):
-                part = got[i:i + 200]
-                read("INSERT INTO temp.piece VALUES "
-                     + ",".join(["(?,?,?,?)"] * len(part)),
-                     tuple(x for n, (ip, a, b) in enumerate(part, i)
-                           for x in (n, ip, a, b)))
-            return read(
-                "SELECT p.n AS n, SUM(t.conns) AS conns, SUM(t.problems) AS "
-                "problems, SUM(t.from_origin) AS from_origin, "
-                "SUM(t.to_origin) AS to_origin FROM temp.piece p CROSS JOIN "
-                "traffic t ON t.client_ip = p.ip AND t.bucket >= p.a AND "
-                "t.bucket < p.b GROUP BY p.n HAVING SUM(t.conns) > 0")
+            for at in range(0, len(ips), self.SHARE):
+                got = pieces(ips[at:at + self.SHARE], since, BUCKET_SECONDS)
+                read("DELETE FROM temp.piece")
+                for i in range(0, len(got), 200):
+                    part = got[i:i + 200]
+                    read("INSERT INTO temp.piece VALUES "
+                         + ",".join(["(?,?,?,?)"] * len(part)),
+                         tuple(x for n, (ip, a, b) in enumerate(part, i)
+                               for x in (n, ip, a, b)))
+                yield read(
+                    "SELECT p.n AS n, SUM(t.conns) AS conns, SUM(t.problems) "
+                    "AS problems, SUM(t.from_origin) AS from_origin, "
+                    "SUM(t.to_origin) AS to_origin FROM temp.piece p CROSS "
+                    "JOIN traffic t ON t.client_ip = p.ip AND t.bucket >= p.a "
+                    "AND t.bucket < p.b GROUP BY p.n HAVING SUM(t.conns) > 0")
 
     # The same between two times, for /api/v1. The first bucket is the one
     # that `t0` is in, the last the one before `t1`.
@@ -1944,6 +1962,7 @@ class NullStore(Store):
         self.path = ""
         self.retention_days = 0
         self.enabled = False
+        self.audits = 0
         self._failed = {}
         self._lock = threading.Lock()
         self._conn = None

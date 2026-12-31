@@ -68,6 +68,7 @@ from . import (
 from . import alerts as alertmod
 from . import config as configmod
 from . import probe as probemod
+from .both import api as both_api
 from .config import Config
 from .reads import BadArgument, Reads, in_persian
 from .reads import plausible_ip as _plausible_ip
@@ -239,6 +240,9 @@ def create_app(cfg: Config) -> FastAPI:
         finally:
             looking.cancel()
             quiet.stop()
+            both.shutdown()
+            answers.stop()
+            let_go()
             await state.stop()
 
     async def look_at_users() -> None:
@@ -1957,7 +1961,6 @@ def create_app(cfg: Config) -> FastAPI:
     lists_api.register(app, cfg, state, guards)
     ask_api = apiv1.register(app, cfg, state, tokens, client_addr,
                               over_https, seen)
-    peer_routes.register(app, cfg, state, client_addr)
     reader = activity_routes.register(app, cfg, state, session_of, actor,
                                       require_csrf, seen.text)
     quiet = usage_api.register(app, cfg, state, guards, session_of, reader)
@@ -1966,6 +1969,12 @@ def create_app(cfg: Config) -> FastAPI:
     groupinfo_api.register(app, state, guards, session_of)
     gametests_api.register(app, cfg, state, guards, quiet)
     missing_api.register(app, cfg, state, guards, quiet)
+    both, answers = both_api.register(app, cfg, state, guards, session_of,
+                                      reads, lambda role, kind, data: lens(
+                                          {"r": role}).view(kind, data)
+                                      if role in users.READ_ONLY else data)
+    app.state.both, app.state.answers = both, answers
+    let_go = peer_routes.register(app, cfg, state, client_addr, answers)
 
     # -- SSE -----------------------------------------------------------
     @app.get("/events")

@@ -20,7 +20,7 @@ import bisect
 import contextlib
 import ipaddress
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Hashable, Iterable, Iterator
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 
@@ -107,6 +107,21 @@ def whom_known(names: Names) -> Whom:
     return asking
 
 
+def at(names: Names, role: str, asks: list) -> dict:
+    """For each of `asks`, [address, from, to]: the users that had it."""
+    how = brief(names, role)
+    if how is None:
+        return {"names": None, "who": []}
+    who = names.who(asks, role)
+    return {"names": how, **({"called": names.table.called(
+        h.user for had, _ in who for h in had)} if how["first"] else {}),
+        "who": [{"sure": bool(sure), "inferred": sure == table.INFERRED,
+                 "more": len(had) > MOST_SHOWN,
+                 "had": [{"user": h.user, "start": h.start, "end": h.end,
+                          "shared": h.shared} for h in had[:MOST_SHOWN]]}
+                for had, sure in who]}
+
+
 def said(had: list[table.Had], sure: bool | str) -> str:
     """As text, for the CSV."""
     users = list(dict.fromkeys(h.user for h in had))
@@ -131,6 +146,7 @@ def column(names: Names, role: str
 
 
 PARTS = ("conns", "problems", "from_origin", "to_origin")
+NOT_SURE = ("unsure", "")
 
 
 def _spans(times: table.Times, user: str, t0: float) -> list[list]:
@@ -144,9 +160,23 @@ def busiest(state: AppState, role: str, hours: float, limit: int = TOP
     (ipnames/shares.py), and among them the addresses that nobody is known
     for. The rest is `unsure` and, of those that are not in the list, `rest`:
     together what the history has."""
-    names, now = state.names, int(time.time())
+    try:
+        rows = [*read_busiest(state, state.names, role, hours)]
+    except Unreadable:          # nothing, as the other lists have then
+        rows = []
+    return busiest_of(state.names, role, hours, lambda: rows, limit)
+
+
+What = tuple[str, str]                  # ("user", who), and so on
+Counted = tuple[What, str, list[int]]   # an address, its numbers as in PARTS
+
+
+def read_busiest(state: AppState, names: Names, role: str, hours: float
+                 ) -> Iterator[Counted]:
+    """Whose each address's traffic is, a share of the addresses after the
+    other. One address can be more than one's."""
+    now = int(time.time())
     certain = names.certain_to()
-    known: dict[str, table.Times] = {}
     keys: list[tuple[str, str | None]] = []
 
     def pieces(ips: list[str], since: int, step: int
@@ -155,77 +185,118 @@ def busiest(state: AppState, role: str, hours: float, limit: int = TOP
         # there. Who had one just before it counts all the same: a connection
         # after it may be that one's.
         first = max(since, -(-names.since(role) // step) * step)
-        known.update(names.table.between(first - shares.CARRY_S, now))
+        known = names.table.spans(first - shares.CARRY_S, now, ips)
+        keys.clear()
         out = []
         for ip in ips:
-            of = [(first, table.FOR_EVER, "")] if ip not in known else \
-                shares.pieces(known[ip], first, now, step, certain)
+            its = known.get(ip)
+            of = [(first, table.FOR_EVER, "")] if its is None else \
+                shares.pieces(names.table.times(its), first, now, step,
+                              certain)
             for a, b, user in ([(since, first, "")] if since < first else []
                                ) + of:
                 keys.append((ip, user))
                 out.append((ip, a, b))
         return out
-    rows: dict[tuple[str, str], dict] = {}
-    try:
-        read = state.store.traffic_in(hours, pieces)
-    except Unreadable:          # nothing, as the other lists have then
-        read = []
-    for got in read:
-        ip, user = keys[got["n"]]
-        what = (("unsure", "") if user is shares.UNSURE else
-                ("user", user) if user else ("client_ip", ip))
-        row = rows.setdefault(what, {**dict.fromkeys(PARTS, 0), "of": {}})
-        part = row["of"].setdefault(ip, dict.fromkeys(PARTS, 0))
-        for k in PARTS:
-            row[k] += got[k] or 0
-            part[k] += got[k] or 0
+    for share in state.store.traffic_in(hours, pieces):
+        rows: dict[tuple[What, str], list[int]] = {}
+        for got in share:
+            ip, user = keys[got["n"]]
+            what = (NOT_SURE if user is shares.UNSURE else
+                    ("user", user) if user else ("client_ip", ip))
+            add(rows, (what, ip), [got[k] or 0 for k in PARTS])
+        for (what, ip), n in rows.items():
+            yield what, ip, n
 
-    def size(row: dict) -> int:
-        return row["from_origin"] + row["to_origin"]
+
+def add(to: dict, key: Hashable, more: list[int]) -> None:
+    had = to.get(key)
+    if had is None:
+        to[key] = [*more]
+    else:
+        for i, n in enumerate(more):
+            had[i] += n
+
+
+def size(row: dict) -> int:
+    return row["from_origin"] + row["to_origin"]
+
+
+def busiest_of(names: Names, role: str, hours: float,
+               read: Callable[[], Iterable[Counted]], limit: int = TOP
+               ) -> dict:
+    """`read()`: all rows from the beginning. They are gone through twice, so
+    that the addresses are kept only of those that are shown."""
+    now = int(time.time())
     t0 = max(now - hours * 3600, names.since(role))
+    of_all: dict[What, list[int]] = {}
+    for what, _ip, n in read():
+        add(of_all, what, n)
+    order = sorted((w for w in of_all if w != NOT_SURE),
+                   key=lambda w: (-sum(of_all[w][2:]), w))
+    rows: dict[What, dict[str, list[int]]] = {
+        w: {} for w in (*order[:limit], NOT_SURE)}
+    for what, ip, n in read():
+        if what in rows:
+            add(rows[what], ip, n)
 
-    def shown(what: tuple[str, str], row: dict) -> dict:
+    def shown(what: tuple[str, str]) -> dict:
         kind, value = what
-        of = sorted(row.pop("of").items(), key=lambda e: -size(e[1]))
-        out = {**row, kind: value or True}
+        of = sorted(((ip, dict(zip(PARTS, n, strict=True)))
+                     for ip, n in rows[what].items()),
+                    key=lambda e: -size(e[1]))
+        out = {**dict(zip(PARTS, of_all[what], strict=True)),
+               kind: value or True}
         if kind != "client_ip":
             out["ips"] = len(of)
             out["of"] = [{"client_ip": ip, **part, **(
-                {"spans": _spans(known[ip], value, t0)} if value else {})}
+                {"spans": _spans(names.table.times(known.get(ip, ())),
+                                 value, t0)} if value else {})}
                 for ip, part in of[:MOST_PARTS]]
         return out
-    unsure = rows.pop(("unsure", ""), None)
-    order = sorted(rows.items(), key=lambda e: (-size(e[1]), e[0]))
     rest = {"rows": max(0, len(order) - limit),
-            **{k: sum(r[k] for _, r in order[limit:]) for k in PARTS}}
-    top = [shown(*e) for e in order[:limit]]
+            **{k: sum(of_all[what][i] for what in order[limit:])
+               for i, k in enumerate(PARTS)}}
+    known = names.table.rows_of(dict.fromkeys(
+        ip for what in order[:limit] if what[0] == "user"
+        for ip in rows[what]), int(t0) - shares.CARRY_S, now)
+    top = [shown(what) for what in order[:limit]]
     called = names.table.called(r["user"] for r in top if "user" in r)
     for r in top:
         if r.get("user") in called:
             r["shown"] = called[r["user"]]
     return {"top_users": top, "rest": rest,
-            "unsure": unsure and shown(("unsure", ""), unsure)}
+            "unsure": shown(NOT_SURE) if NOT_SURE in of_all else None}
 
 
 def traffic(state: AppState, user: str, hours: float, role: str) -> dict:
     """The history of one user: of each address the steps that are certainly
     that one's (ipnames/shares.py)."""
+    return traffic_of(state, *read_traffic(state, state.names, user, hours,
+                                           role))
+
+
+def read_traffic(state: AppState, names: Names, user: str, hours: float,
+                 role: str) -> tuple[dict, float, dict[int, dict], list[dict],
+                                     int]:
+    """(who it is, the hours, the sums of each step, of each address, how
+    many connections were not used)."""
     now, step = time.time(), BUCKET_SECONDS
     if role == "viewer":
         hours = min(hours, VIEWER_DAYS * 24)
     t0 = int(now - hours * 3600) // step * step
-    found = state.names.find(user, t0, now, role)
+    found = names.find(user, t0, now, role)
     ips = list(dict.fromkeys(s["ip"] for s in found["spans"]))
     found["spans_more"] = found["spans_more"] or len(ips) > MOST_SPANS
     ips = ips[:MOST_SPANS]
-    known = state.names.table.rows_of(
+    known = names.table.rows_of(
         ips, t0 - shares.CARRY_S, int(now) + step)
-    certain = state.names.certain_to()
+    certain = names.certain_to()
     steps: dict[int, dict] = {}
     clients, unused = [], 0
     for ip in ips:
         mine = dict.fromkeys(PARTS, 0)
-        whose = shares.pieces(state.names.table.times(known.get(ip, [])),
+        whose = shares.pieces(names.table.times(known.get(ip, [])),
                               t0, int(now),
                               step, certain)
         starts = [a for a, _b, _user in whose]
@@ -240,6 +311,13 @@ def traffic(state: AppState, user: str, hours: float, role: str) -> dict:
                 at[k] += r[k] or 0
                 mine[k] += r[k] or 0
         clients.append({"client_ip": ip, **mine})
+    return found, hours, steps, clients, unused
+
+
+def traffic_of(state: AppState, found: dict, hours: float,
+               steps: dict[int, dict], clients: list[dict], unused: int
+               ) -> dict:
+    now, step = time.time(), BUCKET_SECONDS
     clients.sort(key=lambda c: -(c["from_origin"] + c["to_origin"]))
     conns = sum(c["conns"] for c in clients)
     bad = sum(c["problems"] for c in clients)
@@ -326,20 +404,7 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
         body = await asked(request, sess, asks=list)
         role = role_of(sess)
 
-        def work() -> dict:
-            how = brief(names, role)
-            if how is None:
-                return {"names": None, "who": []}
-            who = names.who(body["asks"], role)
-            return {"names": how, **({"called": names.table.called(
-                h.user for had, _ in who for h in had)}
-                if how["first"] else {}), "who": [
-                {"sure": bool(sure), "inferred": sure == table.INFERRED,
-                 "more": len(had) > MOST_SHOWN,
-                 "had": [{"user": h.user, "start": h.start, "end": h.end,
-                          "shared": h.shared} for h in had[:MOST_SHOWN]]}
-                for had, sure in who]}
-        return await asyncio.to_thread(work)
+        return await asyncio.to_thread(at, names, role, body["asks"])
 
     @app.post("/api/names/find")
     async def api_names_find(request: Request, sess: dict = Depends(anybody)):
