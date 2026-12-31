@@ -368,6 +368,8 @@ def test_one_that_is_gone_is_missing_and_comes_back(busy, line):
     for hours in (1, 6, 24):
         assert once(busy.a, "traffic", {"hours": hours})["both"][
             "state"] == "missing"
+    with pytest.raises(NotAnswered):
+        other.rights("operator", "admin", fresh=True)
     assert other.requests == n
     assert other.since == both["since"]
     line.off = False
@@ -384,6 +386,45 @@ def test_one_that_is_gone_is_missing_and_comes_back(busy, line):
     assert other.again_in() > 5
     post(busy.a, "/api/both-again")
     whole(busy.a, "traffic", {"hours": 24})
+
+
+def test_nothing_of_the_last_pairing_counts_for_the_next(busy, monkeypatch):
+    whole(busy.a, "traffic", {"hours": 6})
+    other = busy.a.app.state.both.other
+    for _ in range(3):
+        other._failed(NotAnswered("off", answer.FAILED))
+    assert other.paired and other.me and other.since and other.again_in()
+    assert other.known_rights("operator", "admin")
+    monkeypatch.setattr(busy.a.cfg, "peer_host", "192.0.2.77")
+    assert other.paired
+    assert not (other.me or other.since or other.why or other.again_in())
+    assert not other.known_rights("operator", "admin")
+
+
+def test_pieces_that_are_not_the_next_ones_are_no_answer(busy, monkeypatch):
+    """One that came twice would be counted twice."""
+    both_get(busy, Question("numbers", many, numbers))
+    assert len(whole(busy.a, "numbers")["all"]) == 18
+    other = busy.a.app.state.both.other
+    real = other._send
+    monkeypatch.setattr(other, "_send", lambda what, *a, **k: (
+        lambda got: {**got, "first": got["first"] + 1} if "first" in got
+        else got)(real(what, *a, **k)))
+    time.sleep(2.1)
+    got = whole(busy.a, "numbers", {"another": 1}, "missing")
+    assert got["both"]["code"] == "failed" and len(got["all"]) == 9
+
+
+def test_a_no_is_not_asked_for_again_with_each_question(busy):
+    """An account that is off over there: one question in a while."""
+    sign_in(busy.a, "logs")
+    with pytest.raises(NotAnswered):
+        busy.a.app.state.both.other.rights("made-up-role", "one-logs")
+    other = busy.a.app.state.both.other
+    n = other.requests
+    with pytest.raises(NotAnswered) as no:
+        other.rights("made-up-role", "one-logs")
+    assert no.value.code == "role" and other.requests == n
 
 
 def test_a_slow_one_is_not_waited_for(busy, line, monkeypatch):
@@ -647,6 +688,10 @@ def test_the_names_are_compared_once_for_a_while(three, monkeypatch):
     assert len(asked) == 2
     assert of(now - 86400, now)[0]              # longer than what was asked
     assert len(asked) == 4
+    # What an admin was told is not what a viewer is told.
+    other._agree(three.a.state.names, "viewer", "one-viewer",
+                 (now - 3600, now), lambda: False)
+    assert len(asked) > 4
 
 
 def test_groups_are_counted_by_the_list_of_the_page(busy):
@@ -713,6 +758,26 @@ def test_what_is_cancelled_stops_on_both(busy, wait_for):
     it = Endless(busy)
     assert once(busy.a, "endless")["both"]["state"] == "coming"
     assert wait_for(it.both_run)
+    post(busy.a, "/api/both/endless/stop", q={})
+    assert wait_for(lambda: sorted(it.ended) == ["ALPHA", "BRAVO"], 5)
+
+
+def test_who_cancels_takes_it_from_nobody_else(busy, deployment, wait_for):
+    it = Endless(busy)
+    first = once(busy.a, "endless")["both"]
+    was = dict(busy.a.client.cookies), busy.a.h
+    # The same admin, elsewhere.
+    sign_in(busy.a, "operator", deployment.password)
+    assert once(busy.a, "endless")["both"]["state"] == first["state"]
+    assert wait_for(it.both_run)
+    post(busy.a, "/api/both/endless/stop", q={})
+    n = dict(it.ticks)
+    assert wait_for(lambda: all(it.ticks[k] > n[k] + 20 for k in n), 5)
+    assert not it.ended
+    # The first one does not want it any more either.
+    busy.a.client.cookies.clear()
+    busy.a.client.cookies.update(was[0])
+    busy.a.h = was[1]
     post(busy.a, "/api/both/endless/stop", q={})
     assert wait_for(lambda: sorted(it.ended) == ["ALPHA", "BRAVO"], 5)
 

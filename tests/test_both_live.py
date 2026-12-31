@@ -11,6 +11,7 @@ import time
 import pytest
 
 from smartdns_dash.activity import unusual
+from smartdns_dash.both.questions import Ctx, Part
 from twins import IPS, NAMES, apart, get, post, whole
 
 TOGETHER = ("a", "b", "whole")
@@ -208,6 +209,51 @@ def test_what_is_done_on_the_page_is_seen_at_once(lively):
     name = of("first", "failing", "sni")[0]
     post(a, "/api/destinations/hide", name=name)
     assert name not in of("first", "failing", "sni")
+
+
+@pytest.mark.parametrize("name, body", (
+    ("feed", {"limit": 2000}), ("clients", {}),
+    ("client", {"client_ip": IPS[8]}), ("events", {}), ("tests", {})))
+def test_the_times_of_the_other_one_are_by_the_clock_of_this_one(
+        lively, monkeypatch, name, body):
+    """BRAVO's part as it is, and as a clock five minutes ahead writes it."""
+    now = lively.now
+    for side, state in ((lively.a, "ok"), (lively.b, "bad")):
+        monkeypatch.setattr(side.state.tests, "view", lambda *a, s=state: [
+            {**a_test(1, s), "ts": now - 60, "since": now - 3600}])
+    trouble(lively.a, "disk", now - 600, now - 500)
+    trouble(lively.b, "disk", now - 590, now - 480)
+    trouble(lively.b, "sniproxy", now - 300)
+    read = []
+    for side in (lively.a, lively.b):
+        answers = side.app.state.answers
+        q = answers.book.all[name]
+        pieces: list = []
+        answers.read(q, q.clean(body), role="operator", user="admin",
+                     by_user=False, names=side.state.names,
+                     groups=side.state.groups, here=side is lively.a,
+                     cancelled=lambda: False, put=pieces.append,
+                     progress=lambda done, of: None)
+        read.append(json.loads(json.dumps(pieces)))
+
+    def later(x):
+        if isinstance(x, dict):
+            return {k: later(v) for k, v in x.items()}
+        if isinstance(x, list):
+            return [later(v) for v in x]
+        return x + 300 if type(x) in (int, float) and \
+            1.7e9 < x < now + 86400 else x
+    assert later(read[1]) != read[1]
+    ctx = Ctx(lively.a.state, None, "operator", "admin", False,
+              lively.a.state.names, lively.a.state.groups, now, None)
+
+    def join(theirs, ahead):
+        got = q.join(ctx, q.clean(body), [
+            Part("ALPHA", True, json.loads(json.dumps(read[0])), 0, False),
+            Part("BRAVO", False, json.loads(json.dumps(theirs)), ahead,
+                 False)])
+        return {k: v for k, v in got.items() if k != "ts"}  # of this moment
+    assert join(later(read[1]), 300) == join(read[1], 0)
 
 
 def test_two_troubles_in_a_row_are_not_mixed_up(three):

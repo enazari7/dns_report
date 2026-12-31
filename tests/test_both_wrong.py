@@ -253,8 +253,8 @@ def test_a_search_that_is_done_anew_is_written_down_again(busy):
                    for e in side.state.store.audit_log(limit=500))
     q = whole(busy.a, "logs", LOG)["both"]["q"]
     here, there = n(busy.a), n(busy.b)
-    for _ in range(3):
-        time.sleep(1.5)
+    for pause in (.4, 1.5, .4):         # old, and perhaps still there
+        time.sleep(pause)
         # As the page asks again for what it shows.
         while once(busy.a, "logs", q, wait=True)["both"]["state"] == "coming":
             pass
