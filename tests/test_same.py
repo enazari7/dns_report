@@ -1072,6 +1072,39 @@ def test_a_line_that_is_cut_in_the_middle(both, monkeypatch, cut, before):
     assert set(states(both.a).values()) == {"same"}
 
 
+def test_a_choice_that_did_not_go_over_leaves_the_other_parts_as_they_are(
+        both, monkeypatch):
+    fill(both.a)
+    tick(both, "groups", how="here")
+    look = both.a.client.post("/api/same/look", headers=both.a.h,
+                              json={"parts": ["decisions"]}).json()
+
+    def cut(by=None):
+        raise peermod.PeerError("the line is cut")
+    with monkeypatch.context() as m:
+        m.setattr(both.a.same, "talk", cut)
+        r = both.a.client.post("/api/same/choose", headers=both.a.h, json={
+            "token": look["token"], "how": {"decisions": "here"},
+            "skip": []})
+    assert r.status_code >= 400
+    assert states(both.a)["groups"] == "same"
+    assert states(both.a)["decisions"] == "off"
+
+
+def test_the_same_name_with_another_password_is_said_to_differ(both):
+    for side, word in ((both.a, "one long password"),
+                       (both.b, "another long password")):
+        side.people.do("add", "anna", word, "operator")
+        side.people.do("add", "ben", word, "operator" if side is both.a
+                       else "viewer")
+    got = both.a.client.post("/api/same/look", headers=both.a.h,
+                             json={"parts": ["accounts"]}).json()
+    rows_ = {r["key"]: r for r in got["parts"][0]["rows"]}
+    assert rows_["user/anna"]["here"] == rows_["user/anna"]["there"]
+    assert rows_["user/anna"]["secret"] is True
+    assert rows_["user/ben"]["secret"] is False
+
+
 def test_a_line_cut_during_the_first_choice_leaves_it_unmade(both,
                                                              monkeypatch):
     fill(both.a)
@@ -1646,6 +1679,7 @@ def test_while_nothing_changes_nothing_is_sent_or_written(both):
     was = [f.stat().st_mtime_ns for f in files]
     for side in (both.a, both.b):
         assert not side.same.due()
+        assert side.same._saw is None       # nor in a moment
     assert both.net.sent == []
     # Every ten minutes, one short question.
     both.a.same._next = 0
@@ -1707,6 +1741,37 @@ def test_topics_are_made_once_for_both(both, telegram_api):
     tick(both, "telegram", how="here")
     assert all(m["ok"] for m in make(both.a)["made"])
     # Nothing had to go by itself: the other one asks first.
+    assert make(both.b)["made"] == []
+    assert len(telegram_api.groups[telegram_api.GROUP]["made"]) == 2
+    agree(both, "telegram")
+
+
+def test_topics_are_made_by_one_server_at_a_time(both):
+    tick(both, "telegram", how="here")
+    with both.a.same.alone("telegram"):
+        assert both.b.state.turns.blocked()
+        with pytest.raises(settings.SettingsError), \
+                both.b.same.alone("telegram"):
+            pass
+    assert not both.b.state.turns.blocked()
+
+
+def test_topics_of_which_the_other_one_has_not_heard_are_not_made_again(
+        both, telegram_api, monkeypatch):
+    telegram(both.a, token=telegram_api.token, chat=telegram_api.GROUP)
+    tick(both, "telegram", how="here")
+    talk, n = both.a.same.talk, []
+
+    def once(by=None):
+        n.append(1)
+        if len(n) > 1:
+            raise peermod.PeerError("the line is cut")
+        return talk(by)
+    with monkeypatch.context() as m:
+        m.setattr(both.a.same, "talk", once)
+        assert len(make(both.a)["made"]) == 2
+    assert len(n) == 2
+    assert values(both.a, "telegram") != values(both.b, "telegram")
     assert make(both.b)["made"] == []
     assert len(telegram_api.groups[telegram_api.GROUP]["made"]) == 2
     agree(both, "telegram")

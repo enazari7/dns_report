@@ -111,6 +111,20 @@ def test_one_that_failed_there_went_back_and_is_told_here(both):
     assert both.b.state.peer_update.pending
 
 
+def test_a_run_of_some_time_ago_is_not_the_one_that_was_started(both):
+    """To the same version, and it failed. Its file is still there when the
+    new one has only just been asked for."""
+    assert start(both.b).status_code == 200
+    run = update.last_run(both.a.cfg)
+    p = Progress(update.folder(both.a.cfg), version=NEW, by=run["by"],
+                 started=time.time() - 3600, **{"from": run["from"]})
+    p.data.update(result="rolled-back", error="it did not answer")
+    p.save()
+    step(both.b)
+    assert both.b.state.peer_update.pending
+    assert rows(both.b, "update-peer") == [("admin", "started", NEW)]
+
+
 def test_a_dashboard_that_starts_again_is_waited_for(both, monkeypatch):
     assert start(both.b).status_code == 200
     app = both.net.at.pop((both.a.addr, A_PORT))
@@ -216,6 +230,7 @@ def test_not_while_a_list_goes_to_both(both, wait_for, monkeypatch):
         json={"token": p["token"], "confirm": p["target"]}))
     t.start()
     assert wait_for(lambda: both.b.state.turns.job.reached("wait-there"))
+    assert "on both servers is running" in look(both.b)["why"]["en"]
     assert start(both.b).status_code == 400
     t.join()
 
