@@ -34,6 +34,7 @@ sniproxy, or in the domain list, and there is no new port. The choice appears wh
   rest of Telegram's settings going. A server that is busy says so instead of an error.
 - **Telegram:** a topic is not made twice when the line breaks, saving sends only what was changed, what is typed meanwhile stays, "all" changes only the
   rows that are shown, and the reason of a failed test can be read on a phone.
+- **Logs, a domain over several days:** an address that asked on two days was counted twice beside a name under it. It is "at least" now.
 
 ### What it costs
 Two servers with 10,000 users and 50 connections a second each, one Overview left open on "Both servers" (6 hours), against the same page on
