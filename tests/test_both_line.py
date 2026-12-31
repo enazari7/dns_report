@@ -331,6 +331,24 @@ def test_a_search_is_in_the_audit_log_of_both(busy):
     assert len(log) == n + 1 and "198.51.100.31" in log[0]["detail"]
 
 
+def test_two_who_search_the_same_are_both_in_the_audit_log_of_both(busy):
+    """One question is for everybody who asks the same, but not here."""
+    for side in (busy.a, busy.b):
+        side.app.state.users.add("two-logs", "Made-up-Word-2026", "logs")
+    sign_in(busy.a, "logs")
+    whole(busy.a, "logs", LOG)
+    c = busy.a.client
+    c.cookies.clear()
+    c.post("/login", data={"username": "two-logs",
+                           "password": "Made-up-Word-2026"})
+    busy.a.h = {"X-CSRF-Token": c.get("/").text.split('data-csrf="')[1]
+                .split('"')[0]}
+    whole(busy.a, "logs", LOG)
+    for side in (busy.a, busy.b):
+        assert {e["actor"] for e in side.state.store.audit_log(limit=50)
+                if e["action"] == "logs:search"} == {"one-logs", "two-logs"}
+
+
 def test_a_user_that_is_searched_for_is_no_name_in_the_audit_log(busy):
     whole(busy.a, "logs", {"view": "user", "user": "user03", "range": "7d"})
     for side in (busy.a, busy.b):
@@ -634,10 +652,20 @@ def test_an_address_that_the_two_name_differently_is_not_certain(three):
     who, = post(three.b, "/api/names/at", asks=asks[:1])["who"]
     assert who["sure"] and who["had"][0]["user"] == "sara"
     assert look(three.b, view="rows", ip=ip, range="7d")["rows"]
+    # On the first page it counts as an address, and nobody is there for it.
+    names = three.a.state.names
+    assert names.table.now(three.now - 900)[0][ip] == "ali"
+    now = agree.beside(names, {ip: [(three.now - 86400, None, "sara")]}
+                       ).table.now(three.now - 900)[0]
+    assert ip not in now and now["198.51.100.31"] == "omid"
 
 
 def test_what_one_has_not_heard_yet_is_no_contradiction():
     now = 1_790_000_000
+    # Nor is one who came back earlier for one of them than for the other.
+    assert agree.disputed(
+        {"192.0.2.9": [(now - 900, None, "ali")]},
+        {"192.0.2.9": [(now - 700, None, "ali")]}) == ({}, {})
     a = {"192.0.2.9": [(now - 900, None, "ali")]}
     b = {"192.0.2.9": [(now - 900, now - 60, "ali"), (now - 50, None,
                                                       "sara")]}
