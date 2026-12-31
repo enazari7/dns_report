@@ -419,7 +419,8 @@ def no_waiting(monkeypatch):
     that have one, and set the times themselves."""
     from smartdns_dash import turns
     monkeypatch.setattr(turns, "WAIT_S", 0)
-    monkeypatch.setattr(turns, "LOOK_S", 0.01)
+    # Not oftener: the other server takes 120 requests a minute.
+    monkeypatch.setattr(turns, "LOOK_S", 0.05)
     monkeypatch.setattr(turns, "ANSWER_S", 60)
     monkeypatch.setattr(turns.Turns, "dns", lambda self: (True, None))
     monkeypatch.setattr(turns, "answers_here", lambda host: True)

@@ -211,9 +211,15 @@ def test_the_page_follows_it_while_it_runs(both, monkeypatch, wait_for):
 
     def job() -> dict:
         return both.b.client.get("/api/pair/job").json()["job"]
-    assert wait_for(lambda: dict(steps(both.b))["wait-there"] == "now")
-    now = next(s for s in job()["steps"] if s["id"] == "wait-there")
-    assert 0 < now["until"] - time.time() <= 1.6
+
+    def left() -> float | None:
+        """Known a moment after the step has begun."""
+        now = next(s for s in job()["steps"] if s["id"] == "wait-there")
+        assert now["state"] in ("waits", "now")
+        return now["until"] and now["until"] - time.time()
+    seen: list = []
+    assert wait_for(lambda: seen.append(left()) or seen[-1])
+    assert 0 < seen[-1] <= 1.6
     # Meanwhile: no other change here nor there, and no restart of it.
     for side in (both.a, both.b):
         p = preview(side, "dl.third.net")

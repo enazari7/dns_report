@@ -328,15 +328,17 @@ def test_the_problem_begins_in_health_and_ends(world, as_role):
     assert looked() == []
 
 
-def test_each_at_a_second_of_its_own_and_a_new_one_at_once(world):
+@pytest.mark.parametrize("phase", [0, 7, 24, 3599])
+def test_each_at_a_second_of_its_own_and_a_new_one_at_once(world, phase):
     r, tests, store = runner(world, 12)
+    r._phase = phase            # of 0, one has its turn at `now` itself
     step, now = r.step, 1_800_000_000.0
     r._begun = now - 9999
     assert len(r.due(now)) == 12        # all new
     ran = {t.id: [] for t in tests}
     for t in tests:
         r._states[t.id] = gametests.State(G(now))
-    for s in range(3 * step):
+    for s in range(1, 3 * step + 1):    # `now` has been
         for t in r.due(now + s):
             ran[t.id].append(s)
             r._states[t.id].take(G(now + s))
