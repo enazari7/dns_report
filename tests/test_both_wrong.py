@@ -68,6 +68,9 @@ def as_number(n):
     ids=("empty", "a field gone", "texts", "huge", "nan", "infinity"))
 def test_an_answer_that_is_wrong_leaves_this_servers_part(
         busy, monkeypatch, wrong):
+    # What cannot be read does not say which question to end over there: it
+    # ends by itself, and here not after 12 seconds each time.
+    monkeypatch.setattr(answer, "GONE_S", 3)
     says(busy, monkeypatch, of_pieces(wrong))
     for q, body in ASKED.items():
         anew(busy)

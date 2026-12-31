@@ -1,6 +1,6 @@
 name: CI
 
-# One job, about fifteen minutes. It installs exactly the versions a server
+# One job, about twenty minutes. It installs exactly the versions a server
 # gets (requirements.txt with constraints.txt), lints, runs the test suite
 # offline, checks the frontend scripts and translation catalog, runs the real
 # installer in a throwaway sandbox, also twice, paired with itself, opens the
@@ -46,7 +46,7 @@ jobs:
           ruff check --select F,E9 tools/installer_template.py
 
       - name: Tests
-        # Plain `pytest`, exactly as a contributor runs it, four files at a
+        # Plain `pytest`, exactly as a contributor runs it, six files at a
         # time. The suite blocks network access, so a pass here means the same
         # on any machine.
         run: bash .github/scripts/run-tests.sh

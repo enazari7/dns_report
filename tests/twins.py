@@ -10,6 +10,7 @@ one of the two only.
 from __future__ import annotations
 
 import csv
+import functools
 import io
 import json
 import pathlib
@@ -21,6 +22,7 @@ from types import SimpleNamespace
 import pytest
 
 from pair import change, from_header, pair, second_tree
+from smartdns_dash import auth
 from smartdns_dash.activity import store as log
 from smartdns_dash.config import load
 from smartdns_dash.ipnames import adapter
@@ -28,6 +30,7 @@ from smartdns_dash.state import AppState
 from smartdns_dash.store import Store
 
 WORD = "Made-up-Word-2026"
+hashed_once = functools.lru_cache(maxsize=None)(auth.hash_password)
 HOUR, DAY, BUCKET = 3600, 86400, 300
 LIST = """# @group racer
 racer.example.com
@@ -210,8 +213,10 @@ def three(steady_clock, quiet_names, deployment, tmp_path_factory, two):
             side.state.regroup()
             side.cfg.activity_enabled = True
             people = side.app.state.users
-            for role in ("viewer", "logs", "support"):
-                people.add(f"one-{role}", WORD, role)
+            with pytest.MonkeyPatch.context() as mp:
+                mp.setattr(auth, "hash_password", hashed_once)
+                for role in ("viewer", "logs", "support"):
+                    people.add(f"one-{role}", WORD, role)
             sign_in(side, "operator", deployment.password)
         two.now = int(time.time())
         yield two

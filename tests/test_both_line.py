@@ -1048,6 +1048,28 @@ def test_why_it_is_missing_does_not_say_where_it_is(busy, monkeypatch, raised,
     assert why in said["fa"] and "192.0.2.9" not in said["fa"]
 
 
+@pytest.mark.parametrize("what", (
+    "the answer from {url} (HTTP 429) is not signed", "{url} said nothing",
+    "no certificate for '{host}' at {host}:8099"))
+def test_whatever_went_wrong_does_not_say_where_it_is(busy, what):
+    link = peerapi.link_of(busy.a.cfg)
+    exc = PeerError(what.format(url=link.url(""), host=link.host))
+    said = busy.a.app.state.both.other._why(exc, 0.0, 8.0).msg
+    for text in (said["en"], said["fa"]):
+        assert link.host not in text and str(link.port) not in text
+    assert said["en"].startswith("It cannot be reached: ")
+
+
+def test_an_answer_that_nobody_signed_names_no_address(busy, monkeypatch):
+    """As from something in between, or a dashboard that is too busy."""
+    link = peerapi.link_of(busy.a.cfg)
+    monkeypatch.setattr(peerapi, "transport",
+                        lambda *a, **k: (429, {}, b"slow down"))
+    got = whole(busy.a, "traffic", {"hours": 6}, "missing")["both"]
+    assert "HTTP 429" in got["why"]["en"]
+    assert link.host not in json.dumps(got)
+
+
 def test_the_first_page_says_how_the_other_server_is(busy, line, monkeypatch):
     other = busy.a.app.state.both.other
     other.forget()
@@ -1110,3 +1132,27 @@ def test_a_server_that_keeps_nothing_the_same_says_how_it_is(busy,
     monkeypatch.setattr(busy.a.state, "same", None)
     how = the_pair(busy.a)["how"]
     assert how["parts"] == 0 and how["same"] is None
+
+
+def test_a_week_does_not_use_up_what_may_be_asked_in_a_minute(busy):
+    """Its pieces are small and ready together: they come together, and the
+    next questions do not have to wait."""
+    other = busy.a.app.state.both.other
+    before = other.requests
+    whole(busy.a, "usage-table", {"hours": 168})
+    assert other.requests - before <= 10
+
+
+def test_a_piece_is_not_kept_back_for_long():
+    it = answer.Reading()
+    it.put({"n": 1})
+    began = time.monotonic()
+    got = it.give(0, 5)
+    assert (got["pieces"], got["done"]) == ([{"n": 1}], False)
+    assert time.monotonic() - began < 2
+    # What is ready soon after it goes with it, and the end is not waited on.
+    more = threading.Timer(0.05, lambda: (it.put({"n": 2}), it.ends()))
+    more.start()
+    got = it.give(0, 5)
+    more.join()
+    assert (got["pieces"], got["done"]) == ([{"n": 1}, {"n": 2}], True)

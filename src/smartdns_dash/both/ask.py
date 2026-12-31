@@ -294,6 +294,10 @@ class Other:
         # Every account reads this: the reason, and not the address.
         why = re.sub(r"^(cannot reach \S+|the connection to \S+ broke): |"
                      r"^http\S+ |\[Errno -?\d+\] ", "", str(exc))
+        why = re.sub(r"https?://[^\s)]+", "the other server", why)
+        link = peerapi.link_of(self.state.cfg)
+        if link and link.host:
+            why = why.replace(link.host, "the other server")
         return NotAnswered("off", M(f"It cannot be reached: {why}",
                                     f"در دسترس نیست: {ltr(why)}"))
 

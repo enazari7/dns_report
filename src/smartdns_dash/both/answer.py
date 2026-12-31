@@ -54,6 +54,7 @@ PROTOCOL = 1
 GONE_S = 12                     # nobody has asked for more
 AT_ONCE = 8                     # readings for the other server
 AHEAD = 5                       # pieces that wait to be fetched
+GATHERS_S = 0.3                 # for more of them, once there is one
 MOST_GIVEN = 2_500_000          # characters of them in one answer, about
 WAIT_S = 2.0
 FIRST_S = 1.0
@@ -133,7 +134,9 @@ class Reading:
             self.cond.notify_all()
 
     def give(self, first: int, wait: float) -> dict:
-        """The pieces from `first` on. Those before it have arrived."""
+        """The pieces from `first` on. Those before it have arrived. What is
+        ready soon after the first one goes with it: a request for each would
+        use up what the other server may ask in a minute."""
         until = time.monotonic() + wait
         with self.cond:
             self.asked = time.monotonic()
@@ -145,6 +148,9 @@ class Reading:
                 if left <= 0:
                     break
                 self.cond.wait(left)
+            self.cond.wait_for(lambda: self.done or self._full()
+                               or self.cancelled, max(0, min(
+                                   GATHERS_S, until - time.monotonic())))
             self.asked = time.monotonic()
             got, size = [], 0
             for n in sorted(self.pieces):
