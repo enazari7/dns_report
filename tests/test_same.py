@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import pathlib
 import threading
 import time
@@ -20,6 +21,7 @@ from smartdns_dash import (
     auth,
     gametests,
     identity,
+    oplock,
     peerapi,
     same,
     sameparts,
@@ -476,6 +478,433 @@ def test_a_password_here_and_a_role_there_are_both_kept(both, asks):
         assert rows(side, "same:replaced") == []
 
 
+# --------------------------------------------------------------------------
+# what happens while the two talk, and answers that are lost
+# --------------------------------------------------------------------------
+
+def during_answer(both, monkeypatch, act=lambda: None, lose=False) -> None:
+    """`act` when the other server has answered the next talk, and this one
+    has not got it yet. `lose`: it never gets it."""
+    net, done = both.net, []
+
+    def line(method, url, *rest):
+        got = net(method, url, *rest)
+        done.append(url)
+        if url.endswith("/sealed") and len(done) == 2:
+            act()
+            if lose:
+                raise peermod.PeerError("the line is cut")
+        return got
+    monkeypatch.setattr(peerapi, "transport", line)
+
+
+def again(*sides) -> None:
+    for side in sides:
+        side.same._next = 0
+        beat(side)
+
+
+def test_what_changes_during_a_talk_is_told_in_the_next(both, monkeypatch):
+    fill(both.a)
+    tick(both, *PARTS, how="here")
+    CHANGES["groups"](both.a, 0)
+    during_answer(both, monkeypatch,
+                  lambda: both.a.people.do("remove", "anna"))
+    beat(both.a)
+    monkeypatch.setattr(peerapi, "transport", both.net)
+    assert "anna" in both.b.people.all()
+    assert both.a.same._new(both.a.same.data())
+    both.a.same.changed = True
+    beat(both.a)
+    assert "anna" not in both.b.people.all()
+    agree(both)
+
+
+def test_what_changes_again_during_a_talk_is_not_taken_for_agreed(
+        both, monkeypatch):
+    """The other server has the first change, and not the second."""
+    fill(both.a)
+    tick(both, *PARTS, how="here")
+    both.a.people.do("password", "anna", "the first new password")
+    during_answer(both, monkeypatch, lambda: both.a.people.do(
+        "password", "anna", "the second new password"))
+    beat(both.a)
+    monkeypatch.setattr(peerapi, "transport", both.net)
+    assert signs_in(both.b, "anna", "the first new password")
+    assert both.a.same._new(both.a.same.data())
+    # And what they have in common is the first one, not the one before it.
+    time.sleep(APART)
+    both.b.people.do("role", "anna", role="viewer")
+    again(both.b, both.a)
+    agree(both)
+    for side in (both.a, both.b):
+        assert signs_in(side, "anna", "the second new password")
+        assert side.people.all()["anna"]["role"] == "viewer"
+        assert rows(side, "same:replaced") == []
+
+
+def test_unticked_during_a_talk_is_told_in_the_next(both, monkeypatch):
+    fill(both.a)
+    tick(both, *PARTS, how="here")
+    CHANGES["decisions"](both.a, 0)
+    where = dict(both.net.at)
+
+    def off() -> None:              # and it cannot say so at once
+        both.net.at.clear()
+        both.a.same.switch_off("groups", "admin")
+        both.net.at.update(where)
+    during_answer(both, monkeypatch, off)
+    beat(both.a)
+    monkeypatch.setattr(peerapi, "transport", both.net)
+    assert states(both.a)["groups"] == "off" != states(both.b)["groups"]
+    assert both.a.same._new(both.a.same.data())
+    again(both.a)
+    assert states(both.b)["groups"] == "off"
+
+
+def test_a_change_on_top_of_the_other_ones_gives_way_to_nothing(both,
+                                                                 monkeypatch):
+    """B has A's change and changes it once more; that B has it, A does not
+    know yet. Nothing was changed at the same time."""
+    fill(both.a)
+    tick(both, *PARTS, how="here")
+    CHANGES["groups"](both.a, 0)
+    during_answer(both, monkeypatch, lose=True)
+    beat(both.a)
+    monkeypatch.setattr(peerapi, "transport", both.net)
+    time.sleep(APART)
+    CHANGES["groups"](both.b, 1)
+    again(both.b, both.a)
+    agree(both)
+    assert values(both.a, "groups")["group/clash"]["kind"] == "download"
+    for side in (both.a, both.b):
+        assert rows(side, "same:replaced") == []
+
+
+@pytest.mark.parametrize("lost", [True, False])
+def test_an_account_removed_during_a_talk_does_not_come_back(
+        both, monkeypatch, lost):
+    """Removed on one, and changed on the other before it has heard of it."""
+    fill(both.a)
+    tick(both, *PARTS, how="here")
+    if lost:                        # B says so, and A never hears it
+        both.b.people.do("remove", "anna")
+        gone, other = both.b, both.a
+    else:                           # A does, when B has answered already
+        gone, other = both.a, both.b
+    CHANGES["groups"](both.a, 0)
+    during_answer(both, monkeypatch, lose=lost, act=(
+        (lambda: None) if lost else
+        lambda: both.a.people.do("remove", "anna")))
+    beat(both.a)
+    monkeypatch.setattr(peerapi, "transport", both.net)
+    assert "anna" not in gone.people.all() and "anna" in other.people.all()
+    time.sleep(APART)
+    other.people.do("password", "anna", "another long password")
+    again(other, gone, other)
+    for side in (both.a, both.b):
+        assert "anna" not in side.people.all()
+        assert len(rows(side, "same:replaced")) == 1
+    agree(both)
+
+
+def test_what_was_switched_off_stays_so_whatever_was_agreed_before(both):
+    """What the two last had in common is always the last that both had."""
+    fill(both.a)
+    tick(both, *PARTS, how="here")
+    both.a.people.do("disable", "anna")
+    beat(both.a)
+    time.sleep(APART)
+    both.b.people.do("enable", "anna")
+    CHANGES["groups"](both.a, 0)
+    beat(both.a, both.b)            # A asks first, B has the later one
+    assert both.a.people.all()["anna"]["disabled"] is False
+    where = dict(both.net.at)
+    both.net.at.clear()
+    time.sleep(APART)
+    both.b.people.do("disable", "anna")
+    beat(both.b)
+    time.sleep(APART)
+    both.a.people.do("password", "anna", "another long password")
+    beat(both.a)
+    both.net.at.update(where)
+    again(both.a, both.b)
+    for side in (both.a, both.b):
+        assert side.people.all()["anna"]["disabled"] is True
+        assert signs_in(side, "anna", "another long password")
+
+
+@pytest.mark.parametrize("asks", ["a", "b"])
+def test_an_account_out_of_two_changes_survives_a_lost_answer(
+        both, monkeypatch, asks):
+    fill(both.a)
+    tick(both, *PARTS, how="here")
+    where = dict(both.net.at)
+    both.net.at.clear()
+    both.a.people.do("password", "anna", "another long password")
+    beat(both.a)
+    time.sleep(APART)
+    both.b.people.do("role", "anna", role="viewer")
+    beat(both.b)
+    both.net.at.update(where)
+    one = getattr(both, asks)
+    one.same._next = 0
+    during_answer(both, monkeypatch, lose=True)
+    beat(one)
+    monkeypatch.setattr(peerapi, "transport", both.net)
+    again(both.a, both.b, both.a)
+    agree(both)
+    for side in (both.a, both.b):
+        assert signs_in(side, "anna", "another long password")
+        assert side.people.all()["anna"]["role"] == "viewer"
+        assert rows(side, "same:replaced") == []
+
+
+def test_an_account_that_was_not_written_yet_is_not_lost_with_the_process(
+        both, monkeypatch):
+    """Put together out of two changes while an update runs here, the answer
+    cut off, and then the dashboard starts again."""
+    fill(both.a)
+    tick(both, *PARTS, how="here")
+    where = dict(both.net.at)
+    both.net.at.clear()
+    both.a.people.do("password", "anna", "another long password")
+    beat(both.a)
+    time.sleep(APART)
+    both.b.people.do("role", "anna", role="viewer")
+    beat(both.b)
+    both.net.at.update(where)
+    both.b.same._next = 0
+    during_answer(both, monkeypatch, lose=True)
+    with oplock.held("update"):
+        beat(both.b)                    # A has put it together
+    monkeypatch.setattr(peerapi, "transport", both.net)
+    assert both.a.same._give
+    assert both.a.people.all()["anna"]["role"] == "operator"
+    restart(both.a)
+    again(both.a, both.b, both.a)
+    agree(both)
+    for side in (both.a, both.b):
+        assert signs_in(side, "anna", "another long password")
+        assert side.people.all()["anna"]["role"] == "viewer"
+        assert rows(side, "same:replaced") == []
+
+
+def test_the_later_of_two_common_states_counts(both, monkeypatch):
+    """B's last answer was lost: what it knows the two to have had in common
+    is older than what A knows."""
+    fill(both.a)
+    tick(both, *PARTS, how="here")
+    both.b.people.do("disable", "anna")
+    during_answer(both, monkeypatch, lose=True)
+    beat(both.b)                        # A has it, and B does not know that
+    monkeypatch.setattr(peerapi, "transport", both.net)
+    assert both.a.people.all()["anna"]["disabled"] is True
+    time.sleep(APART)
+    both.b.people.do("enable", "anna")
+    time.sleep(APART)
+    both.a.people.do("password", "anna", "another long password")
+    again(both.a, both.b)
+    agree(both)
+    for side in (both.a, both.b):
+        assert side.people.all()["anna"]["disabled"] is False
+        assert signs_in(side, "anna", "another long password")
+
+
+@pytest.mark.parametrize("merged", [False, True])
+def test_a_change_here_before_what_came_was_written(both, monkeypatch,
+                                                    merged):
+    """An update holds the lock while a new password arrives, and somebody
+    changes the role here in that moment. `merged`: this server had changed
+    the account already."""
+    fill(both.a)
+    tick(both, *PARTS, how="here")
+    where = dict(both.net.at)
+    both.net.at.clear()
+    if merged:
+        both.b.people.do("disable", "anna")
+        beat(both.b)
+        time.sleep(APART)
+    both.a.people.do("password", "anna", "another long password")
+    beat(both.a)
+    both.net.at.update(where)
+    with oplock.held("update"):
+        again(both.a)
+        assert not signs_in(both.b, "anna", "another long password")
+        time.sleep(APART)
+        both.b.people.do("role", "anna", role="viewer")
+        again(both.b)
+    again(both.a, both.b, both.a, both.b)
+    agree(both)
+    for side in (both.a, both.b):
+        assert signs_in(side, "anna", "another long password")
+        assert side.people.all()["anna"]["role"] == "viewer"
+        assert side.people.all()["anna"]["disabled"] is merged
+        assert rows(side, "same:replaced") == []
+
+
+def test_an_account_made_on_both_is_off_if_one_has_switched_it_off(both):
+    """Nothing says what the two had in common: rather too strict."""
+    tick(both, "accounts")
+    where = dict(both.net.at)
+    both.net.at.clear()
+    both.a.people.do("add", "zoe", "a long enough password", "viewer")
+    both.a.people.do("disable", "zoe")
+    beat(both.a)
+    time.sleep(APART)
+    both.b.people.do("add", "zoe", "another long password", "viewer")
+    beat(both.b)
+    both.net.at.update(where)
+    again(both.a, both.b, both.a)
+    agree(both, "accounts")
+    assert both.a.people.all()["zoe"]["disabled"] is True
+
+
+def test_what_gave_way_is_told_although_the_line_was_cut(both, monkeypatch):
+    fill(both.a)
+    tick(both, *PARTS, how="here")
+    where = dict(both.net.at)
+    both.net.at.clear()
+    for n, side in enumerate((both.a, both.b)):
+        CHANGES["groups"](side, n)
+        beat(side)
+        time.sleep(APART)
+    both.net.at.update(where)
+    both.a.same._next = 0
+    during_answer(both, monkeypatch, lose=True)
+    beat(both.a)
+    monkeypatch.setattr(peerapi, "transport", both.net)
+    again(both.b, both.a)
+    for side in (both.a, both.b):
+        assert len(rows(side, "same:replaced")) == 1
+        assert not side.same._new(side.same.data())
+
+
+def test_a_thing_that_is_ahead_there_and_not_written_waits(both):
+    """The row comes without its value: that is not `removed`."""
+    fill(both.a)
+    tick(both, *PARTS, how="here")
+    b = both.b.same
+    d, was = b.data(), values(both.b, "accounts")
+    row = dict(d["things"]["accounts/user/anna"])
+    back = b.hear({"what": "things", "id": d["other"], "now": time.time(),
+                   "offset": 0, "allow": [], "ticks": {}, "lost": [],
+                   "things": {"accounts/user/anna": [
+                       time.time() + 5, d["other"], "eve", [0.0, "", None, None, None]]}})
+    assert "error" not in back
+    assert b.data()["things"]["accounts/user/anna"] == row
+    beat(both.b)
+    assert values(both.b, "accounts") == was
+
+
+def test_a_limit_that_was_left_out_a_moment_ago_is_not_taken(both):
+    """The other server has said its own before it heard of that."""
+    tick(both, "limits", how="here", skip=["limits/warn-after"])
+    b = both.b.same
+    d, was = b.data(), values(both.b, "limits")
+    b.hear({"what": "things", "id": d["other"], "now": time.time(),
+            "offset": 0, "allow": [], "ticks": {}, "lost": [],
+            "things": {"limits/warn-after": [
+                time.time() + 5, d["other"], "eve", [0.0, "", None, None, None],
+                {"warn_after": "44"}]}})
+    restart(both.b)
+    assert values(both.b, "limits") == was
+
+
+def test_after_a_talk_with_changes_there_is_silence(both, monkeypatch):
+    """Both know that the other one has it, so nothing more is said."""
+    fill(both.a)
+    tick(both, *PARTS, how="here")
+    for side, n in ((both.a, 0), (both.b, 1), (both.a, 2)):
+        CHANGES["groups"](side, n)
+        beat(side)
+        beat(both.a, both.b)
+        assert not both.a.same._new(both.a.same.data())
+        assert not both.b.same._new(both.b.same.data())
+    # Not even about something that the other one, a version before, does
+    # not know.
+    limits = both.b.same.parts["limits"]
+    monkeypatch.setattr(limits, "knows", lambda key: key != "warn-after")
+    monkeypatch.setattr(limits, "read", lambda _read=limits.read: {
+        k: v for k, v in _read().items() if k != "warn-after"})
+    beat(both.b, both.a)
+    CHANGES["limits"](both.a, 1)
+    beat(both.a)
+    assert not both.a.same._new(both.a.same.data())
+
+
+# --------------------------------------------------------------------------
+# a later version there, and a server that takes no part
+# --------------------------------------------------------------------------
+
+def test_what_a_later_version_has_more_is_left_alone(both):
+    fill(both.a)
+    tick(both, *PARTS, how="here")
+    b = both.b.same
+    with b._lock, b.file.changing() as d:
+        said = json.loads(json.dumps(b._say(d)))
+    new = [time.time() + 1, said["id"], "x", [0.0, "", None, None, None], {"a": "1"}]
+    said["things"].update({"limits/of-a-later-version": new,
+                           "nothing/known": new})
+    said["ticks"]["part:nothing"] = said["ticks"][
+        "skip:limits/of-a-later-version"] = {
+            "yes": True, "at": time.time() + 1, "on": said["id"], "by": "x"}
+    assert "error" not in both.a.same.hear({"what": "things", **said})
+    r = both.a.client.get("/api/same")
+    assert r.status_code == 200 and "later-version" not in r.text
+    CHANGES["groups"](both.a, 1)
+    beat(both.a, both.b)
+    agree(both)
+    assert set(states(both.a).values()) == {"same"}
+
+
+def test_a_server_that_takes_no_part_gives_nothing_and_takes_nothing(both):
+    telegram(both.a, token=BOT, chat=GROUP)
+    r = both.a.client.post("/api/settings/peer/same", headers=both.a.h,
+                           json={"accept": False})
+    assert r.status_code == 200 and r.json()["accepts"] is False, r.text
+    assert rows(both.a, "settings:peer-same")[0]["target"] == "no"
+    before = {p: values(both.a, p) for p in PARTS}
+    r = both.b.client.post("/api/same/look", headers=both.b.h,
+                           json={"parts": list(PARTS)})
+    assert r.status_code == 502 or r.status_code == 400
+    assert "ALPHA does not let" in r.text and BOT not in r.text
+    # Asked past the page, by a server that has the secret of the pair.
+    link = peerapi.link_of(both.b.cfg)
+    back = sealed.ask(link, {"what": "look", "parts": list(PARTS)})
+    assert set(back) == {"error"}
+    # Nor does it ask by itself, also with something ticked before.
+    both.a.client.post("/api/settings/peer/same", headers=both.a.h,
+                       json={"accept": True})
+    tick(both, "groups")
+    both.a.client.post("/api/settings/peer/same", headers=both.a.h,
+                       json={"accept": False})
+    was = values(both.b, "groups")
+    CHANGES["groups"](both.a, 0)
+    both.a.same._next = 0
+    assert not both.a.same.due()
+    beat(both.a)
+    assert values(both.b, "groups") == was
+    CHANGES["groups"](both.b, 1)
+    beat(both.b)
+    assert values(both.a, "groups")["group/clash"]["kind"] == "game"
+    assert both.a.client.get("/api/same").json()["not_now"]
+    # And back.
+    both.a.client.post("/api/settings/peer/same", headers=both.a.h,
+                       json={"accept": True})
+    again(both.b, both.a)
+    agree(both, "groups")
+    assert values(both.a, "accounts") == before["accounts"]
+
+
+def test_who_is_read_for_a_comparison_has_it_in_its_audit_log(both):
+    assert both.b.client.post("/api/same/look", headers=both.b.h, json={
+        "parts": ["accounts", "telegram"]}).status_code == 200
+    [row] = [r for r in rows(both.a, "same:look")
+             if r["actor"] == "peer:BRAVO"]
+    assert row["target"] == "accounts, telegram"
+
+
 def test_two_admins_at_once_on_both(both):
     """Many changes on each, while both talk all the time."""
     fill(both.a)
@@ -666,6 +1095,43 @@ def test_a_line_cut_during_the_first_choice_leaves_it_unmade(both,
     assert [values(s, p) for s in (both.a, both.b) for p in PARTS] == was
 
 
+def test_a_choice_that_ends_with_the_process_wipes_nothing(both,
+                                                          monkeypatch):
+    """Take the empty side's, and the dashboard is killed before the other
+    server has heard of it."""
+    fill(both.a)
+    was = {p: values(both.a, p) for p in PARTS}
+    look = both.a.client.post("/api/same/look", headers=both.a.h,
+                              json={"parts": list(PARTS)}).json()
+
+    class Killed(BaseException):
+        pass
+
+    def killed(by=None):
+        raise Killed
+    with monkeypatch.context() as m, pytest.raises(Killed):
+        m.setattr(both.a.same, "talk", killed)
+        both.a.same.choose(look["token"], dict.fromkeys(PARTS, "there"), [],
+                           "admin")
+    restart(both.a)
+    again(both.a, both.b, both.a, both.b)
+    agree(both)
+    for p in ("groups", "accounts", "decisions", "tests"):
+        assert was[p].items() <= values(both.a, p).items()
+
+
+def test_an_old_word_does_not_untick(both):
+    tick(both, "groups")
+    old = {"what": "things", **json.loads(json.dumps(
+        both.b.same._say(both.b.same.data())))}
+    both.b.client.post("/api/same/off", headers=both.b.h,
+                       json={"part": "groups"})
+    beat(both.b)
+    assert states(both.a)["groups"] == "off"
+    both.a.same.hear(old)
+    assert states(both.a)["groups"] == "off"
+
+
 def test_an_older_dashboard_on_the_other_side(both, monkeypatch):
     monkeypatch.setattr(peerapi, "transport", lambda *a: (
         404, {}, b'{"detail":"Not Found"}'))
@@ -836,6 +1302,39 @@ def test_a_config_that_was_put_back_waits_for_a_decision(both):
     assert load(str(both.a.path)).alerts_warn_after == 33
 
 
+def test_accounts_of_a_config_that_was_put_back_stay_as_they_are_now(both):
+    """The old password of an account in [auth] does not come back."""
+    tick(both, "accounts")
+    old = both.b.path.read_text()
+    both.a.people.do("password", "viewer", "a new viewer password")
+    beat(both.a, both.b)
+    assert signs_in(both.b, "viewer", "a new viewer password")
+    both.b.path.write_text(old)
+    os.utime(both.b.path, (1, 1))
+    restart(both.b)
+    assert not signs_in(both.b, "viewer", "a new viewer password")
+    again(both.b, both.a, both.b)
+    for side in (both.a, both.b):
+        assert signs_in(side, "viewer", "a new viewer password")
+
+
+def test_two_that_say_they_are_the_same_server_exchange_nothing(both):
+    fill(both.a)
+    tick(both, *PARTS, how="here")
+    was = values(both.b, "groups")
+    b = both.b.same
+    said = {"what": "things", **both.a.same._say(both.a.same.data())}
+    back = b.hear({**said, "id": b.data()["id"]})
+    assert "one of the two is a copy" in back["error"]["en"]
+    assert values(both.b, "groups") == was
+
+
+def test_with_another_pairing_nothing_is_ticked_from_the_first_moment(both):
+    tick(both, *PARTS)
+    both.b.cfg.peer_api_secret = "ab" * 32
+    assert set(states(both.b).values()) == {"off"}
+
+
 def test_a_clone_sends_and_takes_nothing(both, monkeypatch):
     fill(both.a)
     tick(both, *PARTS, how="here")
@@ -862,6 +1361,7 @@ def test_a_new_identity_and_an_ended_pairing_end_it(both):
     both.a.client.post("/api/settings/peer/unpair", headers=both.a.h)
     assert both.a.client.get("/api/same").json()["paired"] is False
     CHANGES["groups"](both.a, 0)
+    both.a.same._next = 0
     assert not both.a.same.due()
     # Paired anew with another secret: nothing is ticked on either.
     both.b.client.post("/api/settings/peer/unpair", headers=both.b.h)
@@ -914,9 +1414,63 @@ def test_a_limit_never_deletes_the_log_of_the_other_server(both,
     row = next(p for p in both.b.same.view()["parts"] if p["id"] == "limits")
     assert row["state"] == "differs" and "40 days" in row["apart"][0]["why"][
         "en"]
-    # And what is refused there stays as it is here.
+    # And what is refused there stays as it is here, without more talk of it.
     beat(both.b, both.a)
     assert both.a.cfg.activity_keep_days == 10
+    for side in (both.a, both.b):
+        assert not side.same._new(side.same.data())
+        assert not side.same._missing(side.same.data())
+
+
+def test_after_a_refused_limit_a_later_one_is_asked_for_until_it_is_written(
+        both, monkeypatch):
+    fill(both.a)
+    tick(both, *PARTS, how="here")
+    with monkeypatch.context() as m:
+        m.setattr(both.b.same.parts["limits"], "_deletes", lambda new: 40)
+        limit(both.a, "activity", hot_days=5, keep_days=10)
+        beat(both.a)
+    time.sleep(APART)
+    limit(both.a, "activity", hot_days=5, keep_days=11)
+    with oplock.held("update"):
+        beat(both.a)
+    assert load(str(both.b.path)).activity_keep_days not in (10, 11)
+    assert both.b.same._missing(both.b.same.data())
+    again(both.b)
+    assert load(str(both.b.path)).activity_keep_days == 11
+
+
+def test_a_limit_left_out_during_a_talk_does_not_come_with_the_answer(
+        both, monkeypatch):
+    fill(both.a)
+    tick(both, *PARTS, how="here")
+    mine = both.a.cfg.alerts_warn_after
+    limit(both.b, "alerts", warn_after=mine + 5)
+    where = dict(both.net.at)
+
+    def out() -> None:              # and it cannot say so at once
+        both.net.at.clear()
+        both.a.same.leave_out("limits/warn-after", True, "", "admin")
+        both.net.at.update(where)
+    during_answer(both, monkeypatch, out)
+    both.a.same.talk()
+    monkeypatch.setattr(peerapi, "transport", both.net)
+    again(both.a, both.b)
+    assert load(str(both.a.path)).alerts_warn_after == mine
+    assert load(str(both.b.path)).alerts_warn_after == mine + 5
+
+
+def test_new_limits_wait_for_a_change_of_both_lists_and_come_then(both):
+    tick(both, "limits", how="here")
+    both.b.state.turns.job.begin("both", False, "x", "admin")
+    limit(both.a, "alerts", warn_after=9)
+    beat(both.a)
+    assert values(both.b, "limits")["warn-after"] != values(
+        both.a, "limits")["warn-after"]
+    both.b.state.turns.job.end(True)
+    again(both.b, both.a)
+    agree(both, "limits")
+    assert states(both.b)["limits"] == "same"
 
 
 def test_new_limits_wait_until_nothing_else_is_going_on(both):
@@ -1032,7 +1586,13 @@ def test_odd_input_is_refused(both):
                          "allow": [], "ticks": {}, "things": {}},
     {"what": "look", "parts": 5}, {"what": "?"}, {},
     {"what": "things", "id": "x", "now": 1, "allow": [], "ticks": {},
-     "things": {"groups/group/clash": [float("nan"), "x", "y", {}]}}])
+     "things": {"groups/group/clash": [float("nan"), "x", "y",
+                                       [0, "", None, None, None], {}]}},
+    {"what": "things", "id": "x", "now": 1, "allow": [], "things": {},
+     "ticks": {"skip:limits/restarts": {
+         "yes": True, "at": float("inf"), "on": "x", "by": "y"}}},
+    {"what": "things", "id": "x", "now": float("inf"), "allow": [],
+     "ticks": {}, "things": {}}])
 def test_what_is_not_usable_changes_nothing(both, bad):
     tick(both, "groups")
     was = values(both.b, "groups")
@@ -1069,7 +1629,7 @@ def test_a_value_that_cannot_be_is_not_taken(both, key, value):
     back = b.hear({"what": "things", "id": d["other"], "now": time.time(),
                    "offset": 0, "allow": [], "ticks": {},
                    "things": {key: [time.time() + 5, d["other"], "eve",
-                                    value]}})
+                                    [0.0, "", None, None, None], value]}})
     assert "error" not in back
     assert {p: values(both.b, p) for p in PARTS} == before
     assert both.b.path.read_text() == text
@@ -1165,6 +1725,46 @@ def test_topics_asked_for_on_both_at_once_are_made_once(both, telegram_api):
     assert len(got) == 2
     assert len(telegram_api.groups[telegram_api.GROUP]["made"]) == 2
     agree(both, "telegram")
+
+
+@pytest.mark.parametrize("ticked", [True, False])
+def test_topics_asked_for_twice_on_one_server_are_made_once(
+        both, telegram_api, ticked):
+    telegram(both.a, token=telegram_api.token, chat=telegram_api.GROUP)
+    if ticked:
+        tick(both, "telegram", how="here")
+    telegram_api.groups[telegram_api.GROUP]["slow"] = 0.3
+    presses = [threading.Thread(target=make, args=(both.a,))
+               for _ in range(3)]
+    for t in presses:
+        t.start()
+    for t in presses:
+        t.join(60)
+    made = telegram_api.groups[telegram_api.GROUP]["made"]
+    assert len(made) == len(set(made)) > 0
+
+
+def test_no_topic_is_made_that_could_not_be_kept(both, telegram_api):
+    """An update runs: nothing is made at Telegram either."""
+    telegram(both.a, token=telegram_api.token, chat=telegram_api.GROUP)
+    with oplock.held("update"):
+        r = both.a.client.post("/api/settings/telegram/topics",
+                               headers=both.a.h, json={"rows": ["critical"]})
+    assert r.status_code in (400, 409), r.text
+    assert telegram_api.groups[telegram_api.GROUP].get("made", []) == []
+
+
+def test_a_topic_that_was_made_and_not_kept_says_its_number(both,
+                                                            telegram_api):
+    telegram(both.a, token=telegram_api.token, chat=telegram_api.GROUP)
+    bot = both.a.state.telegram
+
+    def full(what):
+        raise settings.SettingsError("The disk is full.", "دیسک پر است.")
+    made = bot.topics(["critical", "games"], full)
+    assert [m["ok"] for m in made] == [False]
+    assert str(made[0]["topic"]) in made[0]["why"]["en"]
+    assert "disk is full" in made[0]["why"]["en"]
 
 
 def test_no_topics_while_the_other_one_cannot_be_asked(both, telegram_api):

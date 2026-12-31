@@ -728,6 +728,7 @@ class MadeUpTelegram:
             if not group.get("may_make", True):
                 return self.no(400, "Bad Request: not enough rights to "
                                "create a topic")
+            time.sleep(group.get("slow", 0))
             topic = max(group["topics"], default=1) + 10
             group["topics"].add(topic)
             group.setdefault("made", []).append(body["name"])

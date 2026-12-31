@@ -413,6 +413,7 @@ READS_FIELDS = {
     "/api/same/settle": {"key": TEXT, "whose": TEXT},
     "/api/same/put-back": {"id": TEXT},
     "/api/settings/peer/updates": {"accept": YES},
+    "/api/settings/peer/same": {"accept": YES},
     "/api/peer/update": {"version": TEXT},
     "/api/settings/telegram/test": {"row": TEXT},
     "/api/settings/telegram/topics": {"rows": LIST},

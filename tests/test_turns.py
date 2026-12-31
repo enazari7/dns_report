@@ -369,6 +369,87 @@ def test_a_turn_ends_by_itself_and_is_given_back_only_by_its_owner(
 # a server that cannot be asked
 # --------------------------------------------------------------------------
 
+def running(both, monkeypatch, wait_for):
+    """BRAVO changes both, and waits for three minutes that take longer."""
+    monkeypatch.setattr(turns, "WAIT_S", 5.0)
+    out: list[dict] = []
+    t = threading.Thread(target=lambda: out.append(apply_both(both.b)))
+    t.start()
+    job = both.b.state.turns.job
+    wait_for(lambda: job.reached("wait-there"))
+    return t, job
+
+
+def let_it_end(monkeypatch, t, job, wait_for) -> None:
+    monkeypatch.setattr(turns, "WAIT_S", WAIT)
+    t.join(30)
+    wait_for(lambda: not job.data["running"])
+
+
+def test_nothing_short_takes_the_turn_from_what_is_running(
+        both, monkeypatch, wait_for):
+    """Topics are made one after the other for the pair, too."""
+    t, job = running(both, monkeypatch, wait_for)
+    mine = dict(both.b.state.turns._turn)
+    with pytest.raises(turns.Stopped, match="already running"), \
+            both.b.state.turns.alone():
+        pytest.fail("two at once")
+    assert both.b.state.turns._turn["token"] == mine["token"]
+    assert both.a.state.turns.blocked()
+    let_it_end(monkeypatch, t, job, wait_for)
+    assert [w for w, _ in both.ran()] == ["a", "b"]
+
+
+def test_whoever_waits_knows_it_also_after_a_start(both, monkeypatch,
+                                                   wait_for):
+    t, job = running(both, monkeypatch, wait_for)
+    fresh = turns.Turns(both.a.state)       # as at the start
+    assert fresh.blocked()
+    both.a.state.turns._turn = None         # forgotten altogether
+    wait_for(lambda: both.a.state.turns.blocked())
+    let_it_end(monkeypatch, t, job, wait_for)
+    assert not both.a.state.turns.blocked()
+    assert not turns.Turns(both.a.state).blocked()
+
+
+def test_a_job_that_has_lost_its_turn_changes_nothing_more(
+        both, monkeypatch, wait_for):
+    t, job = running(both, monkeypatch, wait_for)
+    was = both.b.domains.read_bytes()
+    both.b.state.turns._turn = {"here": False, "token": "x", "sure": True,
+                                "until": time.monotonic() + 60}
+    let_it_end(monkeypatch, t, job, wait_for)
+    assert job.data["ok"] is False
+    assert both.b.domains.read_bytes() == was
+    assert [w for w, _ in both.ran()] == ["a"]
+
+
+def test_a_forgotten_turn_does_not_come_back_into_a_change_here(both):
+    hear, state = both.a.state.turns.hear, both.a.state
+    with state.write_lock:
+        got = hear({"do": "look", "token": "t"})
+        assert got["ok"] is False and "ALPHA" in got["busy"]["en"]
+        assert not state.turns.blocked()
+    assert hear({"do": "look", "token": "t"})["ok"]
+    assert state.turns.blocked()
+
+
+def test_a_question_that_comes_after_the_end_takes_no_turn(both):
+    hear = both.a.state.turns.hear
+    assert hear({"do": "ask", "token": "t"})["ok"]
+    assert hear({"do": "done", "token": "t"})["ok"]
+    assert hear({"do": "look", "token": "t"})["ok"]
+    assert not both.a.state.turns.blocked()
+
+
+@pytest.mark.parametrize("kept", [
+    "", "[]", "{", '{"token": "x"}', '{"token": "x", "until": 1}',
+    '{"token": "x", "until": 1e300}', '{"token": "x", "until": "soon"}'])
+def test_a_kept_turn_that_says_nothing_blocks_nothing(both, kept):
+    pathlib.Path(both.a.state.turns._turn_path).write_text(kept)
+    assert not turns.Turns(both.a.state).blocked()
+
+
 def older(both, monkeypatch) -> None:
     """ALPHA runs a version that knows no turns."""
     net = both.net
@@ -424,6 +505,43 @@ def test_a_line_that_is_gone_during_the_wait(both, monkeypatch):
     r = apply_both(both.b)
     assert r["ok"] is False and [w for w, _ in both.ran()] == ["a"]
     assert both.b.state.last_peer_diff["split"]
+
+
+def test_services_that_restart_again_and_again_end_the_wait(both,
+                                                            monkeypatch):
+    """Each restart begins the three minutes anew, but not for ever."""
+    monkeypatch.setattr(turns, "MOST_S", 0.5)
+    monkeypatch.setattr(turns, "LOOK_S", 0.02)
+    asked = []
+
+    def ago(self):
+        if self.cfg.display_name != "ALPHA" or not both.ran():
+            return 1e6
+        asked.append(1)
+        return 0.0 if len(asked) < 200 else 1e6
+    monkeypatch.setattr(turns.Turns, "restarted_ago", ago)
+    r = apply_both(both.b)
+    assert r["ok"] is False and [w for w, _ in both.ran()] == ["a"]
+    assert "again and again" in r["error"]["en"]
+
+
+def test_a_line_that_is_gone_later_in_the_wait(both, monkeypatch):
+    """DNS there has answered already, and then nothing is heard any more: a
+    moment is waited for, not for ever, and this one is left alone."""
+    monkeypatch.setattr(turns, "LOST_S", 0.2)
+    net, job, cut = both.net, both.b.state.turns.job, []
+
+    def line(method, url, *rest):
+        if url.endswith("/turn") and job.reached("wait-there") \
+                and len(cut) < 100:
+            cut.append(1)
+            raise peermod.PeerError("the line is cut")
+        return net(method, url, *rest)
+    monkeypatch.setattr(peerapi, "transport", line)
+    monkeypatch.setattr(turns, "LOOK_S", 0.02)
+    r = apply_both(both.b)
+    assert r["ok"] is False and [w for w, _ in both.ran()] == ["a"]
+    assert "does not answer any more" in r["error"]["en"]
 
 
 # --------------------------------------------------------------------------

@@ -233,6 +233,8 @@ class Config:
     peer_added_allow: str = ""
     # May the paired server start this dashboard's own update (peerupdate.py)?
     peer_accept_updates: bool = True
+    # May settings be kept the same with the paired server (same.py)?
+    peer_accept_same: bool = True
 
     # [poll]
     log_ms: int = 1000
@@ -714,6 +716,7 @@ def load(path: str | None = None) -> Config:
     c.peer_paired_at = g("peer", "paired_at", "")
     c.peer_added_allow = g("peer", "added_allow", "")
     c.peer_accept_updates = gb("peer", "accept_updates", True)
+    c.peer_accept_same = gb("peer", "accept_same", True)
 
     c.log_ms = gi("poll", "log_ms", c.log_ms)
     c.grepq_ms = gi("poll", "grepq_ms", c.grepq_ms)

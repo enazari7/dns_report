@@ -1128,6 +1128,7 @@ smartdns-dashboard/
 │   ├── pair.py                 two whole dashboards in one test, paired
 │   ├── test_same.py            the same settings on both: both ways, both at once,
 │   │                           deleted, off for a week, clocks, backups, the last admin
+│   ├── test_same_random.py     the same with random changes, cut lines and restarts
 │   ├── test_sealed.py          what goes between them cannot be read on the line
 │   ├── test_turns.py           the two servers never restart DNS at the same time
 │   ├── test_peerupdate.py      updating the other dashboard, and its refusals

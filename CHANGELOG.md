@@ -11,13 +11,14 @@ Two servers that know the same, and a tidy Telegram card. How it works is in
 
 **Upgrading:** from the Settings panel, or with `smartdns-dashboard update`; each of the two on its own this once. Nothing
 changes in the configuration of dnsdist, unbound or sniproxy, or in the domain list, and there is no new port. Nothing is the same
-on both until an admin ticks it. One new key has a default: `accept_updates` (yes) in `[peer]`. Going back to 1.18.0
+on both until an admin ticks it. Two new keys have a default: `accept_updates` and `accept_same` (yes) in `[peer]`. Going back to 1.18.0
 works with the same files.
 
 ### Added
 - **Same on both servers**, in Settings → The other server: groups, accounts, decisions, game tests, Telegram, the user
   system and limits, each with a tick. A change on either of two paired servers is on the other within seconds. The first time it shows what is here,
   what is there and what would come out. The later change wins, for one thing at a time, and what gave way can be put back.
+  Either server can tick a part; one that should take no part has a switch for that.
 - What is secret (password hashes, tokens) is encrypted between the two, also over plain HTTP.
 - **Domains** says when the lists of the two servers differ, and has a button that makes them the same.
 - **Updating the other dashboard** from this one, to the version that runs here. It can be refused.

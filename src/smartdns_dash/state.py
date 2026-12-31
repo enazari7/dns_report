@@ -2414,13 +2414,16 @@ class AppState:
 
     def _change_limits(self, changes: list, by: str) -> None:
         with self.trial.lock:
+            if self.turns.running():            # begun in this moment
+                raise sameparts.Later
             self.trial.change(changes, f"{by or '?'} on {self.cfg.peer_name}")
 
     def _limits_must_wait(self) -> bool:
         """The dashboard starts again with new limits: not in the middle of
         something."""
         return bool(self.trial.restart is None or self.trial.state()
-                    or self.write_lock.locked() or self.updating())
+                    or self.write_lock.locked() or self.turns.running()
+                    or self.updating())
 
     def _days_deleted(self, new: Config) -> int:
         from .activity import control

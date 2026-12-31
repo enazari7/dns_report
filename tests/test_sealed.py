@@ -97,13 +97,18 @@ def test_a_spoiled_second_flight_is_refused(line, monkeypatch, spoil):
 def test_a_connection_is_used_once_by_the_one_that_began_it(line):
     desk, link, seen, heard, _ = line
     sealed.ask(link, {"say": WORD})
+    assert not desk._open, "nothing of it is kept"
     with pytest.raises(sealed.NotSealed):       # the same flight again
         desk.answer("pair", seen[2], lambda said: said)
     end = sealed._End(sealed._client(), server=False)
     end.shake()
     first = desk.answer("pair", {"data": sealed._b64(end.goes())}, dict)
+    # Right in everything but whose it is.
+    assert end.shake(sealed._raw(first["data"]))
     with pytest.raises(sealed.NotSealed):
-        desk.answer("somebody else", {"id": first["id"], "data": ""}, dict)
+        desk.answer("somebody else", {
+            "id": first["id"], "data": sealed._b64(end.say({"say": WORD}))},
+            lambda said: heard.append(said) or {})
     assert len(heard) == 1
 
 

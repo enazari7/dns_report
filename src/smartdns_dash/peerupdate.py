@@ -35,6 +35,17 @@ SHOWN = ("version", "from", "stage", "result", "error", "why", "started",
          "updated", "running")
 
 
+def _usable(run: object) -> dict | None:
+    """What the other server says about its update, if it can be read."""
+    if not isinstance(run, dict):
+        return None
+    try:
+        return {**run, "updated": float(run.get("updated") or 0),
+                "started": float(run.get("started") or 0)}
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 class PeerUpdate:
     def __init__(self, state: AppState):
         self.state, self.cfg = state, state.cfg
@@ -162,7 +173,8 @@ class PeerUpdate:
                 return {**out, "run": self.last}
             return {**out, "why": M(f"It could not be asked: {exc}",
                                     f"از آن نشد پرسید: {ltr(exc)}")}
-        out.update(there=str(got.get("version") or ""), run=got.get("run"))
+        out.update(there=str(got.get("version") or ""),
+                   run=_usable(got.get("run")))
         out["older"] = () < update.as_tuple(out["there"]) \
             < update.as_tuple(self.version)
         if out["older"]:
@@ -209,7 +221,7 @@ class PeerUpdate:
                 self._keep(None)
                 why = got.get("why") or M("refused", "رد شد")
                 raise SettingsError(str(why["en"]), str(why["fa"]))
-            self.last = got.get("run")
+            self.last = _usable(got.get("run"))
             return {"run": self.last}
 
     # -- until it has ended (state._outside) ---------------------------------
@@ -226,15 +238,15 @@ class PeerUpdate:
         run = None
         try:
             got = self._ask({"do": "look"}, 10)
-            run = got.get("run")
+            run = _usable(got.get("run"))
             self.last = run or self.last
         except (PeerError, SettingsError):
             pass                        # it is being started again
         if (run and run.get("version") == pending["version"]
                 and run.get("running") is False
-                and float(run.get("updated") or 0) and self._is_ours(run, got)):
-            ok = run["result"] == "ok"
-            self._over(pending, "applied" if ok else str(run["result"]),
+                and run.get("updated") and self._is_ours(run, got)):
+            ok = run.get("result") == "ok"
+            self._over(pending, "applied" if ok else str(run.get("result")),
                        "" if ok else i18n.pick(run.get("error"))
                        or str(run.get("why") or ""))
         elif time.time() - pending["ts"] > GIVE_UP_S:

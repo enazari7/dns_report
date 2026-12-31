@@ -7573,6 +7573,23 @@ test('a part is switched off after a question, and what was replaced can be put 
   assert.deepEqual([off.path, JSON.parse(off.body)], ['/api/same/off', { part: 'groups' }]);
 });
 
+test('this server can stay out of it, and the box says what is, also when that fails', async () => {
+  const p = samePage({ accepts: true });
+  p.$('saCard').append(p.$('saList'));
+  const box = () => p.$('saList').querySelector('#saAccept');
+  assert.ok(box().hasAttribute('checked'));
+  const flip = () => p.asked(() => { box().checked = false; box().fire('change'); });
+  const [bad] = await flip();
+  assert.deepEqual([bad.path, JSON.parse(bad.body)], ['/api/settings/peer/same', { accept: false }]);
+  await bad.reply({ detail: { en: 'The file <x> cannot be written', fa: 'x' } }, 409);
+  assert.equal(box().checked, true);
+  assert.match(p.$('saOut').innerHTML, /alert error[^]*&lt;x&gt;/);
+  const [ok] = await flip();
+  await ok.reply({ ...SAME_CARD, accepts: false, not_now: { en: 'ALPHA does not let <it>', fa: 'x' } });
+  assert.ok(!box().hasAttribute('checked'));
+  assert.match(p.$('saState').innerHTML, /ALPHA does not let &lt;it&gt;/);
+});
+
 test('a fold that is open stays open when the card is drawn again', () => {
   const p = samePage();
   p.$('saMore').querySelector('details[data-row-id="allow"]').open = true;

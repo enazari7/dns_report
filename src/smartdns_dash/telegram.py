@@ -36,7 +36,7 @@ import zoneinfo
 from collections.abc import Callable
 from typing import Any
 
-from . import __version__, i18n, outbound, systems
+from . import __version__, i18n, oplock, outbound, systems
 from .alertkinds import (
     CRITICAL,
     GRADES,
@@ -49,7 +49,7 @@ from .alertkinds import (
 from .alertrules import OLD_S, Rules, new
 from .alerttext import Who, samples, text_of, trial
 from .config import Config
-from .i18n import M, Msg
+from .i18n import M, Msg, ltr
 from .settings import SettingsError
 from .store import Store, Unreadable
 
@@ -1033,45 +1033,64 @@ class Telegram:
         print("telegram: reached again", flush=True)
 
     # -- asked by somebody ---------------------------------------------------
-    def topics(self, rows: list[str], save: Callable[[dict], None]
+    def topics(self, rows: list[str], save: Callable[[dict], None],
+               held: Callable[[], Any] = contextlib.nullcontext
                ) -> list[dict]:
         """Make a topic for each of these rows that has none: [{row, name,
         ok, topic, why}]. Each one is kept (`save`) before the next is made,
-        so none is ever made twice."""
+        so none is ever made twice. `with held():` around both: raises if it
+        could not be kept now."""
         rec = self.current()
         if not rec:
             raise _none()
         lang, line, out = self.who().lang, type(self.line)(), []
         try:
             for row in rows:
-                rec = self.current()
-                if not rec or row not in without_topic(rec):
-                    continue            # it has got one meanwhile
-                name = (CRITICAL_TOPIC if row == "critical"
-                        else GROUPS[row])[lang]
-                one = {"row": row, "name": name, "ok": False, "topic": 0,
-                       "why": None}
-                out.append(one)
-                try:
-                    status, said = line.call(
-                        rec["token"], "createForumTopic",
-                        {"chat_id": _id(rec["chat"]), "name": name})
-                except Maybe:
-                    one["why"] = NO_TOPIC["maybe"]
+                if not self._topic(row, lang, line, save, held, out):
                     break
-                except NotSent as exc:
-                    one["why"] = exc.why
-                    break
-                made = (said.get("result") or {}).get("message_thread_id")
-                if not (200 <= status < 300 and isinstance(made, int)):
-                    one["why"] = no_topic(status, said)
-                    break               # the next one would be refused too
-                save({"critical": made} if row == "critical" else
-                     {"kinds": {row: {"chat": "", "topic": made}}})
-                one.update(ok=True, topic=made)
         finally:
             line.close()
         return out
+
+    def _topic(self, row: str, lang: str, line: Any, save: Callable,
+               held: Callable[[], Any], out: list[dict]) -> bool:
+        """One of them. False: the next one would not work either."""
+        name = (CRITICAL_TOPIC if row == "critical" else GROUPS[row])[lang]
+        one = {"row": row, "name": name, "ok": False, "topic": 0, "why": None}
+        try:
+            with held():
+                rec = self.current()
+                if not rec or row not in without_topic(rec):
+                    return True         # it has got one meanwhile
+                status, said = line.call(
+                    rec["token"], "createForumTopic",
+                    {"chat_id": _id(rec["chat"]), "name": name})
+                made = (said.get("result") or {}).get("message_thread_id")
+                if 200 <= status < 300 and isinstance(made, int):
+                    one["topic"] = made
+                    save({"critical": made} if row == "critical" else
+                         {"kinds": {row: {"chat": "", "topic": made}}})
+                    one["ok"] = True
+                else:
+                    one["why"] = no_topic(status, said)
+        except Maybe:
+            one["why"] = NO_TOPIC["maybe"]
+        except NotSent as exc:
+            one["why"] = exc.why
+        except (SettingsError, oplock.Busy) as exc:
+            if one["topic"]:
+                one["why"] = M(
+                    f"Telegram has made it, number {one['topic']}, and it "
+                    f"could not be kept here: {exc.msg['en']} Type the "
+                    "number in.",
+                    f"تلگرام آن را ساخت، شمارهٔ {ltr(one['topic'])}، ولی اینجا "
+                    f"ذخیره نشد: {exc.msg['fa']} شماره را خودت وارد کن.")
+            elif not out:
+                raise                   # nothing was done at all
+            else:
+                one["why"] = exc.msg
+        out.append(one)
+        return one["ok"]
 
     def test(self, only: str = "") -> list[dict]:
         """One message to every place that is set, or to that of the row

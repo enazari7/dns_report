@@ -220,6 +220,8 @@ this server's, the other's, or both put together. From then on a change on eithe
 - A user who is removed or switched off is signed out on both. No server is ever left without an admin who can sign in.
 - The limits are in `config.ini`. Each one that differs is shown, and single ones can be left out. A new limit makes
   the other dashboard start again (a few seconds, DNS has nothing to do with it).
+- Either server can tick a part, so with the accounts an admin of one is an admin of the other. A server stays out with
+  `accept_same = no` in `[peer]`, or without the tick **This server takes part** in the card.
 - A server that comes back from a backup, or a copy of a machine, takes the settings of the other one and does not
   give it its old ones. After `reconfigure --new-identity` nothing is the same any more until you tick it again.
 - Never carried over: name and addresses, who may connect, firewall, TLS, the pairing, session keys, API tokens,

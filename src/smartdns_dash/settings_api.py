@@ -785,6 +785,17 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                                 "true" if on else "false")])
             return peer_now()
 
+    @app.post("/api/settings/peer/same")
+    async def api_peer_same(request: Request,
+                            sess: dict = Depends(operator)):
+        """May settings be kept the same with the other server at all?"""
+        async with recorded(request, sess, "settings:peer-same") as entry:
+            on = (await body_of(request, accept=bool)).get("accept") is True
+            entry.target = "yes" if on else "no"
+            await save(entry, [("peer", "accept_same",
+                                "true" if on else "false")])
+            return await asyncio.to_thread(state.same.view)
+
     @app.post("/api/update/start")
     async def api_update_start(request: Request,
                                sess: dict = Depends(operator)):

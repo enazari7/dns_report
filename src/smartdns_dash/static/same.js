@@ -61,7 +61,9 @@ function drawSame() {
     + (SA.ok_at ? `<p class="meta">${t('sa.okAt', { t: when(SA.ok_at) })}</p>` : ''));
   patch(box, `<table class="t cards sa-t"><thead><tr><th>${t('sa.part')}</th><th>${t('us.state')}</th><th>${t('sa.last')}</th></tr></thead>
     <tbody>${SA.parts.map(saRow).join('')}</tbody></table>
-    ${!SA_LOOK && saAll().length > 1 ? `<div class="btn-line"><button type="button" data-sa="all" class="${SA.parts.some((p) => p.on) ? '' : 'primary'}">${t('sa.all')}</button></div>` : ''}`);
+    ${!SA_LOOK && saAll().length > 1 ? `<div class="btn-line"><button type="button" data-sa="all" class="${SA.parts.some((p) => p.on) ? '' : 'primary'}">${t('sa.all')}</button></div>` : ''}
+    <label class="check"><input type="checkbox" id="saAccept" ${SA.accepts ? 'checked' : ''}><span>${t('sa.accept')}</span></label>
+    <p class="hint">${t('sa.acceptHint')}</p>`);
   drawLook();
   patchFolds($('saMore'), saLimits() + saAllow() + saReplaced() + saNever());
 }
@@ -149,6 +151,17 @@ async function sameDo(what, body, said) {
   drawSame();
   sayIn('sa', () => savedBox(said(got)));
 }
+async function acceptSame(box) {
+  const accept = box.checked;
+  box.disabled = true;
+  try {
+    SA = await post('/api/settings/peer/same', { accept });
+    SA_LOOK = null;
+    drawSame();
+    sayIn('sa', () => savedBox(t('set.saved')));
+  } catch (e) { box.checked = !accept; wrongIn('sa', e); }
+  box.disabled = false;
+}
 async function chooseSame() {
   const d = SA_LOOK;
   if (!d || d.busy || !lookReady()) return;
@@ -171,6 +184,7 @@ const talked = (g) => t(g.came || g.went || g.lost ? 'sa.talked' : 'sa.talkedNon
 
 if ($('saList')) {
   $('saCard').addEventListener('change', (e) => {
+    if (e.target.id === 'saAccept') { acceptSame(e.target); return; }
     const part = e.target.closest('[data-sa-part]'), how = e.target.closest('[data-sa-how]'), skip = e.target.closest('[data-sa-skip]');
     if (how) { SA_LOOK.how[how.dataset.saHow] = how.value; drawLook(); }
     if (skip) { SA_LOOK.skip[skip.checked ? 'add' : 'delete'](skip.dataset.saSkip); drawLook(); }

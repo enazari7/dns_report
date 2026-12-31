@@ -135,6 +135,23 @@ def test_one_that_never_says_how_it_ended_is_given_up(both, monkeypatch):
     assert rows(both.b, "update-peer")[-1] == ("admin", "unknown", NEW)
 
 
+@pytest.mark.parametrize("run", [
+    "x", 5, [], {"version": NEW, "running": False, "updated": "soon"},
+    {"version": NEW, "running": False, "updated": 5, "started": "x"}])
+def test_an_answer_that_cannot_be_read_does_not_keep_it_for_ever(
+        both, monkeypatch, run):
+    assert start(both.b).status_code == 200
+    update_ = both.b.state.peer_update
+    monkeypatch.setattr(update_, "_ask", lambda *a, **kw: {
+        "ok": True, "version": __version__, "accepts": True, "run": run})
+    step(both.b)
+    assert update_.pending and look(both.b)["pending"]
+    update_.pending["ts"] -= peerupdate.GIVE_UP_S + 1
+    step(both.b)
+    assert update_.pending is None
+    assert rows(both.b, "update-peer")[-1] == ("admin", "unknown", NEW)
+
+
 def test_the_other_server_can_refuse_it(both):
     r = both.a.client.post("/api/settings/peer/updates", headers=both.a.h,
                            json={"accept": False})

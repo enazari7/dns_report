@@ -189,12 +189,65 @@ class Turns:
         self.state, self.cfg = state, state.cfg
         self._lock = threading.Lock()
         # Whose turn it is: {"here": bool, "token", "until", "sure"}.
-        self._turn: dict | None = None
+        self._turn_path = os.path.join(
+            os.path.dirname(self.cfg.history_path) or ".", "pair-turn.json")
+        self._turn: dict | None = self._kept_turn()
+        self._turn_kept = 0.0
+        self._ended = ""                # the token of the last one that did
         # The dashboard is about to end, or to start again.
         self.stopping = threading.Event()
         self.job = Job(os.path.join(
             os.path.dirname(self.cfg.history_path) or ".", "pair-change.json"),
             (self.cfg.display_name, self.cfg.peer_name))
+
+    # -- the other server's turn, over a start of the dashboard -------------
+    def _kept_turn(self) -> dict | None:
+        try:
+            with open(self._turn_path, encoding="utf-8") as fh:
+                got = json.load(fh)
+            left = float(got["until"]) - time.time()
+            token = str(got["token"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        if not 0 < left <= HOLD_S:
+            return None
+        return {"here": False, "token": token, "sure": True,
+                "until": time.monotonic() + left}
+
+    def _keep_turn(self, token: str | None) -> None:
+        """With the lock held. `token` None: it is over."""
+        self._turn_kept = time.monotonic()
+        try:
+            if token is None:
+                os.unlink(self._turn_path)
+                return
+            fd = os.open(self._turn_path + ".tmp",
+                         os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with open(fd, "w", encoding="utf-8") as fh:
+                json.dump({"token": token, "until": time.time() + HOLD_S}, fh)
+            os.replace(self._turn_path + ".tmp", self._turn_path)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            print(f"could not keep whose turn it is: {exc}", flush=True)
+
+    def _give(self, token: str) -> None:
+        """The other server has the turn, for HOLD_S from now."""
+        new = not self._turn or self._turn["token"] != token
+        self._turn = {"here": False, "token": token, "sure": True,
+                      "until": time.monotonic() + HOLD_S}
+        if new or time.monotonic() - self._turn_kept > 60:
+            self._keep_turn(token)
+
+    def still(self, token: str) -> bool:
+        """Has the job of this server with that token the turn? Then for
+        HOLD_S more."""
+        with self._lock:
+            t = self._turn
+            if not (t and t["here"] and t["token"] == token):
+                return False
+            t["until"] = time.monotonic() + HOLD_S
+            return True
 
     # -- how this server is ----------------------------------------------------
     def restarted_ago(self) -> float | None:
@@ -321,20 +374,33 @@ class Turns:
                              f"تغییر دیگری روی {ltr(self.cfg.display_name)} "
                              "در حال اجراست.")
                 else:
-                    self._turn = {"here": False, "token": token,
-                                  "sure": True,
-                                  "until": time.monotonic() + HOLD_S}
+                    self._give(token)
             if busy:
                 return {"ok": False, "busy": busy}
         elif do == "done":
             with self._lock:
+                self._ended = token
                 if self._turn and self._turn["token"] == token:
                     self._turn = None
+                    self._keep_turn(None)
             return {"ok": True}
         elif do == "look":
             with self._lock:
-                if self._theirs() and self._turn["token"] == token:
-                    self._turn["until"] = time.monotonic() + HOLD_S
+                self._theirs()
+                has = self._turn["token"] if self._turn else None
+                # One that was forgotten here gets it again, but not in the
+                # middle of a change of this server's own.
+                if token == self._ended:
+                    pass                # it came late, after its "done"
+                elif has == token or (
+                        has is None and not self.state.write_lock.locked()):
+                    self._give(token)
+                else:
+                    return {"ok": False, "busy": M(
+                        f"{self.cfg.display_name} is changing the list "
+                        "itself just now.",
+                        f"{ltr(self.cfg.display_name)} خودش همین حالا "
+                        "دارد لیست را عوض می‌کند.")}
         else:
             return {"ok": False, "busy": M("Not a known question.",
                                            "سؤال شناخته نیست.")}
@@ -375,7 +441,11 @@ class Pair:
         """The turn, or Stopped. It says how the other server is."""
         t = self.t
         with t._lock:
-            if not t._theirs():
+            if not t._theirs() and t._turn:
+                # This server's own: never taken away from what runs.
+                raise Stopped("Another change is already running.",
+                              "تغییر دیگری در حال اجراست.")
+            if t._turn is None:
                 t._turn = {"here": True, "token": self.token, "sure": False,
                            "until": time.monotonic() + HOLD_S}
         if busy := t.blocked():
@@ -453,6 +523,9 @@ class Pair:
             if since is not None:
                 ago = min(time.monotonic() - since,
                           float("inf") if ago is None else ago)
+            if not self.t.still(self.token):
+                raise Stopped("The other server is changing its list now.",
+                              "سرور دیگر حالا دارد لیستش را عوض می‌کند.")
             left = 0 if ago is None else WAIT_S - ago
             if left <= 0:
                 if got["dns"] is False:

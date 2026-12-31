@@ -1180,7 +1180,7 @@ Two paired dashboards of 1.19.0 or newer. Each part is on only if an admin has t
 
 | Method | Path | Role | Notes |
 |---|---|---|---|
-| GET | `/api/same` | operator | `{paired, peer, here, parts, left_out, limits, ok_at, error, older, not_now, never, min_version, clocks, allow, replaced}`. A part is `{id, title, on, things, state, apart, unsent, trouble, last: {at, by, on}}` with `state` `same`, `differs`, `waiting`, `trouble` or `off`. `replaced`: what gave way to a later change. Never a password, a hash or a token |
+| GET | `/api/same` | operator | `{paired, peer, here, parts, left_out, limits, ok_at, error, older, accepts, not_now, never, min_version, clocks, allow, replaced}`. A part is `{id, title, on, things, state, apart, unsent, trouble, last: {at, by, on}}` with `state` `same`, `differs`, `waiting`, `trouble` or `off`. `replaced`: what gave way to a later change. Never a password, a hash or a token |
 | POST | `/api/same/look` | operator, CSRF | `{"parts": ["groups"]}`: for each part what is here, what is there and what each choice makes of it, and a `token` for the next route. Changes nothing |
 | POST | `/api/same/choose` | operator, CSRF | `{"token", "how": {"groups": "here"}, "skip": ["limits/log-size"]}`; `here`, `there` or `both` for each part. Refused if something changed since the look, and if a server would be without an admin who can sign in |
 | POST | `/api/same/off` | operator, CSRF | `{"part": "groups"}`: each server keeps its own again |
@@ -1250,6 +1250,7 @@ restart first, so that nothing comes in unseen.
 | POST | `/api/settings/peer/offer/cancel` | operator, CSRF | Withdraws the open offer. 409 if there is none |
 | POST | `/api/settings/peer/pair` | operator, CSRF | Pairing, on the second server: `{"host": "192.0.2.10", "port": 9443, "secret": "..."}`. Says hello to the first server with it; if that works, both keep the pairing. Returns `peer` as in `/api/settings`. 502 if the other server cannot be reached |
 | POST | `/api/settings/peer/updates` | operator, CSRF | `{"accept": true}`: may the other server start an update of this dashboard (since 1.19.0) |
+| POST | `/api/settings/peer/same` | operator, CSRF | `{"accept": false}`: this server takes no part in "Same on both servers"; nothing is given or taken. Answers like `/api/same` (since 1.19.0) |
 | POST | `/api/settings/peer/unpair` | operator, CSRF | Forgets the pairing here (the other server is not told). 409 if not paired |
 | POST | `/api/settings/ping` | operator, CSRF | `{"interval": 10, "targets": [{slot, host, label, method, port, source, enabled, ok_ms, warn_ms, loss_warn, loss_bad}]}`, all of them: one that is missing is removed. Takes effect without a restart. Returns `ping` as in `/api/settings` |
 | POST | `/api/settings/ping/test` | operator, CSRF | One target as above. Sends four packets now and changes nothing: `{sent, lost, loss, min, avg, max, p95, jitter, address, error, ok_ms, warn_ms}`, the last two being limits that would fit |

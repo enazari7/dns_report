@@ -90,7 +90,13 @@ def forget(config_path: str) -> bool:
 
 def _empty() -> dict:
     # ticks: "part:ID" and "skip:PART/KEY" -> {on, at, by, by_on}
-    # things: "PART/KEY" -> {at, on, by, h, seen, base, [f], [why], [held]}
+    # things: "PART/KEY" -> {at, on, by, h, seen, base, [f], [why], [held],
+    # [prior], [inside]}. `base`: the last version of the other server's that
+    # this one's stands on. So it is agreed on both where that is its own
+    # version, and only what the other one has sent says so. `inside`: one that
+    # is in it too, but was not written there when it came. `prior`: how it was
+    # before a version that is not written here yet. What a thing is that both
+    # change while lines break and locks are held: test_same_random.py.
     return {"version": 1, "id": "", "pair": "", "other": "", "last": 0.0,
             "offset": 0.0, "owed": False, "ticks": {}, "things": {}, "revs": {},
             "config": ["", 0.0], "replaced": [], "allow": None}
@@ -107,6 +113,10 @@ def _check(d: dict) -> None:
     list(d["replaced"])
 
 
+# What goes back together, if a new version is not written after all.
+STANDS = ("at", "on", "by", "base", "f", "inside")
+
+
 def _ver(it: dict) -> tuple[float, str]:
     return it["at"], it["on"]
 
@@ -117,16 +127,31 @@ def _fields(value: Any) -> dict[str, str | None] | None:
         if isinstance(value, dict) else None
 
 
+def _time(raw: Any) -> float:
+    at = float(raw)
+    if not 0 <= at < 1e11:                      # nor nan
+        raise ValueError
+    return at
+
+
 class _Theirs:
     """One thing as the other server has it."""
 
     def __init__(self, raw: list):
-        self.at, self.on, self.by = (float(raw[0]), str(raw[1])[:16],
+        self.at, self.on, self.by = (_time(raw[0]), str(raw[1])[:16],
                                      str(raw[2])[:64])
-        self.known = len(raw) > 3
-        self.value = raw[3] if self.known else None
-        if not self.at < 1e11:                  # nor nan
-            raise ValueError
+        self.base = _time(raw[3][0]), str(raw[3][1])[:16]
+        self.f = {str(k): v for k, v in (raw[3][2] or {}).items()}
+        # Not written there yet. Then this is what that server has: a
+        # version that is part of the one that comes here.
+        self.pending = has = raw[3][3]
+        if has:
+            self.has = _time(has[0]), str(has[1])[:16]
+            self.has_f = {str(k): v for k, v in (has[2] or {}).items()}
+        self.inside = raw[3][4] and (_time(raw[3][4][0]),
+                                     str(raw[3][4][1])[:16])
+        self.known = len(raw) > 4
+        self.value = raw[4] if self.known else None
         self.h = digest(self.value)
 
     @property
@@ -151,8 +176,6 @@ class Same:
         self._values: dict[str, dict] = {}
         # What this server has decided and has not got itself yet.
         self._give: dict[str, Any] = {}
-        # The accounts that came out of two that both had changed.
-        self._mixed: dict[str, Any] = {}
         self._plans: dict[str, dict] = {}
         self._looked: object = None
         self._saw: float | None = None
@@ -200,9 +223,9 @@ class Same:
                 "--new-identity.",
                 "سرور دیگر می‌گوید همین سرور است: یکی از این دو کپی است. روی "
                 "کپی: smartdns-dashboard reconfigure --new-identity")
-        now = float(said["now"])
+        now = _time(said["now"])
         if "heard" in said:             # an answer: what it took there is
-            off = (float(said["heard"]) - sent + now - got) / 2     # known
+            off = (_time(said["heard"]) - sent + now - got) / 2     # known
         else:
             off = now - got             # it was on its way for a moment
             if d["other"] == other and abs(
@@ -261,16 +284,20 @@ class Same:
                     if k.startswith(p.id + "/")}
             for key in {**mine, **values}:
                 full = f"{p.id}/{key}"
-                if self._yes(d, "skip:" + full):
+                # Unknown: of a later version, before this one went back.
+                if self._yes(d, "skip:" + full) or not p.knows(key):
                     d["things"].pop(full, None)
                     continue
                 h, it = digest(values.get(key)), d["things"].get(full)
-                if (it and it["seen"] != it["h"] and full not in self._give
+                if (it and it["seen"] != it["h"]
+                        and not self._given(full, it)
                         and list(_ver(it)) != it["base"]
                         and not it.get("held")):
                     # Decided here, and lost with the process before the
                     # other server heard of it: as if it had not been.
-                    it.update(at=0.0, on="", by="", h=it["seen"])
+                    it.setdefault("prior", {"at": 0.0, "on": "", "by": ""})
+                    self._back(it)
+                    it["h"] = it["seen"]
                 if it is None:
                     it = d["things"][full] = {
                         "at": 0.0, "on": "", "by": "", "h": h, "seen": h,
@@ -295,9 +322,11 @@ class Same:
                 if who is None:
                     who = self._who()
                 news = True
+                if "prior" in it:       # changed before that was written
+                    self._back(it)
                 it.update(at=self._stamp(d), on=d["id"], by=who, h=h, seen=h)
-                it.pop("why", None)
-                it.pop("held", None)
+                for k in ("why", "held", "prior"):
+                    it.pop(k, None)
         for pid in found:
             self._audit(
                 f"same:{pid}", "applied", self.parts[pid].title["en"],
@@ -348,15 +377,47 @@ class Same:
             pid, _, key = full.partition("/")
             if pid not in on:
                 continue
-            row = [it["at"], it["on"], it["by"]]
+            has = None
+            if self._pending(it):
+                was = it.get("prior", {"at": 0.0, "on": ""})
+                has = [*_ver(was), _fields(self._values.get(pid, {}).get(key))
+                       if pid == "accounts" else None]
+            row = [it["at"], it["on"], it["by"], [
+                *it["base"], it.get("f"), has, it.get("inside")]]
             if it["seen"] == it["h"] and pid in self._values:
                 row.append(self._values[pid].get(key))
-            elif full in self._give and digest(self._give[full]) == it["h"]:
+            elif self._given(full, it):
                 row.append(self._give[full])
             things[full] = row
         return {"id": d["id"], "now": time.time(),
                 "offset": d["offset"], "ticks": d["ticks"],
-                "things": things, "allow": list(self.cfg.allow_ips)}
+                "things": things, "allow": list(self.cfg.allow_ips),
+                "lost": [r for r in d["replaced"] if not r.get("told", True)]}
+
+    def _given(self, full: str, it: dict) -> bool:
+        """Was the version of now decided here? Not one before it."""
+        return full in self._give and digest(self._give[full]) == it["h"]
+
+    @staticmethod
+    def _pending(it: dict) -> bool:
+        """It has this version, and has not written it yet. Whoever changes
+        the thing here in this moment changes the one before."""
+        return (it["seen"] != it["h"] and "why" not in it
+                and not it.get("held"))
+
+    @staticmethod
+    def _before(it: dict) -> None:
+        """Keep how it was, until the new version is written. Why one before
+        it could not be written says nothing about this one."""
+        it.pop("why", None)
+        if it["seen"] == it["h"]:
+            it["prior"] = {k: it[k] for k in STANDS if k in it}
+
+    @staticmethod
+    def _back(it: dict) -> None:
+        for k in ("f", "inside"):
+            it.pop(k, None)
+        it.update(it.pop("prior"))
 
     def _digest(self, d: dict) -> str:
         """The same on both when all is the same. It says nothing without the
@@ -375,7 +436,7 @@ class Same:
         here, and what gave way, on either server."""
         theirs = {}
         for full, raw in dict(said["things"]).items():
-            if full.partition("/")[0] in self.parts and len(full) < 400:
+            if self._can_be(full):
                 theirs[full] = _Theirs(raw)
         lost: list[dict] = []
         want: dict[str, dict[str, tuple]] = {}
@@ -391,21 +452,28 @@ class Same:
                 if pid not in on or self._yes(d, "skip:" + full):
                     continue
                 if self._merge_one(d, full, t, lost):
-                    value = t.value if t.known else self._give.get(full)
-                    if full in self._mixed:
-                        value = self._mixed.pop(full)
+                    value = t.value
+                    if self._given(full, d["things"][full]):
+                        value = self._give[full]
                     want.setdefault(pid, {})[key] = (value, t.by, t.at)
             for row in said.get("lost") or ():
                 self._take_lost(d, row, lost)
         # Written down first: whatever is cut off now is asked for again.
         return self._write(want), lost
 
+    def _can_be(self, full: str) -> bool:
+        """A thing that this version knows of. A newer one there may have
+        more; they wait until this one is updated too."""
+        pid, _, key = full.partition("/")
+        return (pid in self.parts and len(full) < 400
+                and self.parts[pid].knows(key))
+
     def _merge_tick(self, d: dict, tick: str, t: dict) -> None:
         what, _, which = tick.partition(":")
         mine = d["ticks"].get(tick)
-        at = (float(t["at"]), str(t["on"])[:16])
-        if what not in ("part", "skip") or which.partition("/")[
-                0] not in self.parts or mine and _ver(mine) >= at:
+        at = (_time(t["at"]), str(t["on"])[:16])
+        if (not (which in self.parts if what == "part" else what == "skip"
+                 and self._can_be(which)) or mine and _ver(mine) >= at):
             return
         was = bool(mine and mine["yes"])
         d["ticks"][tick] = {"yes": t["yes"] is True, "at": at[0],
@@ -427,6 +495,14 @@ class Same:
             "at": 0.0, "on": "", "by": "", "h": None, "seen": None,
             "base": [0.0, ""]})
         d["last"] = max(d["last"], t.at)
+        here = self._values.get(pid, {}).get(key)
+        if t.ver != _ver(it) and "prior" in it and self._pending(it):
+            # Another one still, before the last was written here.
+            if self._given(full, it):
+                here = self._give[full]
+            else:                       # that one is in what comes now
+                self._back(it)
+                it["h"] = it["seen"]
         mine, base = _ver(it), tuple(it["base"])
         if t.ver == mine and t.h != it["h"] and t.known and not it["at"]:
             # Neither has a version: rather something than nothing.
@@ -434,8 +510,10 @@ class Same:
                 it["h"] = t.h
         elif t.ver > mine and not t.known:
             return False                # it has not got that itself yet
-        here = self._values.get(pid, {}).get(key)
+        # Changed on both, and neither change was made on top of the other.
         both = (mine != t.ver and mine != base and t.ver != base
+                and t.base != mine and t.ver != t.base
+                and t.inside != mine and it.get("inside") != list(t.ver)
                 and it["at"] > 0 and it["h"] != t.h and t.known)
         if (both and pid == "accounts" and key != "export"
                 and LAST not in (t.by, it["by"])):
@@ -444,23 +522,46 @@ class Same:
             if both and it["seen"] == it["h"]:
                 lost.append(self._gone(full, here, it, t))
                 self._keep_row(d, lost[-1])
+            self._before(it)
             it.update(at=t.at, on=t.on, by=t.by, h=t.h)
         elif t.ver < mine:
             if both:
                 lost.append(self._gone(full, t.value, vars(t), it))
                 self._keep_row(d, lost[-1])
-            it["base"] = list(mine)
+            elif t.known and t.ver > base and not t.pending:
+                # Not this one's own version: whether that has arrived there
+                # is only known when it comes back. It may also have been
+                # made after the question that this is the answer to.
+                it["base"] = list(t.ver)
+                if pid == "accounts":
+                    it["f"] = _fields(t.value)
             return False
-        it["base"] = list(_ver(it))
-        if t.known and pid == "accounts":
-            it["f"] = _fields(t.value)
+        self._stands_on(it, t, pid)
         if it["seen"] == it["h"]:
             it.pop("why", None)
+            it.pop("prior", None)
             return False
         if it.get("held") and it["base"] == list(mine):
             return False
         it.pop("held", None)
-        return t.known or full in self._give
+        return t.known or self._given(full, it)
+
+    @staticmethod
+    def _stands_on(it: dict, t: _Theirs, pid: str) -> None:
+        """What is here now has their version in it."""
+        ver, f = t.ver, _fields(t.value)
+        if t.pending:
+            if not t.known:
+                return
+            it["inside"] = list(ver)
+            if t.has <= tuple(it["base"]):
+                return
+            ver, f = t.has, t.has_f
+        else:
+            it.pop("inside", None)
+        it["base"] = list(ver)
+        if t.known and pid == "accounts":
+            it["f"] = f
 
     def _merge_account(self, d: dict, full: str, it: dict, t: _Theirs,
                        here: Any, lost: list) -> bool:
@@ -468,7 +569,9 @@ class Same:
         the two has changed is kept from it, and of the rest the later."""
         mine, theirs_later = _ver(it), t.ver > _ver(it)
         later, first = (t.value, here) if theirs_later else (here, t.value)
-        base = it.get("f") or {}
+        # What the two had in common. One of them may know of a later one:
+        # the other's answer to that was lost.
+        base = (t.f if t.base > tuple(it["base"]) else it.get("f")) or {}
         if here is None or t.value is None:
             out = None
         else:
@@ -494,14 +597,16 @@ class Same:
         else:       # the same on both servers, whoever makes it first
             new = (round(max(it["at"], t.at) + 0.001, 3),
                    t.on if theirs_later else it["on"])
-        it.update(at=new[0], on=new[1], base=list(new), h=digest(out),
-                  by=t.by if theirs_later else it["by"], f=_fields(out))
+        self._before(it)
+        it.update(at=new[0], on=new[1], h=digest(out),
+                  by=t.by if theirs_later else it["by"])
+        self._stands_on(it, t, "accounts")
         it.pop("held", None)
         d["last"] = max(d["last"], new[0])
-        self._mixed[full] = out
         if it["seen"] == it["h"]:
-            del self._mixed[full]
+            it.pop("prior", None)
             return False
+        self._give[full] = out
         return True
 
     # -- what gave way ---------------------------------------------------------
@@ -516,13 +621,13 @@ class Same:
         if any((r["key"], r["at"], r["on"]) == like for r in d["replaced"]):
             return
         d["replaced"] = [*d["replaced"], {
-            **row, "id": secrets.token_hex(4), "ts": time.time()}][
-            -KEEP_REPLACED:]
+            "told": False, **row, "id": secrets.token_hex(4),
+            "ts": time.time()}][-KEEP_REPLACED:]
         pid, _, key = row["key"].partition("/")
         p = self.parts[pid]
         what = p.name(key)["en"]
-        said = "removed" if row["was"] is None else p.tell(
-            key, row["was"])["en"]
+        said = "removed" if row["was"] is None else self._tell(
+            p, key, row["was"])["en"]
         who = {k: f"{row[k + 'by'] or '?'} on {self._where(d, row[k + 'on'])}"
                for k in ("", "new_")}
         self._audit("same:replaced", "applied", what,
@@ -541,13 +646,24 @@ class Same:
     def _take_lost(self, d: dict, row: dict, lost: list) -> None:
         """What gave way there, as the other server has told."""
         full = str(row["key"])
-        if full.partition("/")[0] in self.parts and all(
+        for r in d["replaced"]:
+            if (r["key"], r["at"], r["on"]) == (full, row["at"], row["on"]):
+                r["told"] = True        # it has that one too
+        if self._can_be(full) and all(
                 isinstance(row[k], str) for k in ("on", "by", "new_on",
                                                   "new_by")):
             self._keep_row(d, {**{k: row[k] for k in (
                 "key", "was", "on", "by", "new_on", "new_by")},
-                "at": float(row["at"]), "new_at": float(row["new_at"]),
-                "why": "later"})
+                "at": _time(row["at"]), "new_at": _time(row["new_at"]),
+                "why": "later", "told": True})
+
+    @staticmethod
+    def _tell(p: Part, key: str, value: Any) -> Msg:
+        """Of a value that nobody has checked yet."""
+        try:
+            return p.tell(key, value)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return M("not readable", "خوانا نیست")
 
     def _where(self, d: dict, on: str) -> str:
         return (self.cfg.display_name if on == d["id"] else
@@ -587,12 +703,14 @@ class Same:
                     if why is None:
                         it["seen"] = it["h"]
                         it.pop("why", None)
+                        it.pop("prior", None)
                         self._values.setdefault(pid, {})[key] = \
                             changes[key][0]
                     elif why == sameparts.STAYS:
                         # It goes back to the other server as a change.
                         it.update(at=self._stamp(d), on=d["id"],
                                   by=LAST, h=it["seen"])
+                        it.pop("prior", None)
                     else:
                         it["why"] = why
                 d["revs"].update(self._revs(p))
@@ -659,9 +777,15 @@ class Same:
                             f"({type(exc).__name__})")
             self._failed(bad)
             raise bad from None
-        self._worked()
+        self._worked(said, back)
         return {"came": n, "went": int(back.get("took") or 0),
                 "new": len(new), "lost": len(lost)}
+
+    def _written(self, by: str) -> None:
+        """What was decided here went to the other server before it was
+        written here. Now it is: say so at once, not in a few seconds."""
+        with contextlib.suppress(PeerError, SettingsError):
+            self.talk(by)
 
     @contextlib.contextmanager
     def alone(self, part: str):
@@ -694,17 +818,32 @@ class Same:
         if link is None:
             raise Refused("The two servers are not paired.",
                           "این دو سرور جفت نشده‌اند.")
-        if why := self.not_now():
+        if why := self._closed():
             raise SettingsError(why["en"], why["fa"])
         return link
 
-    def _worked(self) -> None:
+    def _closed(self) -> Msg | None:
+        """Why nothing goes over now, in either direction."""
+        if not self.cfg.peer_accept_same:
+            n = self.cfg.display_name
+            return M(f"{n} does not let its settings be kept the same with "
+                     "another server. That is set on it: Settings, The other "
+                     "server.",
+                     f"{ltr(n)} اجازه نمی‌دهد تنظیماتش با سرور دیگری یکسان "
+                     "بماند. این روی خودش تنظیم می‌شود: تنظیمات، سرور دیگر.")
+        return self.not_now()
+
+    def _worked(self, said: dict | None = None, back: dict | None = None
+                ) -> None:
+        """`said` and its answer `back`: what is in them the other server
+        has. Only an answer shows that: this server's own may be lost, and
+        something may have changed since the question."""
         self.ok_at, self.error, self.older = time.time(), None, False
         self._tries, self._next = 0, time.monotonic() + CHECK_S
         with self._lock:
-            if self.data()["owed"]:
+            if said and back:
                 with self.file.changing() as d:
-                    d["owed"] = False
+                    self._have_it(d, said, back)
             d = self.data()
             self._give = {k: v for k, v in self._give.items()
                           if k in d["things"] and d["things"][k]["seen"]
@@ -713,10 +852,28 @@ class Same:
                 self._next = time.monotonic() + 5       # changed meanwhile
 
     @staticmethod
+    def _have_it(d: dict, said: dict, back: dict) -> None:
+        # A tick that was sent and does not come back is one that an older
+        # version does not know (_can_be).
+        has = {k: _ver(t) for ticks in (said["ticks"], back["ticks"])
+               for k, t in ticks.items()}
+        d["owed"] = any(has.get(k) != _ver(t) for k, t in d["ticks"].items())
+        told = {r["id"] for r in said["lost"]}
+        for r in d["replaced"]:
+            if r["id"] in told:
+                r["told"] = True
+        for full, row in said["things"].items():
+            it = d["things"].get(full)
+            if it and full not in back["things"] and _ver(it) == (
+                    row[0], row[1]):
+                it["base"] = list(_ver(it))     # nothing it could have
+
+    @staticmethod
     def _new(d: dict) -> bool:
         """Is there something that the other server has not agreed to?"""
-        return d["owed"] or any(list(_ver(it)) != it["base"]
-                                for it in d["things"].values())
+        return (d["owed"] or any(list(_ver(it)) != it["base"]
+                                 for it in d["things"].values())
+                or not all(r.get("told", True) for r in d["replaced"]))
 
     @staticmethod
     def _missing(d: dict) -> bool:
@@ -756,7 +913,8 @@ class Same:
     def due(self) -> bool:
         """Asked every two seconds, by nobody who may wait: a few os.stat()
         while nothing changes."""
-        if self.stopping or not peerapi.paired(self.cfg):
+        if (self.stopping or not peerapi.paired(self.cfg)
+                or not self.cfg.peer_accept_same):
             return False
         d = self.data()
         if not d["owed"] and not self._on(d):
@@ -811,10 +969,14 @@ class Same:
     def hear(self, said: dict) -> dict:
         """What came through sealed.py, and the answer to it."""
         try:
-            if why := self.not_now():
+            if why := self._closed():
                 return {"error": why}
             if said.get("what") == "look":
                 got = time.time()
+                self._audit("same:look", "applied", ", ".join(
+                    i for i in self.parts if i in said["parts"]),
+                    "read for a comparison on the other server",
+                    self._peer())
                 with self._lock, self.file.changing() as d:
                     self._fresh(d)
                     return {**self._show([str(i) for i in said["parts"]]),
@@ -824,11 +986,11 @@ class Same:
                                    "این سرور این سؤال را نمی‌شناسد.")}
             got = time.time()
             with self._lock:
-                n, lost = self._merge(said, got, got)
+                n, _ = self._merge(said, got, got)
                 with self.file.changing() as d:
                     back = self._say(d)
                 self._worked()
-            return {**back, "heard": got, "took": n, "lost": lost}
+            return {**back, "heard": got, "took": n}
         except SettingsError as exc:
             return {"error": exc.msg}
         except (ValueError, TypeError, KeyError, AttributeError,
@@ -969,6 +1131,7 @@ class Same:
                                _mtime(self.cfg.path)]
         try:
             got = self.talk(by)
+            self._written(by)
         except (PeerError, SettingsError):
             # Here nothing was written yet. If only the answer was lost, the
             # other server says so when it asks next.
@@ -1017,14 +1180,24 @@ class Same:
                 if not out:
                     self._set(d, full, here if whose == "here" else there,
                               here, by)
-        self.talk(by) if not out else self._soon()
+        if out:
+            self._soon()
+        else:
+            self.talk(by)
+            self._written(by)
 
     def _set(self, d: dict, full: str, value: Any, here: Any, by: str
              ) -> None:
         self._give[full] = value
-        d["things"][full] = {
-            "at": self._stamp(d), "on": d["id"], "by": by,
-            "h": digest(value), "seen": digest(here), "base": [0.0, ""]}
+        it = d["things"].setdefault(full, {
+            "at": 0.0, "on": "", "by": "", "h": digest(here),
+            "seen": digest(here), "base": [0.0, ""]})
+        self._before(it)
+        it.update(at=self._stamp(d), on=d["id"], by=by, h=digest(value),
+                  seen=digest(here))
+        for k in ("why", "held", *(("prior",) if it["seen"] == it["h"]
+                                   else ())):
+            it.pop(k, None)
 
     def settle(self, full: str, whose: str, by: str) -> None:
         """A limit in a config.ini that was put back by hand: this server's
@@ -1122,7 +1295,8 @@ class Same:
             "limits": [{"key": f"limits/{k}", "name": it[0]}
                        for k, it in sameparts.LIMITS.items()],
             "ok_at": self.ok_at, "error": self.error, "older": self.older,
-            "not_now": self.not_now(), "never": NEVER_GO,
+            "not_now": self._closed(), "never": NEVER_GO,
+            "accepts": self.cfg.peer_accept_same,
             "min_version": MIN_VERSION,
             "clocks": abs(peerapi.apart(link)) if link else 0,
             "allow": None if d["allow"] is None else {
@@ -1135,7 +1309,8 @@ class Same:
         p = self.parts[pid]
         return {"id": r["id"], "ts": r["ts"], "part": p.title,
                 "name": p.name(key), "why": r["why"],
-                "was": None if r["was"] is None else p.tell(key, r["was"]),
+                "was": None if r["was"] is None else self._tell(
+                    p, key, r["was"]),
                 "by": r["by"], "on": self._where(d, r["on"]),
                 "new_by": r["new_by"], "new_on": self._where(d, r["new_on"])}
 

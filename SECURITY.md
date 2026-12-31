@@ -120,7 +120,11 @@ is no new port and no new listener. It allows these calls and no others:
 - `update` (since 1.19.0): starts the other dashboard's own update, only to the
   version that the asking one runs. `[peer] accept_updates = no` refuses it;
 - `same` and `sealed` (since 1.19.0): the settings that an admin has ticked to be
-  the same on both, in "Same on both servers".
+  the same on both, in "Same on both servers". **An admin of either server can
+  tick**, and with "Accounts" ticked an admin of one is an admin of the other. The
+  comparison before that choice reads the other server's settings, and stands in
+  its audit log. `[peer] accept_same = no` (or the tick in the card) keeps a server
+  out: nothing is given and nothing is taken.
 
 **Pairing** happens once, in Settings > The other server (or with
 `smartdns-dashboard peer pair`). The first server makes a random secret of

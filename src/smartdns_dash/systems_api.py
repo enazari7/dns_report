@@ -267,13 +267,14 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
                 raise HTTPException(400, M("Which topics?", "کدام تاپیک‌ها؟"))
 
             def save(what: dict) -> None:
-                not_while_updating()
-                with oplock.held("api"):
-                    state.telegram.set(entry.actor, **what)
+                state.telegram.set(entry.actor, **what)
 
             def work() -> list[dict]:
                 with state.same.alone("telegram"):
-                    return state.telegram.topics(list(map(str, rows)), save)
+                    return state.telegram.topics(
+                        list(map(str, rows)), save,
+                        lambda: oplock.held("api"))
+            not_while_updating()
             made = await asyncio.to_thread(work)
             entry.detail = ", ".join(
                 f"{m['row']}: {'made' if m['ok'] else 'not made'}"

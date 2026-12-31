@@ -88,6 +88,11 @@ class Part:
     def must_be(self, values: dict) -> None:
         """Raises Impossible if neither server could have all of it."""
 
+    def knows(self, key: str) -> bool:
+        """Is that something this version has? The other server's may be a
+        newer one."""
+        return True
+
     def name(self, key: str) -> Msg:
         return M(key, key)
 
@@ -400,7 +405,8 @@ class Decisions(_InFile):
                 "not-missing": M(f"{name}, not missing",
                                  f"{ltr(name)}، جا نمانده"),
                 "known": M(f"{name}, its use is known",
-                           f"{ltr(name)}، مصرفش شناخته است")}[what]
+                           f"{ltr(name)}، مصرفش شناخته است")}.get(
+                               what, M(key, ltr(key)))
 
     def tell(self, key: str, value: Any) -> Msg:
         return M("yes", "بله")
@@ -783,8 +789,11 @@ class Limits(Part):
                      "این حد را کنار بگذار.")
         return None
 
+    def knows(self, key: str) -> bool:
+        return key in LIMITS
+
     def name(self, key: str) -> Msg:
-        return LIMITS[key][0]
+        return LIMITS[key][0] if key in LIMITS else M(key, ltr(key))
 
     def tell(self, key: str, value: Any) -> Msg:
         if key == "unusual":

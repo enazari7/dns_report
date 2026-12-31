@@ -134,5 +134,3 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards
             entry.target = name["en"][:200]
             entry.detail = "what gave way to a later change is back"
             return {"ok": True, "same": same.view()}
-
-
