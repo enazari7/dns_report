@@ -7983,6 +7983,9 @@ test('the first page says how the other server is, for whatever is chosen', asyn
   assert.match(p.$('ovPair').innerHTML, /href="#pair"[^]*href="#peer"/);
   p.run(`BOTH = ${JSON.stringify({ ...PAIR, can: false, version: '1.19.0', how: { ...PAIR.how, why: OFF } })}; drawComponents()`);
   assert.match(p.$('ovPair').textContent, /does not answer: It cannot be reached: <refused> · version \S*1\.19\.0\S* \(both in one view needs/);
+  /* It answers, and does not want to be shown: that is not "does not answer". */
+  p.run(`BOTH = ${JSON.stringify({ ...PAIR, how: { ...PAIR.how, why: OFF, closed: true } })}; drawComponents()`);
+  assert.match(p.$('ovPair').textContent, /BRAVO does not let its data be shown here · version/);
 });
 
 test('numbers of both: added, or beside each other, and how each came about', async () => {

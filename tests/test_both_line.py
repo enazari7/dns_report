@@ -246,6 +246,8 @@ def test_the_other_side_can_say_no(busy):
     assert busy.b.cfg.peer_accept_view is False
     got = whole(busy.a, "groups-use", {"hours": 6}, "missing")
     assert got["both"]["code"] == "closed"
+    # It answers: the first page does not say that it is silent.
+    assert the_pair(busy.a)["how"]["closed"] is True
     assert there(busy, do="names", role="operator", user="admin", t0=0,
                  t1=1, upto=1)["refused"]["code"] == "closed"
     # It says no to others, and may ask them.

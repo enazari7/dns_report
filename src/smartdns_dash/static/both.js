@@ -58,6 +58,7 @@ const BOTH_STR = {
   partNames: ['Not all of %b\'s list: %e', 'فهرست %b کامل نیست: %e'],
   upAt: ['answered %s ago', '%s پیش جواب داد'],
   notUp: ['does not answer: %w', 'جواب نمی‌دهد: %w'],
+  closed: ['does not let its data be shown here', 'نمی‌گذارد داده‌هایش اینجا دیده شود'],
   gone: ['does not answer', 'جواب نمی‌دهد'],
   asking: ['asked, nothing here yet', 'پرسیده شد، هنوز چیزی نرسیده'],
   noWord: ['not asked yet', 'هنوز پرسیده نشده'],
@@ -414,7 +415,7 @@ function bothTab(tab, only = '') {
 function pairLine(go = (place, words) => esc(words)) {
   if (!BOTH || !BOTH.paired || !BOTH.how) return '';
   const h = BOTH.how, out = [], ago = h.ok_at ? whoNow() - h.ok_at : null;
-  out.push(h.updating ? esc(bothWord('updating')) : h.why ? `<span class="warn-text">${esc(bothOn() && BOTH.can ? bothWord('gone') : bothWord('notUp', { w: msg(h.why) }))}</span>`
+  out.push(h.updating ? esc(bothWord('updating')) : h.why ? `<span class="warn-text">${esc(h.closed ? bothWord('closed') : bothOn() && BOTH.can ? bothWord('gone') : bothWord('notUp', { w: msg(h.why) }))}</span>`
     : ago === null ? esc(bothWord('noWord')) : esc(bothWord('upAt', { s: span(Math.max(0, ago)) })));
   if (BOTH.version) out.push(esc(bothWord('version', { v: ltr(BOTH.version) })) + (BOTH.can ? '' : ` (${esc(bothWord('tooOld', { v: ltr(BOTH.min_version) }))})`));
   if (h.parts !== undefined) out.push(go('pair', !h.parts ? bothWord('sameOff') : h.same === h.parts ? bothWord('sameAll') : bothWord('sameNot', { n: h.parts - h.same })));

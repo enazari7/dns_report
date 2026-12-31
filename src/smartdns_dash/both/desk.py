@@ -458,6 +458,9 @@ class Both:
             not lists.get("unknown")
         return {
             "name": o.name, "ok_at": ok_at, "since": since, "why": why,
+            # It answers, and says that it does not show its data here.
+            "closed": bool(why and o.why and why is o.why.msg
+                           and o.why.code == "closed"),
             "updating": bool(o.me.get("updating")),
             # None: the list was not compared, or no part goes over.
             "list_same": bool(lists.get("in_sync")) if known else None,
