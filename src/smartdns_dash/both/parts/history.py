@@ -53,8 +53,9 @@ def _clean(body: dict) -> dict:
             "users": body.get("users") is not False}
 
 
-def _rows(rows: list[dict], *keys: str) -> list[list]:
-    return [[r[k] or 0 for k in keys] for r in rows]
+def _rows(rows: list[dict], what: str, *keys: str) -> list[list]:
+    """`what` as it is: a name may be empty."""
+    return [[r[what], *(r[k] or 0 for k in keys)] for r in rows]
 
 
 A_PIECE = 2000                  # addresses
@@ -75,7 +76,7 @@ def read_traffic(ctx: Ctx, body: dict) -> Iterator[dict]:
         by_user = ctx.by_user and body["users"]
         if not by_user:
             out["clients"] = _rows(store.top_talkers(
-                hours, 1_000_000, read=read), "client_ip", *PARTS,
+                hours, 1_000_000, read=read, least=0), "client_ip", *PARTS,
                 "last_bucket")
     if by_user:
         out["users"] = []
@@ -160,7 +161,8 @@ def join_traffic(ctx: Ctx, body: dict, parts: list[Part]) -> dict:
         for p in parts:
             for _what, ip, values in rows(p):
                 names_api.add(who, ip, values)
-        most = sorted(who, key=lambda ip: -sum(who[ip][2:]))[:TOP]
+        most = sorted((ip for ip, n in who.items() if n[0]),
+                      key=lambda ip: -sum(who[ip][2:]))[:TOP]
         out["top_clients"] = [
             {"client_ip": ip, **dict(zip(PARTS, who[ip], strict=True)),
              "last_bucket": seen[ip]} for ip in most]

@@ -8153,6 +8153,19 @@ test('more than one chart of queries can be asked for at the same time', async (
   assert.equal(back.filter((r) => r.path === '/api/both/usage-one').length, 2);
 });
 
+test('the busiest minute of both is said to be at least this, in the table and for one user', async () => {
+  const p = await pairOfPages();
+  const one = { t0: T0 - 21600, t1: T0, hours: [], n: 300, failed: 3, nx: 0, minute: 44, minute_at: T0 - 7000, hour: 200, hour_at: T0 - 9000, ips: 1, enabled: true, since: 1 };
+  for (const [state, there] of [['both', true], ['missing', false]]) {
+    p.run(`UQ.got = ${JSON.stringify({ ...useOf([asker({ client_ip: '192.0.2.7' }, 1200)]), both: { state } })}; drawUsage()`);
+    assert.equal(/“at least”/.test(p.$('uqSpread').innerHTML), there, state);
+    assert.equal(/“at least”/.test(p.run(`askedHtml(${JSON.stringify({ ...one, both: { state } })}, 600)`)), there, state);
+  }
+  p.run(`UQ.got = ${JSON.stringify(useOf([asker({ client_ip: '192.0.2.7' }, 1200)]))}; drawUsage()`);
+  assert.doesNotMatch(p.$('uqSpread').innerHTML, /“at least”/, 'one server knows its own');
+  assert.doesNotMatch(p.run(`askedHtml(${JSON.stringify(one)}, 600)`), /“at least”/);
+});
+
 test('a long name gives way in the row of a sum, the button of the shares stays', () => {
   const p = openPage();
   p.run("LANG = 'en'; BOTH = { here: 'ALPHA' }");

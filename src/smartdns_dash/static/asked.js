@@ -85,7 +85,9 @@ function askedHtml(d, width) {
   const said = [];
   if (!d.enabled) said.push(askWord('off'));
   if (d.since && d.since > d.t0) said.push(askWord('since', { t: shortTime(fullTime(d.since, false)) }));
-  const note = `<p class="hint">${said.concat(askWord(d.both && d.both.state === 'both' ? 'whatBoth' : 'what')).map(esc).join(' ')}</p>`;
+  const both = d.both && d.both.state === 'both';
+  if (both && d.minute) said.push(t('uq.leastMinute'));
+  const note = `<p class="hint">${said.concat(askWord(both ? 'whatBoth' : 'what')).map(esc).join(' ')}</p>`;
   if (!d.n) return stateHtml('empty', askWord('none')) + note;
   const facts = esc(askWord(d.minute ? 'sum' : 'few', { n: d.n, h: d.hour, a: '%A', m: d.minute, b: '%B' }))
     .replace('%A', () => askedAt(d.hour_at)).replace('%B', () => askedAt(d.minute_at));

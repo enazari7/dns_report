@@ -780,6 +780,7 @@ const STR = {
   'uq.nobodyMinute': ['Nobody of %of would have been over %l queries a minute.', 'هیچ‌کدام از %of تا بیشتر از %l درخواست در دقیقه نداشت.'],
   'uq.nobodyHour': ['Nobody of %of would have been over %l queries an hour.', 'هیچ‌کدام از %of تا بیشتر از %l درخواست در ساعت نداشت.'],
   'uq.nobodyDay': ['Nobody of %of would have been over %l queries a day.', 'هیچ‌کدام از %of تا بیشتر از %l درخواست در روز نداشت.'],
+  'uq.leastMinute': ['Of both, the busiest minute is “at least”: single minutes are kept from 20 queries on.', 'برای هر دو سرور، پرترین دقیقه یعنی «دست‌کم»: دقیقه‌ها از ۲۰ درخواست به بالا جدا نگه داشته می‌شوند.'],
   'uq.least': ['At least: a minute is kept singly only from 20 queries on one server, so a few that only the sum has over it can be missing.', 'دست‌کم: هر دقیقه فقط از ۲۰ درخواست روی یک سرور به بالا جدا نگه داشته می‌شود؛ پس چند موردی که فقط جمعشان بالاتر است ممکن است نیامده باشد.'],
   'uq.overMore': ['%q queries were above it.', '%q درخواست بالاتر از آن بود.'],
   'uq.minutes': ['minutes over', 'دقیقهٔ بالاتر'],

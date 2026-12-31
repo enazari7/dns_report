@@ -3,12 +3,13 @@ server would show that had all of it."""
 
 from __future__ import annotations
 
+import json
 import time
 
 import pytest
 
 from smartdns_dash import names_api
-from twins import apart, get, look, post, rows_of, whole
+from twins import Traffic, apart, busiest_minutes, fill, get, look, post, rows_of, whole
 
 HOURS = (1, 6, 24, 168)
 
@@ -56,18 +57,33 @@ def test_the_groups_are_those_of_both(busy, hours):
         assert not apart(got, want)
 
 
+def recorded_since(busy) -> float:
+    """Queries of both are there from when the later one began."""
+    return max(post(s, "/api/usage/table", hours=168)["since"]
+               for s in (busy.a, busy.b))
+
+
 @pytest.mark.parametrize("hours", (6, 24, 168))
 def test_dns_queries_are_those_of_both(busy, hours):
+    since = recorded_since(busy)
     for sort in ("n", "minute", "hour", "day", "failed"):
         got = whole(busy.a, "usage-table", {"hours": hours, "sort": sort})
         want = post(busy.whole, "/api/usage/table", hours=hours, sort=sort)
-        # Which of two minutes that are as busy is said is no matter.
-        assert not apart(got, want, {"notes", "minute_at"})
         for r in got["rows"]:
             assert sum(b["n"] for b in r["by"]) == r["n"]
+        for x in (got, want):
+            x["spread"].pop("minute")
+            if sort == "minute":
+                x["rows"].sort(key=lambda r: (
+                    r["n"], r.get("user") or r.get("client_ip") or ""))
+        busiest_minutes(got["rows"], want["rows"])
+        assert got.pop("since") == since >= want.pop("since")
+        assert not apart(got, want, {"notes"})
     for body in ({"user": "user03"}, {"client_ip": "198.51.100.30"}):
         got = whole(busy.a, "usage-one", {**body, "hours": hours})
         want = post(busy.whole, "/api/usage/one", **body, hours=hours)
+        assert got.pop("since") == since >= want.pop("since")
+        busiest_minutes([got, *got["hours"]], [want, *want["hours"]])
         assert not apart(got, want)
 
 
@@ -76,6 +92,7 @@ def test_dns_queries_are_those_of_both(busy, hours):
 def test_a_limit_counts_what_was_asked_of_both(busy, per, limit):
     got = whole(busy.a, "usage-what-if", {"per": per, "limit": limit})
     want = post(busy.whole, "/api/usage/what-if", per=per, limit=limit)
+    assert got.pop("since") == recorded_since(busy) >= want.pop("since")
     # A minute with less than 20 on one server is not known singly.
     assert got["least"] is (per == "minute")
     assert got["over"] <= want["over"] if got["least"] else not apart(
@@ -107,6 +124,26 @@ SEARCHES = [
 ]
 
 
+def asked_of_both(busy, t0: int, t1: int) -> int:
+    a, b = ({(t // 60, *r) for t, *r in busy.traffic[x].dns
+             if t0 // 60 <= t // 60 and t < t1} for x in ("a", "b"))
+    return len(a & b)
+
+
+def as_of_one(rows: list[dict], n: str = "count") -> list[dict]:
+    """What was asked of both in one minute is one row on one server."""
+    out: dict[str, dict] = {}
+    for i, r in enumerate(rows):
+        r = {k: v for k, v in r.items() if k != "server"}
+        key = json.dumps({k: v for k, v in r.items() if k != n}) if r[
+            "kind"] == "dns" else str(i)
+        if key in out:
+            out[key][n] = type(r[n])(int(out[key][n]) + int(r[n]))
+        else:
+            out[key] = r
+    return list(out.values())
+
+
 @pytest.mark.parametrize("n", range(len(SEARCHES)))
 def test_a_search_of_the_logs_has_the_rows_of_both(busy, n):
     body = SEARCHES[n]
@@ -128,6 +165,17 @@ def test_a_search_of_the_logs_has_the_rows_of_both(busy, n):
         for r in got["names"]:
             n, least = r.pop("ips"), r.pop("least")
             assert n <= ips[r["name"]] and (least or n == ips[r["name"]])
+    if body["view"] == "slice" and "total" in got:
+        # The same was asked of both in one minute: a row of each server.
+        assert got.pop("total") == want.pop("total") + asked_of_both(
+            busy, got["t0"], got["t1"])
+    assert ("compare" in got) is ("compare" in want)
+    if body["view"] == "user" and "compare" in want:
+        # An address that was also somebody else's, and failed for both: one
+        # server leaves it out, the other one saw it only with that other.
+        a, b = (x["compare"]["others"].pop("clients") for x in (got, want))
+        assert b <= a <= b + len({s["ip"] for s in post(
+            busy.whole, "/api/names/find", user=body["user"])["spans"]})
     assert not apart(got, want, skip)
     if body["view"] != "domain":
         rows = [r["server"] for r in got.get("rows", ())]
@@ -176,9 +224,13 @@ def test_every_page_of_a_search_is_that_of_both(busy, monkeypatch, body):
                         (0, "", search.Paging.__init__.__defaults__[2], 25))
     got = pages(lambda b: whole(busy.a, "logs", b), body)
     want = pages(lambda b: look(busy.whole, **b), body)
-    assert not apart({"rows": got}, {"rows": want})
     alone = [pages(lambda b, s=s: look(s, **b), body)
              for s in (busy.a, busy.b)]
+    # An hour that is over does not begin at the same second for all.
+    if body.get("range") == "1h":
+        got, want, *alone = ([r for r in rows if r["t"] > busy.now - 3500]
+                             for rows in (got, want, *alone))
+    assert not apart({"rows": as_of_one(got)}, {"rows": want})
     for name, rows in zip(("ALPHA", "BRAVO"), alone, strict=True):
         assert not apart([r for r in got if r["server"] == name], rows)
 
@@ -214,8 +266,12 @@ def test_only_this_user_or_everybody_counts_both(busy):
     {"view": "complaint", "user": "user06", "at": "", "window": 3600}))
 def test_the_csv_has_the_rows_of_both_and_their_server(busy, body):
     if "at" in body:
+        ips = {s["ip"] for s in post(busy.whole, "/api/names/find",
+                                     user=body["user"])["spans"]}
+        last = max(t for t, ip, *_ in busy.traffic["whole"].conns
+                   if ip in ips)
         body = {**body, "at": time.strftime(
-            "%Y-%m-%dT%H:%M", time.localtime(busy.now - 4000))}
+            "%Y-%m-%dT%H:%M", time.localtime(last))}
     n = whole(busy.a, "logs-export", body)["rows"]
 
     def text(side, path, **b):
@@ -233,7 +289,7 @@ def test_the_csv_has_the_rows_of_both_and_their_server(busy, body):
         its = [{k: v for k, v in r.items() if k != "server"}
                for r in got if r["server"] == name]
         assert its == rows
-    assert [r["time"] for r in got] == [r["time"] for r in want]
+    assert [r["time"] for r in as_of_one(got)] == [r["time"] for r in want]
 
 
 def test_the_table_of_queries_as_a_csv(busy):
@@ -263,6 +319,12 @@ def test_what_is_there_before_a_search(busy):
     want = get(busy.whole, "/api/activity/now")
     for r in want["names"]:
         r.pop("ips"), r.pop("failed")
+    # Which of two is the last one in a list, if both are as many or as old.
+    for part, by in (("ips", "n"), ("names", "n"), ("rows", "t")):
+        last = min(r[by] for r in want[part])
+        assert [r[by] for r in got[part]] == [r[by] for r in want[part]]
+        for x in (got, want):
+            x[part] = [r for r in x[part] if r[by] > last]
     assert not apart(got, want)
 
 
@@ -341,3 +403,35 @@ def test_traffic_by_user_is_the_same_in_whatever_shares_it_is_read(
     assert sum(asked) == store._read(
         "SELECT COUNT(DISTINCT client_ip) AS n FROM traffic WHERE bucket >= "
         "?", (since,))[0]["n"]
+
+
+def test_when_an_address_was_last_there_is_by_both(three):
+    """On one of them it only opened a connection and never used it."""
+    now, ip = three.now, "198.51.100.30"
+    used = (now - 1800, ip, "a.racer.example.com", 9, 9, 1.0, 0)
+    not_used = (now - 600, ip, "", 0, 0, 1.0, 3)
+    only = (now - 600, "198.51.100.31", "", 0, 0, 1.0, 3)
+    for side, its in ((three.a, [used]), (three.b, [not_used, only]),
+                      (three.whole, [used, not_used, only])):
+        t = Traffic()
+        t.conns = its
+        fill(side, t)
+    got = whole(three.a, "traffic", {"hours": 1, "users": False})["traffic"]
+    want = get(three.whole, "/api/traffic?hours=1")
+    assert not apart(got, want)
+    assert [(r["client_ip"], r["last_bucket"]) for r in got["top_clients"]
+            ] == [(ip, (now - 600) // 300 * 300)]
+
+
+def test_a_name_that_was_not_sent_stays_an_empty_name(three):
+    for side in (three.a, three.b, three.whole):
+        its = Traffic()
+        its.conns = [
+            (three.now - 600, "198.51.100.30", "a.racer.example.com", 9, 9,
+             1.0, 0), (three.now - 600, "198.51.100.30", "", 0, 0, 1.0, 2)]
+        fill(side, its)
+    got = whole(three.a, "traffic", {"hours": 1})["traffic"]["top_snis"]
+    want = get(three.whole, "/api/traffic?hours=1")["top_snis"]
+    assert [r["sni"] for r in got] == [r["sni"] for r in want] == [
+        "a.racer.example.com", ""]
+    assert [b["conns"] for b in got[1]["by"]] == [1, 1]

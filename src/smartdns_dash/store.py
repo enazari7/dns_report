@@ -1592,7 +1592,9 @@ class Store:
         return rows
 
     def top_talkers(self, hours: float = 6, limit: int = 15,
-                    read: Read | None = None) -> list[dict]:
+                    read: Read | None = None, least: int = 1) -> list[dict]:
+        """`least`: connections. 0: also who only opened some that were never
+        used."""
         since = int((time.time() - hours * 3600) // BUCKET_SECONDS
                     * BUCKET_SECONDS)
         return (read or self._read)(
@@ -1600,9 +1602,9 @@ class Store:
             "SUM(from_origin) AS from_origin, SUM(to_origin) AS to_origin, "
             "MAX(bucket) AS last_bucket "
             "FROM traffic WHERE bucket >= ? GROUP BY client_ip "
-            "HAVING SUM(conns) > 0 "
+            "HAVING SUM(conns) >= ? "
             "ORDER BY (SUM(from_origin) + SUM(to_origin)) DESC LIMIT ?",
-            (since, int(limit)))
+            (since, least, int(limit)))
 
     SHARE = 2000                # addresses
 

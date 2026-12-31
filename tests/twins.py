@@ -122,6 +122,17 @@ def fill(side, traffic: Traffic) -> None:
     s.close()
 
 
+def busiest_minutes(got: list[dict], want: list[dict]) -> None:
+    """Taken out of the rows of both. A server knows single minutes only from
+    20 queries on: what one of them does not know of a minute is missing in
+    the sum."""
+    for a, b in zip(got, want, strict=True):
+        for r in (a, b):
+            r.pop("minute_at", None)
+        n, most = a.pop("minute") or 0, b.pop("minute") or 0
+        assert n <= most < n + 2 * 20, (n, most, b)
+
+
 def named(side, rows: list[tuple], now: int, first: bool = True,
           viewers: bool = True) -> None:
     """Who had which address: (address, user, from, to)."""
@@ -150,7 +161,11 @@ def spans(rng: random.Random, now: int) -> list[tuple]:
             out += [(ip, a, now - 30 * DAY, t), (ip, b, t + 1, None)]
         else:
             out.append((ip, a, now - 30 * DAY, None))
-    return out
+    # These are asked for by name.
+    free = iter(IPS[23::4])
+    return out + [(next(free), who, now - 30 * DAY, None)
+                  for who in ("user03", "user06")
+                  if who not in {r[1] for r in out}]
 
 
 @pytest.fixture

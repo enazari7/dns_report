@@ -37,6 +37,9 @@ async function loadUsage() {
     show: (d) => { UQ.got = d; drawUsage(); } });
 }
 
+/** A minute with fewer than 20 queries on one of the two is not in the sum. */
+const uqLeast = (d) => (d.both && d.both.state === 'both' ? `<p class="hint">${esc(t('uq.leastMinute'))}</p>` : '');
+
 function drawUsage() {
   const d = UQ.got;
   if (!d) return;
@@ -50,7 +53,7 @@ function drawUsage() {
     <th class="num">${t('uq.median')}</th><th class="num">${percent(95)}</th><th class="num">${percent(99)}</th><th class="num">${t('uq.most')}</th></tr></thead>
     <tbody>${per.map((p) => `<tr><td class="phrase">${UQ_PER[p].row()}</td>${['median', 'p95', 'p99', 'most'].map((k) =>
       `<td class="num">${num(s[p][k])}</td>`).join('')}</tr>`).join('')}</tbody></table>
-    <p class="hint">${esc(!d.by_user ? t('uq.spreadIps', { n: s.of }) : s.others ? t('uq.spreadBoth', over) : t('uq.spreadUsers', over))}</p>`);
+    <p class="hint">${esc(!d.by_user ? t('uq.spreadIps', { n: s.of }) : s.others ? t('uq.spreadBoth', over) : t('uq.spreadUsers', over))}</p>${uqLeast(d)}`);
   const cols = uqCols();
   $('uqHead').innerHTML = `<tr><th>${t(d.by_user ? 'col.user' : 'col.client')}</th>${cols.map((c) =>
     `<th class="num" aria-sort="${UQ.sort === c ? (UQ.down ? 'descending' : 'ascending') : 'none'}"><button class="link uq-sort" data-uq-sort="${c}">${UQ_COL[c]()}${

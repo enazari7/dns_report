@@ -18,7 +18,7 @@ sniproxy, or in the domain list, and there is no new port. The choice appears wh
   Unusual use, Investigate, Logs, Problems and the tests of the games then show the two servers together, and a row that is a sum opens to each server's
   share. A page that shows one server says so. The choice stays in the browser and in the address line.
 - **The numbers are those of one server that had all of the traffic:** users on both are counted once, tops are the first of the sum, and a user has
-  one limit, not two. What is an estimate says so. Ping, network speed and components are beside each other and never added up.
+  one limit, not two. What is an estimate says so, like the busiest minute, which is "at least". Ping, network speed and components are beside each other and never added up.
 - **Logs of both in one list** by time, each row with its server: search, complaint, "only this user, or everybody?" and the CSV.
 - **This server's part is there at once**, the other one's joins it. If it does not come, a line says why and since when, and no half is shown as if it were
   the sum. What takes the other server long is asked for with a button and can be cancelled on both.

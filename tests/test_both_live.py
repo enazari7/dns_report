@@ -343,7 +343,9 @@ def test_unusual_use_says_on_which_server(three):
 def test_addresses_that_neither_knows_a_user_for(busy):
     got = whole(busy.a, "unusual-unknown")
     want = post(busy.whole, "/api/unusual/unknown")
-    assert not apart(got, want, {"minute_at", "ts"})
+    from twins import busiest_minutes
+    busiest_minutes(got["rows"], want["rows"])
+    assert not apart(got, want, {"ts"})
     assert got["n"] > 0
 
 
