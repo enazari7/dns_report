@@ -238,6 +238,36 @@ def test_a_viewer_gets_no_name_of_a_user_from_either(busy, who_says_no):
     assert seen > 9
 
 
+def test_a_viewer_gets_from_the_other_side_what_it_would_see_there(
+        busy, monkeypatch):
+    """Asked with ALPHA's key, past ALPHA's own look at the answer."""
+    now = int(time.time())
+    old = ("192.0.2.250", "user-of-long-ago", now - 29 * 86400,
+           now - 20 * 86400)
+    named(busy.b, [*busy.spans, old], now)
+    # BRAVO's trusted proxy is not for viewers, and ALPHA does not know it.
+    monkeypatch.setattr(busy.b.cfg, "forwarded_allow_ips", "192.0.2.99")
+    busy.b.state.store.open_event(
+        "made-up", "service", "warning", "made-up",
+        {"en": "192.0.2.99 did it", "fa": "192.0.2.99 did it"})
+
+    def said(role: str, **more) -> str:
+        got = there(busy, role=role, user=f"nobody-{role}", **more)
+        assert "refused" not in got, got
+        return json.dumps(got)
+    share = {"do": "names", "t0": 0, "t1": now, "upto": now,
+             "shares": list(range(agree.SHARES))}
+    events = {"do": "ask", "q": "events", "sees": True, "by_user": True,
+              "list": busy.a.state.groups.mark, "disputed": {},
+              "body": book(busy.a)["events"].clean({})}
+    assert "user-of-long-ago" in said("operator", **share)
+    names = said("viewer", **share)
+    assert "user-of-long-ago" not in names and "user0" in names
+    assert "192.0.2.99 did it" in said("operator", **events)
+    seen = said("viewer", **events)
+    assert "did it" in seen and "192.0.2.99" not in seen
+
+
 def test_support_exports_only_what_both_let_it(busy):
     """Each server has its own word on whether support may take a file with
     it, and gives nothing of its own against it."""
