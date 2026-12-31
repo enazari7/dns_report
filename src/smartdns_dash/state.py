@@ -435,9 +435,9 @@ class AppState:
         # another system or for the disk keeps nobody else waiting.
         self._names_pool = ThreadPoolExecutor(
             1, "user-names", initializer=low_priority)
-        # The same for Telegram, the neighbour and what is the same on both
-        # servers: each may wait for half a minute.
-        self._outside_pool = ThreadPoolExecutor(3, "outside")
+        # The same for Telegram, the neighbour, what is the same on both
+        # servers and the other one's update: each may wait for half a minute.
+        self._outside_pool = ThreadPoolExecutor(4, "outside")
         self.restarts = RestartLog(self.store, read_only)
         # A command looks once, so it says at once what it could not find out.
         self.units = sysinfo.UnitWatch(1 if read_only

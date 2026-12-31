@@ -7391,7 +7391,8 @@ test('a test says for each place what became of it, and one row can be tested al
   const p = telegramPage();
   const [r] = await p.asked(() => p.$('tgTest').fire('click'));
   assert.deepEqual(JSON.parse(r.body), {});
-  assert.deepEqual(await p.asked(() => p.$('tgTest').fire('click')).then((x) => x.length && p.$('tgTest').disabled), true);
+  assert.deepEqual(await p.asked(() => p.$('tgTest').fire('click')), [], 'one at a time');
+  assert.ok(p.$('tgTest').disabled);
   await r.reply({ ...TG, tested: [
     { groups: ['games'], default: false, critical: false, ok: false, why: { en: 'no such <topic>', fa: 'x' }, chat: HOME, topic: 4, moved: '' },
     { groups: [], default: true, critical: false, ok: true, why: null, chat: HOME, topic: 2, moved: '' }] });
@@ -7621,4 +7622,95 @@ test('one that is as new, or does not accept it, has no button and says why', ()
   const p = updatePage({ can: false, why: { en: 'BRAVO does <not>', fa: 'x' } });
   assert.doesNotMatch(p.$('puBox').innerHTML, /id="puGo"/);
   assert.match(p.$('puBox').innerHTML, /does &lt;not&gt;/);
+});
+
+/* ================= 1.20.0: what the review of 1.19.0 found ================= */
+test('only the rows of the topics that were changed are saved', () => {
+  const p = telegramPage();
+  typeIn(topicOf(p, 'services'), '77');
+  assert.equal(JSON.stringify(p.run('tgChanged().body')), '{"kinds":{"services":{"topic":"77","chat":""}}}');
+});
+
+test('what is typed while Telegram is saved or topics are made is kept', async () => {
+  const p = telegramPage();
+  typeIn(p.$('tgZone'), 'Europe/Berlin');
+  const [r] = await p.asked(() => p.$('tgSet').fire('click'));
+  typeIn(p.$('tgZone'), 'Asia/Dubai');
+  typeIn(topicOf(p, 'services'), '8');
+  await r.reply({ ...TG, how: { ...TG.how, zone: 'Europe/Berlin' } });
+  assert.deepEqual([p.$('tgZone').value, topicOf(p, 'services').value], ['Asia/Dubai', '8']);
+  assert.match(p.$('tgDirty').textContent, /Not saved yet/);
+  p.$('tgUndo').fire('click');
+  assert.equal(p.$('tgZone').value, 'Europe/Berlin');
+
+  p.$('tgMake').fire('click');
+  const [m] = await p.asked(() => p.$('tgAsk').querySelector('form').fire('submit'));
+  assert.equal(m.path, '/api/settings/telegram/topics');
+  typeIn(p.$('tgLink'), 'https:' + '//dns.example.com');
+  assert.ok(p.$('tgSet').disabled && p.$('tgTest').disabled, 'one thing at a time');
+  assert.deepEqual(await p.asked(() => p.$('tgSet').fire('click')), []);
+  await m.reply({ ...TG, kinds: { ...TG.kinds, services: { chat: '', topic: 12 } }, missing: [], made: [{ row: 'services', name: 'Services', ok: true, topic: 12, why: null }] });
+  assert.equal(topicOf(p, 'services').value, '12');
+  assert.equal(p.$('tgLink').value, 'https:' + '//dns.example.com');
+  assert.ok(!p.$('tgSet').disabled);
+});
+
+test('an answer from before a save is not shown over it', async () => {
+  const p = telegramPage();
+  const [old] = await p.asked('loadTelegram()');
+  typeIn(topicOf(p, 'default'), '77');
+  const [r] = await p.asked(() => p.$('tgSet').fire('click'));
+  await r.reply({ ...TG, topic: 77 });
+  await old.reply(TG);
+  assert.equal(topicOf(p, 'default').value, '77');
+
+  const s = samePage({ parts: [partOf('groups', { on: true, state: 'same' })] });
+  const [was] = await s.asked('loadSame()');
+  const [off] = await s.asked("sameDo('off', { part: 'groups' }, () => 'x')");
+  await off.reply({ same: { ...SAME_CARD, parts: [partOf('groups', { on: false, state: 'off' })] } });
+  await was.reply({ ...SAME_CARD, parts: [partOf('groups', { on: true, state: 'same' })] });
+  assert.equal(s.run('SA.parts[0].on'), false);
+});
+
+test('"all" in the table of grades is all that it shows', () => {
+  const p = telegramPage();
+  typeIn(p.$('tgFind'), 'console');
+  const all = p.$('tgGrades').querySelector('[data-tg-all="services"][data-grade="1"]');
+  assert.match(all.getAttribute('title'), /the 1 shown here/);
+  all.fire('click');
+  assert.equal(JSON.stringify(p.run('tgChanged().body')), '{"how":{"grades":{"console":1}}}');
+});
+
+test('the form of Telegram waits for what is saved', async () => {
+  const p = telegramPage();
+  p.run('SY.tg = null; TG_FILLED = null');
+  typeIn(p.$('tgZone'), 'Asia/Dubai');
+  typeIn(p.$('tgFind'), 'x');
+  for (const id of ['tgTest', 'tgMake', 'tgSet', 'tgUndo', 'tgReset']) assert.deepEqual(await p.asked(() => p.$(id).fire('click')), [], id);
+  assert.equal(p.run('TG_BUSY'), false);
+});
+
+test('a link by name is not said to be of another group than a number', () => {
+  const p = telegramPage(), topic = topicOf(p, 'critical'), link = (g) => `https:${'//'}t.me/${g}/7/12`;
+  typeIn(topic, link('made_up_group'));
+  assert.equal(topic.value, '7');
+  assert.match(p.$('tgTopicSays').textContent, /If that is the group/);
+  typeIn(topic, link('c/999999999'));
+  assert.equal(topic.value, '');
+  assert.match(p.$('tgTopicSays').textContent, /another group/);
+});
+
+test('the version of the other dashboard is asked for again if it could not be read', async () => {
+  const p = samePage();
+  p.run("SET = { peer: { method: 'api', name: 'BRAVO' } }");
+  const [r] = await p.asked('loadPeerUpdate()');
+  const before = p.timers.length;
+  await r.reply({ detail: 'no luck' }, 500);
+  assert.match(p.$('puBox').innerHTML, /no luck/);
+  assert.equal(p.timers.length, before + 1);
+});
+
+test('what the other server has not taken yet is said on the card', () => {
+  const p = samePage({ parts: [partOf('accounts', { on: true, state: 'differs', away: [{ key: 'accounts/user/x', name: { en: 'user <x>', fa: 'x' }, why: { en: 'BRAVO has not taken it yet', fa: 'x' } }] })] });
+  assert.match(p.$('saList').innerHTML, /user &lt;x&gt;[^]*BRAVO has not taken it yet/);
 });

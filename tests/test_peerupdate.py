@@ -267,3 +267,11 @@ def test_a_line_that_breaks_at_the_start_is_not_a_failure(both, monkeypatch):
     ended(both.a, "ok")
     step(both.b)
     assert rows(both.b, "update-peer")[-1] == ("admin", "applied", NEW)
+
+
+def test_what_the_other_says_is_only_taken_if_it_can_be_shown():
+    from smartdns_dash.peerupdate import _usable
+    said = {"en": "no room", "fa": "x"}
+    assert _usable({"error": said})["error"] == said
+    for odd in (5, ["x"], {"en": "x"}):
+        assert _usable({"error": odd})["error"] is None

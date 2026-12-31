@@ -263,7 +263,8 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
         async with recorded(request, sess, "telegram:topics") as entry:
             rows = (await body_of(request, rows=list)).get("rows")
             if not (isinstance(rows, list) and rows
-                    and all(r in telegram.ROWS for r in map(str, rows))):
+                    and all(r in telegram.ROWS and r != "default"
+                            for r in map(str, rows))):
                 raise HTTPException(400, M("Which topics?", "کدام تاپیک‌ها؟"))
 
             def save(what: dict) -> None:

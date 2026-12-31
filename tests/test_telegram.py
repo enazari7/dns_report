@@ -1337,3 +1337,31 @@ def test_somebody_else_on_the_way_gets_nothing(
     w.go(2)
     assert telegram_api.asked == []
     assert "certificate" in w.tg.health()["why"]["en"]
+
+
+def test_a_test_of_the_group_before_says_nothing_of_the_one_of_now(
+        world, telegram_api, monkeypatch):
+    """Another admin, or the other server, sets another group while a test
+    waits for its answer."""
+    other = "-1002222222222"
+    telegram_api.groups[other] = {"topics": set()}
+    w = world()
+    w.down()
+    w.go(0.2)
+    real, done = telegram.Line.call, []
+
+    def call(self, token, method, body, *a, **k):
+        if self is w.tg.line or done:
+            return real(self, token, method, body, *a, **k)
+        done.append(1)
+        w.tg.set("other", chat=other)
+        w.go(0.5)
+        raise telegram.NotSent(telegram.NOBODY)
+    monkeypatch.setattr(telegram.Line, "call", call)
+    w.tg.test()
+    w.go(0.5)
+    w.up()
+    w.go(0.5)
+    there = [m for m in telegram_api.sent if m["chat"] == other]
+    assert done and len(there) == 2
+    assert there[0]["edits"] == 1, "what was told there is changed there"

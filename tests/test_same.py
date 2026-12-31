@@ -1840,3 +1840,162 @@ def test_no_topics_while_the_other_one_cannot_be_asked(both, telegram_api):
                            json={"rows": ROWS})
     assert r.status_code == 400 and "asked first" in r.text, r.text
     assert "made" not in telegram_api.groups[telegram_api.GROUP]
+
+
+# --------------------------------------------------------------------------
+# what the review of 1.19.0 found
+# --------------------------------------------------------------------------
+
+def test_an_account_switched_off_comes_when_the_other_can_write_again(both):
+    """config.ini cannot be read there for a moment: that is no reason to
+    leave the account as it is for good."""
+    both.a.people.do("add", "anna", "a long enough password", "operator")
+    tick(both, "accounts")
+    good = both.b.path.read_text()
+    both.b.path.write_text(good + "\n[server]\nx\n")
+    both.a.people.do("disable", "admin")
+    beat(both.a)
+    assert not both.b.people.all()["admin"]["disabled"]
+    assert states(both.b)["accounts"] == "trouble"
+    row = both.a.same.view()["parts"]
+    row = next(p for p in row if p["id"] == "accounts")
+    assert row["state"] == "waiting", "and the first one knows"
+    assert [a["key"] for a in row["away"]] == ["accounts/user/admin"]
+    again(both.b, both.b)
+    said = [e for e in audit(both.b) if e["action"] == "same:accounts"
+            and e["outcome"] != "applied"]
+    assert [e["outcome"] for e in said] == ["failed"], "said once"
+    both.b.path.write_text(good)
+    again(both.b)
+    assert both.b.people.all()["admin"]["disabled"]
+    again(both.b, both.a)
+    assert set(states(both.a).values()) == {"same", "off"}
+
+
+def test_it_is_not_tried_every_few_seconds(both, monkeypatch):
+    both.a.people.do("add", "anna", "a long enough password", "operator")
+    tick(both, "accounts")
+    good = both.b.path.read_text()
+    both.b.path.write_text(good + "\n[server]\nx\n")
+    both.a.people.do("disable", "admin")
+    beat(both.a)
+    waits = []
+    for _ in range(7):
+        both.b.same._next = 0
+        both.b.same.step()
+        waits.append(round(both.b.same._next - time.monotonic()))
+    assert waits == sorted(waits) and waits[-1] == same.WAITS[-1]
+
+
+def older_users(both) -> str:
+    """users.json of BRAVO from a time when `eve` was one of them; now
+    nobody is."""
+    both.b.people.do("add", "eve", "a long enough password", "operator")
+    old = pathlib.Path(both.b.people.file.path).read_text()
+    both.b.people.do("remove", "eve")
+    return old
+
+
+@pytest.mark.parametrize("kept", [True, False], ids=["same.json", "rebuilt"])
+def test_who_was_removed_before_the_tick_does_not_come_back(both, kept):
+    """With an older file, or a whole machine that was rebuilt out of one."""
+    old = older_users(both)
+    tick(both, "accounts")
+    pathlib.Path(both.b.people.file.path).write_text(old)
+    if not kept:
+        same.forget(str(both.b.path))
+    restart(both.b)
+    assert "eve" in both.b.people.all()
+    both.b.same._next = both.a.same._next = 0
+    beat(both.b, both.a, both.b)
+    again(both.a, both.b)
+    for side in (both.a, both.b):
+        assert "eve" not in side.people.all()
+    agree(both, "accounts")
+
+
+def test_an_older_file_and_a_process_that_ends_before_the_talk(both):
+    old = older_users(both)
+    tick(both, "accounts")
+    pathlib.Path(both.b.people.file.path).write_text(old)
+    where = dict(both.net.at)
+    both.net.at.clear()
+    restart(both.b)
+    again(both.b)
+    restart(both.b)
+    again(both.b)
+    both.net.at.update(where)
+    again(both.b, both.a, both.b)
+    for side in (both.a, both.b):
+        assert "eve" not in side.people.all()
+
+
+def test_an_older_config_that_is_looked_at_before_the_restart(both):
+    """Between the copy and the restart the dashboard looks at its files."""
+    fill(both.a)
+    tick(both, *PARTS, how="here")
+    old = both.b.path.read_text()
+    limit(both.a, "alerts", warn_after=21)
+    both.a.people.do("password", "viewer", "a new viewer password")
+    beat(both.a)
+    restart(both.b)
+    beat(both.b)
+    agree(both, "limits", "accounts")
+    both.b.path.write_text(old)
+    os.utime(both.b.path, (1, 1))
+    CHANGES["decisions"](both.a, 0)
+    beat(both.a)                    # it asks BRAVO, which looks
+    restart(both.b)
+    again(both.b, both.a, both.b)
+    for side in (both.a, both.b):
+        assert signs_in(side, "viewer", "a new viewer password")
+    assert values(both.a, "limits")["warn-after"] == {"warn_after": "21"}
+
+
+def test_a_zone_that_the_other_does_not_know_leaves_the_bot(both,
+                                                            monkeypatch):
+    from smartdns_dash import telegram as tele
+    telegram(both.a, token=BOT, chat=GROUP)
+    both.a.state.telegram.set_how({"zone": "Europe/Berlin", "quiet": {
+        "on": True}})
+    real = tele.is_zone
+    monkeypatch.setattr(tele, "is_zone",
+                        lambda z: z != "Europe/Berlin" and real(z))
+    tick(both, "telegram", how="here")
+    there = both.b.state.telegram.current()
+    assert there and (there["token"], there["chat"]) == (BOT, GROUP)
+
+
+def test_with_a_full_list_one_can_be_replaced(both):
+    def add(name: str) -> None:
+        both.a.choices.add_test(name, f"{name}.example.com", 443, "tls", "",
+                                "anna")
+    for n in range(gametests.MOST):
+        add(f"m{n:02}")
+    tick(both, "tests", how="here")
+    both.a.choices.drop_test(both.a.choices.tests()[0].id)
+    add("a")
+    beat(both.a)
+    agree(both, "tests")
+    assert "a.example.com|443|tls" in values(both.b, "tests")
+
+
+def test_a_busy_server_says_so(both, monkeypatch):
+    tick(both, "limits")
+    both.a.same.parts["limits"].waits = True
+    for path, body in (("look", {"parts": ["limits"]}),
+                       ("leave-out", {"key": "limits/warn-after", "out":
+                                      False, "whose": "here"})):
+        r = both.a.client.post(f"/api/same/{path}", headers=both.a.h,
+                               json=body)
+        assert r.status_code == 400, r.text
+        assert "Try again in a moment" in r.json()["detail"]["en"]
+
+
+def test_an_odd_number_in_the_answer(both, monkeypatch):
+    fill(both.a)
+    tick(both, "groups", how="here")
+    real = sealed.ask
+    monkeypatch.setattr(sealed, "ask", lambda *a, **k: {
+        **real(*a, **k), "took": "x"})
+    assert both.a.same.talk()["went"] == 0

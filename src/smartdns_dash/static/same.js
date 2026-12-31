@@ -27,10 +27,10 @@ const hereWord = () => `<bdi>${esc((SA && SA.here) || '')}</bdi>`;
 
 function saState(p) {
   return { off: () => pill('', t('sa.off')), same: () => pill('ok', t('sa.same')), waiting: () => pill('warn', t('sa.waiting')),
-    differs: () => pill('warn', t('sa.differs', { n: p.apart.length })), trouble: () => pill('bad', t('sa.trouble')) }[p.state]();
+    differs: () => pill('warn', t('sa.differs', { n: p.apart.length + (p.away || []).length })), trouble: () => pill('bad', t('sa.trouble')) }[p.state]();
 }
 function saUnder(p) {
-  const rows = p.apart.map((a) => `<li><strong>${esc(msg(a.name))}</strong>${a.why ? `: ${esc(msg(a.why))}` : ''}${a.held
+  const rows = [...p.apart, ...(p.away || [])].map((a) => `<li><strong>${esc(msg(a.name))}</strong>${a.why ? `: ${esc(msg(a.why))}` : ''}${a.held
     ? ` ${t('sa.held')} <button type="button" data-sa="settle" data-key="${esc(a.key)}" data-whose="here">${t('sa.asHere')}</button>
       <button type="button" data-sa="settle" data-key="${esc(a.key)}" data-whose="there">${t('sa.asThere', { n: peerWord() })}</button>` : ''}</li>`);
   return (p.trouble ? alertBox('error', esc(msg(p.trouble))) : '') + (rows.length ? `<ul class="sa-apart">${rows.join('')}</ul>` : '');
@@ -147,6 +147,7 @@ async function lookAt(parts) {
 }
 async function sameDo(what, body, said) {
   const got = await post(`/api/same/${what}`, body);
+  asking('same');                   // an answer from before comes to nothing
   SA = got.same;
   drawSame();
   sayIn('sa', () => savedBox(said(got)));
@@ -156,6 +157,7 @@ async function acceptSame(box) {
   box.disabled = true;
   try {
     SA = await post('/api/settings/peer/same', { accept });
+    asking('same');
     SA_LOOK = null;
     drawSame();
     sayIn('sa', () => savedBox(t('set.saved')));
@@ -169,6 +171,7 @@ async function chooseSame() {
   drawLook();
   try {
     const got = await post('/api/same/choose', { token: d.token, how: d.how, skip: [...d.skip] });
+    asking('same');
     SA = got.same;
     SA_LOOK = null;
     drawSame();
@@ -238,7 +241,7 @@ function drawPeerUpdate() {
   const box = $('puBox'), d = PU, p = SET && SET.peer;
   if (!box || !p) return;
   if (p.method !== 'api') { patch(box, ''); return; }
-  if (!d) { patch(box, stateHtml('loading', '', 2)); return; }
+  if (!d) { patch(box, PU_AWAY ? stateHtml('error', t('set.loadFailed', { e: PU_AWAY })) : stateHtml('loading', '', 2)); return; }
   const n = `<bdi>${esc(p.name)}</bdi>`, run = d.run, running = d.pending || (run && run.running);
   const parts = [`<h3>${t('pu.title')}</h3><dl class="kv"><dt>${n}</dt><dd class="mono">${esc(d.there || '–')}</dd><dt>${t('pu.here')}</dt><dd class="mono">${esc(d.here)}</dd></dl>`];
   if (running) {
@@ -261,9 +264,9 @@ async function loadPeerUpdate() {
     if (!current()) return;
     PU = got;
     PU_AWAY = false;
-  } catch (e) { if (!current()) return; PU_AWAY = true; }
+  } catch (e) { if (!current()) return; PU_AWAY = e.message || '?'; }
   drawPeerUpdate();
-  if (PU && PU.pending) setTimeout(() => { if (current() && TAB === 'pair') loadPeerUpdate(); }, PU_AWAY ? 6000 : 3000);
+  if (!PU || PU.pending) setTimeout(() => { if (current() && TAB === 'pair') loadPeerUpdate(); }, !PU ? 15000 : PU_AWAY ? 6000 : 3000);
   else if (ran) loadSame();
 }
 if ($('puBox')) {

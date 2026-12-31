@@ -80,6 +80,9 @@ function takeLink(input) {
     own.value = got.chat;
     showOther(true);
     says.textContent = t('tg.linkOther', { g: ltr(got.chat) });
+  } else if (chat[0] !== got.chat[0]) {
+    /* One is a name and the other a number: nobody here knows whether they are the same. */
+    says.textContent = t('tg.linkMaybe', { g: ltr(got.chat), n: ltr(got.topic) });
   } else {
     input.value = '';
     says.textContent = t('tg.linkWrong', { g: ltr(got.chat) });
@@ -108,7 +111,10 @@ function tgChanged() {
   const token = $('tgToken').value.trim();
   if (token) { body.token = token; steps.push(t('tg.s1')); }
   if (now.chat !== was.chat) { body.chat = now.chat; steps.push(t('tg.s2')); }
-  ['topic', 'critical', 'kinds'].forEach((k) => { if (differs(now[k], was[k])) body[k] = now[k]; });
+  ['topic', 'critical'].forEach((k) => { if (differs(now[k], was[k])) body[k] = now[k]; });
+  /* Only the rows that were changed: of the others the server may know more. */
+  const rows = Object.entries(now.kinds).filter(([g, k]) => differs(k, was.kinds[g]));
+  if (rows.length) body.kinds = Object.fromEntries(rows);
   if (body.topic !== undefined || body.critical !== undefined || body.kinds) steps.push(t('tg.s3'));
   const how = {};
   Object.keys(now.how).forEach((k) => { if (differs(now.how[k], was.how[k])) how[k] = now.how[k]; });
@@ -131,6 +137,7 @@ function followTelegram() {
   SY.tg.groups.forEach((g) => g.kinds.forEach((k) => { if (TG_GRADES[k.id] === k.grade) delete TG_GRADES[k.id]; }));
 }
 function drawDirty() {
+  if (!SY.tg) return;               // nothing was read yet: nothing to save
   const d = SY.tg, { steps } = tgChanged(), dirty = steps.length > 0;
   $('tgSet').disabled = !dirty || TG_BUSY;
   $('tgUndo').classList.toggle('hidden', !dirty);
@@ -239,17 +246,24 @@ const gradeOf = (k) => (k.id in TG_GRADES ? TG_GRADES[k.id] : k.grade);
 function setGrade(k, grade) {
   if (grade === k.grade) delete TG_GRADES[k.id]; else TG_GRADES[k.id] = grade;
 }
+/** The kinds of a group that the table shows. */
+function kindsShown(g) {
+  const text = groupFold($('tgFind').value.trim()), own = $('tgOnlyOwn').checked;
+  return g.kinds.filter((k) => (!text || groupFold(`${msg(k.name)} ${k.id} ${msg(g.name)}`).includes(text)) && (!own || gradeOf(k) !== k.default));
+}
 function drawGrades() {
-  const d = SY.tg, text = groupFold($('tgFind').value.trim()), own = $('tgOnlyOwn').checked;
+  if (!SY.tg) return;
+  const d = SY.tg;
   const all = d.groups.flatMap((g) => g.kinds), changed = all.filter((k) => gradeOf(k) !== k.default).length;
   $('tgWhatHint').textContent = t('tg.whatHint', { n: num(d.delay_min) });
   $('tgWhatSays').textContent = changed ? t('tg.gradesOwn', { n: changed }) : t('tg.gradesDefault');
   $('tgReset').disabled = !changed;
   const rows = d.groups.map((g) => {
-    const kinds = g.kinds.filter((k) => (!text || groupFold(`${msg(k.name)} ${k.id} ${msg(g.name)}`).includes(text)) && (!own || gradeOf(k) !== k.default));
+    const kinds = kindsShown(g);
     if (!kinds.length) return '';
+    const some = kinds.length < g.kinds.length, to = (w) => (some ? t('tg.shownTo', { g: msg(g.name), n: kinds.length, w }) : t('tg.allTo', { g: msg(g.name), w }));
     const head = `<tr class="tg-gh" data-row-id="g-${esc(g.id)}"><th>${esc(msg(g.name))}</th>${[3, 2, 1].map((n) =>
-      `<td><button type="button" class="link" data-tg-all="${esc(g.id)}" data-grade="${n}" title="${esc(t('tg.allTo', { g: msg(g.name), w: GRADE_WORDS[n]() }))}">${t('tg.all')}</button></td>`).join('')}</tr>`;
+      `<td><button type="button" class="link" data-tg-all="${esc(g.id)}" data-grade="${n}" title="${esc(to(GRADE_WORDS[n]()))}">${t('tg.all')}</button></td>`).join('')}</tr>`;
     return head + kinds.map((k) => {
       const now = gradeOf(k), mine = now !== k.default;
       return `<tr data-row-id="k-${esc(k.id)}" class="${mine ? 'own' : ''}"><td class="wrap">${esc(msg(k.name))}${
@@ -277,6 +291,8 @@ async function drawLooks(again) {
 /* ================= doing it ================= */
 async function telegramDo(what, body) {
   const { tested, made, ...now } = await post(`/api/settings/telegram/${what}`, body);
+  /* An answer to an older question comes to nothing. */
+  asking('sy-tg');
   SY.tg = now;
   return { tested, made };
 }
@@ -289,6 +305,7 @@ function testedHtml(rows) {
 }
 /** One thing after the other: the buttons are off meanwhile. */
 async function tgBusy(words, work) {
+  if (!SY.tg || TG_BUSY) return;
   TG_BUSY = true;
   drawDirty();
   sayIn('tg', words && (() => stateHtml('loading', words())));
@@ -305,18 +322,25 @@ const saveTelegram = () => tgBusy(null, async () => {
   if (!Object.keys(body).length) return;
   /* Without a bot the grades and the language can be kept all the same. */
   const only = Object.keys(body).length === 1 && body.how;
+  const sent = tgTyped(), token = $('tgToken').value;
   await telegramDo(only ? 'how' : 'set', only ? body.how : body);
-  fillTelegram();
+  /* What was sent is saved; what was typed after it is not yet. */
+  if ($('tgToken').value === token) $('tgToken').value = '';
+  $('tgChatSays').textContent = $('tgTopicSays').textContent = '';
+  TG_FILLED = sent;
+  followTelegram();
   if (first && SY.tg.set) { $('tgBot').open = $('tgGroup').open = false; $('tgTopics').open = true; }
   sayIn('tg', () => savedBox(t(only ? 'set.saved' : 'tg.saved')));
 });
 function askTopics() {
+  if (!SY.tg) return;
   const names = SY.tg.missing, same = SA && SA.paired && !SA.parts.some((p) => p.id === 'telegram' && p.on);
   askFirst('tg', () => `${t('tg.askMake', { g: mono(SY.tg.chat) })}<ul>${names.map((m) => `<li>${esc(m.name[SY.tg.lang] || msg(m.name))}</li>`).join('')}</ul>
     ${t('tg.askMakeRight')}${same ? `<br><strong>${t('tg.askMakePair')}</strong>` : ''}`, async () => {
-    const { made } = await telegramDo('topics', { rows: names.map((m) => m.id) });
-    fillTelegram();
-    drawTelegram();
+    TG_BUSY = true;                 // it may take a minute, and one thing is done at a time
+    drawDirty();
+    let made;
+    try { ({ made } = await telegramDo('topics', { rows: names.map((m) => m.id) })); } finally { TG_BUSY = false; drawTelegram(); }
     sayIn('tg', () => alertBox(made.every((m) => m.ok) ? 'ok' : 'warn', !made.length ? t('tg.makeNone') : `<div class="nm-steps">${made.map((m) =>
       `<div><strong>${m.ok ? '✓' : '✕'} <bdi>${esc(m.name)}</bdi></strong> ${m.ok ? topicWord(m.topic) : esc(msg(m.why))}</div>`).join('')}</div>`));
   }, () => t('tg.makeYes', { n: names.length }), false);
@@ -356,13 +380,13 @@ if ($('tgNow')) {
   const form = $('tgForm');
   form.addEventListener('input', (e) => {
     const i = e.target;
-    if (i.id === 'tgChat' || (i.dataset && i.dataset.of)) takeLink(i);
+    if (SY.tg && (i.id === 'tgChat' || (i.dataset && i.dataset.of))) takeLink(i);
     if (i.id === 'tgFind') drawGrades();
     drawDirty();
   });
   form.addEventListener('change', (e) => {
     const i = e.target;
-    if (i.dataset && i.dataset.tgGrade) setGrade(SY.tg.groups.flatMap((g) => g.kinds).find((k) => k.id === i.dataset.tgGrade), Number(i.value));
+    if (SY.tg && i.dataset && i.dataset.tgGrade) setGrade(SY.tg.groups.flatMap((g) => g.kinds).find((k) => k.id === i.dataset.tgGrade), Number(i.value));
     if (i.id === 'tgOnlyOwn' || (i.dataset && i.dataset.tgGrade)) drawGrades();
     drawLooks();
     drawDirty();
@@ -373,14 +397,15 @@ if ($('tgNow')) {
   form.addEventListener('click', (e) => {
     const test = e.target.closest('[data-tg-test]'), all = e.target.closest('[data-tg-all]');
     if (test) testTelegram(test.dataset.tgTest);
-    if (all) {
-      tgGroupOf(all.dataset.tgAll).kinds.forEach((k) => setGrade(k, Number(all.dataset.grade)));
+    if (all && SY.tg) {
+      kindsShown(tgGroupOf(all.dataset.tgAll)).forEach((k) => setGrade(k, Number(all.dataset.grade)));
       drawGrades();
       drawDirty();
     }
   });
   $('tgWhat').addEventListener('toggle', () => drawLooks());
   $('tgReset').addEventListener('click', () => {
+    if (!SY.tg) return;
     SY.tg.groups.forEach((g) => g.kinds.forEach((k) => setGrade(k, k.default)));
     drawGrades();
     drawDirty();
@@ -389,7 +414,7 @@ if ($('tgNow')) {
   $('tgMake').addEventListener('click', askTopics);
   $('tgTest').addEventListener('click', () => testTelegram(''));
   $('tgSet').addEventListener('click', saveTelegram);
-  $('tgUndo').addEventListener('click', () => { fillTelegram(); sayIn('tg', null); drawTelegram(); drawLooks(); });
+  $('tgUndo').addEventListener('click', () => { if (!SY.tg) return; fillTelegram(); sayIn('tg', null); drawTelegram(); drawLooks(); });
 }
 const loadTelegram = () => readInto('tg', '/api/settings/telegram', 'tgNow', drawTelegram);
 document.addEventListener('sd:tab', (e) => {

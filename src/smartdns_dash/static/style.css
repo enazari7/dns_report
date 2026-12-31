@@ -1609,7 +1609,7 @@ table.t:is(.tg-t, .sa-t) td.name { font-family: var(--font); }
 .tg-t .tg-other { display: none; }
 .show-other .tg-t .tg-other { display: table-cell; }
 .tg-sum { max-width: 780px; }
-.tg-sum td { max-width: none; white-space: normal; }
+table.t.tg-sum td { max-width: none; white-space: normal; }
 :is(.tg-sum, .tg-t) .ok { color: var(--ok); }
 :is(.tg-sum, .tg-t) .bad { color: var(--bad); }
 .tg-two { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 8px 28px; }

@@ -103,6 +103,8 @@ class Part:
 
 class _InFile(Part):
     """Things in one KeptFile. `get` and `put` are about its data."""
+    # Of no use one without the other.
+    ONE: tuple[str, ...] = ()
 
     def __init__(self, file: KeptFile):
         self.file, self.files = file, (file,)
@@ -122,7 +124,9 @@ class _InFile(Part):
     def write(self, changes: Changes, seen: dict[str, str | None]
               ) -> dict[str, Msg | str]:
         left: dict[str, Msg | str] = {}
-        keys = sorted(changes, key=lambda k: (self.order(k), k))
+        # What goes makes room for what comes.
+        keys = sorted(changes, key=lambda k: (changes[k][0] is not None,
+                                              self.order(k), k))
         with self.file.changing() as d:
             now = self.get(d)
             for k in keys:
@@ -141,14 +145,19 @@ class _InFile(Part):
             if not (fine and self._good(new)):
                 # One of them: which?
                 new = copy.deepcopy(d)
-                for k in keys:
-                    if k in left:
-                        continue
+                one = [k for k in keys if k in self.ONE and k not in left]
+                units = [one] * bool(one) + [
+                    [k] for k in keys if k not in left and k not in one]
+                while units:
+                    some = units.pop(0)
                     trial = copy.deepcopy(new)
-                    if take(trial, k) and self._good(trial):
+                    if all(take(trial, k) for k in some) and (
+                            self._good(trial)):
                         new = trial
+                    elif len(some) > 1:
+                        units[:0] = [[k] for k in some]
                     else:
-                        left[k] = NOT_VALID
+                        left[some[0]] = NOT_VALID
             d.clear()
             d.update(new)
         return left
@@ -473,6 +482,7 @@ class Tests(_InFile):
 class Bot(_InFile):
     """Whether it is switched on stays each server's own, and so does the
     address of its page in a message."""
+    ONE = ("bot", "group")
     id = "telegram"
     title = M("Telegram", "تلگرام")
 
@@ -716,8 +726,15 @@ def limits_of(cfg) -> dict[str, dict[str, str]]:
             for i, (_, section, keys) in LIMITS.items()}
 
 
-class Later(Exception):
+class Later(settings.SettingsError):
     """Not now: something else is changing the settings."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Something else is being changed on this server now, or its "
+            "dashboard is about to start again. Try again in a moment.",
+            "الان چیز دیگری روی این سرور در حال تغییر است، یا داشبوردش دارد "
+            "دوباره شروع می‌شود. کمی بعد دوباره امتحان کن.")
 
 
 class Limits(Part):
