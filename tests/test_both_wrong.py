@@ -274,14 +274,19 @@ def test_cancel_does_not_wait_for_the_page_that_waits(busy, wait_for):
         yield {}
     both_get(busy, Question("x", read, lambda c, b, p: {}, lane=HEAVY))
     once(busy.a, "x")
-    t = threading.Thread(target=lambda: once(busy.a, "x", {}, wait=True))
+    # Another tab of the same person waits for it, too.
+    told: list[dict] = []
+    t = threading.Thread(target=lambda: told.append(
+        once(busy.a, "x", {}, 503, wait=True)))
     t.start()
-    time.sleep(.3)
+    assert wait_for(lambda: any(
+        r.waiting for r in busy.a.app.state.both._readings.values()))
     began = time.monotonic()
     r = busy.a.client.post("/api/both/x/stop", headers=busy.a.h,
                            json={"q": {}}).json()
     assert r["stopped"] == 2
     t.join()
+    assert "cancelled" in told[0]["detail"]["en"]
     assert wait_for(lambda: len(ended) == 2)
     assert max(ended.values()) - began < 5
 

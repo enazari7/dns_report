@@ -1015,9 +1015,12 @@ def the_pair(side) -> dict:
 def heard(two) -> dict:
     """After the question for its version, if there is one, has come back."""
     both = two.a.app.state.both
-    both._look_at = 0.0
+    both._look_at, was = 0.0, both.other.heard
     got = the_pair(two.a)
-    both._asking.submit(lambda: None).result(10)
+    until = time.monotonic() + 20
+    while got["looking"] and both.other.heard is was:
+        assert time.monotonic() < until
+        time.sleep(0.01)
     return got
 
 

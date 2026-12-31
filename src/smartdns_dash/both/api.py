@@ -37,6 +37,8 @@ from .questions import Book, NotAnswered, Question
 
 NOT_YOURS = M("Your account does not see this.",
               "حساب تو این را نمی‌بیند.")
+CANCELLED = M("This was cancelled. Ask again if you still need it.",
+              "این لغو شد. اگر هنوز لازم است، دوباره بپرس.")
 TOO_LONG = M("This takes too long on this server now. Choose a shorter time, "
              "or try again later.",
              "این الان روی این سرور خیلی طول می‌کشد. بازهٔ کوتاه‌تری انتخاب کن "
@@ -130,7 +132,7 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
                                 ) from None
         except Stopped as exc:
             raise HTTPException(503, TOO_LONG if exc.late else
-                                i18n.TOO_MANY) from None
+                                CANCELLED) from None
         except (BadQuery, BadArgument) as exc:
             raise HTTPException(getattr(exc, "status", 400), exc.msg
                                 ) from None
@@ -153,7 +155,7 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
                                 ) from None
         except Stopped as exc:
             raise HTTPException(503, TOO_LONG if exc.late else
-                                i18n.TOO_MANY) from None
+                                CANCELLED) from None
         action, what = await asyncio.to_thread(
             q.says, both.ctx(who, False), wanted) if q.says else (name, "")
 
