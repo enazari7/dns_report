@@ -159,6 +159,25 @@ src/smartdns_dash/
 ├── sameparts.py     the parts of it, each as single things: groups, accounts,
 │                    decisions, game tests, Telegram, user system, limits
 ├── same_api.py      the routes of its card
+├── both/            both servers in one view: the other one is asked at the
+│   │                moment somebody looks, and nothing is copied (§8)
+│   ├── questions.py      what a question of a page is: what each server
+│   │                     reads, and how the parts become one answer
+│   ├── together.py       what the adding up of all of them needs
+│   ├── lane.py           one heavy reading at a time, at the lowest priority
+│   ├── answer.py         the side that is asked: rights, limits, reading
+│   ├── ask.py            the side that asks: the line, how the other one is,
+│   │                     and when it is asked again
+│   ├── agree.py          addresses for which the two know different users
+│   ├── desk.py           what a page gets, at once and when the rest is there
+│   ├── api.py            its routes
+│   └── parts/            the questions, a module for each kind of page
+│       ├── first.py          the first page
+│       ├── history.py        traffic, one user, an opened game
+│       ├── groups.py         by group
+│       ├── queries.py        DNS queries, "what if", unusual use
+│       ├── logs.py           the Logs, and their CSV
+│       └── pages.py          Live, one address, problems, tests, users
 ├── turns.py         one after the other: whose DNS services may restart, and
 │                    the steps of a change on the other server or on both
 ├── peerupdate.py    bringing the other dashboard to this one's version

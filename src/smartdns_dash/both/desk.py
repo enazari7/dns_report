@@ -1,0 +1,374 @@
+"""What a page gets that shows both servers.
+
+At once what this server has. The other one's part comes when it comes: the
+page asks again and waits here until there is something new. What several
+people look at is asked for once and is as good as new for some seconds; what
+nobody looks at any more is given up, here and over there.
+
+    state   coming    this server's part; the other's is on its way
+            both      the sum
+            missing   this server's part; `why` the other's is not there, and
+                      since when
+            press     this server's part; the other's takes a while, and is
+                      asked for when somebody presses for it
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from collections.abc import Callable, Hashable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from ..activity.search import low_priority
+from ..i18n import M
+from . import agree
+from .answer import FAILED, Answers
+from .ask import ITS_OWN, Got, Other, pack, unpack
+from .lane import Free, Stopped
+from .questions import LONG, Ctx, NotAnswered, Part, Question
+
+if TYPE_CHECKING:
+    from ..state import AppState
+
+LOOKED_AT_S = 10                # a page that waits asks again before that
+FIRST_S = 0.35                  # an answer that is as quick comes whole
+OWN_S = 2.0
+WAITS_S = 10.0
+LONG_WAITS_S = 2.0              # a search says how far it is
+SKEW_S = 2
+MOST_KEPT = 24
+
+GIVEN_UP = M("The question was given up.", "سؤال کنار گذاشته شد.")
+
+
+@dataclass(frozen=True)
+class Who:
+    role: str
+    user: str
+    page: str = ""              # the sign-in: whose interest it is
+    ip: str = ""
+
+
+class Reading:
+    """One part on its way, for everybody who wants the same."""
+
+    def __init__(self, fresh: float):
+        self.fresh = fresh
+        self.task: asyncio.Task | None = None
+        self.began = time.monotonic()
+        self.ended: float | None = None
+        self.got: Any = None
+        self.exc: BaseException | None = None
+        self.progress: tuple[int, int] | None = None
+        self.people: dict[str, float] = {}
+        self.waiting = 0
+        self.cancelled = False
+
+    @property
+    def done(self) -> bool:
+        return self.ended is not None
+
+    def went(self, done: int, of: int) -> None:
+        self.progress = done, of
+
+    def gone(self) -> bool:
+        """Asked from its thread. Is there nobody any more?"""
+        return self.cancelled or not self.waiting and all(
+            time.monotonic() - t > LOOKED_AT_S
+            for t in list(self.people.values()))
+
+    def stale(self) -> bool:
+        return self.done and time.monotonic() - self.ended > (
+            2 if self.exc else self.fresh)
+
+
+def _parts(readings: list[Reading]) -> list[Part]:
+    """This server's comes first."""
+    return [Part(g.name, i == 0, g.pieces, g.ahead, g.by_user, unpack)
+            for i, g in enumerate(r.got for r in readings)]
+
+
+class Both:
+    """One per dashboard, on its event loop."""
+
+    def __init__(self, state: AppState, answers: Answers):
+        self.state, self.answers = state, answers
+        self.other = Other(state)
+        self._asking = ThreadPoolExecutor(6, "both-ask", low_priority)
+        self._joining = ThreadPoolExecutor(2, "both-join", low_priority)
+        self._readings: dict[Hashable, Reading] = {}
+        self._joined: dict[Hashable, tuple[Reading, Reading | None, dict]] = {}
+
+    # -- readings ------------------------------------------------------------------
+    def _reading(self, key: Hashable, who: Who, fresh: float,
+                 pool: ThreadPoolExecutor, work: Callable[[Reading], Any]
+                 ) -> Reading:
+        now = time.monotonic()
+        for k in [k for k, r in self._readings.items()
+                  if r.stale() or r.cancelled]:
+            del self._readings[k]
+        it = self._readings.get(key)
+        if it is None:
+            done = [k for k, r in self._readings.items() if r.done]
+            for k in done[:max(0, len(self._readings) - MOST_KEPT)]:
+                del self._readings[k]
+            it = self._readings[key] = Reading(fresh)
+            it.people[who.page] = now
+            it.task = asyncio.create_task(self._run(it, pool, work))
+        it.people[who.page] = now
+        return it
+
+    async def _run(self, it: Reading, pool: ThreadPoolExecutor,
+                   work: Callable[[Reading], Any]) -> None:
+        try:
+            it.got = await asyncio.get_running_loop().run_in_executor(
+                pool, work, it)
+        except asyncio.CancelledError:
+            it.exc = Stopped()
+            raise
+        except Exception as exc:
+            it.exc = exc
+        finally:
+            it.ended = time.monotonic()
+            self._joined = {k: v for k, v in self._joined.items()
+                            if not v[0].stale()}
+
+    @staticmethod
+    async def _wait(it: Reading, seconds: float) -> None:
+        if it.done or it.task is None:
+            return
+        it.waiting += 1
+        try:
+            await asyncio.wait([it.task], timeout=seconds)
+        finally:
+            it.waiting -= 1
+            for k in it.people:         # they had no chance to ask again
+                it.people[k] = time.monotonic()
+
+    async def _wait_any(self, of: list[Reading | None], seconds: float
+                        ) -> None:
+        """Until one of those that are not there yet has arrived."""
+        tasks = [asyncio.ensure_future(self._wait(r, seconds))
+                 for r in of if r and not r.done]
+        if tasks:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.sleep(0)
+
+    # -- the two parts --------------------------------------------------------------
+    def _own(self, q: Question, body: dict, key: tuple, who: Who,
+             by_user: bool, disputed: agree.Rows) -> Reading:
+        def work(it: Reading) -> Got:
+            out = Got(name=self.state.cfg.display_name, by_user=by_user)
+            self.answers.read(
+                q, body, role=who.role, user=who.user, by_user=by_user,
+                names=agree.beside(self.state.names, disputed),
+                groups=self.state.groups, here=True, cancelled=it.gone,
+                put=lambda piece: out.pieces.append(pack(piece)),
+                progress=it.went)
+            return out
+        return self._reading(("own", *key, agree.mark(disputed)), who,
+                             q.fresh, self.answers.pool(q, body), work)
+
+    def _theirs(self, q: Question, body: dict, key: tuple, who: Who,
+                by_user: bool, ctx: Ctx) -> Reading:
+        other = self.other
+
+        def work(it: Reading) -> Got:
+            # Its own look at the account comes first: what somebody else has
+            # asked is for those who may see the same.
+            other.rights(who.role, who.user)
+            return other.part(
+                q, body, role=who.role, user=who.user, by_user=by_user,
+                names=self.state.names, times=q.times(ctx, body)
+                if self.state.names.seen_by(who.role) else None,
+                gone=it.gone, progress=it.went)
+        return self._reading(("theirs", *key), who, q.fresh, self._asking,
+                             work)
+
+    def ctx(self, who: Who, by_user: bool) -> Ctx:
+        """For what is quick, and for putting the parts together."""
+        return Ctx(self.state, self.answers.reads, who.role, who.user,
+                   by_user, self.state.names, self.state.groups, time.time(),
+                   Free(lambda: False, 60))
+
+    async def view(self, q: Question, body: dict, who: Who, *,
+                   wait: bool = False, press: bool = False) -> dict:
+        """`body` is checked (q.clean). `wait`: the page has this server's
+        part, or an older sum, and is here for the new one."""
+        out, said, _, _ = await self._look(q, body, who, wait, press)
+        return {**out, "both": said}
+
+    async def file(self, q: Question, body: dict, who: Who
+                   ) -> tuple[str, Iterator[str], dict]:
+        """(its name, its text, how the two are). What the page has waited
+        for is there already."""
+        assert q.file
+        while True:
+            _, said, ctx, readings = await self._look(q, body, who, True,
+                                                      True)
+            if said["state"] != "coming":
+                break
+        parts = _parts(readings)
+        missing = [] if said["state"] == "both" else [
+            f"{said['there'] or 'The other server'} is missing here: "
+            + (said["why"]["en"] if said["why"] else "it was not asked")]
+        name, text = await asyncio.get_running_loop().run_in_executor(
+            self._joining, q.file, ctx, body, parts, missing)
+        return name, text, said
+
+    async def next_of(self, text: Iterator[str]) -> str | None:
+        return await asyncio.get_running_loop().run_in_executor(
+            self._joining, next, text, None)
+
+    async def _look(self, q: Question, body: dict, who: Who, wait: bool,
+                    press: bool) -> tuple[dict, dict, Ctx, list[Reading]]:
+        """(the answer, what is said of it, and what it is made of)."""
+        loop = asyncio.get_running_loop()
+        by_user = await asyncio.to_thread(self.answers.counts_users, who.role)
+        ctx = self.ctx(who, by_user)
+        if why := q.may(ctx):
+            raise NotAnswered("role", why)
+        key = (q.name, json.dumps(body, sort_keys=True), by_user, who.role,
+               who.user if q.says else "")
+        other = self.other
+        theirs, state, why = None, "missing", None
+        if other.paired:
+            role = other.known_rights(who.role, who.user)
+            if role is None and not other.again_in():
+                # Not of the page's business: it takes one short question.
+                looks = self._reading(
+                    ("rights", who.role, who.user), who, 1, self._asking,
+                    lambda it: other.rights(who.role, who.user))
+                await self._wait(looks, WAITS_S if wait else FIRST_S)
+                role = other.known_rights(who.role, who.user)
+                if role is None:
+                    exc = looks.exc
+                    why = exc if isinstance(exc, NotAnswered) else None
+                    state = "missing" if looks.done else "coming"
+            if role is not None:
+                theirs_key = (*key, role, self.state.groups.mark)
+                had = self._readings.get(("theirs", *theirs_key))
+                dear = q.dear(body)
+                if other.again_in() and other.why:
+                    state, why = "missing", other.why
+                elif dear and not press and (had is None or had.stale()):
+                    state = "press"
+                else:
+                    theirs = self._theirs(q, body, theirs_key, who, by_user,
+                                          ctx)
+                    state = "coming"
+            elif why is None and other.why:
+                state, why = "missing", other.why
+        else:
+            why = NotAnswered("off", M("The two servers are not paired.",
+                                       "دو سرور جفت نشده‌اند."))
+        own = self._own(q, body, key, who, by_user, {})
+        if wait:
+            await self._wait_any([own, theirs], LONG_WAITS_S if
+                                 q.lane_of(body) == LONG else WAITS_S)
+        else:
+            await self._wait(own, OWN_S)
+            if theirs and own.done:
+                await self._wait(theirs, FIRST_S)
+        if own.exc:
+            raise own.exc
+        if theirs and theirs.done:
+            if theirs.exc:
+                state, theirs, exc = "missing", None, theirs.exc
+                why = exc if isinstance(exc, NotAnswered) else NotAnswered(
+                    "failed", GIVEN_UP if isinstance(exc, Stopped)
+                    else FAILED)
+            elif own.done:
+                if theirs.got.disputed:
+                    own = self._own(q, body, key, who, by_user,
+                                    theirs.got.disputed)
+                    await self._wait(own, WAITS_S)
+                    if own.exc:
+                        raise own.exc
+                if own.done:
+                    state = "both"
+        out: dict = {}
+        readings: list[Reading] = []
+        if own.done:
+            both = theirs if state == "both" else None
+            readings = [own, both] if both else [own]
+            out = await self._join(loop, q, body, key, ctx, own, both)
+        return out, self._said(q, body, state, why, own, theirs, by_user
+                               ), ctx, readings
+
+    async def _join(self, loop, q: Question, body: dict, key: tuple, ctx: Ctx,
+                    own: Reading, theirs: Reading | None) -> dict:
+        had = self._joined.get(key)
+        if had and had[0] is own and had[1] is theirs:
+            return had[2]
+        parts = _parts([r for r in (own, theirs) if r is not None])
+        got = await loop.run_in_executor(
+            self._joining, lambda: q.join(ctx, body, parts))
+        self._joined[key] = own, theirs, got
+        return got
+
+    def _said(self, q: Question, body: dict, state: str, why: NotAnswered | None,
+              own: Reading, theirs: Reading | None, by_user: bool) -> dict:
+        other = self.other
+        its = why is not None and why.code in ITS_OWN
+        ahead = other.ahead
+        return {
+            "state": state, "q": body, "here": self.state.cfg.display_name,
+            "there": other.name, "own": own.done,
+            "why": why.msg if why else None, "code": why.code if why else "",
+            "since": other.since if its else None,
+            "ok_at": other.ok_at if its else None,
+            "again": round(other.again_in()) if its else None,
+            "ahead": ahead if abs(ahead) > SKEW_S else 0,
+            # Groups are counted by this server's list.
+            "lists": other.me.get("list") in (None, self.state.groups.mark),
+            # It says no names to this role, or shows addresses: its part is
+            # of addresses.
+            "names": not (by_user and state == "both"
+                          and not theirs.got.by_user),
+            "disputed": len(theirs.got.disputed) if state == "both" else 0,
+            "progress": {
+                "here": None if own.done else own.progress,
+                "there": theirs.progress if theirs and not theirs.done
+                else None},
+            }
+
+    def waits(self, q: Question, body: dict, who: Who) -> bool:
+        """Has this page asked for it already?"""
+        text = json.dumps(body, sort_keys=True)
+        return any(key[1:3] == (q.name, text) and who.page in it.people
+                   for key, it in self._readings.items())
+
+    def again(self) -> None:
+        """Somebody pressed "try again": what has failed counts no more."""
+        self.other.try_now()
+        for k in [k for k, r in self._readings.items() if r.done and r.exc]:
+            del self._readings[k]
+
+    def stop(self, q: Question, body: dict, who: Who) -> int:
+        """This page does not wait any more. What nobody else waits for ends
+        on both servers."""
+        text, n = json.dumps(body, sort_keys=True), 0
+        for key, it in self._readings.items():
+            if key[1:3] == (q.name, text) and not it.done:
+                it.people.pop(who.page, None)
+                if not it.people and not it.waiting:
+                    it.cancelled = True
+                    n += 1
+        return n
+
+    def how(self) -> dict:
+        """The pair, for the line on the first page. Nothing is asked."""
+        o = self.other
+        return {"name": o.name, "me": o.me, "ok_at": o.ok_at,
+                "since": o.since, "why": o.why.msg if o.why else None}
+
+    def shutdown(self) -> None:
+        for it in self._readings.values():
+            it.cancelled = True
+        for pool in (self._asking, self._joining):
+            pool.shutdown(wait=False, cancel_futures=True)

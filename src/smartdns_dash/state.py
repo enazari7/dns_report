@@ -412,6 +412,7 @@ class AppState:
         self.certificate = certs.Served(cfg)
         self.references = references.References(cfg, self.store)
         self.same: same.Same | None = None      # with_people()
+        self.people: users.Users | None = None
         self.turns = turns.Turns(self)
         self.peer_update = peerupdate.PeerUpdate(self)
         # A change of both servers' lists, or of one to the other's.
@@ -2372,6 +2373,7 @@ class AppState:
 
     def with_people(self, people: users.Users) -> None:
         """What the two servers of a pair may have the same (same.py)."""
+        self.people = people
         self.same = same.Same(self.cfg, self.store, [
             sameparts.Groups(self.choices.file),
             sameparts.Accounts(people, self.choices),

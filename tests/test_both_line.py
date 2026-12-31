@@ -1,0 +1,805 @@
+"""Both servers in one view (1.20.0): what a page gets while the other server
+is slow, gone, older or cut off, who may see what of it, what is written down
+on both, and what goes over the line."""
+
+from __future__ import annotations
+
+import base64
+import concurrent.futures
+import contextvars
+import json
+import re
+import threading
+import time
+
+import pytest
+
+from pair import AT
+from smartdns_dash import peerapi, sealed
+from smartdns_dash.both import agree, answer, ask, desk
+from smartdns_dash.both.lane import Lane, Stopped
+from smartdns_dash.both.questions import (
+    HEAVY,
+    LONG,
+    NotAnswered,
+    Question,
+)
+from smartdns_dash.sources.peer import PeerError
+from twins import (
+    IPS,
+    Traffic,
+    fill,
+    get,
+    look,
+    made_up,
+    named,
+    post,
+    sign_in,
+    whole,
+)
+from twins import ask as once
+
+SEALED = "/api/peer/v1/sealed"
+LOG = {"view": "ip", "ip": "198.51.100.30", "range": "7d"}
+# Something to ask for each question.
+ASKED = {
+    "first": {}, "traffic": {"hours": 6}, "game": {"group": "racer"},
+    "user-traffic": {"user": "user03", "hours": 24},
+    "groups-use": {"hours": 6}, "groups-users": {"hours": 6},
+    "groups-open": {"group": "racer", "hours": 6},
+    "usage-table": {"hours": 24}, "usage-export": {"hours": 24},
+    "usage-what-if": {"per": "hour", "limit": 40},
+    "usage-one": {"user": "user03", "hours": 24},
+    "unusual": {}, "unusual-unknown": {"client_ip": "198.51.100.30"},
+    "logs": LOG, "logs-export": LOG, "logs-now": {},
+    "feed": {}, "clients": {}, "client": {"client_ip": "198.51.100.30"},
+    "events": {}, "tests": {}, "side": {"what": "net", "hours": 6},
+    "names-find": {"user": "user0"},
+    "names-at": {"asks": [["198.51.100.30", 1_790_000_000, 1_790_000_100]]},
+}
+
+
+def book(side) -> dict[str, Question]:
+    return side.app.state.answers.book.all
+
+
+def there(two, **said) -> dict:
+    """What BRAVO says to ALPHA; `said` as somebody might write it who has
+    ALPHA's key."""
+    if not hasattr(two, "forger"):
+        two.forger = sealed.Line()
+    return two.forger.ask(peerapi.link_of(two.a.cfg),
+                          {"what": "both", **said}, 5)
+
+
+def of_line(two) -> list[str]:
+    return [p for _, p in two.net.sent if p == SEALED]
+
+
+class Between:
+    """The line between the two, with something done to what goes over it."""
+
+    def __init__(self, two, monkeypatch):
+        self.two, self.real = two, peerapi.transport
+        self.after: list = []       # (n, headers, body) -> the answer
+        self.n, self.seen = 0, []
+        self.wait = 0.0
+        self.off = False
+        monkeypatch.setattr(peerapi, "transport", self)
+
+    def __call__(self, method, url, headers, body, timeout):
+        if self.off:
+            raise PeerError("connection refused")
+        self.n += 1
+        time.sleep(self.wait)
+        got = self.real(method, url, headers, body, timeout)
+        self.seen += [bytes(body or b""), got[2]]
+        for f in self.after:
+            got = f(self.n, *got)
+        return got
+
+
+@pytest.fixture
+def line(busy, monkeypatch):
+    return Between(busy, monkeypatch)
+
+
+# --------------------------------------------------------------------------
+# who sees what
+# --------------------------------------------------------------------------
+
+def test_there_is_something_to_ask_for_each_question(three):
+    assert set(book(three.a)) == set(ASKED)
+
+
+@pytest.mark.parametrize("role", ("operator", "support", "logs", "viewer"))
+def test_each_role_gets_its_questions_from_both_and_no_other(busy, role):
+    three = busy
+    if role != "operator":
+        sign_in(three.a, role)
+    for name, q in book(three.a).items():
+        r = three.a.client.post(f"/api/both/{name}", headers=three.a.h,
+                                json={"q": ASKED[name]})
+        # It is asked of the other one directly, too, with a role that is
+        # not the account's: the account there has the last word.
+        said = there(three, do="ask", q=name, role="operator", by_user=True,
+                     sees=True, user="admin" if role == "operator" else f"one-{role}",
+                     list=three.a.state.groups.mark, disputed={},
+                     body=q.clean(ASKED[name]))
+        if "id" in said:
+            there(three, do="stop", id=said["id"])
+        if role in q.who:
+            assert r.status_code == 200, (name, r.text)
+            assert "refused" not in said or said["refused"][
+                "code"] == "asked", (name, said)
+        else:
+            assert r.status_code == 403, name
+            assert said["refused"]["code"] == "role", name
+            assert "pieces" not in said
+
+
+def test_the_logs_and_the_lists_are_whose_they_were(three):
+    q = book(three.a)
+    for name in ("logs", "logs-export", "logs-now"):
+        assert "viewer" not in q[name].who
+        assert {"operator", "support", "logs"} == set(q[name].who)
+    for name in set(ASKED) - {"logs", "logs-export", "logs-now",
+                              "names-find", "names-at",
+                              "usage-one", "usage-export"}:     # for the page of a user
+        assert "logs" not in q[name].who, name
+
+
+@pytest.mark.parametrize("role", ("root", "", None, ["operator"]))
+def test_a_role_that_there_is_not_gets_nothing(three, role):
+    for do in ("hello", "names", "ask"):
+        said = there(three, do=do, q="first", role=role, user="admin",
+                     body={}, list=three.a.state.groups.mark, t0=0, t1=1,
+                     upto=1)
+        assert said["refused"]["code"] == "role"
+
+
+def test_a_page_cannot_say_a_role(busy):
+    sign_in(busy.a, "viewer")
+    for body in ({"role": "operator"}, {"q": {}, "role": "operator"}):
+        r = busy.a.client.post("/api/both/logs", headers=busy.a.h, json=body)
+        assert r.status_code == 403
+    entry = busy.a.state.store.audit_log(limit=1)[0]
+    assert (entry["actor"], entry["outcome"]) == ("one-viewer", "refused")
+    assert busy.a.client.post("/api/both/first", json={}).status_code == 403
+    busy.a.client.cookies.clear()
+    assert busy.a.client.post("/api/both/first", headers=busy.a.h, json={}
+                              ).status_code == 401
+    assert busy.a.client.get("/api/both").status_code == 401
+
+
+def test_an_account_that_is_off_over_there_gets_nothing_from_there(busy):
+    busy.b.app.state.users.set_disabled("one-support", True)
+    sign_in(busy.a, "support")
+    got = whole(busy.a, "traffic", {"hours": 6}, "missing")
+    assert got["both"]["code"] == "account"
+    assert "switched off" in got["both"]["why"]["en"]
+    want = post(busy.a, "/api/names/clients", hours=6)
+    assert got["traffic"]["top_snis"] == want["traffic"]["top_snis"]
+    # That is no failure of the server: somebody else gets its part.
+    assert busy.a.app.state.both.other.why is None
+    # And what is on its way when it is switched off is not for long.
+    busy.b.app.state.users.set_disabled("one-support", False)
+
+
+def test_a_role_that_is_less_over_there_counts_there(busy):
+    """On ALPHA one-logs is an account for the Logs; here on BRAVO it is made
+    a viewer: none of its log."""
+    people = busy.b.app.state.users
+    people.remove("one-logs")
+    people.add("one-logs", "Another-Made-up-1", "viewer")
+    sign_in(busy.a, "logs")
+    got = whole(busy.a, "logs", LOG, "missing")
+    assert got["both"]["code"] == "role"
+    assert got["totals"] == look(busy.a, **LOG)["totals"]
+
+
+@pytest.mark.parametrize("who_says_no", ("a", "b"))
+def test_a_viewer_gets_no_name_of_a_user_from_either(busy, who_says_no):
+    with getattr(busy, who_says_no).state.names.file.changing() as d:
+        d["names"]["viewers"] = False
+    sign_in(busy.a, "viewer")
+    seen = 0
+    for name, q in book(busy.a).items():
+        if "viewer" not in q.who:
+            continue
+        r = busy.a.client.post(f"/api/both/{name}", headers=busy.a.h,
+                               json={"q": ASKED[name], "press": True})
+        if name.startswith("names-") or "user" in ASKED[name]:
+            if who_says_no == "a" and r.status_code == 200:
+                got = whole(busy.a, name, ASKED[name])
+                assert "Shown" not in json.dumps(got), name
+                assert not got.get("users") and not got.get("spans"), name
+            continue
+        if name == "unusual-unknown":       # an address without a name
+            if who_says_no == "a":
+                assert r.status_code == 409     # as on its own page
+            continue
+        got = whole(busy.a, name, ASKED[name])
+        seen += 1
+        text = json.dumps(got)
+        if who_says_no == "a":
+            assert "user0" not in text and "user1" not in text, name
+        else:
+            # What BRAVO alone gave has none. ALPHA may say its own.
+            its = there(busy, do="ask", q=name, role="viewer", by_user=True,
+                        sees=True, user="one-viewer", list=busy.a.state.groups.mark,
+                        disputed={}, body=got["both"]["q"])
+            assert its["pieces"] and "user0" not in json.dumps(its), name
+            assert "user1" not in json.dumps(its), name
+    assert seen > 9
+
+
+def test_the_other_side_can_say_no(busy):
+    whole(busy.a, "traffic", {"hours": 6})
+    r = busy.b.client.post("/api/settings/peer/view", headers=busy.b.h,
+                           json={"accept": False})
+    assert r.status_code == 200, r.text
+    assert busy.b.cfg.peer_accept_view is False
+    got = whole(busy.a, "groups-use", {"hours": 6}, "missing")
+    assert got["both"]["code"] == "closed"
+    assert there(busy, do="names", role="operator", user="admin", t0=0,
+                 t1=1, upto=1)["refused"]["code"] == "closed"
+    # It says no to others, and may ask them.
+    whole(busy.b, "traffic", {"hours": 6})
+    assert busy.b.state.store.audit_log(limit=1)[0][
+        "action"] == "settings:peer-view"
+
+
+# --------------------------------------------------------------------------
+# what is written down
+# --------------------------------------------------------------------------
+
+def test_a_search_is_in_the_audit_log_of_both(busy):
+    sign_in(busy.a, "logs")
+    whole(busy.a, "logs", LOG)
+    here, = [e for e in busy.a.state.store.audit_log(limit=50)
+             if e["actor"] == "one-logs" and "198.51.100.30" in e["detail"]]
+    over, = [e for e in busy.b.state.store.audit_log(limit=50)
+             if e["actor"] == "one-logs" and "198.51.100.30" in e["detail"]]
+    assert here["action"] == over["action"]
+    assert here["detail"].startswith("both servers: ")
+    assert over["detail"].startswith("from ALPHA: ")
+    # The next pages of a search wait without a word; who only says that it
+    # waits is written down.
+    n = len(busy.a.state.store.audit_log(limit=500))
+    once(busy.a, "logs", {**LOG, "ip": "198.51.100.31"}, wait=True)
+    log = busy.a.state.store.audit_log(limit=500)
+    assert len(log) == n + 1 and "198.51.100.31" in log[0]["detail"]
+
+
+def test_a_user_that_is_searched_for_is_no_name_in_the_audit_log(busy):
+    whole(busy.a, "logs", {"view": "user", "user": "user03", "range": "7d"})
+    for side in (busy.a, busy.b):
+        text = json.dumps(side.state.store.audit_log(limit=50))
+        assert "user03" not in text and "Shown" not in text
+
+
+# --------------------------------------------------------------------------
+# the other one does not answer
+# --------------------------------------------------------------------------
+
+def own_and(busy, state: str) -> dict:
+    """The page's answer is this server's part and says so."""
+    got = whole(busy.a, "traffic", {"hours": 24}, state)
+    want = post(busy.a, "/api/names/clients", hours=24)["traffic"]
+    assert got["traffic"]["series"] == want["series"]
+    assert sum(r["conns"] for r in got["traffic"]["top_snis"]) == sum(
+        r["conns"] for r in want["top_snis"])
+    return got["both"]
+
+
+def test_one_that_is_gone_is_missing_and_comes_back(busy, line):
+    line.off = True
+    both = own_and(busy, "missing")
+    assert both["code"] == "off" and "refused" in both["why"]["en"]
+    assert time.time() - both["since"] < 60 and both["there"] == "BRAVO"
+    other = busy.a.app.state.both.other
+    for _ in range(6):
+        other.try_now()
+        with pytest.raises(NotAnswered):
+            other.rights("operator", "admin", fresh=True)
+    # It is asked less and less, whoever looks.
+    assert 100 < other.again_in() <= 300
+    n = other.requests
+    for hours in (1, 6, 24):
+        assert once(busy.a, "traffic", {"hours": hours})["both"][
+            "state"] == "missing"
+    assert other.requests == n
+    assert other.since == both["since"]
+    line.off = False
+    other._again = time.monotonic()         # that time is over,
+    time.sleep(2.1)                         # and what it said last is old
+    assert whole(busy.a, "traffic", {"hours": 24})["both"]["since"] is None
+    # Or somebody presses.
+    line.off = True
+    with pytest.raises(NotAnswered):
+        other.rights("operator", "admin", fresh=True)
+    line.off = False
+    for _ in range(3):
+        other._failed(NotAnswered("off", answer.FAILED))
+    assert other.again_in() > 5
+    post(busy.a, "/api/both-again")
+    whole(busy.a, "traffic", {"hours": 24})
+
+
+def test_a_slow_one_is_not_waited_for(busy, line, monkeypatch):
+    line.wait = 1.2
+    began = time.monotonic()
+    got = once(busy.a, "traffic", {"hours": 6})
+    assert time.monotonic() - began < 1.2
+    assert got["both"]["state"] == "coming" and got["both"]["own"]
+    assert not got["traffic"]["top_snis"][0].get("by")
+    got = whole(busy.a, "traffic", {"hours": 6})
+    assert got["traffic"]["top_snis"][0]["by"]
+    # So slow that it counts as no answer.
+    monkeypatch.setattr(ask, "ANSWERS_IN_S", 0.3)
+    monkeypatch.setattr(ask.Other._send, "__defaults__", (0.3,))
+
+    def late(method, url, headers, body, timeout):
+        time.sleep(timeout)
+        raise PeerError("timed out")
+    monkeypatch.setattr(peerapi, "transport", late)
+    assert own_and(busy, "missing")["code"] == "slow"
+
+
+@pytest.mark.parametrize("cut", (
+    lambda b: b[:len(b) // 2], lambda b: b"", lambda b: b"<html>",
+    lambda b: b[:-40] + b"A" * 40))
+def test_an_answer_that_is_cut_is_never_a_sum(busy, line, cut):
+    assert whole(busy.a, "groups-use", {"hours": 6})
+    first = line.n
+    line.after.append(lambda n, code, head, body: (
+        code, head, cut(body) if n > first else body))
+    both = own_and(busy, "missing")
+    assert both["code"] in ("off", "sealed", "refused", "failed")
+    line.after.clear()
+    busy.a.app.state.both.other.try_now()
+    time.sleep(2.1)                     # a failure is as good as new so long
+    whole(busy.a, "traffic", {"hours": 24})
+
+
+def many(ctx, body):
+    for n in range(9):
+        ctx.turn.check()
+        yield {"n": n, "at": ctx.cfg.display_name}
+
+
+def numbers(ctx, body, parts):
+    return {"all": [[p["at"], p["n"]] for x in parts for p in x.each()]}
+
+
+def both_get(two, q: Question) -> None:
+    for side in (two.a, two.b):
+        book(side)[q.name] = q
+
+
+def test_a_piece_that_got_lost_is_fetched_again(busy, line):
+    both_get(busy, Question("many", many, numbers))
+    lost = []
+
+    def lose(n, code, head, body):
+        got = busy.b.app.state.answers._open
+        if not lost and any(it.made > 4 for it in got.values()):
+            lost.append(n)
+            raise PeerError("connection reset")
+        return code, head, body
+    line.after.append(lose)
+    got = whole(busy.a, "many")
+    assert lost and got["all"] == [
+        [name, n] for name in ("ALPHA", "BRAVO") for n in range(9)]
+
+
+def test_an_older_one_says_its_version(busy, line, monkeypatch):
+    # 1.19.0 knows the sealed line and not this.
+    monkeypatch.setattr(peerapi, "call", lambda *a, real=peerapi.call, **k: {
+        **real(*a, **k), "version": "1.19.0"})
+    real = busy.b.app.state.answers.hear
+    monkeypatch.setattr(busy.b.app.state.answers, "hear", lambda *a: {
+        "error": "what?"})
+    both = own_and(busy, "missing")
+    assert both["code"] == "older"
+    assert "1.19.0" in both["why"]["en"] and "1.20.0" in both["why"]["fa"]
+    monkeypatch.setattr(busy.b.app.state.answers, "hear", real)
+    # 1.18 has no such line at all.
+    line.after.append(lambda n, code, head, body: (
+        404, {}, b'{"detail":"Not Found"}'))
+    other = busy.a.app.state.both.other
+    other.try_now()
+    with pytest.raises(NotAnswered) as exc:
+        other.rights("operator", "admin", fresh=True)
+    assert exc.value.code == "older"
+
+
+def test_one_that_is_being_updated_says_so(busy, line, monkeypatch):
+    whole(busy.a, "groups-use", {"hours": 6})
+    monkeypatch.setitem(busy.a.app.state.both.other.me, "updating", True)
+    line.off = True
+    assert own_and(busy, "missing")["code"] == "updating"
+
+
+def test_nobody_is_asked_while_nobody_looks_at_both(busy):
+    busy.net.sent.clear()
+    n = busy.a.app.state.both.other.requests
+    for path in ("/", "/api/overview", "/api/both", "/api/traffic?hours=6",
+                 "/api/clients", "/api/events", "/api/groups/use?hours=6"):
+        assert busy.a.client.get(path).status_code == 200
+    look(busy.a, **LOG)
+    assert not of_line(busy)
+    assert busy.a.app.state.both.other.requests == n
+
+
+def test_who_looks_at_the_same_shares_one_question(busy, line):
+    whole(busy.a, "groups-use", {"hours": 6})
+    n = busy.a.app.state.both.other.requests
+    cookies = dict(busy.a.client.cookies)
+    for _ in range(4):
+        whole(busy.a, "groups-use", {"hours": 6})
+    assert busy.a.app.state.both.other.requests == n
+    # Another admin: the account is asked for, the numbers are not.
+    busy.a.app.state.users.add("two", "Another-Made-up-1", "operator")
+    c = busy.a.client
+    c.cookies.clear()
+    c.post("/login", data={"username": "two",
+                           "password": "Another-Made-up-1"})
+    busy.a.h = {"X-CSRF-Token": re.search(r'data-csrf="([^"]+)"',
+                                          c.get("/").text)[1]}
+    whole(busy.a, "groups-use", {"hours": 6})
+    assert busy.a.app.state.both.other.requests == n + 1
+    assert cookies
+
+
+# --------------------------------------------------------------------------
+# clocks, names and lists that are not the same
+# --------------------------------------------------------------------------
+
+@pytest.fixture
+def five_minutes(three, monkeypatch):
+    """BRAVO's clock is five minutes ahead, in everything that it does."""
+    monkeypatch.setattr(time, "time", lambda real=time.time: real() + (
+        300 if AT.get() == "b" else 0))
+    submit = concurrent.futures.ThreadPoolExecutor.submit
+    monkeypatch.setattr(
+        concurrent.futures.ThreadPoolExecutor, "submit",
+        lambda self, f, *a, **k: submit(
+            self, contextvars.copy_context().run, f, *a, **k))
+    import random
+    rng = random.Random(7)
+    here = made_up(rng, three.now, IPS[:30], 500)
+    over = made_up(rng, three.now, IPS[10:], 500)
+    # What they were is what happened: BRAVO wrote it down by its own clock.
+    # A user keeps an address here, as the names have one clock only.
+    spans = [(ip, f"user{i % 14:02}", three.now - 30 * 86400, None)
+             for i, ip in enumerate(IPS) if i % 4]
+    for name, its in (("a", here), ("b", over.later(300)),
+                      ("whole", here + over)):
+        fill(getattr(three, name), its)
+        named(getattr(three, name), spans, three.now)
+    return three
+
+
+def test_a_clock_that_is_five_minutes_ahead(five_minutes):
+    two = five_minutes
+    for body in ({"view": "rows", "ip": "198.51.100.30", "range": "7d"},
+                 {"view": "slice", "range": "1h",
+                  "filters": {"kind": "conn"}},
+                 {"view": "user", "user": "user03", "range": "7d"}):
+        got = whole(two.a, "logs", body)
+        want = look(two.whole, **body)
+        assert got["both"]["ahead"] == 300
+        times = [r["t"] for r in got["rows"]]
+        assert times == [r["t"] for r in want["rows"]] and len(times) > 5
+        assert {r["server"] for r in got["rows"]} == {"ALPHA", "BRAVO"}
+    got = whole(two.a, "traffic", {"hours": 6})
+    want = post(two.whole, "/api/names/clients", hours=6)
+    assert [s["bucket"] for s in got["traffic"]["series"]] == [
+        s["bucket"] for s in want["traffic"]["series"]]
+    assert [s["conns"] for s in got["traffic"]["series"]] == [
+        s["conns"] for s in want["traffic"]["series"]]
+    # The other way round it is five minutes behind.
+    assert whole(two.b, "traffic", {"hours": 6})["both"]["ahead"] == -300
+
+
+def test_an_address_that_the_two_name_differently_is_not_certain(three):
+    ip = "198.51.100.30"
+    t = three.now - 1800
+    for side, who, n in ((three.a, "ali", 100), (three.b, "sara", 30)):
+        its = Traffic()
+        its.conns = [(t, ip, "a.racer.example.com", n, 0, 1.0, 0),
+                     (t, "198.51.100.31", "a.racer.example.com", 7, 0, 1.0,
+                      0)]
+        fill(side, its)
+        named(side, [(ip, who, three.now - 86400, None),
+                     ("198.51.100.31", "omid", three.now - 86400, None)],
+              three.now)
+    got = whole(three.a, "traffic", {"hours": 6})
+    assert got["both"]["disputed"] == 1
+    text = json.dumps(got["traffic"]["top_users"])
+    assert "omid" in text and "ali" not in text and "sara" not in text
+    # Neither of the two is blamed in the Logs.
+    rows = whole(three.a, "logs", {"view": "rows", "ip": ip, "range": "7d"}
+                 )["rows"]
+    assert len(rows) == 2, rows
+    asks = [[r["ip"], r["t"], r["t"]] for r in rows]
+    at = whole(three.a, "names-at", {"asks": asks})
+    for who in at["who"]:
+        assert not who["sure"]
+        assert {h["user"] for h in who["had"]} == {"ali", "sara"}
+    # Alone each is as sure as ever.
+    who, = post(three.b, "/api/names/at", asks=asks[:1])["who"]
+    assert who["sure"] and who["had"][0]["user"] == "sara"
+    assert look(three.b, view="rows", ip=ip, range="7d")["rows"]
+
+
+def test_what_one_has_not_heard_yet_is_no_contradiction():
+    now = 1_790_000_000
+    a = {"192.0.2.9": [(now - 900, None, "ali")]}
+    b = {"192.0.2.9": [(now - 900, now - 60, "ali"), (now - 50, None,
+                                                      "sara")]}
+    assert agree.disputed(a, b) != ({}, {})     # if that was all they knew
+
+    class Known:
+        def __init__(self, rows):
+            self.table = self
+            self.its = rows
+
+        def between(self, t0, t1):
+            from smartdns_dash.ipnames.table import Times
+            return {ip: Times([r for r in rows if r[0] <= t1])
+                    for ip, rows in self.its.items()}
+    upto = now - 120                            # as far as both have heard
+    mine, theirs = (agree.rows(Known(x), now - 3600, now, upto)
+                    for x in (a, b))
+    assert agree.sums(mine) == agree.sums(theirs)
+
+
+def test_groups_are_counted_by_the_list_of_the_page(busy):
+    from pathlib import Path
+    p = Path(busy.b.cfg.domains)
+    p.write_text("# @group other\nracer.example.com\n# @endgroup\n")
+    busy.b.state.regroup()
+    got = whole(busy.a, "groups-use", {"hours": 24})
+    assert got["both"]["lists"] is False
+    want = get(busy.whole, "/api/groups/use?hours=24")
+    assert [(g["group"], g["from_origin"]) for g in got["groups"]] == [
+        (g["group"], g["from_origin"]) for g in want["groups"]]
+    # And by the other one's on its own page.
+    names = {g["group"] for g in whole(busy.b, "groups-use", {"hours": 24}
+                                       )["groups"]}
+    assert "other" in names and "racer" not in names
+
+
+# --------------------------------------------------------------------------
+# what is dear, and what nobody waits for
+# --------------------------------------------------------------------------
+
+def test_what_is_dear_is_asked_for_when_somebody_presses(busy):
+    n = busy.a.app.state.both.other.requests
+    for q, body in (("traffic", {"hours": 168}),
+                    ("usage-table", {"hours": 168}),
+                    ("groups-use", {"hours": 336}),
+                    ("usage-what-if", {"per": "hour", "limit": 40}),
+                    ("logs", {**LOG, "range": "custom",
+                              "from": "2026-01-01", "to": "2026-03-01"})):
+        got = once(busy.a, q, body)
+        while not got["both"]["own"]:
+            got = once(busy.a, q, body, wait=True)
+        assert got["both"]["state"] == "press", (q, got["both"])
+    assert busy.a.app.state.both.other.requests <= n + 1    # the account
+    assert whole(busy.a, "traffic", {"hours": 168})
+    # It is there now, for a while, for everybody who asks.
+    assert once(busy.a, "traffic", {"hours": 168})["both"]["state"] == "both"
+
+
+class Endless:
+    """A question that goes on until it is told to stop."""
+
+    def __init__(self, two, lane=LONG):
+        self.ticks = {"ALPHA": 0, "BRAVO": 0}
+        self.ended: list[str] = []
+        both_get(two, Question("endless", self.read, numbers, lane=lane))
+
+    def read(self, ctx, body):
+        me = ctx.cfg.display_name
+        try:
+            while True:
+                self.ticks[me] += 1
+                ctx.turn.check()
+                time.sleep(0.01)
+        finally:
+            self.ended.append(me)
+
+    def both_run(self):
+        return min(self.ticks.values()) > 0
+
+
+def test_what_is_cancelled_stops_on_both(busy, wait_for):
+    it = Endless(busy)
+    assert once(busy.a, "endless")["both"]["state"] == "coming"
+    assert wait_for(it.both_run)
+    post(busy.a, "/api/both/endless/stop", q={})
+    assert wait_for(lambda: sorted(it.ended) == ["ALPHA", "BRAVO"], 5)
+
+
+def test_what_nobody_waits_for_any_more_stops_on_both(busy, wait_for,
+                                                      monkeypatch):
+    monkeypatch.setattr(desk, "LOOKED_AT_S", 0.6)
+    it = Endless(busy)
+    once(busy.a, "endless")
+    assert wait_for(it.both_run)
+    # The page is closed: it only does not ask any more.
+    assert wait_for(lambda: sorted(it.ended) == ["ALPHA", "BRAVO"], 8)
+
+
+def test_the_other_one_stops_when_this_one_is_gone(busy, line, wait_for,
+                                                   monkeypatch):
+    monkeypatch.setattr(answer, "GONE_S", 0.5)
+    it = Endless(busy)
+    once(busy.a, "endless")
+    assert wait_for(it.both_run)
+    line.off = True                     # no word of "stop" arrives
+    assert wait_for(lambda: "BRAVO" in it.ended, 8)
+    busy.a.app.state.both.shutdown()
+
+
+def test_a_search_stops_on_both(busy, wait_for, monkeypatch):
+    """The real one: it looks between the hours whether to go on."""
+    from smartdns_dash.activity import search
+    going, ended = {"a": 0, "b": 0}, []
+
+    def slow(base, q, stop, progress=None):
+        me = "a" if base == busy.a.cfg.activity_dir else "b"
+        going[me] += 1
+        while not stop():
+            time.sleep(0.01)
+        ended.append(me)
+        yield from ()
+    monkeypatch.setattr(search, "rows", slow)
+    asked = once(busy.a, "logs", LOG)["both"]["q"]
+    assert wait_for(lambda: min(going.values()) > 0, 5), going
+    post(busy.a, "/api/both/logs/stop", q=asked)
+    assert wait_for(lambda: sorted(ended) == ["a", "b"], 5)
+
+
+# --------------------------------------------------------------------------
+# what goes over the line
+# --------------------------------------------------------------------------
+
+def test_nothing_on_the_line_can_be_read(busy, line):
+    whole(busy.a, "logs", {"view": "user", "user": "user03", "range": "7d"})
+    whole(busy.a, "traffic", {"hours": 24})
+    whole(busy.a, "names-find", {"user": "user0"})
+    assert sum(map(len, line.seen)) > 5000
+    for raw in line.seen:
+        for text in (raw, *(base64.b64decode(b + b"=" * (-len(b) % 4))
+                            for b in re.findall(rb"[A-Za-z0-9+/]{24,}",
+                                                raw))):
+            for word in (b"user0", b"Shown", b"racer", b"198.51.100",
+                         b"one-", b"traffic", b"hours"):
+                assert word not in text
+
+
+def test_how_much_one_answer_can_be(monkeypatch):
+    it = answer.Reading()
+    monkeypatch.setattr(answer, "MOST_GIVEN", 1000)
+    big = {"x": "y" * 700}
+
+    def fill_it():
+        for _ in range(5):
+            it.put(big)
+        it.ends()
+    t = threading.Thread(target=fill_it)
+    t.start()
+    n, answers = 0, 0
+    while True:
+        got = it.give(n, 1)
+        assert len(got["pieces"]) == 1      # two are too much for one
+        n += 1
+        answers += 1
+        if got["done"]:
+            break
+    t.join()
+    assert n == answers == 5
+
+
+def test_the_line_stays_open_between_questions(busy, line):
+    whole(busy.a, "groups-use", {"hours": 6})
+    n = line.n
+    whole(busy.a, "groups-users", {"hours": 6})
+    # Two requests of an open line at most each: none to open it.
+    assert line.n - n <= 4
+
+
+def test_no_more_requests_than_leave_room_for_the_rest():
+    b = ask.Bucket(80, 25)
+    assert sum(b.take() == 0 for _ in range(100)) == 25
+    assert 0 < b.take() < 1
+    assert ask.A_MINUTE + ask.AT_ONCE < 120
+
+
+# --------------------------------------------------------------------------
+# one heavy question at a time
+# --------------------------------------------------------------------------
+
+def test_one_at_a_time_and_the_short_ones_first():
+    lane, order = Lane(), []
+    begun = threading.Event()
+
+    def long():
+        with lane.turn(lambda: False, 60, True) as turn:
+            begun.set()
+            for _ in range(60):
+                turn.check()
+                order.append("long")
+                time.sleep(0.005)
+
+    def short(n):
+        with lane.turn(lambda: False, 60) as turn:
+            for _ in range(3):
+                turn.check()
+                order.append(n)
+                time.sleep(0.005)
+    threads = [threading.Thread(target=long)]
+    threads[0].start()
+    begun.wait(5)
+    threads += [threading.Thread(target=short, args=(n,)) for n in range(4)]
+    for t in threads[1:]:
+        t.start()
+    for t in threads:
+        t.join(20)
+    assert lane.most_at_once == 1
+    assert order[-1] == "long"
+    for n in range(4):                  # nobody comes between a short one's
+        i = order.index(n)
+        assert order[i:i + 3] == [n] * 3
+
+
+def test_a_turn_has_a_limit_and_waiting_is_not_in_it():
+    lane = Lane()
+    with pytest.raises(Stopped) as exc, lane.turn(lambda: False, 0.05) as t:
+        while True:
+            t.check()
+            time.sleep(0.01)
+    assert exc.value.late
+    # Whoever waits and is not wanted any more leaves the line.
+    with lane.turn(lambda: False, 5), pytest.raises(Stopped) as exc, \
+            lane.turn(lambda: True, 5):
+        raise AssertionError
+    assert not exc.value.late
+    with lane.turn(lambda: False, 5):
+        pass
+
+
+def test_too_many_at_once_are_told_to_come_again(busy, wait_for):
+    Endless(busy, HEAVY)
+    said = {"do": "ask", "q": "endless", "role": "operator", "user": "admin",
+            "body": {}, "list": busy.a.state.groups.mark, "disputed": {}}
+    ids = [there(busy, **said)["id"] for _ in range(answer.AT_ONCE)]
+    assert there(busy, **said)["refused"]["code"] == "busy"
+    for it in ids:
+        there(busy, do="stop", id=it)
+    ids.append(there(busy, **said)["id"])
+    there(busy, do="stop", id=ids[-1])
+    assert busy.b.app.state.answers.lane.most_at_once == 1
+
+
+def test_what_is_asked_is_checked_once_and_the_same_again(three):
+    for name, q in book(three.a).items():
+        clean = q.clean(ASKED[name])
+        assert q.clean(json.loads(json.dumps(clean))) == clean, name
+
+
+def test_a_question_that_makes_no_sense(three):
+    for name, body in (("traffic", {"client_ip": "x"}), ("logs", {"view": "?"}),
+                       ("usage-table", {"hours": 5}),
+                       ("groups-open", {"hours": 6, "group": ["x"]}),
+                       ("game", {"group": 5}), ("side", {"what": "x"})):
+        once(three.a, name, body, 400)
+        said = there(three, do="ask", q=name, role="operator", user="admin",
+                     body=body, list=three.a.state.groups.mark, disputed={})
+        assert said["refused"]["code"] in ("asked", "question"), (name, said)
+    once(three.a, "nothing", {}, 404)

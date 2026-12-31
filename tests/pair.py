@@ -8,6 +8,7 @@ test through conftest.py.
 
 from __future__ import annotations
 
+import contextvars
 import pathlib
 import re
 import shutil
@@ -64,9 +65,15 @@ class Ufw:
         return {src for to, src, c in self.rules if c == firewall.COMMENT}
 
 
-def from_header(app):
+# Which of the dashboards is at work; for those tests in which their clocks
+# are not the same.
+AT = contextvars.ContextVar("at", default="")
+
+
+def from_header(app, name: str = ""):
     """The app, with the address a request comes from set by the test."""
     async def wrapped(scope, receive, send):
+        AT.set(name)
         if scope["type"] == "http":
             for k, v in scope["headers"]:
                 if k == b"x-test-from":
@@ -162,15 +169,17 @@ def two(deployment, tmp_path_factory, lan, ufw, monkeypatch):
         change(paths[which], ("server", "name", name),
              ("server", "bind", addr), ("server", "port", str(port)),
              ("server", "exposed", "true"),
-             ("server", "allow_ips", allow))
+             ("server", "allow_ips", allow),
+             ("activity", "dir", str(paths[which].parent / "activity")))
     out = SimpleNamespace(net=lan, ufw=ufw, paths=paths)
-    with TestClient(from_header(create_app(load(str(paths["a"]))))) as ca, \
-            TestClient(from_header(create_app(load(str(paths["b"]))))) as cb:
+    apps = [from_header(create_app(load(str(paths[x]))), x) for x in "ab"]
+    with TestClient(apps[0]) as ca, TestClient(apps[1]) as cb:
         for which, c, addr, port, caller in (("a", ca, A_ADDR, A_PORT, B_ADDR),
                                              ("b", cb, B_ADDR, B_PORT, A_ADDR)):
             app = c.app
             while not hasattr(app, "state"):     # through from_header
-                app = app.__closure__[0].cell_contents
+                app = next(c.cell_contents for c in app.__closure__
+                           if callable(c.cell_contents))
             side = SimpleNamespace(
                 client=c, app=app, state=app.state.dash, cfg=app.state.cfg,
                 path=paths[which], addr=addr, port=port,

@@ -142,6 +142,12 @@ async def body_of(request: Request, /, **kinds: Any) -> dict:
     if body is None:
         raise HTTPException(400, M("The request has no JSON object.",
                                    "درخواست شیء JSON ندارد."))
+    refused_kind(body, kinds)
+    return body
+
+
+def refused_kind(body: dict, kinds: dict[str, Any]) -> None:
+    """HTTPException 400 for a field that is of another kind."""
     for key, kind in kinds.items():
         value = body.get(key)
         allowed = kind if isinstance(kind, tuple) else (kind,)
@@ -151,7 +157,6 @@ async def body_of(request: Request, /, **kinds: Any) -> dict:
             raise HTTPException(400, M(
                 f"The field {key} is not of the kind it has to be.",
                 f"نوع مقدار «{key}» درست نیست."))
-    return body
 
 
 async def _answer(send) -> None:

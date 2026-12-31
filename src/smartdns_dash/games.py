@@ -9,6 +9,7 @@ somebody asks.
 
 from __future__ import annotations
 
+import hashlib
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
@@ -36,6 +37,7 @@ class Groups:
         self._of: dict[str, str] = {}           # suffix of the list -> group
         self._listed: dom.ParsedFile | None = None
         self._known: dict[str, str] = {}        # name -> group
+        self.mark = _mark({})
         self.regrouped: Callable[[], None] = lambda: None
         # [(was, to, was `to` not there before)] of one change of the list.
         self.moved: Callable[[list[tuple[str, str, bool]]], None] = (
@@ -53,8 +55,24 @@ class Groups:
         with self._lock:
             first, was = self._listed is None, self._known
             self._listed, self._of, self._known = listed, of, {}
+            self.mark = _mark(of)
         if not first and any(self.group(n) != g for n, g in was.items()):
             self.regrouped()
+
+    @classmethod
+    def sent(cls, of: Mapping[object, object]) -> Groups:
+        """Those of the other server's list, as each_name() gave them there:
+        what is asked for its page goes by them."""
+        out = cls()
+        out.take(dom.ParsedFile("", sha256="sent", entries=[
+            dom.Entry(0, str(name), "", group=str(group))
+            for name, group in of.items()]))
+        return out
+
+    def each_name(self) -> dict[str, str]:
+        """{name of the list: its group}."""
+        with self._lock:
+            return dict(self._of)
 
     def group(self, name: str) -> str:
         """Or "": of none, or on no list."""
@@ -87,6 +105,14 @@ class Groups:
     def version(self) -> str:
         """Another one for another list."""
         return self._listed.sha256 if self._listed else ""
+
+
+def _mark(of: Mapping[str, str]) -> str:
+    """The same on two servers whose names are in the same groups, whatever
+    else their lists say."""
+    return hashlib.sha256("\n".join(
+        f"{name} {group}" for name, group in sorted(of.items())
+        ).encode("utf-8", "replace")).hexdigest()[:32]
 
 
 def _moved(was: dom.ParsedFile, now: dom.ParsedFile
@@ -236,14 +262,17 @@ def opened(group: str, store, names: Iterable[dict], groups: Groups,
 
 
 def read_group(group: str, store, names: Iterable[dict], groups: Groups,
-               window: Window, hidden: Iterable[str], now: float) -> tuple[
+               window: Window, hidden: Iterable[str], now: float,
+               well: bool = False) -> tuple[
                    list[dict], dict[str, dict[str, int]],
                    dict[int, list[int]], list]:
     """(the names that fail, whom each of them hit, [connections, failures]
-    of each step, when nothing was counted)."""
+    of each step, when nothing was counted). `well`: also the names that do
+    not fail here, as they may on the other server."""
     failed = {n: by for n, by in _failures(window, hidden, str, now).items()
               if groups.group(n) == group}
-    rows = [r for r in names if r["problems"] and r["sni"] != NO_NAME
+    rows = [r for r in names if (well or r["problems"])
+            and r["sni"] != NO_NAME
             and r["sni"] not in hidden and groups.group(r["sni"]) == group]
     steps: dict[int, list[int]] = {}
     t0 = now - CHART_HOURS * 3600

@@ -36,6 +36,12 @@ from smartdns_dash import auth
 
 pytest.register_assert_rewrite("pair")
 from pair import lan, two, ufw  # noqa: E402, F401 - two dashboards
+from twins import (  # noqa: E402, F401 - and a third that saw all
+    busy,
+    quiet_names,
+    steady_clock,
+    three,
+)
 
 PASSWORD = "correct horse battery staple"
 VIEWER_PASSWORD = "read only account password"

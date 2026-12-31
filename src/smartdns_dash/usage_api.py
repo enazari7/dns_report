@@ -114,7 +114,7 @@ class Quiet:
         self._pool.shutdown(wait=False, cancel_futures=True)
 
 
-def _whole(value: object, least: int, most: int) -> int | None:
+def whole(value: object, least: int, most: int) -> int | None:
     try:
         got = float(value)      # type: ignore[arg-type]
     except (TypeError, ValueError, OverflowError):
@@ -122,7 +122,7 @@ def _whole(value: object, least: int, most: int) -> int | None:
     return int(got) if least <= got <= most and got == int(got) else None
 
 
-def _hours_back(now: float, hours: int) -> int:
+def hours_back(now: float, hours: int) -> int:
     """The hour that runs, and so many whole ones before it."""
     return (int(now) // 3600 - hours) * 3600
 
@@ -138,7 +138,7 @@ async def table_of(quiet: Quiet, base: str, now: float, hours: int,
                    whom: names_api.Whom | None, key: tuple,
                    since: float | None = None) -> usage.Table:
     """`since`: not from before then. `key`: what else it is made of."""
-    t0 = max(_hours_back(now, hours), -int(-(since or 0) // 3600) * 3600)
+    t0 = max(hours_back(now, hours), -int(-(since or 0) // 3600) * 3600)
     return await quiet.get(("table", hours, *key), lambda cancelled:
                            usage.table(base, t0, int(now) + 1, whom,
                                        cancelled))
@@ -165,7 +165,10 @@ def order(t: usage.Table, sort: str, down: bool, find: str,
                                        who[r]))
 
 
-def csv_of(t: usage.Table, rows: list[int], said: list[str]) -> str:
+def csv_of(t: usage.Table, rows: list[int], said: list[str],
+           more: list[tuple[str, list[int]]] | None = None) -> str:
+    """`more`: columns after the others, (name, a number for each row)."""
+    more = more or []
     def at(ts: int) -> str:
         return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts \
             else ""
@@ -177,16 +180,18 @@ def csv_of(t: usage.Table, rows: list[int], said: list[str]) -> str:
         buf.write(f"# {line}\n")
     w.writerow(["user", "address", "queries", "busiest_day", "day",
                 "busiest_hour", "hour", "busiest_minute", "minute", "failed",
-                "no_such_name"])
-    for r in rows:
+                "no_such_name", *(name for name, _ in more)])
+    for i, r in enumerate(rows):
         kind, value = t.who[r]
         x = t.get(r)
         w.writerow([search.cell(value) if kind == "user" else "",
                     value if kind == "ip" else "", x["n"], x["day"],
                     at(x["day_at"])[:10], x["hour"], at(x["hour_at"]),
-                    x["minute"], at(x["minute_at"]), x["failed"], x["nx"]])
+                    x["minute"], at(x["minute_at"]), x["failed"], x["nx"],
+                    *(col[i] for _, col in more)])
     if t.unsure:
-        w.writerow(["(not certain whose)", "", t.unsure, *[""] * 8])
+        w.writerow(["(not certain whose)", "", t.unsure,
+                    *[""] * (8 + len(more))])
     return buf.getvalue()
 
 
@@ -228,7 +233,7 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
         return {h.user for h in had}
 
     def asked_for(body: dict) -> tuple[int, str, bool, str]:
-        hours = _whole(body.get("hours") or 24, 1, 168)
+        hours = whole(body.get("hours") or 24, 1, 168)
         sort = body.get("sort") or "n"
         if hours not in usage.WINDOWS or sort not in SORTS:
             raise HTTPException(400, M("No such window or order.",
@@ -273,7 +278,7 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
         async with asking(request, sess, "usage:what-if"):
             body = await body_of(request, per=str, limit=NUMBER)
             per = body.get("per")
-            limit = _whole(body.get("limit"), 1, 10**9)
+            limit = whole(body.get("limit"), 1, 10**9)
             if per not in usage.PER or limit is None:
                 raise HTTPException(400, NOT_A_LIMIT)
             if per == "minute" and limit < asked.BIG:
@@ -305,7 +310,7 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
         one's."""
         async with asking(request, sess, "usage:one"):
             body = await body_of(request, user=str, client_ip=str, hours=int)
-            hours = _whole(body.get("hours") or 24, 1, 168)
+            hours = whole(body.get("hours") or 24, 1, 168)
             ip, user = body.get("client_ip") or "", body.get("user") or ""
             if hours not in usage.WINDOWS or bool(ip) == bool(user) or (
                     ip and not plausible_ip(ip)):
@@ -314,7 +319,7 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
 
         def work(cancelled: Callable[[], bool]) -> dict:
             now = int(time.time())
-            t0 = _hours_back(now, hours)
+            t0 = hours_back(now, hours)
             more: dict = {}
             if ip:
                 got = usage.one(base, t0, now + 1, {str(

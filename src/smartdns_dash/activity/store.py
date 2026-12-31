@@ -1558,6 +1558,13 @@ class HotDay:
                      (SEEN_FAILED, n))]
         return ips, names
 
+    def each_name(self) -> list[tuple[str, int]]:
+        """(name, its rows of the day) of all of them."""
+        return self.db.execute(
+            "SELECT coalesce(w.name, '?'), s.n FROM (SELECT name, sum(n) n "
+            "FROM seen GROUP BY name) s LEFT JOIN name w ON w.id = s.name"
+            ).fetchall()
+
     def of_each(self) -> list[tuple[str, int, int, int]]:
         """(address, its rows of the day, from when, to when) of all of them,
         to the half hour."""

@@ -52,8 +52,14 @@ def _pack(columns: Iterable[Iterable[int]]) -> bytes:
     return zlib.compress(b"".join(out), 6)
 
 
+MOST_RAW = 64 * 1024 * 1024     # of an hour: a hundred times a busy one
+
+
 def _unpack(data: bytes) -> list[array]:
-    raw, at, out = zlib.decompress(data), 0, []
+    once = zlib.decompressobj()
+    raw, at, out = once.decompress(data, MOST_RAW), 0, []
+    if not once.eof:
+        raise ValueError("more than an hour can have")
     while at < len(raw):
         n, = struct.unpack_from("<I", raw, at)
         at += 4

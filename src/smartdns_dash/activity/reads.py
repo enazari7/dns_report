@@ -355,6 +355,17 @@ def say(q: store.Query, f: Filters) -> str:
             f"{f.describe()}")
 
 
+def unsure_note(n: int) -> dict:
+    return M(
+        f"{n} rows are of a minute in which the address changed hands, of a "
+        "time for which another user is noted, too, or of one after the names "
+        "were last fetched: they are in the list, with a ?, and not in the "
+        "numbers.",
+        f"{i18n.fa(n)} ردیف مال دقیقه‌ای است که آدرس دست به دست شده، یا زمانی "
+        "که کاربر دیگری هم برایش ثبت شده، یا بعد از آخرین دریافت نام‌ها: در "
+        "فهرست با ? هستند و در عددها نیستند.")
+
+
 def user_rows(cfg: Config, q: store.Query, whose: Whose,
               f: Filters = Filters(), cancelled: Cancel = _never,
               progress: Progress = _quiet, paging: search.Paging | int = 0,
@@ -385,15 +396,7 @@ def user_rows(cfg: Config, q: store.Query, whose: Whose,
     got = rows(cfg, q, f, cancelled, progress, paging, mine)
     notes = whose.unknown(q.t0)
     if unsure:
-        notes.append(M(
-            f"{unsure} rows are of a minute in which the address changed "
-            "hands, of a time for which another user is noted, too, or of one "
-            "after the names were last fetched: they are in the list, with a "
-            "?, and not in the numbers.",
-            f"{i18n.fa(unsure)} ردیف مال دقیقه‌ای است که آدرس دست به دست شده، یا "
-            "زمانی که کاربر دیگری هم برایش ثبت شده، یا بعد از آخرین دریافت "
-            "نام‌ها: در فهرست با ? هستند و در "
-            "عددها نیستند."))
+        notes.append(unsure_note(unsure))
     return {**got, "notes": [*notes, *(got.get("notes") or [])],
             **({"profile": p.result(q)} if p else {}),
             **({"compare": compare.result(conns, bad, others(

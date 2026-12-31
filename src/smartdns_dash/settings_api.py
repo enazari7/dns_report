@@ -200,6 +200,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         return {
             "enabled": cfg.peer_enabled, "host": cfg.peer_host,
             "accept_updates": cfg.peer_accept_updates,
+            "accept_view": cfg.peer_accept_view,
             "name": cfg.peer_name, "ssh_user": cfg.peer_ssh_user,
             "ssh_port": cfg.peer_ssh_port, "has_key": bool(cfg.peer_ssh_key),
             "min_version": peermod.MIN_VERSION,
@@ -782,6 +783,17 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             on = (await body_of(request, accept=bool)).get("accept") is True
             entry.target = "yes" if on else "no"
             await save(entry, [("peer", "accept_updates",
+                                "true" if on else "false")])
+            return peer_now()
+
+    @app.post("/api/settings/peer/view")
+    async def api_peer_view(request: Request,
+                            sess: dict = Depends(operator)):
+        """May the other dashboard show this server's data (both/)?"""
+        async with recorded(request, sess, "settings:peer-view") as entry:
+            on = (await body_of(request, accept=bool)).get("accept") is True
+            entry.target = "yes" if on else "no"
+            await save(entry, [("peer", "accept_view",
                                 "true" if on else "false")])
             return peer_now()
 

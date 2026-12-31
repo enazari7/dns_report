@@ -333,10 +333,11 @@ class Paging:
 def search(base: str, q: Query, offset: int | Paging = 0,
            cancelled: Callable[[], bool] = lambda: False,
            progress: Callable[[int, int], None] = lambda d, t: None,
-           keep: Callable[[dict], bool] | None = None) -> dict:
+           keep: Callable[[dict], bool] | None = None,
+           most: int | None = 2000) -> dict:
     """One page of rows in time order, the total, and a summary: per name
     for an address, per address for a domain. `keep`: only the rows it
-    says (the filters); None, every row."""
+    says (the filters); None, every row. `most`: of the summary."""
     paging = offset if isinstance(offset, Paging) else Paging(offset)
     links: dict = {"next": None, "prev": None, "offset": paging.offset}
     want_rows = bool(q.ip) or not q.domain or (
@@ -431,7 +432,7 @@ def search(base: str, q: Query, offset: int | Paging = 0,
         "rows": [shown(r) for r in page], "total": total if want_rows
         else None, "offset": links["offset"], "page": PAGE,
         "next": links["next"], "prev": links["prev"],
-        "rows_shown": want_rows, "summary": summary[:2000],
+        "rows_shown": want_rows, "summary": summary[:most],
         "summary_total": len(summary),
         "days": [{"day": d, "kind": k} for d, k in days],
         "warnings": warnings(q),
@@ -466,6 +467,14 @@ CONN_TIME = "conn_time"
 USER = "user"
 
 
+def line_shift(lines: list[tuple], seconds: int, minutes: int
+               ) -> list[tuple]:
+    """_line()s with that much taken from their times: a connection has its
+    second, an answer its minute."""
+    return [(ln[0] - (minutes if ln[2] == "dns" else seconds), *ln[1:])
+            for ln in lines] if seconds or minutes else lines
+
+
 def csv_lines(base: str, q: Query, limit: int = EXPORT_MAX,
               cancelled: Callable[[], bool] = lambda: False,
               keep: Callable[[dict], bool] | None = None,
@@ -491,49 +500,73 @@ def csv_lines(base: str, q: Query, limit: int = EXPORT_MAX,
     gone out; one beside the range is said in a line at the end."""
     count = {"rows": 0, "capped": False}
 
-    def placed(line: list) -> list:
-        if user_first and users:            # after "when" and "time"
-            line.insert(2, line.pop())
-        return line
-
     def gen() -> Iterator[str]:
-        buf = io.StringIO()
-        w = csv.writer(buf)
-        buf.write("# " + store.NOTICE + "\n")
-        buf.write(f"# times: {time.strftime('%Z')} (the server's time zone)"
-                  "\n")
-        buf.write(f"# {CONN_TIME}: a connection's time is when it began "
-                  "(start)\n")
-        for line in said():
-            buf.write(f"# {line}\n")
-        head = ["when", *store.COLUMNS, CONN_TIME, *([USER] if users else [])]
-        w.writerow(placed(head))
-        yield buf.getvalue()
+        yield csv_head(said(), user_first=user_first, users=bool(users))
+        for chunk in lines_of(base, q, limit, cancelled, keep, count):
+            if isinstance(chunk, str):
+                yield f"# {chunk}\n"
+                continue
+            yield csv_rows(chunk, users(chunk) if users else None,
+                           user_first)
+    return gen(), count
 
-        def out(lines: list[tuple]) -> Iterator[str]:
+
+def _placed(line: list, user_first: bool) -> list:
+    if user_first:                          # after "when" and "time"
+        line.insert(2, line.pop())
+    return line
+
+
+def csv_head(said: list[str], user_first: bool, users: bool,
+             more: tuple[str, ...] = ()) -> str:
+    """`more`: columns after all others."""
+    buf = io.StringIO()
+    buf.write("# " + store.NOTICE + "\n")
+    buf.write(f"# times: {time.strftime('%Z')} (the server's time zone)\n")
+    buf.write(f"# {CONN_TIME}: a connection's time is when it began "
+              "(start)\n")
+    for line in said:
+        buf.write(f"# {line}\n")
+    head = ["when", *store.COLUMNS, CONN_TIME, *([USER] if users else [])]
+    csv.writer(buf).writerow([*_placed(head, user_first and users), *more])
+    return buf.getvalue()
+
+
+def csv_rows(lines: list[tuple], users: list[str] | None, user_first: bool,
+             more: list[tuple] | None = None) -> str:
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    last = ([(cell(u),) for u in users] if users is not None
+            else [()] * len(lines))
+    for (t, ip, kind, name, *rest), who, its in zip(
+            lines, last, more or [()] * len(lines), strict=True):
+        w.writerow([*_placed([_local(t, True), t, ip, kind, cell(name),
+                              *rest, *who], user_first and bool(who)), *its])
+    return buf.getvalue()
+
+
+def lines_of(base: str, q: Query, limit: int, cancelled: Callable[[], bool],
+             keep: Callable[[dict], bool] | None, count: dict
+             ) -> Iterator[list[tuple] | str]:
+    """csv_lines(), as _line()s in time order, a chunk at a time; a text is
+    something to say about them. `count` is kept."""
+    def gen() -> Iterator[list[tuple] | str]:
+        def out(lines: list[tuple]) -> Iterator[list[tuple] | str]:
             # One more than can go out: whether the limit cut it.
             left = limit - count["rows"]
             if len(lines) > left:
                 count["capped"] = True
                 del lines[left:]
             for i in range(0, len(lines), EXPORT_CHUNK):
-                buf = io.StringIO()
-                w = csv.writer(buf)
                 chunk = lines[i:i + EXPORT_CHUNK]
-                last = ([(cell(u),) for u in users(chunk)] if users
-                        else [()] * len(chunk))
-                for (t, ip, kind_, name, *rest), who in zip(
-                        chunk, last, strict=True):
-                    count["rows"] += 1
-                    w.writerow(placed([_local(t, True), t, ip, kind_,
-                                       cell(name), *rest, *who]))
-                yield buf.getvalue()
+                count["rows"] += len(chunk)
+                yield chunk
             if count["capped"]:
-                yield f"# stopped at {limit} rows\n"
+                yield f"stopped at {limit} rows"
 
         def unread() -> Iterator[str]:
             for text in warnings(q):
-                yield f"# {text['en']}\n"
+                yield text["en"]
         held: list[tuple] = []          # the day before, not out yet
         asked = asked_days(base, q)
         for day, kind in files_of(base, q):
@@ -572,7 +605,7 @@ def csv_lines(base: str, q: Query, limit: int = EXPORT_MAX,
             held = top
         yield from out(held)
         yield from unread()
-    return gen(), count
+    return gen()
 
 
 # ----------------------------------------------------------------------

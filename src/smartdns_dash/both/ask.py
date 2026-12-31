@@ -1,0 +1,378 @@
+"""The side that asks: one other server, the line to it, and how it is.
+
+It is asked only while somebody looks. A server that does not answer is asked
+less and less often, and again by itself: for as long as a page wants it.
+The connections stay open between questions (sealed.Line), and no more
+requests go out than leave room for the rest of what a pair says to each
+other: the other side takes 120 a minute from one address.
+"""
+
+from __future__ import annotations
+
+import json
+import queue
+import threading
+import time
+import zlib
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+from .. import peerapi, sealed
+from ..i18n import M, Msg, ltr
+from ..sources.peer import PeerError
+from . import agree
+from .answer import PROTOCOL, UNKNOWN
+from .lane import Stopped
+from .questions import NOT_WHOLE, NotAnswered, Question
+
+if TYPE_CHECKING:
+    from ..state import AppState
+
+MIN_VERSION = "1.20.0"
+LINES = 3
+A_MINUTE = 80                   # requests, all pages together
+AT_ONCE = 25                    # of them, after a quiet time
+ANSWERS_IN_S = 8.0              # one request; what takes long says so
+WAITS = (0, 0, 15, 30, 60, 120, 300)    # after so many failures in a row
+RIGHTS_S = 15
+NAMES_S = 60
+PACK = 200_000                  # a piece that is kept in memory packed
+
+# What is the server's, and not one question's: it is left alone for a while.
+ITS_OWN = frozenset({"off", "slow", "older", "closed", "updating", "sealed",
+                     "refused"})
+
+
+class Bucket:
+    """So many requests a minute, and a few at once."""
+
+    def __init__(self, a_minute: float, at_once: float):
+        self._rate, self._most = a_minute / 60, at_once
+        self._has, self._at = at_once, time.monotonic()
+        self._lock = threading.Lock()
+
+    def take(self) -> float:
+        """0: go. Else in how many seconds to ask again."""
+        with self._lock:
+            now = time.monotonic()
+            self._has = min(self._most, self._has + (
+                now - self._at) * self._rate)
+            self._at = now
+            if self._has >= 1:
+                self._has -= 1
+                return 0
+            return (1 - self._has) / self._rate
+
+
+@dataclass
+class Got:
+    """The other server's part, as it arrived."""
+    pieces: list = field(default_factory=list)
+    by_user: bool = False
+    ahead: float = 0
+    name: str = ""
+    # What it knows of addresses that the two disagree on, for our own part.
+    disputed: agree.Rows = field(default_factory=dict)
+    size: int = 0
+
+
+def pack(piece: dict) -> object:
+    """A long one waits packed until it is put together."""
+    text = json.dumps(piece, ensure_ascii=False, separators=(",", ":")
+                      ).encode()
+    return zlib.compress(text, 1) if len(text) > PACK else piece
+
+
+def unpack(piece) -> dict:
+    return json.loads(zlib.decompress(piece)) if isinstance(
+        piece, bytes) else piece
+
+
+class Other:
+    """The paired server. Everything here blocks: from a thread."""
+
+    def __init__(self, state: AppState):
+        self.state = state
+        self._lock = threading.Lock()
+        self._lines: queue.LifoQueue[sealed.Line] = queue.LifoQueue()
+        for _ in range(LINES):
+            self._lines.put(sealed.Line())
+        self._bucket = Bucket(A_MINUTE, AT_ONCE)
+        self.requests = 0
+        self.forget()
+
+    def forget(self) -> None:
+        """Another pairing: nothing of the last one counts."""
+        self._of = self._pairing()
+        self.me: dict = {}
+        self.why: NotAnswered | None = None
+        self.since: float | None = None     # it has not answered since then
+        self.ok_at: float | None = None
+        self._tries, self._again = 0, 0.0
+        self._samples: list[tuple[float, float, float]] = []
+        self._rights: dict[tuple, tuple[float, object]] = {}
+        self._agreed: dict[tuple, tuple[float, agree.Rows, agree.Rows]] = {}
+
+    def _pairing(self) -> tuple:
+        cfg = self.state.cfg
+        return cfg.peer_host, cfg.peer_port, cfg.peer_api_secret
+
+    @property
+    def paired(self) -> bool:
+        if self._of != self._pairing():
+            self.forget()
+        return peerapi.link_of(self.state.cfg) is not None
+
+    @property
+    def name(self) -> str:
+        return self.state.cfg.peer_name
+
+    # -- how it is ----------------------------------------------------------------
+    @property
+    def ahead(self) -> float:
+        """Its clock against ours, in seconds: by the quickest of the last
+        answers, whose time is known best."""
+        if not self._samples:
+            return 0
+        off = min(self._samples)[1]
+        return round(off) if abs(off) >= 1 else 0
+
+    def again_in(self) -> float:
+        """Seconds until it is asked again; 0: now, if somebody wants to."""
+        return max(0.0, self._again - time.monotonic())
+
+    def _worked(self) -> None:
+        with self._lock:
+            self.why = self.since = None
+            self.ok_at, self._tries, self._again = time.time(), 0, 0.0
+
+    def _failed(self, why: NotAnswered) -> None:
+        with self._lock:
+            self.why = why
+            self.since = self.since or time.time()
+            self._tries += 1
+            self._again = time.monotonic() + WAITS[min(
+                self._tries, len(WAITS) - 1)]
+
+    def try_now(self) -> None:
+        """Somebody pressed "try again"."""
+        self._again = 0.0
+
+    # -- one request ----------------------------------------------------------------
+    def _send(self, what: dict, gone: Callable[[], bool],
+              timeout: float = ANSWERS_IN_S) -> dict:
+        while wait := self._bucket.take():
+            if gone():
+                raise Stopped
+            time.sleep(min(wait, 0.5))
+        link = peerapi.link_of(self.state.cfg)
+        if link is None:
+            raise NotAnswered("off", M("The two servers are not paired.",
+                                       "دو سرور جفت نشده‌اند."))
+        while True:
+            try:
+                line = self._lines.get(timeout=0.5)
+                break
+            except queue.Empty:
+                if gone():
+                    raise Stopped from None
+        sent = time.monotonic()
+        wall = time.time()
+        self.requests += 1
+        try:
+            got = line.ask(link, {"what": "both", **what}, timeout)
+        except peerapi.NoSuchCall:
+            raise NotAnswered("older", self._older("")) from None
+        except (PeerError, sealed.NotSealed) as exc:
+            raise self._why(exc, time.monotonic() - sent, timeout) from None
+        finally:
+            self._lines.put(line)
+        if got.get("both") != PROTOCOL:
+            raise NotAnswered("older", self._older(self._asks_version(link)))
+        me = got.get("me")
+        if isinstance(me, dict) and isinstance(me.get("now"), (int, float)):
+            took = time.monotonic() - sent
+            self.me = me
+            if what.get("do") != "more":    # that one waits over there
+                self._samples = [*self._samples[-7:], (
+                    took, me["now"] - (wall + took / 2), wall)]
+        if no := got.get("refused"):
+            why = no.get("why") if isinstance(no, dict) else None
+            if not (isinstance(why, dict) and "en" in why and "fa" in why):
+                why = UNKNOWN
+            raise NotAnswered(str(no.get("code")), M(
+                str(why["en"]), str(why["fa"])))
+        return got
+
+    def _older(self, version: str) -> Msg:
+        return M(f"It runs {version or 'an older version'}. Both servers in "
+                 f"one view needs {MIN_VERSION} or newer there.",
+                 (f"نسخهٔ {ltr(version)} را اجرا می‌کند. " if version else
+                  "نسخهٔ قدیمی‌تری را اجرا می‌کند. ") +
+                 f"دیدن هر دو سرور با هم آنجا {ltr(MIN_VERSION)} یا جدیدتر "
+                 "می‌خواهد.")
+
+    @staticmethod
+    def _asks_version(link: peerapi.Link) -> str:
+        try:
+            return str(peerapi.call(link, "GET", "version", timeout=5).get(
+                "version") or "")[:20]
+        except PeerError:
+            return ""
+
+    def _why(self, exc: Exception, took: float, timeout: float
+             ) -> NotAnswered:
+        update = self.state.peer_update
+        if self.me.get("updating") or (update and update.pending):
+            return NotAnswered("updating", M("It is being updated.",
+                                             "دارد به‌روز می‌شود."))
+        if isinstance(exc, (peerapi.Refused, sealed.NotSealed)):
+            code = "sealed" if isinstance(exc, sealed.NotSealed) else "refused"
+            return NotAnswered(code, exc.msg)
+        if took >= 0.9 * timeout:
+            return NotAnswered("slow", M(
+                f"It did not answer in {round(timeout)} seconds.",
+                f"در {round(timeout)} ثانیه جواب نداد."))
+        return NotAnswered("off", M(f"It cannot be reached: {exc}",
+                                    f"در دسترس نیست: {ltr(exc)}"))
+
+    # -- what is asked ----------------------------------------------------------------
+    def _watched(self, work: Callable[[], object]):
+        """`work()`, and what it says of how the other server is."""
+        if self.again_in() and self.why:
+            raise self.why
+        try:
+            got = work()
+        except NotAnswered as exc:
+            if exc.code in ITS_OWN:
+                self._failed(exc)
+            else:
+                self._worked()          # it has answered, if with a no
+            raise
+        self._worked()
+        return got
+
+    def rights(self, role: str, user: str, fresh: bool = False) -> str:
+        """The role that the account has there."""
+        key, now = (role, user), time.monotonic()
+        had = self._rights.get(key)
+        if had is None or fresh or now - had[0] > RIGHTS_S:
+            try:
+                got: object = str(self._watched(lambda: self._send(
+                    {"do": "hello", "role": role, "user": user},
+                    lambda: False))["role"])
+            except NotAnswered as exc:
+                if exc.code in ITS_OWN:
+                    raise
+                got = exc
+            self._rights = {k: v for k, v in self._rights.items()
+                            if now - v[0] < RIGHTS_S}
+            had = self._rights[key] = now, got
+        if isinstance(had[1], NotAnswered):
+            raise had[1]
+        return str(had[1])
+
+    def known_rights(self, role: str, user: str) -> str | None:
+        """The same without asking; None: that has to be asked."""
+        had = self._rights.get((role, user))
+        return had[1] if had and isinstance(had[1], str) and (
+            time.monotonic() - had[0] <= RIGHTS_S) else None
+
+    def _agree(self, names, role: str, user: str, times: tuple[int, int],
+               gone: Callable[[], bool]) -> tuple[agree.Rows, agree.Rows]:
+        """(what it says of the disputed addresses, what we say)."""
+        how = names.brief() if names.seen_by(role) else None
+        if not how or how["loading"] or not how["ok"]:
+            return {}, {}
+        # A little more of the past, so that the next minutes need no other.
+        t0, t1 = times[0] // 600 * 600, times[1]
+        key = t0, t1 // 3600, role
+        had = self._agreed.get(key)
+        if had and time.monotonic() - had[0] < NAMES_S:
+            return had[1], had[2]
+        t1 += 120
+        asked = {"do": "names", "role": role, "user": user, "t0": t0,
+                 "t1": t1, "upto": int(how["ok"])}
+        got = self._send(asked, gone).get("names")
+        here: agree.Rows = {}
+        there: agree.Rows = {}
+        if isinstance(got, dict):
+            upto = int(got["upto"])
+            mine = agree.rows(names, max(t0, names.since(role)), t1, upto)
+            apart = [n for n, (a, b) in enumerate(zip(
+                agree.sums(mine), got["sums"], strict=True)) if a != b]
+            if apart:
+                more = self._send({**asked, "upto": upto, "shares": apart},
+                                  gone).get("names") or {}
+                here, there = agree.disputed(mine, agree.read_rows(
+                    more.get("rows") or {}))
+        now = time.monotonic()
+        self._agreed = {k: v for k, v in self._agreed.items()
+                        if now - v[0] < NAMES_S}
+        self._agreed[key] = now, here, there
+        return here, there
+
+    def part(self, q: Question, body: dict, *, role: str, user: str,
+             by_user: bool, names, times: tuple[int, int] | None,
+             gone: Callable[[], bool],
+             progress: Callable[[int, int], None]) -> Got:
+        """Its whole part of the answer. NotAnswered or Stopped."""
+        return self._watched(lambda: self._part(
+            q, body, role, user, by_user, names, times, gone, progress))
+
+    def _part(self, q, body, role, user, by_user, names, times, gone,
+              progress) -> Got:
+        out = Got(name=self.name)
+        try:
+            theirs: agree.Rows = {}
+            if times:
+                out.disputed, theirs = self._agree(names, role, user, times,
+                                                   gone)
+            groups = self.state.groups
+            asked = {"do": "ask", "q": q.name, "body": body, "role": role,
+                     "user": user, "by_user": by_user,
+                     "sees": names.seen_by(role), "list": groups.mark,
+                     "disputed": theirs, "ahead": self.ahead}
+            try:
+                got = self._send(asked, gone)
+            except NotAnswered as exc:
+                if exc.code != "list":
+                    raise
+                got = self._send({**asked, "groups": groups.each_name()},
+                                 gone)
+            out.by_user = got.get("by_user") is True
+            it = str(got["id"])
+            while True:
+                if got["first"] != len(out.pieces):
+                    raise ValueError
+                out.pieces += [pack(p) for p in got["pieces"]]
+                if got["done"]:
+                    break
+                if got.get("progress"):
+                    progress(*got["progress"])
+                if gone():
+                    self._stop(it)
+                    raise Stopped
+                more = {"do": "more", "id": it, "next": len(out.pieces)}
+                try:
+                    got = self._send(more, gone)
+                except NotAnswered as exc:
+                    if exc.code != "off":
+                        raise
+                    got = self._send(more, gone)    # the line broke: once
+                except Stopped:
+                    self._stop(it)
+                    raise
+            if not out.pieces:
+                raise ValueError
+        except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+            raise NotAnswered("failed", NOT_WHOLE) from None
+        out.ahead = self.ahead
+        return out
+
+    def _stop(self, it: str) -> None:
+        try:
+            self._send({"do": "stop", "id": it}, lambda: True, 3)
+        except (NotAnswered, Stopped):
+            pass            # it notices by itself that nobody asks any more

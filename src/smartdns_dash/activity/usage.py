@@ -56,19 +56,27 @@ class Day:
             self._who = [key(ip, first, first + DAY - 1) if ip else UNSURE
                          for ip in self.ips]
 
+    def owners(self, hour: int, h: asked.Hour) -> list[Who]:
+        """Of each address in the hour."""
+        who, key = self._who, self._key
+        out = [who[i] for i in h.ips]
+        if key is not None:
+            at = hour * HOUR
+            for i, k in enumerate(out):
+                if k == UNSURE:         # not one user's all day long
+                    out[i] = key(self.ips[h.ips[i]], at, at + HOUR - 1)
+        return out
+
+    def each_once(self, h: asked.Hour, counts: list[int]) -> list[int]:
+        """The queries of each address: here each of them has one row."""
+        return counts
+
     def whose(self, hour: int, h: asked.Hour
               ) -> tuple[list[Who | None], dict[Who, Part]]:
         """Of each address in the hour; and the users who had several, with
         what all of them asked together: those are None in the list."""
-        who, key = self._who, self._key
-        out: list[Who | None] = [who[i] for i in h.ips]
-        if key is None:
-            return out, {}
-        at = hour * HOUR
-        for i, k in enumerate(out):
-            if k == UNSURE:         # not one user's all day long
-                out[i] = key(self.ips[h.ips[i]], at, at + HOUR - 1)
-        return out, together(out, h)
+        out: list[Who | None] = [*self.owners(hour, h)]
+        return out, together(out, h) if self._key else {}
 
 
 def together(out: list[Who | None], h: asked.Hour) -> dict[Who, Part]:
@@ -352,8 +360,11 @@ def one_of(read: Days, t0: int, t1: int, ips: set[str],
                            "hour_at"), 0)
     for day, hours in read:
         with contextlib.suppress(*store.ERRORS):    # damaged
-            my = {i for i, ip in enumerate(day.ips) if ip in ips}
+            my, seen = set(), -1
             for hour, h in hours:
+                if len(day.ips) != seen:
+                    my = {i for i, ip in enumerate(day.ips) if ip in ips}
+                    seen = len(day.ips)
                 p, rest = Part(), list(h.n)
                 for i in [i for i, ipid in enumerate(h.ips) if ipid in my
                           ] if my else ():
@@ -361,7 +372,7 @@ def one_of(read: Days, t0: int, t1: int, ips: set[str],
                         p.add(h, i)
                         rest[i] = 0
                         had.add(day.ips[h.ips[i]])
-                order = sorted(filter(None, rest))
+                order = sorted(filter(None, day.each_once(h, rest)))
                 at = hour * HOUR
                 was = out.get(at)
                 if was and was["of"] > len(order):  # what came late for it

@@ -1130,6 +1130,12 @@ smartdns-dashboard/
 │   │                           deleted, off for a week, clocks, backups, the last admin
 │   ├── test_same_random.py     the same with random changes, cut lines and restarts
 │   ├── test_sealed.py          what goes between them cannot be read on the line
+│   ├── twins.py                a pair with traffic, and one server that saw all of it
+│   ├── test_both.py            both servers in one view: what it shows is what the
+│   │                           two show alone, added up
+│   ├── test_both_live.py       the same for the first page, Live, problems and tests
+│   ├── test_both_line.py       the other one slow, gone, older or cut off; every role
+│   │                           on both sides; clocks; nothing readable on the line
 │   ├── test_turns.py           the two servers never restart DNS at the same time
 │   ├── test_peerupdate.py      updating the other dashboard, and its refusals
 │   ├── test_settings.py        the Settings panel, the trial and the way back

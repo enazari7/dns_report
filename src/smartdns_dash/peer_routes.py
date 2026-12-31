@@ -25,6 +25,7 @@ import re
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import Response
@@ -32,6 +33,8 @@ from starlette.requests import ClientDisconnect
 
 from . import __version__, auth, bodylimit, i18n, peerapi, sealed, settings
 from . import config as configmod
+from .activity.search import low_priority
+from .both.answer import Answers
 from .config import Config
 from .i18n import M
 from .sources import domains as dom
@@ -80,12 +83,17 @@ async def discard_body(request: Request, seconds: float = 10) -> None:
 
 
 def register(app: FastAPI, cfg: Config, state: AppState,
-             client_addr: Callable[[Request], str]) -> None:
+             client_addr: Callable[[Request], str], answers: Answers
+             ) -> Callable[[], None]:
+    """Returns what ends its threads."""
     gate = peerapi.Gate()
     limiter = peerapi.Limiter()
     pairing = threading.Lock()
     once = auth.OncePer(60)
     desk = sealed.Desk()
+    # Some of what is asked there waits a moment for its answer: not in the
+    # threads that the rest of the dashboard needs.
+    waiting = ThreadPoolExecutor(6, "sealed", low_priority)
     large = 0           # bodies over SMALL_BODY held now
 
     def audit(who: str, action: str, outcome: str, target: str = "",
@@ -509,16 +517,24 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             if refused:
                 return refused
             caller, body = got
-            nonce = nonce_of(request)
+            nonce, ip = nonce_of(request), client_addr(request)
+            loop = asyncio.get_running_loop()
+
+            def hear(said: dict) -> dict:
+                if said.get("what") == "both":
+                    return answers.hear(said, caller.name, ip)
+                return asyncio.run_coroutine_threadsafe(asyncio.to_thread(
+                    state.same.hear, said), loop).result()
             try:
-                back = await asyncio.to_thread(
-                    desk.answer, peerapi.key_id(caller.secret),
-                    bodylimit.parse(body) or {}, state.same.hear)
+                back = await loop.run_in_executor(
+                    waiting, lambda: desk.answer(
+                        peerapi.key_id(caller.secret),
+                        bodylimit.parse(body) or {}, hear))
             except sealed.NotSealed as exc:
-                await asyncio.to_thread(
-                    audit, f"peer:{caller.name}", "peer-api:sealed",
-                    "refused", ip=client_addr(request),
-                    detail=exc.msg["en"])
+                if not isinstance(exc, sealed.Gone):
+                    await asyncio.to_thread(
+                        audit, f"peer:{caller.name}", "peer-api:sealed",
+                        "refused", ip=ip, detail=exc.msg["en"])
                 return answer(caller, nonce, 400, {"detail": exc.msg,
                                                    "code": "sealed"})
             return answer(caller, nonce, 200, back)
@@ -573,3 +589,4 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                                                "code": "moved"})
         return answer(caller, nonce, 200, {"ok": True, "changed": True})
 
+    return lambda: waiting.shutdown(wait=False, cancel_futures=True)

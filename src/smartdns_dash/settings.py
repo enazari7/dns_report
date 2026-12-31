@@ -63,6 +63,7 @@ LIVE = {("server", "name"): "name",
         ("peer", "added_allow"): "peer_added_allow",
         ("peer", "accept_updates"): "peer_accept_updates",
         ("peer", "accept_same"): "peer_accept_same",
+        ("peer", "accept_view"): "peer_accept_view",
         ("health", "role"): "health_role",
         ("ping", "interval"): "ping_interval",
         **{(f"ping{n}", k): "ping_targets"
