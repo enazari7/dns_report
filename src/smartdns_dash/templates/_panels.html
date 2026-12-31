@@ -29,6 +29,7 @@
         <table class="t">
           <thead><tr>
             <th data-i18n="col.time">time</th>
+            <th class="srv-col"></th>
             <th class="wide" data-i18n="col.sni">SNI</th>
             <th data-i18n="col.origin">origin</th>
             <th class="num" data-i18n="col.fromOrigin" data-i18n-title="col.fromOriginT">from origin</th>
@@ -47,6 +48,7 @@
         <table class="t">
           <thead><tr>
             <th data-i18n="col.firstByAny">first seen (by anyone)</th>
+            <th class="srv-col"></th>
             <th class="wide" data-i18n="col.name">name</th>
             <th class="num" data-i18n="col.qty">qty</th>
             <th data-i18n="col.types">types</th>
@@ -88,6 +90,7 @@
       <table class="t">
         <thead><tr>
           <th data-i18n="col.time">time</th>
+          <th class="srv-col"></th>
           <th data-i18n="col.log">log</th>
           <th data-i18n="col.client" data-i18n-user="col.user">client</th>
           <th class="wide" data-i18n="col.sni">SNI</th>
@@ -489,7 +492,7 @@
     </tr></thead><tbody id="guBody"></tbody></table></div>
   </div>
   <div class="card">
-    <h2 data-i18n="gu.downs"></h2>
+    <h2 data-i18n="gu.downs" data-bo-word="downs"></h2>
     <p class="hint" data-i18n="gu.downsHint"></p>
     <div id="guDowns"></div>
   </div>
@@ -510,7 +513,7 @@
   </div>
   <div class="card hidden" id="uuNoneCard">
     <h2 data-i18n="uu.nobody"></h2>
-    <p class="hint" data-i18n="uu.nobodyHint"></p>
+    <p class="hint" data-i18n="uu.nobodyHint" data-bo-word="nobody"></p>
     <div id="uuNone"></div>
   </div>
   <div class="card hidden" id="uuEndedCard">
@@ -571,6 +574,7 @@
       <table class="t">
         <thead><tr>
           <th data-i18n="col.severity">severity</th>
+          <th class="srv-col"></th>
           <th data-i18n="col.started">started</th>
           <th data-i18n="col.duration">duration</th>
           <th data-i18n="col.subject">subject</th>
@@ -744,7 +748,7 @@
     <div id="pgOut"></div>
   </div>
   <div class="card" id="setTests">
-    <h2><span data-i18n="gt.title"></span> {{ help('helpGameTests') }}</h2>
+    <h2><span data-i18n="gt.title"></span> {{ help('helpGameTests') }} <span class="tag both-of hidden" data-bo-slot="tests" data-bo-both="1"></span></h2>
     <p class="hint help-text hidden" id="helpGameTests" data-i18n="gt.help"></p>
     <p class="hint" id="gtEvery"></p>
     <div id="gtList"></div>

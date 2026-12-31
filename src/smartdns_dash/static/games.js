@@ -60,7 +60,8 @@ function drawGames() {
     const few = GM_ALL || shown.length <= most + 1 ? shown : shown.slice(0, most), rest = shown.length - few.length;
     patch(el, `${note}<div class="games">${few.map((x) => gameTile(x, x.conns ? gmUsers(x.users, g.by_user) : '',
       `data-game="${esc(x.group)}" aria-expanded="${GM_OPEN === x.group}" aria-controls="ovGame"`,
-      x.problems ? t('gm.hit', { u: gmUsers(x.failed_users, g.by_user) }) : '', gmUnder(x, g.by_user))).join('')}</div>${
+      [x.problems ? t('gm.hit', { u: gmUsers(x.failed_users, g.by_user) }) : '', bySaid(x, (y) => `${num(y.problems)}/${num(y.conns)}`)].filter(Boolean).join(' · '),
+      gmUnder(x, g.by_user))).join('')}</div>${
       rest || (GM_ALL && shown.length > most + 1) ? `<button class="link gm-more" data-gm-all>${rest ? t('gm.more', { n: rest }) : t('gm.fewer')}</button>` : ''}`);
   }
   drawGame();
@@ -77,12 +78,14 @@ function drawGame() {
   const more = (n, cols) => (n ? `<tr><td colspan="${cols}" class="meta">${esc(t('gm.andMore', { n }))}</td></tr>` : '');
   patch(el, `${head}<div class="game-parts">
     <div><h4>${t('gm.names')}</h4><table class="t"><tbody>${GM.names.map((r) => `<tr data-row-id="${esc(r.sni)}">
-      <td class="name"><button class="link mono" data-game-name="${esc(r.sni)}" title="${esc(t('ov.seeInFeed'))}">${nameCell(r.sni)}</button></td>
-      <td class="num">${esc(t('ov.failedOf', { p: r.problems, c: r.conns }))}</td></tr>`).join('') + more(GM.names_more, 2)
+      <td class="name"><button class="link mono" data-game-name="${esc(r.sni)}" title="${esc(t('ov.seeInFeed'))}">${nameCell(r.sni)}</button>${srvFold(r, `gm ${r.sni}`)}</td>
+      <td class="num">${esc(t('ov.failedOf', { p: r.problems, c: r.conns }))}</td></tr>${
+        srvRows(r, `gm ${r.sni}`, (x) => `<td class="num">${esc(t('ov.failedOf', { p: x.problems, c: x.conns }))}</td>`)}`).join('') + more(GM.names_more, 2)
       || emptyRow(2, t('gm.noFail', { m: OV.window_minutes }))}</tbody></table></div>
     <div><h4>${whoFirst() ? t('gm.usersHit') : t('gm.addressesHit')}</h4><table class="t"><tbody>${GM.clients.map((r) => `<tr data-row-id="${esc(r.client_ip)}">
-      <td>${ipCell(r.client_ip, Math.floor(GM.ts) - 60 * OV.window_minutes, Math.floor(GM.ts))}</td>
-      <td class="num">${esc(t('gm.failedN', { n: r.problems }))}</td></tr>`).join('') + more(GM.clients_more, 2)
+      <td>${ipCell(r.client_ip, Math.floor(GM.ts) - 60 * OV.window_minutes, Math.floor(GM.ts))}${srvFold(r, `gc ${r.client_ip}`)}</td>
+      <td class="num">${esc(t('gm.failedN', { n: r.problems }))}</td></tr>${
+        srvRows(r, `gc ${r.client_ip}`, (x) => `<td class="num">${esc(t('gm.failedN', { n: x.problems }))}</td>`)}`).join('') + more(GM.clients_more, 2)
       || emptyRow(2, t('gm.nobody'))}</tbody></table></div>
     <div><h4>${t('gm.chart', { h: GM.hours })}</h4><div id="gmChart" data-keep></div></div></div>${gtOpened(GM.tests)}`);
   gtDrawOpened(GM);
@@ -121,10 +124,12 @@ async function openGame(group) {
   GM = null;
   GM_ERROR = '';
   drawGames();
-  if (group === null) return;
+  if (group === null) { bothDrop('game'); return; }
   const current = asking('game');
   try {
-    const got = await api('/api/games?group=' + encodeURIComponent(group));
+    const put = (got) => { if (current() && GM_OPEN === group) { GM = got; drawGame(); } };
+    const got = await (bothOn() ? bothRead('game', 'game', { group }, { tab: 'overview', word: () => groupText(group), soon: put })
+      : api('/api/games?group=' + encodeURIComponent(group)));
     if (!current() || GM_OPEN !== group) return;
     GM = got;
   } catch (e) {
@@ -152,4 +157,5 @@ $('ovGame').addEventListener('click', (e) => {
 document.addEventListener('sd:overview', drawGames);
 document.addEventListener('sd:redraw', drawGames);
 document.addEventListener('sd:said', drawGames);
+document.addEventListener('sd:both', () => { if (GM_OPEN !== null) openGame(GM_OPEN); });
 drawGames();

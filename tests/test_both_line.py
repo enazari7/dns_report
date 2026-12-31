@@ -24,6 +24,7 @@ from smartdns_dash.both.questions import (
     NotAnswered,
     Question,
 )
+from smartdns_dash.i18n import M
 from smartdns_dash.sources.peer import PeerError
 from twins import (
     IPS,
@@ -803,3 +804,85 @@ def test_a_question_that_makes_no_sense(three):
                      body=body, list=three.a.state.groups.mark, disputed={})
         assert said["refused"]["code"] in ("asked", "question"), (name, said)
     once(three.a, "nothing", {}, 404)
+
+
+# --------------------------------------------------------------------------
+# how the pair is: the line on the first page
+# --------------------------------------------------------------------------
+
+
+def the_pair(side) -> dict:
+    return side.client.get("/api/both").json()
+
+
+def heard(two) -> dict:
+    """After the question for its version, if there is one, has come back."""
+    both = two.a.app.state.both
+    both._look_at = 0.0
+    got = the_pair(two.a)
+    both._asking.submit(lambda: None).result(10)
+    return got
+
+
+def test_the_first_page_says_how_the_other_server_is(busy, line, monkeypatch):
+    other = busy.a.app.state.both.other
+    other.forget()
+    monkeypatch.setattr(busy.a.state, "last_peer_test", lambda: None)
+    assert heard(busy)["looking"]
+    got = the_pair(busy.a)
+    assert got["can"] and got["version"] == got["min_version"]
+    assert got["how"]["ok_at"] and got["how"]["why"] is None
+    assert not of_line(busy)                # its version, nothing else
+    # It goes: that and since when is said, and stays the same when.
+    line.off = True
+    heard(busy)
+    first = the_pair(busy.a)["how"]
+    assert "cannot be reached" in first["why"]["en"] and first["since"]
+    heard(busy)
+    assert the_pair(busy.a)["how"]["since"] == first["since"]
+    # It is back.
+    line.off = False
+    heard(busy)
+    assert the_pair(busy.a)["how"]["why"] is None
+
+
+def test_the_pair_is_looked_at_only_now_and_then(busy, monkeypatch):
+    both = busy.a.app.state.both
+    whole(busy.a, "groups-use", {"hours": 6})
+    both._look_at = 0.0
+    n = len(busy.net.sent)
+    assert not the_pair(busy.a)["looking"]      # it has just answered
+    monkeypatch.setattr(both.other, "ok_at", time.time() - desk.LOOKS_S - 1)
+    assert heard(busy)["looking"]
+    assert [the_pair(busy.a)["looking"] for _ in range(5)] == [False] * 5
+    assert len(busy.net.sent) == n + 1
+
+
+def test_the_last_word_about_the_other_server_counts(busy, line):
+    """A question failed, and since then it answered another kind of one."""
+    line.off = True
+    assert own_and(busy, "missing")["code"] == "off"
+    other = busy.a.app.state.both.other
+    assert the_pair(busy.a)["how"]["why"]
+    line.off = False
+    other.learn()
+    how = the_pair(busy.a)["how"]
+    assert how["why"] is None and how["ok_at"] >= other.failed_at
+
+
+def test_how_the_pair_is_goes_through_the_viewers_filter(busy, monkeypatch):
+    at = busy.a.cfg.allow_ips[0]
+    monkeypatch.setattr(busy.a.state, "last_peer_test", lambda: {
+        "ok": False, "ts": time.time() + 5,
+        "reason": M(f"refused, as {at} is not", f"{at} x")})
+    assert at in json.dumps(the_pair(busy.a))
+    sign_in(busy.a, "viewer")
+    got = the_pair(busy.a)
+    assert at not in json.dumps(got) and got["how"]["why"]
+
+
+def test_a_server_that_keeps_nothing_the_same_says_how_it_is(busy,
+                                                             monkeypatch):
+    monkeypatch.setattr(busy.a.state, "same", None)
+    how = the_pair(busy.a)["how"]
+    assert how["parts"] == 0 and how["same"] is None

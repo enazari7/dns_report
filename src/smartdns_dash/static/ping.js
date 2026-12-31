@@ -40,6 +40,10 @@ function pingAge() {
   if (PING && pingOld() !== PING_OLD) drawPing();
 }
 
+/* A lane of the other server brings the answer that it came with. */
+const pingOf = (x) => x.of || PING;
+const pingLast = (x) => (x.of ? Date.now() - x.of.at >= 180000 : PING_OLD);
+
 const pingMs = ms;
 /* A loss that is there is never written as 0. */
 const pingPct = (v) => (v == null ? '—' : percent(v ? Math.max(0.1, v) : 0));
@@ -83,7 +87,7 @@ function pingLossHelp(x) {
 
 /** The big number: what judge() judged, the way the badge did. [label, value, help]. */
 function pingNow(x) {
-  const s = x.state;
+  const s = x.state, PING_OLD = pingLast(x);
   const last = PING_OLD ? '' : x.now_age == null ? t('pg.noLast')
     : x.now == null ? t('pg.lastLost', { a: num(x.now_age) })
     : t('pg.lastAnswer', { v: pingMs(x.now), a: num(x.now_age) });
@@ -95,7 +99,7 @@ function pingNow(x) {
 /* ================= the chart ================= */
 
 /** The hours of the Traffic chart, so that the same time is marked in both. */
-function pingAxis(width) {
+function pingAxis(PING, width) {
   const left = 52, right = 6, plotW = width - left - right;
   const bars = chartBars({ bucket_seconds: (OV_TRAFFIC || {}).bucket_seconds, hours: PING.hours,
     ts: PING.ts, series: [] }, Math.floor(plotW / 8));
@@ -111,7 +115,7 @@ function pingTop(x) {
   return Math.max(x.ok_ms * 1.25, Math.min(x.warn_ms * 1.6, peak));
 }
 
-function pingTimes(ax, y) {
+function pingTimes(PING, ax, y) {
   const every = LABEL_STEPS.find((s) => (s / (ax.end - ax.start)) * ax.plotW >= 62) || 604800;
   const off = -SERVER_TZ, out = [];
   for (let ts = Math.ceil((ax.start - off) / every) * every + off; ts < ax.end; ts += every) {
@@ -134,6 +138,7 @@ function pingBounds(zones, ax) {
 
 /** The median of each point: a single slow answer is not a bend. */
 function pingLine(x, ax, y, cls, clip) {
+  const PING = pingOf(x);
   return linePieces(x.series, 'med', PING.step, PING.down, PING.step / 2).map((piece) => {
     const pts = piece.map((p) => `${ax.x(p.ts + PING.step / 2).toFixed(1)} ${y(p.med).toFixed(1)}`);
     return `<path class="line ${cls}" ${clip ? `clip-path="url(#${clip})"` : ''} d="M${pts.length > 1 ? pts.join('L') : pts[0] + 'h1'}"/>`;
@@ -141,6 +146,7 @@ function pingLine(x, ax, y, cls, clip) {
 }
 
 function pingLoss(x, ax, top, h) {
+  const PING = pingOf(x);
   const w = Math.max(3, (PING.step / (ax.end - ax.start)) * ax.plotW);
   return x.series.filter((p) => p.lost).map((p) => {
     const tall = Math.max(5, (p.lost / p.sent) * h);
@@ -150,6 +156,7 @@ function pingLoss(x, ax, top, h) {
 
 /** From the fastest to the slowest answer. */
 function pingArea(x, ax, y) {
+  const PING = pingOf(x);
   const at = (p) => ax.x(p.ts + PING.step / 2).toFixed(1);
   return linePieces(x.series, 'med', PING.step, PING.down, PING.step / 2).filter((p) => p.length > 1).map((piece) => {
     const up = piece.map((p) => `${at(p)} ${y(p.max).toFixed(1)}`);
@@ -160,6 +167,7 @@ function pingArea(x, ax, y) {
 
 /** Answers above the top of the chart: a small mark at its edge. */
 function pingOver(x, ax, top, max) {
+  const PING = pingOf(x);
   return x.series.filter((p) => p.max > max).map((p) => {
     const at = ax.x(p.ts + PING.step / 2);
     return `<path class="pg-over" d="M${(at - 3).toFixed(1)} ${top}h6l-3 4z"/>`;
@@ -168,11 +176,11 @@ function pingOver(x, ax, top, max) {
 
 const pingLostOf = (p) => t('pg.lostOf', { l: num(p.lost), s: num(p.sent) });
 
-function pingWhen(ts) {
+function pingWhen(PING, ts) {
   return chartWhen(ts, PING.hours) + (PING.step > 60 ? ` – ${chartTime(ts + PING.step, 1)}` : '');
 }
 
-function pingHover(el, ax, rows, pauses, tip) {
+function pingHover(el, ax, rows, pauses, tip, PING) {
   const mid = PING.step / 2;
   chartHover(el, {
     count: rows.length, width: ax.width, pauses, down: PING.down, span: (i) => [rows[i].ts, rows[i].ts + PING.step],
@@ -189,6 +197,7 @@ function pingHover(el, ax, rows, pauses, tip) {
 const PHONE = matchMedia('(max-width: 640px)');
 const PING_BODY_H = 366, PING_BODY_MOST = 640, PING_FOOT_H = 35;
 let PING_ROOM = PING_BODY_H;
+let PING_NEED = 0;          // with the lanes of two servers: no lane lower than this lets it be
 /** The height for the lanes: where the cards beside this one need more, the
  *  charts have it too. In steps, so that a line more or less moves nothing. */
 function pingRoom() {
@@ -200,18 +209,18 @@ function pingRoom() {
       ? box($(id)).bottom - box(pane).top - (box($('ovPing')).top - box(card).top) : 0;
   });
   const most = Math.max(0, ...need.filter(Number.isFinite));
-  return Math.max(PING_BODY_H, Math.min(PING_BODY_MOST, Math.floor(most / 30) * 30));
+  return Math.max(PING_BODY_H, PING_NEED, Math.min(PING_BODY_MOST, Math.floor(most / 30) * 30));
 }
 /** One target has the height of three, so the card never changes its own. */
-const pingPlotH = (n) => (PHONE.matches ? Math.floor((420 - PING_FOOT_H) / n) - 74
+const pingPlotH = (n) => Math.max(48, PHONE.matches ? Math.floor((420 - PING_FOOT_H) / n) - 74
   : Math.floor((PING_ROOM - PING_FOOT_H) / n) - 47);
 
 /** One lane: zones, the spread of the answers, the line, the losses. */
 function drawPingLane(el, x, last, n = 1) {
   drawFitting(el, (width) => {
-    const ax = pingAxis(width), top = 4, h = pingPlotH(n), base = top + h, height = base + (last ? 18 : 5);
+    const PING = pingOf(x), ax = pingAxis(PING, width), top = 4, h = pingPlotH(n), base = top + h, height = base + (last ? 18 : 5);
     const max = pingTop(x), y = (v) => base - (Math.min(v, max) / max) * h;
-    const zones = pingZones(ax, y, x, max), id = (z) => `pg${x.slot}${z.name}`;
+    const zones = pingZones(ax, y, x, max), id = (z) => `pg${x.of ? 'b' : ''}${x.slot}${z.name}`;
     const marks = [0, x.ok_ms, x.warn_ms].filter((v, i) => v < max && (i < 2 || y(x.ok_ms) - y(v) > 11));
     const pauses = pauseBoxes(PING.down, ax.x, ax.left, width - ax.right);
     chartFrame(el, { width, height, label: chartLabel(pingTitle(x), pauses), top, h, cursor: 1, inside: `
@@ -222,18 +231,18 @@ function drawPingLane(el, x, last, n = 1) {
       ${marks.map((v) => `<text x="${ax.left - 8}" y="${y(v) + 4}" text-anchor="end">${num(v)}</text>`).join('')}
       ${pingArea(x, ax, y)}${pingLoss(x, ax, top, h)}
       ${zones.map((z) => pingLine(x, ax, y, 'pg-' + z.name, id(z))).join('')}${pingOver(x, ax, top, max)}${pauseMarks(pauses, top, h)}
-      ${last ? pingTimes(ax, height - 2) : ''}` });
-    pingHover(el, ax, x.series, pauses, (p) => [pingWhen(p.ts),
+      ${last ? pingTimes(PING, ax, height - 2) : ''}` });
+    pingHover(el, ax, x.series, pauses, (p) => [pingWhen(PING, p.ts),
       ['pg-k-' + pingZone(x, p.med), pingMs(p.med), t('pg.median')],
       ['', pingMs(p.avg), t('pg.avg')],
       [p.max > max ? 'pg-k-bad' : 'pg-k-range', `${pingMs(p.min)} – ${pingMs(p.max)}`, p.max > max ? t('pg.over') : t('pg.range')],
       ['', pingMs(p.p95), t('pg.p95')], ['', pingMs(p.jitter), t('pg.jitter')],
-      [p.lost ? 'pg-k-loss' : '', pingLostOf(p), t('pg.lost')]]);
+      [p.lost ? 'pg-k-loss' : '', pingLostOf(p), t('pg.lost')]], PING);
   });
 }
 
 function pingStats(x) {
-  const s = x.stats, st = x.state, level = PING_OLD ? 'unknown' : PING_LEVEL[st.level] || 'unknown';
+  const s = x.stats, st = x.state, PING_OLD = pingLast(x), level = PING_OLD ? 'unknown' : PING_LEVEL[st.level] || 'unknown';
   const cell = (name, value, cls, help) => `<div class="${cls || ''}"${help ? ` title="${esc(help)}"` : ''}><span>${name}</span><b><bdi>${value}</bdi></b></div>`;
   const [label, value, help] = pingNow(x);
   /* The loss that is judged, over the same 15 minutes, in the colour of its verdict. */
@@ -251,20 +260,24 @@ function pingNone() {
 
 function drawPing() {
   if (!PING) { if (!$('ovPing').innerHTML) patch($('ovPing'), stateHtml('loading', '', 11)); return; }
-  const xs = PING.targets.filter((x) => x.enabled);
+  /* With "Both" those of the other server under those of this one. */
+  const there = sideOf('ping');
+  const xs = PING.targets.filter((x) => x.enabled).map((x) => (there ? { ...x, srv: hereName() } : x))
+    .concat(there ? there.data.targets.filter((x) => x.enabled).map((x) => ({ ...x, srv: there.server, of: { ...there.data, at: there.at } })) : []);
   $('pgLegend').classList.toggle('hidden', !xs.length);
   if (!xs.length) { patch($('ovPing'), pingNone()); return; }
   PING_OLD = pingOld();
+  PING_NEED = there ? PING_FOOT_H + xs.length * 97 : 0;
   PING_ROOM = pingRoom();
   $('pgPauseKey').classList.toggle('hidden', !(PING.down || []).length);
   $('pgEveryNote').textContent = ' · ' + t('pg.legend', { n: num(PING.interval) });
   patch($('ovPing'), xs.map((x) => {
-    const level = PING_OLD ? 'unknown' : PING_LEVEL[x.state.level] || 'unknown', where = pingWhere(x);
+    const PING = pingOf(x), PING_OLD = pingLast(x), level = PING_OLD ? 'unknown' : PING_LEVEL[x.state.level] || 'unknown', where = pingWhere(x);
     const day = serverDay(PING.ts) === serverDay(Date.now() / 1000) ? 1 : 99;
     const word = PING_OLD ? t('pg.lastKnown', { w: chartWhen(PING.ts, day) }) : pingWord(x);
     const why = PING_OLD ? pingWord(x) : msg(x.error) || (x.state.why === 'loss' && x.state.loss_next ? pingLossHelp(x) : '');
-    return `<div class="pg-lane" data-row-id="lane${x.slot}"><div class="pg-head"><div class="pg-who">
-    <strong><bdi>${esc(pingTitle(x))}</bdi></strong>
+    return `<div class="pg-lane" data-row-id="lane${x.of ? 'b' : ''}${x.slot}"><div class="pg-head"><div class="pg-who">
+    ${x.srv ? `${srvTag({ server: x.srv })} ` : ''}<strong><bdi>${esc(pingTitle(x))}</bdi></strong>
     <span class="pg-word pg-s-${level}" title="${esc(why)}">${icon(level)} ${word}</span>
     ${x.label && where ? `<span class="pg-addr mono">${esc(where)}</span>` : ''}</div>
     <div class="pg-stats">${pingStats(x)}</div></div>

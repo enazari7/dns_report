@@ -16,7 +16,7 @@ const gtPlace = (p) => (GT_PLACE[p] ? GT_PLACE[p]() : '');
 function gtTile(group) {
   const of = ((OV && OV.games && OV.games.tests) || []).filter((x) => x.group === group);
   const down = of.filter((x) => x.state === 'down').sort((a, b) => a.since - b.since)[0];
-  if (down) return `<span class="gt-line bad-text">${esc(t('gt.tileBad', { t: gtSince(down.since) }))}</span>`;
+  if (down) return `<span class="gt-line bad-text">${srvTag(down)} ${esc(t('gt.tileBad', { t: gtSince(down.since) }))}</span>`;
   const ok = of.filter((x) => x.state === 'ok' && x.ms != null).sort((a, b) => b.ms - a.ms)[0];
   return ok ? `<span class="gt-line">${esc(t('gt.tileOk', { ms: gtMs(ok.ms) }))}</span>` : of.length ? `<span class="gt-line">${esc(t('gt.tileWait'))}</span>` : '';
 }
@@ -31,14 +31,15 @@ function gtState(x) {
 }
 const gtWhy = (x) => [x.place && t('gt.failsAt', { p: gtPlace(x.place) }), x.why && `(${msg(x.why)})`].filter(Boolean).join(' ');
 
+const gtId = (x) => `${x.here === false ? 'b' : ''}${x.id}`;       // of two servers: each its own
 /** Under an opened group of the Overview: each of its tests, over time. */
 function gtOpened(tests) {
   if (!tests || !tests.length) return '';
-  return `<div class="gt-of"><h4>${t('gt.title')}</h4>${tests.map((x) => `<div data-row-id="t ${esc(x.id)}">
-    <p><b><bdi>${esc(x.label)}</bdi></b> <bdi class="mono meta" dir="ltr">${esc(x.sni)}:${x.port}</bdi> ${gtState(x)}</p><div class="gt-chart" id="gtChart-${esc(x.id)}" data-keep></div></div>`).join('')}</div>`;
+  return `<div class="gt-of"><h4>${t('gt.title')}</h4>${tests.map((x) => `<div data-row-id="t ${esc(gtId(x))}">
+    <p>${srvTag(x)} <b><bdi>${esc(x.label)}</bdi></b> <bdi class="mono meta" dir="ltr">${esc(x.sni)}:${x.port}</bdi> ${gtState(x)}</p><div class="gt-chart" id="gtChart-${esc(gtId(x))}" data-keep></div></div>`).join('')}</div>`;
 }
 function gtDrawOpened(data) {
-  (data.tests || []).forEach((x) => { const el = $(`gtChart-${x.id}`); if (el) drawFitting(el, (width) => gtChart(el, x, data, width)); });
+  (data.tests || []).forEach((x) => { const el = $(`gtChart-${gtId(x)}`); if (el) drawFitting(el, (width) => gtChart(el, x, data, width)); });
 }
 
 /** How long each step took: one on the other; a run that failed is a mark. */
@@ -93,15 +94,30 @@ async function loadTests() {
   } catch (e) { if (!current()) return; GT_ERROR = e.message; }
   if (!READONLY && !CHOICE.length) await loadAllow();   // the groups to choose from
   drawTests();
+  if (!bothOn()) { GT_BOTH = null; return; }
+  /* What the other server finds on its own way stands under each. */
+  const put = (got) => { if (current()) { GT_BOTH = got; drawTests(); } };
+  try { put(await bothRead('tests', 'tests', {}, { tab: 'settings', poll: true, soon: put })); } catch (e) { /* this server's stay */ }
 }
+let GT_BOTH = null;
+document.addEventListener('sd:both', () => { GT_BOTH = null; if (TAB === 'settings') loadTests(); });
+/** How the same test is on the other server, or nothing. */
+function gtThere(x) {
+  const same = ((GT_BOTH && GT_BOTH.tests) || []).find((y) => (y.by || []).some((z) => z.here && z.id === x.id));
+  return (same ? same.by.filter((z) => !z.here) : []).map((z) => `<div>${srvTag(z)} ${gtState(z)}</div>`).join('');
+}
+/** And those that only the other one has: they are changed there. */
+const gtOnlyThere = () => ((GT_BOTH && GT_BOTH.tests) || []).filter((x) => x.here === false).map((x) =>
+  `<div class="gt-row" data-row-id="b${esc(x.id)}"><div>${srvTag(x)} <b><bdi>${esc(x.label)}</bdi></b> <bdi class="mono" dir="ltr">${esc(x.sni)}:${x.port}</bdi>
+      <span class="meta">${x.kind === 'tcp' ? t('gt.tcp') : t('gt.tls')}</span> ${x.group ? groupTag(x.group) : ''}</div><div>${gtState(x)}</div></div>`).join('');
 
 function drawTests() {
   if (!GT) { patch($('gtList'), stateHtml(GT_ERROR ? 'error' : 'loading', GT_ERROR, 2)); return; }
   $('gtEvery').textContent = t('gt.every', { m: GT.minutes, n: GT.tests.length, k: GT.most });
   patch($('gtList'), GT.tests.map((x) => `<div class="gt-row" data-row-id="${esc(x.id)}"><div><b><bdi>${esc(x.label)}</bdi></b> <bdi class="mono" dir="ltr">${esc(x.sni)}:${x.port}</bdi>
       <span class="meta">${x.kind === 'tcp' ? t('gt.tcp') : t('gt.tls')}</span> ${x.group ? `${groupTag(x.group)}` : ''}${x.listed ? '' : ` <span class="warn-text">${esc(t('gt.notListed'))}</span>`}</div>
-      <div>${gtState(x)}</div>${READONLY ? '' : GT_ASK === x.id ? `<div class="btn-line end"><button class="ghost" data-gt-yes="${esc(x.id)}">${t('gt.removeYes')}</button><button class="ghost" data-gt-no>${t('gt.keep')}</button></div>`
-        : `<button class="ghost" data-gt-gone="${esc(x.id)}">${t('gt.remove')}</button>`}</div>`).join('') || quietHtml('idle', t('gt.none')));
+      <div>${GT_BOTH && gtThere(x) ? `<div>${srvTag({ server: hereName() })} ${gtState(x)}</div>${gtThere(x)}` : gtState(x)}</div>${READONLY ? '' : GT_ASK === x.id ? `<div class="btn-line end"><button class="ghost" data-gt-yes="${esc(x.id)}">${t('gt.removeYes')}</button><button class="ghost" data-gt-no>${t('gt.keep')}</button></div>`
+        : `<button class="ghost" data-gt-gone="${esc(x.id)}">${t('gt.remove')}</button>`}</div>`).join('') + gtOnlyThere() || quietHtml('idle', t('gt.none')));
   if (READONLY) return;
   const box = $('gtGroup'), was = box.value, groups = ((OV && OV.games && OV.games.tiles) || []).map((x) => x.group).concat(CHOICE);
   box.innerHTML = `<option value="">${t('gt.pickGroup')}</option>` + [...new Set(groups.filter(Boolean))].sort().map((g) => `<option value="${esc(g)}">${esc(groupText(g))}</option>`).join('');

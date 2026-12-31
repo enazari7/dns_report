@@ -24,11 +24,16 @@
   </div>
 </header>
 <main class="act-main">
-  {% include "_search.html" %}
+  <div class="topline">
+    {% include "_search.html" %}
+    <span id="bothSeg" class="seg both-seg hidden" role="group" aria-label="This server or both servers"></span>
+  </div>
+  <div id="bothLine" class="both-line hidden" role="status"></div>
   <div id="plannedBanner" class="banner hidden" role="status"></div>
   {% include "_logs.html" %}
 </main>
 <script src="{{ base }}/static/common.js?v={{ version }}"></script>
+<script src="{{ base }}/static/both.js?v={{ version }}"></script>
 <script src="{{ base }}/static/names.js?v={{ version }}"></script>
 <script src="{{ base }}/static/asked.js?v={{ version }}"></script>
 <script src="{{ base }}/static/search.js?v={{ version }}"></script>

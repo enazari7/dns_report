@@ -267,6 +267,8 @@ src/smartdns_dash/
     ├── theme.js          the theme, before anything is painted
     ├── common.js         shared by both pages, first: t(), and the one way
     │                     numbers, sizes, times and states are shown
+    ├── both.js           "This server | Both servers": the choice, asking for
+    │                     both, and what the page says of the two
     ├── names.js          the user beside an address, for both pages
     ├── search.js         the search box on top of both pages
     ├── app.js            the panels, their strings, the live stream

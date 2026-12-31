@@ -99,7 +99,12 @@ function findKind(text) {
   const ask = async (text) => {
     if (!NAMES || text.length < FIND_LEAST || looksLikeIp(text) || (users && users.of === text)) return true;
     const mine = ++turn;
-    const got = await findUser(text, 366).catch(() => null);
+    /* With "Both": also who only the other server knows. */
+    const got = await findUser(text, 366, (more) => {
+      if (input.value.trim() !== text || document.activeElement !== input) return;
+      users = { of: text, got: more };
+      if (!moved) draw();
+    }).catch(() => null);
     if (mine !== turn) return false;
     if (got) users = { of: text, got };
     return true;

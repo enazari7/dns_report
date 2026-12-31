@@ -58,10 +58,6 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
             raise HTTPException(401, "not authenticated")
         return sess
 
-    def version_there() -> str:
-        return str(both.other.me.get("version") or (
-            state.last_peer_test() or {}).get("version") or "")
-
     async def refused(request: Request, sess: dict, name: str, why) -> None:
         who, ip = guards.actor(sess, request)
         await asyncio.to_thread(
@@ -69,17 +65,24 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
             else "both", "refused", f"both/{name}"[:255], actor_ip=ip,
             detail=i18n.pick(why)[:2000])
 
+    def how_it_is(role: str) -> dict:
+        paired = both.other.paired
+        there = both.version() if paired else ""
+        can = paired and as_tuple(there) >= as_tuple(MIN_VERSION)
+        return {"paired": paired, "here": cfg.display_name,
+                "there": cfg.peer_name if paired else "", "can": can,
+                "looking": paired and both.look(),
+                "version": there, "min_version": MIN_VERSION,
+                "clocks": both.other.ahead if paired else 0,
+                "how": shown(role, "both", both.how()) if paired else None}
+
     @app.get("/api/both")
     async def api_both(sess: dict = Depends(anybody)):
-        """For the choice "This server | Both servers". Asks nobody."""
-        paired = both.other.paired
-        there = version_there() if paired else ""
-        return {"paired": paired, "here": cfg.display_name,
-                "there": cfg.peer_name if paired else "",
-                "can": paired and as_tuple(there) >= as_tuple(MIN_VERSION),
-                "version": there, "min_version": MIN_VERSION,
-                "clocks": both.other.ahead, "how": both.how()
-                if paired else None}
+        """For the choice "This server | Both servers", and the line that
+        says how the pair is. The other server is asked for no more than its
+        version, and that only if nothing was heard of it for minutes."""
+        return await asyncio.to_thread(how_it_is,
+                                       sess.get("r") or "operator")
 
     async def asked(name: str, request: Request, sess: dict
                     ) -> tuple[Question, dict, dict, Who]:

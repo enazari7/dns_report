@@ -1363,6 +1363,7 @@ class Same:
             "ok_at": self.ok_at, "error": self.error, "older": self.older,
             "not_now": self._closed(), "never": NEVER_GO,
             "accepts": self.cfg.peer_accept_same,
+            "shows": self.cfg.peer_accept_view,
             "min_version": MIN_VERSION,
             "clocks": abs(peerapi.apart(link)) if link else 0,
             "allow": None if d["allow"] is None else {

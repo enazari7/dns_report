@@ -41,6 +41,7 @@ WAITS_S = 10.0
 LONG_WAITS_S = 2.0              # a search says how far it is
 SKEW_S = 2
 MOST_KEPT = 24
+LOOKS_S = 300                   # how it is, for the line on the first page
 
 GIVEN_UP = M("The question was given up.", "سؤال کنار گذاشته شد.")
 
@@ -100,6 +101,7 @@ class Both:
         self.other = Other(state)
         self._asking = ThreadPoolExecutor(6, "both-ask", low_priority)
         self._joining = ThreadPoolExecutor(2, "both-join", low_priority)
+        self._look_at = 0.0
         self._readings: dict[Hashable, Reading] = {}
         self._joined: dict[Hashable, tuple[Reading, Reading | None, dict]] = {}
 
@@ -361,11 +363,58 @@ class Both:
                     n += 1
         return n
 
+    def version(self) -> str:
+        """What runs over there, as far as anybody has heard."""
+        return str(self.other.me.get("version") or (
+            self.state.last_peer_test() or {}).get("version") or "")
+
+    def look(self) -> bool:
+        """Somebody has the page open, and nothing was heard of the other
+        one for a while: it is asked for its version. True: that is on its
+        way."""
+        now, o = time.monotonic(), self.other
+        if now < self._look_at or time.time() - max(
+                o.ok_at or 0, o.failed_at or 0) < LOOKS_S:
+            return False
+        self._look_at = now + LOOKS_S
+        self._asking.submit(self.other.learn)
+        return True
+
     def how(self) -> dict:
-        """The pair, for the line on the first page. Nothing is asked."""
-        o = self.other
-        return {"name": o.name, "me": o.me, "ok_at": o.ok_at,
-                "since": o.since, "why": o.why.msg if o.why else None}
+        """The pair, for the line on the first page. Nothing is asked: it is
+        what the last question of any kind has said, the synchronisation's
+        and a test's too. Blocking: it reads the list."""
+        o, state = self.other, self.state
+        test = state.last_peer_test() or {}
+        same = state.same.view() if state.same else {
+            "ok_at": None, "error": None, "parts": []}
+        on = [p for p in same["parts"] if p["on"]]
+        # (when, why it did not answer, since when): the last word counts.
+        news = [(o.ok_at, None, None), (same["ok_at"], None, None)]
+        if o.why:
+            news.append((o.failed_at, o.why.msg, o.since))
+        if o.heard:
+            news.append(o.heard)
+        if test:
+            news.append((test["ts"], None, None) if test.get("ok") else (
+                test["ts"], test.get("reason"), test["ts"]))
+        if on and same["error"]:            # it is asked every few seconds
+            news.append((time.time(), same["error"], None))
+        news = [n for n in news if n[0]]
+        ok_at = max((n[0] for n in news if n[1] is None), default=None)
+        _, why, since = max(news, key=lambda n: n[0],
+                            default=(None, None, None))
+        lists = state.last_comparison() or {}
+        lists = lists if lists.get("ts") else lists.get("auto") or {}
+        known = lists.get("ts") and not lists.get("stale") and \
+            not lists.get("unknown")
+        return {
+            "name": o.name, "ok_at": ok_at, "since": since, "why": why,
+            "updating": bool(o.me.get("updating")),
+            # None: the list was not compared, or no part goes over.
+            "list_same": bool(lists.get("in_sync")) if known else None,
+            "same": None if not on else sum(
+                p["state"] == "same" for p in on), "parts": len(on)}
 
     def shutdown(self) -> None:
         for it in self._readings.values():

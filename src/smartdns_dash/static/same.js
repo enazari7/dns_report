@@ -63,7 +63,9 @@ function drawSame() {
     <tbody>${SA.parts.map(saRow).join('')}</tbody></table>
     ${!SA_LOOK && saAll().length > 1 ? `<div class="btn-line"><button type="button" data-sa="all" class="${SA.parts.some((p) => p.on) ? '' : 'primary'}">${t('sa.all')}</button></div>` : ''}
     <label class="check"><input type="checkbox" id="saAccept" ${SA.accepts ? 'checked' : ''}><span>${t('sa.accept')}</span></label>
-    <p class="hint">${t('sa.acceptHint')}</p>`);
+    <p class="hint">${t('sa.acceptHint')}</p>
+    <label class="check"><input type="checkbox" id="saShows" ${SA.shows ? 'checked' : ''}><span>${t('sa.shows')}</span></label>
+    <p class="hint">${t('sa.showsHint')}</p>`);
   drawLook();
   patchFolds($('saMore'), saLimits() + saAllow() + saReplaced() + saNever());
 }
@@ -164,6 +166,17 @@ async function acceptSame(box) {
   } catch (e) { box.checked = !accept; wrongIn('sa', e); }
   box.disabled = false;
 }
+/** Another setting than the one above: what goes over is shown and not kept. */
+async function showOver(box) {
+  const accept = box.checked;
+  box.disabled = true;
+  try {
+    await post('/api/settings/peer/view', { accept });
+    if (SA) SA.shows = accept;
+    sayIn('sa', () => savedBox(t('set.saved')));
+  } catch (e) { box.checked = !accept; wrongIn('sa', e); }
+  box.disabled = false;
+}
 async function chooseSame() {
   const d = SA_LOOK;
   if (!d || d.busy || !lookReady()) return;
@@ -188,6 +201,7 @@ const talked = (g) => t(g.came || g.went || g.lost ? 'sa.talked' : 'sa.talkedNon
 if ($('saList')) {
   $('saCard').addEventListener('change', (e) => {
     if (e.target.id === 'saAccept') { acceptSame(e.target); return; }
+    if (e.target.id === 'saShows') { showOver(e.target); return; }
     const part = e.target.closest('[data-sa-part]'), how = e.target.closest('[data-sa-how]'), skip = e.target.closest('[data-sa-skip]');
     if (how) { SA_LOOK.how[how.dataset.saHow] = how.value; drawLook(); }
     if (skip) { SA_LOOK.skip[skip.checked ? 'add' : 'delete'](skip.dataset.saSkip); drawLook(); }

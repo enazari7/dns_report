@@ -199,3 +199,106 @@ def test_nobody_else_can_say_that_the_clocks_differ(two, monkeypatch):
     with pytest.raises(peerapi.Refused):
         peerapi.steady(link, "same", {})
     assert peerapi.apart(link) == 0
+
+
+# -- one that stays open between questions (1.20.0) ------------------------
+
+def test_one_that_stays_is_opened_once(line):
+    _, link, seen, heard, _ = line
+    kept = sealed.Line()
+    for n in range(3):
+        assert kept.ask(link, {"n": n}) == {"back": WORD[::-1]}
+    assert heard == [{"n": 0}, {"n": 1}, {"n": 2}]
+    # Two requests for the first question, one for each that follows.
+    assert len(seen) == 2 * 4
+    for body in seen:
+        assert WORD[::-1].encode() not in base64.b64decode(body["data"])
+
+
+@pytest.mark.parametrize("why", ("restart", "quiet over there", "quiet here"))
+def test_one_that_is_gone_is_opened_again(line, monkeypatch, why):
+    desk, link, seen, heard, _ = line
+    kept = sealed.Line()
+    kept.ask(link, {"n": 0})
+    now = time.monotonic()
+    if why == "restart":
+        desk._open.clear()
+    else:
+        late = sealed.STAYS_S + 1 if why == "quiet over there" else (
+            sealed.STAYS_S - 14)
+        monkeypatch.setattr(sealed.time, "monotonic", lambda: now + late)
+    said_no = []
+    if why == "quiet over there":
+        # As if this side had not noticed how long it was.
+        kept._open = (*kept._open[:3], now + late)
+
+    def refused(link, name, payload, timeout=None, ask=peerapi.steady):
+        """As it comes back over the signed API."""
+        try:
+            return ask(link, name, payload, timeout)
+        except sealed.Gone as exc:
+            said_no.append(exc)
+            raise peerapi.Refused(400, "sealed", exc.msg, {}) from None
+    monkeypatch.setattr(peerapi, "steady", refused)
+    assert kept.ask(link, {"n": 1}) == {"back": WORD[::-1]}
+    assert heard[-1] == {"n": 1} and len(heard) == 2
+    assert len(said_no) == (why != "quiet here")
+
+
+def test_those_that_stay_do_not_push_out_one_that_begins(line, monkeypatch):
+    """And there are never more than so many of either kind."""
+    desk, link, _, heard, _ = line
+    lines = [sealed.Line() for _ in range(sealed.STAY + 3)]
+    for one in lines:
+        one.ask(link, {"n": 1})
+    assert len(desk._open) == sealed.STAY
+    assert all(end.stays for *_, end in desk._open.values())
+    sealed.ask(link, {"n": 2})
+    assert len(desk._open) == sealed.STAY and heard[-1] == {"n": 2}
+
+
+def test_what_is_packed_does_not_grow_without_a_limit(line, monkeypatch):
+    """A few bytes that unpack to more than the memory are refused before
+    they are unpacked."""
+    desk, link, _, _, _ = line
+    monkeypatch.setattr(sealed, "MOST_PLAIN", 100_000)
+    kept, most = sealed.Line(), []
+    real = sealed.zlib.decompressobj
+
+    class Seen:
+        def __init__(self):
+            self.it = real()
+
+        def decompress(self, data, limit):
+            got = self.it.decompress(data, limit)
+            most.append(len(got))
+            return got
+
+        @property
+        def eof(self):
+            return self.it.eof
+    monkeypatch.setattr(sealed.zlib, "decompressobj", Seen)
+    fine = {"x": "a" * 90_000}
+    monkeypatch.setattr(peerapi, "steady", lambda link, name, payload, t=None:
+                        desk.answer("pair", payload, lambda said: fine))
+    assert kept.ask(link, {}) == fine
+    fine["x"] *= 10
+    with pytest.raises(sealed.NotSealed):
+        sealed.Line().ask(link, {})
+    assert most == [90_008, 100_000]
+
+
+def test_only_one_that_can_read_it_gets_it_packed(line, monkeypatch):
+    """1.19.0 does not say that it stays, and gets plain JSON."""
+    desk, link, seen, _, _ = line
+    long = {"x": "a" * 50_000}
+
+    def answer(link, name, payload, timeout=None):
+        got = desk.answer("pair", payload, lambda said: long)
+        seen.append(got)
+        return got
+    monkeypatch.setattr(peerapi, "steady", answer)
+    assert sealed.ask(link, {}) == long
+    assert len(seen[-1]["data"]) > 50_000
+    assert sealed.Line().ask(link, {}) == long
+    assert len(seen[-1]["data"]) < 5_000

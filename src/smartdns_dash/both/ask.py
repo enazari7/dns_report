@@ -109,6 +109,9 @@ class Other:
         self.why: NotAnswered | None = None
         self.since: float | None = None     # it has not answered since then
         self.ok_at: float | None = None
+        self.failed_at: float | None = None
+        # The last question for its version alone: (when, why not, since).
+        self.heard: tuple[float, M | None, float | None] | None = None
         self._tries, self._again = 0, 0.0
         self._samples: list[tuple[float, float, float]] = []
         self._rights: dict[tuple, tuple[float, object]] = {}
@@ -150,7 +153,8 @@ class Other:
     def _failed(self, why: NotAnswered) -> None:
         with self._lock:
             self.why = why
-            self.since = self.since or time.time()
+            self.failed_at = time.time()
+            self.since = self.since or self.failed_at
             self._tries += 1
             self._again = time.monotonic() + WAITS[min(
                 self._tries, len(WAITS) - 1)]
@@ -216,10 +220,28 @@ class Other:
     @staticmethod
     def _asks_version(link: peerapi.Link) -> str:
         try:
-            return str(peerapi.call(link, "GET", "version", timeout=5).get(
-                "version") or "")[:20]
+            return Other._version(link)
         except PeerError:
             return ""
+
+    @staticmethod
+    def _version(link: peerapi.Link) -> str:
+        return str(peerapi.call(link, "GET", "version", timeout=5).get(
+            "version") or "")[:20]
+
+    def learn(self) -> None:
+        """Its version, and so whether it answers. Never raises."""
+        link, began = peerapi.link_of(self.state.cfg), time.monotonic()
+        if not link:
+            return
+        try:
+            self.me = {**self.me, "version": self._version(link)}
+            self.heard = (time.time(), None, None)
+        except PeerError as exc:
+            now, last = time.time(), self.heard
+            since = last[2] if last and last[1] else now
+            self.heard = (now, self._why(
+                exc, time.monotonic() - began, 5).msg, since)
 
     def _why(self, exc: Exception, took: float, timeout: float
              ) -> NotAnswered:
