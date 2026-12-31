@@ -238,6 +238,29 @@ def test_a_viewer_gets_no_name_of_a_user_from_either(busy, who_says_no):
     assert seen > 9
 
 
+def test_support_exports_only_what_both_let_it(busy):
+    """Each server has its own word on whether support may take a file with
+    it, and gives nothing of its own against it."""
+    sign_in(busy.a, "support")
+    ask_ = {"do": "ask", "role": "support", "user": "one-support",
+            "list": busy.a.state.groups.mark, "disputed": {}}
+    let = busy.b.state.choices.let_support_export
+    for name in ("logs-export", "usage-export"):
+        body = book(busy.a)[name].clean(ASKED[name])
+        got = there(busy, q=name, body=body, **ask_)
+        assert "refused" not in got, (name, got)
+        there(busy, do="stop", id=got["id"])
+        let(False)
+        got = there(busy, q=name, body=body, **ask_)
+        assert got["refused"]["code"] == "role" and not got.get(
+            "pieces"), (name, got)
+        let(True)
+    # The rows on the page are another thing.
+    let(False)
+    assert "refused" not in there(busy, q="logs", body=book(busy.a)[
+        "logs"].clean(LOG), **ask_)
+
+
 def test_the_other_side_can_say_no(busy):
     whole(busy.a, "traffic", {"hours": 6})
     r = busy.b.client.post("/api/settings/peer/view", headers=busy.b.h,
@@ -824,6 +847,19 @@ def test_too_many_at_once_are_told_to_come_again(busy, wait_for):
     ids.append(there(busy, **said)["id"])
     there(busy, do="stop", id=ids[-1])
     assert busy.b.app.state.answers.lane.most_at_once == 1
+
+
+def test_no_comes_in_the_middle_of_an_answer_too(busy, monkeypatch):
+    """The tick is taken away while an answer is on its way: the rest of it
+    is not given any more, and it is said why."""
+    Endless(busy, HEAVY)
+    it = there(busy, do="ask", q="endless", role="operator", user="admin",
+               body={}, list=busy.a.state.groups.mark, disputed={})["id"]
+    monkeypatch.setattr(busy.b.cfg, "peer_accept_view", False)
+    got = there(busy, do="more", id=it, next=0)
+    assert got["refused"]["code"] == "closed" and "pieces" not in got
+    # And nothing goes on over there.
+    assert it not in busy.b.app.state.answers._open
 
 
 def test_what_is_asked_is_checked_once_and_the_same_again(three):

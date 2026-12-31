@@ -266,9 +266,12 @@ class Answers:
                 if do == "stop":
                     return {}
                 raise NotAnswered("gone", ENDED)
-            if do == "stop" or not self.state.cfg.peer_accept_view:
+            closed = not self.state.cfg.peer_accept_view
+            if do == "stop" or closed:
                 it.cancelled = True
                 self._forget(it)
+                if closed:              # switched off in the middle of it
+                    raise NotAnswered("closed", CLOSED)
                 return {}
             return self._given(it, int(said["next"]), WAIT_S)
         if not self.state.cfg.peer_accept_view:
