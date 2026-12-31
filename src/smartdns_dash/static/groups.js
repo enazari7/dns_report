@@ -223,7 +223,7 @@ function drawGroupOne() {
         srvRows(r, `go ${r.sni}`, (x) => `<td></td>${cells(x)}`)}`).join('') + more(d.names_more, 4) || emptyRow(4, t('traffic.empty'))}</tbody></table>
       <p class="hint">${esc(t('gu.partHint'))}</p></div>
     <div><h3>${t(d.by_user ? 'gu.bigUsers' : 'gu.bigIps')} <span class="meta">${d.user_hours < d.hours ? t('gu.lastDay') : ''}</span></h3>${!d.users ? stateHtml('empty', t('gu.noLog')) : `<table class="t"><tbody>${
-      d.users.map((r) => `<tr data-row-id="${esc(r.user || r.client_ip)}"><td>${r.user ? whoUser(r.user) : ipCell(r.client_ip, -3600 * d.user_hours, NOW)}${srvFold(r, `gw ${r.user || r.client_ip}`)}</td>${cells(r)}</tr>${
+      d.users.map((r) => `<tr data-row-id="${esc(r.user || r.client_ip)}">${srvFirst(r, r.user ? whoUser(r.user) : ipCell(r.client_ip, -3600 * d.user_hours, NOW), `gw ${r.user || r.client_ip}`)}${cells(r)}</tr>${
         srvRows(r, `gw ${r.user || r.client_ip}`, cells)}`).join('') + more(d.users_more)
       + (d.unsure ? `<tr class="who-rest"><td><span title="${esc(whoWord('unsureWhy'))}">${esc(whoWord('unsure'))}</span></td>${cells(d.unsure)}</tr>` : '') || emptyRow(3, t('gm.nobody'))}</tbody></table>`}</div></div>`);
 }

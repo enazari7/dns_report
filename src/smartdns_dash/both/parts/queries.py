@@ -117,26 +117,31 @@ class _Beside:
         return list(out.values())
 
 
+def _unpacked(p: Part) -> Iterator[tuple[int, asked.Hour, list]]:
+    """(hour by the clock of this server, its columns, who each row is)."""
+    s = p.shift(HOUR) // HOUR
+    try:
+        for piece in p.each():
+            who = [tuple(w) for w in piece["who"]]
+            for hour, columns, whose in piece["hours"]:
+                w, = asked._unpack(base64.b64decode(whose))
+                if type(hour) is not int:
+                    raise ValueError
+                yield (hour - s, asked.Hour.unpack(base64.b64decode(
+                    columns)), [who[j] for j in w])
+    except (ValueError, KeyError, IndexError, TypeError, struct.error,
+            zlib.error):
+        # Never half of it, as of a damaged day here.
+        raise NotAnswered("failed", NOT_WHOLE) from None
+
+
 def beside(parts: list[Part], sums: list[dict[tuple, int]]) -> usage.Days:
     """usage.days() of all of them. `sums` gets the questions of each user
     on each server. Never more than one piece of each server is unpacked."""
-    def each(i: int, p: Part) -> Iterator[tuple[int, asked.Hour, list]]:
-        s = p.shift(HOUR) // HOUR
-        try:
-            for piece in p.each():
-                who = [tuple(w) for w in piece["who"]]
-                for hour, columns, whose in piece["hours"]:
-                    w, = asked._unpack(base64.b64decode(whose))
-                    yield (hour - s, asked.Hour.unpack(base64.b64decode(
-                        columns)), [who[j] for j in w])
-        except (ValueError, KeyError, IndexError, TypeError, struct.error,
-                zlib.error):
-            # Never half of it, as of a damaged day here.
-            raise NotAnswered("failed", NOT_WHOLE) from None
     day = _Beside(sums)
 
     def hours() -> Iterator[tuple[int, asked.Hour]]:
-        its = [each(i, p) for i, p in enumerate(parts)]
+        its = [_unpacked(p) for p in parts]
         next_ = [next(g, None) for g in its]
         while any(next_):
             hour = min(n[0] for n in next_ if n)
@@ -322,16 +327,26 @@ def join_one(ctx: Ctx, body: dict, parts: list[Part]) -> dict:
                   for p in same if ip in p.data["ips"]]
             mine[ip] = set.intersection(*of)
         ips = set(mine)
-    each: list[dict] = []
-    if len(parts) > 1:
-        each = [usage.one_of(beside(_rest([p]), [{}]), a["t0"], a["t1"], ips,
-                             _is(mine, body)) for p in parts]
+    each = [_of_these(p, ips, _is(mine, body)) for p in _rest(parts)] \
+        if len(parts) > 1 else []
     got = usage.one_of(beside(_rest(parts), [{} for _ in parts]), a["t0"],
                        a["t1"], ips, _is(mine, body))
     out = {**got, **more, "span": body["hours"], **_abouts(parts)}
     if each:
         for row, e in zip(out["by"], each, strict=True):
-            row.update({k: e[k] for k in ("n", "failed", "nx")})
+            row.update(e)
+    return out
+
+
+def _of_these(p: Part, ips: set[str], mine) -> dict:
+    """What one server has of these addresses."""
+    out = dict.fromkeys(("n", "failed", "nx"), 0)
+    for hour, h, who in _unpacked(p):
+        for i, (_, ip) in enumerate(who):
+            if ip in ips and mine(ip, hour):
+                out["n"] += h.n[i]
+                out["failed"] += h.bad[i]
+                out["nx"] += h.nx[i]
     return out
 
 
@@ -466,8 +481,8 @@ QUESTIONS = (
              who=ALL, clean=_clean_one, dear=_dear, seen="usage",
              times=_times(lambda b: b["hours"])),
     Question("unusual", read_unusual, join_unusual, fresh=30, seen="unusual",
-             clean=lambda body: {}),
+             acts=True, clean=lambda body: {}),
     Question("unusual-unknown", read_unknown, join_unknown, lane=HEAVY,
-             fresh=60, seen="unusual", clean=lambda body: {},
+             fresh=60, seen="unusual", acts=True, clean=lambda body: {},
              times=_times(lambda b: UNKNOWN_HOURS)),
 )

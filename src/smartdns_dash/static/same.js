@@ -172,6 +172,7 @@ async function showOver(box) {
   box.disabled = true;
   try {
     await post('/api/settings/peer/view', { accept });
+    asking('same');
     if (SA) SA.shows = accept;
     sayIn('sa', () => savedBox(t('set.saved')));
   } catch (e) { box.checked = !accept; wrongIn('sa', e); }

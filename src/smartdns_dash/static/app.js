@@ -2342,6 +2342,7 @@ async function readList(name, { path, ask, read, key = '', state, show }) {
     keepFocus($('tab-' + TAB), () => show(got));
     drawRead(name);
   };
+  put.keeps = !!READ[name] && READ[name].key === key;       // what is there stays meanwhile
   let got;
   try {
     got = await (read ? read(put) : api(path, ask));
@@ -2488,7 +2489,7 @@ function tellBoth() {
 document.addEventListener('sd:lang', tellBoth);
 document.addEventListener('sd:both', (e) => {
   /* What was read is of one server, or of both: not under the other choice. */
-  if (e.detail === 'choice') Object.values(LISTS_OF).flat().forEach((n) => { if (n !== 'au' && n !== 'reg') delete READ[n]; });
+  if (e.detail === 'choice') Object.values(LISTS_OF).flat().forEach((n) => { if (n !== 'au' && n !== 'reg') { delete READ[n]; asking(n); } });
   if (BOTH_TABS.includes(TAB) && TAB_LOADERS[TAB]) TAB_LOADERS[TAB]();
 });
 /** The mark behind the open place in the menu goes to it. */
@@ -3100,7 +3101,7 @@ async function dbgLoad(ip, from = 0, kept = []) {
   CLIENT_BUSY = true;
   CLIENT_ERROR = null;
   renderClientRows(null);
-  $('dbgUnproxied').innerHTML = emptyRow(5, t('dbg.loading'), 'loading');
+  $('dbgUnproxied').innerHTML = emptyRow(5 + bothOn(), t('dbg.loading'), 'loading');
   try {
     await api('/api/watch', { method: 'POST', body: { client_ip: ip } });
     if (!current()) return;
@@ -3129,7 +3130,7 @@ async function dbgLoad(ip, from = 0, kept = []) {
     CLIENT_BUSY = false;
     CLIENT_ERROR = e.message;
     if (!LAST_CLIENT_ROWS) renderClientRows(null);
-    $('dbgUnproxied').innerHTML = emptyRow(5, e.message, 'error');
+    $('dbgUnproxied').innerHTML = emptyRow(5 + bothOn(), e.message, 'error');
   }
 }
 
@@ -4151,6 +4152,22 @@ async function loadEvents() {
     show: (d) => { EVENTS = d; renderEvents(); } });
 }
 
+/** This server's, for the badge and "since": while no list of both is open. */
+async function loadOwnEvents() {
+  const current = asking('own-events');
+  let d;
+  try { d = await api('/api/events?limit=200'); } catch (e) { return; }
+  if (!current() || EVENTS || !d.enabled) return;
+  EVENTS = d;
+  updateEventBadge(d.open || []);
+  announce('events', d);
+}
+document.addEventListener('sd:both', (e) => {
+  if (e.detail !== 'choice' || !ALERTS_ENABLED) return;
+  EVENTS = null;
+  loadOwnEvents();
+});
+
 async function acknowledge(b) {
   const id = +b.dataset.id;
   ACK_NO = null;
@@ -4254,7 +4271,7 @@ function renderTraffic() {
     ? userRows('tr', d.top_users, { ...d, cells, size: trafficOf, tint: (r) => (unusual(r) ? 'problem' : '') })
     : (d.top_clients || []).length
       ? d.top_clients.map((r) => `<tr class="${unusual(r) ? 'problem' : ''}">
-        <td>${ofUser && whoFirst() ? ipCell(r.client_ip) : ipCell(r.client_ip, -3600 * d.hours, NOW)}${srvFold(r, `tr ${r.client_ip}`)}</td>${cells(r)}</tr>${
+        ${srvFirst(r, ofUser && whoFirst() ? ipCell(r.client_ip) : ipCell(r.client_ip, -3600 * d.hours, NOW), `tr ${r.client_ip}`)}${cells(r)}</tr>${
         srvRows(r, `tr ${r.client_ip}`, (x) => cells(x, true))}`).join('')
       : emptyRow(5, t('traffic.empty'));
   $('trClients').querySelectorAll('button[data-dbg]').forEach((b) => {
@@ -4719,6 +4736,6 @@ if ('serviceWorker' in navigator) {
 document.addEventListener('sd:overview', () => { if (OV && OV.games && OV.games.said !== SAID.v) loadSaid(); });
 document.addEventListener('sd:said', () => { redrawFeed(); announce('feed', []); });
 window.addEventListener('DOMContentLoaded', () => {
-  if (ALERTS_ENABLED) loadEvents();
+  if (ALERTS_ENABLED) (bothOn() ? loadOwnEvents : loadEvents)();
   showTab(location.hash.slice(1) || 'overview');
 });

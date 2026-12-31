@@ -30,6 +30,7 @@ import base64
 import binascii
 import hashlib
 import json
+import math
 import os
 import secrets
 import shutil
@@ -53,7 +54,7 @@ KEEP_S = 30                     # between the first and the second request
 AT_ONCE = 4                     # connections that have begun
 STAYS_S = 90                    # one that stays, between two questions
 STAY = 6                        # so many of them
-MOST_PLAIN = 24 * 1024 * 1024   # of what came packed
+MOST_PLAIN = 8 * 1024 * 1024    # of what came packed
 MIN_VERSION = "1.19.0"
 
 NO_OPENSSL = M(
@@ -117,6 +118,16 @@ def _client() -> ssl.SSLContext:
     return ctx
 
 
+def _no_number(text: str) -> float:
+    raise ValueError(text)
+
+
+def _number(text: str) -> float:
+    """One that could be said again: Python reads 1e999 as infinity."""
+    n = float(text)
+    return n if math.isfinite(n) else _no_number(text)
+
+
 class _End:
     """One end of a TLS connection without a socket."""
 
@@ -151,7 +162,8 @@ class _End:
         self.tls.write(mark + b"%d\n" % len(data) + data)
         return self.goes()
 
-    def hear(self, came: bytes) -> dict:
+    def hear(self, came: bytes, packed: bool = False) -> dict:
+        """`packed`: it has been told that it may pack it."""
         self._in.write(came)
         got = bytearray()
         while len(got) <= MOST + 32:
@@ -165,10 +177,15 @@ class _End:
         size, _, data = bytes(got).partition(b"\n")
         whole = size.removeprefix(b"z") == b"%d" % len(data)
         if whole and size[:1] == b"z":
+            if not packed:
+                raise ValueError
             once = zlib.decompressobj()
             data = once.decompress(data, MOST_PLAIN)
             whole = once.eof
-        said = json.loads(data) if whole else None
+        said = json.loads(data, parse_constant=_no_number,
+                          parse_float=_number) if whole else None
+        if whole and b"\\u" in data:     # maybe half of a character
+            json.dumps(said, ensure_ascii=False).encode()
         if not isinstance(said, dict):
             raise ValueError
         return said
@@ -286,7 +303,7 @@ def _first(link: peerapi.Link, what: dict, timeout: float | None
             raise ValueError
         second = peerapi.steady(link, NAME, {
             "id": str(first["id"]), "data": _b64(end.say(what))}, timeout)
-        return end.hear(_raw(second["data"])), str(first["id"]), end
+        return end.hear(_raw(second["data"]), True), str(first["id"]), end
     except _BAD as exc:
         raise _broken(type(exc).__name__) from None
 
@@ -310,7 +327,8 @@ class Line:
             _, key, end, _ = was
             try:
                 got = end.hear(_raw(peerapi.steady(link, NAME, {
-                    "id": key, "data": _b64(end.say(what))}, timeout)["data"]))
+                    "id": key, "data": _b64(end.say(what))}, timeout)["data"]),
+                    True)
                 self._open = link, key, end, time.monotonic()
                 return got
             except peerapi.Refused as exc:

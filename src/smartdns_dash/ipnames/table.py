@@ -16,6 +16,7 @@ from __future__ import annotations
 import bisect
 import contextlib
 import ipaddress
+import itertools
 import json
 import os
 import sqlite3
@@ -39,6 +40,14 @@ CREATE INDEX IF NOT EXISTS open_now ON spans(start) WHERE end IS NULL;
 CREATE INDEX IF NOT EXISTS ended ON spans(end) WHERE end IS NOT NULL;
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 """
+
+
+def packed(ip: str) -> bytes:
+    """As the table has it; b"" for what is no address."""
+    try:
+        return ipaddress.ip_address(ip).packed
+    except ValueError:
+        return b""
 
 
 def path_of(history_path: str) -> str:
@@ -290,27 +299,43 @@ class Table:
                     out[ip] = self._known(db, ip, t0, t1)
         return out
 
-    def between(self, t0: int, t1: int) -> dict[str, Times]:
-        """Of every address with a user in that time, what is known of it."""
-        rows: dict[bytes, list] = {}
+    def each(self, t0: int, t1: int, of: Iterable[bytes] | None = None
+             ) -> Iterator[tuple[bytes, int, int | None, str]]:
+        """Every (address as bytes, start, end, user) of that time, as they
+        come. `of`: of these addresses. sqlite3.Error: that was not all."""
         with self._reading() as db:
             if db is None:
-                return {}
-            try:
-                # As a user's number, and each text once: there may be many.
-                users = dict(db.execute("SELECT id, name FROM users"))
-                for ip, start, end, user in db.execute(
-                        "SELECT ip, start, end, user FROM spans WHERE end >= "
-                        "?1 AND start <= ?2 UNION ALL SELECT ip, start, end, "
-                        "user FROM spans WHERE end IS NULL AND start <= ?2",
-                        (t0, t1)):
-                    if user in users:
-                        rows.setdefault(ip, []).append(
-                            (start, end, users[user]))
-            except sqlite3.Error:
-                return {}
-        return {str(ipaddress.ip_address(ip)): self.times(r)
-                for ip, r in rows.items()}
+                return
+            if of is not None:
+                ips = iter(of)
+                while some := list(itertools.islice(ips, 500)):
+                    yield from db.execute(
+                        "SELECT ip, start, end, name FROM spans JOIN users "
+                        "ON users.id = spans.user WHERE ip IN ("
+                        f"{','.join('?' * len(some))}) AND start <= ? AND "
+                        "(end IS NULL OR end >= ?)", (*some, t1, t0))
+                return
+            # As a user's number, and each text once: there may be many.
+            users = dict(db.execute("SELECT id, name FROM users"))
+            for ip, start, end, user in db.execute(
+                    "SELECT ip, start, end, user FROM spans WHERE end >= "
+                    "?1 AND start <= ?2 UNION ALL SELECT ip, start, end, "
+                    "user FROM spans WHERE end IS NULL AND start <= ?2",
+                    (t0, t1)):
+                if user in users:
+                    yield ip, start, end, users[user]
+
+    def spans(self, t0: int, t1: int, ips: Iterable[str]
+              ) -> dict[str, list[tuple[int, int | None, str]]]:
+        """The rows of each() of these addresses, for times()."""
+        of = {packed(ip): ip for ip in ips}
+        rows: dict[str, list] = {}
+        try:
+            for ip, *row in self.each(t0, t1, of):
+                rows.setdefault(of[ip], []).append(tuple(row))
+        except sqlite3.Error:
+            return {}
+        return rows
 
     def now(self, since: int) -> tuple[dict[str, str], int, int]:
         """Who has each address, or was the last to have it since then; how

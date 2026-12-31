@@ -181,6 +181,33 @@ def test_the_same_trouble_at_the_same_time_is_one_row(three):
     mine = ours[0]
     assert mine["id"] == next(b["id"] for b in mine["by"]
                               if b["server"] == "ALPHA")
+    # A warning here and critical there: the row says the worse one.
+    assert mine["severity"] == "critical"
+    assert [b["severity"] for b in mine["by"]] == ["warning", "critical"]
+
+
+def test_what_is_done_on_the_page_is_seen_at_once(lively):
+    """Not after the 10 to 30 seconds that an answer is as good as new."""
+    a = lively.a
+    trouble(a, "disk", time.time() - 60)
+
+    def of(name, key, what):
+        return [r[what] for r in whole(a, name)[key]]
+    event = next(e for e in whole(a, "events")["open"]
+                 if e["fingerprint"] == "disk")
+    assert not event["acked_at"]
+    post(a, "/api/events/ack", id=event["id"])
+    assert next(e for e in whole(a, "events")["open"]
+                if e["fingerprint"] == "disk")["acked_at"]
+
+    known = "198.51.100.12"
+    assert known not in of("unusual", "known", "client_ip")
+    post(a, "/api/unusual/known", client_ip=known)
+    assert known in of("unusual", "known", "client_ip")
+
+    name = of("first", "failing", "sni")[0]
+    post(a, "/api/destinations/hide", name=name)
+    assert name not in of("first", "failing", "sni")
 
 
 def test_two_troubles_in_a_row_are_not_mixed_up(three):

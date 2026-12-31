@@ -227,6 +227,42 @@ this server's, the other's, or both put together. From then on a change on eithe
 - Never carried over: name and addresses, who may connect, firewall, TLS, the pairing, session keys, API tokens,
   ping targets, the neighbour, planned work, history, logs, backups.
 
+### Both servers in one view
+
+Since 1.20.0, with that version or a newer one on both: **This server | Both servers** stands beside the search box. The choice holds for every
+page and is kept in the browser and in the address line. A line under the search box always says what is shown:
+"Both servers ALPHA + BRAVO", "BRAVO is still coming", "BRAVO is missing: ..." or "Health: only this server".
+
+| Page | With "Both servers" |
+|---|---|
+| Overview | one picture: numbers, games, traffic, busiest users, latest connections, failing destinations. The three states are the worse of the two. Ping, network speed and components of each beside each other |
+| Traffic: Live, By client, DNS queries, By group, Unusual use | the rows of both; a row that is a sum opens to each server's share |
+| What if there were a limit? | a user has one limit over both servers |
+| Investigate: Client; a user's page; the search box | what either server knows |
+| Logs: search, complaint, CSV | one list by time, each row with its server |
+| History: Problems | both; the same trouble at the same time is one row |
+| Settings: tests of the games | the results of both beside each other |
+| Domains, Health, Tools, Domain lookup, Settings, History: changes | this server only, and the page says so |
+
+How the numbers come about:
+
+- **Added up:** connections, data, queries, failures.
+- **Counted anew, not added up:** users and addresses (one that is on both servers is one), percentages, and tops of any kind: these are
+  the first of the sum, not of either.
+- **Beside each other, never added up:** ping, network speed now, components.
+- **About:** DNS queries a minute (two different minutes), the busiest minute of a user of both servers (a server keeps single
+  minutes only from 20 queries on; below that it is at least this number), a limit per minute (for the same reason), and how many addresses asked for a
+  name in Logs (at least).
+- **Whose traffic it was** each server says from its own record of names, at the time of the traffic. Where the two contradict each other, the traffic is
+  nobody's for certain. The two compare what they know at most every 5 minutes while somebody looks.
+- **Logs of a user** are of one user. If a part of a name means somebody else on the other server, that part is left out, and a note says so.
+- **Times** are by the clock of the server you look at. If the clocks are more than 2 seconds apart, the line says so.
+- **Groups** are those of this server's list. If the two lists differ, the line says so.
+
+The other server is asked when somebody looks, and stores nothing here. What would take it long (7 or 14 days, a limit, Logs over more than 30 days or
+from the archive) is asked for with a button and can be cancelled. A server stays out with `accept_view = no` in `[peer]`, or without the tick
+**The other dashboard may show this server's data**. Who sees what: [SECURITY.md](../SECURITY.md#both-servers-in-one-view).
+
 ### The domain list on both
 
 It never goes over by itself: a change of the list restarts DNS. **Domains** says at the top when the two lists

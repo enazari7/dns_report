@@ -17,7 +17,7 @@ from ... import games, health
 from ..questions import Ctx, Part, Question
 from ..together import Rows, added, latest, server
 
-FRESH_S = 20
+FRESH_S = 30
 _LEVELS = ("idle", "ok", "warn", "bad")
 OF_NOW = ("problems", "conns", "rate")
 
@@ -198,7 +198,7 @@ def join_first(ctx: Ctx, body: dict, parts: list[Part]) -> dict:
 
 
 QUESTIONS = (
-    Question("first", read_first, join_first, fresh=FRESH_S, seen="overview",
+    Question("first", read_first, join_first, fresh=FRESH_S, seen="overview", acts=True,
              clean=lambda body: {}, times=lambda ctx, body: (
                  int(ctx.now) - 1800, int(ctx.now)) if ctx.by_user else None),
 )

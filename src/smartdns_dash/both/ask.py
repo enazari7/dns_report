@@ -22,9 +22,9 @@ from .. import peerapi, sealed
 from ..i18n import M, Msg, ltr
 from ..sources.peer import PeerError
 from . import agree
-from .answer import PROTOCOL, UNKNOWN
+from .answer import LATE, PROTOCOL, UNKNOWN
 from .lane import Stopped
-from .questions import NOT_WHOLE, NotAnswered, Question
+from .questions import MOST_S, NOT_WHOLE, NotAnswered, Question
 
 if TYPE_CHECKING:
     from ..state import AppState
@@ -36,12 +36,20 @@ AT_ONCE = 25                    # of them, after a quiet time
 ANSWERS_IN_S = 8.0              # one request; what takes long says so
 WAITS = (0, 0, 15, 30, 60, 120, 300)    # after so many failures in a row
 RIGHTS_S = 15
-NAMES_S = 60
-PACK = 200_000                  # a piece that is kept in memory packed
+NAMES_S = 300                   # to compare the names costs both of them
+QUEUE_S = 120                   # it may wait for others over there
+MOST_KEPT = 40 * 1024 * 1024    # of one answer
+YEARS = 10 * 366 * 86400
+PACK = 20_000                   # a piece that is kept in memory packed
 
 # What is the server's, and not one question's: it is left alone for a while.
 ITS_OWN = frozenset({"off", "slow", "older", "closed", "updating", "sealed",
                      "refused"})
+
+
+# What comes of an answer that has another shape than ours.
+_WRONG = (ValueError, TypeError, KeyError, AttributeError, IndexError,
+          OverflowError)
 
 
 class Bucket:
@@ -77,11 +85,29 @@ class Got:
     size: int = 0
 
 
+@dataclass
+class Agreed:
+    """What the two say of the addresses that they name differently."""
+    at: float
+    role: str
+    t0: int
+    t1: int
+    here: agree.Rows                # what it says
+    there: agree.Rows               # what we say
+
+
 def pack(piece: dict) -> object:
     """A long one waits packed until it is put together."""
+    return _packed(piece)[0]
+
+
+def _packed(piece: dict) -> tuple[object, int]:
     text = json.dumps(piece, ensure_ascii=False, separators=(",", ":")
                       ).encode()
-    return zlib.compress(text, 1) if len(text) > PACK else piece
+    if len(text) <= PACK:
+        return piece, len(text)
+    text = zlib.compress(text, 1)
+    return text, len(text)
 
 
 def unpack(piece) -> dict:
@@ -115,7 +141,7 @@ class Other:
         self._tries, self._again = 0, 0.0
         self._samples: list[tuple[float, float, float]] = []
         self._rights: dict[tuple, tuple[float, object]] = {}
-        self._agreed: dict[tuple, tuple[float, agree.Rows, agree.Rows]] = {}
+        self._agreed: list[Agreed] = []
 
     def _pairing(self) -> tuple:
         cfg = self.state.cfg
@@ -194,11 +220,20 @@ class Other:
             self._lines.put(line)
         if got.get("both") != PROTOCOL:
             raise NotAnswered("older", self._older(self._asks_version(link)))
+        try:
+            self._says(got, what, sent, wall)
+        except _WRONG:
+            raise NotAnswered("failed", NOT_WHOLE) from None
+        return got
+
+    def _says(self, got: dict, what: dict, sent: float, wall: float) -> None:
+        """What every answer has: how it is, and perhaps a no."""
         me = got.get("me")
         if isinstance(me, dict) and isinstance(me.get("now"), (int, float)):
             took = time.monotonic() - sent
             self.me = me
-            if what.get("do") != "more":    # that one waits over there
+            # The others may wait over there, or take a while.
+            if what.get("do") == "hello" and abs(me["now"] - wall) < YEARS:
                 self._samples = [*self._samples[-7:], (
                     took, me["now"] - (wall + took / 2), wall)]
         if no := got.get("refused"):
@@ -207,7 +242,6 @@ class Other:
                 why = UNKNOWN
             raise NotAnswered(str(no.get("code")), M(
                 str(why["en"]), str(why["fa"])))
-        return got
 
     def _older(self, version: str) -> Msg:
         return M(f"It runs {version or 'an older version'}. Both servers in "
@@ -307,32 +341,33 @@ class Other:
         how = names.brief() if names.seen_by(role) else None
         if not how or how["loading"] or not how["ok"]:
             return {}, {}
-        # A little more of the past, so that the next minutes need no other.
-        t0, t1 = times[0] // 600 * 600, times[1]
-        key = t0, t1 // 3600, role
-        had = self._agreed.get(key)
-        if had and time.monotonic() - had[0] < NAMES_S:
-            return had[1], had[2]
-        t1 += 120
+        t0, t1 = times
+        now = time.monotonic()
+        self._agreed = [a for a in self._agreed if now - a.at < NAMES_S]
+        for a in self._agreed:
+            # Of a longer time, too: each row says when it was.
+            if a.role == role and a.t0 <= t0 and a.t1 >= t1:
+                return (agree.within(a.here, t0, t1),
+                        agree.within(a.there, t0, t1))
+        # A little more on both sides, so that the next minutes need no other;
+        # and what the first page asks for is one comparison.
+        t0, t1 = min(t0 - 600, t1 - 9 * 3600), t1 + NAMES_S + 60
         asked = {"do": "names", "role": role, "user": user, "t0": t0,
                  "t1": t1, "upto": int(how["ok"])}
         got = self._send(asked, gone).get("names")
         here: agree.Rows = {}
         there: agree.Rows = {}
         if isinstance(got, dict):
-            upto = int(got["upto"])
-            mine = agree.rows(names, max(t0, names.since(role)), t1, upto)
+            of = max(t0, names.since(role)), t1, int(got["upto"])
             apart = [n for n, (a, b) in enumerate(zip(
-                agree.sums(mine), got["sums"], strict=True)) if a != b]
+                agree.sums(names, *of), got["sums"], strict=True)) if a != b]
             if apart:
-                more = self._send({**asked, "upto": upto, "shares": apart},
+                more = self._send({**asked, "upto": of[2], "shares": apart},
                                   gone).get("names") or {}
-                here, there = agree.disputed(mine, agree.read_rows(
-                    more.get("rows") or {}))
-        now = time.monotonic()
-        self._agreed = {k: v for k, v in self._agreed.items()
-                        if now - v[0] < NAMES_S}
-        self._agreed[key] = now, here, there
+                here, there = agree.disputed(
+                    agree.rows(names, *of, apart), agree.read_rows(
+                        more.get("rows") or {}))
+        self._agreed = [*self._agreed, Agreed(now, role, t0, t1, here, there)]
         return here, there
 
     def part(self, q: Question, body: dict, *, role: str, user: str,
@@ -345,7 +380,7 @@ class Other:
 
     def _part(self, q, body, role, user, by_user, names, times, gone,
               progress) -> Got:
-        out = Got(name=self.name)
+        out, ahead = Got(name=self.name), body.get("ahead", self.ahead)
         try:
             theirs: agree.Rows = {}
             if times:
@@ -355,7 +390,7 @@ class Other:
             asked = {"do": "ask", "q": q.name, "body": body, "role": role,
                      "user": user, "by_user": by_user,
                      "sees": names.seen_by(role), "list": groups.mark,
-                     "disputed": theirs, "ahead": self.ahead}
+                     "disputed": theirs, "ahead": ahead}
             try:
                 got = self._send(asked, gone)
             except NotAnswered as exc:
@@ -365,14 +400,22 @@ class Other:
                                  gone)
             out.by_user = got.get("by_user") is True
             it = str(got["id"])
+            until = time.monotonic() + MOST_S[q.lane_of(body)] + QUEUE_S
             while True:
                 if got["first"] != len(out.pieces):
                     raise ValueError
-                out.pieces += [pack(p) for p in got["pieces"]]
+                for piece in got["pieces"]:
+                    piece, size = _packed(piece)
+                    out.pieces.append(piece)
+                    out.size += size
+                if out.size > MOST_KEPT or time.monotonic() > until:
+                    self._stop(it)
+                    raise NotAnswered("late", LATE)
                 if got["done"]:
                     break
-                if got.get("progress"):
-                    progress(*got["progress"])
+                n, of = got.get("progress") or (0, 0)
+                if 0 <= int(n) < 2**53 and 0 <= int(of) < 2**53:
+                    progress(int(n), int(of))
                 if gone():
                     self._stop(it)
                     raise Stopped
@@ -388,9 +431,9 @@ class Other:
                     raise
             if not out.pieces:
                 raise ValueError
-        except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+        except _WRONG:
             raise NotAnswered("failed", NOT_WHOLE) from None
-        out.ahead = self.ahead
+        out.ahead = ahead
         return out
 
     def _stop(self, it: str) -> None:

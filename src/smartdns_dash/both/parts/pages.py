@@ -137,6 +137,9 @@ def read_events(ctx: Ctx, body: dict) -> dict:
                                                 body["open_only"]))
 
 
+_RANK = {"critical": 0, "warning": 1}
+
+
 def _same_time(a: dict, b: dict) -> bool:
     def ends(e: dict) -> float:
         return e["resolved_at"] or float("inf")
@@ -164,7 +167,10 @@ def _events(lists: list[tuple[Part, list[dict]]]) -> list[dict]:
                 out.append({**e, "by": [mine]})
             else:
                 taken.add(same)
-                out[same]["by"].append(mine)
+                x = out[same]
+                x["by"].append(mine)
+                if _RANK.get(e["severity"], 2) < _RANK.get(x["severity"], 2):
+                    x["severity"] = e["severity"]
     return out
 
 
@@ -174,11 +180,6 @@ def join_events(ctx: Ctx, body: dict, parts: list[Part]) -> dict:
     here = parts[0].data
     if len(parts) == 1:
         return here
-    rank = {"critical": 0, "warning": 1}
-
-    def worst(e: dict) -> int:
-        return min(rank.get(x["severity"], 2) for x in e["by"])
-
     def ended(e: dict) -> float:
         return max(x["resolved_at"] or x["last_seen"] or 0 for x in e["by"])
     notes = {}
@@ -186,7 +187,8 @@ def join_events(ctx: Ctx, body: dict, parts: list[Part]) -> dict:
         notes.update(p.data["notes"])
     return {**here, "notes": notes,
             "open": sorted(_events([(p, p.data["open"]) for p in parts]),
-                           key=lambda e: (worst(e), -e["started_at"])),
+                           key=lambda e: (_RANK.get(e["severity"], 2),
+                                          -e["started_at"])),
             "recent": sorted(_events([(p, p.data["recent"]) for p in parts]),
                              key=ended, reverse=True)[:body["limit"]],
             "planned_by": [{**server(p), "planned": p.data["planned"]}
@@ -239,7 +241,7 @@ def _clean_side(body: dict) -> dict:
     hours = body.get("hours") or 6
     if what == "status":
         return {"what": what, "hours": 0}
-    if isinstance(hours, bool) or hours not in ping.STEPS:
+    if type(hours) is not int or hours not in ping.STEPS:
         raise HTTPException(400, "hours must be 1, 6, 24 or 168")
     return {"what": what, "hours": hours}
 
@@ -260,6 +262,8 @@ def read_side(ctx: Ctx, body: dict) -> dict:
 
 def join_side(ctx: Ctx, body: dict, parts: list[Part]) -> dict:
     """Each as that server says it; its clock against ours beside it."""
+    if not all(p.data for p in parts):
+        raise ValueError
     return {"by": [{**server(p), "ahead": p.ahead, "data": p.data}
                    for p in parts]}
 
@@ -296,7 +300,7 @@ def read_at(ctx: Ctx, body: dict) -> dict:
 def join_at(ctx: Ctx, body: dict, parts: list[Part]) -> dict:
     """Who had an address: where the two do not say the same user, it is not
     certain. One that has not heard of a time says nothing about it."""
-    known = [p.data for p in parts if p.data.get("names")]
+    known = [p.data for p in parts if p.data["names"]]
     if not known:
         return parts[0].data
     out = {**known[0]}
@@ -326,9 +330,9 @@ QUESTIONS = (
              clean=lambda body: {}),
     Question("client", read_client, join_client, fresh=3, seen="client",
              clean=_clean_client),
-    Question("events", read_events, join_events, fresh=10, seen="events",
+    Question("events", read_events, join_events, fresh=10, seen="events", acts=True,
              clean=_clean_events),
-    Question("tests", read_tests, join_tests, fresh=10, seen="games",
+    Question("tests", read_tests, join_tests, fresh=10, seen="games", acts=True,
              clean=lambda body: {}),
     Question("side", read_side, join_side, fresh=20, seen="side",
              clean=_clean_side),

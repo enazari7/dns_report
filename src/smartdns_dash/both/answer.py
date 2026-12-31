@@ -53,7 +53,7 @@ if TYPE_CHECKING:
 PROTOCOL = 1
 GONE_S = 12                     # nobody has asked for more
 AT_ONCE = 8                     # readings for the other server
-AHEAD = 4                       # pieces that wait to be fetched
+AHEAD = 5                       # pieces that wait to be fetched
 MOST_GIVEN = 2_500_000          # characters of them in one answer, about
 WAIT_S = 2.0
 FIRST_S = 1.0
@@ -171,16 +171,20 @@ class Answers:
         self.shown = shown
         self.lane = Lane()
         self._quick = ThreadPoolExecutor(3, "both-quick", low_priority)
-        self._slow = ThreadPoolExecutor(6, "both-slow", low_priority)
+        self._slow = ThreadPoolExecutor(4, "both-slow", low_priority)
+        # Their own: they wait for each other, and nobody waits for them.
+        self._long = ThreadPoolExecutor(4, "both-long", low_priority)
         self._lock = threading.Lock()
         self._open: dict[str, Reading] = {}
         self._theirs: Groups | None = None      # another list than ours
+        self._timer: threading.Timer | None = None
         self._updating = (0.0, False)
         self.stopping = False
 
     # -- reading, for whoever ------------------------------------------------
     def pool(self, q: Question, body: dict) -> ThreadPoolExecutor:
-        return self._quick if q.lane_of(body) == QUICK else self._slow
+        return {QUICK: self._quick, LONG: self._long}.get(
+            q.lane_of(body), self._slow)
 
     def read(self, q: Question, body: dict, *, role: str, user: str,
              by_user: bool, names, groups: Groups, here: bool,
@@ -248,7 +252,8 @@ class Answers:
             got = self._hear(said, by, ip)
         except NotAnswered as exc:
             got = {"refused": {"code": exc.code, "why": exc.msg}}
-        except (ValueError, TypeError, KeyError, AttributeError):
+        except (ValueError, TypeError, KeyError, AttributeError,
+                OverflowError):
             got = {"refused": {"code": "question", "why": UNKNOWN}}
         return {"both": PROTOCOL, "me": self.me(), **got}
 
@@ -292,6 +297,7 @@ class Answers:
                 raise NotAnswered("busy", BUSY)
             it = Reading()
             self._open[it.id] = it
+            self._look_again()
         sees = said.get("sees") is True and self.state.names.seen_by(role)
         names = agree.beside(
             self.state.names, agree.read_rows(said.get("disputed") or {})
@@ -331,6 +337,20 @@ class Answers:
         with self._lock:
             self._open.pop(it.id, None)
 
+    def _look_again(self) -> None:
+        """What nobody fetches does not stay until the next question."""
+        if self._timer is None and not self.stopping:
+            self._timer = threading.Timer(GONE_S + 1, self._tick)
+            self._timer.daemon = True
+            self._timer.start()
+
+    def _tick(self) -> None:
+        with self._lock:
+            self._timer = None
+            self._sweep()
+            if self._open:
+                self._look_again()
+
     def _sweep(self) -> None:
         for k in [k for k, it in self._open.items() if it.gone()]:
             del self._open[k]
@@ -357,9 +377,9 @@ class Answers:
         t0, t1 = max(int(said["t0"]), names.since(role)), int(said["t1"])
         upto = int(min(how["ok"], float(said["upto"])))
         only = said.get("shares")
-        rows = agree.rows(names, t0, t1, upto, only)
-        return {"names": {"upto": upto, "sums": agree.sums(rows)}
-                if only is None else {"upto": upto, "rows": rows}}
+        return {"names": {"upto": upto, "sums": agree.sums(
+            names, t0, t1, upto)} if only is None else {
+                "upto": upto, "rows": agree.rows(names, t0, t1, upto, only)}}
 
     def _say(self, q: Question, body: dict | None, said: dict, user: str,
              by: str, ip: str, outcome: str, names=None, role: str = "",
@@ -379,7 +399,9 @@ class Answers:
 
     def stop(self) -> None:
         self.stopping = True
-        for pool in (self._quick, self._slow):
+        if self._timer:
+            self._timer.cancel()
+        for pool in (self._quick, self._slow, self._long):
             pool.shutdown(wait=False, cancel_futures=True)
 
 

@@ -1174,7 +1174,7 @@
   function askedCard(who, res) {
     if (res.t1 < whoNow() - 3600) return '';
     const back = (whoNow() - res.t0) / 3600, hours = back <= 6.1 ? 6 : back <= 24.1 ? 24 : 168;
-    return `<div class="card"><h2>${esc(askWord('title'))} <span class="tag both-of hidden" data-bo-slot="asked"></span></h2>${askedBox(who, hours)}</div>`;
+    return `<div class="card"><h2>${esc(askWord('title'))} <span class="tag both-of hidden" data-bo-slot="${esc(askedSlot(JSON.stringify({ ...who, hours })))}"></span></h2>${askedBox(who, hours)}</div>`;
   }
   const failRow = (e) => (e.failed ? 'lg-failrow' : '');
   /** The last second that a result is about: not after now. */

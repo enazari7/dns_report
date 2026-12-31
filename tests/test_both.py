@@ -7,6 +7,7 @@ import time
 
 import pytest
 
+from smartdns_dash import names_api
 from twins import apart, get, look, post, rows_of, whole
 
 HOURS = (1, 6, 24, 168)
@@ -310,3 +311,30 @@ def test_this_servers_part_alone_is_what_its_page_says(busy, which):
         got = whole(side, "logs", body, "missing")
         want = look(side, **body)
         assert not apart(got, want, {"t0", "t1"}), body
+
+
+def test_traffic_by_user_is_the_same_in_whatever_shares_it_is_read(
+        busy, monkeypatch):
+    """Of 6 hours only the addresses that were there, and never all of the
+    history at once."""
+    store, asked = busy.a.state.store, []
+
+    def of(hours):
+        return names_api.busiest(busy.a.state, "operator", hours)
+    want = {h: of(h) for h in (6, 24, 336)}
+    assert want[6]["top_users"] != want[336]["top_users"]
+    real = store.traffic_in
+    monkeypatch.setattr(store, "traffic_in", lambda hours, pieces: real(
+        hours, lambda ips, *a: (asked.append(len(ips)), pieces(ips, *a))[1]))
+    for share in (1, 3):
+        monkeypatch.setattr(store, "SHARE", share)
+        for hours in want:
+            asked.clear()
+            assert of(hours) == want[hours]
+            assert asked and max(asked) <= share
+    asked.clear()
+    of(6)
+    since = int((time.time() - 6 * 3600) // 300 * 300)
+    assert sum(asked) == store._read(
+        "SELECT COUNT(DISTINCT client_ip) AS n FROM traffic WHERE bucket >= "
+        "?", (since,))[0]["n"]

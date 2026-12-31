@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import Callable, Hashable, Iterator
+from collections.abc import Awaitable, Callable, Hashable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -27,9 +27,9 @@ from ..activity.search import low_priority
 from ..i18n import M
 from . import agree
 from .answer import FAILED, Answers
-from .ask import ITS_OWN, Got, Other, pack, unpack
+from .ask import ITS_OWN, LINES, Got, Other, pack, unpack
 from .lane import Free, Stopped
-from .questions import LONG, Ctx, NotAnswered, Part, Question
+from .questions import LONG, NOT_WHOLE, Ctx, NotAnswered, Part, Question
 
 if TYPE_CHECKING:
     from ..state import AppState
@@ -68,10 +68,19 @@ class Reading:
         self.people: dict[str, float] = {}
         self.waiting = 0
         self.cancelled = False
+        # Those that one sum is made of: none of them gets old before all of
+        # them are there.
+        self.sum: set[Reading] = {self}
 
     @property
     def done(self) -> bool:
         return self.ended is not None
+
+    def beside(self, other: Reading) -> None:
+        if other not in self.sum and not (self.done and other.done):
+            self.sum |= other.sum
+            for r in self.sum:
+                r.sum = self.sum
 
     def went(self, done: int, of: int) -> None:
         self.progress = done, of
@@ -83,8 +92,11 @@ class Reading:
             for t in list(self.people.values()))
 
     def stale(self) -> bool:
-        return self.done and time.monotonic() - self.ended > (
-            2 if self.exc else self.fresh)
+        if not self.done or self.exc:
+            return self.done and time.monotonic() - self.ended > 2
+        its = [r for r in self.sum if not r.exc and not r.cancelled]
+        return all(r.done for r in its) and time.monotonic() - max(
+            (r.ended for r in its), default=self.ended) > self.fresh
 
 
 def _parts(readings: list[Reading]) -> list[Part]:
@@ -99,7 +111,11 @@ class Both:
     def __init__(self, state: AppState, answers: Answers):
         self.state, self.answers = state, answers
         self.other = Other(state)
-        self._asking = ThreadPoolExecutor(6, "both-ask", low_priority)
+        self._asking = ThreadPoolExecutor(5, "both-ask", low_priority)
+        # Searches wait for each other, and nothing short waits for them: one
+        # line to the other server is always left (ask.LINES).
+        self._asking_long = ThreadPoolExecutor(LINES - 1, "both-ask-long",
+                                               low_priority)
         self._joining = ThreadPoolExecutor(2, "both-join", low_priority)
         self._look_at = 0.0
         self._readings: dict[Hashable, Reading] = {}
@@ -110,12 +126,11 @@ class Both:
                  pool: ThreadPoolExecutor, work: Callable[[Reading], Any]
                  ) -> Reading:
         now = time.monotonic()
-        for k in [k for k, r in self._readings.items()
-                  if r.stale() or r.cancelled]:
-            del self._readings[k]
+        self._sweep()
         it = self._readings.get(key)
         if it is None:
-            done = [k for k, r in self._readings.items() if r.done]
+            done = [k for k, r in self._readings.items()
+                    if all(x.done for x in r.sum)]
             for k in done[:max(0, len(self._readings) - MOST_KEPT)]:
                 del self._readings[k]
             it = self._readings[key] = Reading(fresh)
@@ -123,6 +138,14 @@ class Both:
             it.task = asyncio.create_task(self._run(it, pool, work))
         it.people[who.page] = now
         return it
+
+    def _sweep(self) -> None:
+        """What is old is kept no longer, whether or not somebody asks."""
+        for k in [k for k, r in self._readings.items()
+                  if r.stale() or r.cancelled]:
+            del self._readings[k]
+        self._joined = {k: v for k, v in self._joined.items()
+                        if not any(r and r.stale() for r in v[:2])}
 
     async def _run(self, it: Reading, pool: ThreadPoolExecutor,
                    work: Callable[[Reading], Any]) -> None:
@@ -136,8 +159,7 @@ class Both:
             it.exc = exc
         finally:
             it.ended = time.monotonic()
-            self._joined = {k: v for k, v in self._joined.items()
-                            if not v[0].stale()}
+            asyncio.get_running_loop().call_later(it.fresh + 1, self._sweep)
 
     @staticmethod
     async def _wait(it: Reading, seconds: float) -> None:
@@ -172,7 +194,8 @@ class Both:
                 put=lambda piece: out.pieces.append(pack(piece)),
                 progress=it.went)
             return out
-        return self._reading(("own", *key, agree.mark(disputed)), who,
+        done = self.state.store.audits if q.acts else 0
+        return self._reading(("own", *key, agree.mark(disputed), done), who,
                              q.fresh, self.answers.pool(q, body), work)
 
     def _theirs(self, q: Question, body: dict, key: tuple, who: Who,
@@ -188,8 +211,9 @@ class Both:
                 names=self.state.names, times=q.times(ctx, body)
                 if self.state.names.seen_by(who.role) else None,
                 gone=it.gone, progress=it.went)
-        return self._reading(("theirs", *key), who, q.fresh, self._asking,
-                             work)
+        return self._reading(
+            ("theirs", *key), who, q.fresh, self._asking_long
+            if q.lane_of(body) == LONG else self._asking, work)
 
     def ctx(self, who: Who, by_user: bool) -> Ctx:
         """For what is quick, and for putting the parts together."""
@@ -204,16 +228,19 @@ class Both:
         out, said, _, _ = await self._look(q, body, who, wait, press)
         return {**out, "both": said}
 
-    async def file(self, q: Question, body: dict, who: Who
+    async def file(self, q: Question, body: dict, who: Who,
+                   left: Callable[[], Awaitable[bool]]
                    ) -> tuple[str, Iterator[str], dict]:
         """(its name, its text, how the two are). What the page has waited
-        for is there already."""
+        for is there already. `left`: has the browser gone?"""
         assert q.file
         while True:
             _, said, ctx, readings = await self._look(q, body, who, True,
                                                       True)
-            if said["state"] != "coming":
+            if said["own"] and said["state"] != "coming":
                 break
+            if await left():
+                raise Stopped
         parts = _parts(readings)
         missing = [] if said["state"] == "both" else [
             f"{said['there'] or 'The other server'} is missing here: "
@@ -268,7 +295,13 @@ class Both:
         else:
             why = NotAnswered("off", M("The two servers are not paired.",
                                        "دو سرور جفت نشده‌اند."))
-        own = self._own(q, body, key, who, by_user, {})
+        # With what the other one says of addresses in dispute, if that is
+        # known: the part without it is of no use any more then.
+        got = theirs.got if theirs and theirs.done and not theirs.exc else None
+        apart = got.disputed if got else {}
+        own = self._own(q, body, key, who, by_user, apart)
+        if theirs:
+            own.beside(theirs)
         if wait:
             await self._wait_any([own, theirs], LONG_WAITS_S if
                                  q.lane_of(body) == LONG else WAITS_S)
@@ -285,9 +318,10 @@ class Both:
                     "failed", GIVEN_UP if isinstance(exc, Stopped)
                     else FAILED)
             elif own.done:
-                if theirs.got.disputed:
+                if theirs.got.disputed != apart:
                     own = self._own(q, body, key, who, by_user,
                                     theirs.got.disputed)
+                    own.beside(theirs)
                     await self._wait(own, WAITS_S)
                     if own.exc:
                         raise own.exc
@@ -297,8 +331,18 @@ class Both:
         readings: list[Reading] = []
         if own.done:
             both = theirs if state == "both" else None
+            try:
+                out = await self._join(loop, q, body, key, ctx, own, both)
+            except Exception as exc:
+                if both is None:
+                    raise
+                # Whatever came from over there: this server's part stays.
+                print(f"both servers: {q.name}: its answer cannot be used: "
+                      f"{type(exc).__name__}", flush=True)
+                why = both.exc = NotAnswered("failed", NOT_WHOLE)
+                state, theirs, both = "missing", None, None
+                out = await self._join(loop, q, body, key, ctx, own, None)
             readings = [own, both] if both else [own]
-            out = await self._join(loop, q, body, key, ctx, own, both)
         return out, self._said(q, body, state, why, own, theirs, by_user
                                ), ctx, readings
 
@@ -318,6 +362,9 @@ class Both:
         other = self.other
         its = why is not None and why.code in ITS_OWN
         ahead = other.ahead
+        if q.pages and state == "both":
+            # The next page has the same clock: a row is on one of them.
+            body = {**body, "ahead": theirs.got.ahead}
         return {
             "state": state, "q": body, "here": self.state.cfg.display_name,
             "there": other.name, "own": own.done,
@@ -343,6 +390,7 @@ class Both:
         """Has this page asked for it already?"""
         text = json.dumps(body, sort_keys=True)
         return any(key[1:3] == (q.name, text) and who.page in it.people
+                   and not it.stale() and not it.cancelled
                    for key, it in self._readings.items())
 
     def again(self) -> None:
@@ -358,7 +406,7 @@ class Both:
         for key, it in self._readings.items():
             if key[1:3] == (q.name, text) and not it.done:
                 it.people.pop(who.page, None)
-                if not it.people and not it.waiting:
+                if not it.people:
                     it.cancelled = True
                     n += 1
         return n
@@ -419,5 +467,5 @@ class Both:
     def shutdown(self) -> None:
         for it in self._readings.values():
             it.cancelled = True
-        for pool in (self._asking, self._joining):
+        for pool in (self._asking, self._asking_long, self._joining):
             pool.shutdown(wait=False, cancel_futures=True)

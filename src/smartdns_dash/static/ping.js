@@ -277,7 +277,7 @@ function drawPing() {
     const word = PING_OLD ? t('pg.lastKnown', { w: chartWhen(PING.ts, day) }) : pingWord(x);
     const why = PING_OLD ? pingWord(x) : msg(x.error) || (x.state.why === 'loss' && x.state.loss_next ? pingLossHelp(x) : '');
     return `<div class="pg-lane" data-row-id="lane${x.of ? 'b' : ''}${x.slot}"><div class="pg-head"><div class="pg-who">
-    ${x.srv ? `${srvTag({ server: x.srv })} ` : ''}<strong><bdi>${esc(pingTitle(x))}</bdi></strong>
+    <strong>${x.srv ? `${srvTag({ server: x.srv })} ` : ''}<bdi>${esc(pingTitle(x))}</bdi></strong>
     <span class="pg-word pg-s-${level}" title="${esc(why)}">${icon(level)} ${word}</span>
     ${x.label && where ? `<span class="pg-addr mono">${esc(where)}</span>` : ''}</div>
     <div class="pg-stats">${pingStats(x)}</div></div>

@@ -7,7 +7,10 @@ that failed" is worked out from the sums, never from the two shares.
 
 from __future__ import annotations
 
+import contextlib
+import itertools
 import time
+from collections.abc import Iterator
 
 from fastapi import HTTPException
 
@@ -54,7 +57,10 @@ def _rows(rows: list[dict], *keys: str) -> list[list]:
     return [[r[k] or 0 for k in keys] for r in rows]
 
 
-def read_traffic(ctx: Ctx, body: dict) -> dict:
+A_PIECE = 2000                  # addresses
+
+
+def read_traffic(ctx: Ctx, body: dict) -> Iterator[dict]:
     store, hours, ip = ctx.state.store, body["hours"], body["client_ip"]
     with store.aside() as read:
         out = {
@@ -72,17 +78,15 @@ def read_traffic(ctx: Ctx, body: dict) -> dict:
                 hours, 1_000_000, read=read), "client_ip", *PARTS,
                 "last_bucket")
     if by_user:
-        try:
-            got = names_api.read_busiest(ctx.state, ctx.names, ctx.role,
-                                         hours)
-        except Unreadable:
-            got = {}
-        out["users"] = [[kind, value, [[ip, *(part[k] for k in PARTS)]
-                                       for ip, part in row["of"].items()]]
-                        for (kind, value), row in got.items()]
-    return {**out, "by_user": by_user, "ts": ctx.now,
-            "down": store.traffic_pauses(ctx.now - hours * 3600, ctx.now),
-            "unused_since": store.unused_since()}
+        out["users"] = []
+    yield {**out, "by_user": by_user, "ts": ctx.now,
+           "down": store.traffic_pauses(ctx.now - hours * 3600, ctx.now),
+           "unused_since": store.unused_since()}
+    if by_user:
+        rows = names_api.read_busiest(ctx.state, ctx.names, ctx.role, hours)
+        with contextlib.suppress(Unreadable):
+            while some := list(itertools.islice(rows, A_PIECE)):
+                yield {"users": [[*what, ip, *n] for what, ip, n in some]}
 
 
 def _series(parts: list[Part]) -> list[dict]:
@@ -104,34 +108,37 @@ def _size(r: dict) -> int:
 def join_traffic(ctx: Ctx, body: dict, parts: list[Part]) -> dict:
     by_user = parts[0].data["by_user"]
     snis = Rows(parts, PARTS)
-    who = Rows(parts, PARTS)
-    of: dict[tuple, dict[str, dict]] = {}
-    for i, p in enumerate(parts):
-        d = p.data
+    seen: dict[str, int] = {}               # an address, when last
+    each = [p.data for p in parts]
+
+    def rows(p: Part) -> Iterator[names_api.Counted]:
+        for d in p.each():
+            for ip, *values, _last in d.get("clients", ()):
+                # Of a server that says no names here: addresses, in a list
+                # of users as well.
+                yield ("client_ip", ip), ip, values
+            for kind, value, ip, *values in d.get("users", ()):
+                yield (kind, value), ip, values
+    for i, (p, d) in enumerate(zip(parts, each, strict=True)):
         for sni, *values in d["snis"]:
             snis.add(i, sni, {"sni": sni, **dict(zip(PARTS, values,
                                                      strict=True))})
-        for ip, *values, last in d.get("clients", ()):
-            # Of a server that says no names here: addresses, in a list of
-            # users as well.
-            last -= p.shift(BUCKET_SECONDS)
-            row = who.add(i, ("client_ip", ip), {
-                "client_ip": ip, **dict(zip(PARTS, values, strict=True)),
-                "last_bucket": last})
-            row["last_bucket"] = max(row.get("last_bucket", 0), last)
-            its = of.setdefault(("client_ip", ip), {}).setdefault(
-                ip, dict.fromkeys(PARTS, 0))
-            for k, v in zip(PARTS, values, strict=True):
-                its[k] += v
-        for kind, value, ips in d.get("users", ()):
-            for ip, *values in ips:
-                its = dict(zip(PARTS, values, strict=True))
-                who.add(i, (kind, value), its)
-                part = of.setdefault((kind, value), {}).setdefault(
-                    ip, dict.fromkeys(PARTS, 0))
-                for k in PARTS:
-                    part[k] += its[k]
-    rate = {k: sum(p.data["rate"][k] for p in parts)
+        for ip, *_values, last in d.get("clients", ()):
+            seen[ip] = max(seen.get(ip, 0), last - p.shift(BUCKET_SECONDS))
+
+    def by(few: dict[names_api.What, dict]) -> None:
+        """What each server has of the few that are shown."""
+        if len(parts) < 2:
+            return
+        for p in parts:
+            of: dict[names_api.What, list[int]] = {w: [0] * 4 for w in few}
+            for what, _ip, values in rows(p):
+                if what in few:
+                    names_api.add(of, what, values)
+            for what, r in few.items():
+                r.setdefault("by", []).append(
+                    {**server(p), **dict(zip(PARTS, of[what], strict=True))})
+    rate = {k: sum(d["rate"][k] for d in each)
             for k in ("conns", "problems", "unused")}
     top = sorted(snis.all.values(), key=lambda r: -_size(r))[:TOP]
     out = {
@@ -149,18 +156,23 @@ def join_traffic(ctx: Ctx, body: dict, parts: list[Part]) -> dict:
     if len(parts) > 1:
         out["by"] = [{**server(p), **p.data["rate"]} for p in parts]
     if not by_user:
+        who: dict[str, list[int]] = {}
+        for p in parts:
+            for _what, ip, values in rows(p):
+                names_api.add(who, ip, values)
+        most = sorted(who, key=lambda ip: -sum(who[ip][2:]))[:TOP]
         out["top_clients"] = [
-            {**r, **who.by(("client_ip", r["client_ip"]))} for r in sorted(
-                who.all.values(), key=lambda r: -_size(r))[:TOP]]
+            {"client_ip": ip, **dict(zip(PARTS, who[ip], strict=True)),
+             "last_bucket": seen[ip]} for ip in most]
+        by({("client_ip", r["client_ip"]): r for r in out["top_clients"]})
         return {"names": names_api.brief(ctx.names, ctx.role), "by_user":
                 False, "traffic": out}
-    counted: names_api.Counted = {
-        k: {**{x: r[x] for x in PARTS}, "of": of[k]}
-        for k, r in who.all.items()}
-    got = names_api.busiest_of(ctx.names, ctx.role, body["hours"], counted)
-    for r in [*got["top_users"], *([got["unsure"]] if got["unsure"] else ())]:
-        kind = next(k for k in ("user", "client_ip", "unsure") if k in r)
-        r.update(who.by((kind, "" if kind == "unsure" else r[kind])))
+    got = names_api.busiest_of(
+        ctx.names, ctx.role, body["hours"],
+        lambda: itertools.chain.from_iterable(map(rows, parts)))
+    by({("user", r["user"]) if "user" in r else ("client_ip", r["client_ip"]):
+        r for r in got["top_users"]} | (
+            {names_api.NOT_SURE: got["unsure"]} if got["unsure"] else {}))
     return {"names": names_api.brief(ctx.names, ctx.role), "by_user": True,
             "traffic": {**out, **got}}
 

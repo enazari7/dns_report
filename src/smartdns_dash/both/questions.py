@@ -125,6 +125,11 @@ class Question:
     # It comes as a file: (its name, its text a bit at a time).
     file: Callable[[Ctx, dict, list[Part], list[str]],
                    tuple[str, Iterator[str]]] | None = None
+    # It has more than one page: its `q` with `ahead` is for the next one.
+    pages: bool = False
+    # Something can be done about what it shows, on this server's page: then
+    # it is read again.
+    acts: bool = False
     # What a role may not have of it although it is in `who`.
     may: Callable[[Ctx], Msg | None] = lambda ctx: None
 

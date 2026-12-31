@@ -285,9 +285,11 @@ async function whoAsk(keys) {
   });
   /* With "Both", what both know: where they name different users it is not
      certain. This server's word first; the other's changes it when it comes. */
-  const got = bothOn() && asks.length ? await bothOnce('names-at', { asks }, (more) => whoPutAll(keys, asks, more))
+  const both = bothOn();
+  const got = both && asks.length ? await bothOnce('names-at', { asks }, (more) => whoPutAll(keys, asks, more))
     : await api('/api/names/at', { method: 'POST', body: { asks } });
-  return whoPutAll(keys, asks, got);
+  /* Of the other choice: asked again. */
+  return both !== bothOn() || whoPutAll(keys, asks, got);
 }
 function whoPutAll(keys, asks, got) {
   if (!NAMES) return false;             // taken away while this was on its way
@@ -354,8 +356,8 @@ async function askTraffic(hours, ip = '', both = null) {
   };
   if (both && bothOn()) {
     const of = (got) => (got.by_user ? named(got.traffic) : got.traffic);
-    return of(await bothRead(both.slot, 'traffic', { hours: Number(hours), client_ip: ip, users: whoFirst() },
-      { ...both, soon: (got) => both.soon(of(got)) }));
+    const soon = Object.assign((got) => both.soon(of(got)), { keeps: both.soon.keeps });
+    return of(await bothRead(both.slot, 'traffic', { hours: Number(hours), client_ip: ip, users: whoFirst() }, { ...both, soon }));
   }
   if (whoFirst()) {
     const got = await api('/api/names/clients', { method: 'POST', body: { hours: Number(hours), client_ip: ip } });

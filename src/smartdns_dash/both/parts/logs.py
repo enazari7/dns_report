@@ -23,14 +23,16 @@ from ... import i18n, names_api
 from ...activity import compare, overview, reads, search, store, views
 from ...activity.store import Query
 from ...bodylimit import refused_kind
-from ...i18n import M
-from ..questions import LOGS, LONG, NOT_WHOLE, Ctx, NotAnswered, Part, Question
-from ..together import server
+from ...i18n import M, Msg
+from ..questions import LOGS, LONG, Ctx, Part, Question
+from ..together import number, server
 from .history import joined_found
 
 DAY = 86400
 DEAR_S = 31 * DAY
 ROWS_A_PIECE = 4000
+SOMEBODY_ELSE = M("There that text is another user, who is left out.",
+                  "آنجا این متن کاربر دیگری است که حساب نشده.")
 KINDS = {"view": str, "ip": str, "domain": str, "at": (str, int),
          "window": int, "range": str, "from": str, "to": str, "t0": int,
          "t1": int, "filters": dict, "user": str, "site": str,
@@ -38,6 +40,12 @@ KINDS = {"view": str, "ip": str, "domain": str, "at": (str, int),
 
 
 # -- what is asked -----------------------------------------------------------------
+
+def _of_our_time(*times: int) -> None:
+    if not all(0 <= t < 2**33 for t in times):
+        raise search.BadQuery("There is no such time.",
+                              "چنین زمانی نیست.")
+
 
 def _clean(body: dict) -> dict:
     """As /api/activity/search takes it, with its times as seconds. Of what
@@ -52,12 +60,15 @@ def _clean(body: dict) -> dict:
     out: dict = {"view": view, "user": user, "filters": {
         "kind": f.kind, "side": f.side, "failed": f.failed,
         "no_name": f.no_name}}
+    if body.get("ahead") is not None:       # as the first page had it
+        out["ahead"] = int(number(body["ahead"], 0, -DAY, DAY))
     if view == "complaint":
         at = body.get("at")
         at = at if isinstance(at, int) else reads.parse_local(at or "")
         window = body.get("window")
         if window not in views.COMPLAINT_WINDOWS:
             window = views.COMPLAINT_WINDOW_S
+        _of_our_time(at)
         q = search.make_query(
             "" if user else body.get("ip") or "",
             (body.get("site") or body.get("domain") or "")[:253],
@@ -71,6 +82,7 @@ def _clean(body: dict) -> dict:
         t0, t1 = body["t0"], body["t1"]
     else:
         t0, t1 = reads.time_range(body, now)
+    _of_our_time(t0, t1)
     ip, domain = body.get("ip") or "", body.get("domain") or ""
     if view == "user":
         if not user:
@@ -436,24 +448,32 @@ def _named(ctx: Ctx, rows: Iterable[dict]) -> list[dict]:
             for r in rows]
 
 
+def _known(parts: list[Part]) -> tuple[list[Part], list[tuple[Part, Msg]]]:
+    """Those that know the user; and why the others are left out. A part of
+    a name may be one user's here and another one's there."""
+    out: list[Part] = []
+    no: list[tuple[Part, Msg]] = []
+    for p in parts:
+        if "unknown" in p.data:
+            no.append((p, p.data["unknown"]))
+        elif out and p.data.get("user") != out[0].data.get("user"):
+            no.append((p, SOMEBODY_ELSE))
+        else:
+            out.append(p)
+    return out, no
+
+
 def join(ctx: Ctx, body: dict, parts: list[Part]) -> dict:
-    known = [p for p in parts if "unknown" not in p.data]
+    known, no = _known(parts)
     view = body["view"]
     if not known:
         return {"view": view, "unknown": parts[0].data["unknown"],
                 "user": body["user"], "rows": [], "notes": [],
                 "warnings": [], "cancelled": False}
-    try:
-        got = _joined(ctx, body, known)
-    except (KeyError, TypeError, ValueError, IndexError, AttributeError):
-        if len(parts) == 1:
-            raise
-        raise NotAnswered("failed", NOT_WHOLE) from None
-    if len(known) < len(parts):
-        for p in parts:
-            if "unknown" in p.data:
-                got["notes"] = [*(got.get("notes") or []),
-                                _of(parts, p, p.data["unknown"])]
+    got = _joined(ctx, body, known)
+    if no:
+        got["notes"] = [*(got.get("notes") or []),
+                        *(_of(parts, p, why) for p, why in no)]
     return {**got, "cancelled": False}
 
 
@@ -619,7 +639,8 @@ def read_export(ctx: Ctx, body: dict) -> Iterator[dict]:
         else:
             q = Query(t0, t1, body["ip"], body["domain"])
     column = names_api.column(ctx.names, ctx.role)
-    yield {"said": [*(n["en"] for n in said),
+    yield {"user": whose.user if whose else "",
+           "said": [*(n["en"] for n in said),
                     *(g["text"]["en"] for g in _gaps(ctx, q))],
            "users": column is not None, "first": ctx.by_user}
     count = {"rows": 0, "capped": False}
@@ -638,6 +659,9 @@ def read_export(ctx: Ctx, body: dict) -> Iterator[dict]:
 
 def join_export(ctx: Ctx, body: dict, parts: list[Part]) -> dict:
     """How much there is: the file itself is fetched on its own."""
+    if any("said" not in p.data for p in parts):
+        raise ValueError
+    parts, _ = _known(parts)
     return {"rows": min(search.EXPORT_MAX, sum(
         len(x.get("lines", ())) for p in parts for x in p.each()))}
 
@@ -671,13 +695,13 @@ def _settled(p: Part, tail: list[str]) -> Iterator[Line]:
 def file_export(ctx: Ctx, body: dict, parts: list[Part], missing: list[str]
                 ) -> tuple[str, Iterator[str]]:
     """`missing`: what the file is without, for its top."""
+    parts, no = _known(parts)
     heads = [p.data for p in parts]
     users = any(h.get("users") for h in heads)
     first = users and any(h.get("first") for h in heads)
 
     def gen() -> Iterator[str]:
-        said = [*missing, *(f"{p.name}: {h['unknown']}" for p, h in zip(
-            parts, heads, strict=True) if "unknown" in h), *(
+        said = [*missing, *(f"{p.name}: {i18n.pick(why)}" for p, why in no), *(
             f"{p.name}: {text}" for p, h in zip(parts, heads, strict=True)
             for text in h["said"])]
         yield search.csv_head(said, first, users, ("server",))
@@ -751,7 +775,7 @@ def _may_export(ctx: Ctx):
 
 
 QUESTIONS = (
-    Question("logs", read, join, lane=LONG, who=LOGS, fresh=30,
+    Question("logs", read, join, lane=LONG, who=LOGS, fresh=30, pages=True,
              clean=_clean, dear=_dear, times=_times,
              says=lambda ctx, body: ("logs:search", _says(ctx, body))),
     Question("logs-export", read_export, join_export, lane=LONG, who=LOGS,

@@ -7968,7 +7968,7 @@ test('a search of the logs of both: own rows at once, the next page and the file
 
 test('with both a name goes over in the body, never in a path', async () => {
   const p = await pairOfPages();
-  const asked = await p.asked("NAMES = NAMES || {}; void askTraffic(24, 'user:made-up', { slot: 'tr', tab: BOTH_TAB }).catch(() => {}); void findUser('made-up', 14).catch(() => {}); void whoAsk([['192.0.2.1', 1, 2]]).catch(() => {})");
+  const asked = await p.asked("NAMES = NAMES || {}; void askTraffic(24, 'user:made-up', { slot: 'tr', tab: BOTH_TAB, soon: () => {} }).catch(() => {}); void findUser('made-up', 14).catch(() => {}); void whoAsk([['192.0.2.1', 1, 2]]).catch(() => {})");
   assert.ok(asked.length >= 2);
   for (const r of asked) {
     assert.doesNotMatch(r.path, /made-up|192\.0\.2/);
@@ -8024,4 +8024,152 @@ test('what the other server answers changes at once what is said of the pair', a
   const [r] = await p.asked("ask('x', 'traffic', {})");
   const more = await p.asked(() => r.reply({ n: 1, ...saidOf('missing', { why: OFF }) }));
   assert.deepEqual(more.map((x) => x.path), ['/api/both']);
+});
+
+test('after an error a half is not called the sum, and "Try again" can be pressed again', async () => {
+  const p = await pairOfPages();
+  const [r] = await p.asked("ask('x', 'traffic', { hours: 6 })");
+  assert.match(p.says(), /asked, nothing here yet/);
+  await r.reply({ n: 1, ...saidOf('coming') });
+  const [w] = await p.tick();
+  await w.reply({ detail: 'made-up trouble' }, 503);
+  assert.match(p.says(), /BRAVO is missing: made-up trouble\. Shown is only ALPHA\./);
+  assert.doesNotMatch(p.says(), /ALPHA \+ BRAVO/);
+  assert.deepEqual(p.got(), [1, 1]);
+  const button = () => p.line().querySelector('[data-bo-do="again"]');
+  const [again] = await p.press('again');
+  assert.equal(button().disabled, true);
+  await again.reply({ ok: true });
+  assert.ok(!button().disabled);
+});
+
+test('what comes by another way is a half too when the other one cannot be asked', async () => {
+  const p = await pairOfPages();
+  p.run("bothTab('feed'); TAB = 'feed'");
+  const [r] = await p.asked('loadThere()');
+  await r.reply({ detail: 'made-up trouble' }, 502);
+  assert.match(p.says(), /BRAVO is missing: made-up trouble/);
+});
+
+test('an older sum stays only where the page still shows it', async () => {
+  const p = await pairOfPages();
+  await (await p.asked("ask('x', 'logs', { a: 1 })"))[0].reply({ n: 3, ...saidOf('both') });
+  /* The page has cleared its place: this server's part is worth showing. */
+  const [r] = await p.asked("ask('x', 'logs', { a: 1 })");
+  await r.reply({ n: 1, ...saidOf('coming') });
+  assert.deepEqual(p.got(), [3, 1]);
+  assert.match(p.says(), /still coming/);
+});
+
+test('a sum is not called a half, nor the other way round', async () => {
+  const p = await pairOfPages(), ask = "ask('x', 'traffic', { hours: 168 }, { poll: true })";
+  await (await p.asked(ask))[0].reply({ n: 3, ...saidOf('both') });
+  await (await p.asked(ask))[0].reply({ n: 1, ...saidOf('missing', { why: OFF, code: 'off' }) });
+  /* After the half the sum of before does not come back by itself. */
+  await (await p.asked(ask))[0].reply({ n: 2, ...saidOf('press') });
+  assert.deepEqual(p.got(), [3, 1, 2]);
+  assert.match(p.says(), /Shown is only ALPHA\. For this BRAVO has to read a lot/);
+
+  /* Cancelled while the sum of before is still there. */
+  const q = await pairOfPages();
+  await (await q.asked("ask('x', 'traffic', {}, { press: true, poll: true })"))[0].reply({ n: 3, ...saidOf('both') });
+  await (await q.asked("ask('x', 'traffic', {}, { press: true, poll: true })"))[0].reply({ n: 1, ...saidOf('coming') });
+  const [w] = await q.tick();
+  await q.asked('bothStop(BOTH_SLOTS.get("x"))');
+  await w.reply({ n: 1, ...saidOf('missing', { why: OFF, code: 'gone' }) });
+  assert.deepEqual(q.got(), [3, 3]);
+  assert.match(q.says(), /ALPHA \+ BRAVO/);
+  assert.doesNotMatch(q.says(), /cancelled/);
+});
+
+test('what somebody has pressed for can be cancelled, also where it is asked by itself', async () => {
+  const p = await pairOfPages();
+  const [r] = await p.asked("ask('x', 'traffic', { hours: 168 }, { poll: true, press: true })");
+  await r.reply({ n: 1, ...saidOf('coming') });
+  p.later(4000);
+  await p.tick();
+  assert.ok(p.line().querySelector('[data-bo-do="stop"]'));
+});
+
+test('another choice ends a file that is on its way, and says so', async () => {
+  const p = await pairOfPages();
+  const [r] = await p.asked("var ended = null; bothFile('csv', 'usage-export', {}, 'x.csv').then((x) => { ended = 'done'; }, (e) => { ended = e.message; })");
+  p.run('bothClear()');
+  await r.reply({ rows: 3, ...saidOf('both') });
+  assert.equal(p.run('ended'), 'You cancelled it.');
+});
+
+test("an answer of the choice before is not shown under the new one", async () => {
+  const p = await pairOfPages(false);
+  const [r] = await p.asked("showTab('usage'); loadUsage()").then((all) => all.filter((x) => x.path === '/api/usage/table').slice(-1));
+  await p.asked("showTab('feed')");
+  await p.asked('bothChoose(true)');
+  await r.reply({ rows: [], recording: true });
+  assert.equal(p.run('UQ.got'), null);
+  /* Names: the answer of one server is not kept as that of both. */
+  const [n] = await p.asked("NAMES = { ok: 5, loading: false }; BOTH_WANT = false; var named = null; whoAsk(['192.0.2.1 1 2']).then((x) => { named = x; })");
+  p.run('BOTH_WANT = true');
+  await n.reply({ names: { ok: 5 }, called: {}, who: [{ sure: true, had: [{ user: 'one', start: 1, end: null }] }] });
+  assert.equal(p.run('named'), true);
+  assert.equal(p.run('WHO.size'), 0);
+});
+
+test("with both the badge has this server's problems from the start, and again after another choice", async () => {
+  const p = await pairOfPages();
+  assert.ok(p.opening.length);
+  const [r] = await p.asked('EVENTS = null; loadOwnEvents()');
+  assert.equal(r.path, '/api/events?limit=200');
+  await r.reply({ enabled: true, open: [{ id: 1, fingerprint: 'health:x', severity: 'warning', subject: 's', started_at: 1797595200, detail: 'd' }], events: [] });
+  assert.equal(p.$('eventsCount').textContent, '1');
+  const asked = await p.asked('bothChoose(false)');
+  assert.ok(asked.some((x) => x.path === '/api/events?limit=200'));
+  assert.equal(p.run('EVENTS'), null);
+});
+
+test('an older one is asked for its version once, not after every answer', async () => {
+  const p = await pairOfPages();
+  let n = 0;
+  for (let i = 0; i < 4; i++) {
+    const [r] = await p.asked("ask('x', 'feed', {}, { poll: true })");
+    const more = await p.asked(() => r.reply({ n: 1, ...saidOf('missing', { why: OFF, code: 'older', again: 60 }) }));
+    for (const x of more.filter((x) => x.path === '/api/both')) { n++; await x.reply({ ...PAIR, can: false, version: '1.19.0' }); }
+  }
+  assert.equal(n, 1);
+});
+
+test('more than one chart of queries can be asked for at the same time', async () => {
+  const p = await pairOfPages();
+  p.run("bothTab('usage')");
+  p.$('uqBody').innerHTML = ['a', 'b'].map((u) => `<div data-asked="{&quot;user&quot;:&quot;${u}&quot;,&quot;hours&quot;:24}"></div>`).join('');
+  const two = await p.asked("askedFill($('uqBody'))");
+  assert.deepEqual(two.map((r) => [r.path, JSON.parse(r.body).q.user]), [['/api/both/usage-one', 'a'], ['/api/both/usage-one', 'b']]);
+  /* A box of a panel that is not open waits for it. */
+  assert.deepEqual((await p.asked("bothTab('logs'); $('uqBody').querySelectorAll('[data-asked]').forEach((el) => { el.askedOf = ''; }); askedFill(document)"))
+    .filter((r) => r.path === '/api/both/usage-one'), []);
+  const back = await p.asked("bothTab('usage')");
+  assert.equal(back.filter((r) => r.path === '/api/both/usage-one').length, 2);
+});
+
+test('a long name gives way in the row of a sum, the button of the shares stays', () => {
+  const p = openPage();
+  p.run("LANG = 'en'; BOTH = { here: 'ALPHA' }");
+  const by = "{ by: [{ server: 'ALPHA', n: 1 }, { server: 'BRAVO', n: 2 }] }";
+  assert.match(p.run(`srvFirst(${by}, '<i>x</i>', 'k')`), /^<td class="who-td"><div><i>x<\/i> <button [^>]*srv-fold" dir="ltr"[^]*<\/button><\/div><\/td>$/);
+  /* Of one server: as it was. */
+  assert.equal(p.run("srvFirst({}, '<i>x</i>', 'k')"), '<td><i>x</i></td>');
+  p.run("LANG = 'fa'");
+  assert.match(p.run(`srvFold(${by}, 'k')`), /srv-fold" dir="rtl"/);
+});
+
+test('the heading of the pings says from where, and the names of the servers are not cut by a unit', async () => {
+  const p = await pairOfPages();
+  p.document.body.innerHTML += '<i id="w" data-i18n="pg.sub" data-bo-word="pings"></i>';
+  p.run('drawBoth()');
+  assert.equal(p.$('w').textContent, 'ping from each server');
+  p.run("OV_ERROR = ''; OV_AT = Date.now() / 1000; OV = { now: { net: { n: null, by: [{ server: 'ALPHA', n: 29.4e6 }, { server: 'BRAVO', n: 37.6e6 }] } } }");
+  const net = p.run('ovNumbers()').at(-1);
+  assert.equal(net[1], 'Network now · Mb/s');
+  assert.ok(!net[4].includes('Mb/s') && net[4].includes('BRAVO'));
+  p.run('BOTH_WANT = false; drawBoth()');
+  assert.equal(p.$('w').textContent, 'ping from this server');
 });

@@ -608,6 +608,12 @@ root on the box. Everything below follows from that.
   Nothing is asked while nothing changes, but one short question every ten minutes, and it all runs in
   a thread of its own. The domain list is not in it: that costs a restart, so
   a person presses a button.
+- **Both servers in one view** (since 1.20.0, `both/`): the other dashboard is asked at the moment somebody
+  looks, and nothing of it is stored. Each question is read in two steps, *read* (the numbers behind an answer, on each server) and
+  *join* (today's answer from the numbers of any number of servers). Both sides run the same code, and a page of one server is a join
+  of one. `ask.py` asks one server, `together.py` and `parts/` put together, and neither knows of pages. Who looks
+  at the same thing at the same time shares one question. On the answering side there is one lane for
+  heavy questions, a time limit for each, and an answer that nobody asks further for ends after some seconds.
 - **DNS first**: the service is in the kernel's idle class (`CPUWeight=idle`):
   a small weight still let a query wait milliseconds behind the dashboard.
   Besides, `/api/v1` keeps its answers for a short time, limits each token and

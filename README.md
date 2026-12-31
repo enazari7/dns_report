@@ -713,6 +713,8 @@ hand on one of them shows as a problem (since 1.9.6).
 
 Since 1.19.0 the two can also have the same **settings**: groups, accounts, decisions, game
 tests, Telegram, the user system and limits, each if you tick it in **Same on both servers**.
+Since 1.20.0 either dashboard can show **both servers in one view**: Overview, Traffic, Logs and
+Problems, with the numbers of the two put together. The other server is asked at the moment somebody looks.
 The domain list never goes over by itself: **Domains** says when the two differ and has a
 button for it. The older dashboard of the two can be updated from the newer one.
 All of it is in [docs/FLEET.md](docs/FLEET.md#the-same-settings-on-both).

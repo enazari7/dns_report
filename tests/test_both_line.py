@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import concurrent.futures
 import contextvars
+import ipaddress
 import json
 import re
 import threading
@@ -25,6 +26,7 @@ from smartdns_dash.both.questions import (
     Question,
 )
 from smartdns_dash.i18n import M
+from smartdns_dash.ipnames.table import Times
 from smartdns_dash.sources.peer import PeerError
 from twins import (
     IPS,
@@ -379,7 +381,8 @@ def both_get(two, q: Question) -> None:
         book(side)[q.name] = q
 
 
-def test_a_piece_that_got_lost_is_fetched_again(busy, line):
+def test_a_piece_that_got_lost_is_fetched_again(busy, line, monkeypatch):
+    monkeypatch.setattr(answer, "AHEAD", 4)
     both_get(busy, Question("many", many, numbers))
     lost = []
 
@@ -547,15 +550,47 @@ def test_what_one_has_not_heard_yet_is_no_contradiction():
         def __init__(self, rows):
             self.table = self
             self.its = rows
+            self.times = Times
 
-        def between(self, t0, t1):
-            from smartdns_dash.ipnames.table import Times
-            return {ip: Times([r for r in rows if r[0] <= t1])
-                    for ip, rows in self.its.items()}
+        def each(self, t0, t1):
+            for ip, rows in self.its.items():
+                for r in rows:
+                    if r[0] <= t1:
+                        yield ipaddress.ip_address(ip).packed, *r
     upto = now - 120                            # as far as both have heard
-    mine, theirs = (agree.rows(Known(x), now - 3600, now, upto)
+    all_ = range(agree.SHARES)
+    mine, theirs = (agree.rows(Known(x), now - 3600, now, upto, all_)
                     for x in (a, b))
-    assert agree.sums(mine) == agree.sums(theirs)
+    assert mine == theirs
+    sums = [agree.sums(Known(x), now - 3600, now, upto) for x in (a, b)]
+    assert sums[0] == sums[1] and len(set(sums[0])) == 2
+    # Later they differ, in one share.
+    late = [agree.sums(Known(x), now - 3600, now, now) for x in (a, b)]
+    assert sum(x != y for x, y in zip(*late, strict=True)) == 1
+
+
+def test_the_names_are_compared_once_for_a_while(three, monkeypatch):
+    """And what they differ in counts only for its own time."""
+    ip, now = "198.51.100.30", int(three.now)
+    for side, who in ((three.a, "ali"), (three.b, "sara")):
+        named(side, [(ip, who, now - 5 * 3600, now - 4 * 3600),
+                     (ip, "omid", now - 4 * 3600, None)], three.now)
+    other, asked = three.a.app.state.both.other, []
+    real = other._send
+    monkeypatch.setattr(other, "_send", lambda what, *a, **k: (
+        asked.append(what["do"]), real(what, *a, **k))[1])
+
+    def of(t0, t1):
+        return other._agree(three.a.state.names, "operator", "admin",
+                            (t0, t1), lambda: False)
+    here, there = of(now - 6 * 3600, now)
+    assert here[ip][0][2] == "sara" and there[ip][0][2] == "ali"
+    assert asked == ["names", "names"]
+    assert of(now - 6 * 3600, now + 60) == (here, there)
+    assert of(now - 1800, now) == ({}, {})      # omid's, for both of them
+    assert len(asked) == 2
+    assert of(now - 86400, now)[0]              # longer than what was asked
+    assert len(asked) == 4
 
 
 def test_groups_are_counted_by_the_list_of_the_page(busy):

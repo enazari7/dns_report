@@ -662,7 +662,10 @@ connection ([SECURITY.md](../SECURITY.md#both-servers-in-one-view)).
 ### `GET /api/both` — account
 
 Can it be, and how is the other one? Asks nobody. `{paired, can, here, there, version,
-min_version, clocks, how}`; `how`: `{name, me, ok_at, since, why}`.
+min_version, looking, clocks, how}`; `how`: `{name, ok_at, since, why, updating, list_same, same, parts}`: when it answered
+last, or since when it does not and why, whether the domain lists are the same, and how many of the `parts` of "Same on both
+servers" are the same (null if nothing is ticked). While somebody has the page open, the other server is asked for its version at most
+every five minutes; `looking` is true while that runs.
 
 ### `POST /api/both/{name}` — account, CSRF
 

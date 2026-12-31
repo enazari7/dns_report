@@ -15,7 +15,9 @@ def number(value: object, usual: float, least: float, most: float) -> float:
     """Of a body: a number in these limits, or the usual one."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return usual
-    return max(least, min(float(value), most)) if value == value else usual
+    if value != value:
+        return usual
+    return float(max(least, min(value, most)))      # an int of any length
 
 
 def text(value: object, most: int = 253) -> str:

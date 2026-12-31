@@ -30,10 +30,17 @@ const ASKED_ONE_MS = 120000;
 
 const askedBox = (who, hours) => `<div class="asked" data-keep data-asked="${esc(JSON.stringify({ ...who, hours }))}"></div>`;
 
-/** Fill each askedBox() in `root` that is not filled. */
+/* With "Both" each box has a place of its own: more than one can be there. */
+const askedSlot = (key) => `asked ${key}`;
+const ASKED_BOXES = new Map();      // slot -> the box, to know when it is gone
+/** Fill each askedBox() in `root` that is not filled. With "Both" those of
+ *  another panel wait until that one is open. */
 function askedFill(root) {
+  ASKED_BOXES.forEach((el, slot) => { if (!el.isConnected || askedSlot(el.dataset.asked) !== slot) { ASKED_BOXES.delete(slot); bothDrop(slot); } });
   root.querySelectorAll('[data-asked]').forEach((el) => {
     if (el.askedOf === el.dataset.asked) return;
+    el.askedTab ||= BOTH_TAB;
+    if (bothOn() && el.askedTab !== BOTH_TAB) return;
     el.askedOf = el.dataset.asked;
     askedLoad(el, el.dataset.asked);
   });
@@ -45,7 +52,8 @@ async function askedLoad(el, key) {
   if (!one || Date.now() - one.at > ASKED_ONE_MS) {
     el.innerHTML = stateHtml('loading', '', 4);
     try {
-      const got = both ? await bothRead('asked', 'usage-one', JSON.parse(key), { word: () => askWord('title'), soon: (part) => askedShow(el, key, { got: part }) })
+      if (both) ASKED_BOXES.set(askedSlot(key), el);
+      const got = both ? await bothRead(askedSlot(key), 'usage-one', JSON.parse(key), { word: () => askWord('title'), soon: (part) => askedShow(el, key, { got: part }) })
         : await api('/api/usage/one', { method: 'POST', body: JSON.parse(key) });
       /* A half is not kept: the other one may be there the next time. */
       one = { at: both && got.both.state !== 'both' ? 0 : Date.now(), got };
@@ -59,6 +67,7 @@ document.addEventListener('sd:both', () => {
   document.querySelectorAll('[data-asked]').forEach((el) => { el.askedOf = ''; });
   askedFill(document);
 });
+document.addEventListener('sd:both-tab', () => { if (bothOn()) askedFill(document); });
 
 function askedShow(el, key, one) {
   if (el.dataset.asked !== key) return;

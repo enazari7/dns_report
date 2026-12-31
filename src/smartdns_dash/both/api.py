@@ -146,7 +146,8 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
         if q.file is None:
             raise HTTPException(404, "no such file")
         try:
-            title, text, said = await both.file(q, wanted, who)
+            title, text, said = await both.file(
+                q, wanted, who, request.is_disconnected)
         except NotAnswered as exc:
             raise HTTPException(403 if exc.code == "role" else 409, exc.msg
                                 ) from None

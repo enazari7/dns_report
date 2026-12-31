@@ -83,7 +83,7 @@ function drawGame() {
         srvRows(r, `gm ${r.sni}`, (x) => `<td class="num">${esc(t('ov.failedOf', { p: x.problems, c: x.conns }))}</td>`)}`).join('') + more(GM.names_more, 2)
       || emptyRow(2, t('gm.noFail', { m: OV.window_minutes }))}</tbody></table></div>
     <div><h4>${whoFirst() ? t('gm.usersHit') : t('gm.addressesHit')}</h4><table class="t"><tbody>${GM.clients.map((r) => `<tr data-row-id="${esc(r.client_ip)}">
-      <td>${ipCell(r.client_ip, Math.floor(GM.ts) - 60 * OV.window_minutes, Math.floor(GM.ts))}${srvFold(r, `gc ${r.client_ip}`)}</td>
+      ${srvFirst(r, ipCell(r.client_ip, Math.floor(GM.ts) - 60 * OV.window_minutes, Math.floor(GM.ts)), `gc ${r.client_ip}`)}
       <td class="num">${esc(t('gm.failedN', { n: r.problems }))}</td></tr>${
         srvRows(r, `gc ${r.client_ip}`, (x) => `<td class="num">${esc(t('gm.failedN', { n: x.problems }))}</td>`)}`).join('') + more(GM.clients_more, 2)
       || emptyRow(2, t('gm.nobody'))}</tbody></table></div>

@@ -51,12 +51,15 @@ const BOTH_STR = {
   netOf: ['The larger of received and sent, over all network cards of each server.', 'بزرگ‌ترِ دریافت و ارسال، روی همهٔ کارت‌های شبکهٔ هر سرور.'],
   nobody: ['They used one of the two servers in the last 24 hours, and the system with the users says nothing of them.',
     'در ۲۴ ساعت اخیر از یکی از دو سرور استفاده کرده‌اند و سیستم کاربران چیزی دربارهٔ آن‌ها نمی‌گوید.'],
+  pings: ['ping from each server', 'پینگ از هر سرور'],
   downs: ['Biggest downloads through both servers', 'بزرگ‌ترین دانلودها از هر دو سرور'],
   worse: ['The worse of the two.', 'بدترِ هر دو.'],
   planned: ['Planned work until %t: %r', 'کار برنامه‌ریزی‌شده تا %t: %r'],
   partNames: ['Not all of %b\'s list: %e', 'فهرست %b کامل نیست: %e'],
   upAt: ['answered %s ago', '%s پیش جواب داد'],
   notUp: ['does not answer: %w', 'جواب نمی‌دهد: %w'],
+  gone: ['does not answer', 'جواب نمی‌دهد'],
+  asking: ['asked, nothing here yet', 'پرسیده شد، هنوز چیزی نرسیده'],
   noWord: ['not asked yet', 'هنوز پرسیده نشده'],
   updating: ['is being updated', 'در حال به‌روزرسانی است'],
   version: ['version %v', 'نسخهٔ %v'],
@@ -130,16 +133,19 @@ const bothPost = (name, body, more = '') => api(`/api/both/${name}${more}`, { me
  *  `tab`: only while that panel is open; `word`: what the slot is called where
  *  a page has several; `press`: a click on the page's own button was the yes
  *  to something that takes a while; `poll`: it is asked again by itself, and
- *  there is nothing to cancel. */
-async function bothRead(slot, name, q, { soon = () => {}, tick = () => {}, tab = BOTH_TAB, word = '', press = false, poll = false } = {}) {
+ *  there is nothing to cancel; `ends`: whoever waits is told when it is given
+ *  up. An older sum is left on the page while a new one is on its way, but
+ *  only where the page still shows it: with `poll`, or if `soon.keeps`. */
+async function bothRead(slot, name, q, { soon = () => {}, tick = () => {}, tab = BOTH_TAB, word = '', press = false, poll = false, ends = false } = {}) {
   const key = JSON.stringify([name, q]), was = BOTH_SLOTS.get(slot), same = !!was && was.key === key;
   if (was && was.busy && !same) bothGiveUp(was);
   if (same && was.yes) press = true;
+  const keeps = same && (poll || !!soon.keeps);
   const s = { slot, key, tab, word, name, press, poll, busy: true, sent: q, since: same && was.busy ? was.since : Date.now(),
-    shown: same ? was.shown : '', said: same ? was.said : null, sum: same ? was.sum : null, sumAt: same ? was.sumAt : 0, stopped: false };
+    shown: keeps ? was.shown : '', said: keeps ? was.said : null, sum: keeps && was.shown === 'both' ? was.sum : null, sumAt: keeps ? was.sumAt : 0, stopped: false };
   BOTH_SLOTS.set(slot, s);
   const mine = () => BOTH_SLOTS.get(slot) === s;
-  const never = () => new Promise(() => {});
+  const never = () => (ends ? Promise.reject(askError(bothWord('gaveUp'))) : new Promise(() => {}));
   let wait = false, last = null, tries = 0;
   try {
     for (;;) {
@@ -154,7 +160,7 @@ async function bothRead(slot, name, q, { soon = () => {}, tick = () => {}, tab =
       if (said.own) last = got; else tick(said.progress);
       if (s.stopped) {
         if (!last) throw askError(bothWord('gaveUp'));
-        s.shown = 'stopped';
+        if (s.sum) last = s.sum; else s.shown = 'stopped';
         break;
       }
       if (said.state === 'both') {
@@ -167,7 +173,7 @@ async function bothRead(slot, name, q, { soon = () => {}, tick = () => {}, tab =
          down to a half and up again each time. */
       const sum = s.sum && (said.state === 'coming' || said.state === 'press');
       if (sum) last = s.sum;
-      else if (said.own) s.shown = said.state;
+      else if (said.own) Object.assign(s, { shown: said.state, sum: null });
       /* It has too much to do: that is over in a moment. */
       const busy = said.code === 'busy' && tries++ < 10;
       if (said.state !== 'coming' && last && !busy) break;
@@ -181,17 +187,19 @@ async function bothRead(slot, name, q, { soon = () => {}, tick = () => {}, tab =
   } catch (e) {
     if (!mine()) return never();
     s.busy = false;
-    if (s.stopped && last) {
-      s.shown = 'stopped';
-      drawBoth();
-      return last;
+    /* A sum that is there stays one. Otherwise there is a half on the page, or
+       this server's rows that came by another way: that is said. */
+    if (s.shown !== 'both') {
+      const cancelled = s.stopped && last;
+      s.shown = cancelled ? 'stopped' : 'missing';
+      if (!cancelled) s.said = { ...s.said, state: 'missing', code: 'page', why: { en: e.message, fa: e.message }, since: null, again: 0 };
     }
-    BOTH_SLOTS.delete(slot);
     drawBoth();
+    if (last && last !== s.sum) return last;
     throw e;
   }
   s.busy = false;
-  if (s.said && s.said.code === 'older') loadBoth();
+  if (s.said && s.said.code === 'older') { if (BOTH && BOTH.can) loadBoth(); }
   /* The line that says how the pair is has not heard of it yet. */
   else if (BOTH && BOTH.how && !BOTH.how.why === (s.shown === 'missing') && ['missing', 'both'].includes(s.shown) && Date.now() - BOTH_AT > 5000) loadBoth();
   drawBoth();
@@ -239,13 +247,14 @@ function bothBack(s) {
 const bothTell = (why) => document.dispatchEvent(new CustomEvent('sd:both', { detail: why }));
 
 let BOTH_AT = 0;
+let BOTH_SOON = 0;
 async function loadBoth() {
   BOTH_AT = Date.now();
   let got;
   try { got = await api('/api/both'); } catch (e) { return; }
   const was = BOTH, on = bothOn();
   BOTH = got;
-  if (got.looking) setTimeout(loadBoth, 6000);
+  if (got.looking && !BOTH_SOON) BOTH_SOON = setTimeout(() => { BOTH_SOON = 0; if (!document.hidden) loadBoth(); }, 6000);
   if (on !== bothOn()) { bothClear(); bothTell('choice'); }
   else if (!was || JSON.stringify(was) !== JSON.stringify(got)) document.dispatchEvent(new CustomEvent('sd:pair'));
   bothUrl();
@@ -291,6 +300,8 @@ function drawBothSeg() {
 
 /** A text of a system ends without a full stop. */
 const bothFull = (s) => s && s.replace(/([^.!?؟…:])$/, '$1.');
+/** Is there something to cancel? Not what comes and goes by itself. */
+const bothStops = (s) => !s.poll || s.press;
 /** What is said of one state of one or more slots. */
 function bothSaid(state, all) {
   const n = { a: nameHtml(hereName()), b: nameHtml(thereName()) }, s = all[0], d = s.said || {};
@@ -300,7 +311,7 @@ function bothSaid(state, all) {
   if (state === 'coming') {
     const p = (d.progress || {}).there, long = Date.now() - Math.min(...all.map((x) => x.since)) >= BOTH_LONG_MS;
     return { level: 'info', html: `${of}<strong>${bothWord('coming', n)}</strong> ${bothWord('until', n)}${p && p[1] > 1 ? ` <span class="meta">${bothWord('part', { d: p[0], n: p[1] })}</span>` : ''}${
-      long && !all.every((x) => x.poll) ? button('stop', 'stop', 'link') : ''}` };
+      long && all.some(bothStops) ? button('stop', 'stop', 'link') : ''}` };
   }
   if (state === 'press') return { level: 'info', html: `${of}<strong>${bothWord('onlyNow', n)}</strong> ${bothWord('dear', n)}${button('press', 'press')}` };
   if (state === 'stopped') return { level: 'info', html: `${of}<strong>${bothWord('stopped', n)}</strong> ${bothWord('onlyNow', n)}${button('press', 'press')}` };
@@ -321,7 +332,8 @@ function bothNotes(all) {
   return out;
 }
 /** The slots of the open panel that have something on the page. */
-const bothHere = () => [...BOTH_SLOTS.values()].filter((s) => s.shown && (s.tab === BOTH_TAB || (!s.tab && BOTH_TAB === 'overview')));
+const bothOpen = () => [...BOTH_SLOTS.values()].filter((s) => s.tab === BOTH_TAB || (!s.tab && BOTH_TAB === 'overview'));
+const bothHere = () => bothOpen().filter((s) => s.shown);
 
 function bothLineHtml() {
   if (!bothOn()) return ['', ''];
@@ -329,8 +341,10 @@ function bothLineHtml() {
   const all = bothHere(), sums = all.filter((s) => s.shown === 'both');
   const head = `<strong>${bothWord('shown')}</strong> ${nameHtml(hereName())} + ${nameHtml(thereName())}`;
   const parts = ['missing', 'press', 'stopped', 'coming'].map((st) => [st, all.filter((s) => s.shown === st)]).filter(([, of]) => of.length).map(([st, of]) => bothSaid(st, of));
-  const level = parts.some((p) => p.level === 'warn') ? 'warn' : parts.length ? 'info' : 'ok';
-  const rows = [...(sums.length || !all.length ? [head] : []), ...parts.map((p) => p.html)];
+  /* Nothing has come yet: nothing on the page is a sum so far. */
+  const first = !all.length && bothOpen().length > 0;
+  const level = parts.some((p) => p.level === 'warn') ? 'warn' : parts.length || first ? 'info' : 'ok';
+  const rows = [...(first ? [`${head} <span class="meta">${bothWord('asking')}</span>`] : sums.length || !all.length ? [head] : []), ...parts.map((p) => p.html)];
   return [level, rows.map((r) => `<div>${r}</div>`).join('') + bothNotes(sums).map((x) => `<div class="meta">${x}</div>`).join('')];
 }
 function drawBoth() {
@@ -363,7 +377,7 @@ function drawBoth() {
 async function bothDo(what) {
   const all = bothHere();
   if (what === 'stop') {
-    all.filter((s) => !s.poll).forEach(bothStop);
+    all.filter(bothStops).forEach(bothStop);
     return;
   }
   if (what === 'press') {
@@ -379,7 +393,11 @@ document.addEventListener('click', (e) => {
   const b = e.target.closest && e.target.closest('[data-bo], [data-bo-do]');
   if (!b) return;
   if (b.dataset.bo) bothChoose(b.dataset.bo === '1');
-  else { b.disabled = true; bothDo(b.dataset.boDo); }
+  else {
+    b.disabled = true;
+    /* If the line says the same after that, it is drawn anew, with the button. */
+    bothDo(b.dataset.boDo).finally(() => { const box = bothEl('bothLine'); if (box) box.drawnAs = null; drawBoth(); });
+  }
 });
 /** The open panel. `only`: its name, if it shows this server alone. */
 function bothTab(tab, only = '') {
@@ -396,7 +414,7 @@ function bothTab(tab, only = '') {
 function pairLine(go = (place, words) => esc(words)) {
   if (!BOTH || !BOTH.paired || !BOTH.how) return '';
   const h = BOTH.how, out = [], ago = h.ok_at ? whoNow() - h.ok_at : null;
-  out.push(h.updating ? esc(bothWord('updating')) : h.why ? `<span class="warn-text">${esc(bothWord('notUp', { w: msg(h.why) }))}</span>`
+  out.push(h.updating ? esc(bothWord('updating')) : h.why ? `<span class="warn-text">${esc(bothOn() && BOTH.can ? bothWord('gone') : bothWord('notUp', { w: msg(h.why) }))}</span>`
     : ago === null ? esc(bothWord('noWord')) : esc(bothWord('upAt', { s: span(Math.max(0, ago)) })));
   if (BOTH.version) out.push(esc(bothWord('version', { v: ltr(BOTH.version) })) + (BOTH.can ? '' : ` (${esc(bothWord('tooOld', { v: ltr(BOTH.min_version) }))})`));
   if (h.parts !== undefined) out.push(go('pair', !h.parts ? bothWord('sameOff') : h.same === h.parts ? bothWord('sameAll') : bothWord('sameNot', { n: h.parts - h.same })));
@@ -409,9 +427,11 @@ function pairLine(go = (place, words) => esc(words)) {
  *  server, or says which one has all of it. It is opened and closed as a
  *  user's addresses are (names.js). */
 const srvFold = (r, key, tight = false) => (!r.by || !r.by.length ? '' : r.by.length === 1 ? ` ${srvTag(r.by[0])}`
-  : ` <button type="button" class="who-fold srv-fold" data-who-open="${esc(`${key} srv`)}" aria-expanded="${
+  : ` <button type="button" class="who-fold srv-fold" dir="${LANG === 'fa' ? 'rtl' : 'ltr'}" data-who-open="${esc(`${key} srv`)}" aria-expanded="${
     WHO_OPEN.has(`${key} srv`)}" title="${esc(bothWord('shareOf'))}"${tight ? ` aria-label="${esc(bothWord('shareOf'))}"` : ''}>${
     tight ? num(r.by.length) : esc(bothWord('servers', { n: r.by.length }))}</button>`);
+/** The first cell of such a row: a long name gives way, the button stays. */
+const srvFirst = (r, name, key) => (r.by && r.by.length ? `<td class="who-td"><div>${name}${srvFold(r, key)}</div></td>` : `<td>${name}</td>`);
 /** And the lines that it opens. `cells(share)`: those after the first; `cls`:
  *  for the first. */
 const srvRows = (r, key, cells, cls = '') => (!r.by || r.by.length < 2 ? '' : r.by.map((x) =>
@@ -422,12 +442,12 @@ const bySaid = (r, say) => (r && r.by && r.by.length ? `${bothWord('shareOf')}: 
 /** A file with what both have. Returns what is to be said about it. */
 async function bothFile(slot, name, q, file) {
   let said;
+  const reads = bothRead(slot, name, q, { press: true, ends: true }), s = BOTH_SLOTS.get(slot);
   try {
-    said = (await bothRead(slot, name, q, { press: true })).both;
-    const s = BOTH_SLOTS.get(slot);
+    said = (await reads).both;
     if (s.shown === 'stopped') throw askError(bothWord('gaveUp'));
     await saveFile(await api(`/api/both/${name}/file`, { method: 'POST', raw: true, body: { q: s.sent } }), file);
-  } finally { bothDrop(slot); }
+  } finally { if (BOTH_SLOTS.get(slot) === s) bothDrop(slot); }
   return said.state === 'both' ? '' : `${bothWord('missing', { b: ltr(thereName()) })} ${msg(said.why)} ${bothWord('onlyNow', { a: ltr(hereName()) })}`;
 }
 

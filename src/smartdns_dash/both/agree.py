@@ -14,12 +14,14 @@ code that asks "whose was it" says "not certain" by itself (ipnames/table.py).
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import ipaddress
 import json
+import sqlite3
 import zlib
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 
 from ..ipnames import table
 from ..ipnames.source import Names
@@ -30,33 +32,41 @@ Row = tuple[int, "int | None", str]
 Rows = dict[str, list[Row]]
 
 
-def _share(ip: str) -> int:
-    return zlib.crc32(ip.encode()) % SHARES
+def _share(ip: bytes) -> int:
+    return zlib.crc32(ip) % SHARES
+
+
+def _as_of(names: Names, t0: int, t1: int, upto: int
+           ) -> Iterator[tuple[bytes, int, int | None, str]]:
+    """What is known here of the time, as it was at `upto`, up to when both
+    have heard of every change."""
+    with contextlib.suppress(sqlite3.Error):
+        for ip, a, b, user in names.table.each(t0, min(t1, upto)):
+            if a <= upto:
+                yield ip, a, None if b is None or b > upto else b, user
 
 
 def rows(names: Names, t0: int, t1: int, upto: int,
-         only: Iterable[int] | None = None) -> Rows:
-    """What is known here of the time, as it was at `upto`, up to when both
-    have heard of every change."""
-    wanted = None if only is None else set(only)
-    out: Rows = {}
-    for ip, times in names.table.between(t0, min(t1, upto)).items():
-        if wanted is not None and _share(ip) not in wanted:
-            continue
-        got = [(a, None if b is None or b > upto else b, user)
-               for a, b, user in times.rows if a <= upto]
-        if got:
-            out[ip] = got
-    return out
+         only: Iterable[int]) -> Rows:
+    """The rows of these shares of the addresses."""
+    wanted = set(only)
+    out: dict[bytes, list[Row]] = {}
+    for ip, a, b, user in _as_of(names, t0, t1, upto):
+        if _share(ip) in wanted:
+            out.setdefault(ip, []).append((a, b, user))
+    return {str(ipaddress.ip_address(ip)): names.table.times(its).rows
+            for ip, its in out.items()}
 
 
-def sums(of: Rows) -> list[str]:
-    each: list[list[str]] = [[] for _ in range(SHARES)]
-    for ip, its in of.items():
-        each[_share(ip)].append(json.dumps([ip, sorted(
-            its, key=lambda r: (r[0], r[1] or table.FOR_EVER, r[2]))]))
-    return [hashlib.sha256("\n".join(sorted(e)).encode()).hexdigest()[:16]
-            if e else "" for e in each]
+def sums(names: Names, t0: int, t1: int, upto: int) -> list[str]:
+    """Of each share one number: the same rows come to the same, in whatever
+    order. Nothing is kept: it is a look at every address."""
+    each = [0] * SHARES
+    for ip, a, b, user in _as_of(names, t0, t1, upto):
+        each[_share(ip)] += int.from_bytes(hashlib.blake2b(
+            b"%b %d %d %b" % (ip, a, -1 if b is None else b, user.encode()),
+            digest_size=8).digest(), "big")
+    return [f"{n % 2**64:x}" for n in each]
 
 
 def _apart(a: Row, b: Row) -> bool:
@@ -78,6 +88,13 @@ def disputed(mine: Rows, theirs: Rows) -> tuple[Rows, Rows]:
                 _apart(x, y) for x in others for y in a):
             add_here[ip], add_there[ip] = others, ours
     return add_here, add_there
+
+
+def within(of: Rows, t0: int, t1: int) -> Rows:
+    """What of it is of that time."""
+    out = {ip: [r for r in its if r[0] <= t1 and (r[1] is None or r[1] >= t0)]
+           for ip, its in of.items()}
+    return {ip: its for ip, its in out.items() if its}
 
 
 def read_rows(said: object) -> Rows:
@@ -113,13 +130,13 @@ class _Table(table.Table):
         return [*super()._known(db, ip, t0, t1), *self._more(
             str(ipaddress.ip_address(ip)), t0, t1)]
 
-    def between(self, t0, t1):
-        got = super().between(t0, t1)
+    def each(self, t0, t1, of=None):
+        yield from super().each(t0, t1, of)
         for ip in self.also:
-            if more := self._more(ip, t0, t1):
-                got[ip] = self.times([*(got[ip].rows if ip in got else ()),
-                                      *more])
-        return got
+            as_bytes = table.packed(ip)
+            if of is None or as_bytes in of:
+                for row in self._more(ip, t0, t1):
+                    yield as_bytes, *row
 
     def now(self, since):
         owners, users, addresses = super().now(since)

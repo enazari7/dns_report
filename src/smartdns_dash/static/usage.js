@@ -206,7 +206,7 @@ function drawNobodys() {
   if (!d) { if (UU_NONE_ERROR) patch($('uuNone'), stateHtml('error', UU_NONE_ERROR)); return; }
   patch($('uuNone'), !d.found ? quietHtml('ok', t('uu.allKnown')) : `<p>${esc(t('uu.noneSum', { n: d.found, q: d.n, p: d.all ? pct(d.n / d.all) : pct(0) }))}</p>
     <div class="scroll short"><table class="t"><thead><tr><th>${t('col.client')}</th><th class="num">${t('uq.n')}</th><th class="num">${t('uq.hour')}</th></tr></thead><tbody>
-    ${d.rows.map((r) => `<tr data-row-id="${esc(r.client_ip)}"><td>${whoIp(r.client_ip)}${srvFold(r, `uu ${r.client_ip}`)}</td><td class="num">${num(r.n)}</td><td class="num">${num(r.hour)}</td></tr>${
+    ${d.rows.map((r) => `<tr data-row-id="${esc(r.client_ip)}">${srvFirst(r, whoIp(r.client_ip), `uu ${r.client_ip}`)}<td class="num">${num(r.n)}</td><td class="num">${num(r.hour)}</td></tr>${
       srvRows(r, `uu ${r.client_ip}`, (x) => `<td class="num">${num(x.n)}</td><td></td>`)}`).join('')}
     ${d.found > d.rows.length ? `<tr><td colspan="3" class="meta">${esc(t('gm.andMore', { n: d.found - d.rows.length }))}</td></tr>` : ''}</tbody></table></div>`);
 }

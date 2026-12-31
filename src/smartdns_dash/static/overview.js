@@ -115,7 +115,7 @@ function ovFailing() {
 /** When a finding began, if alerting recorded it: here, this server's. */
 function ovSince({ id, server }) {
   if (server && server !== hereName()) return '';
-  const ev = ((EVENTS && EVENTS.open) || []).find((e) => e.fingerprint === id);
+  const ev = ownEvents(EVENTS && EVENTS.open).find((e) => e.fingerprint === id);
   return ev ? t('events.since', { d: dur(ev.started_at) }) : '';
 }
 
@@ -207,8 +207,8 @@ function ovNumbers() {
         : d && d.cached != null ? t('nm.cached', { p: pct(d.cached) }) : '',
       [!now || !d ? t('nm.dnsNone') : d.of === 'unbound' ? t('nm.dnsUnbound') : t('nm.dnsAnswers'), d && d.cached != null ? t('nm.cachedHelp') : ''].filter(Boolean).join(' ')
         + both(d, 'aboutSum', (x) => (x.n == null ? '—' : num(x.n))), d],
-    speeds ? ['health', t('nm.net'), `<span class="num-two">${speeds.map((v) => `<span>${v}</span>`).join('<i>|</i>')}</span>`, '',
-      `${n.by.map((x) => ltr(x.server)).join(' | ')} · ${t('nm.unit')}`, bothWord('netOf') + both(n, 'apart', (x) => (x.n == null ? '—' : mbits(x.n)))]
+    speeds ? ['health', `${t('nm.net')} · ${t('nm.unit')}`, `<span class="num-two">${speeds.map((v) => `<span>${v}</span>`).join('<i>|</i>')}</span>`, '',
+      n.by.map((x) => ltr(x.server)).join(' | '), bothWord('netOf') + both(n, 'apart', (x) => (x.n == null ? '—' : mbits(x.n)))]
       : ['health', t('nm.net'), n && n.n != null ? `${mbits(n.n)} <span class="num-unit">${esc(t('nm.unit'))}</span>` : wait, '',
       n && n.peak ? t('nm.peak', { v: mbits(n.peak) }) : '', t('nm.netHelp')],
   ];
@@ -653,6 +653,7 @@ document.addEventListener('sd:both', (e) => {
   if (e.detail === 'choice') {
     /* Not one number of the other choice under this one. */
     OV = OV_TRAFFIC = null;
+    asking('overview-traffic');
     Object.keys(SIDE).forEach((k) => { SIDE[k] = null; });
     drawAll();
     drawPing();
