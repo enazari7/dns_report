@@ -9,9 +9,12 @@ All notable changes to this project. Format loosely follows
 Both servers in one view. How it works is in [docs/FLEET.md](docs/FLEET.md#both-servers-in-one-view), who may see what in
 [SECURITY.md](SECURITY.md#both-servers-in-one-view).
 
-**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`. Nothing changes in the configuration of dnsdist, unbound or
-sniproxy, or in the domain list, and there is no new port. The choice appears when both servers of a pair run 1.20.0. One new key has a default:
-`accept_view` (yes) in `[peer]`. Going back to 1.19.0 works with the same files.
+**This release contains 1.19.0**, which was not released by itself: the same settings on both servers, updating the other dashboard from this one,
+and the tidy Telegram card. All of it is under [1.19.0](#1190) below, and new for whoever comes from 1.18.0.
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`; each of the two servers on its own this once. Nothing changes in the configuration of dnsdist, unbound or
+sniproxy, or in the domain list, and there is no new port. The choice appears when both servers of a pair run 1.20.0. Three new
+keys in `[peer]` have a default: `accept_view`, `accept_same` and `accept_updates` (yes). Going back to 1.18.0 works with the same files.
 
 ### Added
 - **"This server | Both servers"** beside the search box, on either dashboard. Overview, Live, By client, DNS queries, By group,
@@ -43,6 +46,8 @@ the two. Nobody on "Both servers": nothing, but one question for the version eve
 cost the other server hardly more than one.
 
 ## [1.19.0]
+
+Not released by itself: it came with 1.20.0.
 
 Two servers that know the same, and a tidy Telegram card. How it works is in
 [docs/FLEET.md](docs/FLEET.md#the-same-settings-on-both).
