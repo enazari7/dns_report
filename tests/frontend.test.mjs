@@ -8168,8 +8168,23 @@ test('the heading of the pings says from where, and the names of the servers are
   assert.equal(p.$('w').textContent, 'ping from each server');
   p.run("OV_ERROR = ''; OV_AT = Date.now() / 1000; OV = { now: { net: { n: null, by: [{ server: 'ALPHA', n: 29.4e6 }, { server: 'BRAVO', n: 37.6e6 }] } } }");
   const net = p.run('ovNumbers()').at(-1);
-  assert.equal(net[1], 'Network now · Mb/s');
+  assert.equal(net[1], 'Network · Mb/s');
   assert.ok(!net[4].includes('Mb/s') && net[4].includes('BRAVO'));
   p.run('BOTH_WANT = false; drawBoth()');
   assert.equal(p.$('w').textContent, 'ping from this server');
+});
+
+test('the speeds of both keep their numbers after a change from one server', async () => {
+  const p = await pairOfPages(false);
+  p.document.body.innerHTML += '<div id="ovNet"></div>';
+  const net = (n) => ({ ts: 1000, hours: 6, enabled: true, now: { ts: 1000, net_rx: n, net_tx: n }, peaks: {}, series: [{ ts: 900, net_rx: n, net_tx: n }] });
+  p.run(`showTab('overview'); NET = ${JSON.stringify(net(2e6))}; NET_AT = Date.now(); NET_ERROR = ''; drawNet()`);
+  const plot = p.$('ovNet').querySelector('.nt-plot');
+  assert.ok(plot);
+  p.run(`BOTH_WANT = true; SIDE.net = { server: 'BRAVO', here: false, hours: OV_HOURS, at: Date.now(), data: ${JSON.stringify(net(5e6))} }; drawNet()`);
+  const boxes = [...p.$('ovNet').querySelectorAll('.nt-one')];
+  assert.equal(boxes.length, 2);
+  /* The chart of before draws itself again into what was its place. */
+  assert.ok(!boxes.includes(plot), 'the place of the old chart is not the box of a server');
+  assert.ok(boxes.every((b) => b.querySelector('table.nt')));
 });

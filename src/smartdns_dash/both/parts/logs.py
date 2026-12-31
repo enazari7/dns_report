@@ -499,7 +499,6 @@ def _joined(ctx: Ctx, body: dict, parts: list[Part]) -> dict:
         for p in parts:
             raw.load(p.data["domain"])
         return {**out, "domain": q.domain, **raw.result(f, ctx.by_user),
-                "names_least": len(parts) > 1,
                 "counts_all": parts[0].data["counts_all"],
                 "archived": max(p.data["archived"] for p in parts),
                 "archive_read": body["archive"]}

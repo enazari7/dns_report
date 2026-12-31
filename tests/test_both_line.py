@@ -12,6 +12,7 @@ import json
 import re
 import threading
 import time
+import urllib.error
 
 import pytest
 
@@ -857,6 +858,30 @@ def heard(two) -> dict:
     got = the_pair(two.a)
     both._asking.submit(lambda: None).result(10)
     return got
+
+
+@pytest.mark.parametrize("raised, why", (
+    (ConnectionRefusedError(111, "Connection refused"), "Connection refused"),
+    (urllib.error.URLError(OSError(113, "No route to host")),
+     "No route to host"),
+    (ConnectionResetError(104, "Connection reset by peer"),
+     "Connection reset by peer"),
+    (TimeoutError(), "did not answer in 8 s")))
+def test_why_it_is_missing_does_not_say_where_it_is(busy, monkeypatch, raised,
+                                                    why):
+    """Every account reads that line, a viewer too."""
+    class Opener:
+        def open(self, *_a, **_k):
+            raise raised
+    monkeypatch.setattr(peerapi.urllib.request, "build_opener",
+                        lambda *_a: Opener())
+    with pytest.raises(peerapi.PeerError) as got:
+        peerapi._urllib("POST", "http://192.0.2.9:8099/api/peer/v1/both", {},
+                        b"", 8)
+    assert "192.0.2.9" in str(got.value)        # for the logs of the service
+    said = busy.a.app.state.both.other._why(got.value, 0.0, 8.0).msg
+    assert said["en"] == f"It cannot be reached: {why}"
+    assert why in said["fa"] and "192.0.2.9" not in said["fa"]
 
 
 def test_the_first_page_says_how_the_other_server_is(busy, line, monkeypatch):

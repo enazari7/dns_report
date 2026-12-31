@@ -278,7 +278,7 @@ def rows_of(text: str) -> tuple[list[str], list[dict]]:
 
 
 # What only an answer about two servers has.
-ADDED = {"by", "server", "here", "both", "names_least", "kept"}
+ADDED = {"by", "server", "here", "both", "kept"}
 # Of the moment in which it was asked.
 MOMENT = {"ts", "now", "t1"}
 

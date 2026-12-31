@@ -134,6 +134,7 @@
     'lg.ipsOf': ['Addresses that used it', 'آدرس‌هایی که استفاده کرده‌اند'],
     'lg.timeline': ['Addresses per hour', 'آدرس در هر ساعت'],
     'lg.timelineDay': ['Addresses per day', 'آدرس در هر روز'],
+    'lg.least': ['At least: each day and each server counts for itself', 'دست‌کم: هر روز و هر سرور جدا می‌شمارد'],
     'lg.subnames': ['Names under it', 'نام‌های زیرمجموعه'],
     'lg.nowIps': ['Busiest addresses today', 'شلوغ‌ترین آدرس‌های امروز'],
     'lg.nowNames': ['Most asked names today', 'پرتکرارترین نام‌های امروز'],
@@ -1145,7 +1146,7 @@
             <td>${ipOf(e.ip, e.first, Math.min(e.last + 59, Math.max(e.last, Math.floor(whoNow()))),
               `<button class="link mono" dir="ltr" data-lg-ip="${esc(e.ip)}">${esc(e.ip)}</button>`)}</td>${about(e)}</tr>`).join('')}</tbody></table></div></div>
         <div class="card"><h2>${t('lg.subnames')}</h2><div class="scroll"><table class="t"><tbody>
-          ${res.names.map((e) => `<tr><td class="name mono" dir="ltr">${esc(e.name)}</td><td class="num">${num(e.n)}</td><td class="num meta">${num(e.ips)} ${t('lg.ips')}</td></tr>`).join('')}
+          ${res.names.map((e) => `<tr><td class="name mono" dir="ltr">${esc(e.name)}</td><td class="num">${num(e.n)}</td><td class="num meta"${e.least ? ` title="${esc(t('lg.least'))}"` : ''}>${e.least ? '≥ ' : ''}${num(e.ips)} ${t('lg.ips')}</td></tr>`).join('')}
           </tbody></table></div></div></div>`);
     } else if (res.view === 'slice') {
       const T = res.totals;

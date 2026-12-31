@@ -1123,7 +1123,7 @@ table.t tr.who-sub td:first-child { padding-inline-start: 22px; white-space: nor
 .pg-lane + .pg-lane { border-top: 1px solid var(--line-soft); }
 .pg-head { display: flex; align-items: center; justify-content: space-between; gap: 0 14px; height: 37px; min-width: 0; }
 .pg-who { flex: 1 1 0; display: grid; grid-template-columns: minmax(0, auto) max-content minmax(0, 1fr); align-items: center; gap: 0 8px; min-width: 0; line-height: 1.45; }
-.pg-who .tag.srv { font-weight: 400; margin-inline-end: 4px; }
+.pg-who .tag.srv { flex: none; font-weight: 400; margin-inline-end: 4px; }
 .pg-who .pg-word { justify-self: start; }                         /* not as wide as a long address under it */
 .pg-who .pg-addr { grid-column: 1 / -1; }     /* as wide as there is room, whatever the name over it is */
 html[dir="rtl"] .pg-who .pg-addr { text-align: right; }     /* it is written left to right */
@@ -2176,7 +2176,12 @@ body:not(.shows-both) .srv-col { display: none; }
 .ov-pair:empty { display: none; }
 .lg-only { grid-column: 1 / -1; margin: 0; }
 /* The buttons keep their place; a long name or its times are cut. */
-.shows-both .who-td > div > .who { flex: 0 1 auto; min-width: 0; margin-inline: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shows-both .who-td > div > .who { display: flex; gap: 4px; flex: 0 1 auto; min-width: 0; margin-inline: 0; white-space: nowrap; }
+/* Each at its own end: a name in Latin letters does so in a Persian page too. */
+.shows-both .who-td > div > .who > *, .pg-who strong > bdi { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shows-both .who-td > div > .who > :is(.who-q, .who-guess) { flex: none; }
+.shows-both .who-td > div > .who .who-name { max-width: 100%; vertical-align: bottom; }
+.pg-who strong { display: flex; align-items: baseline; }
 /* Two speeds of two moments: beside each other, not added up. */
 .num-card b > span:has(> .num-two) { overflow: visible; }
 .num-two { display: inline-flex; gap: 3px; font-size: .8em; letter-spacing: -.02em; }

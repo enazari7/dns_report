@@ -123,8 +123,11 @@ def test_a_search_of_the_logs_has_the_rows_of_both(busy, n):
         assert a.pop("?", 0) <= b.pop("?", 0)
         assert a.keys() == b.keys() and all(a[k] >= b[k] for k in a)
         ips = {r["name"]: r.pop("ips") for r in want["names"]}
-        assert got["names_least"] and all(
-            r.pop("ips") <= ips[r["name"]] for r in got["names"])
+        for r in want["names"]:
+            r.pop("least")
+        for r in got["names"]:
+            n, least = r.pop("ips"), r.pop("least")
+            assert n <= ips[r["name"]] and (least or n == ips[r["name"]])
     assert not apart(got, want, skip)
     if body["view"] != "domain":
         rows = [r["server"] for r in got.get("rows", ())]

@@ -380,7 +380,7 @@ class DomainRaw:
         self.ips: dict[str, dict] = {}
         self.hours: dict[str, dict[str, int]] = {}      # day -> address
         self.names: Counter = Counter()
-        self.name_ips: Counter = Counter()
+        self.name_ips: dict[str, list[int]] = {}
         self.whose: dict[tuple[str, str], tuple[dict, dict[str, int]]] = {}
 
     def saw(self, hours: dict[str, dict[str, int]]) -> None:
@@ -391,7 +391,7 @@ class DomainRaw:
 
     def dump(self) -> dict:
         return {"ips": list(self.ips.values()), "hours": self.hours,
-                "names": [[n, c, self.name_ips[n]]
+                "names": [[n, c, *self.name_ips[n]]
                           for n, c in self.names.items()],
                 "whose": [[*key, list(its.values()), hours]
                           for key, (its, hours) in self.whose.items()]}
@@ -400,10 +400,9 @@ class DomainRaw:
         self.saw(d["hours"])
         for e in d["ips"]:
             _merge_ip(self.ips, e["ip"], dict(e))
-        for name, n, ips in d["names"]:
+        for name, n, *ips in d["names"]:
             self.names[name] += n
-            # Of how many addresses: at least the most that one has seen.
-            self.name_ips[name] = max(self.name_ips[name], ips)
+            _of_ips(self.name_ips, name, *ips)
         for kind, value, its, hours in d["whose"]:
             mine, of = self.whose.setdefault((kind, value), ({}, {}))
             for e in its:
@@ -428,6 +427,15 @@ class DomainRaw:
                           self.whose if by_user else None, f)
 
 
+def _of_ips(all_: dict[str, list[int]], name: str, most: int,
+            times: int = 1) -> None:
+    """How many addresses asked for a name: [the most that were seen at once,
+    how often one looked]. Two days, or two servers, may have seen the same
+    ones: of more than one look it is at least this many."""
+    was = all_.get(name, (0, 0))
+    all_[name] = [max(was[0], most), was[1] + times]
+
+
 def _domain_profile(base: str, q: Query, f: Filters, cancelled: Cancel,
                     progress: Progress, archive: bool, key: Key | None,
                     raw: DomainRaw | None = None) -> dict:
@@ -440,7 +448,7 @@ def _domain_profile(base: str, q: Query, f: Filters, cancelled: Cancel,
     waits until that day is read."""
     ips: dict[str, dict] = {}
     names: Counter = Counter()
-    name_ips: Counter = Counter()
+    name_ips: dict[str, list[int]] = {}
     timeline: Counter = Counter()
     active: dict[str, int] = {}             # address -> hours it was seen in
     waiting: dict[str, dict[str, int]] = {}  # day -> address -> its hours
@@ -526,7 +534,7 @@ def _domain_profile(base: str, q: Query, f: Filters, cancelled: Cancel,
             continue
         for name, (n, k) in got["names"].items():
             names[name] += n
-            name_ips[name] += k
+            _of_ips(name_ips, name, k)
         for ip, e in got["ips"].items():
             # Of which seconds the number is, asked for or not.
             of = e.pop("of")
@@ -575,8 +583,8 @@ def _domain_profile(base: str, q: Query, f: Filters, cancelled: Cancel,
     }
 
 
-def _domain_of(ips: dict[str, dict], names: Counter, name_ips: Counter,
-               timeline: Counter, whose: dict | None, f: Filters) -> dict:
+def _domain_of(ips: dict[str, dict], names: Counter,
+               name_ips: dict[str, list[int]], timeline: Counter, whose: dict | None, f: Filters) -> dict:
     """The answer, from what all days come to."""
     if f.side != "all" or f.failed:
         ips = {ip: e for ip, e in ips.items() if not e["known"] or (
@@ -594,7 +602,8 @@ def _domain_of(ips: dict[str, dict], names: Counter, name_ips: Counter,
                    "failed": sum(1 for e in known if e["failed"]),
                    "names": len(names)},
         "ips": listed[:IPS_SHOWN], "ips_total": len(listed),
-        "names": [{"name": n, "n": c, "ips": name_ips.get(n, 0)}
+        "names": [{"name": n, "n": c, "ips": name_ips[n][0],
+                   "least": name_ips[n][1] > 1}
                   for n, c in names.most_common(50)],
         "timeline": sorted([ts, c] for ts, c in timeline.items())}
 

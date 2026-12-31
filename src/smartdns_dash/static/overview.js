@@ -207,7 +207,7 @@ function ovNumbers() {
         : d && d.cached != null ? t('nm.cached', { p: pct(d.cached) }) : '',
       [!now || !d ? t('nm.dnsNone') : d.of === 'unbound' ? t('nm.dnsUnbound') : t('nm.dnsAnswers'), d && d.cached != null ? t('nm.cachedHelp') : ''].filter(Boolean).join(' ')
         + both(d, 'aboutSum', (x) => (x.n == null ? '—' : num(x.n))), d],
-    speeds ? ['health', `${t('nm.net')} · ${t('nm.unit')}`, `<span class="num-two">${speeds.map((v) => `<span>${v}</span>`).join('<i>|</i>')}</span>`, '',
+    speeds ? ['health', t('nm.net2'), `<span class="num-two">${speeds.map((v) => `<span>${v}</span>`).join('<i>|</i>')}</span>`, '',
       n.by.map((x) => ltr(x.server)).join(' | '), bothWord('netOf') + both(n, 'apart', (x) => (x.n == null ? '—' : mbits(x.n)))]
       : ['health', t('nm.net'), n && n.n != null ? `${mbits(n.n)} <span class="num-unit">${esc(t('nm.unit'))}</span>` : wait, '',
       n && n.peak ? t('nm.peak', { v: mbits(n.peak) }) : '', t('nm.netHelp')],
@@ -523,7 +523,7 @@ function drawNet() {
   const el = $('ovNet'), there = sideOf('net');
   if (!there) { drawNetOne(el, NET, NET_AT); return; }
   /* One below the other: two moments are no sum. */
-  patch(el, [{ server: hereName() }, there].map((x) => `<h3 class="srv-h">${srvTag(x)}</h3><div class="nt-one" data-keep></div>`).join(''));
+  patch(el, [{ server: hereName() }, there].map((x) => `<h3 class="srv-h">${srvTag(x)}</h3><div class="nt-one" data-row-id="net ${esc(x.server)}" data-keep></div>`).join(''));
   const [a, b] = el.querySelectorAll('.nt-one');
   drawNetOne(a, NET, NET_AT, NET_BOTH_H);
   drawNetOne(b, there.data, there.at, NET_BOTH_H);

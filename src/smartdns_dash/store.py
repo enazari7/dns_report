@@ -1960,6 +1960,7 @@ class NullStore(Store):
         self.path = ""
         self.retention_days = 0
         self.enabled = False
+        self.audits = 0
         self._failed = {}
         self._lock = threading.Lock()
         self._conn = None

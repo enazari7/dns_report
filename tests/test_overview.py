@@ -245,10 +245,10 @@ def test_every_id_the_logs_account_page_asks_for_exists():
     wanted = set(re.findall(r"\$\('([\w-]+)'\)", script))
     assert len(wanted) > 30
     assert wanted - have == set()
-    # The shared formatter, the users' names, the search box and what moves
+    # The shared formatter, the other server, the users' names, the search box and what moves
     # first, then the Logs place: nothing of the dashboard's own.
     assert re.findall(r'src="[^"]*/static/(\w+)\.js', page) == [
-        "common", "names", "asked", "search", "motion", "logs"]
+        "common", "both", "names", "asked", "search", "motion", "logs"]
     assert '{% include "_head.html" %}' in page
     assert '{% include "_logs.html" %}' in page
     index = (PACKAGE / "templates" / "index.html").read_text(
@@ -337,7 +337,7 @@ def test_the_home_screen_app_opens_the_dashboard(client):
 def test_no_shipped_script_or_style_names_an_external_origin():
     files = [p for p in (PACKAGE / "static").iterdir()
              if p.suffix in (".js", ".css", ".webmanifest")]
-    assert len(files) == 28             # three of them of 1.19.0
+    assert len(files) == 29             # one of them of 1.20.0
     for p in files:
         body = p.read_text(encoding="utf-8").replace(
             "https://api.telegram.org", "")     # a configured notifier target

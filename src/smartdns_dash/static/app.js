@@ -687,6 +687,7 @@ const STR = {
   'nm.cachedHelp': ['From cache: the share that unbound had in its own cache, between its last two checks.',
                     'از کش: سهمی که unbound در کش خودش داشت، بین دو بررسی آخر.'],
   'nm.net':    ['Network now', 'مصرف شبکه'],
+  'nm.net2':   ['Network · Mb/s', 'شبکه · مگابیت'],
   'nm.unit':   ['Mb/s', 'مگابیت'],
   'nm.peak':   ['7d peak: %v', 'اوج ۷ روز: %v'],
   'nm.netHelp': ['The larger of received and sent, over all network cards of this server. The use of the tunnel alone is not measured.',

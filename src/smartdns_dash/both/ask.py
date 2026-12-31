@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import queue
+import re
 import threading
 import time
 import zlib
@@ -290,8 +291,11 @@ class Other:
             return NotAnswered("slow", M(
                 f"It did not answer in {round(timeout)} seconds.",
                 f"در {round(timeout)} ثانیه جواب نداد."))
-        return NotAnswered("off", M(f"It cannot be reached: {exc}",
-                                    f"در دسترس نیست: {ltr(exc)}"))
+        # Every account reads this: the reason, and not the address.
+        why = re.sub(r"^(cannot reach \S+|the connection to \S+ broke): |"
+                     r"^http\S+ |\[Errno -?\d+\] ", "", str(exc))
+        return NotAnswered("off", M(f"It cannot be reached: {why}",
+                                    f"در دسترس نیست: {ltr(why)}"))
 
     # -- what is asked ----------------------------------------------------------------
     def _watched(self, work: Callable[[], object]):

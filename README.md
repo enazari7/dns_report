@@ -1138,6 +1138,8 @@ smartdns-dashboard/
 │   ├── test_both_live.py       the same for the first page, Live, problems and tests
 │   ├── test_both_line.py       the other one slow, gone, older or cut off; every role
 │   │                           on both sides; clocks; nothing readable on the line
+│   ├── test_both_wrong.py      wrong answers, answers without end, a thousand questions,
+│   │                           files that end early: what two readers found
 │   ├── test_turns.py           the two servers never restart DNS at the same time
 │   ├── test_peerupdate.py      updating the other dashboard, and its refusals
 │   ├── test_settings.py        the Settings panel, the trial and the way back
