@@ -280,10 +280,22 @@ class Paging:
                 _uncursor(b)
         return cls(offset, after, back)
 
+    def near(self, rows: Iterator[dict], n: int = 0) -> list[dict]:
+        """Of the rows those that the page can have, with one more: page() of
+        these is the same page, also of those of several logs together."""
+        n = n or self.size
+        if not self.after:
+            return heapq.nsmallest(min(self.offset, MAX_OFFSET) + n + 1,
+                                   rows, key=order)
+        key, same = _uncursor(self.after)
+        return heapq.nsmallest(same + n + 1, (r for r in rows
+                                              if order(r) >= key), key=order)
+
     def page(self, rows: Iterator[dict], n: int = 0
              ) -> tuple[list[dict], dict]:
         """The page, and where the next and the previous ones begin."""
         n = n or self.size
+        rows = iter(self.near(rows, n))
         if not self.after:
             skip = min(self.offset, MAX_OFFSET)
             top = heapq.nsmallest(skip + n + 1, rows, key=order)[skip:]

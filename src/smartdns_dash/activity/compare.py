@@ -28,7 +28,10 @@ Others = Callable[[int, int, Iterable[Part]], "dict | None"]
 
 
 def everybody_else(history: History, retention_days: int,
-                   now: Callable[[], float]) -> Others:
+                   now: Callable[[], float],
+                   clients: Callable[[set[str]], object] = len) -> Others:
+    """`clients`: what is said of those that had a failure; how many they
+    are."""
     def ask(t0: int, t1: int, mine: Iterable[Part]) -> dict | None:
         """None: the history does not go back so far, or there is none."""
         if t0 < now() - retention_days * 86400:
@@ -45,7 +48,7 @@ def everybody_else(history: History, retention_days: int,
         except Unreadable:
             return None
         return {"conns": max(0, got["conns"]), "failed": max(
-            0, got["failed"]), "clients": len(got["clients"])}
+            0, got["failed"]), "clients": clients(got["clients"])}
     return ask
 
 

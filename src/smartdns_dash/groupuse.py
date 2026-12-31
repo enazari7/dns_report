@@ -58,6 +58,15 @@ def step_of(hours: int) -> int:
 def table(rows: Iterator[tuple], hours: int, group_of: Of, part_of: Judge,
           cancelled: Cancel = _never) -> dict:
     """`rows`: (step, name, connections, failed, bytes down, bytes up)."""
+    return table_of(*read_table(rows, hours, group_of, cancelled), hours,
+                    part_of)
+
+
+def read_table(rows: Iterator[tuple], hours: int, group_of: Of,
+               cancelled: Cancel = _never
+               ) -> tuple[dict[str, list], dict[str, dict[int, int]]]:
+    """Of each name [connections, failed, down, up, its group, ...], and of
+    each group its data in each step."""
     step = step_of(hours)
     # name -> [connections, failed, down, up, its group, the group's steps]
     known: dict[str, list] = {}
@@ -76,11 +85,17 @@ def table(rows: Iterator[tuple], hours: int, group_of: Of, part_of: Judge,
         at -= at % step
         s = t[5]
         s[at] = s.get(at, 0) + down + up
+    return known, series
+
+
+def table_of(known: dict[str, list], series: dict[str, dict[int, int]],
+             hours: int, part_of: Judge) -> dict:
+    step = step_of(hours)
     # group -> [connections, failed, down, up, of it downloads, play]
     of: dict[str, list[int]] = {}
     loads: list[tuple[int, str, list]] = []
     for name, t in known.items():
-        conns, failed, down, up, g, _ = t
+        conns, failed, down, up, g = t[:5]
         sums = of.setdefault(g, [0] * 6)
         for i in range(4):
             sums[i] += t[i]
@@ -123,7 +138,7 @@ def downloads_of(names: Iterable[dict], part_of: Judge) -> list[str]:
     return [name for size, name in sorted(loads)[:MOST_DOWNLOADS] if size]
 
 
-def names_of(names: list[dict], group: str, group_of: Of,
+def names_of(names: Iterable[dict], group: str, group_of: Of,
              part_of: Judge | None = None) -> dict:
     """`names`: {sni, conns, problems, from_origin, to_origin} of the
     window. With `part_of`, each with its part; by_name: what it is called
@@ -230,6 +245,16 @@ def users(base: str, t0: int, t1: int, group_of: Of,
     "unsure": addresses in some hours of which nobody can say whose}. Of the
     whole hours that the window touches: the log keeps which hours an address
     used a name in."""
+    return count_users(*read_users(base, t0, t1, group_of, whom, cancelled,
+                                   also), whom is not None)
+
+
+def read_users(base: str, t0: int, t1: int, group_of: Of, whom: Whom | None,
+               cancelled: Cancel, also: Iterable[str]) -> tuple[
+                   list[tuple[str, str]], dict[str, int], dict[str, int],
+                   set[str]]:
+    """(who came, who of them used each group as bits in this order, the same
+    of the names, the addresses that are not certain)."""
     at: dict[tuple[str, str], int] = {}
     marks: dict[str, bytearray] = {}
     of_name: dict[str, bytearray] = {n: bytearray() for n in also}
@@ -264,13 +289,21 @@ def users(base: str, t0: int, t1: int, group_of: Of,
                             else:
                                 for m in into:
                                     m[i] = 1
-    # Bit patterns: who is meant, and of each group and name who used it.
-    meant = {True: int.from_bytes(bytes(
-        whom is None or kind == "user" for kind, _ in at), "little"),
-        False: int.from_bytes(bytes(
-            whom is not None and kind != "user" for kind, _ in at), "little")}
-    of_groups = {g: int.from_bytes(m, "little") for g, m in marks.items()}
-    of_names = {n: int.from_bytes(m, "little") for n, m in of_name.items()}
+    return (list(at), {g: bits(m) for g, m in marks.items()},
+            {n: bits(m) for n, m in of_name.items()}, unsure)
+
+
+def bits(marks: Iterable[int]) -> int:
+    """Of a 0 or 1 for each: the first is the lowest bit."""
+    return int(bytes(48 + m for m in marks)[::-1] or b"0", 2)
+
+
+def count_users(who: list[tuple[str, str]], of_groups: dict[str, int],
+                of_names: dict[str, int], unsure: set[str], by_user: bool
+                ) -> dict:
+    # Who is meant: the users, or while addresses are counted all of them.
+    meant = {True: bits(not by_user or kind == "user" for kind, _ in who),
+             False: bits(by_user and kind != "user" for kind, _ in who)}
     anybody = 0
     for used in of_groups.values():
         anybody |= used
@@ -289,6 +322,14 @@ def biggest(base: str, t0: int, t1: int, group: str, group_of: Of,
             whom: Whom | None = None, cancelled: Cancel = _never) -> dict:
     """Who had the most data with the names of the group, of the connections
     that ended in the window."""
+    return biggest_of(read_biggest(base, t0, t1, group, group_of, whom,
+                                   cancelled))
+
+
+def read_biggest(base: str, t0: int, t1: int, group: str, group_of: Of,
+                 whom: Whom | None = None, cancelled: Cancel = _never
+                 ) -> dict[tuple[str, str], list[int]]:
+    """who -> [connections, down, up]."""
     of: dict[tuple[str, str], list[int]] = {}
     size, unpack = log.CONN_ROW.size, log.CONN_ROW.iter_unpack
     for d in _days(base, t0, t1, whom, cancelled):
@@ -317,8 +358,13 @@ def biggest(base: str, t0: int, t1: int, group: str, group_of: Of,
                     t[0] += conns
                     t[1] += down
                     t[2] += up
-    unsure = of.pop(UNSURE, None)
-    order = sorted(of.items(), key=lambda e: (-e[1][1] - e[1][2], e[0]))
+    return of
+
+
+def biggest_of(of: dict[tuple[str, str], list[int]]) -> dict:
+    unsure = of.get(UNSURE)
+    order = sorted(((who, t) for who, t in of.items() if who != UNSURE),
+                   key=lambda e: (-e[1][1] - e[1][2], e[0]))
 
     def row(t: list[int]) -> dict:
         return dict(zip(("conns", "from_origin", "to_origin"), t,

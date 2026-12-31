@@ -1516,31 +1516,10 @@ class AppState:
         first, from a few connections on, and only what failed for more than
         one of them. And those that an admin has hidden, with what became of
         them."""
-        least = self.cfg.overview_failing_least
-        clients = self.cfg.overview_failing_clients
-        rows, hits = self.names_in(minutes), self.window.failed()
-        hidden = self.choices.hidden()
-        of = {r["sni"]: r for r in rows}
-        found = [{**r, "clients": len(hits.get(r["sni"], ()))} for r in rows
-                 if r["problems"] and r["conns"] >= least
-                 and r["sni"] not in hidden]
-        # Failures that nobody knows the client of may be of many.
-        enough = [r for r in found if r["clients"] >= clients or sum(
-            hits.get(r["sni"], {}).values()) < r["problems"]]
-        alone, found = len(found) - len(enough), enough
-        found.sort(key=lambda r: (-r["clients"], -r["problems"], r["conns"],
-                                  r["sni"]))
-        gone = []
-        for name, it in sorted(hidden.items()):
-            r = of.get(name) or {"conns": 0, "problems": 0}
-            gone.append({"sni": name, **it, "conns": r["conns"],
-                         "problems": r["problems"],
-                         # It may be shown again. That is for an admin to do.
-                         "works": r["conns"] >= least and
-                         r["problems"] < games.AMBER * r["conns"]})
-        return {"failing": found[:8], "failing_more": max(0, len(found) - 8),
-                "failing_least": least, "failing_clients": clients,
-                "failing_alone": alone, "hidden": gone}
+        return games.failing(
+            self.names_in(minutes), self.window.failed(),
+            self.choices.hidden(), self.cfg.overview_failing_least,
+            self.cfg.overview_failing_clients)
 
     def _findings(self, status: dict, rate: dict) -> list[alertmod.Finding]:
         """Everything that is wrong now, each thing once."""
