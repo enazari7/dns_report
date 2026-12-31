@@ -31,6 +31,10 @@ NO_CSRF = {
     ("POST", "/api/peer/v1/apply"),
     ("POST", "/api/peer/v1/event"),
     ("POST", "/api/peer/v1/way"),
+    ("POST", "/api/peer/v1/same"),
+    ("POST", "/api/peer/v1/sealed"),
+    ("POST", "/api/peer/v1/turn"),
+    ("POST", "/api/peer/v1/update"),
     ("POST", "/api/peer/v1/moved"),
     # Another system: a token, and a session counts for nothing
     # (test_api_v1.py).
@@ -392,15 +396,27 @@ READS_FIELDS = {
        for what in ("secret", "test", "remove")},
     "/api/settings/telegram/set": {
         "token": TEXT, "chat": (str, int), "topic": (str, int),
-        "critical": (str, int), "kinds": (dict,), "on": YES},
+        "critical": (str, int), "kinds": (dict,), "on": YES,
+        "how": (dict,)},
     "/api/settings/telegram/how": {
         "lang": TEXT, "zone": TEXT, "link": TEXT, "quiet": (dict,),
         "grades": (dict,)},
     "/api/settings/neighbour/set": {"host": TEXT, "port": (int, str),
                                     "name": TEXT},
     **{f"/api/settings/{what}": {}
-       for what in ("telegram/test", "telegram/remove", "neighbour/test",
+       for what in ("telegram/remove", "neighbour/test",
                     "neighbour/remove")},
+    "/api/same/look": {"parts": LIST},
+    "/api/same/choose": {"token": TEXT, "how": (dict,), "skip": LIST},
+    "/api/same/off": {"part": TEXT}, "/api/same/now": {},
+    "/api/same/leave-out": {"key": TEXT, "out": YES, "whose": TEXT},
+    "/api/same/settle": {"key": TEXT, "whose": TEXT},
+    "/api/same/put-back": {"id": TEXT},
+    "/api/settings/peer/updates": {"accept": YES},
+    "/api/settings/peer/same": {"accept": YES},
+    "/api/peer/update": {"version": TEXT},
+    "/api/settings/telegram/test": {"row": TEXT},
+    "/api/settings/telegram/topics": {"rows": LIST},
     "/api/names/at": {"asks": LIST},
     "/api/names/find": {"user": TEXT, "days": NUMBER},
     "/api/names/traffic": {"user": TEXT, "hours": NUMBER},
@@ -460,7 +476,7 @@ NEVER = ("\ud800", ["\ud800"], {"\ud800": 1}, float("nan"), float("inf"),
          [{"slot": 1, "host": "192.0.2.9", "ok_ms": float("nan")}])
 
 
-@pytest.mark.parametrize("part", range(8))
+@pytest.mark.parametrize("part", range(10))
 def test_a_field_of_the_wrong_type_is_an_answer_and_never_an_error(
         sign_in, monkeypatch, part):
     """Whatever stands in a field: an answer below 500. What is of another
@@ -498,7 +514,7 @@ def test_a_field_of_the_wrong_type_is_an_answer_and_never_an_error(
                 return f"{r.status_code}, {len(now) - len(before)} rows"
             return None
 
-        for path in sorted(READS_FIELDS)[part::8]:
+        for path in sorted(READS_FIELDS)[part::10]:
             fields = READS_FIELDS[path]
             tries = [({**BODIES.get(path, {}), f: v}, v in NEVER or
                       not isinstance(v, kinds)

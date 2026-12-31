@@ -369,35 +369,77 @@ class Users:
             except KeyError:
                 raise Refused("nobody", f"There is no user {name}.",
                               f"کاربری به نام {name} نیست.") from None
-            if not any(u["role"] == "operator" and not u["disabled"]
-                       for u in users.values()):
+            if not _admins(users):
                 raise Refused(
                     "last", f"{name} is the last active admin: without one "
                     "nobody could change anything here any more. Make "
                     "another admin first.",
                     f"{name} آخرین مدیر فعال است: بدون مدیر دیگر کسی "
                     "نمی‌تواند اینجا چیزی را عوض کند. اول یک مدیر دیگر بساز.")
-            old = {**data}
-            after = _places(users, slots)
-            rest = [u for n, u in users.items()
-                    if (n, u["hash"]) not in after.values()]
-            data["users"] = [u for u in rest if u["role"] != "support"]
-            data["support"] = [u for u in rest if u["role"] == "support"]
-            data["epochs"] = {n: users[n]["epoch"]
-                              for n, _ in after.values()
-                              if users[n]["epoch"]}
-            if after != slots:
-                data["moving"] = {"before": _as_pairs(slots),
-                                  "after": _as_pairs(after)}
-                self.file.put(data)
-                try:
-                    self._to_auth(data, after)
-                except BaseException:
-                    self.file.put(old)
-                    raise
-                data["moving"] = None
+            self._keep(data, slots, users)
         self.all()                      # tells whose sessions have ended
         return was or users[name]
+
+    def take(self, changes: dict[str, tuple[dict | None, float]],
+             still: Callable[[str, dict | None], bool]
+             ) -> dict[str, i18n.Msg | None]:
+        """What the other server of the pair says (same.py), all at once:
+        name -> ({role, hash, off}, or None for one who was removed there;
+        when). `still(name, user)`: is that one as it was when it was looked
+        at? Returns whom it left as they are: None if not `still`, else why.
+        There is always an admin left who can sign in: the change that would
+        take away the last one is not made here."""
+        left: dict[str, i18n.Msg | None] = {}
+        with self.file.changing() as data:
+            self._finish(data)
+            slots = self._slots()
+            users = {n: {**u}
+                     for n, u in self._together(data, slots).items()}
+            before = {n: {**u} for n, u in users.items()}
+            for name, (new, at) in changes.items():
+                now = users.get(name)
+                if not still(name, now):
+                    left[name] = None
+                elif new is None:
+                    users.pop(name, None)
+                else:
+                    u = now or _user(name, "", "", created=at)
+                    if (u["role"], u["disabled"]) != (new["role"],
+                                                      new["off"]):
+                        u["epoch"] = _next(u)
+                    u.update(role=new["role"], hash=new["hash"],
+                             disabled=new["off"])
+                    users[name] = u
+            if not _admins(users) and (was := _admins(before)):
+                last = min(was, key=lambda u: u["created"])
+                users[last["name"]] = last
+                left[last["name"]] = LAST_ADMIN
+            if users != before:
+                self._keep(data, slots, users)
+        self.all()
+        return left
+
+    def _keep(self, data: dict, slots: dict, users: dict[str, dict]) -> None:
+        """Both files, in the middle of `changing`."""
+        old = {**data}
+        after = _places(users, slots)
+        rest = [u for n, u in users.items()
+                if (n, u["hash"]) not in after.values()]
+        data["users"] = [u for u in rest if u["role"] != "support"]
+        data["support"] = [u for u in rest if u["role"] == "support"]
+        data["epochs"] = {n: users[n]["epoch"]
+                          for n, _ in after.values()
+                          if users[n]["epoch"]}
+        if after != slots:
+            data["moving"] = {"before": _as_pairs(slots),
+                              "after": _as_pairs(after)}
+            self.file.put(data)
+            try:
+                self._to_auth(data, after)
+            except BaseException:
+                self.file.put(old)
+                raise
+            data["moving"] = None
 
     def _to_auth(self, data: dict, after: dict[str, tuple[str, str]]) -> None:
         """Make [auth] say this. Only the keys that change."""
@@ -415,6 +457,16 @@ class Users:
             if self.cfg.file_sha256 == before:
                 self.cfg.file_sha256 = new.file_sha256
             self._take(new)
+
+
+LAST_ADMIN = M("It is the last active admin here, so it stays.",
+               "آخرین مدیر فعال اینجاست، پس می‌ماند.")
+
+
+def _admins(users: dict[str, dict]) -> list[dict]:
+    """Who can sign in and change something."""
+    return [u for u in users.values()
+            if u["role"] == "operator" and not u["disabled"]]
 
 
 def _sha(path: str) -> str:

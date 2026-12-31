@@ -538,17 +538,26 @@ transport: Callable[..., tuple[int, dict, bytes]] = _urllib
 class Refused(PeerError):
     """The other server said no. `msg` is its message, `code` its reason."""
 
+    # Signed with the pairing's secret, for this very request.
+    signed = False
+
     def __init__(self, status: int, code: str, msg: Msg, data: dict):
         super().__init__(msg["en"])
         self.status, self.code, self.msg, self.data = status, code, msg, data
 
 
+class NoSuchCall(PeerError):
+    """There is no such call there: an older version, or no dashboard."""
+
+
 def call(link: Link, method: str, name: str, payload: dict | None = None,
-         timeout: float | None = None) -> dict:
-    """Ask the other server; its signed answer, or PeerError."""
+         timeout: float | None = None, ahead: float = 0) -> dict:
+    """Ask the other server; its signed answer, or PeerError. `ahead`: how
+    much further its clock is."""
     path = PREFIX + name
     body = (json.dumps(payload).encode() if payload is not None else b"")
-    hdrs = sign(link.secret, method, path, body)
+    hdrs = sign(link.secret, method, path, body,
+                **({"now": time.time() + ahead} if ahead else {}))
     if payload is not None:
         hdrs["Content-Type"] = "application/json"
     status, rh, data = transport(method, link.url(path), hdrs,
@@ -573,9 +582,9 @@ def call(link: Link, method: str, name: str, payload: dict | None = None,
         # Not the other server's answer, or not to this request: nothing in
         # it is believed, the reason included.
         if status == 404:
-            raise PeerError(f"{link.url('')} has no peer API: it runs a "
-                            f"version older than {MIN_VERSION}, or it is not "
-                            "a dashboard")
+            raise NoSuchCall(f"{link.url('')} has no peer API: it runs a "
+                             f"version older than {MIN_VERSION}, or it is "
+                             "not a dashboard")
         if status == 403 and b"allow-list" in data[:300]:
             raise Refused(403, "allow-list", M(
                 "the other server does not let this address in: it is not "
@@ -594,9 +603,46 @@ def call(link: Link, method: str, name: str, payload: dict | None = None,
                             f"سرور دیگر نپذیرفت: {why['fa']}"), answer)
         raise PeerError(f"the answer from {link.url('')} (HTTP {status}) is "
                         "not signed with this pairing's secret")
-    raise Refused(status, str(answer.get("code") or ""),
-                  msg or M(f"the other server answered HTTP {status}",
-                           f"سرور دیگر با HTTP {status} جواب داد"), answer)
+    no = Refused(status, str(answer.get("code") or ""),
+                 msg or M(f"the other server answered HTTP {status}",
+                          f"سرور دیگر با HTTP {status} جواب داد"), answer)
+    no.signed = True
+    raise no
+
+
+# How much further the other server's clock is, by the pairing. Only what the
+# other server has signed is believed.
+_ahead: dict[tuple[str, int, str], int] = {}
+
+
+def _whose(link: Link) -> tuple[str, int, str]:
+    return link.host, link.port, link.secret
+
+
+def apart(link: Link) -> int:
+    """By how many seconds the two clocks differ, if by more than a signed
+    request may be old; else 0."""
+    return _ahead.get(_whose(link), 0)
+
+
+def steady(link: Link, name: str, payload: dict,
+           timeout: float | None = None) -> dict:
+    """call(), also with clocks that differ by more than WINDOW_S: the
+    request then has the time of the other server, which is what that one
+    checks it by. It has said so in an answer signed for this request, and a
+    request that was seen before is refused there as ever."""
+    try:
+        got = call(link, "POST", name, payload, timeout,
+                   apart(link))
+    except Refused as exc:
+        skew = exc.data.get("skew")
+        if (exc.code != "clock" or not exc.signed
+                or type(skew) is not int):
+            raise
+        ahead = apart(link) + skew
+        got = call(link, "POST", name, payload, timeout, ahead)
+        _ahead[_whose(link)] = ahead if abs(ahead) > WINDOW_S else 0
+    return got
 
 
 # The reasons a refusal may give without a signature, by its code: what

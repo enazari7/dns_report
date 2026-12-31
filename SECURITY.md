@@ -101,7 +101,7 @@ and `tests/test_config_and_ports.py`.
 
 From 1.6.0 the two dashboards of a pair talk to each other through a small
 API on the port the dashboard already listens on, in the same process. There
-is no new port and no new listener. It allows exactly six calls:
+is no new port and no new listener. It allows these calls and no others:
 
 - `hello`, once, to pair (see below);
 - `version`: the version, host name, public address and role;
@@ -114,7 +114,17 @@ is no new port and no new listener. It allows exactly six calls:
   two identical;
 - `event`: tells the other server that this one made its list identical to it,
   for its audit log;
-- `moved`: tells it that this dashboard answers on another port or scheme now.
+- `moved`: tells it that this dashboard answers on another port or scheme now;
+- `way` (since 1.18.0): whether the way out of each of the two works;
+- `turn` (since 1.19.0): whose DNS services may restart, so that never both do;
+- `update` (since 1.19.0): starts the other dashboard's own update, only to the
+  version that the asking one runs. `[peer] accept_updates = no` refuses it;
+- `same` and `sealed` (since 1.19.0): the settings that an admin has ticked to be
+  the same on both, in "Same on both servers". **An admin of either server can
+  tick**, and with "Accounts" ticked an admin of one is an admin of the other. The
+  comparison before that choice reads the other server's settings, and stands in
+  its audit log. `[peer] accept_same = no` (or the tick in the card) keeps a server
+  out: nothing is given and nothing is taken.
 
 **Pairing** happens once, in Settings > The other server (or with
 `smartdns-dashboard peer pair`). The first server makes a random secret of
@@ -144,6 +154,19 @@ nothing else, even together with a session.
 Plain HTTP between the two is accepted on the local network, because every
 request and answer is signed and the domain list is not secret. If the other
 server serves HTTPS, it is used.
+
+**What is secret is encrypted on the way**, also over plain HTTP (since 1.19.0).
+The ticked settings hold password hashes, the bot token of Telegram and the token of the
+user system. They go only through `sealed`: a TLS 1.3 connection of Python's own
+`ssl`, whose records are the bodies of two ordinary signed requests. The certificate is made
+by each dashboard at its start and is named in an answer signed with the pairing's secret, so nobody in
+between can put another one in its place. The keys are made anew for each connection: whoever
+records the line and learns the pairing's secret later still cannot read it. If it
+cannot be sealed, it is not sent.
+
+**An admin on one is an admin on the other** once the accounts are ticked, and whoever
+controls one of the two dashboards can then change the ticked parts of both. Leave accounts
+unticked if the two have different admins.
 
 ## The SSH key between the two servers
 

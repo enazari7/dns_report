@@ -41,6 +41,7 @@ class KeptFile:
         self._lock = threading.RLock()
         self._stamp: Any = ()
         self._data: dict = {}
+        self._there = ""        # while it is being changed: what it says
         # Why what is in memory is not what the file says: a damaged file
         # keeps the last one that could be read.
         self.trouble: str = ""
@@ -110,12 +111,22 @@ class KeptFile:
             except (OSError, ValueError, TypeError, KeyError,
                     AttributeError) as exc:
                 raise Unreadable(self.path, exc) from exc
+            self._there = json.dumps(data) if self._look() else ""
             yield data
-            self.put(data)
+            if json.dumps(data) != self._there:     # else it says so already
+                self.put(data)
+
+    def rev(self) -> int:
+        """How often this program has written the file. A smaller number than
+        before: an older file was put in its place (same.py)."""
+        n = self.get().get("rev", 0)
+        return n if type(n) is int else 0
 
     def put(self, data: dict) -> None:
         """Write it. For `changing`, and in the middle of it."""
         self.check(data)
+        was = data.get("rev", 0)
+        data["rev"] = (was if type(was) is int else 0) + 1
         try:
             settings._replace(self.path, json.dumps(
                 data, ensure_ascii=False, indent=1) + "\n")
@@ -124,7 +135,8 @@ class KeptFile:
                 f"{self.path} could not be written: {exc}. Nothing was "
                 "changed.",
                 f"{self.path} نوشته نشد: {exc}. چیزی عوض نشد.") from exc
-        self._data, self._stamp = json.loads(json.dumps(data)), self._look()
+        self._there = json.dumps(data)
+        self._data, self._stamp = json.loads(self._there), self._look()
         self.trouble = ""
 
 

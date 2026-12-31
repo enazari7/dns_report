@@ -12,10 +12,10 @@ to see one server only.
 
 1. In Telegram, ask `@BotFather` for a new bot and copy its token.
 2. Add the bot to the group. If the group has topics, it must be allowed to write in them.
-3. Find the ID of the group: a number that begins with `-100`. In the link of a message,
-   `https://t.me/c/1234567890/5/678`, the first number is the group (put `-100` before it),
-   the second the topic and the last the message.
-4. **Settings → Other systems → Telegram**, or on the server:
+3. In the group: right-click or hold any message, **Copy link**. Paste it into the field of the group:
+   `https://t.me/c/1234567890/5/678` is the group `-1001234567890` and its topic 5. The same works in the
+   field of a topic (since 1.19.0). A group ID may be typed in too; it begins with `-100`.
+4. **Settings → Alerts → Telegram** leads through it in five steps, or on the server:
 
 ```sh
 smartdns-dashboard api telegram set --group -1001234567890 --topic 2   # asks for the token
@@ -32,6 +32,14 @@ topic that does not exist.
 
 The two keys of older versions, `telegram_token` and `telegram_chat_id` in `[alerts]`, are
 taken over once at the first start. They stay in `config.ini` for a way back and are not read again.
+
+## Topics
+
+There can be one topic for each kind of alert. **Create the missing topics** (since 1.19.0) lets the bot make them,
+with names in the chosen language, after a list of what it would make. The bot has to be an
+admin of the group who may manage topics. A topic whose number is known is never made a second time; two paired
+servers that have Telegram the same share the numbers. Where the two are not paired, make the topics on one server and
+paste their links on the other: a bot cannot see which topics are there already.
 
 ## Which place wins
 
@@ -210,7 +218,7 @@ middle, it is sent again: a double is better than an alert that nobody got.
 
 ## The neighbour
 
-The server that stands beside this one, in **Settings → Other systems → Neighbour** or with
+The server that stands beside this one, in **Settings → The other server → Neighbour** or with
 `api neighbour set 10.20.0.2 9443 --name DNS-02`. Every 60 seconds it gets one ping over the
 private network; if that is not answered, its dashboard is asked (`/healthz`). After 3 failures in a row:
 "DNS-02 does not answer".

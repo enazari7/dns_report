@@ -70,7 +70,9 @@ explanation sits behind the **?** beside its title.
 | | Service logs | `sniproxy` error log, `update.log`, and journals for sniproxy / dnsdist / unbound. |
 | **Settings** | This server | Where the dashboard listens and who may open it, what this server is called and which addresses it has, what it is for, which places it pings, and updates. |
 | | Users and API | Who may sign in and with which role, and the tokens of other systems. For admins only. |
-| | Other systems | The other server of the pair, the neighbour, the reference servers, Telegram and the webhook for alerts. |
+| | The other server | The pair: pairing, what stays the same on both, the version over there, and the neighbour. |
+| | Alerts | Telegram and the webhook. For admins only. |
+| | Other systems | Where the names of the users come from, and the reference servers. |
 
 Old links to a panel (`#feed`, `#allow`, `#audit` …) still open it. Since 1.9.0
 `#logs` is the Logs place, and the service logs are `#service-logs`.
@@ -171,7 +173,7 @@ message is sent. It ends by itself, after 4 hours at the latest, stands on every
 page, and what is still wrong then is told. Under each problem there is also what
 happened in the hour before it, and room for notes that come back with it.
 
-### Other systems: API, webhook, Telegram, reference servers
+### Other systems: API, webhook, Telegram, reference servers, the other server
 
 Since 1.10.0. All of it is off until an admin sets it up.
 
@@ -689,7 +691,7 @@ must listen on the local network (`--listen`), and both must run 1.6.0. If the
 first server has ufw on, let the second one in before you start
 ([every step with its output](docs/FLEET.md#pair-two-servers)). Then, once:
 
-1. On the first server, **Settings > Other systems > The other server > Pair the two
+1. On the first server, **Settings > The other server > Pair the two
    dashboards > Show a pairing secret**. It shows this server's address, port
    and a secret, once; the secret can be used for 15 minutes.
 2. On the second server, the same box: enter that address, port and secret,
@@ -708,6 +710,12 @@ smartdns-dashboard peer unpair                         # on each, to undo it
 
 Paired servers compare their two lists about once an hour, so a change made by
 hand on one of them shows as a problem (since 1.9.6).
+
+Since 1.19.0 the two can also have the same **settings**: groups, accounts, decisions, game
+tests, Telegram, the user system and limits, each if you tick it in **Same on both servers**.
+The domain list never goes over by itself: **Domains** says when the two differ and has a
+button for it. The older dashboard of the two can be updated from the newer one.
+All of it is in [docs/FLEET.md](docs/FLEET.md#the-same-settings-on-both).
 
 The settings panel says whether a pair talks through the signed API or still
 over SSH. Once both are paired, the SSH key below can go:
@@ -885,7 +893,8 @@ put its hostnames in a group and switch the group off in one change.
 With two servers, **Apply to both** does the change on the peer and here in one
 action. The peer goes first on purpose: if it fails, this server is left
 untouched and the pair stays matched rather than diverging — which is the state
-this feature exists to prevent. The peer replaces its file only once the whole
+this feature exists to prevent. Since 1.19.0 this server follows only when DNS has
+answered on the peer again and three minutes have passed: never both at once. The peer replaces its file only once the whole
 new list has arrived, and puts the old one back if its update script fails. It
 refuses outright if the two files already differ, comments and groups included.
 The button stays off until a test shows that the peer can be reached and runs
@@ -1116,6 +1125,13 @@ smartdns-dashboard/
 │   ├── test_services.py        service states, restarts, the DNS check
 │   ├── test_mirror.py          one change on both servers, duplicate names
 │   ├── test_peer_api.py        the signed API of a pair, and pairing
+│   ├── pair.py                 two whole dashboards in one test, paired
+│   ├── test_same.py            the same settings on both: both ways, both at once,
+│   │                           deleted, off for a week, clocks, backups, the last admin
+│   ├── test_same_random.py     the same with random changes, cut lines and restarts
+│   ├── test_sealed.py          what goes between them cannot be read on the line
+│   ├── test_turns.py           the two servers never restart DNS at the same time
+│   ├── test_peerupdate.py      updating the other dashboard, and its refusals
 │   ├── test_settings.py        the Settings panel, the trial and the way back
 │   ├── test_update.py          updating, and coming back from a bad release
 │   ├── test_users.py           users and roles, and what ends their sessions

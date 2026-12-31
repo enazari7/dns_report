@@ -205,6 +205,7 @@ table.t th::first-letter { text-transform: uppercase; }
 .stack { display: flex; flex-direction: column; gap: 8px; margin: 10px 0 0; }
 .stack .btn-line { margin: 0; }
 .stack input { width: 100%; }
+.stack label { margin-bottom: -4px; }
 .confirm-row {
   display: flex; gap: 9px; align-items: center; margin-top: 12px; flex-wrap: wrap;
   padding: 12px; background: var(--surface-2);
@@ -818,7 +819,7 @@ html[dir="rtl"] .login-card .sub { text-align: right; }
   #evHistory td { max-width: none; }          /* a time with its date, whole */
 }
 
-/* Settings > Other systems > The other server: pairing. The secret is one long word. */
+/* Settings > The other server: pairing. The secret is one long word. */
 details.pair h3 { font-size: 13px; margin: 14px 0 4px; }
 td.secret { word-break: break-all; user-select: all; }
 
@@ -1580,8 +1581,8 @@ table.t tr.problem.fresh td { animation-name: settle; }
 html[data-motion="off"] *, html[data-motion="off"] *::before, html[data-motion="off"] *::after { animation: none !important; transition: none !important; }
 
 /* ================= 1.10.0: users, tokens, other systems ================= */
-:is(#tab-users, #tab-systems) h3 { font-size: 13px; margin: 16px 0 6px; }
-:is(#tab-users, #tab-systems) .toolbar + .hint { margin-top: 6px; }
+:is(#tab-users, #tab-systems, #tab-pair, #tab-alerts) h3 { font-size: 13px; margin: 16px 0 6px; }
+:is(#tab-users, #tab-systems, #tab-pair, #tab-alerts) .toolbar + .hint { margin-top: 6px; }
 table.t td.acts { text-align: end; white-space: nowrap; }
 table.t td.acts button + button { margin-inline-start: 6px; }
 table.t.cards td { vertical-align: middle; max-width: none; white-space: normal; }
@@ -1589,20 +1590,75 @@ table.t.cards td.acts { white-space: nowrap; }
 table.t.cards td bdi { overflow-wrap: anywhere; }
 table.t.cards td.name bdi { white-space: nowrap; }
 :is(#whNow, #tgNow, #nbNow) .kv dd { overflow-wrap: anywhere; }
-/* Telegram: a line for each kind, and the grades (1.18.0) */
-.tg-place { display: grid; grid-template-columns: minmax(0, 1fr) 6em minmax(0, 13em); gap: 8px; align-items: center; margin: 6px 0; font-size: 12.5px; }
-.tg-place input { width: 100%; min-width: 0; }
-.form #tgToken { display: block; width: 100%; max-width: 440px; }
+/* Telegram: five steps, a table of the topics, one Save (1.19.0) */
+.tg-step { border-top: 1px solid var(--line-soft); margin: 0; }
+.tg-step > summary { display: flex; align-items: center; gap: 10px; padding: 10px 0; cursor: pointer; font-size: 13px; list-style: none; }
+.tg-step > summary::-webkit-details-marker { display: none; }
+.tg-step > summary::after { content: ""; width: 7px; height: 7px; border: solid var(--fg-dim); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); margin-inline-start: auto; margin-inline-end: 4px; flex: none; }
+.tg-step[open] > summary::after { transform: rotate(-135deg); }
+.tg-step > :not(summary) { margin-inline-start: 32px; }
+.tg-step > :last-child { margin-bottom: 14px; }
+.tg-no { flex: none; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 650; border: 1px solid var(--line-strong); color: var(--fg-mid); }
+.tg-step[open] .tg-no { background: var(--fg); border-color: var(--fg); color: var(--bg); }
+.tg-step .field input { max-width: 100%; }
+table.t:is(.tg-t, .sa-t) td.name { font-family: var(--font); }
+.tg-t td { vertical-align: middle; }
+:is(.tg-t, .tg-sum) td .meta { white-space: nowrap; }
+.tg-t td input { max-width: 100%; }
+.tg-t td.tg-what { unicode-bidi: isolate; color: var(--fg-mid); font-size: 12px; max-width: 30em; }
+.tg-t .tg-other { display: none; }
+.show-other .tg-t .tg-other { display: table-cell; }
+.tg-sum { max-width: 780px; }
+.tg-sum td { max-width: none; white-space: normal; }
+:is(.tg-sum, .tg-t) .ok { color: var(--ok); }
+:is(.tg-sum, .tg-t) .bad { color: var(--bad); }
+.tg-two { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 8px 28px; }
+.tg-two > div { min-width: 0; }
+.tg-grades { max-height: 460px; }
+.tg-grades thead th { position: sticky; top: 0; background: var(--surface); z-index: 1; }
+.tg-grades table.t tr > :not(:first-child) { text-align: center; width: 5.5em; }
+.tg-grades td:first-child { max-width: none; white-space: normal; unicode-bidi: isolate; text-align: start; }
+.tg-grades .tg-gh > * { background: var(--surface-2); }
+.tg-gh th { text-align: start; }
+.tg-grades tr.own td:first-child { box-shadow: inset 3px 0 0 var(--s1); padding-inline-start: 10px; }
+html[dir="rtl"] .tg-grades tr.own td:first-child { box-shadow: inset -3px 0 0 var(--s1); }
+.tg-r { display: grid; place-items: center; min-height: 24px; cursor: pointer; }
 .tg-times { margin: 6px 0 0; }
-.tg-times input { width: 5.5em; }
 .form .tg-times input[type="text"] { width: 5.5em; display: inline-block; }
-details.tg-group { border-top: 1px solid var(--line-soft); margin: 0; }
-.tg-group > summary { padding: 8px 0; cursor: pointer; font-size: 12.5px; }
-.tg-group > summary .meta { margin-inline-start: 8px; }
-.tg-group ul { list-style: none; margin: 0 0 10px; padding: 0; }
-.tg-group li { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 5px 0; font-size: 12.5px; }
-.tg-group li label { min-width: 0; }
-.tg-group li select { flex: none; width: 13em; max-width: 60%; }
+.tg-msg { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; line-height: 1.7; padding: 10px 13px; margin: 0 0 10px; border: 1px solid var(--line); border-radius: var(--r-m); background: var(--surface-2); max-width: 440px; }
+/* In sight wherever one is in the card: what came of it, and the one Save. */
+.tg-save { position: sticky; bottom: 0; z-index: 2; background: var(--surface); border-top: 1px solid var(--line); margin: 0 calc(-1 * var(--pad)) calc(-1 * var(--pad)); padding: 10px var(--pad); }
+.tg-save .btn-line { margin: 0; align-items: center; }
+.tg-save :is(#tgAsk, #tgOut) { max-height: 45vh; overflow-y: auto; }
+.tg-save.dirty { border-top-color: var(--warn-line); }
+.tg-save.dirty #tgDirty { color: var(--warn); }
+
+/* The pair: the line over the list, its dialog, the steps, what is the same */
+.pair-differ { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; margin-top: 0; }
+.pair-same { margin: 0 0 8px; }
+.job { list-style: none; margin: 8px 0 0; padding: 0; }
+.job li { display: flex; gap: 8px; padding: 3px 0; color: var(--fg-mid); }
+.job li > span:first-child { flex: none; width: 1.2em; text-align: center; }
+.job .st-now { color: var(--fg); font-weight: 600; }
+.job .st-now .meta { font-weight: 400; }
+.job .st-now > span:first-child { color: var(--s1); }
+.job .st-done > span:first-child { color: var(--ok); }
+.job .st-failed > span:first-child { color: var(--bad); }
+dialog { width: min(760px, calc(100vw - 24px)); max-height: calc(100vh - 40px); overflow-y: auto; color: var(--fg); background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--r-m); padding: var(--pad); }
+dialog::backdrop { background: rgba(0, 0, 0, .45); }
+.choices { border: 0; margin: 10px 0; padding: 0; display: grid; gap: 6px; }
+.choices legend { font-size: 12.5px; color: var(--fg-dim); padding: 0; margin-bottom: 4px; }
+.sa-t td { vertical-align: top; max-width: none; white-space: normal; }
+.sa-t td.name label { font-weight: 600; }
+.sa-t td.name .meta { margin-inline-start: 24px; }
+:is(.sa-apart, .sa-limits, .sa-replaced) { list-style: none; margin: 6px 0 0; padding: 0; font-size: 12.5px; }
+:is(.sa-limits, .sa-replaced) li { padding: 6px 0; border-top: 1px solid var(--line-soft); }
+.sa-apart li { margin-inline-start: 24px; padding: 3px 0; }
+.sa-choose { border: 1px solid var(--line-strong); border-radius: var(--r-m); padding: 4px 14px 14px; margin: 12px 0; }
+.sa-t :is(.pill, bdi) { white-space: nowrap; }
+table.t.sa-look { width: 100%; }
+table.t.sa-look :is(th, td) { white-space: normal; overflow-wrap: anywhere; vertical-align: top; padding-inline-end: 10px; }
+table.t.sa-look td { font-family: var(--font); }
 /* A command to copy, in a sentence: on lines of its own, from the left. */
 .hint code.cmd { display: block; width: fit-content; max-width: 100%; margin: 4px 0; text-align: left; overflow-wrap: anywhere; user-select: all; }
 .asks { margin-top: 10px; }
@@ -1627,6 +1683,19 @@ pre.diff i { font-style: normal; opacity: .7; }
   table.t.cards td.acts { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 8px; white-space: normal; }
   table.t.cards td.acts button { flex: 1 1 auto; margin: 0; min-height: 38px; white-space: nowrap; }
   table.t.cards select { width: 100%; }
+  table.t.cards.tg-t tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; }
+  table.t.cards.tg-t td { grid-column: 1 / -1; padding: 3px 0; }
+  table.t.cards.tg-t td.tg-what { display: block; }
+  table.t.cards.tg-t td.tg-what::before { content: none; }
+  table.t.cards.tg-t td.tg-num { grid-column: 1; }
+  table.t.cards.tg-t td.acts { grid-column: 2; grid-row: 3; align-self: center; padding: 3px 0; }
+  table.t.cards.tg-t td.tg-other { display: none; }
+  .show-other table.t.cards.tg-t td.tg-other { display: grid; }
+  .tg-step > :not(summary) { margin-inline-start: 0; }
+  .tg-step > summary { flex-wrap: wrap; }
+  .tg-two { grid-template-columns: minmax(0, 1fr); }
+  .tg-t td input { width: 100%; }
+  .tg-grades table.t tr > :not(:first-child) { width: 4em; padding-inline: 2px; }
   .once { flex-direction: column; align-items: stretch; }
 }
 
@@ -1668,6 +1737,8 @@ pre.diff i { font-style: normal; opacity: .7; }
 mark { background: #6b5312; color: #fff; border-radius: 3px; }
 html[data-theme="light"] mark { background: #ffe07a; color: var(--fg); }
 .note-line { display: flex; gap: 8px; margin: 10px 0; }
+label + .note-line { margin-top: 4px; }
+#changeBody .tag { white-space: nowrap; }
 .note-line input { flex: 1 1 auto; min-width: 0; max-width: 420px; }
 .note-line button { flex: none; }
 .dl-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 10px 0 12px; }

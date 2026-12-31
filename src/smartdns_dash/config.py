@@ -231,6 +231,10 @@ class Config:
     peer_paired_at: str = ""
     # The address that pairing put on the allow-list; unpairing takes it off.
     peer_added_allow: str = ""
+    # May the paired server start this dashboard's own update (peerupdate.py)?
+    peer_accept_updates: bool = True
+    # May settings be kept the same with the paired server (same.py)?
+    peer_accept_same: bool = True
 
     # [poll]
     log_ms: int = 1000
@@ -711,6 +715,8 @@ def load(path: str | None = None) -> Config:
     c.peer_remote_public_ip = g("peer", "remote_public_ip", "")
     c.peer_paired_at = g("peer", "paired_at", "")
     c.peer_added_allow = g("peer", "added_allow", "")
+    c.peer_accept_updates = gb("peer", "accept_updates", True)
+    c.peer_accept_same = gb("peer", "accept_same", True)
 
     c.log_ms = gi("poll", "log_ms", c.log_ms)
     c.grepq_ms = gi("poll", "grepq_ms", c.grepq_ms)

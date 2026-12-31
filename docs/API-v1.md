@@ -135,7 +135,7 @@ GET /api/v1/logs/complaint?ip=192.0.2.77&at=2026-12-23T20:15:00Z
 
 ## Webhooks
 
-An admin sets your address, in **Settings → Other systems** or with
+An admin sets your address, in **Settings → Alerts** or with
 `smartdns-dashboard api webhook set https://central.example.com/hook`, and gets a
 secret, which is shown once. The address is `https`, or `http` to a private
 address. An IP address with the certificate's fingerprint is safer than a name:

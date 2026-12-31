@@ -38,16 +38,21 @@ from . import (
     identity,
     neighbour,
     peerapi,
+    peerupdate,
     ping,
     pingset,
     planned,
     redgames,
     references,
     resources,
+    same,
+    sameparts,
     settings,
     systems,
     telegram,
+    turns,
     update,
+    users,
     wayout,
     webhooks,
 )
@@ -406,6 +411,11 @@ class AppState:
         self._told_at = 0.0         # when what is wrong was last looked at
         self.certificate = certs.Served(cfg)
         self.references = references.References(cfg, self.store)
+        self.same: same.Same | None = None      # with_people()
+        self.turns = turns.Turns(self)
+        self.peer_update = peerupdate.PeerUpdate(self)
+        # A change of both servers' lists, or of one to the other's.
+        self.pair_task: asyncio.Task | None = None
         self.names = Names(cfg)
         self.choices = Choices(cfg.path)
         self.unusual = Unusual(cfg.activity_dir)
@@ -425,9 +435,9 @@ class AppState:
         # another system or for the disk keeps nobody else waiting.
         self._names_pool = ThreadPoolExecutor(
             1, "user-names", initializer=low_priority)
-        # The same for Telegram and the neighbour: each may wait for half a
-        # minute.
-        self._outside_pool = ThreadPoolExecutor(2, "outside")
+        # The same for Telegram, the neighbour and what is the same on both
+        # servers: each may wait for half a minute.
+        self._outside_pool = ThreadPoolExecutor(3, "outside")
         self.restarts = RestartLog(self.store, read_only)
         # A command looks once, so it says at once what it could not find out.
         self.units = sysinfo.UnitWatch(1 if read_only
@@ -702,6 +712,10 @@ class AppState:
         self.health.rename_ping_keys()
         self._loop = asyncio.get_running_loop()
         await asyncio.to_thread(self._take_telegram_over)
+        self.trial.busy = self.turns.running
+        if await asyncio.to_thread(self.turns.was_cut_off):
+            self.comparisons.outdated(self._peer_args())
+            self._compare_due = True
         self.trial.watch()
         self.backfill(200, names=not self.resume_logs())
         self.seed_window()
@@ -714,6 +728,8 @@ class AppState:
             asyncio.create_task(self._poll_webhook()),
             asyncio.create_task(self._poll_telegram()),
             asyncio.create_task(self._poll_neighbour()),
+            asyncio.create_task(self._poll_same()),
+            asyncio.create_task(self._poll_peer_update()),
             asyncio.create_task(self._poll_references()),
             asyncio.create_task(self._poll_names()),
         ]
@@ -734,10 +750,15 @@ class AppState:
             self._tasks.append(asyncio.create_task(self._tidy_activity()))
 
     async def stop(self) -> None:
+        self.turns.stopping.set()
+        if self.pair_task and not self.pair_task.done():
+            await asyncio.wait({self.pair_task}, timeout=15)
         self.trial.stop()
         self.webhook.stopping = True
         self.telegram.stop()
         self.neighbour.stop()
+        if self.same:
+            self.same.stopping = True
         self.names.stopping = True
         self.health.stop()
         self.tests.stop()
@@ -1139,6 +1160,13 @@ class AppState:
 
     async def _poll_neighbour(self) -> None:
         await self._outside("neighbour", self.neighbour, 5)
+
+    async def _poll_peer_update(self) -> None:
+        await self._outside("the other server's update", self.peer_update, 1)
+
+    async def _poll_same(self) -> None:
+        if self.same:
+            await self._outside("same on both servers", self.same, 2)
 
     async def _outside(self, what: str, who, every: float) -> None:
         """`who` waits for another machine, in a thread of its own."""
@@ -2281,7 +2309,8 @@ class AppState:
         all this. Blocking: it reads the list."""
         now, diff, failed = time.time(), self.last_peer_diff, \
             self.peer_diff_failed
-        auto = self.comparisons.shown(self._peer_args(), self._list_sha256())
+        sha = self._list_sha256()
+        auto = self.comparisons.shown(self._peer_args(), sha)
         next_at = self._next_comparison()
         if not (diff or failed or auto or next_at):
             return None
@@ -2291,7 +2320,9 @@ class AppState:
             out = {"ts": ts, "age_s": comparisons.age(ts, now),
                    **comparisons.brief(diff),
                    "unknown": (diff.get("split") or {}).get("peer")
-                   == "unknown"}
+                   == "unknown",
+                   # Edited by hand since: the dashboard did not see that.
+                   "stale": diff.get("my_sha256", sha) != sha}
         # Always the later one: whatever compares them forgets it
         # (note_diff). By their times it would not show when the clock was
         # set back in between.
@@ -2360,9 +2391,54 @@ class AppState:
         self._tasks = [t for t in self._tasks if not t.done()]
         self._tasks.append(asyncio.create_task(run()))
 
-    def start_writing(self) -> Msg | None:
+    def with_people(self, people: users.Users) -> None:
+        """What the two servers of a pair may have the same (same.py)."""
+        self.same = same.Same(self.cfg, self.store, [
+            sameparts.Groups(self.choices.file),
+            sameparts.Accounts(people, self.choices),
+            sameparts.Decisions(self.choices.file),
+            sameparts.Tests(self.choices.file),
+            sameparts.Bot(self.telegram),
+            sameparts.System(self.names.file),
+            sameparts.Limits(self.cfg, self._change_limits,
+                             self._limits_must_wait, self._days_deleted),
+        ], lambda: identity.clone_warning(self.cfg))
+
+        def wrote(ids: set[str]) -> None:
+            if ids & {"groups", "decisions", "tests"}:
+                self.in_loop(self.first.clear)
+            if "telegram" in ids:
+                self.telegram.changed()
+        self.same.wrote = wrote
+        self.same.turn = self.turns.alone
+
+    def _change_limits(self, changes: list, by: str) -> None:
+        with self.trial.lock:
+            if self.turns.running():            # begun in this moment
+                raise sameparts.Later
+            self.trial.change(changes, f"{by or '?'} on {self.cfg.peer_name}")
+
+    def _limits_must_wait(self) -> bool:
+        """The dashboard starts again with new limits: not in the middle of
+        something."""
+        return bool(self.trial.restart is None or self.trial.state()
+                    or self.write_lock.locked() or self.turns.running()
+                    or self.updating())
+
+    def _days_deleted(self, new: Config) -> int:
+        from .activity import control
+        from .activity.store import Policy
+        if not self.cfg.activity_enabled:
+            return 0
+        return len(control.preview(self.cfg, Policy.of(new))["delete_now"])
+
+    def start_writing(self, theirs: bool = False) -> Msg | None:
         """Take the write lock, or say why not. An update restarts the
-        dashboard, which must not cut off a change of the list halfway."""
+        dashboard, which must not cut off a change of the list halfway.
+        `theirs`: the other server writes here, whose turn it may be."""
+        if not theirs and (busy := self.turns.blocked()
+                           or self.turns.running()):
+            return busy
         if not self.write_lock.acquire(blocking=False):
             return i18n.M("Another change is already running.",
                           "تغییر دیگری در حال اجراست.")

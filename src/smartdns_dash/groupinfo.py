@@ -164,7 +164,8 @@ def of(d: dict, group: str) -> dict:
     return {"kind": d["kinds"].get(group)
             or (own if own in d["own_kinds"] else ""),
             "pin": it.get("pin", False),
-            "platforms": it.get("platforms", []),
+            "platforms": [p for p in PLATFORMS
+                          if p in it.get("platforms", ())],
             "en": it.get("en", ""), "fa": it.get("fa", "")}
 
 

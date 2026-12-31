@@ -428,7 +428,7 @@ def rule_peer_diverged(diff: dict | None) -> list[Finding]:
                    "nameservers, so this shows up as a game that works every "
                    "other launch." + sides[0],
                    f"لیست دو سرور یکسان نیست: {i18n.fa(n_mine)} فقط اینجا، {i18n.fa(n_theirs)} فقط "
-                   "آنجا. کلاینت‌ها بین نیم‌سرورها جابه‌جا می‌شوند، پس این به‌شکل "
+                   "آنجا. کلاینت‌ها بین دو سرور جابه‌جا می‌شوند، پس این به‌شکل "
                    "بازی‌ای که یک بار در میان کار می‌کند ظاهر می‌شود." + sides[1])
     return [Finding(
         fingerprint="peer:diverged",
@@ -494,11 +494,11 @@ def rule_webhook(trouble: dict | None) -> list[Finding]:
         fingerprint="webhook:failing", kind="webhook", severity="warning",
         subject="webhook",
         detail=M(
-            "The system that should be told about problems (Settings -> Other "
-            "systems) has received nothing for more than 15 minutes. What "
+            "The system that should be told about problems (Settings -> "
+            "Alerts) has received nothing for more than 15 minutes. What "
             "waits for it is tried again for 24 hours. The last error is in "
             "Settings, at the webhook.",
-            "سیستمی که باید از مشکل‌ها خبردار شود (تنظیمات ← سیستم‌های دیگر) "
+            "سیستمی که باید از مشکل‌ها خبردار شود (تنظیمات ← هشدارها) "
             "بیش از ۱۵ دقیقه است که چیزی دریافت نکرده. آنچه منتظر آن است تا "
             "۲۴ ساعت دوباره فرستاده می‌شود. آخرین خطا در تنظیمات، بخش وب‌هوک "
             "است."),

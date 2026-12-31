@@ -726,6 +726,8 @@ CAPPED = {"why": "limit", "percent": 50, "max_percent": 85, "warn": True,
 def test_stopped_at_a_limit_and_started_again_nothing_was_recorded(
         cfg, monkeypatch, end):
     now = [time.time() - 7200]
+    if now[0] // DAY != (now[0] + 4600) // DAY:
+        now[0] -= 7200      # a whole day without a file is told as well
     ran(cfg, now[0] - DAY)
     c = recorder(cfg, lambda: now[0])
     c.minute()

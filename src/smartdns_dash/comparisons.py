@@ -23,7 +23,7 @@ TRY_S = 2700
 # And so long without any that worked.
 LATE_S = 86400
 
-_COUNTS = ("only_here", "only_there")
+_COUNTS = ("only_here", "only_there", "regrouped")
 
 
 def brief(diff: dict) -> dict:
@@ -33,7 +33,9 @@ def brief(diff: dict) -> dict:
             "same_file": (diff.get("in_sync") is True and
                           diff.get("my_sha256") == diff.get("their_sha256")),
             "only_here": len(diff.get("only_mine") or []),
-            "only_there": len(diff.get("only_theirs") or [])}
+            "only_there": len(diff.get("only_theirs") or []),
+            # Since 1.19.0: names that both have, in another group there.
+            "regrouped": len(diff.get("regrouped") or [])}
 
 
 def age(ts: float, now: float) -> float:
@@ -78,7 +80,7 @@ class Comparisons:
                     "ts": _time(good["ts"]),
                     "in_sync": good["in_sync"] is True,
                     "same_file": good["same_file"] is True,
-                    **{k: int(good[k]) for k in _COUNTS},
+                    **{k: int(good.get(k) or 0) for k in _COUNTS},
                     "sha256": str(good.get("sha256") or "")},
                 "failed": failed and {"ts": _time(failed["ts"]),
                                       "reason": _reason(failed["reason"])},

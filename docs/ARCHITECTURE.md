@@ -152,6 +152,16 @@ src/smartdns_dash/
 ├── comparisons.py   how the last comparisons of the two lists went, kept in
 │                    a file beside the history
 ├── peer_routes.py   its receiving side
+├── sealed.py        what nobody on the line may read: TLS 1.3 in memory, inside
+│                    two signed requests
+├── same.py          what two paired servers have the same: which change is the
+│                    later one, and the talk between the two (§8)
+├── sameparts.py     the parts of it, each as single things: groups, accounts,
+│                    decisions, game tests, Telegram, user system, limits
+├── same_api.py      the routes of its card
+├── turns.py         one after the other: whose DNS services may restart, and
+│                    the steps of a change on the other server or on both
+├── peerupdate.py    bringing the other dashboard to this one's version
 ├── peer_cli.py      `peer pair|unpair|test`
 │
 ├── users.py         who may sign in, and as what: [auth] of the config and
@@ -256,8 +266,13 @@ src/smartdns_dash/
     ├── ping.js           the ping lanes, and their Settings card
     ├── health.js         the Health panel
     ├── settings.js       Settings: this server, and its pair
-    ├── systems.js        Settings: users, tokens, webhook, Telegram, neighbour,
-│                         references, names
+    ├── pair.js           the two lists: the line above the domain list, "Make
+    │                     them the same", the steps while it runs, and the
+    │                     update of the other dashboard
+    ├── same.js           Settings: "Same on both servers"
+    ├── telegram.js       Settings: Telegram, its topics and its grades
+    ├── systems.js        Settings: users, tokens, webhook, neighbour,
+    │                     references, names
     ├── problems.js       under a problem: the hour before it, its notes; and
     │                     planned work
     ├── logs.js           the Logs place, in the panel and on its own page
@@ -564,6 +579,14 @@ root on the box. Everything below follows from that.
   grade, when somebody is told, the words, and the way there. What waits is kept
   in the history's `meta`, so a restart loses nothing and tells nothing twice.
   Sending has two threads of its own and never holds up a poll or a page.
+- **The same on both** (since 1.19.0): between two paired servers, for the parts
+  that an admin ticked. Every single thing has a version (when, on which of the two),
+  so the later change wins for one group or one account and not for a whole file, and
+  what was deleted stays deleted. Neither server leads. A change is found by comparing
+  with what the two last agreed on, so a command or another version may have made it.
+  Nothing is asked while nothing changes, but one short question every ten minutes, and it all runs in
+  a thread of its own. The domain list is not in it: that costs a restart, so
+  a person presses a button.
 - **DNS first**: the service is in the kernel's idle class (`CPUWeight=idle`):
   a small weight still let a query wait milliseconds behind the dashboard.
   Besides, `/api/v1` keeps its answers for a short time, limits each token and

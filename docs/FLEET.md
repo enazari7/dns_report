@@ -192,7 +192,7 @@ smartdns-dashboard peer test
   ok: a change can be applied to both
 ```
 
-The same works in the panel: **Settings > Other systems > The other server** on each.
+The same works in the panel: **Settings > The other server** on each.
 
 What pairing changes on each server:
 
@@ -206,6 +206,39 @@ What pairing changes on each server:
 
 An SSH key between the two is not needed any more:
 [SECURITY.md](../SECURITY.md#removing-the-ssh-key-once-both-are-paired).
+
+### The same settings on both
+
+Since 1.19.0, with that version or a newer one on both: **Settings > The other server > Same on both
+servers**. Tick what both should have: groups, accounts, decisions, game tests, Telegram,
+the user system, limits. For each part it shows first what is here, what is there and what would come out, and you choose:
+this server's, the other's, or both put together. From then on a change on either server is on the other one within seconds.
+
+- **The later change wins**, for one group or one account at a time. What gave way is in the audit log of
+  both, and in the card with **Put back**.
+- What is deleted on one server is deleted on the other too, also if that one was off for a week.
+- A user who is removed or switched off is signed out on both. No server is ever left without an admin who can sign in.
+- The limits are in `config.ini`. Each one that differs is shown, and single ones can be left out. A new limit makes
+  the other dashboard start again (a few seconds, DNS has nothing to do with it).
+- Either server can tick a part, so with the accounts an admin of one is an admin of the other. A server stays out with
+  `accept_same = no` in `[peer]`, or without the tick **This server takes part** in the card.
+- A server that comes back from a backup, or a copy of a machine, takes the settings of the other one and does not
+  give it its old ones. After `reconfigure --new-identity` nothing is the same any more until you tick it again.
+- Never carried over: name and addresses, who may connect, firewall, TLS, the pairing, session keys, API tokens,
+  ping targets, the neighbour, planned work, history, logs, backups.
+
+### The domain list on both
+
+It never goes over by itself: a change of the list restarts DNS. **Domains** says at the top when the two lists
+differ, and **Make them the same...** shows what would change, in the direction that you choose. This button and "Apply
+to both" never touch both servers at once: the second one is changed when the first has answered DNS after its restart and has run for three minutes.
+So "Apply to both" takes a little over three minutes when names change.
+
+### Update the other dashboard
+
+When the other dashboard is older than this one, **Settings > The other server** has a button that brings it to this
+version, by its own update with its checks and its way back. Both must have 1.19.0 already: the first time, update each on its
+own. A server refuses it with `accept_updates = no` in `[peer]`, or with the tick in its card.
 
 ---
 

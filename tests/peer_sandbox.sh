@@ -2,7 +2,8 @@
 #
 # Two dashboards, installed by the real installer, paired with each other,
 # applying one change to both, then making one's file identical to the
-# other's. As root, on a machine that is not there:
+# other's, then keeping their accounts the same. As root, on a machine that
+# is not there:
 #
 #   sudo bash tests/peer_sandbox.sh
 #
@@ -12,9 +13,12 @@
 # before, from PyPI; inside, nothing reaches the internet. `systemctl` is the
 # same stub as there: it really starts the dashboard, and restarting dnsdist or
 # sniproxy works without them.
+#
+# Between the restarts of the two there are 10 seconds in here instead of 3
+# minutes (WAIT below); the 3 minutes themselves are in test_turns.py.
 set -euo pipefail
 
-A=192.0.2.1; B=192.0.2.2; PORT=9443
+A=192.0.2.1; B=192.0.2.2; PORT=9443; WAIT=10
 
 if [ "${1:-}" != --inside ]; then
   [ "$(id -u)" = 0 ] || { echo "run as root: it makes network namespaces"; exit 2; }
@@ -125,7 +129,33 @@ ready() { (smartdns-dashboard doctor --ready --json || true) | "$PY" -c "import 
 conf() { sed -n "/^\[$1\]/,/^\[/s/^$2 = //p" $CFG; }
 wait_for() { for _ in $(seq 240); do [ -e "$W/$1" ] && return 0; [ -e "$W/failed" ] && exit 1; sleep .5; done
              echo "FAIL  waited for $1"; touch "$W/failed"; exit 1; }
+# Nothing in here answers DNS, and without it no list is changed. So this does:
+# "no such name", whatever is asked.
+"$PY" - <<'EOF' &
+import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("0.0.0.0", 53))
+while True:
+    q, who = s.recvfrom(1500)
+    if len(q) > 12:
+        s.sendto(q[:2] + b"\x81\x83" + q[4:6] + bytes(6) + q[12:], who)
+EOF
 trap '[ $? = 0 ] || touch "$W/failed"; systemctl stop 2>/dev/null || true' EXIT
+post() { web "$1" -H "X-CSRF-Token: $csrf" -H 'Content-Type: application/json' -d "$2"; }
+# What a change of the other list, or of both, came to: it goes on after its
+# request has been answered, and the page asks for the rest like this.
+ended() {
+  local got="$1"
+  for _ in $(seq 120); do
+    got="$("$PY" -c 'import json,sys
+d = json.loads(sys.argv[1]); d = d.get("job") or d
+print("" if d.get("running") else json.dumps(d.get("result") or d))' "$got")"
+    [ -n "$got" ] && { echo "$got"; return 0; }
+    sleep 1; got="$(web /api/pair/job)"
+  done
+  echo '{"ok": "it did not end"}'
+}
 web()  { curl -s -b "$W/jar-$ME" -c "$W/jar-$ME" "http://$MY:$PORT$1" "${@:2}"; }
 audit() {
   "$PY" - <<'EOF'
@@ -143,6 +173,10 @@ say "install $NAME at $MY"
 # A stand-in for the generator; the units are the stub's.
 printf '#!/bin/sh\necho regenerated >> %s\n' "$W/regen-$ME" > /usr/local/bin/update-smartdns.sh
 chmod +x /usr/local/bin/update-smartdns.sh
+turns="$(find /opt/smartdns-dashboard/ -name turns.py -path '*smartdns_dash*' | head -1)"
+sed -i "s/^WAIT_S = 180 /WAIT_S = $WAIT /" "$turns"
+is "a short wait in here" "$(grep -c "^WAIT_S = $WAIT " "$turns")" 1
+systemctl restart
 is "running" "$(smartdns-dashboard status --json | "$PY" -c 'import json,sys; d=json.load(sys.stdin); print(d["service"], d["peer"]["method"])')" "active none"
 ALLOW="$(conf server allow_ips)"
 has "only itself on the allow-list" "$ALLOW" "$MY"
@@ -190,6 +224,17 @@ if [ "$ME" = a ]; then
   is "and restarted" "$(grep -c 'restart sniproxy' "$B_/units.log")" "$((restarts + 1))"
   has "in the audit log" "$(audit)" "peer:BRAVO | mirror:sync | applied | ALPHA"
   touch "$W/a.synced"
+  wait_for b.same
+  say "the accounts of $OTHER"
+  is "one that was added there" "$(smartdns-dashboard user list | grep -c '^ *helper ')" 1
+  web /login -d "username=helper&password=made-up-for-the-sandbox" >/dev/null
+  is "signs in here with the password from there" "$(web /api/overview -o /dev/null -w '%{http_code}')" 200
+  touch "$W/a.signed-in"
+  wait_for b.removed
+  is "removed there, signed out here" "$(web /api/overview -o /dev/null -w '%{http_code}')" 401
+  is "and gone" "$(smartdns-dashboard user list | grep -c '^ *helper ' || true)" 0
+  is "no password hash in the service log" "$(grep -cE 'scrypt|argon2|pbkdf2|\$2[aby]\$' "$B_/service.log" || true)" 0
+  touch "$W/a.same"
   wait_for b.done
 else
   wait_for a.offered
@@ -217,8 +262,11 @@ else
   token="$("$PY" -c 'import json,sys; print(json.loads(sys.argv[1])["token"])' "$plan")"
   got="$(web /api/domains/apply-both -H "X-CSRF-Token: $csrf" -H 'Content-Type: application/json' \
          -d "{\"token\": \"$token\", \"confirm\": \"dl.newgame.net\"}")"
+  got="$(ended "$got")"
   is "both applied" "$("$PY" -c 'import json,sys; d=json.loads(sys.argv[1]); print(d["ok"], d["peer"]["method"], d["peer"]["state"], d["local"]["ok"])' "$got")" \
      "True api changed True"
+  between=$(( $(stat -c %Y "$W/regen-b") - $(stat -c %Y "$W/regen-a") ))
+  is "the other one first, and this one after the wait" "$([ $between -ge $((WAIT - 1)) ] && echo yes || echo "after $between s")" yes
   has "the list here has it" "$(cat /etc/smartdns/domains.txt)" "dl.newgame.net"
   has "in the audit log" "$(audit)" "admin | mirror:add | applied | dl.newgame.net"
   touch "$W/b.applied"
@@ -241,6 +289,7 @@ else
      -H 'Content-Type: application/json' -d "{\"token\": \"$token\", \"confirm\": \"BRAVO\"}")" 400
   got="$(web /api/peer/sync/apply -H "X-CSRF-Token: $csrf" -H 'Content-Type: application/json' \
          -d "{\"token\": \"$token\", \"confirm\": \"ALPHA\"}")"
+  got="$(ended "$got")"
   is "applied there" "$("$PY" -c 'import json,sys; d=json.loads(sys.argv[1]); print(d["ok"], d["outcome"], d["state"])' "$got")" \
      "True applied changed"
   has "in the audit log here" "$(audit)" "admin | sync:push | applied | ALPHA"
@@ -248,6 +297,21 @@ else
   touch "$W/b.synced"
   wait_for a.synced
   has "the two are the same again" "$(web /api/peer/diff)" '"in_sync":true'
+
+  say "the same accounts on both"
+  got="$(post /api/same/look '{"parts": ["accounts"]}')"
+  token="$("$PY" -c 'import json,sys; print(json.loads(sys.argv[1])["token"])' "$got")"
+  got="$(post /api/same/choose "{\"token\": \"$token\", \"how\": {\"accounts\": \"both\"}, \"skip\": []}")"
+  has "ticked" "$got" '"ok":true'
+  has "one more account" "$(post /api/settings/users/add \
+      '{"name": "helper", "password": "made-up-for-the-sandbox", "role": "support"}')" '"name":"helper"'
+  sleep 12                          # it goes over by itself
+  touch "$W/b.same"
+  wait_for a.signed-in
+  is "and away again" "$(post /api/settings/users/remove '{"name": "helper"}' | grep -c '"name":"helper"' || true)" 0
+  sleep 12
+  touch "$W/b.removed"
+  wait_for a.same
 
   say "a signature opens nothing else"
   is "a session cannot call the peer API" "$(web /api/peer/v1/version -o /dev/null -w '%{http_code}')" 401

@@ -115,7 +115,7 @@ function openPage(opts = {}) {
     clearTimeout() {}, clearInterval() {}, Date: Clock,
     requestAnimationFrame: () => 0, scrollTo() {},
   }));
-  for (const name of ['common.js', 'names.js', 'asked.js', 'search.js', 'motion.js', 'app.js', 'domains.js', 'missing.js', 'chart.js', 'overview.js', 'usage.js', 'groups.js', 'gametests.js', 'games.js', 'health.js', 'settings.js', 'ping.js', 'systems.js', 'groupset.js', 'problems.js']) {
+  for (const name of ['common.js', 'names.js', 'asked.js', 'search.js', 'motion.js', 'app.js', 'domains.js', 'missing.js', 'chart.js', 'overview.js', 'usage.js', 'groups.js', 'gametests.js', 'games.js', 'health.js', 'settings.js', 'ping.js', 'systems.js', 'pair.js', 'same.js', 'telegram.js', 'groupset.js', 'problems.js']) {
     vm.runInContext(readFileSync(new URL(name, STATIC), 'utf8'), context, { filename: name });
   }
 
@@ -916,7 +916,7 @@ const SYNC = {
 test('the sync preview tells names that change apart from comments', async () => {
   const p = openPage();
   p.run("LANG = 'en'");
-  const [req] = await p.asked(() => p.$('syncPreview').dispatchEvent({ type: 'click' }));
+  const [req] = await p.asked(() => p.$('syncOpen').dispatchEvent({ type: 'click' }));
   assert.equal(req.path, '/api/peer/sync/preview');
   await req.reply(SYNC);
   const out = p.$('syncOut').innerHTML;
@@ -1001,7 +1001,6 @@ const SAME = { in_sync: true, message: { en: 'The two lists are identical', fa: 
 test('paired servers are compared through the API by themselves, without SSH or paste', async () => {
   const p = openPage();
   p.run("LANG = 'en'");
-  p.$('syncDir').options = [{}, {}];      // the sync card's two directions
   const manual = classesOf(p.$('peerManual')), card = classesOf(p.$('peerApiCard'));
   const [probe] = await p.asked('peerProbe()');
   assert.equal(probe.path, '/api/peer/probe');
@@ -1027,7 +1026,6 @@ test('paired servers are compared through the API by themselves, without SSH or 
 test('a paired server that does not answer says so, and offers no SSH instead', async () => {
   const p = openPage();
   p.run("LANG = 'en'");
-  p.$('syncDir').options = [{}, {}];
   const manual = classesOf(p.$('peerManual'));
   const [probe] = await p.asked('peerProbe()');
   const next = await p.asked(() => probe.reply({ ...PROBE, method: 'api', reachable: false,
@@ -2659,9 +2657,10 @@ const tested = (age, more = {}) => ({ ok: true, ssh: false, version: '1.9.4', re
   ts: Date.UTC(2026, 11, 18, 12) / 1000 - age, age_s: age, ...more });
 /** Settings opened as the operator does; returns the requests that came of it. */
 async function openPeerCard(p, test, peer = PAIRED) {
-  const [req] = (await p.asked("TAB = 'systems'; document.listeners['sd:tab'].forEach((f) => { try { f({ detail: 'systems' }); } catch (e) {} })"))
+  const [req] = (await p.asked("TAB = 'pair'; document.listeners['sd:tab'].forEach((f) => { try { f({ detail: 'pair' }); } catch (e) {} })"))
     .filter((r) => r.path === '/api/settings');
-  return p.asked(() => req.reply({ ...SETTINGS, peer: { ...peer, test } }));
+  /* Its version is another card's question. */
+  return (await p.asked(() => req.reply({ ...SETTINGS, peer: { ...peer, test } }))).filter((r) => r.path !== '/api/peer/update');
 }
 const READY = '/api/peer/ready';
 
@@ -3208,7 +3207,7 @@ test('another language draws an open preview of a restore and of a sync again', 
   const [r] = await p.asked("planRestore('domains.txt.1.bak')");
   await r.reply(restorePlan());
   p.run(`renderSync({ target: 'BRAVO', start: [], stop: [], other: 0, lines: [], counts: {}, token: 't' })`);
-  p.run("LANG = 'fa'; redrawAll()");
+  p.run("LANG = 'fa'; redrawAll(); document.dispatchEvent({ type: 'sd:redraw' })");
   assert.match(p.$('bkPlanOut').innerHTML, /این تغییرها/);
   assert.match(p.$('bkPlanOut').innerHTML, /id="bkConfirm"/);
   assert.match(p.$('syncOut').innerHTML, /برای تأیید/);
@@ -3337,7 +3336,7 @@ test('the rows of Changes are sentences in the language of the page, with their 
     return p.$('auBody').innerHTML.replace(/[\u2066-\u2069]/g, '');
   };
   let html = cells('en', { action: 'logs:search', target: q, detail: 'search ' + q });
-  assert.match(html, /<td class="wrap phrase" title="ip ip=192\.0\.2\.11 [^"]*failed-only">Everything of 192\.0\.2\.11, 2026-12-17 10:00 to 2026-12-18 09:00, DNS answers only, answered upstream only, failures only/);
+  assert.match(html, /<td class="wrap phrase" title="ip ip=192\.0\.2\.11 [^"]*failed-only">Everything of 192\.0\.2\.11, 2026-12-17 10:00 to 2026-12-18 09:00, DNS answers only, answered with the site’s own address only, failures only/);
   assert.match(html, /<td class="wrap"><\/td>\s*<\/tr>/, 'said once');
   html = cells('fa', { action: 'logs:search', target: q, detail: 'search ' + q });
   assert.match(html, /همهٔ کارهای 192\.0\.2\.11، از 2026-12-17 10:00 تا 2026-12-18 09:00، فقط جواب‌های DNS/);
@@ -3407,6 +3406,13 @@ test('the chosen range, filter and language are said to a screen reader, and no 
       || new RegExp(`<label class="check"><input id="${id}"`).test(html);
     assert.ok(named, id);
   }
+});
+
+test('a field has a heading that stays when it is filled in; only a search and a filter may have the grey word alone', () => {
+  const html = ['_panels.html', '_logs.html', 'index.html'].map((f) => readFileSync(new URL(`../templates/${f}`, STATIC), 'utf8')).join('\n');
+  const inside = [...html.matchAll(/<label\b[^]*?<\/label>/g)].map((m) => m[0]).join('\n');
+  const bare = [...html.matchAll(/<(?:input|select|textarea)\b[^>]*?\bid="(\w+)"/g)].map((m) => m[1]).filter((id) => !html.includes(`for="${id}"`) && !inside.includes(`id="${id}"`));
+  assert.deepEqual(bare.sort(), ['addGroupNew', 'allowFilter', 'dlToNew', 'gmPlat', 'gsAll', 'gsImport', 'guPlat', 'lgFrom', 'lgQ', 'lgTo', 'logWhich', 'peerPaste', 'regFilter', 'uqPer']);
 });
 
 test('words on a tag have a contrast of 4.5 to 1 in both themes', () => {
@@ -3557,10 +3563,9 @@ test('after a change of this server alone the page offers the sync, if the two d
     const html = p.$('bkOutSync').innerHTML;
     assert.match(html, says);
     assert.match(html, /Make the other server the same…<\/button>/);
-    /* It leads to the preview of Compare servers, and writes nothing. */
+    /* It opens the dialog with its preview, and writes nothing. */
     const went = await p.asked(() => p.$('bkOutSyncGo').dispatchEvent({ type: 'click' }));
-    assert.equal(p.run('location.hash'), '#peer');
-    assert.equal(p.$('syncDir').value, 'push');
+    assert.deepEqual([p.$('syncPush').checked, p.$('syncPull').checked], [true, false]);
     assert.deepEqual(went.filter((r) => r.method === 'POST').map((r) => r.path), ['/api/peer/sync/preview']);
   }
 });
@@ -4125,13 +4130,13 @@ test('a wrong word shakes its row, and both ways to apply come back', async () =
 test('the way of a sync cannot be changed while it is being written', async () => {
   const p = real({ syncConfirm: 'input' });
   p.run("SYNC_PLAN = { token: 't', target: 'BRAVO', direction: 'push', diff: '', ok: true, blockers: [], warnings: [] }");
-  ['syncGo', 'syncResult', 'syncDir', 'syncPreview'].forEach((id) => p.$(id));
+  ['syncGo', 'syncResult', 'syncPush', 'syncPull'].forEach((id) => p.$(id));
   const [sent] = await p.asked('applySync()');
-  assert.ok(p.$('syncDir').disabled && p.$('syncPreview').disabled);
+  assert.ok(p.$('syncPush').disabled && p.$('syncPull').disabled);
   p.run("openSync('pull')");
   assert.ok(p.run('SYNC_PLAN') !== null, 'nor from a link to it');
   await sent.reply({ ok: true, steps: [] });
-  assert.ok(!p.$('syncDir').disabled && !p.$('syncPreview').disabled);
+  assert.ok(!p.$('syncPush').disabled && !p.$('syncPull').disabled);
   assert.match(p.$('syncResult').innerHTML, /alert ok done/);
 });
 
@@ -4231,7 +4236,7 @@ test('the menu of an address: closed by Escape or by going on, and the keyboard 
 test('giving the keyboard back after a refresh never scrolls the page', () => {
   /* Only where the operator pressed something is a field shown and entered. */
   const pressed = { 'app.js': 5, 'names.js': 3, 'logs.js': 1, 'settings.js': 1, 'systems.js': 1 };
-  for (const f of ['app', 'common', 'domains', 'health', 'logs', 'motion', 'names', 'ping', 'overview', 'settings', 'systems']) {
+  for (const f of ['app', 'common', 'domains', 'health', 'logs', 'motion', 'names', 'ping', 'overview', 'settings', 'systems', 'pair', 'same', 'telegram']) {
     const text = readFileSync(new URL(`../src/smartdns_dash/static/${f}.js`, import.meta.url), 'utf8');
     const plain = (text.match(/\.focus\(\)/g) || []).length;
     assert.equal(plain, pressed[f + '.js'] || 0, `${f}.js: a focus() without preventScroll`);
@@ -4268,7 +4273,7 @@ test('an allow-list without the paired server is saved only after that was said'
 test('saving the other server sends one request, and its result stays beside the test of the connection', async () => {
   const p = openPage();
   const paired = { ...SETTINGS, peer: { ...SETTINGS.peer, enabled: true, host: '192.0.2.12', name: 'BRAVO', test: null } };
-  p.run(`LANG = 'en'; TAB = 'systems'; SET = ${JSON.stringify(SETTINGS)}; drawSettings()`);
+  p.run(`LANG = 'en'; TAB = 'pair'; SET = ${JSON.stringify(SETTINGS)}; drawSettings()`);
   p.$('setPeerOn').checked = true; p.$('setPeerHost').value = '192.0.2.12'; p.$('setPeerName').value = 'BRAVO';
   const press = () => p.$('setPeerSave').dispatchEvent({ type: 'click' });
   const sent = await p.asked(press);
@@ -4304,8 +4309,9 @@ test('each part of Settings asks only for its own', async () => {
   const p = openPage();
   const paths = async (tab) => (await p.asked(`openedSystems('${tab}')`)).map((r) => r.path);
   assert.deepEqual(await paths('users'), ['/api/settings/users', '/api/settings/tokens']);
-  assert.deepEqual(await paths('systems'), ['/api/references', '/api/settings/webhook', '/api/settings/names',
-    '/api/settings/telegram', '/api/settings/neighbour']);
+  assert.deepEqual(await paths('systems'), ['/api/references', '/api/settings/names']);
+  assert.deepEqual(await paths('alerts'), ['/api/settings/webhook']);
+  assert.deepEqual(await paths('pair'), ['/api/settings/neighbour']);
   assert.deepEqual(await paths('peer'), ['/api/references']);
   assert.deepEqual(await paths('settings'), []);
 });
@@ -4338,7 +4344,7 @@ test('removing a user asks first, and sends nothing before the answer', async ()
 
 test('a token and a secret are shown once, and are gone when the place is left', () => {
   const p = openPage();
-  p.run(`LANG = 'en'; TAB = 'users'; sayOnce('tk', 'x', () => 'x', 'sd1_secret'); TAB = 'systems'; sayOnce('wh', 'y', () => 'y', 'whsecret')`);
+  p.run(`LANG = 'en'; TAB = 'users'; sayOnce('tk', 'x', () => 'x', 'sd1_secret'); TAB = 'alerts'; sayOnce('wh', 'y', () => 'y', 'whsecret')`);
   assert.match(p.$('tkOut').innerHTML, /sd1_secret/);
   p.run("openedSystems('overview')");
   assert.doesNotMatch(p.$('tkOut').innerHTML + p.$('whOut').innerHTML, /secret/);
@@ -4472,12 +4478,12 @@ test('a secret that comes after the place was left is not put into the page', as
   p.run("TAB = 'users'; openedSystems('users')");
   assert.doesNotMatch(all(), /sd1_late/);
   assert.match(p.$('tkOut').innerHTML, /late[^]*Revoke it and make another one/);
-  p.run("TAB = 'systems'; openedSystems('systems')");
+  p.run("TAB = 'alerts'; openedSystems('alerts')");
   await click(p, 'whNow', '[data-wh="secret"]');
   const [fresh] = await p.asked(() => p.$('whAsk').querySelector('form').fire('submit'));
   p.run("TAB = 'users'; openedSystems('users')");
   await fresh.reply({ set: true, url: 'https://c.example/h', pin: '', last_ok: null, waiting: 0, secret: 'whlate' });
-  p.run("TAB = 'systems'; openedSystems('systems')");
+  p.run("TAB = 'alerts'; openedSystems('alerts')");
   assert.doesNotMatch(all(), /whlate/);
   assert.match(p.$('whOut').innerHTML, /not shown/);
 });
@@ -4529,7 +4535,7 @@ test('a webhook that would tell of nothing says why', () => {
 
 test('a token that is revoked, or a webhook that is removed, takes its secret away', async () => {
   const p = systemsPage();
-  p.run("sayOnce('tk', 'central', () => 'x', 'sd1_central'); TAB = 'systems'; sayOnce('wh', 'webhook', () => 'y', 'whsecret')");
+  p.run("sayOnce('tk', 'central', () => 'x', 'sd1_central'); TAB = 'alerts'; sayOnce('wh', 'webhook', () => 'y', 'whsecret')");
   await click(p, 'tkList', '[data-tk]');
   const [r] = await p.asked(() => p.$('tkAsk').querySelector('form').fire('submit'));
   await r.reply({ ...TOKENS, tokens: [] });
@@ -7219,77 +7225,209 @@ test('a tile says that only one has failures if it is one', () => {
   assert.match(text, /racer .*only one user has failures.* shop .*only 3 users have failures/);
 });
 
-/* ================= 1.18.0: Telegram and the neighbour ================= */
+/* ================= 1.18.0 and 1.19.0: Telegram and the neighbour ================= */
 const NO_NAME = '<img src=x>';
-const TG = { set: true, on: true, chat: '-1001234567890', topic: 2, critical: 3, kinds: { games: { chat: '', topic: 4 } }, lang: 'fa', delay_min: 3,
+const HOME = '-1001234567890';
+const TG = { set: true, on: true, chat: HOME, topic: 2, critical: 3, kinds: { games: { chat: '', topic: 4 } }, lang: 'fa', delay_min: 3,
   how: { lang: '', zone: 'Asia/Tehran', link: '', quiet: { on: false, from: '23:00', to: '07:00' }, grades: {} },
   groups: [{ id: 'services', name: { en: 'Services', fa: 'سرویس‌ها' }, kinds: [
     { id: 'service_down', name: { en: 'A service is not running', fa: 'x' }, default: 3, grade: 3 },
     { id: 'console', name: { en: 'The console', fa: 'x' }, default: 2, grade: 0 }] },
   { id: 'games', name: { en: 'Games', fa: 'بازی‌ها' }, kinds: [{ id: 'game_red', name: { en: 'A game', fa: 'x' }, default: 2, grade: 2 }] }],
-  last_ok: 1790000000, waiting: 0, why: null, since: null, gone: 0, moved: {}, refused: [], where: [], blind: null };
+  rows: [{ id: 'critical', chat: HOME, topic: 3, test: null }, { id: 'default', chat: HOME, topic: 2, test: { ok: true, at: 1790000000, why: null } },
+    { id: 'services', chat: HOME, topic: 2, test: { ok: true, at: 1790000000, why: null } },
+    { id: 'games', chat: HOME, topic: 4, test: { ok: false, at: 1790000000, why: { en: 'no such <topic>', fa: 'x' } } }],
+  missing: [{ id: 'services', name: { en: 'Services', fa: 'سرویس‌ها' } }],
+  last_ok: 1790000000, waiting: 0, why: null, since: null, gone: 0, moved: {}, refused: [], blind: null };
 const NEAR = { set: true, host: '10.20.0.2', port: 9443, name: NO_NAME, state: 'ok', by: 'ping', ok_at: 1790000000, every_s: 60, paired: true, talks: true,
   peer: 'BRAVO', peer_host: '10.20.0.2', peer_port: 9443, older: false, error: null, way: null, heard: 1790000000, other: { down: null, tells: true }, same_exit: false };
 const telegramPage = (tg = TG, near = NEAR) => {
-  const p = real({ ...Object.fromEntries(['tgToken', 'tgChat', 'tgTopic', 'tgCritical', 'tgZone', 'tgLink', 'tgQuiet', 'tgFrom', 'tgTo', 'nbHost', 'nbPort', 'nbName'].map((id) => [id, 'input'])), tgLang: 'select' });
+  const inputs = ['tgToken', 'tgChat', 'tgZone', 'tgLink', 'tgQuiet', 'tgFrom', 'tgTo', 'tgFind', 'tgOnlyOwn', 'nbHost', 'nbPort', 'nbName'];
+  const p = real({ ...Object.fromEntries(inputs.map((id) => [id, 'input'])), tgLang: 'select', tgRows: 'tbody', tgGrades: 'tbody' });
+  p.$('tgForm').append(...['tgToken', 'tgChat', 'tgRows', 'tgGrades', 'tgFind', 'tgOnlyOwn', 'tgLang', 'tgZone', 'tgLink', 'tgQuiet', 'tgFrom', 'tgTo'].map((id) => p.$(id)));
   p.$('tgLang').innerHTML = '<option value=""></option><option value="fa"></option><option value="en"></option>';
-  p.run(`LANG = 'en'; TAB = 'systems'; SY.tg = ${JSON.stringify(tg)}; SY.near = ${JSON.stringify(near)}; drawTelegram(); fillTelegram(); fillHow(); drawNear(); fillNear()`);
+  p.run(`LANG = 'en'; TAB = 'alerts'; SY.tg = ${JSON.stringify(tg)}; SY.near = ${JSON.stringify(near)}; drawTelegram(); drawNear(); fillNear()`);
   return p;
 };
+const topicOf = (p, row, of = 'topic') => p.$('tgRows').querySelector(`input[data-row="${row}"][data-of="${of}"]`);
+const typeIn = (el, v) => { el.value = v; el.fire('input'); };
 
 test('the card of Telegram says how it goes, and what an admin has to do', () => {
   const p = telegramPage();
   assert.doesNotMatch(p.$('tgNow').innerHTML, /class="alert/);
-  const bad = telegramPage({ ...TG, waiting: 7, since: 1790000000, why: { en: 'not <reached>', fa: 'x' }, gone: 1, moved: { '-1001234567890': '-1009' } });
+  const bad = telegramPage({ ...TG, waiting: 7, since: 1790000000, why: { en: 'not <reached>', fa: 'x' }, gone: 1, moved: { [HOME]: '-1009' } });
   const html = bad.$('tgNow').innerHTML;
   assert.match(html, /since [^]*not &lt;reached&gt;/);
   assert.match(html, /go to the group without a topic/);
   assert.match(html, /data-tg-chat="-1009"/);
   const off = telegramPage({ set: false, how: TG.how, groups: TG.groups, lang: 'fa', delay_min: 3 });
   assert.match(off.$('tgNow').innerHTML, /Not set up/);
-  assert.ok(off.$('tgToken').required);
+  assert.ok(off.$('tgBot').open && off.$('tgGroup').open, 'the first steps are open');
+  assert.ok(off.$('tgSet').disabled && off.$('tgMake').disabled && off.$('tgTest').disabled);
+});
+
+test('the summary has one row for each topic, and says of a group only that it has one of its own', () => {
+  const rows = telegramPage().$('tgNow').querySelectorAll('tr').map((r) => inWords(r.innerHTML).trim());
+  assert.equal(rows.length, 3);
+  assert.match(rows[1], /topic 2.*All other alerts.*✓/);
+  assert.doesNotMatch(rows[1], /Services/);
+  assert.match(rows[2], /topic 4.*Games.*✕.*no such &lt;topic&gt;/);
 });
 
 test('the new ID of a group is taken only after a question', async () => {
-  const p = telegramPage({ ...TG, moved: { '-1001234567890': '-1009' } });
+  const p = telegramPage({ ...TG, moved: { [HOME]: '-1009' } });
   assert.deepEqual(await click(p, 'tgNow', '[data-tg-chat]'), []);
   const [r] = await p.asked(() => p.$('tgAsk').querySelector('form').fire('submit'));
   assert.equal(r.path, '/api/settings/telegram/set');
   assert.deepEqual(JSON.parse(r.body), { chat: '-1009' });
+  await r.reply({ ...TG, chat: '-1009' });
+  assert.equal(p.$('tgChat').value, '-1009');
+  assert.ok(p.$('tgSet').disabled, 'nothing is left to save');
 });
 
-test('the token is sent once and does not stay in its field, and a poll changes nothing that is typed', async () => {
+test('one Save sends all that was changed and only that, and the token does not stay in its field', async () => {
   const p = telegramPage();
-  p.$('tgToken').value = 'made-up';
-  p.$('tgTopic').value = '77';
+  assert.ok(p.$('tgSet').disabled);
+  typeIn(p.$('tgToken'), 'made-up');
+  typeIn(topicOf(p, 'default'), '77');
+  typeIn(p.$('tgZone'), 'Europe/Berlin');
   p.run('drawTelegram()');
-  assert.equal(p.$('tgTopic').value, '77');
-  const [r] = await p.asked(() => p.$('tgForm').fire('submit'));
-  const body = JSON.parse(r.body);
-  assert.deepEqual([r.path, body.token, body.topic, body.kinds.games], ['/api/settings/telegram/set', 'made-up', '77', { topic: '4', chat: '' }]);
-  await r.reply(TG);
+  assert.equal(topicOf(p, 'default').value, '77', 'a poll leaves it');
+  assert.match(p.$('tgDirty').textContent, /Bot.*Topics.*What is sent/);
+  assert.ok(p.$('tgTest').disabled, 'a test is of what is saved');
+  const [r] = await p.asked(() => p.$('tgSet').fire('click'));
+  assert.equal(r.path, '/api/settings/telegram/set');
+  assert.deepEqual(JSON.parse(r.body), { token: 'made-up', topic: '77', how: { zone: 'Europe/Berlin' } });
+  await r.reply({ ...TG, topic: 77, how: { ...TG.how, zone: 'Europe/Berlin' } });
+  assert.equal(p.$('tgToken').value, '');
+  assert.ok(p.$('tgSet').disabled && !p.$('tgTest').disabled);
+});
+
+test('what the other server saves meanwhile is not taken for a change of this form', () => {
+  const p = telegramPage();
+  typeIn(p.$('tgZone'), 'Europe/Berlin');
+  p.run(`SY.tg = ${JSON.stringify({ ...TG, topic: 9, kinds: { games: { chat: '-100555', topic: 6 } }, how: { ...TG.how, lang: 'en', zone: 'Asia/Dubai' } })}; drawTelegram()`);
+  assert.deepEqual([topicOf(p, 'default').value, topicOf(p, 'games').value, topicOf(p, 'games', 'chat').value, p.$('tgLang').value], ['9', '6', '-100555', 'en']);
+  assert.equal(p.$('tgZone').value, 'Europe/Berlin', 'what is typed stays');
+  assert.equal(JSON.stringify(p.run('tgChanged().body')), '{"how":{"zone":"Europe/Berlin"}}');
+  p.$('tgUndo').fire('click');
+  assert.equal(p.$('tgZone').value, 'Asia/Dubai');
+  assert.ok(p.$('tgSet').disabled);
+});
+
+test('a token that was typed does not wait for whoever comes next', () => {
+  const p = telegramPage();
+  typeIn(p.$('tgToken'), 'made-up');
+  p.document.dispatchEvent({ type: 'sd:tab', detail: 'overview' });
   assert.equal(p.$('tgToken').value, '');
 });
 
-test('each kind of event has its grade, with the default named', async () => {
+test('a link to a message is read in every form Telegram gives it', () => {
   const p = telegramPage();
-  const html = p.$('tgGrades').innerHTML;
-  assert.match(html, /<option value="3" selected[^>]*>Critical \(default\)/);
-  assert.match(html, /<option value="0" selected[^>]*>Never send<\/option>/);
-  const s = p.$('tgGrades').querySelector('[data-tg-grade="console"]');
-  s.value = '2';
-  const [r] = await p.asked(() => s.fire('change'));
-  assert.deepEqual(JSON.parse(r.body), { grades: { console: 2 } });
+  const read = (link, alone = false) => JSON.stringify(p.run(`readLink(${JSON.stringify(link)}, ${alone})`));
+  const S = 'https:' + '//';
+  const both = JSON.stringify({ chat: HOME, topic: '5' }), group = JSON.stringify({ chat: HOME, topic: '' });
+  for (const link of [`${S}t.me/c/1234567890/5/27`, 't.me/c/1234567890/5/27', ` ${S}t.me/c/1234567890/5/27?single `, `${S}t.me/c/1234567890/27?thread=5`,
+    `${S}telegram.me/c/1234567890/5/27`, 'tg://privatepost?channel=1234567890&post=27&thread=5', `${S}web.telegram.org/a/#-1001234567890_5`,
+    `${S}t.me/c/۱۲۳۴۵۶۷۸۹۰/۵/۲۷`]) assert.equal(read(link), both, link);
+  for (const link of [`${S}t.me/c/1234567890`, `${S}t.me/c/1234567890/27`, `${S}web.telegram.org/k/#-1001234567890`]) assert.equal(read(link), group, link);
+  assert.equal(read(`${S}t.me/c/1234567890/5`, true), both, 'in the field of a topic the only number is the topic');
+  assert.equal(read(`${S}t.me/made_up_group/5/27`), '{"chat":"@made_up_group","topic":"5"}');
+  assert.equal(read('tg://resolve?domain=made_up_group&post=27&thread=5'), '{"chat":"@made_up_group","topic":"5"}');
+  for (const link of [`${S}t.me/+AbCdEf`, `${S}t.me/joinchat/AbCdEf`]) assert.equal(read(link), '{"invite":true}');
+  for (const text of ['', '5', HOME, '@made_up_group', `${S}example.com/c/1/2/3`, `${S}t.me/`, 'tg://settings']) assert.equal(read(text), 'null', text);
 });
 
-test('a test says for each place what became of it', async () => {
+test('a pasted link fills in the group and the topic, and never writes one group over another unasked', () => {
+  const link = (id, rest) => `https:${'//'}t.me/c/${id}/${rest}`;
+  const p = telegramPage({ ...TG, set: false, chat: undefined, topic: undefined, critical: undefined, kinds: undefined, rows: undefined, missing: undefined });
+  typeIn(p.$('tgChat'), link(1234567890, '5/27'));
+  assert.deepEqual([p.$('tgChat').value, topicOf(p, 'default').value], [HOME, '5']);
+  typeIn(topicOf(p, 'games'), link(1234567890, '8/30'));
+  assert.deepEqual([topicOf(p, 'games').value, topicOf(p, 'games', 'chat').value], ['8', '']);
+  typeIn(topicOf(p, 'services'), link(555, '3/4'));
+  assert.deepEqual([p.$('tgChat').value, topicOf(p, 'services').value, topicOf(p, 'services', 'chat').value], [HOME, '3', '-100555']);
+  assert.ok(p.$('tgTopics').classList.contains('show-other'), 'the other group is to be seen');
+  typeIn(topicOf(p, 'critical'), link(555, '3/4'));
+  assert.equal(topicOf(p, 'critical').value, '', 'this row has no group of its own');
+  assert.match(p.$('tgTopicSays').textContent, /-100555/);
+  typeIn(p.$('tgChat'), `https:${'//'}t.me/+AbCdEf`);
+  assert.match(p.$('tgChatSays').textContent, /invitation/i);
+});
+
+test('the grades are a table of three choices, marked where they differ, and sent with the one Save', async () => {
   const p = telegramPage();
-  const [r] = await click(p, 'tgNow', '[data-tg="test"]');
+  const box = p.$('tgGrades'), radio = (k, n) => box.querySelector(`input[data-tg-grade="${k}"][value="${n}"]`);
+  assert.ok(radio('service_down', 3).hasAttribute('checked'));
+  assert.match(inWords(box.innerHTML), /The console default: Warning/);
+  radio('console', 2).fire('change');
+  assert.doesNotMatch(inWords(box.innerHTML), /default:/);
+  /* A whole group at once. */
+  box.querySelector('[data-tg-all="games"][data-grade="3"]').fire('click');
+  assert.ok(radio('game_red', 3).hasAttribute('checked'));
+  const [r] = await p.asked(() => p.$('tgSet').fire('click'));
+  assert.equal(r.path, '/api/settings/telegram/how');
+  assert.deepEqual(JSON.parse(r.body), { grades: { console: null, game_red: 3 } });
+});
+
+test('the grades can be filtered, and go back to the defaults', () => {
+  const p = telegramPage();
+  const names = () => p.$('tgGrades').querySelectorAll('tr').filter((r) => /^k-/.test(r.dataset.rowId)).map((r) => r.dataset.rowId.slice(2));
+  typeIn(p.$('tgFind'), 'GAME');
+  assert.deepEqual(names(), ['game_red']);
+  typeIn(p.$('tgFind'), 'nothing like this');
+  assert.match(p.$('tgGrades').textContent, /No kind/i);
+  typeIn(p.$('tgFind'), '');
+  p.$('tgOnlyOwn').checked = true;
+  p.$('tgOnlyOwn').fire('change');
+  assert.deepEqual(names(), ['console']);
+  p.$('tgReset').fire('click');
+  assert.deepEqual(names(), []);
+  assert.ok(p.$('tgReset').disabled);
+  assert.equal(JSON.stringify(p.run('tgChanged().body')), '{"how":{"grades":{"console":null}}}');
+});
+
+test('a test says for each place what became of it, and one row can be tested alone', async () => {
+  const p = telegramPage();
+  const [r] = await p.asked(() => p.$('tgTest').fire('click'));
+  assert.deepEqual(JSON.parse(r.body), {});
+  assert.deepEqual(await p.asked(() => p.$('tgTest').fire('click')).then((x) => x.length && p.$('tgTest').disabled), true);
   await r.reply({ ...TG, tested: [
-    { groups: ['games'], default: false, critical: false, ok: false, why: { en: 'no such <topic>', fa: 'x' }, chat: '-1001234567890', topic: 4, moved: '' },
-    { groups: [], default: true, critical: false, ok: true, why: null, chat: '-1001234567890', topic: 2, moved: '' }] });
-  assert.match(inWords(p.$('tgOut').innerHTML), /✕ Games.*no such.*✓ All other alerts.*Arrived/s);
+    { groups: ['games'], default: false, critical: false, ok: false, why: { en: 'no such <topic>', fa: 'x' }, chat: HOME, topic: 4, moved: '' },
+    { groups: [], default: true, critical: false, ok: true, why: null, chat: HOME, topic: 2, moved: '' }] });
+  assert.match(inWords(p.$('tgOut').innerHTML), /1 of 2 test messages arrived.*✕ Games.*no such/s);
   assert.doesNotMatch(p.$('tgOut').innerHTML, /<topic>/);
+  assert.match(p.$('tgRows').querySelector('[data-tg-said="games"]').textContent, /no such <topic>/);
+  const [one] = await click(p, 'tgRows', '[data-tg-test="games"]');
+  assert.deepEqual([one.path, JSON.parse(one.body)], ['/api/settings/telegram/test', { row: 'games' }]);
+});
+
+test('the topics are made only after a question that lists them, and fill in their IDs', async () => {
+  const p = telegramPage();
+  p.run("SA = { paired: true, parts: [{ id: 'telegram', on: false }] }");
+  assert.match(p.$('tgMake').textContent, /1/);
+  assert.deepEqual(await p.asked(() => p.$('tgMake').fire('click')), []);
+  const ask = p.$('tgAsk').innerHTML;
+  assert.match(ask, /<li>سرویس‌ها<\/li>/, 'in the language of the messages');
+  assert.match(ask, /Same on both servers/, 'the other server would make them once more');
+  const [r] = await p.asked(() => p.$('tgAsk').querySelector('form').fire('submit'));
+  assert.deepEqual([r.path, JSON.parse(r.body)], ['/api/settings/telegram/topics', { rows: ['services'] }]);
+  await r.reply({ ...TG, kinds: { ...TG.kinds, services: { chat: '', topic: 31 } }, missing: [], made: [{ id: 'services', name: 'سرویس‌ها', ok: true, topic: 31, why: null }] });
+  assert.equal(topicOf(p, 'services').value, '31');
+  assert.ok(p.$('tgMake').disabled);
+  assert.match(inWords(p.$('tgOut').innerHTML), /✓ .*topic 31/);
+});
+
+test('how a message looks is asked with what is chosen, before it is saved, and only where it is seen', async () => {
+  const p = telegramPage();
+  p.$('tgZone').value = 'Asia/Dubai';
+  assert.deepEqual(await p.asked(() => p.$('tgZone').fire('change')), []);
+  p.$('tgWhat').open = true;
+  const [r] = await p.asked(() => p.$('tgZone').fire('change'));
+  assert.deepEqual([r.method, r.path], ['GET', '/api/settings/telegram/preview?lang=&zone=Asia%2FDubai&link=']);
+  await r.reply({ messages: ['one <b>', 'two'] });
+  assert.match(p.$('tgLooks').innerHTML, /one &lt;b&gt;/);
+  assert.deepEqual(await p.asked(() => p.$('tgZone').fire('change')), [], 'the same is not asked twice');
 });
 
 test('the neighbour: what it is, whether its way out is open, and what this cannot do', () => {
@@ -7301,4 +7439,186 @@ test('the neighbour: what it is, whether its way out is open, and what this cann
   /* One that is paired is offered, not set. */
   const r = telegramPage(TG, { ...NEAR, set: false, name: undefined, host: undefined, port: undefined, state: null });
   assert.deepEqual([r.$('nbHost').value, String(r.$('nbPort').value), r.$('nbName').value], ['10.20.0.2', '9443', 'BRAVO']);
+});
+
+/* ================= 1.19.0: the lists of the two, one after the other ================= */
+const pairPage = (tags) => { const p = real({ syncPush: 'input', syncPull: 'input', syncConfirm: 'input', ...tags }); p.run("LANG = 'en'; TAB = 'allow'"); return p; };
+const TWO_LISTS = { name: 'BRAVO', here: 'ALPHA', paired: true, job: null, now: 1790000000,
+  compared: { ts: 1789999000, in_sync: false, same_file: false, only_here: 3, only_there: 1, regrouped: 2, failed: null } };
+const noteOf = (p, d) => { p.run(`PAIR_LIST = ${JSON.stringify(d)}; drawPairNote()`); return inWords(p.$('pairNote').innerHTML).trim(); };
+const JOB = { id: 'j1', running: true, ok: null, ended: null, error: null, result: null, steps: [
+  { id: 'there', title: { en: 'BRAVO restarts', fa: 'x' }, state: 'done', note: null, until: null },
+  { id: 'wait-here', title: { en: 'Waiting', fa: 'x' }, state: 'now', note: null, until: 1790000120 },
+  { id: 'here', title: { en: 'This <server>', fa: 'x' }, state: 'waits', note: null, until: null }] };
+
+test('the line over the list says how the two differ, is quiet if they do not, and says what it does not know', () => {
+  const p = pairPage();
+  assert.match(noteOf(p, TWO_LISTS), /BRAVO differ.*only here: 3.*only there: 1.*in another group: 2.*Make them the same…/s);
+  assert.match(p.$('pairNote').innerHTML, /alert warn/);
+  const same = { ...TWO_LISTS, compared: { ts: 1789999000, in_sync: true, same_file: true, only_here: 0, only_there: 0, regrouped: 0 } };
+  assert.match(noteOf(p, same), /^✓ The same list as on BRAVO ?\. Last look:/);
+  assert.doesNotMatch(p.$('pairNote').innerHTML, /class="alert|<button/);
+  assert.match(noteOf(p, { ...same, compared: { ...same.compared, stale: true } }), /not known.*Make them the same/s);
+  assert.match(noteOf(p, { ...TWO_LISTS, compared: { ts: null, failed: null, auto: { ts: null, failed: null } } }), /not known/);
+  /* What the last look by itself found counts after a restart too. */
+  assert.match(noteOf(p, { ...TWO_LISTS, compared: { ts: null, auto: TWO_LISTS.compared } }), /only here: 3/);
+  assert.equal(noteOf(p, { name: '', paired: false, compared: null, job: null, now: 1 }), '', 'one server alone: nothing');
+});
+
+test('the steps of a change over both are shown while it runs, with what is left of a wait', () => {
+  const p = pairPage();
+  assert.match(noteOf(p, { ...TWO_LISTS, job: JOB }), /✓ BRAVO restarts ● Waiting another 2 min.*○ This &lt;server&gt;/);
+  const over = { ...JOB, running: false, ok: false, ended: 1789999990, error: { en: 'DNS <failed>', fa: 'x' } };
+  assert.match(noteOf(p, { ...TWO_LISTS, job: over }), /DNS &lt;failed&gt;/);
+  assert.doesNotMatch(noteOf(p, { ...TWO_LISTS, job: { ...over, ended: 1789990000 } }), /DNS/, 'not for ever');
+});
+
+test('the button opens the dialog with a preview of one way, and the other way is previewed when it is chosen', async () => {
+  const p = pairPage();
+  noteOf(p, TWO_LISTS);
+  const [push] = await click(p, 'pairNote', '#pairSame');
+  assert.deepEqual([push.path, JSON.parse(push.body)], ['/api/peer/sync/preview', { direction: 'push' }]);
+  await push.reply(SYNC);
+  assert.ok(p.$('syncGo').disabled);
+  p.$('syncPush').checked = false; p.$('syncPull').checked = true;
+  const [pull] = await p.asked(() => p.$('syncPull').fire('change'));
+  assert.deepEqual(JSON.parse(pull.body), { direction: 'pull' });
+  assert.doesNotMatch(p.$('syncOut').innerHTML, /syncGo/, 'the preview of the first way is gone at once');
+});
+
+test('a change that takes minutes is followed to its end, over a server that is away for a moment', async () => {
+  const p = pairPage();
+  p.run(`renderSync(${JSON.stringify(SYNC)})`);
+  p.$('syncConfirm').value = 'OTHER-01';
+  const [sent] = await p.asked('void applySync()');
+  await sent.reply({ running: true, job: JOB });
+  const next = async () => (await p.asked(() => p.timers.splice(0).filter((x) => x.ms === 2000).forEach((x) => x.f()))).find((r) => r.path === '/api/pair/job');
+  assert.match(p.$('syncResult').innerHTML, /BRAVO restarts/);
+  await (await next()).reply({ detail: 'restarting' }, 502);
+  await (await next()).reply({ job: { ...JOB, running: false, ok: true, result: { ok: true, steps: [], dns: { en: 'DNS <answers>', fa: 'x' } } }, now: 1790000200 });
+  assert.match(p.$('syncResult').innerHTML, /OTHER-01<\/bdi> has the same list now[^]*DNS &lt;answers&gt;/);
+  assert.ok(!p.$('syncPush').disabled);
+});
+
+test('a change that nobody knows the end of is not called done', async () => {
+  const p = pairPage();
+  p.run(`renderSync(${JSON.stringify(SYNC)})`);
+  const [sent] = await p.asked('void applySync()');
+  await sent.reply({ running: true, job: JOB });
+  const [r] = (await p.asked(() => p.timers.splice(0).filter((x) => x.ms === 2000).forEach((x) => x.f()))).filter((x) => x.path === '/api/pair/job');
+  await r.reply({ job: null, now: 1790000200 });
+  assert.match(p.$('syncResult').innerHTML, /alert warn/);
+  assert.doesNotMatch(p.$('syncResult').innerHTML, /alert ok|has the same list/);
+});
+
+/* ================= 1.19.0: the same on both ================= */
+const partOf = (id, more) => ({ id, title: { en: `Part ${id}`, fa: id }, on: false, things: 1, apart: [], unsent: 0, state: 'off', trouble: null, last: null, ...more });
+const SAME_CARD = { paired: true, peer: 'BRAVO', here: 'ALPHA', parts: ['groups', 'accounts', 'limits'].map((id) => partOf(id)), left_out: [], limits: [{ key: 'limits/log_days', name: { en: 'Days of the log', fa: 'x' } }],
+  ok_at: null, error: null, older: false, not_now: null, never: { en: 'ping targets', fa: 'x' }, min_version: '1.19.0', clocks: 0, allow: { here: ['192.0.2.7'], there: [] }, replaced: [] };
+const LOOK = { token: 'tk', parts: [
+  { id: 'groups', title: { en: 'Part groups', fa: 'x' }, here: 2, there: 0, same: 0, rows: [
+    { key: 'shooter', name: { en: 'group <shooter>', fa: 'x' }, here: { en: 'game', fa: 'x' }, there: null, both: { en: 'game', fa: 'x' }, secret: false }] },
+  { id: 'accounts', title: { en: 'Part accounts', fa: 'x' }, here: 3, there: 3, same: 3, rows: [] }] };
+const samePage = (more) => { const p = real(); p.run(`LANG = 'en'; TAB = 'pair'; SA = ${JSON.stringify({ ...SAME_CARD, ...more })}; drawSame()`); return p; };
+
+test('the card says for each part what it holds, how it is, and what never goes over', () => {
+  const p = samePage({ parts: [partOf('groups', { on: true, state: 'differs', apart: [{ key: 'groups/x', name: { en: 'group <x>', fa: 'x' }, why: null, held: true }] }),
+    partOf('accounts', { on: true, state: 'waiting' }), partOf('limits', { on: true, state: 'same', last: { at: 1790000000, by: 'sara', on: 'BRAVO' } })] });
+  const rows = p.$('saList').querySelectorAll('tr').slice(1).map((r) => inWords(r.innerHTML));
+  assert.match(rows[0], /kinds, pins.*1 different.*/);
+  assert.match(rows[0], /group &lt;x&gt;/);
+  assert.match(rows[1], /waiting for the other server/);
+  assert.match(rows[2], /the same.*sara · BRAVO/);
+  assert.match(p.$('saMore').innerHTML, /ping targets/);
+  assert.match(p.$('saMore').innerHTML, /192\.0\.2\.7/);
+  assert.match(inWords(samePage({ paired: false, parts: [] }).$('saState').innerHTML), /Pair them first/);
+  assert.match(samePage({ older: true }).$('saState').innerHTML, /1\.19\.0/);
+});
+
+test('a tick changes nothing before somebody has seen what comes out and has chosen', async () => {
+  const p = samePage();
+  const box = p.$('saList').querySelector('[data-sa-part="groups"]');
+  box.checked = true;
+  const [look] = await p.asked(() => { p.$('saCard').append(p.$('saList'), p.$('saLook'), p.$('saMore')); box.fire('change'); });
+  assert.deepEqual([look.path, JSON.parse(look.body)], ['/api/same/look', { parts: ['groups'] }]);
+  assert.equal(box.checked, false, 'the card says what is');
+  await look.reply(LOOK);
+  const how = (w) => p.$('saLook').querySelector(`input[data-sa-how="groups"][value="${w}"]`);
+  /* On a phone each row is a card: every column says there what it is. */
+  assert.match(p.$('saLook').innerHTML, /<table class="t cards sa-look">/);
+  for (const row of p.$('saLook').innerHTML.match(/<tr><td class="name">[^]*?<\/tr>/g)) assert.equal(row.match(/<td data-l="[^"]+">/g).length, 3);
+  assert.ok(how('both').hasAttribute('checked'), 'nothing is taken away from either');
+  assert.doesNotMatch(p.$('saLook').innerHTML, /<shooter>|alert warn/);
+  how('there').fire('change');
+  assert.match(inWords(p.$('saLook').innerHTML), /1 .*(removed|gone|lost)/i);
+  const [r] = await click(p, 'saLook', '[data-sa="go"]');
+  assert.deepEqual([r.path, JSON.parse(r.body)], ['/api/same/choose', { token: 'tk', how: { groups: 'there', accounts: 'both' }, skip: [] }]);
+  assert.ok(p.$('saLook').querySelector('[data-sa="go"]').hasAttribute('disabled'), 'not twice');
+  await r.reply({ same: { ...SAME_CARD, parts: SAME_CARD.parts.map((x) => (x.id === 'groups' ? { ...x, on: true, state: 'same' } : x)) } });
+  assert.equal(p.$('saLook').innerHTML, '');
+  assert.ok(p.$('saList').querySelector('[data-sa-part="groups"]').hasAttribute('checked'));
+});
+
+test('a part is switched off after a question, and what was replaced can be put back', async () => {
+  const p = samePage({ parts: [partOf('groups', { on: true, state: 'same' })],
+    replaced: [{ id: 'r1', ts: 1790000000, part: { en: 'Groups', fa: 'x' }, name: { en: 'shooter', fa: 'x' }, why: 'later', was: { en: 'a <game>', fa: 'x' }, by: 'sara', on: 'ALPHA', new_by: 'omid', new_on: 'BRAVO' }] });
+  p.$('saCard').append(p.$('saList'), p.$('saMore'));
+  assert.match(inWords(p.$('saMore').innerHTML), /a &lt;game&gt;.*sara.*ALPHA.*omid.*BRAVO/);
+  const [back] = await click(p, 'saMore', '[data-sa="back"]');
+  assert.deepEqual([back.path, JSON.parse(back.body)], ['/api/same/put-back', { id: 'r1' }]);
+  const box = p.$('saList').querySelector('[data-sa-part="groups"]');
+  box.checked = false;
+  assert.deepEqual(await p.asked(() => box.fire('change')), []);
+  const [off] = await p.asked(() => p.$('saAsk').querySelector('form').fire('submit'));
+  assert.deepEqual([off.path, JSON.parse(off.body)], ['/api/same/off', { part: 'groups' }]);
+});
+
+test('this server can stay out of it, and the box says what is, also when that fails', async () => {
+  const p = samePage({ accepts: true });
+  p.$('saCard').append(p.$('saList'));
+  const box = () => p.$('saList').querySelector('#saAccept');
+  assert.ok(box().hasAttribute('checked'));
+  const flip = () => p.asked(() => { box().checked = false; box().fire('change'); });
+  const [bad] = await flip();
+  assert.deepEqual([bad.path, JSON.parse(bad.body)], ['/api/settings/peer/same', { accept: false }]);
+  await bad.reply({ detail: { en: 'The file <x> cannot be written', fa: 'x' } }, 409);
+  assert.equal(box().checked, true);
+  assert.match(p.$('saOut').innerHTML, /alert error[^]*&lt;x&gt;/);
+  const [ok] = await flip();
+  await ok.reply({ ...SAME_CARD, accepts: false, not_now: { en: 'ALPHA does not let <it>', fa: 'x' } });
+  assert.ok(!box().hasAttribute('checked'));
+  assert.match(p.$('saState').innerHTML, /ALPHA does not let &lt;it&gt;/);
+});
+
+test('a fold that is open stays open when the card is drawn again', () => {
+  const p = samePage();
+  p.$('saMore').querySelector('details[data-row-id="allow"]').open = true;
+  p.run("SA.allow.there = ['192.0.2.8']; drawSame()");
+  assert.match(p.$('saMore').innerHTML, /192\.0\.2\.8/);
+  assert.equal(p.$('saMore').querySelector('details[data-row-id="allow"]').open, true);
+});
+
+/* ================= 1.19.0: the other dashboard's version ================= */
+const updatePage = (d) => {
+  const p = real();
+  p.run(`LANG = 'en'; TAB = 'pair'; SET = ${JSON.stringify({ ...SETTINGS, peer: { ...PAIRED, name: 'BRAVO' } })}; PU = ${JSON.stringify({ here: '1.19.0', there: '1.18.0', older: true, can: true, why: null, pending: false, run: null, accepts_here: true, ...d })}; drawPeerUpdate()`);
+  return p;
+};
+test('the other dashboard is updated to the version that runs here, after a question', async () => {
+  const p = updatePage();
+  assert.match(inWords(p.$('puBox').innerHTML), /Update BRAVO to 1\.19\.0/);
+  assert.deepEqual(await click(p, 'puBox', '#puGo'), []);
+  const [r, more] = await p.asked(() => p.$('puAsk').querySelector('form').fire('submit'));
+  assert.equal(more, undefined);
+  assert.deepEqual([r.path, JSON.parse(r.body)], ['/api/peer/update', { version: '1.19.0' }]);
+  await r.reply({ run: { version: '1.19.0', running: true, stage: 'download', result: null } });
+  assert.doesNotMatch(p.$('puBox').innerHTML, /id="puGo"/, 'not twice');
+  assert.match(p.$('puBox').innerHTML, /alert info/);
+});
+
+test('one that is as new, or does not accept it, has no button and says why', () => {
+  assert.doesNotMatch(updatePage({ there: '1.19.0', older: false, can: false }).$('puBox').innerHTML, /puGo/);
+  const p = updatePage({ can: false, why: { en: 'BRAVO does <not>', fa: 'x' } });
+  assert.doesNotMatch(p.$('puBox').innerHTML, /id="puGo"/);
+  assert.match(p.$('puBox').innerHTML, /does &lt;not&gt;/);
 });

@@ -1,11 +1,13 @@
 """The receiving side of the signed peer API (see peerapi).
 
-Six calls, and nothing else: `hello` (pairing, with the offer's secret),
+A few calls, and nothing else: `hello` (pairing, with the offer's secret),
 `version`, `domains`, `apply` (a change made to both, or a whole-file sync),
 `event` (an audit row: something the other server did that concerns this
-one) and `moved` (the other dashboard's new port). None of them knows a session or a CSRF
-token; each needs the signature. What can be refused without the body is
-refused before the body is read. Every write and every refusal of the paired
+one), `moved` (the other dashboard's new port), `way` (neighbour.py),
+`same` and `sealed` (what is the same on both, same.py), `turn` (whose
+services may restart, turns.py) and `update` (peerupdate.py). None of them
+knows a session or a CSRF token; each needs the signature. What can be
+refused without the body is refused before the body is read. Every write and every refusal of the paired
 server is in the audit log, with its name as the actor; what anybody else can
 cause as often as they like, once a minute for each source and reason.
 """
@@ -21,13 +23,14 @@ import json
 import os
 import re
 import threading
+import time
 from collections.abc import Callable
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import Response
 from starlette.requests import ClientDisconnect
 
-from . import __version__, auth, bodylimit, i18n, peerapi, settings
+from . import __version__, auth, bodylimit, i18n, peerapi, sealed, settings
 from . import config as configmod
 from .config import Config
 from .i18n import M
@@ -82,6 +85,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
     limiter = peerapi.Limiter()
     pairing = threading.Lock()
     once = auth.OncePer(60)
+    desk = sealed.Desk()
     large = 0           # bodies over SMALL_BODY held now
 
     def audit(who: str, action: str, outcome: str, target: str = "",
@@ -347,7 +351,14 @@ def register(app: FastAPI, cfg: Config, state: AppState,
         # A whole-file sync is never written smaller than half without
         # the second confirmation the other side asked for.
         sync = action == "sync"
-        if busy := state.start_writing():
+        busy = state.start_writing(theirs=True)
+        # Both pressed their button at once, and this server's own job finds
+        # that it is the other one's turn: in a moment it is over.
+        until = time.monotonic() + 10
+        while busy and state.turns.running() and time.monotonic() < until:
+            await asyncio.sleep(0.05)
+            busy = state.start_writing(theirs=True)
+        if busy:
             await asyncio.to_thread(audit, who, act, "refused", target,
                                     ip=ip, detail=i18n.pick(busy))
             return answer(caller, nonce, 200, {
@@ -457,6 +468,62 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             return mine
         return answer(caller, nonce_of(request), 200,
                       await asyncio.to_thread(work))
+
+    # -- whose services may restart (turns.py) -------------------------
+    @app.post(peerapi.PREFIX + "turn")
+    async def peer_turn(request: Request):
+        got, refused = await gated(request, "turn")
+        if refused:
+            return refused
+        caller, body = got
+        return answer(caller, nonce_of(request), 200, await asyncio.to_thread(
+            state.turns.hear, bodylimit.parse(body) or {}))
+
+    # -- this dashboard's own update (peerupdate.py) -------------------
+    @app.post(peerapi.PREFIX + "update")
+    async def peer_update(request: Request):
+        got, refused = await gated(request, "update")
+        if refused:
+            return refused
+        caller, body = got
+        return answer(caller, nonce_of(request), 200, await asyncio.to_thread(
+            state.peer_update.hear, bodylimit.parse(body) or {},
+            f"peer:{caller.name}"))
+
+    # -- what is the same on both (same.py) ----------------------------
+    @app.post(peerapi.PREFIX + "same")
+    async def peer_same(request: Request):
+        got, refused = await gated(request, "same")
+        if refused:
+            return refused
+        caller, body = got
+        theirs = str((bodylimit.parse(body) or {}).get("digest") or "")
+        return answer(caller, nonce_of(request), 200, {
+            "same": await asyncio.to_thread(state.same.same, theirs)})
+
+    @app.post(peerapi.PREFIX + "sealed")
+    async def peer_sealed(request: Request):
+        """What nobody else may read. The body is TLS, twice (sealed.py)."""
+        try:
+            got, refused = await gated(request, "sealed", sealed.MOST_BODY)
+            if refused:
+                return refused
+            caller, body = got
+            nonce = nonce_of(request)
+            try:
+                back = await asyncio.to_thread(
+                    desk.answer, peerapi.key_id(caller.secret),
+                    bodylimit.parse(body) or {}, state.same.hear)
+            except sealed.NotSealed as exc:
+                await asyncio.to_thread(
+                    audit, f"peer:{caller.name}", "peer-api:sealed",
+                    "refused", ip=client_addr(request),
+                    detail=exc.msg["en"])
+                return answer(caller, nonce, 400, {"detail": exc.msg,
+                                                   "code": "sealed"})
+            return answer(caller, nonce, 200, back)
+        finally:
+            release(request)
 
     # -- the other dashboard now answers on another port ---------------
     @app.post(peerapi.PREFIX + "moved")

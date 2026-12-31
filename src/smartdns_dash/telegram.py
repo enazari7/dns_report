@@ -4,7 +4,8 @@ What is wrong is in alertkinds.py, when somebody is told in alertrules.py and
 the words in alerttext.py. Here is only the way: the bot, the places, the
 order, and what happens when Telegram says no or cannot be reached.
 
-Only sendMessage, editMessageText and getMe are ever called. Several
+Only sendMessage, editMessageText and getMe are ever called, and
+createForumTopic when an admin asks for the topics to be made. Several
 dashboards share one bot: whoever asked Telegram for updates, or set a
 webhook there, would take them away from the others.
 
@@ -35,7 +36,7 @@ import zoneinfo
 from collections.abc import Callable
 from typing import Any
 
-from . import __version__, i18n, outbound, systems
+from . import __version__, i18n, oplock, outbound, systems
 from .alertkinds import (
     CRITICAL,
     GRADES,
@@ -46,9 +47,9 @@ from .alertkinds import (
     grade_of,
 )
 from .alertrules import OLD_S, Rules, new
-from .alerttext import Who, text_of, trial
+from .alerttext import Who, samples, text_of, trial
 from .config import Config
-from .i18n import M, Msg
+from .i18n import M, Msg, ltr
 from .settings import SettingsError
 from .store import Store, Unreadable
 
@@ -258,6 +259,34 @@ WHY = {
                   "یک‌بار با هم می‌روند؛ بحرانی همان لحظه می‌رود."),
     "other": M("Telegram refused the message.", "تلگرام پیام را رد کرد.")}
 
+# The same for a topic that it was to make.
+NO_TOPIC = {
+    "manage": M("The bot may not make topics. Make it an admin of the group "
+                "and allow it to manage topics.",
+                "ربات اجازهٔ ساختن تاپیک ندارد. مدیر گروهش کن و اجازهٔ مدیریت "
+                "تاپیک‌ها را به آن بده."),
+    "forum": M("This group has no topics. Switch on Topics in the settings "
+               "of the group in Telegram.",
+               "این گروه تاپیک ندارد. در تنظیمات گروه در تلگرام، «تاپیک‌ها» را "
+               "روشن کن."),
+    "maybe": M("Telegram did not answer in time. It may have made this topic "
+               "all the same: look into the group, and if it is there, paste "
+               "the link of a message in it.",
+               "تلگرام به‌موقع جواب نداد. شاید این تاپیک را ساخته باشد: گروه "
+               "را ببین و اگر هست، لینک یکی از پیام‌هایش را اینجا بگذار."),
+    "other": M("Telegram did not make the topic.",
+               "تلگرام تاپیک را نساخت.")}
+
+
+def no_topic(status: int, said: dict) -> Msg:
+    text = str(said.get("description") or "").lower()
+    if "forum" in text:
+        return NO_TOPIC["forum"]
+    if "rights" in text or "admin" in text:
+        return NO_TOPIC["manage"]
+    return NO_TOPIC["other"] if (no := refusal(status, said)) in (
+        "other", "topic", "same", "edit") else WHY[no]
+
 
 def refusal(status: int, said: dict) -> str:
     """Which of WHY it is; "edit" if that message cannot be edited, "same"
@@ -325,6 +354,14 @@ def check_topic(raw: object) -> int:
 i18n_digits = str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789")
 
 
+def is_zone(zone: str) -> bool:
+    try:
+        zoneinfo.ZoneInfo(zone)
+        return True
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError, OSError):
+        return zone == "Asia/Tehran"    # alerttext.py knows it by heart
+
+
 def check_how(how: dict, new: dict) -> dict:
     """What is told when, with what an admin has just said."""
     out = json.loads(json.dumps(how))
@@ -334,12 +371,9 @@ def check_how(how: dict, new: dict) -> dict:
         out["lang"] = new["lang"]
     if "zone" in new:
         zone = str(new["zone"]).strip()
-        try:
-            zoneinfo.ZoneInfo(zone)
-        except (zoneinfo.ZoneInfoNotFoundError, ValueError, OSError):
-            if zone != "Asia/Tehran":
-                raise _no("That is not a time zone, as Asia/Tehran is one.",
-                          "این منطقهٔ زمانی نیست؛ مثال: ‎Asia/Tehran") from None
+        if not is_zone(zone):
+            raise _no("That is not a time zone, as Asia/Tehran is one.",
+                      "این منطقهٔ زمانی نیست؛ مثال: ‎Asia/Tehran")
         out["zone"] = zone
     if "link" in new:
         link = str(new["link"]).strip()
@@ -417,6 +451,25 @@ def places(rec: dict) -> dict[tuple[str, int], dict]:
     return out
 
 
+# What a row of the topics' table is for, besides the groups of kinds.
+ROWS = ("critical", "default", *GROUPS)
+CRITICAL_TOPIC = M("Critical", "بحرانی")
+
+
+def place_of_row(rec: dict, row: str) -> tuple[str, int]:
+    """Where what this row is for goes, as it is set."""
+    if row == "critical":
+        return rec["chat"], rec["critical"] or rec["topic"]
+    return place_of(rec, 0, row)
+
+
+def without_topic(rec: dict) -> list[str]:
+    """The rows that have no topic of their own. What belongs to no row then
+    needs none: the default one is left as it is."""
+    return ([] if rec["critical"] else ["critical"]) + [
+        g for g in GROUPS if not any((rec["kinds"].get(g) or {}).values())]
+
+
 def _where(place: tuple[str, int]) -> str:
     return f"{place[0]}/{place[1]}"
 
@@ -473,10 +526,13 @@ class Telegram:
     def set(self, by: str, *, token: str | None = None,
             chat: object = None, topic: object = None,
             critical: object = None, kinds: dict | None = None,
-            on: bool | None = None) -> dict:
+            on: bool | None = None, how: dict | None = None) -> dict:
         """What is not given stays. Another bot or another group: what is
-        open now is told anew there."""
+        open now is told anew there. `how`: set_how in the same write, so
+        that either all of it is kept or nothing."""
         with self.file.changing() as d:
+            if how:
+                d["alerting"] = check_how(d["alerting"], how)
             was = d["telegram"]
             rec = json.loads(json.dumps(was)) if was else {
                 "id": "", "on": True, "token": "", "chat": "", "topic": 0,
@@ -512,10 +568,10 @@ class Telegram:
                 rec["id"] = secrets.token_hex(4)
                 rec.pop("taken", None)
             d["telegram"] = rec
-        self._changed()
+        self.changed()
         return rec
 
-    def _changed(self) -> None:
+    def changed(self) -> None:
         """What was refused is tried again at once."""
         with self._lock:
             self._next = 0.0
@@ -977,16 +1033,82 @@ class Telegram:
         print("telegram: reached again", flush=True)
 
     # -- asked by somebody ---------------------------------------------------
-    def test(self) -> list[dict]:
-        """One message to every place that is set: [{groups, default,
-        critical, ok, why}]. By whoever asks, on a line of its own."""
+    def topics(self, rows: list[str], save: Callable[[dict], None],
+               held: Callable[[], Any] = contextlib.nullcontext
+               ) -> list[dict]:
+        """Make a topic for each of these rows that has none: [{row, name,
+        ok, topic, why}]. Each one is kept (`save`) before the next is made,
+        so none is ever made twice. `with held():` around both: raises if it
+        could not be kept now."""
         rec = self.current()
         if not rec:
             raise _none()
+        lang, line, out = self.who().lang, type(self.line)(), []
+        try:
+            for row in rows:
+                if not self._topic(row, lang, line, save, held, out):
+                    break
+        finally:
+            line.close()
+        return out
+
+    def _topic(self, row: str, lang: str, line: Any, save: Callable,
+               held: Callable[[], Any], out: list[dict]) -> bool:
+        """One of them. False: the next one would not work either."""
+        name = (CRITICAL_TOPIC if row == "critical" else GROUPS[row])[lang]
+        one = {"row": row, "name": name, "ok": False, "topic": 0, "why": None}
+        try:
+            with held():
+                rec = self.current()
+                if not rec or row not in without_topic(rec):
+                    return True         # it has got one meanwhile
+                status, said = line.call(
+                    rec["token"], "createForumTopic",
+                    {"chat_id": _id(rec["chat"]), "name": name})
+                made = (said.get("result") or {}).get("message_thread_id")
+                if 200 <= status < 300 and isinstance(made, int):
+                    one["topic"] = made
+                    save({"critical": made} if row == "critical" else
+                         {"kinds": {row: {"chat": "", "topic": made}}})
+                    one["ok"] = True
+                else:
+                    one["why"] = no_topic(status, said)
+        except Maybe:
+            one["why"] = NO_TOPIC["maybe"]
+        except NotSent as exc:
+            one["why"] = exc.why
+        except (SettingsError, oplock.Busy) as exc:
+            if one["topic"]:
+                one["why"] = M(
+                    f"Telegram has made it, number {one['topic']}, and it "
+                    f"could not be kept here: {exc.msg['en']} Type the "
+                    "number in.",
+                    f"تلگرام آن را ساخت، شمارهٔ {ltr(one['topic'])}، ولی اینجا "
+                    f"ذخیره نشد: {exc.msg['fa']} شماره را خودت وارد کن.")
+            elif not out:
+                raise                   # nothing was done at all
+            else:
+                one["why"] = exc.msg
+        out.append(one)
+        return one["ok"]
+
+    def test(self, only: str = "") -> list[dict]:
+        """One message to every place that is set, or to that of the row
+        `only`: [{groups, default, critical, ok, why}]. By whoever asks, on a
+        line of its own."""
+        rec = self.current()
+        if not rec:
+            raise _none()
+        if only and only not in ROWS:
+            raise _no("There is no such kind of alerts.",
+                      "چنین نوعی از هشدار وجود ندارد.")
+        to = {place_of_row(rec, only)} if only else places(rec).keys()
         line, who, out, wrong = type(self.line)(), self.who(), [], None
         until = time.monotonic() + 60
         try:
             for place, what in places(rec).items():
+                if place not in to:
+                    continue
                 row = {**what, "chat": place[0], "topic": place[1],
                        "ok": False, "why": wrong, "moved": ""}
                 out.append(row)
@@ -1021,7 +1143,20 @@ class Telegram:
                     wrong = row["why"]
         finally:
             line.close()
+        self._tested(rec, out)
         return out
+
+    def _tested(self, rec: dict, rows: list[dict]) -> None:
+        """How the last test went, for the row of each topic."""
+        with self._lock, contextlib.suppress(_NotYet):
+            st = self._load(rec)
+            was = st.get("tests") or {}
+            now = {_where(p) for p in places(rec)}
+            st["tests"] = {k: v for k, v in was.items() if k in now} | {
+                _where((r["chat"], r["topic"])): {
+                    "at": time.time(), "ok": r["ok"], "why": r["why"]}
+                for r in rows}
+            self._save()
 
     def _works(self, rec: dict, place: tuple[str, int]) -> None:
         with self._lock, contextlib.suppress(_NotYet):
@@ -1050,7 +1185,23 @@ class Telegram:
         out.update({k: rec[k] for k in ("on", "chat", "topic", "critical",
                                         "kinds", "by", "created")},
                    blind=self.blind(), **self.health(rec))
+        tests: dict = {}
+        with self._lock, contextlib.suppress(_NotYet):
+            tests = dict(self._load(rec).get("tests") or {})
+        out["rows"] = [{"id": r, "chat": p[0], "topic": p[1],
+                        "test": tests.get(_where(p))}
+                       for r in ROWS for p in [place_of_row(rec, r)]]
+        out["missing"] = [{"id": r, "name": CRITICAL_TOPIC if r == "critical"
+                           else GROUPS[r]} for r in without_topic(rec)]
         return out
+
+    def preview(self, new_how: dict) -> list[str]:
+        """Two messages as they would look with these settings, which are
+        not kept."""
+        how = check_how(self.how(), new_how)
+        return samples(Who(self.cfg.display_name,
+                           how["lang"] or self.cfg.language, how["zone"],
+                           how["link"]), time.time())
 
     def health(self, rec: dict | None = None) -> dict:
         """How it goes: no ID of a group but in `moved` and `where`, which

@@ -120,6 +120,8 @@
     <button class="tab subtab" data-tab="settings"><span data-i18n="tab.settings"></span></button>
     {% if role == 'operator' %}<button class="tab subtab" data-tab="users"><span data-i18n="tab.users"></span></button>{% endif %}
     <button class="tab subtab" data-tab="groupset"><span data-i18n="tab.groupset"></span></button>
+    <button class="tab subtab" data-tab="pair"><span data-i18n="tab.pair"></span></button>
+    {% if role == 'operator' %}<button class="tab subtab" data-tab="alerts"><span data-i18n="tab.alerts"></span></button>{% endif %}
     <button class="tab subtab" data-tab="systems"><span data-i18n="tab.systems"></span></button>
   </div>
   <main>
@@ -205,6 +207,9 @@
 <script src="{{ base }}/static/settings.js?v={{ version }}"></script>
 <script src="{{ base }}/static/ping.js?v={{ version }}"></script>
 <script src="{{ base }}/static/systems.js?v={{ version }}"></script>
+<script src="{{ base }}/static/pair.js?v={{ version }}"></script>
+{% if role == 'operator' %}<script src="{{ base }}/static/same.js?v={{ version }}"></script>
+<script src="{{ base }}/static/telegram.js?v={{ version }}"></script>{% endif %}
 <script src="{{ base }}/static/groupset.js?v={{ version }}"></script>
 <script src="{{ base }}/static/problems.js?v={{ version }}"></script>
 {% if role != 'viewer' %}<script src="{{ base }}/static/logs.js?v={{ version }}"></script>{% endif %}
