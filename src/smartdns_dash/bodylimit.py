@@ -23,10 +23,15 @@ MIB = 1024 * KIB
 
 # A sign-in form is a name and a password.
 LOGIN = 16 * KIB
-# Everything else of the panel. The largest is the whole allow-list of the
-# other server pasted into Compare servers: at most 2,000,000 characters,
-# which are at most four bytes each in UTF-8.
-DEFAULT = 8 * MIB
+# Everything else of the panel.
+DEFAULT = MIB
+# The whole allow-list of the other server pasted into Compare servers: at
+# most 2,000,000 characters, which are at most four bytes each in UTF-8. And
+# the groups of another server.
+TEXT = 8 * MIB
+# What a body is made of takes many times its length in memory, if it is
+# little bits: so many commas and brackets at most.
+MOST_BITS = 200_000
 
 TOO_LARGE = M("The request is too large.", "درخواست بیش از حد بزرگ است.")
 
@@ -101,9 +106,12 @@ class BodyLimit:
 
 
 def parse(raw: bytes) -> dict | None:
-    """The JSON object in a body, or None. None too for what JSON does not
+    """The JSON object in a body, or None; TooLarge if it is made of too
+    many pieces. None too for what JSON does not
     have but Python reads: NaN, infinity, and text that is no Unicode (half
     of a surrogate pair). No answer could hold those."""
+    if len(raw) > MOST_BITS and sum(map(raw.count, b",[{")) > MOST_BITS:
+        raise TooLarge
     try:
         body = json.loads(raw)
         _look(body)

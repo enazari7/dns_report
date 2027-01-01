@@ -276,10 +276,10 @@ function drawPing() {
     const day = serverDay(PING.ts) === serverDay(Date.now() / 1000) ? 1 : 99;
     const word = PING_OLD ? t('pg.lastKnown', { w: chartWhen(PING.ts, day) }) : pingWord(x);
     const why = PING_OLD ? pingWord(x) : msg(x.error) || (x.state.why === 'loss' && x.state.loss_next ? pingLossHelp(x) : '');
-    return `<div class="pg-lane" data-row-id="lane${x.of ? 'b' : ''}${x.slot}"><div class="pg-head"><div class="pg-who">
-    <strong>${x.srv ? `${srvTag({ server: x.srv })} <bdi title="${esc(pingTitle(x))}">` : '<bdi>'}${esc(pingTitle(x))}</bdi></strong>
+    return `<div class="pg-lane" data-row-id="lane${x.of ? 'b' : ''}${x.slot}"><div class="pg-head"><div class="pg-who${x.srv ? ' of-both' : ''}">
+    <strong><bdi${x.srv ? ` title="${esc(pingTitle(x))}"` : ''}>${esc(pingTitle(x))}</bdi></strong>
     <span class="pg-word pg-s-${level}" title="${esc(why)}">${icon(level)} ${word}</span>
-    ${x.label && where ? `<span class="pg-addr mono">${esc(where)}</span>` : ''}</div>
+    ${x.srv ? `<span class="pg-addr">${srvTag({ server: x.srv })}${x.label && where ? ` <bdi class="mono">${esc(where)}</bdi>` : ''}</span>` : x.label && where ? `<span class="pg-addr mono">${esc(where)}</span>` : ''}</div>
     <div class="pg-stats">${pingStats(x)}</div></div>
     <div class="pg-plot" data-keep></div></div>`;
   }).join(''));

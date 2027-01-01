@@ -33,6 +33,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import time
 from collections.abc import Callable, Collection, Iterator, Sequence
@@ -1636,7 +1637,7 @@ def _put_in_place(content: bytes, path: str, bak: str, update_script: str,
             # The script may restart services itself. One that is down now is
             # down since this; those that run have read what they had to.
             _unread(path, True, ahead=-time.time())
-        return result
+        return _say_edit(result)
 
     # Restart - mandatory, not optional. Until all of them have it, the list
     # is one that somebody has yet to read.
@@ -1647,7 +1648,7 @@ def _put_in_place(content: bytes, path: str, bak: str, update_script: str,
         if rc != 0:
             _roll_back(bak, path, update_script, restart_units, unit,
                        timeout, result)
-            return result
+            return _say_edit(result)
 
     _unread(path, False)
     result["ok"] = True
@@ -1924,6 +1925,7 @@ def _restore(bak: str, path: str, result: dict) -> bool:
         with open(bak, "rb") as fh:
             content = fh.read()
             like = os.fstat(fh.fileno())
+        _keep_edit(bak, path, result)
         try:
             with open(_old_list(path), "rb") as fh:
                 same = fh.read() == content
@@ -1944,6 +1946,30 @@ def _restore(bak: str, path: str, result: dict) -> bool:
                             "detail": bak})
     result.pop("wrote", None)
     return True
+
+
+def _keep_edit(bak: str, path: str, result: dict) -> None:
+    """A change takes a minute, and somebody may have edited the list by hand
+    meanwhile. The old list goes back all the same, for the services are down
+    without it, but what they wrote is not lost."""
+    after = (result.get("wrote") or {}).get("after")
+    try:
+        with open(path, "rb") as fh:
+            if not after or hashlib.sha256(fh.read()).hexdigest() == after:
+                return
+        result["edited"] = ""
+        result["edited"] = os.path.basename(
+            backup(path, os.path.dirname(bak), ".edited"))
+    except OSError:
+        pass
+    result["steps"].append({"name": "keep-edit", "ok": bool(
+        result.get("edited")), "detail": result.get("edited", "")})
+
+
+def _say_edit(result: dict) -> dict:
+    if "edited" in result:
+        result["error"] = i18n.edit_kept(result["error"], result["edited"])
+    return result
 
 
 RESTORE_ACTION = "restore"
@@ -2037,17 +2063,27 @@ def apply_restore_plan(plan: Plan, path: str, backup_dir: str,
 
 
 def _run(cmd: Sequence[str], timeout: int) -> tuple[int, str]:
+    """What takes too long is ended with all that it has started: a child that
+    went on would still write for the list that is not there any more."""
     try:
-        proc = subprocess.run(list(cmd), capture_output=True, text=True,
-                              encoding="utf-8", errors="replace",
-                              timeout=timeout)
+        with subprocess.Popen(
+                list(cmd), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                errors="replace", start_new_session=True) as proc:
+            try:
+                out, err = proc.communicate(timeout=timeout)
+            except BaseException:
+                with suppress(OSError, AttributeError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                proc.kill()
+                raise
     except FileNotFoundError:
         return 127, f"{cmd[0]}: not found"
     except OSError as exc:              # not executable, no #! line, ...
         return 126, f"{cmd[0]}: {exc.strerror or exc}"
     except subprocess.TimeoutExpired:
         return 124, f"{cmd[0]}: timed out after {timeout}s"
-    return proc.returncode, ((proc.stdout or "") + (proc.stderr or "")).strip()
+    return proc.returncode, ((out or "") + (err or "")).strip()
 
 
 def diff_lists(mine: Sequence[str], theirs: Sequence[str],

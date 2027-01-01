@@ -138,6 +138,37 @@ def test_the_state_is_the_worse_one_and_says_whose(lively, bad, monkeypatch):
         side.name]
 
 
+def test_the_same_trouble_on_both_is_one_row(lively, monkeypatch):
+    """As in the history: with both servers beside it, and counted once."""
+    def says(side, *found):
+        monkeypatch.setattr(side.state, "overview", lambda real=(
+            side.state.overview): {**real(), "proxy": {
+                **real()["proxy"], "level": "warn", "findings": [
+                    {"id": i, "severity": s, "subject": i, "short": None,
+                     "detail": {"en": f"{i} {t}", "fa": t}, "parts": []}
+                    for i, s, t in found]}})
+    says(lively.a, ("peer:list", "warning", "differs"),
+         ("disk", "warning", "91%"), ("only-a", "warning", "x"),
+         ("noted", "info", "a little"))
+    says(lively.b, ("peer:list", "warning", "differs"),
+         ("disk", "critical", "99%"), ("noted", "warning", "much"))
+    got = {(f["id"], f["severity"]): f
+           for f in whole(lively.a, "first")["proxy"]["findings"]}
+    assert sorted(got) == [("disk", "critical"), ("noted", "info"),
+                           ("noted", "warning"), ("only-a", "warning"),
+                           ("peer:list", "warning")]
+    assert {k: [b["server"] for b in f["by"]] for k, f in got.items()} == {
+        ("peer:list", "warning"): ["ALPHA", "BRAVO"],
+        ("disk", "critical"): ["ALPHA", "BRAVO"],
+        ("only-a", "warning"): ["ALPHA"], ("noted", "info"): ["ALPHA"],
+        ("noted", "warning"): ["BRAVO"]}
+    # What each says is there, and the worse of them is what the row says.
+    disk = got["disk", "critical"]
+    assert disk["detail"]["en"] == "disk 99%"
+    assert [(b["severity"], b["detail"]["fa"]) for b in disk["by"]] == [
+        ("warning", "91%"), ("critical", "99%")]
+
+
 def test_one_address_has_the_rows_of_both(lively):
     ip = IPS[8]
     got = whole(lively.a, "client", {"client_ip": ip})

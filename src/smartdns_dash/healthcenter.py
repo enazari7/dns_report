@@ -121,6 +121,8 @@ class HealthCenter:
         self.games: Callable[[], list[dict] | None] = lambda: None
         # telegram.Telegram.health(), or None while it is off.
         self.telegram: Callable[[], dict | None] = lambda: None
+        # wayout.WayOut.open()
+        self.way_open: Callable[[], bool] = lambda: False
         self.references = References(cfg, store)
         self.names = Names(cfg)
 
@@ -293,7 +295,8 @@ class HealthCenter:
                     names=self.names.health() if check.id == "names"
                     else None,
                     telegram=self.telegram() if check.id == "telegram"
-                    else None)
+                    else None,
+                    way_open=check.id == "exit" and self.way_open())
         try:
             result = check.look(look)
         except Stopped:
@@ -415,6 +418,18 @@ class HealthCenter:
                            for p in found],
                     seen=str(_decided_at(r) or "")))
         return out
+
+    def last_words(self, event: dict) -> dict | None:
+        """What the history keeps of an event of a check that is over now:
+        an exit address that is again what it was."""
+        if event["fingerprint"] != "health:exit":
+            return None
+        r = next((r for r in self.current() if r["id"] == "exit"), None)
+        had = {p["key"] for p in event["parts"]}
+        said = [b["text"] for which, b in (((r or {}).get("data") or {}).get(
+            "back") or {}).items() if f"{which}:{b['was']}" in had]
+        return M(*(" ".join(t[lang] for t in said)
+                   for lang in i18n.LANGS)) if said else None
 
     def exits(self) -> dict[str, str | None]:
         """The two exit addresses, as they were at the last look."""

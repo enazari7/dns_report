@@ -1398,6 +1398,15 @@ test('a target that has gone silent waits for an answer, it is not normal', () =
   assert.match(html, /منتظر جواب</);
 });
 
+test('with both servers a target keeps its name whole, the server is beside the address', () => {
+  /* The tag stood before the name, and "Tunnel exit" was "Tunnel ...". */
+  const { p } = pingPage('en', pingTarget({ host: '198.51.100.40' }));
+  p.run(`BOTH_WANT = true; SIDE.ping = { server: 'BRAVO', here: false, hours: OV_HOURS, at: Date.now(), data: { ...PING } }; drawPing()`);
+  const html = p.$('ovPing').innerHTML;
+  assert.match(html, /<strong><bdi title="Tunnel exit">Tunnel exit<\/bdi><\/strong>/);
+  assert.match(html, /<span class="pg-addr"><[^>]*class="tag srv[^>]*>[^]*?BRAVO[^]*?<bdi class="mono">198\.51\.100\.40<\/bdi><\/span>/);
+});
+
 test('a target is named by its label, else its address, else its number in the page\'s language', () => {
   const named = pingTarget({ host: '198.51.100.40' });
   const bare = pingTarget({ slot: 2, label: '', host: 'game.example.net', method: 'tcp', port: 443 });
@@ -7252,6 +7261,30 @@ const telegramPage = (tg = TG, near = NEAR) => {
 const topicOf = (p, row, of = 'topic') => p.$('tgRows').querySelector(`input[data-row="${row}"][data-of="${of}"]`);
 const typeIn = (el, v) => { el.value = v; el.fire('input'); };
 
+test('a pair without a neighbour and without alerts says so, and one click sets the neighbour', () => {
+  const offers = { neighbour: { host: '10.20.0.2', port: 9443, name: NO_NAME }, alerts: true };
+  const page = (o) => {
+    const p = telegramPage(TG, { ...NEAR, set: false });
+    const el = p.document.createElement('div');
+    el.id = 'of1';
+    el.setAttribute('data-offers', '');
+    p.$('tgForm').append(el);
+    p.run(`OFFERS = ${JSON.stringify(o)}; OFFER_NO = ''; drawOffers()`);
+    return p;
+  };
+  const html = (p) => p.document.querySelectorAll('[data-offers]')[0].innerHTML;
+  const p = page(offers), said = html(p);
+  assert.ok(!said.includes(NO_NAME) && said.includes('10.20.0.2:9443'));
+  assert.match(said, /data-offer-near/);
+  assert.match(said, /No alerts are sent anywhere yet/);
+  assert.match(said, /href="#alerts"/);
+  assert.match(said, /data-offer-no="neighbour"[^]*data-offer-no="alerts"/);
+  /* Without a private address there is no click that would only be refused. */
+  const q = html(page({ neighbour: { name: 'BRAVO', why: { en: 'x', fa: 'x' } }, alerts: false }));
+  assert.ok(!q.includes('data-offer-near') && q.includes('href="#pair"') && !q.includes('No alerts'));
+  assert.equal(html(page({ neighbour: null, alerts: false })), '');
+});
+
 test('the card of Telegram says how it goes, and what an admin has to do', () => {
   const p = telegramPage();
   assert.doesNotMatch(p.$('tgNow').innerHTML, /class="alert/);
@@ -7996,11 +8029,29 @@ test('numbers of both: added, or beside each other, and how each came about', as
   const cards = p.$('nums').innerHTML;
   assert.match(cards, /a user who is on both counted once[^"]*ALPHA\S* 6, \S*BRAVO\S* 7/i);
   assert.match(p.$('nums').textContent, /≈ 500/);
-  assert.match(cards, /num-two"><span>16<\/span><i>\|<\/i><span>40</);
+  /* The two speeds: a line for each server, with its name whole in the title. */
+  assert.match(cards, /num-of"><span><bdi>ALPHA<\/bdi><\/span> <em>16<\/em><\/span><span class="num-of"><span><bdi>BRAVO<\/bdi><\/span> <em>40</);
+  assert.doesNotMatch(cards, / \| /);
   assert.match(cards, /Of two moments, so they are not added up/);
   /* One of the two alone is never shown as if it were the sum. */
   p.run(`OV.now.dns = { n: 200, about: true, missing: true, cached: null, change: null, by: ${JSON.stringify(by(200, null))} }; drawNumbers()`);
   assert.match(p.$('nums').innerHTML, /only \S*ALPHA/);
+});
+
+test('the same trouble on both is one problem, with both beside it', async () => {
+  const p = await pairOfPages();
+  const f = (server, detail, severity = 'warning') => ({ server, severity, subject: 'disk', short: null, parts: [], detail: { en: detail, fa: detail } });
+  const first = (...by) => p.run(`LANG = 'en'; OV_ERROR = ''; OV_AT = Date.now() / 1000; OV = ${JSON.stringify({ failing: [], window_minutes: 15,
+    server: { level: 'warn', findings: [{ id: 'disk', ...by[0], by }], by: [] }, proxy: { level: 'ok', findings: [], conns: 9, problems: 0 } })}; drawProblems(); ovAnswers()[2]`);
+  const a = first(f('ALPHA', 'The disk is at 91%.'), f('BRAVO', 'The disk is at 91%.'));
+  assert.equal(a.word, p.run("t('ov.problem1')"));
+  assert.equal(a.srv, 'both');
+  const row = () => p.$('ovProblems').innerHTML;
+  assert.equal(row().split('problem-row').length, 2);
+  assert.match(row(), /ALPHA<\/bdi><\/span> <span class="tag srv"><bdi>BRAVO/);
+  assert.equal(row().split('The disk is at 91%.').length, 2);      // said once
+  first(f('ALPHA', 'The disk is at 91%.'), f('BRAVO', 'The disk is at 99%.'));
+  assert.match(row(), /ALPHA<\/bdi><\/span> <p>The disk is at 91%[^]*BRAVO<\/bdi><\/span> <p>The disk is at 99%/);
 });
 
 test('what only the other server has is changed there', async () => {
@@ -8185,7 +8236,7 @@ test('the heading of the pings says from where, and the names of the servers are
   p.run("OV_ERROR = ''; OV_AT = Date.now() / 1000; OV = { now: { net: { n: null, by: [{ server: 'ALPHA', n: 29.4e6 }, { server: 'BRAVO', n: 37.6e6 }] } } }");
   const net = p.run('ovNumbers()').at(-1);
   assert.equal(net[1], 'Network · Mb/s');
-  assert.ok(!net[4].includes('Mb/s') && net[4].includes('BRAVO'));
+  assert.ok(!net[2].includes('Mb/s') && net[2].includes('BRAVO'));
   p.run('BOTH_WANT = false; drawBoth()');
   assert.equal(p.$('w').textContent, 'ping from this server');
 });
@@ -8203,4 +8254,77 @@ test('the speeds of both keep their numbers after a change from one server', asy
   /* The chart of before draws itself again into what was its place. */
   assert.ok(!boxes.includes(plot), 'the place of the old chart is not the box of a server');
   assert.ok(boxes.every((b) => b.querySelector('table.nt')));
+});
+
+/* ================= 1.20.1 ================= */
+
+test('"Start capture" and its help are of the capture, and not of planned work', () => {
+  const p = openPage();
+  p.run("LANG = 'en'");
+  assert.equal(p.run("t('pw.start')"), 'Start capture');
+  assert.match(p.run("t('pw.help')"), /SYN/);
+  assert.equal(p.run("t('pw.begin')"), 'Begin');
+});
+
+test('the name of the other server is a name, and no tags, while it is looked at', async () => {
+  const p = samePage();
+  const box = p.$('saList').querySelector('[data-sa-part="groups"]');
+  box.checked = true;
+  await p.asked(() => { p.$('saCard').append(p.$('saList'), p.$('saLook'), p.$('saMore')); box.fire('change'); });
+  assert.doesNotMatch(p.$('saLook').innerHTML, /&lt;bdi/);
+  assert.match(p.$('saLook').innerHTML, /state-loading/);
+});
+
+const typedBy = (el, text) => { typeIn(el, ''); for (const c of text) typeIn(el, el.value + c); el.fire('change'); };
+test('a Telegram link that is typed by hand is read when it is there', () => {
+  const p = telegramPage(), el = p.$('tgChat');
+  typedBy(el, 't.me/mygroup');
+  assert.equal(el.value, '@mygroup');
+  const q = telegramPage(), topic = topicOf(q, 'default');
+  typedBy(topic, 't.me/c/1234567890/42');
+  assert.deepEqual([topic.value, q.$('tgChat').value], ['42', HOME]);
+  /* A pasted one at once, as before. */
+  typeIn(topic, '');
+  typeIn(topic, 'https://t.me/c/1234567890/43');
+  assert.equal(topic.value, '43');
+});
+
+for (const role of ['viewer', 'support', 'operator']) {
+  test(`"make them the same" is offered to those who can: ${role}`, () => {
+    const p = openPage({ body: { role } });
+    assert.equal(/#peer/.test(p.run("bothNotes([{ said: { lists: false } }]).join('')")), role === 'operator');
+  });
+}
+
+test('a part that was refused does not stand there as chosen', async () => {
+  const p = real();
+  const one = { group: 'shooter', hours: 24, names: [{ sni: 'dl.shooter.example', part: 'play', from_origin: 1, to_origin: 1, conns: 1 }], names_more: 0, users: null, user_hours: 24 };
+  p.run(`LANG = 'en'; TAB = 'groups'; GU.hours = 24; GU.open = 'shooter'; GU.one = ${JSON.stringify(one)}; drawGroupOne(); GU.got = null; drawGroups = () => drawGroupOne()`);
+  const box = p.$('guOne').querySelector('[data-gu-part]');
+  box.value = 'download';
+  const [r] = await p.asked(() => box.fire('change'));
+  await r.reply({ detail: 'no' }, 409);
+  assert.equal(p.$('guOne').querySelector('[data-gu-part]').value, '');
+});
+
+test('that the other server could not be asked is said after the change', async () => {
+  const p = openPage();
+  p.run("LANG = 'en'; LAST_PLAN = { token: 'x', action: 'add', target: 'a.example' }");
+  const [r] = await p.asked('void applyPlan(LAST_PLAN, false)');
+  assert.equal(r.path, '/api/domains/apply');
+  await r.reply({ ok: true, steps: [], not_asked: { en: 'BRAVO could not be asked', fa: 'x' } });
+  assert.match(p.$('applyOut').innerHTML, /BRAVO could not be asked/);
+});
+
+test('the first answer about the pair waits for the scripts that it is told to', async () => {
+  const p = real();
+  p.document.readyState = 'loading';
+  p.run("BOTH = null; var told = 0; document.addEventListener('sd:pair', () => { told++; })");
+  const [r] = await p.asked('void loadBoth()');
+  await r.reply({ paired: true, here: 'ALPHA', there: 'BRAVO' });
+  assert.equal(p.run('told'), 0);
+  p.document.readyState = 'interactive';
+  p.document.dispatchEvent({ type: 'DOMContentLoaded' });
+  for (let i = 0; i < 10; i++) await new Promise(setImmediate);
+  assert.equal(p.run('told'), 1);
 });

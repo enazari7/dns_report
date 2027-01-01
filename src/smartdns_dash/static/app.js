@@ -2013,6 +2013,15 @@ const STR = {
   'nb.sameExit':  ['Both servers go out with the same address, so they probably share one tunnel.', 'هر دو سرور با یک آدرس بیرون می‌روند، پس احتمالاً یک تونل مشترک دارند.'],
   'nb.test':      ['Ask it now', 'همین حالا بپرس'],
   'nb.tPing':     ['A ping', 'پینگ'], 'nb.tWeb': ['Its dashboard', 'داشبوردش'], 'nb.tTold': ['It hears what this server says', 'حرف این سرور را می‌شنود'],
+  'of.near':      ['%n is paired, but nobody watches whether it is up.', '%n جفت شده، ولی کسی نگاه نمی‌کند که روشن است یا نه.'],
+  'of.nearDo':    ['Watch it', 'زیر نظر بگیر'],
+  'of.nearHint':  ['This server then asks %a every minute, and says so when it does not answer.', 'آن وقت این سرور هر دقیقه از %a می‌پرسد و اگر جواب نداد خبر می‌دهد.'],
+  'of.nearHand':  ['It needs a private address, which the pairing does not have.', 'یک آدرس خصوصی لازم دارد که در جفت‌شدن نیامده.'],
+  'of.nearSet':   ['Set it up', 'تنظیمش کن'],
+  'of.alerts':    ['No alerts are sent anywhere yet.', 'هنوز هشداری به جایی فرستاده نمی‌شود.'],
+  'of.alertsHint':['Problems are only on this page. Telegram or a webhook can tell you.', 'مشکل‌ها فقط در همین صفحه‌اند. تلگرام یا وب‌هوک می‌تواند خبرت کند.'],
+  'of.no':        ['Not needed', 'لازم نیست'],
+  'au.ofNo':      ['Offer declined', 'رد پیشنهاد'],
   'nb.saved':     ['Saved. It is asked every minute.', 'ذخیره شد. هر دقیقه از آن پرسیده می‌شود.'],
   'nb.askRemove': ['Remove %n? It is not asked any more.', '%n حذف شود؟ دیگر از آن پرسیده نمی‌شود.'],
   'nb.removed':   ['Removed.', 'حذف شد.'],
@@ -2108,11 +2117,11 @@ const STR = {
   'pw.open':      ['Planned work…', 'کار برنامه‌ریزی‌شده…'],
   'pw.change':    ['Change', 'تغییر'],
   'pw.reopen':    ['Change planned work…', 'تغییر کار برنامه‌ریزی‌شده…'],
-  'pw.start':     ['Begin', 'شروع'],
+  'pw.begin':     ['Begin', 'شروع'],
   'pw.end':       ['End now', 'پایان همین حالا'],
   'pw.until':     ['Planned work until %t', 'کار برنامه‌ریزی‌شده تا %t'],
   'pw.means':     ['Problems are recorded, but no message is sent.', 'مشکل‌ها ثبت می‌شوند، ولی پیامی فرستاده نمی‌شود.'],
-  'pw.help':      ['For a restart or an upgrade: until it ends, problems are recorded and shown here, but nobody is sent a message. It ends by itself, after 4 hours at the latest; what is still wrong then is told. Everybody sees it on every page, and it is in the audit log.',
+  'pw.about':     ['For a restart or an upgrade: until it ends, problems are recorded and shown here, but nobody is sent a message. It ends by itself, after 4 hours at the latest; what is still wrong then is told. Everybody sees it on every page, and it is in the audit log.',
                    'برای راه‌اندازی دوباره یا ارتقا: تا پایانش مشکل‌ها ثبت و اینجا نشان داده می‌شوند، ولی پیامی برای کسی نمی‌رود. خودش تمام می‌شود، حداکثر بعد از ۴ ساعت؛ هر مشکلی که آن وقت مانده باشد خبر داده می‌شود. همه آن را در همهٔ صفحه‌ها می‌بینند و در گزارش کارها ثبت می‌شود.'],
   'pw.for':       ['For', 'به مدت'],
   'pw.min':       ['%n minutes', '%n دقیقه'],
@@ -3452,7 +3461,7 @@ async function applyPlan(p, both) {
       if (r.error || r.dns) out.push(`<div class="alert warn">${esc(msg(r.error || r.dns))}</div>`);
     } else {
       out.push(outcomeHtml(r.ok, `<strong>${appliedWord(r)}</strong>
-        ${[r.error, ...(r.said || [])].filter(Boolean).map((m) => esc(msg(m))).join(' ')}
+        ${[r.error, ...(r.said || []), r.not_asked].filter(Boolean).map((m) => esc(msg(m))).join(' ')}
         <ul>${stepList(r.steps)}</ul>`));
     }
     $('applyOut').innerHTML = out.join('');
@@ -3852,7 +3861,7 @@ function renderRestore(again) {
     if (r) {
       $('bkOut').innerHTML = outcomeHtml(r.ok, `<strong>${!r.ok ? t('allow.failed')
         : r.names_same ? t('bk.restoredSame') : (p.restart_units || []).length ? t('bk.restored') : t('bk.restoredNo')}</strong>
-        ${r.error ? esc(msg(r.error)) : ''}<ul>${stepList(r.steps)}</ul>`);
+        ${[r.error, r.not_asked].filter(Boolean).map((m) => esc(msg(m))).join(' ')}<ul>${stepList(r.steps)}</ul>`);
       offerSync('bkOut', r);
     }
   };
@@ -4082,7 +4091,14 @@ function problemRow(f, since, end, more) {
   const srv = f.server ? srvTags(f) : '';
   return `<div class="problem-row lv-${lv}" data-row-id="${esc(`${f.server || ''}${f.fingerprint || f.id}`)}">${icon(lv)}
     <div><strong>${esc(headline(f))}</strong> ${srv} <span class="meta">${esc(since)}</span>
-    ${partsHtml(f.parts, f.detail ? msg(f.detail) : LANG === 'fa' ? f.detail_fa || f.detail_en : f.detail_en)}${more || ''}</div>${end || ''}</div>`;
+    ${saidOfEach(f)}${more || ''}</div>${end || ''}</div>`;
+}
+/** What it says; of both servers, once if they say the same. */
+function saidOfEach(f) {
+  const said = (x) => partsHtml(x.parts, x.detail ? msg(x.detail) : LANG === 'fa' ? x.detail_fa || x.detail_en : x.detail_en);
+  const all = (f.by || []).map((x) => [x, said(x)]);
+  return all.length < 2 || all.every(([, html]) => html === all[0][1]) ? said(f)
+    : all.map(([x, html]) => `<div class="problem-each">${srvTag(x)} ${html}</div>`).join('');
 }
 function nothingWrong() {
   return `<div class="problem-row lv-ok">${icon('ok')}<div><strong>${t('events.none')}</strong></div></div>`;
@@ -4368,7 +4384,7 @@ const ACTIONS = {
   'telegram:set': () => t('au.tgSet'), 'telegram:how': () => t('au.tgHow'), 'telegram:remove': () => t('au.tgRemove'), 'telegram:test': () => t('au.tgTest'), 'telegram:topics': () => t('au.tgTopics'),
   'same:on': () => t('au.sameOn'), 'same:off': () => t('au.sameOff'), 'same:now': () => t('au.sameNow'), 'same:look': () => t('au.sameLook'), 'same:leave-out': () => t('au.sameLeave'), 'same:settle': () => t('au.sameSettle'), 'same:take-in': () => t('au.sameTake'),
   'same:put-back': () => t('au.sameBack'), 'same:replaced': () => t('au.sameReplaced'), 'update-peer': () => t('au.updPeer'), 'peer:update': () => t('au.peerUpd'), 'settings:peer-updates': () => t('au.peerUpdates'), 'settings:peer-same': () => t('au.peerSame'), 'settings:peer-view': () => t('au.peerView'),
-  'neighbour:set': () => t('au.nbSet'), 'neighbour:remove': () => t('au.nbRemove'), 'neighbour:test': () => t('au.nbTest'), 'peer:way': () => t('au.peerWay'),
+  'offer:decline': () => t('au.ofNo'), 'neighbour:set': () => t('au.nbSet'), 'neighbour:remove': () => t('au.nbRemove'), 'neighbour:test': () => t('au.nbTest'), 'peer:way': () => t('au.peerWay'),
   'reference:add': () => t('au.refAdd'), 'reference:remove': () => t('au.refRemove'), 'reference:auto': () => t('au.refAuto'),
   'planned:begin': () => t('au.plannedOn'), 'planned:end': () => t('au.plannedOff'),
   'names:set': () => t('au.namesSet'), 'names:test': () => t('au.namesTest'), 'names:switch': () => t('au.namesSwitch'),

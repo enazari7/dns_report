@@ -10,6 +10,7 @@ other: the other side takes 120 a minute from one address.
 from __future__ import annotations
 
 import json
+import math
 import queue
 import re
 import threading
@@ -25,7 +26,7 @@ from ..sources.peer import PeerError
 from . import agree
 from .answer import LATE, PROTOCOL, UNKNOWN
 from .lane import Stopped
-from .questions import MOST_S, NOT_WHOLE, NotAnswered, Question
+from .questions import MOST_S, NOT_WHOLE, QUICK, NotAnswered, Question
 
 if TYPE_CHECKING:
     from ..state import AppState
@@ -41,6 +42,12 @@ NAMES_S = 300                   # to compare the names costs both of them
 QUEUE_S = 120                   # it may wait for others over there
 MOST_KEPT = 40 * 1024 * 1024    # of one answer
 YEARS = 10 * 366 * 86400
+UPDATING_S = 900                # no update takes longer than that
+NAMES_APART = M(
+    "The two servers know different users for too many addresses of this time. "
+    "Look at the user system of both in Health.",
+    "دو سرور برای آدرس‌های خیلی زیادی از این زمان، کاربرهای متفاوتی می‌شناسند. "
+    "سیستم کاربران هر دو را در «سلامت» ببین.")
 PACK = 20_000                   # a piece that is kept in memory packed
 
 # What is the server's, and not one question's: it is left alone for a while.
@@ -125,6 +132,8 @@ class Other:
         self._lines: queue.LifoQueue[sealed.Line] = queue.LifoQueue()
         for _ in range(LINES):
             self._lines.put(sealed.Line())
+        # What takes long never has all of them.
+        self._slow = threading.BoundedSemaphore(LINES - 1)
         self._bucket = Bucket(A_MINUTE, AT_ONCE)
         self.requests = 0
         self.forget()
@@ -139,6 +148,8 @@ class Other:
         self.failed_at: float | None = None
         # The last question for its version alone: (when, why not, since).
         self.heard: tuple[float, M | None, float | None] | None = None
+        self._me_at = time.monotonic()      # when it has said `me`
+        self._failed_mono = -math.inf
         self._tries, self._again = 0, 0.0
         self._samples: list[tuple[float, float, float]] = []
         self._rights: dict[tuple, tuple[float, object]] = {}
@@ -147,6 +158,17 @@ class Other:
     def _pairing(self) -> tuple:
         cfg = self.state.cfg
         return cfg.peer_host, cfg.peer_port, cfg.peer_api_secret
+
+    @property
+    def pairing(self) -> tuple:
+        return self._of
+
+    @property
+    def updating(self) -> bool:
+        """It said so, and that was not long ago: it may have been cut off
+        in the middle of it, or nobody has asked since."""
+        return bool(self.me.get("updating")) and (
+            time.monotonic() - self._me_at < UPDATING_S)
 
     @property
     def paired(self) -> bool:
@@ -177,11 +199,18 @@ class Other:
             self.why = self.since = None
             self.ok_at, self._tries, self._again = time.time(), 0, 0.0
 
-    def _failed(self, why: NotAnswered) -> None:
+    def _failed(self, why: NotAnswered,
+                began: float = math.inf) -> None:
+        """`began`: when it was asked. A page asks several things at once:
+        what was on its way when the last one failed is the same failure."""
         with self._lock:
+            again = began < self._failed_mono
+            self._failed_mono = time.monotonic()
             self.why = why
             self.failed_at = time.time()
             self.since = self.since or self.failed_at
+            if again and self._tries:
+                return
             self._tries += 1
             self._again = time.monotonic() + WAITS[min(
                 self._tries, len(WAITS) - 1)]
@@ -191,6 +220,15 @@ class Other:
         self._again = 0.0
 
     # -- one request ----------------------------------------------------------------
+    def _send_slow(self, what: dict, gone: Callable[[], bool]) -> dict:
+        while not self._slow.acquire(timeout=0.5):
+            if gone():
+                raise Stopped
+        try:
+            return self._send(what, gone)
+        finally:
+            self._slow.release()
+
     def _send(self, what: dict, gone: Callable[[], bool],
               timeout: float = ANSWERS_IN_S) -> dict:
         while wait := self._bucket.take():
@@ -233,10 +271,14 @@ class Other:
         if isinstance(me, dict) and isinstance(me.get("now"), (int, float)):
             took = time.monotonic() - sent
             self.me = me
+            self._me_at = time.monotonic()
             # The others may wait over there, or take a while.
             if what.get("do") == "hello" and abs(me["now"] - wall) < YEARS:
-                self._samples = [*self._samples[-7:], (
-                    took, me["now"] - (wall + took / 2), wall)]
+                new = took, me["now"] - (wall + took / 2), wall
+                best = min(self._samples, default=new)
+                if abs(new[1] - best[1]) > (took + best[0]) / 2 + 1:
+                    self._samples = []      # one of the clocks was set
+                self._samples = [*self._samples[-7:], new]
         if no := got.get("refused"):
             why = no.get("why") if isinstance(no, dict) else None
             if not (isinstance(why, dict) and "en" in why and "fa" in why):
@@ -270,7 +312,9 @@ class Other:
         if not link:
             return
         try:
-            self.me = {**self.me, "version": self._version(link)}
+            # It has come back from an update, if there was one.
+            self.me = {**self.me, "version": self._version(link),
+                       "updating": False}
             self.heard = (time.time(), None, None)
         except PeerError as exc:
             now, last = time.time(), self.heard
@@ -281,7 +325,7 @@ class Other:
     def _why(self, exc: Exception, took: float, timeout: float
              ) -> NotAnswered:
         update = self.state.peer_update
-        if self.me.get("updating") or (update and update.pending):
+        if self.updating or (update and update.pending):
             return NotAnswered("updating", M("It is being updated.",
                                              "دارد به‌روز می‌شود."))
         if isinstance(exc, (peerapi.Refused, sealed.NotSealed)):
@@ -306,11 +350,12 @@ class Other:
         """`work()`, and what it says of how the other server is."""
         if self.again_in() and self.why:
             raise self.why
+        began = time.monotonic()
         try:
             got = work()
         except NotAnswered as exc:
             if exc.code in ITS_OWN:
-                self._failed(exc)
+                self._failed(exc, began)
             else:
                 self._worked()          # it has answered, if with a no
             raise
@@ -370,11 +415,22 @@ class Other:
             apart = [n for n, (a, b) in enumerate(zip(
                 agree.sums(names, *of), got["sums"], strict=True)) if a != b]
             if apart:
-                more = self._send({**asked, "upto": of[2], "shares": apart},
+                shares = agree.SHARES
+                asked["upto"] = of[2]
+                more = self._send({**asked, "shares": apart, "fine": True},
                                   gone).get("names") or {}
+                if "fine" in more:          # 1.20.0 sends the rows at once
+                    shares = agree.FINE
+                    apart = agree.apart(agree.fine(names, *of, apart),
+                                        more["fine"])
+                    more = self._send({**asked, "shares": apart,
+                                       "of": shares}, gone).get("names") or {}
+                try:
+                    theirs = agree.read_rows(more.get("rows") or {})
+                except agree.TooMany:
+                    raise NotAnswered("names", NAMES_APART) from None
                 here, there = agree.disputed(
-                    agree.rows(names, *of, apart), agree.read_rows(
-                        more.get("rows") or {}))
+                    agree.rows(names, *of, apart, shares), theirs)
         self._agreed = [*self._agreed, Agreed(now, role, t0, t1, here, there)]
         return here, there
 
@@ -389,6 +445,7 @@ class Other:
     def _part(self, q, body, role, user, by_user, names, times, gone,
               progress) -> Got:
         out, ahead = Got(name=self.name), body.get("ahead", self.ahead)
+        send = self._send if q.lane_of(body) == QUICK else self._send_slow
         try:
             theirs: agree.Rows = {}
             if times:
@@ -400,12 +457,11 @@ class Other:
                      "sees": names.seen_by(role), "list": groups.mark,
                      "disputed": theirs, "ahead": ahead}
             try:
-                got = self._send(asked, gone)
+                got = send(asked, gone)
             except NotAnswered as exc:
                 if exc.code != "list":
                     raise
-                got = self._send({**asked, "groups": groups.each_name()},
-                                 gone)
+                got = send({**asked, "groups": groups.each_name()}, gone)
             out.by_user = got.get("by_user") is True
             it = str(got["id"])
             until = time.monotonic() + MOST_S[q.lane_of(body)] + QUEUE_S
@@ -429,11 +485,11 @@ class Other:
                     raise Stopped
                 more = {"do": "more", "id": it, "next": len(out.pieces)}
                 try:
-                    got = self._send(more, gone)
+                    got = send(more, gone)
                 except NotAnswered as exc:
                     if exc.code != "off":
                         raise
-                    got = self._send(more, gone)    # the line broke: once
+                    got = send(more, gone)      # the line broke: once
                 except Stopped:
                     self._stop(it)
                     raise

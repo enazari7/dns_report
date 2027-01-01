@@ -113,8 +113,8 @@ function ovFailing() {
 }
 
 /** When a finding began, if alerting recorded it: here, this server's. */
-function ovSince({ id, server }) {
-  if (server && server !== hereName()) return '';
+function ovSince({ id, server, by }) {
+  if (server && !(by || [{ server }]).some((x) => x.server === hereName())) return '';
   const ev = ownEvents(EVENTS && EVENTS.open).find((e) => e.fingerprint === id);
   return ev ? t('events.since', { d: dur(ev.started_at) }) : '';
 }
@@ -166,7 +166,7 @@ function ovAnswers() {
     a.srv = of.level === 'ok' ? '' : of.by.filter((x) => x.level === of.level).map((x) => ltr(x.server)).join(LIST_COMMA());
     a.full = [bothWord('worse'), a.full || a.sub].join(' ');
   });
-  if (list.length && list[0].server) now.srv = ltr(list[0].server);
+  if (list.length && list[0].server) now.srv = (list[0].by || []).length > 1 ? bothWord('two') : ltr(list[0].server);
   if (ovLost()) {
     all.forEach((a) => {
       a.level = 'unknown';
@@ -207,8 +207,8 @@ function ovNumbers() {
         : d && d.cached != null ? t('nm.cached', { p: pct(d.cached) }) : '',
       [!now || !d ? t('nm.dnsNone') : d.of === 'unbound' ? t('nm.dnsUnbound') : t('nm.dnsAnswers'), d && d.cached != null ? t('nm.cachedHelp') : ''].filter(Boolean).join(' ')
         + both(d, 'aboutSum', (x) => (x.n == null ? '—' : num(x.n))), d],
-    speeds ? ['health', t('nm.net2'), `<span class="num-two">${speeds.map((v) => `<span>${v}</span>`).join('<i>|</i>')}</span>`, '',
-      n.by.map((x) => ltr(x.server)).join(' | '), bothWord('netOf') + both(n, 'apart', (x) => (x.n == null ? '—' : mbits(x.n)))]
+    speeds ? ['health', t('nm.net2'), n.by.map((x, i) => `<span class="num-of"><span><bdi>${esc(x.server)}</bdi></span> <em>${speeds[i]}</em></span>`).join(''), null,
+      null, bothWord('netOf') + both(n, 'apart', (x) => (x.n == null ? '—' : mbits(x.n)))]
       : ['health', t('nm.net'), n && n.n != null ? `${mbits(n.n)} <span class="num-unit">${esc(t('nm.unit'))}</span>` : wait, '',
       n && n.peak ? t('nm.peak', { v: mbits(n.peak) }) : '', t('nm.netHelp')],
   ];
@@ -220,8 +220,8 @@ function drawNumbers() {
   patch($('nums'), ovNumbers().map(([to, label, value, change, small, help, x]) => `
     <button class="num-card" data-go="${to}" title="${esc(help + (change ? `\n${t('nm.change', { n: x.n - x.change })}` : ''))}">
       <span class="num-label">${esc(label)}</span>
-      <b><span>${value}</span>${change || ''}</b>
-      <small>${esc(small) || '&nbsp;'}</small>
+      ${small === null ? value : `<b><span>${value}</span>${change || ''}</b>
+      <small>${esc(small) || '&nbsp;'}</small>`}
     </button>`).join(''));
 }
 

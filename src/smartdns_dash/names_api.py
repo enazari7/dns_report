@@ -98,13 +98,26 @@ def whom_known(names: Names) -> Whom:
     def asking(t0: int, t1: int) -> Iterator[Key]:
         now, certain = int(time.time()), names.certain_to()
         with names.table.asking(t0, t1) as of:
-            def key(ip: str, a: int, b: int) -> tuple[str, str]:
-                b = max(a, min(b, now))
-                users, sure = of(ip).whose(a, b)
-                return UNSURE if users and not (sure and b <= certain) else (
-                    ("user", users[0]) if users else ("ip", ip))
-            yield key
+            yield _Key(of, now, certain)
     return asking
+
+
+class _Key:
+    """views.Key; and what it goes by for an address: as long as that is the
+    same, so is every answer about a time that is over."""
+
+    def __init__(self, of: Callable[[str], table.Times], now: int,
+                 certain: int):
+        self.of, self.now, self.certain = of, now, certain
+
+    def __call__(self, ip: str, a: int, b: int) -> tuple[str, str]:
+        b = max(a, min(b, self.now))
+        users, sure = self.of(ip).whose(a, b)
+        return UNSURE if users and not (sure and b <= self.certain) else (
+            ("user", users[0]) if users else ("ip", ip))
+
+    def known(self, ip: str) -> tuple:
+        return self.certain, tuple(self.of(ip).rows)
 
 
 def at(names: Names, role: str, asks: list) -> dict:

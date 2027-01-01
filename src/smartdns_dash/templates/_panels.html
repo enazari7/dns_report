@@ -871,6 +871,7 @@
 {# Settings > The other server: the pair, what is the same on both, and the
    neighbour #}
 <section class="panel" id="tab-pair">
+  {% if role == 'operator' %}<div class="offers" data-offers></div>{% endif %}
   <div class="cols">
   <div>
     <div class="card" id="setPeerCard">

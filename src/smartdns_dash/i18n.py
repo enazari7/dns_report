@@ -415,6 +415,20 @@ def not_restored(first: Msg | None, why: object, backup: str) -> Msg:
         f"است کمی جا باز کن و بعد {ltr(backup)} را برگردان (پشتیبان‌ها).")
 
 
+def edit_kept(first: Msg | str | None, backup: str) -> Msg:
+    """Somebody had edited the list while a change that failed was running."""
+    first = M(pick(first).rstrip("."), fa_part(first or "").rstrip("."))
+    if not backup:
+        return M(f"{first['en']}. Somebody had edited the list meanwhile, and "
+                 "no copy of that edit could be kept.",
+                 f"{first['fa']}. کسی در این میان لیست را ویرایش کرده بود و نشد "
+                 "نسخه‌ای از آن ویرایش نگه داشته شود.")
+    return M(f"{first['en']}. Somebody had edited the list meanwhile: that "
+             f"edit is in {backup} (Backups).",
+             f"{first['fa']}. کسی در این میان لیست را ویرایش کرده بود: آن "
+             f"ویرایش در {ltr(backup)} است (پشتیبان‌ها).")
+
+
 def restart_failed(unit: str) -> Msg:
     return M(f"systemctl restart {unit} failed with the new list.",
              f"دستور {ltr(f'systemctl restart {unit}')} با لیست جدید شکست "
@@ -502,10 +516,12 @@ def rolled_back(units: Sequence[str], failed: str, script: str, made: bool,
 
 def peer_reminder(peer_name: str) -> Msg:
     return M(
-        f"After applying, make the same change on {peer_name} - clients "
-        "alternate between the two nameservers.",
-        f"بعد از اعمال، همین تغییر را روی {peer_name} هم انجام بده — کلاینت‌ها "
-        "بین دو سرور جابه‌جا می‌شوند.")
+        f"Make the same change on {peer_name} as well, at least 3 minutes "
+        "later: clients alternate between the two nameservers, and one of "
+        "them has to answer at any time.",
+        f"همین تغییر را دست‌کم ۳ دقیقه بعد روی {ltr(peer_name)} هم انجام بده: "
+        "کلاینت‌ها بین دو سرور جابه‌جا می‌شوند و همیشه باید یکی از آن‌ها جواب "
+        "بدهد.")
 
 
 def stale_message(unit: str, started_ago: Msg | str,
@@ -1265,6 +1281,10 @@ def restore_shrink(guard: dict) -> Msg:
         f"جای {fa(guard['target_lines'])} و {fa(guard['target_names'])}). پیش "
         "از تأیید، تغییرهای زیر را ببین.")
 NOT_AN_IP = M("not a plausible IP address", "یک نشانی IP معتبر نیست")
+THREE_AT_ONCE = M("Three look-ups of yours are still waiting for an answer. "
+                  "Try again when one of them has ended.",
+                  "سه پرس‌وجوی تو هنوز منتظر جواب‌اند. یکی که تمام شد دوباره "
+                  "امتحان کن.")
 TOO_MANY = M("Too many questions are waiting for their turn. Try again in a "
              "moment.", "پرسش‌های زیادی در نوبت‌اند. کمی بعد دوباره امتحان کن.")
 RESOLVER_NOT_IP = M("resolver must be an IP address",

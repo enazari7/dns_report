@@ -14,6 +14,10 @@ on the other server, or on both:
     3. changes the first one, looks whether DNS answers there, waits WAIT_S,
        looks again, and only then changes the second.
 
+A change of this server's list alone restarts its services as well, so it
+takes the turn too, and is not made within WAIT_S after a restart of the
+other one (for_one). Only what may repair this server is never held up.
+
 What goes wrong ends it there: the server that was not reached yet is left
 alone. The steps are kept (Job), so the page can show them while they run,
 and a dashboard that is started again in between can say how far it was.
@@ -34,7 +38,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from . import peerapi
-from .i18n import M, Msg, ltr
+from .i18n import M, Msg, fa, ltr
 from .settings import SettingsError
 from .sources import dnsdist as dd
 from .sources import domains as dom
@@ -50,6 +54,9 @@ LOST_S = 60                     # so long the other server may not answer
 MOST_S = 1200                   # for all the waiting of one step
 HOLD_S = 1200                   # a turn that nobody gives back
 ANSWER_S = 1.5                  # a request waits so long for the end of it
+CALL_S = 20                     # for one answer of the other server
+ONE_S = 6                       # the same, before a change of this one alone
+GIVE_BACK_S = (5, 15, 30, 60)   # the turn, when it could not be given back
 
 STEPS: dict[str, tuple[Callable[[str, str], Msg], ...]] = {
     "check": (lambda a, b: M("Both servers are ready",
@@ -85,7 +92,11 @@ class Stopped(SettingsError):
     """It ends here, and what comes after this step is not done."""
 
 
-def _no_dns(name: str, why: Msg) -> Stopped:
+def _no_dns(name: str, got: dict) -> Stopped:
+    why = got.get("why") or NO_ANSWER
+    if got.get("unit"):
+        return Stopped(f"{name} does not work as it should: {why['en']}",
+                       f"{ltr(name)} درست کار نمی‌کند: {why['fa']}")
     return Stopped(f"DNS on {name} does not answer as it should: "
                    f"{why['en']}",
                    f"DNS سرور {ltr(name)} درست جواب نمی‌دهد: {why['fa']}")
@@ -119,8 +130,11 @@ class Job:
         except OSError as exc:
             print(f"could not keep how the change goes: {exc}", flush=True)
 
-    def begin(self, way: str, quiet: bool, target: str, by: str) -> None:
+    def begin(self, way: str, quiet: bool, target: str, by: str,
+              names: tuple[str, str] | None = None) -> None:
+        """`names`: as the two are called now."""
         with self._lock:
+            self.names = names or self.names
             self.data = {
                 "id": secrets.token_hex(8), "way": way, "target": target,
                 "by": by, "ts": time.time(), "running": True, "ok": None,
@@ -194,6 +208,7 @@ class Turns:
         self._turn: dict | None = self._kept_turn()
         self._turn_kept = 0.0
         self._ended = ""                # the token of the last one that did
+        self._warned = ""               # the change somebody was warned of
         # The dashboard is about to end, or to start again.
         self.stopping = threading.Event()
         self.job = Job(os.path.join(
@@ -279,9 +294,75 @@ class Turns:
                             f"{ltr(name)} آدرس همان سرور را نمی‌گیرد")
         return True, None
 
+    def stopped(self) -> str:
+        """One of the services that a change restarts, if it does not run."""
+        units = dict.fromkeys([*self.cfg.restart, self.cfg.staleness_unit])
+        return next((s["unit"] for s in self.state.units.look(
+            units, between=True) if s["state"] == "down"
+            and s["active_state"] in ("inactive", "failed")), "")
+
     def look(self) -> dict:
         ok, why = self.dns()
-        return {"dns": ok, "why": why, "ago": self.restarted_ago()}
+        unit = "" if ok is False else self.stopped()
+        if unit:
+            ok, why = False, M(f"{unit} is not running",
+                               f"{ltr(unit)} در حال اجرا نیست")
+        return {"dns": ok, "why": why, "ago": self.restarted_ago(),
+                "unit": unit}
+
+    def for_one(self, change: str, quiet: bool) -> One:
+        """The turn for a change of this server's list alone, or Stopped.
+        `change`: which one it is, so that whoever was warned of it may go on.
+        `quiet`: nothing will restart."""
+        if quiet or not peerapi.paired(self.cfg):
+            return One()
+        pair = Pair(self, ONE_S)
+        name = self.cfg.peer_name
+        if self.look()["dns"] is False:
+            # Nothing is lost here, and this may be what repairs it. The
+            # other one still hears of it, if it can.
+            if busy := self.running():
+                raise Stopped(busy["en"], busy["fa"])
+            try:
+                pair.claim()
+            except (Stopped, PeerError):
+                pair.over()
+                return One(repair=True)
+            return One(pair, repair=True)
+        try:
+            there = pair.claim()
+            ago = there["ago"]
+            if ago is not None and ago < WAIT_S:
+                left = max(1, round(WAIT_S - ago))
+                raise Stopped(
+                    f"The services of {name} restarted {round(ago)} seconds "
+                    "ago. So that one of the two always answers, this waits "
+                    f"for them. Try again in {left} seconds.",
+                    f"سرویس‌های {ltr(name)} {fa(round(ago))} ثانیه پیش دوباره "
+                    "راه افتادند. برای اینکه همیشه یکی از دو سرور جواب بدهد، "
+                    f"این کار منتظر آن‌ها می‌ماند. {fa(left)} ثانیهٔ دیگر "
+                    "دوباره امتحان کن.")
+            if there["dns"] is False and self._warned != change:
+                self._warned = change
+                why = there["why"] or NO_ANSWER
+                raise Stopped(
+                    f"{name} does not work as it should now: {why['en']}. "
+                    "While the services restart here, no server would answer. "
+                    "Press again to do it all the same.",
+                    f"{ltr(name)} الان درست کار نمی‌کند: {why['fa']}. تا "
+                    "سرویس‌های اینجا دوباره راه بیفتند، هیچ سروری جواب "
+                    "نمی‌دهد. اگر باز هم می‌خواهی، دوباره بزن.")
+        except PeerError as exc:
+            # Whoever cannot be asked does not hold up a change here.
+            return One(pair, note=M(
+                f"{name} could not be asked whether its services restart "
+                f"now: {exc}",
+                f"از {ltr(name)} نشد پرسید که سرویس‌هایش همین حالا دوباره راه "
+                f"می‌افتند یا نه: {ltr(exc)}"))
+        except BaseException:
+            pair.over()
+            raise
+        return One(pair)
 
     def running(self) -> Msg | None:
         """A change of both that has not ended: a restart of the dashboard
@@ -327,8 +408,9 @@ class Turns:
     # -- whose turn it is --------------------------------------------------------
     def _theirs(self) -> bool:
         t = self._turn
-        if t and time.monotonic() > t["until"]:
-            self._turn = t = None
+        if t and (time.monotonic() > t["until"] or not (
+                t["here"] or peerapi.paired(self.cfg))):
+            self._turn = t = None       # or nobody can give it back
         return bool(t and not t["here"])
 
     def blocked(self) -> Msg | None:
@@ -336,13 +418,15 @@ class Turns:
         with self._lock:
             if not self._theirs():
                 return None
-        return M(f"{self.cfg.peer_name} is changing its domain list now. So "
-                 "that one of the two always answers, nothing is changed "
-                 "here meanwhile. Try again in a few minutes.",
-                 f"{ltr(self.cfg.peer_name)} دارد لیست دامنه‌هایش را عوض "
-                 "می‌کند. برای اینکه همیشه یکی از دو سرور جواب بدهد، تا آن "
-                 "موقع اینجا چیزی عوض نمی‌شود. چند دقیقهٔ دیگر دوباره امتحان "
-                 "کن.")
+        return M(f"{self.cfg.peer_name} is doing something that only one of "
+                 "the two may do at a time, most likely a change of its "
+                 "domain list. So that one of the two always answers, nothing "
+                 "is changed here meanwhile. Try again in a few minutes.",
+                 f"{ltr(self.cfg.peer_name)} دارد کاری می‌کند که هر بار فقط "
+                 "یکی از دو سرور باید انجام بدهد، به احتمال زیاد تغییر لیست "
+                 "دامنه‌هایش. برای اینکه همیشه یکی از دو سرور جواب بدهد، تا "
+                 "آن موقع اینجا چیزی عوض نمی‌شود. چند دقیقهٔ دیگر دوباره "
+                 "امتحان کن.")
 
     def hear(self, said: dict) -> dict:
         """The other server's call `turn`."""
@@ -407,10 +491,24 @@ class Turns:
         return {"ok": True, **self.look()}
 
 
+class One:
+    """A change of this server's list alone. `repair`: it may begin although
+    it is the other server's turn. `note`: what could not be found out."""
+
+    def __init__(self, pair: Pair | None = None, repair: bool = False,
+                 note: Msg | None = None):
+        self._pair, self.repair, self.note = pair, repair, note
+
+    def over(self) -> None:
+        if self._pair:
+            self._pair.over()
+
+
 class Pair:
     """The two servers during one job, seen from this one."""
 
-    def __init__(self, turns: Turns):
+    def __init__(self, turns: Turns, patience: float = CALL_S):
+        self.patience = patience
         self.t, self.cfg, self.job = turns, turns.cfg, turns.job
         self.link = peerapi.link_of(self.cfg)
         self.token = secrets.token_hex(16)
@@ -420,7 +518,7 @@ class Pair:
 
     def _call(self, do: str) -> dict:
         return peerapi.call(self.link, "POST", "turn",
-                            {"do": do, "token": self.token}, 20)
+                            {"do": do, "token": self.token}, self.patience)
 
     def _pause(self, seconds: float) -> None:
         if self.t.stopping.wait(seconds):
@@ -435,7 +533,7 @@ class Pair:
                 (self.cfg.display_name, self.t.look()),
                 (self.cfg.peer_name, there)):
             if got["dns"] is False:
-                raise _no_dns(name, got["why"] or NO_ANSWER)
+                raise _no_dns(name, got)
 
     def claim(self) -> dict:
         """The turn, or Stopped. It says how the other server is."""
@@ -472,7 +570,22 @@ class Pair:
             try:
                 self._call("done")
             except PeerError:
-                pass                    # it ends by itself (HOLD_S)
+                # Else the other server may change nothing until the turn
+                # ends by itself, and it may be the one to be repaired.
+                threading.Thread(target=self._done_later, daemon=True).start()
+
+    def _done_later(self) -> None:
+        until, waits = time.monotonic() + HOLD_S, list(GIVE_BACK_S)
+        while time.monotonic() < until:
+            if self.t.stopping.wait(waits.pop(0) if waits[1:] else waits[0]):
+                return
+            if peerapi.link_of(self.cfg) != self.link:
+                return                  # not a pair any more, or another one
+            try:
+                self._call("done")
+                return
+            except PeerError:
+                continue
 
     def _look(self, do: str = "look") -> dict:
         """How the other server is."""
@@ -484,6 +597,7 @@ class Pair:
                     raise Stopped(str(busy["en"]), str(busy["fa"]))
                 ago = got.get("ago")
                 return {"dns": got.get("dns"), "why": got.get("why"),
+                        "unit": got.get("unit"),
                         "ago": None if ago is None else float(ago)}
             except peerapi.NoSuchCall:
                 self.asks = False
@@ -560,7 +674,7 @@ class Pair:
             except PeerError as exc:
                 got = {"why": M(str(exc), ltr(exc))}
             if time.monotonic() > until:
-                raise _no_dns(name, got["why"] or NO_ANSWER)
+                raise _no_dns(name, got)
             self._pause(LOOK_S)
 
 
@@ -577,4 +691,4 @@ def _new_name() -> str:
     return f"h{secrets.token_hex(5)}.example.com"
 
 
-__all__ = ["Job", "Pair", "Stopped", "Turns"]
+__all__ = ["Job", "One", "Pair", "Stopped", "Turns"]

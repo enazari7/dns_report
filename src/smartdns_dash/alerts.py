@@ -669,8 +669,11 @@ def carried(store) -> list[Finding]:
 
 def reconcile(store, findings: list[Finding],
               now: float | None = None, open_new: bool = True,
-              role: str = "") -> dict:
-    """Open what is true, close what no longer is.
+              role: str = "",
+              words: Callable[[dict], dict | None] = lambda event: None
+              ) -> dict:
+    """Open what is true, close what no longer is. `words`: what the history
+    says of one that is over, if it is not what was said last.
 
     Closing matters as much as opening: an event that never resolves teaches
     people to ignore the badge. With alerts turned off nothing is opened,
@@ -688,7 +691,8 @@ def reconcile(store, findings: list[Finding],
     for ev in store.open_events():
         if ev["fingerprint"] not in live and store.close_event(
                 ev["fingerprint"], now=now,
-                tell=bool(of_role([_as_recorded(ev)], role))):
+                tell=bool(of_role([_as_recorded(ev)], role)),
+                words=words(ev)):
             closed += 1
     return {"open": len(live), "closed": closed}
 

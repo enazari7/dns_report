@@ -13,6 +13,7 @@ import hashlib
 import os
 import pathlib
 import re
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -177,3 +178,60 @@ def test_a_failed_script_leaves_a_mark_for_who_is_down(world, way, again):
     assert got.r["ok"] is False and got.ran == ["update", "update"]
     assert got.due is True
     assert os.stat(dom.unread_path(str(world.domains))).st_mtime < 1
+
+
+# --------------------------------------------------------------------------
+# what happens meanwhile (1.20.1)
+# --------------------------------------------------------------------------
+
+def _where(deployment) -> tuple[str, str, str]:
+    return (str(deployment.domains), str(deployment.backups),
+            str(deployment.update_script))
+
+
+@pytest.mark.parametrize("way", ["local", "ssh"])
+@pytest.mark.parametrize("fail", ["script", "unit"])
+def test_an_edit_by_hand_during_a_change_that_fails_is_kept(
+        deployment, tmp_path, monkeypatch, fail, way):
+    d, b, s = _where(deployment)
+    flag, bin_ = tmp_path / "once", tmp_path / "x"
+    bin_.mkdir()
+    once = (f"[ -e {flag} ] && exit 0; touch {flag}\n"
+            f"printf 'byhand.example.org\\n' >> {d}\nexit 1\n")
+    deployment.update_script.write_text(
+        "#!/bin/sh\n" + (once if fail == "script" else "exit 0\n"))
+    (bin_ / "systemctl").write_text("#!/bin/sh\n" + once)
+    (bin_ / "systemctl").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_}:{os.environ['PATH']}")
+    old = deployment.domains.read_text()
+    if way == "ssh":
+        monkeypatch.setattr(peer.shutil, "which", lambda n: "/usr/bin/" + n)
+        monkeypatch.setattr(peer, "ssh_command",
+                            lambda *a: ["sh", "-c", a[-1]])
+        r = peer.apply_remote(
+            "192.0.2.2", "root", 22, "", 8, d, b, s, ["sniproxy"],
+            old + NEW + "\n", hashlib.sha256(old.encode()).hexdigest())
+    else:
+        r = dom.apply_plan(dom.build_add_plan(d, NEW, []), d, b, s,
+                           ["sniproxy"])
+    assert not r["ok"] and deployment.domains.read_text() == old
+    kept = [p for p in deployment.backups.iterdir()
+            if "byhand.example.org" in p.read_text()]
+    assert len(kept) == 1 and kept[0].name in r["error"]["en"]
+    assert kept[0].name in [x["name"] for x in dom.list_backups(b)]
+
+
+def test_a_script_that_takes_too_long_leaves_nobody_behind(
+        deployment, tmp_path):
+    """What it has started would write the table of the refused list over the
+    one of the list that is back."""
+    d, b, s = _where(deployment)
+    late, flag = tmp_path / "late", tmp_path / "once"
+    deployment.update_script.write_text(
+        f"#!/bin/sh\n[ -e {flag} ] && exit 0; touch {flag}\n"
+        f"(sleep 2; cp {d} {late}) &\nwait\n")
+    r = dom.apply_plan(dom.build_add_plan(d, NEW, []), d, b, s, [],
+                       timeout=1)
+    assert not r["ok"] and NEW not in deployment.domains.read_text()
+    time.sleep(1.6)
+    assert not late.exists()

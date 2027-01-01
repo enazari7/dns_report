@@ -737,7 +737,7 @@ def _csv(chunk: list[Line], users: bool, first: bool) -> str:
 def read_now(ctx: Ctx, body: dict) -> dict:
     clock = _Clock(ctx.ahead)
     whom = names_api.whom_known(ctx.names) if ctx.by_user else None
-    got, shares = overview.Now(ctx.cfg).read_all(whom, ctx.now, None)
+    got, shares = ctx.state.logs_now.read_all(whom, ctx.now, None)
     return {"ips": got["ips"], "names": got["names"],
             "rows": _bare([clock.row(r) for r in got["rows"]]),
             "warnings": got["warnings"],
@@ -784,7 +784,7 @@ QUESTIONS = (
     Question("logs-now", read_now, join_now, lane=LONG, who=LOGS, fresh=60,
              clean=lambda body: {}, times=lambda ctx, body: (
                  int(ctx.now) - 3 * DAY, int(ctx.now)),
-             says=lambda ctx, body: (
+             daily=True, says=lambda ctx, body: (
                  "logs:now", "today's busiest addresses and names, and the "
                  "newest rows")),
 )

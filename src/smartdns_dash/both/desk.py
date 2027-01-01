@@ -29,7 +29,15 @@ from . import agree
 from .answer import FAILED, Answers
 from .ask import ITS_OWN, LINES, Got, Other, pack, unpack
 from .lane import Free, Stopped
-from .questions import LONG, NOT_WHOLE, Ctx, NotAnswered, Part, Question
+from .questions import (
+    LONG,
+    NOT_WHOLE,
+    QUICK,
+    Ctx,
+    NotAnswered,
+    Part,
+    Question,
+)
 
 if TYPE_CHECKING:
     from ..state import AppState
@@ -68,19 +76,24 @@ class Reading:
         self.people: dict[str, float] = {}
         self.waiting = 0
         self.cancelled = False
-        # Those that one sum is made of: none of them gets old before all of
-        # them are there.
-        self.sum: set[Reading] = {self}
+        # Those of the same sum that are on their way: this one does not get
+        # old before they are there, and `last` is when the last one was.
+        self.beside_of: set[Reading] = set()
+        self.last = 0.0
 
     @property
     def done(self) -> bool:
         return self.ended is not None
 
     def beside(self, other: Reading) -> None:
-        if other not in self.sum and not (self.done and other.done):
-            self.sum |= other.sum
-            for r in self.sum:
-                r.sum = self.sum
+        """One that has had its time already is kept no longer for a new one
+        beside it: what is done here again and again would keep the other
+        server's part for ever."""
+        now = time.monotonic()
+        for one, its in ((self, other), (other, self)):
+            if not its.done and (not one.done
+                                 or now - one.ended <= one.fresh):
+                one.beside_of.add(its)
 
     def went(self, done: int, of: int) -> None:
         self.progress = done, of
@@ -94,9 +107,12 @@ class Reading:
     def stale(self) -> bool:
         if not self.done or self.exc:
             return self.done and time.monotonic() - self.ended > 2
-        its = [r for r in self.sum if not r.exc and not r.cancelled]
-        return all(r.done for r in its) and time.monotonic() - max(
-            (r.ended for r in its), default=self.ended) > self.fresh
+        for r in [r for r in self.beside_of if r.done or r.cancelled]:
+            self.beside_of.discard(r)
+            if not r.exc and not r.cancelled:
+                self.last = max(self.last, r.ended)
+        return not self.beside_of and time.monotonic() - max(
+            self.last, self.ended) > self.fresh
 
 
 def _parts(readings: list[Reading]) -> list[Part]:
@@ -111,7 +127,11 @@ class Both:
     def __init__(self, state: AppState, answers: Answers):
         self.state, self.answers = state, answers
         self.other = Other(state)
-        self._asking = ThreadPoolExecutor(5, "both-ask", low_priority)
+        # One heavy one at a time is worked out over there.
+        self._asking = ThreadPoolExecutor(3, "both-ask", low_priority)
+        # What takes a moment does not wait for what takes a minute.
+        self._asking_quick = ThreadPoolExecutor(3, "both-ask-quick",
+                                                low_priority)
         # Searches wait for each other, and nothing short waits for them: one
         # line to the other server is always left (ask.LINES).
         self._asking_long = ThreadPoolExecutor(LINES - 1, "both-ask-long",
@@ -130,7 +150,7 @@ class Both:
         it = self._readings.get(key)
         if it is None:
             done = [k for k, r in self._readings.items()
-                    if all(x.done for x in r.sum)]
+                    if r.done and all(x.done for x in r.beside_of)]
             for k in done[:max(0, len(self._readings) - MOST_KEPT)]:
                 del self._readings[k]
             it = self._readings[key] = Reading(fresh)
@@ -212,8 +232,9 @@ class Both:
                 if self.state.names.seen_by(who.role) else None,
                 gone=it.gone, progress=it.went)
         return self._reading(
-            ("theirs", *key), who, q.fresh, self._asking_long
-            if q.lane_of(body) == LONG else self._asking, work)
+            ("theirs", *key), who, q.fresh, {
+                LONG: self._asking_long, QUICK: self._asking_quick}.get(
+                    q.lane_of(body), self._asking), work)
 
     def ctx(self, who: Who, by_user: bool) -> Ctx:
         """For what is quick, and for putting the parts together."""
@@ -270,7 +291,8 @@ class Both:
             if role is None and not other.again_in():
                 # Not of the page's business: it takes one short question.
                 looks = self._reading(
-                    ("rights", who.role, who.user), who, 1, self._asking,
+                    ("rights", who.role, who.user), who, 1,
+                    self._asking_quick,
                     lambda it: other.rights(who.role, who.user))
                 await self._wait(looks, WAITS_S if wait else FIRST_S)
                 role = other.known_rights(who.role, who.user)
@@ -279,7 +301,8 @@ class Both:
                     why = exc if isinstance(exc, NotAnswered) else None
                     state = "missing" if looks.done else "coming"
             if role is not None:
-                theirs_key = (*key, role, self.state.groups.mark)
+                theirs_key = (*key, role, self.state.groups.mark,
+                              other.pairing)
                 had = self._readings.get(("theirs", *theirs_key))
                 dear = q.dear(body)
                 if other.again_in() and other.why:
@@ -425,7 +448,7 @@ class Both:
                 o.ok_at or 0, o.failed_at or 0) < LOOKS_S:
             return False
         self._look_at = now + LOOKS_S
-        self._asking.submit(self.other.learn)
+        self._asking_quick.submit(self.other.learn)
         return True
 
     def how(self) -> dict:
@@ -461,7 +484,7 @@ class Both:
             # It answers, and says that it does not show its data here.
             "closed": bool(why and o.why and why is o.why.msg
                            and o.why.code == "closed"),
-            "updating": bool(o.me.get("updating")),
+            "updating": o.updating,
             # None: the list was not compared, or no part goes over.
             "list_same": bool(lists.get("in_sync")) if known else None,
             "same": None if not on else sum(
@@ -470,5 +493,6 @@ class Both:
     def shutdown(self) -> None:
         for it in self._readings.values():
             it.cancelled = True
-        for pool in (self._asking, self._asking_long, self._joining):
+        for pool in (self._asking, self._asking_quick, self._asking_long,
+                     self._joining):
             pool.shutdown(wait=False, cancel_futures=True)

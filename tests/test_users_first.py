@@ -15,7 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from smartdns_dash import names_api
-from smartdns_dash.activity import overview, views
+from smartdns_dash.activity import overview, today, views
 from smartdns_dash.activity import store as log
 from smartdns_dash.app import create_app
 from smartdns_dash.ipnames import shares, source, table
@@ -577,7 +577,7 @@ def test_an_address_that_changed_hands_today_is_split(as_role, site,
         ("ali", 3), ("sara", 1)]
     assert got["unsure"] is None
     # What is not read stays open, and nothing is lost.
-    monkeypatch.setattr(views, "SPLIT", 0)
+    monkeypatch.setattr(today, "SPLIT", 0)
     out = overview.Now(site.cfg).view(names_api.whom(
         c.app.state.dash.names, "operator"))
     assert out["top_users"] == [] and out["unsure"]["n"] == 4
@@ -634,23 +634,6 @@ def test_todays_busiest_are_users(as_role, site):
     assert got["unsure"] is None and got["users_total"] == 2
     site.names.change(first=False)
     assert "top_users" not in c.get("/api/activity/now").json()
-
-
-def test_todays_list_knows_when_a_long_connection_began(site):
-    """What is kept by the half hour is when they ended."""
-    first = T0 // DAY * DAY
-    w = log.Writer(site.cfg.activity_dir)
-    w.add_conn(first + 13 * HOUR, A, "x.example.com", 1, 1, 7200.0, 0)
-    w.flush()
-    w.close()
-    day = log.day_of(first)
-    hd = log.HotDay(log.hot_path(site.cfg.activity_dir, day), day)
-    try:
-        (ip, n, a, b), = hd.of_each()
-    finally:
-        hd.close()
-    assert (ip, n) == (A, 1)
-    assert a == first + 13 * HOUR and b >= first + 15 * HOUR
 
 
 def test_a_names_list_by_row_counts_the_minute_of_an_answer(as_role, moved):

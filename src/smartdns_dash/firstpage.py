@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import collections
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import TYPE_CHECKING
 
 from . import checks, games, shortcache
@@ -68,13 +68,16 @@ class FirstPage:
             cfg.alerts_problem_threshold, now, state.choices.kinds(),
             cfg.overview_games_clients)
 
-    def red_tiles(self, now: float) -> list[dict]:
+    def red_tiles(self, now: float, red: Collection[str] = ()
+                  ) -> list[dict]:
         """Those that are red on an admin's first page, also while nobody
         looks at it (redgames.py). Who the clients are makes a tile less red
         and never more: as long as no group fails often enough, that is not
-        read at all."""
+        read at all. `red`: those that were red at the last look; with fewer
+        connections than a tile needs they stay that, as long as as many of
+        them fail: then nobody tries any more, and it is not over."""
         state, cfg = self.state, self.state.cfg
-        if not any(conns and conns >= cfg.overview_games_least
+        if not red and not any(conns and conns >= cfg.overview_games_least
                    and problems / conns >= cfg.alerts_problem_threshold
                    for conns, problems in games.sums(
                        state.names_in(WINDOW_MINUTES), state.groups,
@@ -84,7 +87,13 @@ class FirstPage:
         users = (names.seen_by("operator")
                  and names.brief().get("first", False))
         return [t for t in self._tiles(now, self._by(now, users)[0])
-                if t["level"] == "bad"]
+                if t["level"] == "few" and t["group"] in red
+                and t["problems"] / t["conns"] >= cfg.alerts_problem_threshold
+                or t["level"] == "bad"
+                # A start that knows only a part of the failures takes them
+                # for many clients': good enough for a colour, and not to
+                # wake somebody.
+                and t["failed_users"] >= cfg.overview_games_clients]
 
     def _make(self, users: bool) -> dict:
         now = time.time()

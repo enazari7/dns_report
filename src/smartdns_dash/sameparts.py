@@ -539,7 +539,11 @@ class Bot(_InFile):
                 _need(type(value) is int and value in alertkinds.GRADES)
                 how["grades"][name] = value
         elif value is None and what in ("bot", "group"):
-            d["telegram"] = None        # one is nothing without the other
+            # One is nothing without the other. That it was switched off
+            # here holds for the next one as well.
+            if d["telegram"] and not d["telegram"]["on"]:
+                d["telegram_off"] = True
+            d["telegram"] = None
         elif value is None:
             if d["telegram"]:
                 d["telegram"]["kinds"].pop(name, None)
@@ -550,7 +554,8 @@ class Bot(_InFile):
              ) -> None:
         old = d["telegram"]
         tg = d["telegram"] = old or {
-            "id": "", "on": not self.tg.blind(), "token": "", "chat": "",
+            "id": "", "on": not (d.get("telegram_off") or self.tg.blind()),
+            "token": "", "chat": "",
             "topic": 0, "critical": 0, "kinds": {}, "by": by,
             "created": int(time.time())}
         was = (tg["token"], tg["chat"])

@@ -601,6 +601,47 @@ if ($('nbNow')) {
   });
 }
 
+/* ================= what a pair does not have yet ================= */
+let OFFERS = null, OFFER_NO = '';
+function drawOffers() {
+  const o = OFFERS, near = o && o.neighbour;
+  const row = (strong, hint, button, what) => `<div class="alert info offer"><div><strong>${strong}</strong> <span class="meta">${hint}</span></div>
+    <span class="btn-line">${button} <button type="button" class="ghost" data-offer-no="${what}">${t('of.no')}</button></span></div>`;
+  const html = !o ? '' : (!near ? '' : row(t('of.near', { n: `<bdi>${esc(near.name)}</bdi>` }),
+    near.why ? t('of.nearHand') : t('of.nearHint', { a: mono(`${near.host}:${near.port}`) }),
+    near.why ? `<a class="link" href="#pair">${t('of.nearSet')}</a>` : `<button type="button" data-offer-near>${t('of.nearDo')}</button>`, 'neighbour'))
+    + (o.alerts ? row(t('of.alerts'), t('of.alertsHint'), `<a class="link" href="#alerts">${t('of.nearSet')}</a>`, 'alerts') : '')
+    + (OFFER_NO ? alertBox('warn', esc(OFFER_NO)) : '');
+  document.querySelectorAll('[data-offers]').forEach((el) => patch(el, html));
+}
+async function loadOffers() {
+  if (READONLY || !document.querySelector('[data-offers]')) return;
+  const current = asking('offers');
+  try { const got = await api('/api/offers'); if (current()) { OFFERS = got; drawOffers(); } } catch (e) { /* not said twice: the page says it */ }
+}
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-offer-near], [data-offer-no]');
+  if (!b || !OFFERS) return;
+  b.disabled = true;
+  OFFER_NO = '';
+  try {
+    if (b.dataset.offerNo) OFFERS = await post('/api/offers/decline', { what: b.dataset.offerNo });
+    else {
+      const { host, port, name } = OFFERS.neighbour;
+      await nearDo('set', { host, port, name });
+      if ($('nbHost')) fillNear();
+      OFFERS = { ...OFFERS, neighbour: null };
+    }
+  } catch (err) { OFFER_NO = err.message; }
+  b.disabled = false;
+  drawOffers();
+});
+/* Paired, or not any more; and back from where it is set up. */
+document.addEventListener('sd:pair', loadOffers);
+document.addEventListener('sd:tab', (e) => { if (['overview', 'pair'].includes(e.detail)) loadOffers(); });
+document.addEventListener('sd:redraw', drawOffers);
+if (['overview', 'pair'].includes(TAB)) loadOffers();
+
 /* ================= reading them ================= */
 async function readInto(what, path, box, draw, pickOut = (d) => d) {
   const current = asking('sy-' + what);

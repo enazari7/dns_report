@@ -70,6 +70,7 @@ class WayOut:
         self.down: float | None = None          # since then
         self.last: tuple[float, float] | None = None    # the one before
         self._loaded = False
+        self.load()         # before anybody asks: a start is no end of it
 
     # -- what it knows ---------------------------------------------------
     def load(self) -> None:
@@ -81,6 +82,13 @@ class WayOut:
                 "last") else None
         except (ValueError, TypeError, AttributeError, KeyError):
             self.down = self.last = None
+
+    def open(self) -> bool:
+        """Is it known to be, by somebody out there that has just
+        answered?"""
+        now = time.time()
+        return self.down is None and any(
+            now - 180 < t <= now + 60 for t in list(self._answered.values()))
 
     def _keep(self) -> None:
         self.store.set_meta(KEY, json.dumps({"down": self.down,
@@ -121,6 +129,10 @@ class WayOut:
         with self._lock:
             if not self._loaded:
                 self.load()
+            # The clock may have been set back.
+            self.down = self.down and min(self.down, now)
+            for k, at in self._answered.items():
+                self._answered[k] = min(at, now)
             targets, c = self._targets(now), conns_of(self.feed(), now)
             is_down, begin = self._judge(targets, c, now, silent)
             if self.down is None:
@@ -131,7 +143,7 @@ class WayOut:
                     self._keep()
                 return
             back = self._back(self.down)
-            works = c["n"] >= FEW and c["bad"] < 0.5 * c["n"] and not targets
+            works = c["n"] >= FEW and c["bad"] < 0.5 * c["n"] and not is_down
             is_open = back is not None or works or reached > max(
                 self.down + SILENT_S, now - SILENT_S)
             if is_down or targets or c["n"] >= FEW:

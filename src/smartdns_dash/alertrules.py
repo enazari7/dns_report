@@ -83,6 +83,8 @@ class Rules:
         first look, what another way has told already. `away`: nothing can be
         sent now."""
         st, here = self.st, {a.key: a for a in alerts}
+        if (st["looked"] or 0) > now:
+            self._clock_back(now)
         first, last = st["looked"] is None, st["looked"] or 0
         for key, a in here.items():
             t = st["things"].get(key)
@@ -114,6 +116,33 @@ class Rules:
             self._remind(now)
         self._forget(now, away)
         st["looked"] = now
+
+    def _clock_back(self, now: float) -> None:
+        """The clock was set back: what lies ahead of it now has just been.
+        Else every wait would last as long as the jump."""
+        for t in self.st["things"].values():
+            for k in ("since", "ended", "at"):
+                if t[k]:
+                    t[k] = min(t[k], now)
+            t["starts"] = [min(s, now) for s in t["starts"]]
+        for m in self.st["msgs"].values():
+            m["at"] = min(m["at"], now)
+
+    @staticmethod
+    def unsaid(old: dict, now: float) -> dict:
+        """For another bot or group: what was critical, is over, and was never
+        sent. What is still wrong is told anew there by itself."""
+        rules = Rules(new())
+        for mid in sorted(old["msgs"], key=int):
+            m = old["msgs"][mid]
+            them = [i for i in m["items"] if i["grade"] >= CRITICAL
+                    and i["is"] in ("over", "often")]
+            if (them and not m.get("sent") and now - m["at"] < OLD_S
+                    and m["type"] in ("one", "list")):
+                rules._new("one" if len(them) == 1 else "list",
+                           [{**i, "is": "over"} for i in them], now, False,
+                           after=True)
+        return rules.st
 
     @staticmethod
     def _starts(t: dict, since: float) -> None:
@@ -294,6 +323,8 @@ class Rules:
                         m.get("same") or now - m["at"] > OLD_S):
                     del st["msgs"][mid]
                 continue
+            if m.get("trying"):
+                continue            # it may be there: then it is edited
             # Warnings that nobody has heard of, and that are over; or a
             # reminder of something that is.
             nothing = not away and not m.get("after") and (
@@ -354,7 +385,7 @@ class Rules:
             past.pop(key, None)
         items = list(still.values())
         say = not told and (not tunnel or tunnel >= WARNING)
-        if not (say or items):
+        if not (say or items or past):
             return
         if say and tunnel and self._once_more(begin, end, now, items, past):
             return

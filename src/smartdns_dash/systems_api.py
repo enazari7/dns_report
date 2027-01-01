@@ -16,7 +16,17 @@ from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 
-from . import certs, i18n, oplock, outbound, shortcache, systems, telegram
+from . import (
+    certs,
+    choices,
+    i18n,
+    oplock,
+    outbound,
+    peerapi,
+    shortcache,
+    systems,
+    telegram,
+)
 from .bodylimit import body_of
 from .config import Config
 from .i18n import M
@@ -297,6 +307,41 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
         except SettingsError as exc:
             raise HTTPException(400, exc.msg) from None
 
+    # -- what a pair does not have yet ---------------------------------
+    def offers() -> dict:
+        """After the pairing, until it is set or declined. To be paired anew
+        is another pairing."""
+        try:
+            since = float(cfg.peer_paired_at or 0)
+        except ValueError:
+            since = 0.0
+        no = state.choices.declined
+        return {
+            "neighbour": None if no("neighbour", since)
+            else state.neighbour.offer(),
+            "alerts": peerapi.paired(cfg) and not no("alerts", since)
+            and not state.telegram.current() and not state.webhook.current()}
+
+    @app.get("/api/offers")
+    def api_offers(sess: dict = Depends(operator)):
+        return offers()
+
+    @app.post("/api/offers/decline")
+    async def api_offers_decline(request: Request,
+                                 sess: dict = Depends(operator)):
+        async with recorded(request, sess, "offer:decline") as entry:
+            body = await body_of(request, what=str)
+
+            def work() -> dict:
+                not_while_updating()
+                try:
+                    entry.target = state.choices.decline(
+                        body.get("what") or "", entry.actor)
+                except choices.Refused as exc:
+                    raise HTTPException(400, exc.msg) from None
+                return offers()
+            return await asyncio.to_thread(work)
+
     # -- the neighbour -------------------------------------------------
     @app.get("/api/settings/neighbour")
     def api_neighbour(sess: dict = Depends(operator)):
@@ -325,6 +370,8 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
                 not_while_updating()
                 with oplock.held("api"):
                     entry.target = state.neighbour.remove()["name"]
+                # Whoever takes it away is not asked to take it back.
+                state.choices.decline("neighbour", entry.actor)
             await asyncio.to_thread(work)
             return await asyncio.to_thread(state.neighbour.view)
 

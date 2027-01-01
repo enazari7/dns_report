@@ -1127,6 +1127,9 @@ table.t tr.who-sub td:first-child { padding-inline-start: 22px; white-space: nor
 .pg-who .pg-word { justify-self: start; }                         /* not as wide as a long address under it */
 .pg-who .pg-addr { grid-column: 1 / -1; }     /* as wide as there is room, whatever the name over it is */
 html[dir="rtl"] .pg-who .pg-addr { text-align: right; }     /* it is written left to right */
+.pg-who.of-both .pg-addr { display: flex; gap: 4px; line-height: 17px; }
+.pg-who.of-both .pg-addr > bdi { min-width: 0; overflow: hidden; text-overflow: ellipsis; }    /* at its own end */
+.pg-who.of-both .tag.srv { padding-block: 0; }
 .pg-head strong { font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; font-weight: 650; }
 .pg-addr { font-size: 12.5px; color: var(--fg-mid); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .pg-word { white-space: nowrap; font-size: 12px; color: var(--fg-mid); padding: 1px 9px 1px 7px; border-radius: 99px; background: var(--surface-2); font-weight: 600; }
@@ -1233,6 +1236,7 @@ svg.chart .pause { fill: url(#mk-hatch); opacity: .8; }
   .pg-legend { min-height: 44px; }
   .pg-who { flex: 0 0 100%; grid-template-columns: minmax(0, max-content) max-content minmax(0, max-content); }
   .pg-who .pg-addr { grid-column: auto; width: auto; min-width: 0; }
+  .pg-who.of-both { grid-template-columns: minmax(0, max-content) max-content minmax(104px, 1fr); }
   .pg-stats { flex: 1 0 100%; grid-template-columns: repeat(5, auto); justify-content: space-between; gap: 0 6px; }
   .pg-stats span { font-size: 11px; }
   .pg-stats b { font-size: 13px; }
@@ -2177,15 +2181,26 @@ body:not(.shows-both) .srv-col { display: none; }
 .lg-only { grid-column: 1 / -1; margin: 0; }
 /* The buttons keep their place; a long name or its times are cut. */
 .shows-both .who-td > div > .who { display: flex; gap: 4px; flex: 0 1 auto; min-width: 0; margin-inline: 0; white-space: nowrap; }
+/* The numbers need little, a name and its buttons much. */
+.shows-both .uq-t th:first-child { width: 46%; }
+.shows-both .uq-t .who-td { max-width: 0; }       /* two names with their dates push no column out */
 /* Each at its own end: a name in Latin letters does so in a Persian page too. */
 .shows-both .who-td > div > .who > *, .pg-who strong > bdi { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .shows-both .who-td > div > .who > :is(.who-q, .who-guess) { flex: none; }
 .shows-both .who-td > div > .who .who-name { max-width: 100%; vertical-align: bottom; }
 .pg-who strong { display: flex; align-items: baseline; }
-/* Two speeds of two moments: beside each other, not added up. */
-.num-card b > span:has(> .num-two) { overflow: visible; }
-.num-two { display: inline-flex; gap: 3px; font-size: .8em; letter-spacing: -.02em; }
-.num-two i { font-style: normal; font-weight: 400; color: var(--fg-dim); }
+/* What a pair does not have yet: one line each, over the page. */
+.offers:not(:empty) { display: grid; gap: 8px; margin: 0 0 12px; }
+.offer { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; justify-content: space-between; margin: 0; }
+.offer > div { min-width: 0; flex: 1 1 320px; }
+.offer .btn-line { margin: 0; }
+/* Two speeds of two moments: a line for each server, not added up. */
+.num-card > .num-of { display: flex; gap: 6px; align-items: baseline; justify-content: space-between; font-size: 11px; line-height: 1.6; color: var(--fg-dim); }
+/* Two names differ at their end: a long one is cut at its beginning. */
+.num-of > span { direction: rtl; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.num-of em { flex: none; font-style: normal; font-size: 13px; font-weight: 700; color: var(--fg); font-variant-numeric: tabular-nums; }
+.problem-each { margin-top: 3px; }
+.problem-each > p { display: inline; }
 @media (max-width: 640px) {
   .topline .both-seg { flex: 1 1 100%; }
   .topline .both-seg button { flex: 1; min-height: 34px; }

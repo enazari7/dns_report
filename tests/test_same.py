@@ -1999,3 +1999,117 @@ def test_an_odd_number_in_the_answer(both, monkeypatch):
     monkeypatch.setattr(sealed, "ask", lambda *a, **k: {
         **real(*a, **k), "took": "x"})
     assert both.a.same.talk()["went"] == 0
+
+
+# --------------------------------------------------------------------------
+# 1.20.1
+# --------------------------------------------------------------------------
+
+def test_what_the_other_one_says_of_itself_is_not_said_of_this_one(both):
+    """BRAVO is a clone and says what to run "on this server". On ALPHA's
+    page that would have been ALPHA."""
+    a, b = both.a, both.b
+    tick(both, "groups")
+    with open(identity.record_path(b.cfg), "w", encoding="utf-8") as fh:
+        json.dump({"hostname": "old-bravo", "public_ip": "203.0.113.9"}, fh)
+    assert identity.clone_warning(b.cfg) and not identity.clone_warning(a.cfg)
+    a.choices.set_kind("g", "game", "anna")
+    with pytest.raises(settings.SettingsError):
+        a.same.talk()
+    said = a.same.error
+    assert said["en"].startswith("BRAVO says of itself")
+    for lang in ("en", "fa"):
+        assert "--new-identity" not in said[lang]
+    with pytest.raises(settings.SettingsError) as no:
+        a.same.preview(["groups"])
+    assert no.value.msg["en"].startswith("BRAVO says of itself")
+
+
+def test_an_answer_of_the_last_pairing_is_nothing_for_the_next(
+        both, monkeypatch):
+    a, b = both.a, both.b
+    b.people.do("add", "bob", "a long enough password", "operator")
+    tick(both, "accounts")
+    again(a, b, a, b)
+
+    def paired_anew():
+        change(a.path, ("peer", "api_secret", "c" * 64),
+               ("peer", "name", "CHARLIE"))
+        a.cfg.peer_api_secret, a.cfg.peer_name = "c" * 64, "CHARLIE"
+    during_answer(both, monkeypatch, paired_anew)
+    with pytest.raises(peermod.PeerError):
+        a.same.talk()
+    d = a.same.data()
+    assert not d["ticks"] and not d["things"]
+
+
+def test_telegram_that_is_off_there_stays_off_with_the_next_bot(both):
+    a, b = both.a, both.b
+    telegram(a, token=BOT, chat=GROUP)
+    tick(both, "telegram", how="here")
+    b.state.telegram.set("anna", on=False)
+    again(a, b)
+    a.state.telegram.remove()
+    again(a, b, a, b)
+    telegram(a, token=BOT, chat=GROUP)
+    again(a, b, a, b)
+    assert b.state.telegram.current()["on"] is False
+    # Until somebody there switches it on.
+    b.state.telegram.set("anna", on=True)
+    assert b.state.telegram.current()["on"] is True
+
+
+def test_what_was_said_after_a_rename_outlives_the_list(both, tmp_path):
+    """A group is renamed on ALPHA and then given another kind, and only then
+    does BRAVO get the list: it took the kind of the old name for the new
+    one, and sent it back as the last word."""
+    a, b = both.a, both.b
+    lines = "# @group {}\na.example\nb.example\n# @endgroup\nk.example\n"
+    for s in (a, b):
+        pathlib.Path(s.cfg.domains).write_text(lines.format("sky"))
+        s.state.regroup()
+    a.choices.set_kind("sky", "game", "anna")
+    tick(both, "groups")
+    pathlib.Path(a.cfg.domains).write_text(lines.format("blue"))
+    a.state.regroup()
+    again(a, b)
+    time.sleep(APART)
+    a.choices.set_kind("blue", "download", "anna")
+    again(a, b)
+    pathlib.Path(b.cfg.domains).write_text(lines.format("blue"))
+    b.state.regroup()
+    again(b, a, b, a)
+    for s in (a, b):
+        assert s.choices.kinds()["blue"] == "download"
+
+
+def test_a_group_that_is_renamed_here_takes_all_with_it(both):
+    a, b = both.a, both.b
+    lines = "# @group {}\na.example\nb.example\n# @endgroup\nk.example\n"
+    for s in (a, b):
+        pathlib.Path(s.cfg.domains).write_text(lines.format("sky"))
+        s.state.regroup()
+    a.choices.set_kind("sky", "game", "anna")
+    tick(both, "groups")
+    for s in (b, a):
+        pathlib.Path(s.cfg.domains).write_text(lines.format("blue"))
+        s.state.regroup()
+        assert s.choices.kinds()["blue"] == "game"
+
+
+@pytest.mark.parametrize("role", ("viewer", "support"))
+def test_what_goes_over_is_not_for_who_only_looks(both, role):
+    a, b = both.a, both.b
+    b.people.do("add", "secretboss", "a-good-password1", "operator")
+    system(b, url="https://users.example.com/api")
+    tick(both, "accounts", "system")
+    beat(a, b, a)
+    a.people.do("add", "looker", "a-good-password1", role)
+    a.client.cookies.clear()
+    a.client.post("/login", data={"username": "looker",
+                                  "password": "a-good-password1"})
+    got = a.client.get("/api/audit?limit=500").json()["entries"]
+    assert [e for e in got if e["action"].startswith("same")]
+    text = json.dumps(got)
+    for secret in ("secretboss", "users.example.com"):
+        assert secret not in text

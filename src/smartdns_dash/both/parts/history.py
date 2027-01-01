@@ -7,7 +7,6 @@ that failed" is worked out from the sums, never from the two shares.
 
 from __future__ import annotations
 
-import contextlib
 import itertools
 import time
 from collections.abc import Iterator
@@ -19,7 +18,15 @@ from ...gametests_api import with_series
 from ...names_api import PARTS
 from ...reads import plausible_ip
 from ...store import BUCKET_SECONDS, Unreadable
-from ..questions import HEAVY, QUICK, Ctx, Part, Question
+from ..questions import (
+    HEAVY,
+    NO_HISTORY,
+    QUICK,
+    Ctx,
+    NotAnswered,
+    Part,
+    Question,
+)
 from ..together import Rows, latest, number, pauses, server, text
 
 TOP = 15
@@ -85,9 +92,12 @@ def read_traffic(ctx: Ctx, body: dict) -> Iterator[dict]:
            "unused_since": store.unused_since()}
     if by_user:
         rows = names_api.read_busiest(ctx.state, ctx.names, ctx.role, hours)
-        with contextlib.suppress(Unreadable):
+        try:
             while some := list(itertools.islice(rows, A_PIECE)):
                 yield {"users": [[*what, ip, *n] for what, ip, n in some]}
+        except Unreadable:
+            if not ctx.here:        # its page says so; a sum does not
+                raise NotAnswered("history", NO_HISTORY) from None
 
 
 def _series(parts: list[Part]) -> list[dict]:

@@ -222,3 +222,42 @@ def test_many_looks_cost_nothing_to_speak_of(world):
     for _ in range(100):
         w.way.look(w.now)
     assert (time.process_time() - t) / 100 < 0.005
+
+
+# --------------------------------------------------------------------------
+# 1.20.1
+# --------------------------------------------------------------------------
+
+def test_it_is_open_when_connections_work_though_no_ping_comes_back(world):
+    """The tunnel came back by a way that drops pings."""
+    w = world()
+    w.conns, w.fail = 2, 1.0
+    w.go(300).outside(False).go(200)
+    assert w.way.down is not None
+    w.fail = 0.0
+    w.go(600)
+    assert w.way.down is None
+
+
+def _clock_back(w) -> None:
+    w.now -= 12600                      # the prober drops what is ahead
+    for t in w.targets:
+        w.pinger.minutes[t.key].clear()
+
+
+def test_a_clock_set_back_neither_keeps_it_down_nor_hides_it(world):
+    w = world().go(300).outside(False).go(200)
+    assert w.way.down is not None
+    _clock_back(w)
+    w.outside(True).go(1800)
+    assert w.way.down is None
+    _clock_back(w)
+    w.go(300).outside(False).go(1800)
+    assert w.way.down is not None
+
+
+def test_it_is_known_from_the_start_that_it_was_down(world):
+    """Before the first look the neighbour may ask already."""
+    w = world().go(300).outside(False).go(200)
+    again = wayout.WayOut(w.way.store, lambda: None, lambda: [])
+    assert again.down == w.way.down is not None

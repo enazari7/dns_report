@@ -1057,3 +1057,28 @@ def test_the_status_says_whether_a_change_waits_to_be_kept(
         trial = c.get("/api/status").json()["trial"]
         assert trial["id"] == p["id"] and trial["by"] == "admin"
         assert 0 < trial["seconds_left"] <= trial["window"]
+
+
+# --------------------------------------------------------------------------
+# a config.ini that somebody has written by hand (1.20.1)
+# --------------------------------------------------------------------------
+
+def test_a_value_over_more_lines_is_replaced_whole():
+    """What was left of it would be a part of the new value."""
+    text = ("[server]\nallow_ips = 192.0.2.1,\n    192.0.2.2\n  # mine\n"
+            "name = X\n  port = 1\n  host = 2\n")
+    assert settings.set_ini(text, "server", "allow_ips", "") == (
+        "[server]\nallow_ips = \n  # mine\nname = X\n  port = 1\n"
+        "  host = 2\n")
+    # As far in as the key itself is the next key.
+    assert settings.set_ini("[a]\n  x = 1\n  y = 2", "a", "x", "3") == (
+        "[a]\n  x = 3\n  y = 2")
+
+
+def test_a_config_that_is_a_link_stays_one(deployment, tmp_path):
+    p, real = deployment.root / "config.ini", tmp_path / "real.ini"
+    real.write_bytes(p.read_bytes())
+    p.unlink()
+    p.symlink_to(real)
+    settings.write(str(p), [("server", "name", "XX")])
+    assert p.is_symlink() and "XX" in real.read_text()

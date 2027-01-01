@@ -163,6 +163,8 @@ def forget(cfg: Config) -> list[str]:
     files += [p for p in (os.path.join(beside, n) for n in
                           ("peer-test.json", "peer-compared.json",
                            "peer-told.json", "last-change.json",
+                           "pair-change.json", "pair-turn.json",
+                           "peer-update.json",
                            "signed-out.json",
                            # who used which address, and when
                            *(ipnames.FILE + s for s in ipnames.SIDES),

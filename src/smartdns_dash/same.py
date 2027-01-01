@@ -246,6 +246,17 @@ class Same:
     def _yes(d: dict, tick: str) -> bool:
         return d["ticks"].get(tick, {}).get("yes", False)
 
+    def has_later(self, part: str, what: str, old: str, new: str) -> bool:
+        """Something was renamed there, and the list with its new name comes
+        here only now: was anything said of the new name since, over there?
+        What is here of the old one is older then."""
+        d = self.data()
+        if not self._yes(d, f"part:{part}"):
+            return False
+        was, now = (d["things"].get(f"{part}/{what}/{n}") for n in (old, new))
+        return bool(now and now["on"] != d["id"]
+                    and (not was or now["at"] > was["at"]))
+
     def _on(self, d: dict) -> list[Part]:
         return [p for p in self.parts.values()
                 if self._yes(d, f"part:{p.id}")]
@@ -805,7 +816,7 @@ class Same:
         """All of it, now. PeerError or SettingsError if that did not work.
         Without a lock while the other server is asked: it may be asking this
         one at the same moment."""
-        link = self._link()
+        link, pair = self._link(), self._pair()
         with self._lock, self.file.changing() as d:
             self._fresh(d)
             self._look(d, by=by)
@@ -817,9 +828,9 @@ class Same:
             back = sealed.ask(link, {"what": "things", **said},
                               timeout=max(30, link.timeout))
             if "error" in back:
-                raise Refused(str(back["error"]["en"]),
-                              str(back["error"]["fa"]))
+                raise self._their_no(back["error"])
             with self._lock:
+                self._still(pair)
                 n, lost = self._merge(back, sent, time.time())
         except (PeerError, SettingsError) as exc:
             self._failed(exc)
@@ -834,6 +845,18 @@ class Same:
         took = back.get("took")
         return {"came": n, "went": took if isinstance(took, int) else 0,
                 "new": len(new), "lost": len(lost)}
+
+    def _their_no(self, why: dict) -> Refused:
+        """Of itself, in its own words: here "this server" is another one."""
+        n = self.cfg.peer_name
+        return Refused(f"{n} says of itself: {why['en']}",
+                       f"{ltr(n)} از خودش می‌گوید: {why['fa']}")
+
+    def _still(self, pair: str) -> None:
+        """With the lock. An answer of a pairing that has ended while it was
+        on its way is nothing for the next one."""
+        if self._pair() != pair:
+            raise PeerError("the two were paired anew meanwhile")
 
     def _written(self, by: str) -> None:
         """What was decided here went to the other server before it was
@@ -1031,7 +1054,15 @@ class Same:
         """What came through sealed.py, and the answer to it."""
         try:
             if why := self._closed():
-                return {"error": why}
+                # What is to be done is for whoever looks at this server.
+                return {"error": M(
+                    "it may be a copy of another server, or it was renamed. "
+                    "Nothing goes over until an admin has settled that "
+                    "there: its own first page says how.",
+                    "شاید کلون سرور دیگری باشد یا نامش عوض شده باشد. تا ادمین "
+                    "همان‌جا تکلیفش را روشن نکند چیزی رد و بدل نمی‌شود: صفحهٔ "
+                    "اول خودش می‌گوید چطور.")
+                    if why == self.not_now() else why}
             if said.get("what") == "look":
                 got = time.time()
                 self._audit("same:look", "applied", ", ".join(
@@ -1078,7 +1109,7 @@ class Same:
 
     # -- the first time, by an admin ----------------------------------------------------
     def _ask_there(self, ids: list[str]) -> dict:
-        sent = time.time()
+        sent, pair = time.time(), self._pair()
         try:
             back = sealed.ask(self._link(), {"what": "look", "parts": ids},
                               timeout=30)
@@ -1087,8 +1118,9 @@ class Same:
             raise
         got = time.time()
         if "error" in back:
-            raise Refused(str(back["error"]["en"]), str(back["error"]["fa"]))
+            raise self._their_no(back["error"])
         with self._lock, self.file.changing() as d:
+            self._still(pair)
             # Before anything gets a time by it.
             self._fresh(d)
             self._hear_clock(d, back, sent, got)

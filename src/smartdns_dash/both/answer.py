@@ -27,6 +27,7 @@ from fastapi import HTTPException
 
 from .. import __version__, names_api, update, users
 from ..activity.search import BadQuery, low_priority
+from ..activity.store import day_of
 from ..games import Groups
 from ..i18n import M
 from ..reads import BadArgument, Reads
@@ -37,6 +38,7 @@ from .questions import (
     LOGS,
     LONG,
     MOST_S,
+    NO_HISTORY,
     PAGES,
     QUICK,
     Book,
@@ -56,6 +58,7 @@ AT_ONCE = 8                     # readings for the other server
 AHEAD = 5                       # pieces that wait to be fetched
 GATHERS_S = 0.3                 # for more of them, once there is one
 MOST_GIVEN = 2_500_000          # characters of them in one answer, about
+MOST_PIECE = 7_500_000          # of one: sealed.py takes no more at once
 WAIT_S = 2.0
 FIRST_S = 1.0
 MOST_AUDIT = 2000
@@ -75,6 +78,8 @@ LATE = M("It took too long there. Choose a shorter time.",
          "آنجا خیلی طول کشید. بازهٔ کوتاه‌تری انتخاب کن.")
 FAILED = M("It could not work it out. Its own log says why.",
            "نتوانست حسابش کند. دلیلش در لاگ خودش است.")
+TOO_MUCH = M("That is too much for one answer. Choose a shorter time.",
+             "این برای یک جواب زیاد است. بازهٔ کوتاه‌تری انتخاب کن.")
 ENDED = M("The question was given up there.", "سؤال آنجا کنار گذاشته شد.")
 
 
@@ -121,6 +126,8 @@ class Reading:
 
     def put(self, piece: dict) -> None:
         size = len(json.dumps(piece, separators=(",", ":"), default=list))
+        if size > MOST_PIECE:
+            raise NotAnswered("much", TOO_MUCH)
         with self.cond:
             while self._full() and not self.gone():
                 self.cond.wait(0.5)
@@ -185,6 +192,7 @@ class Answers:
         self._theirs: Groups | None = None      # another list than ours
         self._timer: threading.Timer | None = None
         self._updating = (0.0, False)
+        self._said_today: set[tuple[str, str, str, str]] = set()
         self.stopping = False
 
     # -- reading, for whoever ------------------------------------------------
@@ -202,7 +210,17 @@ class Answers:
         def off() -> bool:
             return self.stopping or cancelled()
 
+        lane, history = q.lane_of(body), self.state.store
+        # On its own page that is a notice; in a sum it would be a nothing
+        # that nobody sees. The logs (LONG) are not made of it.
+        strict = not here and lane != LONG
+
+        def whole(had: int) -> None:
+            if strict and history.unread() != had:
+                raise NotAnswered("history", NO_HISTORY)
+
         def work(turn: Turn) -> None:
+            had = history.unread()
             ctx = Ctx(self.state, self.reads, role, user, by_user, names,
                       groups, time.time(), turn, here, ahead, progress)
             ctx.shown = lambda kind, data: self.shown(role, kind, data)
@@ -210,9 +228,10 @@ class Answers:
                 raise NotAnswered("role", why)
             for piece in pieces_of(q.read(ctx, body)):
                 turn.check()
+                whole(had)
                 put(piece)
             turn.check()
-        lane = q.lane_of(body)
+            whole(had)
         if lane == QUICK:
             work(Free(off, MOST_S[QUICK]))
         else:
@@ -385,10 +404,13 @@ class Answers:
             return {"names": None}
         t0, t1 = max(int(said["t0"]), names.since(role)), int(said["t1"])
         upto = int(min(how["ok"], float(said["upto"])))
-        only = said.get("shares")
-        return {"names": {"upto": upto, "sums": agree.sums(
-            names, t0, t1, upto)} if only is None else {
-                "upto": upto, "rows": agree.rows(names, t0, t1, upto, only)}}
+        only, of = said.get("shares"), (names, t0, t1, upto)
+        # 1.20.0 knows neither "fine" nor "of": it is given the rows at once.
+        got = {"sums": agree.sums(*of)} if only is None else \
+            {"fine": agree.fine(*of, only)} if said.get("fine") is True else \
+            {"rows": agree.rows(*of, only, agree.FINE if said.get("of")
+                                == agree.FINE else agree.SHARES)}
+        return {"names": {"upto": upto, **got}}
 
     def _say(self, q: Question, body: dict | None, said: dict, user: str,
              by: str, ip: str, outcome: str, names=None, role: str = "",
@@ -397,6 +419,12 @@ class Answers:
         this one's, too."""
         if q.says is None:
             return
+        if q.daily and outcome == "applied":
+            it = (user, by, q.name, day_of(time.time()))
+            if it in self._said_today:
+                return
+            self._said_today = {x for x in self._said_today
+                                if x[3] == it[3]} | {it}
         action, what = "logs", q.name
         if body is not None and groups is not None:
             action, what = q.says(Ctx(

@@ -83,6 +83,29 @@ class _Seen:
         return out
 
 
+_SAID = ("severity", "subject", "detail", "parts", "short")
+_RANK = {"critical": 0, "warning": 1}
+
+
+def _problems(lists: list[tuple[Part, list[dict]]]) -> list[dict]:
+    """What is wrong on both is one row, as in the history (pages._events),
+    with what each of them says; the worse of the two is what it is."""
+    out: dict[tuple[str, bool], dict] = {}
+    for p, rows in lists:
+        for f in rows:
+            # What is only noted here may be a problem there: that is two.
+            key = f["id"], f["severity"] == "info"
+            mine = {**server(p), **{k: f.get(k) for k in _SAID}}
+            had = out.get(key)
+            if had is None:
+                out[key] = {**f, "server": p.name, "by": [mine]}
+                continue
+            had["by"].append(mine)
+            if _RANK.get(f["severity"], 2) < _RANK.get(had["severity"], 2):
+                had.update({k: v for k, v in f.items() if k != "id"})
+    return list(out.values())
+
+
 def _worse(parts: list[Part], which: str) -> dict:
     """The state of both: the worse one, whose it is, and what is wrong on
     each."""
@@ -91,9 +114,8 @@ def _worse(parts: list[Part], which: str) -> dict:
                 if s["level"] in _LEVELS else len(_LEVELS))
     if len(parts) == 1:
         return its[0]
-    out = {**worst, "findings": [
-        {**f, "server": p.name} for p, s in zip(parts, its, strict=True)
-        for f in s["findings"]], "by": [
+    out = {**worst, "findings": _problems(
+        [(p, s["findings"]) for p, s in zip(parts, its, strict=True)]), "by": [
             {**server(p), "level": s["level"]}
             for p, s in zip(parts, its, strict=True)]}
     if "conns" in worst:

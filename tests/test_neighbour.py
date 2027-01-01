@@ -9,7 +9,7 @@ import threading
 
 import pytest
 
-from smartdns_dash import neighbour, peerapi, telegram
+from smartdns_dash import alerts, neighbour, peerapi, telegram
 from smartdns_dash.settings import SettingsError
 from smartdns_dash.sources.peer import PeerError
 from smartdns_dash.store import Store
@@ -411,3 +411,56 @@ def test_an_older_dashboard_is_asked_once_an_hour(pair, monkeypatch):
     monkeypatch.setattr(neighbour.peerapi, "call", call)
     p.go(55)
     assert len(calls) == 2 and p.a.near.view()["older"]     # one of each
+
+
+def test_what_was_over_meanwhile_is_told_by_each_for_itself(pair):
+    """The tunnel of both is down, and a service of each comes and goes. One
+    of the two tells of the outage for both, but it knows nothing of the
+    other one's services."""
+    p = pair().go(5)
+    p.cut(p.a, p.b)
+    p.go(3)
+    p.a.down()
+    p.b.down()
+    p.go(5)
+    p.a.up()
+    p.b.up()
+    p.go(5)
+    p.back(p.a, p.b)
+    p.go(30)
+    for name in ("DNS-01", "DNS-02"):
+        assert [t for t in p.texts if name in t.splitlines()[0]
+                and "sniproxy" in t], (name, p.texts)
+
+
+def test_a_start_in_the_middle_of_it_ends_nothing(pair):
+    """Of this dashboard: it has to be sure again first, and until then the
+    event goes on."""
+    p = pair().go(5)
+    p.cut(p.a)
+    p.go(3)
+    b = p.b
+
+    def poll():
+        alerts.reconcile(b.store, b.near.findings(), now=p.clock.now)
+    poll()
+    assert [e["fingerprint"] for e in b.store.open_events()] == [
+        "neighbour:way"]
+    b.near = neighbour.Neighbour(b.cfg, b.store, b.way, b.tg,
+                                 lambda: "203.0.113.9")
+    for _ in range(40):
+        p.clock.now += 5
+        if b.near.due():
+            b.near.step()
+        poll()
+    assert len(b.store.recent_events(10)) == 1
+
+
+def test_one_that_goes_silent_has_not_said_that_it_is_open(pair):
+    p = pair().go(5)
+    p.cut(p.a)
+    p.go(3)
+    assert len(p.texts) == 1
+    p.linked = False
+    p.go(20)
+    assert not p.texts[0].startswith("✅")

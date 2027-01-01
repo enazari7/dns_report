@@ -17,6 +17,7 @@ import socket
 import ssl
 import subprocess
 import threading
+import time
 import zoneinfo
 from types import SimpleNamespace
 
@@ -27,6 +28,7 @@ from smartdns_dash import (
     alertrules,
     alerttext,
     checks,
+    outbound,
     systems,
     telegram,
 )
@@ -1365,3 +1367,238 @@ def test_a_test_of_the_group_before_says_nothing_of_the_one_of_now(
     there = [m for m in telegram_api.sent if m["chat"] == other]
     assert done and len(there) == 2
     assert there[0]["edits"] == 1, "what was told there is changed there"
+
+
+# --------------------------------------------------------------------------
+# nothing critical is lost (1.20.1)
+# --------------------------------------------------------------------------
+
+BACK_S = 3.5 * 3600             # the clock of the board in local time
+
+
+def test_what_it_answers_was_deleted_in_another_topic(world, telegram_api):
+    """Telegram's `allow_sending_without_reply` counts for the same topic
+    only. So no answer goes into another one."""
+    w = world(critical=2, topic=3)
+    disk = {"key": "disk:/", "severity": "warning"}
+    w.down("health:server", "warning", "disk", [disk])
+    w.go(5)
+    w.down("health:server", "critical", "disk",
+           [{**disk, "severity": "critical"}])
+    w.go(5)
+    assert [m["topic"] for m in telegram_api.sent] == [3, 2]
+    assert not [b for _, b in telegram_api.asked if "reply_parameters" in b]
+
+
+def test_an_answer_that_is_refused_goes_without_what_it_answers(
+        world, telegram_api):
+    w = world()
+    w.down()
+    w.go(1)
+    real = telegram_api.does
+
+    def does(path, body, how):
+        if "reply_parameters" in body:
+            return telegram_api.no(
+                400, "Bad Request: message to be replied not found")
+        return real(path, body, how)
+    telegram_api.does = does
+    w.up()
+    w.go(5)
+    assert len(telegram_api.sent) == 2
+    assert telegram_api.sent[1]["text"].startswith("✅")
+
+
+@pytest.mark.parametrize("before", ["warning", "list", "busy", "kicked"])
+def test_a_clock_that_is_set_back_silences_nothing(
+        world, telegram_api, before):
+    w = world()
+    if before == "warning":
+        w.down("dnsdist:console", "warning", "dnsdist")
+        w.go(1)
+    elif before == "list":
+        many(w, 5)
+        w.go(2)
+    elif before == "busy":
+        telegram_api.next = [(429, "Too Many Requests: retry after 5",
+                              {"retry_after": 5})]
+        w.down()
+        w.go()
+    else:
+        telegram_api.groups[GROUP]["kicked"] = True
+        w.down()
+        w.go(0.2)
+        del telegram_api.groups[GROUP]["kicked"]
+    n = len(telegram_api.sent)
+    w.now -= BACK_S
+    if before == "kicked":
+        w = w.again()
+    if before == "list":
+        # That list takes it for some minutes more, and not for hours.
+        w.go(alertrules.FLOOD_S / 60 + 1)
+        w.down()
+    w.go(6)
+    assert [m for m in telegram_api.sent[n:]
+            if before == "warning" or not m["silent"]]
+
+
+def test_a_new_token_or_group_gets_what_still_waits(world, telegram_api):
+    """The bot was revoked; meanwhile a service was down and came back."""
+    for what in ("token", "chat"):
+        w = world()
+        new = "-1002222222222"
+        telegram_api.groups[new] = {"topics": set()}
+        if what == "token":
+            telegram_api.token = "99999:" + "A" * 35
+        else:
+            telegram_api.groups[GROUP]["moved"] = new
+        w.down()
+        w.go(10)
+        w.up()
+        w.go(30)
+        assert not [t for t in w.texts if "sniproxy" in t]
+        w.tg.set("admin", **({"token": telegram_api.token}
+                             if what == "token" else {"chat": new}))
+        w.go(10)
+        assert len([t for t in w.texts if "sniproxy" in t]) == 1, what
+        telegram_api.sent.clear()
+
+
+def test_a_warning_that_ends_while_it_is_sent_is_ended(
+        world, telegram_api, monkeypatch):
+    w = world()
+    w.down("dnsdist:console", "warning", "dnsdist")
+    w.go(2.9)
+    real = w.tg.line.call
+
+    def call(token, method, body, sent=lambda: None, **kw):
+        def first():
+            sent()
+            if "dnsdist:console" in w.open:
+                w.up("dnsdist:console")
+                w.look()
+        return real(token, method, body, first, **kw)
+    monkeypatch.setattr(w.tg.line, "call", call)
+    w.go(10)
+    assert w.texts[0].startswith("✅")
+
+
+def test_a_stop_sends_nothing_twice(world, telegram_api):
+    w = world()
+    w.down()
+    w.go()
+    w.down("service:unbound:down", subject="unbound")
+    w.look()
+    telegram_api.next = ["late", ""]
+    sending = threading.Thread(target=w.tg.step, args=(w.now,))
+    sending.start()
+    time.sleep(0.4)
+    w.tg.stop()
+    sending.join()
+    assert len(w.texts) == 2
+
+
+def test_a_stop_while_nobody_answers_is_not_a_message_sent(
+        world, telegram_api, monkeypatch):
+    w = world()
+    w.down("service:unbound:down", subject="unbound")
+    w.go()
+    w.down()
+    w.look()
+
+    def call(token, method, body, sent=lambda: None, once=False):
+        sent()
+        w.tg.stopping = True
+        raise telegram.NotSent(telegram.NOBODY)
+    monkeypatch.setattr(w.tg.line, "call", call)
+    w.tg.step(w.now)
+    w = w.again()
+    w.go(25)
+    assert [t for t in w.texts if "sniproxy" in t]
+
+
+def test_it_waits_as_long_as_telegram_says(world, telegram_api):
+    w = world()
+    telegram_api.next = [(429, "Too Many Requests: retry after 7200",
+                          {"retry_after": 7200})] * 50
+    w.down()
+    w.go(10)
+    assert len(telegram_api.asked) == 1
+
+
+def test_what_is_critical_does_not_wait_behind_edits(world, telegram_api):
+    w = world()
+    kinds = ["dnsdist:console", "dnsdist:dns", "webhook:failing",
+             "identity:clone"]
+    for fp in kinds:
+        w.down(fp, "warning", "x")
+    w.go(4)
+    for fp in kinds:
+        w.up(fp)
+    w.go(0.1)
+    for fp in kinds:
+        w.down(fp, "warning", "x")
+        w.go(0.05)
+    began = w.now
+    w.down()
+    while not any("sniproxy" in t for t in w.texts) and w.now < began + 90:
+        w.go(0.02)
+    assert w.now - began < 20
+
+
+def test_half_a_character_stops_nothing(world, telegram_api):
+    w = world()
+    w.down("log:x", "warning", "a\udcffb")
+    w.go(4)
+    w.down()
+    w.go(2)
+    assert [t for t in w.texts if "sniproxy" in t]
+
+
+def test_an_answer_that_was_cut_off_is_a_yes(world, telegram_api, monkeypatch):
+    w = world()
+    w.down()
+    w.look()
+    real = w.tg.line.call
+    monkeypatch.setattr(w.tg.line, "call",
+                        lambda *a, **kw: (real(*a, **kw)[0], {}))
+    w.tg.step(w.now)
+    monkeypatch.undo()
+    w.go(5)
+    assert len(w.texts) == 1 and not w.tg._state["failed"]
+
+
+def test_a_long_list_is_cut_to_what_telegram_takes():
+    name = {"en": "😀" * 60, "fa": "😀" * 60}
+    now = at("23:50")
+    events = [{"fingerprint": "games:red", "severity": "critical",
+               "subject": "", "started_at": now, "parts": [
+                   {"key": f"g{i}", "severity": "critical", "name": name,
+                    "short": {}} for i in range(60)]}]
+    state = alertrules.new()
+    alertrules.Rules(state).look(
+        alertkinds.alerts_of(events, {}),
+        {"delay_s": 180, "quiet": {"on": False}, "zone": "Asia/Tehran"}, now)
+    m = next(iter(state["msgs"].values()))
+    for lang in ("en", "fa"):
+        who = alerttext.Who("DNS-01", lang)
+        text = alerttext.text_of(m, who)
+        assert len(text.encode("utf-16-le")) // 2 <= 4096
+        assert text.endswith(alerttext.tag("DNS-01"))
+
+
+def test_an_address_that_swallows_everything_leaves_time_for_the_next(
+        monkeypatch):
+    """IPv6 that is set up, and goes nowhere."""
+    monkeypatch.setattr(outbound, "_look_up",
+                        lambda *a: ["2001:db8::1", "198.51.100.7"])
+    monkeypatch.setattr(outbound, "_own", set)
+
+    def connect(addr, timeout):
+        if ":" in addr[0]:
+            time.sleep(timeout)
+            raise TimeoutError("timed out")
+        return addr[0]
+    monkeypatch.setattr(outbound.socket, "create_connection", connect)
+    monkeypatch.setattr(telegram, "CONNECT_S", 0.4)
+    assert telegram.Line().connect() == "198.51.100.7"

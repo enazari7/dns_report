@@ -30,6 +30,7 @@ class RedGames:
         self._seen: dict[str, int] = {}     # looks in a row that differ
         self.red: dict[str, dict] = {}      # group -> its tile
         self.looks = 0
+        self.were: dict[str, dict] = {}     # all since the first was red
 
     def look(self) -> None:
         """Once a minute, from the poll of the alerts."""
@@ -38,16 +39,21 @@ class RedGames:
             return
         self._next = now + EVERY_S
         about = self.state.choices.about
-        self.take(self.state.first.red_tiles(time.time()), about.pinned(),
+        self.take(self.state.first.red_tiles(
+            time.time(), self.red.keys()), about.pinned(),
                   about.called)
 
     def take(self, tiles: list[dict], pinned: Collection[str],
              called: Callable[[str], dict] = lambda g: M(g, g)) -> None:
         bad = {t["group"]: {**t, "pinned": t["group"] in pinned,
                             "name": called(t["group"])}
-               for t in tiles if t["level"] == "bad" and t["group"] and (
+               for t in tiles if t["group"] and (
+                   t["level"] == "bad"
+                   or t["level"] == "few" and t["group"] in self.red) and (
                    t["group"] in pinned or t["kind"] in ("", "game"))}
         self.looks += 1
+        if not self.red:
+            self.were = {}
         for g in self.red.keys() | bad.keys():
             if (g in bad) == (g in self.red):
                 self._seen.pop(g, None)
@@ -74,6 +80,7 @@ class RedGames:
                       if p["key"] not in have]
         if not parts:
             return []
+        self.were.update((p["key"], p["name"]) for p in parts)
         return [Finding(
             fingerprint=RED, kind="games",
             severity="critical" if any(
@@ -82,6 +89,18 @@ class RedGames:
             detail=M(*(" ".join(p["detail"][lang] for p in parts)
                        for lang in ("en", "fa"))),
             parts=parts, seen=" ".join(p["key"] for p in parts))]
+
+    def last_words(self, event: dict) -> dict | None:
+        """One event is for all that are red at a time, and has the last ones
+        in the end. The history says which else."""
+        also = [name for g, name in self.were.items()
+                if g not in {p["key"] for p in event["parts"]}]
+        if event["fingerprint"] != RED or not also:
+            return None
+        return M(f"{event['detail_en']} Before that, in the same time: "
+                 + ", ".join(n["en"] for n in also) + ".",
+                 f"{event['detail_fa']} پیش از آن، در همین مدت: "
+                 + "، ".join(f"\u2068{n['fa']}\u2069" for n in also) + ".")
 
     @staticmethod
     def _part(group: str, t: dict) -> dict:

@@ -4,6 +4,47 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.20.1]
+
+What the first real pair showed. Repairs only.
+
+**Upgrading:** from the Settings panel, or with `smartdns-dashboard update`, or the other dashboard from this one. Nothing changes in the configuration of
+dnsdist, unbound or sniproxy, or in the domain list, there is no new port and no new key. Going back to 1.20.0 works with the same files. The two
+servers may run 1.20.0 and 1.20.1 side by side.
+
+### Fixed
+- **The first page of the Logs was dear on a busy day.** With users in place of addresses, every look read all rows of the addresses that
+  changed hands, one by one. Now a day is counted once and only what is new is added: see the numbers below.
+- **"The exit address changed"** ends when the address is the one it was before the change. History says what it was meanwhile, and from when to when.
+- **The same trouble on both servers** is one problem on the first page and in the number beside "Needs attention", with both servers beside it, as it was in History.
+- **The network speed in the side menu** has a line for each server.
+- **Names in DNS queries and beside the pings** are whole with "Both servers"; the button of the shares is a number now.
+- **After a pairing** the first page and Settings offer to watch the other server as the neighbour, in one click, and say when no alerts are
+  sent anywhere. Either line can be dismissed.
+- **Two servers of a pair could restart their DNS at the same time,** when somebody changed the list on each of them within a few minutes. A change of one server's list
+  takes the same turn now as a change of both, and waits for the other server's last restart. Its text says how long.
+- **The domain list:** a file that somebody edited while a change was being applied is kept beside the backup when the old list is put back, and the message says so.
+  Commands that are ended for taking too long are ended with everything they started.
+- **Telegram:** a reply to a message in another group or topic, a clock that is set back, a new bot or group, a message whose answer was cut off, very long texts, a way out with half an IPv6
+  and a long pause asked for by Telegram could lose, repeat or hold up alerts. Of the five calls a minute one is kept for critical alerts.
+- **The tunnel and the neighbour:** a start in the middle of an outage ends no alert. The way out is open again when connections work, also if pings get no answer. Two silent sites alone are no longer
+  a critical "the tunnel is down" while ping targets outside answer.
+- **Red games:** the trouble of one user is no red game after a start of the dashboard. A game stays red when nobody tries any more, and History names every game of that time.
+- **Both servers in one view:** the other server's part could stay the same for minutes while the sum said "now". A history that cannot be read there counted as nothing; it is "missing" now.
+  When the two knew different users for some sixty addresses or more, they sent each other all names, and with many users a week failed
+  altogether: only what differs is sent now. An answer that is too long, or a short break of the line, no longer takes the whole view away for minutes. An open page of the Logs is in the audit log once a day, not every 15 seconds.
+  "It is being updated" ends, and a clock that was set is noticed at once.
+- **Same on both servers:** what the other server says of itself is marked as such, above all what to do with a copied machine. An answer from before a new pairing counts for nothing. Telegram that
+  was switched off on one server stays off when the bot is replaced. What was said of a group after it was renamed stays.
+- **Small ones:** the help and the button of "Blocked ports" had the words of planned work. A refused "always download" does not stay shown. A Telegram link can be typed by hand.
+  `config.ini` may be a link, and may have values over several lines.
+- Hardening: what read-only accounts see of the sync, and how much memory and time one request can take.
+
+### What it costs
+Seconds of processor for each refresh of the first page of the Logs, on a day with 74 users, 206 addresses and 344,000 rows, 157,000 of them one
+user's: 1.25 before and 0.05 now for one server, 1.35 and 0.06 to 0.08 for both; the first look after a quiet quarter of an hour takes 0.55. It does not grow with the
+day. A server that is paired asks the other one whether it may restart its DNS before a change of its own list: one short request.
+
 ## [1.20.0]
 
 Both servers in one view. How it works is in [docs/FLEET.md](docs/FLEET.md#both-servers-in-one-view), who may see what in

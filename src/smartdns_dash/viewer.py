@@ -69,7 +69,7 @@ CLIENT_KEYS = frozenset({"client_ip", "client", "clients", "watched_clients",
 # not what.
 QUIET_ACTIONS = ("settings:access", "firewall", "reconfigure", "user:",
                  "logs-account", "token:", "webhook:", "reference:",
-                 "names:", "peer-api", "telegram:", "neighbour:")
+                 "names:", "peer-api", "telegram:", "neighbour:", "same:")
 # In the diff of any other row: a pairing puts the other server on the list.
 _ACCESS_LINE = re.compile(
     r"^[-+](?:\[\w+\]\s*)?(?:allow_ips|forwarded_allow_ips|added_allow)\b.*$\n?",
@@ -110,7 +110,7 @@ _ADDRESS = re.compile(
 # port after it) has gone with it.
 _INTERNAL = "\ue000"
 _AROUND = re.compile(
-    r"(?:[0-9A-Za-z_.$-]+@)?\[?" + _INTERNAL + r"\]?"
+    r"(?:(?<![0-9A-Za-z_.$-])[0-9A-Za-z_.$-]+@)?\[?" + _INTERNAL + r"\]?"
     r"(?:(?::| port )\d{1,5}(?!\d))?")
 
 
