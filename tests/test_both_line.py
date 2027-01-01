@@ -20,7 +20,7 @@ import urllib.error
 import pytest
 
 from pair import AT
-from smartdns_dash import peerapi, sealed
+from smartdns_dash import __version__, peerapi, sealed
 from smartdns_dash.both import agree, answer, ask, desk
 from smartdns_dash.both.lane import Lane, Stopped
 from smartdns_dash.both.questions import (
@@ -1126,7 +1126,7 @@ def test_the_first_page_says_how_the_other_server_is(busy, line, monkeypatch):
     monkeypatch.setattr(busy.a.state, "last_peer_test", lambda: None)
     assert heard(busy)["looking"]
     got = the_pair(busy.a)
-    assert got["can"] and got["version"] == got["min_version"]
+    assert got["can"] and got["version"] == __version__
     assert got["how"]["ok_at"] and got["how"]["why"] is None
     assert not of_line(busy)                # its version, nothing else
     # It goes: that and since when is said, and stays the same when.

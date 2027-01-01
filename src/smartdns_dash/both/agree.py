@@ -30,6 +30,7 @@ from ..ipnames.source import Names
 
 SHARES = 64
 FINE = SHARES * 64      # each of these lies within one of the 64
+FEW = 8                 # shares whose rows are asked for at once
 MOST_ROWS = 20_000
 Row = tuple[int, "int | None", str]
 Rows = dict[str, list[Row]]

@@ -1140,6 +1140,7 @@ smartdns-dashboard/
 │   │                           on both sides; clocks; nothing readable on the line
 │   ├── test_both_wrong.py      wrong answers, answers without end, a thousand questions,
 │   │                           files that end early: what two readers found
+│   ├── test_today.py           the day is counted once, and then only what is new
 │   ├── test_turns.py           the two servers never restart DNS at the same time
 │   ├── test_peerupdate.py      updating the other dashboard, and its refusals
 │   ├── test_settings.py        the Settings panel, the trial and the way back

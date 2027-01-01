@@ -9,6 +9,7 @@ other: the other side takes 120 a minute from one address.
 
 from __future__ import annotations
 
+import functools
 import json
 import math
 import queue
@@ -26,7 +27,14 @@ from ..sources.peer import PeerError
 from . import agree
 from .answer import LATE, PROTOCOL, UNKNOWN
 from .lane import Stopped
-from .questions import MOST_S, NOT_WHOLE, QUICK, NotAnswered, Question
+from .questions import (
+    LONG,
+    MOST_S,
+    NOT_WHOLE,
+    QUICK,
+    NotAnswered,
+    Question,
+)
 
 if TYPE_CHECKING:
     from ..state import AppState
@@ -123,6 +131,34 @@ def unpack(piece) -> dict:
         piece, bytes) else piece
 
 
+class SlowLines:
+    """What takes long never has all of the lines, so that a short question
+    finds one. A search (`long`) takes none while something else waits: it
+    asks for its next piece as soon as it has the last one."""
+
+    def __init__(self, most: int):
+        self._cond = threading.Condition()
+        self._free, self.waiting = most, 0
+
+    def take(self, long: bool, timeout: float) -> bool:
+        with self._cond:
+            self.waiting += not long
+            try:
+                got = self._cond.wait_for(lambda: self._free and not (
+                    long and self.waiting), timeout)
+                self._free -= bool(got)
+            finally:
+                self.waiting -= not long
+            # A search may have been waiting for this one alone.
+            self._cond.notify_all()
+            return bool(got)
+
+    def give(self) -> None:
+        with self._cond:
+            self._free += 1
+            self._cond.notify_all()
+
+
 class Other:
     """The paired server. Everything here blocks: from a thread."""
 
@@ -132,8 +168,7 @@ class Other:
         self._lines: queue.LifoQueue[sealed.Line] = queue.LifoQueue()
         for _ in range(LINES):
             self._lines.put(sealed.Line())
-        # What takes long never has all of them.
-        self._slow = threading.BoundedSemaphore(LINES - 1)
+        self._slow = SlowLines(LINES - 1)
         self._bucket = Bucket(A_MINUTE, AT_ONCE)
         self.requests = 0
         self.forget()
@@ -220,14 +255,15 @@ class Other:
         self._again = 0.0
 
     # -- one request ----------------------------------------------------------------
-    def _send_slow(self, what: dict, gone: Callable[[], bool]) -> dict:
-        while not self._slow.acquire(timeout=0.5):
+    def _send_slow(self, long: bool, what: dict, gone: Callable[[], bool]
+                   ) -> dict:
+        while not self._slow.take(long, 0.5):
             if gone():
                 raise Stopped
         try:
             return self._send(what, gone)
         finally:
-            self._slow.release()
+            self._slow.give()
 
     def _send(self, what: dict, gone: Callable[[], bool],
               timeout: float = ANSWERS_IN_S) -> dict:
@@ -417,9 +453,10 @@ class Other:
             if apart:
                 shares = agree.SHARES
                 asked["upto"] = of[2]
-                more = self._send({**asked, "shares": apart, "fine": True},
+                many = {"fine": True} if len(apart) > agree.FEW else {}
+                more = self._send({**asked, "shares": apart, **many},
                                   gone).get("names") or {}
-                if "fine" in more:          # 1.20.0 sends the rows at once
+                if "fine" in more:          # 1.20.0 sends the rows
                     shares = agree.FINE
                     apart = agree.apart(agree.fine(names, *of, apart),
                                         more["fine"])
@@ -445,7 +482,9 @@ class Other:
     def _part(self, q, body, role, user, by_user, names, times, gone,
               progress) -> Got:
         out, ahead = Got(name=self.name), body.get("ahead", self.ahead)
-        send = self._send if q.lane_of(body) == QUICK else self._send_slow
+        lane = q.lane_of(body)
+        send = self._send if lane == QUICK else functools.partial(
+            self._send_slow, lane == LONG)
         try:
             theirs: agree.Rows = {}
             if times:
