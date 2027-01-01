@@ -173,12 +173,12 @@ function drawPlanned() {
   $('plannedOpen').setAttribute('aria-expanded', String(PLANNED_FORM));
   const choice = (m, words) => `<option value="${m}">${words}</option>`;
   const drawn = $('plannedReason');
-  patch($('plannedForm'), !PLANNED_FORM ? '' : `<p class="hint">${t('pw.help')}</p>
+  patch($('plannedForm'), !PLANNED_FORM ? '' : `<p class="hint">${t('pw.about')}</p>
     <div class="toolbar"><span class="field"><label for="plannedMinutes">${t('pw.for')}</label>
       <select id="plannedMinutes">${w ? choice(0, t('pw.same', { t: esc(clock(w.until)) })) : ''}${choice(30, t('pw.min', { n: 30 }))}${choice(60, t('pw.hour'))}${choice(120, t('pw.hours', { n: 2 }))}${choice(240, t('pw.hours', { n: 4 }))}</select></span>
       <span class="field pw-why"><label for="plannedReason">${t('pw.why')}</label>
       <input id="plannedReason" type="text" maxlength="200" dir="auto" required placeholder="${esc(t('pw.example'))}"></span>
-      <button class="primary" type="submit">${w ? t('pw.change') : t('pw.start')}</button>
+      <button class="primary" type="submit">${w ? t('pw.change') : t('pw.begin')}</button>
       <button type="button" data-planned="close">${t('set.cancel')}</button></div>
     ${PLANNED_NO ? `<p class="bad-text" role="alert">${esc(msg(PLANNED_NO))}</p>` : ''}`);
   if (PLANNED_FORM) {

@@ -115,6 +115,8 @@ class Look:
     references: list[tuple[str, Msg]] = field(default_factory=list)
     # the tests of the games (gametests.Runner.view()); None: none is set
     games: list[dict] | None = None
+    # somebody outside answers a ping (wayout.py)
+    way_open: bool = False
     # how the user names come in (ipnames/source.py health())
     names: dict | None = None
     # how the messages to Telegram go (telegram.py health())
@@ -1394,6 +1396,8 @@ def exit_ips(look: Look) -> Result:
     words = {"public": ("public", "عمومی"), "google": ("Google", "گوگل")}
     last = {w: look.previous.get(w) for w in words}
     changed = dict(look.previous.get("changed") or {})
+    back = {w: b for w, b in (look.previous.get("back") or {}).items()
+            if look.now - b["to"] < CHANGE_SHOWN_S}
     found = {"public": _address(look, PUBLIC_EXIT),
              "google": _address(look, GOOGLE_EXIT)}
     if isinstance(found["public"], Result):
@@ -1402,8 +1406,20 @@ def exit_ips(look: Look) -> Result:
     if isinstance(found["google"], Result):
         found["google"] = None
     for which, ip in found.items():
-        if ip and last[which] and ip != last[which]:
-            changed[which] = {"from": last[which], "to": ip, "at": look.now}
+        if not ip or not last[which] or ip == last[which]:
+            continue
+        new = {"from": last[which], "to": ip, "at": look.now}
+        was = changed.get(which)
+        if was and look.now - was["at"] < CHANGE_SHOWN_S:
+            # While a change still shows: what it was before the first one.
+            new["first"] = was.get("first") or was["from"]
+        if new.get("first") == ip:      # as it was before: that is over
+            del changed[which]
+            back[which] = {"was": last[which], "ip": ip,
+                           "from": min(was["at"], look.now), "to": look.now}
+        else:
+            changed[which] = new
+            back.pop(which, None)
     see = ("curl -4 -s -m 8 https://api.ipify.org; echo; "
            "curl -4 -s -m 8 https://ifconfig.me/ip")
     problems: list[Problem] = []
@@ -1414,7 +1430,18 @@ def exit_ips(look: Look) -> Result:
           + (f" (آخرین آدرس شناخته‌شده {_ltr(last[w])})"
              if last[w] and not found[w] else ""))
         for w, (en, fa) in words.items()]
-    if not found["public"]:
+    if not found["public"] and look.way_open:
+        problems.append(Problem(
+            "sites", "warning", "exit address",
+            M("Neither of the two sites that tell the public exit address "
+              "answered, and ping targets outside do. The way out is open: "
+              "it is these sites, or what lies before them.",
+              "هیچ‌کدام از دو سایتی که آدرس خروجی عمومی را می‌گویند جواب نداد، "
+              "ولی مقصدهای پینگ بیرون جواب می‌دهند. راه بیرون باز است: اشکال "
+              "از همین سایت‌هاست یا از چیزی سر راهشان."),
+            M("the exit address is not known", "آدرس خروجی معلوم نیست"),
+            needs=0, fix=see))
+    elif not found["public"]:
         problems.append(Problem(
             "tunnel", "critical", "tunnel",
             M("Neither of the two sites that tell the public exit address "
@@ -1456,11 +1483,20 @@ def exit_ips(look: Look) -> Result:
                 f"{which}:{change['to']}", "warning", f"{en} exit", text,
                 M(f"the {en} address changed", f"آدرس {fa} عوض شد"),
                 fix=see))
+    for which, b in back.items():
+        en, fa = words[which]
+        a, z = (i18n.at(b[k], "%Y-%m-%d %H:%M") for k in ("from", "to"))
+        b["text"] = M(
+            f"The {en} exit address was {b['was']} from {a['en']} to "
+            f"{z['en']}. It is {b['ip']} again, as before.",
+            f"آدرس خروجی {fa} از {a['fa']} تا {z['fa']} "
+            f"{_ltr(b['was'])} بود. حالا مثل قبل {_ltr(b['ip'])} است.")
+        details.append(b["text"])
     return _judged(problems, M(
         f"Public {found['public']}, Google {found['google']}.",
         f"عمومی {found['public']}، گوگل {found['google']}."), details,
         {**{w: found[w] or last[w] for w in words}, "changed": changed,
-         "answered": [w for w in words if found[w]]})
+         "back": back, "answered": [w for w in words if found[w]]})
 
 
 def kernel(look: Look) -> Result:

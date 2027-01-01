@@ -30,7 +30,8 @@ runs all of them at once, at most once a minute, for a viewer too.
 | a DNS query or the relay check fails | after two runs in a row |
 | the relay check was not run because its list files are missing | at once |
 | the Google exit address is not known | never; shown on the panel only |
-| an exit address changed | once for each change; shown for a day |
+| an exit address changed | once for each change; shown for a day, or until it is again the one it was before (since 1.20.1) |
+| the sites that tell the public exit address are silent, and ping targets outside answer | never; shown on the panel only, as the way out is open (since 1.20.1) |
 | anything that comes and goes (CPU, memory, connection table, sniproxy errors, dropped queries) | after two runs in a row |
 | everything else | at once |
 

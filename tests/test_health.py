@@ -20,7 +20,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from smartdns_dash import alerts, checks, health, healthcenter, resources
+from smartdns_dash import (
+    alertkinds,
+    alerts,
+    checks,
+    health,
+    healthcenter,
+    i18n,
+    resources,
+)
 from smartdns_dash.config import ConfigError, load
 from smartdns_dash.healthcenter import Busy, HealthCenter
 from smartdns_dash.sources import dnsdist as dd
@@ -805,6 +813,47 @@ def test_a_silent_google_site_alone_is_no_event(look, machine):
     assert keys(checks.exit_ips(look)) == {"google": ("warning", 0)}
 
 
+def exits_in_turn(look, machine, *google, step=3 * 3600):
+    """One look after the other, each with what the one before knew."""
+    for i, ip in enumerate(google):
+        exits(machine, google=ip)
+        look.now = NOW + i * step
+        got = checks.exit_ips(look)
+        look.previous = json.loads(json.dumps(got.data))
+    return got
+
+
+A, B, C = "198.51.100.2", "198.51.100.3", "198.51.100.4"
+NOW = 1_790_000_000
+
+
+def test_an_exit_address_that_is_back_is_no_problem_any_more(look, machine):
+    got = exits_in_turn(look, machine, A, B)
+    assert keys(got) == {f"google:{B}": ("warning", 1)}
+    got = exits_in_turn(look, machine, A, B, A)
+    assert got.problems == []
+    a, z = (i18n.at(NOW + h * 3600, "%Y-%m-%d %H:%M") for h in (3, 6))
+    for lang, t0, t1 in (("en", a["en"], z["en"]), ("fa", a["fa"], z["fa"])):
+        said, = [d[lang] for d in got.details if t0 in d[lang]]
+        assert t1 in said and said.index(B) < said.index(A)
+    # A day later it is not said any more, and another change is one.
+    got = exits_in_turn(look, machine, A, B, A, *[A] * 8)
+    assert got.problems == [] and not got.data["back"]
+    got = exits_in_turn(look, machine, A, B, A, B)
+    assert keys(got) == {f"google:{B}": ("warning", 1)}
+
+
+def test_a_new_exit_address_stays_a_change(look, machine):
+    got = exits_in_turn(look, machine, A, B, C)
+    assert keys(got) == {f"google:{C}": ("warning", 1)}
+    assert keys(exits_in_turn(look, machine, A, B, C, B)) == {
+        f"google:{B}": ("warning", 1)}          # not what it was at first
+    assert exits_in_turn(look, machine, A, B, C, A).problems == []
+    # What has been so for a day is what it is: to leave it is a change.
+    got = exits_in_turn(look, machine, A, B, *[B] * 8, A)
+    assert keys(got) == {f"google:{A}": ("warning", 1)}
+
+
 # --------------------------------------------------------------------------
 # sniproxy's error logs
 # --------------------------------------------------------------------------
@@ -1154,6 +1203,28 @@ def test_a_healthy_server_has_no_findings(center):
     levels = {r["id"]: r["level"] for r in center.current()}
     assert set(levels.values()) <= {"ok", "idle"}, levels
     assert center.findings() == []
+
+
+def test_the_history_says_which_address_it_was_for_a_while(center, machine):
+    """The event ends when the address is back, and says what it was about;
+    one that ends for another reason keeps its own words."""
+    def look(**by):
+        exits(machine, **by)
+        assert center.run()
+        alerts.reconcile(center.store, center.findings(),
+                         words=center.last_words)
+        return center.store.recent_events(10)
+    assert look() == []
+    ev, = look(google=B)
+    assert ev["resolved_at"] is None and "changed from" in ev["detail_en"]
+    ev, = look()
+    assert ev["resolved_at"] and f"was {B} from " in ev["detail_en"]
+    assert A in ev["detail_fa"] and "مثل قبل" in ev["detail_fa"]
+    assert center.exits()["google"] == A
+    # Another problem of the same check, within the same day.
+    look(ipify="", icanhazip="")
+    ev = look()[0]
+    assert ev["resolved_at"] and "tunnel" in ev["detail_en"]
 
 
 # What may be started, and with what. Anything else would be a change.
@@ -2062,3 +2133,24 @@ def test_one_restart_that_no_change_explains_is_enough(look, machine):
     changed = look.now - 520
     look.explained = lambda t: changed <= t <= changed + 60
     assert keys(checks.services(look))["dnsdist_restart"][0] == "warning"
+
+
+@pytest.mark.parametrize("way_open", (True, False))
+def test_two_sites_that_are_silent_are_no_tunnel_that_is_down(
+        hcfg, monkeypatch, way_open):
+    """If somebody else outside answers. Otherwise nobody knows better."""
+    state = AppState(hcfg)
+    monkeypatch.setattr(checks.shutil, "which", lambda n: "/usr/bin/curl")
+    monkeypatch.setattr(checks, "_address", lambda look, urls: None)
+    monkeypatch.setattr(state.way, "open", lambda: way_open)
+    check = next(c for c in checks.CHECKS if c.id == "exit")
+    for _ in range(3):
+        state.health.run([check])
+    alerts.reconcile(state.store, state.health.findings())
+    got = alertkinds.alerts_of(state.store.open_events(), {})
+    seen = [p["key"] for r in state.health.current() if r["id"] == "exit"
+            for p in r["problems"]]
+    state.store.close()
+    assert [(a.grade, a.kind) for a in got] == (
+        [] if way_open else [(3, "tunnel")])
+    assert ("sites" if way_open else "tunnel") in seen

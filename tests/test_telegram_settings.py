@@ -188,12 +188,13 @@ def test_the_token_is_in_no_answer_and_no_page(client, telegram_api):
 @pytest.mark.parametrize("path", [
     "telegram", "telegram/set", "telegram/how", "telegram/remove",
     "telegram/test", "neighbour", "neighbour/set", "neighbour/remove",
-    "neighbour/test"])
+    "neighbour/test", "offers", "offers/decline"])
 @pytest.mark.parametrize("role", ["viewer", "support", "logs"])
 def test_only_an_admin(as_role, path, role):
     c = as_role(role)
-    url = f"/api/settings/{path}"
-    r = c.post(url, json={}, headers=c.h) if "/" in path else c.get(url)
+    url = f"/api/{path}" if "offers" in path else f"/api/settings/{path}"
+    r = (c.post(url, json={}, headers=c.h) if "/" in path
+         else c.get(url))
     assert r.status_code == 403
     page = c.get("/").text
     assert 'id="tgCard"' not in page and 'id="nbCard"' not in page

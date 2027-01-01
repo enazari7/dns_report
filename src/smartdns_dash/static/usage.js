@@ -64,7 +64,7 @@ function drawUsage() {
   $('uqCount').textContent = t(d.by_user ? 'uq.countUsers' : 'uq.countIps', { n: d.found - (d.found_others || 0) }) + (d.found_others ? ` ${t('mm.others', { n: d.found_others })}` : '') + (d.found > d.rows.length ? ' · ' + t('uq.first', { n: d.rows.length }) : '');
   patch($('uqBody'), d.rows.map((r) => {
     const key = uqKey(r), open = UQ.open === key;
-    return `<tr data-row-id="${esc(key)}"><td class="who-td"><div>${uqCell(r)} <button type="button" class="who-fold" data-uq-open="${esc(key)}" aria-expanded="${open}">${t('uq.over')}</button>${srvFold(r, `uq ${key}`)}</div></td>
+    return `<tr data-row-id="${esc(key)}"><td class="who-td"><div>${uqCell(r)} <button type="button" class="who-fold" data-uq-open="${esc(key)}" aria-expanded="${open}">${t('uq.over')}</button>${srvFold(r, `uq ${key}`, true)}</div></td>
       ${cols.map((c) => `<td class="num">${cell(c, r)}</td>`).join('')}</tr>${srvRows(r, `uq ${key}`, (x) =>
         `<td class="num">${num(x.n)} <span class="meta">${pct(x.n / r.n)}</span></td><td colspan="${cols.length - 1}"></td>`)}${open ? `<tr class="uq-open" data-row-id="${esc(key)} +"><td colspan="${cols.length + 1}">${askedBox(uqWho(r), UQ.hours)}</td></tr>` : ''}`;
   }).join('') + (d.unsure ? `<tr class="who-rest" data-row-id="?"><td class="phrase"><span class="who-none" title="${esc(whoWord('unsureWhy'))}">${esc(whoWord('unsure'))}</span></td><td class="num">${num(d.unsure)}</td><td colspan="${cols.length - 1}"></td></tr>` : '')

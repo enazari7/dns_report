@@ -105,6 +105,7 @@ class Line:
         self._session: Any = None
         self._conn: http.client.HTTPConnection | None = None
         self._used = 0.0
+        self.ended = False                  # cut off: nothing a second time
         self.opened: list[float] = []       # what each new one has cost
 
     def context(self) -> ssl.SSLContext:
@@ -127,6 +128,7 @@ class Line:
 
     def cut(self) -> None:
         """From another thread: whoever waits on it does not any more."""
+        self.ended = True
         conn = self._conn
         if conn and conn.sock:
             with contextlib.suppress(OSError):
@@ -208,12 +210,12 @@ class Line:
                 break
             except (OSError, http.client.HTTPException, ValueError) as exc:
                 self.close()
-                if out and (once or late.is_set()
+                if out and (once or self.ended or late.is_set()
                             or isinstance(exc, TimeoutError)):
                     raise Maybe(M(
                         "Telegram did not answer in time.",
                         "تلگرام به‌موقع جواب نداد.")) from None
-                if again and not late.is_set():
+                if again and not late.is_set() and not self.ended:
                     continue        # it had been closed while nothing was sent
                 raise NotSent(NOBODY) from None
             finally:
@@ -500,7 +502,8 @@ class Telegram:
         self._kept = ""             # as it is on the disk
         self._unread = 0.0
         self._next = 0.0            # nothing is tried before this
-        self._holds: dict[str, float] = {}      # by group
+        # By group: from when to when it said to wait.
+        self._holds: dict[str, tuple[float, float]] = {}
         self._lately: dict[str, list[float]] = {}   # calls, by group
         # Nothing was to be sent when it was like this.
         self._still: tuple | None = None
@@ -575,6 +578,7 @@ class Telegram:
                 rec["id"] = secrets.token_hex(4)
                 rec.pop("taken", None)
             d["telegram"] = rec
+            d.pop("telegram_off", None)     # (sameparts.Bot) said anew
         self.changed()
         return rec
 
@@ -641,7 +645,7 @@ class Telegram:
         return None
 
     # -- what is known ----------------------------------------------------
-    def _load(self, rec: dict) -> dict:
+    def _load(self, rec: dict, now: float | None = None) -> dict:
         """Called with the lock."""
         if self._state is None:
             self._kept = self._read() or ""
@@ -651,12 +655,19 @@ class Telegram:
                 self._state = st
                 for m in st["rules"]["msgs"].values():
                     if m.pop("trying", None) and not m.get("sent"):
-                        # The dashboard was stopped in the middle of it.
-                        m["sent"] = {"maybe": True, "text": ""}
+                        # The dashboard was stopped in the middle of it. If
+                        # nobody answered then, see _gather.
+                        if st.get("since"):
+                            m["maybe"] = st["since"]
+                        else:
+                            m["sent"] = {"maybe": True, "text": ""}
             except (ValueError, TypeError, KeyError, AttributeError):
                 self._state = None
         if not self._state or self._state["for"] != rec["id"]:
-            self._state = {"for": rec["id"], "rules": new(), "last_ok": None,
+            # Another bot or group. What waits still waits.
+            left = (Rules.unsaid(self._state["rules"], now or time.time())
+                    if self._state else new())
+            self._state = {"for": rec["id"], "rules": left, "last_ok": None,
                            "failed": None, "since": None, "tries": 0,
                            "refused": {}, "gone": {}, "moved": {}}
             self._next = 0.0
@@ -697,7 +708,7 @@ class Telegram:
         alerts = alerts_of(events, how["grades"], short)
         with self._lock:
             try:
-                st = self._load(rec)
+                st = self._load(rec, now)
             except _NotYet:
                 return
             rules = Rules(st["rules"])
@@ -798,7 +809,7 @@ class Telegram:
                     sent = None
             place = (tuple(sent["place"]) if sent else self._place(
                 rec, st, m))
-            if self._waits(st, place, now):
+            if self._waits(st, place, now, m["grade"] >= CRITICAL):
                 waits = True
                 continue
             return (mid, text or text_of(m, who),
@@ -822,16 +833,21 @@ class Telegram:
         # A topic that was deleted: into the group, without one.
         return (place[0], 0) if _where(place) in st["gone"] else place
 
-    def _waits(self, st: dict, place: tuple[str, int], now: float) -> bool:
+    def _waits(self, st: dict, place: tuple[str, int], now: float,
+               critical: bool = True) -> bool:
+        """A wait that began later than now is from before the clock was set
+        back: it is over."""
         no = st["refused"].get(_where(place))
-        if no and now < no["next"]:
+        if no and no.get("at", now) <= now < no["next"]:
             return True
         chat = str(place[0])
-        if now < self._holds.get(chat, 0):
+        begin, end = self._holds.get(chat, (0, 0))
+        if begin <= now < end:
             return True
         lately = self._lately[chat] = [
             t for t in self._lately.get(chat, ()) if now - 60 < t <= now]
-        return len(lately) >= A_MINUTE
+        # One of them is kept for what may not wait.
+        return len(lately) >= A_MINUTE - (not critical)
 
     def step(self, now: float | None = None) -> None:
         """Send what is due, one after the other."""
@@ -847,7 +863,7 @@ class Telegram:
             return False
         with self._lock:
             try:
-                st = self._load(rec)
+                st = self._load(rec, now)
             except _NotYet:
                 return False
             if now < self._next and self._next - now <= WAITS[-1]:
@@ -878,7 +894,8 @@ class Telegram:
                 body["message_thread_id"] = place[1]
             to = (st["rules"]["msgs"].get(m.get("reply") or "") or {}).get(
                 "sent") or {}
-            if to.get("id") and to["place"][0] == chat:
+            # In another topic Telegram refuses it if that one was deleted.
+            if to.get("id") and tuple(to["place"]) == tuple(place):
                 body["reply_parameters"] = {
                     "message_id": to["id"],
                     "allow_sending_without_reply": True}
@@ -895,7 +912,7 @@ class Telegram:
                 self._paid(st, now)
                 if isinstance(exc, Maybe) and place:
                     m["maybe"] = now
-                if not self.stopping:
+                if not (self.stopping and isinstance(exc, Maybe)):
                     m.pop("trying", None)
                 self._lost(st, exc.why, now)
                 self._save()
@@ -903,6 +920,12 @@ class Telegram:
         with self._lock:
             self._paid(st, now)
             m.pop("trying", None)
+            if "reply_parameters" in body and 400 <= status < 429 and (
+                    refusal(status, said) == "other"):
+                # Without it, it may go; what it answered is above it anyway.
+                m.pop("reply", None)
+                self._save()
+                return True
             go_on = self._answer(rec, st, m, place, text, status, said, now)
             self._save()
         return go_on
@@ -918,7 +941,8 @@ class Telegram:
                              f"({i18n.fa(status)})."), now)
             return False
         where = place or tuple(m["sent"]["place"])
-        if 200 <= status < 300 and said.get("ok"):
+        # An answer that was cut off on the way is a yes as well.
+        if 200 <= status < 300 and (said.get("ok") or not said):
             if place:
                 m["sent"] = {"place": list(place), "text": _sha(text), "id": (
                     said.get("result") or {}).get("message_id")}
@@ -935,9 +959,11 @@ class Telegram:
         no = refusal(status, said)
         if no == "busy":
             wait = (said.get("parameters") or {}).get("retry_after")
-            wait = wait if isinstance(wait, int) and 0 < wait < 3600 else 30
+            wait = (min(wait, DAY_S) if type(wait) is int and wait > 0
+                    else 30)
             # The other dashboards were told the same.
-            self._holds[str(where[0])] = now + wait + random.uniform(0.5, 5)
+            self._holds[str(where[0])] = (
+                now, now + wait + random.uniform(0.5, 5))
             return True
         if no == "same":
             m["sent"]["text"] = _sha(text)
@@ -966,7 +992,7 @@ class Telegram:
         if not old:
             print(f"telegram: {WHY[no]['en']}", flush=True)
         st["refused"][_where(where)] = {
-            "no": no, "tries": tries,
+            "no": no, "tries": tries, "at": now,
             "next": now + REFUSED_WAITS[min(tries, len(REFUSED_WAITS) - 1)]}
         if no == "token":           # the same for every place
             self._next = st["refused"][_where(where)]["next"]
@@ -1005,13 +1031,13 @@ class Telegram:
     def _opened(self, st: dict, now: float) -> bool:
         """Telegram can be reached again. The neighbour is asked without the
         lock: it may be asking this server at the same moment."""
-        since = st["since"]
+        since = st["since"] = min(st["since"], now)
         down, tunnel = self.tunnel(since, now), 0
         begin, end, told = since, now, {"told": False, "also": ""}
         if down:
             begin, end = min(down[0], since), down[1] or now
             tunnel = grade_of("tunnel", self.how()["grades"]) or 1
-            asked = st.setdefault("asked", now)
+            asked = st["asked"] = min(st.get("asked", now), now)
             got = self.agreed(begin, end, now - asked >= AGREE_S)
             if got is None:
                 self._next = now + WAITS[0]
@@ -1030,7 +1056,7 @@ class Telegram:
         # nothing any more: it goes into the message about that time.
         for m in st["rules"]["msgs"].values():
             if m.pop("maybe", None) and not m.get("sent") \
-                    and now - since <= BLIP_S:
+                    and 0 <= now - since <= BLIP_S:
                 m["sent"] = {"maybe": True, "text": ""}
         st.pop("asked", None)
         Rules(st["rules"]).gather(begin, end, now, tunnel, told["told"],
@@ -1235,7 +1261,7 @@ class Telegram:
                        if not m.get("sent")]
             why = (st["failed"] or {}).get("why")
             if waiting and not why and any(
-                    t > time.time() for t in self._holds.values()):
+                    a <= time.time() < b for a, b in self._holds.values()):
                 why = WHY["busy"]
             if waiting and not why and self._together:
                 why = WHY["together"]
@@ -1247,7 +1273,8 @@ class Telegram:
                     "where": sorted(st["gone"])}
 
     def stop(self) -> None:
-        """What is on its way is not waited for: it counts as sent."""
+        """What is on its way is not waited for. It counts as sent if the way
+        is open right after the next start (_gather)."""
         self.stopping = True
         self.line.cut()
 

@@ -50,6 +50,7 @@ function readLink(text, alone) {
   const [a, b] = at.map((x) => (/^\d+$/.test(x) ? x : ''));
   return { chat: group(id), topic: thread || (b ? a : alone && a) || '' };
 }
+const isLinkField = (i) => i.id === 'tgChat' || Boolean(i.dataset && i.dataset.of);
 /** Whatever is typed into the group or a topic comes by here. */
 function takeLink(input) {
   const row = input.dataset.row, of = input.id === 'tgChat' ? 'group' : input.dataset.of;
@@ -380,12 +381,15 @@ if ($('tgNow')) {
   const form = $('tgForm');
   form.addEventListener('input', (e) => {
     const i = e.target;
-    if (SY.tg && (i.id === 'tgChat' || (i.dataset && i.dataset.of))) takeLink(i);
+    /* A pasted link is taken at once. One that is typed is none yet after the first letters of the name: at the end of it (change). */
+    if (SY.tg && isLinkField(i) && i.value.length - (i.had || 0) !== 1) takeLink(i);
+    i.had = i.value.length;
     if (i.id === 'tgFind') drawGrades();
     drawDirty();
   });
   form.addEventListener('change', (e) => {
     const i = e.target;
+    if (SY.tg && isLinkField(i) && readLink(i.value, i.dataset.of === 'topic')) takeLink(i);
     if (SY.tg && i.dataset && i.dataset.tgGrade) setGrade(SY.tg.groups.flatMap((g) => g.kinds).find((k) => k.id === i.dataset.tgGrade), Number(i.value));
     if (i.id === 'tgOnlyOwn' || (i.dataset && i.dataset.tgGrade)) drawGrades();
     drawLooks();

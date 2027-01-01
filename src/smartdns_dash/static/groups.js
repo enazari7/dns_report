@@ -278,7 +278,13 @@ $('guOne').addEventListener('change', async (e) => {
   try {
     await api('/api/groups/part', { method: 'POST', body: { name, part: box.value } });
     await loadGroups();                 // its data stands in other sums now
-  } catch (err) { GU.said = err.message; drawGroups(); }
+  } catch (err) {
+    GU.said = err.message;
+    /* What was chosen was not kept: it must not stand there as if. */
+    const r = GU.one && GU.one.names.find((x) => x.sni === name);
+    box.value = r && r.said ? r.said.part : '';
+    drawGroups();
+  }
   box.disabled = false;
 });
 $('guDowns').addEventListener('click', (e) => {

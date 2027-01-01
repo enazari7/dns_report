@@ -41,6 +41,7 @@ const BOTH_STR = {
   noNames: ['%b does not say the names of its users: its rows have addresses.', '%b نام کاربرهایش را نمی‌گوید: ردیف‌هایش آدرس دارند.'],
   disputed: ['For %n addresses the two servers name different users: not certain.', 'برای %n آدرس، دو سرور کاربرهای متفاوتی می‌گویند: قطعی نیست.'],
   onlyA: ['only %a', 'فقط %a'],
+  two: ['both', 'هر دو'],
   shareOf: ['The share of each server', 'سهم هر سرور'],
   server: ['server', 'سرور'],
   first: ['numbers, states and games', 'عددها، وضعیت‌ها و بازی‌ها'],
@@ -253,6 +254,8 @@ async function loadBoth() {
   BOTH_AT = Date.now();
   let got;
   try { got = await api('/api/both'); } catch (e) { return; }
+  /* The first answer can be quicker than the scripts that it is told to. */
+  if (document.readyState === 'loading') await new Promise((go) => document.addEventListener('DOMContentLoaded', go, { once: true }));
   const was = BOTH, on = bothOn();
   BOTH = got;
   if (got.looking && !BOTH_SOON) BOTH_SOON = setTimeout(() => { BOTH_SOON = 0; if (!document.hidden) loadBoth(); }, 6000);
@@ -323,7 +326,7 @@ function bothNotes(all) {
   const n = { a: nameHtml(hereName()), b: nameHtml(thereName()) }, out = [], of = (f) => all.map((s) => f(s.said || {})).find((x) => x);
   const ahead = of((d) => d.ahead);
   if (ahead) out.push(bothWord(ahead > 0 ? 'ahead' : 'behind', { ...n, s: esc(span(Math.abs(ahead))) }));
-  if (of((d) => d.lists === false)) out.push(`${bothWord('lists')}${document.body.dataset.role ? ` <a class="link" href="#peer">${bothWord('make')}</a>` : ''}`);
+  if (of((d) => d.lists === false)) out.push(`${bothWord('lists')}${document.body.dataset.role === 'operator' ? ` <a class="link" href="#peer">${bothWord('make')}</a>` : ''}`);
   if (of((d) => d.names === false)) out.push(bothWord('noNames', n));
   const disputed = Math.max(0, ...all.map((s) => (s.said || {}).disputed || 0));
   if (disputed) out.push(bothWord('disputed', { n: disputed }));

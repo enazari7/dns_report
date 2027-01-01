@@ -58,6 +58,7 @@ from . import (
 )
 from . import alerts as alertmod
 from .activity.lately import Reader as Lately
+from .activity.overview import Now as LogsNow
 from .activity.unusual import Reader as Unusual
 from .choices import Choices
 from .config import Config, copied_values
@@ -428,6 +429,7 @@ class AppState:
         self._regroup_lock = threading.Lock()
         self.groups.moved = self._groups_moved
         self.lately = Lately(cfg.activity_dir)
+        self.logs_now = LogsNow(cfg)
         self._rate_warned = False
         self.first = FirstPage(self)
         self.red_games = redgames.RedGames(self)
@@ -521,6 +523,7 @@ class AppState:
             else None)
         self.health.references = self.references
         self.health.names = self.names
+        self.health.way_open = lambda: self.way.open()
         self.health.telegram = lambda: (
             self.telegram.health() if self.telegram.on() else None)
         self.health.ping_live = lambda: ping.live_of(self.pinger)
@@ -1571,6 +1574,9 @@ class AppState:
 
     def _groups_moved(self, moves: list[tuple[str, str, bool]]) -> None:
         try:
+            if self.same:
+                moves = [m for m in moves
+                         if not self.same.has_later("groups", "group", *m[:2])]
             self.choices.about.moved(moves)
         except (SettingsError, OSError, ValueError) as exc:
             # A list that is read must not fail for it: only what the admins
@@ -1691,7 +1697,8 @@ class AppState:
             rate = {**self.rate(minutes), "minutes": minutes}
             findings = self._findings(status, rate)
             self.alert_summary = alertmod.reconcile(
-                self.store, findings, role=self.cfg.health_role)
+                self.store, findings, role=self.cfg.health_role,
+                words=self._last_words)
             # What the webhook is not asked to note, it tells at the next
             # look for which it is, if it is still true then.
             if not quiet:
@@ -1778,16 +1785,21 @@ class AppState:
                     or ev["fingerprint"] == redgames.RED and ago < 900)
         return hold, max(5.0, ago / 60 - 5)
 
+    def _last_words(self, event: dict) -> dict | None:
+        return (self.health.last_words(event)
+                or self.red_games.last_words(event))
+
     def _close_only(self, status: dict) -> None:
         """Alerts are off: nothing new is opened, but what was opened before
         they were turned off closes when it is no longer true."""
         try:
             findings: list[alertmod.Finding] = []
+            self._look_around()     # the neighbour is told how it is here
             if self.store.open_events():
-                self._look_around()
                 findings = self._findings(status, self.rate(15))
                 alertmod.reconcile(self.store, findings,
-                                   open_new=False, role=self.cfg.health_role)
+                                   open_new=False, role=self.cfg.health_role,
+                                   words=self._last_words)
             if not self.planned.now():
                 self.webhook.note(self.store.open_events(),
                                   self.store.event_of)
@@ -2412,6 +2424,18 @@ class AppState:
         if not self.cfg.activity_enabled:
             return 0
         return len(control.preview(self.cfg, Policy.of(new))["delete_now"])
+
+    def start_pair(self) -> Msg | None:
+        """start_writing(), for a change of the other server's list or of
+        both. It takes minutes, and a settings change that is tried out may
+        start the dashboard again meanwhile."""
+        if self.trial.state():
+            return i18n.M(
+                "A settings change is waiting to be kept or undone. Decide "
+                "about that first.",
+                "یک تغییر تنظیمات منتظر تأیید یا برگرداندن است. اول تکلیف آن را "
+                "روشن کن.")
+        return self.start_writing()
 
     def start_writing(self, theirs: bool = False) -> Msg | None:
         """Take the write lock, or say why not. An update restarts the

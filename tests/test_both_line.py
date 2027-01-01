@@ -6,10 +6,13 @@ from __future__ import annotations
 
 import base64
 import concurrent.futures
+import contextlib
 import contextvars
+import dataclasses
 import ipaddress
 import json
 import re
+import sqlite3
 import threading
 import time
 import urllib.error
@@ -17,7 +20,7 @@ import urllib.error
 import pytest
 
 from pair import AT
-from smartdns_dash import peerapi, sealed
+from smartdns_dash import __version__, peerapi, sealed
 from smartdns_dash.both import agree, answer, ask, desk
 from smartdns_dash.both.lane import Lane, Stopped
 from smartdns_dash.both.questions import (
@@ -29,6 +32,7 @@ from smartdns_dash.both.questions import (
 from smartdns_dash.i18n import M
 from smartdns_dash.ipnames.table import Times
 from smartdns_dash.sources.peer import PeerError
+from smartdns_dash.store import Unreadable
 from twins import (
     IPS,
     Traffic,
@@ -660,6 +664,52 @@ def test_an_address_that_the_two_name_differently_is_not_certain(three):
     assert ip not in now and now["198.51.100.31"] == "omid"
 
 
+@pytest.mark.parametrize("older", (False, True))
+def test_what_many_differ_in_is_told_apart_from_all_the_others(
+        three, monkeypatch, older):
+    """Some sixty differences among ten thousand addresses were all rows of
+    all of them: too many, and every question of a week failed."""
+    at, more = three.now - 86400, 1500
+    ips = [f"10.20.{i // 250}.{i % 250 + 1}" for i in range(more)]
+    for side, who in ((three.a, "ali"), (three.b, "sara")):
+        its = Traffic()
+        its.conns = [(three.now - 1800, ip, "a.racer.example.com", 3, 0, 1.0,
+                      0) for ip in ips[:200:10]]
+        fill(side, its)
+        named(side, [(ip, who if i < 200 else "omid", at, None)
+                     for i, ip in enumerate(ips)], three.now)
+    brought = []
+    real = agree.read_rows
+
+    def read_rows(said):
+        brought.append(len(said))
+        return real(said)
+    monkeypatch.setattr(agree, "read_rows", read_rows)
+    answers = three.b.app.state.answers
+    if older:                                   # as 1.20.0 answers
+        names = answers._names
+        monkeypatch.setattr(answers, "_names", lambda role, said: names(
+            role, {k: v for k, v in said.items() if k not in ("fine", "of")}))
+    else:
+        monkeypatch.setattr(agree, "MOST_ROWS", 600)
+    got = whole(three.a, "traffic", {"hours": 6})
+    assert got["both"]["disputed"] == 200
+    assert "ali" not in json.dumps(got["traffic"]["top_users"])
+    theirs = max(brought)
+    assert theirs > 1300 if older else 200 <= theirs < 400
+
+
+def test_names_that_differ_everywhere_are_said_to(three, monkeypatch):
+    ips = [f"10.20.0.{i + 1}" for i in range(60)]
+    for side, who in ((three.a, "ali"), (three.b, "sara")):
+        named(side, [(ip, who, three.now - 86400, None) for ip in ips],
+              three.now)
+    monkeypatch.setattr(agree, "MOST_ROWS", 30)
+    got = whole(three.a, "traffic", {"hours": 6}, "missing")
+    assert got["both"]["code"] == "names"
+    assert "different users" in got["both"]["why"]["en"]
+
+
 def test_what_one_has_not_heard_yet_is_no_contradiction():
     now = 1_790_000_000
     # Nor is one who came back earlier for one of them than for the other.
@@ -1076,7 +1126,7 @@ def test_the_first_page_says_how_the_other_server_is(busy, line, monkeypatch):
     monkeypatch.setattr(busy.a.state, "last_peer_test", lambda: None)
     assert heard(busy)["looking"]
     got = the_pair(busy.a)
-    assert got["can"] and got["version"] == got["min_version"]
+    assert got["can"] and got["version"] == __version__
     assert got["how"]["ok_at"] and got["how"]["why"] is None
     assert not of_line(busy)                # its version, nothing else
     # It goes: that and since when is said, and stays the same when.
@@ -1156,3 +1206,181 @@ def test_a_piece_is_not_kept_back_for_long():
     got = it.give(0, 5)
     more.join()
     assert (got["pieces"], got["done"]) == ([{"n": 1}, {"n": 2}], True)
+
+
+# --------------------------------------------------------------------------
+# 1.20.1
+# --------------------------------------------------------------------------
+
+def change(two, name: str, **said) -> None:
+    for side in (two.a, two.b):
+        book(side)[name] = dataclasses.replace(book(side)[name], **said)
+
+
+def reads_there(two, name: str) -> list[float]:
+    """When BRAVO reads its part of a question."""
+    at, q = [], book(two.b)[name]
+
+    def read(ctx, body):
+        if ctx.cfg.display_name == "BRAVO":
+            at.append(time.monotonic())
+        return q.read(ctx, body)
+    change(two, name, read=read)
+    return at
+
+
+def test_what_is_done_here_does_not_keep_the_part_from_there(busy):
+    """Each thing that is done reads this server's part of it anew. The
+    other's stayed the same for as long as that went on."""
+    change(busy, "events", fresh=0.5)
+    at = reads_there(busy, "events")
+    until = time.monotonic() + 4
+    while time.monotonic() < until:
+        busy.a.state.store.audit("x", "logs:search", "applied", "y")
+        whole(busy.a, "events")
+        time.sleep(0.2)
+    assert len(at) >= 3
+    assert max(b - a for a, b in zip(at, at[1:], strict=False)) < 2
+
+
+def test_a_new_pairing_shows_nothing_of_the_last_one(busy, monkeypatch):
+    whole(busy.a, "groups-use", {"hours": 6})
+    monkeypatch.setattr(busy.a.cfg, "peer_host", "192.0.2.77")
+    other = busy.a.app.state.both.other
+    once(busy.a, "groups-use", {"hours": 6})
+    other._rights[("operator", "admin")] = (time.monotonic(), "operator")
+    other._again, other.why = 0.0, None
+    got = once(busy.a, "groups-use", {"hours": 6})
+    assert got["both"]["state"] != "both"
+
+
+def test_an_open_page_of_the_logs_is_written_down_once_a_day(busy):
+    had = [s.state.store.audits for s in (busy.a, busy.b)]
+    change(busy, "logs-now", fresh=0)
+    for _ in range(3):
+        whole(busy.a, "logs-now")
+        time.sleep(1.1)
+    assert [s.state.store.audits - n for s, n in
+            zip((busy.a, busy.b), had, strict=True)] == [1, 1]
+    # A search is written each time that it is made.
+    for _ in range(2):
+        whole(busy.a, "logs", LOG)
+    assert busy.a.state.store.audits - had[0] == 3
+
+
+@pytest.mark.parametrize("how", ("all of it", "the users"))
+def test_a_history_there_that_cannot_be_read_is_not_nothing(
+        busy, monkeypatch, how):
+    """It was added as 0, and the sum said that it was of both."""
+    own = busy.b.state.store
+    if how == "all of it":
+        real = sqlite3.connect
+
+        def no(path, *a, **k):
+            if str(busy.b.cfg.history_path) in str(path):
+                raise sqlite3.OperationalError("disk I/O error")
+            return real(path, *a, **k)
+        monkeypatch.setattr(sqlite3, "connect", no)
+        broken = real(":memory:")
+        broken.row_factory = sqlite3.Row
+        monkeypatch.setattr(own, "_rconn", broken)      # no such table
+    else:
+        def broken(*a, **k):
+            raise Unreadable("disk I/O error")
+            yield
+        monkeypatch.setattr(own, "traffic_in", broken)
+    got = whole(busy.a, "traffic", {"hours": 25}, "missing")
+    assert got["both"]["code"] == "history" and not got["traffic"].get("by")
+    assert got["traffic"]["series"]         # this server's part stays
+
+
+def test_an_answer_that_is_too_long_is_this_question_alone(busy, monkeypatch):
+    def read(ctx, body):
+        return {"x": "ab" * 4_500_000
+                if ctx.cfg.display_name == "BRAVO" else ""}
+    both_get(busy, Question("huge", read, lambda c, b, p: {"n": len(p)}))
+    got = whole(busy.a, "huge", {}, "missing")["both"]
+    assert (got["code"], got["why"]) == ("much", answer.TOO_MUCH)
+    other = busy.a.app.state.both.other
+    assert not other.again_in() and not other._tries
+    whole(busy.a, "feed", {"limit": 20})
+
+
+def test_one_break_is_one_failure(busy, line):
+    """The first page asks for six things at once. The other dashboard
+    restarts, and it was left alone for five minutes."""
+    other = busy.a.app.state.both.other
+    whole(busy.a, "feed", {"limit": 20})
+    line.off, line.wait = True, 0
+    asks = [("first", {}), ("feed", {"limit": 21}), ("traffic", {"hours": 6}),
+            ("side", {"what": "ping", "hours": 6}),
+            ("side", {"what": "net", "hours": 6}),
+            ("side", {"what": "status"})]
+    at_once = threading.Barrier(len(asks))
+    real = other._send
+
+    def send(*a, **k):
+        with contextlib.suppress(threading.BrokenBarrierError):
+            at_once.wait(1)
+        return real(*a, **k)
+    other._send = send
+    with concurrent.futures.ThreadPoolExecutor(6) as ex:
+        list(ex.map(lambda q: whole(busy.a, *q, "missing"), asks))
+    assert other._tries <= 2 and other.again_in() <= 15
+
+
+def test_an_update_that_is_over_is_not_told_for_ever(busy, line, monkeypatch):
+    other, answers = busy.a.app.state.both.other, busy.b.app.state.answers
+    monkeypatch.setattr(answers, "_updating", (time.time() + 9e9, True))
+    whole(busy.a, "feed", {"limit": 20})
+    assert the_pair(busy.a)["how"]["updating"]
+    # Nobody looks at both any more; its version is asked for now and then.
+    monkeypatch.setattr(answers, "_updating", (time.time() + 9e9, False))
+    other.learn()
+    assert not the_pair(busy.a)["how"]["updating"]
+    other.me["updating"] = True
+    other._me_at = time.monotonic() - ask.UPDATING_S - 1
+    line.off = True
+    time.sleep(2.1)
+    assert whole(busy.a, "feed", {"limit": 23}, "missing")["both"][
+        "code"] == "off"
+
+
+def test_a_clock_that_is_set_is_noticed_at_once(busy, monkeypatch):
+    other, answers = busy.a.app.state.both.other, busy.b.app.state.answers
+    for _ in range(4):
+        other.rights("operator", "admin", fresh=True)
+    assert other.ahead == 0
+    real = answers.me
+
+    def me():
+        """Slower than the last ones: of those the quickest was believed."""
+        time.sleep(0.2)
+        return {**real(), "now": time.time() + 300}
+    monkeypatch.setattr(answers, "me", me)
+    other.rights("operator", "admin", fresh=True)
+    assert other.ahead == 300
+
+
+def test_five_long_ones_do_not_keep_the_short_ones_waiting(busy):
+    """Nor are they given up because the right to ask could not be looked
+    at again."""
+    free = threading.Event()
+
+    def read(ctx, body):
+        while ctx.cfg.display_name == "BRAVO" and not free.is_set():
+            ctx.turn.check()
+            time.sleep(0.02)
+        return {"n": body["n"]}
+    both_get(busy, Question("slow", read, lambda c, b, parts: {
+        "n": len(parts)}, lane=HEAVY, fresh=60))
+    for n in range(5):
+        once(busy.a, "slow", {"n": n})
+    other = busy.a.app.state.both.other
+    other._rights.clear()
+    began = time.monotonic()
+    whole(busy.a, "feed", {"limit": 24})
+    assert time.monotonic() - began < 4
+    free.set()
+    for n in range(5):
+        whole(busy.a, "slow", {"n": n})

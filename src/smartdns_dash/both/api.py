@@ -13,6 +13,7 @@ the account once more (answer.py).
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -21,6 +22,7 @@ from fastapi.responses import StreamingResponse
 
 from .. import i18n
 from ..activity.search import BadQuery
+from ..activity.store import day_of
 from ..bodylimit import body_of
 from ..config import Config
 from ..i18n import M
@@ -107,12 +109,21 @@ def register(app: FastAPI, cfg: Config, state: AppState, guards: Guards,
         user, ip = guards.actor(sess, request)
         return q, wanted, body, Who(role, user, sess.get("jti", ""), ip)
 
+    said_today: set[tuple[str, str, str]] = set()
+
     async def note(q: Question, wanted: dict, body: dict, who: Who) -> None:
         """In the audit log what is in it for this server alone: once for a
         search, and not each time that its page asks how far it is."""
         if q.says is None or body.get("wait") is True and both.waits(
                 q, wanted, who):
             return
+        if q.daily:
+            it = (who.page, q.name, day_of(time.time()))
+            if it in said_today:
+                return
+            said_today.difference_update(
+                [x for x in said_today if x[2] != it[2]])
+            said_today.add(it)
         ctx = both.ctx(who, False)
         action, what = await asyncio.to_thread(q.says, ctx, wanted)
         await asyncio.to_thread(

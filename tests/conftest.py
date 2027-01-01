@@ -429,6 +429,7 @@ def no_waiting(monkeypatch):
     monkeypatch.setattr(turns, "LOOK_S", 0.05)
     monkeypatch.setattr(turns, "ANSWER_S", 60)
     monkeypatch.setattr(turns.Turns, "dns", lambda self: (True, None))
+    monkeypatch.setattr(turns.Turns, "stopped", lambda self: "")
     monkeypatch.setattr(turns, "answers_here", lambda host: True)
 
 

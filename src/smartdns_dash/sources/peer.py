@@ -291,6 +291,11 @@ trap 'rm -f "$TMP" "$KEPT" "$HALF"' EXIT
 # The old list again. Never written over the live one: a full disk would cut
 # it short.
 put_back() {
+  # Edited by hand meanwhile: that is not lost (domains._keep_edit).
+  if [ "$(sum "$DOMAINS")" != "$NEW" ]; then
+    if cp -p "$DOMAINS" "$BAK.edited" 2>/dev/null
+    then say "EDITED=$(basename "$BAK").edited"; else say "EDITED="; fi
+  fi
   { [ -e "$KEPT" ] && mv -f "$KEPT" "$DOMAINS"; } || {
       cp -p "$BAK" "$TMP" && [ "$(sum "$TMP")" = "$OLD" ] \
       && { sync "$TMP" 2>/dev/null || true; } && mv -f "$TMP" "$DOMAINS"; }
@@ -477,5 +482,7 @@ def apply_remote(host: str, user: str, port: int, key: str, timeout: int,
     else:
         result["error"] = ((err[-1] if err
                             else f"ssh exited {proc.returncode}") + hint)
+    if "EDITED" in said:
+        result["error"] = i18n.edit_kept(result["error"], said["EDITED"])
     return result
 

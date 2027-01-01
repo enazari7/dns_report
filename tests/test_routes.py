@@ -406,6 +406,7 @@ READS_FIELDS = {
     "/api/settings/telegram/how": {
         "lang": TEXT, "zone": TEXT, "link": TEXT, "quiet": (dict,),
         "grades": (dict,)},
+    "/api/offers/decline": {"what": TEXT},
     "/api/settings/neighbour/set": {"host": TEXT, "port": (int, str),
                                     "name": TEXT},
     **{f"/api/settings/{what}": {}

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import re
 import subprocess
+import threading
 import time
 import types
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -1064,3 +1066,52 @@ def test_a_lookup_without_an_answer_does_not_say_where_the_name_goes(
     said, = client.get("/api/lookup", params={
         **ask, "resolver": "192.0.2.53"}).json()["warnings"]
     assert said["en"].startswith("The resolver did not answer")
+
+
+# --------------------------------------------------------------------------
+# 1.20.1: what is dear
+# --------------------------------------------------------------------------
+
+def test_a_long_word_is_looked_through_once():
+    from smartdns_dash import viewer
+    began = time.process_time()
+    viewer._AROUND.sub("x", "a" * 200_000)
+    assert time.process_time() - began < 1
+    assert viewer._AROUND.sub("x", "root@\ue000:22 and [\ue000]") == (
+        "x and x")
+
+
+def test_only_a_list_may_be_long(client):
+    big = "x" * (2 * 1024 * 1024)
+    assert client.post("/api/probe", headers=client.h,
+                       json={"domain": big}).status_code == 413
+    # And it may not be made of millions of little pieces.
+    raw = b'{"text":"a.example","x":[' + b"{}," * 1_000_000 + b"1]}"
+    assert client.post("/api/peer/paste", content=raw,
+                       headers=client.h).status_code == 413
+
+
+def test_who_waits_for_a_dead_resolver_keeps_nobody_else_waiting(
+        client, monkeypatch):
+    from smartdns_dash.sources import dnsdist as dd
+    free = threading.Event()
+
+    def dig(name, server, qtype="A", timeout=4.0):
+        free.wait(20)
+        return {"error": {"en": "timed out", "fa": "x"}, "server": server,
+                "qtype": qtype, "answers": []}
+    monkeypatch.setattr(dd, "dig", dig)
+
+    def ask(n):
+        return client.get(f"/api/lookup?name=n{n}.example.com").status_code
+    with ThreadPoolExecutor(5) as ex:
+        jobs = [ex.submit(ask, n) for n in range(5)]
+        until = time.monotonic() + 10
+        while sum(j.done() for j in jobs) < 2 and time.monotonic() < until:
+            time.sleep(0.02)
+        early = [j.result() for j in jobs if j.done()]
+        free.set()
+        codes = [j.result() for j in jobs]
+    assert early == [429, 429]
+    assert sorted(codes) == [200, 200, 200, 429, 429]
+    assert ask(9) == 200                # and they are given back

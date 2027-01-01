@@ -365,6 +365,7 @@ class Store:
         self.path = path
         self.retention_days = max(1, int(retention_days))
         self.enabled = bool(enabled) and bool(path)
+        self._missed = threading.local()
         self.audits = 0         # written since the start: something was done
         # What does not work: (times in a row, until when that is news
         # (monotonic), why).
@@ -404,12 +405,18 @@ class Store:
 
     def _fails(self, what: str, why: object,
                kept: float = FAILED_KEPT_S) -> None:
+        self._missed.n = self.unread() + 1
         now = time.monotonic()
         n, until, _ = self._failed.get(what, (0, now, ""))
         n = n + 1 if now < until else 1
         self._failed[what] = (n, now + kept, str(why))
         if n == 1:
             print(f"history: {what}: {why}", flush=True)
+
+    def unread(self) -> int:
+        """How often this thread got nothing where there may be something:
+        what it adds up meanwhile is not all."""
+        return getattr(self._missed, "n", 0)
 
     def _works(self, what: str) -> None:
         self._failed.pop(what, None)
@@ -546,6 +553,8 @@ class Store:
                strict: bool = False) -> list[dict]:
         """`strict`: Unreadable, where else nothing is what was found."""
         if not self.enabled or self._conn is None:
+            if self._broken:
+                self._missed.n = self.unread() + 1
             if strict:
                 raise Unreadable
             return []
@@ -786,11 +795,14 @@ class Store:
                            (json.dumps(parts, ensure_ascii=False), ev["id"]))
 
     def close_event(self, fingerprint: str, now: float | None = None,
-                    tell: bool = True) -> bool:
+                    tell: bool = True, words: dict | None = None) -> bool:
         """Mark a condition as no longer true. Returns True if one was open.
-        Without `tell`, nobody is told that it ended."""
+        Without `tell`, nobody is told that it ended. `words`: what it says
+        from now on."""
         now = now or time.time()
         to = {"resolved_at": now}
+        if words:
+            to.update(detail_en=words["en"], detail_fa=words["fa"])
         if not tell:
             to["resolved_notified_at"] = now
         done = [self._change(ev["id"], **to)
@@ -1962,6 +1974,7 @@ class NullStore(Store):
         self.path = ""
         self.retention_days = 0
         self.enabled = False
+        self._missed = threading.local()
         self.audits = 0
         self._failed = {}
         self._lock = threading.Lock()

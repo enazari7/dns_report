@@ -30,6 +30,7 @@ from ..i18n import M
 from ..sources import sniproxy_log as slog
 from . import collector, interfaces, search, store, views
 from .capture import CARDS_MAX, TOO_MANY
+from .today import Today
 
 GB = store.GB
 # Until a day has been archived here, an archived day is taken as this share
@@ -451,13 +452,15 @@ def _dicts(got) -> dict[str, dict]:
 class Now:
     """What the Logs place shows before anything is searched: the busiest
     addresses and names of today's file, and the newest rows. Read at most
-    every KEEP_S, and less often if it takes long."""
+    every KEEP_S, and less often if it takes long. One for the process: what
+    it has counted is for the page of both servers (both/), too."""
     KEEP_S = 20
     ROWS = 20
     TOP = 8
 
     def __init__(self, cfg: Config):
         self.cfg = cfg
+        self.counted = Today()
         self._lock = threading.Lock()
         self._got: dict[bool, dict] = {}
         self._until: dict[bool, float] = {}
@@ -500,27 +503,10 @@ class Now:
         except sqlite3.Error:
             return {**out, "warnings": [broken]}, None
         try:
-            if top is None:
-                out["ips"] = [[ip, n] for ip, n, *_ in day.of_each()]
-                out["names"] = day.each_name()
-            else:
-                out["ips"], out["names"] = day.busiest(top)
+            counted = self.counted.look(day, today, now, top, whom)
+            out.update(ips=counted["ips"], names=counted["names"])
+            got = counted.get("by")
             out["rows"] = [search.shown(r) for r in day.newest(self.ROWS)]
-            if whom:
-                by_who, first = views.Shares("n"), store._utc_midnight(today)
-                with whom(first - 2 * 86400, int(now)) as key:
-                    open_ = []
-                    for ip, n, a, b in day.of_each():
-                        if (who := key(ip, a, b)) == views.UNSURE:
-                            open_.append((n, ip))
-                        else:
-                            by_who.add(who, ip, n)
-                    for i, (n, ip) in enumerate(sorted(open_, reverse=True)):
-                        for who, e in ((views.split(
-                                day, today, ip, n, key) if i < views.SPLIT
-                                else {}) or {views.UNSURE: {"n": n}}).items():
-                            by_who.add(who, ip, e["n"])
-                got = by_who
         except store.ERRORS:
             out["warnings"] = [broken]
         finally:

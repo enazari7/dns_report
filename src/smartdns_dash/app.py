@@ -7,6 +7,7 @@ CSRF token and a single-use plan token. Everything else is read-only.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hashlib
 import math
 import os
@@ -14,6 +15,7 @@ import re
 import secrets
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -467,6 +469,8 @@ def create_app(cfg: Config) -> FastAPI:
         (peerapi.PREFIX + "apply", peerapi.MAX_BODY),
         (peerapi.PREFIX + sealed.NAME, sealed.MOST_BODY),
         (peerapi.PREFIX, peerapi.SMALL_BODY),
+        ("/api/peer/paste", bodylimit.TEXT),
+        ("/api/groups/import", bodylimit.TEXT),
         (apiv1.PREFIX, bodylimit.LOGIN)))
 
     async def json_object(request: Request, sess: dict, action: str, /,
@@ -837,6 +841,28 @@ def create_app(cfg: Config) -> FastAPI:
                      upstream_only: bool = False):
         return reads.registry(limit, contains, upstream_only)
 
+    # Whoever does not answer is waited for in threads of their own, a few
+    # for each sign-in: the sign-in and everybody's pages need the others.
+    asking = ThreadPoolExecutor(8, "outside")
+    asks: dict[str, int] = {}
+
+    async def outside(sess: dict, work: Callable, *args):
+        who = sess.get("jti", "")
+        if asks.get(who, 0) >= 3:
+            raise HTTPException(429, i18n.THREE_AT_ONCE)
+        asks[who] = asks.get(who, 0) + 1
+        job = asyncio.get_running_loop().run_in_executor(
+            asking, contextvars.copy_context().run, work, *args)
+
+        def ends(job) -> None:
+            asks[who] -= 1
+            if not asks[who]:
+                del asks[who]
+            if not job.cancelled():
+                job.exception()         # seen, if nobody waits any more
+        job.add_done_callback(ends)     # also if the page has gone meanwhile
+        return await asyncio.shield(job)
+
     # -- probe ---------------------------------------------------------
     @app.post("/api/probe")
     async def api_probe(request: Request,
@@ -869,8 +895,8 @@ def create_app(cfg: Config) -> FastAPI:
         # of the two servers is looked at from the inside for them, and the
         # answer does not say why.
         ro = is_viewer(sess)
-        result = await asyncio.to_thread(
-            probemod.probe, name, resolver, probemod.EXTRA_PORTS,
+        result = await outside(
+            sess, probemod.probe, name, resolver, probemod.EXTRA_PORTS,
             cfg.probe_timeout, {cfg.spoof_ip} if ro else cfg.self_ips(),
             await asyncio.to_thread(seen.servers) if ro else frozenset())
         pf = await asyncio.to_thread(dom.parse, cfg.domains)
@@ -1040,8 +1066,8 @@ def create_app(cfg: Config) -> FastAPI:
         if ro and resolver.strip() and not (
                 await may_name(server, reads.own_resolver())):
             raise HTTPException(403, i18n.LOOKUP_RESOLVER)
-        return await shown(sess, "lookup", await asyncio.to_thread(
-            asked, reads.lookup, target, server, ro))
+        return await shown(sess, "lookup", await outside(
+            sess, asked, reads.lookup, target, server, ro))
 
     @app.get("/api/logs/{which}", response_class=PlainTextResponse)
     async def api_logs(which: str, sess: dict = Depends(require_session),
@@ -1279,26 +1305,21 @@ def create_app(cfg: Config) -> FastAPI:
             raise await refused(request, sess, plan.action, plan.target, 400,
                                 i18n.type_to_confirm(plan.target))
 
-        if busy := state.start_writing():
-            state.plans.put(plan)           # nor should a moment's wait
-            raise await refused(request, sess, plan.action, plan.target, 409,
-                                busy)
+        one = await own_turn(request, sess, plan, plan.action)
         try:
-            result = await asyncio.to_thread(
-                activation.run, plan, cfg.domains, cfg.backup_dir,
-                cfg.update_script, cfg.restart, cfg.generated_proxy,
-                state.which_lists) if activates else await asyncio.to_thread(
-                dom.apply_plan, plan, cfg.domains, cfg.backup_dir,
-                cfg.update_script, cfg.restart, table=cfg.generated_proxy)
+            result = await written_alone(plan, activates)
+            who, ip = actor(sess, request)
+            await asyncio.to_thread(state.record_change, {
+                "action": plan.action, "target": plan.target,
+                "ok": result["ok"], "backup": result.get("backup"),
+                "error": result.get("error"), "by": who,
+            }, result, plan.action, of=plan.undoes)
         finally:
-            state.write_lock.release()
-
-        who, ip = actor(sess, request)
-        await asyncio.to_thread(state.record_change, {
-            "action": plan.action, "target": plan.target,
-            "ok": result["ok"], "backup": result.get("backup"),
-            "error": result.get("error"), "by": who,
-        }, result, plan.action, of=plan.undoes)
+            # Only now: since when its services run is what the other
+            # server asks for next.
+            await asyncio.to_thread(one.over)
+        if one.note:
+            result["not_asked"] = one.note
         await asyncio.to_thread(
             state.store.audit,
             who, plan.action, "applied" if result["ok"] else "failed",
@@ -1312,6 +1333,36 @@ def create_app(cfg: Config) -> FastAPI:
         # Applying to both servers is /api/domains/apply-both, not a flag here.
         state.status_cache = await asyncio.to_thread(state._status_or_why)
         return result
+
+    async def own_turn(request: Request, sess: dict, plan: dom.Plan,
+                       action: str) -> turns.One:
+        """For a change of this server's list alone: the turn and the write
+        lock, or the refusal. The plan stays for another press."""
+        try:
+            one = await asyncio.to_thread(
+                state.turns.for_one, plan.token, plan.names_same)
+        except turns.Stopped as exc:
+            state.plans.put(plan)
+            raise await refused(request, sess, action, plan.target, 409,
+                                exc.msg) from None
+        if busy := state.start_writing(theirs=one.repair):
+            await asyncio.to_thread(one.over)
+            state.plans.put(plan)           # nor should a moment's wait
+            raise await refused(request, sess, action, plan.target, 409,
+                                busy)
+        return one
+
+    async def written_alone(plan: dom.Plan, activates: bool) -> dict:
+        """With the write lock, which it gives back."""
+        try:
+            return await asyncio.to_thread(
+                activation.run, plan, cfg.domains, cfg.backup_dir,
+                cfg.update_script, cfg.restart, cfg.generated_proxy,
+                state.which_lists) if activates else await asyncio.to_thread(
+                dom.apply_plan, plan, cfg.domains, cfg.backup_dir,
+                cfg.update_script, cfg.restart, table=cfg.generated_proxy)
+        finally:
+            state.write_lock.release()
 
     def mirror(plan: dom.Plan, who: str = "") -> tuple[dict, str]:
         """The two writes of apply-both, in a thread, one after the other
@@ -1513,12 +1564,13 @@ def create_app(cfg: Config) -> FastAPI:
             raise await refused(request, sess, action, plan.target, 409,
                                 peer_check["reason"])
 
-        if busy := state.start_writing():
+        if busy := state.start_pair():
             state.plans.put(plan)
             raise await refused(request, sess, action, plan.target, 409, busy)
         who, ip = actor(sess, request)
         state.turns.job.begin("both", plan.names_same and not peer_check.get(
-            "restarts_always"), plan.target, who)
+            "restarts_always"), plan.target, who,
+            (cfg.display_name, cfg.peer_name))
         return await run_pair(lambda: both_written(plan, action, who, ip))
 
     async def both_written(plan: dom.Plan, action: str, who: str, ip: str
@@ -1738,14 +1790,15 @@ def create_app(cfg: Config) -> FastAPI:
         if not link:
             raise await refused(request, sess, action, plan.target, 400,
                                 i18n.SYNC_NEEDS_PAIRING)
-        if busy := state.start_writing():
+        if busy := state.start_pair():
             state.plans.put(plan)
             raise await refused(request, sess, action, plan.target, 409, busy)
         who, ip = actor(sess, request)
         asked = (await asyncio.to_thread(state.check_peer)
                  if plan.names_same and plan.direction == "push" else {})
         state.turns.job.begin(plan.direction, plan.names_same and not
-                              asked.get("restarts_always"), plan.target, who)
+                              asked.get("restarts_always"), plan.target, who,
+                              (cfg.display_name, cfg.peer_name))
         return await run_pair(lambda: made_same(plan, link, action, who, ip))
 
     async def made_same(plan: dom.Plan, link: peerapi.Link, action: str,
@@ -1859,24 +1912,26 @@ def create_app(cfg: Config) -> FastAPI:
             state.plans.put(plan)
             raise await refused(request, sess, "restore", plan.target, 400,
                                 i18n.type_to_confirm(plan.target))
-        if busy := state.start_writing():
-            state.plans.put(plan)
-            raise await refused(request, sess, "restore", plan.target, 409,
-                                busy)
-        try:
-            result = await asyncio.to_thread(
-                dom.apply_restore_plan, plan, cfg.domains, cfg.backup_dir,
-                cfg.update_script, cfg.restart, table=cfg.generated_proxy)
-        finally:
-            state.write_lock.release()
+        one = await own_turn(request, sess, plan, "restore")
         who, ip = actor(sess, request)
-        outcome = ("applied" if result["ok"]
-                   else "failed" if result["steps"] else "refused")
-        if outcome != "refused":
-            await asyncio.to_thread(state.record_change, {
-                "action": "restore", "target": plan.target,
-                "ok": result["ok"], "error": result.get("error"),
-                "by": who, "backup": result.get("backup")}, result)
+        try:
+            try:
+                result = await asyncio.to_thread(
+                    dom.apply_restore_plan, plan, cfg.domains, cfg.backup_dir,
+                    cfg.update_script, cfg.restart, table=cfg.generated_proxy)
+            finally:
+                state.write_lock.release()
+            outcome = ("applied" if result["ok"]
+                       else "failed" if result["steps"] else "refused")
+            if outcome != "refused":
+                await asyncio.to_thread(state.record_change, {
+                    "action": "restore", "target": plan.target,
+                    "ok": result["ok"], "error": result.get("error"),
+                    "by": who, "backup": result.get("backup")}, result)
+        finally:
+            await asyncio.to_thread(one.over)
+        if one.note:
+            result["not_asked"] = one.note
         await asyncio.to_thread(
             state.store.audit, who, "restore", outcome, plan.target,
             actor_ip=ip, detail=what_came(result)[:2000],

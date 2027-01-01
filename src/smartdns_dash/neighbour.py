@@ -229,6 +229,18 @@ class Neighbour:
                                 "همسایه‌ای تنظیم نشده است.")
         return rec
 
+    def offer(self) -> dict | None:
+        """The other server of the pair as the neighbour, as far as it is
+        known since the pairing; `why` if it cannot be taken like that. None:
+        there is nothing to offer."""
+        cfg = self.cfg
+        if not peerapi.paired(cfg) or self.current():
+            return None
+        try:
+            return check(cfg.peer_host, cfg.peer_port, cfg.peer_name, cfg)
+        except SettingsError as exc:
+            return {"name": cfg.peer_name, "why": exc.msg}
+
     def talks(self) -> bool:
         """Only where somebody has asked for one of the two."""
         return peerapi.paired(self.cfg) and (
@@ -371,8 +383,12 @@ class Neighbour:
             if other is None:
                 if self.talks() and time.monotonic() - self._began < STALE_S:
                     unsure.add("neighbour:way")
-            elif other["down"] and now - self.heard <= STALE_S \
-                    and self._may_say(now):
+            elif other["down"] and (now - self.heard > STALE_S
+                                    or now - self._down_at < SURE_S):
+                # It has gone silent, or this dashboard is not sure yet,
+                # after a start: neither says that it is over.
+                unsure.add("neighbour:way")
+            elif other["down"] and self._may_say(now):
                 name = self.cfg.peer_name
                 out.append(Finding(
                     fingerprint="neighbour:way", kind="network",

@@ -120,6 +120,8 @@ class Question:
         lambda ctx, body: None)
     # For the audit log of both: (action, what). None: it is not written.
     says: Callable[[Ctx, dict], tuple[str, str]] | None = None
+    # The page asks again by itself: written once a day for each sign-in.
+    daily: bool = False
     # viewer.py's name for the texts in it, if who may come in can be there.
     seen: str = ""
     # It comes as a file: (its name, its text a bit at a time).
@@ -165,6 +167,8 @@ def lesser(one: str, other: str) -> str | None:
     return next((r for r, sees in _SEES.items() if sees == both), None)
 
 
+NO_HISTORY = M("Its history cannot be read at the moment.",
+               "تاریخچه‌اش الان خوانده نمی‌شود.")
 NOT_WHOLE = M("Its answer did not arrive whole.", "جوابش کامل نرسید.")
 BUSY = M("It has too much to do already. It is asked again in a moment.",
          "همین حالا کار زیادی دارد. چند لحظهٔ دیگر دوباره پرسیده می‌شود.")

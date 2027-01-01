@@ -169,13 +169,16 @@ def _connect(host: str, port: int, https: bool, until: float
         raise Failed(f"The name {host} is not found.",
                      f"نام {host} پیدا نشد.") from None
     own, why, last = _own(), "", None
-    for addr in dict.fromkeys(found):
+    them = list(dict.fromkeys(found))
+    for n, addr in enumerate(them):
         if no := why_not(addr, https, own):
             why = why or no
             continue
         try:
             if (left := until - time.monotonic()) <= 0:
                 raise TimeoutError("timed out")
+            if ":" in addr and any("." in a for a in them[n + 1:]):
+                left /= 2       # IPv6 may be set up, and go nowhere
             return socket.create_connection((addr, port), left)
         except OSError as exc:
             last = exc

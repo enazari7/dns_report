@@ -16,6 +16,7 @@ const LOGS = { html: ['activity.html', '_logs.html'], js: 'logs.js' };
 const read = (dir, names) => names.map((f) => readFileSync(`${dir}/${f}`, 'utf8')).join('\n');
 const list = (dir, ext) => readdirSync(dir).filter((f) => f.endsWith(ext));
 
+const twice = [];
 function catalog(file) {
   const js = readFileSync(`${S}/${file}`, 'utf8');
   const start = js.indexOf('const STR = {');
@@ -25,6 +26,12 @@ function catalog(file) {
   if (start < 0 || end < 0) {
     console.error(`could not locate the STR catalog in ${file}`);
     process.exit(1);
+  }
+  // Of two with one name the last one counts, for both places.
+  const seen = new Set();
+  for (const [, key] of js.slice(start, end).matchAll(/^\s*'([^'\n]+)':\s/gm)) {
+    if (seen.has(key)) twice.push(`${file}: ${key} is there twice`);
+    seen.add(key);
   }
   // Evaluate just the catalog literal.
   return eval('(' + js.slice(start + 'const STR = '.length, end + 2) + ')');
@@ -58,11 +65,13 @@ function check(name, STR, html, scripts) {
   return problems.map((p) => `${name}: ${p}`);
 }
 
+const catalogs = { app: catalog('app.js'), logs: catalog(LOGS.js) };
 const problems = [
-  ...check('dashboard', catalog('app.js'),
+  ...twice,
+  ...check('dashboard', catalogs.app,
     read(T, list(T, '.html').filter((f) => !LOGS.html.includes(f))),
     read(S, list(S, '.js').filter((f) => f !== LOGS.js))),
-  ...check('logs', catalog(LOGS.js), read(T, LOGS.html), read(S, [LOGS.js])),
+  ...check('logs', catalogs.logs, read(T, LOGS.html), read(S, [LOGS.js])),
 ];
 
 if (problems.length) {

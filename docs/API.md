@@ -447,6 +447,12 @@ does not start, the others that run are left alone, and it is not tried again.
 - A changed file since the preview is refused.
 - A failed update script restores the backup automatically.
 - `409` if another change is already running, or an update of the dashboard.
+- On a server that is paired (since 1.20.1) a change that restarts something takes the same turn as
+  `apply-both`: `409` while the other server changes its list, within three minutes after
+  a restart there (the reason says how many seconds are left), and, the first time it is asked for, when the other server
+  does not answer DNS or one of its services is down. The same change asked for again goes ahead. If the
+  other dashboard cannot be reached, nothing is held up, and `not_asked` says so. Nothing is held up either
+  when DNS does not work here: the change may be the repair.
 
 ### `POST /api/domains/apply-both` — operator, CSRF
 
@@ -1352,6 +1358,8 @@ restart first, so that nothing comes in unseen.
 | POST | `/api/settings/telegram/test` | operator, CSRF | One message to every place that is set, or with `{"row": "games"}` to that of one kind (since 1.19.0). The same as the `GET`, and `tested: [{groups, default, critical, chat, topic, ok, why, moved}]` |
 | POST | `/api/settings/telegram/remove` | operator, CSRF | The bot and the group are forgotten; the grades stay |
 | GET | `/api/settings/neighbour` | operator | The server beside this one (since 1.18.0): `{set, host, port, name, state, by, ok_at, every_s, paired, talks, peer, peer_host, peer_port, older, error, way, heard, other: {down, tells}, same_exit}`. `state`: `ok`, `unsure`, `down` or null |
+| GET | `/api/offers` | operator | What a pair has not set up yet (since 1.20.1): `{neighbour: {host, port, name} or null, alerts: true or false}`; `alerts`: nothing is sent anywhere |
+| POST | `/api/offers/decline` | operator, CSRF | `{"what": "neighbour"}` or `"alerts"`: not offered any more, until the two are paired anew |
 | POST | `/api/settings/neighbour/set` | operator, CSRF | `{"host", "port", "name"}`: a private address. Returns the same as the `GET` |
 | POST | `/api/settings/neighbour/test` | operator, CSRF | Asks it now: the same as the `GET`, and `tested: {ping, web, told, why}` |
 | POST | `/api/settings/neighbour/remove` | operator, CSRF | It is not asked any more |

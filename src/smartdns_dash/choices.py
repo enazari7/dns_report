@@ -11,7 +11,8 @@ choices.json, beside config.ini and root's alone:
 * what the groups of the domain list are: their kind, name, platforms and
   which are important, and names that are a download or play (groupinfo.py);
 * the names that were suggested for the list and do not belong there;
-* which games are tested through this server (gametests.py).
+* which games are tested through this server (gametests.py);
+* what was offered after the pairing and is not wanted.
 
 A change counts at once, in this process and in every other one. A dashboard
 before 1.15.0 does not read the file, and leaves it where it is; 1.15.0 keeps
@@ -32,6 +33,7 @@ from .sources import domains as dom
 MOST = 200                      # names: more is not "a few that always fail"
 MOST_NOT = 2000                 # names that are not missing
 KINDS = groupinfo.FIXED
+OFFERS = ("neighbour", "alerts")
 Refused = groupinfo.Refused
 
 
@@ -42,7 +44,7 @@ def path_of(config_path: str) -> str:
 
 def _empty() -> dict:
     return {"version": 1, "hidden": {}, "support_export": True,
-            "known": {}, "not_missing": {}, "tests": {},
+            "known": {}, "not_missing": {}, "tests": {}, "declined": {},
             **groupinfo.empty()}
 
 
@@ -70,6 +72,9 @@ def _check(data: dict) -> None:
                 _said(it) and isinstance(it["group"], str)
                 and it["slot"] in range(gametests.MOST)):
             raise ValueError("a test of a game in it is not one")
+    if not all(what in OFFERS and _said(it)
+               for what, it in data["declined"].items()):
+        raise ValueError("an offer in it that is declined is not one")
     groupinfo.check(data)
 
 
@@ -215,6 +220,19 @@ class Choices:
                               "چنین آزمایشی نیست.")
         return gametests.Test(key, it["slot"], it["label"], it["name"],
                               it["port"], it["kind"], it["group"])
+
+    def declined(self, what: str, since: float = 0) -> bool:
+        """Did somebody say no to it, after `since`?"""
+        it = self.file.get()["declined"].get(what)
+        return it is not None and it["at"] >= since
+
+    def decline(self, what: str, by: str) -> str:
+        if what not in OFFERS:
+            raise Refused("Nothing of that name is offered.",
+                          "چنین پیشنهادی نیست.")
+        with self.file.changing() as d:
+            d["declined"][what] = {"by": by, "at": time.time()}
+        return what
 
     def support_export(self) -> bool:
         return self.file.get()["support_export"]

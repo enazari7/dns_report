@@ -24,6 +24,7 @@ from .alertrules import OFTEN, zone_of
 from .i18n import M
 
 MOST_LINES, MOST_PAST = 25, 10
+MOST_TEXT = 4096                # Telegram's own, for one message
 RED, AMBER, OVER, NEXT = "🔴", "🟠", "✅", "➡️"
 
 CRITICAL_, WARNING_, OVER_ = (M("Critical", "بحرانی"), M("Warning", "هشدار"),
@@ -229,8 +230,18 @@ def _whole(w: _Words, icon: str, word: str, lines: list[str]) -> str:
     out = [f"{icon} {isolated(name) if w.fa else name} · {word}", *lines]
     # A line that begins with a Latin name would run left to right.
     out = [(i18n.RLM if w.fa else "") + line for line in out]
-    return "\n".join([*out, *([w.who.link] if w.who.link else []),
-                      tag(w.who.name)])
+    end = [*([w.who.link] if w.who.link else []), tag(w.who.name)]
+    # Longer, and Telegram refuses it. It counts as UTF-16 does.
+    if _long([*out, *end]) > MOST_TEXT:
+        while len(out) > 1 and _long([*out, "…", *end]) > MOST_TEXT:
+            out.pop()
+        out.append("…")
+    # Half a character, from a name in a file, cannot be sent at all.
+    return "\n".join([*out, *end]).encode("utf-8", "replace").decode()
+
+
+def _long(lines: list[str]) -> int:
+    return len("\n".join(lines).encode("utf-16-le", "replace")) // 2
 
 
 def trial(who: Who, groups: list[i18n.Msg], default: bool, critical: bool,

@@ -2173,6 +2173,71 @@ def test_pairing_opens_ufw_for_the_other_server_on_both(two):
 
 
 # --------------------------------------------------------------------------
+# what a pair does not have yet (1.20.1)
+# --------------------------------------------------------------------------
+
+def _offers(side):
+    r = side.client.get("/api/offers")
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _said(side, path, **body):
+    r = side.client.post(path, headers=side.h, json=body)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_nothing_is_offered_without_a_pair(two):
+    assert _offers(two.a) == {"neighbour": None, "alerts": False}
+
+
+def test_the_neighbour_is_offered_after_the_pairing(paired):
+    """With what the pairing knows, so that one click is enough."""
+    a = paired.a
+    a.state.cfg.peer_host = "10.20.0.2"
+    got = _offers(a)
+    assert got["alerts"] is True
+    assert got["neighbour"] == {"host": "10.20.0.2",
+                                "port": a.state.cfg.peer_port,
+                                "name": "BRAVO"}
+    _said(a, "/api/settings/neighbour/set", **got["neighbour"])
+    assert a.state.neighbour.current() == got["neighbour"]
+    assert _offers(a)["neighbour"] is None
+    # Whoever takes it away again is not asked to take it back.
+    _said(a, "/api/settings/neighbour/remove")
+    assert _offers(a)["neighbour"] is None
+
+
+def test_an_address_that_is_not_private_is_no_click(paired):
+    got = _offers(paired.a)["neighbour"]
+    assert got["name"] == "BRAVO" and "private" in got["why"]["en"]
+    assert "host" not in got
+
+
+def test_an_offer_that_is_declined_stays_away(paired):
+    a = paired.a
+    a.state.cfg.peer_host = "10.20.0.2"
+    assert _said(a, "/api/offers/decline", what="alerts")["alerts"] is False
+    assert _offers(a)["neighbour"]
+    _said(a, "/api/offers/decline", what="neighbour")
+    assert _offers(a) == {"neighbour": None, "alerts": False}
+    assert [e["target"] for e in _audit(a)
+            if e["action"] == "offer:decline"] == ["neighbour", "alerts"]
+    # Paired anew is another pairing, with another server perhaps.
+    a.state.cfg.peer_paired_at = str(int(time.time()) + 5)
+    assert _offers(a)["neighbour"] and _offers(a)["alerts"]
+    r = a.client.post("/api/offers/decline", headers=a.h,
+                      json={"what": "money"})
+    assert r.status_code == 400
+
+
+def test_whoever_is_told_is_not_offered_to_be_told(paired):
+    paired.a.state.webhook.current = lambda: {"url": "set"}
+    assert _offers(paired.a)["alerts"] is False
+
+
+# --------------------------------------------------------------------------
 # how the way out of each is (1.18.0)
 # --------------------------------------------------------------------------
 

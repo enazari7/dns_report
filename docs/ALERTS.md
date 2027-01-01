@@ -191,7 +191,10 @@ services, games, destinations and servers, and what looks like a number of a per
 - **Coming and going:** something that is there for the third time within an hour is one
   message, with the number of times.
 - **Planned work** (`quiet begin`) holds alerts back as before.
-- After a restart or an update nothing is sent again that was sent before.
+- After a restart or an update nothing is sent again that was sent before. A new bot or group is not told what was told already,
+  and a clock that is set back holds nothing up.
+- **Both servers have the same trouble:** two messages, one from each, with its own name. They can begin and end at different times,
+  and one server must not depend on the other to be heard. The one exception is the tunnel of a pair (below).
 - At most 5 calls a minute from each server, so that four of them stay within what Telegram
   allows for one group (about 20), and it waits as long as Telegram asks.
 
@@ -221,7 +224,7 @@ middle, it is sent again: a double is better than an alert that nobody got.
 The server that stands beside this one, in **Settings → The other server → Neighbour** or with
 `api neighbour set 10.20.0.2 9443 --name DNS-02`. Every 60 seconds it gets one ping over the
 private network; if that is not answered, its dashboard is asked (`/healthz`). After 3 failures in a row:
-"DNS-02 does not answer".
+"DNS-02 does not answer". For a pair without a neighbour, the first page and the card offer the other server as one, in one click.
 
 This tells that the neighbour is off or cut from the private network. **It does not tell that
 its tunnel is down**: a server without a tunnel still answers inside. For that the two

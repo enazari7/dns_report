@@ -222,19 +222,25 @@ def slot_counts(path: str) -> dict[str, list[int]] | None:
     except sqlite3.Error:
         return None
     try:
-        size = db.execute("SELECT v FROM meta WHERE k = 'slot_minutes'"
-                          ).fetchone()
-        got = db.execute("SELECT v FROM meta WHERE k = 'slot_counts'"
-                         ).fetchone()
-        if got is None or size is None or int(size[0]) * 60 != SLOT_S:
-            return None
-        have = json.loads(got[0])
-        return {k: [int(x) for x in (have.get(k) or [0] * SLOTS)]
-                for k in COUNTS}
-    except (sqlite3.Error, ValueError, TypeError):
+        return slots_in(db)
+    except sqlite3.Error:
         return None
     finally:
         db.close()
+
+
+def slots_in(db: sqlite3.Connection) -> dict[str, list[int]] | None:
+    """The same of an open one."""
+    got = dict(db.execute("SELECT k, v FROM meta WHERE k IN ('slot_minutes', "
+                          "'slot_counts')"))
+    try:
+        if int(got["slot_minutes"]) * 60 != SLOT_S:
+            return None
+        have = json.loads(got["slot_counts"])
+        return {k: [int(x) for x in (have.get(k) or [0] * SLOTS)]
+                for k in COUNTS}
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return None
 
 
 def active_in(path: str, mask: int) -> tuple[set[str], set[str]]:
@@ -1383,6 +1389,9 @@ class HotDay:
     """One hot day, read only."""
 
     def __init__(self, path: str, day: str):
+        # Which file it is: another one may come in its place (_set_aside).
+        st = os.stat(path) if os.path.exists(path) else None
+        self.file = (path, st and (st.st_dev, st.st_ino))
         self.db = open_day(path, write=False)
         self.base_hour = _utc_midnight(day) // 3600
         self._names: dict[int, str] = {}
@@ -1543,50 +1552,6 @@ class HotDay:
                     yield _row("conn", ts, ip, (wanted[nid] if wanted else
                                                 self.name(nid)) if nid
                                else "", down, up, dur, result)
-
-    def busiest(self, n: int) -> tuple[list[dict], list[dict]]:
-        """(addresses, names) with the most rows of the day."""
-        ips = [{"ip": self._ip(i), "n": c}
-               for i, c in self.db.execute(
-                   "SELECT ip, sum(n) FROM seen GROUP BY ip "
-                   "ORDER BY 2 DESC LIMIT ?", (n,))]
-        names = [{"name": self.name(i), "n": c, "ips": k,
-                  "failed": bool(bad)}
-                 for i, c, k, bad in self.db.execute(
-                     "SELECT name, sum(n), count(*), max(hours & ?) FROM "
-                     "seen GROUP BY name ORDER BY 2 DESC LIMIT ?",
-                     (SEEN_FAILED, n))]
-        return ips, names
-
-    def each_name(self) -> list[tuple[str, int]]:
-        """(name, its rows of the day) of all of them."""
-        return self.db.execute(
-            "SELECT coalesce(w.name, '?'), s.n FROM (SELECT name, sum(n) n "
-            "FROM seen GROUP BY name) s LEFT JOIN name w ON w.id = s.name"
-            ).fetchall()
-
-    def of_each(self) -> list[tuple[str, int, int, int]]:
-        """(address, its rows of the day, from when, to when) of all of them,
-        to the half hour."""
-        first = self.base_hour * 3600
-        slots = dict(self.db.execute("SELECT ip, slots FROM active"))
-        # Those are of the ends of connections, and these of the beginnings.
-        began = {i: h.bit_length() - 1 for i, h in self.db.execute(
-            "SELECT ip, min(hours & ?1 & -(hours & ?1)) FROM seen WHERE "
-            "hours & ?1 GROUP BY ip", (HOURS,))}
-        back = dict(self.db.execute(
-            "SELECT ip, max(back) FROM seen_before GROUP BY ip")
-            ) if self.before else {}
-        out = []
-        for i, n in self.db.execute("SELECT ip, sum(n) FROM seen GROUP BY ip"):
-            m = slots.get(i) or (1 << SLOTS) - 1
-            a = first + min(((m & -m).bit_length() - 1) * SLOT_S,
-                            began.get(i, 24) * 3600)
-            if i in back:           # some of it began on a day before
-                a = first - 86400 * back[i]
-            out.append((self._ip(i), n, a,
-                        first + m.bit_length() * SLOT_S - 1))
-        return out
 
     def newest(self, n: int) -> list[dict]:
         """The last `n` rows by the time they show: a DNS row its minute, a

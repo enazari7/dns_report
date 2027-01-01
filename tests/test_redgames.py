@@ -119,3 +119,68 @@ def test_it_stays_on_the_dashboard(state):
     server's health are as before."""
     from smartdns_dash import health
     assert redgames.RED in alerts.UNTOLD & alerts.HERE_ONLY & health.NOT_OURS
+
+
+def test_one_users_trouble_is_no_alarm_after_a_start(cfg):
+    """The end of the log is all that is known of who fails."""
+    now = time.time()
+
+    def rows(n, at):
+        return [{"ts": at, "sni": "gs.clashofclans.com", "unused": False,
+                 "client_ip": "198.51.100.20", "problem": True,
+                 "origin": "NONE", "tx": 0, "rx": 0, "bytes_tx": 0,
+                 "bytes_rx": 0, "seconds": 0.1, "upstream": "",
+                 "group": "clash"} for _ in range(n)]
+    s = AppState(cfg)
+    s.store.add_traffic(rows(60, now - 400) + rows(4, now - 20))
+    s.store.close()
+    s = AppState(cfg)
+    s.regroup()
+    s.window.seed(rows(4, now - 20))
+    for _ in range(2):
+        s.red_games._next = 0
+        s.red_games.look()
+    got = s.red_games.findings()
+    s.store.close()
+    assert not got
+
+
+def test_a_game_that_nobody_tries_any_more_is_not_over(state):
+    r = state.red_games
+    for _ in range(2):
+        r.take([tile("codm")], {"codm"})
+    few = {**tile("codm", "few"), "conns": 10, "problems": 10}
+    for _ in range(5):
+        r.take([few, tile("clash", "few")], {"codm"})
+    f, = r.findings()
+    assert [p["key"] for p in f.parts] == ["codm"]
+    for _ in range(2):
+        r.take([], {"codm"})
+    assert not r.findings()
+
+
+def test_the_first_page_keeps_it_as_long_as_all_fails(state, monkeypatch):
+    few = {**tile("codm", "few"), "conns": 10, "problems": 10}
+    well = {**few, "group": "clash", "problems": 1}
+    monkeypatch.setattr(state.first, "_tiles", lambda *a: [few, well])
+    assert state.first.red_tiles(time.time()) == []
+    assert state.first.red_tiles(time.time(), {"codm", "clash"}) == [few]
+
+
+def test_the_history_says_all_games_of_that_time(state):
+    """One event for all of them: in the end it had only the last one."""
+    r, now = state.red_games, time.time() - 7200
+    for i, groups in enumerate([["codm"]] * 3 + [["codm", "clash"]] * 3
+                               + [["clash"]] * 3 + [[]] * 3):
+        r.take([tile(g) for g in groups], {"codm"})
+        alerts.reconcile(state.store, r.findings(), now=now + 60 * i,
+                         words=state._last_words)
+    ev, = state.store.recent_events(5)
+    assert ev["resolved_at"]
+    for lang in ("en", "fa"):
+        assert "clash" in ev[f"detail_{lang}"] and "codm" in ev[
+            f"detail_{lang}"]
+    for _ in range(2):                  # the next time is another one
+        r.take([tile("clash")], {"codm"})
+    assert r.findings() and not r.last_words(
+        {"fingerprint": redgames.RED, "parts": r.findings()[0].parts})

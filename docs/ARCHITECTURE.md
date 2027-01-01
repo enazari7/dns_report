@@ -238,6 +238,7 @@ src/smartdns_dash/
 │   ├── views.py          what Logs shows: an address, a name, a time
 │   │                     slice, a complaint
 │   ├── overview.py       the place's head: state, disk, days left, problems
+│   ├── today.py          the numbers of the first page of the Logs, each row counted once
 │   ├── reads.py          what can be read of it, as plain functions without
 │   │                     a request: the routes call them
 │   └── control.py        on/off and the settings: one implementation for
@@ -608,6 +609,9 @@ root on the box. Everything below follows from that.
   Nothing is asked while nothing changes, but one short question every ten minutes, and it all runs in
   a thread of its own. The domain list is not in it: that costs a restart, so
   a person presses a button.
+- **Never both DNS at once** (`turns.py`; for a change of one list alone since 1.20.1): whoever writes a list that
+  restarts services has the turn of the pair, and the services of the other one have been up for three minutes. Only what may
+  repair this server is never held up, and a server that cannot be asked holds up nobody.
 - **Both servers in one view** (since 1.20.0, `both/`): the other dashboard is asked at the moment somebody
   looks, and nothing of it is stored. Each question is read in two steps, *read* (the numbers behind an answer, on each server) and
   *join* (today's answer from the numbers of any number of servers). Both sides run the same code, and a page of one server is a join

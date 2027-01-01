@@ -207,6 +207,9 @@ What pairing changes on each server:
 An SSH key between the two is not needed any more:
 [SECURITY.md](../SECURITY.md#removing-the-ssh-key-once-both-are-paired).
 
+A change of one server's list alone restarts its DNS services too. Since 1.20.1 it waits for the other server in the same way:
+not while that one changes its own list, and not within three minutes after a restart there.
+
 ### The same settings on both
 
 Since 1.19.0, with that version or a newer one on both: **Settings > The other server > Same on both

@@ -85,8 +85,15 @@ class SettingsError(Exception):
 def set_ini(text: str, section: str, key: str, value: str) -> str:
     """Replace `key = ...` inside [section] only, preserving comments."""
     out, cur, done, header = [], None, False, None
+    level = -1                  # of the value that is replaced: its rest
     for line in text.split("\n"):
         stripped = line.strip()
+        if stripped and level >= 0:
+            # Further in than its key, as configparser has it.
+            if len(line) - len(line.lstrip()) <= level:
+                level = -1
+            elif not stripped.startswith(("#", ";")):
+                continue
         if stripped.startswith("[") and stripped.endswith("]"):
             cur = stripped[1:-1]
             if cur == section and header is None:
@@ -95,7 +102,7 @@ def set_ini(text: str, section: str, key: str, value: str) -> str:
               and line.split("=", 1)[0].strip().lower() == key.lower()):
             indent = line[:len(line) - len(line.lstrip())]
             out.append(f"{indent}{key} = {value}")
-            done = True
+            done, level = True, len(indent)
             continue
         out.append(line)
     if not done:
@@ -123,7 +130,9 @@ def _read(path: str) -> str:
 
 def _replace(path: str, text: str | bytes) -> None:
     """The file is root-only from its first byte: it holds the hashes. A
-    temporary name of its own, so that two writers never share one."""
+    temporary name of its own, so that two writers never share one. A link
+    stays one: the file it points to is the one to replace."""
+    path = os.path.realpath(path)
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".",
                                prefix=os.path.basename(path) + ".",
                                suffix=".tmp")

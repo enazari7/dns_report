@@ -123,7 +123,7 @@ const lookReady = () => SA_LOOK.parts.every((p) => !p.rows.length || SA_LOOK.how
 function drawLook() {
   const box = $('saLook'), d = SA_LOOK;
   if (!d) { patch(box, ''); return; }
-  if (!d.parts) { patch(box, stateHtml('loading', t('sa.looking', { n: peerWord() }))); return; }
+  if (!d.parts) { patch(box, stateHtml('loading', t('sa.looking', { n: SA.peer }))); return; }
   patchFolds(box, `<div class="sa-choose"><p><strong>${t('sa.choose')}</strong> ${t('sa.chooseHint')}</p>${d.parts.map(lookPart).join('')}
     <div class="btn-line"><button type="button" class="primary" data-sa="go" ${d.busy || !lookReady() ? 'disabled' : ''}>${t('sa.go')}</button>
       <button type="button" data-sa="no" ${d.busy ? 'disabled' : ''}>${t('set.cancel')}</button></div></div>`);
@@ -232,7 +232,7 @@ if ($('saList')) {
   });
   $('saNow').addEventListener('click', async () => {
     $('saNow').disabled = true;
-    sayIn('sa', () => stateHtml('loading', t('sa.syncing', { n: peerWord() })));
+    sayIn('sa', () => stateHtml('loading', t('sa.syncing', { n: SA.peer })));
     try { await sameDo('now', {}, talked); } catch (e) { wrongIn('sa', e); loadSame(); }
     $('saNow').disabled = false;
   });

@@ -130,6 +130,7 @@
   </div>
   <main>
     <section class="panel active" id="tab-overview">
+      {% if role == 'operator' %}<div class="offers" data-offers></div>{% endif %}
       <div class="board">
         <div class="pane p-ping">
           <h2><span data-i18n="pg.title"></span> <span class="meta"><span class="win-now"></span> · <span data-i18n="pg.sub" data-bo-word="pings"></span><span id="pgEveryNote"></span></span> <span class="tag both-of hidden" data-bo-slot="ov-ping"></span></h2>

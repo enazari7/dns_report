@@ -158,7 +158,7 @@ def _events(lists: list[tuple[Part, list[dict]]]) -> list[dict]:
                  "here": p.here}
             mine = {**server(p), **{k: e.get(k) for k in (
                 "id", "started_at", "last_seen", "resolved_at", "severity",
-                "detail", "subject")}}
+                "detail_en", "detail_fa", "parts", "subject")}}
             same = None if p.here else next(
                 (i for i, x in enumerate(out) if i not in taken
                  and x["here"] and x["fingerprint"] == e["fingerprint"]

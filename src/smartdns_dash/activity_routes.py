@@ -30,7 +30,6 @@ from .activity import (
     collector,
     compare,
     control,
-    overview,
     reads,
     search,
     store,
@@ -152,7 +151,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
                     "1.9.0 may miss rows was dismissed for this server")
         return {"ok": True}
 
-    now_view, seen_now = overview.Now(cfg), set()
+    seen_now: set[tuple[str, str]] = set()
 
     @app.get("/api/activity/now")
     async def logs_now(request: Request, sess: dict = Depends(reader)):
@@ -166,7 +165,7 @@ def register(app: FastAPI, cfg: Config, state: AppState,
             await audit(sess, request, "logs:now", "today",
                         "today's busiest addresses and names, and the "
                         "newest rows")
-        return await asyncio.to_thread(lambda: now_view.view(whom(sess)))
+        return await asyncio.to_thread(lambda: state.logs_now.view(whom(sess)))
 
     # -- searching -----------------------------------------------------
     def of_user(sess: dict, body: dict) -> reads.Whose | None:

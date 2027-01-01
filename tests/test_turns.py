@@ -15,7 +15,7 @@ import time
 import pytest
 
 from pair import audit, pair
-from smartdns_dash import i18n, peerapi, turns
+from smartdns_dash import i18n, identity, peerapi, turns
 from smartdns_dash.settings import SettingsError
 from smartdns_dash.sources import peer as peermod
 
@@ -23,6 +23,7 @@ NEW = "dl.newgame.net"
 WAIT = 0.6
 # As they are without conftest.py's.
 DNS, HERE = turns.Turns.dns, turns.answers_here
+STOPPED = turns.Turns.stopped
 
 
 @pytest.fixture
@@ -655,3 +656,154 @@ def test_a_server_that_is_alone_has_no_line_over_its_list(client):
 @pytest.mark.parametrize("path", ["/api/pair/list", "/api/pair/job"])
 def test_only_an_admin_sees_the_changes_of_the_pair(viewer_client, path):
     assert viewer_client.get(path).status_code == 403
+
+
+# --------------------------------------------------------------------------
+# this server's list alone (1.20.1)
+# --------------------------------------------------------------------------
+
+def apply_here(side, p: dict | None = None):
+    p = p or preview(side)
+    return side.client.post("/api/domains/apply", headers=side.h, json={
+        "token": p["token"], "confirm": p["target"]})
+
+
+def why(r) -> str:
+    assert r.status_code == 409, r.text
+    return r.json()["detail"]["en"]
+
+
+def test_a_click_on_each_of_the_two_restarts_one_after_the_other(
+        both, tmp_path):
+    """Each admin changes "this server only", in the same moment."""
+    log = tmp_path / "both.log"
+    for which in "ab":
+        pathlib.Path(getattr(both, which).cfg.update_script).write_text(
+            f"#!/bin/sh\necho {which} >> {log}\nsleep 0.4\necho {which} >> {log}"
+            "\n")
+    plans = {"a": preview(both.a), "b": preview(both.b)}
+    got = {}
+    clicks = [threading.Thread(target=lambda w=w: got.update(
+        {w: apply_here(getattr(both, w), plans[w])})) for w in "ab"]
+    for c in clicks:
+        c.start()
+    for c in clicks:
+        c.join(30)
+    assert sorted(r.status_code for r in got.values()) == [200, 409], got
+    first, second = sorted("ab", key=lambda w: got[w].status_code)
+    assert log.read_text().split() == [first] * 2
+    # A moment later it goes, with the same preview.
+    time.sleep(WAIT + 0.1)
+    r = apply_here(getattr(both, second), plans[second])
+    assert r.status_code == 200 and r.json()["ok"], r.text
+    assert log.read_text().split() == [first] * 2 + [second] * 2
+
+
+def test_not_right_after_a_restart_of_the_other(both, monkeypatch):
+    monkeypatch.setattr(turns, "WAIT_S", 60)
+    assert apply_here(both.a).json()["ok"]
+    p = preview(both.b)
+    said = why(apply_here(both.b, p))
+    assert "ALPHA" in said and "Try again in" in said
+    assert [w for w, _ in both.ran()] == ["a"]
+    # Again on the same one: its own restart is nobody's loss.
+    assert apply_here(both.a, preview(both.a, "dl.two.net")).json()["ok"]
+    assert not both.a.state.turns._turn and not both.b.state.turns._turn
+
+
+def test_what_restarts_nothing_waits_for_nobody(both, monkeypatch):
+    monkeypatch.setattr(turns, "WAIT_S", 60)
+    assert apply_here(both.a).json()["ok"]
+    assert both.b.state.turns.for_one("x", quiet=True).note is None
+
+
+def test_while_the_other_one_is_down_it_takes_a_second_press(both):
+    both.dns["ALPHA"] = (False, turns.NO_ANSWER)
+    p = preview(both.b)
+    said = why(apply_here(both.b, p))
+    assert "ALPHA" in said and "Press again" in said and not both.ran()
+    assert apply_here(both.b, p).json()["ok"]
+    # Another change is another question.
+    assert "Press again" in why(apply_here(both.b, preview(
+        both.b, "dl.two.net")))
+
+
+def test_one_that_cannot_be_asked_holds_up_nothing(both):
+    both.net.at.clear()
+    r = apply_here(both.b).json()
+    assert r["ok"] and "ALPHA could not be asked" in r["not_asked"]["en"]
+    assert not both.b.state.turns._turn
+
+
+def test_what_may_repair_this_server_is_not_held_up(both, monkeypatch):
+    """BRAVO has changed both, ALPHA went down with it, and the line broke
+    before the turn was given back."""
+    monkeypatch.setattr(turns, "GIVE_BACK_S", (0.05,))
+    real = peerapi.apply
+
+    def then_gone(*a, **kw):
+        r = real(*a, **kw)
+        both.dns["ALPHA"] = (False, turns.NO_ANSWER)
+        both.keep = dict(both.net.at)
+        both.net.at.clear()
+        return r
+    monkeypatch.setattr(peerapi, "apply", then_gone)
+    monkeypatch.setattr(turns, "LOST_S", 0.2)
+    assert not apply_both(both.b)["ok"]
+    assert both.a.state.turns.blocked()
+    assert apply_here(both.a, preview(both.a, "dl.two.net")).json()["ok"]
+    # And as soon as the line is there again, the turn is given back.
+    both.net.at.update(both.keep)
+    until = time.monotonic() + 10
+    while both.a.state.turns.blocked() and time.monotonic() < until:
+        time.sleep(0.02)
+    assert not both.a.state.turns.blocked()
+
+
+def test_a_proxy_that_died_on_the_first_ends_it(both, monkeypatch):
+    """systemctl said that it restarted, and DNS answers all the same."""
+    real = both.a.state.record_change
+
+    def dies(*a, **kw):
+        look = both.a.state.units.look
+        monkeypatch.setattr(both.a.state.units, "look", lambda *a, **kw: [
+            {**s, "state": "down", "active_state": "failed"}
+            if s["unit"] == "sniproxy" else {**s, "state": "up"}
+            for s in look(*a, **kw)])
+        monkeypatch.setattr(turns.Turns, "stopped", lambda self: STOPPED(
+            self) if self.cfg.display_name == "ALPHA" else "")
+        return real(*a, **kw)
+    both.a.state.record_change = dies
+    r = apply_both(both.b)
+    assert not r["ok"] and "sniproxy is not running" in r["error"]["en"]
+    assert [w for w, _ in both.ran()] == ["a"]
+
+
+def test_no_change_of_both_while_settings_are_tried_out(both, monkeypatch):
+    """Their time runs out in the middle of it, and the dashboard would start
+    again."""
+    monkeypatch.setattr(both.b.state.trial, "state", lambda: {"id": "x"})
+    p = preview(both.b)
+    r = both.b.client.post("/api/domains/apply-both", headers=both.b.h, json={
+        "token": p["token"], "confirm": p["target"]})
+    assert "settings change is waiting" in why(r)
+    assert not both.ran()
+
+
+def test_the_steps_have_the_names_of_now(both):
+    """The dashboards ran before they were paired."""
+    assert apply_both(both.b)["ok"]
+    titles = [s["title"]["en"] for s in
+              both.b.state.turns.job.view()["steps"]]
+    assert titles[2].startswith("ALPHA:") and titles[5].startswith("BRAVO:")
+
+
+def test_a_new_identity_keeps_nothing_of_the_pair(both):
+    a = both.a
+    beside = pathlib.Path(a.cfg.history_path).parent
+    names = ("pair-change.json", "pair-turn.json", "peer-update.json")
+    for n in names:
+        (beside / n).write_text("{}")
+    a.state.store.close()
+    identity.forget(a.cfg)
+    assert not [n for n in names if (beside / n).exists()]

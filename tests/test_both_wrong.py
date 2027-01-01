@@ -313,6 +313,22 @@ def test_searches_that_wait_leave_room_for_a_short_question(
                            json={"q": {"n": i}})
 
 
+def test_a_search_gives_its_line_to_what_waits(wait_for):
+    """It asks for its next piece at once: whoever waited for a line got one
+    by luck, or not at all while the searches went on."""
+    lines, came = ask.SlowLines(2), []
+    assert lines.take(True, 0) and lines.take(True, 0)
+    t = threading.Thread(target=lambda: came.append(lines.take(False, 10)))
+    t.start()
+    assert wait_for(lambda: lines.waiting, 5)
+    lines.give()
+    assert not lines.take(True, 0)              # the other one's turn
+    t.join(5)
+    assert came == [True]
+    lines.give()
+    assert lines.take(True, 0) and not lines.take(True, 0)
+
+
 def test_nothing_old_is_kept_until_somebody_asks(busy, wait_for, monkeypatch):
     monkeypatch.setattr(answer, "GONE_S", 1)
     slow(busy, "logs", .2, 0, 0)
